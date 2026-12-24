@@ -27,10 +27,10 @@ pub mod probe;
 mod tests;
 
 /// The engine's contract with the host: frames and command confinement.
-/// Checked at every `Attach`; a mismatch refuses even development media.
+/// Said by every frame, before its body; a mismatch refuses even development media.
 ///
 /// Packaging compares the recorded version in `vm-image/build-tools` (`check-media`).
-pub const PROTOCOL_VERSION: u32 = 79;
+pub const PROTOCOL_VERSION: u32 = 80;
 
 // ── Wire policies & identity ──────────────────────────────────────────
 
@@ -114,7 +114,7 @@ pub struct EnquiryId(pub u64);
 /// One frame that crosses the engine protocol in either direction.
 #[derive(Debug, Clone, PartialEq, Datum)]
 pub enum Frame {
-    /// The first frame must name a protocol version and an engine definition.
+    /// The first frame must name an engine definition.
     Attach(Attach),
     /// Front-end → engine: close the session after teardown; answered by `Ended`.
     Detach,
@@ -174,8 +174,6 @@ pub struct Attach {
 /// Its `HOME` is its process's own, which no front end names.
 #[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct EngineSpec {
-    /// Checked against `PROTOCOL_VERSION`; a mismatch refuses the attach.
-    pub proto_version: u32,
     /// Tag of an `EngineDefinition` compiled into the engine binary,
     /// e.g. `"repl"` or `"exarch-agent"`.
     pub definition: String,
@@ -210,10 +208,9 @@ pub struct FreshSession {
 }
 
 impl EngineSpec {
-    /// A spec at this build's protocol version, on the default terminal.
+    /// A spec on the default terminal.
     pub fn new(definition: impl Into<String>) -> Self {
         Self {
-            proto_version: PROTOCOL_VERSION,
             definition: definition.into(),
             terminal: crate::io::terminal::TerminalState::default(),
         }

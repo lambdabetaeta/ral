@@ -1,6 +1,8 @@
 use super::*;
 use crate::authority::policy::GrantStack;
-use crate::carrier::testkit::{BARE, assert_normalized, definition, enquiring_runtime, host_error};
+use crate::carrier::testkit::{
+    BARE, assert_normalized, definition, enquiring_runtime, foreign_frame, host_error,
+};
 use crate::carrier::{Host, IdentityTransport, Transport, WireTransport, dispatch_to_report};
 use crate::data::datum::untag;
 use crate::fact::{ExitCode as _, FrameTooLarge, WorkerState};
@@ -276,6 +278,7 @@ fn detach_acknowledges_engine_and_loose_worker_teardown() {
 
 #[test]
 fn a_session_never_attached_ends_with_its_status() {
+    use std::io::Write as _;
     let _alone = alone();
     let unattached = || Front::unattached(PATIENCE);
     assert_eq!(unattached().hang_up(), 0, "a hangup is an orderly close");
@@ -287,30 +290,26 @@ fn a_session_never_attached_ends_with_its_status() {
         "only an attach comes first"
     );
 
-    let unknown = attach("no-such-definition");
-    let mut skewed = unknown.clone();
-    skewed.engine.proto_version += 1;
-    let mismatch = ProtocolFailure::VersionMismatch {
+    let refusal = |front: &mut Front| {
+        front.expect(|f| match f {
+            Frame::Session(SessionEvent::Refused(why)) => Some(why.reason.clone()),
+            _ => None,
+        })
+    };
+    let mut unknown = unattached();
+    unknown.send(Frame::Attach(attach("no-such-definition")));
+    let failure = ProtocolFailure::UnknownDefinition("no-such-definition".into());
+    assert_eq!(refusal(&mut unknown), Reason::Protocol(Box::new(failure)));
+    assert_eq!(unknown.engine.join().unwrap(), 1);
+
+    let mut foreign = unattached();
+    foreign.end.write_all(&foreign_frame()).unwrap();
+    let failure = ProtocolFailure::VersionMismatch {
         front: PROTOCOL_VERSION + 1,
         engine: PROTOCOL_VERSION,
     };
-    // Another version's definitions cannot be judged.
-    for (attach, failure) in [
-        (skewed, mismatch),
-        (
-            unknown,
-            ProtocolFailure::UnknownDefinition("no-such-definition".into()),
-        ),
-    ] {
-        let mut front = unattached();
-        front.send(Frame::Attach(attach));
-        let refused = front.expect(|f| match f {
-            Frame::Session(SessionEvent::Refused(why)) => Some(why.reason.clone()),
-            _ => None,
-        });
-        assert_eq!(refused, Reason::Protocol(Box::new(failure)));
-        assert_eq!(front.engine.join().unwrap(), 1);
-    }
+    assert_eq!(refusal(&mut foreign), Reason::Protocol(Box::new(failure)));
+    assert_eq!(foreign.engine.join().unwrap(), 1);
 }
 
 #[test]

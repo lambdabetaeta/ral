@@ -11,7 +11,7 @@ use thiserror::Error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, strum::Display)]
 #[strum(serialize_all = "kebab-case")]
 pub enum FramePart {
-    Length,
+    Header,
     Body,
 }
 
@@ -27,6 +27,8 @@ pub struct FrameTooLarge {
 pub enum FrameFailure {
     #[error("{0}")]
     TooLarge(FrameTooLarge),
+    #[error("the frame is of protocol version {0}")]
+    Version(u32),
     #[error("partial frame {part}: got {}, expected {expected}", plural(.got.to_u64(), "byte"))]
     Partial {
         part: FramePart,

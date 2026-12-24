@@ -2,6 +2,7 @@
 use super::super::line::ROOM;
 use super::*;
 use crate::carrier::dispatch_to_report;
+use crate::carrier::testkit::foreign_frame;
 use crate::path::EnginePath;
 use crate::process::{CancelCause, SessionScope};
 use crate::protocol::{Control, PROTOCOL_VERSION};
@@ -120,7 +121,8 @@ fn a_ponging_peer_keeps_the_session_alive_past_the_deadline() {
 #[test]
 fn a_peer_without_a_byte_for_the_deadline_is_condemned() {
     use std::io::Write as _;
-    for begun in [&b""[..], &[9, 0], &[9, 0, 0, 0, b'{']] {
+    let header = [PROTOCOL_VERSION.to_le_bytes(), 9u32.to_le_bytes()].concat();
+    for begun in [&b""[..], &header[..2], &[&header[..], b"{"].concat()] {
         let (front, mut back) = UnixStream::pair().unwrap();
         let liveness = Liveness {
             interval: Duration::from_millis(2),
@@ -468,16 +470,32 @@ fn a_session_frame_reaches_the_installed_sink_with_no_dispatch() {
 
 #[test]
 fn a_refusal_from_the_engine_is_the_attach_verdict() {
-    let mismatch = ProtocolFailure::VersionMismatch {
-        front: PROTOCOL_VERSION + 1,
-        engine: PROTOCOL_VERSION,
-    };
+    let unknown = ProtocolFailure::UnknownDefinition("repl".into());
     let refused =
-        WireError::from(Error::new(Reason::Protocol(Box::new(mismatch))).with_hint("ask the host"));
+        WireError::from(Error::new(Reason::Protocol(Box::new(unknown))).with_hint("ask the host"));
     let (transport, mut peer) = quiet();
     peer.write_frame(Frame::Session(SessionEvent::Refused(refused.clone())))
         .unwrap();
     attach(&transport);
+    assert_eq!(
+        transport.await_attached(None),
+        Err(Unanswered::Disconnected(Disconnect::Refused(refused)))
+    );
+}
+
+/// Whatever the engine of another version says: its refusal has that version's shape too.
+#[test]
+fn an_engine_of_another_version_is_refused_by_its_version() {
+    use std::io::Write as _;
+    let (front, mut back) = UnixStream::pair().unwrap();
+    let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
+    attach(&transport);
+    back.write_all(&foreign_frame()).unwrap();
+    let mismatch = ProtocolFailure::VersionMismatch {
+        front: PROTOCOL_VERSION,
+        engine: PROTOCOL_VERSION + 1,
+    };
+    let refused = WireError::from(Error::new(Reason::Protocol(Box::new(mismatch))));
     assert_eq!(
         transport.await_attached(None),
         Err(Unanswered::Disconnected(Disconnect::Refused(refused)))
@@ -514,9 +532,9 @@ fn a_partial_frame_is_the_disconnect_cause() {
     back.write_all(&[1, 0]).unwrap();
     back.shutdown(std::net::Shutdown::Write).unwrap();
     let partial = FrameFailure::Partial {
-        part: FramePart::Length,
+        part: FramePart::Header,
         got: 2u64.into(),
-        expected: 4u64.into(),
+        expected: 8u64.into(),
     };
     assert_eq!(
         closing_cause(&transport),

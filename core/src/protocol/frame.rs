@@ -1,9 +1,10 @@
-//! Length-prefixed frames for the engine wire in [`crate::protocol::channel`]:
-//! each body a [`Datum`] in the transport spelling.
+//! Frames for the engine wire in [`crate::protocol::channel`]: the protocol's
+//! version, the body's length, and the body, a [`Datum`] in the transport spelling.
 
 use crate::data::datum::Datum;
 use crate::data::json;
 use crate::fact::{FrameFailure, FramePart, FrameTooLarge};
+use crate::protocol::PROTOCOL_VERSION;
 use std::io::{self, Read, Write};
 
 /// Maximum frame body size. Check the length before allocating the buffer.
@@ -30,9 +31,10 @@ pub(crate) fn encode<T: Datum>(value: T) -> Result<Encoded, FrameTooLarge> {
     Ok(Encoded { len, body })
 }
 
-/// Length prefix, body, flush: only I/O can fail here.
+/// Only I/O can fail here.
 pub(crate) fn put<W: Write + ?Sized>(w: &mut W, frame: &Encoded) -> io::Result<()> {
-    w.write_all(&frame.len.to_le_bytes())?;
+    let header = [PROTOCOL_VERSION, frame.len].map(u32::to_le_bytes);
+    w.write_all(header.as_flattened())?;
     w.write_all(&frame.body)?;
     w.flush()
 }
@@ -67,19 +69,26 @@ fn partial(part: FramePart, got: usize, expected: usize) -> FrameFailure {
     }
 }
 
-/// `Ok(None)` is clean EOF between frames, not a truncated prefix or body.
+/// `Ok(None)` is clean EOF between frames, not a truncated header or body.
+///
+/// A frame of another version is refused by its version, since the shape of its body is not
+/// known here; but only once read, so that its sender is not cut off before it hears why.
 fn read_body<R: Read + ?Sized>(reader: &mut R) -> Result<Option<Vec<u8>>, FrameFailure> {
-    let mut prefix = [0; 4];
-    match read_part(reader, &mut prefix)? {
+    let mut header = [[0; 4]; 2];
+    match read_part(reader, header.as_flattened_mut())? {
         0 => return Ok(None),
-        4 => {}
-        got => return Err(partial(FramePart::Length, got, 4)),
+        8 => {}
+        got => return Err(partial(FramePart::Header, got, 8)),
     }
-    let len = fuse(u32::from_le_bytes(prefix) as usize).map_err(FrameFailure::TooLarge)?;
+    let [version, len] = header.map(u32::from_le_bytes);
+    let len = fuse(len as usize).map_err(FrameFailure::TooLarge)?;
     let mut body = vec![0; len as usize];
     let got = read_part(reader, &mut body)?;
     if got != body.len() {
         return Err(partial(FramePart::Body, got, body.len()));
+    }
+    if version != PROTOCOL_VERSION {
+        return Err(FrameFailure::Version(version));
     }
     Ok(Some(body))
 }
@@ -126,25 +135,27 @@ mod tests {
     /// Only an end between frames is orderly; a length past the fuse is
     /// refused before its body is allocated, as the sender refuses to send it.
     #[test]
-    fn a_cut_or_oversized_frame_is_refused() {
+    fn a_cut_oversized_or_foreign_frame_is_refused() {
         let read = |bytes: &[u8]| read_frame::<_, String>(&mut io::Cursor::new(bytes));
         assert_eq!(read(b"").unwrap(), None);
-        let partial = |part, got: usize, expected: usize| FrameFailure::Partial {
-            part,
-            got: got.into(),
-            expected: expected.into(),
+        let headed = |version: u32, len: u32, body: &[u8]| {
+            [&version.to_le_bytes(), &len.to_le_bytes(), body].concat()
         };
         let too_large = fuse(MAX_FRAME_LEN as usize + 1).unwrap_err();
         assert_eq!(fuse(MAX_FRAME_LEN as usize), Ok(MAX_FRAME_LEN));
         for (bytes, cause) in [
-            (&b"\x02\0"[..], partial(FramePart::Length, 2, 4)),
-            (b"\x08\0\0\0abc", partial(FramePart::Body, 3, 8)),
+            (b"\x02\0".to_vec(), partial(FramePart::Header, 2, 8)),
             (
-                &(MAX_FRAME_LEN + 1).to_le_bytes(),
+                headed(PROTOCOL_VERSION, 8, b"abc"),
+                partial(FramePart::Body, 3, 8),
+            ),
+            (
+                headed(PROTOCOL_VERSION, MAX_FRAME_LEN + 1, b""),
                 FrameFailure::TooLarge(too_large),
             ),
+            (headed(7, 3, b"abc"), FrameFailure::Version(7)),
         ] {
-            assert_eq!(read(bytes).unwrap_err(), cause);
+            assert_eq!(read(&bytes).unwrap_err(), cause);
         }
     }
 

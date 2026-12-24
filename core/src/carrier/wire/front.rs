@@ -12,14 +12,16 @@ use crate::carrier::{ControlRoute, ControlSender, DispatchLoss, forbid_reentry};
 use crate::data::FOValue;
 use crate::error::Error;
 use crate::fact::{
-    ConnectionClosed, ConnectionFailure, ConnectionFault, ConnectionOperation, FrameKind, Probe,
-    ProbeFailure, ProtocolFailure, ProtocolOperation, ProtocolPeer, ProtocolPhase, Reason,
+    ConnectionClosed, ConnectionFailure, ConnectionFault, ConnectionOperation, FrameFailure,
+    FrameKind, Probe, ProbeFailure, ProtocolFailure, ProtocolOperation, ProtocolPeer,
+    ProtocolPhase, Reason,
 };
 use crate::process::Scope;
 use crate::protocol::channel::{Liveness, WireChannel, WireStream};
 use crate::protocol::frame::encode;
 use crate::protocol::{
-    Attach, DispatchId, EnquiryId, Event, Frame, Report, Run, SessionEvent, WireError,
+    Attach, DispatchId, EnquiryId, Event, Frame, PROTOCOL_VERSION, Report, Run, SessionEvent,
+    WireError,
 };
 use crate::shell::runtime::DeferredSink;
 use crate::sync::LockExt;
@@ -41,6 +43,10 @@ fn read_from(line: &Line, mut channel: WireChannel, deferred: &Deferred) -> Opti
         let (frame, size) = match read {
             Ok(Some(read)) => read,
             Ok(None) => return closed(ConnectionClosed::Eof(ProtocolPeer::Engine)),
+            Err(FrameFailure::Version(engine)) => {
+                let refusal = super::mismatch(PROTOCOL_VERSION, engine);
+                return Some(Disconnect::Refused(refusal.into()));
+            }
             Err(failure) => return closed(ConnectionClosed::Frame(failure)),
         };
         match frame {

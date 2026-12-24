@@ -10,7 +10,7 @@ use crate::path::CwdPath;
 use crate::process::{CancelCause, RootCause, Scope, ScopeNode, SessionScope};
 use crate::protocol::channel::WriteError;
 use crate::protocol::{
-    Attach, Control, DispatchId, EngineSpec, Event, FreshSession, Origin, PROTOCOL_VERSION, Report,
+    Attach, Control, DispatchId, EngineSpec, Event, FreshSession, Origin, Report,
 };
 use crate::shell::grant::ProfileResolver;
 use crate::shell::run::RunRequest;
@@ -65,17 +65,8 @@ impl crate::shell::runtime::EventSink for Surface {
 
 fn resolve_definition<'a>(
     definitions: &'a [EngineDefinition],
-    proto_version: u32,
     tag: &str,
 ) -> Result<&'a EngineDefinition, Error> {
-    if proto_version != PROTOCOL_VERSION {
-        return Err(Error::new(Reason::Protocol(Box::new(
-            ProtocolFailure::VersionMismatch {
-                front: proto_version,
-                engine: PROTOCOL_VERSION,
-            },
-        ))));
-    }
     definitions
         .iter()
         .find(|definition| definition.tag == tag)
@@ -91,14 +82,14 @@ impl Engine {
     /// the attach asks for.
     ///
     /// # Errors
-    /// An incompatible protocol version, unknown definition, or session boot refusal.
+    /// An unknown definition, or session boot refusal.
     pub(crate) fn boot(
         definitions: &'static [EngineDefinition],
         house: &GrantStack,
         attach: Attach,
     ) -> Result<Self, Error> {
         let spec = &attach.engine;
-        let definition = resolve_definition(definitions, spec.proto_version, &spec.definition)?;
+        let definition = resolve_definition(definitions, &spec.definition)?;
         let runtime = Arc::new((definition.runtime)(spec)?);
         Self::make(runtime, definition, house, attach.origin)
     }

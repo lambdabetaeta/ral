@@ -28,7 +28,7 @@ The identity carrier is the wire carrier without the codec. A host facility that
 
 ## Payloads
 
-- The envelope (`Frame`, `Event`, `SessionEvent`, correlation ids, `Attach`) is a closed set of Rust types behind `PROTOCOL_VERSION`, checked at `Attach` and refused on mismatch: an envelope change is a protocol change.
+- The envelope (`Frame`, `Event`, `SessionEvent`, correlation ids, `Attach`) is a closed set of Rust types, so an envelope change is a protocol change. Every frame says `PROTOCOL_VERSION` before its body, and either end refuses a frame of another version by that number alone: the shape of such a body, a refusal's too, is unknown to it.
 - Every open payload is first-order data ([[invariants/protocol-payloads-are-first-order|protocol-payloads-are-first-order]]); a payload the host relays but never reads crosses as bytes, and its meaning is a contract between two instances of one binary ([[invariants/ral-is-one-executable|ral-is-one-executable]]).
 - The extension law: a new facility is a variant label on an existing channel plus a decoder arm at the receiving end. A class that nests tags draws the same loud refusal for an unknown tag as for an unknown class, so a nested family opens no silent hole.
 - A payload is typed once for both ends: it is a first-order value on the wire and a Rust type on either side, through one codec, read off the Rust declaration, that refuses an ill-shaped value naming what arrived.
@@ -37,7 +37,7 @@ The identity carrier is the wire carrier without the codec. A host facility that
 - Resolved state stays on its host. An authored ceiling crosses as a grant value and is decoded where it lands; the narrowings above it cross back as opaque `RecordedGrants`, which the host returns when starting a fresh session, and opens only to refuse a resume that could not succeed ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]). A grant goes back out for display as its value ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
 - A diagnostic crosses rendered, never as a live error ([[invariants/a-diagnostic-crosses-the-wire-rendered|a-diagnostic-crosses-the-wire-rendered]]).
 - A change to a payload's shape bumps the protocol version, because the guest's engine ships in media built before the host ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
-- Frames are length-prefixed JSON with no depth cap; only the frame-length fuse bounds a frame. A frame that decodes but is out of protocol is a breach: the front-end reports a connection loss due to a protocol fault, and the wire engine ends the session `Corrupt`.
+- A frame is a version, a length and JSON with no depth cap; only the frame-length fuse bounds a frame. A frame that decodes but is out of protocol is a breach: the front-end reports a connection loss due to a protocol fault, and the wire engine ends the session `Corrupt`.
 
 ## Control
 

@@ -5,6 +5,8 @@ use crate::engine::EngineDefinition;
 use crate::error::Error;
 use crate::io::terminal::TerminalState;
 use crate::path::EnginePath;
+#[cfg(unix)]
+use crate::protocol::PROTOCOL_VERSION;
 use crate::protocol::{Attach, EngineSpec, Report, Run};
 use crate::shell::runtime::Runtime;
 use crate::source::SourceOrigin;
@@ -38,6 +40,19 @@ pub(crate) static BARE: [EngineDefinition; 1] = [definition(
 pub(crate) fn attach(definitions: &[EngineDefinition]) -> Attach {
     let temp = std::env::temp_dir();
     Attach::new(definitions[0].tag, EnginePath::Host(temp))
+}
+
+/// A frame of the next protocol version, whose body has no meaning in this one.
+#[cfg(unix)]
+pub(crate) fn foreign_frame() -> Vec<u8> {
+    let body = br#"{"tag":"greet"}"#;
+    let len = u32::try_from(body.len()).unwrap();
+    [
+        &(PROTOCOL_VERSION + 1).to_le_bytes()[..],
+        &len.to_le_bytes(),
+        body,
+    ]
+    .concat()
 }
 
 /// Boot `attach` in this process.

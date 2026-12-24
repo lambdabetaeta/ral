@@ -21,8 +21,8 @@ use crate::process::{POLL_SLICE, RootCause, Scope, wait_ended};
 use crate::protocol::channel::{WireChannel, WriteError};
 use crate::protocol::frame::encode;
 use crate::protocol::{
-    Attach, DispatchId, EnquiryId, Event, Frame, FreshSession, Origin, Report, Run, SessionEvent,
-    WireError,
+    Attach, DispatchId, EnquiryId, Event, Frame, FreshSession, Origin, PROTOCOL_VERSION, Report,
+    Run, SessionEvent, WireError,
 };
 use crate::shell::run::{ReportFault, RunRequest};
 use crate::shell::runtime::{Break, DeferredSink, EnquiryHandler, Settled};
@@ -330,6 +330,15 @@ fn engine_session(
         }
     };
 
+    let refuse = |refused: Error| {
+        crate::errln!("engine: {}", refused.plain());
+        engine_send(
+            &writer,
+            &wire_fault,
+            Frame::Session(SessionEvent::Refused(refused.into())),
+        );
+        1
+    };
     let engine = match read_frame() {
         Ok(Some(Frame::Attach(attach))) => {
             restore_process_cwd(&attach);
@@ -337,15 +346,7 @@ fn engine_session(
             attach.engine.terminal.seat();
             match Engine::boot(definitions, house, attach) {
                 Ok(engine) => engine,
-                Err(refused) => {
-                    crate::errln!("engine: {}", refused.plain());
-                    engine_send(
-                        &writer,
-                        &wire_fault,
-                        Frame::Session(SessionEvent::Refused(refused.into())),
-                    );
-                    return 1;
-                }
+                Err(refused) => return refuse(refused),
             }
         }
         Ok(None) => return 0,
@@ -357,6 +358,10 @@ fn engine_session(
             };
             crate::errln!("engine: {}", fault.to_string());
             return 1;
+        }
+        // The front end reads this refusal's version, and not its body.
+        Err(FrameFailure::Version(front)) => {
+            return refuse(super::mismatch(front, PROTOCOL_VERSION));
         }
         Err(e) => {
             crate::errln!("engine: read error awaiting attach: {}", e.to_string());
