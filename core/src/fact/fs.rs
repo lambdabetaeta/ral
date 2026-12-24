@@ -1,8 +1,8 @@
 //! Filesystem query records and their pure construction from observed metadata.
 
-use crate::data::datum::UnsignedInt;
+use crate::data::datum::{Datum, UnsignedInt};
 use crate::path::{Kind, Stat};
-use crate::record;
+use crate::ty::Typed;
 use std::time::SystemTime;
 
 /// Seconds since the epoch, or 0 when the field is unrecorded or pre-epoch.
@@ -11,19 +11,14 @@ fn secs_since_epoch(t: Option<SystemTime>) -> i64 {
 }
 
 /// An entry returned by `list-dir`.
+#[derive(Datum, Typed)]
 pub(crate) struct DirEntry {
     name: String,
+    #[datum("type")]
     kind: Kind,
     size: UnsignedInt<u64>,
     mtime: i64,
 }
-
-record!(typed DirEntry {
-    name: "name",
-    kind: "type",
-    size: "size",
-    mtime: "mtime",
-});
 
 impl DirEntry {
     pub(crate) fn of(name: String, stat: &Stat) -> Self {
@@ -44,8 +39,10 @@ impl DirEntry {
 }
 
 /// Metadata returned by `file-info`.
+#[derive(Datum, Typed)]
 pub(crate) struct FileInfo {
     name: String,
+    #[datum("type")]
     kind: Kind,
     size: UnsignedInt<u64>,
     mtime: i64,
@@ -54,17 +51,6 @@ pub(crate) struct FileInfo {
     readonly: bool,
     target: Option<String>,
 }
-
-record!(typed FileInfo {
-    name: "name",
-    kind: "type",
-    size: "size",
-    mtime: "mtime",
-    atime: "atime",
-    btime: "btime",
-    readonly: "readonly",
-    target: "target",
-});
 
 impl FileInfo {
     pub(crate) fn of(name: String, stat: &Stat, target: Option<String>) -> Self {
@@ -84,7 +70,6 @@ impl FileInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::datum::Datum as _;
 
     #[test]
     fn file_size_clamps_only_at_the_written_int_boundary() {

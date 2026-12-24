@@ -12,6 +12,8 @@ mod protocol;
 mod shared;
 mod state;
 
+use crate::data::datum::Datum;
+use crate::ty::Typed;
 pub use decode::{DecodeCause, DecodeFailure, JsonInputFailure, JsonShape};
 pub use denial::Denial;
 pub use host::{HostCause, HostFailure};
@@ -75,7 +77,7 @@ pub(crate) mod internal {
         ParcelStep, PinCause, PinFailure, PrepareCause, PrepareFailure, PrepareInvalid,
         PrepareStep, PrepareSubject, ProjectionFailure, ProjectionOpenFailure,
         RedirectedTargetKind, RulesetFailure, SeatbeltFailure, SessionLimit, SidFailure,
-        UnavailableFailure, UnsupportedConfinement, WarrantFailure, WarrantField,
+        UnavailableFailure, UnsupportedConfinement, WarrantFailure,
     };
     pub(crate) use super::protocol::{
         FrameFailure, FrameKind, FramePart, FrameTooLarge, ProtocolOperation, ProtocolPhase,
@@ -89,14 +91,13 @@ pub(crate) mod internal {
 use super::FailureCode as _;
 use crate::process::CancelCause;
 use crate::source::CallSite;
-use crate::{record, variant};
 use internal::{EvalFailure, IoFailure, LaunchFailure};
 use std::borrow::Cow;
 use std::num::NonZeroU8;
 
 /// Why a failure happened.  Rust-side only: a program reads its projection,
 /// [`ErrorRecord`]'s `message` and `status`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum Reason {
     Process(Box<Process>),
     TimedOut,
@@ -113,35 +114,14 @@ pub enum Reason {
     Invariant(Box<InvariantFailure>),
 }
 
-variant!(Reason {
-    Process(Box<Process>): "process",
-    TimedOut: "timed-out",
-    Cancelled: "cancelled",
-    Raised(Box<Claim>): "raised",
-    Denied(Box<Denial>): "denied",
-    Io(Box<IoFailure>): "io",
-    Invalid(Box<InvalidFailure>): "invalid",
-    Evaluation(Box<EvalFailure>): "evaluation",
-    State(Box<StateFailure>): "state",
-    Launch(Box<LaunchFailure>): "launch",
-    Protocol(Box<ProtocolFailure>): "protocol",
-    Host(Box<HostFailure>): "host",
-    Invariant(Box<InvariantFailure>): "invariant",
-});
-
 /// A program that did not succeed: its head as dispatched, and how.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct Process {
     pub program: String,
     pub failure: Failure,
 }
 
-record!(Process {
-    program: "program",
-    failure: "failure",
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum Failure {
     Exited(i32),
     Signaled(i32),
@@ -149,25 +129,13 @@ pub enum Failure {
     NotRunnable(NotRunnable),
 }
 
-variant!(Failure {
-    Exited(i32): "exited",
-    Signaled(i32): "signaled",
-    NotFound: "not-found",
-    NotRunnable(NotRunnable): "not-runnable",
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct NotRunnable {
     pub found: String,
     pub why: Unrunnable,
 }
 
-record!(NotRunnable {
-    found: "found",
-    why: "why"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum Unrunnable {
     PermissionDenied,
     Directory,
@@ -176,14 +144,6 @@ pub enum Unrunnable {
     MissingInterpreter(Option<String>),
     Io(Box<IoCause>),
 }
-
-variant!(Unrunnable {
-    PermissionDenied: "permission-denied",
-    Directory: "directory",
-    NotExecutable: "not-executable",
-    MissingInterpreter(Option<String>): "missing-interpreter",
-    Io(Box<IoCause>): "io",
-});
 
 impl Failure {
     /// `found`, where the program was sought, cannot run for `why`.
@@ -197,28 +157,18 @@ impl Failure {
 
 /// A failure the program states: `fail` (status 1), or a hand-built record
 /// `raise` was given.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct Claim {
     pub message: String,
     pub status: NonZeroU8,
 }
 
-record!(Claim {
-    message: "message",
-    status: "status",
-});
-
 /// Where a boundary's use of a value stands, relative to the failure's site.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum WitnessSite {
     Line(Count),
     At(CallSite),
 }
-
-variant!(WitnessSite {
-    Line(Count): "line",
-    At(CallSite): "at",
-});
 
 /// Append `witness` coordinates to `desc`, unchanged when absent.
 pub(crate) fn with_witness_site<'a>(
@@ -238,7 +188,7 @@ pub(crate) fn with_witness_site<'a>(
 /// A failure as the runtime knows it: why, the frame it is reported at, its
 /// location, and an optional boundary-use witness.  What the wire, logs and
 /// exarch carry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct ErrorFact {
     pub(crate) frame: String,
     pub(crate) reason: Reason,
@@ -246,28 +196,14 @@ pub struct ErrorFact {
     pub(crate) witness: Option<WitnessSite>,
 }
 
-record!(ErrorFact {
-    frame: "frame",
-    reason: "reason",
-    site: "site",
-    witness: "witness",
-});
-
 /// The record a program reads. `message` and `status` are derived from the reason.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Typed)]
 pub struct ErrorRecord {
     pub frame: String,
     pub message: String,
     pub status: NonZeroU8,
     pub site: CallSite,
 }
-
-record!(typed ErrorRecord {
-    frame: "frame",
-    message: "message",
-    status: "status",
-    site: "site",
-});
 
 impl Reason {
     /// The reason a worker's own switch records for `cause`: a cancel or a

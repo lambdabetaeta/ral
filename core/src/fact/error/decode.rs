@@ -4,13 +4,13 @@ use super::host::{HostCause, HostFailure};
 use super::shared::{
     Count, CountRule, EntryNameFailure, Expected, Found, JsonSyntaxFailure, Located, RegexFailure,
 };
+use crate::data::datum::Datum;
 use crate::environ::Reserved;
 use crate::fact::{Decision, Resource};
 use crate::path::PathRules;
 use crate::text::near_names;
-use crate::{label, variant};
 use std::fmt;
-use strum::{IntoStaticStr, VariantArray};
+use strum::IntoStaticStr;
 
 /// A decode cause and its path.
 pub type DecodeFailure = Located<Box<DecodeCause>>;
@@ -30,8 +30,7 @@ impl DecodeFailure {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum DecodeIntegerTarget {
     Byte,
     FailureStatus,
@@ -40,8 +39,8 @@ pub enum DecodeIntegerTarget {
     U32,
     U64,
     Usize,
+    HandoffFd,
 }
-label!(DecodeIntegerTarget);
 
 impl DecodeIntegerTarget {
     #[must_use]
@@ -54,11 +53,12 @@ impl DecodeIntegerTarget {
             Self::U32 => "a u32 (0..=4294967295)",
             Self::U64 => "a non-negative integer",
             Self::Usize => "a non-negative integer this host can index",
+            Self::HandoffFd => "a descriptor ral hands to a child (98..=2147483647)",
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum JsonShape {
     Null,
@@ -68,9 +68,8 @@ pub enum JsonShape {
     Array,
     Object,
 }
-label!(JsonShape);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum JsonNumberTarget {
     I8,
@@ -86,18 +85,15 @@ pub enum JsonNumberTarget {
     F32,
     F64,
 }
-label!(JsonNumberTarget);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum JsonNumberFault {
     NotIntegerRepresentation,
     OutOfRange,
     NonFinite,
 }
-label!(JsonNumberFault);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 #[allow(
     clippy::enum_variant_names,
     reason = "names mirror base64::DecodeError variants and their wire labels"
@@ -108,20 +104,12 @@ pub enum Base64Failure {
     InvalidLastSymbol { index: Count, byte: u8 },
     InvalidPadding,
 }
-variant!(Base64Failure {
-    InvalidByte { index: "index", byte: "byte" }: "invalid-byte",
-    InvalidLength(Count): "invalid-length",
-    InvalidLastSymbol { index: "index", byte: "byte" }: "invalid-last-symbol",
-    InvalidPadding: "invalid-padding",
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum OsStringPlatform {
     Unix,
     Windows,
 }
-label!(OsStringPlatform);
 
 impl OsStringPlatform {
     fn describe(self) -> &'static str {
@@ -132,7 +120,7 @@ impl OsStringPlatform {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum LexicalPathFailure {
     Relative,
     MalformedRoot,
@@ -142,25 +130,14 @@ pub enum LexicalPathFailure {
     NonCanonicalPosition,
     NotWorkingDirectory(PathRules),
 }
-variant!(LexicalPathFailure {
-    Relative: "relative",
-    MalformedRoot: "malformed-root",
-    MoreThanRoot: "more-than-root",
-    EntryName(EntryNameFailure): "entry-name",
-    ParentInPosition: "parent-in-position",
-    NonCanonicalPosition: "non-canonical-position",
-    NotWorkingDirectory(PathRules): "not-working-directory",
-});
 
 /// Which kind of row a marshalled image holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum RowKind {
     Env,
     List,
     Map,
 }
-label!(RowKind);
 
 impl RowKind {
     #[must_use]
@@ -174,7 +151,7 @@ impl RowKind {
 }
 
 /// Why a named row cannot be used where it is named.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum RowDefect {
     /// A later row; the count is the number of rows in scope.
     Forward(Count),
@@ -183,20 +160,13 @@ pub enum RowDefect {
     /// A row of the wrong kind.
     Kind { expected: RowKind, found: RowKind },
 }
-variant!(RowDefect {
-    Forward(Count): "forward",
-    Absent(Count): "absent",
-    Kind { expected: "expected", found: "found" }: "kind",
-});
 
 /// Which of a type graph's two node arrays an index names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum NodeSort {
     Value,
     Computation,
 }
-label!(NodeSort);
 
 impl NodeSort {
     const fn noun(self) -> &'static str {
@@ -208,16 +178,14 @@ impl NodeSort {
 }
 
 /// The sort of a type variable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum VarSort {
     Value,
     Computation,
     Row,
 }
-label!(VarSort);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum DecodeCause {
     Shape {
         expected: Expected,
@@ -339,46 +307,6 @@ pub enum DecodeCause {
     Refused(String),
     Host(Box<HostFailure>),
 }
-variant!(DecodeCause {
-    Shape { expected: "expected", found: "found" }: "shape",
-    MissingField(String): "missing-field",
-    UnknownField { field: "field", offered: "offered" }: "unknown-field",
-    DuplicateField(String): "duplicate-field",
-    DuplicateElement: "duplicate-element",
-    UnknownTag { tag: "tag", offered: "offered" }: "unknown-tag",
-    MissingPayload(String): "missing-payload",
-    UnexpectedPayload { tag: "tag", found: "found" }: "unexpected-payload",
-    IntegerRange { value: "value", target: "target" }: "integer-range",
-    UsizeRange(Count): "usize-range",
-    Length { expected: "expected", got: "got" }: "length",
-    CheckDecision { resource: "resource", decision: "decision" }: "check-decision",
-    Regex(RegexFailure): "regex",
-    JsonShape { expected: "expected", found: "found" }: "json-shape",
-    JsonNumber { text: "text", target: "target", cause: "cause" }: "json-number",
-    JsonMapKey { text: "text", lexeme: "lexeme", target: "target" }: "json-map-key",
-    JsonSyntax(JsonSyntaxFailure): "json-syntax",
-    Base64(Base64Failure): "base64",
-    FiniteBits(Count): "finite-bits",
-    OsStringPlatform { expected: "expected", found: "found" }: "os-string-platform",
-    Path { shown: "shown", cause: "cause" }: "path",
-    NonUtf8Path(String): "non-utf8-path",
-    NonDirectorySpine: "non-directory-spine",
-    ReservedEnvironment { name: "name", reserved: "reserved" }: "reserved-environment",
-    DurationOverflow { seconds: "seconds", nanos: "nanos" }: "duration-overflow",
-    CaptureOverrun { kept: "kept", total: "total" }: "capture-overrun",
-    CeilingOverrun { ceiling_len: "ceiling-len", grants: "grants" }: "ceiling-overrun",
-    UnresolvedRow { row: "row", defect: "defect" }: "unresolved-row",
-    UnknownBuiltin(String): "unknown-builtin",
-    TooDeep(Count): "too-deep",
-    UnorderedField(String): "unordered-field",
-    RecIndex { index: "index", members: "members" }: "rec-index",
-    DanglingNode { sort: "sort", id: "id", nodes: "nodes" }: "dangling-node",
-    UnguardedCycle { sort: "sort", id: "id" }: "unguarded-cycle",
-    VariableConflict { sort: "sort", var: "var" }: "variable-conflict",
-    SchemeNames { bound: "bound", schemed: "schemed" }: "scheme-names",
-    Refused(String): "refused",
-    Host(Box<HostFailure>): "host",
-});
 
 impl DecodeCause {
     pub fn host<C: HostCause>(cause: &C) -> Self {
@@ -621,15 +549,11 @@ impl LexicalPathFailure {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum JsonInputFailure {
     Syntax(JsonSyntaxFailure),
     Decode(DecodeFailure),
 }
-variant!(JsonInputFailure {
-    Syntax(JsonSyntaxFailure): "syntax",
-    Decode(DecodeFailure): "decode",
-});
 
 impl JsonInputFailure {
     #[must_use]

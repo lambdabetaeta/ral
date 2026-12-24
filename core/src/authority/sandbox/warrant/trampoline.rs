@@ -68,8 +68,13 @@ fn received(args: &[OsString]) -> Result<(Slots, StartupReporter), LaunchFailure
     Ok((slots, startup_report))
 }
 
+/// Run the bundled `tool` in this process.
+fn serve(tool: &str, args: Vec<String>) -> u8 {
+    crate::uutils::serve(tool.as_ref(), args.into_iter().map(Into::into))
+}
+
 /// The host file `real`, run under the spelling `arg0` it was named by.
-fn program(real: &RealPath, arg0: &Path, args: Vec<OsString>) -> Command {
+fn program(real: &RealPath, arg0: &Path, args: Vec<String>) -> Command {
     let mut program = site!(Silent::RespawnSpawn, Command::new(real.as_path()));
     program.arg0(arg0).args(args);
     program
@@ -94,7 +99,7 @@ impl Confined {
             }
             Image::Tool(tool) => {
                 drop(startup_report);
-                crate::uutils::serve(tool.as_ref(), self.args)
+                serve(&tool, self.args)
             }
         }
     }
@@ -126,7 +131,7 @@ impl Confined {
             Image::File { real, .. } => {
                 LaunchImageSubject::File(crate::path::shown(real.as_path()))
             }
-            Image::Tool(tool) => LaunchImageSubject::Bundled(tool.to_string()),
+            Image::Tool(tool) => LaunchImageSubject::Bundled(tool.clone()),
         };
         let (startup_report, started) =
             start(self.image, self.args, &caught, supervisor, startup_report);
@@ -148,14 +153,14 @@ impl Confined {
 #[cfg(target_os = "linux")]
 fn start(
     image: Image,
-    args: Vec<OsString>,
+    args: Vec<String>,
     caught: &[c_int],
     supervisor: Pid,
     startup_report: StartupReporter,
 ) -> (StartupReporter, Result<Pid, Unbegun>) {
     match image {
         Image::File { real, arg0 } => (startup_report, start_file(&real, &arg0, args, supervisor)),
-        Image::Tool(tool) => start_tool(tool, args, caught, supervisor, startup_report),
+        Image::Tool(tool) => start_tool(&tool, args, caught, supervisor, startup_report),
     }
 }
 
@@ -197,7 +202,7 @@ impl SetupStatus {
 fn start_file(
     real: &RealPath,
     arg0: &Path,
-    args: Vec<OsString>,
+    args: Vec<String>,
     supervisor: Pid,
 ) -> Result<Pid, Unbegun> {
     let subject = LaunchImageSubject::File(shown(real.as_path()));
@@ -242,8 +247,8 @@ fn start_file(
 /// Fork the bundled tool and report setup separately from its exit.
 #[cfg(target_os = "linux")]
 fn start_tool(
-    tool: &'static str,
-    args: Vec<OsString>,
+    tool: &str,
+    args: Vec<String>,
     caught: &[c_int],
     supervisor: Pid,
     startup_report: StartupReporter,
@@ -324,8 +329,8 @@ fn supervise(startup_report: StartupReporter, pid: Pid) -> u8 {
 /// without unwinding into trampoline frames.
 #[cfg(target_os = "linux")]
 fn tool_child(
-    tool: &'static str,
-    args: Vec<OsString>,
+    tool: &str,
+    args: Vec<String>,
     caught: &[c_int],
     supervisor: Pid,
     tells: os_pipe::PipeWriter,
@@ -338,8 +343,7 @@ fn tool_child(
         leave(UNSTARTED);
     }
     // 101: `std`'s exit for a panicking `main`.
-    let code =
-        std::panic::catch_unwind(move || crate::uutils::serve(tool.as_ref(), args)).unwrap_or(101);
+    let code = std::panic::catch_unwind(move || serve(tool, args)).unwrap_or(101);
     let _ = (std::io::stdout().flush(), std::io::stderr().flush());
     leave(code)
 }
@@ -454,8 +458,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     fn file(path: &str) -> (RealPath, std::path::PathBuf) {
-        let real = RealPath::off_the_wire(std::ffi::OsStr::new(path)).expect("a real path");
-        (real, path.into())
+        (RealPath::unwalked_for_test(path), path.into())
     }
 
     #[cfg(target_os = "linux")]

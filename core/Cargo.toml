@@ -47,6 +47,7 @@ test-util = []
 
 [dependencies]
 guest-abi = { path = "../guest-abi" }
+ral-derive = { path = "../ral-derive" }
 tempfile      = "3.27"
 os_pipe       = "1"
 dunce         = "1.0.5"

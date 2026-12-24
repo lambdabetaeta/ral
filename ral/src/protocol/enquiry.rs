@@ -2,30 +2,29 @@
 
 use ral_core::authority::policy::{EditorVerb, Flag};
 use ral_core::data::FOValue;
-use ral_core::{record, variant};
+use ral_core::data::datum::Datum;
 
 /// A copy for the host to make; `osc52` is whether the terminal may be asked.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub(crate) struct ClipboardReq {
     pub(crate) text: String,
     pub(crate) osc52: bool,
 }
 
-record!(ClipboardReq {
-    text: "text",
-    osc52: "osc52",
-});
-
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Datum)]
 pub(crate) enum Enquiry {
     /// The entries that start with `prefix`, latest first and once each.
+    #[datum("repl-history")]
     History {
         prefix: String,
         limit: Option<usize>,
     },
     /// The running plugin's state cell: read, then written.
+    #[datum("repl-state")]
     State,
+    #[datum("repl-set-state")]
     SetState(FOValue),
+    #[datum("repl-clipboard")]
     Clipboard(ClipboardReq),
 }
 
@@ -40,17 +39,10 @@ impl Enquiry {
     }
 }
 
-variant!(Enquiry {
-    History { prefix: "prefix", limit: "limit" }: "repl-history",
-    State: "repl-state",
-    SetState(FOValue): "repl-set-state",
-    Clipboard(ClipboardReq): "repl-clipboard",
-});
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ral_core::data::datum::{Datum as _, tag};
+    use ral_core::data::datum::tag;
 
     #[test]
     fn requests_round_trip() {

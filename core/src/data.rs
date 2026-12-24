@@ -15,9 +15,9 @@ pub use finite::Finite;
 pub use string::Str;
 pub use token::{Token, Tokens};
 
+use crate::data::datum::Datum;
 use crate::text::plural;
 use std::ops::{Deref, DerefMut};
-use strum::{IntoStaticStr, VariantArray};
 
 /// A first-order ral value.
 pub enum FOValue {
@@ -309,13 +309,11 @@ impl FOValue {
 }
 
 /// A leaf that is not data: what a seam scrubs to an `` `opaque `` placeholder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum Opaque {
     Block,
     Handle,
 }
-crate::label!(Opaque);
 
 impl Opaque {
     /// `` `opaque [type: …] ``: what a scrubbed leaf crosses as, and what a
@@ -345,15 +343,11 @@ impl std::fmt::Display for Opaque {
 }
 
 /// The first opaque leaf encountered and whether it was nested.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub struct NotData {
     pub leaf: Opaque,
     pub nested: bool,
 }
-crate::record!(NotData {
-    leaf: "leaf",
-    nested: "nested"
-});
 
 impl NotData {
     /// What a host says beside a value that crossed with a placeholder.

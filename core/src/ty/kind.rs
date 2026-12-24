@@ -6,13 +6,12 @@
 //! `nonunit` and `data` impose `data` on every component (see
 //! `typecheck::unify`).
 
-use crate::label;
+use crate::data::datum::Datum;
 use std::fmt;
-use strum::{IntoStaticStr, VariantArray};
+use strum::VariantArray;
 
 /// The outermost constructor of a non-variable value type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Datum, VariantArray)]
 pub enum Head {
     Unit,
     Bool,
@@ -27,7 +26,6 @@ pub enum Head {
     Thunk,
     Handle,
 }
-label!(Head);
 
 impl Head {
     pub(crate) fn describe(self) -> &'static str {

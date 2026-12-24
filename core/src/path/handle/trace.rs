@@ -1,25 +1,19 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-#[cfg(unix)]
-use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-use strum::{IntoStaticStr, VariantArray};
 
-#[cfg(unix)]
-use super::names::lexical_error;
 use super::names::{
     EntryName, Name, RootName, lexical, path_failure, rooted_lexical, split_lexical,
 };
 use crate::data::datum::{Datum, exact_keys, field, record_map};
 use crate::data::{Bytes, FOValue};
 use crate::fact::{Count, CountRule, DecodeCause, DecodeFailure, LexicalPathFailure};
-use crate::label;
 use crate::path::identity::windows_stored_components;
 use crate::path::site::Silent;
 use crate::path::{PathRules, shown};
-use crate::record;
 use crate::site::site;
+use crate::ty::Typed;
 
 /// What every name of an object shares and no other object has while the
 /// object exists.
@@ -87,16 +81,13 @@ impl ObjectId {
 }
 
 /// The `type` returned by `list-dir` and `file-info`.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Datum, Typed)]
 pub enum Kind {
     File,
     Dir,
     Symlink,
     Other,
 }
-
-label!(typed Kind);
 
 /// What a `stat` of the object found, when it exists.
 ///
@@ -128,18 +119,12 @@ pub(crate) struct ObjectStat {
 
 /// One component the walk opened: its name as the filesystem stores it, its
 /// identity and its kind, all read from the handle the walk opened on it.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Datum)]
 pub struct Step {
     pub(super) name: EntryName,
     pub(super) id: ObjectId,
     pub(super) kind: Kind,
 }
-
-record!(Step {
-    name: "name",
-    id: "id",
-    kind: "kind"
-});
 
 impl Step {
     pub(in crate::path) fn name(&self) -> &EntryName {
@@ -191,16 +176,6 @@ impl RealPath {
         Ok(real)
     }
 
-    /// The position `raw` spells, read off a wire that carries one, such as
-    /// a warrant: lexically checked as a decoded position is.
-    ///
-    /// # Errors
-    /// `raw` is not a position's spelling.
-    #[cfg(unix)]
-    pub(crate) fn off_the_wire(raw: &OsStr) -> io::Result<Self> {
-        Self::parse(raw).map_err(|cause| lexical_error(raw, &cause))
-    }
-
     /// This position's entry `name`.
     pub(crate) fn child(&self, name: &EntryName) -> Self {
         Self(self.0.join(name.as_os_str()))
@@ -213,7 +188,7 @@ impl RealPath {
     /// # Panics
     /// If `path` is not a position's spelling.
     #[cfg(test)]
-    pub(crate) fn unwalked_for_test(path: &str) -> Self {
+    pub(crate) fn unwalked_for_test(path: impl AsRef<OsStr>) -> Self {
         Self::parse(path.as_ref()).expect("a test spells a position")
     }
 

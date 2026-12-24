@@ -9,7 +9,7 @@
 use std::borrow::Cow;
 
 use ral_core::fact::{Check, Command, Grep, Read, Worker};
-use ral_core::shell::runtime::{Decision, Observed, WorkerId};
+use ral_core::shell::runtime::{Decision, Observed};
 use std::collections::BTreeMap;
 
 use super::{Card, Mark, Role, Span};
@@ -64,7 +64,7 @@ pub(crate) fn observation_spans(what: &Landed) -> Vec<Span> {
         }
         Landed::Effect(Effect::Grep(g)) => greps_listing(&[g]).spans(),
         Landed::Surfaced(check) => capability_spans(check),
-        Landed::Announced(w) => worker_spans(w.id, &w.title),
+        Landed::Announced(w) => worker_spans(w.id.0, &w.title),
     }
 }
 
@@ -176,10 +176,10 @@ fn capability_spans(check: &Check) -> Vec<Span> {
 /// A worker birth's heading, `errand #id started · title` — a mark of its
 /// own, never `spawn`'s `$ cmd → status` row, so a birth reads as what it is
 /// rather than as another exec.
-fn worker_spans(id: WorkerId, title: &str) -> Vec<Span> {
+fn worker_spans(id: u64, title: &str) -> Vec<Span> {
     vec![
         Span::new(Role::Muted, "errand "),
-        Span::new(Role::Path, format!("#{}", id.0)),
+        Span::new(Role::Path, format!("#{id}")),
         Span::new(Role::Muted, " started · "),
         Span::new(Role::Code, title),
     ]

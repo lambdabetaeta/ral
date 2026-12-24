@@ -1,15 +1,12 @@
 use super::{ErrorFact, ErrorRecord, Failure, Reason};
-use crate::data::FOValue;
-use crate::data::datum::{self, Datum};
-use crate::fact::DecodeFailure;
+use crate::data::datum::Datum;
 use crate::process::CancelCause;
-use crate::ty::{Ty, Typed, closed_variant};
-use crate::variant;
+use crate::ty::Typed;
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::num::NonZeroU8;
 
-/// `Ending` labels used by the codec and type checker.
+/// The labels an [`Ending`] crosses under, for what writes one by hand.
 pub mod tag {
     pub const OK: &str = "ok";
     pub const ERR: &str = "err";
@@ -22,7 +19,7 @@ pub mod tag {
 /// The status a panicked base reports: Rust's own.
 pub const PANIC_CODE: u8 = 101;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Typed)]
 pub enum Ending<V, F, S> {
     Ok(V),
     Err(F),
@@ -33,46 +30,12 @@ pub enum Ending<V, F, S> {
 }
 
 /// The ending visible to a `guard` release. A panic skips the release.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Typed)]
 pub enum ExitCase<F> {
-    Ok,
+    Ok(()),
     Err(F),
     Exited(u8),
     Stopped(CancelCause),
-}
-
-impl<F: Datum> Datum for ExitCase<F> {
-    fn encode(self) -> FOValue {
-        match self {
-            Self::Ok => datum::tag(tag::OK, None),
-            Self::Err(f) => datum::tag(tag::ERR, Some(f.encode())),
-            Self::Exited(n) => datum::tag(tag::EXITED, Some(n.encode())),
-            Self::Stopped(s) => datum::tag(tag::STOPPED, Some(s.encode())),
-        }
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let tags = [tag::OK, tag::ERR, tag::EXITED, tag::STOPPED];
-        let (label, payload) = datum::tagged(v, &tags)?;
-        match label {
-            tag::OK => datum::payload(label, payload).map(|()| Self::Ok),
-            tag::ERR => datum::payload(label, payload).map(Self::Err),
-            tag::EXITED => datum::payload(label, payload).map(Self::Exited),
-            tag::STOPPED => datum::payload(label, payload).map(Self::Stopped),
-            _ => Err(datum::unknown_tag(label, &tags)),
-        }
-    }
-}
-
-impl<F: Typed> Typed for ExitCase<F> {
-    fn ty() -> Ty {
-        closed_variant(&[
-            (tag::OK, Ty::unit()),
-            (tag::ERR, F::ty()),
-            (tag::EXITED, Ty::int()),
-            (tag::STOPPED, CancelCause::ty()),
-        ])
-    }
 }
 
 /// The process status of what can end in success. Enum matching allocates
@@ -172,26 +135,6 @@ impl<V, F, S> From<Result<V, F>> for Ending<V, F, S> {
     }
 }
 
-variant!(<V: Datum, F: Datum, S: Datum> Ending<V, F, S> {
-    Ok(V): tag::OK,
-    Err(F): tag::ERR,
-    Exited(u8): tag::EXITED,
-    Stopped(S): tag::STOPPED,
-    Panic(String): tag::PANIC,
-});
-
-impl<V: Typed, F: Typed, S: Typed> Typed for Ending<V, F, S> {
-    fn ty() -> Ty {
-        closed_variant(&[
-            (tag::OK, V::ty()),
-            (tag::ERR, F::ty()),
-            (tag::EXITED, Ty::int()),
-            (tag::STOPPED, S::ty()),
-            (tag::PANIC, Ty::string()),
-        ])
-    }
-}
-
 impl FailureCode for CancelCause {
     fn failure_code(&self) -> NonZeroU8 {
         match self {
@@ -276,8 +219,9 @@ impl Done {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::{DecodeCause, Expected, Found, ValueShape};
-    use crate::ty::TyNode;
+    use crate::data::datum;
+    use crate::fact::{DecodeCause, DecodeFailure, Expected, Found, ValueShape};
+    use crate::ty::{TyNode, closed_variant};
     use strum::VariantArray as _;
 
     fn dones() -> [Done; 5] {
@@ -330,7 +274,7 @@ mod tests {
     #[test]
     fn an_exit_case_reads_and_refuses_payloads_as_an_ending_does() {
         for case in [
-            ExitCase::Ok,
+            ExitCase::Ok(()),
             ExitCase::Err(7_i64),
             ExitCase::Exited(3),
             ExitCase::Stopped(CancelCause::TimedOut),

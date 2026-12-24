@@ -1,10 +1,10 @@
 //! Durable recording failure facts.
 
+use ral_core::data::datum::Datum;
 use ral_core::fact::IoCause;
-use ral_core::{label, variant};
-use strum::{IntoStaticStr, VariantArray};
+use strum::IntoStaticStr;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum RecordingFailure {
     Recording {
         record: String,
@@ -14,20 +14,14 @@ pub enum RecordingFailure {
     Refused(String),
     Ended,
 }
-variant!(RecordingFailure {
-    Recording { record: "record", stage: "stage", cause: "cause" }: "recording",
-    Refused(String): "refused",
-    Ended: "ended",
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum RecordingStage {
     Append,
     Sync,
     InterruptedCallEvidenceRead,
 }
-label!(RecordingStage);
 
 impl RecordingFailure {
     pub(crate) fn describe(&self) -> String {

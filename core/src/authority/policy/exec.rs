@@ -13,7 +13,6 @@ use crate::path::{
     self, Authority, Depth, Excluded, GrantSpelling, Located, MatchedBy, Reading, RealPath, Trace,
     Unjudged, command_name_key,
 };
-use crate::variant;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -151,7 +150,7 @@ pub(crate) enum Subject<'a> {
 }
 
 /// What an exec allowance admits.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Datum)]
 pub(crate) enum ExecAllow {
     /// Every program.
     Any,
@@ -167,12 +166,6 @@ pub(crate) enum ExecAllow {
     },
     Tool(String),
 }
-variant!(ExecAllow {
-    Any: "any",
-    Dir(GrantPath<Extent>): "dir",
-    File { written: "written", real: "real", found_as: "found-as" }: "file",
-    Tool(String): "tool",
-});
 
 impl ExecAllow {
     /// This allowance as the kernel holds it; `None` for a bundled tool.
@@ -205,17 +198,12 @@ impl ExecAllow {
 ///
 /// `Name` comes first: the derived order is the order a refusal cites, and a
 /// denied bare name is cited as written before the file it was found as.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Datum)]
 pub(crate) enum ExecDeny {
     Name(Veto),
     Dir(GrantPath<Excluded>),
     File(GrantPath<Excluded>),
 }
-variant!(ExecDeny {
-    Name(Veto): "name",
-    Dir(GrantPath<Excluded>): "dir",
-    File(GrantPath<Excluded>): "file",
-});
 
 /// A bare exclusion, a veto on the name everywhere: the name as written, and
 /// the [`command_name_key`] it judges by.  It crosses as the name alone, and
@@ -410,18 +398,8 @@ impl Denies<KernelAllow> for ExecDeny {
 }
 
 /// Exec authority, as a function from programs to evidence.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Datum)]
 pub struct ExecRules(pub(crate) Table<ExecAllow, ExecDeny>);
-
-impl Datum for ExecRules {
-    fn encode(self) -> FOValue {
-        self.0.encode()
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        Table::decode(v).map(Self)
-    }
-}
 
 impl Join for ExecRules {
     fn join(self, other: Self) -> Self {

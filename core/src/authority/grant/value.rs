@@ -8,7 +8,6 @@ use crate::data::datum::{
 };
 use crate::data::print::{PrintParams, pretty_print};
 use crate::fact::DecodeFailure;
-use crate::record;
 use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::fmt::Debug;
@@ -69,23 +68,21 @@ impl Stage for Resolved {
 }
 
 /// What a grant says of each axis, `None` where it has no opinion.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct Grant<S: Stage = Written> {
+    #[datum(optional)]
     pub exec: Option<S::Exec>,
+    #[datum(optional)]
     pub fs: Option<S::Fs>,
+    #[datum(optional)]
     pub net: Option<Net>,
+    #[datum(optional)]
     pub gpu: Option<Gpu>,
+    #[datum(optional)]
     pub editor: Option<BTreeSet<EditorVerb>>,
+    #[datum(optional)]
     pub shell: Option<BTreeSet<ShellVerb>>,
 }
-record!(<S: Stage> Grant<S> {
-    exec?: "exec",
-    fs?: "fs",
-    net?: "net",
-    gpu?: "gpu",
-    editor?: "editor",
-    shell?: "shell",
-});
 
 impl<S: Stage> Default for Grant<S> {
     fn default() -> Self {
@@ -151,16 +148,11 @@ impl<S: Stage> Grant<S> {
 
 /// Resolving `grant` and extending it by the resolved `extension`, if present,
 /// recovers the layer on the same host.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct ExtendedGrant {
     pub grant: Grant,
     pub extension: Option<Grant>,
 }
-
-record!(ExtendedGrant {
-    grant: "grant",
-    extension: "extension",
-});
 
 impl std::fmt::Display for ExtendedGrant {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

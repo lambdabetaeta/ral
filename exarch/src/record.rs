@@ -69,6 +69,7 @@ use crate::card::{Card, Change};
 use crate::provider::{ProviderError, Thinker, Tuning, Usage, Via};
 use genai::chat::ChatMessage;
 use ral_core::data::FOValue;
+use ral_core::data::datum::Datum;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::ops::Range;
@@ -122,7 +123,7 @@ impl From<u64> for JobId {
 }
 
 /// Whether a child starts blank or inherits its parent's conversation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Datum)]
 #[serde(rename_all = "snake_case")]
 pub enum Memory {
     Amnemon,

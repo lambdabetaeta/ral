@@ -1,28 +1,23 @@
 //! Portable state failure facts.
 
 use super::shared::{Count, ValueShape};
-use crate::{label, variant};
+use crate::data::datum::Datum;
 use std::fmt;
-use strum::{IntoStaticStr, VariantArray};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum AmbientSetting {
     Home,
     User,
 }
-label!(AmbientSetting);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum DepthKind {
     EvalStack,
     NativeReentry,
 }
-label!(DepthKind);
 
 /// Fully-qualified name of a registered hook.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Datum)]
 pub enum HookName {
     Session(String),
     /// `at` is the hook's place among all the plugins' hooks; the names are for
@@ -33,22 +28,14 @@ pub enum HookName {
         at: u64,
     },
 }
-variant!(HookName {
-    Session(String): "session",
-    Plugin { plugin: "plugin", hook: "hook", at: "at" }: "plugin",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum HookSignature {
     Block,
     Hook(String),
 }
-variant!(HookSignature {
-    Block: "block",
-    Hook(String): "hook",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum HookRegistrationFailure {
     NotFunction {
         name: HookName,
@@ -63,19 +50,8 @@ pub enum HookRegistrationFailure {
     AlreadyRegistered(HookName),
     NoSession,
 }
-variant!(HookRegistrationFailure {
-    NotFunction { name: "name", actual: "actual" }: "not-function",
-    Arity {
-        name: "name",
-        expected: "expected",
-        actual: "actual",
-        signature: "signature",
-    }: "arity",
-    AlreadyRegistered(HookName): "already-registered",
-    NoSession: "no-session",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum StateFailure {
     WorkerClaimed(String),
     EmptyWait(String),
@@ -93,23 +69,6 @@ pub enum StateFailure {
     NoEnquiryHandler,
     NoChildEngines,
 }
-variant!(StateFailure {
-    WorkerClaimed(String): "worker-claimed",
-    EmptyWait(String): "empty-wait",
-    WorkerCap(Count): "worker-cap",
-    GatherClosed: "gather-closed",
-    MissingAmbient(AmbientSetting): "missing-ambient",
-    Depth { kind: "kind", limit: "limit" }: "depth",
-    CaptureLimit(Count): "capture-limit",
-    NoByteInput(String): "no-byte-input",
-    TerminalEof: "terminal-eof",
-    TerminalDenied: "terminal-denied",
-    MissingHook(HookName): "missing-hook",
-    HookRegistration(HookRegistrationFailure): "hook-registration",
-    HandlerConflict(String): "handler-conflict",
-    NoEnquiryHandler: "no-enquiry-handler",
-    NoChildEngines: "no-child-engines",
-});
 
 impl HookName {
     pub fn session(name: impl Into<String>) -> Self {

@@ -131,10 +131,6 @@ impl Retained {
 /// The byte streams captured under [`RunIo::Capture`](super::RunIo::Capture), carried onto
 /// the protocol [`Report`](crate::protocol::Report) with their totals.
 pub type Captured = Streams<Retained>;
-crate::record!(Captured {
-    stdout: "stdout",
-    stderr: "stderr",
-});
 
 /// Shared between writers and their eventual reader: writers run on pump and
 /// worker threads, the reader on the eval thread after they join.

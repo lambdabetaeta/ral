@@ -231,7 +231,7 @@ mod tests {
             .read_exact(&mut phase)
             .expect("the descendant is live");
         observer.expect(b'B').expect("the drain is blocked");
-        let refusal = LaunchFailure::Warrant(WarrantFailure::Magic);
+        let refusal = LaunchFailure::Warrant(WarrantFailure::MissingSeals);
         if cancelled {
             // The report stays open, so only the cancellation ends the wait on it.
             home.cancel(CancelCause::Aborted);

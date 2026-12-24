@@ -22,8 +22,8 @@ pub use site::{
 };
 pub(crate) use site::{Fixed, MAX_UNIFY_DEPTH, RawGraph, RawSite, Side, UnitId, on_graph_stack};
 pub use typed::{
-    Typed, closed_record, closed_variant, field_ty, open_record, open_variant, optional_ty,
-    record_row, variant_row,
+    Typed, closed_record, closed_variant, open_record, open_variant, optional_ty, record_row,
+    variant_row,
 };
 
 /// The sigil that marks a tag: bare on the label itself, written where a

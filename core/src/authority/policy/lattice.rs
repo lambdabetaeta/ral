@@ -10,7 +10,6 @@ use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::fact::DecodeFailure;
 use crate::path::{Excluded, GrantSpelling, RealPath, Subject, Trace};
-use crate::{label, record, variant};
 use std::collections::BTreeSet;
 use std::ops::Range;
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -112,7 +111,17 @@ fn extend<T: Axis>(base: Option<T>, extension: Option<T>) -> Option<T> {
 
 /// The `_ed-*` builtins a layer lets through.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, VariantArray, EnumString, IntoStaticStr,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    EnumString,
+    Datum,
+    IntoStaticStr,
+    VariantArray,
 )]
 #[strum(serialize_all = "kebab-case")]
 pub enum EditorVerb {
@@ -124,7 +133,17 @@ pub enum EditorVerb {
 /// The shell verbs a layer lets through: `cd`, and birthing a process this
 /// session stops owning.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, VariantArray, EnumString, IntoStaticStr,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    EnumString,
+    Datum,
+    IntoStaticStr,
+    VariantArray,
 )]
 #[strum(serialize_all = "kebab-case")]
 pub enum ShellVerb {
@@ -133,23 +152,21 @@ pub enum ShellVerb {
 }
 
 /// Networking a layer withholds; the veto is sticky.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray, EnumString, IntoStaticStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, Datum, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
 pub enum Net {
     Offline,
 }
-label!(Net);
 
 /// The GPU a layer withholds; the veto is sticky.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, VariantArray, EnumString, IntoStaticStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, EnumString, Datum, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
 pub enum Gpu {
     Withheld,
 }
-label!(Gpu);
 
 /// A builtin verb subject to the stack's restrictions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum Flag {
     Editor(EditorVerb),
     Shell(ShellVerb),
@@ -176,7 +193,7 @@ impl Flag {
 /// Where an allowance holds: everywhere (the root spelling `/`, on every
 /// host, or a spelling whose walk reached the root on a host whose root is
 /// `/`), or under a position.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Datum)]
 pub enum Extent {
     Everywhere,
     Under {
@@ -185,10 +202,6 @@ pub enum Extent {
         passed: Vec<RealPath>,
     },
 }
-variant!(Extent {
-    Everywhere: "everywhere",
-    Under { position: "position", passed: "passed" }: "under",
-});
 
 impl Extent {
     /// Whether this extent contains `subject`: everywhere contains every
@@ -223,15 +236,11 @@ impl Extent {
 /// A grant spelling in force: as written, and what the walk made of it.  `R`
 /// is [`Extent`] for an allowance and [`Excluded`]
 /// for an exclusion.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Datum)]
 pub struct GrantPath<R> {
     pub written: GrantSpelling,
     pub real: R,
 }
-record!(<R: Datum> GrantPath<R> {
-    written: "written",
-    real: "real",
-});
 
 impl std::fmt::Display for GrantPath<Excluded> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

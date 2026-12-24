@@ -1,21 +1,15 @@
 //! Portable invariant failure facts.
 
 use super::shared::ValueShape;
-use crate::variant;
+use crate::data::datum::Datum;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum InvariantFailure {
     AppliedUnforcedValue(ValueShape),
     UnappliedFunction,
     CaptureNotBytes(ValueShape),
     BoundaryWithoutSite(String),
 }
-variant!(InvariantFailure {
-    AppliedUnforcedValue(ValueShape): "applied-unforced-value",
-    UnappliedFunction: "unapplied-function",
-    CaptureNotBytes(ValueShape): "capture-not-bytes",
-    BoundaryWithoutSite(String): "boundary-without-site",
-});
 
 impl InvariantFailure {
     pub(super) fn describe(&self) -> String {

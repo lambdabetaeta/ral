@@ -2,24 +2,19 @@
 
 use super::decode::DecodeFailure;
 use super::shared::{Count, EntryNameFailure, JsonSyntaxFailure};
+use crate::data::datum::Datum;
 use crate::path::XdgKind;
 use crate::sync::Torn;
-use crate::{label, record, variant};
-use strum::{IntoStaticStr, VariantArray};
+use strum::IntoStaticStr;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct IoFailure {
     pub operation: IoOperation,
     pub subject: IoSubject,
     pub cause: IoCause,
 }
-record!(IoFailure {
-    operation: "operation",
-    subject: "subject",
-    cause: "cause"
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum IoOperation {
     Open,
@@ -37,9 +32,8 @@ pub enum IoOperation {
     Chdir,
     StartThread,
 }
-label!(IoOperation);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum IoSubject {
     Path(String),
     Stream(StandardStream),
@@ -50,39 +44,23 @@ pub enum IoSubject {
     HostFile(String),
     Unspecified,
 }
-variant!(IoSubject {
-    Path(String): "path",
-    Stream(StandardStream): "stream",
-    Terminal: "terminal",
-    Pipe: "pipe",
-    PipelineAnchor: "pipeline-anchor",
-    Thread(String): "thread",
-    HostFile(String): "host-file",
-    Unspecified: "unspecified",
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum StandardStream {
     Stdin,
     Stdout,
     Stderr,
 }
-label!(StandardStream);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct OsFailure {
     pub kind: IoKind,
     pub raw: Option<i32>,
     pub detail: Option<String>,
 }
-record!(OsFailure {
-    kind: "kind",
-    raw: "raw",
-    detail: "detail"
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum IoKind {
     NotFound,
@@ -127,9 +105,8 @@ pub enum IoKind {
     /// Not publicly matchable on the selected stable toolchain, or a future kind.
     Unclassified,
 }
-label!(IoKind);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum OwnAct {
     Open,
@@ -141,50 +118,42 @@ pub enum OwnAct {
     Remove,
     List,
 }
-label!(OwnAct);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum KernelReply {
     MacosAttributes,
     WindowsInformation,
 }
-label!(KernelReply);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum WindowsPathOperation {
     StoredName,
     Rename,
     Remove,
 }
-label!(WindowsPathOperation);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[allow(
     clippy::enum_variant_names,
     reason = "names match Win32 FILE_INFORMATION_CLASS identifiers and their wire labels"
 )]
+#[strum(serialize_all = "kebab-case")]
 pub enum WindowsInformationClass {
     FileNormalizedNameInfo,
     FileRenameInformationEx,
     FileDispositionInformationEx,
 }
-label!(WindowsInformationClass);
 
 /// Context is outermost first; rendering folds it right-to-left around the leaf.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct IoCause {
     pub context: Vec<IoContext>,
     pub leaf: Box<IoLeaf>,
 }
-record!(IoCause {
-    context: "context",
-    leaf: "leaf"
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum IoContext {
     Path(PathIoContext),
     Owned {
@@ -193,26 +162,16 @@ pub enum IoContext {
         to: Option<String>,
     },
 }
-variant!(IoContext {
-    Path(PathIoContext): "path",
-    Owned { act: "act", at: "at", to: "to" }: "owned",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum PathIoContext {
     StoredNameRead(String),
     UnsafeScopedInheritance,
     Dangling(String),
     Unsynced(String),
 }
-variant!(PathIoContext {
-    StoredNameRead(String): "stored-name-read",
-    UnsafeScopedInheritance: "unsafe-scoped-inheritance",
-    Dangling(String): "dangling",
-    Unsynced(String): "unsynced",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum IoLeaf {
     Os(OsFailure),
     Path(PathIoLeaf),
@@ -220,16 +179,10 @@ pub enum IoLeaf {
     WriteAbortedUnknownPrefix(OsFailure),
     Torn,
 }
-variant!(IoLeaf {
-    Os(OsFailure): "os",
-    Path(PathIoLeaf): "path",
-    Owned(OwnLeaf): "owned",
-    WriteAbortedUnknownPrefix(OsFailure): "write-aborted-unknown-prefix",
-    Torn: "torn",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum OwnLeaf {
+    #[datum("no-base")]
     NoXdgBaseDir(XdgKind),
     NoCwd(String),
     Linked(String),
@@ -247,26 +200,14 @@ pub enum OwnLeaf {
         cause: OwnJsonCause,
     },
 }
-variant!(OwnLeaf {
-    NoXdgBaseDir(XdgKind): "no-base",
-    NoCwd(String): "no-cwd",
-    Linked(String): "linked",
-    Dangling { at: "at", to: "to" }: "dangling",
-    Outside { at: "at", root: "root" }: "outside",
-    Json { act: "act", at: "at", cause: "cause" }: "json",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum OwnJsonCause {
     Syntax(JsonSyntaxFailure),
     Decode(DecodeFailure),
 }
-variant!(OwnJsonCause {
-    Syntax(JsonSyntaxFailure): "syntax",
-    Decode(DecodeFailure): "decode",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum PathIoLeaf {
     DirectoryNotWritable,
     NotHeld,
@@ -321,48 +262,6 @@ pub enum PathIoLeaf {
     },
     Loop(Option<String>),
 }
-variant!(PathIoLeaf {
-    DirectoryNotWritable: "directory-not-writable",
-    NotHeld: "not-held",
-    LinkHasNoData: "link-has-no-data",
-    RootHasNoEntry: "root-has-no-entry",
-    UpdateNeedsHeldFile: "update-needs-held-file",
-    SpecialFileNotReplaceable: "special-file-not-replaceable",
-    NotDirectory(String): "not-directory",
-    NotLink(String): "not-link",
-    RelativeWalk: "relative-walk",
-    MalformedRoot: "malformed-root",
-    MoreThanRoot(String): "more-than-root",
-    ParentInPosition(String): "parent-in-position",
-    NonCanonicalPosition(String): "non-canonical-position",
-    EmptyLinkTarget: "empty-link-target",
-    VettingRefused: "vetting-refused",
-    AbsoluteRequired(String): "absolute-required",
-    EntryName { name: "name", cause: "cause" }: "entry-name",
-    NoFileEntry: "no-file-entry",
-    DirectoryChanged: "directory-changed",
-    EntryMoved(String): "entry-moved",
-    StoredNameUnheld { requested: "requested", answered: "answered" }: "stored-name-unheld",
-    StoredNameAmbiguous { name: "name", spellings: "spellings" }: "stored-name-ambiguous",
-    Untraversable(String): "untraversable",
-    PrivateAncestorOwnerOrMode: "private-ancestor-owner-or-mode",
-    PrivateDirectoryOwnerOrMode: "private-directory-owner-or-mode",
-    ExtendedAcl: "extended-acl",
-    NoProtectedBoundary(Count): "no-protected-boundary",
-    ScopedDirectoryReparse: "scoped-directory-reparse",
-    OwnerOnlyDaclMismatch: "owner-only-dacl-mismatch",
-    UnsafeAncestorDacl: "unsafe-ancestor-dacl",
-    KernelReplyShort(KernelReply): "kernel-reply-short",
-    VolumeAttributesUnsupported { required: "required", returned: "returned" }: "volume-attributes-unsupported",
-    MissingPathTerminator: "missing-path-terminator",
-    UnsupportedReparseTag(u32): "unsupported-reparse-tag",
-    RequiredInformationClass {
-        operation: "operation",
-        class: "class",
-        cause: "cause",
-    }: "required-information-class",
-    Loop(Option<String>): "loop",
-});
 
 impl IoFailure {
     /// A `~` or `xdg:` met as a name, and not found, was likely quoted.
@@ -633,8 +532,6 @@ impl PathIoLeaf {
         }
     }
 }
-
-label!(XdgKind);
 
 impl IoCause {
     pub fn new(leaf: IoLeaf) -> Self {

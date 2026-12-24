@@ -12,15 +12,14 @@ use crate::path::lex::{is_absolute, is_unparsed_head};
 use crate::path::site::Silent;
 use crate::path::{PathRules, shown};
 use crate::site::site;
-use crate::variant;
 
 /// An OS string as its platform spells it: lossless, and refused on the
 /// other platform.
+#[derive(Datum)]
 enum Spelling {
     Unix(Bytes),
     Windows(Vec<u16>),
 }
-variant!(Spelling { Unix(Bytes): "unix", Windows(Vec<u16>): "windows" });
 
 impl Datum for OsString {
     fn encode(self) -> FOValue {
@@ -308,7 +307,7 @@ pub(super) fn rooted_lexical(path: &Path) -> Result<(), LexicalPathFailure> {
     Ok(())
 }
 
-pub(super) fn lexical_error(raw: &OsStr, cause: &LexicalPathFailure) -> io::Error {
+fn lexical_error(raw: &OsStr, cause: &LexicalPathFailure) -> io::Error {
     let shown = crate::text::quote_native(raw);
     let leaf = match cause {
         LexicalPathFailure::Relative => PathIoLeaf::RelativeWalk,

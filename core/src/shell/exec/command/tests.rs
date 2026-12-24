@@ -950,7 +950,7 @@ mod process {
                     missing_interpreter(&crate::path::shown(&script)),
                 ),
                 (run(Origin::Path, gone), not_found()),
-                (run(Origin::Path, Image::Tool("ls")), not_found()),
+                (run(Origin::Path, Image::Tool("ls".into())), not_found()),
             ] {
                 let absent = Error::from_raw_os_error(libc::ENOENT);
                 assert_eq!(program.exec_error(&absent, || None).reason, expected);

@@ -4,20 +4,14 @@ use super::bindings::Pruned;
 use crate::data::FOValue;
 use crate::data::datum::{Datum, tag, untag};
 use crate::shell::concurrency::ReapNotice;
-use crate::variant;
 
 /// A `` `notice `` event's body: `` `reap [id, title, cause] `` or
 /// `` `prune [[name, idle-calls, kind], ...] ``, one prune per boundary.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Datum)]
 pub enum Notice {
     Reap(ReapNotice),
     Prune(Vec<Pruned>),
 }
-
-variant!(Notice {
-    Reap(ReapNotice): "reap",
-    Prune(Vec<Pruned>): "prune",
-});
 
 impl Notice {
     /// The tag a notice carries on the surface channel.

@@ -2,6 +2,7 @@
 //! Each kept command joins a fresh `exec-<k>` leaf. On exit, release an empty
 //! leaf or retain a populated leaf for session teardown.
 
+use crate::data::datum::Datum;
 use crate::fact::{DomainFailure, StandardStream};
 
 #[cfg(target_os = "linux")]
@@ -12,7 +13,7 @@ pub(crate) use linux::{Admission, Domain, Session, enclosing};
 pub(in crate::process) use linux::{cgroup_dir, cgroup_name, write_control};
 
 /// Probe data for a retained command cgroup.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct RetainedCgroupRow {
     pub command: String,
     /// `pids.current` at the probe: threads count.
@@ -20,12 +21,6 @@ pub struct RetainedCgroupRow {
     /// A kill that left it populated within the grace.
     pub unkilled: bool,
 }
-
-crate::record!(RetainedCgroupRow {
-    command: "command",
-    tasks: "tasks",
-    unkilled: "unkilled",
-});
 
 /// What a session's next ready boundary reports.
 #[cfg_attr(

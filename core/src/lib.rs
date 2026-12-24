@@ -8,6 +8,9 @@
     )
 )]
 
+// A derived instance names this crate as its users do.
+extern crate self as ral_core;
+
 pub mod authority;
 pub mod builtin;
 pub mod carrier;

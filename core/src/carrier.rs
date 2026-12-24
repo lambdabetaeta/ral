@@ -16,7 +16,6 @@ use crate::protocol::probe::{CompletionNames, Grants, PathEntry};
 use crate::protocol::{Control, DispatchId, Frame, RecordedGrants, Report, Run, WireError};
 use crate::shell::runtime::{DeferredSink, no_enquiry_handler};
 use crate::sync::LockExt as _;
-use crate::variant;
 
 mod identity;
 #[cfg(test)]
@@ -37,7 +36,7 @@ pub use wire::run_engine;
 // ── Disconnect ─────────────────────────────────────────────────────────
 
 /// Why a connection ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum Disconnect {
     /// The engine's `Attach` refusal, such as a version mismatch, unknown
     /// definition, or unreadable parent.
@@ -45,11 +44,6 @@ pub enum Disconnect {
     /// The connection closed, fell silent, or broke the protocol.
     Lost(ConnectionFailure),
 }
-
-variant!(Disconnect {
-    Refused(WireError): "refused",
-    Lost(ConnectionFailure): "lost",
-});
 
 impl Disconnect {
     /// The connection's portable evidence.

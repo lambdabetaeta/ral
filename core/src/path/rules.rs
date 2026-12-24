@@ -1,7 +1,9 @@
 //! Platform-specific lexical path rules.
 
+use crate::data::datum::Datum;
+
 /// Platform rules for lexical path operations, independent of the host.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Datum)]
 pub enum PathRules {
     Posix,
     Windows,

@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
-generated_at_date: 2026-12-20
+generated_at_commit: 8d327894834baa330b8d36ecba0b6b7137a32090
+generated_at_date: 2026-12-24
 covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 ---
 
@@ -21,7 +21,7 @@ covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 
 ## Warrant and trampoline
 
-- `warrant.rs` — `Warrant` (the confinement to enter and the `Image` to run), `Confined`, and the per-platform `Confinement` it carries; canonical NUL-terminated encoding.
+- `warrant.rs` — `Warrant` (the confinement to enter and the `Image` to run), `Confined`, and the per-platform `Confinement` it carries; it crosses as its `Datum`.
 - `warrant/handoff.rs` — `FdPlan`, `FdSlot`, `Slots`, `parcel`: fixed descriptor slots, inherited files and descriptor sweep.
 - `warrant/trampoline.rs` — `serve_warrant` and `SetupStatus::{Ready, Failed, Silent}`: `ral --warrant <w> <r>`; enters the confinement, runs the image and reports its ending ([[decisions/261107_the-trampoline-is-a-supervisor|the-trampoline-is-a-supervisor]], [[invariants/a-supervisor-never-execs|a-supervisor-never-execs]], [[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]]). Flow: [[internals/confined-launch|confined-launch]].
 

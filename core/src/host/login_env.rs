@@ -1,6 +1,7 @@
 //! The POSIX login helper's environment report, written and read here.
 
 use super::site::Silent;
+use crate::data::json::{from_datum_slice, to_datum_vec};
 use crate::site::site;
 use nix::sys::signal::{self, SigAction, SigHandler, Signal};
 use std::ffi::{OsStr, OsString};
@@ -8,16 +9,18 @@ use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::mem::ManuallyDrop;
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::Command;
 
 const REPORT_FD: RawFd = 3;
 
+type Vars = Vec<(OsString, OsString)>;
+
 pub(crate) fn serve_report() -> u8 {
     // SAFETY: REPORT_FD is borrowed; ManuallyDrop keeps it open.
     let mut report = ManuallyDrop::new(unsafe { File::from_raw_fd(REPORT_FD) });
-    match report.write_all(&encode(super::vars_os())) {
+    match report.write_all(&to_datum_vec(super::vars_os().collect::<Vars>())) {
         Ok(()) => 0,
         Err(e) => {
             crate::errln!("ral: cannot write the login environment report: {e}");
@@ -26,43 +29,11 @@ pub(crate) fn serve_report() -> u8 {
     }
 }
 
-fn encode(env: impl IntoIterator<Item = (impl AsRef<OsStr>, impl AsRef<OsStr>)>) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    for (key, value) in env {
-        bytes.extend_from_slice(key.as_ref().as_bytes());
-        bytes.push(b'=');
-        bytes.extend_from_slice(value.as_ref().as_bytes());
-        bytes.push(0);
-    }
-    bytes.push(0);
-    bytes
-}
-
-fn decode(bytes: &[u8]) -> Option<Vec<(OsString, OsString)>> {
-    let records = bytes.strip_suffix(b"\0")?.split(|&b| b == 0);
-    let mut env = Vec::new();
-    let mut records = records.peekable();
-    while let Some(record) = records.next() {
-        if record.is_empty() {
-            return records.peek().is_none().then_some(env);
-        }
-        let equals = record.iter().position(|&b| b == b'=')?;
-        if equals == 0 {
-            return None;
-        }
-        env.push((
-            OsString::from_vec(record[..equals].to_vec()),
-            OsString::from_vec(record[equals + 1..].to_vec()),
-        ));
-    }
-    None
-}
-
 /// Collect the environment reported after `/bin/sh -l` reads the profiles.
 ///
 /// # Errors
 /// The helper failed, or did not leave a complete environment report.
-pub fn collect() -> Result<Vec<(OsString, OsString)>, String> {
+pub fn collect() -> Result<Vars, String> {
     let mut report =
         tempfile::tempfile().map_err(|e| format!("cannot create the environment report: {e}"))?;
     // Canonical, so a `ral-sh` link cannot intercept the reporter.
@@ -118,7 +89,15 @@ pub fn collect() -> Result<Vec<(OsString, OsString)>, String> {
     if bytes.is_empty() {
         return Err("/bin/sh finished without reporting an environment; does ~/.profile exec another program? Start it from the rc's startup: block instead".into());
     }
-    decode(&bytes).ok_or_else(|| "the environment report was malformed".into())
+    from_datum_slice(&bytes)
+        .ok()
+        .filter(|vars: &Vars| vars.iter().all(|(name, _)| settable(name)))
+        .ok_or_else(|| "the environment report was malformed".into())
+}
+
+/// Whether `set_var` takes `name`: a stray `=x=y` in an environment has none.
+fn settable(name: &OsStr) -> bool {
+    !name.is_empty() && !name.as_bytes().contains(&b'=')
 }
 
 struct Ignored(Signal, SigAction);
@@ -148,31 +127,21 @@ impl Drop for Ignored {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::ffi::OsStringExt;
 
     #[test]
-    fn report_preserves_values_as_os_bytes() {
-        let env = vec![
+    fn a_report_keeps_os_bytes_and_is_refused_unless_whole() {
+        let env: Vars = vec![
             ("A".into(), OsString::from_vec(b"a=b\n\xff".to_vec())),
             ("B".into(), OsString::new()),
         ];
-        let bytes = encode(env.iter().map(|(k, v)| (k, v)));
-        assert_eq!(bytes, b"A=a=b\n\xff\0B=\0\0");
-        assert_eq!(decode(&bytes), Some(env));
-        assert_eq!(decode(b"\0"), Some(vec![]));
-    }
-
-    #[test]
-    fn report_requires_exactly_one_final_empty_record_and_nonempty_keys() {
-        for bytes in [
-            &b"A=a\0"[..],
-            b"A=a",
-            b"A=a\0\0trailing",
-            b"A=a\0\0\0",
-            b"A\0\0",
-            b"=a\0\0",
-            b"",
-        ] {
-            assert_eq!(decode(bytes), None, "{bytes:?}");
+        let bytes = to_datum_vec(env.clone());
+        assert_eq!(from_datum_slice(&bytes), Ok(env));
+        for end in 0..bytes.len() {
+            assert!(from_datum_slice::<Vars>(&bytes[..end]).is_err());
+        }
+        for (name, ok) in [("A", true), ("", false), ("=x", false)] {
+            assert_eq!(settable(name.as_ref()), ok, "{name:?}");
         }
     }
 }

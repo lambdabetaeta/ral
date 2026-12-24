@@ -3,19 +3,16 @@
 use super::decode::{DecodeCause, DecodeFailure};
 use crate::data::datum::{Datum, exact_keys, field, record_map};
 use crate::data::{FOValue, Finite};
-use crate::path::PathRules;
 use crate::ty::Head;
-use crate::{label, record, variant};
 use std::fmt;
-use strum::{IntoStaticStr, VariantArray};
+use strum::IntoStaticStr;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum PinnedBinary {
     Ral,
     Bwrap,
 }
-label!(PinnedBinary);
 
 impl PinnedBinary {
     pub(super) fn describe(self) -> &'static str {
@@ -74,13 +71,12 @@ impl fmt::Display for Count {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum CountRule {
     Exactly(Count),
     AtLeast(Count),
     AtMost(Count),
 }
-variant!(CountRule { Exactly(Count): "exactly", AtLeast(Count): "at-least", AtMost(Count): "at-most" });
 
 impl CountRule {
     #[must_use]
@@ -103,16 +99,15 @@ impl fmt::Display for CountRule {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum Projection {
     Field(String),
     Index(Count),
     Payload(String),
 }
-variant!(Projection { Field(String): "field", Index(Count): "index", Payload(String): "payload" });
 
 /// A cause and its data path, outermost projection first.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct Located<C> {
     pub path: Vec<Projection>,
     pub cause: C,
@@ -150,8 +145,6 @@ impl<C> Located<C> {
     }
 }
 
-record!(<C: Datum> Located<C> { path: "path", cause: "cause" });
-
 pub(super) fn write_path(path: &[Projection], f: &mut impl fmt::Write) -> fmt::Result {
     for projection in path {
         match projection {
@@ -172,29 +165,24 @@ impl<C: fmt::Display> fmt::Display for Located<C> {
 
 impl<C: fmt::Debug + fmt::Display> std::error::Error for Located<C> {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum Number {
     Int(i64),
     Float(Finite),
 }
-variant!(Number { Int(i64): "int", Float(Finite): "float" });
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum IntOrFloat {
     Int,
     Float,
 }
-label!(IntOrFloat);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum NumberFault {
     Syntax,
     OutOfRange,
     NonFinite,
 }
-label!(NumberFault);
 
 impl NumberFault {
     #[must_use]
@@ -207,8 +195,7 @@ impl NumberFault {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum ValueShape {
     Unit,
     Bool,
@@ -222,7 +209,6 @@ pub enum ValueShape {
     Block,
     Handle,
 }
-label!(ValueShape);
 
 impl ValueShape {
     #[must_use]
@@ -301,7 +287,7 @@ impl Datum for TextPreview {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum Found {
     Unit,
     Bool(bool),
@@ -315,11 +301,6 @@ pub enum Found {
     Block,
     Handle,
 }
-variant!(Found {
-    Unit: "unit", Bool(bool): "bool", Int(i64): "int", Float(Finite): "float",
-    Text(TextPreview): "text", Bytes: "bytes", List: "list", Map: "map",
-    Variant(String): "variant", Block: "block", Handle: "handle",
-});
 
 impl Found {
     #[must_use]
@@ -367,7 +348,7 @@ fn alternatives(items: &[&str]) -> String {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum Expected {
     Shape(ValueShape),
     AnyOf(Vec<ValueShape>),
@@ -381,12 +362,6 @@ pub enum Expected {
     /// A block where a bare builtin was given.
     BlockNotBuiltin(String),
 }
-variant!(Expected {
-    Shape(ValueShape): "shape", AnyOf(Vec<ValueShape>): "any-of", Record(Vec<String>): "record",
-    Tags(Vec<String>): "tags", StringLiterals(Vec<String>): "string-literals",
-    Kind { heads: "heads", deep: "deep" }: "kind",
-    BlockNotBuiltin(String): "block-not-builtin",
-});
 
 impl Expected {
     #[must_use]
@@ -439,15 +414,13 @@ impl Expected {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum EntryNameFailure {
     Empty,
     Dots,
     Separator,
     Stream,
 }
-label!(EntryNameFailure);
 
 impl EntryNameFailure {
     #[must_use]
@@ -461,20 +434,11 @@ impl EntryNameFailure {
     }
 }
 
-variant!(PathRules {
-    Posix: "posix",
-    Windows: "windows"
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct Utf8Failure {
     pub valid_up_to: Count,
     pub error_len: Option<Count>,
 }
-record!(Utf8Failure {
-    valid_up_to: "valid-up-to",
-    error_len: "error-len"
-});
 
 impl Utf8Failure {
     #[must_use]
@@ -490,27 +454,19 @@ impl Utf8Failure {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct RegexFailure {
     pub pattern: String,
     pub cause: RegexCause,
 }
-record!(RegexFailure {
-    pattern: "pattern",
-    cause: "cause"
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum RegexCause {
     Syntax(String),
     CompiledTooBig(Count),
     GrepCompiler(String),
     Unclassified(String),
 }
-variant!(RegexCause {
-    Syntax(String): "syntax", CompiledTooBig(Count): "compiled-too-big",
-    GrepCompiler(String): "grep-compiler", Unclassified(String): "unclassified",
-});
 
 impl RegexCause {
     #[must_use]
@@ -535,27 +491,19 @@ impl RegexFailure {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum JsonCategory {
     Syntax,
     Eof,
 }
-label!(JsonCategory);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct JsonSyntaxFailure {
     pub class: JsonCategory,
     pub line: Count,
     pub column: Count,
     pub detail: String,
 }
-record!(JsonSyntaxFailure {
-    class: "class",
-    line: "line",
-    column: "column",
-    detail: "detail"
-});
 
 impl JsonSyntaxFailure {
     pub(crate) fn parser_detail(error: &serde_json::Error) -> String {

@@ -1,13 +1,15 @@
 //! I/O redirects: the surface forms, and a list of them checked to bind each
 //! stream at most once.
 
+use crate::data::datum::Datum;
+use crate::ty::Typed;
 use serde::{Deserialize, Serialize};
-use strum::{IntoStaticStr, VariantArray};
+use strum::IntoStaticStr;
 
 /// How a write redirect opens its file: `>` replaces it atomically, `>>`
 /// appends, `>~` truncates and streams.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, IntoStaticStr, VariantArray,
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Datum, Typed, IntoStaticStr,
 )]
 #[strum(serialize_all = "kebab-case")]
 pub enum WriteMode {
@@ -15,8 +17,6 @@ pub enum WriteMode {
     Append,
     Stream,
 }
-
-crate::label!(typed WriteMode);
 
 /// What `<` or `<<` feeds standard input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

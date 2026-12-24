@@ -13,13 +13,13 @@ use std::path::{Component, Path};
 use icu_casemap::CaseMapper;
 use icu_locale_core::LanguageIdentifier;
 use icu_normalizer::DecomposingNormalizerBorrowed;
-use strum::{IntoStaticStr, VariantArray};
 
 use super::PathRules;
 use super::canon::twins;
 use super::handle::{EntryName, Excluded, ExclusionEvidence, Listed, RealPath, Step, Trace};
 use super::lex::{WINDOWS_EXEC_EXTENSIONS, windows_components};
 use super::site::Silent;
+use crate::data::datum::Datum;
 use crate::site::site;
 
 /// Which spellings of a name count as one name.  A positive reading is under
@@ -34,8 +34,7 @@ pub(super) enum Identity {
 }
 
 /// How an exclusion matched, in citation order: the least is cited.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Datum)]
 pub enum MatchedBy {
     Name,
     FoldedName,
@@ -622,7 +621,7 @@ mod tests {
         let p = |parts: &[&str]| {
             let base = if cfg!(windows) { r"C:\w" } else { "/w" };
             let sep = std::path::MAIN_SEPARATOR_STR;
-            RealPath::unwalked_for_test(&format!("{base}{sep}{}", parts.join(sep)))
+            RealPath::unwalked_for_test(format!("{base}{sep}{}", parts.join(sep)))
         };
         assert!(p(&["caf\u{e9}"]).same_folded(&p(&["cafe\u{301}"])));
         let out = p(&["Out"]);

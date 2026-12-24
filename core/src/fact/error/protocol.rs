@@ -3,30 +3,25 @@
 use super::decode::{DecodeFailure, JsonInputFailure};
 use super::io::IoCause;
 use super::shared::Count;
-use crate::{label, record, variant};
+use crate::data::datum::Datum;
 use std::time::Duration;
-use strum::{IntoStaticStr, VariantArray};
+use strum::IntoStaticStr;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum FramePart {
     Length,
     Body,
 }
-label!(FramePart);
 
 /// A frame body exceeding the length fuse.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct FrameTooLarge {
     pub actual: Count,
     pub limit: Count,
 }
-record!(FrameTooLarge {
-    actual: "actual",
-    limit: "limit"
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum FrameFailure {
     TooLarge(FrameTooLarge),
     Partial {
@@ -37,14 +32,8 @@ pub enum FrameFailure {
     Json(JsonInputFailure),
     Io(IoCause),
 }
-variant!(FrameFailure {
-    TooLarge(FrameTooLarge): "too-large",
-    Partial { part: "part", got: "got", expected: "expected" }: "partial",
-    Json(JsonInputFailure): "json",
-    Io(IoCause): "io",
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum ProtocolOperation {
     Attach,
@@ -52,21 +41,18 @@ pub enum ProtocolOperation {
     Enquiry,
     Answer,
 }
-label!(ProtocolOperation);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum ProtocolData {
     Request,
     Answer,
-    #[strum(serialize = "recipe-config")]
+    #[datum("recipe-config")]
     HostConfig,
     RecordedGrants,
     Parent,
 }
-label!(ProtocolData);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum ProtocolFailure {
     VersionMismatch {
         front: u32,
@@ -85,32 +71,21 @@ pub enum ProtocolFailure {
     ConnectionLostDuringEnquiry,
     Busy,
 }
-variant!(ProtocolFailure {
-    VersionMismatch { front: "front", engine: "engine" }: "version-mismatch",
-    UnknownDefinition(String): "unknown-definition",
-    Decode { kind: "kind", operation: "operation", cause: "cause" }: "decode",
-    Unencodable { operation: "operation", cause: "cause" }: "unencodable",
-    ConnectionLostDuringEnquiry: "connection-lost-during-enquiry",
-    Busy: "busy",
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum ProtocolPeer {
     Frontend,
     Engine,
 }
-label!(ProtocolPeer);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum ProtocolPhase {
     AwaitAttach,
     Attached,
 }
-label!(ProtocolPhase);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum FrameKind {
     Attach,
@@ -124,23 +99,20 @@ pub enum FrameKind {
     Ping,
     Pong,
 }
-label!(FrameKind);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum ConnectionOperation {
     Adopt,
     Read,
     Write,
     SetWriteDeadline,
 }
-label!(ConnectionOperation);
 
 /// A session-state query carried by `Frame::Probe` and named in probe faults.
 ///
 /// A path is the engine's own spelling, read against its cwd with no sigil
 /// expansion.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum Probe {
     BindingCount,
     LeasedBindingCount,
@@ -161,41 +133,20 @@ pub enum Probe {
     Grants,
     /// The guest session's adopted commands still running: none outside a
     /// guest engine.
+    #[datum("remnants")]
     RetainedCgroups,
     /// The restrictions pushed above the session's launch ceiling.
     RecordedGrants,
 }
-variant!(Probe {
-    BindingCount: "binding-count",
-    LeasedBindingCount: "leased-binding-count",
-    LargestBindingBytes: "largest-binding-bytes",
-    EnvVar(String): "env-var",
-    Cwd: "cwd",
-    Home: "home",
-    BuiltinNames: "builtin-names",
-    PathBytes(String): "path-bytes",
-    Workers: "workers",
-    SessionEnded: "session-ended",
-    CompletionNames: "completion-names",
-    PathEntries(String): "path-entries",
-    Grants: "grants",
-    RetainedCgroups: "remnants",
-    RecordedGrants: "recorded-grants",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum ProbeFailure {
     Busy,
     WorkerPanicked,
     Unencodable(FrameTooLarge),
 }
-variant!(ProbeFailure {
-    Busy: "busy",
-    WorkerPanicked: "worker-panicked",
-    Unencodable(FrameTooLarge): "unencodable",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum ConnectionClosed {
     Eof(ProtocolPeer),
     ReaderThreadEnded,
@@ -206,15 +157,8 @@ pub enum ConnectionClosed {
     },
     Frame(FrameFailure),
 }
-variant!(ConnectionClosed {
-    Eof(ProtocolPeer): "eof",
-    ReaderThreadEnded: "reader-thread-ended",
-    TransportDropped: "transport-dropped",
-    Io { operation: "operation", cause: "cause" }: "io",
-    Frame(FrameFailure): "frame",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum ConnectionFault {
     UnexpectedFrame {
         receiver: ProtocolPeer,
@@ -231,28 +175,13 @@ pub enum ConnectionFault {
         cause: ProbeFailure,
     },
 }
-variant!(ConnectionFault {
-    UnexpectedFrame {
-        receiver: "receiver",
-        phase: "phase",
-        actual: "actual",
-    }: "unexpected-frame",
-    ReadingForDispatch: "reading-for-dispatch",
-    ProbeAnswer { probe: "probe", cause: "cause" }: "probe-answer",
-    ProbeRejected { probe: "probe", cause: "cause" }: "probe-rejected",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum ConnectionFailure {
     Closed(ConnectionClosed),
     Silent(Duration),
     Faulted(ConnectionFault),
 }
-variant!(ConnectionFailure {
-    Closed(ConnectionClosed): "closed",
-    Silent(Duration): "silent",
-    Faulted(ConnectionFault): "faulted",
-});
 
 impl FramePart {
     fn describe(self) -> &'static str {

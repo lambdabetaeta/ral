@@ -781,7 +781,7 @@ fn a_guest_trampoline_accepts_non_utf8_fs_positions() {
     assert!(projection.fs.rendered().is_err());
     guest_trampolined(
         &projection,
-        &Image::Tool("basename"),
+        &Image::Tool("basename".into()),
         &[],
         Ownership::Surrendered,
     )

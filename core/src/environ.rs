@@ -32,13 +32,12 @@ use std::path::Path;
 use strum::{IntoStaticStr, VariantArray};
 
 /// A variable ral manages itself, so no overlay may bind it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "kebab-case")]
 pub enum Reserved {
     Pwd,
     Oldpwd,
 }
-crate::label!(Reserved);
 
 impl Reserved {
     /// `name`, if it is reserved. Windows compares variable names without

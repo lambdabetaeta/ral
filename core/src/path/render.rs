@@ -259,10 +259,9 @@ mod tests {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
 
-        let real = super::super::RealPath::off_the_wire(OsStr::from_bytes(
+        let real = super::super::RealPath::unwalked_for_test(OsStr::from_bytes(
             b"/this/should/not/exist/anywhere/\xFFghost",
-        ))
-        .expect("a position's spelling");
+        ));
         let err = render_real(&real)
             .expect_err("non-UTF-8 grant path must be refused, not lossily rendered");
         assert!(matches!(

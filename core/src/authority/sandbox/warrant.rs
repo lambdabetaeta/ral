@@ -5,18 +5,7 @@
 //! slot, then the report socket's ([`crate::process::report`]). A bwrap
 //! launch appends three payload stream slots; the trampoline installs them
 //! before sweeping inherited descriptors. Guest trampolines inherit stdio.
-//! Warrant fields are NUL-terminated:
-//!
-//! ```text
-//! ral-warrant/6  <confinement>  [<ownership>]  file  <real>  <argv0>  <argc>  <arg>…
-//! ral-warrant/6  <confinement>  [<ownership>]  tool  <name>           <argc>  <arg>…
-//! ```
-//!
-//! `<ownership>`, `kept` or `surrendered`, is Linux's alone: a kept payload's
-//! trampoline hands its group to the parent before it starts anything.
-//!
-//! The decoder accepts only what the encoder emits, byte for byte, so the
-//! encoding is canonical and injective.
+//! The warrant itself is one [`Warrant`] as JSON, read strictly.
 
 mod handoff;
 mod trampoline;
@@ -27,46 +16,32 @@ pub(crate) use trampoline::serve_warrant;
 use super::launch::Image;
 #[cfg(target_os = "linux")]
 use super::linux::landlock::Landlocked;
-use crate::fact::{Count, HandoffField, LaunchFailure, ParcelRole, WarrantFailure, WarrantField};
-use crate::path::{RealPath, shown};
+use crate::data::datum::Datum;
+use crate::data::json::{from_datum_slice, to_datum_vec};
+use crate::fact::{HandoffField, LaunchFailure, ParcelRole, WarrantFailure};
 #[cfg(target_os = "linux")]
 use crate::process::Ownership;
 use handoff::{close_inherited, unwritable};
 use std::borrow::Cow;
-use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt;
 
-const MAGIC: &[u8] = b"ral-warrant/6";
 /// Under macOS's default socket-buffer ceiling, far above either OS's `ARG_MAX`.
 const CAP: usize = 8 << 20;
 
 /// macOS: the Seatbelt profile the launch compiled.
 #[cfg(target_os = "macos")]
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub(super) struct Confinement(pub(super) String);
 
 /// Linux: the Landlock ruleset the launch promised, at the slot it names,
 /// or none.
 #[cfg(target_os = "linux")]
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub(super) struct Confinement(pub(super) Option<Landlocked>);
 
 #[cfg(target_os = "macos")]
 impl Confinement {
-    fn spell(&self) -> Cow<'_, str> {
-        (&self.0).into()
-    }
-
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "Linux's spelling can be malformed, and the decoder reads both alike"
-    )]
-    fn parse(field: &str) -> Result<Self, WarrantFailure> {
-        Ok(Self(field.to_owned()))
-    }
-
     fn enter(&self, keep: FdSlot) -> Result<(), LaunchFailure> {
         close_inherited(keep)?;
         super::macos::apply_profile(&self.0).map_err(LaunchFailure::Seatbelt)
@@ -75,34 +50,6 @@ impl Confinement {
 
 #[cfg(target_os = "linux")]
 impl Confinement {
-    fn spell(&self) -> Cow<'_, str> {
-        match &self.0 {
-            None => "unconfined".into(),
-            Some(Landlocked { refer_root, at }) => {
-                let refer = if *refer_root { "+refer" } else { "" };
-                format!("landlock{refer}@{at}").into()
-            }
-        }
-    }
-
-    fn parse(field: &str) -> Result<Self, WarrantFailure> {
-        if field == "unconfined" {
-            return Ok(Self(None));
-        }
-        let (kind, at) = field.split_once('@').unwrap_or((field, ""));
-        let refer_root = match kind {
-            "landlock" => false,
-            "landlock+refer" => true,
-            _ => {
-                return Err(WarrantFailure::Confinement(field.to_owned()));
-            }
-        };
-        Ok(Self(Some(Landlocked {
-            refer_root,
-            at: FdSlot::parse(at, HandoffField::Ruleset)?,
-        })))
-    }
-
     fn enter(&self, keep: FdSlot) -> Result<(), LaunchFailure> {
         self.0
             .as_ref()
@@ -112,15 +59,14 @@ impl Confinement {
     }
 }
 
-/// The confinement, and the image to run inside it. An issued warrant
-/// borrows the launch's image and argv; a received one owns what it decoded.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Warrant<'a> {
+/// The confinement, and the image to run inside it.
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+pub(super) struct Warrant {
     confinement: Confinement,
     #[cfg(target_os = "linux")]
     ownership: Ownership,
-    image: Cow<'a, Image>,
-    args: Vec<Cow<'a, OsStr>>,
+    image: Image,
+    args: Vec<String>,
 }
 
 /// A received warrant exposes the program only after entering confinement.
@@ -128,80 +74,32 @@ pub(super) struct Confined {
     #[cfg(target_os = "linux")]
     ownership: Ownership,
     image: Image,
-    args: Vec<OsString>,
+    args: Vec<String>,
 }
 
-impl<'a> Warrant<'a> {
+impl Warrant {
     pub(super) fn new(
         confinement: Confinement,
         #[cfg(target_os = "linux")] ownership: Ownership,
-        image: &'a Image,
-        args: &'a [Cow<'_, str>],
+        image: &Image,
+        args: &[Cow<'_, str>],
     ) -> Self {
         Self {
             confinement,
             #[cfg(target_os = "linux")]
             ownership,
-            image: Cow::Borrowed(image),
-            args: args
-                .iter()
-                .map(|arg| Cow::Borrowed(OsStr::new(arg.as_ref())))
-                .collect(),
+            image: image.clone(),
+            args: args.iter().map(ToString::to_string).collect(),
         }
     }
 
     /// This warrant, parcelled for a [`FdPlan`].
-    pub(super) fn parcel(&self) -> Result<OwnedFd, LaunchFailure> {
-        parcel(
-            "ral-warrant",
-            &self.encode().map_err(LaunchFailure::Warrant)?,
-            &ParcelRole::Warrant,
-        )
-        .map_err(LaunchFailure::Parcel)
+    pub(super) fn parcel(self) -> Result<OwnedFd, LaunchFailure> {
+        let bytes = to_datum_vec(self);
+        within_cap(&bytes).map_err(LaunchFailure::Warrant)?;
+        parcel("ral-warrant", &bytes, &ParcelRole::Warrant).map_err(LaunchFailure::Parcel)
     }
 
-    fn encode(&self) -> Result<Vec<u8>, WarrantFailure> {
-        let (kind, program, arg0): (&[u8], &[u8], Option<&[u8]>) = match &*self.image {
-            Image::File { real, arg0 } => (
-                b"file",
-                real.as_path().as_os_str().as_bytes(),
-                Some(arg0.as_os_str().as_bytes()),
-            ),
-            Image::Tool(tool) => (b"tool", tool.as_bytes(), None),
-        };
-        let confinement = self.confinement.spell();
-        let argc = self.args.len().to_string();
-        let head = [
-            (WarrantField::Confinement, confinement.as_bytes()),
-            #[cfg(target_os = "linux")]
-            (WarrantField::Ownership, spelled(self.ownership)),
-            (WarrantField::ImageKind, kind),
-            (WarrantField::Program, program),
-        ]
-        .into_iter()
-        .chain(arg0.map(|arg| (WarrantField::Argv0, arg)))
-        .chain([(WarrantField::ArgumentCount, argc.as_bytes())]);
-        let mut bytes = MAGIC.to_vec();
-        bytes.push(0);
-        bytes.extend(nul_terminated(
-            head.chain(
-                self.args
-                    .iter()
-                    .enumerate()
-                    .map(|(i, a)| (WarrantField::Argument(i.into()), a.as_bytes())),
-            ),
-        )?);
-        if bytes.len() > CAP {
-            return Err(WarrantFailure::Size {
-                actual: bytes.len().into(),
-                limit: CAP.into(),
-            });
-        }
-        Ok(bytes)
-    }
-}
-
-impl Warrant<'static> {
     /// Decode and enter confinement before returning the program. Sweep
     /// inherited descriptors above stderr, keeping the report.
     pub(super) fn confine(slots: Slots) -> Result<Confined, LaunchFailure> {
@@ -218,8 +116,8 @@ impl Warrant<'static> {
         Ok(Confined {
             #[cfg(target_os = "linux")]
             ownership,
-            image: image.into_owned(),
-            args: args.into_iter().map(Cow::into_owned).collect(),
+            image,
+            args,
         })
     }
 
@@ -243,166 +141,95 @@ impl Warrant<'static> {
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, WarrantFailure> {
-        let body = bytes
-            .strip_suffix(b"\0")
-            .ok_or(WarrantFailure::MissingTerminator)?;
-        let mut fields = body.split(|&b| b == 0);
-        if fields.next() != Some(MAGIC) {
-            return Err(WarrantFailure::Magic);
-        }
-        let mut next = |field| fields.next().ok_or(WarrantFailure::MissingField(field));
-        let confinement = Confinement::parse(text(
-            next(WarrantField::Confinement)?,
-            WarrantField::Confinement,
-        )?)?;
-        #[cfg(target_os = "linux")]
-        let ownership = owned(next(WarrantField::Ownership)?)?;
-        let kind = next(WarrantField::ImageKind)?;
-        let program = OsStr::from_bytes(next(WarrantField::Program)?);
-        let image = match kind {
-            b"file" => Image::File {
-                real: RealPath::off_the_wire(program).map_err(|e| {
-                    WarrantFailure::InvalidProgram {
-                        shown: shown(program),
-                        cause: Box::new(crate::io::failure(&e)),
-                    }
-                })?,
-                arg0: OsStr::from_bytes(next(WarrantField::Argv0)?).into(),
-            },
-            b"tool" => Image::Tool(
-                crate::uutils::bundled_name(program)
-                    .ok_or_else(|| WarrantFailure::UnknownBundledTool(shown(program)))?,
-            ),
-            other => {
-                return Err(WarrantFailure::UnknownImageKind(
-                    String::from_utf8_lossy(other).into_owned(),
-                ));
+        within_cap(bytes)?;
+        let warrant: Self = from_datum_slice(bytes).map_err(WarrantFailure::Decode)?;
+        match &warrant.image {
+            Image::Tool(tool) if crate::uutils::bundled_name(tool.as_ref()).is_none() => {
+                Err(WarrantFailure::UnknownBundledTool(tool.clone()))
             }
-        };
-        let count = text(
-            next(WarrantField::ArgumentCount)?,
-            WarrantField::ArgumentCount,
-        )?;
-        let argc: usize = count
-            .parse()
-            .map_err(|_| WarrantFailure::ArgumentCountSyntax(count.to_owned()))?;
-        let args: Vec<_> = fields
-            .map(|arg| Cow::Owned(OsStr::from_bytes(arg).to_owned()))
-            .collect();
-        if args.len() != argc {
-            return Err(WarrantFailure::ArgumentCount {
-                declared: argc.into(),
-                actual: args.len().into(),
-            });
+            _ => Ok(warrant),
         }
-        let warrant = Self {
-            confinement,
-            #[cfg(target_os = "linux")]
-            ownership,
-            image: Cow::Owned(image),
-            args,
-        };
-        if warrant.encode()? != bytes {
-            return Err(WarrantFailure::Noncanonical);
-        }
-        Ok(warrant)
     }
 }
 
-/// Linux: the ownership field's spelling.
-#[cfg(target_os = "linux")]
-const fn spelled(ownership: Ownership) -> &'static [u8] {
-    match ownership {
-        Ownership::Kept => b"kept",
-        Ownership::Surrendered => b"surrendered",
+fn within_cap(bytes: &[u8]) -> Result<(), WarrantFailure> {
+    if bytes.len() > CAP {
+        return Err(WarrantFailure::Size {
+            actual: bytes.len().into(),
+            limit: CAP.into(),
+        });
     }
-}
-
-#[cfg(target_os = "linux")]
-fn owned(field: &[u8]) -> Result<Ownership, WarrantFailure> {
-    [Ownership::Kept, Ownership::Surrendered]
-        .into_iter()
-        .find(|&ownership| spelled(ownership) == field)
-        .ok_or_else(|| WarrantFailure::Ownership(String::from_utf8_lossy(field).into_owned()))
-}
-
-fn text(bytes: &[u8], field: WarrantField) -> Result<&str, WarrantFailure> {
-    std::str::from_utf8(bytes).map_err(|e| WarrantFailure::Utf8 {
-        field,
-        valid_up_to: e.valid_up_to().into(),
-        error_len: e.error_len().map(Count::from),
-    })
-}
-
-/// Fields keep their subjects when a NUL would terminate them early.
-pub(super) fn nul_terminated<'a>(
-    fields: impl IntoIterator<Item = (WarrantField, &'a [u8])>,
-) -> Result<Vec<u8>, WarrantFailure> {
-    let mut out = Vec::new();
-    for (subject, field) in fields {
-        if field.contains(&0) {
-            return Err(WarrantFailure::Nul(subject));
-        }
-        out.extend_from_slice(field);
-        out.push(0);
-    }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-
-    #[cfg(target_os = "macos")]
-    const CONFINEMENT: &str = "(version 1)\n(deny default)";
-    #[cfg(target_os = "linux")]
-    const CONFINEMENT: &str = "landlock@101";
-
-    #[cfg(target_os = "macos")]
-    const NO_CONFINEMENT: &str = "";
-    #[cfg(target_os = "linux")]
-    const NO_CONFINEMENT: &str = "unconfined";
-
-    /// Every field between the confinement and the image kind.
-    #[cfg(target_os = "macos")]
-    const OWNED: &[&[u8]] = &[];
-    #[cfg(target_os = "linux")]
-    const OWNED: &[&[u8]] = &[b"kept"];
+    use crate::data::FOValue;
+    use crate::data::datum::tag;
+    use crate::fact::{
+        DecodeCause, DecodeFailure, Expected, Found, JsonInputFailure, LexicalPathFailure,
+    };
+    use std::ffi::{OsStr, OsString};
+    use std::os::unix::ffi::OsStrExt;
 
     fn confinement() -> Confinement {
-        Confinement::parse(CONFINEMENT).expect("a valid confinement")
+        #[cfg(target_os = "macos")]
+        return Confinement("(version 1)\n(deny default)".into());
+        #[cfg(target_os = "linux")]
+        Confinement(Some(Landlocked {
+            refer_root: true,
+            at: FdSlot::parse("101", HandoffField::Report).expect("a slot"),
+        }))
     }
 
-    fn file(real: &[u8], arg0: &[u8], args: &[&[u8]]) -> Warrant<'static> {
+    fn warrant(image: Image, args: &[&str]) -> Warrant {
         Warrant {
             confinement: confinement(),
             #[cfg(target_os = "linux")]
             ownership: Ownership::Kept,
-            image: Cow::Owned(Image::File {
-                real: RealPath::off_the_wire(OsStr::from_bytes(real)).expect("a real path"),
-                arg0: OsStr::from_bytes(arg0).into(),
-            }),
-            args: args
-                .iter()
-                .map(|a| Cow::Owned(OsStr::from_bytes(a).to_owned()))
-                .collect(),
+            image,
+            args: args.iter().map(ToString::to_string).collect(),
         }
     }
 
-    fn framed(fields: &[&[u8]]) -> Vec<u8> {
-        nul_terminated(
-            fields
-                .iter()
-                .enumerate()
-                .map(|(i, f)| (WarrantField::Argument(i.into()), *f)),
-        )
-        .expect("no field holds a NUL")
+    fn file(real: &[u8], arg0: &[u8], args: &[&str]) -> Warrant {
+        let real = crate::path::RealPath::unwalked_for_test(OsStr::from_bytes(real));
+        let arg0 = OsStr::from_bytes(arg0).into();
+        warrant(Image::File { real, arg0 }, args)
     }
 
-    /// A current warrant under `conf`, whose image is spelled by `image`.
-    fn issued(conf: &[u8], image: &[&[u8]]) -> Vec<u8> {
-        framed(&[&[MAGIC, conf], OWNED, image].concat())
+    /// `/bin/sh`'s warrant with `value` at `path`.
+    fn forged(path: &[&str], value: FOValue) -> Result<Warrant, WarrantFailure> {
+        fn put(at: &mut FOValue, path: &[&str], value: FOValue) {
+            let Some((key, rest)) = path.split_first() else {
+                *at = value;
+                return;
+            };
+            match at {
+                FOValue::Map { entries } => {
+                    let entry = entries.iter_mut().find(|(k, _)| k == key);
+                    put(&mut entry.expect("a field").1, rest, value);
+                }
+                FOValue::Variant { payload, .. } => {
+                    put(payload.as_deref_mut().expect("a payload"), path, value);
+                }
+                _ => panic!("no field {key}"),
+            }
+        }
+        let mut wire = file(b"/bin/sh", b"sh", &["-c"]).encode();
+        put(&mut wire, path, value);
+        Warrant::decode(&to_datum_vec(wire))
+    }
+
+    fn refused(path: &str, cause: DecodeCause) -> Result<Warrant, WarrantFailure> {
+        Err(WarrantFailure::Decode(JsonInputFailure::Decode(
+            DecodeFailure {
+                path: crate::test_helper::steps(path),
+                cause: Box::new(cause),
+            },
+        )))
     }
 
     #[test]
@@ -410,214 +237,106 @@ mod tests {
         let warrant = file(
             b"/opt/\xffbin/tool",
             b"tools/\xfeb",
-            &[b"-c", b"echo a  b\nc", b"", b"\xfe\xff"],
+            &["-c", "echo a  b\nc", "", "\u{1}é\"\\"],
         );
-        let bytes = warrant.encode().expect("encodes");
-        assert_eq!(Warrant::decode(&bytes).expect("decodes"), warrant);
+        let bytes = to_datum_vec(warrant.clone());
+        assert_eq!(Warrant::decode(&bytes), Ok(warrant));
     }
 
     #[test]
-    fn every_bundled_name_round_trips_to_its_static_spelling() {
-        for tool in crate::uutils::bundled_tools() {
-            let warrant = Warrant {
-                confinement: Confinement::parse(NO_CONFINEMENT).expect("a valid confinement"),
-                #[cfg(target_os = "linux")]
-                ownership: Ownership::Surrendered,
-                image: Cow::Owned(Image::Tool(tool)),
-                args: Vec::new(),
-            };
-            assert_eq!(
-                Warrant::decode(&warrant.encode().unwrap()).unwrap(),
-                warrant
-            );
-        }
-    }
-
-    /// The controls decode, so each refusal is its own defect's.
-    #[test]
-    fn a_malformed_warrant_is_refused() {
-        let conf = confinement().spell().into_owned();
-        let conf = conf.as_bytes();
-        let big = vec![b'a'; CAP];
-        let control = issued(conf, &[b"file", b"/bin/sh", b"sh", b"1", b"x"]);
-        assert!(Warrant::decode(&control).is_ok(), "the control must decode");
-        #[cfg(feature = "coreutils")]
-        {
-            let tool = issued(conf, &[b"tool", b"ls", b"0"]);
-            assert!(
-                Warrant::decode(&tool).is_ok(),
-                "the tool control must decode"
-            );
-        }
-        let file = |program: &[u8], argc: &[u8], args: &[&[u8]]| {
-            issued(conf, &[&[b"file", program, b"sh", argc][..], args].concat())
+    fn every_bundled_name_and_no_other_is_accepted() {
+        let tool = |name: &str| {
+            let warrant = warrant(Image::Tool(name.into()), &[]);
+            (Warrant::decode(&to_datum_vec(warrant.clone())), warrant)
         };
-        for (case, bytes) in [
-            ("empty", Vec::new()),
-            (
-                "another version",
-                framed(&[
-                    b"ral-warrant/5",
-                    conf,
-                    b"file",
-                    b"/bin/sh",
-                    b"sh",
-                    b"1",
-                    b"x",
-                ]),
-            ),
-            ("cut short", control[..control.len() - 1].to_vec()),
-            (
-                "an unknown kind",
-                issued(conf, &[b"exec", b"/bin/sh", b"sh", b"1", b"x"]),
-            ),
-            ("an empty file program", file(b"", b"1", &[b"x"])),
-            ("a relative file program", file(b"./bin/sh", b"1", &[b"x"])),
-            ("a slashless file program", file(b"sh", b"1", &[b"x"])),
-            ("a doubled separator", file(b"/bin//sh", b"1", &[b"x"])),
-            ("a parent step", file(b"/usr/../bin/sh", b"1", &[b"x"])),
-            ("an empty tool", issued(conf, &[b"tool", b"", b"0"])),
-            (
-                "an unknown tool",
-                issued(conf, &[b"tool", b"ral-no-such-tool", b"0"]),
-            ),
-            ("a tool path", issued(conf, &[b"tool", b"/bin/ls", b"0"])),
-            (
-                "an argument too many",
-                file(b"/bin/sh", b"1", &[b"x", b"y"]),
-            ),
-            ("an argument too few", file(b"/bin/sh", b"2", &[b"x"])),
-            ("a signed count", file(b"/bin/sh", b"+1", &[b"x"])),
-            ("a padded count", file(b"/bin/sh", b"01", &[b"x"])),
-            ("over the cap", file(b"/bin/sh", b"1", &[&big])),
-            (
-                "a file without its argv[0]",
-                issued(conf, &[b"file", b"/bin/sh", b"1", b"x"]),
-            ),
-            (
-                "a file with the interpreter fields of version 4",
-                issued(conf, &[b"file", b"/bin/sh", b"sh", b"", b"", b"1", b"x"]),
-            ),
-            #[cfg(feature = "coreutils")]
-            (
-                "a tool with an argv[0]",
-                issued(conf, &[b"tool", b"ls", b"ls", b"0"]),
-            ),
-        ] {
-            assert!(Warrant::decode(&bytes).is_err(), "{case} must be refused");
+        for name in crate::uutils::bundled_tools() {
+            let (read, sent) = tool(name);
+            assert_eq!(read, Ok(sent));
+        }
+        for name in ["", "ral-no-such-tool", "/bin/ls"] {
+            let refusal = WarrantFailure::UnknownBundledTool(name.into());
+            assert_eq!(tool(name).0, Err(refusal));
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn a_linux_confinement_has_three_spellings() {
-        for (field, ok) in [
-            ("unconfined", true),
-            ("landlock@101", true),
-            ("landlock+refer@101", true),
-            ("landlock", false),
-            ("landlock@", false),
-            ("landlock@97", false),
-            ("landlock@+101", false),
-            ("landlock@0101", false),
-            ("landlock@101@102", false),
-            ("unconfined@101", false),
-            ("landlock+refer+x@101", false),
-            ("Landlock@101", false),
-            ("101", false),
-            ("", false),
-        ] {
-            let bytes = issued(field.as_bytes(), &[b"file", b"/bin/sh", b"sh", b"0"]);
-            assert_eq!(Warrant::decode(&bytes).is_ok(), ok, "{field:?}");
+    fn a_damaged_warrant_is_refused_at_its_damage() {
+        let whole = to_datum_vec(file(b"/bin/sh", b"sh", &["x"]));
+        for end in 0..whole.len() {
+            assert!(Warrant::decode(&whole[..end]).is_err(), "cut at {end}");
+        }
+        assert!(forged(&[], file(b"/bin/sh", b"sh", &[]).encode()).is_ok());
+
+        let programs = [
+            ("", LexicalPathFailure::Relative),
+            ("./bin/sh", LexicalPathFailure::Relative),
+            ("sh", LexicalPathFailure::Relative),
+            ("/bin//sh", LexicalPathFailure::NonCanonicalPosition),
+            ("/usr/../bin/sh", LexicalPathFailure::ParentInPosition),
+        ];
+        for (program, cause) in programs {
+            let shown = crate::text::quote_native(program.as_ref());
+            assert_eq!(
+                forged(&["image", "real"], OsString::from(program).encode()),
+                refused("image.`file.real", DecodeCause::Path { shown, cause }),
+            );
+        }
+        let tags = |all: &[&str]| all.iter().map(|&tag| tag.to_owned()).collect::<Vec<_>>();
+        let unknown = |tag: &str, all: &[&str]| DecodeCause::UnknownTag {
+            tag: tag.into(),
+            offered: tags(all),
+        };
+        assert_eq!(
+            forged(&["image"], tag("exec", None)),
+            refused("image", unknown("exec", &["file", "tool"])),
+        );
+        assert_eq!(
+            forged(&["args"], FOValue::Unit),
+            refused(
+                "args",
+                DecodeCause::Shape {
+                    expected: Expected::Shape(crate::fact::ValueShape::List),
+                    found: Found::Unit,
+                }
+            ),
+        );
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(
+                forged(&["ownership"], tag("Kept", None)),
+                refused("ownership", unknown("Kept", &["kept", "surrendered"])),
+            );
+            assert_eq!(
+                forged(&["confinement", "at"], 97_i32.encode()),
+                refused(
+                    "confinement.`some.at",
+                    DecodeCause::IntegerRange {
+                        value: 97,
+                        target: crate::fact::DecodeIntegerTarget::HandoffFd,
+                    }
+                ),
+            );
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn a_linux_ownership_has_two_spellings_and_round_trips() {
-        for ownership in [Ownership::Kept, Ownership::Surrendered] {
-            let warrant = Warrant {
-                ownership,
-                ..file(b"/bin/sh", b"sh", &[])
-            };
-            let decoded = Warrant::decode(&warrant.encode().unwrap()).unwrap();
-            assert_eq!(decoded.ownership, ownership);
-        }
-        let image: [&[u8]; 4] = [b"file", b"/bin/sh", b"sh", b"0"];
-        for (field, ok) in [
-            (&b"kept"[..], true),
-            (b"surrendered", true),
-            (b"Kept", false),
-            (b"kept ", false),
-            (b"detached", false),
-            (b"", false),
-        ] {
-            let bytes = framed(&[&[MAGIC, CONFINEMENT.as_bytes(), field][..], &image].concat());
-            let decoded = Warrant::decode(&bytes);
-            assert_eq!(decoded.is_ok(), ok, "{field:?}");
-            if !ok && !field.is_empty() {
-                assert_eq!(
-                    decoded.err(),
-                    Some(WarrantFailure::Ownership(
-                        String::from_utf8_lossy(field).into_owned()
-                    ))
-                );
-            }
-        }
-        let unowned = framed(&[&[MAGIC, CONFINEMENT.as_bytes()][..], &image].concat());
-        assert!(
-            Warrant::decode(&unowned).is_err(),
-            "a warrant without its ownership is refused"
-        );
-        let cut = framed(&[MAGIC, CONFINEMENT.as_bytes()]);
-        assert!(
-            Warrant::decode(&cut).is_err(),
-            "a warrant cut before its ownership"
-        );
-    }
-
-    #[test]
-    fn warrant_validation_keeps_field_subjects_and_canonical_counts() {
-        let conf = confinement().spell().into_owned();
-        let bytes = issued(conf.as_bytes(), &[b"file", b"/bin/sh", b"sh", b"+1", b"x"]);
-        assert_eq!(Warrant::decode(&bytes), Err(WarrantFailure::Noncanonical));
-        let bytes = issued(conf.as_bytes(), &[b"file", b"/bin/sh", b"sh", b"x"]);
-        assert_eq!(
-            Warrant::decode(&bytes),
-            Err(WarrantFailure::ArgumentCountSyntax("x".into()))
-        );
-        let bytes = framed(&[MAGIC, b"\xff"]);
-        assert!(matches!(
-            Warrant::decode(&bytes),
-            Err(WarrantFailure::Utf8 {
-                field: WarrantField::Confinement,
-                ..
-            })
-        ));
-        let missing = framed(&[MAGIC]);
-        assert_eq!(
-            Warrant::decode(&missing),
-            Err(WarrantFailure::MissingField(WarrantField::Confinement))
-        );
-        assert_eq!(
-            file(b"/bin/sh", b"sh", &[b"a\0b"]).encode(),
-            Err(WarrantFailure::Nul(WarrantField::Argument(0_usize.into())))
-        );
-        assert_eq!(
-            file(b"/bin/\0sh", b"sh", &[]).encode(),
-            Err(WarrantFailure::Nul(WarrantField::Program))
-        );
-        assert_eq!(
-            file(b"/bin/sh", b"s\0h", &[]).encode(),
-            Err(WarrantFailure::Nul(WarrantField::Argv0))
-        );
+    fn a_warrant_over_the_cap_is_neither_sent_nor_received() {
+        let warrant = file(b"/bin/sh", b"sh", &[&"a".repeat(CAP)]);
+        let bytes = to_datum_vec(warrant.clone());
+        let size = WarrantFailure::Size {
+            actual: bytes.len().into(),
+            limit: CAP.into(),
+        };
+        assert_eq!(Warrant::decode(&bytes), Err(size.clone()));
+        let sent = warrant.parcel().expect_err("too large to send");
+        assert_eq!(sent, LaunchFailure::Warrant(size));
     }
 
     #[test]
     fn a_parcel_reads_back_whole_through_the_childs_check() {
-        let warrant = file(b"/bin/sh", b"sh", &[b"-c", b"true"]);
-        let fd = warrant.parcel().expect("parcels");
-        assert_eq!(Warrant::unparcel(fd).expect("reads back"), warrant);
+        let warrant = file(b"/bin/sh", b"sh", &["-c", "true"]);
+        let fd = warrant.clone().parcel().expect("parcels");
+        assert_eq!(Warrant::unparcel(fd), Ok(warrant));
     }
 
     #[cfg(target_os = "macos")]
@@ -657,11 +376,11 @@ mod tests {
             net: Some(crate::authority::policy::Net::Offline),
             gpu: None,
         };
-        let mut warrant = file(b"/bin/echo", b"echo", &[b"warrant-arrived"]);
+        let mut warrant = file(b"/bin/echo", b"echo", &["warrant-arrived"]);
         warrant.confinement = Confinement(super::super::macos::build_profile(&projection).unwrap());
-        let prepare = |warrant: &Warrant<'_>| {
+        let prepare = |warrant: &Warrant| {
             let mut fds = FdPlan::default();
-            let (slots, report) = super::super::launch::issue(warrant, &mut fds)?;
+            let (slots, report) = super::super::launch::issue(warrant.clone(), &mut fds)?;
             let own = super::super::reexec::own().unwrap();
             let mut launch = super::super::launch::trampoline(own, fds, slots, report);
             launch.stdin(crate::process::StdioSpec::Null);
@@ -672,17 +391,18 @@ mod tests {
         };
         let control = ran(prepare(&warrant).unwrap());
         admitted(&proof, &control, "warrant-arrived\n");
-        let original = warrant.encode().unwrap().len();
+        let original = to_datum_vec(warrant.clone()).len();
         let target = ceiling.checked_sub(32 << 10).unwrap();
         assert!(
-            target > original + 2,
+            target > original + 3,
             "the socket ceiling cannot hold the control warrant"
         );
+        // The newline is written `\n`.
         warrant.confinement.0.push_str("\n;");
         warrant
             .confinement
             .0
-            .extend(std::iter::repeat_n('x', target - original - 2));
+            .extend(std::iter::repeat_n('x', target - original - 3));
         match prepare(&warrant) {
             Ok(launch) => admitted(&proof, &ran(launch), "warrant-arrived\n"),
             Err(error) => {

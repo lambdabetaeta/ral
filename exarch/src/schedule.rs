@@ -21,9 +21,10 @@ use crate::record::{Presentation, Schedule, ScheduleOrigin, Unavailable};
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, Zoned};
-use ral_core::data::datum::UnsignedInt;
+use ral_core::data::datum::{Datum, UnsignedInt};
 use ral_core::fact::{HostCause, NumberFault};
 use ral_core::process::{Deadline, arm_callback};
+use ral_core::ty::Typed;
 use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
@@ -396,6 +397,7 @@ pub(crate) fn fmt_duration(d: Duration) -> String {
 }
 
 /// A snapshot row for the `exarch-schedules` listing.
+#[derive(Datum, Typed)]
 pub struct ScheduleInfo {
     pub label: String,
     pub trigger: String,

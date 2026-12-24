@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 9d8a10b1e
-verified_at_date: 2026-12-19
+verified_at_commit: 8d3278948
+verified_at_date: 2026-12-24
 anchors: [sandboxed_command, serve_warrant, Warrant, FdPlan, Landlocked, ReportReader, StartupReporter::hand_over_group, SetupStatus, Launch::born, WrappedLaunch::jailed, Launcher::heard, group_signalling]
 ---
 
@@ -19,8 +19,8 @@ anchors: [sandboxed_command, serve_warrant, Warrant, FdPlan, Landlocked, ReportR
 
 **Unix projections re-exec ral with a warrant slot and a report slot; only bwrap also names three payload stream slots.**
 
-- **The warrant** is the `Warrant` the parent compiled: NUL-terminated canonical fields, naming the confinement to enter (the profile on macOS; `unconfined`, `landlock@<fd>` or `landlock+refer@<fd>` on Linux), on Linux whether ral keeps the launch, and the image with its arguments. Decoding re-encodes and compares, and `Warrant::confine` is the only road to the program: it runs only after confinement is entered and every other descriptor swept.
-- **No other process can write it.** On Linux it is a sealed memfd, because a same-uid process may reopen any descriptor through `/proc` and a sealed copy is as read-only as ours; the parent reads it back once sealed. macOS has no `/proc`, so it is the read end of a socketpair filled and closed before the child exists. The child refuses an unsealed memfd, a non-socket and a non-canonical warrant.
+- **The warrant** is the `Warrant` the parent compiled, one `Datum` as JSON: the confinement to enter (the profile on macOS; the Landlock ruleset's descriptor, or none, on Linux), on Linux whether ral keeps the launch, and the image with its arguments. A damaged one is refused at its path. `Warrant::confine` is the only road to the program: it runs only after confinement is entered and every other descriptor swept.
+- **No other process can write it.** On Linux it is a sealed memfd, because a same-uid process may reopen any descriptor through `/proc` and a sealed copy is as read-only as ours; the parent reads it back once sealed. macOS has no `/proc`, so it is the read end of a socketpair filled and closed before the child exists. The child refuses an unsealed memfd, a non-socket and a warrant over its size cap.
 - **Every descriptor crosses at the number it was lent at** (`FdSlot`, from 98 up): bwrap's `--args`, the warrant, the Landlock ruleset, ral's pin, the seccomp programs, the mount handles. A `FdPlan` lifts each to a free number in the parent and its `pre_exec` hook clears close-on-exec; each number is named as data, in bwrap's options, in the warrant, in argv. Once confined the child closes every descriptor above stderr but the report's, and marks that close-on-exec, so the program inherits none.
 - **On Linux the trampoline is ral's boot pin, execed by descriptor.** On a host bwrap invokes it as `/proc/self/fd/<t> --warrant <w> <r> <in> <out> <err>`; in a guest the jail execs it with only the warrant and report slots. The guest trampoline inherits standard streams.
 - **The payload and its wrapper have separate streams.** The resolved standard descriptors are saved in reserved slots after stdio setup and before the session's limits can lower `RLIMIT_NOFILE` beneath them (`WrapperStdio::capture`). bwrap gets independent null input and output and a diagnostics stderr; only the trampoline installs the payload's at 0–2, before its sweep. The parent releases its copies right after the fork, so early EOF or `EPIPE` does not wait for bwrap to exit. A selected stdout tty is the exception: bwrap needs it to bind `/dev/console`, so the payload shares it and no early release is promised.

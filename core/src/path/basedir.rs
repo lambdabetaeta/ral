@@ -6,6 +6,7 @@
 //! overlay.
 
 use super::lex::{is_absolute, join_slash};
+use crate::data::datum::Datum;
 use std::path::PathBuf;
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
@@ -18,10 +19,11 @@ use strum::{EnumString, IntoStaticStr, VariantArray};
     PartialEq,
     Eq,
     EnumString,
-    IntoStaticStr,
-    VariantArray,
     serde::Serialize,
     serde::Deserialize,
+    Datum,
+    IntoStaticStr,
+    VariantArray,
 )]
 #[strum(serialize_all = "kebab-case")]
 pub enum XdgKind {

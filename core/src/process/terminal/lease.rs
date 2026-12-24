@@ -2,8 +2,7 @@
 
 use std::sync::Arc;
 
-use strum::{IntoStaticStr, VariantArray};
-
+use crate::data::datum::Datum;
 use crate::io::terminal::{ControllingTerminal, TerminalState};
 use crate::process::ScopeNode;
 
@@ -64,13 +63,11 @@ const fn may_lend(_startup: &TerminalState) -> bool {
 }
 
 /// Whether a host requests access to the session's terminal lease.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum RequestedTerminalAccess {
     Denied,
     Leased,
 }
-crate::label!(RequestedTerminalAccess);
 
 /// Run-local access; only a within-run loan can raise `ExplicitLoan`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

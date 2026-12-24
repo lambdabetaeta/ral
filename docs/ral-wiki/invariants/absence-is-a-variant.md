@@ -10,8 +10,8 @@
 
 ## Where
 
-- An `Option<T>` encoded as a value uses the `variant!` codec (`core/src/data/datum.rs`): `` `some v `` or `` `none ``. A required record key with an `Option<T>` value is still present.
-- A host codec can instead declare an optional key (`field?: "key"` in `record!`): `None` omits the key, and `Some(v)` encodes `v` directly. This is a codec convention, not a ral row type.
+- An `Option<T>` encoded as a value is a variant (`core/src/data/datum.rs`): `` `some v `` or `` `none ``. A required record key with an `Option<T>` value is still present.
+- A host codec can instead declare an optional key (`#[datum(optional)]`): `None` omits the key, and `Some(v)` encodes `v` directly. This is a codec convention, not a ral row type.
 - The grammar has no null literal, and no `Option` or `Maybe` builtin exists.
 
 ## See also

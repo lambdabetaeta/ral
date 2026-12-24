@@ -4,7 +4,6 @@ use super::DynamicEnv;
 use crate::environ::{EnvVars, Reserved};
 use crate::fact::{AmbientSetting, Reason, StateFailure};
 use crate::path::{Abbrev, CwdPath, Resolver};
-use crate::record;
 
 impl DynamicEnv {
     pub fn env_overrides(&self) -> &EnvVars {
@@ -65,15 +64,6 @@ impl DynamicEnv {
         Resolver::at(&self.env_overrides, self.cwd())
     }
 }
-
-// Handler frames are marshalled separately; this field is Unit.
-record!(DynamicEnv<()> {
-    env_overrides: "env-overrides",
-    cwd: "cwd",
-    grants: "grants",
-    handlers: "handlers",
-    args: "args"
-});
 
 fn no_home() -> crate::shell::runtime::Error {
     crate::shell::runtime::Error::new(Reason::State(Box::new(StateFailure::MissingAmbient(

@@ -9,10 +9,11 @@
 //! no-authority grant as [`crate::config::load_declared`].
 
 use crate::policy::Profile;
+use ral_core::Value;
+use ral_core::data::datum::Datum;
 use ral_core::egress::{Host, NetPolicy};
 use ral_core::own::UserFile;
 use ral_core::source::{SourceFile, SourceOrigin};
-use ral_core::{Value, record};
 
 const DEFAULT_POLICY_RAL: &str = include_str!("net_policy/default-policy.ral");
 
@@ -75,15 +76,11 @@ fn machine_policy() -> Result<Option<(String, SourceOrigin)>, String> {
 }
 
 /// The policy's terminal map as written.
+#[derive(Datum)]
 struct Written {
     hosts: Vec<String>,
     search: bool,
 }
-
-record!(Written {
-    hosts: "hosts",
-    search: "search",
-});
 
 /// Decode the policy's terminal map into a [`NetPolicy`]. An unrecognised key
 /// is a hard error naming itself, never ignored — a policy that half-parses

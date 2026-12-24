@@ -11,7 +11,6 @@
 use super::{Evidence, Join, Meet};
 use crate::data::datum::Datum;
 use crate::path::MatchedBy;
-use crate::record;
 use std::collections::BTreeSet;
 use std::fmt::Debug;
 
@@ -58,16 +57,11 @@ pub enum Withheld<D> {
 
 /// Allowances and exclusions, each a set.  Bounds sit on the impls, not the
 /// struct, so the derives bound nothing but the keys.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Datum)]
 pub(crate) struct Table<A: Ord, D: Ord> {
     allows: BTreeSet<A>,
     denies: BTreeSet<D>,
 }
-
-record!(<A: Datum + Ord, D: Datum + Ord> Table<A, D> {
-    allows: "allows",
-    denies: "denies",
-});
 
 impl<A: Ord, D: Ord> Default for Table<A, D> {
     fn default() -> Self {

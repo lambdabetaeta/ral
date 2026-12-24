@@ -2,56 +2,44 @@
 
 use super::shared::{Count, CountRule, Found, ValueShape};
 use crate::data::Finite;
+use crate::data::datum::Datum;
 use crate::syntax::ArithOp;
 use crate::text::plural;
-use crate::{label, variant};
-use strum::{IntoStaticStr, VariantArray};
+use strum::IntoStaticStr;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum KeyOrField {
     Key,
     Field,
 }
-label!(KeyOrField);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum Access {
     Field(String),
     Key(String),
     Position(Count),
 }
-variant!(Access {
-    Field(String): "field",
-    Key(String): "key",
-    Position(Count): "position",
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum CallOrForce {
     Call,
     Force,
 }
-label!(CallOrForce);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum EqualityOrOrder {
     Equality,
     Order,
 }
-label!(EqualityOrOrder);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum DivOrMod {
     Div,
     Mod,
 }
-label!(DivOrMod);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum IntegerOverflow {
     Negate(i64),
     Binary {
@@ -60,12 +48,8 @@ pub enum IntegerOverflow {
         right: i64,
     },
 }
-variant!(IntegerOverflow {
-    Negate(i64): "negate",
-    Binary { operator: "operator", left: "left", right: "right" }: "binary",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum ArithmeticFailure {
     ZeroDivisor(DivOrMod),
     IntegerOverflow(IntegerOverflow),
@@ -76,14 +60,8 @@ pub enum ArithmeticFailure {
     },
     ModuloNeedsIntegers,
 }
-variant!(ArithmeticFailure {
-    ZeroDivisor(DivOrMod): "zero-divisor",
-    IntegerOverflow(IntegerOverflow): "integer-overflow",
-    FloatOverflow { operator: "operator", left: "left", right: "right" }: "float-overflow",
-    ModuloNeedsIntegers: "modulo-needs-integers",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum EvalFailure {
     WithheldHandle(String),
     MissingBinding(String),
@@ -122,25 +100,6 @@ pub enum EvalFailure {
         right: ValueShape,
     },
 }
-variant!(EvalFailure {
-    WithheldHandle(String): "withheld-handle",
-    MissingBinding(String): "missing-binding",
-    MissingEntry { kind: "kind", key: "key", available: "available" }: "missing-entry",
-    IndexBounds { index: "index", length: "length" }: "index-bounds",
-    Unreadable { access: "access", found: "found" }: "unreadable",
-    DuplicateMapKey(String): "duplicate-map-key",
-    Apply { operation: "operation", found: "found" }: "apply",
-    Interpolate(ValueShape): "interpolate",
-    PatternLength { expected: "expected", got: "got" }: "pattern-length",
-    CaseArm { tag: "tag", handled: "handled" }: "case-arm",
-    Arithmetic(ArithmeticFailure): "arithmetic",
-    Compare {
-        operation: "operation",
-        relation: "relation",
-        left: "left",
-        right: "right",
-    }: "compare",
-});
 
 impl KeyOrField {
     fn describe(self) -> &'static str {

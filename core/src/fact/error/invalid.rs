@@ -8,6 +8,7 @@ use super::shared::{
 };
 use crate::authority::grant::freeze::{PathBase, Selector, WrittenPath};
 use crate::authority::grant::value::Target;
+use crate::data::datum::Datum;
 use crate::data::{Finite, NotData};
 use crate::path::{
     AbsolutePathRefusal, PathRules, RelativeSubpathRefusal, XdgKind, relative_suffix,
@@ -15,20 +16,16 @@ use crate::path::{
 use crate::syntax::quote::quote_word;
 use crate::text::{code, indefinite, near_names, plural};
 use crate::ty::{RefusedArg, Side, TAG_PREFIX};
-use crate::{label, record, variant};
 use strum::{IntoStaticStr, VariantArray};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct InvalidFailure {
     pub operation: String,
+    #[datum("located")]
     pub detail: Located<InvalidCause>,
 }
-record!(InvalidFailure {
-    operation: "operation",
-    detail: "located"
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum InvalidCause {
     Arity {
         expected: CountRule,
@@ -74,30 +71,6 @@ pub enum InvalidCause {
     Grant(GrantFailure),
     Codec(CodecFailure),
 }
-label!(RefusedArg);
-variant!(InvalidCause {
-    Arity { expected: "expected", got: "got" }: "arity",
-    Range { value: "value", minimum: "minimum", maximum: "maximum" }: "range",
-    RangeTooLong { start: "start", end: "end", limit: "limit" }: "range-too-long",
-    HalfOpenRange { start: "start", end: "end" }: "half-open-range",
-    NonData(NotData): "non-data",
-    TitleRequired: "title-required",
-    Empty: "empty",
-    Multiline(Count): "multiline",
-    Number { text: "text", target: "target", why: "why" }: "number",
-    NonIntegral(Finite): "non-integral",
-    IntegerRange(Finite): "integer-range",
-    EmptyPath: "empty-path",
-    ZeroStatus: "zero-status",
-    SharedOutput(String): "shared-output",
-    EchoUnit: "echo-unit",
-    Argv { found: "found", refused: "refused" }: "argv",
-    Admission(AdmissionFailure): "admission",
-    Decode(DecodeCause): "decode",
-    Path(PathFailure): "path",
-    Grant(GrantFailure): "grant",
-    Codec(CodecFailure): "codec",
-});
 
 impl From<DecodeCause> for InvalidCause {
     fn from(cause: DecodeCause) -> Self {
@@ -105,17 +78,13 @@ impl From<DecodeCause> for InvalidCause {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct AdmissionFailure {
     pub pointer: String,
     pub cause: AdmissionCause,
 }
-record!(AdmissionFailure {
-    pointer: "pointer",
-    cause: "cause"
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum AdmissionCause {
     /// A shape, missing-field or unknown-field refusal of the script's use.
     Decode(DecodeCause),
@@ -125,15 +94,10 @@ pub enum AdmissionCause {
         side: Side,
     },
 }
-variant!(AdmissionCause {
-    Decode(DecodeCause): "decode",
-    Shares { other: "other", other_side: "other-side", side: "side" }: "shares",
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum Vocabulary {
-    #[strum(serialize = "place")]
+    #[datum("place")]
     WrittenPath,
     ExecTarget,
     DirTarget,
@@ -144,61 +108,41 @@ pub enum Vocabulary {
     Setting,
     PluginAdds,
 }
-label!(Vocabulary);
 
-label!(AbsolutePathRefusal);
-label!(RelativeSubpathRefusal);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum HomeClassification {
     Relative,
     Absolute,
 }
-label!(HomeClassification);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum MissingGrantBase {
     Home,
     Scratch,
 }
-label!(MissingGrantBase);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum WorldRelation {
     Root,
     Home,
     AncestorOfHome,
 }
-label!(WorldRelation);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum RuntimeSigilFailure {
     Tilde(String),
     Xdg { kind: XdgKind, suffix: String },
     UnknownXdg(String),
 }
-variant!(RuntimeSigilFailure {
-    Tilde(String): "tilde",
-    Xdg { kind: "kind", suffix: "suffix" }: "xdg",
-    UnknownXdg(String): "unknown-xdg",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum GitPointerFailure {
     NoGitdirLine,
     Unclaimed(String),
     Unreadable(Box<IoCause>),
 }
-variant!(GitPointerFailure {
-    NoGitdirLine: "no-gitdir-line",
-    Unclaimed(String): "unclaimed",
-    Unreadable(Box<IoCause>): "unreadable",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum PathFailure {
     NotUnicode(String),
     NotWorkingDirectory {
@@ -213,26 +157,15 @@ pub enum PathFailure {
         cause: GlobFailure,
     },
 }
-variant!(PathFailure {
-    NotUnicode(String): "not-unicode",
-    NotWorkingDirectory { path: "path", rules: "rules" }: "not-working-directory",
-    NoProcessCwd(String): "no-process-cwd",
-    Glob { pattern: "pattern", cause: "cause" }: "glob",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum GlobFailure {
     ParentAfterWildcard,
     HiddenOnly(String),
     Syntax { component: String, detail: String },
 }
-variant!(GlobFailure {
-    ParentAfterWildcard: "parent-after-wildcard",
-    HiddenOnly(String): "hidden-only",
-    Syntax { component: "component", detail: "detail" }: "syntax",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum GrantFailure {
     UnknownVocabulary {
         vocabulary: Vocabulary,
@@ -243,6 +176,7 @@ pub enum GrantFailure {
     ProgramIsDirectory(Target),
     RootExclusion(WrittenPath),
     Unwalkable {
+        #[datum("place")]
         path: WrittenPath,
         cause: Box<IoCause>,
     },
@@ -251,6 +185,7 @@ pub enum GrantFailure {
         cause: GitPointerFailure,
     },
     OutsideHome {
+        #[datum("anchor")]
         base: PathBase,
         written: String,
         resolved: String,
@@ -258,7 +193,9 @@ pub enum GrantFailure {
         xdg: Option<String>,
         classification: HomeClassification,
     },
+    #[datum("relative-anchor")]
     RelativeBase {
+        #[datum("anchor")]
         base: PathBase,
         path: String,
     },
@@ -267,11 +204,13 @@ pub enum GrantFailure {
         cause: AbsolutePathRefusal,
     },
     Subpath {
+        #[datum("anchor")]
         base: PathBase,
         raw: String,
         cause: RelativeSubpathRefusal,
     },
     RuntimeSigil(RuntimeSigilFailure),
+    #[datum("missing-anchor")]
     MissingBase(MissingGrantBase),
     WorldSelector {
         selector: Selector,
@@ -280,84 +219,47 @@ pub enum GrantFailure {
     },
     EmptyPathSelector,
 }
-variant!(GrantFailure {
-    UnknownVocabulary { vocabulary: "vocabulary", tag: "tag", offered: "offered" }: "unknown-vocabulary",
-    BareNameRequired(String): "bare-name-required",
-    ProgramIsDirectory(Target): "program-is-directory",
-    RootExclusion(WrittenPath): "root-exclusion",
-    Unwalkable { path: "place", cause: "cause" }: "unwalkable",
-    GitPointer { path: "path", cause: "cause" }: "git-pointer",
-    OutsideHome { base: "anchor", written: "written", resolved: "resolved", home: "home", xdg: "xdg", classification: "classification" }: "outside-home",
-    RelativeBase { base: "anchor", path: "path" }: "relative-anchor",
-    AbsolutePath { raw: "raw", cause: "cause" }: "absolute-path",
-    Subpath { base: "anchor", raw: "raw", cause: "cause" }: "subpath",
-    RuntimeSigil(RuntimeSigilFailure): "runtime-sigil",
-    MissingBase(MissingGrantBase): "missing-anchor",
-    WorldSelector { selector: "selector", requested: "requested", relation: "relation" }: "world-selector",
-    EmptyPathSelector: "empty-path-selector",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum Utf8Subject {
     Input,
     CapturedOutput,
     Path(String),
 }
-variant!(Utf8Subject {
-    Input: "input",
-    CapturedOutput: "captured-output",
-    Path(String): "path",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct CodecJsonNumberFailure {
     pub text: String,
     pub cause: JsonValueNumberCause,
 }
-record!(CodecJsonNumberFailure {
-    text: "text",
-    cause: "cause"
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum JsonValueNumberCause {
     OutOfI64,
     NonFinite,
 }
-label!(JsonValueNumberCause);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum JsonValueFailure {
     Syntax(JsonSyntaxFailure),
     Number(CodecJsonNumberFailure),
 }
-variant!(JsonValueFailure {
-    Syntax(JsonSyntaxFailure): "syntax",
-    Number(CodecJsonNumberFailure): "number",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum JsonPointerCause {
     MissingMember(Vec<String>),
     NoElement(Count),
     Scalar(JsonShape),
 }
-variant!(JsonPointerCause {
-    MissingMember(Vec<String>): "missing-member",
-    NoElement(Count): "no-element",
-    Scalar(JsonShape): "scalar",
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum LiteralOrRegex {
     Literal,
     Regex,
 }
-label!(LiteralOrRegex);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum CodecFailure {
     Utf8 {
         subject: Utf8Subject,
@@ -399,39 +301,15 @@ pub enum CodecFailure {
     },
     EmptyReplacementPattern,
 }
-variant!(CodecFailure {
-    Utf8 { subject: "subject", cause: "cause" }: "utf8",
-    Json(JsonValueFailure): "json",
-    JsonPointer { at: "at", token: "token", cause: "cause" }: "json-pointer",
-    JsonLine { line: "line", cause: "cause" }: "json-line",
-    CsvDuplicateHeader(String): "csv-duplicate-header",
-    CsvNoColumns: "csv-no-columns",
-    CsvKeys { has_row: "has-row", lacks_row: "lacks-row", key: "key" }: "csv-keys",
-    CsvCell { row: "row", key: "key", found: "found" }: "csv-cell",
-    CsvRead(CsvReadFailure): "csv-read",
-    CsvFinalize(IoCause): "csv-finalize",
-    NotJson(NotData): "not-json",
-    PosixSplit: "posix-split",
-    PosixQuoteNul: "posix-quote-nul",
-    PosixQuoteUnclassified(String): "posix-quote-unclassified",
-    Regex(RegexFailure): "regex",
-    MatchCount { kind: "kind", pattern: "pattern", matches: "matches" }: "match-count",
-    EmptyReplacementPattern: "empty-replacement-pattern",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct CsvPosition {
     pub byte: Count,
     pub line: Count,
     pub record: Count,
 }
-record!(CsvPosition {
-    byte: "byte",
-    line: "line",
-    record: "record"
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum CsvReadFailure {
     Io(IoCause),
     Utf8 {
@@ -446,12 +324,6 @@ pub enum CsvReadFailure {
     },
     Unclassified(String),
 }
-variant!(CsvReadFailure {
-    Io(IoCause): "io",
-    Utf8 { position: "position", field: "field", valid_up_to: "valid-up-to" }: "utf8",
-    UnequalLengths { position: "position", expected: "expected", got: "got" }: "unequal-lengths",
-    Unclassified(String): "unclassified",
-});
 
 impl InvalidFailure {
     pub(crate) fn describe(&self) -> String {

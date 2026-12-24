@@ -2,15 +2,14 @@
 
 use super::shared::PinnedBinary;
 use crate::authority::policy::FsOp;
+use crate::data::datum::Datum;
 use crate::fact::{Check, Resource};
-use crate::{label, variant};
-use strum::{IntoStaticStr, VariantArray};
 
 pub use crate::authority::grant::value::Target as ExecExclusion;
-pub use crate::authority::policy::{EditorVerb, Flag, ShellVerb};
+pub use crate::authority::policy::{Flag, ShellVerb};
 pub use crate::path::MatchedBy;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum Denial {
     ExecRun {
         requested: String,
@@ -35,50 +34,26 @@ pub enum Denial {
         device: String,
     },
 }
-variant!(Denial {
-    ExecRun { requested: "requested", cause: "cause" }: "exec-run",
-    ExecRead { requested: "requested", subject: "subject", cause: "cause" }: "exec-read",
-    Fs { requested: "requested", op: "op", cause: "cause" }: "fs",
-    Flag { who: "who", flag: "flag" }: "flag",
-    Device { requested: "requested", device: "device" }: "device",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum Withholding<T> {
     MissingAllowance(SingleOrNested),
     Excluded { scope: T, matched_by: MatchedBy },
 }
 
-variant!(Withholding<ExecExclusion> {
-    MissingAllowance(SingleOrNested): "missing-allowance",
-    Excluded { scope: "scope", matched_by: "matched-by" }: "excluded",
-});
-variant!(Withholding<String> {
-    MissingAllowance(SingleOrNested): "missing-allowance",
-    Excluded { scope: "scope", matched_by: "matched-by" }: "excluded",
-});
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum SingleOrNested {
     Single,
     Nested,
 }
-label!(SingleOrNested);
 
-label!(MatchedBy);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum FsRefusal {
     Withheld(Withholding<String>),
     Pinned(PinnedBinary),
 }
-variant!(FsRefusal {
-    Withheld(Withholding<String>): "withheld",
-    Pinned(PinnedBinary): "pinned",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum ExecReadSubject {
     Executable,
     Bundled {
@@ -86,17 +61,6 @@ pub enum ExecReadSubject {
         binary: Option<String>,
     },
 }
-variant!(ExecReadSubject {
-    Executable: "executable",
-    Bundled { tool: "tool", binary: "binary" }: "bundled",
-});
-
-variant!(Flag {
-    Editor(EditorVerb): "editor",
-    Shell(ShellVerb): "shell",
-});
-label!(EditorVerb);
-label!(ShellVerb);
 
 impl Denial {
     pub(crate) fn exec_run(requested: String, cause: Withholding<ExecExclusion>) -> Self {

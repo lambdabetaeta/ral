@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: 8d3278948
+verified_at_date: 2026-12-24
 anchors: [adopt_posix_profile, adopts_login_env, Role::EnvReport, collect, ChildLimits]
 ---
 
@@ -31,5 +31,5 @@ anchors: [adopt_posix_profile, adopts_login_env, Role::EnvReport, collect, Child
 ## Where
 
 - `adopt_posix_profile` (`ral/src/login.rs`) applies the diff; `InteractiveOpts::adopts_login_env` (`ral/src/cli.rs`) decides when it runs.
-- `collect` and the shared NUL-delimited report format: `core/src/host/login_env.rs`; the helper's role is `Role::EnvReport` (`core/src/role.rs`).
+- `collect` and the helper's report, a list of names and values as a `Datum`: `core/src/host/login_env.rs`; the helper's role is `Role::EnvReport` (`core/src/role.rs`).
 - `ChildLimits` (`core/src/process/limits.rs`) is what the rc's `limits:` sets.

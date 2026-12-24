@@ -2,6 +2,7 @@
 
 use super::{App, RunLock};
 use crate::file_lock::FileLock;
+use ral_core::data::datum::Datum;
 use ral_core::data::json::{from_datum_slice, to_datum_vec};
 use ral_core::environ::EnvVars;
 #[cfg(any(test, feature = "test-util"))]
@@ -89,15 +90,11 @@ impl CheckedScratch {
     }
 }
 
+#[derive(Datum)]
 struct Binding {
     root: PathBuf,
     stem: String,
 }
-
-ral_core::record!(Binding {
-    root: "root",
-    stem: "stem"
-});
 
 impl Scratch {
     /// Make private scratch for `run` and publish its stable binding before founding.

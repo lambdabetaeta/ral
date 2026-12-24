@@ -372,7 +372,7 @@ pub fn core_runtime() -> crate::Runtime {
 /// What a test standing in for a trampoline refuses with.
 #[cfg(all(test, unix))]
 pub(crate) const REFUSAL: crate::fact::LaunchFailure =
-    crate::fact::LaunchFailure::Warrant(crate::fact::WarrantFailure::Magic);
+    crate::fact::LaunchFailure::Warrant(crate::fact::WarrantFailure::MissingSeals);
 
 /// The launch failure `why` refuses with.
 ///

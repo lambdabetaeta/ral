@@ -11,13 +11,12 @@ pub use crate::fact::Owner;
 use crate::fact::{Done, StateFailure, WorkerId, WorkerRow};
 use crate::process::{DEFAULT_CLEANUP_GRACE, TEARDOWN_GRACE, wait_ended};
 use crate::sync::LockExt as _;
-use crate::{label, record};
 use std::collections::HashSet;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use strum::{IntoStaticStr, VariantArray};
+use strum::IntoStaticStr;
 
 /// The default drain grace: the default cleanup grace plus the teardown
 /// grace, so a shielded cleanup's child is not orphaned by the session's end.
@@ -32,30 +31,21 @@ impl WorkerId {
 }
 
 /// Why policy removed a worker's entry.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum ReapCause {
     /// A settled entry whose unclaimed result outlived the retention bound.
     Retention,
 }
 
-label!(ReapCause);
-
 /// The event a worker appends at completion.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Datum)]
 pub struct DoneEvent {
     pub id: WorkerId,
     pub title: String,
     pub elapsed_ms: u64,
     pub outcome: Done,
 }
-
-record!(DoneEvent {
-    id: "id",
-    title: "title",
-    elapsed_ms: "elapsed-ms",
-    outcome: "outcome",
-});
 
 impl DoneEvent {
     /// The tag a completion carries on the surface channel.
@@ -83,16 +73,11 @@ impl DoneEvent {
 }
 
 /// One line of a watched stream, as it crosses the surface channel.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Datum)]
 pub struct WatchEvent {
     pub label: String,
     pub line: String,
 }
-
-record!(WatchEvent {
-    label: "label",
-    line: "line",
-});
 
 impl WatchEvent {
     /// The tag a watched line carries on the surface channel.
@@ -112,18 +97,12 @@ impl WatchEvent {
 }
 
 /// Retention notices are emitted only for entries removed by reaping.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Datum)]
 pub struct ReapNotice {
     pub id: WorkerId,
     pub title: String,
     pub cause: ReapCause,
 }
-
-record!(ReapNotice {
-    id: "id",
-    title: "title",
-    cause: "cause",
-});
 
 /// A registered worker and its handle.
 #[derive(Clone, Debug)]

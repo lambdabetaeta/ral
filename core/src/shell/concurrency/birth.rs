@@ -4,6 +4,7 @@ use super::group::{EnrolClosed, WorkerGroupGuard, WorkerGroupOwner, WorkerParent
 use super::handle::HandleInner;
 use super::join::join;
 use super::surface::DeferredSurface;
+use crate::data::datum::UnsignedInt;
 use crate::error::Error;
 use crate::fact::{Reason, StateFailure, Worker};
 use crate::io::{Sink, Streams, new_buffer};
@@ -161,7 +162,7 @@ where
         shell.observe(
             Some(mooring),
             Observed::Worker(Worker {
-                id,
+                id: UnsignedInt(id.0),
                 title: handle.title().to_owned(),
             }),
         );

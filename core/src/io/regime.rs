@@ -1,11 +1,9 @@
 //! A run's input and output modes.
 
-use crate::label;
-use strum::{IntoStaticStr, VariantArray};
+use crate::data::datum::Datum;
 
 /// Whether a run inherits or captures its output streams.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum RunIo {
     /// Clone the shell's current output sinks.
     Inherit,
@@ -18,13 +16,10 @@ pub enum RunIo {
 
 /// The run's input source, independent of
 /// [`RequestedTerminalAccess`](crate::process::RequestedTerminalAccess).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum RunStdin {
     /// The inherited fd 0 — a terminal, a pipe, or a redirected file.
     Inherit,
     /// Immediate EOF; a child reads from the null device.
     Empty,
 }
-label!(RunIo);
-label!(RunStdin);

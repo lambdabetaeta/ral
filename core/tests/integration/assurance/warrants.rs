@@ -138,26 +138,38 @@ fn a_confined_bundled_tool_holds_only_stdio_and_its_own_directory() {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
+    use ral_core::data::FOValue;
+    use ral_core::data::datum::{Datum as _, record_map, tag};
+    use ral_core::data::json::to_datum_vec;
     use ral_core::test_helper::confinement::denied;
     use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
+    use std::ffi::OsString;
     use std::io::Seek;
     use std::os::fd::AsRawFd;
-    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::process::CommandExt;
 
-    fn parcel(args: &[&[u8]], sealed: bool) -> std::os::fd::OwnedFd {
-        let exe = std::env::current_exe().unwrap();
-        let argc = args.len().to_string();
-        let fields = [
-            b"ral-warrant/6".as_slice(),
-            b"unconfined",
+    fn parcel(args: &[&str], sealed: bool) -> std::os::fd::OwnedFd {
+        let exe = std::env::current_exe().unwrap().into_os_string();
+        let record = |fields: Vec<(&str, FOValue)>| {
+            record_map(fields.into_iter().map(|(k, v)| (k.into(), v)).collect())
+        };
+        let image = record(vec![
+            ("real", exe.encode()),
+            ("arg0", OsString::from("probe").encode()),
+        ]);
+        let warrant = record(vec![
+            ("confinement", None::<()>.encode()),
             // Kept would hand over the test runner's own group.
-            b"surrendered",
-            b"file",
-            exe.as_os_str().as_bytes(),
-            b"probe",
-            argc.as_bytes(),
-        ];
+            ("ownership", tag("surrendered", None)),
+            ("image", tag("file", Some(image))),
+            (
+                "args",
+                args.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .encode(),
+            ),
+        ]);
         let mut file = std::fs::File::from(
             memfd_create(
                 "warrant-fixture",
@@ -165,10 +177,7 @@ mod linux {
             )
             .unwrap(),
         );
-        for field in fields.into_iter().chain(args.iter().copied()) {
-            file.write_all(field).unwrap();
-            file.write_all(&[0]).unwrap();
-        }
+        file.write_all(&to_datum_vec(warrant)).unwrap();
         file.rewind().unwrap();
         if sealed {
             fcntl_add_seals(
@@ -239,7 +248,7 @@ mod linux {
         );
         assert!(extra.stdout.is_empty(), "{extra:?}");
 
-        let (nested, _) = invoke(&parcel(&[b"--warrant", b"98", b"99"], true), &[]);
+        let (nested, _) = invoke(&parcel(&["--warrant", "98", "99"], true), &[]);
         denied(&proof, &control, &nested, "ok\n");
         assert_eq!(nested.status, 126, "{nested:?}");
         assert!(nested.stderr.contains("fd 99"), "{nested:?}");

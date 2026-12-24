@@ -1,6 +1,6 @@
 //! Host failures and optional advice, projected through [`HostFailure::of`].
 
-use crate::record;
+use crate::data::datum::Datum;
 
 /// A downstream host's typed failure, projectable into [`HostFailure`].
 pub trait HostCause {
@@ -11,18 +11,12 @@ pub trait HostCause {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct HostFailure {
     host: String,
     message: String,
     advice: Vec<String>,
 }
-
-record!(HostFailure {
-    host: "host",
-    message: "message",
-    advice: "advice",
-});
 
 impl HostFailure {
     pub fn of<C: HostCause>(cause: &C) -> Self {

@@ -5,6 +5,7 @@
 //! use [`on_graph_stack`].
 
 use super::{CompTyVar, GradeVar, Head, RowVar, TyVar, Var};
+use crate::data::datum::Datum;
 use crate::fact::{DecodeCause, DecodeFailure, NodeSort, VarSort};
 use crate::source::Span;
 use crate::sync::LockExt as _;
@@ -625,23 +626,11 @@ impl<'de> Deserialize<'de> for Graph {
 
 /// The kind of value fixed for a `comparable` variable at admission. Ordering
 /// requires both operands to be numbers or both to be text.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Serialize,
-    Deserialize,
-    strum::IntoStaticStr,
-    strum::VariantArray,
-)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Datum)]
 pub enum Side {
     Number,
     Text,
 }
-crate::label!(Side);
 
 impl fmt::Display for Side {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

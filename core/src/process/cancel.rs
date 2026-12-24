@@ -7,6 +7,8 @@
 //! them as `Control`. Shutdown persists for future listeners; interrupts
 //! reach listeners registered when the interrupt occurs.
 
+use crate::data::datum::Datum;
+use crate::ty::Typed;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -22,10 +24,21 @@ use crate::sync::{CondvarExt as _, LockExt as _};
 /// meaning uncancelled.  The variant names are the tags a `` `stopped ``
 /// card and the wire's `Ending::Stopped` name a cause by.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, strum::FromRepr, IntoStaticStr, VariantArray,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    strum::FromRepr,
+    Datum,
+    Typed,
+    VariantArray,
+    IntoStaticStr,
 )]
-#[strum(serialize_all = "kebab-case")]
 #[repr(u8)]
+#[strum(serialize_all = "kebab-case")]
 pub enum CancelCause {
     /// A pipeline stage's reader stage has already been observed; the
     /// mildest cause; its owner, the collector, forgives it.
@@ -43,11 +56,8 @@ pub enum CancelCause {
     Aborted = 6,
 }
 
-crate::label!(typed CancelCause);
-
 /// Each session shutdown cause uses its [`CancelCause`] encoding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::FromRepr, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, strum::FromRepr, Datum, VariantArray)]
 #[repr(u8)]
 pub enum RootCause {
     /// Its host's own teardown: `IdentityTransport::end`, a wire engine's
@@ -58,8 +68,6 @@ pub enum RootCause {
     /// Ctrl-`\` (SIGQUIT), as its host forwards it.
     Aborted = CancelCause::Aborted as u8,
 }
-
-crate::label!(RootCause);
 
 impl From<RootCause> for CancelCause {
     fn from(cause: RootCause) -> Self {

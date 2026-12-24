@@ -83,7 +83,7 @@ fn run_trampoline(
     use crate::authority::sandbox::warrant::{Confinement, Warrant};
     let mut fds = FdPlan::default();
     let (slots, report) = issue(
-        &Warrant::new(
+        Warrant::new(
             Confinement(None),
             Ownership::Kept,
             &Image::of(admitted),

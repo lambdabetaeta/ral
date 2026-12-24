@@ -17,6 +17,7 @@ use super::Shown;
 use super::shown::{leaf_fd, open_dir_nofollow, open_nofollow};
 use crate::authority::policy::{ExecDeny, FsAllow, KernelRules, Subject};
 use crate::authority::sandbox::{ExecProjection, FsProjection};
+use crate::data::datum::Datum;
 use crate::error::Error;
 use crate::fact::{
     KernelFeatureFailure, LaunchFailure, OsFailure, ParcelRole, RulesetFailure, UnavailableFailure,
@@ -139,7 +140,7 @@ pub(crate) const RENDERS_EXEC: bool = true;
 
 /// The inherited ruleset slot and whether to add `Refer` on the payload's
 /// mount root before entering it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub(crate) struct Landlocked {
     pub(crate) refer_root: bool,
     pub(crate) at: FdSlot,

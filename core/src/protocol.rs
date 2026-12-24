@@ -11,15 +11,13 @@ use crate::data::{Bytes, FOValue};
 use crate::environ::EnvVars;
 use crate::error::{Error, under_context};
 use crate::fact::{
-    DecodeFailure, ErrorFact, ExitCode as _, FrameKind, HookName, Probe, ProbeFailure,
-    ProtocolData, ProtocolFailure, Reason,
+    ErrorFact, ExitCode as _, FrameKind, HookName, Probe, ProbeFailure, ProtocolData,
+    ProtocolFailure, Reason,
 };
 use crate::io::{Captured, RunIo, RunStdin};
 use crate::path::EnginePath;
 use crate::process::{CancelCause, RequestedTerminalAccess, RootCause};
-use crate::{label, record, variant};
 use std::num::NonZeroU8;
-use strum::{IntoStaticStr, VariantArray};
 
 pub mod channel;
 pub(crate) mod frame;
@@ -41,58 +39,32 @@ pub const PROTOCOL_VERSION: u32 = 76;
 /// `shell::exec::capture` wraps each command in.
 ///
 /// Ordered by how much it keeps.
-#[derive(
-    Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, IntoStaticStr, VariantArray,
-)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Datum)]
 pub enum CapturePolicy {
     #[default]
     Off,
     Bytes,
 }
-label!(CapturePolicy);
 
 /// Whether a `spawn` must name its work: a host's legibility policy, refused
 /// at the spawn step before any birth.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Datum)]
 pub enum TitlePolicy {
     Optional,
     Required,
 }
-label!(TitlePolicy);
 
 /// A shell's image and a spawn's grant as one JSON document. The host relays
 /// it unread.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct Marshalled(pub(crate) Bytes);
-
-impl Datum for Marshalled {
-    fn encode(self) -> FOValue {
-        self.0.encode()
-    }
-
-    fn decode(value: &FOValue) -> Result<Self, DecodeFailure> {
-        Bytes::decode(value).map(Self)
-    }
-}
 
 /// Narrowings recorded above a session's launch ceiling, opaque until opened on
 /// the enforcing engine.
 ///
 /// An empty stack encodes as the default.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Datum)]
 pub struct RecordedGrants(pub(crate) FOValue);
-
-impl Datum for RecordedGrants {
-    fn encode(self) -> FOValue {
-        self.0.encode()
-    }
-
-    fn decode(value: &FOValue) -> Result<Self, DecodeFailure> {
-        FOValue::decode(value).map(Self)
-    }
-}
 
 impl Default for RecordedGrants {
     fn default() -> Self {
@@ -130,37 +102,17 @@ impl RecordedGrants {
 // ── Dispatch identity ─────────────────────────────────────────────────
 
 /// Correlation token for one outstanding dispatch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Datum)]
 pub struct DispatchId(pub u64);
 
-impl Datum for DispatchId {
-    fn encode(self) -> FOValue {
-        self.0.encode()
-    }
-
-    fn decode(value: &FOValue) -> Result<Self, DecodeFailure> {
-        u64::decode(value).map(Self)
-    }
-}
-
 /// Correlation token for one outstanding wire enquiry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Datum)]
 pub struct EnquiryId(pub u64);
-
-impl Datum for EnquiryId {
-    fn encode(self) -> FOValue {
-        self.0.encode()
-    }
-
-    fn decode(value: &FOValue) -> Result<Self, DecodeFailure> {
-        u64::decode(value).map(Self)
-    }
-}
 
 // ── Frame algebra ─────────────────────────────────────────────────────
 
 /// One frame that crosses the engine protocol in either direction.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Datum)]
 pub enum Frame {
     /// The first frame must name a protocol version and an engine definition.
     Attach(Attach),
@@ -192,19 +144,6 @@ pub enum Frame {
     Pong(u64),
 }
 
-variant!(Frame {
-    Attach(Attach): "attach",
-    Detach: "detach",
-    Dispatch { id: "id", run: "run" }: "dispatch",
-    Probe { id: "id", probe: "probe" }: "probe",
-    Event { id: "id", event: "event" }: "event",
-    Session(SessionEvent): "session",
-    Control(Control): "control",
-    Answer { id: "id", answer: "answer" }: "answer",
-    Ping(u64): "ping",
-    Pong(u64): "pong",
-});
-
 impl Frame {
     /// Portable identity for a frame out of place.
     pub(crate) fn kind(&self) -> FrameKind {
@@ -225,19 +164,15 @@ impl Frame {
 
 /// What every engine is born from, under either carrier: `Frame::Attach`'s
 /// payload, and `IdentityTransport::boot`'s argument.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Datum)]
 pub struct Attach {
     pub engine: EngineSpec,
     pub origin: Origin,
 }
-record!(Attach {
-    engine: "engine",
-    origin: "origin"
-});
 
 /// What names the engine itself, root or child: the binary half of its origin.
 /// Its `HOME` is its process's own, which no front end names.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct EngineSpec {
     /// Checked against `PROTOCOL_VERSION`; a mismatch refuses the attach.
     pub proto_version: u32,
@@ -246,22 +181,16 @@ pub struct EngineSpec {
     pub definition: String,
     pub terminal: crate::io::terminal::TerminalState,
 }
-record!(EngineSpec {
-    proto_version: "proto-version",
-    definition: "definition",
-    terminal: "terminal",
-});
 
 /// Start a fresh session or derive a child from its marshalled parent.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Datum)]
 pub enum Origin {
     Fresh(FreshSession),
     Child(Marshalled),
 }
-variant!(Origin { Fresh(FreshSession): "fresh", Child(Marshalled): "child" });
 
 /// What a fresh session starts from.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Datum)]
 pub struct FreshSession {
     /// The session's logical cwd, on the machine the engine runs on.
     pub cwd: EnginePath,
@@ -279,14 +208,6 @@ pub struct FreshSession {
     /// startup foreground terminal lease).
     pub console: bool,
 }
-record!(FreshSession {
-    cwd: "cwd",
-    ceiling: "ceiling",
-    recorded: "recorded",
-    env: "env",
-    host_config: "host-config",
-    console: "console",
-});
 
 impl EngineSpec {
     /// A spec at this build's protocol version, on the default terminal.
@@ -331,7 +252,7 @@ impl Attach {
 }
 
 /// One whole run: the program to evaluate and the conditions it runs under.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Datum)]
 pub struct Run {
     pub program: Program,
     /// Where the program's text came from: the script file batch runs, or a
@@ -365,20 +286,6 @@ pub struct Run {
     /// The session takes nothing back but the report.
     pub aside: bool,
 }
-record!(Run {
-    program: "program",
-    origin: "origin",
-    wall: "wall",
-    cleanup_grace: "cleanup-grace",
-    worker_cap: "worker-cap",
-    worker_title: "worker-title",
-    io: "io",
-    terminal: "terminal",
-    stdin: "stdin",
-    trail: "trail",
-    last: "last",
-    aside: "aside",
-});
 
 impl Run {
     /// `program`, its streams captured, the terminal denied and stdin empty:
@@ -414,7 +321,7 @@ impl Run {
 
 /// Source text to run or check against the live session, or a registered
 /// hook applied to first-order arguments.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Datum)]
 pub enum Program {
     Source(String),
     /// Compile as a source run, but do not evaluate or renew binding leases.
@@ -424,11 +331,6 @@ pub enum Program {
         args: Vec<FOValue>,
     },
 }
-variant!(Program {
-    Source(String): "source",
-    Check(String): "check",
-    Hook { name: "name", args: "args" }: "hook",
-});
 
 impl From<&str> for Program {
     fn from(source: &str) -> Self {
@@ -445,7 +347,7 @@ impl From<String> for Program {
 /// Engine → front-end event frame, emitted between a dispatch's claim and
 /// that dispatch's Report. Anything produced outside that window is a
 /// [`SessionEvent`], carried by `Frame::Session` instead.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Datum)]
 pub enum Event {
     /// A live surface value from the foreground run, ordered before this
     /// dispatch's Report.
@@ -460,16 +362,10 @@ pub enum Event {
     /// The dispatch's sole terminal frame.
     Report(Report),
 }
-variant!(Event {
-    Surface(FOValue): "surface",
-    Enquiry { id: "id", request: "request" }: "enquiry",
-    Reading(Result<FOValue, ProbeFailure>): "reading",
-    Report(Report): "report",
-});
 
 /// Engine → front-end traffic with no dispatch to ride: the attach verdict,
 /// teardown acknowledgment, and a worker's batch.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Datum)]
 pub enum SessionEvent {
     /// The engine accepted `Attach` and can take dispatches.
     Attached,
@@ -481,26 +377,15 @@ pub enum SessionEvent {
     /// rendered by the host at the next run boundary.
     DeferredSurface(Vec<FOValue>),
 }
-variant!(SessionEvent {
-    Attached: "attached",
-    Refused(WireError): "refused",
-    Ended: "ended",
-    DeferredSurface(Vec<FOValue>): "deferred-surface",
-});
 
 /// A refusal's portable reason and ordered report facts. An enquiring
 /// operation adds its own engine-side provenance.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct WireError {
     pub reason: Reason,
     pub context: Option<String>,
     pub hints: Vec<String>,
 }
-record!(WireError {
-    reason: "reason",
-    context: "context",
-    hints: "hints",
-});
 
 impl From<Error> for WireError {
     fn from(error: Error) -> Self {
@@ -531,7 +416,7 @@ impl WireError {
 
 /// Front-end → engine out-of-band control frame: one meaning under either
 /// carrier.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum Control {
     /// Strike only this dispatch with its cause, even one not yet arrived;
     /// a stale id strikes nothing.
@@ -542,17 +427,13 @@ pub enum Control {
     /// Cancel the session scope: every run and every worker.
     End(RootCause),
 }
-variant!(Control {
-    Strike { dispatch: "dispatch", cause: "cause" }: "strike",
-    End(RootCause): "end",
-});
 
 // ── The terminal frame ────────────────────────────────────────────────
 
 /// The run's terminal frame: the protocol projection of the engine's
 /// [`RunReport`](crate::shell::run::RunReport), produced by
 /// [`RunReport::into_report`](crate::shell::run::RunReport::into_report).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Datum)]
 pub enum Report {
     /// Parse/type/host refusal: the run never reached evaluation, so no
     /// command ran and nothing was bound. `rendered` is the whole report —
@@ -573,15 +454,9 @@ pub enum Report {
     /// the host prints it and exits on `status`.
     Faulted { rendered: String, status: NonZeroU8 },
 }
-variant!(Report {
-    Static { rendered: "rendered", status: "status", trail: "trail" }: "static",
-    Checked { trail: "trail" }: "checked",
-    Ran(Ran): "ran",
-    Faulted { rendered: "rendered", status: "status" }: "faulted",
-});
 
 /// A run that ran to a settled result.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Datum)]
 pub struct Ran {
     pub ending: Ending,
     /// The ending's whole diagnostic, or the note on a value that crossed with a
@@ -596,13 +471,6 @@ pub struct Ran {
     /// shared backstop, exactly as it is for `captured`.
     pub trail: Vec<FOValue>,
 }
-record!(Ran {
-    ending: "ending",
-    rendered: "rendered",
-    single_command: "single-command",
-    captured: "captured",
-    trail: "trail",
-});
 
 /// How a run ended, projected onto the wire.
 pub type Ending = crate::fact::Ending<FOValue, ErrorFact, CancelCause>;

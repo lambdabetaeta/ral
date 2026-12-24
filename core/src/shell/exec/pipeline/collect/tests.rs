@@ -836,7 +836,7 @@ fn a_cut_settles_audit_and_worker_output_before_await_can_publish() {
             };
             assert_eq!(recorded.stdout.as_slice(), b"cut");
             assert_eq!(recorded.stderr.as_slice(), PREFIX);
-            assert_eq!(recorded.stderr_total, PREFIX.len() as u64);
+            assert_eq!(recorded.stderr_total.0, PREFIX.len() as u64);
             await_handle(&worker, "await", &mut shell).expect("await the cut pipeline");
             shell.write_stdout(b"DONE\n").expect("report completion");
             assert_eq!(transcript.take().bytes, b"first\nsuffix\nDONE\n");

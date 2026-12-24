@@ -9,7 +9,6 @@ use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::fact::DecodeFailure;
 use crate::site::site;
-use crate::variant;
 use std::borrow::Cow;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -88,15 +87,13 @@ impl fmt::Display for FarPath {
 /// told a [`Far`](Self::Far) path, which the front-end has no `PathBuf`
 /// for.  Either way it is the engine's own namespace, so the engine reads both
 /// as [`native`](Self::native).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum EnginePath {
     /// A path on the front-end's own computer, which the engine shares.
     Host(PathBuf),
     /// A path on the other machine the engine runs on.
     Far(FarPath),
 }
-
-variant!(EnginePath { Host(PathBuf): "host", Far(FarPath): "far" });
 
 impl EnginePath {
     /// The path as the engine's operating system names it.

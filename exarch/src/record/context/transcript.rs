@@ -9,11 +9,10 @@ use crate::provider::tools::{COMMAND, RAL_TOOL};
 use crate::record::log::LocusReader;
 use crate::record::{AgentId, Locus, RECORD, Recorded, Transcript};
 use genai::chat::{Binary, BinarySource, ChatMessage, ChatRole, ContentPart, CustomPart, ToolCall};
-use ral_core::data::datum::UnsignedInt;
+use ral_core::data::datum::{Datum, UnsignedInt};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
-use strum::{IntoStaticStr, VariantArray};
 
 /// The most turns one read gives.
 const READ_TURNS: usize = 20;
@@ -25,11 +24,8 @@ const GREP_HITS: usize = 100;
 const GREP_TEXT_BYTES: usize = 200;
 
 /// What a node is, as the verbs tell it.
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, IntoStaticStr, VariantArray,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Datum)]
 #[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "kebab-case")]
 pub enum NodeKind {
     Gist,
     /// A gist whose newest words the context does not show yet.
@@ -75,14 +71,14 @@ pub struct Hit {
 
 /// `hits` is capped; `total` is the true count, so a model reading a large
 /// one knows to narrow rather than to page.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Datum)]
 pub struct Found {
     pub hits: Vec<Hit>,
     pub total: UnsignedInt<usize>,
 }
 
 /// One turn read back.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Datum)]
 pub struct TranscriptTurn {
     pub turn: UnsignedInt<u64>,
     pub kind: NodeKind,
@@ -90,8 +86,7 @@ pub struct TranscriptTurn {
 }
 
 /// A message's role.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Datum)]
 pub enum Speaker {
     System,
     User,
@@ -112,7 +107,7 @@ impl From<&ChatRole> for Speaker {
 
 /// One [`genai::chat::ChatMessage`] as the model actually saw it, narrowed
 /// to [`TranscriptPart`]s rather than the provider's raw content parts.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Datum)]
 pub struct TranscriptMessage {
     pub role: Speaker,
     pub parts: Vec<TranscriptPart>,
@@ -123,7 +118,7 @@ pub struct TranscriptMessage {
 /// Holds only what a reader may usefully narrow into — never a serialization
 /// of the provider's own struct. `ThoughtSignature` has no arm here: it
 /// produces no part.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Datum)]
 pub enum TranscriptPart {
     Text {
         content: String,

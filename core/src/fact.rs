@@ -30,22 +30,12 @@ pub use worker::{Owner, WorkerRow, WorkerState};
 use crate::data::Bytes;
 use crate::data::datum::Datum;
 use crate::io::Streams;
-use crate::record;
+use crate::ty::Typed;
 use std::time::SystemTime;
 
 /// Process-wide identifier for a registered worker.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Datum)]
 pub struct WorkerId(pub u64);
-
-impl Datum for WorkerId {
-    fn encode(self) -> crate::data::FOValue {
-        self.0.encode()
-    }
-
-    fn decode(v: &crate::data::FOValue) -> Result<Self, DecodeFailure> {
-        u64::decode(v).map(Self)
-    }
-}
 
 /// Seconds since the epoch, or zero before it.
 pub(crate) fn unix_secs(t: SystemTime) -> i64 {
@@ -56,20 +46,10 @@ pub(crate) fn unix_secs(t: SystemTime) -> i64 {
 /// A worker's captured streams.
 pub type Io = Streams<Bytes>;
 
-record!(typed Io {
-    stdout: "stdout",
-    stderr: "stderr",
-});
-
 /// What a detach hands back in place of a handle: the survivor's pid and the
 /// description it was born under.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Typed)]
 pub struct Receipt {
     pub pid: u32,
     pub desc: String,
 }
-
-record!(typed Receipt {
-    pid: "pid",
-    desc: "desc",
-});

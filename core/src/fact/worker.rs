@@ -1,28 +1,22 @@
 //! Worker listing records: a worker's owner, lifecycle state, and table row.
 
-use crate::data::datum::{Datum as _, UnsignedInt, record_map, tag};
+use crate::data::datum::{Datum, UnsignedInt, record_map, tag};
 use crate::data::{FOValue, Finite};
 use crate::fact::{Done, WorkerId};
+use crate::memoized_ty;
 use crate::ty::{Ty, Typed, closed_record, closed_variant};
-use crate::{memoized_ty, record, variant};
 
 /// Who settles a worker: the session, the worker it was born inside, or the
 /// `gather` it was born inside.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Datum)]
 pub enum Owner {
     Session,
     Worker(WorkerId),
     Gather,
 }
 
-variant!(Owner {
-    Session: "session",
-    Worker(WorkerId): "worker",
-    Gather: "gather",
-});
-
 /// Lifecycle states retained in the worker registry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Typed)]
 pub enum WorkerState {
     Running,
     Stopping,
@@ -36,14 +30,8 @@ impl WorkerState {
     }
 }
 
-variant!(typed WorkerState {
-    Running: "running",
-    Stopping: "stopping",
-    Ready(Done): "ready",
-});
-
 /// One row of the worker table: data, never a handle.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct WorkerRow {
     pub id: u64,
     pub title: String,
@@ -58,17 +46,6 @@ pub struct WorkerRow {
     /// Probe-only: RAL calls until expiry, if settled with retention armed.
     pub retention_left: Option<u64>,
 }
-
-record!(WorkerRow {
-    id: "id",
-    title: "title",
-    owner: "owner",
-    state: "state",
-    started: "started",
-    elapsed: "elapsed",
-    settled: "settled",
-    retention_left: "retention-left",
-});
 
 impl WorkerRow {
     /// The type of [`Self::ral_record`], not the probe's encoding.

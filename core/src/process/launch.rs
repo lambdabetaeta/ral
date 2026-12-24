@@ -1,6 +1,7 @@
 //! Process launch preparation and startup. Release child-only descriptors
 //! before waiting for a payload report.
 
+use crate::data::datum::Datum;
 use crate::environ::ChildEnv;
 use crate::error::Error;
 use crate::fact::{
@@ -173,7 +174,7 @@ mod landing;
 
 /// Whether session teardown owns the child. A Linux wrapper transfers only
 /// a kept payload's group; a surrendered child joins a cgroup outside the session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Datum)]
 pub(crate) enum Ownership {
     Kept,
     #[cfg(unix)]

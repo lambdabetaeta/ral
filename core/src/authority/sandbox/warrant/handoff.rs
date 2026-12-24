@@ -2,11 +2,13 @@
 //! slot numbers; the warrant parcel is immutable at receipt.
 
 use crate::Role;
+use crate::data::FOValue;
+use crate::data::datum::Datum;
 #[cfg(target_os = "linux")]
 use crate::fact::Count;
 use crate::fact::{
-    DescriptorSweepFailure, HandoffField, LaunchFailure, OsFailure, ParcelCause, ParcelFailure,
-    ParcelRole, ParcelStep, WarrantFailure,
+    DecodeCause, DecodeFailure, DecodeIntegerTarget, DescriptorSweepFailure, HandoffField,
+    LaunchFailure, OsFailure, ParcelCause, ParcelFailure, ParcelRole, ParcelStep, WarrantFailure,
 };
 #[cfg(target_os = "linux")]
 use crate::fact::{KernelFeatureFailure, StandardStream, UnavailableFailure};
@@ -57,6 +59,23 @@ impl FdSlot {
         (unsafe { libc::fcntl(at, libc::F_GETFD) } >= 0)
             // SAFETY: open, and lent by the launch to this one taker.
             .then(|| unsafe { OwnedFd::from_raw_fd(at) })
+    }
+}
+
+impl Datum for FdSlot {
+    fn encode(self) -> FOValue {
+        self.0.encode()
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        let at = c_int::decode(v)?;
+        if at < Self::FIRST {
+            return Err(DecodeFailure::new(DecodeCause::IntegerRange {
+                value: at.into(),
+                target: DecodeIntegerTarget::HandoffFd,
+            }));
+        }
+        Ok(Self(at))
     }
 }
 

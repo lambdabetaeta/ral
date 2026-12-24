@@ -1,6 +1,6 @@
 //! Binary primitives on values, by category.
 
-use crate::variant;
+use crate::data::datum::Datum;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::fmt;
@@ -15,21 +15,18 @@ pub enum BinaryOp {
 
 /// Numeric, and may overflow. Division and modulo reject a zero divisor;
 /// modulo also rejects floats.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Datum)]
 pub enum ArithOp {
     Add,
+    #[datum("subtract")]
     Sub,
+    #[datum("multiply")]
     Mul,
+    #[datum("divide")]
     Div,
+    #[datum("modulo")]
     Mod,
 }
-variant!(ArithOp {
-    Add: "add",
-    Sub: "subtract",
-    Mul: "multiply",
-    Div: "divide",
-    Mod: "modulo",
-});
 
 /// Numeric operands only; always a [`bool`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -3,12 +3,12 @@
 use super::BOOT_HOOK;
 use super::rc::RcSettings;
 use ral_core::carrier::Disconnect;
-use ral_core::data::datum::Datum as _;
+use ral_core::data::datum::Datum;
 use ral_core::environ::EnvVars;
 use ral_core::path::{Resolver, is_absolute, shown, utf8};
 use ral_core::protocol::{Ending, Program, Ran, Report};
-use ral_core::record;
 use ral_core::shell::runtime::HookName;
+use ral_core::ty::Typed;
 use ral_core::{err, errln};
 use std::path::PathBuf;
 
@@ -16,25 +16,21 @@ pub(crate) const REPL: &str = "repl";
 pub(crate) const BATCH: &str = "batch";
 
 /// The `batch` definition's `FreshSession.host_config`.
+#[derive(Datum)]
 pub(crate) struct BatchConfig {
     pub(crate) args: Vec<String>,
 }
 
-record!(BatchConfig { args: "args" });
-
 /// What the boot hook answers: the rc's settings, or a refused capability
 /// profile.
+#[derive(Datum, Typed)]
 pub(crate) enum BootAnswer {
     Settled(RcSettings),
     CapabilitiesRefused(String),
 }
 
-ral_core::variant!(typed BootAnswer {
-    Settled(RcSettings): "settled",
-    CapabilitiesRefused(String): "capabilities-refused",
-});
-
 /// What a front-end asks of its boot. Batch sources no startup files.
+#[derive(Datum)]
 pub(crate) struct Boot {
     pub(crate) no_rc: bool,
     pub(crate) recursion_limit: Option<usize>,
@@ -42,12 +38,6 @@ pub(crate) struct Boot {
     /// absolute path ([`Self::profiles`]).
     pub(crate) capabilities: Vec<String>,
 }
-
-record!(Boot {
-    no_rc: "no-rc",
-    recursion_limit: "recursion-limit",
-    capabilities: "capabilities",
-});
 
 impl Boot {
     /// Anchor profiles at the invocation cwd before the rc or an earlier

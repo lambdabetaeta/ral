@@ -1,13 +1,13 @@
 //! Startup terminal capabilities and frontend colour policy.
 
 use crate::data::FOValue;
+use crate::data::datum::Datum;
 use crate::host;
 use crate::site::{Silent, site};
 use crate::ty::{Binders, Scheme, Ty, closed_record};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::sync::{Arc, OnceLock};
-use strum::{IntoStaticStr, VariantArray};
 
 mod stderr;
 
@@ -38,15 +38,13 @@ pub fn ui_color() -> bool {
 /// `Auto` gates on the capability bits; `Minimal` forces every round-trip and
 /// every ANSI emission off; `Full` forces ANSI on even for a piped stdout, for
 /// a wrapper that understands the escapes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Datum)]
 pub enum InteractiveMode {
     #[default]
     Auto,
     Minimal,
     Full,
 }
-crate::label!(InteractiveMode);
 
 impl InteractiveMode {
     /// Parse the `RAL_INTERACTIVE_MODE` value; an unknown one falls back to
@@ -75,7 +73,7 @@ impl InteractiveMode {
 /// The `startup_*_tty` bits describe inherited descriptors. Consult an output
 /// bit only for its matching `Stdout` or `Stderr` sink. Non-terminal stdin is a
 /// `Source::Reader` from startup.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Datum)]
 #[allow(clippy::struct_excessive_bools, reason = "independent facts")]
 pub struct TerminalState {
     pub(crate) startup_stdin_tty: bool,
@@ -100,22 +98,6 @@ pub struct TerminalState {
     pub(crate) modern_osc: bool,
     pub(crate) mode: InteractiveMode,
 }
-
-crate::record!(TerminalState {
-    startup_stdin_tty: "startup-stdin-tty",
-    startup_stdout_tty: "startup-stdout-tty",
-    startup_stderr_tty: "startup-stderr-tty",
-    startup_foreground: "startup-foreground",
-    supports_ansi: "supports-ansi",
-    stderr_ansi_capable: "stderr-ansi-capable",
-    no_color: "no-color",
-    is_tmux: "is-tmux",
-    is_asciinema: "is-asciinema",
-    is_ci: "is-ci",
-    truecolor: "truecolor",
-    modern_osc: "modern-osc",
-    mode: "mode",
-});
 
 impl TerminalState {
     /// Install the frontend's snapshot. The first call wins.

@@ -4,11 +4,10 @@
 //! wider policy for argv builtins, which accept renderable non-`Unit` values.
 
 use super::Head;
-use strum::{IntoStaticStr, VariantArray};
+use crate::data::datum::Datum;
 
 /// A shape the exec boundary refuses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum RefusedArg {
     /// `Unit`.
     Unit,

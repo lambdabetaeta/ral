@@ -823,26 +823,40 @@ fn collect_use_group(tokens: TokenStream, remaining_hops: usize, out: &mut Vec<R
     }
 }
 
-fn scan_root_refs(tokens: TokenStream, depth: usize, out: &mut Vec<RootRef>) {
+/// The name that a crate root gives its crate, in `extern crate self as name;`.
+fn own_name(tokens: &TokenStream) -> Option<String> {
+    let tts: Vec<TokenTree> = tokens.clone().into_iter().collect();
+    let at = (0..tts.len()).find(|&at| names_self(&tts, at))?;
+    tts.get(at + 4).map(ToString::to_string)
+}
+
+fn names_self(tts: &[TokenTree], at: usize) -> bool {
+    ["extern", "crate", "self", "as"]
+        .iter()
+        .zip(at..)
+        .all(|(word, at)| is_ident(tts, at, word))
+}
+
+fn scan_root_refs(tokens: TokenStream, depth: usize, own: Option<&str>, out: &mut Vec<RootRef>) {
     let tts: Vec<TokenTree> = tokens.into_iter().collect();
     let mut i = 0;
     while i < tts.len() {
         match &tts[i] {
-            TokenTree::Ident(id) if id == "crate" && is_colon2(&tts, i + 1) => {
+            TokenTree::Ident(id)
+                if (id == "crate" || own.is_some_and(|own| id == own))
+                    && is_colon2(&tts, i + 1) =>
+            {
                 i = consume_root_target(&tts, i + 3, out);
             }
             TokenTree::Ident(id) if id == "crate" && is_ident(&tts, i + 1, "as") => {
                 out.push(RootRef::Alias(id.span().start().line));
                 i += 2;
             }
-            TokenTree::Ident(id)
-                if id == "extern"
-                    && is_ident(&tts, i + 1, "crate")
-                    && is_ident(&tts, i + 2, "self")
-                    && is_ident(&tts, i + 3, "as") =>
-            {
-                out.push(RootRef::Alias(id.span().start().line));
-                i += 4;
+            TokenTree::Ident(id) if names_self(&tts, i) => {
+                if depth > 0 {
+                    out.push(RootRef::Alias(id.span().start().line));
+                }
+                i += 5;
             }
             TokenTree::Ident(id) if id == "super" => {
                 let (count, pos) = count_supers(&tts, i);
@@ -870,7 +884,7 @@ fn scan_root_refs(tokens: TokenStream, depth: usize, out: &mut Vec<RootRef>) {
                 }
             }
             TokenTree::Group(g) => {
-                scan_root_refs(g.stream(), depth, out);
+                scan_root_refs(g.stream(), depth, own, out);
                 i += 1;
             }
             _ => i += 1,
@@ -947,7 +961,8 @@ pub fn production_files(crate_root: &Path) -> Vec<ProductionFile> {
 /// modules without opening them, ignoring `include!`), resolving `crate::X`,
 /// `$crate::X`, root-reaching `super::` chains at module depth `d`, root
 /// `pub use` re-exports, and `#[macro_export]` macros to top-level modules
-/// (`lib` for root items).
+/// (`lib` for root items). A name that the root gives the crate, in
+/// `extern crate self as name;`, is `crate` wherever a path starts with it.
 ///
 /// Bare relative module paths in the crate root (`lib.rs` / `main.rs`, depth 0)
 /// are intentionally not recorded as `lib -> submodule` edges: the crate root
@@ -962,7 +977,7 @@ pub fn production_files(crate_root: &Path) -> Vec<ProductionFile> {
 /// production `crate::` or root-reaching `super::` path cannot be resolved; or
 /// if production code uses a root-reaching glob (`crate::*`, root-reaching
 /// `super::*`) or crate root alias (`crate as …`, root-reaching `super as …`,
-/// `crate::{self as …}`, `extern crate self as …`).
+/// `crate::{self as …}`, or `extern crate self as …` below the root).
 pub fn crate_graph(crate_root: &Path) -> Graph {
     let src_dir = crate_root
         .parent()
@@ -981,9 +996,12 @@ pub fn crate_graph(crate_root: &Path) -> Graph {
         record_root_ref(&root_names, &mut graph, "lib", &root_shown, fault);
     }
 
+    let own = units
+        .iter()
+        .find_map(|unit| (unit.depth == 0).then(|| own_name(&unit.tokens))?);
     for unit in units {
         let mut refs = Vec::new();
-        scan_root_refs(unit.tokens, unit.depth, &mut refs);
+        scan_root_refs(unit.tokens, unit.depth, own.as_deref(), &mut refs);
         let shown = shown_path(src_dir, &unit.file);
         for r in &refs {
             record_root_ref(&root_names, &mut graph, &unit.top_module, &shown, r);
@@ -1417,6 +1435,17 @@ mod tests {
                 );
             }
         }
+
+        let named = temp_crate(&[
+            (
+                "src/lib.rs",
+                "extern crate self as own;\npub mod a;\npub mod b;\n",
+            ),
+            ("src/b.rs", "pub fn f() {}\n"),
+            ("src/a.rs", "fn g() { ::own::b::f() }\n"),
+        ]);
+        let g = graph_of(&named);
+        assert!(g["a"].contains_key("b"), "graph: {g:?}");
 
         // Single-hop `super::*` and `super as` inside depth-2 submodules stay
         // within top-level module `a` and must not trip the root-reaching guard.

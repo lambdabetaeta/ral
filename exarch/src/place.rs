@@ -17,9 +17,9 @@ pub(crate) use link::{launch, retire};
 
 use crate::record::Token;
 use clap::Subcommand;
+use ral_core::data::datum::Datum;
 #[cfg(unix)]
 use ral_core::protocol::channel::Liveness;
-use ral_core::record;
 use std::path::PathBuf;
 #[cfg(unix)]
 use std::time::Duration;
@@ -34,15 +34,11 @@ pub(crate) const LIVENESS: Liveness = Liveness {
 
 /// A place as `config.ral` declares it: the argv that runs exarch there, and the directory
 /// its agents start in.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Datum)]
 pub struct Place {
     pub run: Vec<String>,
     pub cwd: String,
 }
-record!(Place {
-    run: "run",
-    cwd: "cwd"
-});
 
 /// What `exarch place` is asked for.
 #[derive(Subcommand, Debug)]

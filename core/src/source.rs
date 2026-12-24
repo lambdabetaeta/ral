@@ -6,6 +6,7 @@ use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::fact::{DecodeCause, DecodeFailure};
 use crate::path::NotUtf8;
+use crate::ty::Typed;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -145,7 +146,7 @@ pub(crate) trait WithSpan {
 // ── Loaded source text ───────────────────────────────────────────────
 
 /// Source identity used for script-relative paths and diagnostics.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Datum)]
 pub enum SourceOrigin {
     /// A file on disk, by its native path.
     File(SourceFile),
@@ -159,11 +160,6 @@ pub enum SourceOrigin {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SourceFile(PathBuf);
-
-crate::variant!(SourceOrigin {
-    File(SourceFile): "file",
-    Virtual(Arc<str>): "virtual",
-});
 
 impl Datum for SourceFile {
     fn encode(self) -> FOValue {
@@ -305,7 +301,7 @@ fn saturate(n: usize) -> u32 {
 
 /// A [`Span`] resolved against the session's [`SourceDb`]: script name and
 /// 1-indexed line/column, as it rides out on observations and capability checks.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Datum, Typed)]
 pub struct CallSite {
     pub script: Arc<str>,
     pub line: u32,

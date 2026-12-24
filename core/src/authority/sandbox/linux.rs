@@ -26,12 +26,12 @@ pub(crate) use shown::{Binds, Shown};
 
 use super::launch::refused;
 use super::reexec::Pinned;
-use super::warrant::{FdPlan, FdSlot, Slots, nul_terminated, parcel};
+use super::warrant::{FdPlan, FdSlot, Slots, parcel};
 use super::{FsProjection, SandboxProjection};
 use crate::error::Error;
 use crate::fact::{
     FilterFailure, LaunchFailure, ParcelRole, PinnedBinary, ProjectionFailure, UnavailableFailure,
-    WarrantField,
+    WarrantFailure,
 };
 use crate::path::{CwdPath, LexicalPath, RealPath};
 use crate::process::Ownership;
@@ -156,13 +156,15 @@ pub(crate) fn bwrap_command(
         &seccomp,
     )
     .map_err(|e| refused(LaunchFailure::Projection(e)))?;
-    let bytes = nul_terminated(
-        options
-            .iter()
-            .enumerate()
-            .map(|(i, arg)| (WarrantField::BwrapOption(i.into()), arg.as_bytes())),
-    )
-    .map_err(|e| refused(LaunchFailure::Warrant(e)))?;
+    let mut bytes = Vec::new();
+    for (index, option) in options.iter().enumerate() {
+        if option.as_bytes().contains(&0) {
+            let nul = WarrantFailure::BwrapOptionNul(index.into());
+            return Err(refused(LaunchFailure::Warrant(nul)));
+        }
+        bytes.extend_from_slice(option.as_bytes());
+        bytes.push(0);
+    }
     let args = lend_parcel("ral-bwrap-args", &bytes, ParcelRole::BwrapArgs)
         .map_err(|e| refused(LaunchFailure::Parcel(e)))?;
     let trampoline = fds

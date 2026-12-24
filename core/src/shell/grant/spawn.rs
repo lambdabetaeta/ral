@@ -3,15 +3,15 @@
 use crate::authority::grant::freeze::GrantResolver;
 use crate::authority::grant::value::Grant;
 use crate::authority::policy::Resolved;
+use crate::data::datum::Datum;
 use crate::error::Error;
 use crate::shell::runtime::Shell;
-use crate::variant;
 
 /// Resolve a named host profile in the receiving shell's environment.
 pub type ProfileResolver = fn(&str, &GrantResolver) -> Result<Grant<Resolved>, Error>;
 
 /// A spawn's grant, as it crosses to a child that has not yet resolved it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum SpawnGrant {
     /// The neutral layer, preserving inherited authority.
     Inherit,
@@ -19,12 +19,6 @@ pub enum SpawnGrant {
     Profile(String),
     Restrict(Grant),
 }
-
-variant!(SpawnGrant {
-    Inherit: "inherit",
-    Profile(String): "profile",
-    Restrict(Grant): "restrict",
-});
 
 impl SpawnGrant {
     /// Resolve the layer the child will push.

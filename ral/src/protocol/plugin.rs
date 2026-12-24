@@ -3,29 +3,22 @@
 
 use super::failure::{KeybindingFailure, RalFailure};
 use super::keys::{CTRL_X, KeyChord, builtin_action, parse_key_notation, reserved_action};
-use ral_core::data::datum::UnsignedInt;
+use ral_core::data::datum::{Datum, UnsignedInt};
 use ral_core::error::Error;
 use ral_core::fact::Reason;
 use ral_core::shell::runtime::{Guard, HookEvent, HookName};
-use ral_core::{record, variant};
+use ral_core::ty::Typed;
 
 /// A plugin's hook, the `at`th among all of them: what fires it.  `place` is
 /// its plugin's in `plugins:`, which `plugin`, a name for messages, need not
 /// tell apart.  Its handler stays in the engine, under [`Self::name`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Datum, Typed)]
 pub(crate) struct PluginHook {
     pub(crate) plugin: String,
     pub(crate) place: UnsignedInt<usize>,
     pub(crate) at: UnsignedInt<u64>,
     pub(crate) on: Trigger,
 }
-
-record!(typed PluginHook {
-    plugin: "plugin",
-    place: "place",
-    at: "at",
-    on: "on",
-});
 
 impl PluginHook {
     pub(crate) fn name(&self) -> HookName {
@@ -46,28 +39,18 @@ impl PluginHook {
 }
 
 /// What fires a hook.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Datum, Typed)]
 pub(crate) enum Trigger {
     Event(HookEvent),
     Key(KeySpec),
 }
 
-variant!(typed Trigger {
-    Event(HookEvent): "event",
-    Key(KeySpec): "key",
-});
-
 /// One keybinding as the manifest spells it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Datum, Typed)]
 pub(crate) struct KeySpec {
     pub(crate) key: String,
     pub(crate) guard: Guard,
 }
-
-record!(typed KeySpec {
-    key: "key",
-    guard: "guard",
-});
 
 /// One keybinding, validated.  `chords` is the parsed form of `key`: one
 /// chord, or a sequence beginning with ctrl-x; `guard`, when present, is the

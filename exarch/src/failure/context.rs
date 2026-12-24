@@ -1,20 +1,15 @@
 //! Conversation context and turn-span failure facts.
 
 use super::record::RecordReadFailure;
+use ral_core::data::datum::Datum;
 use ral_core::fact::Count;
-use ral_core::{label, record, variant};
 use std::fmt;
-use strum::{IntoStaticStr, VariantArray};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct TurnSpan {
     pub from: Count,
     pub to: Count,
 }
-record!(TurnSpan {
-    from: "from",
-    to: "to"
-});
 
 /// A turn span named last turn first (`from > to`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +19,7 @@ pub struct InvertedTurnSpan {
 }
 
 /// Why a list of gists is refused.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum GistFault {
     Twice(TurnSpan),
     /// There is no such turn.
@@ -46,15 +41,8 @@ pub enum GistFault {
         parts: Vec<TurnSpan>,
     },
 }
-variant!(GistFault {
-    Twice(TurnSpan): "twice",
-    Missing(Count): "missing",
-    Writing(Count): "writing",
-    Cuts { stretch: "stretch", gist: "gist", whole: "whole", short: "short" }: "cuts",
-    Wide { stretch: "stretch", count: "count", limit: "limit", parts: "parts" }: "wide",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum ContextFailure {
     NoTurn(Count),
     NoGist(TurnSpan),
@@ -89,24 +77,8 @@ pub enum ContextFailure {
     EmptyCallId,
     RepeatedCallId(String),
 }
-variant!(ContextFailure {
-    NoTurn(Count): "no-turn",
-    NoGist(TurnSpan): "no-gist",
-    ReadTooWide { turns: "turns", limit: "limit" }: "read-too-wide",
-    Gists(Vec<GistFault>): "gists",
-    CurrentlyWritten(Count): "currently-written",
-    RewindIntoGist { turn: "turn", gist: "gist" }: "rewind-into-gist",
-    ReadBack { turn: "turn", source: "source", record: "record", cause: "cause" }: "read-back",
-    Mutation { operation: "operation", state: "state" }: "mutation",
-    SteeringWithoutTurn: "steering-without-turn",
-    AssistantRole(String): "assistant-role",
-    NotNextCall { next: "next", got: "got" }: "not-next-call",
-    EmptyCallId: "empty-call-id",
-    RepeatedCallId(String): "repeated-call-id",
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum ContextOperation {
     RenderRequest,
     AcceptUser,
@@ -118,21 +90,14 @@ pub enum ContextOperation {
     Clear,
     Rewind,
 }
-label!(ContextOperation);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum ContextState {
     ReadyForUser,
     AwaitingAssistantAfterUser,
     AwaitingToolResults { pending: Count, dispatched: bool },
     AwaitingAssistantAfterToolResults,
 }
-variant!(ContextState {
-    ReadyForUser: "ready-for-user",
-    AwaitingAssistantAfterUser: "awaiting-assistant-after-user",
-    AwaitingToolResults { pending: "pending", dispatched: "dispatched" }: "awaiting-tool-results",
-    AwaitingAssistantAfterToolResults: "awaiting-assistant-after-tool-results",
-});
 
 impl TurnSpan {
     /// `12`, or `12–40`: the ids alone.

@@ -318,7 +318,7 @@ fn a_guest_launch_runs_a_bundled_tool_in_its_domain() {
     }
     let out = crate::authority::sandbox::launch::guest_trampolined(
         &exec_policy(kernel([])),
-        &Image::Tool("basename"),
+        &Image::Tool("basename".into()),
         &["/path/to/result".into()],
         Ownership::Kept,
     )
@@ -761,7 +761,7 @@ fn a_promised_ruleset_that_never_arrived_runs_nothing() {
     let warrant = Warrant::new(Confinement(promise), Ownership::Surrendered, &image, &args);
     let mut fds = FdPlan::default();
     let (slots, report) =
-        crate::authority::sandbox::launch::issue(&warrant, &mut fds).expect("issues");
+        crate::authority::sandbox::launch::issue(warrant, &mut fds).expect("issues");
     let mut cmd = own.command();
     cmd.args(slots.argv());
     let mut evidence = crate::process::launch::setup::Evidence::new().unwrap();

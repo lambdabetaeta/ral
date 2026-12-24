@@ -35,13 +35,12 @@ impl Observation {
 mod tests {
     use super::*;
     use crate::data::FOValue;
-    use crate::data::datum::{Datum, tag, untag};
+    use crate::data::datum::{Datum, UnsignedInt, tag, untag};
     use crate::fact::{
         Act, AuditIo, Check, Command, CommandOrigin, Decision, DecodeCause, DecodeFailure,
         ErrorFact, Grep, Read, Reason, Resource, Worker, Write, WriteOutcome,
     };
     use crate::io::Retained;
-    use crate::shell::runtime::WorkerId;
     use crate::syntax::WriteMode;
     use std::collections::BTreeMap;
 
@@ -77,7 +76,7 @@ mod tests {
                 BTreeMap::from([("op".to_owned(), "write".to_owned())]),
             )),
             Observed::Worker(Worker {
-                id: WorkerId(7),
+                id: UnsignedInt(7),
                 title: "watch build".into(),
             }),
             Observed::Act(Act {

@@ -1,6 +1,6 @@
 //! An engine at a place, as the run's log names it.
 
-use ral_core::record;
+use ral_core::data::datum::Datum;
 use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 
@@ -49,18 +49,14 @@ impl TryFrom<String> for Token {
 
 /// Which machine answers, and which life of it: a boot of its kernel, and in a container a
 /// start of process 1, where that can be seen. No process outlives a life.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Datum)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Here {
     pub(crate) machine: String,
     pub(crate) boot: String,
+    #[datum(optional)]
     pub(crate) init: Option<String>,
 }
-record!(Here {
-    machine: "machine",
-    boot: "boot",
-    init?: "init",
-});
 
 #[cfg(unix)]
 impl Here {

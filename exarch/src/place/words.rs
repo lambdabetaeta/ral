@@ -7,32 +7,23 @@ use ral_core::data::json::from_datum_slice;
 #[cfg(target_os = "linux")]
 use ral_core::data::json::to_datum_vec;
 use ral_core::protocol::PROTOCOL_VERSION;
-use ral_core::{record, variant};
 
 /// What `exarch place run` says before the engine's first frame.
-#[derive(Debug)]
+#[derive(Debug, Datum)]
 pub(super) struct Greeting {
     pub(super) here: Here,
     pub(super) scratch: String,
 }
-record!(Greeting {
-    here: "here",
-    scratch: "scratch"
-});
 
 /// What `exarch place end` says, of each engine in the order of the asking.
-#[derive(Debug)]
+#[derive(Debug, Datum)]
 pub(super) struct Verdict {
     pub(super) here: Here,
     pub(super) engines: Vec<Mark>,
 }
-record!(Verdict {
-    here: "here",
-    engines: "engines"
-});
 
 /// What the file of an engine's id shows.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Datum)]
 pub(super) enum Mark {
     /// Its keeper still holds the lock.
     Kept,
@@ -41,7 +32,6 @@ pub(super) enum Mark {
     /// There is no such file.
     Nothing,
 }
-variant!(Mark { Kept: "kept", Free(String): "free", Nothing: "nothing" });
 
 /// The one line that a far exarch says before anything else.
 const SPEAKER: &str = "exarch";

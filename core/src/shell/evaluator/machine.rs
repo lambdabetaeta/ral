@@ -285,13 +285,13 @@ fn forced_name(value: &Val) -> Option<&Name> {
 
 fn exit_case(outcome: &Settled<Value>, shell: &Shell) -> Value {
     let ending: ExitCase<ErrorFact> = match outcome {
-        Ok(_) => ExitCase::Ok,
+        Ok(_) => ExitCase::Ok(()),
         Err(Break::Error(error)) => ExitCase::Err(error.fact(shell)),
         Err(Break::Escape(Escape::Exit(code))) => ExitCase::Exited(*code),
         Err(Break::Escape(Escape::Stopped(stop))) => ExitCase::Stopped(stop.cause),
     };
     let (label, payload) = match ending {
-        ExitCase::Ok => (tag::OK, Value::UNIT),
+        ExitCase::Ok(()) => (tag::OK, Value::UNIT),
         ExitCase::Err(fact) => (tag::ERR, Value::from_datum(fact.record())),
         ExitCase::Exited(code) => (tag::EXITED, Value::int(code.into())),
         ExitCase::Stopped(cause) => (tag::STOPPED, Value::from_datum(cause)),

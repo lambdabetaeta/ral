@@ -1,7 +1,10 @@
 //! Pairs indexed by stdout and stderr.
 
+use crate::data::datum::Datum;
+use crate::ty::Typed;
+
 /// One `T` for each of a computation's output streams.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Datum, Typed)]
 pub struct Streams<T> {
     pub stdout: T,
     pub stderr: T,

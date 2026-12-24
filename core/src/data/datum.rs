@@ -9,8 +9,8 @@ use std::num::NonZeroU8;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[doc(hidden)]
-pub use strum;
+/// Reads the instance off a type's declaration.
+pub use ral_derive::Datum;
 
 pub trait Datum: Sized {
     fn encode(self) -> FOValue;
@@ -162,230 +162,12 @@ pub fn exact_keys(v: &FOValue, keys: &[&str]) -> Result<(), DecodeFailure> {
     Ok(())
 }
 
-/// A canonical map, keys sorted, for [`record!`](crate::record!) and struct arms
-/// of [`variant!`](crate::variant!).
+/// A canonical map, keys sorted.
 pub fn record_map(mut entries: Vec<(String, FOValue)>) -> FOValue {
     entries.sort_by(|(a, _), (b, _)| a.cmp(b));
     FOValue::Map {
         entries: entries.into(),
     }
-}
-
-/// A [`Datum`] for a struct that is a record, one `field: "key"` per field.
-///
-/// An `Option` field written `field?: "key"` is left out when `None` and read
-/// as `None` when absent.  Type parameters, with their bounds, come first:
-/// `record!(<R: Datum> Pair<R> { … })`.
-///
-/// Its decode refuses a missing, duplicate or unknown key, and its encoding is
-/// canonical, keys sorted.  With `typed`, also its [`Typed`](crate::ty::Typed)
-/// record type, field types read off the fields themselves.
-#[macro_export]
-macro_rules! record {
-    (@entry $value:expr, $key:literal) => {
-        (::std::string::String::from($key), $crate::data::datum::Datum::encode($value))
-    };
-    (@entry_opt $value:expr, : $key:literal) => {
-        ::std::option::Option::Some($crate::record!(@entry $value, $key))
-    };
-    (@entry_opt $value:expr, ?: $key:literal) => {
-        $value.map(|value| $crate::record!(@entry value, $key))
-    };
-    (@encode $this:ident, $($field:ident : $key:literal),*) => {
-        $crate::data::datum::record_map(::std::vec![$(
-            $crate::record!(@entry $this.$field, $key)
-        ),*])
-    };
-    (@encode $this:ident, $($field:ident $(: $key:literal)? $(?: $optional:literal)?),*) => {
-        $crate::data::datum::record_map([
-            $($crate::record!(@entry_opt $this.$field, $(: $key)? $(?: $optional)?)),*
-        ].into_iter().flatten().collect())
-    };
-    (@field $v:ident, : $key:literal) => { $crate::data::datum::field($v, $key)? };
-    (@field $v:ident, ?: $key:literal) => { $crate::data::datum::optional_field($v, $key)? };
-    (typed $ty:ty { $($field:ident: $key:literal),* $(,)? }) => {
-        $crate::record!($ty { $($field: $key),* });
-        impl $crate::ty::Typed for $ty {
-            fn ty() -> $crate::ty::Ty {
-                $crate::memoized_ty!($crate::ty::closed_record(&[$((
-                    $key,
-                    $crate::ty::field_ty(|s: &$ty| &s.$field),
-                )),*]))
-            }
-        }
-    };
-    (
-        <$($param:ident: $first:ident $(+ $rest:ident)*),*>
-        $ty:ty { $($field:ident $(: $key:literal)? $(?: $optional:literal)?),* $(,)? }
-    ) => {
-        impl<$($param: $first $(+ $rest)*),*> $crate::data::datum::Datum for $ty {
-            fn encode(self) -> $crate::data::FOValue {
-                $crate::record!(@encode self, $($field $(: $key)? $(?: $optional)?),*)
-            }
-
-            fn decode(
-                v: &$crate::data::FOValue,
-            ) -> ::std::result::Result<Self, $crate::fact::DecodeFailure> {
-                $crate::data::datum::exact_keys(v, &[$($($key)? $($optional)?),*])?;
-                ::std::result::Result::Ok(Self {
-                    $($field: $crate::record!(@field v, $(: $key)? $(?: $optional)?)),*
-                })
-            }
-        }
-    };
-    ($ty:ty { $($fields:tt)* }) => {
-        $crate::record!(<> $ty { $($fields)* });
-    };
-}
-
-/// A [`Datum`] for an enum of bare tags, each variant's label its kebab-case
-/// name.
-///
-/// The enum derives `IntoStaticStr` and `VariantArray` with
-/// `#[strum(serialize_all = "kebab-case")]`.  With `typed`, also its closed
-/// variant type.
-#[macro_export]
-macro_rules! label {
-    (typed $ty:ty) => {
-        $crate::label!($ty);
-        impl $crate::ty::Typed for $ty {
-            fn ty() -> $crate::ty::Ty {
-                $crate::memoized_ty!($crate::ty::closed_variant(
-                    &<$ty as $crate::data::datum::strum::VariantArray>::VARIANTS
-                        .iter()
-                        .map(|v| (<&str>::from(*v), $crate::ty::Ty::unit()))
-                        .collect::<Vec<_>>(),
-                ))
-            }
-        }
-    };
-    ($ty:ty) => {
-        impl $crate::data::datum::Datum for $ty {
-            fn encode(self) -> $crate::data::FOValue {
-                $crate::data::datum::tag(<&str>::from(self), None)
-            }
-
-            fn decode(v: &$crate::data::FOValue) -> Result<Self, $crate::fact::DecodeFailure> {
-                let all = <$ty as $crate::data::datum::strum::VariantArray>::VARIANTS;
-                $crate::data::datum::labelled(v, all, |x| <&str>::from(*x))
-            }
-        }
-    };
-}
-
-/// A [`Datum`] for an enum whose variants are tags, each arm `Name: "label"`,
-/// `Name(Payload): "label"`, or `Name { field: "key", … }: "label"`.
-///
-/// Labels can also be string constants. Type parameters follow [`record!`](crate::record!).
-/// With `typed`, also its closed variant type (unit and tuple arms only).
-#[macro_export]
-macro_rules! variant {
-    (@bind $t:ty, $x:ident) => { $x };
-    (@ty) => { $crate::ty::Ty::unit() };
-    (@ty $t:ty) => { <$t as $crate::ty::Typed>::ty() };
-    (@enc) => { ::std::option::Option::None };
-    (@enc $x:ident $t:ty) => {
-        ::std::option::Option::Some($crate::data::datum::Datum::encode($x))
-    };
-    (@enc { $($field:ident: $key:literal),+ }) => {
-        ::std::option::Option::Some($crate::data::datum::record_map(::std::vec![$((
-            ::std::string::String::from($key),
-            $crate::data::datum::Datum::encode($field),
-        )),+]))
-    };
-    (@dec $label:expr, $self_ty:tt::$arm:ident, $p:ident) => {
-        $crate::data::datum::bare($label, $p).map(|()| $self_ty::$arm)
-    };
-    (
-        @dec $label:expr, $self_ty:tt::$arm:ident, $p:ident, { $($field:ident: $key:literal),+ }
-    ) => {{
-        let map = $crate::data::datum::carried($label, $p)?;
-        $crate::data::datum::exact_keys(map, &[$($key),+])
-            .and_then(|()| {
-                ::std::result::Result::Ok($self_ty::$arm {
-                    $($field: $crate::data::datum::field(map, $key)?),+
-                })
-            })
-            .map_err(|why| why.payload($label))
-    }};
-    (@dec $label:expr, $self_ty:tt::$arm:ident, $p:ident, $t:ty) => {
-        $crate::data::datum::payload::<$t>($label, $p).map($self_ty::$arm)
-    };
-    (typed $ty:ty { $($arm:ident $(($payload:ty))?: $label:tt $(::$part:ident)*),* $(,)? }) => {
-        $crate::variant!($ty { $($arm $(($payload))?: $label $(::$part)*),* });
-        impl $crate::ty::Typed for $ty {
-            fn ty() -> $crate::ty::Ty {
-                $crate::memoized_ty!($crate::ty::closed_variant(&[$((
-                    $label $(::$part)*,
-                    $crate::variant!(@ty $($payload)?),
-                )),*]))
-            }
-        }
-    };
-    (
-        <$($param:ident: $first:ident $(+ $rest:ident)*),*>
-        $ty:ty {
-            $(
-                $arm:ident
-                $(($payload:ty))?
-                $({ $($field:ident: $key:literal),+ $(,)? })?
-                : $label:tt $(::$part:ident)*
-            ),* $(,)?
-        }
-    ) => {
-        impl<$($param: $first $(+ $rest)*),*> $crate::data::datum::Datum for $ty {
-            fn encode(self) -> $crate::data::FOValue {
-                match self {
-                    $(Self::$arm
-                        $(($crate::variant!(@bind $payload, payload)))?
-                        $({ $($field),+ })? =>
-                    {
-                        $crate::data::datum::tag(
-                            $label $(::$part)*,
-                            $crate::variant!(
-                                @enc $(payload $payload)? $({ $($field: $key),+ })?
-                            ),
-                        )
-                    })*
-                }
-            }
-
-            fn decode(
-                v: &$crate::data::FOValue,
-            ) -> ::std::result::Result<Self, $crate::fact::DecodeFailure> {
-                let tags: &[&str] = &[$($label $(::$part)*),*];
-                let (label, payload) = $crate::data::datum::tagged(v, tags)?;
-                match label {
-                    $($label $(::$part)* => $crate::variant!(
-                        @dec label, Self::$arm, payload $(, $payload)? $(, { $($field: $key),+ })?
-                    ),)*
-                    other => ::std::result::Result::Err($crate::data::datum::unknown_tag(other, tags)),
-                }
-            }
-        }
-    };
-    ($ty:ty { $($arms:tt)* }) => {
-        $crate::variant!(<> $ty { $($arms)* });
-    };
-}
-
-/// The variant of `all` whose label `v` is, for [`label!`].
-///
-/// # Errors
-/// An unknown tag, an unexpected payload, or a value that is not a tag.
-pub fn labelled<T: Copy>(
-    v: &FOValue,
-    all: &[T],
-    label: impl Fn(&T) -> &'static str,
-) -> Result<T, DecodeFailure> {
-    let tags: Vec<_> = all.iter().map(&label).collect();
-    let (tag, payload) = tagged(v, &tags)?;
-    let value = all
-        .iter()
-        .find(|x| label(x) == tag)
-        .copied()
-        .ok_or_else(|| unknown_tag(tag, &tags))?;
-    bare(tag, payload).map(|()| value)
 }
 
 impl Datum for () {
@@ -536,8 +318,38 @@ macro_rules! unsigned_int {
 unsigned_int!(u64, U64);
 unsigned_int!(usize, Usize);
 
-variant!(<T: Datum> Option<T> { None: "none", Some(T): "some" });
-variant!(<T: Datum, E: Datum> Result<T, E> { Ok(T): "ok", Err(E): "err" });
+impl<T: Datum> Datum for Option<T> {
+    fn encode(self) -> FOValue {
+        self.map_or_else(|| tag("none", None), |x| tag("some", Some(x.encode())))
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        let tags = ["none", "some"];
+        match tagged(v, &tags)? {
+            (label @ "none", carried) => bare(label, carried).map(|()| None),
+            (label @ "some", carried) => payload(label, carried).map(Some),
+            (other, _) => Err(unknown_tag(other, &tags)),
+        }
+    }
+}
+
+impl<T: Datum, E: Datum> Datum for Result<T, E> {
+    fn encode(self) -> FOValue {
+        match self {
+            Ok(x) => tag("ok", Some(x.encode())),
+            Err(e) => tag("err", Some(e.encode())),
+        }
+    }
+
+    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+        let tags = ["ok", "err"];
+        match tagged(v, &tags)? {
+            (label @ "ok", carried) => payload(label, carried).map(Ok),
+            (label @ "err", carried) => payload(label, carried).map(Err),
+            (other, _) => Err(unknown_tag(other, &tags)),
+        }
+    }
+}
 
 impl<T: Datum> Datum for Box<T> {
     fn encode(self) -> FOValue {
@@ -722,7 +534,6 @@ mod tests {
     use crate::data::Items;
     use crate::fact::TextPreview;
     use crate::test_helper::steps;
-    use crate::ty::Typed;
 
     fn map(entries: Vec<(&str, FOValue)>) -> FOValue {
         FOValue::Map {
@@ -823,11 +634,10 @@ mod tests {
 
     #[test]
     fn records_lists_and_payloads_keep_outermost_first_paths() {
-        #[derive(Debug, PartialEq, Eq)]
+        #[derive(Debug, PartialEq, Eq, Datum)]
         struct Envelope {
             values: Vec<Option<(i64, bool)>>,
         }
-        record!(Envelope { values: "values" });
         let bad = "bad".to_owned().encode();
         let pair = FOValue::List {
             items: vec![1_i64.encode(), bad.clone()].into(),
@@ -854,13 +664,13 @@ mod tests {
 
     #[test]
     fn records_can_mix_required_and_omitted_fields() {
-        #[derive(Debug, Clone, PartialEq, Eq)]
+        #[derive(Debug, Clone, PartialEq, Eq, Datum)]
         struct Record<T> {
             value: T,
+            #[datum(optional)]
             omitted: Option<T>,
             tagged: Option<T>,
         }
-        record!(<T: Datum> Record<T> { value: "value", omitted?: "omitted", tagged: "tagged" });
         let record = |omitted, tagged| Record {
             value: true,
             omitted,
@@ -881,13 +691,10 @@ mod tests {
 
     #[test]
     fn labels_distinguish_shape_unknown_tag_and_excess_payload() {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::IntoStaticStr, strum::VariantArray)]
-        #[strum(serialize_all = "kebab-case")]
+        #[derive(Debug, PartialEq, Eq, Datum)]
         enum Label {
             WellKnown,
         }
-        label!(typed Label);
-        let _ = Label::ty();
         let offered = || vec!["well-known".into()];
         for (value, cause) in [
             (
@@ -921,24 +728,21 @@ mod tests {
 
     #[test]
     fn a_struct_arm_reads_and_refuses_as_a_record_in_a_tuple_arm_does() {
-        #[derive(Debug, Clone, PartialEq, Eq)]
+        #[derive(Debug, Clone, PartialEq, Eq, Datum)]
         struct Fields {
             z: i64,
             a: String,
         }
-        record!(Fields { z: "z", a: "a" });
-        #[derive(Debug, PartialEq, Eq)]
+        #[derive(Debug, PartialEq, Eq, Datum)]
         enum ViaTuple {
             Arm(Fields),
             Unit,
         }
-        variant!(ViaTuple { Arm(Fields): "arm", Unit: "unit" });
-        #[derive(Debug, PartialEq, Eq)]
+        #[derive(Debug, PartialEq, Eq, Datum)]
         enum ViaStruct {
             Arm { z: i64, a: String },
             Unit,
         }
-        variant!(ViaStruct { Arm { z: "z", a: "a" }: "arm", Unit: "unit" });
 
         let ok = || "ok".to_owned();
         let arm = |entries| tag("arm", Some(map(entries)));

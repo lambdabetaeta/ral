@@ -5599,6 +5599,7 @@ dependencies = [
  "os_pipe",
  "postcard",
  "ral-core",
+ "ral-derive",
  "ral-ripgrep-core",
  "regex",
  "regex-syntax",
@@ -5670,6 +5671,15 @@ dependencies = [
  "uu_yes",
  "uucore",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ral-derive"
+version = "0.12.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

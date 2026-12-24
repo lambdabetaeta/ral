@@ -3,7 +3,7 @@
 use crate::authority::grant::value::ExtendedGrant;
 use crate::authority::policy::{Grant, GrantStack, Resolved};
 use crate::authority::sandbox;
-use crate::record;
+use crate::data::datum::Datum;
 
 pub use crate::fact::{WorkerRow, WorkerState};
 pub use crate::process::domain::RetainedCgroupRow;
@@ -11,7 +11,7 @@ pub use crate::process::domain::RetainedCgroupRow;
 /// What `Probe::Grants` answers: each layer a reader needs
 /// ([`Grant::<Resolved>::is_shown`]), oldest first, in written form, and which
 /// restrictions the answering host cannot hold in full.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct Grants {
     pub layers: Vec<ExtendedGrant>,
     /// Some layer withholds the GPU, but this host cannot (Windows).
@@ -23,12 +23,6 @@ pub struct Grants {
     /// remains ral's alone (see `docs/ral-wiki/design/sandbox-limits.md`).
     pub exec_spawn_only: bool,
 }
-
-record!(Grants {
-    layers: "layers",
-    gpu_unheld: "gpu-unheld",
-    exec_spawn_only: "exec-spawn-only",
-});
 
 impl Grants {
     /// `stack` as this host answers for it.
@@ -47,30 +41,19 @@ impl Grants {
 
 /// The names a completer offers beside the builtins, which have their own
 /// probe.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct CompletionNames {
     pub bindings: Vec<String>,
     pub handlers: Vec<String>,
 }
 
-record!(CompletionNames {
-    bindings: "bindings",
-    handlers: "handlers",
-});
-
 /// One directory entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct PathEntry {
     pub name: String,
     pub dir: bool,
     pub exec: bool,
 }
-
-record!(PathEntry {
-    name: "name",
-    dir: "dir",
-    exec: "exec",
-});
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]

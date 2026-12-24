@@ -3,10 +3,10 @@
 use super::decode::JsonInputFailure;
 use super::io::{IoCause, OsFailure, StandardStream};
 use super::shared::{Count, PinnedBinary};
-use crate::{label, record, variant};
-use strum::{IntoStaticStr, VariantArray};
+use crate::data::datum::Datum;
+use strum::IntoStaticStr;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum LaunchFailure {
     Unavailable(UnavailableFailure),
     Prepare(PrepareFailure),
@@ -29,37 +29,14 @@ pub enum LaunchFailure {
         cause: DetachedPidCause,
     },
 }
-variant!(LaunchFailure {
-    Unavailable(UnavailableFailure): "unavailable",
-    Prepare(PrepareFailure): "prepare",
-    Pin(PinFailure): "pin",
-    Projection(ProjectionFailure): "projection",
-    Parcel(ParcelFailure): "parcel",
-    Ruleset(RulesetFailure): "ruleset",
-    Filter(FilterFailure): "filter",
-    Warrant(WarrantFailure): "warrant",
-    Seatbelt(SeatbeltFailure): "seatbelt",
-    Dacl(DaclFailure): "dacl",
-    Budget(BudgetFailure): "budget",
-    Jail(JailFailure): "jail",
-    Domain(DomainFailure): "domain",
-    DetachInDomain(String): "detach-in-domain",
-    Launcher(LauncherFailure): "launcher",
-    BatchImage(String): "batch-image",
-    DetachedPid { program: "program", cause: "cause" }: "detached-pid",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum NativeStatus {
     Exited(i32),
     Signaled(i32),
 }
-variant!(NativeStatus {
-    Exited(i32): "exited",
-    Signaled(i32): "signaled",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum UnavailableFailure {
     MissingBootPin(PinnedBinary),
     Unsupported(UnsupportedConfinement),
@@ -69,24 +46,14 @@ pub enum UnavailableFailure {
     },
     Kernel(KernelFeatureFailure),
 }
-variant!(UnavailableFailure {
-    MissingBootPin(PinnedBinary): "missing-boot-pin",
-    Unsupported(UnsupportedConfinement): "unsupported",
-    BwrapProbe { binary: "binary", cause: "cause" }: "bwrap-probe",
-    Kernel(KernelFeatureFailure): "kernel",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum UnsupportedConfinement {
     WindowsEveryPath { excluding: bool },
     WindowsAllowanceExclusion { granted: String, denied: String },
 }
-variant!(UnsupportedConfinement {
-    WindowsEveryPath { excluding: "excluding" }: "windows-every-path",
-    WindowsAllowanceExclusion { granted: "granted", denied: "denied" }: "windows-allowance-exclusion",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum BwrapProbeFailure {
     Prepare(PrepareFailure),
     Spawn(OsFailure),
@@ -99,44 +66,23 @@ pub enum BwrapProbeFailure {
     Lend(ParcelFailure),
     RedirectedDestinationAccepted,
 }
-variant!(BwrapProbeFailure {
-    Prepare(PrepareFailure): "prepare",
-    Spawn(OsFailure): "spawn",
-    Exited { status: "status", stderr: "stderr" }: "exited",
-    RootOpen(ProjectionOpenFailure): "root-open",
-    RootAbsent: "root-absent",
-    Lend(ParcelFailure): "lend",
-    RedirectedDestinationAccepted: "redirected-destination-accepted",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum KernelFeatureFailure {
     LandlockAbsent,
     LandlockProbe(OsFailure),
     CloseRangeAbsent,
     GroupPidfd(OsFailure),
 }
-variant!(KernelFeatureFailure {
-    LandlockAbsent: "landlock-absent",
-    LandlockProbe(OsFailure): "landlock-probe",
-    CloseRangeAbsent: "close-range-absent",
-    GroupPidfd(OsFailure): "group-pidfd",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct PrepareFailure {
     pub step: PrepareStep,
     pub subject: PrepareSubject,
     pub cause: PrepareCause,
 }
-record!(PrepareFailure {
-    step: "step",
-    subject: "subject",
-    cause: "cause"
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum PrepareStep {
     Stdio,
     MergeStderr,
@@ -167,9 +113,8 @@ pub enum PrepareStep {
     FilesystemCapabilitySid,
     SidString,
 }
-label!(PrepareStep);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum PrepareSubject {
     Program(String),
     Stream(StandardStream),
@@ -183,74 +128,42 @@ pub enum PrepareSubject {
     Capability(String),
     Child,
 }
-variant!(PrepareSubject {
-    Program(String): "program",
-    Stream(StandardStream): "stream",
-    Argument(Count): "argument",
-    EnvironmentKey(String): "environment-key",
-    EnvironmentValue(String): "environment-value",
-    Path(String): "path",
-    Group(Count): "group",
-    SessionLimit(SessionLimit): "session-limit",
-    GrantLimit(GrantLimit): "grant-limit",
-    Capability(String): "capability",
-    Child: "child",
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum SessionLimit {
     OpenFiles,
     CoreBytes,
     StackBytes,
 }
-label!(SessionLimit);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum GrantLimit {
     CoreBytes,
     Processes,
 }
-label!(GrantLimit);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum PrepareCause {
     Io(Box<IoCause>),
     Invalid(PrepareInvalid),
     Hresult(i32),
 }
-variant!(PrepareCause {
-    Io(Box<IoCause>): "io",
-    Invalid(PrepareInvalid): "invalid",
-    Hresult(i32): "hresult",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum PrepareInvalid {
     Nul,
     NoCapabilitySid(String),
     ProfileExists,
 }
-variant!(PrepareInvalid {
-    Nul: "nul",
-    NoCapabilitySid(String): "no-capability-sid",
-    ProfileExists: "profile-exists",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct PinFailure {
     pub role: PinnedBinary,
     pub spelling: Option<String>,
     pub cause: PinCause,
 }
-record!(PinFailure {
-    role: "role",
-    spelling: "spelling",
-    cause: "cause"
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum PinCause {
     Unavailable,
     VerificationWalk(Box<IoCause>),
@@ -259,16 +172,8 @@ pub enum PinCause {
     CurrentExecutableRead(Box<IoCause>),
     RelativePath,
 }
-variant!(PinCause {
-    Unavailable: "unavailable",
-    VerificationWalk(Box<IoCause>): "verification-walk",
-    ChangedIdentity: "changed-identity",
-    CurrentNameRead(Box<IoCause>): "current-name-read",
-    CurrentExecutableRead(Box<IoCause>): "current-executable-read",
-    RelativePath: "relative-path",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum ProjectionFailure {
     UnrenderablePath(String),
     PinnedDirectoryRedirected {
@@ -295,49 +200,29 @@ pub enum ProjectionFailure {
     },
     ProcExcluded(String),
 }
-variant!(ProjectionFailure {
-    UnrenderablePath(String): "unrenderable-path",
-    PinnedDirectoryRedirected { granted: "granted", reached: "reached" }: "pinned-directory-redirected",
-    Open(ProjectionOpenFailure): "open",
-    Resolve { path: "path", cause: "cause" }: "resolve",
-    Carve { path: "path", step: "step", cause: "cause" }: "carve",
-    CopyHandle { path: "path", cause: "cause" }: "copy-handle",
-    HiddenWorkingDirectory { cwd: "cwd", exclusion: "exclusion" }: "hidden-working-directory",
-    ProcExcluded(String): "proc-excluded",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum ProjectionOpenFailure {
     Linked(String),
     Failed { path: String, cause: Box<IoCause> },
 }
-variant!(ProjectionOpenFailure {
-    Linked(String): "linked",
-    Failed { path: "path", cause: "cause" }: "failed",
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum CarveStep {
     OpenDirectory,
     ListDirectory,
     LocateEntry,
 }
-label!(CarveStep);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub struct ParcelFailure {
     pub role: ParcelRole,
     pub step: ParcelStep,
     pub cause: ParcelCause,
 }
-record!(ParcelFailure {
-    role: "role",
-    step: "step",
-    cause: "cause"
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum ParcelRole {
     Warrant,
     Seccomp,
@@ -350,20 +235,8 @@ pub enum ParcelRole {
     EnvelopeNullStreams,
     EnvelopeDiagnostics,
 }
-variant!(ParcelRole {
-    Warrant: "warrant",
-    Seccomp: "seccomp",
-    BwrapArgs: "bwrap-args",
-    ReportSocket: "report-socket",
-    Trampoline: "trampoline",
-    Ruleset: "ruleset",
-    Bind(String): "bind",
-    PayloadStream(StandardStream): "payload-stream",
-    EnvelopeNullStreams: "envelope-null-streams",
-    EnvelopeDiagnostics: "envelope-diagnostics",
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum ParcelStep {
     Create,
@@ -378,21 +251,15 @@ pub enum ParcelStep {
     SetReceiveBuffer,
     SetNonblocking,
 }
-label!(ParcelStep);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum ParcelCause {
     Io(Box<IoCause>),
     ChangedBytes,
     SocketTooSmall { bytes: Count, cause: Box<IoCause> },
 }
-variant!(ParcelCause {
-    Io(Box<IoCause>): "io",
-    ChangedBytes: "changed-bytes",
-    SocketTooSmall { bytes: "bytes", cause: "cause" }: "socket-too-small",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum RulesetFailure {
     Create(OsFailure),
     Admit { name: String, cause: Box<IoCause> },
@@ -401,16 +268,8 @@ pub enum RulesetFailure {
     MissingFd(i32),
     MissingRoot,
 }
-variant!(RulesetFailure {
-    Create(OsFailure): "create",
-    Admit { name: "name", cause: "cause" }: "admit",
-    Open(ProjectionOpenFailure): "open",
-    Restrict(OsFailure): "restrict",
-    MissingFd(i32): "missing-fd",
-    MissingRoot: "missing-root",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum FilterFailure {
     Arch {
         architecture: String,
@@ -418,23 +277,9 @@ pub enum FilterFailure {
     },
     Compile(String),
 }
-variant!(FilterFailure {
-    Arch { architecture: "architecture", detail: "detail" }: "arch",
-    Compile(String): "compile",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum WarrantFailure {
-    MissingTerminator,
-    Magic,
-    MissingField(WarrantField),
-    Utf8 {
-        field: WarrantField,
-        valid_up_to: Count,
-        error_len: Option<Count>,
-    },
-    Confinement(String),
-    Ownership(String),
     Slot {
         field: HandoffField,
         spelling: String,
@@ -446,19 +291,9 @@ pub enum WarrantFailure {
         fd: i32,
     },
     NotReportSocket(i32),
-    UnknownImageKind(String),
-    InvalidProgram {
-        shown: String,
-        cause: Box<IoCause>,
-    },
+    Decode(JsonInputFailure),
     UnknownBundledTool(String),
-    ArgumentCountSyntax(String),
-    ArgumentCount {
-        declared: Count,
-        actual: Count,
-    },
-    Nul(WarrantField),
-    Noncanonical,
+    BwrapOptionNul(Count),
     Size {
         actual: Count,
         limit: Count,
@@ -476,73 +311,15 @@ pub enum WarrantFailure {
     },
     DescriptorSweep(DescriptorSweepFailure),
 }
-variant!(WarrantFailure {
-    MissingTerminator: "missing-terminator",
-    Magic: "magic",
-    MissingField(WarrantField): "missing-field",
-    Utf8 { field: "field", valid_up_to: "valid-up-to", error_len: "error-len" }: "utf8",
-    Confinement(String): "confinement",
-    Ownership(String): "ownership",
-    Slot { field: "field", spelling: "spelling" }: "slot",
-    SlotCount(Count): "slot-count",
-    DuplicateSlot(i32): "duplicate-slot",
-    MissingDescriptor { field: "field", fd: "fd" }: "missing-descriptor",
-    NotReportSocket(i32): "not-report-socket",
-    UnknownImageKind(String): "unknown-image-kind",
-    InvalidProgram { shown: "shown", cause: "cause" }: "invalid-program",
-    UnknownBundledTool(String): "unknown-bundled-tool",
-    ArgumentCountSyntax(String): "argument-count-syntax",
-    ArgumentCount { declared: "declared", actual: "actual" }: "argument-count",
-    Nul(WarrantField): "nul",
-    Noncanonical: "noncanonical",
-    Size { actual: "actual", limit: "limit" }: "size",
-    Read(Box<IoCause>): "read",
-    SealProbe(OsFailure): "seal-probe",
-    MissingSeals: "missing-seals",
-    Rewind(OsFailure): "rewind",
-    NotSocket: "not-socket",
-    SocketStat(OsFailure): "socket-stat",
-    StreamInstall { stream: "stream", source: "source", cause: "cause" }: "stream-install",
-    DescriptorSweep(DescriptorSweepFailure): "descriptor-sweep",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WarrantField {
-    Confinement,
-    ImageKind,
-    Program,
-    Argv0,
-    ArgumentCount,
-    Ownership,
-    Argument(Count),
-    BwrapOption(Count),
-}
-variant!(WarrantField {
-    Confinement: "confinement",
-    Ownership: "ownership",
-    ImageKind: "image-kind",
-    Program: "program",
-    Argv0: "argv0",
-    ArgumentCount: "argument-count",
-    Argument(Count): "argument",
-    BwrapOption(Count): "bwrap-option",
-});
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum HandoffField {
     Warrant,
     Report,
     Stream(StandardStream),
-    Ruleset,
 }
-variant!(HandoffField {
-    Warrant: "warrant",
-    Report: "report",
-    Stream(StandardStream): "stream",
-    Ruleset: "ruleset",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum DescriptorSweepFailure {
     CloseRange {
         first: Count,
@@ -564,16 +341,8 @@ pub enum DescriptorSweepFailure {
         cause: OsFailure,
     },
 }
-variant!(DescriptorSweepFailure {
-    CloseRange { first: "first", last: "last", cause: "cause" }: "close-range",
-    SetReportCloexec { fd: "fd", cause: "cause" }: "set-report-cloexec",
-    BufferTooLarge(Count): "buffer-too-large",
-    ListDescriptors(OsFailure): "list-descriptors",
-    PartialDescriptorRecord { bytes: "bytes", width: "width" }: "partial-descriptor-record",
-    CloseDescriptor { fd: "fd", cause: "cause" }: "close-descriptor",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum SeatbeltFailure {
     AlreadyConfined(Option<String>),
     Profile(ProjectionFailure),
@@ -583,14 +352,8 @@ pub enum SeatbeltFailure {
         detail: Option<String>,
     },
 }
-variant!(SeatbeltFailure {
-    AlreadyConfined(Option<String>): "already-confined",
-    Profile(ProjectionFailure): "profile",
-    Nul: "nul",
-    Entry { cause: "cause", detail: "detail" }: "entry",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum DaclFailure {
     NotLocal(String),
     NotUnicode(String),
@@ -624,30 +387,15 @@ pub enum DaclFailure {
         timeout_ms: Count,
     },
 }
-variant!(DaclFailure {
-    NotLocal(String): "not-local",
-    NotUnicode(String): "not-unicode",
-    Redirected { granted: "granted", at: "at", target_kind: "target-kind" }: "redirected",
-    WriteDacDenied { path: "path", operation: "operation", cause: "cause" }: "write-dac-denied",
-    Reachable { denied: "denied", at: "at" }: "reachable",
-    AccessCheck { operation: "operation", cause: "cause" }: "access-check",
-    Win32 { path: "path", operation: "operation", cause: "cause" }: "win32",
-    StoreIo(Box<IoCause>): "store-io",
-    InvalidSid(SidFailure): "invalid-sid",
-    MutexTimeout { path: "path", timeout_ms: "timeout-ms" }: "mutex-timeout",
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum RedirectedTargetKind {
     MountedVolume,
     JunctionOrLink,
     ReparsePoint,
 }
-label!(RedirectedTargetKind);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum AccessCheckOperation {
     InitializeResourceManager,
     OpenProcessToken,
@@ -655,9 +403,8 @@ pub enum AccessCheckOperation {
     SetAppContainerInformation,
     Check,
 }
-label!(AccessCheckOperation);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum DaclOperation {
     OpenFrozenPath,
@@ -676,33 +423,22 @@ pub enum DaclOperation {
     CreateMutex,
     WaitMutex,
 }
-label!(DaclOperation);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum DaclWin32Cause {
     Io(Box<IoCause>),
     UnexpectedWaitResult(u32),
 }
-variant!(DaclWin32Cause {
-    Io(Box<IoCause>): "io",
-    UnexpectedWaitResult(u32): "unexpected-wait-result",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum SidFailure {
     Empty,
     TooLong { bytes: Count, limit: Count },
     Parse { text: String, cause: OsFailure },
     Invalid(String),
 }
-variant!(SidFailure {
-    Empty: "empty",
-    TooLong { bytes: "bytes", limit: "limit" }: "too-long",
-    Parse { text: "text", cause: "cause" }: "parse",
-    Invalid(String): "invalid",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum BudgetFailure {
     CountProcesses(BudgetCountFailure),
     SetBudget {
@@ -710,12 +446,8 @@ pub enum BudgetFailure {
         cause: BudgetSetFailure,
     },
 }
-variant!(BudgetFailure {
-    CountProcesses(BudgetCountFailure): "count-processes",
-    SetBudget { limit: "limit", cause: "cause" }: "set-budget",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum BudgetCountFailure {
     Kernel {
         operation: BudgetProbeOperation,
@@ -725,32 +457,20 @@ pub enum BudgetCountFailure {
     CapacityUnaddressable(Count),
     BufferTooLarge(Count),
 }
-variant!(BudgetCountFailure {
-    Kernel { operation: "operation", cause: "cause" }: "kernel",
-    InvalidCeiling(i32): "invalid-ceiling",
-    CapacityUnaddressable(Count): "capacity-unaddressable",
-    BufferTooLarge(Count): "buffer-too-large",
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum BudgetProbeOperation {
     PerUserCeiling,
     LiveProcesses,
 }
-label!(BudgetProbeOperation);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum BudgetSetFailure {
     CreateJob(OsFailure),
     SetJobLimit(OsFailure),
 }
-variant!(BudgetSetFailure {
-    CreateJob(OsFailure): "create-job",
-    SetJobLimit(OsFailure): "set-job-limit",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum JailFailure {
     Limit {
         cgroup: String,
@@ -763,13 +483,9 @@ pub enum JailFailure {
         cause: OsFailure,
     },
 }
-variant!(JailFailure {
-    Limit { cgroup: "cgroup", file: "file", cause: "cause" }: "limit",
-    Membership { cgroup: "cgroup", step: "step", cause: "cause" }: "membership",
-});
 
 /// Failure to manage a guest command's process domain.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum DomainFailure {
     Os {
         domain: String,
@@ -782,13 +498,8 @@ pub enum DomainFailure {
         pids: Vec<u32>,
     },
 }
-variant!(DomainFailure {
-    Os { domain: "domain", step: "step", cause: "cause" }: "os",
-    Outlived { domain: "domain", grace_ms: "grace-ms", pids: "pids" }: "outlived",
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum DomainStep {
     Create,
     Open,
@@ -796,10 +507,8 @@ pub enum DomainStep {
     Observe,
     Remove,
 }
-label!(DomainStep);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 #[allow(
     clippy::enum_variant_names,
     reason = "names match cgroupfs control files memory.max, pids.max, cpu.max"
@@ -809,10 +518,8 @@ pub enum CgroupLimitFile {
     PidsMax,
     CpuMax,
 }
-label!(CgroupLimitFile);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum MembershipStep {
     OpenProcs,
     WritePid,
@@ -827,9 +534,8 @@ pub enum MembershipStep {
     MarkDescriptors,
     InstallFilter,
 }
-label!(MembershipStep);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum LauncherFailure {
     Exec {
         launcher: LauncherRole,
@@ -871,53 +577,26 @@ pub enum LauncherFailure {
     AnchorReadiness(AnchorReadinessFailure),
     GroupHandshake(GroupHandshakeFailure),
 }
-variant!(LauncherFailure {
-    Exec { launcher: "launcher", cause: "cause" }: "exec",
-    DiedBeforeReport { launcher: "launcher", stderr: "stderr" }: "died-before-report",
-    ReportRead(Box<IoCause>): "report-read",
-    ReportUnknownTag(u8): "report-unknown-tag",
-    ReportEndedBeforeStarted: "report-ended-before-started",
-    ReportDecode(JsonInputFailure): "report-decode",
-    ReportEncodingTooLarge { actual: "actual", limit: "limit" }: "report-encoding-too-large",
-    ChildPipe { subject: "subject", cause: "cause" }: "child-pipe",
-    ChildFork { subject: "subject", cause: "cause" }: "child-fork",
-    ChildSetup { subject: "subject", cause: "cause" }: "child-setup",
-    ChildDiedBeforeSetup(LaunchImageSubject): "child-died-before-setup",
-    SpawnBeforeSetup { subject: "subject", cause: "cause" }: "spawn-before-setup",
-    NonNativeExecError { subject: "subject", cause: "cause" }: "non-native-exec-error",
-    AnchorReadiness(AnchorReadinessFailure): "anchor-readiness",
-    GroupHandshake(GroupHandshakeFailure): "group-handshake",
-});
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum LauncherRole {
     RalTrampoline,
     Bwrap,
 }
-label!(LauncherRole);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum LaunchImageSubject {
     File(String),
     Bundled(String),
 }
-variant!(LaunchImageSubject {
-    File(String): "file",
-    Bundled(String): "bundled",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum AnchorReadinessFailure {
     Read(Box<IoCause>),
     UnexpectedByte(u8),
 }
-variant!(AnchorReadinessFailure {
-    Read(Box<IoCause>): "read",
-    UnexpectedByte(u8): "unexpected-byte",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum GroupHandshakeFailure {
     MissingDescriptor,
     ExcessDescriptors,
@@ -932,22 +611,8 @@ pub enum GroupHandshakeFailure {
     Unacknowledged,
     Unawaited,
 }
-variant!(GroupHandshakeFailure {
-    MissingDescriptor: "missing-descriptor",
-    ExcessDescriptors: "excess-descriptors",
-    Truncated: "truncated",
-    DescriptorOnRecord(u8): "descriptor-on-record",
-    NotAGroup(OsFailure): "not-a-group",
-    StartedBeforeGroup: "started-before-group",
-    Receive(Box<IoCause>): "receive",
-    Acknowledge(Box<IoCause>): "acknowledge",
-    Acquire(OsFailure): "acquire",
-    Send(OsFailure): "send",
-    Unacknowledged: "unacknowledged",
-    Unawaited: "unawaited",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum DetachedPidCause {
     ReaperSilent,
     Reap(Box<IoCause>),
@@ -955,13 +620,6 @@ pub enum DetachedPidCause {
     ReceiptRead(Box<IoCause>),
     InvalidPid(i32),
 }
-variant!(DetachedPidCause {
-    ReaperSilent: "reaper-silent",
-    Reap(Box<IoCause>): "reap",
-    IntermediateEnded(NativeStatus): "intermediate-ended",
-    ReceiptRead(Box<IoCause>): "receipt-read",
-    InvalidPid(i32): "invalid-pid",
-});
 
 const PIN_UNAVAILABLE: &str = "ral could not pin its own program at startup, so it cannot vouch that the sandboxed copy is itself; refusing to launch it";
 
@@ -1426,31 +1084,6 @@ impl FilterFailure {
 impl WarrantFailure {
     fn describe(&self) -> String {
         match self {
-            Self::MissingTerminator => "the warrant does not end in NUL: it was cut short".into(),
-            Self::Magic => "not a ral-warrant/6 warrant".into(),
-            Self::MissingField(field) => {
-                format!("the warrant ends before its {}", field.describe())
-            }
-            Self::Utf8 {
-                field,
-                valid_up_to,
-                error_len,
-            } => {
-                let sequence = match error_len {
-                    Some(length) => format!("invalid {length}-byte sequence"),
-                    None => "the sequence is incomplete".into(),
-                };
-                format!(
-                    "the warrant's {} is not UTF-8 at byte {valid_up_to}: {sequence}",
-                    field.describe()
-                )
-            }
-            Self::Confinement(spelling) => format!(
-                "the warrant's confinement {spelling:?} is not unconfined, landlock@<fd>, or landlock+refer@<fd>"
-            ),
-            Self::Ownership(spelling) => {
-                format!("the warrant's ownership {spelling:?} is not kept or surrendered")
-            }
             Self::Slot { field, spelling } => format!(
                 "{spelling:?} names no {} handoff descriptor; expected plain digits naming fd 98 or above",
                 field.describe()
@@ -1465,28 +1098,13 @@ impl WarrantFailure {
                 format!("no {} descriptor at fd {fd}", field.describe())
             }
             Self::NotReportSocket(fd) => format!("fd {fd} is not ral's report socket"),
-            Self::UnknownImageKind(kind) => {
-                format!("the warrant names an unknown kind of program, {kind:?}")
-            }
-            Self::InvalidProgram { shown, cause } => format!(
-                "the warrant's file program '{shown}' is not a canonical absolute real path: {}; refusing PATH lookup",
-                cause.describe()
-            ),
+            Self::Decode(cause) => format!("cannot decode the warrant: {}", cause.describe()),
             Self::UnknownBundledTool(tool) => {
                 format!("the warrant names an unknown bundled tool, {tool:?}")
             }
-            Self::ArgumentCountSyntax(text) => format!(
-                "the warrant's argument count {text:?} is not an addressable unsigned integer"
+            Self::BwrapOptionNul(index) => format!(
+                "the warrant's bwrap option {index} holds a NUL byte, which would end it early"
             ),
-            Self::ArgumentCount { declared, actual } => format!(
-                "the warrant declares {} but carries {actual}",
-                crate::text::plural(declared.to_u64(), "argument")
-            ),
-            Self::Nul(field) => format!(
-                "the warrant's {} holds a NUL byte, which would end it early",
-                field.describe()
-            ),
-            Self::Noncanonical => "the warrant is not in canonical form".into(),
             Self::Size { actual, limit } => {
                 format!("the warrant is {actual} bytes, over its {limit}-byte cap")
             }
@@ -1515,28 +1133,12 @@ impl WarrantFailure {
     }
 }
 
-impl WarrantField {
-    fn describe(&self) -> String {
-        match self {
-            Self::Confinement => "confinement".to_owned(),
-            Self::Ownership => "ownership".to_owned(),
-            Self::ImageKind => "image kind".to_owned(),
-            Self::Program => "program".to_owned(),
-            Self::Argv0 => "argv0".to_owned(),
-            Self::ArgumentCount => "argument count".to_owned(),
-            Self::Argument(value) => format!("argument {value}"),
-            Self::BwrapOption(value) => format!("bwrap option {value}"),
-        }
-    }
-}
-
 impl HandoffField {
     fn describe(&self) -> String {
         match self {
             Self::Warrant => "warrant".to_owned(),
             Self::Report => "report".to_owned(),
             Self::Stream(value) => format!("{} stream", value.describe()),
-            Self::Ruleset => "ruleset".to_owned(),
         }
     }
 }

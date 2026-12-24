@@ -5,10 +5,9 @@ use super::recording::RecordingFailure;
 use super::response;
 use genai::chat::StopReason;
 use ral_core::carrier::Disconnect;
-use ral_core::data::datum::as_datum;
+use ral_core::data::datum::{Datum, as_datum};
 use ral_core::fact::ConnectionFailure;
 use ral_core::protocol::WireError;
-use ral_core::variant;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{fmt, time::Duration};
 
@@ -75,7 +74,7 @@ impl<V> Status<V> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum Cause {
     NoReply,
     Ended,
@@ -94,19 +93,6 @@ pub enum Cause {
     Refused(WireError),
     Panicked(String),
 }
-variant!(Cause {
-    NoReply: "no-reply",
-    Ended: "ended",
-    Restarted: "restarted",
-    Cancelled: "cancelled",
-    ProviderStopped(String): "provider-stopped",
-    Provider { message: "message", advice: "advice" }: "provider",
-    Connection(ConnectionFailure): "connection",
-    Context(ContextFailure): "context",
-    Recording(RecordingFailure): "recording",
-    Refused(WireError): "refused",
-    Panicked(String): "panicked",
-});
 impl Serialize for Cause {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         as_datum::serialize(self, s)

@@ -6,14 +6,13 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::fact::{DecodeCause, DecodeFailure, Expected, Found};
 use ral_core::io::ansi::YELLOW;
-use ral_core::record;
 use ral_core::shell::runtime::Keymap;
 use ral_core::ty::{Ty, Typed};
 
 /// What the rc settles for the host: its frontend knobs, its output theme, its
 /// plugins' hooks, and whether it registered a `prompt` and a `startup` block
 /// for the host to dispatch.  Everything else the rc configures lands on the engine's shell.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Datum, Typed)]
 pub(crate) struct RcSettings {
     pub(crate) edit_mode: Keymap,
     pub(crate) bell: bool,
@@ -23,16 +22,6 @@ pub(crate) struct RcSettings {
     pub(crate) startup: bool,
     pub(crate) plugins: Vec<PluginHook>,
 }
-
-record!(typed RcSettings {
-    edit_mode: "edit-mode",
-    bell: "bell",
-    surface: "surface",
-    theme: "theme",
-    prompt: "prompt",
-    startup: "startup",
-    plugins: "plugins",
-});
 
 /// Which interactive surface the REPL presents, chosen by the `--surface`
 /// flag or the rc `surface:` key (flag wins).
@@ -78,18 +67,13 @@ impl Datum for Surface {
 }
 
 /// Styling applied to ral-computed values printed at the REPL prompt.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Datum, Typed)]
 pub(crate) struct OutputTheme {
     /// String prepended to every printed value.  Default: `"=> "`.
     pub(crate) value_prefix: String,
     /// ANSI SGR escape for value output.  `None` suppresses color entirely.
     pub(crate) value_color: Option<String>,
 }
-
-record!(typed OutputTheme {
-    value_prefix: "value-prefix",
-    value_color: "value-color",
-});
 
 impl Default for OutputTheme {
     fn default() -> Self {

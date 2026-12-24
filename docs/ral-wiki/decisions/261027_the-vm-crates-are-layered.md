@@ -28,7 +28,8 @@ Normal dependencies between workspace crates:
 | Crate | May depend on |
 |---|---|
 | `guest-abi` | none (std only) |
-| `ral-core` | `guest-abi` |
+| `ral-derive` | none |
+| `ral-core` | `guest-abi`, `ral-derive` |
 | `ral-guest` | `guest-abi` |
 | `vm-manager` | `guest-abi` |
 | `netgate` | `guest-abi`, `ral-core` |

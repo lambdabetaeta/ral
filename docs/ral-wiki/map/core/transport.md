@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 7337c4afee3f757a5456433e6cc95842d704c75e
-generated_at_date: 2026-12-23
+generated_at_commit: 8d327894834baa330b8d36ecba0b6b7137a32090
+generated_at_date: 2026-12-24
 covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spawn.rs, core/src/data.rs, core/src/data/]
 ---
 
@@ -12,7 +12,7 @@ covers_paths: [core/src/marshal.rs, core/src/marshal/, core/src/shell/grant/spaw
 
 - `data.rs` — `FOValue`, the one first-order vocabulary, with no arm for anything but data; its containers `Items`, `Entries` and `Payload` drop in a loop (`shed`, `dismantle`) ([[invariants/value-depth-costs-no-stack|value-depth-costs-no-stack]]).
 - `data/token.rs` — `Token` and `FOValue::tokens`, a value's pre-order walk, and `assemble`, which builds any `Assemble` tree from one; `Clone`, `PartialEq` and `Debug` for `FOValue` are these loops.
-- `data/datum.rs` — `Datum`, the strict codec every typed payload uses (`encode`, `decode`, `as_datum`), and the `record!`, `variant!` (unit, tuple, and inline record arms) and `label!` derivations. `u64` and `usize` use the full-range `Count` codec in `fact/error/shared.rs`; `UnsignedInt` keeps the written ral `Int` boundary explicit.
+- `data/datum.rs` — `Datum`, the strict codec every typed payload uses (`encode`, `decode`, `as_datum`). `#[derive(Datum)]` and `#[derive(Typed)]` (`ral-derive/src/lib.rs`) read a type's codec and its ral type off its declaration: a struct is a record, an enum a variant, a struct of one unnamed field that field, under kebab-case names unless `#[datum("name")]` gives another. `u64` and `usize` use the full-range `Count` codec in `fact/error/shared.rs`; `UnsignedInt` keeps the written ral `Int` boundary explicit.
 - `data/json.rs`, `data/json/` — typed JSON boundaries: `JsonDocument` (syntax with source ranges), `decode_structural`, a type's own serde over that document, and `serialize_structural`, whose `Serialize` must be total; every refusal is a `DecodeFailure` at its JSON path ([[invariants/a-decoded-record-names-exactly-its-fields|a-decoded-record-names-exactly-its-fields]]).
   - `data/json/raw.rs` — `RawFOValue` is a data node's text, not a tree: `from_value` writes it in `JsonDialect::Transport`, `validate` walks its parsed arena into `assemble`; `RawDatum` wraps it. `FOValue`'s serde delegates to it.
   - `data/json/de.rs` — the structural decoder. It hands a node named `RawFOValue::NODE` over as its source text instead of descending, and reports what a type's own reader refuses as `DecodeCause::Refused` at its path.

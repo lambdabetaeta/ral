@@ -2,10 +2,7 @@
 
 use crate::card::{Card, encode_card, value_to_card};
 use crate::failure::{CardFailure, DecodeRefusal, check_name};
-use crate::record::{
-    Entry, Found as Hits, Hit, Memory, NodeKind, NonEmpty, Span, Speaker, Stretch,
-    TranscriptMessage, TranscriptPart, TranscriptTurn,
-};
+use crate::record::{Entry, Found as Hits, Hit, Memory, NonEmpty, Span, Stretch, TranscriptTurn};
 use crate::schedule::{Asked, CronSchedule, ScheduleInfo, fmt_duration, parse_duration};
 use ral_core::SpawnGrant;
 use ral_core::data::FOValue;
@@ -15,12 +12,12 @@ use ral_core::data::datum::{
 use ral_core::fact::{
     DecodeCause, DecodeFailure, Expected, Found, RegexCause, RegexFailure, ValueShape,
 };
+use ral_core::memoized_ty;
 use ral_core::protocol::Marshalled;
 use ral_core::ty::{Ty, Typed, closed_record};
-use ral_core::{label, memoized_ty, record, variant};
 use regex::Regex;
-use strum::{IntoStaticStr, VariantArray};
 
+#[derive(Datum)]
 pub(crate) enum Request {
     Agents(Agents),
     Schedules(Schedules),
@@ -33,13 +30,6 @@ pub(crate) trait Family: Datum {
     const CLASS: &'static str;
     fn request(self) -> Request;
 }
-
-variant!(Request {
-    Agents(Agents): Agents::CLASS,
-    Schedules(Schedules): Schedules::CLASS,
-    Pins(Pins): Pins::CLASS,
-    Context(Context): Context::CLASS,
-});
 
 impl Request {
     /// Answer validator for this request.
@@ -65,6 +55,7 @@ fn is<T: Datum>(v: &FOValue) -> Result<(), DecodeFailure> {
 
 // ── `exarch-agents` ──────────────────────────────────────────────────────
 
+#[derive(Datum)]
 pub(crate) enum Agents {
     List,
     Start(Start),
@@ -76,16 +67,6 @@ pub(crate) enum Agents {
 }
 
 const START: &str = "start";
-
-variant!(Agents {
-    List: "list",
-    Start(Start): START,
-    Message(Message): "message",
-    Stop(String): "stop",
-    Dismiss(String): "dismiss",
-    Reply(FOValue): "reply",
-    Read(String): "read",
-});
 
 impl Family for Agents {
     const CLASS: &'static str = "agents";
@@ -113,15 +94,11 @@ impl Word {
 }
 
 /// `` `start ``: the model's spec and its marshalled parent.
+#[derive(Datum)]
 pub(crate) struct Start {
     pub(crate) spec: Spec,
     pub(crate) parent: Marshalled,
 }
-
-record!(Start {
-    spec: "spec",
-    parent: "parent",
-});
 
 /// The model's own spawn record: a flat record read as its grant and the rest.
 pub(crate) struct Launch {
@@ -157,19 +134,14 @@ impl Datum for Launch {
 }
 
 /// A [`Launch`] as the enquiries sees it: the grant rides in the marshalled parent.
+#[derive(Datum)]
 pub(crate) struct Spec {
     pub(crate) prompt: String,
     pub(crate) name: Name,
+    #[datum("type")]
     pub(crate) memory: Memory,
     pub(crate) model: Selection,
 }
-
-record!(Spec {
-    prompt: "prompt",
-    name: "name",
-    memory: "type",
-    model: "model",
-});
 
 /// An agent name validated by [`check_name`].
 pub(crate) struct Name(pub(crate) String);
@@ -187,11 +159,6 @@ impl Datum for Name {
         Ok(Self(name))
     }
 }
-
-variant!(Memory {
-    Amnemon: "amnemon",
-    Mnemon: "mnemon",
-});
 
 /// A spawn grant with host profile names spelled as bare tags.
 pub(crate) struct Grant(pub(crate) SpawnGrant);
@@ -254,28 +221,21 @@ impl Datum for Selection {
     }
 }
 
+#[derive(Datum)]
 pub(crate) struct Message {
     pub(crate) to: String,
     pub(crate) text: String,
 }
 
-record!(Message {
-    to: "to",
-    text: "text",
-});
-
 /// What `` `read `` fetches: a descendant's name and the value it replied.
+#[derive(Datum)]
 pub(crate) struct Deposit {
     pub(crate) name: String,
     pub(crate) reply: FOValue,
 }
 
-record!(Deposit {
-    name: "name",
-    reply: "reply",
-});
-
 /// Agent counts after an enquiry other than `list` or `read`.
+#[derive(Datum)]
 pub struct Summary {
     /// Other live agents in the caller's tree.
     pub live: UnsignedInt<usize>,
@@ -283,12 +243,8 @@ pub struct Summary {
     pub replied: UnsignedInt<usize>,
 }
 
-record!(Summary {
-    live: "live",
-    replied: "replied",
-});
-
 /// One live agent, for the `exarch-agents` listing.
+#[derive(Datum)]
 pub struct AgentInfo {
     pub name: String,
     pub spawner: Spawner,
@@ -298,28 +254,15 @@ pub struct AgentInfo {
     pub idle_s: UnsignedInt<u64>,
 }
 
-record!(AgentInfo {
-    name: "name",
-    spawner: "spawner",
-    elapsed_s: "elapsed-s",
-    state: "state",
-    idle_s: "idle-s",
-});
-
 /// Who started a listed agent.
+#[derive(Datum)]
 pub enum Spawner {
     Human,
     Agent(String),
 }
 
-variant!(Spawner {
-    Human: "human",
-    Agent(String): "agent",
-});
-
 /// Roster state derived from an agent's rest, deposit and children.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Datum)]
 pub enum RosterState {
     /// Working: not parked for a message.
     Busy,
@@ -331,17 +274,14 @@ pub enum RosterState {
     Waiting,
 }
 
-label!(RosterState);
-
 // ── `exarch-schedules` ───────────────────────────────────────────────────
 
+#[derive(Datum)]
 pub(crate) enum Schedules {
     List,
     Add(Add),
     Remove(String),
 }
-
-variant!(Schedules { List: "list", Add(Add): "add", Remove(String): "remove" });
 
 impl Family for Schedules {
     const CLASS: &'static str = "schedules";
@@ -351,17 +291,12 @@ impl Family for Schedules {
     }
 }
 
+#[derive(Datum)]
 pub(crate) struct Add {
     pub(crate) trigger: Asked,
     pub(crate) label: String,
     pub(crate) prompt: String,
 }
-
-record!(Add {
-    trigger: "trigger",
-    label: "label",
-    prompt: "prompt",
-});
 
 impl Datum for Asked {
     fn encode(self) -> FOValue {
@@ -395,23 +330,15 @@ impl Datum for Asked {
     }
 }
 
-record!(typed ScheduleInfo {
-    label: "label",
-    trigger: "trigger",
-    next_s: "next-s",
-    fires: "fires",
-});
-
 // ── `exarch-pins` ────────────────────────────────────────────────────────
 
+#[derive(Datum)]
 pub(crate) enum Pins {
     Set(Pin),
     Clear(String),
     Read(String),
     List,
 }
-
-variant!(Pins { Set(Pin): "set", Clear(String): "clear", Read(String): "read", List: "list" });
 
 impl Family for Pins {
     const CLASS: &'static str = "pins";
@@ -421,15 +348,11 @@ impl Family for Pins {
     }
 }
 
+#[derive(Datum)]
 pub(crate) struct Pin {
     pub(crate) key: String,
     pub(crate) body: Card,
 }
-
-record!(Pin {
-    key: "key",
-    body: "body",
-});
 
 impl Datum for Card {
     fn encode(self) -> FOValue {
@@ -453,6 +376,7 @@ impl Datum for Card {
 
 // ── `exarch-context` ─────────────────────────────────────────────────────
 
+#[derive(Datum)]
 pub(crate) enum Context {
     List,
     Open(Span),
@@ -460,14 +384,6 @@ pub(crate) enum Context {
     Grep(Grep),
     Gist(Gists),
 }
-
-variant!(Context {
-    List: "list",
-    Open(Span): "open",
-    Read(Span): "read",
-    Grep(Grep): "grep",
-    Gist(Gists): "gist",
-});
 
 impl Family for Context {
     const CLASS: &'static str = "context";
@@ -562,15 +478,11 @@ impl Datum for Gists {
 }
 
 /// Which nodes a `` `grep `` covers.
+#[derive(Datum, Typed)]
 pub(crate) enum Over {
     All,
     Only(Span),
 }
-
-variant!(typed Over {
-    All: "all",
-    Only(Span): "only",
-});
 
 /// A Rust regex over what the turns and gists say.
 pub(crate) struct Grep {
@@ -651,34 +563,6 @@ impl Datum for Hit {
         })
     }
 }
-
-label!(NodeKind);
-label!(Speaker);
-
-record!(Hits {
-    hits: "hits",
-    total: "total",
-});
-
-record!(TranscriptTurn {
-    turn: "turn",
-    kind: "kind",
-    messages: "messages",
-});
-
-record!(TranscriptMessage {
-    role: "role",
-    parts: "parts",
-});
-
-variant!(TranscriptPart {
-    Text { content: "content" }: "text",
-    Program { tool: "tool", source: "source", keys: "keys" }: "program",
-    Result { content: "content" }: "result",
-    Reasoning { content: "content" }: "reasoning",
-    Binary { content_type: "content-type", name: "name", bytes: "bytes" }: "binary",
-    Custom { provider: "provider", model: "model" }: "custom",
-});
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]

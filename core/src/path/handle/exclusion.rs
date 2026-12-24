@@ -16,7 +16,6 @@ use crate::fact::DecodeFailure;
 use crate::path::LexicalPath;
 #[cfg(unix)]
 use crate::path::RealPath;
-use crate::record;
 
 /// An exclusion's trace and optional Unix handle. The wire carries only the trace.
 #[derive(Clone, Debug)]
@@ -136,16 +135,11 @@ impl Ord for ExclusionEvidence {
 }
 
 /// Evidence for the named object and, if it was a symlink, its target.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Datum)]
 pub struct Excluded {
     pub(super) named: ExclusionEvidence,
     pub(super) target: Option<ExclusionEvidence>,
 }
-
-record!(Excluded {
-    named: "named",
-    target: "target"
-});
 
 impl Excluded {
     pub(super) fn new(named: ExclusionEvidence, target: Option<ExclusionEvidence>) -> Self {

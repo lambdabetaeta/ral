@@ -4,12 +4,13 @@
 use super::{Label, Row, RowVar, Ty};
 use crate::data::datum::{Datum, UnsignedInt};
 use crate::data::{Bytes, Finite};
-use crate::record;
-use crate::source::CallSite;
 use crate::syntax::Name;
 use std::collections::BTreeMap;
 use std::num::NonZeroU8;
 use std::sync::Arc;
+
+/// Reads the type off a type's declaration.
+pub use ral_derive::Typed;
 
 /// A [`Datum`] with a RAL type.
 pub trait Typed: Datum {
@@ -24,12 +25,6 @@ macro_rules! memoized_ty {
         static TY: ::std::sync::LazyLock<$crate::ty::Ty> = ::std::sync::LazyLock::new(|| $build);
         TY.clone()
     }};
-}
-
-/// `T`'s type, found through a projection that is never run, so a record's
-/// field types are never written beside the fields.
-pub fn field_ty<S, T: Typed>(_: impl Fn(&S) -> &T) -> Ty {
-    T::ty()
 }
 
 /// The row of `fields` under `label`, ending in `tail`.
@@ -137,9 +132,3 @@ impl<T: Typed> Typed for BTreeMap<String, T> {
         Ty::map(T::ty())
     }
 }
-
-record!(typed CallSite {
-    script: "script",
-    line: "line",
-    col: "col",
-});

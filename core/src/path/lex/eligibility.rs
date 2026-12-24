@@ -2,8 +2,8 @@
 //! refused on every platform.
 
 use super::head::{HeadKind, parse_bytes};
+use crate::data::datum::Datum;
 use crate::path::PathRules;
-use strum::{IntoStaticStr, VariantArray};
 
 /// Which platforms' rules admit a raw `absolute` payload as a live grant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,8 +23,7 @@ impl EligibleOn {
 }
 
 /// Why a raw `absolute` payload is refused on every platform.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum AbsolutePathRefusal {
     Malformed,
     MixedHead,
@@ -57,8 +56,7 @@ pub(crate) fn grant_eligibility(raw: &str) -> Result<EligibleOn, AbsolutePathRef
 }
 
 /// Why a relative `subpath` payload is refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum RelativeSubpathRefusal {
     Empty,
     Drive,

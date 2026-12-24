@@ -1,9 +1,9 @@
 //! Log reading and line decoding failure facts.
 
+use ral_core::data::datum::Datum;
 use ral_core::fact::{Count, DecodeFailure, IoCause, JsonSyntaxFailure};
-use ral_core::variant;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum RecordReadFailure {
     Io(IoCause),
     NonTranscriptRecord,
@@ -21,28 +21,14 @@ pub enum RecordReadFailure {
         cause: RecordLineFailure,
     },
 }
-variant!(RecordReadFailure {
-    Io(IoCause): "io",
-    NonTranscriptRecord: "non-transcript-record",
-    MissingLocusRecord { commit: "commit", index: "index" }: "missing-locus-record",
-    LocusSealMismatch(Count): "locus-seal-mismatch",
-    LocusAgentMismatch { expected: "expected", found: "found" }: "locus-agent-mismatch",
-    Line { commit: "commit", cause: "cause" }: "line",
-});
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Datum)]
 pub enum RecordLineFailure {
     JsonSyntax(JsonSyntaxFailure),
     InvalidEnvelope(DecodeFailure),
     SealMismatch { sealed: String, actual: String },
     InvalidRecords(DecodeFailure),
 }
-variant!(RecordLineFailure {
-    JsonSyntax(JsonSyntaxFailure): "json-syntax",
-    InvalidEnvelope(DecodeFailure): "invalid-envelope",
-    SealMismatch { sealed: "sealed", actual: "actual" }: "seal-mismatch",
-    InvalidRecords(DecodeFailure): "invalid-records",
-});
 
 impl RecordReadFailure {
     pub(crate) fn describe(&self) -> String {

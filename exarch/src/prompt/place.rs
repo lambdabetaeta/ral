@@ -14,6 +14,7 @@ pub(super) const PLACEHOLDER: &str = "@@EXARCH_PLACE@@";
 const SOURCE: &str = include_str!("../../data/place.ral");
 const PATIENCE: Duration = Duration::from_mins(1);
 
+#[derive(Datum)]
 struct Facts {
     os: String,
     user: String,
@@ -22,14 +23,6 @@ struct Facts {
     agents: Vec<String>,
     skills: Vec<String>,
 }
-ral_core::record!(Facts {
-    os: "os",
-    user: "user",
-    home: "home",
-    cwd: "cwd",
-    agents: "agents",
-    skills: "skills",
-});
 
 /// `template` with the place's sections filled in.
 ///

@@ -21,6 +21,7 @@ use super::handler::HandlerStack;
 use super::mooring::{Mooring, no_enquiry_handler};
 use super::signature::Signature;
 use crate::authority::policy::GrantStack;
+use crate::data::datum::Datum;
 use crate::environ::EnvVars;
 use crate::error::{Error, FrameName, Provenance};
 use crate::fact::{HookName, IoOperation, IoSubject, StandardStream};
@@ -37,8 +38,9 @@ use std::time::Duration;
 pub const DEFAULT_STACK_LIMIT: usize = 100_000;
 
 /// A thread child copies the dynamic environment; same-thread bodies share it.
-/// `H` is the handler representation, live or inherited.
-#[derive(Debug, Clone)]
+/// `H` is the handler representation, live or inherited; a marshalled one is
+/// `()`, its frames sent apart.
+#[derive(Debug, Clone, Datum)]
 pub(crate) struct DynamicEnv<H = HandlerStack> {
     /// Process env-var overrides set by `within [env: …]`. `PWD` is `cwd`
     /// below.

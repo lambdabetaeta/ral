@@ -27,6 +27,7 @@ use crate::Role;
 #[cfg(seccomp)]
 use crate::authority::policy::Net;
 use crate::authority::policy::{Admitted, Baseline, GrantStack, Program};
+use crate::data::datum::Datum;
 use crate::error::Error;
 use crate::fact::{LaunchFailure, PinCause, PinFailure, PinnedBinary, Reason};
 
@@ -230,10 +231,10 @@ impl Confinement {
 
 /// What a launch runs: a host file by the real path the guard judged, under
 /// the spelling the user wrote, or a bundled tool, run as ral itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Datum)]
 pub(crate) enum Image {
     File { real: RealPath, arg0: PathBuf },
-    Tool(&'static str),
+    Tool(String),
 }
 
 impl From<Admitted> for Image {
@@ -244,7 +245,7 @@ impl From<Admitted> for Image {
                 real: located.into_real(),
                 arg0,
             },
-            Program::Tool(tool) => Self::Tool(tool),
+            Program::Tool(tool) => Self::Tool(tool.to_owned()),
         }
     }
 }
@@ -258,7 +259,7 @@ impl Image {
                 real: located.real().clone(),
                 arg0: arg0.clone(),
             },
-            Program::Tool(tool) => Self::Tool(tool),
+            Program::Tool(tool) => Self::Tool((*tool).to_owned()),
         }
     }
 
@@ -355,7 +356,7 @@ fn sandboxed_command(
 
 /// Reserve the trampoline's warrant and report slots in `fds`.
 #[cfg(unix)]
-pub(super) fn issue(warrant: &Warrant<'_>, fds: &mut FdPlan) -> Result<(Slots, Report), Error> {
+pub(super) fn issue(warrant: Warrant, fds: &mut FdPlan) -> Result<(Slots, Report), Error> {
     let parcel = warrant.parcel().map_err(refused)?;
     let warrant_at = fds
         .lend(parcel.as_fd(), ParcelRole::Warrant)
@@ -423,7 +424,7 @@ pub(super) fn wrapped(
         &mut fds,
     )?;
     let warrant = Warrant::new(WarrantConfinement(confinement), ownership, image, args);
-    let (slots, report) = issue(&warrant, &mut fds)?;
+    let (slots, report) = issue(warrant, &mut fds)?;
     let bwrap =
         super::linux::bwrap_command(wrapper, shown, fds, slots, projection, chdir, ownership)?;
     Ok(bwrapped(bwrap, report, ownership))
@@ -450,7 +451,7 @@ pub(super) fn guest_trampolined(
         &mut fds,
     )?;
     let warrant = Warrant::new(WarrantConfinement(confinement), ownership, image, args);
-    let (slots, report) = issue(&warrant, &mut fds)?;
+    let (slots, report) = issue(warrant, &mut fds)?;
     let own = super::reexec::own().map_err(|e| refused(LaunchFailure::Pin(e)))?;
     let mut cmd = own.command();
     cmd.args(slots.argv());
@@ -513,7 +514,7 @@ fn macos_sandboxed_command(
     let profile = super::macos::build_profile(projection).map_err(refused)?;
     let mut fds = FdPlan::default();
     let (slots, report) = issue(
-        &Warrant::new(WarrantConfinement(profile), image, args),
+        Warrant::new(WarrantConfinement(profile), image, args),
         &mut fds,
     )?;
     let mut evidence = crate::process::launch::setup::Evidence::new().map_err(|e| {

@@ -421,7 +421,9 @@ mod tests {
     fn every_record_reads_back_as_written() {
         let records = || {
             [
-                Record::Refused(LaunchFailure::Warrant(crate::fact::WarrantFailure::Magic)),
+                Record::Refused(LaunchFailure::Warrant(
+                    crate::fact::WarrantFailure::MissingSeals,
+                )),
                 Record::Unstarted(libc::ENOENT),
                 Record::Group,
                 Record::Started,
@@ -559,7 +561,7 @@ mod tests {
     fn a_wait_for_a_group_ends_as_a_wait_for_a_start_does() {
         use crate::process::{CancelCause, SessionScope};
         let scope = SessionScope::default().child();
-        let why = LaunchFailure::Warrant(crate::fact::WarrantFailure::Magic);
+        let why = LaunchFailure::Warrant(crate::fact::WarrantFailure::MissingSeals);
         let (mut reader, _writer) = said(Record::Refused(why.clone()), &[]);
         assert_eq!(refusal(reader.group(&scope, unheard)), why);
 
