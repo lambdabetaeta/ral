@@ -907,12 +907,15 @@ type NestingShape = (&'static str, Guard, fn(usize) -> String);
 /// Each shape the cap bounds, written as source `d` levels deep.  A leaf
 /// operand is a level of its own, so a shape ending in one nests that much
 /// less to reach the same depth.
-const NESTING_SHAPES: [NestingShape; 13] = [
+const NESTING_SHAPES: [NestingShape; 14] = [
     ("blocks", Guard::Parser, |d| {
         format!("{}{}", "{".repeat(d), "}".repeat(d))
     }),
     ("lists", Guard::Parser, |d| {
         format!("return {}{}", "[".repeat(d), "]".repeat(d))
+    }),
+    ("index keys", Guard::Parser, |d| {
+        format!("return {}0{}", "$x[".repeat(d), "]".repeat(d))
     }),
     ("tags", Guard::Parser, |d| {
         format!("return {}", "`a ".repeat(d))

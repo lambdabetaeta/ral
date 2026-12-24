@@ -1422,7 +1422,7 @@ impl<'s, 't> Parser<'s, 't> {
                 if p.peek() == &Token::RBracket {
                     return Err(p.error("an index needs a key: `$x[name]` or `$x[0]`"));
                 }
-                let key = p.parse_index_key()?;
+                let key = p.nested(Self::parse_index_key)?;
                 p.expect(&Token::RBracket)?;
                 Ok(key)
             })?);
