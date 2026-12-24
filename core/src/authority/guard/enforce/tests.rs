@@ -306,7 +306,7 @@ fn an_fs_refusal_records_its_op_its_path_and_what_withheld_it() {
 }
 
 #[test]
-fn a_flag_refusal_makes_no_audit_observation() {
+fn a_flag_refusal_names_its_verb_to_the_audit() {
     let grants = stack([Grant {
         shell: Some([ShellVerb::Chdir].into()),
         ..Grant::default()
@@ -321,6 +321,8 @@ fn a_flag_refusal_makes_no_audit_observation() {
     );
     let refused = check_flag(&grants, Flag::Shell(ShellVerb::Detach), "who").unwrap_err();
     assert!(matches!(refused, Denial::Flag { .. }));
-    assert!(refused.audit_check().is_none());
+    let check = refused.audit_check().expect("a denial is recorded");
+    assert_eq!(check.resource, Resource::Shell);
+    assert_eq!(check.fields["verb"], "detach");
     assert!(!refused.missing_allowance());
 }

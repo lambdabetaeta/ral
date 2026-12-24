@@ -98,3 +98,19 @@ fn audit_without_a_script_or_command_is_rejected() {
     assert_ne!(out.status, 0, "{out:?}");
     assert_eq!(out.stdout, "");
 }
+
+#[test]
+fn a_withheld_verb_is_a_check_in_the_trail() {
+    let out = ral(&["--audit", "-c", "grant [shell: []] { cd / }"]);
+    let trail = &report(&out)["trail"];
+    let check = &trail[0]["what"]["payload"];
+    assert_eq!(
+        (&check["resource"], &check["decision"], &check["fields"]),
+        (
+            &json!({"tag": "shell"}),
+            &json!({"tag": "denied"}),
+            &json!({"verb": "chdir"})
+        ),
+        "{out:?}"
+    );
+}

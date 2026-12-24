@@ -200,7 +200,15 @@ impl Denial {
                 }
                 (Resource::Fs, fields)
             }
-            Self::Flag { .. } | Self::Device { .. } => return None,
+            Self::Flag { flag, .. } => {
+                let (resource, verb) = match flag {
+                    Flag::Shell(verb) => (Resource::Shell, <&str>::from(*verb)),
+                    Flag::Editor(verb) => (Resource::Editor, <&str>::from(*verb)),
+                };
+                let fields = std::collections::BTreeMap::from([("verb".into(), verb.into())]);
+                (resource, fields)
+            }
+            Self::Device { .. } => return None,
         };
         Some(Check::new(resource, fields))
     }

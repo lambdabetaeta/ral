@@ -23,7 +23,12 @@ use crate::command_at::command_at;
 use crate::protocol::enquiry::{ClipboardReq, Enquiry};
 
 /// The host's answer to `enquiry`, decoded as a `T`; `name` needs its grant.
-fn answer<T: Datum>(shell: &Shell, mooring: &Mooring, name: &str, enquiry: Enquiry) -> Settled<T> {
+fn answer<T: Datum>(
+    shell: &mut Shell,
+    mooring: &Mooring,
+    name: &str,
+    enquiry: Enquiry,
+) -> Settled<T> {
     shell.check(enquiry.flag(), name)?;
     Ok(
         T::decode(&shell.enquire(mooring, enquiry.encode())?).map_err(|cause| {

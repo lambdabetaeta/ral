@@ -4421,7 +4421,7 @@ what: `command [argv: [String], status: Int, origin: <`external | `detached>,
                 old-bytes: <`some Bytes | `none>]
     | `read    [path: String]
     | `grep    [scope: String, pattern: String]
-    | `check   [resource: <`exec | `fs | `deputy>, decision: <`denied | `flagged>,
+    | `check   [resource: <`exec | `fs | `shell | `editor | `deputy>, decision: <`denied | `flagged>,
                 fields: Map String]
     | `worker  [id: Int, title: String]
     | `act     [verb: String, subject: <`some String | `none>,
@@ -4570,15 +4570,15 @@ decision itself settles whether it is recorded.
   already attested by the command, read, or write it let through.
 
 A denied *exec* also reaches the surface rail, whether or not a trail is open.
-An `fs` denial reaches the trail alone; the command it refused still surfaces
-in its own right, as a failed `` `command `` observation carrying the denial
-message.
+An `fs`, `shell` or `editor` denial reaches the trail alone; a command an `fs`
+denial refused still surfaces in its own right, as a failed `` `command ``
+observation carrying the denial message.
 
 A check's fields are:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `resource` | `` `exec \| `fs \| `deputy `` | the resource class judged |
+| `resource` | `` `exec \| `fs \| `shell \| `editor \| `deputy `` | the resource class judged |
 | `decision` | `` `denied \| `flagged `` | `` `denied ``, or the advisory `` `flagged ``; the resource's own, so a `` `deputy `` is never denied |
 | `fields` | `Map String` | the resource-specific detail |
 

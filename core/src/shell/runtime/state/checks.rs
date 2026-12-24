@@ -21,8 +21,9 @@ impl Shell {
     ///
     /// # Errors
     /// `Err` if a layer of the active stack withholds it.
-    pub fn check(&self, flag: Flag, who: &str) -> Settled<()> {
-        check_flag(&self.dynamic_env.grants, flag, who).map_err(|denial| denied(denial).into())
+    pub fn check(&mut self, flag: Flag, who: &str) -> Settled<()> {
+        check_flag(&self.dynamic_env.grants, flag, who)
+            .map_err(|denial| self.record_refusal(None, denial).into())
     }
 
     fn record_refusal(&mut self, mooring: Option<&Mooring>, denial: Denial) -> Error {

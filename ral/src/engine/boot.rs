@@ -123,7 +123,7 @@ fn boot(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> 
 
 /// Leave out the hooks that are given the line where the session may not both
 /// read and write the editor, and say so.
-fn withhold_the_line(shell: &Shell, settings: &mut RcSettings) {
+fn withhold_the_line(shell: &mut Shell, settings: &mut RcSettings) {
     if !settings.plugins.iter().any(PluginHook::sees_the_line) {
         return;
     }
