@@ -17,7 +17,7 @@ A *line* is one of two things:
 
 Its *projection* is a function of the line alone: the rows each agent's readers see, in physical order. `Seq` names the line and a slot in that projection; a `Locus` adds the line's byte range and sum. Rows the folds can derive are not spelled out: a close, clear or opening writes no job settlement, unscheduling or descendant status.
 
-`Control` rows determine mail, schedules, pins, model and lineage; `Transcript` rows determine model context. `Display` supplies presentation and `Forensic` supplies observations such as errors, usage and engine events. Neither of the last two supplies authority for a decision.
+`Control` rows determine mail, schedules, pins, model and lineage; `Transcript` rows determine model context, a picture's bytes included (`Looked`), so nothing the model is sent lies outside the file. `Display` supplies presentation and `Forensic` supplies observations such as errors, usage and engine events. Neither of the last two supplies authority for a decision.
 
 ## The log and its lock
 

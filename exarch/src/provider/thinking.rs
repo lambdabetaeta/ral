@@ -20,9 +20,17 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 
 impl Provider {
-    /// Leave in `message`, written by `thinker`, only the thoughts this model
-    /// takes back; `moved` says that what came before the message has changed.
+    /// Leave in `message`, written by `thinker`, only what this model takes:
+    /// a line for each picture it cannot see, and the thoughts it takes back.
+    /// `moved` says that what came before the message has changed.
     pub(crate) fn screen(&self, message: &mut ChatMessage, thinker: Option<&Thinker>, moved: bool) {
+        if !self.selected.sees {
+            for part in &mut message.content {
+                if matches!(part, ContentPart::Binary(_)) {
+                    *part = ContentPart::Text("[not shown: you cannot see pictures]".into());
+                }
+            }
+        }
         if self.binds_thinking() {
             if moved || !thinker.is_some_and(|by| is_claude(&by.model)) {
                 keep_thoughts(message, 0);

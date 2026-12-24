@@ -1,7 +1,7 @@
 //! Where the protocol rests and what may follow: the sequencing automaton
 //! [`Context::step_transcript`](super::Context::step_transcript) runs, and the readings of it the agent asks for.
 
-use super::{Context, checked_call_ids};
+use super::{Context, checked_call_ids, is_picture};
 use crate::failure::{ContextFailure, ContextOperation, ContextState};
 use crate::record::{Locus, Recorded, Transcript};
 use genai::chat::ChatRole;
@@ -151,6 +151,14 @@ pub(super) fn transition(state: &State, record: &Recorded<Transcript>) -> Option
                 }
             })
         }
+        Transcript::Looked(_) => matches!(
+            state,
+            State::AwaitingToolResults {
+                dispatched: Some(_),
+                ..
+            }
+        )
+        .then(|| state.clone()),
         Transcript::Resumed { .. } | Transcript::Rewound { .. } | Transcript::Cleared => {
             admits_new_turn(state).then(|| state.clone())
         }
@@ -177,7 +185,9 @@ fn turn_start(records: &[Recorded<Transcript>]) -> State {
 
 /// Where the automaton rests after a resident turn's records.
 pub(super) fn resting(records: &[Recorded<Transcript>]) -> State {
-    records.iter().fold(turn_start(records), |state, record| {
+    // A turn keeps no dispatch to admit a picture by, and a picture moves nothing.
+    let moving = records.iter().filter(|record| !is_picture(record));
+    moving.fold(turn_start(records), |state, record| {
         transition(&state, record).expect("a resident turn holds only admitted records")
     })
 }

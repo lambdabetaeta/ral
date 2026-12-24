@@ -486,6 +486,30 @@ fn soon<T>(what: &str, look: impl FnMut() -> Option<T>) -> T {
 }
 
 #[test]
+fn a_picture_that_only_the_container_has_is_looked_at() {
+    let Some(podman) = Podman::new() else { return };
+    let seen = include_bytes!("../../src/picture/seen.png");
+    std::fs::write(podman.root().join("work/only.png"), seen).unwrap();
+    let model = Model::new(|last, _| {
+        if last.contains("begin") {
+            "exarch-look only.png".into()
+        } else {
+            "exarch-agents `reply 'looked'".into()
+        }
+    });
+    let home = Home::new(&podman.exec(&["/opt/exarch"]), "/work", model);
+    let reply = home.replied(home.exarch(podman.base()));
+    assert_eq!(reply.trim(), "looked", "{}", home.model.heard());
+    let heard = home.model.heard();
+    assert!(
+        heard.contains("data:image/png;base64,iVBORw0KGgo"),
+        "{heard}"
+    );
+    assert_eq!(std::fs::read_dir(home.work()).unwrap().count(), 0);
+    podman.cleared();
+}
+
+#[test]
 fn an_agent_and_its_helper_work_in_a_container_and_leave_nothing_there() {
     let Some(podman) = Podman::new() else { return };
     let model = Model::new(|last, _| {

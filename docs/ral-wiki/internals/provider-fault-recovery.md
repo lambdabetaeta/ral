@@ -34,6 +34,7 @@ The match is exhaustive, with no wildcard arm: a genai release that adds a varia
 | `Response` 429 naming a spent quota or credit | `Api` | no |
 | `Response` 429 otherwise | `Refused(Refusal)` | in place only when `Refusal::recovery` is `InPlace` |
 | `Response` 5xx | `Transient` | yes |
+| `Response` 413, or whose message says the payload size exceeds the limit | `TooLarge` | no |
 | `Response`, any other status or none, whose message matches a context-overflow phrasing or whose `type` or `code` is `context_length_exceeded` | `Overflow` | no |
 | `Response` otherwise | `Api` | no |
 | `Transport` | `Transient` | yes |
@@ -43,6 +44,7 @@ Four more variants are never produced by `from_genai`: `Unavailable` (the record
 
 - A JSON-body status classifies a mid-stream frame exactly as an HTTP status does: `{"error":{"code":429}}` is a rate refusal, `{"code":503}` a server error, `{"error":{"code":400}}` an `Api` error.
 - `Overflow` carries the `sent` and `limit` token counts when the text states them. The agent narrows the model's window, folds, and retries once.
+- `TooLarge` is a request of too many bytes, which names no window. The agent folds, copying lines too, and retries once ([[internals/context-fold|context fold]]).
 - A body naming a spent quota (`insufficient_quota`, `usage_not_included`, the spend-limit codes, `subscription_sharing_usage_limit_exceeded`) is `Api`: no wait refills it. Codex's `usage_limit_reached` is a `Refusal` with `Limit::Allowance`; every other 429 is `Limit::Rate`.
 - The sign-in service never decides retryability; only the status and body do.
 

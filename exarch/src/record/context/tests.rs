@@ -1,5 +1,6 @@
 use super::*;
 use crate::failure::ContextFailure;
+use crate::picture::{Picture, tests::SEEN};
 use crate::provider::Provider;
 use crate::record::{AgentId, NonEmpty, Refusal, Seq, Stretch, ToolResult, fixture_dir};
 use genai::chat::ChatRole;
@@ -485,4 +486,89 @@ fn a_filled_list_replays_with_the_agents_gists_inside_it() {
     let filled = context.gistable(&own, true).expect("filled");
     assert!(filled.iter().all(|gist| gist.by == Author::Copied));
     gist(&mut context, own.into_iter().chain(filled).collect()).expect("replayed");
+}
+
+/// An exchange whose one call looks at a picture.
+fn looked(context: &mut Context) {
+    let picture = Picture::of("seen.png".into(), SEEN).expect("the test's picture");
+    prompt(context, "draw and look");
+    let turn = context.next_id();
+    step(
+        context,
+        Transcript::AssistantMessage {
+            turn,
+            message: called(None),
+            stop_reason: None,
+            thinker: None,
+        },
+    )
+    .expect("a call where a reply is awaited");
+    assert!(
+        step(context, Transcript::Looked(picture.clone())).is_err(),
+        "no call is in flight"
+    );
+    step(context, Transcript::ToolDispatched { id: "t1".into() }).expect("dispatched");
+    step(context, Transcript::Looked(picture)).expect("a look in flight");
+    step(
+        context,
+        Transcript::ToolResult(ToolResult {
+            id: "t1".into(),
+            content: "EXIT: 0".into(),
+        }),
+    )
+    .expect("the result the call awaits");
+    reply(context, "bars");
+}
+
+fn pictures(messages: &[ChatMessage]) -> usize {
+    (messages.iter())
+        .map(|message| message.content.binaries().len())
+        .sum()
+}
+
+#[test]
+fn a_picture_goes_with_its_turn() {
+    let mut context = Context::new(AgentId::new(0), fixture_dir());
+    reply_after(&mut context, "one");
+    looked(&mut context);
+    reply_after(&mut context, "two");
+    assert_eq!(pictures(&context.rendered()), 1);
+
+    // A rewind to past the turn leaves it, and leaves it newest.
+    let mut past = context.clone();
+    step(&mut past, Transcript::Rewound { anchor: 7 }).unwrap();
+    assert_eq!(pictures(&past.rendered()), 1);
+    reply_after(&mut past, "on");
+    // A rewind to its turn takes it.
+    let mut to = context.clone();
+    step(&mut to, Transcript::Rewound { anchor: 4 }).unwrap();
+    assert_eq!(pictures(&to.rendered()), 0);
+
+    gist(&mut context, vec![stretch(3, 5, "drew three bars")]).unwrap();
+    assert_eq!(pictures(&context.rendered()), 1, "a gist waits");
+    fold(&mut context);
+    assert_eq!(pictures(&context.rendered()), 0);
+}
+
+/// A rewind rests where the newest turn leaves it, and that turn has no
+/// dispatch to admit its picture by.
+#[test]
+fn a_rewind_may_leave_the_pictured_turn_newest() {
+    let mut context = Context::new(AgentId::new(0), fixture_dir());
+    looked(&mut context);
+    reply_after(&mut context, "two");
+    step(&mut context, Transcript::Rewound { anchor: 3 }).unwrap();
+    assert_eq!(pictures(&context.rendered()), 1);
+    reply_after(&mut context, "on");
+}
+
+#[test]
+fn a_mnemon_inherits_a_picture_with_its_turn() {
+    let born = |actor: Option<&Context>| {
+        Context::born(AgentId::new(1), fixture_dir(), [], actor, None).expect("a newborn")
+    };
+    let mut context = Context::new(AgentId::new(0), fixture_dir());
+    looked(&mut context);
+    assert_eq!(pictures(&born(Some(&context)).rendered()), 1);
+    assert_eq!(pictures(&born(None).rendered()), 0);
 }

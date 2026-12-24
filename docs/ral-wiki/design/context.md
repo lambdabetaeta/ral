@@ -17,6 +17,14 @@
 - The turn being written is refused to every gist and read ([[invariants/no-edit-touches-the-unclosed-turn|no-edit-touches-the-unclosed-turn]]).
 - Turns take ids from one sequence minted by the log, monotone down the lineage: a rewind never reuses an id and a child's first id lies above its parent's. Every tool result ends with `TURN: N`, so the model addresses the past without a listing.
 
+## A picture is a row of its turn
+
+- `exarch-look` records the file itself, in base64, as a row of the turn whose call looked. There is no file to go missing, no digest, and no state between kept and named: a resume, and a reader on another machine, send the bytes the live session sent.
+- It goes where its turn goes. A rewind withdraws it, a gist hides it at the next fold, a helper born with `mnemon` inherits it with the turn (so only one started in a later turn), and an `amnemon` one never does.
+- It is sent in one message of the user's voice, after the last answer of the batch, since nothing may stand between the answers to a reply's calls.
+- What is sent is a function of the record and the model: a model that cannot see is sent a line in the picture's place, and the picture again once another is chosen. The catalog says who sees, and `Selected` keeps its answer for as long as the choice.
+- A picture is weighed at what the largest costs a model, whatever its file holds. A request that is too heavy in bytes is relieved as an overflow is, copying lines even where the tokens are few.
+
 ## A gist stands for a stretch
 
 - A *gist* is a short text in the model's own words that stands for the turns `[from, to]`, both ends inclusive. It has no other name than its stretch.

@@ -3,6 +3,7 @@
 **exarch is a provider loop whose only tool evaluates ral in one persistent session under host-installed grant layers, so the language supplies abstraction, confinement and audit.**
 
 - **One tool.** The model is offered a single `ral` tool; each call is one top-level run against the agent's persistent shell. exarch's builtins (`exarch-agents`, `find-files` and the rest) run inside that run ([[invariants/the-shell-is-the-only-tool|the-shell-is-the-only-tool]], [[map/exarch/builtins|builtins]]).
+- **A picture reaches the model through the same tool.** A script draws it and calls `exarch-look`, which reads the file under the run's grant, where the shell is; the next request carries it ([[design/context|context]]). The host never opens the path.
 - **The loop is provider round-trips**: render the context, stream a reply, run its tool calls, append the results; repeat until a reply has no tool call.
 - **An agent is its log**: every enduring fact about it is a fold of its record ([[design/agents|agents]]).
 

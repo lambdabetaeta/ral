@@ -5,10 +5,10 @@ use crate::failure::{CardFailure, DecodeRefusal, check_name};
 use crate::record::{Entry, Found as Hits, Hit, Memory, NonEmpty, Span, Stretch, TranscriptTurn};
 use crate::schedule::{Asked, CronSchedule, ScheduleInfo, fmt_duration, parse_duration};
 use ral_core::SpawnGrant;
-use ral_core::data::FOValue;
 use ral_core::data::datum::{
     self, Datum, UnsignedInt, bare, exact_keys, field, record_map, tag, tagged, unknown_tag, untag,
 };
+use ral_core::data::{Bytes, FOValue};
 use ral_core::fact::{
     DecodeCause, DecodeFailure, Expected, Found, RegexCause, RegexFailure, ValueShape,
 };
@@ -23,6 +23,7 @@ pub(crate) enum Request {
     Schedules(Schedules),
     Pins(Pins),
     Context(Context),
+    Look(Look),
 }
 
 /// The argument codec for `exarch-<class>`.
@@ -45,6 +46,7 @@ impl Request {
             Self::Context(Context::Read(_)) => is::<Vec<TranscriptTurn>>,
             Self::Context(Context::Grep(_)) => is::<Hits>,
             Self::Context(Context::Gist(_)) => is::<String>,
+            Self::Look(_) => is::<()>,
         }
     }
 }
@@ -478,6 +480,13 @@ impl Datum for Gists {
             .map(Self)
             .ok_or_else(|| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::NoGists)))
     }
+}
+
+/// A file as `exarch-look` read it.
+#[derive(Datum)]
+pub(crate) struct Look {
+    pub(crate) path: String,
+    pub(crate) bytes: Bytes,
 }
 
 /// Which nodes a `` `grep `` covers.

@@ -84,6 +84,8 @@ Scope any of these with `within [dir: …]`. A walk skips only what it finds: a 
 
     [source: !{view-text src/main.rs 1 20}, config: !{view-text Cargo.toml 1 20}]
 
+To see a plot or a screenshot, draw it to a PNG or JPEG file and then `exarch-look chart.png`: your next request shows it to you. A picture costs up to 5K tokens and stays until a gist covers its turn, and a helper must look for itself.
+
 ## Blocks
 
 A bound block can be called by name in command position:

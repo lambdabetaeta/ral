@@ -5,6 +5,7 @@ mod context;
 mod credential;
 mod edit;
 mod engine;
+mod picture;
 mod policy;
 mod record;
 mod recording;
@@ -26,6 +27,7 @@ pub(crate) use credential::{
 };
 pub(crate) use edit::{EditFailure, LiteralMiss};
 pub(crate) use engine::{EngineCause, EngineFailure, EngineStep};
+pub(crate) use picture::PictureFailure;
 pub(crate) use policy::{EscapedLoad, PolicyFailure};
 pub(crate) use record::{RecordLineFailure, RecordReadFailure};
 pub(crate) use recording::RecordingStage;
@@ -65,6 +67,7 @@ pub(crate) enum ExarchFailure {
     Schedule(ScheduleFailure),
     Edit(EditFailure),
     Skill(SkillFailure),
+    Picture(PictureFailure),
 }
 
 impl HostCause for ExarchFailure {
@@ -80,6 +83,7 @@ impl HostCause for ExarchFailure {
             Self::Schedule(value) => format!("schedule: {}", value.describe()),
             Self::Edit(value) => format!("edit: {}", value.describe()),
             Self::Skill(value) => format!("skill: {}", value.describe()),
+            Self::Picture(value) => format!("exarch-look: {}", value.describe()),
         }
     }
 
@@ -88,6 +92,7 @@ impl HostCause for ExarchFailure {
             Self::Agent(cause) => cause.advice(),
             Self::Edit(cause) => cause.advice(),
             Self::Skill(cause) => cause.advice(),
+            Self::Picture(cause) => cause.advice(),
             Self::Recording(cause) => cause.advice(),
             Self::Context(cause) => cause.advice(),
             Self::Schedule(cause) => cause.advice(),

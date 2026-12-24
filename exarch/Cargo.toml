@@ -59,6 +59,7 @@ grep       = "0.4"
 # `transcript `grep`'s pattern dialect, the same one ral's own `re-*` family
 # speaks; ral-core already compiles it, so this adds no build.
 regex      = "1"
+image      = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 base64     = { workspace = true }
 sha2       = { workspace = true }
 getrandom  = "0.4"

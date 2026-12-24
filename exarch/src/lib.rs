@@ -29,6 +29,7 @@ pub mod host;
 pub(crate) mod latch;
 pub(crate) mod library;
 pub mod net_policy;
+pub(crate) mod picture;
 pub(crate) mod place;
 pub mod policy;
 pub mod port;

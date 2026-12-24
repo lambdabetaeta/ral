@@ -34,6 +34,7 @@ fn provider_error_severity(record: &ProviderError) -> Severity {
     match record {
         ProviderError::Api { .. }
         | ProviderError::Overflow { .. }
+        | ProviderError::TooLarge { .. }
         | ProviderError::Terminal(_)
         | ProviderError::Credential(_)
         | ProviderError::Unavailable(_) => Severity::Bad,
@@ -75,6 +76,7 @@ fn project_transcript(role: Role, transcript: &Transcript) -> Option<DesktopEven
         | Transcript::AssistantMessage { .. }
         | Transcript::ToolDispatched { .. }
         | Transcript::ToolResult(_)
+        | Transcript::Looked(_)
         | Transcript::Gisted { .. }
         | Transcript::Folded
         | Transcript::Rewound { .. }

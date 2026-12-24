@@ -167,12 +167,14 @@ impl Host for Dispatch<'_> {
             Request::Context(Context::Read(of)) => self.context_read(of),
             Request::Context(Context::Grep(grep)) => self.context_grep(&grep),
             Request::Context(Context::Gist(gists)) => self.context_gist(gists.0),
+            Request::Look(look) => self.look(look),
         }
     }
 }
 
 mod agents;
 mod context;
+mod look;
 mod pins;
 mod schedules;
 

@@ -147,6 +147,8 @@ pub struct Selected {
     /// The catalog's window at the choice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
+    /// Whether the model sees pictures, as the catalog had it at the choice.
+    pub sees: bool,
     /// The account's label at the choice.
     pub label: String,
     pub service: String,
@@ -166,6 +168,7 @@ impl Selected {
         Self {
             model: model.to_string(),
             context_window: None,
+            sees: true,
             label: identity::label(&account, &[]),
             service: account.service.name.as_str().to_string(),
             account: account.id.as_str().to_string(),
@@ -272,6 +275,13 @@ impl Provider {
                 ..self.selected.clone()
             },
         }
+    }
+
+    /// The same provider, of a model that cannot see.
+    #[cfg(test)]
+    pub(crate) fn blind(mut self) -> Self {
+        self.selected.sees = false;
+        self
     }
 
     /// The same provider under a service that offers no search of its own.

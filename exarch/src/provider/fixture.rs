@@ -171,3 +171,37 @@ impl Drop for Peer {
         self.task.abort();
     }
 }
+
+/// What `service` is sent to answer `transcript`, by its own encoder, less the
+/// cache marks, which move with the end of a request.
+pub(crate) fn sent(service: &str, model: &str, transcript: &[ChatMessage]) -> serde_json::Value {
+    fn unmarked(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(fields) => {
+                fields.remove("cache_control");
+                fields.values_mut().for_each(unmarked);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(unmarked),
+            _ => {}
+        }
+    }
+    let engine = super::Pool::direct_for_test();
+    let mut peer = engine.block_on(Peer::start());
+    let mut account = super::Account::built_in(service);
+    account.service.endpoint = format!("{}/v1/", peer.url);
+    let provider = engine.keyed_for_test(&account, "key", model);
+    peer.reply(400, "{}");
+    let request = super::Request {
+        system: "system",
+        transcript,
+        tools: Toolset::default(),
+        search: false,
+        lasting: true,
+    };
+    let cancel = SessionScope::default().child();
+    let _ = provider.complete(request, &mut |_| {}, &unrecorded(), &cancel);
+    let body = engine.block_on(peer.request()).body;
+    let mut body = serde_json::from_str(&body).expect("a request is JSON");
+    unmarked(&mut body);
+    body
+}

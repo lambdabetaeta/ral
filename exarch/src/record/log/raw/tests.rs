@@ -706,7 +706,7 @@ fn a_refused_line_names_the_path_and_the_rule() {
         ),
         (
             transcript(r#"{"resumed":{}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "transcript": unknown tag "resumed"; expected "system", "user_prompt", "steering", "notice", "assistant_message", "tool_dispatched", "tool_result", "gisted", "folded", "rewound""#,
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "transcript": unknown tag "resumed"; expected "system", "user_prompt", "steering", "notice", "assistant_message", "tool_dispatched", "tool_result", "looked", "gisted", "folded", "rewound""#,
         ),
         (
             control(r#"{"posted":{"sender":{"agent":{"from":1}},"text":""}}"#),

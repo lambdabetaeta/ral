@@ -16,5 +16,6 @@ A name prefixed `exarch-` is an operation on the agent itself — its fleet, con
 - `exarch-schedules` arms an alarm at a chosen time, and lists what is armed
 - `exarch-agents` calls sub-models on your bindings and reads back the values they reply with
 - `exarch-context` lists your turns and gists, shortens your context with new ones, and reads back what stands under them
+- `exarch-look` shows you a PNG or JPEG file, such as a plot you drew
 
 Your context is a list of **turns** — managed, not merely endured. The `Context management` section below has the whole of it. The habit in one line: promote what must survive into bindings, tasks, and the goal, and give a gist for work the moment it is finished.

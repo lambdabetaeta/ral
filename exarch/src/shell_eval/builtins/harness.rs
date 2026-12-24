@@ -82,7 +82,12 @@ fn decode_error(operation: &str, kind: ProtocolData, cause: DecodeFailure) -> Er
 }
 
 /// Enquire `request`, admitting the host's answer only in the shape owed.
-fn ask(verb: &str, request: Request, mooring: &Mooring, shell: &Shell) -> Settled<Value> {
+pub(super) fn ask(
+    verb: &str,
+    request: Request,
+    mooring: &Mooring,
+    shell: &Shell,
+) -> Settled<Value> {
     let owed = request.owed();
     let answer = shell.enquire(mooring, request.encode())?;
     owed(&answer).map_err(|why| decode_error(verb, ProtocolData::Answer, why))?;

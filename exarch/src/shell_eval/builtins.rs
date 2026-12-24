@@ -3,6 +3,7 @@
 //! surface core itself should not own.
 
 use crate::card::{Diff, encode_edit};
+use crate::enquiry::{Look, Request};
 use crate::failure::{EditFailure, ExarchFailure, LiteralMiss, SkillFailure};
 use crate::skill::{self, Judge as _};
 use grep::matcher::LineTerminator;
@@ -703,14 +704,13 @@ fn surface_edit(mooring: &Mooring, path: &str, old: &str, new: &str) {
     }
 }
 
-/// The witness layer's shared read helper, gating on the live grant as a `< path`
+/// At most `most` bytes of `path`, gating on the live grant as a `< path`
 /// redirect would but staying in Rust, below the redirect frame — so each caller
-/// owns its own surface.  `tool` names the calling builtin in the error.  The
-/// text comes back decoded through its [`Eol`], which the writer re-encodes.
-fn read_text_file(shell: &mut Shell, path: &str, tool: &str) -> Settled<(Eol, String)> {
+/// owns its own surface.  `tool` names the calling builtin in the error.
+fn read_file(shell: &mut Shell, path: &str, tool: &str, most: u64) -> Settled<Vec<u8>> {
     let rp = shell.resolve(path);
     let located = shell.locate::<Reading>(&rp)?;
-    let mut file = located.read().map_err(|error| {
+    let file = located.read().map_err(|error| {
         let shown = quote_native(OsStr::new(path));
         let hint = (error.kind() == std::io::ErrorKind::NotFound && error.get_ref().is_none())
             .then(|| {
@@ -723,7 +723,7 @@ fn read_text_file(shell: &mut Shell, path: &str, tool: &str) -> Settled<(Eol, St
             .with_hints(hint)
     })?;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).map_err(|error| {
+    file.take(most).read_to_end(&mut bytes).map_err(|error| {
         Error::io(
             IoOperation::Read,
             IoSubject::Path(quote_native(OsStr::new(path))),
@@ -731,6 +731,26 @@ fn read_text_file(shell: &mut Shell, path: &str, tool: &str) -> Settled<(Eol, St
         )
         .with_context(tool)
     })?;
+    Ok(bytes)
+}
+
+/// `exarch-look PATH`. One byte past the limit is enough for the host to refuse the
+/// file.
+fn builtin_look(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
+    let path = args[0].as_str("exarch-look")?;
+    let most = crate::picture::MOST_BYTES as u64 + 1;
+    let bytes = read_file(shell, path, "exarch-look", most)?.into();
+    let request = Request::Look(Look {
+        path: path.to_owned(),
+        bytes,
+    });
+    harness::ask("exarch-look", request, mooring, shell)
+}
+
+/// [`read_file`] of a whole text, decoded through its [`Eol`], which the writer
+/// re-encodes.
+fn read_text_file(shell: &mut Shell, path: &str, tool: &str) -> Settled<(Eol, String)> {
+    let bytes = read_file(shell, path, tool, u64::MAX)?;
     let eol = Eol::of(&bytes);
     let body = String::from_utf8(bytes).map_err(|error| {
         invalid(InvalidFailure::new(
@@ -886,6 +906,11 @@ fn scheme_view_text(_: &mut Binders) -> Ty {
     scheme_view_range(&[("line", Ty::int()), ("text", Ty::string())])
 }
 
+/// `exarch-look :: Str → F Unit`
+fn scheme_look(_: &mut Binders) -> Ty {
+    thunk(fun(Ty::string(), pure(Ty::unit())))
+}
+
 /// `view-hash :: Str → Int → Int → F [[line: Int, hash: Str, text: Str]]`
 fn scheme_view_hash(_: &mut Binders) -> Ty {
     scheme_view_range(&[
@@ -1012,7 +1037,7 @@ fn builtin_skill_list(_args: &[Value], mooring: &Mooring, shell: &mut Shell) -> 
 
 // A named array, not a promoted temporary: rustc refuses promotion once an
 // entry carries `BuiltinEntry`'s interior-mutable arity cache.
-static EXARCH_BUILTINS_ARR: [BuiltinEntry; 11] = [
+static EXARCH_BUILTINS_ARR: [BuiltinEntry; 12] = [
     BuiltinEntry::new(
         Cow::Borrowed("exarch-surface"),
         ral_core::typecheck::builtins::scheme::surface_op,
@@ -1024,6 +1049,12 @@ static EXARCH_BUILTINS_ARR: [BuiltinEntry; 11] = [
         scheme_view_text,
         "view-text <path> <start> <end>  — show the half-open line range [start, end) of PATH as one record per line, [{line: Int, text: String}]. The text is verbatim, which is what `edit-replace` matches on: copy a row as it stands, indentation included.",
         BuiltinBody::Static(builtin_view_text),
+    ),
+    BuiltinEntry::new(
+        Cow::Borrowed("exarch-look"),
+        scheme_look,
+        "exarch-look <path>  — see the PNG or JPEG file PATH, such as a plot you drew: your next request shows it to you, after this call's answer. At most 2 MiB, 8 to 3000 pixels a side and 512 in all, and four pictures in one call.",
+        BuiltinBody::Static(builtin_look),
     ),
     BuiltinEntry::new(
         Cow::Borrowed("view-hash"),

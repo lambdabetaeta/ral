@@ -194,6 +194,7 @@ pub(crate) fn act_line(
         EnquiryAction::Pin => "set pin",
         EnquiryAction::Unpin => "cleared pin",
         EnquiryAction::Gist => "given gists over",
+        EnquiryAction::Look => "looked at",
     };
     let subject = named(subject);
     let agent = born.map_or_else(String::new, |id| format!(" (agent {id})"));

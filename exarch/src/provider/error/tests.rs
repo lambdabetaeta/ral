@@ -280,6 +280,21 @@ fn an_overflow_is_read_from_every_providers_wording() {
 }
 
 #[test]
+fn a_request_too_heavy_is_told_from_a_context_too_long() {
+    for (status, body) in [
+        (StatusCode::PAYLOAD_TOO_LARGE, "{}"),
+        (
+            StatusCode::BAD_REQUEST,
+            r#"{"error":{"message":"Request payload size exceeds the limit: 20971520 bytes."}}"#,
+        ),
+    ] {
+        let error = classify(&http(status, body, HeaderMap::new()));
+        assert!(matches!(error, ProviderError::TooLarge { .. }), "{error:?}");
+        assert_eq!(error.kind(), "request too large");
+    }
+}
+
+#[test]
 fn a_held_request_is_a_refusal_with_no_response() {
     let received = Timestamp::from_nanosecond(-1).unwrap();
     let held = Refusal::held(Limit::Rate, None, received, "service", "model");

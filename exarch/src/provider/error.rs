@@ -40,6 +40,11 @@ pub enum ProviderError {
         listed: Option<u64>,
         cause: Box<ServiceFailure>,
     },
+    /// The request has more bytes than the service takes.
+    TooLarge {
+        model: String,
+        cause: ServiceFailure,
+    },
     Truncated {
         cause: Box<CutShort>,
     },
@@ -137,6 +142,7 @@ impl ProviderError {
             Self::Refused(r) => r.limit.label(),
             Self::Api { .. } => "api error",
             Self::Overflow { .. } => "context too long",
+            Self::TooLarge { .. } => "request too large",
             Self::Truncated { .. } => "truncated",
             Self::Terminal(_) | Self::Credential(_) => "provider error",
             Self::Unavailable(_) => "recording unavailable",
@@ -187,6 +193,12 @@ impl ProviderError {
                     return Self::Transient { cause, attempts: 1 };
                 }
                 let text = cause.body.as_deref().unwrap_or_default();
+                if status == Some(StatusCode::PAYLOAD_TOO_LARGE) || too_large(body, text) {
+                    return Self::TooLarge {
+                        model: model.to_owned(),
+                        cause,
+                    };
+                }
                 match overflow(body, text) {
                     Some((sent, limit)) => Self::Overflow {
                         model: model.to_owned(),
@@ -233,6 +245,7 @@ impl ProviderError {
             | Self::Refused(_)
             | Self::Api { .. }
             | Self::Overflow { .. }
+            | Self::TooLarge { .. }
             | Self::Terminal(_) => Vec::new(),
         }
     }
@@ -241,6 +254,7 @@ impl ProviderError {
         match self {
             Self::Transient { cause, .. }
             | Self::Api { cause, .. }
+            | Self::TooLarge { cause, .. }
             | Self::Terminal(cause)
             | Self::Refused(Refusal { cause, .. }) => Some(cause),
             Self::Overflow { cause, .. } => Some(cause.as_ref()),
@@ -290,6 +304,9 @@ impl ProviderError {
                     (None, None) => String::new(),
                 };
                 format!("context too long for model {model:?}{host}{counts}")
+            }
+            Self::TooLarge { model, cause } => {
+                format!("request too large for model {model:?}: {}", detail(cause))
             }
             Self::Truncated { cause } => format!("reply cut off: {}", cause.summary()),
             Self::Terminal(cause) => first_line(&cause.message).to_owned(),
@@ -444,6 +461,12 @@ static OVERFLOW_PHRASINGS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
     ]
     .map(|p| Regex::new(&format!("(?is){p}")).expect("a phrasing is a regex"))
 });
+
+/// Gemini says in words what others say by status 413.
+fn too_large(body: Option<&serde_json::Value>, msg: &str) -> bool {
+    let text = body.and_then(response::message).unwrap_or(msg);
+    text.contains("payload size exceeds the limit")
+}
 
 /// `(sent, limit)` when an error body is a context overflow: a known phrasing
 /// matched, or the body's own `type`/`code` says so.

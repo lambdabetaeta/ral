@@ -85,6 +85,7 @@ fn remedies(e: &ProviderError) -> Vec<Remedy> {
         | ProviderError::Transient { .. }
         | ProviderError::Refused(_)
         | ProviderError::Api { .. }
+        | ProviderError::TooLarge { .. }
         | ProviderError::Terminal(_)
         | ProviderError::Credential(_)
         | ProviderError::Unavailable(_) => vec![],
@@ -116,7 +117,7 @@ fn error_fields(e: &ProviderError) -> Vec<Field> {
                 .chain(body_or_cause(e.body().as_deref(), &[], &cause.message))
                 .collect()
         }
-        ProviderError::Api { model, cause } => {
+        ProviderError::Api { model, cause } | ProviderError::TooLarge { model, cause } => {
             let mut fs: Vec<Field> = e.status().map(status_field).into_iter().collect();
             fs.push(text_field("model", model.clone()));
             match e.body() {

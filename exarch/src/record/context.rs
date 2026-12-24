@@ -131,10 +131,7 @@ impl Turn {
 }
 
 fn message_bytes(messages: &[ChatMessage]) -> usize {
-    messages
-        .iter()
-        .map(|m| serde_json::to_string(m).map_or(0, |s| s.len()))
-        .sum()
+    messages.iter().map(crate::picture::message_bytes).sum()
 }
 
 /// What a record adds to its turn's weight.
@@ -146,12 +143,26 @@ fn weight(protocol: &Transcript) -> usize {
     message_bytes(&messages)
 }
 
-/// What a turn's records say.
+/// What a turn's records say. Nothing may stand between the answers to a
+/// reply's calls, so its pictures follow the last.
 fn resident_messages(records: &[Recorded<Transcript>]) -> Vec<ChatMessage> {
-    records
+    let is_answer = |record: &Recorded<_>| matches!(record.value(), Transcript::ToolResult(_));
+    let answered = records
         .iter()
+        .rposition(is_answer)
+        .map_or(0, |last| last + 1);
+    let (batch, after) = records.split_at(answered);
+    let (pictures, batch): (Vec<_>, Vec<_>) = batch.iter().partition(|record| is_picture(record));
+    batch
+        .into_iter()
+        .chain(pictures)
+        .chain(after)
         .flat_map(|recorded| chat_messages(recorded.value()))
         .collect()
+}
+
+fn is_picture(record: &Recorded<Transcript>) -> bool {
+    matches!(record.value(), Transcript::Looked(_))
 }
 
 impl Context {
@@ -379,9 +390,10 @@ fn joins(protocol: &Transcript) -> Option<Joins> {
         Transcript::AssistantMessage { turn, message, .. } => {
             opened(*turn, Kind::Own, message_label(message))
         }
-        Transcript::Steering { .. } | Transcript::Notice { .. } | Transcript::ToolResult(_) => {
-            Some(Joins::Newest)
-        }
+        Transcript::Steering { .. }
+        | Transcript::Notice { .. }
+        | Transcript::ToolResult(_)
+        | Transcript::Looked(_) => Some(Joins::Newest),
         Transcript::System { .. }
         | Transcript::ToolDispatched { .. }
         | Transcript::Gisted { .. }
@@ -413,6 +425,7 @@ fn chat_messages(protocol: &Transcript) -> Vec<ChatMessage> {
                 &result.content,
             ))]
         }
+        Transcript::Looked(picture) => vec![picture.message()],
         Transcript::ToolDispatched { .. }
         | Transcript::System { .. }
         | Transcript::Gisted { .. }

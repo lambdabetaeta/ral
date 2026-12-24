@@ -3,6 +3,7 @@
 //! came between; and the context folded from the file is the live one.
 
 use super::*;
+use crate::picture::{Picture, tests::SEEN};
 use crate::provider::Thinker;
 use genai::chat::MessageContent;
 
@@ -61,10 +62,14 @@ impl Run {
     fn talk(&mut self, step: usize) {
         let text = format!("step {step}");
         if let Some(id) = self.pending() {
-            // Not dispatched: a child here has no desk to be admitted at.
             let result = ToolResult { id, content: text };
-            let shown = Forensic::Cancelled.into();
-            self.log.answer_call(shown, result).unwrap();
+            if self.rng.u8(..3) == 0 {
+                self.look(result);
+            } else {
+                // Not dispatched: a child here has no desk to be admitted at.
+                let shown = Forensic::Cancelled.into();
+                self.log.answer_call(shown, result).unwrap();
+            }
         } else if !self.log.context().is_awaiting_assistant() || self.rng.u8(..6) == 0 {
             self.log.append_user(text, Voice::Human, None).unwrap();
         } else if self.log.context().extensible()
@@ -76,8 +81,25 @@ impl Run {
             let (message, thinker) = thought_reply(&text);
             self.log.append_assistant(message, None, thinker).unwrap();
         } else {
-            let call = assistant_with_tool(&format!("call-{step}"));
+            let mut call = assistant_with_tool(&format!("call-{step}"));
+            if self.rng.bool() {
+                let second = assistant_with_tool(&format!("second-{step}"));
+                call.content.extend(second.content);
+            }
             self.log.append_assistant(call, None, None).unwrap();
+        }
+    }
+
+    /// Dispatch the call, look at a picture, and answer.
+    fn look(&mut self, result: ToolResult) {
+        let picture = Picture::of("seen.png".into(), SEEN).unwrap();
+        let id = result.id.clone();
+        for row in [
+            LocalTranscript::ToolDispatched { id },
+            LocalTranscript::Looked(picture),
+            LocalTranscript::ToolResult(result),
+        ] {
+            drop(self.log.record_line(NonEmpty::one(row.into())).unwrap());
         }
     }
 
@@ -177,12 +199,19 @@ fn a_request_only_grows_between_folds_and_the_file_folds_to_the_same() {
                     .collect::<Vec<_>>()
             })
         };
+        // The last request that could be sent: none is inside a batch, where a
+        // picture still moves behind the next answer.
+        let mut sent = requests(&run.log);
         for step in 0..120 {
-            let before = requests(&run.log);
-            if run.step(step) == Sent::Appends {
-                for (before, after) in before.iter().zip(requests(&run.log)) {
+            if run.step(step) == Sent::Changes {
+                sent = Default::default();
+            }
+            if run.pending().is_none() {
+                let now = requests(&run.log);
+                for (before, after) in sent.iter().zip(&now) {
                     assert!(after.starts_with(before), "seed {seed}, step {step}");
                 }
+                sent = now;
             }
             let when = format!("seed {seed}, step {step}");
             assert_same_context(run.log.context(), &read_context(&run.log), &when);

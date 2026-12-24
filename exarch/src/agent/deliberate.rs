@@ -180,29 +180,33 @@ impl Agent {
         }
     }
 
-    /// A provider failure, unless it is an overflow a fold relieves.
+    /// A provider failure, unless it is one a fold relieves: a context too
+    /// long, or a request too large.
     fn relieve(
         &mut self,
         exchange: &Scope,
         mut error: ProviderError,
         retried: bool,
     ) -> Result<Turn, Fault> {
-        let ProviderError::Overflow {
-            model,
-            listed,
-            limit,
-            ..
-        } = &mut error
-        else {
-            return Err(error.into());
+        let heavy = match &mut error {
+            ProviderError::Overflow {
+                model,
+                listed,
+                limit,
+                ..
+            } => {
+                *listed = self.address().inspect(|view| view.model().window())?;
+                if let Some(limit) = *limit {
+                    self.mailbox.narrow_window(model, limit)?;
+                }
+                false
+            }
+            ProviderError::TooLarge { .. } => true,
+            _ => return Err(error.into()),
         };
-        *listed = self.address().inspect(|view| view.model().window())?;
-        if let Some(limit) = *limit {
-            self.mailbox.narrow_window(model, limit)?;
-        }
         // Nothing is copied for nobody: the next exchange meets it again.
         let asking = self.body.nudges.asking();
-        if retried || asking || exchange.is_cancelled() || !self.force_fold()? {
+        if retried || asking || exchange.is_cancelled() || !self.force_fold(heavy)? {
             return Err(error.into());
         }
         self.note(format!(
@@ -406,7 +410,7 @@ impl Agent {
                     continue;
                 }
                 Step::Copy => {
-                    let _ = self.force_fold()?;
+                    let _ = self.force_fold(false)?;
                 }
                 Step::Nudge(nudge) => {
                     let outline = nudge.first.then(|| {
@@ -423,8 +427,9 @@ impl Agent {
     }
 
     /// Fold where that makes the request smaller; where it then still takes half
-    /// the window, copy lines too. Whether the request is smaller.
-    fn force_fold(&mut self) -> Result<bool, Unavailable> {
+    /// the window, or was `heavy`, which tokens do not measure, copy lines too.
+    /// Whether the request is smaller.
+    fn force_fold(&mut self, heavy: bool) -> Result<bool, Unavailable> {
         let reading = self.body.reading(self.window()?);
         let rate = self.body.gauges.rate();
         let body = &mut self.body;
@@ -432,7 +437,7 @@ impl Agent {
         let folded = body.log.context().bytes_folded(&body.client);
         if folded < before {
             body.fold(None)?;
-            if rate.request_tokens(folded) < reading.window / 2 {
+            if !heavy && rate.request_tokens(folded) < reading.window / 2 {
                 return Ok(true);
             }
         }

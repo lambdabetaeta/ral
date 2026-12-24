@@ -94,6 +94,8 @@ pub struct ModelCaps {
     pub context_window: Option<u64>,
     /// Request knobs the model accepts: `tools`, `reasoning`, `temperature`…
     pub supported_parameters: Vec<String>,
+    /// What it reads: `text`, `image`, `file`…
+    pub input_modalities: Vec<String>,
 }
 
 /// A request knob a model may or may not accept.
@@ -116,6 +118,11 @@ impl Param {
 }
 
 impl ModelCaps {
+    /// Whether the model sees pictures. A catalog miss is no denial here either.
+    pub fn sees(&self) -> bool {
+        self.input_modalities.is_empty() || self.input_modalities.iter().any(|kind| kind == "image")
+    }
+
     /// Does the model advertise `param`?  An empty list is a catalog miss, not
     /// a denial, so it answers `true` — the picker's knobs and synod's effort
     /// mask stay open on a model the catalog simply never listed.
@@ -272,13 +279,17 @@ fn build_snapshot(data: Vec<ModelEntry>) -> Snapshot {
         // Caps outlive a failed pricing parse — the window is still usable.
         let context_window = entry.context_length;
         let supported_parameters = entry.supported_parameters.clone();
-        let any = context_window.is_some() || !supported_parameters.is_empty();
+        let input_modalities = entry.architecture.input_modalities;
+        let any = context_window.is_some()
+            || !supported_parameters.is_empty()
+            || !input_modalities.is_empty();
         if any {
             caps.insert(
                 entry.id,
                 ModelCaps {
                     context_window,
                     supported_parameters,
+                    input_modalities,
                 },
             );
         }
@@ -361,6 +372,14 @@ struct ModelEntry {
     context_length: Option<u64>,
     #[serde(default)]
     supported_parameters: Vec<String>,
+    #[serde(default)]
+    architecture: Architecture,
+}
+
+#[derive(Default, Deserialize)]
+struct Architecture {
+    #[serde(default)]
+    input_modalities: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -399,6 +418,24 @@ mod tests {
                 assert_eq!(usage.unpriced == 0, priced, "{}", account.id);
             }
         });
+    }
+
+    #[test]
+    fn a_model_that_lists_no_picture_input_is_blind() {
+        let listing = serde_json::json!({"data": [
+            {"id": "a/sees", "pricing": {"prompt": "1", "completion": "1"},
+             "architecture": {"input_modalities": ["text", "image"]}},
+            {"id": "a/blind", "pricing": {"prompt": "1", "completion": "1"},
+             "architecture": {"input_modalities": ["text"]}},
+            {"id": "a/silent", "pricing": {"prompt": "1", "completion": "1"}},
+        ]});
+        let listing: ModelsResponse = serde_json::from_value(listing).unwrap();
+        let caps = build_snapshot(listing.data).caps;
+        let sees = |id| caps.get(id).is_none_or(ModelCaps::sees);
+        assert_eq!(
+            ["sees", "blind", "a/silent", "unlisted"].map(sees),
+            [true, false, true, true]
+        );
     }
 
     #[test]

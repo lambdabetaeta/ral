@@ -123,7 +123,8 @@ impl Context {
             | Transcript::Notice { .. }
             | Transcript::Resumed { .. }
             | Transcript::ToolDispatched { .. }
-            | Transcript::ToolResult(_) => {}
+            | Transcript::ToolResult(_)
+            | Transcript::Looked(_) => {}
             Transcript::AssistantMessage { .. } => self.answered_at = Some(record.at_unix_ms()),
         }
         self.len = index + 1;

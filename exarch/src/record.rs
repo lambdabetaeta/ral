@@ -34,6 +34,7 @@ pub(crate) mod tests;
 
 pub(crate) use crate::failure::notice;
 pub use crate::failure::{Cause, Status};
+pub use crate::picture::Picture;
 pub use crate::provider::Selected;
 pub use context::{
     Author, Entry, Found, Hit, NodeKind, Row, Span, Speaker, Stretch, TranscriptMessage,
@@ -447,6 +448,8 @@ pub enum Transcript {
         id: String,
     },
     ToolResult(ToolResult),
+    /// What the call in flight looked at.
+    Looked(Picture),
     /// Gists over stretches of turns, taken whole: see
     /// [`context::Stretch`].
     Gisted {
@@ -490,6 +493,7 @@ pub enum EnquiryAction {
     Pin,
     Unpin,
     Gist,
+    Look,
 }
 
 impl EnquiryAction {
@@ -508,6 +512,7 @@ impl EnquiryAction {
             Self::Pin => "pin",
             Self::Unpin => "unpin",
             Self::Gist => "gist",
+            Self::Look => "look",
         }
     }
 }
@@ -770,6 +775,7 @@ pub enum LocalTranscript {
         id: String,
     },
     ToolResult(ToolResult),
+    Looked(Picture),
     Gisted {
         gists: NonEmpty<Stretch>,
     },
@@ -895,6 +901,7 @@ impl From<LocalTranscript> for Transcript {
             },
             LocalTranscript::ToolDispatched { id } => Self::ToolDispatched { id },
             LocalTranscript::ToolResult(result) => Self::ToolResult(result),
+            LocalTranscript::Looked(picture) => Self::Looked(picture),
             LocalTranscript::Gisted { gists } => Self::Gisted { gists },
             LocalTranscript::Folded => Self::Folded,
             LocalTranscript::Rewound { anchor } => Self::Rewound { anchor },

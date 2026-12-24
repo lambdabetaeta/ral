@@ -241,6 +241,7 @@ fn selection(
     Selected {
         model: model.clone(),
         context_window,
+        sees: caps.sees(),
         label,
         service: account.service.name.as_str().to_string(),
         account: account.id.as_str().to_string(),
@@ -399,6 +400,7 @@ mod tests {
         Selected {
             model: "withdrawn-model".into(),
             context_window: Some(12_345),
+            sees: true,
             label: "the label at the choice".into(),
             service: account.service.name.as_str().into(),
             account: account.id.as_str().into(),

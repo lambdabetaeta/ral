@@ -662,7 +662,8 @@ impl<S: Default> Blocks<S> {
             | Transcript::Resumed { .. }
             | Transcript::AssistantMessage { .. }
             | Transcript::ToolDispatched { .. }
-            | Transcript::ToolResult(_) => Delta::Quiet,
+            | Transcript::ToolResult(_)
+            | Transcript::Looked(_) => Delta::Quiet,
         }
     }
 
