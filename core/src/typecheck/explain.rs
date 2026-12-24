@@ -1055,9 +1055,9 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         && kind.is_arity_clash()
     {
         return Some(if given > takes {
-            format!("remove the extra argument, or give `{name}` a parameter for it")
+            format!("pass `{name}` no more than it takes, or give it more parameters")
         } else {
-            format!("pass `{name}` the missing argument")
+            format!("pass `{name}` every argument it takes")
         });
     }
     let from_kind = match kind {
@@ -1981,9 +1981,9 @@ impl TypeError {
             }
             Reason::RecursiveArity { name, takes, given } if self.kind.is_arity_clash() => {
                 let label = if given > takes {
-                    "one argument too many"
+                    "too many arguments from here"
                 } else {
-                    "an argument is missing here"
+                    "too few arguments"
                 };
                 Some((
                     format!(

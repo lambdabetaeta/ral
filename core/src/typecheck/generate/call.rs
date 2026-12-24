@@ -118,12 +118,11 @@ impl Generator {
         &mut self,
         cty: CompId,
         callee: Option<&str>,
-        args: impl IntoIterator<Item = &'v Spanned<Val>>,
+        args: impl ExactSizeIterator<Item = &'v Spanned<Val>>,
     ) -> Applied {
         let recursive: Option<Name> = callee
             .filter(|name| self.env.is_recursive_binding(name))
             .map(Into::into);
-        let args: Vec<_> = args.into_iter().collect();
         let given = args.len();
         let returns = callee
             .and_then(|name| self.named_scheme(name))
@@ -134,7 +133,7 @@ impl Generator {
             returned: Vec::new(),
         };
         let mut unchecked: Vec<Slot<'v>> = Vec::new();
-        for (index, &arg) in args.iter().enumerate() {
+        for (index, arg) in args.enumerate() {
             if self.undecided(applied.cty, &unchecked) {
                 let checked = std::mem::take(&mut unchecked);
                 let nodes = self.check_arguments(&checked, &Reason::Argument, recursive.as_ref());
@@ -162,26 +161,27 @@ impl Generator {
         }
         let nodes = self.check_arguments(&unchecked, &Reason::Argument, recursive.as_ref());
         applied.last().extend(nodes);
-        let waiting = self.arrows(applied.cty);
-        if let Some(name) = recursive
-            && waiting > 0
-        {
-            let takes = given + waiting;
-            let why = Reason::RecursiveArity { name, takes, given };
-            let at = *self.span_slot();
-            self.partial_recursions.insert(at, why);
-        }
         applied
     }
 
-    /// How many arguments `cty` still takes before it runs.
-    fn arrows(&self, mut cty: CompId) -> usize {
-        let mut count = 0;
+    /// The reason a clash at `comp` gives if it is a recursive call that leaves
+    /// `cty`, its type, waiting for arguments.
+    pub(super) fn short_recursion(&self, comp: &Comp, mut cty: CompId) -> Option<Reason> {
+        let (head, given) = match &comp.item {
+            CompKind::App { head, args } => (&**head, args.len()),
+            _ => (comp, 0),
+        };
+        let name = forced_variable(head).filter(|name| self.env.is_recursive_binding(name))?;
+        let mut takes = given;
         while let CompHead::Fun(_, body) = self.u.inspect_comp(cty) {
             cty = body;
-            count += 1;
+            takes += 1;
         }
-        count
+        (takes > given).then(|| Reason::RecursiveArity {
+            name: name.into(),
+            takes,
+            given,
+        })
     }
 
     /// Whether checking `args` may tell what `cty`, a call on them, does with
@@ -471,7 +471,7 @@ impl Generator {
                     self.refuse_spread(&exec.argv, SpreadHead::Applied);
                     return (self.u.fresh_comp(), CompKind::Return(Val::Unit));
                 };
-                let applied = self.apply_args(head_ty, Some(name), args);
+                let applied = self.apply_args(head_ty, Some(name), args.into_iter());
                 self.exec_applied(applied, redirects, |_, own, redirects| {
                     let argv = own.into_iter().map(ValListElem::Single).collect();
                     exec_node(&exec.head, argv, redirects, None)

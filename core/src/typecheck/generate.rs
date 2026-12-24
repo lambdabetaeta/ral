@@ -200,9 +200,6 @@ pub(super) struct Generator {
     /// Where `bind_rhs` decided an undescribed computation returns a value,
     /// with the head it ran.
     commitments: HashMap<Span, Option<String>>,
-    /// Recursive calls that leave arguments waiting, by their span, with the
-    /// reason that explains a clash there.
-    partial_recursions: HashMap<Option<Span>, Reason>,
     /// Each boundary's site, to be filled with its type once that is solved.
     pending_sites: Vec<(SiteCell, TyId)>,
     rec_groups: HashMap<*const GroupNode, RecGroup>,
@@ -240,7 +237,6 @@ impl Generator {
             gates: Vec::new(),
             unit_reads: Vec::new(),
             commitments: HashMap::new(),
-            partial_recursions: HashMap::new(),
             pending_sites: Vec::new(),
             rec_groups: HashMap::new(),
             builtin_schemes: HashMap::new(),
@@ -339,16 +335,11 @@ impl Generator {
         self.held(outcome)
     }
 
-    pub(super) fn held(&mut self, outcome: Result<(), Clash>) -> bool {
+    fn held(&mut self, outcome: Result<(), Clash>) -> bool {
         let Err(clash) = outcome else {
             return true;
         };
-        let (err, mut why) = *clash;
-        if err.kind.is_arity_clash()
-            && let Some(call) = self.partial_recursions.get(&self.u.at)
-        {
-            why = call.clone();
-        }
+        let (err, why) = *clash;
         let committed = err
             .committed_at
             .filter(|_| err.kind.is_shape_clash())
@@ -557,7 +548,14 @@ impl Generator {
         let outcome = table::unify_comp_as(&mut self.u, why, expected, found);
         let outcome = outcome.map_err(|clash| {
             let (err, why) = *clash;
-            Box::new((err, self.refused_at(comp, why)))
+            let why = if err.kind.is_arity_clash()
+                && let Some(short) = self.short_recursion(comp, found)
+            {
+                short
+            } else {
+                self.refused_at(comp, why)
+            };
+            Box::new((err, why))
         });
         self.held(outcome);
         expected
