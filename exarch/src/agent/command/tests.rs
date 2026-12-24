@@ -44,7 +44,6 @@ fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
 fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
     let post = session.address().command(command).unwrap();
     let recorder = session.seam();
-    let reader = recorder.reader();
     let posted = recorder.run().written().unwrap();
     assert_eq!(posted.commit, post.get());
     let before = recorder.sync_count();
@@ -63,14 +62,9 @@ fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
         .is_none()
     );
     drop(hand);
-    let tail = reader.since(Some(posted), post.get(), None).unwrap();
-    (
-        post,
-        session.seam().sync_count() - before,
-        tail.filter_map(|step| step.map(|(_, slice)| slice).transpose())
-            .collect::<std::io::Result<_>>()
-            .unwrap(),
-    )
+    let synced = session.seam().sync_count() - before;
+    let tail = crate::bus::commits_after(session.seam(), Some(posted));
+    (post, synced, tail)
 }
 
 #[test]

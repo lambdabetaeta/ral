@@ -277,11 +277,7 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
     };
     drop(emitter.commit(worker.clone()).unwrap());
     let synced = emitter.certified();
-    let lines = emitter
-        .reader()
-        .since(Some(Cursor::before(seen.locus())), 0, None)
-        .unwrap();
-    let lines: Vec<_> = lines.map(|line| line.unwrap().1.unwrap()).collect();
+    let lines = crate::bus::commits_after(emitter, Some(Cursor::before(seen.locus())));
     let [foreground, background] = lines.as_slice() else {
         panic!("the worker batch is one line after the foreground read");
     };

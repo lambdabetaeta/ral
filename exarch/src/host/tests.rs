@@ -648,7 +648,7 @@ fn rebind_engine_refuses_multi_root_fleet() {
         matches!(&outcome, RebindOutcome::Failed(why) if why.contains("2 roots share this fleet")),
         "expected multi-root refusal, got {outcome:?}"
     );
-    assert!(host.port().is_live(first));
+    assert!(host.port().row(first).is_some());
     assert_eq!(host.end(), Vec::<String>::new());
 }
 

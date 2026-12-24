@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 33c4f3a28
-verified_at_date: 2026-12-23
-anchors: [Run, Run::certify, Log::append, Line, Decision, Line::apply, Line::project, Forest, Emitter::attach, Emitter::with_admission, Reader::since, Reader::snapshot]
+verified_at_commit: c99a55845
+verified_at_date: 2026-12-24
+anchors: [Run, Run::certify, Log::append, Line, Decision, Line::apply, Line::project, Forest, Emitter::attach, Emitter::with_admission, Port::act, Window, Hub]
 ---
 
 # Session record: one writer per run
@@ -33,19 +33,20 @@ A local batch may carry `Asked`, the number of a window's act: each must be abov
 
 ## Publication and certification
 
-- The append meters usage once and enqueues at most one event with the slices of the attached agents, without waiting for the consumer. A closing agent is included in that line's publication before it is detached. A line with no such slice, and each advance of the certified cursor, is enqueued as `Signal::Log` with the written and certified cursors. The publisher's sender is weak, so a retained reader cannot keep the feed alive ([[invariants/a-commit-is-published-under-its-append|commit publication]]).
-- Attachment checks health, scope, cuts and that the birth line is certified. `Born` carries the written cursor for catch-up. Transients require attachment; terminal `Died` and `Fault` use the publisher directly.
+- The append meters usage once and enqueues at most one event with the slices of the attached agents, without waiting for the consumer. A closing agent is included in that line's publication before it is detached. A line with no such slice, and each advance of the certified cursor, is enqueued as `Signal::Log` with the written and certified cursors. The publisher's sender is weak, so a retained handle on the run cannot keep the feed alive ([[invariants/a-commit-is-published-under-its-append|commit publication]]).
+- Attachment checks health, scope, cuts and that the birth line is certified. `Born` carries the agent's name and parent. Transients require attachment; terminal `Died` and `Fault` use the publisher directly.
 - The written cursor is provisional. `Run::certify(line)` returns at once for a covered line, even after the run has failed. Otherwise one sync at a time samples the written cursor, flushes outside the lock and advances the certified cursor to that sample, never to a racing append. Appends proceed during a sync; a failed or panicked sync latches the failure and wakes every waiter. Asking for a line not yet written is an error that latches nothing.
 - Certify before each model attempt or shell dispatch and before returning a durable acknowledgement. An owner about to park certifies its own last line, not a streaming sibling's.
-- A front end asks for the line it is about to release, through the port: a headless reply, a saved model choice, a copy, an export, the walk of a settled Synod job. A failure is reported and nothing is released. Drawing may show provisional lines.
+- Whoever is about to release a line has it certified first: headless its reply, the hub a saved model choice, a window a copy or an export, Synod the walk of a settled job. A failure is reported and nothing is released. Drawing may show provisional lines. A window does not wait: it asks, holds the copy, and does it when it hears that the line is certified.
 - Failed certification after append means written but uncertain, not permission to resend.
 - Certification is not permission to start work: after any blocking sync, the admission check looks again at health, openness, cuts, attachment and scope. OAuth refresh, model catalogue fetches for a live switch and quota reads need admission too, but carry no agent-authored content and have no certification boundary of their own. An admitted request can be cancelled, not undone.
 
 ## Readers and views
 
-- A `Commit` outside the writer is one agent's slice with the number of the previous line that gave that agent one. A tab ignores redelivery, steps a contiguous slice directly and reads a gap only through the triggering slice. Its physical cursor still crosses lines belonging solely to other agents. This preserves the order of descendant closures and the epoch that superseded them.
-- `Blocks` groups observations into the foreground call until its verdict; deferred observations stand apart. A tab drops its open job on a settlement, a resume, a clear, a rebind or a close. A `SessionClosed` can settle a resident unverdicted call as failed for display, without inventing a result. The view window bounds memory, not the exportable transcript ([[design/transcript-graphic|transcript graphic]]).
-- A resumed tab recalls up to the pre-reconciliation cutoff before showing the resume marker and catching up to attachment. Live export certifies the agent's last line and opens that fixed prefix; standalone export takes no lock: it validates the record up to its last whole line, whether or not the run lives, selects an agent, and syncs the source and its held directories before creating output. Both render the selected agent's projection.
+- A window folds the log's own lines, in order, into one `Ledger`, and draws each agent's slices of them; there is one source, so there is no gap to mend. The host's feed only announces how far the log has come and what no line says, which the hub keeps as a state: each agent's unfinished lines, what it is doing, whether it is gone. A `Commit` is one agent's slice with the number of the previous line that gave that agent one.
+- A session gets its tab once its birth is certified, and a session closed before the window came gets none. The slices from before a resume are told before its marker.
+- `Blocks` groups observations into the foreground call until its verdict; deferred observations stand apart. A `SessionClosed` can settle a resident unverdicted call as failed for display, without inventing a result. The view window bounds memory, not the exportable transcript ([[design/transcript-graphic|transcript graphic]]).
+- A live export takes a second stream of the log, from its start to the certified line, and writes the file where the window is. Standalone export takes no lock: it validates the record up to its last whole line, whether or not the run lives, selects an agent, and syncs the source and its held directories before creating output. Both render the selected agent's projection.
 
 ## See also
 

@@ -33,7 +33,7 @@ pub use mailbox::{
 };
 pub use post::{AgentOutcome, ScheduleId};
 pub use post::{Read, Rewrite};
-pub use seam::{Born, Emitter, Reader};
+pub use seam::{Born, Emitter};
 pub use session::{AgentLog, Uncommitted};
 pub use signal::{Reach, Signal};
 pub use sink::Sink;
@@ -51,9 +51,6 @@ pub(crate) use post::surface_notice;
 pub(crate) use run::Run;
 #[cfg(test)]
 pub(crate) use run::Said;
-#[cfg(test)]
-#[expect(unused_imports, reason = "the window's tests are to name it")]
-pub(crate) use run::SaidOf;
 #[cfg(test)]
 pub(crate) use seam::{commits, commits_after};
 pub(crate) use signal::WORKER_PANIC_PREFIX;

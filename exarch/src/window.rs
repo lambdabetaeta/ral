@@ -8,23 +8,23 @@ pub(crate) mod serve;
 pub(crate) mod words;
 
 use crate::card::Card;
-use crate::port::{Read as Question, Rewrite};
+pub(crate) use crate::port::{Read, Rewrite};
 use crate::provider::{Named, Pick};
 use crate::record::{AgentId, Commit, Cursor, Ledger, Resumed, Token};
 use seen::Seen;
 use send::Acts;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 use words::{Asking, Down, Greeting, LOG_LINE, Present, SHAPE, Up, Vitals, say};
 
 /// One stream to a run: what it says, and where to speak.
-pub(crate) type Ends = (Box<dyn Read + Send>, Box<dyn Write + Send>);
+pub(crate) type Ends = (Box<dyn io::Read + Send>, Box<dyn Write + Send>);
 /// A new stream to the run.
 pub(crate) type Dial<'a> = dyn Fn() -> io::Result<Ends> + 'a;
-type Input = BufReader<Box<dyn Read + Send>>;
+type Input = BufReader<Box<dyn io::Read + Send>>;
 
 /// What the stream brings.
 enum Heard {
@@ -97,7 +97,8 @@ pub(crate) enum News {
     /// Between the slices from before the resume and those since.
     Resumed(AgentId, Resumed),
     Slice(Commit),
-    Present(AgentId),
+    /// Some agent's present changed.
+    Present,
     Fault(AgentId, String),
     Gone(AgentId),
     /// Words that left the queue untaken; `lost` if nobody asked for them.
@@ -210,6 +211,25 @@ impl Window {
         }
     }
 
+    /// [`Self::wait`] for a test, `None` once nothing has come for `limit`.
+    #[cfg(test)]
+    pub(crate) fn wait_within(&mut self, limit: std::time::Duration) -> Option<News> {
+        loop {
+            if let Some(news) = self.news.pop_front() {
+                return Some(news);
+            }
+            let Some(heard) = &self.heard else {
+                return Some(self.last_word());
+            };
+            let next = match heard.recv_timeout(limit) {
+                Ok(next) => Some(next),
+                Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                Err(mpsc::RecvTimeoutError::Timeout) => return None,
+            };
+            self.take(next);
+        }
+    }
+
     /// Past where the log stood at the greeting, with all of that handed out.
     pub(crate) fn caught_up(&self) -> bool {
         self.seen.written() >= self.mark
@@ -245,7 +265,7 @@ impl Window {
         self.send(agent, Asking::Post(text));
     }
 
-    pub(crate) fn read(&mut self, agent: AgentId, read: Question) {
+    pub(crate) fn read(&mut self, agent: AgentId, read: Read) {
         self.send(agent, Asking::Read(read));
     }
 
@@ -269,6 +289,11 @@ impl Window {
             let life = self.acts.life;
             self.send(agent, Asking::Stop { life, job });
         }
+    }
+
+    /// Whether a Stop or a recall of `agent` is still unsettled.
+    pub(crate) fn taking_back(&self, agent: AgentId) -> bool {
+        self.acts.taking_back(agent)
     }
 
     pub(crate) fn certified(&self, line: u64) -> bool {
@@ -387,7 +412,7 @@ impl Window {
     }
 
     fn announce(&mut self, agent: AgentId, fault: Option<String>, gone: bool) {
-        self.news.push_back(News::Present(agent));
+        self.news.push_back(News::Present);
         self.news
             .extend(fault.map(|fault| News::Fault(agent, fault)));
         self.news.extend(gone.then_some(News::Gone(agent)));

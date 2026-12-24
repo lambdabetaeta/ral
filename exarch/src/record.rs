@@ -51,7 +51,7 @@ pub(crate) use far::Here;
 pub use far::Token;
 pub(crate) use forest::{End, Forest, Node};
 pub(crate) use inflight::{act_line, evidence};
-pub(crate) use log::{AppendError, Appended, Draft, Head, Ledger, Log, ReadStep, Replay, Snapshot};
+pub(crate) use log::{AppendError, Appended, Draft, Head, Ledger, Log, Replay, Snapshot};
 pub use log::{Failure, Unavailable};
 #[cfg(test)]
 pub(crate) use log::{commit_line, parse_line, sample_lines};

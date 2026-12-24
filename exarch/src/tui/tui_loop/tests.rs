@@ -1,82 +1,68 @@
-use super::{Pass, drain_signals};
 use crate::agent::testkit::{self, scripted};
 use crate::host::{Admission, HELPER_IDLE, Host, LaunchConfig, LaunchEngine};
-use crate::port::{Command, Read, Signal};
+use crate::port::{Command, Read};
 use crate::provider::{Bureau, Toolset, roles::Roles, scripted::Script};
-use crate::record::{AgentId, Memory, Transient};
+use crate::record::{AgentId, Memory};
 use crate::tui::App;
 use crate::tui::app::Handoff;
-use crate::tui::app::tests::{app_for_host, apply_signal, ctx};
+use crate::tui::app::tests::{WAIT, app_for_host, ctx, text, until};
+use crate::window::News;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ral_core::own::OwnDir;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-const WAIT: Duration = Duration::from_secs(10);
 
 fn submit(app: &mut App, text: &str) -> Option<Handoff> {
     app.prompt_state.set_prompt(text);
     app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &ctx())
 }
 
-fn until(app: &mut App, host: &Host, mut done: impl FnMut(&App, &Signal) -> bool) {
-    let deadline = Instant::now() + WAIT;
+/// Hear the window up to the first news at which `done` holds, and no end of
+/// the run before it.
+fn hear_until(app: &mut App, mut done: impl FnMut(&App, &News) -> bool) {
     loop {
-        let signal = host
-            .feed()
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .expect("the fleet publishes the expected lifecycle signal");
-        let finished = done(app, &signal);
-        apply_signal(app, signal);
+        let news = app.window.wait_within(WAIT).expect("the awaited news");
+        let finished = done(app, &news);
+        let over = app.hear(news).expect("the run is not lost").is_break();
         if finished {
             return;
         }
+        assert!(!over, "over too soon");
     }
 }
 
-fn died(signal: &Signal, agent: AgentId) -> bool {
-    matches!(signal, Signal::Transient(id, Transient::Died { failures, .. }) if *id == agent && failures.is_empty())
+fn died(news: &News, agent: AgentId) -> bool {
+    matches!(news, News::Gone(id) if *id == agent)
 }
 
 #[test]
-fn quit_leaves_the_real_fleet_alive_for_its_host_to_end() {
-    let host = testkit::host(testkit::trunk(false));
-    let mut app = app_for_host(&host);
-    let root = app.tabs.focused();
+fn quit_asks_the_run_to_end_for_its_host_to_join() {
+    let mut host = testkit::host(testkit::trunk(false));
+    let (mut app, _served) = app_for_host(&mut host);
 
     assert_eq!(submit(&mut app, "/quit"), Some(Handoff::Quit));
-    assert!(host.port().is_live(root));
-    assert!(!app.tabs.settled());
+    hear_until(&mut app, |_, news| matches!(news, News::Over));
     assert_eq!(host.end(), [] as [String; 0]);
 }
 
 #[test]
-fn settlement_waits_for_the_last_root_including_a_new_root_born_before_its_creator_dies() {
-    let host = testkit::host(testkit::trunk(false));
-    let mut app = app_for_host(&host);
+fn over_waits_for_the_last_root_including_a_new_root_born_before_its_creator_dies() {
+    let mut host = testkit::host(testkit::trunk(false));
+    let (mut app, _served) = app_for_host(&mut host);
     let first = app.tabs.focused();
     submit(&mut app, "/new second");
-    let mut second = None;
-    until(&mut app, &host, |_, signal| {
-        if let Signal::Born(id, born) = signal
-            && born.name == "second"
-        {
-            second = Some(*id);
-        }
-        second.is_some()
-    });
-    let second = second.expect("second root was born");
-    assert!(!app.tabs.settled());
+    let named = |app: &App, name: &str| app.tabs.by_name(name, |id| app.window.lives(id));
+    until(&mut app, |app| named(app, "second").is_some());
+    let second = named(&app, "second").expect("second root was born");
 
     submit(&mut app, "/new");
     submit(&mut app, "/close");
     let mut new_root = None;
-    until(&mut app, &host, |_, signal| match signal {
-        Signal::Born(id, born) if born.parent.is_none() => {
+    hear_until(&mut app, |app, news| match news {
+        News::Born(id) if app.window.seen().parent(*id).is_none() => {
             new_root = Some(*id);
             false
         }
-        signal if died(signal, first) => {
+        news if died(news, first) => {
             assert!(
                 new_root.is_some(),
                 "the new root's birth precedes its creator's death"
@@ -86,34 +72,26 @@ fn settlement_waits_for_the_last_root_including_a_new_root_born_before_its_creat
         _ => false,
     });
     let new_root = new_root.expect("/new launched a root");
-    assert!(host.port().is_live(new_root));
-    assert!(!app.tabs.settled());
+    assert!(app.window.lives(new_root));
 
     app.tabs.set_focus(second);
     submit(&mut app, "/close");
-    until(&mut app, &host, |_, signal| died(signal, second));
-    assert!(host.port().is_live(new_root));
-    assert!(!app.tabs.settled(), "the /new root still owns a live tab");
+    hear_until(&mut app, |_, news| died(news, second));
+    assert!(app.window.lives(new_root));
 
     app.tabs.set_focus(new_root);
     submit(&mut app, "/close");
-    until(&mut app, &host, |app, signal| {
-        if died(signal, new_root) {
-            assert!(
-                !app.tabs.settled(),
-                "even an ended root is attended until its Died is dispatched"
-            );
-            true
-        } else {
-            false
-        }
+    let mut ended = false;
+    hear_until(&mut app, |_, news| {
+        ended |= died(news, new_root);
+        matches!(news, News::Over)
     });
-    assert!(app.tabs.settled());
+    assert!(ended, "every death is told before the end");
     assert_eq!(host.end(), [] as [String; 0]);
 }
 
 #[test]
-fn drain_observes_the_queued_second_resumed_root_before_idle_and_settlement() {
+fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
     let run = OwnDir::for_test("tui-resumed-roots").unwrap();
     let config = || LaunchConfig {
         run_dir: (*run).clone(),
@@ -138,7 +116,7 @@ fn drain_observes_the_queued_second_resumed_root_before_idle_and_settlement() {
     let provider = scripted("test-model", Script::new());
     let lock = crate::app::RunLock::try_acquire(&run).unwrap();
     let scratch = Arc::new(crate::app::Scratch::found(crate::app::EXARCH, &run, lock).unwrap());
-    let (host, _) = Host::start(
+    let (mut host, _) = Host::start(
         config(),
         "system".into(),
         engine(scratch.clone()),
@@ -156,13 +134,14 @@ fn drain_observes_the_queued_second_resumed_root_before_idle_and_settlement() {
             }),
         )
         .unwrap();
-    let mut app = app_for_host(&host);
-    until(
-        &mut app,
-        &host,
-        |_, signal| matches!(signal, Signal::Born(_, born) if born.name == "second"),
-    );
+    let (mut app, served) = app_for_host(&mut host);
+    until(&mut app, |app| {
+        app.tabs
+            .by_name("second", |id| app.window.lives(id))
+            .is_some()
+    });
     assert_eq!(host.end(), [] as [String; 0]);
+    drop((app, served));
 
     drop(scratch);
     let (lock, mut tree) = crate::locked_scan(&run).unwrap().unwrap();
@@ -175,7 +154,7 @@ fn drain_observes_the_queued_second_resumed_root_before_idle_and_settlement() {
     };
     let admitted = crate::admit_resume(&mut tree, &options).unwrap();
     let scratch = Arc::new(crate::app::Scratch::resumed(crate::app::EXARCH, &run, lock).unwrap());
-    let (host, staged) = Host::resume(
+    let (mut host, staged) = Host::resume(
         config(),
         "system".into(),
         engine(scratch),
@@ -192,50 +171,26 @@ fn drain_observes_the_queued_second_resumed_root_before_idle_and_settlement() {
     let [first, second] = *host.children().as_slice() else {
         panic!("both recorded roots resume")
     };
-    let mut app = app_for_host(&host);
-    host.port().end(first).unwrap();
-    let mut saw_second = false;
-    let mut saw_death = false;
-    let pass = drain_signals(host.feed(), None, |signal| {
-        if let Signal::Born(id, born) = &signal
-            && *id == second
-        {
-            assert!(born.resumed.is_some(), "this is an actual resumed root");
-            saw_second = true;
-        }
-        saw_death |= died(&signal, first);
-        apply_signal(&mut app, signal);
-        Ok(())
-    })
-    .unwrap();
-    assert!(matches!(pass, Pass::Idle));
-    assert!(
-        saw_second,
-        "Idle cannot leave the queued second Born undispatched"
-    );
-    assert!(
-        !app.tabs.settled(),
-        "the second resumed root keeps the loop alive"
-    );
-    if !saw_death {
-        until(&mut app, &host, |_, signal| died(signal, first));
+    let (mut app, _served) = app_for_host(&mut host);
+    for root in [first, second] {
+        let shown = text(&mut app, root);
+        assert!(shown.contains("resumed: 0 turns"), "{shown}");
+        app.tabs.set_focus(root);
+        let line = app.copy_line().expect("nothing streams");
+        host.port()
+            .certify(line)
+            .expect("resumed history is copyable without a prompt");
+        let commits = crate::bus::commits(&host.fleet().log.emitter(root));
+        assert!(
+            commits
+                .iter()
+                .all(|commit| commit.records().iter().all(|record| !matches!(
+                    record.value(),
+                    crate::record::Record::Forensic(crate::record::Forensic::TurnStarted { .. })
+                ))),
+            "resume did not start a provider turn"
+        );
     }
-    let sb = app.tabs.scrollback(second).unwrap();
-    assert!(!sb.streaming());
-    host.port()
-        .certify(sb.last_agent())
-        .expect("resumed history is copyable without a prompt");
-    assert!(sb.reader().snapshot().is_ok());
-    let lines = sb.reader().since(None, 0, None).unwrap();
-    assert!(
-        lines
-            .filter_map(|line| line.unwrap().1)
-            .all(|commit| commit.records().iter().all(|record| !matches!(
-                record.value(),
-                crate::record::Record::Forensic(crate::record::Forensic::TurnStarted { .. })
-            ))),
-        "resume did not start a provider turn"
-    );
     assert_eq!(host.end(), [] as [String; 0]);
 }
 
@@ -245,15 +200,15 @@ fn idle_context_and_terminal_suffix_are_certified_before_copy_or_death() {
 
     let trunk = testkit::trunk(false);
     let recorder = trunk.seam().clone();
-    let host = testkit::host(trunk);
-    let mut app = app_for_host(&host);
+    let mut host = testkit::host(trunk);
+    let (mut app, _served) = app_for_host(&mut host);
     let root = app.tabs.focused();
-    assert_eq!(app.copy_ready(), Ok(()), "an idle root is copyable at once");
+    assert!(app.copy_line().is_ok(), "an idle root is copyable at once");
     submit(&mut app, "/context");
     let mut context = None;
-    until(&mut app, &host, |_, signal| match signal {
-        Signal::Commit(commits) => {
-            for commit in commits.iter().filter(|commit| commit.agent() == root) {
+    hear_until(&mut app, |_, news| match news {
+        News::Slice(commit) => {
+            if commit.agent() == root {
                 for record in commit.records() {
                     assert!(
                         !matches!(
@@ -274,46 +229,35 @@ fn idle_context_and_terminal_suffix_are_certified_before_copy_or_death() {
         }
         _ => false,
     });
-    assert_eq!(
-        app.copy_ready(),
-        Ok(()),
-        "the idle command is copyable before termination or a prompt"
-    );
-    let sb = app.tabs.focused_scrollback().unwrap();
-    assert!(sb.reader().snapshot().is_ok());
-    assert!(host.port().is_live(root));
+    let line = app
+        .copy_line()
+        .expect("the idle command is copyable before termination or a prompt");
+    host.port().certify(line).expect("its line certifies");
+    assert!(app.window.lives(root));
 
     submit(&mut app, "/close");
     let mut closed = None;
-    until(&mut app, &host, |app, signal| {
-        match signal {
-            Signal::Commit(commits) => {
-                for commit in commits.iter().filter(|commit| commit.agent() == root) {
-                    assert!(closed.is_none(), "no durable rows follow SessionClosed");
-                    if commit.records().iter().any(|record| {
-                        matches!(record.value(), Record::Control(Control::SessionClosed))
-                    }) {
-                        closed = Some(commit.number());
-                    }
+    hear_until(&mut app, |app, news| {
+        match news {
+            News::Slice(commit) if commit.agent() == root => {
+                assert!(closed.is_none(), "no durable rows follow SessionClosed");
+                if commit
+                    .records()
+                    .iter()
+                    .any(|record| matches!(record.value(), Record::Control(Control::SessionClosed)))
+                {
+                    closed = Some(commit.number());
                 }
             }
-            signal if died(signal, root) => {
-                assert!(app.tabs.lingering(root), "commit freezes before Died");
-                recorder.assert_synced_through(closed.expect("SessionClosed precedes Died"));
+            news if died(news, root) => {
+                assert!(app.tabs.lingering(root), "commit freezes before Gone");
+                recorder.assert_synced_through(closed.expect("SessionClosed precedes Gone"));
                 return true;
             }
             _ => {}
         }
         false
     });
-    assert!(
-        app.tabs
-            .focused_scrollback()
-            .unwrap()
-            .reader()
-            .snapshot()
-            .is_ok()
-    );
     assert_eq!(host.end(), [] as [String; 0]);
 }
 
@@ -321,7 +265,6 @@ fn idle_context_and_terminal_suffix_are_certified_before_copy_or_death() {
 fn parent_prose_is_copyable_while_its_helper_still_owes_a_report() {
     use crate::agent::testkit::{dressed, ral_call, set_provider};
     use crate::provider::scripted::Reply;
-    use crate::record::{Control, Display, Record};
     use ral_core::builtin::{BuiltinBody, BuiltinEntry};
     use std::borrow::Cow;
     use std::sync::{Mutex, mpsc};
@@ -368,43 +311,27 @@ fn parent_prose_is_copyable_while_its_helper_still_owes_a_report() {
     );
     let helper = prepared.address().clone();
     testkit::launch_child(&mut parent, prepared, None);
-    let host = testkit::host(parent);
+    let mut host = testkit::host(parent);
     ready
         .recv_timeout(WAIT)
         .expect("helper entered its real dispatch");
-    let mut app = app_for_host(&host);
+    let (mut app, _served) = app_for_host(&mut host);
     let root = app.tabs.focused();
     submit(&mut app, "please help");
-    let mut answer = None;
-    until(&mut app, &host, |_, signal| match signal {
-        Signal::Commit(commits) => {
-            for commit in commits.iter().filter(|commit| commit.agent() == root) {
-                for record in commit.records() {
-                    assert!(
-                        !matches!(record.value(), Record::Control(Control::JobSettled { .. })),
-                        "helper debt prevents settlement"
-                    );
-                    if matches!(record.value(), Record::Display(Display::Answer { text }) if text == "waiting for help")
-                    {
-                        answer = Some(commit.number());
-                    }
-                }
-            }
-            false
-        }
-        // The stream's boundary, sent after its records, retires the open line.
-        Signal::Transient(id, crate::record::Transient::Boundary) => {
-            *id == root && answer.is_some()
-        }
-        _ => false,
+    // The answer is recorded and its open line retired.
+    until(&mut app, |app| {
+        app.latest_reply() == "waiting for help" && app.copy_line().is_ok()
     });
     helper
         .inspect(|view| assert!(view.owes(), "helper is still held, not reported"))
         .unwrap();
-    assert!(host.port().is_live(root));
-    assert_eq!(app.copy_ready(), Ok(()));
-    let sb = app.tabs.focused_scrollback().unwrap();
-    assert!(sb.reader().snapshot().is_ok());
+    assert!(app.window.lives(root));
+    assert!(
+        app.window.seen().job(root).is_some(),
+        "helper debt prevents settlement"
+    );
+    let line = app.copy_line().expect("copyable");
+    host.port().certify(line).expect("its line certifies");
     release.send(()).unwrap();
     assert_eq!(host.end(), [] as [String; 0]);
 }

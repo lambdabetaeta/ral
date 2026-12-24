@@ -351,10 +351,6 @@ impl From<Unavailable> for io::Error {
     }
 }
 
-/// One step of a bounded read: the cursor past a line, and the agent's slice of
-/// it, if any.
-pub(crate) type ReadStep = io::Result<(Cursor, Option<Commit>)>;
-
 /// The folds of every accepted line. Closed agents keep their state.
 pub(crate) struct Ledger {
     written: Cursor,
@@ -855,60 +851,6 @@ impl Log {
     pub(crate) fn syncer(&self) -> impl FnOnce() -> io::Result<()> + use<> {
         let file = Arc::clone(&self.file);
         move || file.sync_data()
-    }
-
-    /// The written lines past `from`.
-    fn lines(
-        &self,
-        from: Cursor,
-    ) -> io::Result<impl Iterator<Item = Result<PhysicalLine, LineError>> + use<>> {
-        read_lines(
-            self.dir.open(RECORD)?,
-            &self.dir.path().join(RECORD),
-            from,
-            self.ledger.written.end,
-        )
-    }
-
-    /// `agent`'s slices of the lines past `after`, up to line `until`;
-    /// `last_agent` is the line of its latest slice before them.
-    pub(crate) fn since(
-        &self,
-        agent: AgentId,
-        after: Option<Cursor>,
-        last_agent: u64,
-        until: Option<u64>,
-    ) -> io::Result<impl Iterator<Item = ReadStep> + use<>> {
-        let from = after.unwrap_or_else(Cursor::start);
-        let written = self.ledger.written.commit;
-        let limit = until.map_or(written, |line| line.min(written));
-        let lines = (from.commit < limit)
-            .then(|| self.lines(from))
-            .transpose()?;
-        let mut prev = last_agent;
-        Ok((from.commit..limit)
-            .zip(lines.into_iter().flatten())
-            .map(move |(_, line)| {
-                let line = line?;
-                let cursor = line.cursor();
-                let slice = (cursor.commit > prev)
-                    .then(|| line.slice_for(agent, prev))
-                    .flatten();
-                if slice.is_some() {
-                    prev = cursor.commit;
-                }
-                Ok((cursor, slice))
-            }))
-    }
-
-    /// `agent`'s records through `certified`.
-    pub(crate) fn snapshot(&self, agent: AgentId, certified: Cursor) -> io::Result<Snapshot> {
-        Ok(Snapshot::bounded(
-            self.dir.open(RECORD)?,
-            self.dir.path().join(RECORD),
-            agent,
-            certified,
-        ))
     }
 
     /// `agent`'s state as replaying the run's lines gives it.

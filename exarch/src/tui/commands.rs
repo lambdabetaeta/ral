@@ -14,11 +14,10 @@ use super::model_picker::pick_model;
 use super::prompt::editor::completion::Candidate;
 use super::providers;
 use super::rewind;
-use crate::SessionInfo;
 use crate::card::{Card, Field, FieldVal, Mark, Readout, Span};
-use crate::port::{Read, Rewrite};
 use crate::provider::allowance::{Allowance, Consumption, Reading, Scope};
 use crate::record::Memory;
+use crate::window::{Read, Rewrite};
 use jiff::Timestamp;
 use ral_core::environ::EnvVars;
 
@@ -324,31 +323,27 @@ pub(super) fn cmd_thinking(app: &mut App) {
 /// not an event in it.
 pub(super) fn cmd_copy(app: &mut App) {
     let id = app.tabs.focused();
-    if let Err(why) = app.copy_ready() {
-        app.push_error(id, &why);
-        return;
-    }
+    let line = match app.copy_line() {
+        Ok(line) => line,
+        Err(why) => return app.push_error(id, &why),
+    };
     let reply = app.latest_reply();
     if reply.is_empty() {
-        app.push_error(id, "no reply to copy yet");
-        return;
+        return app.push_error(id, "no reply to copy yet");
     }
-    let sent = app.copy_text(&reply).ok();
-    app.gesture
-        .note_copy(sent, Toast::Reply(reply.lines().count()));
+    let toast = Toast::Reply(reply.lines().count());
+    app.copy_certified(line, reply, toast);
 }
 
-/// Render the focused tab's `record.jsonl` to `arg`, never over an existing
-/// file.
-pub(super) fn cmd_export(app: &mut App, arg: &str, info: &SessionInfo<'_>) {
+/// Render the focused tab's transcript to `arg`, never over an existing file.
+pub(super) fn cmd_export(app: &mut App, arg: &str, ctx: &CommandCtx<'_>) {
     let id = app.tabs.focused();
-    let dest = resolve_export_path(arg, info.cwd);
+    let dest = resolve_export_path(arg, ctx.info.cwd);
     let exported = app
         .tabs
         .focused_scrollback()
         .ok_or_else(|| std::io::Error::other("no recorded transcript is available"))
-        .and_then(|sb| sb.reader().snapshot())
-        .and_then(|snapshot| export_to(&snapshot, &dest));
+        .and_then(|sb| export_to(ctx.dial, id, sb.last_line(), &dest));
     match exported {
         Ok(()) => app.push_note(
             id,
@@ -362,7 +357,7 @@ pub(super) fn cmd_export(app: &mut App, arg: &str, info: &SessionInfo<'_>) {
 /// renewed: attention alone must not keep a child alive.
 pub(super) fn cmd_focus(app: &mut App, arg: &str) {
     let id = app.tabs.focused();
-    match app.tabs.by_name(arg) {
+    match app.tabs.by_name(arg, |id| app.window.lives(id)) {
         Some(target) => app.tabs.set_focus(target),
         None => app.push_error(id, &format!("no live tab named {arg}")),
     }
@@ -466,8 +461,8 @@ fn allowance_field(a: &Allowance, now: Timestamp) -> Field {
 }
 
 /// The one submit path for every tab: parse once, then act on the parse and the
-/// focused tab.  A plain line steers the focused tab's agent.  Errors land on
-/// the focused tab, where the user typed.  `Break` leaves the frontend.
+/// focused tab.  A plain line is posted to the focused tab's agent.  Errors land
+/// on the focused tab, where the user typed.  `Break` leaves the frontend.
 pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) -> ControlFlow<()> {
     let trimmed = text.trim();
     let focused = app.tabs.focused();
@@ -482,12 +477,8 @@ pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) ->
         // model as one.
         None => match unrecognized_command(trimmed) {
             Some(head) => app.push_error(focused, &format!("unknown command: {head} (see /help)")),
-            // A line is refused if its focused agent has ended.
-            None => {
-                if let Err(error) = app.tabs.port().submit(focused, text, None) {
-                    app.push_error(focused, &error.to_string());
-                }
-            }
+            // The run refuses a line whose agent has ended, and it comes back.
+            None => app.window.post(focused, text),
         },
     }
     ControlFlow::Continue(())
@@ -496,10 +487,10 @@ pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) ->
 /// Act on a well-formed command.  A view command (`/help`, `/legend`, `/copy`,
 /// `/export`, `/model`, `/login`, `/limits`, `/thinking`) touches only the App,
 /// clipboard, file, or picker, so it runs here on the UI thread; `/quit`
-/// returns from the frontend. A session command becomes its [`Read`] or
-/// [`Rewrite`] and rides the focused agent's
-/// mailbox to its attend thread, which owns the context.  `/rewind` is both: its
-/// picker runs here, and the choice rides the mailbox.
+/// returns from the frontend, having asked the run to end. A session command
+/// becomes its [`Read`] or [`Rewrite`] and is sent to the run for the focused
+/// agent.  `/rewind` is both: its
+/// picker runs here, and the choice is sent to the run.
 fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> ControlFlow<()> {
     match command {
         Command::Focus(name) => cmd_focus(app, &name),
@@ -507,14 +498,17 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> ControlFlow<()>
         Command::Help => cmd_help(app),
         Command::Legend => cmd_legend(app),
         Command::Copy => cmd_copy(app),
-        Command::Export(path) => cmd_export(app, &path, ctx.info),
+        Command::Export(path) => cmd_export(app, &path, ctx),
         Command::Model => pick_model(app, ctx),
         Command::Login => login::login(app),
         Command::Providers => providers::providers(app, ctx),
         Command::Limits => cmd_limits(app, ctx),
         Command::Clear => app.post_rewrite(Rewrite::Clear),
         Command::Close => app.post_rewrite(Rewrite::Close),
-        Command::Quit => return ControlFlow::Break(()),
+        Command::Quit => {
+            app.window.quit();
+            return ControlFlow::Break(());
+        }
         Command::Rewind => rewind::rewind(app),
         Command::Hatch(memory, name) => app.post_read(Read::Hatch { memory, name }),
         Command::Context => app.post_read(Read::Context),

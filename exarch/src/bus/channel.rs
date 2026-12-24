@@ -332,7 +332,6 @@ impl Drop for BusReceiver {
                 ..BusQueue::default()
             },
         );
-        // A queued birth owns a log reader. Release it outside the queue lock.
         drop(pending);
     }
 }

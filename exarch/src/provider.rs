@@ -121,6 +121,15 @@ async fn json_body<T: DeserializeOwned>(
     json::from_slice(&bytes).map_err(|e| unreadable(redacted(&e.to_string(), secrets)))
 }
 
+/// Whether a reply that stopped for `reason` owes the human a word: a routine
+/// end does not, nor does exarch's own `replied`.
+pub(crate) fn notable_stop(reason: &StopReason) -> bool {
+    !matches!(
+        reason,
+        StopReason::Completed(_) | StopReason::ToolCall(_) | StopReason::MaxTokens(_)
+    ) && reason.raw() != "replied"
+}
+
 /// Every file on this computer holding one of our own credentials, as
 /// spellings: each product's keychain fallback ([`keychain`]) and the
 /// sign-in tokens ([`oauth`]), all in a state directory; none where the

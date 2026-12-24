@@ -6,16 +6,10 @@
 //! is redrawn each tick, so scrollback is ours, not the host terminal's, and
 //! every tab keeps its own scroll position.
 //!
-//! [`Scrollback::commit`] is the sole producer: it steps the mirror and acts on
-//! what the step reports, and `App::transient` draws whatever is live-only —
-//! [`Scrollback::push_chrome`], for chrome, and [`Scrollback::push_token`]
-//! and [`Scrollback::push_thinking`], which carry the open lines the live tail
-//! draws.
-//!
-//! The mirror is a cursor over one log, and the channel only its fast path:
-//! what the channel cannot vouch for — the log as it stood at birth, a gap —
-//! it reads from the log itself ([`Scrollback::catch_up`]), and a commit heard
-//! twice folds once.
+//! [`Scrollback::commit`] is the sole producer of the mirror: it steps it with
+//! each slice the window hands out, in order.  [`Scrollback::push_chrome`] adds
+//! what is the view's own, and the unfinished lines, which no record holds yet,
+//! are given to [`Scrollback::render_window`].
 
 use super::block::{Chrome, seam};
 use super::dial::{Detail, Part};
@@ -24,26 +18,9 @@ use super::palette::{AgentSlot, READ_W};
 use super::row::Row;
 use super::select::{Cell, plain_slice};
 use crate::card::Card;
-use crate::port::Reader;
 use crate::provider::Usage;
-use crate::record::{
-    self, Block, BlockKind, Commit, Control, Cursor, Delta, JobId, Member, Record, Recorded,
-};
+use crate::record::{self, Block, BlockKind, Commit, Control, Delta, Member, Record, Recorded};
 use std::collections::VecDeque;
-
-/// Carry a lane's open line across one delta: the text after the last newline
-/// is exactly what no record holds yet, since the worker cuts its records at
-/// that same newline.  Committed text and open line are complementary by that
-/// one rule, so neither side has anything to count.
-fn carry(open: &mut String, delta: &str) {
-    match delta.rfind('\n') {
-        Some(nl) => {
-            open.clear();
-            open.push_str(&delta[nl + 1..]);
-        }
-        None => open.push_str(delta),
-    }
-}
 
 /// A dialable part of one block, as a hover or a click names it.  Minted by
 /// [`Scrollback::block_at`] alone, so no caller can invent a row-to-part
@@ -57,22 +34,9 @@ pub(super) struct Hit {
 pub(super) struct Scrollback {
     /// This session's scrollback: the blocks and the fold they mirror.
     mirror: Mirror,
-    /// The answer's open line: assistant text past the last newline, which is
-    /// past the last [`Display::Answer`](crate::record::Display::Answer)
-    /// record the worker has cut.  It is drawn inside the block it will join
-    /// ([`Self::live_tail`]).
-    answer: String,
-    /// The thinking lane's open line — `answer`'s twin on the `∴` lane, drawn
-    /// by [`Self::live_tail`] and grown by [`Self::push_thinking`].
-    thinking_line: String,
-    /// The log this mirrors, read back whenever the channel cannot vouch for
-    /// the next record.
-    log: Reader,
-    /// Physical position and last slice applied are different across sibling lines.
-    cursor: Cursor,
-    last_agent: u64,
-    job: Option<JobId>,
-    /// The chrome a clear, and the first read, open under: a root's session card.
+    /// The line of the latest slice applied.
+    last: u64,
+    /// The chrome a view, and each clear of it, opens under: a root's session card.
     opening: Option<Card>,
     /// Top visible absolute row, per-scrollback so each tab keeps its place.
     offset: usize,
@@ -133,21 +97,11 @@ pub(super) enum Update {
 impl Scrollback {
     /// `thinking` is the standing rung a view is born at — owned by the caller
     /// ([`super::tabs::Tabs`]'s own), so a new view is never told twice, nor
-    /// left disagreeing.  The mirror holds nothing until it reads `log`.
-    pub(super) fn new(
-        agent: AgentSlot,
-        thinking: Detail,
-        log: Reader,
-        opening: Option<Card>,
-    ) -> Self {
+    /// left disagreeing.
+    pub(super) fn new(agent: AgentSlot, thinking: Detail, opening: Option<Card>) -> Self {
         let mut view = Self {
             mirror: Mirror::new(agent, thinking),
-            answer: String::new(),
-            thinking_line: String::new(),
-            log,
-            cursor: Cursor::start(),
-            last_agent: 0,
-            job: None,
+            last: 0,
             opening,
             offset: 0,
             laid: VecDeque::new(),
@@ -164,64 +118,9 @@ impl Scrollback {
         view
     }
 
-    /// Mirror history up to its physical cutoff, including sibling-only tails.
-    pub(super) fn recall(&mut self, bytes: u64) {
-        self.read_log(None, bytes);
-    }
-
-    /// Catch up only to the attachment or triggering slice.
-    pub(super) fn catch_up(&mut self, until: Cursor) -> Update {
-        self.read_log(Some(until.commit), until.end)
-    }
-
-    fn read_log(&mut self, until: Option<u64>, end: u64) -> Update {
-        if self.cursor.end >= end {
-            return Update::Quiet;
-        }
-        let mut update = Update::Quiet;
-        let read = self
-            .log
-            .since(Some(self.cursor), self.last_agent, until)
-            .and_then(|mut lines| {
-                while self.cursor.end < end {
-                    let (cursor, slice) = lines.next().ok_or_else(|| {
-                        std::io::Error::other("the record ended before the view's cutoff")
-                    })??;
-                    if cursor.end > end {
-                        return Err(std::io::Error::other(
-                            "the view's cutoff is not a record line boundary",
-                        ));
-                    }
-                    if let Some(commit) = slice {
-                        update = update.max(self.try_step(&commit).map_err(std::io::Error::other)?);
-                    }
-                    self.cursor = cursor;
-                }
-                Ok(())
-            });
-        if let Err(e) = read {
-            self.push_chrome(Chrome::Error(format!(
-                "record.jsonl did not read back: {e}; this view may be missing some of it"
-            )));
-        }
-        update
-    }
-
-    pub(super) fn last_agent(&self) -> u64 {
-        self.last_agent
-    }
-
-    pub(super) fn job(&self) -> Option<JobId> {
-        self.job
-    }
-
-    /// Whether an open line is on screen that no record holds yet.
-    pub(super) fn streaming(&self) -> bool {
-        !self.answer.is_empty() || !self.thinking_line.is_empty()
-    }
-
-    pub(super) fn reader(&self) -> &Reader {
-        &self.log
+    /// The line this view reaches: what a copy or an export of it rests on.
+    pub(super) fn last_line(&self) -> u64 {
+        self.last
     }
 
     pub(super) fn agent(&self) -> AgentSlot {
@@ -331,13 +230,6 @@ impl Scrollback {
         let gone = self.mirror.push_chrome(chrome);
         self.retire(gone.len());
         self.relay();
-    }
-
-    /// Stream a live thinking delta into [`Self::thinking_line`] — the open
-    /// line [`Self::live_tail`] draws, which the delta's own newline retires
-    /// as the worker's record of that line lands.
-    pub(super) fn push_thinking(&mut self, text: &str) {
-        carry(&mut self.thinking_line, text);
     }
 
     // ── interaction ──────────────────────────────────────────────────────
@@ -601,13 +493,9 @@ impl Scrollback {
     /// record covers yet.  So the markdown context the line sits inside (an
     /// open fence, a list) is the block's own, and the record that completes
     /// the line changes the text without changing the picture.
-    fn live_tail(&self, width: u16) -> Tail {
-        let answering = !self.answer.is_empty();
-        let open = if answering {
-            &self.answer
-        } else {
-            &self.thinking_line
-        };
+    fn live_tail(&self, width: u16, (answer, thought): (&str, &str)) -> Tail {
+        let answering = !answer.is_empty();
+        let open = if answering { answer } else { thought };
         let all = self.mirror.fold.blocks().len();
         if open.is_empty() {
             return Tail {
@@ -652,22 +540,29 @@ impl Scrollback {
         width: u16,
         height: usize,
         anchor: u64,
+        open: (&str, &str),
     ) -> (RenderWindow, Option<usize>) {
         self.lay(width.min(READ_W));
         let cut = self.cut_row(anchor);
         if let Some(row) = cut {
             self.scroll_to(row.saturating_sub(height / 3));
         }
-        (self.render_window(width, height), cut)
+        (self.render_window(width, height, open), cut)
     }
 
     /// The visible slice at `width` × `height`.  While `sticky`, `offset` is
     /// pinned to the tail; otherwise it is clamped to `max_off` and `sticky`
-    /// re-arms once it reaches the bottom.
-    pub(super) fn render_window(&mut self, width: u16, height: usize) -> RenderWindow {
+    /// re-arms once it reaches the bottom.  `open` is the unfinished lines of the
+    /// answer and of the thought, at most one of them non-empty.
+    pub(super) fn render_window(
+        &mut self,
+        width: u16,
+        height: usize,
+        open: (&str, &str),
+    ) -> RenderWindow {
         let content = width.min(READ_W);
         self.lay(content);
-        self.tail = self.live_tail(content);
+        self.tail = self.live_tail(content, open);
         let above = self.tail.from - self.head_rows;
         let total = above + self.tail.live.len();
         let max_off = total.saturating_sub(height);
@@ -699,83 +594,38 @@ impl Scrollback {
     }
 }
 
-// ── the sole live producer ──────────────────────────────────────────────────
+// ── the sole producer ───────────────────────────────────────────────────────
 
 impl Scrollback {
-    /// Prose ends the thinking run, on this side exactly as on the
-    /// worker's: the run's tail records where the prose begins, so the
-    /// line it left open is covered by then, and at most one lane is
-    /// ever open at once.
-    pub(super) fn push_token(&mut self, text: &str) {
-        self.thinking_line.clear();
-        carry(&mut self.answer, text);
-    }
-
-    /// The turn's stream is sealed: the worker has recorded every
-    /// line it means to, tails included, so an open line still
-    /// standing here stands for text the producer chose not to record
-    /// — a cancelled deliberation, a whitespace-only tail.  Dropping it is
-    /// what keeps an open line from outliving its turn.
-    pub(super) fn close_lanes(&mut self) {
-        self.answer.clear();
-        self.thinking_line.clear();
-    }
-
-    /// A live slice does not need intervening sibling lines; a gap in its own chain does.
     pub(super) fn commit(&mut self, commit: &Commit) -> Update {
-        if commit.number() <= self.last_agent {
-            return Update::Quiet;
-        }
-        let until = Cursor {
-            commit: commit.number(),
-            end: commit.bytes().end,
-        };
-        if commit.prev() != self.last_agent {
-            return self.catch_up(until);
-        }
-        let update = self
-            .try_step(commit)
-            .unwrap_or_else(|why| panic!("live scrollback refused a record: {why}"));
-        self.cursor = until;
-        update
-    }
-
-    fn try_step(&mut self, commit: &Commit) -> Result<Update, record::Refusal> {
         let mut update = Update::Quiet;
         for rec in commit.records() {
-            self.absorb(rec)?;
+            if let Err(why) = self.absorb(rec) {
+                let line = commit.number();
+                self.push_chrome(Chrome::Error(format!(
+                    "this view could not take line {line} of the log, so it may be missing some of it: {why}"
+                )));
+                break;
+            }
             match rec.value() {
-                Record::Control(Control::JobOpened) => {
-                    self.job = Some(JobId::from(commit.number()));
-                }
-                Record::Control(Control::JobSettled { .. } | Control::SessionResumed { .. }) => {
-                    self.job = None;
-                }
                 Record::Control(Control::Cleared | Control::Rebound) => {
-                    self.job = None;
-                    self.close_lanes();
                     update = update.max(Update::Epoch);
                 }
-                Record::Control(Control::SessionClosed) => {
-                    self.job = None;
-                    self.close_lanes();
-                    update = Update::Closed;
-                }
+                Record::Control(Control::SessionClosed) => update = Update::Closed,
                 _ => {}
             }
         }
-        self.last_agent = commit.number();
-        Ok(update)
+        self.last = commit.number();
+        update
     }
 
     /// Step the mirror and account for what left it — and, on a clear, the
-    /// open lines and scroll state, under the opening again.
+    /// scroll state, under the opening again.
     fn absorb(&mut self, rec: &Recorded<Record>) -> Result<(), record::Refusal> {
         let (delta, gone) = self.mirror.try_step(rec)?;
         self.retire(gone.len());
         self.relay();
         if delta == Delta::Cleared {
-            self.close_lanes();
             self.sticky = true;
             if let Some(card) = self.opening.clone() {
                 self.push_chrome(Chrome::Opening(card));

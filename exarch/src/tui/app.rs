@@ -1,8 +1,8 @@
-//! One [`App`] owns the tabs, scrollbacks, prompt, and gesture state, and folds
-//! the [`crate::port::Signal`] stream — `Commit` through [`App::commit`], `Born`
-//! through [`App::born`], `Transient` through [`App::transient`] — into
-//! scrollback blocks.
+//! One [`App`] owns the window on the run, the tabs, scrollbacks, prompt and
+//! gesture state.  [`App::hear`] folds the window's news into them; what the run
+//! holds is asked of the window and kept nowhere else.
 
+use super::DEMOTE_IDLE;
 use super::block::Chrome;
 use super::commands;
 use super::gesture::{Effect, GestureState, Toast};
@@ -13,21 +13,20 @@ use super::prompt::{Grip, PromptState};
 use super::providers::{self, ProvidersOverlay};
 use super::resources::{ScrollbackFigures, frontend_rows};
 use super::rewind::{self, RewindOverlay};
-use super::scrollback::{Scrollback, Update};
+use super::scrollback::{RenderWindow, Scrollback, Update};
 use super::status::StateSpan;
 use super::tabs::{TabRow, Tabs};
 use crate::SessionInfo;
 use crate::card::Card;
-use crate::port::{Born, Command, Port, Read, Rewrite};
-use crate::provider::{Bureau, Usage};
-use crate::record::{AgentId, AgentState, Commit, Resumed, Transient};
+use crate::provider::{Bureau, StopReason, Usage, notable_stop};
+use crate::record::{AgentId, Commit, Record, Resumed, Transcript};
+use crate::window::{Dial, News, Read, Rewrite, Window};
 use clipboard::Clipboard;
-use ral_core::own::OwnDir;
 
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
-use std::{sync::mpsc, time::Duration};
+use std::{io, ops::ControlFlow, sync::mpsc, time::Duration};
 
 /// Rows one wheel notch, or one edge-drag step, scrolls; paging keys instead
 /// move a frame height, measured per-keystroke off the last drawn content.
@@ -35,10 +34,19 @@ const SCROLL_STEP: isize = 3;
 
 /// The handles a submitted line is serviced against, bundled so the command
 /// path — `route_submit` into `pick_model` / `login` — threads one context.
-/// Every agent-side reach is the tabs' own, so no fleet handle rides here.
 pub struct CommandCtx<'a> {
     pub(super) bureau: &'a Bureau,
     pub(super) info: &'a SessionInfo<'a>,
+    /// A second stream to the run, for `/export`.
+    pub(super) dial: &'a Dial<'a>,
+}
+
+/// A copy of the transcript that waits for its line to be certified.
+struct HeldCopy {
+    agent: AgentId,
+    line: u64,
+    text: String,
+    toast: Toast,
 }
 
 /// What a key asks of the UI loop, which alone owns the terminal.
@@ -150,12 +158,13 @@ enum Prefix {
 
 /// The frontend's whole state: every tab, the prompt, gestures and the open overlay.
 pub(crate) struct App {
+    pub(super) window: Window,
     pub(super) tabs: Tabs,
     pub(super) prompt_state: PromptState,
     /// What opens every root's view, born or cleared.
     opening: Card,
-    /// Where a landed model switch is saved.
-    pub(super) project: Result<OwnDir, String>,
+    /// At most one, a later one taking its place.
+    held_copy: Option<HeldCopy>,
     /// Modal in behaviour — [`Self::key`] hands it every key — and in
     /// rendering: drawn last, over the dimmed session.
     pub(super) overlay: Option<Overlay>,
@@ -181,15 +190,12 @@ pub(crate) struct App {
 }
 
 impl App {
-    /// Opens on `first`, the first agent born: its tab, focused, and its
-    /// session's card and replay, as any later root's.
+    /// Opens on `first`, the first agent born to `window`: its tab, focused,
+    /// under the session's card.
     pub(super) fn new(
+        window: Window,
         first: AgentId,
-        born: &Born,
-        port: Port,
-        project: Result<OwnDir, String>,
         prompt: PromptState,
-        opening: Card,
         jobs: mpsc::Sender<Job>,
     ) -> Self {
         // The launch directory's name for the tab title, read where no shell
@@ -197,11 +203,15 @@ impl App {
         let cwd_basename = ral_core::host::cwd()
             .and_then(|p| ral_core::path::file_name(p.as_path()).map(ral_core::path::shown))
             .unwrap_or_else(|| "?".into());
-        let mut app = Self {
-            tabs: Tabs::new(first, born, port, Some(opening.clone())),
-            project,
+        let opening = window.card().clone();
+        let name = window.seen().name(first).unwrap_or_default().to_owned();
+        let parent = window.seen().parent(first);
+        Self {
+            tabs: Tabs::new(first, name, parent, Some(opening.clone())),
+            window,
             prompt_state: prompt,
             opening,
+            held_copy: None,
             overlay: None,
             overlay_gen: 0,
             jobs,
@@ -215,26 +225,70 @@ impl App {
             matrix: Matrix::Watching,
             cwd_basename,
             last_title: String::new(),
-        };
-        app.welcome(first, born);
-        app
+        }
     }
 
     pub fn total_usage(&self) -> Usage {
-        self.tabs.port().usage()
+        self.window.seen().usage()
     }
 
-    /// Whether the focused tab still has a live mailbox.
+    /// Whether the focused tab's agent still lives.
     pub(super) fn is_steerable(&self) -> bool {
-        self.tabs.port().is_live(self.tabs.focused())
+        self.window.lives(self.tabs.focused())
     }
 
-    /// A dead or lingering tab has no mailbox to be busy on, so it reads as
-    /// waiting.
+    /// A dead or lingering tab has no agent to be busy, so it reads as waiting.
     pub(super) fn focused_waiting(&self) -> bool {
-        self.tabs
-            .focused_row()
-            .is_none_or(|row| row.waiting_for_input)
+        let focused = self.tabs.focused();
+        !self.window.lives(focused) || self.window.seen().at_rest(focused)
+    }
+
+    /// This frame's rows of the matrix.
+    pub(super) fn rows(&self) -> Vec<TabRow<'_>> {
+        let (seen, now) = (self.window.seen(), self.window.now());
+        self.tabs.rows(|id| {
+            let idle = seen.idle(id, now);
+            (self.window.lives(id) && seen.at_rest(id) && idle >= DEMOTE_IDLE).then_some(idle)
+        })
+    }
+
+    /// `id`'s state while the bar shows it.
+    pub(super) fn state(&self, id: AgentId) -> Option<StateSpan> {
+        if !self.tabs.in_bar(id) {
+            None
+        } else if self.tabs.lingering(id) {
+            Some(StateSpan::Ended)
+        } else {
+            let vitals = self.window.present(id).map(|now| &now.vitals);
+            Some(StateSpan::of(vitals, self.window.now()))
+        }
+    }
+
+    /// Whether `id`'s answer or thought has a line that no record holds yet.
+    fn streaming(&self, id: AgentId) -> bool {
+        !self.tabs.lingering(id)
+            && (self.window.present(id))
+                .is_some_and(|now| !now.answer.is_empty() || !now.thought.is_empty())
+    }
+
+    /// `id`'s transcript as a frame `width` by `height` draws it, under its
+    /// unfinished lines, and the row of the rewind `cut` previewed; `None` once
+    /// the tab has left the bar.
+    pub(super) fn view(
+        &mut self,
+        id: AgentId,
+        width: u16,
+        height: usize,
+        cut: Option<u64>,
+    ) -> Option<(RenderWindow, Option<usize>)> {
+        let lingering = self.tabs.lingering(id);
+        let open = (self.window.present(id).filter(|_| !lingering))
+            .map_or(("", ""), |now| (now.answer.as_str(), now.thought.as_str()));
+        let sb = self.tabs.scrollback_mut(id)?;
+        Some(match cut {
+            Some(anchor) => sb.render_cut_window(width, height, anchor, open),
+            None => (sb.render_window(width, height, open), None),
+        })
     }
 
     /// Whether matrix navigation owns the keyboard.
@@ -261,7 +315,7 @@ impl App {
     /// so a fleet that shrinks under the cursor leaves a one-row matrix the
     /// user exits, never a mode that re-arms when a child is born.
     fn matrix_nav(&mut self, nav: Nav) {
-        let rows = self.tabs.rows();
+        let rows = self.rows();
         let (next, attach) = match (nav, self.matrix_cursor(&rows)) {
             (Nav::Toggle, None) if self.tabs.len() > 1 => {
                 (Matrix::Navigating(self.tabs.focused()), None)
@@ -313,35 +367,100 @@ impl App {
     /// which needs one draw past its own expiry to erase itself, hence `margin` —
     /// or an open overlay, which repaints for jobs and the picker's polling.
     pub(super) fn animating(&self, margin: Duration) -> bool {
-        let pending = (self.tabs.state(self.tabs.focused())).is_some_and(StateSpan::pending);
+        let pending = self
+            .state(self.tabs.focused())
+            .is_some_and(StateSpan::pending);
         pending
             || self.gesture.toast_live(margin)
             || !self.focused_waiting()
             || self.overlay.is_some()
     }
 
-    /// Apply one attached agent's slice in publication order.
-    pub fn commit(&mut self, commit: &Commit) {
+    /// Take in one piece of news; `Break` once the run is over.
+    ///
+    /// # Errors
+    /// The window lost the run.
+    pub(super) fn hear(&mut self, news: News) -> io::Result<ControlFlow<()>> {
+        match news {
+            News::Born(id) => self.born(id),
+            News::Resumed(id, Resumed { turn, bytes }) => self.push_note(
+                id,
+                &format!("resumed: {turn} turns, {} KB", bytes.div_ceil(1024)),
+            ),
+            News::Slice(commit) => self.commit(&commit),
+            News::Present => {}
+            News::Fault(id, why) => {
+                if !self.tabs.lingering(id) {
+                    self.push_error(id, &why);
+                }
+                if self.held_copy.take_if(|held| held.agent == id).is_some() {
+                    self.push_error(
+                        id,
+                        "nothing was copied: the run could not record the transcript",
+                    );
+                }
+            }
+            News::Gone(id) => self.tabs.freeze(id),
+            News::Back { agent, texts, lost } => {
+                self.prompt_state.restore_stopped_prompts(texts);
+                if lost {
+                    let name = self.window.seen().name(agent).unwrap_or("?");
+                    let note = format!(
+                        "{name} was closed or cleared before it took your prompt, which is back in the draft"
+                    );
+                    self.push_note(self.tabs.focused(), &note);
+                }
+            }
+            News::Declined { agent, why, back } => {
+                // Where it was typed, if that tab still takes chrome.
+                let tab = if self.tabs.in_bar(agent) && !self.tabs.lingering(agent) {
+                    agent
+                } else {
+                    self.tabs.focused()
+                };
+                self.push_error(tab, &why);
+                self.prompt_state
+                    .restore_stopped_prompts(back.into_iter().collect());
+            }
+            News::Certified => self.release_copy(),
+            News::Trouble(why) => self.push_error(self.tabs.focused(), &why),
+            News::Over => {
+                if let Some(held) = self.held_copy.take() {
+                    self.push_error(
+                        held.agent,
+                        "nothing was copied: the run ended before the transcript was certified",
+                    );
+                }
+                return Ok(ControlFlow::Break(()));
+            }
+            News::Lost(why) => return Err(io::Error::other(why)),
+        }
+        Ok(ControlFlow::Continue(()))
+    }
+
+    /// Open the newborn's tab, a root's under the session card.
+    fn born(&mut self, id: AgentId) {
+        let seen = self.window.seen();
+        let (name, parent) = (
+            seen.name(id).unwrap_or_default().to_owned(),
+            seen.parent(id),
+        );
+        let opening = parent.is_none().then(|| self.opening.clone());
+        self.tabs.born(id, name, parent, opening);
+    }
+
+    /// Apply one born agent's slice in publication order.
+    pub(super) fn commit(&mut self, commit: &Commit) {
         let id = commit.agent();
         if self.tabs.lingering(id) {
             return;
         }
-        let Some((update, landed)) = self.with_scrollback(id, |sb| {
-            let before = sb.last_agent();
-            let update = sb.commit(commit);
-            (
-                update,
-                before < commit.number() && sb.last_agent() == commit.number(),
-            )
-        }) else {
+        let Some(update) = self.with_scrollback(id, |sb| sb.commit(commit)) else {
             return;
         };
         match update {
             Update::Quiet => {}
             Update::Epoch => {
-                if let Some(span) = self.tabs.state_mut(id) {
-                    *span = StateSpan::new(AgentState::Ready);
-                }
                 self.tabs.retire_subtree(id);
                 self.gesture.clear();
             }
@@ -350,86 +469,56 @@ impl App {
                 self.gesture.clear();
             }
         }
-        if landed {
-            model_picker::persist_landed(self, commit);
+        for record in commit.records() {
+            if let Record::Transcript(Transcript::AssistantMessage {
+                stop_reason: Some(raw),
+                ..
+            }) = record.value()
+                && notable_stop(&StopReason::from(raw.clone()))
+            {
+                self.push_chrome(id, Chrome::StopReason(raw.clone()));
+            }
         }
     }
 
-    /// Certify the focused pane's records, so that a copy releases nothing provisional.
-    pub(super) fn copy_ready(&self) -> Result<(), String> {
+    /// The line a copy of the focused transcript rests on.
+    pub(super) fn copy_line(&self) -> Result<u64, String> {
         let pane = self
             .tabs
             .focused_scrollback()
             .ok_or("this tab has no transcript to copy from")?;
-        if pane.streaming() {
+        if self.streaming(self.tabs.focused()) {
             return Err("the answer is still streaming; copy it once it has finished".into());
         }
-        self.tabs.port().certify(pane.last_agent()).map_err(|why| {
-            format!("nothing was copied, as the transcript could not be certified: {why}")
-        })
+        Ok(pane.last_line())
     }
 
-    /// Open the newborn's tab — a root's under the session card — and mirror
-    /// its log as it stands, a resumed session's under the note that marks
-    /// where its history ends.
-    pub fn born(&mut self, id: AgentId, born: &Born) {
-        let opening = born.parent.is_none().then(|| self.opening.clone());
-        self.tabs.born(id, born, opening);
-        self.welcome(id, born);
+    /// Put `text` on the clipboard once `line` is certified, so that a copy
+    /// releases nothing provisional.
+    pub(super) fn copy_certified(&mut self, line: u64, text: String, toast: Toast) {
+        self.held_copy = Some(HeldCopy {
+            agent: self.tabs.focused(),
+            line,
+            text,
+            toast,
+        });
+        self.window.sync(line);
+        self.release_copy();
     }
 
-    fn welcome(&mut self, id: AgentId, born: &Born) {
-        if let Some(Resumed { turn, bytes }) = born.resumed {
-            self.with_scrollback(id, |sb| sb.recall(bytes));
-            self.push_note(
-                id,
-                &format!("resumed: {turn} turns, {} KB", bytes.div_ceil(1024)),
-            );
-        }
-        self.with_scrollback(id, |sb| sb.catch_up(born.cursor));
-    }
-
-    /// Draw one live-only transient directly, with no log-backed fold: the
-    /// mirror of [`Self::commit`] for [`crate::port::Signal::Transient`].
-    /// Every variant is routed here: to the tabs, the tab's [`StateSpan`], or its
-    /// scrollback.
-    pub fn transient(&mut self, id: AgentId, t: Transient) {
-        if self.tabs.lingering(id) && !matches!(t, Transient::Died { .. }) {
+    fn release_copy(&mut self) {
+        let window = &self.window;
+        let Some(held) = self.held_copy.take_if(|held| window.certified(held.line)) else {
             return;
-        }
-        match t {
-            Transient::Died { .. } => self.tabs.died(id),
-            Transient::State(state) => {
-                if let Some(span) = self.tabs.state_mut(id) {
-                    span.enter(state);
-                }
+        };
+        let sent = match self.copy_text(&held.text) {
+            Ok(sent) => Some(sent),
+            Err(error) => {
+                self.push_error(held.agent, &format!("could not copy: {error}"));
+                None
             }
-            Transient::ShellSilent(silent) => {
-                if let Some(span) = self.tabs.state_mut(id) {
-                    span.set_silent(silent);
-                }
-            }
-            Transient::Token(text) => {
-                if let Some(span) = self.tabs.state_mut(id) {
-                    span.note_streamed(text.chars().count());
-                }
-                self.with_scrollback(id, |sb| sb.push_token(&text));
-            }
-            Transient::Thinking(text) => {
-                if let Some(span) = self.tabs.state_mut(id) {
-                    span.note_streamed(text.chars().count());
-                }
-                self.with_scrollback(id, |sb| sb.push_thinking(&text));
-            }
-            Transient::StopReason(raw) => self.push_chrome(id, Chrome::StopReason(raw)),
-            Transient::Fault { text } | Transient::Elided { text } => {
-                self.push_chrome(id, Chrome::Error(text));
-            }
-            Transient::Boundary => {
-                self.with_scrollback(id, Scrollback::close_lanes);
-            }
-            Transient::ExchangeEnded => {}
-        }
+        };
+        self.gesture.note_copy(sent, held.toast);
     }
 
     /// What this window itself holds, as a card: the `/resources` rows that the
@@ -490,19 +579,12 @@ impl App {
         self.push_chrome(id, Chrome::Error(message.to_owned()));
     }
 
-    pub(super) fn post(&mut self, command: Command) {
-        let focused = self.tabs.focused();
-        if let Err(error) = self.tabs.port().command(focused, command) {
-            self.push_error(focused, &error.to_string());
-        }
-    }
-
     pub(super) fn post_read(&mut self, read: Read) {
-        self.post(Command::Read(read));
+        self.window.read(self.tabs.focused(), read);
     }
 
     pub(super) fn post_rewrite(&mut self, rewrite: Rewrite) {
-        self.post(Command::Rewrite(rewrite));
+        self.window.rewrite(self.tabs.focused(), rewrite);
     }
 
     /// Route one key press — the loop drops releases — to its one owner, in
@@ -545,16 +627,11 @@ impl App {
         }
         match action {
             KeyAction::Stop | KeyAction::Cancel => {
-                let stopped = self.tabs.focused_job().map_or(Ok(None), |job| {
-                    self.tabs.port().stop(self.tabs.focused(), job)
-                });
-                match stopped {
-                    Ok(Some(prompts)) => self.prompt_state.restore_stopped_prompts(prompts),
-                    Ok(None) if action == KeyAction::Cancel && can_edit => {
-                        self.prompt_state.edit_input(k);
-                    }
-                    Ok(None) => {}
-                    Err(error) => self.push_error(self.tabs.focused(), &error.to_string()),
+                let focused = self.tabs.focused();
+                if self.window.lives(focused) && self.window.seen().job(focused).is_some() {
+                    self.window.stop(focused);
+                } else if action == KeyAction::Cancel && can_edit {
+                    self.prompt_state.edit_input(k);
                 }
             }
             KeyAction::Submit => {
@@ -606,22 +683,13 @@ impl App {
             // Up/Down walk history only at the buffer's start/end; elsewhere they
             // move the cursor. Up on an empty prompt dequeues the queued run.
             KeyCode::Up if can_edit && k.modifiers.is_empty() => {
-                let (port, focused) = (self.tabs.port(), self.tabs.focused());
-                let mut failure = None;
-                let recalled =
-                    self.prompt_state
-                        .edit_queued_prompt(|| match port.recall(focused) {
-                            Ok(texts) => texts,
-                            Err(error) => {
-                                failure = Some(error);
-                                Vec::new()
-                            }
-                        });
-                if let Some(error) = failure {
-                    self.push_error(focused, &error.to_string());
-                    return;
-                }
-                if !recalled && !self.prompt_state.history_prev() {
+                let focused = self.tabs.focused();
+                // History stays put while words are still on their way back.
+                let queued = self.window.taking_back(focused)
+                    || !self.window.seen().recallable(focused).is_empty();
+                if queued && self.prompt_state.takes_recall() {
+                    self.window.recall(focused);
+                } else if !self.prompt_state.history_prev() {
                     self.prompt_state.edit_input(k);
                 }
             }
@@ -823,21 +891,13 @@ impl App {
                     let _ = sb.cycle_block(hit);
                 }
             }
-            Effect::Copy(text) => {
-                if let Err(why) = self.copy_ready() {
-                    self.push_error(f, &why);
-                    return;
+            Effect::Copy(text) => match self.copy_line() {
+                Ok(line) => {
+                    let toast = Toast::Copied(text.chars().count());
+                    self.copy_certified(line, text, toast);
                 }
-                let sent = match self.copy_text(&text) {
-                    Ok(sent) => Some(sent),
-                    Err(error) => {
-                        self.push_error(f, &format!("could not copy selection: {error}"));
-                        None
-                    }
-                };
-                self.gesture
-                    .note_copy(sent, Toast::Copied(text.chars().count()));
-            }
+                Err(why) => self.push_error(f, &why),
+            },
         }
     }
 

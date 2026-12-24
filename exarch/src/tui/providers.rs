@@ -671,13 +671,14 @@ pub(super) fn input(
 
 /// Note credential changes as chrome when a live agent uses the account.
 fn note_if_running(app: &mut App, id: &str, text: &str) {
-    if app
-        .tabs
-        .port()
-        .roster()
-        .iter()
-        .any(|row| row.selected.account == id)
-    {
+    let seen = app.window.seen();
+    let in_use = (app.rows().iter()).any(|row| {
+        app.window.lives(row.id)
+            && seen
+                .selected(row.id)
+                .is_some_and(|model| model.account == id)
+    });
+    if in_use {
         app.push_note(app.tabs.focused(), text);
     }
 }

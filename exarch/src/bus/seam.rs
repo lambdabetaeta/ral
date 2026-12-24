@@ -2,10 +2,12 @@
 
 use super::run::Run;
 use crate::failure::RecordingStage;
+#[cfg(test)]
+use crate::record::Cursor;
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, Authored, Commit, Cursor, Failure, LocalControl, LocalRow, NonEmpty, Presentation,
-    ReadStep, Record, Recorded, Resumed, Snapshot, Transient, Unavailable,
+    AgentId, Authored, Commit, Failure, LocalControl, LocalRow, NonEmpty, Presentation, Record,
+    Recorded, Transient, Unavailable,
 };
 #[cfg(test)]
 use ral_core::process::{ScopeNode, SessionScope};
@@ -33,17 +35,12 @@ pub(super) fn rows_of(
     }
 }
 
-/// An agent's attachment to the feed, with its catch-up bounds.
+/// An agent's attachment to the feed.
 #[derive(Debug, Clone)]
 pub struct Born {
-    pub cursor: Cursor,
     pub name: String,
     /// `None` for a root, which opens a session of its own.
     pub parent: Option<AgentId>,
-    /// What a resumed root picked up, for the frontend to note.
-    pub resumed: Option<Resumed>,
-    /// The born agent's log, for a frontend to catch up from.
-    pub reader: Reader,
 }
 
 #[cfg(test)]
@@ -53,18 +50,14 @@ pub(crate) use testkit::{commits, commits_after};
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod testkit {
     use super::{AgentId, Born, Commit, Cursor, Emitter};
-    use std::io;
+    use crate::record::Ledger;
+    use std::io::Read as _;
 
     impl Born {
-        /// A birth with no replay, for a test's tab. Its run's directory is
-        /// removed at once, so it has no log to read.
         pub(crate) fn for_test(name: &str, parent: Option<AgentId>) -> Self {
             Self {
-                cursor: Cursor::start(),
                 name: name.into(),
                 parent,
-                resumed: None,
-                reader: Emitter::for_test().1.reader(),
             }
         }
     }
@@ -76,38 +69,15 @@ mod testkit {
 
     /// The commits of `emit` past `after`.
     pub(crate) fn commits_after(emit: &Emitter, after: Option<Cursor>) -> Vec<Commit> {
-        emit.reader()
-            .since(after, 0, None)
-            .unwrap()
-            .filter_map(|step| step.map(|(_, slice)| slice).transpose())
-            .collect::<io::Result<_>>()
-            .unwrap()
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct Reader {
-    run: Arc<Run>,
-    agent: AgentId,
-}
-
-impl Reader {
-    pub(crate) fn agent(&self) -> AgentId {
-        self.agent
-    }
-
-    pub(crate) fn snapshot(&self) -> io::Result<Snapshot> {
-        self.run.snapshot(self.agent)
-    }
-
-    /// Each step advances the physical cursor, whether or not it has a slice.
-    pub(crate) fn since(
-        &self,
-        after: Option<Cursor>,
-        last_agent: u64,
-        until: Option<u64>,
-    ) -> io::Result<impl Iterator<Item = ReadStep> + use<>> {
-        self.run.since(self.agent, after, last_agent, until)
+        let after = after.map_or(0, |cursor| cursor.commit);
+        let mut log = Vec::new();
+        emit.run().record().unwrap().read_to_end(&mut log).unwrap();
+        let mut ledger = Ledger::new();
+        log.split_inclusive(|&byte| byte == b'\n')
+            .filter(|line| line.ends_with(b"\n"))
+            .flat_map(|line| ledger.read(line).unwrap())
+            .filter(|commit| commit.agent() == emit.id() && commit.number() > after)
+            .collect()
     }
 }
 
@@ -130,15 +100,8 @@ impl Emitter {
         self.agent
     }
 
-    pub(crate) fn reader(&self) -> Reader {
-        Reader {
-            run: self.run.clone(),
-            agent: self.agent,
-        }
-    }
-
-    pub(crate) fn attach(&self, resumed: Option<Resumed>) -> Result<(), Unavailable> {
-        self.run.attach(self.reader(), resumed)
+    pub(crate) fn attach(&self) -> Result<(), Unavailable> {
+        self.run.attach(self.agent)
     }
 
     /// Check the writer alone. A closed agent can still certify its final line.
@@ -263,7 +226,7 @@ impl Emitter {
         home: &ScopeNode,
     ) -> Result<(), Unavailable> {
         self.run.seat_for_test(self.agent, name, parent, home);
-        self.attach(None)
+        self.attach()
     }
 
     #[cfg(test)]

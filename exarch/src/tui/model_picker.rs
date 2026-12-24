@@ -3,8 +3,8 @@
 //!
 //! [`Picker`] is display and input only; this module, its one caller, reaches
 //! the [`Bureau`] holding the credentials, the model catalog, and the network
-//! seam, and posts a [`Pick`] to the agent. Landed switches save a
-//! [`state::State`]. [`super::login`] mirrors the split.
+//! seam, and sends a [`Pick`] to the run, which saves a switch that lands.
+//! [`super::login`] mirrors the split.
 
 use std::io;
 use std::sync::Arc;
@@ -12,12 +12,11 @@ use std::time::Duration;
 
 use crossterm::event::{Event as CtEvent, KeyEventKind, poll as ct_poll, read as ct_read};
 
-use crate::port::Command;
 use crate::provider::identity::Account;
 use crate::provider::listing::{Fetches, Listing};
 use crate::provider::models::ProviderEndpoint;
-use crate::provider::{Bureau, Pick, Tuning, pricing, state, unrecorded};
-use crate::record::{AgentId, Commit, Record};
+use crate::provider::{Bureau, Pick, Tuning, pricing, unrecorded};
+use crate::record::AgentId;
 
 use super::app::{App, CommandCtx, Input, Overlay, input_of};
 use super::picker::{self, Picker};
@@ -89,10 +88,9 @@ pub(super) fn pick_model(app: &mut App, ctx: &CommandCtx<'_>) {
     // Open on the focused agent's live tuning; a settled one falls back to the
     // defaults.
     let tab = app.tabs.focused();
-    let tuning = app
-        .tabs
-        .focused_row()
-        .map_or_default(|row| row.selected.tuning);
+    let tuning = (app.window.seen().selected(tab))
+        .filter(|_| app.window.lives(tab))
+        .map_or_default(|selected| selected.tuning.clone());
     let Some(session) = open(ctx.bureau, ctx.bureau.available(), &tuning) else {
         return;
     };
@@ -111,7 +109,7 @@ pub(super) fn input(
         Input::Cancel => false,
         Input::Key(code) => match s.picker.key(*code) {
             Some(pick) => {
-                apply_model_switch(app, tab, pick);
+                app.window.model(tab, &pick);
                 false
             }
             None => true,
@@ -163,36 +161,3 @@ pub fn choose(
         }
     }
 }
-
-/// Ask the agent to switch; only a landed record persists the selection.
-fn apply_model_switch(app: &mut App, tab: AgentId, pick: Pick) {
-    if let Err(error) = app.tabs.port().command(tab, Command::Model(pick)) {
-        app.push_error(app.tabs.focused(), &error.to_string());
-    }
-}
-
-/// A switch that landed is the selection the next launch opens on, once certified.
-pub(super) fn persist_landed(app: &mut App, commit: &Commit) {
-    for saved in commit.records().iter().filter_map(|r| match r.value() {
-        Record::Control(control) => control.switched_to(),
-        _ => None,
-    }) {
-        let persisted = app
-            .tabs
-            .port()
-            .certify(commit.number())
-            .map_err(|why| why.to_string())
-            .and_then(|()| app.project.as_ref().map_err(Clone::clone))
-            .and_then(|project| state::save(project, &saved));
-        if let Err(e) = persisted {
-            app.push_error(
-                app.tabs.focused(),
-                &format!("could not persist selection: {e}"),
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-#[allow(clippy::disallowed_methods, reason = "test code")]
-mod tests;

@@ -117,7 +117,6 @@ fn a_launched_root_announces_birth_input_and_death_on_the_original_feed() {
     };
     assert_eq!(agent, id);
     assert_eq!(born.parent, None);
-    assert_eq!(born.cursor, cursor);
     let recorder = fleet.log.emitter(id);
     recorder.assert_synced_through(cursor.commit);
     assert!(rx.drain_pending().is_empty(), "nothing follows the birth");

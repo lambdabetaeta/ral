@@ -10,8 +10,8 @@ use super::overlay::{self, Anchor};
 use super::palette::{CYAN, Col, SLATE};
 use super::scrollback::Viewport;
 use super::text::truncate_spans;
-use crate::port::{Command, Rewrite};
 use crate::record::AgentId;
+use crate::window::Rewrite;
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -160,11 +160,7 @@ pub(super) fn input(r: &mut RewindOverlay, input: &Input, app: &mut App) -> bool
     }
     if let Some(anchor) = anchor {
         app.gesture.clear();
-        let rewind = Command::Rewrite(Rewrite::Rewind(anchor));
-        if let Err(error) = app.tabs.port().command(r.tab, rewind) {
-            let focused = app.tabs.focused();
-            app.push_error(focused, &error.to_string());
-        }
+        app.window.rewrite(r.tab, Rewrite::Rewind(anchor));
     }
     false
 }

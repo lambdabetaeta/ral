@@ -1,21 +1,21 @@
 ---
-generated_at_commit: a69ebf6f9
+generated_at_commit: c99a55845
 generated_at_date: 2026-12-24
 covers_paths: [exarch/src/bus.rs, exarch/src/bus/act.rs, exarch/src/bus/act/, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/post.rs, exarch/src/bus/run.rs, exarch/src/bus/seam.rs, exarch/src/bus/seam/, exarch/src/bus/session.rs, exarch/src/bus/session/, exarch/src/bus/stream.rs, exarch/src/bus/stream/, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
 
 # Map: exarch / frontend
 
-**A frontend addresses agents through a port and observes the host's feed; these files are the bus, the record and the headless frontend.** A frontend holds a `Port` and a `BusReceiver`, never an agent or a launch ([[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]). `port.rs` and `lib.rs` are on [[map/exarch|exarch]]; `host.rs`, the mailbox and the hold are on [[map/exarch/agent|agent]].
+**A frontend reaches agents through the run and never holds one; these files are the bus, the record and the headless frontend.** Headless and Synod hold a `Port` and a `BusReceiver`, never an agent or a launch ([[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]). `port.rs` and `lib.rs` are on [[map/exarch|exarch]]; `host.rs`, the mailbox and the hold are on [[map/exarch/agent|agent]].
 
 ## Bus
 
 The flow is [[internals/session-record|session-record]]; the decisions are [[decisions/260814_one-seam-one-log|one-seam-one-log]] and [[decisions/261029_a-line-is-a-commit|a-line-is-a-commit]].
 
 - `bus.rs`: the agent/frontend boundary, inbound posts and outbound signals.
-- `bus/run.rs`: `Run`, one lock over the `Log`, the desks of the living ([[map/exarch/agent|agent]]) and their names, the cut roots and the certified cursor, with the root scope and the publisher beside it; `Guard::{append, decide, local, desk, cut}` and `Run::{certify, attach, with_admission, address, named, survey, exit_root, exit_run}`.
+- `bus/run.rs`: `Run`, one lock over the `Log`, the desks of the living ([[map/exarch/agent|agent]]) and their names, the cut roots and the certified cursor, with the root scope and the publisher beside it; `Guard::{append, decide, local, desk, cut}` and `Run::{certify, attach, record, reach, with_admission, address, named, survey, exit_root, exit_run}`.
 - `bus/act.rs`: the judge of a window's acts, `Asked`, `Deed` and `Declined`, reached through `Port::{act, life}`.
-- `bus/seam.rs`: `Emitter`, `Reader` and `Born`, the handles on the `Run`, fixed to one agent: `Emitter::{emit, commit, transcribe, attach, certify, with_admission}` and `Reader::{since, snapshot}`.
+- `bus/seam.rs`: `Emitter`, the handle on the `Run` fixed to one agent, `Emitter::{emit, commit, transcribe, attach, certify, with_admission}`; and `Born`, an attachment's name and parent.
 - `bus/session.rs`: `AgentLog`, one agent's authoring handle and owner-local transcript fold: `born`, `begin_tool_call`, `complete_tool_call`, `quiesce`; `Uncommitted`.
 - `bus/stream.rs`: `Stream`, the prose and reasoning deltas cut into records.
 - `bus/signal.rs`: `Signal::{Commit, Born, Transient, Log}`; a commit carries one line's attached agent slices, `Log` a `Reach`.

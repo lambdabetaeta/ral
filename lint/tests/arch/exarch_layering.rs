@@ -1,8 +1,9 @@
-//! The module graph of exarch: a layered DAG, whose frontends reach agents through the port.
+//! The module graph of exarch: a layered DAG, whose frontends reach agents through the port or,
+//! for the TUI, a window on the run.
 
 use ral_lint::{Graph, assert_layered, crate_graph, workspace_root};
 
-const LAYERED: [(&str, &str); 23] = [
+const LAYERED: [(&str, &str); 22] = [
     ("provider", "record"),
     ("record", "bus"),
     ("record", "schedule"),
@@ -18,7 +19,6 @@ const LAYERED: [(&str, &str); 23] = [
     ("agent", "port"),
     ("bus", "port"),
     ("port", "host"),
-    ("port", "tui"),
     ("port", "headless"),
     ("host", "vm"),
     ("port", "vm"),
@@ -43,13 +43,14 @@ fn exarch_modules_form_a_dag() {
 fn frontends_reach_agents_through_the_port() {
     let graph = graph();
     for (m, forbidden) in [
-        ("tui", &["agent", "bus", "host"][..]),
+        ("tui", &["agent", "bus", "host", "port"][..]),
         ("headless", &["agent", "bus", "host"][..]),
         ("vm", &["agent", "bus"][..]),
     ] {
         for d in forbidden {
             if let Some(at) = graph[m].get(*d) {
-                panic!("`{m}` names `{d}` directly at {at}: reach agents through `port`");
+                let through = if m == "tui" { "window" } else { "port" };
+                panic!("`{m}` names `{d}` directly at {at}: reach agents through `{through}`");
             }
         }
     }

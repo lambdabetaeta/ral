@@ -4,9 +4,9 @@
 //! mouse capture — [`choose`] picks a model on it when a launch has none to
 //! restore, and [`run`] holds it for the REPL loop the user types into.
 //!
-//! The frontend is deliberately not a [`crate::port::Sink`]: it drains the feed on its
-//! render cadence instead, and owns its scrollback rather than the host
-//! terminal's, redrawing the whole screen each tick.
+//! The frontend is a [`crate::window`] on the run: it takes the news on its
+//! render cadence, and owns its scrollback rather than the host terminal's,
+//! redrawing the whole screen each tick.
 
 mod app;
 mod banner;
@@ -53,23 +53,6 @@ pub(crate) use export::export_run;
 pub use model_picker::choose;
 pub use terminal::TerminalGuard;
 pub(crate) use tui_loop::{report, run};
-
-#[cfg(test)]
-fn test_born(
-    emitter: &crate::port::Emitter,
-    name: &str,
-    parent: Option<crate::record::AgentId>,
-    resumed: Option<crate::record::Resumed>,
-) -> crate::port::Born {
-    let reader = emitter.reader();
-    crate::port::Born {
-        name: name.into(),
-        parent,
-        resumed,
-        cursor: emitter.run().written().unwrap(),
-        reader,
-    }
-}
 
 /// Take the terminal for the TUI — raw mode, the alternate screen, and fd 2
 /// redirected to `run`'s `stderr.log` — before the first thing it shows.

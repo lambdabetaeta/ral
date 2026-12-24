@@ -68,7 +68,7 @@ fn attach(journal: &Recorder, admission: Admission, home: ScopeNode) -> AgentMai
     let answers = Answers::Human { admission, returns };
     let who = identity(AgentId::new(0), "root", home, answers);
     let mailbox = AgentMailbox::new(who, journal.run().clone());
-    journal.attach(None).unwrap();
+    journal.attach().unwrap();
     mailbox
 }
 
@@ -105,7 +105,7 @@ fn helper_of(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox 
         .birth((name, who), started("helper"), kind, "system".into(), rows)
         .unwrap();
     run.certify(commit.number()).unwrap();
-    run.emitter(id).attach(None).unwrap();
+    run.emitter(id).attach().unwrap();
     helper
 }
 

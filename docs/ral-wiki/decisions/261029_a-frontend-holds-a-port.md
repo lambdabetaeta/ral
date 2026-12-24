@@ -1,26 +1,27 @@
 ---
 status: active
 amended_by: [decisions/261221_one-log-per-run]
-verified_at_commit: a444d56cf
-verified_at_date: 2026-12-23
-anchors: [Port, Port::end, Port::certify, AgentRow, Run, Host::end, Selected, take_front, Tabs::settled, tui_loop::run, tui_loop::report]
+verified_at_commit: c99a55845
+verified_at_date: 2026-12-24
+anchors: [Port, Port::act, Port::certify, AgentRow, Run, Host::end, Selected, take_front, Window, Hub, tui_loop::run]
 ---
 
 # A frontend holds a port
 
-**A frontend addresses agents only through a port; a host owns their launch, feed and joined end.**
+**A frontend reaches agents only through the run, never holding one: headless and Synod hold a port, the TUI is a window; a host owns their launch, feed and joined end.**
 
 ## Context
 
-exarch has two frontends, the TUI and Synod, and both outlive individual agents. A frontend that held an agent, a launch or a copy of an agent's state could keep resources alive past the fleet's end, or drift from the agent's own record.
+exarch's frontends, the TUI, headless and Synod, outlive individual agents. A frontend that held an agent, a launch or a copy of an agent's state could keep resources alive past the fleet's end, or drift from the agent's own record.
 
 ## Decision
 
-- **One reach.** Frontends name agents by `AgentId` and act only through `Port`. The reach is pinned by [[invariants/exarch-is-a-dag|exarch-is-a-dag]].
-- **Folded, not copied.** The agent owns the provider client. The port projects the run's live state and model selection, never the client. Model, account and tuning come from the fold, so a frontend has no second source of selection.
-- **Frontends never write the log.** A birth supplies a read-only projection for catch-up, not a writer. Before releasing a durable result, a frontend asks the port to certify its line ([[internals/session-record|session record]]).
+- **One reach.** Frontends name agents by `AgentId` and act only through the run: a port, or a window's acts, which the hub carries out through the port. The reach is pinned by [[invariants/exarch-is-a-dag|exarch-is-a-dag]].
+- **The TUI is a window** ([[design/window|window]]): a fold of the log's lines and a sender of numbered acts, over a stream. It holds no port and asks the live run nothing.
+- **Folded, not copied.** The agent owns the provider client. A port projects the run's live state and model selection, never the client; a window reads the selection off the log's lines. Neither has a second source of selection.
+- **Frontends never write the log.** Before releasing a durable result, a frontend has its line certified ([[internals/session-record|session record]]).
 - **A port never retains a launch.** It holds the run alone, and the run holds nothing of the launch, so retaining a port across the joined end cannot keep Synod's engine factory alive.
-- **A frontend observes completion.** The TUI drains the feed before checking that all root tabs have received death notifications. A later root's birth precedes its creator's death; helper death precedes root death because teardown joins helpers first.
+- **A frontend observes completion.** The run is over, for a window, when every root born has died; a later root's birth precedes its creator's death, and helper death precedes root death because teardown joins helpers first.
 
 ## Rejected
 
@@ -32,13 +33,13 @@ exarch has two frontends, the TUI and Synod, and both outlive individual agents.
 - `host` exports construction, admission and engine types; `port` exports operations, signals and commands.
 - A model switch asks the agent to build a client. It records the selection with the command take, certifies the line outside the run lock and then installs the client. A failed build records the refusal and leaves the selection unchanged.
 - A switch takes effect at the next request. A helper launched with inheritance takes the current client. On resume, roots take the launch selection; a helper keeps its recorded one or is closed ([[internals/resume|resume]]).
-- The TUI persists a project selection only from a live model change, once certified; catch-up, birth and reopen do not change it.
-- A port can cut a human-root tree without recording a close. It cannot end a helper independently, end the run or subscribe to its feed; it owns no joins.
-- `/quit` returns after restoring the terminal. The CLI then ends and joins the host before printing final usage.
+- The run persists a project selection only from a live model change, once certified; birth and reopen do not change it.
+- A port can cut a human-root tree without recording a close, or, for a window's `/quit`, end the run. It cannot end a helper independently or subscribe to its feed; it owns no joins.
+- `/quit` asks the run to end and returns at once, restoring the terminal. The CLI then joins the host before printing final usage.
 
 ## Where
 
 - `exarch/src/{lib,host,port}.rs`, `exarch/src/bus/run.rs`: `Port`, `AgentRow`, `Port::end`, `Run`, `Host::end` and the joined-end reporting order.
-- `exarch/src/agent/{command,recover}.rs`: `take_front`, `preflight`; `exarch/src/provider/bureau.rs`: `Bureau::reopen`; `exarch/src/bus/seam.rs`: `Reader`.
-- `exarch/src/tui/{app,tabs,tui_loop}.rs`: selection persistence, `Tabs::settled`, `tui_loop::{run, report}`.
+- `exarch/src/agent/{command,recover}.rs`: `take_front`, `preflight`; `exarch/src/provider/bureau.rs`: `Bureau::reopen`.
+- `exarch/src/window.rs`, `exarch/src/window/serve.rs`: `Window`, `Hub`. `exarch/src/tui/{app,tui_loop}.rs`: `App::hear`, `tui_loop::{run, report}`.
 - `desktop/src/assistant/runtime.rs`, `desktop/src/window/{state,conversation}.rs`: root IDs, root cuts and launch-independent inlets. `lint/tests/arch/exarch_layering.rs`: frontend reach checks.

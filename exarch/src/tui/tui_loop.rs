@@ -1,7 +1,7 @@
 //! The terminal guard and render+input loop beside the host's agents.
 
 use std::{
-    io::{self},
+    io,
     sync::mpsc::{self, Receiver},
     time::{Duration, Instant},
 };
@@ -10,11 +10,12 @@ use crossterm::event::{Event as CtEvent, KeyEventKind, poll as ct_poll, read as 
 
 use crate::{
     SessionInfo,
-    port::{BusReceiver, Port, Signal},
     provider::{Bureau, Usage},
-    record::{AgentId, RECORD, Transient},
+    record::{AgentId, RECORD},
+    window::{Dial, News, Window},
 };
-use std::sync::mpsc::TryRecvError;
+
+use std::ops::ControlFlow;
 
 use super::{
     App,
@@ -26,28 +27,33 @@ use super::{
 };
 
 /// Terminal and app, kept as two fields so the loop can borrow `guard.term()`
-/// and `&mut app` at once.
+/// and `&mut app` at once.  The guard goes first: the terminal is given back
+/// before the window's stream is closed.
 struct Tui {
     guard: TerminalGuard,
     app: App,
 }
 
-/// Show the run's agents until the last root ends or the user quits.
+/// Show the run's agents until the run is over or the user quits.
 ///
 /// # Errors
-/// Returns `Err` if there is no root or the terminal input/render loop fails.
+/// Returns `Err` if the run cannot be reached or is lost, or the terminal
+/// input/render loop fails.
 pub(crate) fn run(
     screen: TerminalGuard,
-    port: Port,
-    rx: &BusReceiver,
+    dial: &Dial<'_>,
     info: &SessionInfo<'_>,
     bureau: &Bureau,
     vi: bool,
 ) -> Result<(), String> {
-    let Signal::Born(id, born) = rx.recv_past_log().map_err(|e| e.to_string())? else {
-        return Err(
-            "the first signal of a run was not a root's birth: there is no tab to open".into(),
-        );
+    let mut window = Window::open(dial).map_err(|e| format!("the window cannot open: {e}"))?;
+    let first = loop {
+        match window.wait() {
+            News::Born(id) => break id,
+            News::Over => return Ok(()),
+            News::Lost(why) | News::Trouble(why) => return Err(why),
+            _ => {}
+        }
     };
     let (jobs, inbox) = mpsc::channel::<Job>();
     let (history, unshared) = match History::open() {
@@ -56,27 +62,17 @@ pub(crate) fn run(
     };
     let mut tui = Tui {
         guard: screen,
-        app: App::new(
-            id,
-            &born,
-            port,
-            crate::app::EXARCH
-                .project(info.cwd.as_path())
-                .map_err(|error| error.to_string()),
-            PromptState::new(vi, history),
-            crate::card::session::session_card(info),
-            jobs,
-        ),
+        app: App::new(window, first, PromptState::new(vi, history), jobs),
     };
     if let Some(e) = unshared {
         tui.app.push_error(
-            id,
+            first,
             &format!("{e}; this session's prompts will not be saved"),
         );
     }
 
-    let ctx = CommandCtx { bureau, info };
-    match ui_loop(&mut tui, rx, &inbox, &ctx) {
+    let ctx = CommandCtx { bureau, info, dial };
+    match ui_loop(&mut tui, &inbox, &ctx) {
         Ok(()) | Err(Exit::Quit) => {}
         Err(Exit::Io(e)) => return Err(e.to_string()),
     }
@@ -88,26 +84,6 @@ pub(crate) fn report(run_dir: &ral_core::own::OwnDir, spent: Usage) {
     ral_core::outln!("Run log: {run_dir}/{RECORD}");
     ral_core::outln!("Render with `exarch export <run>`.");
     ral_core::outln!("{spent}");
-}
-
-/// Route one `Signal` to its `App` entry point.
-fn dispatch(tui: &mut Tui, sig: Signal) {
-    match sig {
-        Signal::Commit(commits) => {
-            for commit in &commits {
-                tui.app.commit(commit);
-            }
-        }
-        Signal::Born(id, born) => tui.app.born(id, &born),
-        Signal::Transient(id, t) => tui.app.transient(id, t),
-        Signal::Log(_) => {}
-    }
-}
-
-enum Pass {
-    Stop,
-    Idle,
-    More,
 }
 
 /// Why the loop returns early: `?` carries `/quit` out as it does a failure.
@@ -123,81 +99,74 @@ impl From<io::Error> for Exit {
     }
 }
 
-/// Drain before checking settlement, so queued births are always observed.
-fn drain_signals(
-    rx: &BusReceiver,
-    max: Option<usize>,
-    mut handle: impl FnMut(Signal) -> Result<(), Exit>,
-) -> Result<Pass, Exit> {
-    let mut n = 0usize;
-    loop {
-        if max.is_some_and(|m| n >= m) {
-            return Ok(Pass::More);
-        }
-        match rx.try_recv() {
-            Ok(sig) => {
-                handle(sig)?;
-                n += 1;
+/// Take in up to `max` news that there is now: how many, and `Break` once the
+/// run is over.
+fn take_news(
+    tui: &mut Tui,
+    paste: &mut PasteBurst,
+    ctx: &CommandCtx<'_>,
+    max: usize,
+) -> Result<(usize, ControlFlow<()>), Exit> {
+    for taken in 0..max {
+        let flow = guard_owner(tui, paste, ctx, |tui, paste| {
+            let Some(news) = tui.app.window.poll() else {
+                return Ok(None);
+            };
+            // A slice can retire a subtree and a death can change the focused
+            // owner; the live state alone must not split a concurrent paste.
+            if matches!(news, News::Slice(_) | News::Gone(_)) {
+                deliver(tui, paste.flush_pending(), ctx)?;
             }
-            Err(TryRecvError::Empty) => {
-                return Ok(Pass::Idle);
-            }
-            Err(TryRecvError::Disconnected) => return Ok(Pass::Stop),
+            Ok(Some(tui.app.hear(news)?))
+        })?;
+        match flow {
+            None => return Ok((taken, ControlFlow::Continue(()))),
+            Some(ControlFlow::Break(())) => return Ok((taken + 1, ControlFlow::Break(()))),
+            Some(ControlFlow::Continue(())) => {}
         }
     }
+    Ok((max, ControlFlow::Continue(())))
 }
 
-/// The merged render + input loop, on the UI thread beside the roots' workers.
-/// Returns once the roots finish, after one last frame with all their signals.
-fn ui_loop(
-    tui: &mut Tui,
-    rx: &BusReceiver,
-    inbox: &Receiver<Job>,
-    ctx: &CommandCtx<'_>,
-) -> Result<(), Exit> {
+/// One last frame, with everything heard in it.
+fn last_frame(tui: &mut Tui) -> io::Result<()> {
+    draw(&mut tui.app, tui.guard.term())?;
+    emit_tab_title(&mut tui.app);
+    Ok(())
+}
+
+/// The merged render + input loop, on the UI thread.  Returns once the run is
+/// over, after one last frame with all of its news.
+fn ui_loop(tui: &mut Tui, inbox: &Receiver<Job>, ctx: &CommandCtx<'_>) -> Result<(), Exit> {
     const BATCH: usize = 64;
     let frame = Duration::from_millis(16); // ~60 FPS max
+    // The first frame has the whole conversation.
+    while !tui.app.window.caught_up() {
+        let news = tui.app.window.wait();
+        if tui.app.hear(news)?.is_break() {
+            return Ok(last_frame(tui)?);
+        }
+    }
     // Seeded a frame in the past so the first iteration paints at once.  Gating
     // draws on it decouples the redraw rate from the drain rate: a token flood
     // coalesces into one frame per interval, not a rewrite per batch.
     let mut last_draw = Instant::now().checked_sub(frame).unwrap();
     // Set by anything visible that `animating` does not already cover.
     let mut dirty = true;
-    // A park or unpark repaints the tab title and prompt chrome with no bus
-    // event of its own, so the transition has to be watched for here.
+    // A park or unpark repaints the tab title and prompt chrome with no news
+    // of its own, so the transition has to be watched for here.
     let mut prev_waiting = tui.app.focused_waiting();
     let mut paste = PasteBurst::default();
     loop {
         dirty |= flush_due_input(tui, &mut paste, Instant::now(), ctx)?;
         let prev_focus = tui.app.tabs.focused();
-        // The cap keeps a signal flood from starving input.
-        let mut handled_any = false;
-        let pass = drain_signals(rx, Some(BATCH), |sig| {
-            handled_any = true;
-            guard_owner(tui, &mut paste, ctx, |tui, paste| {
-                // Facts can retire a subtree; death can change the focused
-                // owner.  Streaming transients must not split a concurrent paste.
-                if matches!(
-                    &sig,
-                    Signal::Commit(..) | Signal::Transient(_, Transient::Died { .. })
-                ) {
-                    deliver(tui, paste.flush_pending(), ctx)?;
-                }
-                dispatch(tui, sig);
-                Ok(())
-            })
-        })?;
-        if matches!(pass, Pass::Stop) || matches!(pass, Pass::Idle) && tui.app.tabs.settled() {
+        // The cap keeps a flood of news from starving input.
+        let (taken, flow) = take_news(tui, &mut paste, ctx, BATCH)?;
+        if flow.is_break() {
             deliver(tui, paste.finish(), ctx)?;
-            drain_signals(rx, None, |sig| {
-                dispatch(tui, sig);
-                Ok(())
-            })?;
-            draw(&mut tui.app, tui.guard.term(), ctx.bureau)?;
-            emit_tab_title(&mut tui.app);
-            return Ok(());
+            return Ok(last_frame(tui)?);
         }
-        let more = matches!(pass, Pass::More);
+        let more = taken == BATCH;
         for job in inbox.try_iter() {
             guard_owner(tui, &mut paste, ctx, |tui, paste| {
                 deliver(tui, paste.flush_pending(), ctx)?;
@@ -209,7 +178,7 @@ fn ui_loop(
         if let Some(Overlay::Picker(s, _)) = &mut tui.app.overlay {
             s.poll(ctx.bureau);
         }
-        dirty |= handled_any;
+        dirty |= taken > 0;
         let now_waiting = tui.app.focused_waiting();
         dirty |= now_waiting != prev_waiting;
         prev_waiting = now_waiting;
@@ -225,7 +194,7 @@ fn ui_loop(
             })?;
             let animating = tui.app.animating(frame);
             if dirty || ticked || animating {
-                draw(&mut tui.app, tui.guard.term(), ctx.bureau)?;
+                draw(&mut tui.app, tui.guard.term())?;
                 emit_tab_title(&mut tui.app);
                 dirty = false;
             }
@@ -234,7 +203,7 @@ fn ui_loop(
             last_draw = Instant::now();
         }
         // Polled every iteration, even mid-backlog, so a token flood can never
-        // starve Esc/Ctrl-C; the wait stays zero until the channel empties.
+        // starve Esc/Ctrl-C; the wait stays zero until the news runs out.
         let timeout = if more {
             Duration::ZERO
         } else {
@@ -287,7 +256,7 @@ fn ui_loop(
             tui.app.push_error(focused, &notice);
             dirty = true;
         }
-        // A matrix Enter, or a focused agent ending mid-drain, moves focus.
+        // A matrix Enter, or a focused agent ending among the news, moves focus.
         if tui.app.tabs.focused() != prev_focus {
             dirty = true;
         }

@@ -4,9 +4,9 @@ use super::desk::{Desk, View};
 use super::emitter::Publisher;
 use super::mailbox::{AgentAddress, AgentIdentity, Extra};
 use super::name::Holder;
+use super::seam::Born;
 #[cfg(test)]
 use super::seam::Emitter;
-use super::seam::{Born, Reader};
 use super::signal::Reach;
 use crate::app::now_unix_ms;
 use crate::failure::{ExarchFailure, RecordingFailure, RecordingStage};
@@ -15,8 +15,7 @@ use crate::provider::{Selected, Usage};
 use crate::record::context::Context;
 use crate::record::{
     AgentId, AppendError, Appended, Cause, Commit, ControlState, Cursor, Decision, End, Failure,
-    JobId, Line, LocalRow, Log, NonEmpty, PostId, Pre, RECORD, ReadStep, Refusal, Resumed,
-    Snapshot, Transient, Unavailable,
+    JobId, Line, LocalRow, Log, NonEmpty, PostId, Pre, RECORD, Refusal, Transient, Unavailable,
 };
 #[cfg(test)]
 use crate::record::{Draft, Pins, recover::Unwritten};
@@ -763,12 +762,7 @@ impl Run {
         }
     }
 
-    pub(super) fn attach(
-        &self,
-        reader: Reader,
-        resumed: Option<Resumed>,
-    ) -> Result<(), Unavailable> {
-        let agent = reader.agent();
+    pub(super) fn attach(&self, agent: AgentId) -> Result<(), Unavailable> {
         let mut guard = self.lock()?;
         let desk = guard.desk(agent)?;
         let birth = guard
@@ -782,11 +776,8 @@ impl Run {
         self.publisher.born(
             agent,
             Born {
-                cursor: guard.log.written(),
                 name: desk.who.name.to_string(),
                 parent: desk.who.parent_id(),
-                resumed,
-                reader,
             },
         );
         guard.desk_mut(agent)?.attached = true;
@@ -833,27 +824,6 @@ impl Run {
                     .node(agent)
                     .is_some_and(|node| node.last <= guard.certified.commit)
         })
-    }
-
-    /// `agent`'s slices past `after` up to `until`.
-    pub(super) fn since(
-        &self,
-        agent: AgentId,
-        after: Option<Cursor>,
-        last_agent: u64,
-        until: Option<u64>,
-    ) -> io::Result<impl Iterator<Item = ReadStep> + use<>> {
-        let guard = self.lock()?;
-        self.health()?;
-        guard.log.since(agent, after, last_agent, until)
-    }
-
-    /// `agent`'s records through a certified line no earlier than its latest.
-    pub(super) fn snapshot(&self, agent: AgentId) -> io::Result<Snapshot> {
-        self.certify(self.last(agent)?)?;
-        let guard = self.lock()?;
-        self.health()?;
-        guard.log.snapshot(agent, guard.certified)
     }
 }
 

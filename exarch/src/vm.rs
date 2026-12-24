@@ -745,7 +745,7 @@ mod tests {
         let net = netgate::run(net_wire.into(), net_config(&run_dir)).expect("network session");
         let guest = Guest { factory, host, net };
         let (port, root) = (guest.host().port(), guest.root());
-        assert!(port.is_live(root) && !machine.shutdown.load(Ordering::SeqCst));
+        assert!(port.row(root).is_some() && !machine.shutdown.load(Ordering::SeqCst));
 
         guest.end().expect("joined host permits machine recovery");
         assert_eq!(port.queued(root), Err(Ended(root)));

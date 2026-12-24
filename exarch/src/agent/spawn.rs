@@ -11,8 +11,8 @@ use crate::enquiry::{Selection, Start};
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::provider::Provider;
 use crate::record::{
-    AgentId, BirthKind, Cause, Display, Forensic, Memory, Presentation, Resumed, Transient,
-    Unavailable, act_line,
+    AgentId, BirthKind, Cause, Display, Forensic, Memory, Presentation, Transient, Unavailable,
+    act_line,
 };
 use ral_core::error::Error;
 use ral_core::fact::Reason;
@@ -49,21 +49,14 @@ pub(crate) struct PendingOwner {
     agent: Agent,
     engine: Engine,
     sender: SyncSender<Agent>,
-    resumed: Option<Resumed>,
 }
 
 impl PendingOwner {
-    pub(super) fn new(
-        agent: Agent,
-        engine: Engine,
-        sender: SyncSender<Agent>,
-        resumed: Option<Resumed>,
-    ) -> Self {
+    pub(super) fn new(agent: Agent, engine: Engine, sender: SyncSender<Agent>) -> Self {
         Self {
             agent,
             engine,
             sender,
-            resumed,
         }
     }
 
@@ -82,7 +75,7 @@ impl PendingOwner {
 
     /// Show the agent to the feed, and name its engine in the log, before any owner starts.
     pub(crate) fn attach(&self) -> Result<(), Unavailable> {
-        self.agent.seam().attach(self.resumed)?;
+        self.agent.seam().attach()?;
         self.agent.note_engine(&self.engine)
     }
 
@@ -97,7 +90,6 @@ impl PendingOwner {
             mut agent,
             engine,
             sender,
-            resumed: _,
         } = self;
         engine.install(agent.address(), 0);
         agent.state = EngineState::Live { engine };
@@ -109,7 +101,6 @@ impl PendingOwner {
             agent,
             engine,
             sender,
-            resumed: _,
         } = self;
         drop(sender);
         drop(engine);

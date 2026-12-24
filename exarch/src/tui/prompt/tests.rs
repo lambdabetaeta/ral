@@ -64,7 +64,8 @@ fn queued_recall_preserves_coalesced_text() {
         agent.steer("one".into(), None).unwrap();
         agent.steer("two\n\n界\n".into(), None).unwrap();
         let expected = "one\ntwo\n\n界\n";
-        assert!(prompt.edit_queued_prompt(|| agent.recall().unwrap()));
+        assert!(prompt.takes_recall());
+        prompt.restore_stopped_prompts(agent.recall().unwrap());
         assert_eq!(prompt.prompt_text(), expected);
         key(&mut prompt, KeyCode::Char('_'), KeyModifiers::CONTROL);
         assert_eq!(prompt.prompt_text(), expected);

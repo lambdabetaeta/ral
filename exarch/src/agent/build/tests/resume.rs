@@ -200,18 +200,13 @@ fn resumed_agent_keeps_completed_turns_and_adds_an_opening_note() {
     let bytes = dir.read(RECORD).unwrap().len() as u64;
     drop(root);
     let host = resume(&dir, "resume-agent");
-    assert_eq!(host.port().pins(AgentId::new(0)), [Arc::new(card)]);
-    let born = host
-        .feed()
-        .drain_pending()
-        .into_iter()
-        .find_map(|signal| match signal {
-            crate::bus::Signal::Born(_, born) => born.resumed,
-            _ => None,
-        })
-        .expect("a resumed owner attaches");
-    assert_eq!(born.turn, 2);
-    assert_eq!(born.bytes, bytes);
+    let pins = (host.fleet().log.address(AgentId::new(0)).unwrap())
+        .inspect(|view| view.pins().values().cloned().collect::<Vec<_>>())
+        .unwrap();
+    assert_eq!(pins, [Arc::new(card)]);
+    let resumed = host.resumed()[&AgentId::new(0)];
+    assert_eq!(resumed.turn, 2);
+    assert_eq!(resumed.bytes, bytes);
     assert_eq!(host.end(), [] as [String; 0]);
     let tree = scan_run(&dir);
     let records = crate::record::read_records(&dir.path().join(RECORD)).unwrap();

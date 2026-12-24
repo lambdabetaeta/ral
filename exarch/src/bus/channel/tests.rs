@@ -110,46 +110,6 @@ fn dropping_the_receiver_releases_pending_signals_and_rejects_both_senders() {
 }
 
 #[test]
-fn closing_the_receiver_drops_pending_births_outside_the_queue_lock() {
-    use crate::bus::Born;
-    use std::sync::{Arc, Weak};
-
-    struct Probe(Weak<super::BusShared>);
-
-    impl Drop for Probe {
-        fn drop(&mut self) {
-            let shared = self.0.upgrade().expect("the sender still owns the queue");
-            assert!(
-                shared
-                    .state
-                    .try_lock()
-                    .expect("births drop outside the queue lock")
-                    .closed
-            );
-        }
-    }
-
-    let (tx, rx) = channel();
-    let (_dir, _scope, _feed, run) = crate::bus::seam::tests::founded("channel-drop");
-    // The run drops its sync hook, and the probe with it, when the birth does.
-    let probe = Probe(Arc::downgrade(&tx.0));
-    run.emitter(AgentId::new(0)).before_sync(move || {
-        let _ = &probe;
-        Ok(())
-    });
-    tx.send_signal(Signal::Born(
-        ONE,
-        Born {
-            reader: run.emitter(AgentId::new(0)).reader(),
-            ..Born::for_test("main", None)
-        },
-    ))
-    .unwrap();
-    drop(run);
-    drop(rx);
-}
-
-#[test]
 fn a_weak_sender_owns_neither_a_sender_lease_nor_the_queue() {
     let (tx, rx) = channel();
     let weak = tx.downgrade();

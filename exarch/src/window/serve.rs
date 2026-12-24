@@ -354,8 +354,8 @@ impl Hub {
             .map_err(|why| why.to_string())
     }
 
-    /// Write the window what there is to tell: lines, then presents, then how
-    /// far the log is certified; [`Down::Over`] last.
+    /// Write the window what there is to tell: lines, then how far the log is
+    /// certified, then presents; [`Down::Over`] last.
     fn tell(&self, seat: u64, troubles: usize, mut out: impl Write) -> io::Result<()> {
         let mut log = match self.port.record() {
             Ok(log) => log,
@@ -428,11 +428,14 @@ impl Hub {
             }
             state = self.changed.wait_ignore_poison(state);
         }
-        let presents = state.presents.news(&mut told.presents);
-        let mut words: Vec<_> = presents.into_iter().map(Down::Present).collect();
+        // Certification first: a birth is certified before its creator can die,
+        // so the window opens the new tab before it closes the old.
+        let mut words = Vec::new();
         if state.reach.certified != told.reach.certified {
             words.push(Down::Certified(state.reach.certified));
         }
+        let presents = state.presents.news(&mut told.presents);
+        words.extend(presents.into_iter().map(Down::Present));
         if let Some(mine) = state.seats.get_mut(&seat) {
             let declined = mem::take(&mut mine.declined);
             words.extend(

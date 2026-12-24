@@ -7,59 +7,51 @@ use super::palette::{self, CYAN, Col, PURPLE, SLATE};
 use super::rail;
 use crate::provider::Usage;
 use crate::record::AgentState;
+use crate::window::words::Vitals;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use unicode_width::UnicodeWidthStr;
 
-/// The agent's state, when it was entered, and the model text that has arrived
-/// since — the status line's whole datum, so one transition resets all three.
-/// The instant anchors the elapsed-wait bar to that transition rather than to
-/// the last event of any kind, which is what makes a silent stream legible.
+/// The agent's state, how long it has stood, and the model text that has
+/// arrived since — the status line's whole datum, read off the run's vitals at
+/// each frame.  The wait is measured from the state's own start, which is what
+/// makes a silent stream legible.
 #[derive(Clone, Copy)]
 pub(super) enum StateSpan {
     Active {
         state: AgentState,
-        since: Instant,
+        waited: Duration,
         streamed: usize,
-        /// Since when the agent's shell has been silent, if it is.
-        silent: Option<Instant>,
+        /// How long the agent's shell has been silent, if it is.
+        silent: Option<Duration>,
     },
     Ended,
 }
 
 impl StateSpan {
-    pub(super) fn new(state: AgentState) -> Self {
-        Self::Active {
-            state,
-            since: Instant::now(),
-            streamed: 0,
-            silent: None,
-        }
+    /// As `vitals` stand at the run's time `now`; an agent with none yet is
+    /// [`AgentState::Ready`].
+    pub(super) fn of(vitals: Option<&Vitals>, now: u64) -> Self {
+        let since = |then: u64| Duration::from_millis(now.saturating_sub(then));
+        vitals.map_or(
+            Self::Active {
+                state: AgentState::Ready,
+                waited: Duration::ZERO,
+                streamed: 0,
+                silent: None,
+            },
+            |vitals| Self::Active {
+                state: vitals.state,
+                waited: since(vitals.since),
+                streamed: usize::try_from(vitals.streamed).unwrap_or(usize::MAX),
+                silent: vitals.silent.map(since),
+            },
+        )
     }
 
-    /// Re-entering the state already held keeps its clock.
-    pub(super) fn enter(&mut self, next: AgentState) {
-        if let Self::Active {
-            state,
-            since,
-            streamed,
-            silent: _,
-        } = self
-            && *state != next
-        {
-            (*state, *since, *streamed) = (next, Instant::now(), 0);
-        }
-    }
-
-    pub(super) fn set_silent(&mut self, is_silent: bool) {
-        if let Self::Active { silent, .. } = self {
-            *silent = is_silent.then(Instant::now);
-        }
-    }
-
-    /// Since when a call has waited for a silent shell.
-    fn unheard(self) -> Option<Instant> {
+    /// How long a call has waited for a silent shell.
+    fn unheard(self) -> Option<Duration> {
         match self {
             Self::Active {
                 state: AgentState::Evaluating,
@@ -70,20 +62,14 @@ impl StateSpan {
         }
     }
 
-    pub(super) fn note_streamed(&mut self, chars: usize) {
-        if let Self::Active { streamed, .. } = self {
-            *streamed = streamed.saturating_add(chars);
-        }
-    }
-
     pub(super) fn pending(self) -> bool {
         matches!(self, Self::Active { state, .. } if state.pending())
     }
 
     fn timing(self) -> Option<Duration> {
         match self {
-            Self::Active { state, since, .. } if state.pending() => {
-                Some(self.unheard().unwrap_or(since).elapsed())
+            Self::Active { state, waited, .. } if state.pending() => {
+                Some(self.unheard().unwrap_or(waited))
             }
             Self::Active { .. } | Self::Ended => None,
         }

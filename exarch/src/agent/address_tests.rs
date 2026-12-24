@@ -81,12 +81,8 @@ fn orderly_helper_close_withdraws_unread_mail_and_pays_on_the_same_line() {
     let pending = helper.queued_posts();
     helper.mailbox.close(Cause::Ended, None).unwrap();
     assert_eq!(helper.queued_posts(), []);
-    let reader = fleet.log.emitter(helper.id()).reader();
-    let commits = reader.since(None, 0, None).unwrap();
-    let last = commits
-        .filter_map(|commit| commit.unwrap().1)
-        .last()
-        .unwrap();
+    let commits = crate::bus::commits(&fleet.log.emitter(helper.id()));
+    let last = commits.last().unwrap();
     let tail = last.values();
     assert!(matches!(tail.as_slice(),
         [Record::Control(Control::Status { status: Status::Failed(Cause::Ended) }),

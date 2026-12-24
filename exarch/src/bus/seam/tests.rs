@@ -1,6 +1,6 @@
 use super::*;
 use crate::bus::{Publisher, Run, Signal};
-use crate::provider::{Selected, Usage};
+use crate::provider::Selected;
 use crate::record::context::Context;
 use crate::record::{
     Birth, BirthKind, Cause, Decision, Draft, Forensic, LocalControl, LocalTranscript, RECORD,
@@ -13,7 +13,7 @@ const ROOT: AgentId = AgentId::new(0);
 
 #[derive(Debug)]
 enum Event {
-    Born(AgentId, Cursor),
+    Born(AgentId),
     Commit(Box<NonEmpty<Commit>>),
     State(AgentId),
 }
@@ -33,16 +33,12 @@ impl Capture {
     fn drain(&self) -> Vec<Event> {
         std::iter::from_fn(|| self.feed.rx().try_recv().ok())
             .filter_map(|signal| match signal {
-                Signal::Born(agent, born) => Some(Event::Born(agent, born.cursor)),
+                Signal::Born(agent, _) => Some(Event::Born(agent)),
                 Signal::Commit(commits) => Some(Event::Commit(Box::new(commits))),
                 Signal::Transient(agent, _) => Some(Event::State(agent)),
                 Signal::Log(_) => None,
             })
             .collect()
-    }
-
-    fn usage(&self) -> Usage {
-        self.publisher.meter().total()
     }
 }
 
@@ -116,10 +112,7 @@ fn attachment_is_ordered_with_its_cursor_and_certificate() {
     ));
     assert!(capture.drain().is_empty());
     root.attach_for_test("root", None, &home).unwrap();
-    assert!(
-        matches!(capture.drain().as_slice(), [Event::Born(id, cursor)]
-        if *id == ROOT && cursor.commit == born.number() && cursor.end == born.bytes().end)
-    );
+    assert!(matches!(capture.drain().as_slice(), [Event::Born(id)] if *id == ROOT));
     root.assert_synced_through(first.number());
     run.certify(born.number()).unwrap();
     child_emit
@@ -127,8 +120,8 @@ fn attachment_is_ordered_with_its_cursor_and_certificate() {
         .unwrap();
     child_emit.transient(Transient::Boundary);
     assert!(matches!(capture.drain().as_slice(),
-        [Event::Born(id, cursor), Event::State(source)]
-        if *id == child && *source == child && cursor.commit == born.number()));
+        [Event::Born(id), Event::State(source)]
+        if *id == child && *source == child));
 }
 
 #[test]
@@ -171,48 +164,6 @@ fn a_line_publishes_once_with_ordered_participants_and_distinct_previous_touches
         (slices.first.number(), slices.first.number())
     );
     assert_eq!(slices.rest[0].records().first.locus().seq().index(), 1);
-}
-
-#[test]
-fn bounded_catch_up_reports_sibling_tails_without_certifying_them() {
-    let (_dir, _scope, capture, run, _) = found("sibling-tail");
-    let root = run.emitter(ROOT);
-    let (child, born) = helper(&run);
-    run.certify(born.number()).unwrap();
-    let child = run.emitter(child);
-    let usage = Usage {
-        input: 7,
-        output: 3,
-        ..Usage::default()
-    };
-    let row = child
-        .emit(Forensic::UsageDelta {
-            usage,
-            generation: None,
-            provider: None,
-        })
-        .unwrap();
-    let lines = root
-        .reader()
-        .since(
-            Some(Cursor {
-                commit: born.number(),
-                end: born.bytes().end,
-            }),
-            born.number(),
-            None,
-        )
-        .unwrap();
-    let steps = lines.collect::<io::Result<Vec<_>>>().unwrap();
-    let founding = root.reader().since(None, 0, Some(1)).unwrap();
-    assert_eq!(founding.count(), 1, "no line past the bound is read");
-    assert_eq!(root.certified(), born.number());
-    assert!(matches!(steps.as_slice(), [(cursor, None)] if cursor.end == row.locus().bytes().end));
-    assert_eq!(capture.usage().input, 7);
-    assert!(root.is_synced());
-    assert!(!child.is_synced());
-    assert!(child.reader().snapshot().is_ok());
-    assert!(child.is_synced(), "a snapshot certifies what it reads");
 }
 
 #[test]
@@ -352,7 +303,7 @@ fn certification_ignores_appends_during_a_flush_and_covered_joins_add_no_boundar
     assert_eq!(root.certified(), first);
     run.certify(first).unwrap();
     assert_eq!(root.sync_count(), count + 1);
-    assert!(root.reader().snapshot().is_ok());
+    root.certify().unwrap();
     assert_eq!(root.sync_count(), count + 2);
     root.assert_synced_through(later);
 }

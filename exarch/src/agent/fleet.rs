@@ -205,7 +205,7 @@ impl Fleet {
         let mailbox = AgentMailbox::new(who, Arc::clone(&fleet.log));
         mailbox
             .emitter()
-            .attach(None)
+            .attach()
             .expect("fixture founder attaches");
         assert!(fleet.fixture.set(Mutex::new(mailbox)).is_ok());
         fleet

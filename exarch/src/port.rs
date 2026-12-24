@@ -7,11 +7,10 @@ pub(crate) use crate::bus::commits;
 pub use crate::bus::{AgentLog, BusSender, Emitter, channel};
 pub(crate) use crate::bus::{Asked, Declined, Deed};
 pub use crate::bus::{
-    Born, BusReceiver, Command, Ended, Reach, Read, Reader, Refused, Rewrite, Signal, Sink,
+    Born, BusReceiver, Command, Ended, Reach, Read, Refused, Rewrite, Signal, Sink,
 };
 
 use crate::bus::{AgentAddress, Run, View};
-use crate::card::Card;
 use crate::provider::{Selected, Usage};
 use crate::record::{AgentId, Cause, JobId, PostId, Unavailable};
 use ral_core::process::RootCause;
@@ -135,19 +134,6 @@ impl Port {
             .inspect(|view| view.is_live().then(|| row_of(view)))
             .ok()
             .flatten()
-    }
-
-    /// The cards `agent` has pinned, in the order of their keys.
-    pub(crate) fn pins(&self, agent: AgentId) -> Vec<Arc<Card>> {
-        self.run
-            .address(agent)
-            .and_then(|address| address.inspect(|view| view.pins().values().cloned().collect()))
-            .unwrap_or_default()
-    }
-
-    /// Whether `agent` still lives, without reading its status.
-    pub fn is_live(&self, agent: AgentId) -> bool {
-        self.live(agent).is_ok()
     }
 
     /// Queue the human's `text` and return the post it became. Only the model reads `preface`.

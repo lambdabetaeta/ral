@@ -18,7 +18,9 @@ use crate::agent::{Agent, EngineLost, EngineState, Loss, Successor};
 use crate::app::now_unix_ms;
 use crate::bus::{Unit, stream::Stream};
 use crate::failure::RecordingFailure;
-use crate::provider::{Admission, Delta, ProviderError, StepOut, StopReason, Submission, ToolCall};
+use crate::provider::{
+    Admission, Delta, ProviderError, StepOut, StopReason, Submission, ToolCall, notable_stop,
+};
 use crate::record::{
     AgentState, Forensic, LocalTranscript, NonEmpty, QuiesceReason, Transient, Unavailable,
 };
@@ -236,10 +238,7 @@ impl Agent {
         self.measure(usage, served, sent)?;
         // Routine boundaries and `MaxTokens` (handled below) stay silent.
         if let Some(reason) = &stop_reason
-            && !matches!(
-                reason,
-                StopReason::Completed(_) | StopReason::ToolCall(_) | StopReason::MaxTokens(_)
-            )
+            && notable_stop(reason)
         {
             self.seam()
                 .transient(Transient::StopReason(reason.raw().to_string()));

@@ -1,6 +1,6 @@
 ---
-verified_at_commit: e7f8f874
-verified_at_date: 2026-12-19
+verified_at_commit: c99a55845
+verified_at_date: 2026-12-24
 anchors: [Disposition, install, ESCALATION, forward_ambient, Ambient, request_interrupt, request_root_cancel, ControlSender::hear, interrupt_epoch, TERMINAL_CANCEL_SIGNALS, terminal_cancel_cause]
 ---
 
@@ -76,7 +76,7 @@ What each host does with an ambient cause:
 
 | gesture | situation | effect |
 |---|---|---|
-| Ctrl-C, Esc | TUI, focused tab has an open job | stops that job and recalls its queued human text; helpers survive ([[invariants/a-key-stops-a-job-never-an-agent|a-key-stops-a-job-never-an-agent]]) |
+| Ctrl-C, Esc | TUI, the window has seen an open job of the focused agent | asks the run to stop that job and take back its queued human text, which returns to the draft; helpers survive ([[invariants/a-key-stops-a-job-never-an-agent|a-key-stops-a-job-never-an-agent]]) |
 | Ctrl-C | TUI, focused tab has no open job | nothing; only `/quit` ends exarch |
 | Esc | TUI, focused tab has no open job | an edit key for the prompt |
 | Ctrl-C, Ctrl-D, Esc | TUI overlay | closes the overlay; no job stop |

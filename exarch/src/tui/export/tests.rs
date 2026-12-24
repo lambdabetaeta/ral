@@ -4,6 +4,7 @@ use crate::record::{
     Authored, Decision, Display, Line, LocalControl, LocalPost, LocalRow, LocalSender,
     LocalTranscript, NonEmpty, PostId, Presentation, Selected, Started, Verb, Voice, commit_line,
 };
+use crate::tui::app::tests::app_of;
 use ral_core::own::{OwnDir, TestDir};
 
 fn managed(tag: &str) -> (ManagedRun, TestDir) {
@@ -184,30 +185,29 @@ fn export_refuses_record_links_and_special_files() {
 }
 
 #[test]
-fn live_snapshot_certifies_what_it_reads_and_excludes_later_rows() {
+fn a_live_export_certifies_what_it_reads_and_excludes_later_rows() {
     use crate::agent::testkit::{close_exchange, trunk};
     let mut agent = trunk(false);
     close_exchange(&mut agent, "first", "reply");
+    let (_app, served) = app_of(&agent);
     let recorder = agent.seam();
-    let reader = recorder.reader();
+    let line = crate::bus::commits(recorder).last().unwrap().number();
     assert!(!recorder.is_synced());
-    let snapshot = reader.snapshot().unwrap();
-    assert!(recorder.is_synced());
     let _later = recorder
         .emit(Display::Answer {
-            text: "not in snapshot\n".into(),
+            text: "not in the export\n".into(),
         })
         .unwrap();
-    let text = String::from_utf8(rendered(&snapshot).unwrap()).unwrap();
-    assert!(text.contains("first") && !text.contains("not in snapshot"));
-    let out = rendered(&reader.snapshot().unwrap()).unwrap();
-    assert!(String::from_utf8(out).unwrap().contains("not in snapshot"));
-
-    let mut record = agent.run_dir().open_update(RECORD).unwrap();
-    record.write_all(b"damage").unwrap();
-    let dest = agent.run_dir().path().join("export.txt");
-    assert!(export_to(&snapshot, &dest).is_err());
-    assert!(!dest.exists(), "the name stays free for the next try");
+    let export = |line, name: &str| {
+        let dest = agent.run_dir().path().join(name);
+        export_to(&*served.0, agent.id(), line, &dest).map(|()| dest)
+    };
+    let text = std::fs::read_to_string(export(line, "first.txt").unwrap()).unwrap();
+    recorder.assert_synced_through(line);
+    assert!(text.contains("first") && !text.contains("not in the export"));
+    let later = crate::bus::commits(recorder).last().unwrap().number();
+    let text = std::fs::read_to_string(export(later, "second.txt").unwrap()).unwrap();
+    assert!(text.contains("not in the export"));
 }
 
 #[test]

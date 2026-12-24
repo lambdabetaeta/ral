@@ -69,24 +69,14 @@ impl PromptState {
         Some(prompt)
     }
 
-    /// Pull every queued prompt back for revision, blank-line separated.  Declines
-    /// while a draft or a history browse is live, so Up never discards typed text.
-    pub(super) fn edit_queued_prompt(&mut self, recall: impl FnOnce() -> Vec<String>) -> bool {
-        if self.is_searching()
+    /// Whether Up may take the queued prompts back for revision: not over a draft
+    /// or a history browse, so it never discards typed text.
+    pub(super) fn takes_recall(&self) -> bool {
+        !(self.is_searching()
             || self.editor.is_searching()
             || !self.editor.is_insert_mode()
             || self.history.is_browsing()
-            || !self.editor.is_empty()
-        {
-            return false;
-        }
-        let prompts = recall();
-        if prompts.is_empty() {
-            return false;
-        }
-        let joined = prompts.join("\n\n");
-        self.set_prompt(&joined);
-        true
+            || !self.editor.is_empty())
     }
 
     pub(super) fn restore_stopped_prompts(&mut self, prompts: Vec<String>) {

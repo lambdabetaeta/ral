@@ -7,36 +7,22 @@ use crate::agent::testkit::{self, scripted};
 use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
 use crate::card::Card;
 use crate::host::Host;
-use crate::port::{Read, Rewrite};
 use crate::provider::roles::Roles;
 use crate::provider::scripted::{Reply, Script};
-use crate::provider::{Account, Bureau, Choice, Pick, Tuning, scripted_service, state};
+use crate::provider::{Account, Bureau, Choice, Pick, Tuning, Via, scripted_service, state};
 use crate::record::recover::{self, Shells};
 use crate::record::{
-    AgentId, Commit, Control, Display, Memory, RECORD, Record, SeedKind, Transient,
+    AgentId, Commit, Control, Display, Forensic, Memory, RECORD, Record, SeedKind, Transient,
 };
+use crate::window::{Read, Rewrite};
 use ral_core::own::OwnDir;
 use ral_core::protocol::RecordedGrants;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::mpsc::RecvTimeoutError;
 
 /// [`Window::wait`], which a broken run would leave waiting.
 fn next(window: &mut Window) -> News {
-    loop {
-        if let Some(news) = window.news.pop_front() {
-            return news;
-        }
-        let Some(heard) = &window.heard else {
-            return window.last_word();
-        };
-        let next = match heard.recv_timeout(WAIT) {
-            Ok(next) => Some(next),
-            Err(RecvTimeoutError::Disconnected) => None,
-            Err(RecvTimeoutError::Timeout) => panic!("the window heard nothing"),
-        };
-        window.take(next);
-    }
+    window.wait_within(WAIT).expect("the window heard nothing")
 }
 
 /// All news through the first at which `done` holds.
@@ -403,4 +389,34 @@ fn the_run_saves_a_landed_switch_and_says_when_it_cannot() {
             let _ = over(&mut window);
         });
     }
+}
+
+#[test]
+fn the_run_saves_nothing_of_a_failed_switch() {
+    let account = Account::built_in("openrouter");
+    let choice = Choice {
+        account,
+        model: "unbuildable".into(),
+        via: Some(Via::parse("novita").unwrap()),
+    };
+    let tuning = Tuning::default();
+    let pick = Pick { choice, tuning };
+    let project = OwnDir::for_test("window-failed-switch").unwrap();
+    let run = OwnDir::for_test("window-failed-model").unwrap();
+    let host = start(&run, Script::new(), Vec::new());
+    hub(&host, Ok(project.clone())).host(host.feed(), |dial| {
+        let mut window = Window::open(dial).unwrap();
+        let main = born(&mut window);
+        window.model(main, &pick);
+        let _ = until(&mut window, |_, news| {
+            matches!(news, News::Declined { why, .. } if why.contains("unbuildable"))
+                || matches!(news, News::Slice(slice) if slice.records().iter().any(|row| {
+                    matches!(row.value(), Record::Forensic(Forensic::Error { text })
+                        if text.contains("could not switch to unbuildable"))
+                }))
+        });
+        assert_eq!(state::load(&project), None);
+        window.quit();
+        let _ = over(&mut window);
+    });
 }

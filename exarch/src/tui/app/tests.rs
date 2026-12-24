@@ -1,64 +1,126 @@
 use super::*;
+use crate::agent::Agent;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{TestAgent, single_input, take_job, take_task, test_agent};
 use crate::bus::Extra;
-use crate::bus::{FleetBus, Next, Signal, Then, Unit};
+use crate::bus::{FleetBus, Next, Then, Unit};
+use crate::host::Host;
+use crate::port::Port;
 use crate::provider::Usage;
-use crate::record::AgentState;
-use crate::record::{Control, Record};
+use crate::record::{AgentState, Transient};
 use crate::record::{Post, Sender};
 use crate::tui::palette::READ_W;
 use crate::tui::row::Row;
-use crate::tui::status::{StateSpan, rule_line};
+use crate::tui::status::rule_line;
+use crate::window::Ends;
+use crate::window::serve::Hub;
+use std::collections::BTreeMap;
 use std::sync::Arc;
+
+pub(in crate::tui) const WAIT: Duration = Duration::from_secs(20);
 
 fn prompt(vi: bool) -> PromptState {
     PromptState::new(vi, crate::tui::prompt::History::default())
 }
 
-/// The root is returned alongside its `App` because the frontend resolves
-/// it through the fleet only: dropping it here would settle the agent mid-test.
-pub(in crate::tui) fn app() -> (App, FleetBus, TestAgent) {
-    app_born(&Born::for_test("main", None))
+/// The hub of a test's run, on a thread of its own: it serves while this is
+/// held, and its thread ends once this and every window are gone.
+pub(in crate::tui) struct Served(pub(in crate::tui) Box<Dial<'static>>);
+
+pub(in crate::tui) fn serve(
+    port: Port,
+    feed: FleetBus,
+    resumed: BTreeMap<AgentId, Resumed>,
+) -> Served {
+    let (ask, asked) = mpsc::channel::<mpsc::Sender<io::Result<Ends>>>();
+    std::thread::spawn(move || {
+        let bureau = Arc::new(Bureau::scripted([]));
+        let card = Card(Vec::new());
+        let project = Err("no project in this fixture".into());
+        let hub = Hub::new(port, bureau, card, resumed, project);
+        hub.host(feed.rx(), |dial| {
+            for answer in asked {
+                let _ = answer.send(dial());
+            }
+        });
+    });
+    Served(Box::new(move || {
+        let (answer, answered) = mpsc::channel();
+        ask.send(answer).map_err(io::Error::other)?;
+        answered.recv().map_err(io::Error::other)?
+    }))
 }
 
-/// [`app`] over a root announced as `born`.
-pub(in crate::tui) fn app_born(born: &Born) -> (App, FleetBus, TestAgent) {
-    let (app, feed, root, _fleet) = app_in_fleet(born);
-    (app, feed, root)
+/// A window on `served`'s run, on its first tab and caught up.
+fn open(served: &Served) -> App {
+    let mut window = Window::open(&*served.0).expect("the hub greets");
+    let first = loop {
+        match window.wait_within(WAIT).expect("a first agent is born") {
+            News::Born(id) => break id,
+            News::Lost(why) => panic!("lost: {why}"),
+            _ => {}
+        }
+    };
+    let (notes, _) = mpsc::channel();
+    let mut app = App::new(window, first, prompt(false), notes);
+    while !app.window.caught_up() {
+        let news = app.window.wait_within(WAIT).expect("the log is told");
+        let _ = app.hear(news).expect("the run is not lost");
+    }
+    app.copy_sink = Some(Box::new(|_| Ok(clipboard::Copied::Whole)));
+    app
 }
 
-/// [`app_born`], with the fleet a test adds helpers to.
-fn app_in_fleet(born: &Born) -> (App, FleetBus, TestAgent, Arc<Fleet>) {
+/// Hear the window until `done` of the app.
+pub(in crate::tui) fn until(app: &mut App, mut done: impl FnMut(&App) -> bool) {
+    loop {
+        while let Some(news) = app.window.poll() {
+            let _ = app.hear(news).expect("the run is not lost");
+        }
+        if done(app) {
+            return;
+        }
+        let news = app.window.wait_within(WAIT).expect("the awaited news");
+        let _ = app.hear(news).expect("the run is not lost");
+    }
+}
+
+/// Wait for a Stop or recall of `agent` to be settled.
+fn settle(app: &mut App, agent: AgentId) {
+    until(app, |app| !app.window.taking_back(agent));
+}
+
+/// The root is returned alongside its `App`: dropping it would settle the agent
+/// mid-test.
+pub(in crate::tui) fn app() -> (App, Served, TestAgent) {
+    let (app, served, root, _fleet) = app_in_fleet();
+    (app, served, root)
+}
+
+/// [`app`], with the fleet a test adds helpers to.  The fleet's own founder has
+/// a tab too, so the root is focused.
+fn app_in_fleet() -> (App, Served, TestAgent, Arc<Fleet>) {
     let fleet = Fleet::for_test();
     let feed = fleet.take_feed().unwrap();
     let root = test_agent(&fleet, "main", None).unwrap();
-    let port = Port::new(fleet.log.clone());
-    let mut app = app_on(root.id(), born, port);
-    app.copy_sink = Some(Box::new(|_| Ok(clipboard::Copied::Whole)));
-    (app, feed, root, fleet)
+    let served = serve(Port::new(fleet.log.clone()), feed, BTreeMap::new());
+    let mut app = open(&served);
+    until(&mut app, |app| app.window.lives(root.id()));
+    app.tabs.set_focus(root.id());
+    (app, served, root, fleet)
 }
 
-fn app_on(id: AgentId, born: &Born, port: Port) -> App {
-    let project = Err("no project in this fixture".into());
-    let (notes, _) = mpsc::channel();
-    App::new(
-        id,
-        born,
-        port,
-        project,
-        prompt(false),
-        Card(Vec::new()),
-        notes,
-    )
+/// An app on the run of one directly driven `agent`.
+pub(in crate::tui) fn app_of(agent: &Agent) -> (App, Served) {
+    let feed = crate::agent::testkit::observe(agent);
+    let served = serve(Port::new(agent.fleet.log.clone()), feed, BTreeMap::new());
+    (open(&served), served)
 }
 
-pub(in crate::tui) fn app_for_host(host: &crate::host::Host) -> App {
-    let first = host.feed().recv_timeout(Duration::from_secs(5)).unwrap();
-    let Signal::Born(id, born) = first else {
-        panic!("the first signal is the root's birth")
-    };
-    app_on(id, &born, host.port())
+pub(in crate::tui) fn app_for_host(host: &mut Host) -> (App, Served) {
+    let resumed = host.resumed().clone();
+    let served = serve(host.port(), host.take_feed(), resumed);
+    (open(&served), served)
 }
 
 fn press(app: &mut App, code: KeyCode) -> Option<Handoff> {
@@ -76,25 +138,11 @@ const STOPS: [KeyEvent; 2] = [
     KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
 ];
 
-/// A watch-only tab beneath `root`.
+/// A watch-only tab beneath `root`, of no agent.
 fn watched(app: &mut App, root: &TestAgent) -> AgentId {
     let child = AgentId::new(root.id().get() + 1);
-    born(app, child, "watch", root.id());
+    app.tabs.born(child, "watch".into(), Some(root.id()), None);
     child
-}
-
-fn job_commit(app: &mut App, id: AgentId, number: u64, fact: crate::record::Control) {
-    let prev = app
-        .tabs
-        .scrollback(id)
-        .expect("the tab is open")
-        .last_agent();
-    app.commit(&Commit::placeholder(
-        id,
-        prev,
-        number,
-        crate::record::NonEmpty::one(Record::Control(fact)),
-    ));
 }
 
 fn job_of(agent: &TestAgent) -> Option<crate::record::JobId> {
@@ -105,22 +153,9 @@ fn job_of(agent: &TestAgent) -> Option<crate::record::JobId> {
 fn open_exchange(app: &mut App, agent: &mut TestAgent) -> crate::bus::Lease {
     agent.steer("busy".into(), None).unwrap();
     let (_, exchange) = take_job(&mut agent.mailbox).unwrap();
-    let job = job_of(agent).unwrap();
-    job_commit(app, agent.id(), job.get(), Control::JobOpened);
+    let id = agent.id();
+    until(app, |app| app.window.seen().job(id).is_some());
     exchange
-}
-
-pub(in crate::tui) fn apply_signal(app: &mut App, signal: Signal) {
-    match signal {
-        Signal::Born(id, born) => app.born(id, &born),
-        Signal::Commit(commits) => {
-            for commit in &commits {
-                app.commit(commit);
-            }
-        }
-        Signal::Transient(id, transient) => app.transient(id, transient),
-        Signal::Log(_) => {}
-    }
 }
 
 /// A scripted bureau and a bare session: the handles a command is serviced against.
@@ -142,137 +177,19 @@ pub(in crate::tui) fn ctx() -> CommandCtx<'static> {
     CommandCtx {
         bureau: &BUREAU,
         info: &INFO,
+        dial: &|| Err(io::Error::other("this fixture dials nothing")),
     }
 }
 
-fn born(app: &mut App, id: AgentId, name: &str, parent: AgentId) {
-    app.born(id, &Born::for_test(name, Some(parent)));
-}
-
 pub(in crate::tui) fn text(app: &mut App, id: AgentId) -> String {
-    let w = app
-        .tabs
-        .scrollback_mut(id)
-        .expect("the tab under test has a scrollback")
-        .render_window(READ_W, 40);
+    let (w, _) = app
+        .view(id, READ_W, 40, None)
+        .expect("the tab under test has a scrollback");
     w.lines
         .iter()
         .map(Row::plain)
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-#[test]
-fn catch_up_does_not_apply_a_future_epoch_ahead_of_the_helpers_close() {
-    for clear in [false, true] {
-        catch_up_before_epoch(clear);
-    }
-}
-
-fn catch_up_before_epoch(clear: bool) {
-    use crate::agent::testkit::trunk;
-    use crate::host::{RebindMode, RebindOutcome};
-    use crate::record::{Blocks, Delta, Display, NonEmpty, Presentation};
-
-    let mut root = trunk(false);
-    let id = root.id();
-    let feed = crate::agent::testkit::observe(&root);
-    let rx = feed.rx();
-    let born = rx
-        .drain_pending()
-        .into_iter()
-        .find_map(|signal| match signal {
-            Signal::Born(agent, born) if agent == id => Some(born),
-            _ => None,
-        })
-        .unwrap();
-    let port = Port::new(root.fleet.log.clone());
-    let mut app = app_on(id, &born, port);
-    let helper = root.fresh_child_named("helper").unwrap();
-    let child = helper.id();
-    let call = helper
-        .seam()
-        .emit(Display::ToolCall {
-            tool: "ral".into(),
-            cmd: "echo work".into(),
-            summary: Some("unfinished helper call".into()),
-        })
-        .unwrap();
-    for signal in rx.drain_pending() {
-        apply_signal(&mut app, signal);
-    }
-    let mut fold = Blocks::<()>::default();
-    let _ = fold.step(&call);
-    app.tabs.set_focus(child);
-    app.transient(child, Transient::Token("unfinished helper text".into()));
-    assert!(text(&mut app, child).contains("unfinished helper text"));
-
-    let say =
-        |text: &str| NonEmpty::one(Presentation::Display(Display::Answer { text: text.into() }));
-    let omitted = root.seam().commit(say("omitted prose\n")).unwrap();
-    let trigger = root.seam().commit(say("trigger prose\n")).unwrap();
-    if clear {
-        root.clear().unwrap();
-    } else {
-        assert!(matches!(
-            root.rebind(
-                ral_core::authority::policy::GrantStack::default(),
-                None,
-                None,
-                RebindMode::SpareBusy
-            ),
-            RebindOutcome::Rebound
-        ));
-    }
-    assert_eq!(trigger.prev(), omitted.number());
-    let decision = rx
-        .drain_pending()
-        .into_iter()
-        .find_map(|signal| match signal {
-            Signal::Commit(commits)
-                if commits.iter().any(|commit| {
-                    commit.records().iter().any(|row| {
-                        matches!(
-                            row.value(),
-                            Record::Control(Control::Cleared | Control::Rebound)
-                        )
-                    })
-                }) =>
-            {
-                Some(commits)
-            }
-            _ => None,
-        })
-        .unwrap();
-    let [root_epoch] = decision.rest.as_slice() else {
-        panic!("the epoch must publish the helper's close and the root's epoch together");
-    };
-    let helper_close = &decision.first;
-    assert_eq!((helper_close.agent(), root_epoch.agent()), (child, id));
-    assert!(root_epoch.number() > trigger.number());
-
-    app.commit(&trigger);
-    assert_eq!(
-        app.tabs.scrollback(id).unwrap().last_agent(),
-        trigger.number()
-    );
-    let before_epoch = text(&mut app, id);
-    assert!(before_epoch.contains("omitted prose") && before_epoch.contains("trigger prose"));
-    assert!(!app.tabs.lingering(child));
-    assert_eq!(app.tabs.focused(), child);
-
-    let close = helper_close
-        .records()
-        .iter()
-        .find(|row| matches!(row.value(), Record::Control(Control::SessionClosed)))
-        .unwrap();
-    assert_eq!(fold.step(close).0, Delta::Patched(0));
-    app.commit(helper_close);
-    assert!(app.tabs.lingering(child));
-    assert!(!text(&mut app, child).contains("unfinished helper text"));
-    assert!(text(&mut app, id).contains("trigger prose"));
-    app.commit(root_epoch);
-    assert_eq!(text(&mut app, id).contains("trigger prose"), !clear);
 }
 
 #[test]
@@ -282,40 +199,59 @@ fn a_writer_failure_cuts_even_independent_roots_and_freezes_the_view() {
     }
 }
 
+/// Hear the run out: how often each agent's fault was told, each before its
+/// death, and those that died.
+fn faults_until(
+    app: &mut App,
+    cause: &str,
+    mut done: impl FnMut(&[AgentId]) -> bool,
+) -> (Vec<AgentId>, Vec<AgentId>) {
+    let (mut faults, mut died) = (Vec::new(), Vec::new());
+    while !done(&died) {
+        let news = app.window.wait_within(WAIT).expect("the owners end");
+        match &news {
+            News::Fault(agent, text) => {
+                assert!(text.contains(cause), "{text}");
+                faults.push(*agent);
+            }
+            News::Gone(agent) => {
+                assert!(faults.contains(agent), "the fault precedes the death");
+                died.push(*agent);
+            }
+            _ => {}
+        }
+        let _ = app.hear(news).expect("the run is not lost");
+    }
+    (faults, died)
+}
+
 fn recording_failure_with_independent_root(poison: bool) {
     use crate::agent::testkit::{host, trunk};
     use crate::record::{Display, Memory};
-    use std::collections::BTreeSet;
 
     let root = trunk(false);
     let id = root.id();
     let recorder = root.seam().clone();
-    let host = host(root);
-    let mut app = app_for_host(&host);
-    let rx = host.feed();
+    let mut host = host(root);
+    let (mut app, _served) = app_for_host(&mut host);
     host.port()
         .command(
             id,
-            Command::Read(Read::Hatch {
+            crate::port::Command::Read(Read::Hatch {
                 memory: Memory::Amnemon,
                 name: Some("independent".into()),
             }),
         )
         .unwrap();
-    let other = loop {
-        let signal = rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the hatch publishes a birth");
-        let newborn = match &signal {
-            Signal::Born(id, born) if born.name == "independent" => Some(*id),
-            _ => None,
-        };
-        apply_signal(&mut app, signal);
-        if let Some(newborn) = newborn {
-            break newborn;
-        }
-    };
-    assert!(host.port().is_live(other));
+    until(&mut app, |app| {
+        app.tabs
+            .by_name("independent", |id| app.window.lives(id))
+            .is_some()
+    });
+    let other = app
+        .tabs
+        .by_name("independent", |id| app.window.lives(id))
+        .unwrap();
     if poison {
         recorder.poison_append();
         assert!(recorder.check_available().is_err());
@@ -330,38 +266,21 @@ fn recording_failure_with_independent_root(poison: bool) {
         );
     }
     let cause = recorder.check_available().unwrap_err().to_string();
-    let mut faults = BTreeSet::new();
-    let mut died = BTreeSet::new();
-    while died.len() < 2 {
-        let signal = rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("both owners end");
-        match &signal {
-            Signal::Transient(agent, Transient::Fault { text }) => {
-                assert_eq!(text, &cause);
-                assert!(faults.insert(*agent), "a single fault per owner");
-            }
-            Signal::Transient(agent, Transient::Died { failures, .. }) => {
-                assert!(
-                    failures.contains(&cause),
-                    "Died carries the recording failure"
-                );
-                assert!(faults.contains(agent), "the fault precedes Died");
-                assert!(died.insert(*agent));
-            }
-            Signal::Commit(_) | Signal::Born(..) | Signal::Log(_) => {
-                panic!("the failed writer published another durable event");
-            }
-            Signal::Transient(..) => {}
-        }
-        apply_signal(&mut app, signal);
-    }
-    assert_eq!(died, BTreeSet::from([id, other]));
-    assert!(app.tabs.settled());
+    let (mut faults, died) = faults_until(&mut app, &cause, |died| died.len() == 2);
+    faults.sort_unstable();
+    assert_eq!(faults, [id, other], "a single fault per root");
+    assert!(died.contains(&id) && died.contains(&other));
     for id in [id, other] {
-        assert!(matches!(app.tabs.state(id).unwrap(), StateSpan::Ended));
+        assert!(matches!(app.state(id).unwrap(), StateSpan::Ended));
         assert!(app.tabs.lingering(id));
-        assert!(!host.port().is_live(id));
+        assert!(!app.window.lives(id));
+        assert!(host.port().row(id).is_none());
+    }
+    loop {
+        let news = app.window.wait_within(WAIT).expect("the run is over");
+        if app.hear(news).unwrap().is_break() {
+            break;
+        }
     }
     let failures = host.end();
     assert!(!failures.is_empty() && failures.iter().all(|failure| failure == &cause));
@@ -390,8 +309,8 @@ fn resting_helper_outlives_its_writer(poison: bool) {
     let reply = Script::new().then(Reply::tool_calls(vec![reply]));
     set_provider(&mut child, scripted("test-model", reply));
     testkit::launch_child(&mut parent, child, None);
-    let host = testkit::host(parent);
-    let mut app = app_for_host(&host);
+    let mut host = testkit::host(parent);
+    let (mut app, _served) = app_for_host(&mut host);
     let rested = || {
         let inspected = handle.inspect(|view| {
             let (line, status) = view.status_at()?;
@@ -405,6 +324,7 @@ fn resting_helper_outlives_its_writer(poison: bool) {
         .run()
         .certify(payment.expect("the helper replies and rests"))
         .unwrap();
+    until(&mut app, |app| app.tabs.in_bar(id));
     if poison {
         recorder.poison_append();
     } else {
@@ -416,33 +336,8 @@ fn resting_helper_outlives_its_writer(poison: bool) {
     }
     let cause = recorder.check_available().unwrap_err().to_string();
 
-    let rx = host.feed();
-    let mut faults = 0;
-    loop {
-        let signal = rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the helper ends");
-        let died =
-            matches!(&signal, Signal::Transient(agent, Transient::Died { .. }) if *agent == id);
-        if let Signal::Transient(agent, Transient::Fault { text }) = &signal
-            && *agent == id
-        {
-            faults += 1;
-            assert!(text.contains(&cause), "{text}");
-        }
-        let newborn = match &signal {
-            Signal::Born(agent, _) => Some(*agent),
-            _ => None,
-        };
-        apply_signal(&mut app, signal);
-        if let Some(newborn) = newborn {
-            app.tabs.set_focus(newborn);
-        }
-        if died {
-            break;
-        }
-    }
-    assert_eq!(faults, 1);
+    let (faults, _) = faults_until(&mut app, &cause, |died| died.contains(&id));
+    assert_eq!(faults.iter().filter(|&&agent| agent == id).count(), 1);
     assert!(!handle.is_live());
     assert!(app.tabs.lingering(id));
     assert!(host.end().contains(&cause));
@@ -455,9 +350,9 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
 
     for helper_focused in [false, true] {
         for key in STOPS {
-            let (mut app, _feed, mut root, fleet) = app_in_fleet(&Born::for_test("main", None));
+            let (mut app, _served, mut root, fleet) = app_in_fleet();
             let mut child = test_agent(&fleet, "child", Some(&root.mailbox)).unwrap();
-            born(&mut app, child.id(), "child", root.id());
+            until(&mut app, |app| app.tabs.in_bar(child.id()));
             // A root settles only once no helper owes it.
             take_task(&mut child.mailbox);
             let paid = crate::record::Status::Replied(ral_core::data::FOValue::Unit);
@@ -473,14 +368,19 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             ];
             sides.rotate_left(usize::from(helper_focused));
             let [(focused, mailbox, exchange), (_, _, untouched)] = sides;
-            app.tabs.set_focus(focused.id());
-            let job = app.tabs.focused_job().expect("JobOpened addresses Stop");
+            let id = focused.id();
+            app.tabs.set_focus(id);
+            let job = app.window.seen().job(id).expect("JobOpened addresses Stop");
             focused.steer("one".into(), None).unwrap();
-            focused.command(Command::Read(Read::Resources)).unwrap();
+            focused
+                .command(crate::port::Command::Read(Read::Resources))
+                .unwrap();
             focused.steer("two\n界\n".into(), None).unwrap();
+            until(&mut app, |app| app.window.seen().recallable(id).len() == 2);
             app.prompt_state.set_prompt("unfinished draft");
 
             app.key(key, &ctx());
+            settle(&mut app, id);
 
             assert_eq!(exchange.cause(), Some(CancelCause::Interrupted));
             assert!(!untouched.is_cancelled());
@@ -498,27 +398,29 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                 .unwrap_or_else(|| {
                     panic!("queued prompts and draft are all recalled: {recalled:?}")
                 });
-            assert_eq!(app.tabs.focused_job(), Some(job), "Stop is not settlement");
+            assert_eq!(
+                app.window.seen().job(id),
+                Some(job),
+                "Stop is not settlement"
+            );
             let Next::Hand(mut hand) = mailbox.next() else {
                 panic!("the unrecalled command is lent");
             };
             assert!(matches!(
                 hand.take(Then::Nothing, vec![], None).unwrap(),
-                Some((_, Unit::Command(_, Command::Read(Read::Resources))))
+                Some((
+                    _,
+                    Unit::Command(_, crate::port::Command::Read(Read::Resources))
+                ))
             ));
             drop(hand);
             assert!(matches!(
                 mailbox.next(),
                 Next::Settled { stopped: true, .. }
             ));
-            job_commit(
-                &mut app,
-                focused.id(),
-                job.get() + 1,
-                Control::JobSettled { job, stopped: true },
-            );
-            assert_eq!(app.tabs.focused_job(), None);
+            until(&mut app, |app| app.window.seen().job(id).is_none());
             app.key(key, &ctx());
+            assert!(!app.window.taking_back(id), "no job, so no Stop");
             assert_eq!(app.prompt_state.prompt_text(), recalled);
 
             focused.steer("next".into(), None).unwrap();
@@ -545,14 +447,15 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
     use crate::record::Status as ReplyStatus;
     use ral_core::process::CancelCause;
 
-    let (mut app, _rx, mut root, fleet) = app_in_fleet(&Born::for_test("main", None));
+    let (mut app, _served, mut root, fleet) = app_in_fleet();
     let mut helper = test_agent(&fleet, "helper", Some(&root.mailbox)).unwrap();
     crate::agent::testkit::take_task(&mut helper.mailbox);
-    born(&mut app, helper.id(), "helper", root.id());
+    until(&mut app, |app| app.tabs.in_bar(helper.id()));
     let root_exchange = open_exchange(&mut app, &mut root);
     let job = job_of(&root).unwrap();
 
     press(&mut app, KeyCode::Esc);
+    settle(&mut app, root.id());
 
     assert_eq!(root_exchange.cause(), Some(CancelCause::Interrupted));
     assert!(helper.is_live(), "Stop preserves helpers");
@@ -581,44 +484,40 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
         root.mailbox.next(),
         Next::Settled { stopped: true, .. }
     ));
-    job_commit(
-        &mut app,
-        root.id(),
-        job.get() + 1,
-        Control::JobSettled { job, stopped: true },
-    );
-    assert_eq!(app.tabs.focused_job(), None);
+    until(&mut app, |app| app.window.seen().job(root.id()).is_none());
 }
 
 #[test]
 fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
-    let (mut app, _, mut root) = app();
+    let (mut app, _served, mut root) = app();
+    let id = root.id();
     root.steer("waiting at rest".into(), None).unwrap();
+    until(&mut app, |app| !app.window.seen().recallable(id).is_empty());
     app.prompt_state.set_prompt("draft");
     press(&mut app, KeyCode::Esc);
-    assert_eq!(root.queued(), ["waiting at rest"]);
+    assert!(
+        !app.window.taking_back(id),
+        "at rest there is no job to stop"
+    );
     let (_, exchange) = take_job(&mut root.mailbox).unwrap();
-    let job = job_of(&root).unwrap();
     press(&mut app, KeyCode::Esc);
     assert!(
-        !exchange.is_cancelled(),
-        "the UI has not observed JobOpened"
+        !app.window.taking_back(id) && !exchange.is_cancelled(),
+        "the window has not seen JobOpened"
     );
-    job_commit(&mut app, root.id(), job.get(), Control::JobOpened);
+    until(&mut app, |app| app.window.seen().job(id).is_some());
     press(&mut app, KeyCode::Esc);
+    settle(&mut app, id);
     assert!(exchange.is_cancelled());
     assert!(matches!(
         root.mailbox.next(),
         Next::Settled { stopped: true, .. }
     ));
-    job_commit(
-        &mut app,
-        root.id(),
-        job.get() + 1,
-        Control::JobSettled { job, stopped: true },
-    );
+    until(&mut app, |app| app.window.seen().job(id).is_none());
     root.steer("future prompt".into(), None).unwrap();
+    until(&mut app, |app| !app.window.seen().recallable(id).is_empty());
     press(&mut app, KeyCode::Esc);
+    assert!(!app.window.taking_back(id));
     assert_eq!(root.queued(), ["future prompt"]);
     assert_eq!(app.prompt_state.prompt_text(), "draft");
 }
@@ -627,19 +526,16 @@ fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
 fn popup_and_overlay_own_escape_before_stop() {
     use crate::record::{Commit, NonEmpty, Record, Transcript, Voice};
 
-    let mut root = crate::agent::Agent::for_test("system").unwrap();
-    let born = crate::tui::test_born(root.seam(), "main", None, None);
-    let port = Port::new(root.fleet.log.clone());
-    let mut app = app_on(root.id(), &born, port);
-    let feed = crate::agent::testkit::observe(&root);
-    let rx = feed.rx();
+    let mut root = Agent::for_test("system").unwrap();
+    let (mut app, _served) = app_of(&root);
+    let id = root.id();
     root.address().steer("busy".into(), None).unwrap();
     let (_, exchange) = take_job(&mut root.mailbox).unwrap();
     let handle = root.address();
     handle.steer("queued".into(), None).unwrap();
-    for signal in rx.drain_pending() {
-        apply_signal(&mut app, signal);
-    }
+    until(&mut app, |app| {
+        app.window.seen().recallable(id) == ["queued"]
+    });
     app.prompt_state.set_prompt("/th");
     press(&mut app, KeyCode::Esc);
     assert!(app.prompt_state.menu().is_none());
@@ -649,9 +545,9 @@ fn popup_and_overlay_own_escape_before_stop() {
 
     let prev = app
         .tabs
-        .scrollback(root.id())
+        .scrollback(id)
         .expect("the tab is open")
-        .last_agent();
+        .last_line();
     app.commit(&Commit::placeholder(
         root.id(),
         prev,
@@ -679,7 +575,7 @@ fn unbracketed_burst_controls_reach_the_draft_without_accepting_completion() {
     use crate::tui::paste_burst::{Input, PasteBurst};
     use std::time::Instant;
 
-    let (mut app, _, _root) = app();
+    let (mut app, _served, _root) = app();
     app.prompt_state.set_prompt("/t");
     assert!(app.prompt_state.menu().is_some());
     let now = Instant::now();
@@ -699,7 +595,7 @@ fn unbracketed_burst_controls_reach_the_draft_without_accepting_completion() {
 
 #[test]
 fn watch_only_tabs_cannot_paste_or_accept_a_popup() {
-    let (mut app, _, root) = app();
+    let (mut app, _served, root) = app();
     app.prompt_state.set_prompt("/th");
     let child = watched(&mut app, &root);
     app.tabs.set_focus(child);
@@ -716,7 +612,7 @@ fn modified_enter_neither_submits_nor_accepts_completion() {
         KeyModifiers::ALT,
         KeyModifiers::CONTROL,
     ] {
-        let (mut app, _, _root) = app();
+        let (mut app, _served, _root) = app();
         app.prompt_state.set_prompt("/th");
         let enter = KeyEvent::new(KeyCode::Enter, modifiers);
         app.key(enter, &ctx());
@@ -728,7 +624,7 @@ fn modified_enter_neither_submits_nor_accepts_completion() {
 
 #[test]
 fn only_the_whole_chord_reaches_the_external_editor() {
-    let (mut app, _, mut root) = app();
+    let (mut app, _served, mut root) = app();
     let exchange = open_exchange(&mut app, &mut root);
     app.prompt_state.set_prompt("draft");
     assert_eq!(ctrl(&mut app, 'g'), Some(Handoff::Compose));
@@ -747,25 +643,14 @@ fn only_the_whole_chord_reaches_the_external_editor() {
     }
 }
 
-/// Put a recorded answer on the focused tab, and collect what gets copied.
+/// Put a recorded answer on the root's tab, and collect what gets copied.
 fn answered(app: &mut App, root: &TestAgent) -> (u64, Arc<std::sync::Mutex<Vec<String>>>) {
     use crate::record::Display;
     let answer = Display::Answer {
         text: "recorded\n".into(),
     };
-    let line = root
-        .seam()
-        .emit(answer.clone())
-        .unwrap()
-        .locus()
-        .seq()
-        .commit();
-    app.commit(&Commit::placeholder(
-        app.tabs.focused(),
-        0,
-        line,
-        crate::record::NonEmpty::one(Record::Display(answer)),
-    ));
+    let line = root.seam().emit(answer).unwrap().locus().seq().commit();
+    until(app, |app| app.latest_reply() == "recorded");
     let copied = Arc::new(std::sync::Mutex::new(Vec::new()));
     let output = copied.clone();
     app.copy_sink = Some(Box::new(move |text| {
@@ -776,26 +661,118 @@ fn answered(app: &mut App, root: &TestAgent) -> (u64, Arc<std::sync::Mutex<Vec<S
 }
 
 #[test]
-fn the_clipboard_takes_only_what_the_record_certifies() {
-    let (mut app, _, root) = app();
+fn a_copy_of_a_line_not_yet_certified_is_done_when_it_is() {
+    let (mut app, _served, root) = app();
     let (line, copied) = answered(&mut app, &root);
-    app.apply(Effect::Copy("recorded".into()));
+    let (release, held) = mpsc::channel::<()>();
+    root.seam().before_sync(move || {
+        held.recv_timeout(WAIT).map_err(io::Error::other)?;
+        Ok(())
+    });
+    app.prompt_state.set_prompt("/copy");
+    press(&mut app, KeyCode::Enter);
+    assert!(copied.lock().unwrap().is_empty(), "nothing provisional");
+    release.send(()).unwrap();
+    until(&mut app, |_| !copied.lock().unwrap().is_empty());
+    assert_eq!(*copied.lock().unwrap(), ["recorded"]);
     root.seam().assert_synced_through(line);
-    let id = app.tabs.focused();
-    app.with_scrollback(id, |sb| sb.push_token("unrecorded"));
+
+    root.seam().transient(Transient::Token("unrecorded".into()));
+    until(&mut app, |app| app.copy_line().is_err());
     app.apply(Effect::Copy("unrecorded".into()));
     assert_eq!(*copied.lock().unwrap(), ["recorded"]);
-    let refusal = app.copy_ready().unwrap_err();
+    let refusal = app.copy_line().unwrap_err();
     assert!(refusal.contains("still streaming"), "{refusal}");
+}
 
-    let (mut app, _, root) = crate::tui::app::tests::app();
-    root.seam()
-        .before_sync(|| Err(std::io::Error::other("injected sync failure")));
-    let (_, copied) = answered(&mut app, &root);
-    app.apply(Effect::Copy("recorded".into()));
-    assert!(copied.lock().unwrap().is_empty());
-    let refusal = app.copy_ready().unwrap_err();
-    assert!(refusal.contains("could not be certified"), "{refusal}");
+#[test]
+fn a_held_copy_is_given_up_with_a_word_when_the_agent_faults_or_the_run_ends() {
+    for over in [false, true] {
+        let (mut app, _served, root) = app();
+        let (release, held) = mpsc::channel::<()>();
+        root.seam().before_sync(move || {
+            held.recv_timeout(WAIT).map_err(io::Error::other)?;
+            Ok(())
+        });
+        let (_, copied) = answered(&mut app, &root);
+        app.apply(Effect::Copy("recorded".into()));
+        let news = if over {
+            News::Over
+        } else {
+            News::Fault(root.id(), "disk full".into())
+        };
+        let _ = app.hear(news).unwrap();
+        assert!(text(&mut app, root.id()).contains("nothing was copied"));
+        release.send(()).unwrap();
+        until(&mut app, |app| {
+            app.window.certified(app.copy_line().unwrap())
+        });
+        assert!(copied.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_prompt_not_yet_taken_comes_back_to_the_draft_ahead_of_what_was_typed_since() {
+    let (mut app, _served, mut root) = app();
+    let id = root.id();
+    let exchange = open_exchange(&mut app, &mut root);
+    app.prompt_state.set_prompt("queued");
+    press(&mut app, KeyCode::Enter);
+    until(&mut app, |app| {
+        app.window.seen().recallable(id) == ["queued"]
+    });
+    press(&mut app, KeyCode::Esc);
+    app.prompt_state.set_prompt("typed since");
+    settle(&mut app, id);
+    assert!(exchange.is_cancelled());
+    assert_eq!(app.prompt_state.prompt_text(), "queued\n\ntyped since");
+    assert_eq!(root.queued(), [""; 0]);
+}
+
+#[test]
+fn a_post_whose_session_is_closed_under_it_comes_back_with_a_note() {
+    let (mut app, _served, mut root) = app();
+    let id = root.id();
+    let _exchange = open_exchange(&mut app, &mut root);
+    app.prompt_state.set_prompt("too late");
+    press(&mut app, KeyCode::Enter);
+    until(&mut app, |app| {
+        app.window.seen().recallable(id) == ["too late"]
+    });
+    root.mailbox
+        .close(crate::record::Cause::Ended, None)
+        .unwrap();
+    until(&mut app, |app| app.prompt_state.prompt_text() == "too late");
+    let focused = app.tabs.focused();
+    let shown = text(&mut app, focused);
+    assert!(shown.contains("main was closed or cleared"), "{shown}");
+}
+
+#[test]
+fn a_stop_reason_is_drawn_from_the_log_and_none_for_a_reply() {
+    use crate::record::{Commit, NonEmpty, Record, Transcript};
+    let (mut app, _served, root) = app();
+    let stopped = |app: &mut App, reason: &str| {
+        let prev = app.tabs.scrollback(root.id()).unwrap().last_line();
+        let number = prev + 1;
+        let row = Record::Transcript(Transcript::AssistantMessage {
+            turn: number,
+            message: genai::chat::ChatMessage::assistant("text"),
+            stop_reason: Some(reason.into()),
+            thinker: None,
+        });
+        app.commit(&Commit::placeholder(
+            root.id(),
+            prev,
+            number,
+            NonEmpty::one(row),
+        ));
+        text(app, root.id())
+    };
+    for routine in ["replied", "end_turn"] {
+        assert!(!stopped(&mut app, routine).contains(routine));
+    }
+    assert!(stopped(&mut app, "content_filter").contains("content_filter"));
 }
 
 /// Drives the mouse through `(kind, column, row)`.
@@ -863,7 +840,7 @@ fn every_copy_alias_keeps_a_failed_selection_and_never_interrupts() {
         chord(KeyCode::Insert, KeyModifiers::CONTROL),
         None,
     ] {
-        let (mut app, _, mut root) = app();
+        let (mut app, _served, mut root) = app();
         let exchange = open_exchange(&mut app, &mut root);
         let selected = select_prompt(&mut app);
         failing_once(&mut app, selected.clone());
@@ -883,7 +860,7 @@ fn every_copy_alias_keeps_a_failed_selection_and_never_interrupts() {
 
 #[test]
 fn a_copy_needs_the_prompts_focus_and_a_click_on_its_selection() {
-    let (mut app, _, mut root) = app();
+    let (mut app, _served, mut root) = app();
     let exchange = open_exchange(&mut app, &mut root);
     let selected = select_prompt(&mut app);
     app.copy_sink = Some(Box::new(|_| panic!("copy is gated")));
@@ -900,12 +877,13 @@ fn a_copy_needs_the_prompts_focus_and_a_click_on_its_selection() {
     ctrl(&mut app, 'c');
     assert!(app.matrix_navigating());
     assert_eq!(app.prompt_state.selection_text(), Some(selected));
+    settle(&mut app, root.id());
     assert!(exchange.is_cancelled(), "under the matrix it interrupts");
 }
 
 #[test]
 fn right_click_does_not_steal_an_owned_drag() {
-    let (mut app, _, _root) = app();
+    let (mut app, _served, _root) = app();
     select_prompt(&mut app);
     mouse(&mut app, [(DOWN, 2, 10), (DRAG, 8, 10)]);
     let selected = app.prompt_state.selection_text();
@@ -923,7 +901,7 @@ fn history_search_owns_enter_and_the_stop_keys() {
     let enter = (KeyEvent::from(KeyCode::Enter), "historical prompt");
     let stops = STOPS.map(|key| (key, "unfinished draft"));
     for (finish, left) in std::iter::once(enter).chain(stops) {
-        let (mut app, _, mut root) = app();
+        let (mut app, _served, mut root) = app();
         let exchange = open_exchange(&mut app, &mut root);
         app.prompt_state.set_prompt("historical prompt");
         assert!(app.prompt_state.submit().is_some());
@@ -941,7 +919,7 @@ fn history_search_owns_enter_and_the_stop_keys() {
 #[test]
 fn the_matrix_moves_its_cursor_and_attaches_only_on_enter() {
     for finish in [KeyCode::Enter, KeyCode::Esc] {
-        let (mut app, _, mut root) = app();
+        let (mut app, _served, mut root) = app();
         let exchange = open_exchange(&mut app, &mut root);
         root.steer("queued".into(), None).unwrap();
         app.prompt_state.set_prompt("draft");
@@ -949,10 +927,10 @@ fn the_matrix_moves_its_cursor_and_attaches_only_on_enter() {
 
         press(&mut app, KeyCode::Tab);
         assert!(app.matrix_navigating());
-        assert_eq!(app.matrix_cursor(&app.tabs.rows()), Some(root.id()));
+        assert_eq!(app.matrix_cursor(&app.rows()), Some(root.id()));
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Char('x'));
-        assert_eq!(app.matrix_cursor(&app.tabs.rows()), Some(child));
+        assert_eq!(app.matrix_cursor(&app.rows()), Some(child));
         assert_eq!(app.tabs.focused(), root.id());
 
         press(&mut app, finish);
@@ -973,9 +951,9 @@ fn the_matrix_moves_its_cursor_and_attaches_only_on_enter() {
 /// worker its cancel outran paints nothing.
 #[test]
 fn a_dying_tab_admits_no_straggler() {
-    use crate::record::{Cause, Commit, Display, NonEmpty};
+    use crate::record::{Commit, Display, NonEmpty};
 
-    let (mut app, _feed, root) = app();
+    let (mut app, _served, root) = app();
     let helper = watched(&mut app, &root);
     let answer = |prev, text: &str| {
         let answer = Display::Answer { text: text.into() };
@@ -983,28 +961,20 @@ fn a_dying_tab_admits_no_straggler() {
         Commit::placeholder(helper, prev, prev + 1, rows)
     };
     app.commit(&answer(0, "alive"));
-    app.transient(helper, Transient::Token("unfinished".into()));
-    let died = Transient::Died {
-        reason: Cause::Ended,
-        failures: vec![],
-    };
-    app.transient(helper, died);
+    let _ = app.hear(News::Gone(helper)).unwrap();
     let frozen = text(&mut app, helper);
-    assert!(!frozen.contains("unfinished"));
     app.commit(&answer(1, "straggler"));
-    app.transient(helper, Transient::State(AgentState::Ready));
-    app.transient(helper, Transient::Token("revived".into()));
     assert_eq!(text(&mut app, helper), frozen);
-    let state = app.tabs.state(helper).unwrap();
+    let state = app.state(helper).unwrap();
     assert!(matches!(state, StateSpan::Ended));
 }
 
 /// A call that waits for a silent shell is timed from the silence, though that began earlier.
 #[test]
 fn a_silent_shell_is_named_while_a_call_waits_for_it() {
-    let (mut app, _feed, root) = app();
+    let (mut app, _served, root) = app();
     let label = |app: &App| {
-        let state = app.tabs.state(root.id()).unwrap();
+        let state = app.state(root.id()).unwrap();
         let line = rule_line(200, state, None, &Usage::default(), 0, None, "m");
         ["evaluating", "shell silent", "ready"]
             .into_iter()
@@ -1015,31 +985,21 @@ fn a_silent_shell_is_named_while_a_call_waits_for_it() {
         (Transient::State(AgentState::Evaluating), "shell silent"),
         (Transient::ShellSilent(false), "evaluating"),
     ] {
-        app.transient(root.id(), transient);
+        let silent = matches!(transient, Transient::ShellSilent(true));
+        let state = match &transient {
+            Transient::State(state) => Some(*state),
+            _ => None,
+        };
+        root.seam().transient(transient);
+        let id = root.id();
+        until(&mut app, |app| {
+            app.window.present(id).is_some_and(|now| {
+                state.is_none_or(|state| now.vitals.state == state)
+                    && now.vitals.silent.is_some() == (silent || state.is_some())
+            })
+        });
         assert_eq!(label(&app), Some(shown));
     }
-}
-
-/// A `/clear` starts the mirror over, and the agent's state with it.
-#[test]
-fn a_clear_wipes_the_state() {
-    use crate::record::{NonEmpty, Transcript};
-
-    let (mut app, _feed, root) = app();
-    let standing = |app: &App| {
-        let StateSpan::Active { state, .. } = app.tabs.state(root.id()).unwrap() else {
-            panic!("the root is live")
-        };
-        state
-    };
-    app.transient(root.id(), Transient::State(AgentState::Evaluating));
-    assert_eq!(standing(&app), AgentState::Evaluating);
-    let rows = NonEmpty {
-        first: Record::Control(Control::Cleared),
-        rest: vec![Transcript::Cleared.into()],
-    };
-    app.commit(&Commit::placeholder(root.id(), 0, 1, rows));
-    assert_eq!(standing(&app), AgentState::Ready);
 }
 
 /// Enter in `/rewind` rewinds the tab the overlay was opened on, whichever
@@ -1048,12 +1008,13 @@ fn a_clear_wipes_the_state() {
 fn rewind_acts_on_the_tab_it_was_opened_on() {
     use crate::record::{Commit, NonEmpty, Record, Transcript, Voice};
 
-    let (mut app, _, mut root) = app();
+    let (mut app, _served, mut root) = app();
     let child = watched(&mut app, &root);
+    let prev = app.tabs.scrollback(root.id()).unwrap().last_line();
     app.commit(&Commit::placeholder(
         root.id(),
-        0,
-        1,
+        prev,
+        prev + 1,
         NonEmpty::one(Record::Transcript(Transcript::UserPrompt {
             turn: 1,
             text: "hello".into(),
@@ -1067,12 +1028,17 @@ fn rewind_acts_on_the_tab_it_was_opened_on() {
     app.overlay_input(&Input::Key(KeyCode::Enter), &ctx());
 
     assert!(app.overlay.is_none(), "Enter closes the overlay");
+    let id = root.id();
+    until(&mut app, |app| !app.window.seen().queued(id).is_empty());
     let Next::Hand(mut hand) = root.mailbox.next() else {
         panic!("the rewind went to the tab it was opened on");
     };
     assert!(matches!(
         hand.take(Then::Nothing, vec![], None).unwrap(),
-        Some((_, Unit::Command(_, Command::Rewrite(Rewrite::Rewind(1)))))
+        Some((
+            _,
+            Unit::Command(_, crate::port::Command::Rewrite(Rewrite::Rewind(1)))
+        ))
     ));
 }
 
@@ -1109,7 +1075,7 @@ fn a_frame_of_another_tab_clears_the_selection() {
 
 #[test]
 fn a_drag_belongs_to_the_pane_it_began_in() {
-    let (mut app, _, _root) = app();
+    let (mut app, _served, _root) = app();
     app.prompt_state.set_prompt("untouched draft");
     mouse_frame(&mut app);
     mouse(&mut app, [(DOWN, 2, 1), (DRAG, 8, 10)]);
@@ -1120,7 +1086,7 @@ fn a_drag_belongs_to_the_pane_it_began_in() {
     assert!(app.prompt_state.selection_text().is_none());
     assert_eq!(app.prompt_state.prompt_text(), "untouched draft");
 
-    let (mut app, _, _root) = crate::tui::app::tests::app();
+    let (mut app, _served, _root) = crate::tui::app::tests::app();
     app.prompt_state.set_prompt("select this draft");
     mouse_frame(&mut app);
     mouse(&mut app, [(DOWN, 2, 10), (DRAG, 8, 1)]);
@@ -1134,7 +1100,7 @@ fn a_drag_belongs_to_the_pane_it_began_in() {
 /// Shift itself is released first.
 #[test]
 fn only_a_shifted_left_press_latches_terminal_ownership() {
-    let (mut app, _, _root) = app();
+    let (mut app, _served, _root) = app();
     app.prompt_state.set_prompt("untouched draft");
     mouse_frame(&mut app);
     let mut shifted = |kind| {
@@ -1174,7 +1140,7 @@ fn a_change_of_focus_or_draft_ends_a_prompt_drag() {
         },
     ];
     for change in changes {
-        let (mut app, _, root) = app();
+        let (mut app, _served, root) = app();
         let child = watched(&mut app, &root);
         app.prompt_state.set_prompt("select this draft");
         mouse_frame(&mut app);
@@ -1194,7 +1160,7 @@ fn a_change_of_focus_or_draft_ends_a_prompt_drag() {
 #[test]
 fn editor_search_owns_enter_escape_and_external_editor_shortcuts() {
     for finish in [KeyCode::Enter, KeyCode::Esc] {
-        let (mut app, _, mut root) = app();
+        let (mut app, _served, mut root) = app();
         let exchange = open_exchange(&mut app, &mut root);
         app.prompt_state = prompt(true);
         app.prompt_state.set_prompt("searchable draft");
@@ -1214,11 +1180,12 @@ fn editor_search_owns_enter_escape_and_external_editor_shortcuts() {
 
 #[test]
 fn a_stop_that_recalls_nothing_still_consumes_vi_escape() {
-    let (mut app, _, mut root) = app();
+    let (mut app, _served, mut root) = app();
     app.prompt_state = prompt(true);
     app.prompt_state.set_prompt("abc");
     let exchange = open_exchange(&mut app, &mut root);
     press(&mut app, KeyCode::Esc);
+    settle(&mut app, root.id());
     assert!(exchange.is_cancelled());
     press(&mut app, KeyCode::Char('x'));
     assert_eq!(app.prompt_state.prompt_text(), "abcx");

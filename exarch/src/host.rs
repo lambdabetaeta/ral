@@ -75,7 +75,6 @@ impl Host {
     }
 
     /// What each agent that a resume reopened picked up; empty for a new run.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the TUI is to serve them"))]
     pub(crate) fn resumed(&self) -> &BTreeMap<AgentId, Resumed> {
         &self.resumed
     }
@@ -139,6 +138,12 @@ impl Host {
     #[cfg(test)]
     pub(crate) fn fleet(&self) -> &Arc<Fleet> {
         &self.fleet
+    }
+
+    /// The feed itself, for a test whose hub follows it on a thread of its own.
+    #[cfg(test)]
+    pub(crate) fn take_feed(&mut self) -> FleetBus {
+        std::mem::replace(&mut self.bus, FleetBus::session().1)
     }
 
     fn finish(&mut self) -> Vec<String> {
@@ -288,7 +293,7 @@ impl Launch {
             .restore_timers()
             .map_err(|error| failed(&mut assembled, error))?;
         check_stop(Some(&fleet.log)).map_err(|error| failed(&mut assembled, error))?;
-        // Born carries the cursor covering startup, so nothing before it need stay queued.
+        // A frontend reads the log from its file, so nothing before the births need stay queued.
         drop(bus.rx().drain_pending());
         assembled
             .activate()

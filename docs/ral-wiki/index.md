@@ -78,6 +78,7 @@ Six layers, each with a different relationship to staleness:
 
 - [[design/exarch-architecture|exarch-architecture]] — exarch is a provider loop whose only tool evaluates ral in one persistent session under host-installed grant layers, so the language supplies abstraction, confinement and audit.
 - [[design/agents|agents]] — An agent owns a conversation and a shell on one joined thread; agents in a run share a record, not an execution.
+- [[design/window|window]] — A window is a fold of the run's log and a sender of acts, and an act is a line of that log.
 - [[design/agents-md-injection|agents-md-injection]] — `AGENTS.md` files add prompt text, never authority, so an untrusted repository can steer the agent's instructions but not widen its grant.
 - [[design/exarch-config-dir|exarch-config-dir]] — Trusted, user-authored configuration (`config.ral`, `AGENTS.md`, skills) lives in the XDG config home, which no restrictive profile makes writable; state, secrets and caches live elsewhere.
 - [[design/context|context]] — The model's context is a pure function of the session record: a gist in the model's own words stands for a stretch of turns, can be opened, and shows only at a fold.
@@ -429,7 +430,7 @@ Chronological within a topic.
 - [[decisions/260814_one-seam-one-log|one-seam-one-log]] — A run is recorded at one append seam; context, control state, operational trace and views project the same log.
 - [[decisions/261006_a-file-change-is-one-fact|a-file-change-is-one-fact]] — What a write or edit did to a file is one fact, a `Change` of path, outcome and diff; a run of changes draws as one patch.
 - [[decisions/261008_sign-in-with-chatgpt-token-sharing|sign-in-with-chatgpt-token-sharing]] — `openai-chatgpt` speaks OpenAI's published token-sharing route for open-source apps, and `openai-codex` and `xai-grok` are separate, explicit sign-ins outside that policy and protocol.
-- [[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]] — A frontend addresses agents only through a port; a host owns their launch, feed and joined end.
+- [[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]] — A frontend reaches agents only through the run, never holding one; a host owns their launch, feed and joined end.
 - [[decisions/261029_a-line-is-a-commit|a-line-is-a-commit]] — One line is one sealed commit; agent projections preserve every record's identity.
 - [[decisions/261029_an-agent-is-a-thread|an-agent-is-a-thread]] — An agent owns its conversation and shell on one joined thread; everything else is its state or a message to it.
 - [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]] — An agent's engine lives at a location that makes and reaps engines; a lost engine is replaced in place under the current ceiling and recorded narrowings once certified stopped.

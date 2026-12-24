@@ -16,7 +16,7 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Padding, Paragraph},
 };
 
-use crate::provider::{Bureau, effort_label, identity};
+use crate::provider::effort_label;
 
 use super::App;
 use super::app::Overlay;
@@ -115,13 +115,13 @@ fn indent(r: Rect) -> Rect {
 }
 
 /// Paint one frame into `term`.
-pub(super) fn draw(app: &mut App, term: &mut Term, bureau: &Bureau) -> io::Result<()> {
+pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
     app.reconcile_input_focus();
     let area = Rect::from((Position::ORIGIN, term.size()?));
     let focused = app.tabs.focused();
     // Both strips are owned lines, so this frame's rows are read here and
     // dropped before the transcript's own `&mut` borrow of the focused view.
-    let rows = app.tabs.rows();
+    let rows = app.rows();
     let prompt_hint = prompt_hint(app.is_steerable(), app.tabs.focused_name());
     let queued_lines = queued_lines(app, area);
     let tab_h = matrix_height(app, area, queued_lines.len(), rows.len());
@@ -141,7 +141,9 @@ pub(super) fn draw(app: &mut App, term: &mut Term, bureau: &Bureau) -> io::Resul
             .join(" | ")
         })
         .filter(|status| !status.is_empty());
-    let pins = app.tabs.port().pins(focused);
+    let pins: Vec<_> = (app.window.seen().pins(focused))
+        .filter(|_| app.window.lives(focused))
+        .map_or_default(|pins| pins.values().cloned().collect());
     let s = strips(
         app,
         area,
@@ -158,17 +160,12 @@ pub(super) fn draw(app: &mut App, term: &mut Term, bureau: &Bureau) -> io::Resul
         Some(Overlay::Rewind(o)) if o.tab == focused => Some(o.anchor()),
         _ => None,
     };
-    let (mut rows, offset, scroll_pct, cut_row) = match app.tabs.scrollback_mut(focused) {
-        Some(sb) => {
-            let height = usize::from(s.text.height);
-            let (w, cut_row) = match cut {
-                Some(anchor) => sb.render_cut_window(s.text.width, height, anchor),
-                None => (sb.render_window(s.text.width, height), None),
-            };
+    let height = usize::from(s.text.height);
+    let (mut rows, offset, scroll_pct, cut_row) = app
+        .view(focused, s.text.width, height, cut)
+        .map_or((Vec::new(), 0, None, None), |(w, cut_row)| {
             (w.lines, w.offset, w.scroll_pct, cut_row)
-        }
-        None => (Vec::new(), 0, None, None),
-    };
+        });
     app.gesture.record_frame(FrameGeom {
         text: s.text,
         offset,
@@ -187,16 +184,13 @@ pub(super) fn draw(app: &mut App, term: &mut Term, bureau: &Bureau) -> io::Resul
     let lines: Vec<Line<'static>> = rows.into_iter().map(Row::into_line).collect();
 
     app.prompt_state.style_prompt(app.is_steerable());
-    let state = app.tabs.state(focused).unwrap_or(StateSpan::Ended);
+    let state = app.state(focused).unwrap_or(StateSpan::Ended);
     let (last_input, context_window) = app
         .tabs
         .scrollback(focused)
         .map_or((0, None), Scrollback::gauge);
     let total_usage = app.total_usage();
-    // The focused agent's provider, labelled relative to the accounts so two
-    // logins on one email still read apart; the rung in force is the picker's
-    // own ladder label, a model with no reasoning control reading `auto`.
-    let status_model = status_model(app, bureau);
+    let status_model = status_model(app);
     // Field-wise from here: the editor draws through `&mut prompt_state` while
     // the rest of the frame reads its siblings.
     let App {
@@ -308,20 +302,17 @@ pub(super) fn draw(app: &mut App, term: &mut Term, bureau: &Bureau) -> io::Resul
     Ok(())
 }
 
-pub(super) fn status_model(app: &App, bureau: &Bureau) -> String {
-    app.tabs.focused_row().map_or_else(String::new, |row| {
-        let selected = row.selected;
-        let available = bureau.available();
-        let label = available
-            .iter()
-            .find(|account| account.id.as_str() == selected.account)
-            .map_or_else(
-                || selected.label.clone(),
-                |account| identity::label(account, &available),
-            );
-        let effort = effort_label(&selected.tuning.effort).unwrap_or("custom");
-        format!("{label}/{} ({effort})", selected.model)
-    })
+/// The focused agent's account, as the log labels it, and model; the rung in
+/// force is the picker's own ladder label, a model with no reasoning control
+/// reading `auto`.
+pub(super) fn status_model(app: &App) -> String {
+    let focused = app.tabs.focused();
+    (app.window.seen().selected(focused))
+        .filter(|_| app.window.lives(focused))
+        .map_or_default(|selected| {
+            let effort = effort_label(&selected.tuning.effort).unwrap_or("custom");
+            format!("{}/{} ({effort})", selected.label, selected.model)
+        })
 }
 
 fn prompt_height(app: &App, area: Rect) -> u16 {
@@ -355,11 +346,12 @@ fn matrix_height(app: &App, area: Rect, queued_h: usize, row_count: usize) -> u1
 /// the commands queued among them, in the order typed, through the same
 /// chrome a committed prompt echo uses.  Capped at a third of the frame.
 fn queued_lines(app: &App, area: Rect) -> Vec<Line<'static>> {
-    let queued = app
-        .tabs
-        .port()
-        .queued(app.tabs.focused())
-        .unwrap_or_default();
+    let focused = app.tabs.focused();
+    let queued = if app.window.lives(focused) {
+        app.window.seen().queued(focused)
+    } else {
+        Vec::new()
+    };
     if queued.is_empty() {
         return Vec::new();
     }

@@ -31,7 +31,7 @@ fn ended_agents_refuse_every_port_operation_even_while_their_names_remain() {
     ));
     assert_eq!(port.end(id), Err(EndRefused::Ended(Ended(id))));
     assert!(port.row(id).is_none());
-    assert!(!port.is_live(id));
+    assert!(port.row(id).is_none());
     assert!(port.roster().iter().all(|row| row.id != id));
 }
 

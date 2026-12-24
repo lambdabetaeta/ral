@@ -90,6 +90,12 @@ impl Acts {
         }
     }
 
+    pub(super) fn taking_back(&self, agent: AgentId) -> bool {
+        self.unsettled.values().any(|(of, sent)| {
+            *of == agent && matches!(sent, Asking::Recall { .. } | Asking::Stop { .. })
+        })
+    }
+
     /// A refused post gives its words back; a refused Stop or recall wanted
     /// what is so already.
     pub(super) fn declined(&mut self, act: u64, why: String) -> Option<News> {

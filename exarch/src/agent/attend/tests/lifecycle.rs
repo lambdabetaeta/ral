@@ -162,7 +162,6 @@ fn a_queued_report_survives_its_join_and_shares_the_payment_line() {
     let mut parent = trunk(false);
     let helper = parent.fresh_child_named("helper").unwrap();
     let handle = helper.address().clone();
-    let reader = parent.seam().reader();
     close(&helper);
     let line = parent.fleet.log.closed_at(handle.id()).unwrap();
     parent.body.nursery.adopt(
@@ -175,10 +174,9 @@ fn a_queued_report_survives_its_join_and_shares_the_payment_line() {
     join(&mut parent.body, handle.id());
     assert_eq!(parent.body.nursery.unjoined_names(), [] as [String; 0]);
     assert!(parent.body.nursery.named("helper").is_some());
-    let commits = reader.since(None, 0, Some(line)).unwrap();
-    let projected = commits
-        .filter_map(|commit| commit.unwrap().1)
-        .last()
+    let projected = crate::bus::commits(parent.seam())
+        .into_iter()
+        .rfind(|commit| commit.number() <= line)
         .unwrap();
     assert_eq!(projected.number(), line);
     assert!(

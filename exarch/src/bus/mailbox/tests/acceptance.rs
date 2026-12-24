@@ -266,7 +266,7 @@ fn a_refused_line_cuts_its_root() {
 fn an_ended_run_attaches_nothing_and_a_failed_one_says_why() {
     let (_dir, journal, root) = journaled(Admission::Free, "attach-after-end");
     let child = newborn(&root);
-    let attach = || journal_of(child.address()).attach(None);
+    let attach = || journal_of(child.address()).attach();
     root.address().run().exit_run(RootCause::Cancelled);
     assert!(matches!(attach(), Err(Unavailable::Ended)));
     drop(journal.fail(std::io::Error::other("injected")));

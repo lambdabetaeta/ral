@@ -692,7 +692,7 @@ mod tests {
         let who = AgentIdentity::new(id, "test".into(), 0, &SessionScope::default(), answers);
         let mailbox = AgentMailbox::new(who, journal.run().clone());
         // The mailbox's desk replaces the fixture log's.
-        journal.attach(None).unwrap();
+        journal.attach().unwrap();
         (mailbox, log)
     }
 

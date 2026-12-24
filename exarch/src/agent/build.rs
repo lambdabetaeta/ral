@@ -307,7 +307,7 @@ impl PreparedAgent {
             fleet,
         };
         (
-            PendingOwner::new(agent, self.engine, self.sender, self.resumed),
+            PendingOwner::new(agent, self.engine, self.sender),
             self.thread,
         )
     }

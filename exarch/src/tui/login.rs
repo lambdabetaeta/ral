@@ -590,10 +590,9 @@ fn apply_login(
 }
 
 fn note_login(app: &mut App, id: &identity::AccountId, label: &str, replaced: bool) {
-    let already_active = app
-        .tabs
-        .focused_row()
-        .is_some_and(|row| row.selected.account == id.as_str());
+    let focused = app.tabs.focused();
+    let already_active = app.window.lives(focused)
+        && (app.window.seen().selected(focused)).is_some_and(|model| model.account == id.as_str());
     let action = if replaced {
         "Updated the login for"
     } else {
@@ -638,8 +637,8 @@ mod tests {
 
         let admitted = identity::Account::login(Login::Codex, "tui-login", "person@example.test");
         let label = identity::label(&admitted, &[]);
-        let host = testkit::host(testkit::trunk(false));
-        let mut app = app_for_host(&host);
+        let mut host = testkit::host(testkit::trunk(false));
+        let (mut app, _served) = app_for_host(&mut host);
         let run = host.run_dir();
         let before = run.read(RECORD).unwrap();
         app.prompt_state.set_prompt("/login");

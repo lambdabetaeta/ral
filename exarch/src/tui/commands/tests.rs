@@ -1,5 +1,6 @@
 use super::{cmd_export, lookup_command, unrecognized_command};
-use crate::tui::app::tests::{app_born, ctx};
+use crate::tui::app::CommandCtx;
+use crate::tui::app::tests::{app_of, ctx};
 use ral_core::own::OwnDir;
 
 fn dispatch(input: &str) -> Option<(&'static str, String)> {
@@ -33,10 +34,13 @@ fn export_refuses_to_overwrite() {
     crate::agent::testkit::close_exchange(&mut agent, "exportable prompt", "reply");
     let recorder = agent.seam();
     recorder.certify().unwrap();
-    let born = crate::tui::test_born(recorder, "main", None, None);
-    let (mut app, _rx, _root) = app_born(&born);
+    let (mut app, served) = app_of(&agent);
+    let ctx = CommandCtx {
+        dial: &*served.0,
+        ..ctx()
+    };
     let fresh = dir.path().join("fresh.txt");
-    cmd_export(&mut app, &ral_core::path::shown(&fresh), ctx().info);
+    cmd_export(&mut app, &ral_core::path::shown(&fresh), &ctx);
     assert!(
         std::fs::read_to_string(&fresh)
             .unwrap()
@@ -44,6 +48,6 @@ fn export_refuses_to_overwrite() {
     );
     let dest = dir.path().join("out.txt");
     std::fs::write(&dest, "keep me").expect("a file to protect");
-    cmd_export(&mut app, &ral_core::path::shown(&dest), ctx().info);
+    cmd_export(&mut app, &ral_core::path::shown(&dest), &ctx);
     assert_eq!(std::fs::read_to_string(&dest).expect("it reads"), "keep me");
 }

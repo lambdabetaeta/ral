@@ -7,13 +7,11 @@ use std::time::{Duration, Instant};
 use super::palette::{AGENT_HUES, AgentSlot};
 use super::resources::ViewFigures;
 use crate::card::Card;
-use crate::port::{AgentRow, Born, Port};
-use crate::record::{AgentId, AgentState, JobId};
+use crate::record::AgentId;
 
+use super::LINGER;
 use super::dial::Detail;
 use super::scrollback::Scrollback;
-use super::status::StateSpan;
-use super::{DEMOTE_IDLE, LINGER};
 
 /// A tab's life: in the bar and live, frozen in the bar, then out of it.
 enum Life {
@@ -24,27 +22,30 @@ enum Life {
     Gone,
 }
 
-/// One session's view, and the frontend's whole handle on the agent behind it.
+/// One session's view.
 pub(super) struct Tab {
-    /// Wire identity: what every `Signal` names, so what a lookup matches on.
+    /// What every slice names, so what a lookup matches on.
     id: AgentId,
-    /// Birth facts, off the `Born` notice; immutable, like an agent's `Role`, and
-    /// still readable once the agent has settled — which is what a lingering row's
-    /// label and indentation need.
+    /// Birth facts, immutable and still readable once the agent has settled,
+    /// which is what a lingering row's label and indentation need.
     name: String,
     /// The spawning agent, so focus can climb toward it when the focused agent
     /// ends.  `None` for a root.
     parent: Option<AgentId>,
-    /// Total, never absent: the status line always has a state to name.
-    state: StateSpan,
-    ended: bool,
     life: Life,
 }
 
 impl Tab {
-    /// The tab `born` announces, `slot`ted among the bar's hues, its view
+    /// The tab of the agent `id`, `slot`ted among the bar's hues, its view
     /// opening under `opening`.
-    fn new(id: AgentId, born: &Born, slot: usize, thinking: Detail, opening: Option<Card>) -> Self {
+    fn new(
+        id: AgentId,
+        name: String,
+        parent: Option<AgentId>,
+        slot: usize,
+        thinking: Detail,
+        opening: Option<Card>,
+    ) -> Self {
         #[allow(
             clippy::cast_possible_truncation,
             reason = "modulus by AGENT_HUES.len() yields 0..6, fits u8"
@@ -52,16 +53,9 @@ impl Tab {
         let slot = AgentSlot((slot % AGENT_HUES.len()) as u8);
         Self {
             id,
-            name: born.name.clone(),
-            parent: born.parent,
-            state: StateSpan::new(AgentState::Ready),
-            ended: false,
-            life: Life::Live(Scrollback::new(
-                slot,
-                thinking,
-                born.reader.clone(),
-                opening,
-            )),
+            name,
+            parent,
+            life: Life::Live(Scrollback::new(slot, thinking, opening)),
         }
     }
 
@@ -98,23 +92,9 @@ impl Tab {
     /// Freeze a live tab as of `at`; a tab already frozen or gone keeps its life.
     fn retire(&mut self, at: Instant) {
         self.life = match std::mem::replace(&mut self.life, Life::Gone) {
-            Life::Live(mut sb) => {
-                sb.close_lanes();
-                self.state = StateSpan::Ended;
-                Life::Lingering(sb, at)
-            }
+            Life::Live(sb) => Life::Lingering(sb, at),
             other => other,
         };
-    }
-
-    /// Idle span if this tab is parked past the compact-row threshold. The
-    /// focused tab never demotes.
-    fn demotion(&self, row: Option<&AgentRow>, focused: AgentId) -> Option<Duration> {
-        if self.id == focused {
-            return None;
-        }
-        let row = row?;
-        (row.waiting_for_input && row.idle >= DEMOTE_IDLE).then_some(row.idle)
     }
 }
 
@@ -144,20 +124,23 @@ pub(super) struct Tabs {
     /// `/thinking`'s datum, kept here because it outlives any one scrollback: a
     /// tab born after the command was typed inherits it.
     thinking: Detail,
-    port: Port,
 }
 
 impl Tabs {
-    /// One tab, `first`'s, born as `born` says, and focused.
-    pub fn new(first: AgentId, born: &Born, port: Port, opening: Option<Card>) -> Self {
+    /// One tab, the first agent's, focused.
+    pub fn new(
+        first: AgentId,
+        name: String,
+        parent: Option<AgentId>,
+        opening: Option<Card>,
+    ) -> Self {
         // Born collapsed: deliberation reads as its grain and bulk, and
         // `/thinking` opens the text for whoever wants it.
         let thinking = Detail::Summary;
         Self {
-            tabs: vec![Tab::new(first, born, 0, thinking, opening)],
+            tabs: vec![Tab::new(first, name, parent, 0, thinking, opening)],
             focus: first,
             thinking,
-            port,
         }
     }
 
@@ -197,37 +180,16 @@ impl Tabs {
         })
     }
 
-    pub(super) fn port(&self) -> &Port {
-        &self.port
-    }
-
     /// The focused tab's label, for the watch-only prompt hint.
     pub(super) fn focused_name(&self) -> &str {
         &self.focused_tab().name
     }
 
-    pub(super) fn row(&self, id: AgentId) -> Option<AgentRow> {
-        self.tab(id)?;
-        self.port.row(id)
-    }
-
-    pub(super) fn focused_row(&self) -> Option<AgentRow> {
-        self.row(self.focused())
-    }
-
-    pub(super) fn settled(&self) -> bool {
-        self.tabs.iter().all(|t| t.parent.is_some() || t.ended)
-    }
-
-    pub(super) fn focused_job(&self) -> Option<JobId> {
-        self.focused_scrollback()?.job()
-    }
-
-    /// The live tab named `name`, excluding lingering namesakes.
-    pub(super) fn by_name(&self, name: &str) -> Option<AgentId> {
+    /// The tab named `name` among those in the bar whose agent `lives`.
+    pub(super) fn by_name(&self, name: &str, lives: impl Fn(AgentId) -> bool) -> Option<AgentId> {
         self.tabs
             .iter()
-            .find(|t| t.name == name && t.in_bar() && self.port.is_live(t.id))
+            .find(|t| t.name == name && t.in_bar() && lives(t.id))
             .map(|t| t.id)
     }
 
@@ -264,10 +226,16 @@ impl Tabs {
         !expired.is_empty()
     }
 
-    /// Open a tab for an agent announced by the fleet.
-    pub(super) fn born(&mut self, id: AgentId, born: &Born, opening: Option<Card>) {
+    /// Open a tab for a newborn agent.
+    pub(super) fn born(
+        &mut self,
+        id: AgentId,
+        name: String,
+        parent: Option<AgentId>,
+        opening: Option<Card>,
+    ) {
         let at = self.tabs.partition_point(|t| t.id < id);
-        let tab = Tab::new(id, born, self.tabs.len(), self.thinking, opening);
+        let tab = Tab::new(id, name, parent, self.tabs.len(), self.thinking, opening);
         self.tabs.insert(at, tab);
     }
 
@@ -283,13 +251,6 @@ impl Tabs {
             sb.set_thinking_level(self.thinking);
         }
         self.thinking
-    }
-
-    pub(super) fn died(&mut self, id: AgentId) {
-        if let Some(tab) = self.tab_mut(id) {
-            tab.ended = true;
-        }
-        self.freeze(id);
     }
 
     /// Freeze the view without mistaking a committed close for finished teardown.
@@ -342,14 +303,9 @@ impl Tabs {
         self.tab_mut(id)?.scrollback_mut()
     }
 
-    pub(super) fn state(&self, id: AgentId) -> Option<StateSpan> {
-        self.tab(id).filter(|t| t.in_bar()).map(|t| t.state)
-    }
-
-    pub(super) fn state_mut(&mut self, id: AgentId) -> Option<&mut StateSpan> {
-        self.tab_mut(id)
-            .filter(|t| t.in_bar())
-            .map(|t| &mut t.state)
+    /// Whether the bar still shows `id`.
+    pub(super) fn in_bar(&self, id: AgentId) -> bool {
+        self.tab(id).is_some_and(Tab::in_bar)
     }
 
     pub(super) fn focused_scrollback(&self) -> Option<&Scrollback> {
@@ -361,10 +317,10 @@ impl Tabs {
         self.tabs.iter().filter(|t| t.in_bar()).count()
     }
 
-    /// This frame's bar rows, each tab projected as the matrix reads it.
-    pub(super) fn rows(&self) -> Vec<TabRow<'_>> {
+    /// This frame's bar rows, each tab projected as the matrix reads it.  A
+    /// row that `demoted` dates is compact, but never the focused one.
+    pub(super) fn rows(&self, demoted: impl Fn(AgentId) -> Option<Duration>) -> Vec<TabRow<'_>> {
         let focused = self.focused();
-        let roster = self.port.roster();
         self.tabs
             .iter()
             .filter_map(|t| {
@@ -374,7 +330,7 @@ impl Tabs {
                     parent: t.parent,
                     sb: t.scrollback()?,
                     lingering: t.lingering(),
-                    demoted: t.demotion(roster.iter().find(|r| r.id == t.id), focused),
+                    demoted: (t.id != focused).then(|| demoted(t.id)).flatten(),
                 })
             })
             .collect()

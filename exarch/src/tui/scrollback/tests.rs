@@ -1,14 +1,12 @@
 use super::*;
 use crate::card::{Card, Mark};
-use crate::port::{Born, Emitter as Recorder};
 use crate::record::{
-    AgentId, BlockId, Display, Forensic, Locus, NonEmpty, Presentation, Record, Recorded, Seq,
-    Transcript, Verdict, Voice,
+    AgentId, BlockId, Display, Forensic, Locus, NonEmpty, Record, Recorded, Seq, Transcript,
+    Verdict, Voice,
 };
 
 fn scrollback() -> Scrollback {
-    let log = Born::for_test("test", None).reader;
-    Scrollback::new(AgentSlot(0), Detail::Full, log, None)
+    Scrollback::new(AgentSlot(0), Detail::Full, None)
 }
 
 /// A running counter's worth of facts, so a test can interleave chrome
@@ -50,7 +48,7 @@ impl Stream {
 }
 
 fn text(sb: &mut Scrollback) -> String {
-    sb.render_window(READ_W, 60)
+    sb.render_window(READ_W, 60, ("", ""))
         .lines
         .iter()
         .map(Row::plain)
@@ -68,15 +66,13 @@ fn the_record_that_completes_a_line_does_not_change_the_picture() {
 
     // A fence opens and a line of code streams: the fence is recorded, the
     // line is still open.
-    sb.push_token("```ral\nlet x = 1");
     log.say(&mut sb, "```ral\n");
-    let live = sb.render_window(READ_W, 24).lines;
+    let live = sb.render_window(READ_W, 24, ("let x = 1", "")).lines;
     assert!(live.last().unwrap().plain().contains("let x = 1"));
 
     // Its record lands and the printer's own newline rule closes it.
-    sb.push_token("\n");
     log.say(&mut sb, "let x = 1\n");
-    let recorded = sb.render_window(READ_W, 24).lines;
+    let recorded = sb.render_window(READ_W, 24, ("", "")).lines;
     assert_eq!(format!("{recorded:?}"), format!("{live:?}"));
 }
 
@@ -99,12 +95,12 @@ fn a_hit_survives_the_head_being_trimmed() {
     let mut sb = scrollback();
     let mut log = Stream::new();
     fill(&mut sb, &mut log, record::BLOCKS_WINDOW);
-    let _ = sb.render_window(READ_W, 10);
+    let _ = sb.render_window(READ_W, 10, ("", ""));
     let row = sb.before(sb.laid.len()).0 / 2;
     let hit = sb.block_at(row).expect("the row is on screen");
     let head = sb.block_head(hit);
     fill(&mut sb, &mut log, 3);
-    let _ = sb.render_window(READ_W, 10);
+    let _ = sb.render_window(READ_W, 10, ("", ""));
     assert!(sb.block_at(row) == Some(hit));
     assert_eq!(sb.block_head(hit), head);
     assert!(sb.block_at(0).is_none(), "a retired row");
@@ -118,9 +114,9 @@ fn a_selection_keeps_its_interior_when_its_start_is_retired() {
     let mut sb = scrollback();
     let mut log = Stream::new();
     fill(&mut sb, &mut log, record::BLOCKS_WINDOW);
-    let _ = sb.render_window(READ_W, 10);
+    let _ = sb.render_window(READ_W, 10, ("", ""));
     fill(&mut sb, &mut log, 3);
-    let _ = sb.render_window(READ_W, 10);
+    let _ = sb.render_window(READ_W, 10, ("", ""));
     let (lo, hi) = (sb.head_rows - 1, sb.head_rows + 4);
     // The end cell's column 0 selects none of its row.
     let standing: Vec<String> = (sb.head_rows..hi)
@@ -144,8 +140,7 @@ fn a_hit_on_the_open_line_names_the_part_drawn_there() {
         }),
     );
     let _ = log.call(&mut sb, "look", "ls");
-    sb.push_thinking("second thought");
-    let window = sb.render_window(READ_W, 60);
+    let window = sb.render_window(READ_W, 60, ("", "second thought"));
     let at = window
         .lines
         .iter()
@@ -185,14 +180,13 @@ fn committed_thinking_stays_visible_in_sticky_scrollback() {
             "block {i} line a\nblock {i} line b"
         )));
     }
-    sb.push_thinking("considering the shape");
     let _ = log.land(
         &mut sb,
         Record::Display(Display::Thinking {
             text: "considering the shape\n".into(),
         }),
     );
-    let shown = sb.render_window(READ_W, 8).lines;
+    let shown = sb.render_window(READ_W, 8, ("", "")).lines;
     let thinking = |row: &Row| row.plain().contains("considering the shape");
     assert!(shown.iter().any(thinking), "{shown:?}");
 }
@@ -263,7 +257,7 @@ fn land_all(sb: &mut Scrollback, records: Vec<Record>, render: bool) {
     for record in records {
         let _ = log.land(sb, record);
         if render {
-            let _ = sb.render_window(READ_W, 7);
+            let _ = sb.render_window(READ_W, 7, ("", ""));
         }
     }
 }
@@ -275,7 +269,7 @@ fn an_incremental_layout_is_the_whole_one() {
     land_all(&mut stepped, session(), true);
     land_all(&mut whole, session(), false);
     let rows = |sb: &mut Scrollback| {
-        sb.render_window(READ_W, 1000)
+        sb.render_window(READ_W, 1000, ("", ""))
             .lines
             .iter()
             .map(Row::plain)
@@ -293,14 +287,14 @@ fn a_record_unlays_only_what_it_changed() {
     let mut log = Stream::new();
     let call = log.call(&mut sb, "read", "read 'a'");
     fill(&mut sb, &mut log, 50);
-    let _ = sb.render_window(READ_W, 10);
+    let _ = sb.render_window(READ_W, 10, ("", ""));
     assert_eq!(sb.laid.len(), 51);
     log.say(&mut sb, "more\n");
     assert_eq!(sb.laid.len(), 51, "a block opened at the tail");
-    let _ = sb.render_window(READ_W, 10);
+    let _ = sb.render_window(READ_W, 10, ("", ""));
     log.say(&mut sb, "and more\n");
     assert_eq!(sb.laid.len(), 51, "prose grown");
-    let _ = sb.render_window(READ_W, 10);
+    let _ = sb.render_window(READ_W, 10, ("", ""));
     let _ = log.land(
         &mut sb,
         Record::Display(Display::Verdict {
@@ -320,116 +314,40 @@ fn prompt(text: &str) -> Transcript {
     }
 }
 
-/// A presentation row: the writer admits it on any open agent, with no
-/// transcript pre-state.
-fn answer(text: &str) -> Presentation {
-    Display::Answer {
+fn answer(text: &str) -> Record {
+    Record::Display(Display::Answer {
         text: format!("{text}\n"),
-    }
-    .into()
+    })
 }
 
-fn at(commit: &Commit) -> Cursor {
-    Cursor::start().past(commit)
-}
-
-/// A mirror born after its log began reads what it missed, folds what it then
-/// hears again only once, and reads past a gap up to the commit that told it.
+/// A `/clear` drops what the mirror held and draws the opening again.
 #[test]
-fn a_late_mirror_catches_up_hears_nothing_twice_and_reads_past_a_gap() {
-    let (_dir, recorder) = Recorder::for_test();
-    let words = [
-        ["alpha", "bravo"],
-        ["charlie", "delta"],
-        ["echo", "foxtrot"],
-        ["golf", "hotel"],
-        ["india", "juliet"],
-    ];
-    let commits = words.map(|[first, second]| {
-        let rows = NonEmpty {
-            first: answer(first),
-            rest: vec![answer(second)],
-        };
-        recorder.commit(rows).unwrap()
-    });
-    let mirror = || Scrollback::new(AgentSlot(0), Detail::Full, recorder.reader(), None);
-    let mut sb = mirror();
-    sb.catch_up(at(&commits[1]));
-    assert!(!text(&mut sb).contains("echo"), "past its attachment");
-    sb.commit(&commits[1]);
-    sb.commit(&commits[3]);
-    assert!(!text(&mut sb).contains("india"), "past its trigger");
-    sb.commit(&commits[4]);
-    assert_eq!(sb.cursor, at(&commits[4]));
-    let all = text(&mut sb);
-    let positions = words.concat().into_iter().map(|word| {
-        assert_eq!(all.matches(word).count(), 1, "{word} once: {all:?}");
-        all.find(word)
-    });
-    assert!(positions.is_sorted(), "{all:?}");
-
-    let mut recalled = mirror();
-    recalled.recall(commits[0].bytes().end);
-    let prefix = text(&mut recalled);
-    assert!(
-        prefix.contains("bravo") && !prefix.contains("charlie"),
-        "{prefix:?}"
-    );
-}
-
-#[test]
-fn recall_crosses_sibling_only_lines() {
-    use crate::agent::testkit::{human_child, trunk};
-    use crate::record::Memory;
-
-    let mut root = trunk(false);
-    let sibling = human_child(&mut root, Memory::Amnemon, Some("sibling".into())).unwrap();
-    let root_slice = root.seam().commit(NonEmpty::one(answer("own"))).unwrap();
-    let sibling_tail = sibling
-        .seam()
-        .commit(NonEmpty::one(answer("sibling-only")))
-        .unwrap();
-    let mut sb = Scrollback::new(AgentSlot(0), Detail::Full, root.seam().reader(), None);
-    sb.recall(sibling_tail.bytes().end);
-    assert_eq!(sb.cursor, at(&sibling_tail));
-    assert_eq!(sb.last_agent(), root_slice.number());
-    assert!(!text(&mut sb).contains("sibling-only"));
-}
-
-/// A `/clear` drops what the mirror held, draws the opening again, and
-/// reads on from where it was.
-#[test]
-fn a_cleared_record_starts_the_mirror_over_and_keeps_the_cursor() {
-    let (_dir, recorder) = Recorder::for_test();
-    let before = recorder.commit(NonEmpty::one(answer("before"))).unwrap();
+fn a_cleared_record_starts_the_mirror_over() {
     let opening = Card(vec![Mark::heading("the session card")]);
-    let mut sb = Scrollback::new(AgentSlot(0), Detail::Full, recorder.reader(), Some(opening));
-    sb.catch_up(at(&before));
-    assert!(text(&mut sb).contains("before"));
-    sb.push_token("provisional");
+    let mut sb = Scrollback::new(AgentSlot(0), Detail::Full, Some(opening));
     let id = AgentId::new(0);
-    let cleared = Commit::placeholder(
-        id,
-        before.number(),
-        before.number() + 1,
-        NonEmpty {
-            first: Record::Control(Control::Cleared),
-            rest: vec![Transcript::Cleared.into()],
-        },
+    let commit = |number: u64, first: Record, rest: Vec<Record>| {
+        Commit::placeholder(id, number - 1, number, NonEmpty { first, rest })
+    };
+    assert_eq!(
+        sb.commit(&commit(1, answer("before"), vec![])),
+        Update::Quiet
     );
-    let after = Commit::placeholder(
-        id,
-        cleared.number(),
-        cleared.number() + 1,
-        NonEmpty::one(prompt("after").into()),
+    assert!(text(&mut sb).contains("before"));
+    let cleared = commit(
+        2,
+        Record::Control(Control::Cleared),
+        vec![Transcript::Cleared.into()],
     );
 
     assert_eq!(sb.commit(&cleared), Update::Epoch);
-    assert_eq!(sb.commit(&after), Update::Quiet);
+    assert_eq!(
+        sb.commit(&commit(3, prompt("after").into(), vec![])),
+        Update::Quiet
+    );
 
     let all = text(&mut sb);
-    let drawn =
-        ["the session card", "after", "before", "provisional"].map(|part| all.contains(part));
-    assert_eq!(drawn, [true, true, false, false], "{all:?}");
-    assert_eq!(sb.cursor, at(&after));
+    let drawn = ["the session card", "after", "before"].map(|part| all.contains(part));
+    assert_eq!(drawn, [true, true, false], "{all:?}");
+    assert_eq!(sb.last_line(), 3);
 }

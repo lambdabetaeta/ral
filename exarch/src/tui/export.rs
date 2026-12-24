@@ -6,18 +6,20 @@ use super::mirror::Mirror;
 use super::palette::AgentSlot;
 use super::text::is_blank;
 use crate::app::ManagedRun;
-use crate::record::{AgentId, Block, Lineage, RECORD, Snapshot, recover};
+use crate::record::{AgentId, Block, Lineage, RECORD, Record, Recorded, Snapshot, recover};
 use crate::site::{Silent, site};
+use crate::window::{Dial, transcript};
 use ral_core::own::create_named;
 use std::io::{self, Write};
 use std::path::Path;
 
-struct Plain<'a> {
-    out: &'a mut Vec<u8>,
+#[derive(Default)]
+struct Plain {
+    out: Vec<u8>,
     prev_blank: bool,
 }
 
-impl Plain<'_> {
+impl Plain {
     fn block(&mut self, block: &Block<Face>, agent: AgentSlot) -> io::Result<()> {
         for row in block.slot().log_rows(block.kind(), agent) {
             let line = row.into_line();
@@ -35,28 +37,54 @@ impl Plain<'_> {
     }
 }
 
-/// Whole before it is written: a refused view must not leave a destination behind.
-fn rendered(snapshot: &Snapshot) -> io::Result<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut render = Plain {
-        out: &mut out,
-        prev_blank: true,
-    };
-    let mut mirror = Mirror::new(AgentSlot::default(), Detail::Summary);
-    for record in snapshot.records()? {
-        let (_, gone) = mirror.try_step(&record?).map_err(io::Error::other)?;
-        for block in &gone {
-            render.block(block, mirror.agent)?;
-        }
-    }
-    for block in mirror.fold.blocks() {
-        render.block(block, mirror.agent)?;
-    }
-    Ok(out)
+/// One agent's records, drawn as they come.
+struct Rendering {
+    mirror: Mirror,
+    plain: Plain,
 }
 
-pub(super) fn export_to(snapshot: &Snapshot, dest: &Path) -> io::Result<()> {
-    write_new(dest, &rendered(snapshot)?)
+impl Rendering {
+    fn new() -> Self {
+        Self {
+            mirror: Mirror::new(AgentSlot::default(), Detail::Summary),
+            plain: Plain {
+                prev_blank: true,
+                ..Plain::default()
+            },
+        }
+    }
+
+    fn step(&mut self, record: &Recorded<Record>) -> io::Result<()> {
+        let (_, gone) = self.mirror.try_step(record).map_err(io::Error::other)?;
+        (gone.iter()).try_for_each(|block| self.plain.block(block, self.mirror.agent))
+    }
+
+    fn finish(self) -> io::Result<Vec<u8>> {
+        let Self { mirror, mut plain } = self;
+        for block in mirror.fold.blocks() {
+            plain.block(block, mirror.agent)?;
+        }
+        Ok(plain.out)
+    }
+}
+
+/// Whole before it is written: a refused view must not leave a destination behind.
+fn rendered(snapshot: &Snapshot) -> io::Result<Vec<u8>> {
+    let mut rendering = Rendering::new();
+    for record in snapshot.records()? {
+        rendering.step(&record?)?;
+    }
+    rendering.finish()
+}
+
+/// Write `agent`'s transcript through line `line` to `dest`, over a stream of
+/// its own.
+pub(super) fn export_to(dial: &Dial<'_>, agent: AgentId, line: u64, dest: &Path) -> io::Result<()> {
+    let mut rendering = Rendering::new();
+    transcript(dial, agent, line, |commit| {
+        (commit.records().iter()).try_for_each(|record| rendering.step(record))
+    })?;
+    write_new(dest, &rendering.finish()?)
 }
 
 fn write_new(dest: &Path, text: &[u8]) -> io::Result<()> {

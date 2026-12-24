@@ -49,7 +49,6 @@ pub(crate) mod tui;
 #[cfg(feature = "vm")]
 pub mod vm;
 pub mod wallet;
-#[expect(dead_code, reason = "the TUI is to draw from it")]
 mod window;
 
 use clap::Parser;
@@ -481,7 +480,18 @@ fn attend(
         }
         Frontend::Terminal { vi } => {
             let screen = screen.ok_or("the terminal frontend was not opened")?;
-            tui::run(screen, host.port(), host.feed(), info, &bureau, vi)
+            let hub = window::serve::Hub::new(
+                host.port(),
+                Arc::clone(&bureau),
+                card::session::session_card(info),
+                host.resumed().clone(),
+                app::EXARCH
+                    .project(info.cwd.as_path())
+                    .map_err(|error| error.to_string()),
+            );
+            hub.host(host.feed(), |dial| {
+                tui::run(screen, dial, info, &bureau, vi)
+            })
         }
     }
 }
