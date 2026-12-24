@@ -318,7 +318,7 @@ fn a_session_never_attached_ends_with_its_status() {
 }
 
 #[test]
-fn a_frame_out_of_protocol_ends_the_session_with_one() {
+fn a_frame_out_of_protocol_ends_the_session() {
     let _alone = alone();
     let mut front = Front::attached(PATIENCE);
     front.send(Frame::Pong(1));

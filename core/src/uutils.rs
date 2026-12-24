@@ -50,7 +50,7 @@ macro_rules! declare_coreutils {
                     #[cfg(all(unix, feature = "coreutils-unix-only"))]
                     $uname => $umodule::uumain(args),
                 )+)?
-                _ => 1,
+                _ => unreachable!("`bundled_name` admits no {tool}"),
             }
         }
     };
@@ -156,7 +156,7 @@ fn invoke(tool: &str, args: impl IntoIterator<Item = OsString>) -> i32 {
         #[cfg(feature = "coreutils")]
         _ => coreutils_invoke(tool, argv),
         #[cfg(not(feature = "coreutils"))]
-        _ => 1,
+        _ => unreachable!("`bundled_name` admits no {tool}"),
     };
     match get_exit_code() {
         0 => code,

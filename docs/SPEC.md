@@ -6056,7 +6056,7 @@ On Unix, install `ral-sh` as the login shell instead. `ral-sh` is `ral` invoked 
 /usr/local/bin/ral-sh -l                       # ral
 ```
 
-The `/bin/sh` branch forwards arguments without requiring UTF-8, and replaces the process with the literal path `/bin/sh`: no `PATH` lookup. If the invoked name begins with `-`, it preserves that login-shell convention as `-sh`. The `ral` branch does not exec: the same process continues as `ral`, which sees the leading `-` itself. Failure to replace the process exits 127. The setuid refusal applies first, under either name.
+The `/bin/sh` branch forwards arguments without requiring UTF-8, and replaces the process with the literal path `/bin/sh`: no `PATH` lookup. If the invoked name begins with `-`, it preserves that login-shell convention as `-sh`. The `ral` branch does not exec: the same process continues as `ral`, which sees the leading `-` itself. If that fails, the status is 127 where there is no `/bin/sh`, else 126. The setuid refusal applies first, under either name.
 
 The bridge's ral branch is an ordinary ral process, so a login through it adopts the POSIX environment per §16.4; the bridge itself is unchanged.
 

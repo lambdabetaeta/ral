@@ -167,7 +167,8 @@ struct Cli {
     ///
     /// Ral boots the session, applies capability profiles, then parses,
     /// elaborates and type-checks the program without evaluating it. It returns
-    /// status 0 when the check succeeds and 125 when it does not. You must give ral a script file or use `-c`.
+    /// status 0 when the check succeeds and 125 when it does not. You must give
+    /// ral a script file or use `-c`.
     #[arg(long)]
     check: bool,
 

@@ -107,7 +107,11 @@ fn exec_posix_sh(login: bool, args: &[OsString]) -> ExitCode {
     cmd.args(args);
     let err = site!(Silent::RespawnPosixSh, &mut cmd => exec());
     errln!("ral: cannot replace this process with /bin/sh: {err}");
-    ExitCode::from(127)
+    ExitCode::from(if err.kind() == std::io::ErrorKind::NotFound {
+        127
+    } else {
+        126
+    })
 }
 
 #[cfg(test)]
