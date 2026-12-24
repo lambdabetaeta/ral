@@ -20,3 +20,6 @@ synod/ui/vendor/** -text linguist-vendored
 
 # CRLF is what tests/lang/crlf.ral tests; keep it as committed.
 tests/lang/crlf.ral -text
+
+# Its programs are cut at line ends, which a carriage return would join to the verdict.
+core/tests/integration/api/ill_typed.txt text eol=lf
