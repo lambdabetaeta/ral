@@ -39,7 +39,10 @@ publish = false
 # surface, ral the console, exarch the console plus browser handoff).
 [workspace.dependencies]
 serde      = { version = "1", features = ["derive", "rc"] }
-serde_json = { version = "1", features = ["unbounded_depth", "raw_value"] }
+# Held: 1.0.157 makes every `RawValue` read refuse an object keyed as its private
+# token, which ral-core's JSON parser and exarch's headless printer take to be
+# impossible.
+serde_json = { version = "1, <1.0.157", features = ["unbounded_depth", "raw_value"] }
 serde_stacker = "0.1"
 stacker = "=0.1.25"
 csv        = "1"
