@@ -132,7 +132,7 @@ where
             });
             // Before `finish`: a gather that sees this worker ended has its trail.
             if let Some(group) = enrolled {
-                group.leave_trail(child.local.audit.take_trail());
+                group.leave_trail(id, child.local.audit.take_trail());
             }
             let ended = permit.finish(end);
             if let Some((started, title, outcome, surface)) = receipt {

@@ -7,6 +7,7 @@ use crate::process::{Scope, wait_ended};
 use crate::shell::runtime::Owner;
 use crate::sync::LockExt as _;
 use std::borrow::Borrow;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -60,8 +61,8 @@ enum EnrolmentState {
 struct Enrolment {
     state: EnrolmentState,
     children: Compacting<HandleInner>,
-    /// The ended workers' audit trails.
-    trail: Vec<Observation>,
+    /// The ended workers' audit trails; ids are minted in birth order.
+    trails: BTreeMap<WorkerId, Vec<Observation>>,
 }
 
 /// What a gather or worker body shares with its workers: their enrolment and
@@ -73,8 +74,11 @@ pub(crate) struct WorkerGroup {
 }
 
 impl WorkerGroup {
-    pub(crate) fn leave_trail(&self, trail: Vec<Observation>) {
-        self.enrolment.lock_ignore_poison().trail.extend(trail);
+    pub(crate) fn leave_trail(&self, worker: WorkerId, trail: Vec<Observation>) {
+        if !trail.is_empty() {
+            let mut enrolment = self.enrolment.lock_ignore_poison();
+            enrolment.trails.insert(worker, trail);
+        }
     }
 
     /// Enrol `handle` in birth order while the owner is open, compacting
@@ -149,9 +153,12 @@ impl WorkerGroupGuard {
         wait_ended(Instant::now() + grace, || all_ended(&children));
     }
 
-    /// What the workers have left so far.
+    /// What the workers have left so far, in birth order.
     pub(crate) fn take_trail(&self) -> Vec<Observation> {
-        std::mem::take(&mut self.group.enrolment.lock_ignore_poison().trail)
+        std::mem::take(&mut self.group.enrolment.lock_ignore_poison().trails)
+            .into_values()
+            .flatten()
+            .collect()
     }
 }
 

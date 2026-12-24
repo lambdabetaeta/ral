@@ -34,7 +34,7 @@ use crate::record;
 use std::time::SystemTime;
 
 /// Process-wide identifier for a registered worker.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WorkerId(pub u64);
 
 impl Datum for WorkerId {

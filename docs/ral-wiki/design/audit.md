@@ -45,7 +45,7 @@
 
 ## Order and nesting
 
-**Position is settlement, and nesting is containment.** An observation is appended when the fact it records becomes true: a command lands after the observations produced within its extent, a streaming write when its file opens. The order is post-order, the one order a flat list can carry without claiming a command finished before its inner work. This holds of one thread; a stage's or a gathered worker's fragment follows when its pipeline or gather ends, and the intervals relate the threads.
+**Position is settlement, and nesting is containment.** An observation is appended when the fact it records becomes true: a command lands after the observations produced within its extent, a streaming write when its file opens. The order is post-order, the one order a flat list can carry without claiming a command finished before its inner work. This holds of one thread. A pipeline's stages follow one another in written order, and a gather's workers follow its own entries at its end, in birth order (`Enrolment::trails`, keyed by `WorkerId`), so a trail does not differ from run to run by who finished first; `start` and `end` say what ran at the same time.
 
 - One observation's `start`..`end` interval contains another's exactly when its extent contained the other's. Containment needs no parent pointers, so it survives a fragment crossing a process boundary or merging out of order.
 - Tail-recursive iteration adds no wrapper: a loop contributes one flat run of observations, matching how [[design/scoping|dynamic scope]] persists across tail calls.

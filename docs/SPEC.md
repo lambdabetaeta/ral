@@ -4326,7 +4326,7 @@ from the trail that lexically owns it.
 
 A gather's workers are transported in the same way. When the gather ends, by a
 return or by a halt, their observations join the trail open there, after the
-gather's own and in the order the workers ended. They are taken whatever became
+gather's own and in the order the workers were born. They are taken whatever became
 of the workers' results: the losers of a `first-of` are reported too. A worker's
 own workers hand theirs to it. Three things follow:
 
@@ -4386,8 +4386,9 @@ the fact it records becomes true, not when the construct that produced it began.
 So a command's observation lands *after* any observations produced within its
 extent, and a redirect's `write` lands when the write settles rather than when
 the redirect was parsed. The trail is a post-order traversal of observed facts.
-What a stage or a gather's worker did follows as a fragment, in its own order,
-when the pipeline or the gather ends.
+The stages of a pipeline follow one another in written order when it ends, and a
+`gather`'s workers follow its own entries at its end, in birth order, each in its
+own order. `start` and `end` say what ran at the same time.
 
 Nesting is recovered from the timestamps, by containment: one observation's
 `start`–`end` interval contains another's exactly when the first's extent
@@ -5866,7 +5867,7 @@ its linked module bodies are not evaluated. The checker and evaluator also
 receive the same batch builtin surface.
 
 The emitted JSON is one report for the whole batch run, its `trail` a flat list
-in settlement order. `` `command `` observations exist only for external or
+in the order of §13.3. `` `command `` observations exist only for external or
 bundled command executions and `detach` births; a builtin application records
 nothing of its own, its effects landing through the write, read, and worker
 observations (§13.3). Function application, control forms such as `if`, `case`,
@@ -7263,9 +7264,10 @@ they pass through (§13.3). User-function application, control scopes, and
 iteration machinery are transparent: they record no observation of their own,
 while the commands, reads, and writes reached inside them remain visible.
 
-Observations are appended in settlement order, so a command's observation lands
-after any observations produced within its extent; the `start`–`end` intervals,
-not the list structure, recover which extent contained which.
+Entries stand in the order in which their thread settled them, so a command
+follows what happened within it; pipeline stages follow in written order and a
+`gather`'s workers in birth order (§13.3). The `start`–`end` intervals, not the
+list structure, recover which extent contained which.
 
 A `` `check `` observation is a distinct tag from a `` `command ``. The
 in-process guards record every filesystem and execution *denial* while a trail
