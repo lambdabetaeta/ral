@@ -81,19 +81,38 @@ impl Connection {
     }
 }
 
+/// Stopping is for good: a stopped session has only workers left to join.
+enum Connections {
+    Open(Vec<Connection>),
+    Stopped(Vec<thread::JoinHandle<()>>),
+}
+
+impl Connections {
+    fn stop(&mut self) {
+        if let Self::Open(open) = self {
+            *self = Self::Stopped(
+                open.drain(..)
+                    .map(|conn| {
+                        conn.wake_for_stop();
+                        conn.worker
+                    })
+                    .collect(),
+            );
+        }
+    }
+}
+
 pub struct Session {
     stop: device::Stop,
     core: thread::JoinHandle<()>,
-    connections: Arc<Mutex<Vec<Connection>>>,
+    connections: Arc<Mutex<Connections>>,
     failures: Arc<Mutex<Vec<&'static str>>>,
 }
 
 impl Session {
     pub fn stop(&self) {
         self.stop.stop();
-        for conn in self.connections.lock_ignore_poison().iter() {
-            conn.wake_for_stop();
-        }
+        self.connections.lock_ignore_poison().stop();
     }
 
     /// # Errors
@@ -103,13 +122,17 @@ impl Session {
     /// If the core or reader thread panicked.
     pub fn join(self) -> Result<(), String> {
         self.core.join().expect("netgate core thread panicked");
-        for conn in self.connections.lock_ignore_poison().drain(..) {
-            // A connection accepted in the last poll may have missed the stop wake.
-            conn.wake_for_stop();
-            if conn.worker.join().is_err() {
-                self.failures.lock_ignore_poison().push(WORKER_PANICKED);
+        let mut connections = self.connections.lock_ignore_poison();
+        // The core may have ended with the wire, and no stop.
+        connections.stop();
+        if let Connections::Stopped(workers) = &mut *connections {
+            for worker in workers.drain(..) {
+                if worker.join().is_err() {
+                    self.failures.lock_ignore_poison().push(WORKER_PANICKED);
+                }
             }
         }
+        drop(connections);
         self.stop.join();
         let failures = self.failures.lock_ignore_poison();
         if failures.is_empty() {
@@ -130,7 +153,7 @@ pub fn run(wire: WireStream, config: Config) -> std::io::Result<Session> {
     };
     let (device, stop) = device::spawn(wire, wake.clone())?;
 
-    let connections: Arc<Mutex<Vec<Connection>>> = Arc::new(Mutex::new(Vec::new()));
+    let connections = Arc::new(Mutex::new(Connections::Open(Vec::new())));
     let failures = Arc::new(Mutex::new(Vec::new()));
     let core_connections = connections.clone();
     let core_failures = failures.clone();
@@ -164,7 +187,7 @@ struct Core {
     sockets: SocketSet<'static>,
     config: Config,
     pool: Vec<SocketHandle>,
-    connections: Arc<Mutex<Vec<Connection>>>,
+    connections: Arc<Mutex<Connections>>,
     failures: Arc<Mutex<Vec<&'static str>>>,
     /// A final packet needs one more poll before these sockets can be removed.
     pending_removal: Vec<SocketHandle>,
@@ -178,7 +201,7 @@ impl Core {
         config: Config,
         signal: Arc<Signal>,
         wake: Wake,
-        connections: Arc<Mutex<Vec<Connection>>>,
+        connections: Arc<Mutex<Connections>>,
         failures: Arc<Mutex<Vec<&'static str>>>,
     ) -> Self {
         let mut iface_config = IfaceConfig::new(HardwareAddress::Ip);
@@ -253,35 +276,39 @@ impl Core {
         self.pool = remaining;
     }
 
+    /// Under one lock, so that none is opened once a stop has run.
     fn accept(&mut self, handle: SocketHandle) {
-        // Only this thread adds connections, so the separate capacity check cannot race.
-        let occupied = self.connections.lock_ignore_poison().len();
-        if occupied >= TUNNEL_CAP {
-            self.sockets.get_mut::<tcp::Socket>(handle).abort();
-            self.pending_removal.push(handle);
+        let mut connections = self.connections.lock_ignore_poison();
+        if let Connections::Open(open) = &mut *connections
+            && open.len() < TUNNEL_CAP
+            && let Some(connection) = self.spawn_worker(handle)
+        {
+            open.push(connection);
             return;
         }
+        drop(connections);
+        self.sockets.get_mut::<tcp::Socket>(handle).abort();
+        self.pending_removal.push(handle);
+    }
 
-        let (core_side, worker_pipe) = pipe::new_pipe(self.wake.clone());
+    /// A worker for `handle`, unless the OS refuses its thread.
+    fn spawn_worker(&self, handle: SocketHandle) -> Option<Connection> {
+        let (core, worker_pipe) = pipe::new_pipe(self.wake.clone());
         let origin = Arc::new(Origin::default());
         let worker_origin = origin.clone();
         let config = self.config.clone();
         let deadline = StdInstant::now() + HANDSHAKE_DEADLINE;
-        if let Ok(worker) = thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("netgate-worker".to_string())
             .spawn(move || judge::serve(worker_pipe, deadline, &config, &worker_origin))
-        {
-            self.connections.lock_ignore_poison().push(Connection {
-                handle,
-                core: core_side,
-                origin,
-                worker,
-                finished_at: None,
-            });
-        } else {
-            self.sockets.get_mut::<tcp::Socket>(handle).abort();
-            self.pending_removal.push(handle);
-        }
+            .ok()?;
+        Some(Connection {
+            handle,
+            core,
+            origin,
+            worker,
+            finished_at: None,
+        })
     }
 
     fn pump_connections(&mut self) {
@@ -291,7 +318,10 @@ impl Core {
     fn pump_connections_at(&mut self, now: StdInstant) {
         let mut buf = [0u8; 4096];
         let mut reaped = Vec::new();
-        let mut connections = self.connections.lock_ignore_poison();
+        let mut guard = self.connections.lock_ignore_poison();
+        let Connections::Open(connections) = &mut *guard else {
+            return;
+        };
         let mut i = 0;
         while i < connections.len() {
             let handle = connections[i].handle;
@@ -347,7 +377,7 @@ impl Core {
                 i += 1;
             }
         }
-        drop(connections);
+        drop(guard);
         for conn in reaped {
             if conn.worker.join().is_err() {
                 self.failures.lock_ignore_poison().push(WORKER_PANICKED);
@@ -394,6 +424,13 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(5);
     const GUEST: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 15);
 
+    fn open(connections: &mut Connections) -> &mut Vec<Connection> {
+        let Connections::Open(open) = connections else {
+            panic!("the session was stopped");
+        };
+        open
+    }
+
     struct Tunnel {
         host: SocketHandle,
         guest: SocketHandle,
@@ -431,7 +468,7 @@ mod tests {
                 },
                 Signal::new(),
                 Arc::new(|| {}),
-                Arc::new(Mutex::new(Vec::new())),
+                Arc::new(Mutex::new(Connections::Open(Vec::new()))),
                 Arc::new(Mutex::new(Vec::new())),
             );
             Self {
@@ -525,7 +562,7 @@ mod tests {
                     let _ = finish_rx.recv_timeout(WAIT);
                 }
             });
-            self.core.connections.lock_ignore_poison().push(Connection {
+            open(&mut self.core.connections.lock_ignore_poison()).push(Connection {
                 handle: host,
                 core,
                 origin: Arc::default(),
@@ -564,20 +601,21 @@ mod tests {
 
     impl Drop for Harness {
         fn drop(&mut self) {
-            let connections = std::mem::take(&mut *self.core.connections.lock_ignore_poison());
-            for conn in &connections {
-                conn.wake_for_stop();
-            }
+            let workers = {
+                let mut connections = self.core.connections.lock_ignore_poison();
+                connections.stop();
+                match &mut *connections {
+                    Connections::Stopped(workers) => std::mem::take(workers),
+                    Connections::Open(_) => Vec::new(),
+                }
+            };
             let deadline = StdInstant::now() + WAIT + WAIT;
-            for conn in connections {
-                while !conn.worker.is_finished() && StdInstant::now() < deadline {
+            for worker in workers {
+                while !worker.is_finished() && StdInstant::now() < deadline {
                     thread::sleep(Duration::from_millis(1));
                 }
-                assert!(
-                    conn.worker.is_finished(),
-                    "pump fixture worker did not stop"
-                );
-                conn.worker.join().unwrap();
+                assert!(worker.is_finished(), "pump fixture worker did not stop");
+                worker.join().unwrap();
             }
             let stops = std::mem::take(&mut self.stops);
             for stop in &stops {
@@ -604,27 +642,65 @@ mod tests {
         h.now += FIN_GRACE + Duration::from_secs(1);
         h.step();
         {
-            let connections = h.core.connections.lock_ignore_poison();
-            assert!(connections[0].core.output_finished());
-            assert!(!connections[0].worker.is_finished());
-            assert_eq!(connections[0].finished_at, None);
+            let mut connections = h.core.connections.lock_ignore_poison();
+            let connection = &open(&mut connections)[0];
+            assert!(connection.core.output_finished());
+            assert!(!connection.worker.is_finished());
+            assert_eq!(connection.finished_at, None);
+            drop(connections);
         }
         h.upload(&tunnel, b"upload after FIN");
 
         tunnel.finish.send(()).unwrap();
         let completed = h.now;
-        h.until(|h| h.core.connections.lock_ignore_poison()[0].finished_at == Some(completed));
+        h.until(|h| {
+            open(&mut h.core.connections.lock_ignore_poison())[0].finished_at == Some(completed)
+        });
         h.core.pump_connections_at(completed + FIN_GRACE);
-        assert_eq!(h.core.connections.lock_ignore_poison().len(), 1);
+        assert_eq!(open(&mut h.core.connections.lock_ignore_poison()).len(), 1);
         assert_eq!(h.core.pending_removal, []);
         h.core
             .pump_connections_at(completed + FIN_GRACE + Duration::from_nanos(1));
-        assert!(h.core.connections.lock_ignore_poison().is_empty());
+        assert!(open(&mut h.core.connections.lock_ignore_poison()).is_empty());
         assert_eq!(h.core.pending_removal, [tunnel.host]);
         assert_eq!(
             h.core.sockets.get::<tcp::Socket>(tunnel.host).state(),
             tcp::State::Closed
         );
         assert!(h.core.failures.lock_ignore_poison().is_empty());
+    }
+
+    #[test]
+    fn a_stopped_session_accepts_no_connection() {
+        let mut h = Harness::new();
+        let guest = h.guest_sockets.add(tcp::Socket::new(
+            tcp::SocketBuffer::new(vec![0; SOCKET_BUF]),
+            tcp::SocketBuffer::new(vec![0; SOCKET_BUF]),
+        ));
+        h.guest_sockets
+            .get_mut::<tcp::Socket>(guest)
+            .connect(
+                h.guest_iface.context(),
+                (IpAddress::Ipv4(LINK.gateway), PROXY_PORT),
+                42001,
+            )
+            .unwrap();
+        h.until(|h| {
+            h.core.pool.iter().any(|&handle| {
+                h.core.sockets.get::<tcp::Socket>(handle).state() == tcp::State::Established
+            })
+        });
+        let session = Session {
+            stop: h.stops.remove(0),
+            core: thread::spawn(|| {}),
+            connections: h.core.connections.clone(),
+            failures: h.core.failures.clone(),
+        };
+        // The core was past its last look at the wire when the stop came.
+        session.stop();
+        h.core.pump_listeners();
+        let connections = h.core.connections.lock_ignore_poison();
+        assert!(matches!(&*connections, Connections::Stopped(workers) if workers.is_empty()));
+        drop(connections);
     }
 }

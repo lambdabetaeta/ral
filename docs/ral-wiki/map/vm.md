@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 6c9cd2106937b7b4ad62801b165bd1dc46b52815
-generated_at_date: 2026-12-23
+generated_at_commit: 84f0dde8898fecd4ade6f92b10c367b95ae370c0
+generated_at_date: 2026-12-24
 covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, vm-image/]
 ---
 
@@ -40,7 +40,7 @@ The host's `CONNECT` gate, and the user-mode TCP/IP stack that brings it a guest
 
 - `lib.rs` — `run`; re-exports `Config`, `Session`, `Dialer`, `System`, `AuditLog`, `LEDGER`.
 - `judge.rs` — `serve`, one connection from its `CONNECT` to its close, over any `Client` stream; `Origin`, which a close shuts and lets nothing fill again; `refusal`, what a guest reads of an unlisted host.
-- `stack.rs` — the smoltcp poll loop, and a worker per connection that judges it. `TUNNEL_CAP` (32) bounds opening and open tunnels; a finished worker's socket is reaped once closed, or `FIN_GRACE` (30 s) after its output drained.
+- `stack.rs` — the smoltcp poll loop, and a worker per connection that judges it. `TUNNEL_CAP` (32) bounds opening and open tunnels; a stop is for good, closing every one and admitting no more; a finished worker's socket is reaped once closed, or `FIN_GRACE` (30 s) after its output drained.
 - `connect.rs` — `decode`, the bounded `CONNECT`-head parser; `refusal.rs` — `Refusal` text.
 - `vet.rs` — `is_public`, `open`: one resolution, public-address filter, ordered dial, and no dial once the connection is closed.
 - `ledger.rs` — `AuditLog`, append-only JSON lines in `LEDGER` (`net-audit.jsonl`); one mutex per process and a file lock across processes serialise append and rotation ([[invariants/no-tunnel-opens-without-its-record|no-tunnel-opens-without-its-record]]).
