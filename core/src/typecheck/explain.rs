@@ -2408,6 +2408,13 @@ mod tests {
         Reason::TryArms,
     ];
 
+    /// Among the outcomes of `?` and `try`, a block's own hint comes first.
+    fn unrun(kind: &TypeErrorKind, reason: &Reason) -> Option<String> {
+        matches!(reason, Reason::TryArms)
+            .then(|| unforced_hint(kind))
+            .flatten()
+    }
+
     #[test]
     fn same_grade_producer_mismatches_keep_value_shape_hints() {
         let shapes = [
@@ -2440,6 +2447,7 @@ mod tests {
                     let producer =
                         producer_mismatch(expected.clone(), actual.clone(), (grade, grade));
                     for reason in JOINS_AND_ARGUMENTS {
+                        let wanted = unrun(&producer, &reason).or_else(|| wanted.clone());
                         assert_eq!(
                             guidance(&producer, Some(&reason)),
                             wanted,
@@ -2465,7 +2473,8 @@ mod tests {
             ] {
                 let producer = producer_mismatch(expected, actual, grades);
                 for reason in JOINS_AND_ARGUMENTS {
-                    let wanted = grade_hint(&producer, Some(&reason));
+                    let wanted = unrun(&producer, &reason)
+                        .or_else(|| grade_hint(&producer, Some(&reason)));
                     assert!(wanted.is_some());
                     assert_eq!(guidance(&producer, Some(&reason)), wanted);
                 }
