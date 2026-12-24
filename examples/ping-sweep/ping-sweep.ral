@@ -3,9 +3,11 @@
 # report comes out in completion order, different from run to run, and a
 # bare `wait` returns 0 whatever the jobs did.  Here `par` returns one
 # up/down record per host, in input order, however the pings finish.
+# No reply is 1 on Linux and 2 on macOS; without a `ping`, the sweep fails.
 
 let results = par { |h|
-    return [host: $h, up: !{passes { ping -c1 -W1 $h > /dev/null 2>&1 }}]
+    let up = exits [1, 2] { ping -c1 -W1 $h > /dev/null 2>&1; return true } { |_| return false }
+    return [host: $h, up: $up]
 } !{args} !{nproc}
 for $results { |r|
     let mark = if $r[up] { return 'up  ' } else { return 'down' }
