@@ -63,11 +63,11 @@ deliver(Err b, φ :: K; σ) = unwound(φ, b, K; σ)
   or release call that finishes at once feeds back into the same loop, never
   into the host stack.
 - **A function takes its arguments from K.** `λ` and a forced builtin call
-  `next_arg`, which crosses only provenance and `try` frames:
+  `next_arg`, which crosses only provenance, `try` and `exits` frames:
 
 ```text
 next_arg(CallSite(p) :: K; σ) = next_arg(K; σ ◁ p)       σ ◁ p restores provenance
-next_arg(Try(h) :: K; σ)      = next_arg(K; σ)
+next_arg(Try(h) :: K; σ)      = next_arg(K; σ)       and so for Exits(ns, h)
 next_arg(Arg(w) :: K; σ)      = (w, K; σ)                polls after the pop
 next_arg(K; σ)                = fail unapplied-function   otherwise (To, any other frame, ε)
 ```

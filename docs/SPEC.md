@@ -2577,8 +2577,9 @@ with an asserted status (§8.6) that is listed, the handler receives that status
 an `Int`, and its result is the form's. Every other ending passes on untouched:
 an unlisted status, a derived one whatever its number, an `exit`, a stop, and any
 success, whose value is the form's. A failure that passes keeps its typed cause,
-its place and its advice. The body and the handler join as those of `try` do. To
-a program, then, `exits N B H` is
+its place and its advice. The body and the handler join as those of `try` do.
+Where the list is valid and the result is no function, `exits N B H` is to a
+program
 
 ```text
 try B { |e| if $[$e[asserted] && !{contains N $e[status]}] { H $e[status] } else { raise $e } }
@@ -4276,9 +4277,9 @@ pipeline edge is never an implicit diagnostic or audit channel.
 
 A runtime error carries a typed cause and provenance. It aborts the current
 computation until a construct such as `try` handles it. A program reads it as
-the closed record `[frame: String, message: String, status: Int, site:
-[script: String, line: Int, col: Int]]` (§8.6), whose `message` (including any
-resolved boundary-admission witness coordinate) and `status` are
+the closed record `[frame: String, message: String, status: Int, asserted: Bool,
+site: [script: String, line: Int, col: Int]]` (§8.6), whose `message` (including
+any resolved boundary-admission witness coordinate), `status` and `asserted` are
 derived from the cause and never stored beside it, and which carries no output
 bytes. The cause is not language data: it stays typed through `try`, `poll`,
 `audit`, hosts and the wire, and raising a record raises a claim, not that
@@ -5727,7 +5728,7 @@ render print together, once while they repeat.
 one returned, and the last line is the one evaluated. A hook that only
 observes returns the line it was given, `{ |e| …; return $e[src] }`. A failed hook is reported and leaves the line as
 it was, so no hook can stop every line. A line is refused by rewriting it to a
-failing one, such as `"fail 'refused'"`; its exit code reaches `post-exec`
+failing one, such as `"fail [status: 1, message: 'refused']"`; its exit code reaches `post-exec`
 through the ordinary evaluation. `post-exec`'s `src` is the line that ran.
 
 If the full line fails to lex under the editor's rules, no `complete` hook

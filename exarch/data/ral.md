@@ -272,7 +272,7 @@ Choose how to handle a failure: `try` runs a recovery handler, `audit` records t
         "sort failed: $err[message]"
       }
 
-`$err[status]` is the failure's exit status, from 1 to 255: a program's own `n`, `128+n` when signal `n` killed it, 127 when the command was not found, 126 when it is not runnable, 124 for a timeout, 143 for a cancellation, the number that `fail` was given, and 1 for anything else. `$err[asserted]` is `true` when a program chose the status: a command exited with it, or `fail` said it. Any other status is `ral`'s own word for what went wrong: a 1 that is not asserted is a refusal or an operation that failed, even when `frame` is `grep`.
+`$err[status]` is the failure's exit status, from 1 to 255: a program's own `n`, `128+n` when signal `n` killed it, 127 when the command was not found, 126 when it is not runnable, 124 for a timeout, 143 for a cancellation, the number that `fail` was given, and 1 for anything else. `$err[asserted]` is `true` when a program chose the status: a command exited with it, or `fail` or the record raised said so. Any other status is `ral`'s own word for what went wrong: a 1 that is not asserted is a refusal or an operation that failed, even when `frame` is `grep`.
 
 The handler block must start on the same line as the body's closing brace — `} { |err| … }`. `$err[message]` is the failure's text; to see the failing command's output, wrap the call in `audit`.
 

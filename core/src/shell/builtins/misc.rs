@@ -2,16 +2,13 @@
 //! `exit`, `surface`, `warn`, and `ask`.
 
 use super::util::read_failure;
-use crate::data::{
-    FOValue,
-    datum::{self, Datum},
-};
+use crate::data::datum::Datum;
 use crate::error::{Error, Provenance};
 use crate::fact::{Claim, ErrorFact, ErrorRecord};
 use crate::fact::{InvalidCause, IoOperation, IoSubject, Reason, StateFailure};
 use crate::io::SourceReader;
 use crate::process::{Scope, TerminalPermit};
-use crate::shell::runtime::{Break, Escape, Mooring, Settled, Shell, Value};
+use crate::shell::runtime::{Break, Escape, Mooring, Settled, Shell, Value, View};
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, Write as _};
 
@@ -46,8 +43,9 @@ fn fail(args: &[Value]) -> Result<Break, Error> {
 
 /// The failure that `operation` is given, whose `status` is no success.
 fn record<T: Datum>(operation: &str, value: &Value) -> Result<T, Error> {
-    let data: FOValue = value.read(operation)?;
-    if matches!(datum::field::<i64>(&data, "status"), Ok(0)) {
+    if let View::Map(given) = value.view()
+        && matches!(given.get("status").map(Value::view), Some(View::Int(0)))
+    {
         return Err(Error::invalid(operation, InvalidCause::ZeroStatus));
     }
     value.read(operation)

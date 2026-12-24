@@ -20,7 +20,7 @@ assert_eq 'the value' 7 !{exits [1, 2] { return 7 } { |n| return $n }}
 # A failure that passes keeps its record
 assert_eq 'an unlisted status' !{caught $three} !{caught { exits [1, 2] $three { |_| () } }}
 assert_eq 'nothing is listed' 1 !{caught { exits [] $no { |_| () } }}[status]
-assert_eq 'a refusal is no answer' "could not walk \"/no/such\": no such file or directory" !{caught { exits [1] $refused { |_| () } }}[message]
+assert_eq 'a refusal is no answer' !{caught $refused} !{caught { exits [1] $refused { |_| () } }}
 assert_eq 'a missing program' 127 !{caught { exits [127] { ral-no-such-command } { |_| () } }}[status]
 
 # The handler's own failure is not caught again
