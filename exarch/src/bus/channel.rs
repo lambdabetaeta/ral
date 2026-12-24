@@ -42,7 +42,7 @@ fn merge_key(sig: &Signal) -> Option<(AgentId, MergeClass)> {
             };
             Some((*id, class))
         }
-        Signal::Commit(..) | Signal::Born(..) => None,
+        Signal::Commit(..) | Signal::Born(..) | Signal::Log(_) => None,
     }
 }
 
@@ -50,7 +50,7 @@ fn merge_key(sig: &Signal) -> Option<(AgentId, MergeClass)> {
 fn merged_text(sig: &mut Signal) -> Option<&mut String> {
     match sig {
         Signal::Transient(_, Transient::Token(s) | Transient::Thinking(s)) => Some(s),
-        Signal::Transient(..) | Signal::Commit(..) | Signal::Born(..) => None,
+        Signal::Transient(..) | Signal::Commit(..) | Signal::Born(..) | Signal::Log(_) => None,
     }
 }
 
@@ -248,6 +248,19 @@ impl BusReceiver {
         }
     }
 
+    /// The first signal that tells of an agent, past any growth of the log.
+    ///
+    /// # Errors
+    /// As [`Self::recv`].
+    pub(crate) fn recv_past_log(&self) -> Result<Signal, std::sync::mpsc::RecvError> {
+        loop {
+            match self.recv()? {
+                Signal::Log(_) => {}
+                signal => return Ok(signal),
+            }
+        }
+    }
+
     /// Non-blocking [`Self::recv`].
     ///
     /// # Errors
@@ -260,6 +273,17 @@ impl BusReceiver {
             Some(sig) => Ok(sig),
             None if self.0.senders.load(Ordering::Acquire) == 0 => Err(TryRecvError::Disconnected),
             None => Err(TryRecvError::Empty),
+        }
+    }
+
+    /// [`Self::recv_past_log`], not blocking.
+    #[cfg(test)]
+    pub(crate) fn try_recv_past_log(&self) -> Result<Signal, TryRecvError> {
+        loop {
+            match self.try_recv()? {
+                Signal::Log(_) => {}
+                signal => return Ok(signal),
+            }
         }
     }
 

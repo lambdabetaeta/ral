@@ -3,7 +3,7 @@
 use super::super::desk::Desk;
 use super::super::post::Source;
 use super::AgentAddress;
-use crate::record::{Mail, Post, PostId, Sender, grouped, joined};
+use crate::record::{Mail, Post, PostId, Sender, grouped, listed};
 
 /// The pending posts that no `Hand` holds.
 pub(in crate::bus) fn waiting<'a>(
@@ -21,18 +21,11 @@ impl AgentAddress {
             if !view.is_live() {
                 return Vec::new();
             }
-            let runs: Vec<_> = match view.desk {
-                Some(desk) if commands => grouped(waiting(view.mail(), desk)).collect(),
+            match view.desk {
+                Some(desk) if commands => listed(waiting(view.mail(), desk), true),
                 None if commands => Vec::new(),
-                _ => grouped(view.mail().pending()).collect(),
-            };
-            runs.into_iter()
-                .filter_map(|run| match run.first.1.sender {
-                    Sender::Human { .. } => Some(joined(run.iter().map(|&(_, post)| post))),
-                    Sender::Command(_) if commands => Some(run.first.1.text.clone()),
-                    _ => None,
-                })
-                .collect()
+                _ => listed(view.mail().pending(), false),
+            }
         })
         .unwrap_or_default()
     }

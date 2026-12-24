@@ -45,7 +45,7 @@ pub(crate) fn run(
     bureau: &Bureau,
     vi: bool,
 ) -> Result<(), String> {
-    let Signal::Born(id, born) = rx.recv().map_err(|e| e.to_string())? else {
+    let Signal::Born(id, born) = rx.recv_past_log().map_err(|e| e.to_string())? else {
         return Err(
             "the first signal of a run was not a root's birth: there is no tab to open".into(),
         );
@@ -101,6 +101,7 @@ fn dispatch(tui: &mut Tui, sig: Signal) {
         }
         Signal::Born(id, born) => tui.app.born(id, &born),
         Signal::Transient(id, t) => tui.app.transient(id, t),
+        Signal::Log(_) => {}
     }
 }
 

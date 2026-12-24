@@ -360,7 +360,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         );
         assert_eq!(agent.seam().sync_count(), before + 1);
         assert!(
-            rx.try_recv().is_err(),
+            rx.try_recv_past_log().is_err(),
             "a stale delivery appends and syncs nothing"
         );
     }

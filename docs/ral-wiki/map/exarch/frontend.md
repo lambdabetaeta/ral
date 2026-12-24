@@ -1,7 +1,7 @@
 ---
 generated_at_commit: a69ebf6f9
 generated_at_date: 2026-12-24
-covers_paths: [exarch/src/bus.rs, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/post.rs, exarch/src/bus/run.rs, exarch/src/bus/seam.rs, exarch/src/bus/seam/, exarch/src/bus/session.rs, exarch/src/bus/session/, exarch/src/bus/stream.rs, exarch/src/bus/stream/, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
+covers_paths: [exarch/src/bus.rs, exarch/src/bus/act.rs, exarch/src/bus/act/, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/post.rs, exarch/src/bus/run.rs, exarch/src/bus/seam.rs, exarch/src/bus/seam/, exarch/src/bus/session.rs, exarch/src/bus/session/, exarch/src/bus/stream.rs, exarch/src/bus/stream/, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
 
 # Map: exarch / frontend
@@ -14,10 +14,11 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 
 - `bus.rs`: the agent/frontend boundary, inbound posts and outbound signals.
 - `bus/run.rs`: `Run`, one lock over the `Log`, the desks of the living ([[map/exarch/agent|agent]]) and their names, the cut roots and the certified cursor, with the root scope and the publisher beside it; `Guard::{append, decide, local, desk, cut}` and `Run::{certify, attach, with_admission, address, named, survey, exit_root, exit_run}`.
+- `bus/act.rs`: the judge of a window's acts, `Asked`, `Deed` and `Declined`, reached through `Port::{act, life}`.
 - `bus/seam.rs`: `Emitter`, `Reader` and `Born`, the handles on the `Run`, fixed to one agent: `Emitter::{emit, commit, transcribe, attach, certify, with_admission}` and `Reader::{since, snapshot}`.
 - `bus/session.rs`: `AgentLog`, one agent's authoring handle and owner-local transcript fold: `born`, `begin_tool_call`, `complete_tool_call`, `quiesce`; `Uncommitted`.
 - `bus/stream.rs`: `Stream`, the prose and reasoning deltas cut into records.
-- `bus/signal.rs`: `Signal::{Commit, Born, Transient}`; a commit carries one line's attached agent slices.
+- `bus/signal.rs`: `Signal::{Commit, Born, Transient, Log}`; a commit carries one line's attached agent slices, `Log` a `Reach`.
 - `bus/sink.rs`: `Sink::accept` routes the feed to `commit` (one agent slice, by default stepping `fact`), `born` and `transient`.
 - `bus/channel.rs`: `BusSender`, `BusReceiver`, `WeakSender`, and `MERGE_TEXT_CAP` (256 KiB).
 - `bus/emitter.rs`: `FleetBus::session` pairs the feed with one `Publisher`, which holds the run's `UsageMeter`.

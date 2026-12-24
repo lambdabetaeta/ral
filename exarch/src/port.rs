@@ -5,8 +5,9 @@ pub(crate) use crate::bus::WORKER_PANIC_PREFIX;
 pub(crate) use crate::bus::commits;
 #[cfg(any(test, feature = "test-util"))]
 pub use crate::bus::{AgentLog, BusSender, Emitter, channel};
+pub(crate) use crate::bus::{Asked, Declined, Deed};
 pub use crate::bus::{
-    Born, BusReceiver, Command, Ended, Read, Reader, Refused, Rewrite, Signal, Sink,
+    Born, BusReceiver, Command, Ended, Reach, Read, Reader, Refused, Rewrite, Signal, Sink,
 };
 
 use crate::bus::{AgentAddress, Run, View};
@@ -75,6 +76,27 @@ impl std::error::Error for EndRefused {}
 impl Port {
     pub(crate) fn new(run: Arc<Run>) -> Self {
         Self { run }
+    }
+
+    /// Which life of the run this is: a [`Deed::Recall`] or [`Deed::Stop`] names it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the window is to ask it"))]
+    pub(crate) fn life(&self) -> u64 {
+        self.run.life()
+    }
+
+    /// Carry out a window's act on `agent`: the line it became, or `None` if it
+    /// had been done before. The line is written and not certified.
+    ///
+    /// # Errors
+    /// It cannot be done, and nothing was written; or the run could not record it.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the window is to act"))]
+    pub(crate) fn act(
+        &self,
+        asked: Asked,
+        agent: AgentId,
+        deed: Deed,
+    ) -> Result<Option<u64>, Declined> {
+        self.run.judge(asked, agent, deed)
     }
 
     /// The live agents, in id order.

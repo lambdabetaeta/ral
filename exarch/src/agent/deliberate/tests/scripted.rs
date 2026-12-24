@@ -25,7 +25,7 @@ fn drive(session: &mut Agent, feed: &crate::bus::FleetBus, prompt: &str, script:
                     .map(Recorded::into_value),
             ),
             Signal::Transient(_, transient) => transients.push(transient),
-            Signal::Born(..) => {}
+            Signal::Born(..) | Signal::Log(_) => {}
         }
     }
     assert!(session.is_ready());

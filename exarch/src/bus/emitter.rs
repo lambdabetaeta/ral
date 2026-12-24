@@ -2,7 +2,7 @@
 
 use super::channel::{BusReceiver, BusSender, WeakSender, channel};
 use super::seam::Born;
-use super::signal::Signal;
+use super::signal::{Reach, Signal};
 use crate::provider::Usage;
 use crate::record::{AgentId, Commit, NonEmpty, Transient};
 use ral_core::sync::LockExt;
@@ -38,6 +38,10 @@ impl Publisher {
 
     pub(super) fn commit(&self, commits: NonEmpty<Commit>) {
         self.send(Signal::Commit(commits));
+    }
+
+    pub(super) fn log(&self, reach: Reach) {
+        self.send(Signal::Log(reach));
     }
 
     pub(crate) fn transient(&self, id: AgentId, t: Transient) {

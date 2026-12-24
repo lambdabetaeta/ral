@@ -6,8 +6,9 @@
 //! `emitter`, `sink`).
 //!
 //! Both halves meet in `run`: the log and every living agent's `desk` under
-//! one lock.
+//! one lock. `act` judges a window's acts under it.
 
+mod act;
 mod channel;
 mod desk;
 mod emitter;
@@ -34,9 +35,10 @@ pub use post::{AgentOutcome, ScheduleId};
 pub use post::{Read, Rewrite};
 pub use seam::{Born, Emitter, Reader};
 pub use session::{AgentLog, Uncommitted};
-pub use signal::Signal;
+pub use signal::{Reach, Signal};
 pub use sink::Sink;
 
+pub(crate) use act::{Asked, Declined, Deed};
 pub(crate) use desk::View;
 pub(crate) use emitter::{FleetBus, Publisher};
 pub(crate) use lease::Lease;
@@ -47,6 +49,11 @@ pub(crate) use mailbox::{
 pub(crate) use name::Name;
 pub(crate) use post::surface_notice;
 pub(crate) use run::Run;
+#[cfg(test)]
+pub(crate) use run::Said;
+#[cfg(test)]
+#[expect(unused_imports, reason = "the window's tests are to name it")]
+pub(crate) use run::SaidOf;
 #[cfg(test)]
 pub(crate) use seam::{commits, commits_after};
 pub(crate) use signal::WORKER_PANIC_PREFIX;

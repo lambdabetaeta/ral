@@ -1,0 +1,146 @@
+//! The window's fold of the run log: the ledger, and what it does not keep.
+
+use crate::provider::Usage;
+use crate::record::{
+    AgentId, Commit, Control, Cursor, JobId, Ledger, Pins, Record, Selected, Transcript, listed,
+};
+use std::collections::BTreeMap;
+use std::io;
+use std::time::Duration;
+
+struct Head {
+    name: String,
+    /// The stamp of its birth, then of its latest exchange.
+    worked: u64,
+}
+
+pub(crate) struct Seen {
+    ledger: Ledger,
+    heads: BTreeMap<AgentId, Head>,
+    usage: Usage,
+}
+
+impl Seen {
+    pub(crate) fn new() -> Self {
+        Self {
+            ledger: Ledger::new(),
+            heads: BTreeMap::new(),
+            usage: Usage::default(),
+        }
+    }
+
+    /// Fold in the next stored line, its newline included: its slices.
+    ///
+    /// # Errors
+    /// As [`Ledger::read`]; a refused line changes nothing.
+    pub(crate) fn read(&mut self, line: &[u8]) -> io::Result<Vec<Commit>> {
+        let commits = self.ledger.read(line)?;
+        for commit in &commits {
+            self.note(commit);
+        }
+        Ok(commits)
+    }
+
+    fn note(&mut self, commit: &Commit) {
+        self.usage += commit.usage();
+        let (agent, at) = (commit.agent(), commit.at_unix_ms());
+        let has = |wanted: fn(&Record) -> bool| {
+            commit.records().iter().any(|record| wanted(record.value()))
+        };
+        if let Some(name) = commit
+            .records()
+            .iter()
+            .find_map(|record| match record.value() {
+                Record::Control(Control::SessionStarted { started, .. }) => Some(&started.name),
+                _ => None,
+            })
+        {
+            let head = Head {
+                name: name.clone(),
+                worked: at,
+            };
+            drop(self.heads.insert(agent, head));
+        }
+        // As the desk marks it: exarch's own opening, or a prompt taken up, not steering.
+        let exchange = has(|row| matches!(row, Record::Control(Control::JobOpened)))
+            || has(|row| matches!(row, Record::Control(Control::Taken { .. })))
+                && has(|row| matches!(row, Record::Transcript(Transcript::UserPrompt { .. })));
+        if exchange && let Some(head) = self.heads.get_mut(&agent) {
+            head.worked = at;
+        }
+    }
+
+    pub(crate) fn written(&self) -> Cursor {
+        self.ledger.written()
+    }
+
+    pub(crate) fn is_open(&self, agent: AgentId) -> bool {
+        self.ledger
+            .forest()
+            .get(agent)
+            .is_some_and(|node| node.is_open())
+    }
+
+    pub(crate) fn name(&self, agent: AgentId) -> Option<&str> {
+        self.heads.get(&agent).map(|head| head.name.as_str())
+    }
+
+    /// Whom `agent` helps.
+    pub(crate) fn parent(&self, agent: AgentId) -> Option<AgentId> {
+        self.ledger.forest().get(agent)?.lineage.parent()
+    }
+
+    pub(crate) fn job(&self, agent: AgentId) -> Option<JobId> {
+        self.ledger.control(agent)?.mail().job()
+    }
+
+    pub(crate) fn pins(&self, agent: AgentId) -> Option<&Pins> {
+        Some(self.ledger.control(agent)?.pins())
+    }
+
+    pub(crate) fn selected(&self, agent: AgentId) -> Option<&Selected> {
+        Some(self.ledger.control(agent)?.model().selected())
+    }
+
+    fn listed(&self, agent: AgentId, commands: bool) -> Vec<String> {
+        self.ledger
+            .control(agent)
+            .map_or_default(|control| listed(control.mail().pending(), commands))
+    }
+
+    /// The human prompts and the commands not yet taken, oldest first.
+    pub(crate) fn queued(&self, agent: AgentId) -> Vec<String> {
+        self.listed(agent, true)
+    }
+
+    /// The human prompts that a recall would take back.
+    pub(crate) fn recallable(&self, agent: AgentId) -> Vec<String> {
+        self.listed(agent, false)
+    }
+
+    /// No open job, nothing pending, no reply awaited, and no helper's booking.
+    pub(crate) fn at_rest(&self, agent: AgentId) -> bool {
+        self.ledger.control(agent).is_some_and(|control| {
+            let mail = control.mail();
+            mail.job().is_none()
+                && mail.pending().next().is_none()
+                && !self.ledger.waits(agent)
+                && (self.parent(agent).is_none() || control.schedules().is_empty())
+        })
+    }
+
+    /// Since its latest exchange, at the run's time `now`.
+    pub(crate) fn idle(&self, agent: AgentId, now: u64) -> Duration {
+        self.heads.get(&agent).map_or(Duration::ZERO, |head| {
+            Duration::from_millis(now.saturating_sub(head.worked))
+        })
+    }
+
+    pub(crate) fn usage(&self) -> Usage {
+        self.usage
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+mod tests;

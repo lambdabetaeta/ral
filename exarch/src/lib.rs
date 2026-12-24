@@ -49,6 +49,8 @@ pub(crate) mod tui;
 #[cfg(feature = "vm")]
 pub mod vm;
 pub mod wallet;
+#[cfg_attr(not(test), expect(dead_code, reason = "the TUI is to draw from it"))]
+mod window;
 
 use clap::Parser;
 use host::{Host, Stage};

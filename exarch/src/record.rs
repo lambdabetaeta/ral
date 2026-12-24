@@ -51,14 +51,12 @@ pub(crate) use far::Here;
 pub use far::Token;
 pub(crate) use forest::{End, Forest, Node};
 pub(crate) use inflight::{act_line, evidence};
-#[expect(unused_imports, reason = "the window's fold is to use it")]
-pub(crate) use log::Ledger;
-pub(crate) use log::{AppendError, Appended, Draft, Head, Log, ReadStep, Replay, Snapshot};
+pub(crate) use log::{AppendError, Appended, Draft, Head, Ledger, Log, ReadStep, Replay, Snapshot};
 pub use log::{Failure, Unavailable};
 #[cfg(test)]
 pub(crate) use log::{commit_line, parse_line};
 pub use mail::Mail;
-pub(crate) use mail::{grouped, joined};
+pub(crate) use mail::{grouped, joined, listed};
 pub use model::Model;
 pub use non_empty::NonEmpty;
 pub use schedules::Schedules;

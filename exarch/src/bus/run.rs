@@ -7,8 +7,11 @@ use super::name::Holder;
 #[cfg(test)]
 use super::seam::Emitter;
 use super::seam::{Born, Reader};
+use super::signal::Reach;
 use crate::app::now_unix_ms;
 use crate::failure::{ExarchFailure, RecordingFailure, RecordingStage};
+#[cfg(test)]
+use crate::provider::{Selected, Usage};
 use crate::record::context::Context;
 use crate::record::{
     AgentId, AppendError, Appended, Cause, Commit, ControlState, Cursor, Decision, End, Failure,
@@ -16,7 +19,7 @@ use crate::record::{
     Transient, Unavailable,
 };
 #[cfg(test)]
-use crate::record::{Draft, recover::Unwritten};
+use crate::record::{Draft, Pins, recover::Unwritten};
 use ral_core::fact::Reason;
 use ral_core::own::OwnDir;
 use ral_core::process::{CancelCause, FirstFailure, RootCause, Scope, SessionScope};
@@ -32,6 +35,8 @@ use std::{fmt, io};
 pub(crate) struct Run {
     state: Mutex<State>,
     changed: Condvar,
+    /// Which life of the run this is; drawn anew at each start and resume.
+    life: u64,
     /// First cause wins; latching cancels the root scope. A leaf lock.
     failure: FirstFailure<Arc<Failure>>,
     publisher: Arc<Publisher>,
@@ -57,6 +62,26 @@ pub(super) struct State {
     pub(super) held: bool,
     #[cfg(test)]
     before_sync: Option<Box<dyn FnOnce() -> io::Result<()> + Send>>,
+    /// What the live run said as each line landed, once a test listens.
+    #[cfg(test)]
+    said: Option<Vec<Said>>,
+}
+
+/// What the live run says as a line has landed.
+#[cfg(test)]
+pub(crate) struct Said {
+    pub(crate) line: u64,
+    pub(crate) usage: Usage,
+    /// Every agent of the forest.
+    pub(crate) agents: BTreeMap<AgentId, SaidOf>,
+}
+
+#[cfg(test)]
+pub(crate) struct SaidOf {
+    pub(crate) live: bool,
+    pub(crate) recallable: Vec<String>,
+    pub(crate) pins: Pins,
+    pub(crate) selected: Selected,
 }
 
 impl State {
@@ -76,6 +101,13 @@ impl State {
         }
     }
 
+    fn reach(&self) -> Reach {
+        Reach {
+            written: self.log.written(),
+            certified: self.certified,
+        }
+    }
+
     fn publish(&self, publisher: &Publisher, commits: &[Commit]) {
         for slice in commits {
             publisher.meter().add(slice.usage());
@@ -85,8 +117,9 @@ impl State {
                 .get(&slice.agent())
                 .is_some_and(|desk| desk.attached)
         });
-        if let Some(published) = NonEmpty::collect(attached.cloned()) {
-            publisher.commit(published);
+        match NonEmpty::collect(attached.cloned()) {
+            Some(published) => publisher.commit(published),
+            None => publisher.log(self.reach()),
         }
     }
 }
@@ -280,12 +313,43 @@ impl Guard<'_> {
                     let _ = desk.extras.insert(PostId::of(commit), extra);
                 }
                 state.publish(&run.publisher, &appended.commits);
+                #[cfg(test)]
+                self.note(appended.number);
                 Ok(appended)
             }
             Err(AppendError::Refused(refusal)) => Err(self.refuse(&named, &refusal)),
             // Latched under this lock, so `health` refuses every later append.
             Err(AppendError::Failed(error)) => Err(self.latch(RecordingStage::Append, error)),
         }
+    }
+
+    #[cfg(test)]
+    fn note(&mut self, line: u64) {
+        if self.said.is_none() {
+            return;
+        }
+        let agents = self.log.forest().iter().map(|(id, _)| {
+            let control = self.log.control(id).expect("a born agent");
+            let live = self.desk(id).is_ok();
+            let recallable = if live {
+                self.withdrawal(id).0
+            } else {
+                Vec::new()
+            };
+            let said = SaidOf {
+                live,
+                recallable,
+                pins: control.pins().clone(),
+                selected: control.model().selected().clone(),
+            };
+            (id, said)
+        });
+        let said = Said {
+            line,
+            usage: self.run.publisher.meter().total(),
+            agents: agents.collect(),
+        };
+        self.said.get_or_insert_default().push(said);
     }
 
     /// As [`Self::append`], for a decision whose fields come from the state
@@ -410,8 +474,11 @@ impl Run {
                 held: false,
                 #[cfg(test)]
                 before_sync: None,
+                #[cfg(test)]
+                said: None,
             }),
             changed: Condvar::new(),
+            life: getrandom::u64().expect("OS randomness"),
             failure: FirstFailure::default(),
             publisher,
             root: scope.clone(),
@@ -561,8 +628,13 @@ impl Run {
         let mut guard = self.lock()?;
         self.health()?;
         guard.certified = reached;
+        self.publisher.log(guard.reach());
         drop(guard);
         Ok(())
+    }
+
+    pub(crate) fn life(&self) -> u64 {
+        self.life
     }
 
     pub(crate) fn written(&self) -> Result<Cursor, Unavailable> {
@@ -771,6 +843,17 @@ impl Run {
 
 #[cfg(test)]
 impl Run {
+    /// From now on, one [`Said`] a line.
+    pub(crate) fn listen(&self) {
+        self.lock().expect("run lock intact").said = Some(Vec::new());
+    }
+
+    /// Takes what has been said since the last call.
+    pub(crate) fn said(&self) -> Vec<Said> {
+        let mut guard = self.lock().expect("run lock intact");
+        guard.said.as_mut().map_or_default(std::mem::take)
+    }
+
     /// A writer for a fixture that owns no mailbox.
     pub(crate) fn emitter(self: &Arc<Self>, agent: AgentId) -> Emitter {
         Emitter::new(Arc::clone(self), agent)

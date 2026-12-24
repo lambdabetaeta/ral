@@ -245,3 +245,22 @@ pub(crate) fn joined<'a>(run: impl Iterator<Item = &'a Post>) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+/// What a person reads of `posts`: the human runs, and with `commands` the commands.
+pub(crate) fn listed<'a>(
+    posts: impl Iterator<Item = (PostId, &'a Post)>,
+    commands: bool,
+) -> Vec<String> {
+    grouped(posts)
+        .filter_map(|run| match run.first.1.sender {
+            Sender::Human { .. } => Some(joined(run.iter().map(|&(_, post)| post))),
+            Sender::Command(_) if commands => Some(run.first.1.text.clone()),
+            Sender::Command(_)
+            | Sender::Agent { .. }
+            | Sender::Report { .. }
+            | Sender::Surface
+            | Sender::Wakeup { .. }
+            | Sender::Seed(_) => None,
+        })
+        .collect()
+}

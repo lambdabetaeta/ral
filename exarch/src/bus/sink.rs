@@ -34,6 +34,7 @@ pub trait Sink {
                 .for_each(|commit| self.commit(commit.agent(), commit)),
             Signal::Born(id, born) => self.born(id, &born),
             Signal::Transient(id, t) => self.transient(id, &t),
+            Signal::Log(_) => {}
         }
     }
 }
@@ -45,7 +46,7 @@ pub(crate) fn drain_records(rx: &BusReceiver) -> Vec<Record> {
     std::iter::from_fn(|| rx.try_recv().ok())
         .filter_map(|sig| match sig {
             Signal::Commit(commits) => Some(commits),
-            Signal::Born(..) | Signal::Transient(..) => None,
+            Signal::Born(..) | Signal::Transient(..) | Signal::Log(_) => None,
         })
         .flatten()
         .flat_map(Commit::into_records)

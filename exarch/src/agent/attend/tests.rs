@@ -285,7 +285,7 @@ fn resume_rebooks_on_one_line_and_one_sync_per_booking() {
         let before = agent.seam().sync_count();
         agent.resume_at(at, Limit::Allowance).unwrap();
         assert_eq!(agent.seam().sync_count() - before, 1);
-        let Signal::Commit(commits) = rx.try_recv().unwrap() else {
+        let Signal::Commit(commits) = rx.try_recv_past_log().unwrap() else {
             panic!("one resume booking decision")
         };
         assert!(commits.rest.is_empty());

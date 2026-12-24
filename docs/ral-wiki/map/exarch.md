@@ -19,7 +19,7 @@ covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/
 **Other crates reach agents through `host` and `port` only.** The boundary is [[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]'s.
 
 - `host.rs`: `Host` and launch types on [[map/exarch/agent|agent]].
-- `port.rs`: `Port::{submit, command, recall, stop, end, certify}`, `AgentRow` and the feed re-exports. `row_of` projects `AgentAddress::inspect`; `end` cuts a human root.
+- `port.rs`: `Port::{submit, command, recall, stop, act, life, end, certify}`, `AgentRow` and the feed re-exports. `row_of` projects `AgentAddress::inspect`; `end` cuts a human root.
 - `vm.rs` (feature `vm`): the VM harness for the CLI and [[map/desktop|desktop]]: `boot_media`, `root_engine`, `Folder`, `room_for`, `opening_folders`, `Guest::{start, end}`, `MachineFactory` and `GuestReaper` ([[map/vm|vm]], [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
 - `exarch-gui/`: the companion desktop product over [[map/desktop|desktop]], using `policy::for_workspace` and `prompt::{assemble_guest, assemble_workspace}`.
 

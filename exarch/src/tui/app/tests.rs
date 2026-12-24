@@ -119,6 +119,7 @@ pub(in crate::tui) fn apply_signal(app: &mut App, signal: Signal) {
             }
         }
         Signal::Transient(id, transient) => app.transient(id, transient),
+        Signal::Log(_) => {}
     }
 }
 
@@ -348,7 +349,7 @@ fn recording_failure_with_independent_root(poison: bool) {
                 assert!(faults.contains(agent), "the fault precedes Died");
                 assert!(died.insert(*agent));
             }
-            Signal::Commit(_) | Signal::Born(..) => {
+            Signal::Commit(_) | Signal::Born(..) | Signal::Log(_) => {
                 panic!("the failed writer published another durable event");
             }
             Signal::Transient(..) => {}

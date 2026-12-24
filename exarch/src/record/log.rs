@@ -399,10 +399,6 @@ impl Ledger {
     ///
     /// # Errors
     /// The line is incomplete, damaged, or not one the lines before it allow.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the window's fold is to read lines")
-    )]
     pub(crate) fn read(&mut self, line: &[u8]) -> io::Result<Vec<Commit>> {
         let number = self.written.next();
         let invalid = |why: String| io::Error::new(io::ErrorKind::InvalidData, why);
@@ -460,10 +456,6 @@ impl Ledger {
     }
 
     /// The last act of `window` that a line bears.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the judge of acts is to ask it")
-    )]
     pub(crate) fn asked(&self, window: &Token) -> Option<u64> {
         self.asked.get(window).copied()
     }
@@ -813,6 +805,16 @@ impl Log {
 
     pub(crate) fn written(&self) -> Cursor {
         self.ledger.written()
+    }
+
+    /// The last act of `window` that a line bears.
+    pub(crate) fn asked(&self, window: &Token) -> Option<u64> {
+        self.ledger.asked(window)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forest(&self) -> &Forest {
+        self.ledger.forest()
     }
 
     pub(crate) fn node(&self, agent: AgentId) -> Option<&Node> {

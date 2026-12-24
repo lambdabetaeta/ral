@@ -93,9 +93,10 @@ impl Guard<'_> {
         }
     }
 
-    /// Withdraw the pending human runs, lent ones too: their texts and the line.
-    fn recall(&mut self, owner: &AgentAddress) -> Result<(Vec<String>, Option<u64>), Unavailable> {
-        let mail = self.view(&owner.who)?.control.mail();
+    /// The texts of the born `agent`'s pending human runs, lent ones too, and
+    /// the row that withdraws them.
+    pub(in crate::bus) fn withdrawal(&self, agent: AgentId) -> (Vec<String>, Option<LocalControl>) {
+        let mail = self.log.control(agent).expect("a born agent").mail();
         let runs: Vec<_> = grouped(mail.pending())
             .filter(|run| matches!(run.first.1.sender, Sender::Human { .. }))
             .collect();
@@ -104,28 +105,42 @@ impl Guard<'_> {
             .map(|run| joined(run.iter().map(|&(_, post)| post)))
             .collect();
         let posts = NonEmpty::collect(runs.iter().flatten().map(|(id, _)| *id));
-        let written = posts
-            .map(|posts| {
-                let withdrawn = line(LocalControl::Withdrawn { posts }, Vec::new());
-                self.local(owner.id(), withdrawn, None, None)
-            })
+        (texts, posts.map(|posts| LocalControl::Withdrawn { posts }))
+    }
+
+    /// Withdraw the pending human runs: their texts and the line.
+    fn recall(&mut self, agent: AgentId) -> Result<(Vec<String>, Option<u64>), Unavailable> {
+        let (texts, withdrawn) = self.withdrawal(agent);
+        let written = withdrawn
+            .map(|row| self.local(agent, line(row, Vec::new()), None, None))
             .transpose()?
             .map(|commit| commit.number());
         Ok((texts, written))
     }
 
     /// Whether `job`, or whichever job is open when `None`, can be stopped.
-    fn stoppable(&self, target: &AgentAddress, job: Option<JobId>) -> bool {
-        self.desk(target.id()).is_ok()
+    pub(in crate::bus) fn stoppable(&self, agent: AgentId, job: Option<JobId>) -> bool {
+        self.desk(agent).is_ok()
             && self
-                .job(target.id())
+                .job(agent)
                 .is_some_and(|open| job.is_none_or(|job| job == open))
     }
 
-    fn interrupt(&mut self, target: &AgentAddress) {
-        if let Some(desk) = self.desks.get_mut(&target.id()) {
+    pub(in crate::bus) fn interrupt(&mut self, agent: AgentId) {
+        if let Some(desk) = self.desks.get_mut(&agent) {
             desk.interrupt();
         }
+    }
+}
+
+impl Command {
+    /// The post that queues this command, and what the post cannot say.
+    pub(in crate::bus) fn post(self) -> (LocalPost, Extra) {
+        let post = LocalPost {
+            sender: LocalSender::Command(self.verb()),
+            text: self.to_string(),
+        };
+        (post, Extra::Command(self))
     }
 }
 
@@ -146,11 +161,8 @@ impl AgentAddress {
     }
 
     pub(crate) fn command(&self, command: Command) -> Result<PostId, Refused> {
-        let post = LocalPost {
-            sender: LocalSender::Command(command.verb()),
-            text: command.to_string(),
-        };
-        self.queue_external(post, Some(Extra::Command(command)))
+        let (post, extra) = command.post();
+        self.queue_external(post, Some(extra))
     }
 
     pub(crate) fn steer(&self, text: String, preface: Option<String>) -> Result<PostId, Refused> {
@@ -205,7 +217,7 @@ impl AgentAddress {
         let (texts, written) = {
             let mut guard = self.run().lock()?;
             match guard.living(self.id())? {
-                Some(_) => guard.recall(self)?,
+                Some(_) => guard.recall(self.id())?,
                 None => (Vec::new(), None),
             }
         };
@@ -245,9 +257,9 @@ impl AgentAddress {
         let Ok(mut guard) = self.run().lock() else {
             return false;
         };
-        let stopped = guard.stoppable(self, None);
+        let stopped = guard.stoppable(self.id(), None);
         if stopped {
-            guard.interrupt(self);
+            guard.interrupt(self.id());
         }
         stopped
     }
@@ -257,11 +269,11 @@ impl AgentAddress {
         let (texts, written) = {
             let mut guard = self.run().lock()?;
             guard.health()?;
-            if !guard.stoppable(self, Some(job)) {
+            if !guard.stoppable(self.id(), Some(job)) {
                 return Ok(None);
             }
-            guard.interrupt(self);
-            guard.recall(self)?
+            guard.interrupt(self.id());
+            guard.recall(self.id())?
         };
         if let Some(line) = written {
             self.run().certify(line)?;
@@ -333,7 +345,7 @@ impl AgentMailbox {
     ) -> Result<StopAttempt, Unavailable> {
         let mut guard = self.run().lock()?;
         let attempt = match guard.living(target.id())? {
-            Some(_) if guard.stoppable(target, None) => StopAttempt::Stopped,
+            Some(_) if guard.stoppable(target.id(), None) => StopAttempt::Stopped,
             Some(_) => StopAttempt::AtRest,
             None => StopAttempt::Ended,
         };
@@ -342,7 +354,7 @@ impl AgentMailbox {
             let _ = guard.local(self.id(), shown, None, None)?;
         }
         if attempt == StopAttempt::Stopped {
-            guard.interrupt(target);
+            guard.interrupt(target.id());
         }
         drop(guard);
         Ok(attempt)

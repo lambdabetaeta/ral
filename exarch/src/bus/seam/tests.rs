@@ -32,10 +32,11 @@ impl Capture {
 
     fn drain(&self) -> Vec<Event> {
         std::iter::from_fn(|| self.feed.rx().try_recv().ok())
-            .map(|signal| match signal {
-                Signal::Born(agent, born) => Event::Born(agent, born.cursor),
-                Signal::Commit(commits) => Event::Commit(Box::new(commits)),
-                Signal::Transient(agent, _) => Event::State(agent),
+            .filter_map(|signal| match signal {
+                Signal::Born(agent, born) => Some(Event::Born(agent, born.cursor)),
+                Signal::Commit(commits) => Some(Event::Commit(Box::new(commits))),
+                Signal::Transient(agent, _) => Some(Event::State(agent)),
+                Signal::Log(_) => None,
             })
             .collect()
     }
@@ -396,4 +397,22 @@ fn a_partial_write_sets_the_run_fault_and_poison_does_not_replace_it() {
     root.poison_append();
     let fault = root.fault().unwrap();
     assert!(Arc::ptr_eq(&first, &fault));
+}
+
+#[test]
+fn an_unattached_line_is_announced_and_its_certification_after_it() {
+    let (_dir, _scope, feed, run) = founded("bus-reach");
+    let founding = run.written().unwrap();
+    let note = Forensic::SystemNote { text: "n".into() };
+    let line = run.emitter(ROOT).emit(note).unwrap().locus().seq().commit();
+    let written = run.written().unwrap();
+    assert_eq!(written.commit, line);
+    run.certify(line).unwrap();
+    let reaches: Vec<_> = std::iter::from_fn(|| feed.rx().try_recv().ok())
+        .map(|signal| match signal {
+            Signal::Log(reach) => (reach.written, reach.certified),
+            _ => panic!("an unattached agent is shown nothing"),
+        })
+        .collect();
+    assert_eq!(reaches, [(written, founding), (written, written)]);
 }

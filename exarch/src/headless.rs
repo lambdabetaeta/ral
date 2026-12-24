@@ -152,7 +152,7 @@ impl<'a> Headless<'a> {
 
     fn attend(&mut self, feed: &BusReceiver, port: &Port) -> Result<(), String> {
         let first = feed
-            .recv()
+            .recv_past_log()
             .map_err(|_| "the event feed closed before the root's birth")?;
         match first {
             Signal::Born(id, born) if id == self.root_id && born.parent.is_none() => {}

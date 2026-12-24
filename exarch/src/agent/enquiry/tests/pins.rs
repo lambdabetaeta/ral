@@ -147,7 +147,7 @@ fn live_surfaces_record_their_seam_twins() {
                         .flat_map(crate::record::Commit::into_records)
                         .map(crate::record::Recorded::into_value),
                 ),
-                Signal::Transient(..) | Signal::Born(..) => {}
+                Signal::Transient(..) | Signal::Born(..) | Signal::Log(_) => {}
             }
         }
         assert!(
