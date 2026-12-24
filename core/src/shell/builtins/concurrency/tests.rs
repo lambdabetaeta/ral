@@ -506,21 +506,18 @@ fn a_wait_sees_a_claim_and_a_stop_made_during_it() {
     ));
 }
 
-/// A stop pending on the waiter comes before even a ready result. `await` and
-/// `first-settled` leave the worker as it was; `race` ends all it was given.
+/// A stop pending on the waiter comes before even a ready result: `await`,
+/// `first-settled` and `race` leave the worker as it was.
 #[test]
 fn a_stopped_waiter_takes_no_result() {
     type Wait = fn(&HandleInner, &mut Shell) -> Settled<Value>;
-    let waits: [(Wait, bool); 3] = [
-        (|h, shell| await_handle(h, "await", shell), false),
-        (|h, shell| builtin_first_settled(&list(&[h]), shell), false),
-        (
-            |h, shell| builtin_race(&list(&[h]), &Mooring::adrift(), shell),
-            true,
-        ),
+    let waits: [Wait; 3] = [
+        |h, shell| await_handle(h, "await", shell),
+        |h, shell| builtin_first_settled(&list(&[h]), shell),
+        |h, shell| builtin_race(&list(&[h]), &Mooring::adrift(), shell),
     ];
     for ready in [false, true] {
-        for (wait, ends) in waits {
+        for wait in waits {
             let mut shell = core_shell();
             let handle = if ready {
                 returning(&mut shell, 1)
@@ -537,8 +534,8 @@ fn a_stopped_waiter_takes_no_result() {
                 wait(&handle, &mut shell),
                 Err(Break::Escape(Escape::Stopped(_)))
             ));
-            assert_eq!(handle.sample().is_claimed(), ends);
-            assert_eq!(handle.sample().has_ended(), ready || ends);
+            assert!(!handle.sample().is_claimed());
+            assert_eq!(handle.sample().has_ended(), ready);
         }
     }
 }

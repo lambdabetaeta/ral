@@ -52,7 +52,7 @@ A result is claimed exactly once ([[invariants/a-handle-is-claimed-once|a-handle
 
 - **One wait serves all.** `first_ready` polls the caller's scope before every sweep of the handles, sleeping between sweeps until a worker publishes, at most `POLL_SLICE` ([[internals/cancellation|cancellation]]), so a stop unwinds the wait without claiming and a pending stop is never lost to an already-`ready` worker.
 - **`await`** claims the result, replays stdout then stderr to the awaiter's sinks and ends as the block ended ([[invariants/await-is-the-block-run-here|await-is-the-block-run-here]]).
-- **`race`** claims the first `ready` handle, then claims, cancels and drains every other one within the cleanup grace, whatever ends the wait. An empty list, or a list with every handle claimed, fails.
+- **`race`** claims the first `ready` handle, then claims, cancels and drains every other one within the cleanup grace. A stop during the wait claims and cancels nothing. An empty list, or a list with every handle claimed, fails.
 - **`cancel`** moves `running` to `stopping` and `ready` to `consumed`; on a claimed handle it does nothing.
 - **`poll`, `is-done` and `first-settled`** claim nothing ([[invariants/a-poll-never-consumes|a-poll-never-consumes]]). `poll` reports `running`, `stopping`, `ready` or `consumed` from one snapshot and never fails because a handle was claimed; in `ready` it hands over an ordinary failure as `` `err `` and re-raises an `exit`, a foreign stop or a panic, as `await` would. `is-done` is true for `ready` and `consumed`. `first-settled` is the index of the first `ready` handle, skipping claimed ones.
 

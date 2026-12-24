@@ -158,10 +158,8 @@ pub(crate) fn race(
     grace: Duration,
     shell: &mut Shell,
 ) -> Settled<Value> {
-    let first = claim_first(handles, shell);
-    // Stop and drain even if the wait was cancelled.
+    let (index, settle) = claim_first(handles, shell)?.ok_or_else(|| already_claimed("race"))?;
     stop_and_drain(handles, grace);
-    let (index, settle) = first?.ok_or_else(|| already_claimed("race"))?;
     exact(handles[index].borrow(), settle, shell)
 }
 

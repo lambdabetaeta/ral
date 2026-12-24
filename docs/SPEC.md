@@ -3381,8 +3381,8 @@ let first = race [$a, $b]
 ```
 
 If several handles are `` `ready `` when inspected, list order breaks the tie;
-a pending caller cancellation at the start of the sweep unwinds before any
-`` `ready `` handle is claimed. A worker stopped by an enclosing scope (without
+a caller's cancellation unwinds the wait before any handle is claimed or
+cancelled. A worker stopped by an enclosing scope (without
 being directly claimed by `cancel`) publishes `` `ready `` with the
 `cancelled` or `timed out` ending and can win the race. An
 empty list is an error.
