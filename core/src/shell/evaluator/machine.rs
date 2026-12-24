@@ -1718,7 +1718,7 @@ mod tests {
             ("newer-arm", "return { |args| echo newer }"),
         ] {
             let arm = run_source(arm, &mut shell).unwrap();
-            shell.install_handler(name.into(), arm).unwrap();
+            shell.install_handler(name.into(), arm);
         }
         let run = std::panic::AssertUnwindSafe(|| run_source("older-arm", &mut shell));
         let payload = std::panic::catch_unwind(run).expect_err("the older arm panics");

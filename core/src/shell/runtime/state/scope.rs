@@ -2,7 +2,7 @@
 
 use super::Shell;
 use crate::shell::runtime::visible;
-use crate::shell::runtime::{Binding, Env, Error, FrameHandle, HandlerEntry, Value};
+use crate::shell::runtime::{Binding, Env, FrameHandle, HandlerEntry, Value};
 use crate::syntax::Name;
 use crate::ty::Scheme;
 use std::sync::Arc;
@@ -10,24 +10,14 @@ use std::sync::Arc;
 impl Shell {
     /// Install `thunk` as the persistent handler for `name`, replacing any existing one.
     /// The frame survives scope exit until removed or replaced. The caller
-    /// supplies a block of the handler map's arm type.
-    ///
-    /// # Errors
-    /// As [`HandlerEntry::vet`].
-    ///
-    /// # Panics
-    /// If the thunk passes validation while an evaluator machine is running.
-    pub fn install_handler(&mut self, name: String, thunk: Value) -> Result<FrameHandle, Error> {
-        HandlerEntry::vet(name, thunk).map(|entry| self.commit_handler(entry))
-    }
-
-    /// The committing half: replace any persistent handler of the same name.
+    /// supplies a thunk or builtin of the handler map's arm type.
     ///
     /// # Panics
     /// If an evaluator machine is running.
-    pub fn commit_handler(&mut self, entry: HandlerEntry) -> FrameHandle {
+    pub fn install_handler(&mut self, name: String, thunk: Value) -> FrameHandle {
         self.assert_handler_edits_allowed();
-        self.dynamic_env.handlers.remove_handler(&entry.name);
+        self.dynamic_env.handlers.remove_handler(&name);
+        let entry = HandlerEntry::ral_per_name(name, thunk);
         self.dynamic_env.handlers.push_handler(vec![entry])
     }
 

@@ -1,9 +1,8 @@
 //! The user handler stack, ordered innermost-last. Scoped frames come off by
 //! handle; host-installed handler frames also come off by name.
 
-use super::{Error, Value, View};
+use super::Value;
 use crate::builtin::BuiltinEntry;
-use crate::fact::{DecodeCause, Expected, InvalidFailure, Reason, ValueShape};
 use std::borrow::Cow;
 use std::fmt;
 
@@ -23,7 +22,7 @@ pub(crate) enum HandlerArity {
 /// A user handler installed in a [`HandlerFrame`].
 #[derive(Clone)]
 pub struct HandlerEntry {
-    pub name: Cow<'static, str>,
+    pub(crate) name: Cow<'static, str>,
     pub(crate) arity: HandlerArity,
     pub(crate) thunk: Value,
 }
@@ -37,37 +36,6 @@ impl HandlerEntry {
             thunk,
         }
     }
-
-    /// Vet a persistent handler. Its caller checks the handler's arm type.
-    ///
-    /// # Errors
-    /// `thunk` is not a block.
-    pub fn vet(name: String, thunk: Value) -> Result<Self, Error> {
-        arm_closure(&thunk, &name)?;
-        Ok(Self::ral_per_name(name, thunk))
-    }
-}
-
-/// Whether `value` is an arm's block, natives excluded.
-///
-/// # Errors
-/// `value` is not a block; a native names itself and how to wrap it.
-fn arm_closure(value: &Value, subject: &str) -> Result<(), Error> {
-    let expected = match value.view() {
-        View::Thunk { .. } => return Ok(()),
-        View::Builtin(entry) => Expected::BlockNotBuiltin(entry.decl.name.to_string()),
-        _ => Expected::Shape(ValueShape::Block),
-    };
-    Err(Error::new(Reason::Invalid(Box::new(
-        InvalidFailure::new(
-            "handler".into(),
-            DecodeCause::Shape {
-                expected,
-                found: value.found(),
-            },
-        )
-        .field(subject),
-    ))))
 }
 
 impl fmt::Debug for HandlerEntry {
@@ -264,17 +232,5 @@ mod tests {
         assert_eq!(live(&stack), handles[..1]);
         stack.restore_matched(hidden);
         assert_eq!(live(&stack), handles);
-    }
-
-    #[test]
-    fn a_builtin_is_refused_as_a_handler_by_name() {
-        let shell = crate::test_helper::core_shell();
-        let native = crate::shell::runtime::lookup("length", &shell.env, shell.sig()).unwrap();
-        let refused = arm_closure(native, "length").expect_err("a refusal");
-        let why = refused.describe();
-        assert!(
-            why.contains("expected a block, got the builtin `length`"),
-            "{why}"
-        );
     }
 }

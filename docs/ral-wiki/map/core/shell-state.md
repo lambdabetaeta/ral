@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 20a340913925b113a032734afc103025529515a1
+generated_at_commit: 9b6e395c9
 generated_at_date: 2026-12-24
 covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shell/concurrency.rs, core/src/shell/concurrency/]
 ---
@@ -21,7 +21,7 @@ covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shel
 - `state/mod.rs` — `Shell` checkpoints its lexical `env`, `dynamic_env` and binding ledger. `io` and `scope` are loaned per run; `SessionState` holds the worker registry and binding ledger; `LocalState` holds audit, `worker_parent`, host-stack `machine_depth`, interactivity and stage membership ([[decisions/260618_run-turn-is-host-api|run-turn-is-host-api]]). `Shell::sig` reads Σ from `session.runtime.sig`.
 - `state/construct.rs` — `Runtime` (Σ, builtin table, argv builtins), `Image`, `Terms` (carrying `ceiling_len` into a child), and `Shell::{construct, fresh, child_of}`. `console` gives a session the hook table and any startup terminal lease.
 - `state/inherit.rs` — `Shell::child`, the one literal for thread children, and `spawn_worker` and `spawn_stage`, which take a `ThreadMooring` ([[invariants/a-same-thread-body-runs-in-the-callers-shell|a-same-thread-body-runs-in-the-callers-shell]]); what a marshalled child inherits is [[map/core/transport|transport]].
-- `state/scope.rs` — lexical binding operations and persistent handler edits (`install_handler`, `commit_handler`, `remove_handler_frame`, `remove_handler`, guarded by `assert_handler_edits_allowed`).
+- `state/scope.rs` — lexical binding operations and persistent handler edits (`install_handler`, `remove_handler_frame`, `remove_handler`, guarded by `assert_handler_edits_allowed`).
 - `state/host.rs`, `state/dynamic_env.rs`, `state/cwd.rs` — host methods, environment and `Resolver` methods, and cwd. `state/dynamic_env.rs` implements `Datum` for `DynamicEnv<()>` ([[decisions/260925_within-dir-is-local-state|within-dir-is-local-state]], [[invariants/a-shell-never-writes-its-processs-cwd-or-environment|a-shell-never-writes-its-processs-cwd-or-environment]]).
 - `state/checks.rs` — the adapter between the live `GrantStack` and `authority::guard`; `with_layer`, `push_session_capabilities`, `push_session_stack`, `meet_session_capabilities`, and `recorded_grants`, the narrowings above `ceiling_len`; the stack itself is `authority::policy` ([[map/core/authority|authority]]).
 - `state/bindings.rs` — `BindingLedger`, the binding lease: it leases the names a session-mode `let` wrote since arming, and clones in O(1) into a run's checkpoint ([[internals/binding-leases|binding-leases]]).

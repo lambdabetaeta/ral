@@ -127,7 +127,7 @@ fn handler_self_mask_survives_panic_mid_body() {
     )
     .expect("a test host resolves its baseline");
     let arm = top_level(&mut shell, "return { |args| test-panic }").unwrap();
-    shell.install_handler("boom".into(), arm).unwrap();
+    shell.install_handler("boom".into(), arm);
     let run = std::panic::AssertUnwindSafe(|| top_level(&mut shell, "boom"));
     std::panic::catch_unwind(run).expect_err("the body panics");
     assert!(shell.has_handler("boom"));
@@ -235,7 +235,7 @@ fn a_later_run_is_checked_against_the_schemes_it_inherits() {
 fn handler_visible_to_next_run() {
     let mut sh = fresh_shell();
     let arm = top_level(&mut sh, "return { |args| echo 3 }").unwrap();
-    let frame = sh.install_handler("three".into(), arm).unwrap();
+    let frame = sh.install_handler("three".into(), arm);
     assert_eq!(check_codes(&sh, "three"), Vec::<&str>::new());
     assert_eq!(check_codes(&sh, "return $three"), ["T0041"]);
     let errs = check_errors(&sh, "three [1, 2]");

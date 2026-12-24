@@ -349,9 +349,6 @@ pub enum Expected {
         if *.deep { ", with no blocks or handles at any depth" } else { "" }
     )]
     Kind { heads: Vec<Head>, deep: bool },
-    /// A block where a bare builtin was given.
-    #[error("a block, not the builtin `{0}`; wrap it as `{{ |args| {0} ...$args }}`")]
-    BlockNotBuiltin(String),
 }
 
 impl From<ValueShape> for Expected {

@@ -322,7 +322,7 @@ impl Reader<'_> {
     /// A handler thunk, which `HandlerEntry::ral_per_name` trusts to be a block.
     fn arm(&self, value: &WireValue) -> Result<Value, DecodeFailure> {
         let value = self.value(value)?;
-        // `within` installs any thunk its checker admitted, builtins included.
+        // An installer takes any thunk its checker admitted, builtins included.
         match value.shape() {
             ValueShape::Block => Ok(value),
             _ => Err(DecodeFailure::new(DecodeCause::Shape {

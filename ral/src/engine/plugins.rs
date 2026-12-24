@@ -9,7 +9,7 @@ use ral_core::fact::{Reason, StateFailure};
 use ral_core::own::UserFile;
 use ral_core::path::XdgKind;
 use ral_core::shell::runtime::{
-    DefaultPolicy, Guard, HandlerEntry, Hook, HookEvent, HookName, HookSignature, Mooring, Settled,
+    DefaultPolicy, Guard, Hook, HookEvent, HookName, HookSignature, Mooring, Settled,
 };
 use ral_core::typecheck::Form;
 use ral_core::{ListRef, MapRef, Shell, Value, View, io::terminal};
@@ -72,8 +72,8 @@ fn install(
     let refused = |e: Error| Stop::Refused(Box::new(e.into()));
     let plan = Plan::vet(manifests, shell).map_err(refused)?;
     shell.set_hooks(plan.hooks).map_err(|e| refused(e.into()))?;
-    for entry in plan.handlers {
-        shell.commit_handler(entry);
+    for (name, thunk) in plan.handlers {
+        shell.install_handler(name, thunk);
     }
     Ok(plan.told)
 }
@@ -84,7 +84,7 @@ struct Plan {
     /// The hooks as the host is told them; `hooks` holds their handlers.
     told: Vec<PluginHook>,
     hooks: Vec<(HookName, Hook)>,
-    handlers: Vec<HandlerEntry>,
+    handlers: Vec<(String, Value)>,
 }
 
 impl Plan {
@@ -159,14 +159,12 @@ impl Plan {
 
     /// Take the command handler `name`, which nothing else may define.
     fn handle(&mut self, name: &str, handler: &Value, shell: &Shell) -> Result<(), Error> {
-        if shell.has_handler(name) || self.handlers.iter().any(|entry| entry.name == name) {
+        if shell.has_handler(name) || self.handlers.iter().any(|(taken, _)| taken == name) {
             return Err(Error::new(Reason::State(Box::new(
                 StateFailure::HandlerConflict(name.into()),
             ))));
         }
-        let entry = HandlerEntry::vet(name.into(), handler.clone())
-            .map_err(|e| e.with_context(format!("handler '{name}'")))?;
-        self.handlers.push(entry);
+        self.handlers.push((name.into(), handler.clone()));
         Ok(())
     }
 }
@@ -209,7 +207,7 @@ mod tests {
     fn planned(list: &str) -> Result<Plan, Error> {
         let mut shell = ral_core::test_helper::core_shell();
         let arm = eval(&mut shell, "{ |args| echo $args }");
-        shell.commit_handler(HandlerEntry::vet("kk".into(), arm).expect("an arm"));
+        shell.install_handler("kk".into(), arm);
         let manifests = eval(&mut shell, list);
         let View::List(manifests) = manifests.view() else {
             panic!("a list of manifests")

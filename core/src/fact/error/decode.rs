@@ -173,7 +173,7 @@ pub enum VarSort {
 
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum DecodeCause {
-    #[error("{}", shape(.expected, .found))]
+    #[error("expected {expected}, got {found}")]
     Shape { expected: Expected, found: Found },
     #[error("missing required field {0:?}")]
     MissingField(String),
@@ -308,15 +308,6 @@ pub enum DecodeCause {
 impl DecodeCause {
     pub fn host<C: HostCause>(cause: &C) -> Self {
         Self::Host(Box::new(HostFailure::of(cause)))
-    }
-}
-
-fn shape(expected: &Expected, found: &Found) -> String {
-    match expected {
-        Expected::BlockNotBuiltin(name) => format!(
-            "expected a block, got the builtin `{name}`; wrap it as `{{ |args| {name} ...$args }}`"
-        ),
-        _ => format!("expected {expected}, got {found}"),
     }
 }
 
@@ -459,13 +450,6 @@ mod tests {
                     schemed: vec![],
                 },
                 "a definition's pattern binds `x`, `y` but its schemes name nothing; it carries exactly one scheme per bound name",
-            ),
-            (
-                DecodeCause::Shape {
-                    expected: Expected::BlockNotBuiltin("length".into()),
-                    found: Found::Block,
-                },
-                "expected a block, got the builtin `length`; wrap it as `{ |args| length ...$args }`",
             ),
         ] {
             assert_eq!(cause.to_string(), description);

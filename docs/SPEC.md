@@ -7181,11 +7181,9 @@ value binding wins. Stub `detach` by binding its name (§11.5). A call through
 an arm types as its head does. The catch-all has the same command result,
 so `{ |name args| cd $name }` is valid. A persistent arm is checked by the
 same rule: in the rc's `handlers:` where it is written, and in a manifest at the
-`plugins:` element that receives it (§15.5). It must also be a block: a
-builtin's name, `$to-lines`, is refused when it is installed, so write
-`{ |args| … }`. Inference first equates the arm with a thunk taking the slot's
-parameters and producing a fresh result, then equates that result with
-`Command`. The name affects diagnostics only. Handler arms are never coerced. An
+`plugins:` element that receives it (§15.5). Inference first equates the arm
+with a thunk taking the slot's parameters and producing a fresh result, then
+equates that result with `Command`. The name affects diagnostics only. Handler arms are never coerced. An
 equation's success flag only suppresses a second complaint when the slot shape
 has already failed. The constraint is on the arm's type, never its spelling:
 `{ forward 'git' }` is an arm when `forward 'git'` is a function of the argv,

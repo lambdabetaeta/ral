@@ -17,9 +17,7 @@ use ral_core::io::ansi::named_color;
 use ral_core::own::UserFile;
 use ral_core::path::{XdgKind, shown};
 use ral_core::shell::load::Staged;
-use ral_core::shell::runtime::{
-    DefaultPolicy, HandlerEntry, Hook, HookName, HookSignature, Keymap,
-};
+use ral_core::shell::runtime::{DefaultPolicy, Hook, HookName, HookSignature, Keymap};
 use ral_core::text::code;
 use ral_core::{HookRegistrationFailure, MapRef, Shell, Value, View, io::terminal};
 
@@ -78,7 +76,7 @@ pub(crate) struct RcPlan {
     umask: Option<rustix::fs::Mode>,
     child_limits: ral_core::process::ChildLimits,
     env: EnvVars,
-    handlers: Vec<HandlerEntry>,
+    handlers: Vec<(String, Value)>,
     hooks: Vec<(HookName, Hook)>,
 }
 
@@ -111,11 +109,8 @@ impl RcPlan {
                 ("handlers", View::Map(m)) => {
                     plan.handlers = m
                         .iter()
-                        .map(|(name, f)| {
-                            HandlerEntry::vet(name.to_string(), f.clone())
-                                .map_err(|e| refuse(format!("handler '{name}': {}", e.describe())))
-                        })
-                        .collect::<Result<_, _>>()?;
+                        .map(|(name, f)| (name.to_string(), f.clone()))
+                        .collect();
                 }
                 ("edit-mode", View::String(s)) => {
                     plan.settings.edit_mode = match s.to_ascii_lowercase().as_str() {
@@ -172,8 +167,8 @@ impl RcPlan {
         }
         shell.set_child_limits(self.child_limits);
         shell.overlay_env(&self.env);
-        for entry in self.handlers {
-            shell.commit_handler(entry);
+        for (name, thunk) in self.handlers {
+            shell.install_handler(name, thunk);
         }
         if let Some(n) = self.stack_limit {
             shell.set_stack_limit(n);
@@ -614,6 +609,16 @@ mod tests {
                 .any(|hint| hint.contains("`hs` has a handler here")),
             "{errors:?}"
         );
+    }
+
+    #[test]
+    fn an_rc_handler_may_be_a_builtin() {
+        let mut shell = prelude_shell();
+        apply(
+            &mut shell,
+            &rc_source(&[("handlers", "[:, tl: $to-lines]")]),
+        );
+        assert!(shell.has_handler("tl"));
     }
 
     /// What a decoder reads is admitted at the type the rc uses it at, there
