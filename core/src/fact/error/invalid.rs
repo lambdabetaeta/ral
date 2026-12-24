@@ -903,7 +903,11 @@ impl InvalidFailure {
             ("spawn", [], InvalidCause::TitleRequired) => {
                 Some("spawn \"what it does\" { … }".into())
             }
-            ("spawn" | "detach", [], InvalidCause::Empty | InvalidCause::Multiline(_)) => {
+            (
+                "spawn" | "watch" | "detach",
+                [],
+                InvalidCause::Empty | InvalidCause::Multiline(_),
+            ) => {
                 Some("say what the work is in a few words, on one line: \"build the docs\"".into())
             }
             (

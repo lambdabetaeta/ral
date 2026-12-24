@@ -27,7 +27,7 @@ use crate::error::Error;
 use crate::fact::InvalidCause;
 use crate::shell::runtime::{Settled, Value};
 
-/// A nonempty, single-line worker title or detached process description.
+/// A nonempty, single-line worker title, watch label or detached process description.
 pub(crate) fn legible_title<'a>(arg: &'a Value, verb: &str) -> Settled<&'a str> {
     let title = arg.as_str(verb)?.trim();
     if title.is_empty() {

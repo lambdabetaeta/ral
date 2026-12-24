@@ -5,14 +5,14 @@
 mod tests;
 
 use crate::error::Error;
+#[cfg(unix)]
+use crate::fact::InvalidCause;
 use crate::fact::{Io, Reason, StateFailure};
 use crate::shell::concurrency::{
-    Birth, HandleInner, Sample, await_handle, first_settled, race, spawn_child,
+    Birth, HandleInner, Sample, await_handle, first_settled, legible_title, race, spawn_child,
 };
 use crate::shell::evaluator::machine;
 use crate::shell::runtime::{Mooring, Settled, Shell, Value, View, exit_case};
-#[cfg(unix)]
-use crate::{fact::InvalidCause, shell::concurrency::legible_title};
 
 // ── watch ────────────────────────────────────────────────────────────────
 
@@ -27,7 +27,7 @@ pub(super) fn builtin_watch(
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
-    let label = args[0].as_str("watch")?;
+    let label = legible_title(&args[0], "watch")?;
     args[1].expect_block("watch")?;
     let body = args[1].clone();
     Ok(Value::handle(spawn_child(

@@ -3721,7 +3721,8 @@ checked and resolved like any other unknown command.
 #### Live output with `watch`
 
 `watch label block` creates an ordinary worker, owned as a `spawn` in its
-place would be (§11.1), whose output is streamed instead of buffered:
+place would be (§11.1), whose output is streamed instead of buffered. `label`
+obeys the rules of a `spawn` title:
 
 ```ral
 let build = watch 'build' { cargo build }

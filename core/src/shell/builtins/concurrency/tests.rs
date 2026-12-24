@@ -689,6 +689,22 @@ fn a_title_is_one_legible_line_and_required_where_the_host_says() {
         assert!(!refused.reason.advice().is_empty(), "{src}");
         assert_eq!(shell.session.workers.count(), 0, "{src}");
     }
+    for (label, cause) in [
+        ("", InvalidCause::Empty),
+        ("a\nb", InvalidCause::Multiline(2usize.into())),
+    ] {
+        let args = [Value::string(label), Value::UNIT];
+        let refused = error(builtin_watch(&args, &Mooring::adrift(), &mut shell).unwrap_err());
+        let Reason::Invalid(failure) = &refused.reason else {
+            panic!("{label:?}: {refused}")
+        };
+        assert_eq!(
+            (&*failure.operation, &failure.detail.cause),
+            ("watch", &cause)
+        );
+        assert!(!refused.reason.advice().is_empty(), "{label:?}");
+        assert_eq!(shell.session.workers.count(), 0, "{label:?}");
+    }
     assert_eq!(
         legible_title(&Value::string("  build docs  "), "spawn").unwrap(),
         "build docs"
