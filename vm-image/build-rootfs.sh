@@ -3,8 +3,8 @@
 # (synod) or dev (exarch and exarch-gui), as a raw ext4 image in
 # vm-image/out/rootfs-<flavor>/ (also .zst, .sha256, packages-manifest.txt,
 # verify.txt, build.log). Raw on both arches: both backends attach these bytes
-# as they are. Nothing a session installs outlives it: this image is the whole
-# package manager.
+# as they are. The image carries apt and the release pocket's index, so a
+# session can install more; nothing it installs outlives it.
 #
 # Usage: build-rootfs.sh [office|dev]
 set -euo pipefail
@@ -50,6 +50,8 @@ echo ">> [container] $(tr ',' '\n' <<<"$INCLUDE" | wc -l) packages requested"
 
 # --- 1. Assemble the rootfs tree --------------------------------------------
 # minbase, Recommends off and main+universe: rationale in README.
+# apt's index stays, with the long descriptions `apt search` reads (mmdebstrap
+# turns translations off and deletes the lists).
 echo ">> [container] mmdebstrap: assembling tree"
 mkdir -p /build
 mmdebstrap \
@@ -58,6 +60,8 @@ mmdebstrap \
   --mode=root \
   --components='main,universe' \
   --aptopt='Apt::Install-Recommends "false"' \
+  --aptopt='Acquire::Languages "en"' \
+  --skip=cleanup/apt/lists \
   --include="$INCLUDE" \
   "$SUITE" \
   /build/rootfs \
@@ -67,6 +71,10 @@ echo ">> [container] configuring container users/groups and overrides"
 # guest_abi::layout::GUEST_ID and HOME: every guest command runs as this user.
 grep -q '^work:' /build/rootfs/etc/passwd || echo 'work:x:100000:100000:work:/tmp/home:/bin/sh' >> /build/rootfs/etc/passwd
 grep -q '^work:' /build/rootfs/etc/group || echo 'work:x:100000:' >> /build/rootfs/etc/group
+
+# Exit 101: no package starts a service in the guest.
+printf '#!/bin/sh\nexit 101\n' > /build/rootfs/usr/sbin/policy-rc.d
+chmod 755 /build/rootfs/usr/sbin/policy-rc.d
 
 if [ "$FLAVOR" = "dev" ]; then
     mkdir -p /build/rootfs/etc
@@ -133,6 +141,12 @@ echo ">> [container] installed packages: $PKG_COUNT"
 
 for d in proc sys dev; do mount --bind "/$d" "/build/rootfs/$d"; done
 run() { chroot /build/rootfs /usr/bin/env -i HOME=/tmp PATH=/usr/bin:/bin timeout 180 "$@"; }
+
+# mathpartir is named only in a long description, texlive-science's.
+{ run apt-get install -s hello && run apt search mathpartir | grep '^texlive-science/'; } >/dev/null || {
+    echo "error: apt in the $FLAVOR rootfs cannot install hello, or its search does not find mathpartir: a guest could not install what it needs. packages-$FLAVOR.txt must name apt, and mmdebstrap in build-rootfs.sh must keep the index (--skip=cleanup/apt/lists) with its English descriptions (Acquire::Languages \"en\")." >&2
+    exit 1
+}
 
 if [ "$FLAVOR" = "office" ]; then
     # Spot-checks: recorded, never fatal.

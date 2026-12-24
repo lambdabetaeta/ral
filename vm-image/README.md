@@ -76,7 +76,7 @@ Outputs: `out/rootfs-<flavor>/` (`rootfs.img`, `rootfs.img.zst`, checksums,
 `initramfs.img`, checksums, `boot-manifest.txt`, `kernel-config-check.txt`,
 `verify.txt`, `build.log`), each described below.
 
-## Why the image is what an agent may rely on
+## What is in the image, and what a session may add
 
 The guest reaches the network only through the host's `CONNECT`-only proxy
 (§6), and no hypervisor here configures a network adapter: its only
@@ -84,7 +84,8 @@ interface is a `tun` whose single peer is `netgate`, a user-mode TCP/IP
 stack in a host process that admits TCP connections to port 443 of the
 public addresses an exact list of DNS names resolves to, once, on the host
 — and nothing else. So installs at runtime are
-possible — and they are also **forgotten at the next boot**, because the root
+possible: an agent types `apt install NAME`, and the engine, which is root,
+does it. What it installs is **forgotten at the next boot**, because the root
 overlay is per-session (§7). That is what makes the rootfs load-bearing: not
 that nothing can be installed, but that nothing installed *lasts*, so whatever
 an agent may rely on is exactly what is in the image. Hence an image that is
@@ -92,6 +93,13 @@ deliberately rich — a full document stack, a wide font set, full locales — a
 just as deliberately lean where it counts: **no compilers, headers, or build
 systems**. Those earn their weight only for software that outlives the session,
 and here nothing does.
+
+**The index is frozen, and exact.** The image keeps apt's lists for `main` and
+`universe` of the release pocket, with the English descriptions, so `apt
+search` answers with no `apt update`. That pocket, over `https`, is the only
+source, and Ubuntu does not change it after the release: the lists stay true
+of the archive, and there are **no security updates**. `/usr/sbin/policy-rc.d`
+exits 101, so no package starts a service.
 
 No ral binaries live here either; ral-guest and the engine ship in `boot.img`,
 versioned with the app so the `Attach` handshake can enforce the pairing (§7).
@@ -169,7 +177,10 @@ starts (see *Two guests, one recipe*). The 24.04 base only supplies the build
 *tooling* — `mmdebstrap` builds any suite, and its shipped keyring already
 verifies 26.04's archive signature. Inside it:
 
-1. **`mmdebstrap`** assembles the rootfs *tree* from `packages-<flavor>.txt`.
+1. **`mmdebstrap`** assembles the rootfs *tree* from `packages-<flavor>.txt`,
+   keeping apt's package lists (`--skip=cleanup/apt/lists`) and fetching the
+   translations it would otherwise turn off. The archives it downloaded are
+   deleted.
 2. **`fc-cache -f`** in the office tree pre-builds the fontconfig cache. Without it the
    first fontconfig consumer in the guest (LibreOffice, ImageMagick, any
    renderer) pays a cold scan over the whole wide font set on first boot,
@@ -185,7 +196,9 @@ verifies 26.04's archive signature. Inside it:
 4. **`zstd`** produces `rootfs.img.zst` — the artifact a user actually
    downloads; the hypervisor mounts the raw `.img`. Both get a `.sha256`.
 5. A `dpkg -l` manifest read straight from the tree's dpkg db (`--admindir`,
-   no chroot), and chroot spot-checks.
+   no chroot), and chroot checks. Two are fatal for both flavours:
+   `apt-get install -s hello` must succeed, and `apt search` must find a
+   word that only a long description holds.
 
 The container is `--privileged` only because `mmdebstrap`'s root mode and the
 chroot checks bind-mount `/proc,/sys,/dev` — not for the image creation itself.
@@ -199,7 +212,9 @@ the build has stamped itself done (podman's exit status is not trusted).
 ### mmdebstrap over debootstrap; `minbase`; Recommends off
 
 - **mmdebstrap**, as §9 specifies. It worked in-container with no fallback.
-- **`--variant=minbase`**: Priority `required` + apt, and nothing else. Not
+- **`--variant=minbase`**: the Essential set and Priority `required`, and
+  nothing else. That does not include apt, which resolute ranks `important`,
+  so both package lists name `apt` and `ubuntu-keyring`. Not
   `important`/`standard` (they pull an `ubuntu-minimal`-ish set we do not want),
   and emphatically not `buildd` (that *is* `build-essential`). This is the
   leanest base that still has a real userland (`passwd`, `util-linux`,
@@ -296,6 +311,9 @@ first-run font scan is already paid. The convert path is expected to work in the
 real guest VM (its own kernel, full init, more resources). The check is marked
 non-fatal. The dev image's check is not: its build fails unless `gcc`, `git`
 and `cargo` each run in the tree.
+
+The table predates apt and the index. On amd64 the index is 121 MB in the
+image and, compressed alone by `zstd -19`, 25 MB.
 
 > SHA-256 values above are for the specific build recorded here; a rebuild
 > against the live archive will differ until the recipe is pinned to a

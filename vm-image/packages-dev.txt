@@ -11,6 +11,11 @@ openssh-client
 curl
 ca-certificates
 
+# Installing more, for one session: `apt install NAME`; minbase does not bring apt
+apt
+# The archive's signing keys, without which apt does not trust the baked index
+ubuntu-keyring
+
 # Python environment
 python3
 python3-pip

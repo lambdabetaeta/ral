@@ -2,8 +2,8 @@
 #
 # The guest reaches the network only through the host's allowlist (§6), and
 # nothing it installs survives the reboot — so this list is what an agent may
-# *rely* on, and everything else is a fetch it has to justify and redo. One
-# package per line; comments and blank lines are stripped by build-rootfs.sh. Groups
+# *rely* on; anything else is an `apt install` away, for that conversation only.
+# One package per line; comments and blank lines are stripped by build-rootfs.sh. Groups
 # mirror §7's rationale.
 #
 # Universe components are required (csvkit, ripgrep, tesseract language data,
@@ -42,6 +42,12 @@ tesseract-ocr-nld
 ca-certificates
 curl
 python3-pip
+
+# --- Installing more, for one session ---
+# `apt install NAME` in the guest; minbase does not bring apt.
+apt
+# The archive's signing keys, without which apt does not trust the baked index.
+ubuntu-keyring
 
 # --- Python 3 document stack, from apt where apt has it ---
 # SPEC CORRECTION: §7 lists python-pptx, but there is NO python3-pptx package in
