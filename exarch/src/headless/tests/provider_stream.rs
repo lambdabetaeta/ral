@@ -424,7 +424,6 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
         });
         bytes.sum()
     };
-    assert_eq!(resumed.history_bytes(), weight(&rendered));
     let rows = resumed.rows();
     let row = rows.iter().find(|row| row.span.from() == 2).unwrap();
     assert_eq!(row.bytes, weight(&rendered[2..4]));

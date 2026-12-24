@@ -416,8 +416,7 @@ exarch-pins `set [key: "goal", body: `text [spans: [[text: "keep this pin"]]]]"#
 impl Seeded {
     fn snapshot(&mut self) {
         let agent = &mut self.agent;
-        let at = agent.body.log.context().log_len();
-        agent.body.gauges.record_measure(17, 68, at);
+        agent.body.gauges.record_measure(17, 34);
         self.before = serde_json::to_vec(&agent.rendered_messages()).unwrap();
     }
 
@@ -439,7 +438,7 @@ impl Seeded {
         assert!(!worker_is_cancelled(&self.entries[0].handle));
         assert_eq!(schedules(agent).len(), 1);
         assert_eq!(pins(agent), ["goal"]);
-        assert_eq!(agent.body.gauges.measured_input(&agent.body.log), Some(17));
+        assert_eq!(agent.body.gauges.rate().tokens(34), 17);
         assert!(agent.body.gauges.disk(2, 1).is_none());
         assert!(!nudged(agent));
         assert_eq!(
@@ -683,8 +682,6 @@ exarch-pins `set [key: "goal", body: `text [spans: [[text: "old goal"]]]]"#,
     );
     assert!(!result.failed, "{}", result.text);
     hourly_ping(&mut agent);
-    let at = agent.body.log.context().log_len();
-    agent.body.gauges.record_measure(17, 68, at);
     assert!(agent.body.gauges.disk(2, 1).is_some());
     assert!(nudged(&mut agent));
     let builtins = |agent: &Agent| agent.engine().read(|t| t.builtin_names()).unwrap();
@@ -695,7 +692,6 @@ exarch-pins `set [key: "goal", body: `text [spans: [[text: "old goal"]]]]"#,
     assert_eq!(agent.id(), handle.id());
     assert_eq!(pins(&agent), [""; 0]);
     assert!(schedules(&agent).is_empty());
-    assert_eq!(agent.body.gauges.measured_input(&agent.body.log), None);
     assert!(agent.body.gauges.disk(2, 1).is_some());
     assert!(nudged(&mut agent));
     assert_eq!(builtins(&agent), before);

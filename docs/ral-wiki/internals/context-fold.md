@@ -36,13 +36,14 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted
 
 ## 4. Copied lines
 
-- `Context::copied(keep)` answers the gists that exarch gives when the agent gives none: over the oldest shown nodes, so many that the rest weighs no more than `keep`, never the newest turn. It groups them by twenties, and the groups by twenties, until one gist stands over all.
+- `Context::copied(keep, provider)` answers the gists that exarch gives when the agent gives none: over the oldest nodes that a fold would show, waiting gists among them, so many that the rest weighs no more than `keep` and no more than half, never the newest turn. It weighs the nodes as this provider would then be sent them, thoughts included where they are sent, and answers nothing where the request would not be smaller for it, both than it is and than the fold alone would leave it. It groups them by twenties, and the groups by twenties, until one gist stands over all.
 - A copied text is the newest prompt in its stretch by a person, else by another agent, then the opening lines of the other nodes, oldest first. It never carries a tool's result, and its message says that it is copied. What exarch said of a worker, its name and how it ended, is such a line.
 - A turn keeps its prompt's first 1,000 bytes, or its reply's opening line, for this and for the views.
 
 ## 5. When it folds
 
-- Before each request `judge` decides from numbers alone what is to be done: nothing, fold, nudge or copy. The numbers are the window (128K where none is known, until a refusal teaches it), the last measured input, or the bytes at the measured rate where a fold or a rewind has made that stale, and what a fold of the waiting gists would leave.
+- Before each request `judge` decides from numbers alone what is to be done: nothing, fold, nudge or copy. The numbers are the window (128K where none is known, until a refusal teaches it), what the context holds, and what a fold of the waiting gists would leave.
+- There is one measure (`Body::reading`): the bytes of the request this provider would be sent now, or after a fold, at the rate of the last request it counted (`Gauges::rate`; a quarter before there is one). Where nothing was added since the count, that is the count itself; what was added or taken away since is in it, so no count goes stale. The tools count in the rate alone.
 
 | | |
 |---|---|
@@ -58,15 +59,15 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted
 - An agent without tools is never nudged. One whose account is on hold is neither nudged nor copied for.
 - An agent at rest is asked once, if nobody comes for five twelfths of its cache's life: 25 minutes for a Claude, 12 for a GPT from 5.6 on, never where the service names no life. It must converse, hold a tool, be off hold and past three tenths of its window, with nothing queued, no helper owed and, under a gate, a release to open a job with. The mailbox's wait carries the time (`AgentMailbox::wake_at`, `Next::Rested`); the wall clock then says whether the cache still lives, so a machine that slept past it asks nothing. A run just opened has a person at it and is not asked before its next exchange.
 - That exchange is a job like any other, but `Nudges::unattended` bounds it: it ends when the agent stops calling, once a list brings the next fold down to the aim, or after ten requests, so the agent may read, give gists and read again. A bound is needed since each request renews the cache; ten cached reads cost about what losing the cache would. Its commands run aside and can only enquire of `exarch-context` ([[invariants/an-exchange-nobody-asked-for-has-no-powers|an-exchange-nobody-asked-for-has-no-powers]]). Any post but a command cuts it at once (`Desk::arrived`), as a cancelled exchange and not as a stop, and then has an exchange of its own. The context is not judged in it, so nothing is asked twice or copied for nobody, not even after an overflow. A failure is not repaired and a limit books no resume. The gists it leaves wait as any do.
-- A provider's overflow error triggers one forced fold and one retry; a second overflow in a row is returned. Copied lines leave at most the aim beside them, and at most half of what is shown, since a refusal may come while our own estimate is still low.
+- A provider's overflow error triggers one forced fold and one retry, and only if the request got smaller; a second overflow in a row is returned. The fold alone may do: it shows what waits, and leaves a Claude's thoughts behind. Where it leaves half the window or more, lines are copied, which leave at most the aim beside them; and at most half of what is shown, since a refusal may come while our own estimate is still low. The retry goes out as it was weighed: the context is not judged again on the way.
 - A new system prompt folds by itself, and so do a birth and a rebind. A reply records a digest of the tools it was thought under; before a request to a Claude whose tools differ, a fold comes first.
 
 ## 6. Render and read-back
 
-- `Context::rendered_for` says when the agent began (`Started::began`), then maps the shown nodes: a turn yields its records as messages, a gist one user message that quotes its text on one line. A turn interrupted short of a reply renders as it lies.
+- `Context::rendered_for` says when the agent began (`Started::began`), then maps the shown nodes. What is shown depends on one boundary, the turn of the last fold; `bytes_folded` renders as of a fold made now, so what a fold would leave is known without making one. A turn yields its records as messages, a gist one user message that quotes its text on one line. A turn interrupted short of a reply renders as it lies.
 - It leaves out the thoughts that the model asked can't read, and for a Claude those of every turn up to the last fold ([[invariants/a-thought-is-sent-only-behind-its-own-prefix|a-thought-is-sent-only-behind-its-own-prefix]]).
 - A gist's message counts what the gist opened into at the last fold, since one given later must not change what was sent.
-- A turn weighs its messages without thoughts: after a fold none are sent, and the weight must not depend on the model.
+- A turn weighs its messages without thoughts: the views and the table show that weight, which must not depend on the model. No judgment rests on it.
 - A read or a search locates the turns before reading the file, and needs at most one read-only `LocusReader` of the run log. It reads a locus's line alone and checks byte range, seal, slot, source agent and transcript kind on dereference. Unreadable evidence is a refusal, not an omitted turn.
 
 ## 7. Births and rewinds

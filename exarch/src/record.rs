@@ -38,7 +38,7 @@ pub use context::{
     Author, Entry, Found, Hit, NodeKind, Row, Span, Speaker, Stretch, TranscriptMessage,
     TranscriptPart, TranscriptTurn,
 };
-pub(crate) use context::{Outline, OutlineRow, Outlook};
+pub(crate) use context::{Outline, OutlineRow};
 pub(crate) use context::{completion, fold_transcripts, quiesce_rows, transcript_witness};
 pub(crate) use control::{ControlState, Pins};
 pub use decision::Refusal;

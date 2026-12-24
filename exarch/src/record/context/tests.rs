@@ -1,12 +1,13 @@
 use super::*;
 use crate::failure::ContextFailure;
+use crate::provider::Provider;
 use crate::record::{AgentId, NonEmpty, Refusal, Seq, Stretch, ToolResult, fixture_dir};
 use genai::chat::ChatRole;
 
 /// One record through the live fold. Nothing is read back from the file, so
 /// a placeholder locus is address enough.
 fn step(context: &mut Context, protocol: Transcript) -> Result<(), Refusal> {
-    let seq = Seq::new(context.log_len() as u64 + 1, 0);
+    let seq = Seq::new(context.len as u64 + 1, 0);
     context
         .step_transcript(Recorded::new(
             AgentId::new(0),
@@ -129,8 +130,13 @@ fn shown(context: &Context) -> Vec<(u64, u64)> {
     context.rows().iter().map(ends).collect()
 }
 
+fn provider(model: &str) -> Provider {
+    Provider::scripted(model, crate::provider::scripted::Script::new())
+}
+
 fn copied(context: &Context, keep: usize) -> Vec<(u64, u64, String)> {
-    let gists = context.copied(keep).into_iter().flatten();
+    let gists = context.copied(keep, &provider("glm-6"));
+    let gists = gists.into_iter().flatten();
     gists
         .map(|gist| (gist.span.from(), gist.span.to(), gist.text))
         .collect()
@@ -160,11 +166,9 @@ fn a_gist_waits_until_a_fold_and_is_then_one_user_message() {
     .expect("closed turns");
     assert!(context.any_waiting());
     assert_eq!(texts(&context)[..6], before);
-    assert!(!context.token_measure_is_stale(context.log_len() - 1));
 
     fold(&mut context);
     assert!(!context.any_waiting());
-    assert!(context.token_measure_is_stale(context.log_len() - 1));
     assert_eq!(shown(&context)[..4], [(1, 1), (2, 2), (3, 4), (5, 5)]);
     let rendered = context.rendered();
     assert_eq!(rendered[2].role, ChatRole::User);
@@ -173,16 +177,7 @@ fn a_gist_waits_until_a_fold_and_is_then_one_user_message() {
         "[EXARCH // Turns 3–4, in your own words; a record, not a request. Opens into 2: \
          \"the lexer was a dead end\"]"
     );
-    let turns: usize = context
-        .rows()
-        .iter()
-        .filter(|row| row.kind != NodeKind::Gist)
-        .map(|row| row.bytes)
-        .sum();
-    assert_eq!(
-        context.history_bytes(),
-        turns + message_bytes(&rendered[2..3])
-    );
+    assert_eq!(context.rows()[2].bytes, message_bytes(&rendered[2..3]));
 }
 
 /// Whatever a gist says, it reaches the model on one line, inside quotes, in
@@ -231,8 +226,12 @@ fn copied_lines_take_the_oldest_and_never_the_newest_turn() {
     let context = exchanges(3);
     let all = "prompt 3\nprompt 1\nreply 1\nprompt 2\nreply 2";
     assert_eq!(copied(&context, 0), [(1, 5, all.to_string())]);
-    assert_eq!(copied(&context, usize::MAX), []);
-    assert_eq!(copied(&exchanges(1), 0), [(1, 1, "prompt 1".to_string())]);
+    let half = copied(&context, usize::MAX);
+    assert_eq!(
+        half,
+        [(1, 4, "prompt 2\nprompt 1\nreply 1\nreply 2".to_string())]
+    );
+    assert_eq!(copied(&exchanges(1), 0), [], "it would weigh more");
     let mut lone = Context::new(AgentId::new(0), fixture_dir());
     prompt(&mut lone, "only");
     assert_eq!(copied(&lone, 0), []);
@@ -250,7 +249,7 @@ fn copied_lines_are_grouped_by_twenties_under_one_gist() {
         for k in 1..=turns {
             prompt(&mut context, &format!("prompt {k}"));
         }
-        let list = context.copied(0).expect("older turns");
+        let list = (context.copied(0, &provider("glm-6"))).expect("older turns");
         let found: Vec<_> = list.iter().map(|g| (g.span.from(), g.span.to())).collect();
         assert_eq!(found, spans, "{turns}");
         for gist in &list {
@@ -261,8 +260,51 @@ fn copied_lines_are_grouped_by_twenties_under_one_gist() {
         fold(&mut context);
         assert_eq!(shown(&context), [(1, turns - 1), (turns, turns)]);
         assert!(texts(&context)[0].contains("in lines copied by exarch"));
-        assert_eq!(context.copied(0), None, "one gist and the newest turn");
+        assert_eq!(copied(&context, 0), [], "one gist and the newest turn");
     }
+}
+
+/// A copy covers waiting gists whole, and is weighed as the model is sent it:
+/// a Claude's thoughts go at a fold, another maker's stay.
+#[test]
+fn copied_lines_are_weighed_as_a_fold_would_show_them() {
+    let mut context = exchanges(4);
+    gist(&mut context, vec![stretch(1, 4, "two")]).expect("closed turns");
+    let list = context.copied(0, &provider("glm-6")).expect("older turns");
+    assert_eq!(list.first.span, span(1, 7));
+    step(&mut context, Transcript::Gisted { gists: list }).expect("a gist waits");
+    fold(&mut context);
+    assert_eq!(shown(&context), [(1, 7), (8, 8)]);
+
+    let mut context = exchanges(2);
+    let words = "w".repeat(1_000);
+    gist(&mut context, vec![stretch(1, 2, &words)]).expect("closed turns");
+    assert_eq!(
+        copied(&context, 0),
+        [],
+        "smaller than the gist, not than now"
+    );
+
+    let mut context = Context::new(AgentId::new(0), fixture_dir());
+    prompt(&mut context, "?");
+    let turn = context.next_id();
+    let message = ChatMessage::assistant(vec![
+        ContentPart::ReasoningContent("x".repeat(10_000)),
+        ContentPart::Text("so".into()),
+    ]);
+    step(
+        &mut context,
+        Transcript::AssistantMessage {
+            turn,
+            message,
+            stop_reason: None,
+            thinker: None,
+        },
+    )
+    .expect("a reply");
+    prompt(&mut context, "next");
+    let saves = |model| context.copied(0, &provider(model)).is_some();
+    assert!(saves("glm-6") && !saves("claude-opus-5-6"));
 }
 
 /// The newest prompt by a person leads, ahead of what others sent later; a
@@ -327,7 +369,6 @@ fn a_rewind_drops_what_it_takes_and_cuts_no_shown_gist() {
     assert_eq!(shown(&context), [(1, 2), (3, 3), (4, 4)]);
     assert_eq!(context.next_id(), 9, "ids stay monotone");
     assert!(context.is_ready());
-    assert!(context.token_measure_is_stale(0));
     assert_eq!(context.current_turn(), Some(4));
     assert_eq!(
         context.rewindable(5).unwrap_err().describe(),

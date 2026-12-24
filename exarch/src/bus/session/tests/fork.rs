@@ -7,7 +7,7 @@ fn a_fork_drops_partial_batches_and_keeps_complete_results_in_order() {
         .append_user("where?".into(), Voice::Human, None)
         .unwrap();
     let shown = |log: &AgentLog| serde_json::to_vec(&log.context().rendered()).unwrap();
-    let (prompt, prompt_bytes) = (shown(&parent), parent.context().history_bytes());
+    let (prompt, prompt_rows) = (shown(&parent), parent.context().rows());
     let batch = ["a", "c", "b"].map(tool_call).to_vec();
     parent
         .append_assistant(ChatMessage::assistant(batch), None, None)
@@ -17,7 +17,7 @@ fn a_fork_drops_partial_batches_and_keeps_complete_results_in_order() {
     let grandchild = mnemon(&child, AgentId::new(2));
     for fork in [&child, &grandchild] {
         assert_eq!(shown(fork), prompt);
-        assert_eq!(fork.context().history_bytes(), prompt_bytes);
+        assert_eq!(fork.context().rows(), prompt_rows);
         assert_eq!(fork.context().pending_calls().next(), None);
         assert_eq!(
             fork.context().read_transcript(span(2, 2)).unwrap_err(),
@@ -38,10 +38,7 @@ fn a_fork_drops_partial_batches_and_keeps_complete_results_in_order() {
     }
     let child = mnemon(&parent, AgentId::new(3));
     assert_eq!(shown(&child), shown(&parent));
-    assert_eq!(
-        child.context().history_bytes(),
-        parent.context().history_bytes()
-    );
+    assert_eq!(child.context().rows(), parent.context().rows());
 }
 
 /// The lineage is one address space: what the parent gisted before the

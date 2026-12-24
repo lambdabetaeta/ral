@@ -415,25 +415,34 @@ fn an_overflow_narrows_the_window_folds_and_retries_once() {
     }
 }
 
+/// The context is what would be sent now, at the rate of the last count.
 #[test]
-fn stale_token_measure_is_unknown_until_the_next_completion() {
-    let mut session = Agent::for_test("system").unwrap();
-    close_exchange(&mut session, "old context", "answer");
-    let measured = |session: &Agent| session.body.gauges.measured_input(&session.body.log);
-    let at = session.body.log.context().log_len();
-    session.body.gauges.record_measure(99_000, 1, at);
-    assert_eq!(measured(&session), Some(99_000));
-    session.body.log.gist(&[(2, 2, "answered")]).unwrap();
-    assert_eq!(measured(&session), Some(99_000), "a gist that waits");
+fn what_came_since_a_count_is_counted_and_what_a_fold_took_is_not() {
+    let mut session = chat_trunk();
+    close_exchange(&mut session, &"w ".repeat(200_000), "answer");
+    let used = |session: &Agent| session.body.reading(None).used;
+    let sent = |session: &Agent| session.body.log.context().bytes_now(&session.body.client);
+    let bytes = sent(&session);
+    session.body.gauges.record_measure(100_000, bytes);
+    assert_eq!(used(&session), 100_000, "the count itself");
+
+    close_exchange(&mut session, &"w ".repeat(60_000), "answer");
+    let grown = used(&session);
+    assert!((129_000..131_000).contains(&grown), "{grown}");
+
+    session.body.log.gist(&[(1, 2, "answered")]).unwrap();
+    assert_eq!(used(&session), grown, "a gist that waits");
     session.body.log.fold(None).unwrap();
-    assert_eq!(measured(&session), None);
-    run_script(
-        &mut session,
-        Script::new().then(Reply::text("fresh").input(42)),
-    );
-    let outcome = deliberate(&mut session, "new context");
-    assert!(matches!(outcome, Ok(Outcome::Complete)));
-    assert_eq!(measured(&session), Some(42));
+    let folded = used(&session);
+    assert!((29_000..31_000).contains(&folded), "{folded}");
+
+    // One reply is counted as nought, one says nothing of its usage.
+    session.body.gauges.record_measure(0, bytes);
+    run_script(&mut session, Script::new().then(Reply::text("fresh")));
+    let outcome = deliberate(&mut session, &"w ".repeat(60_000));
+    assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
+    let kept = used(&session);
+    assert!((59_000..61_000).contains(&kept), "{kept}");
 }
 
 /// A stop drops the reply staged before it: it neither ends this exchange nor

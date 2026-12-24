@@ -26,7 +26,6 @@ mod tree;
 
 pub(crate) use fold::{completion, fold_transcripts, quiesce_rows, transcript_witness};
 pub(crate) use outline::{Outline, OutlineRow};
-pub(crate) use render::Outlook;
 pub use span::Span;
 pub use transcript::{
     Entry, Found, Hit, NodeKind, Speaker, TranscriptMessage, TranscriptPart, TranscriptTurn,
@@ -84,9 +83,6 @@ pub struct Context {
     began: Option<ChatMessage>,
     /// Transcript records folded.
     len: usize,
-    /// The index of the last fold or withdrawal — a token measure taken at or
-    /// before it is stale.
-    newest_edit: Option<usize>,
     answered_at: Option<u64>,
 }
 
@@ -169,7 +165,6 @@ impl Context {
             system: Arc::default(),
             began: None,
             len: 0,
-            newest_edit: None,
             answered_at: None,
         }
     }
@@ -251,14 +246,6 @@ impl Context {
         self.last.saturating_add(1)
     }
 
-    pub fn log_len(&self) -> usize {
-        self.len
-    }
-
-    pub fn token_measure_is_stale(&self, measured_at: usize) -> bool {
-        self.newest_edit.is_some_and(|index| index >= measured_at)
-    }
-
     /// Whether a gist is yet to be shown.
     pub(crate) fn any_waiting(&self) -> bool {
         self.tree.any_waiting()
@@ -269,13 +256,15 @@ impl Context {
         self.tree
             .shown()
             .map(|node| {
-                let (kind, label) = match node {
-                    Node::Turn(turn) => (turn.kind.into(), opening_line(&turn.opening)),
-                    Node::Gist(_, gist) => {
-                        let text = gist.showing(self.tree.folded());
+                let folded = self.tree.folded();
+                let (kind, label, bytes) = match node {
+                    Node::Turn(turn) => (turn.kind.into(), opening_line(&turn.opening), turn.bytes),
+                    Node::Gist(span, gist) => {
+                        let text = gist.showing(folded);
                         (
                             NodeKind::Gist,
                             opening_line(text.map_or("", |words| &words.text)),
+                            message_bytes(&[self.gist_message(span, gist, folded)]),
                         )
                     }
                 };
@@ -283,7 +272,7 @@ impl Context {
                     span: node.span(),
                     kind,
                     label,
-                    bytes: self.sent_bytes(node),
+                    bytes,
                 }
             })
             .collect()

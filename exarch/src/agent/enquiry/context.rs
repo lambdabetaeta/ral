@@ -3,7 +3,7 @@
 use crate::agent::gauge::judge::{Reading, thousands};
 use crate::enquiry::{Grep, Over};
 use crate::failure::{ContextFailure, ExarchFailure};
-use crate::record::{LocalTranscript, NonEmpty, Outlook, Span, Stretch};
+use crate::record::{LocalTranscript, NonEmpty, Span, Stretch};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
@@ -102,7 +102,7 @@ impl Dispatch<'_> {
             self.body.nudges.unattended = self.body.nudges.unattended.map(|_| 0);
         }
         sync_answer(&self.body.log)?;
-        let mut answer = self.reckoning(&taken, reading.aim());
+        let mut answer = self.reckoning(&taken, reading);
         if let Some((count, span)) = under {
             let _ = write!(
                 answer,
@@ -115,23 +115,17 @@ impl Dispatch<'_> {
 
     /// What the gists just taken make of the context at the next fold, and
     /// where that stays above a fifth of the window, what is still whole.
-    fn reckoning(&self, taken: &str, aim: u64) -> String {
-        let rate = self.body.gauges.rate();
-        let Outlook {
-            now,
-            folded,
-            largest,
-        } = self.body.log.context().outlook(&self.body.client);
-        let (now, folded) = (rate.tokens(now), rate.tokens(folded));
+    fn reckoning(&self, taken: &str, reading: Reading) -> String {
+        let (folded, aim) = (reading.after_fold(), reading.aim());
         let mut answer = format!(
             "{taken}.\nAt the next fold your context goes from {} to {} tokens.",
-            thousands(now),
+            thousands(reading.used),
             thousands(folded)
         );
         if folded > aim {
             let _ = write!(answer, "\nThe aim is {}", thousands(aim));
-            if let Some((span, bytes)) = largest {
-                let tokens = thousands(rate.tokens(bytes));
+            if let Some((span, bytes)) = self.body.log.context().largest_whole() {
+                let tokens = thousands(self.body.gauges.rate().tokens(bytes));
                 let _ = write!(
                     answer,
                     "; the largest stretch still whole is {span}, {tokens}"

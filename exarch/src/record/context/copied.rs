@@ -1,7 +1,9 @@
 //! Lines `exarch` copies over old turns when no gist of the agent's waits.
 
+use super::render::framed;
 use super::tree::{Author, Node, Stretch, Tree, WIDEST};
-use super::{Context, Kind, Span, opening_line};
+use super::{Context, Kind, Span, message_bytes, opening_line};
+use crate::provider::Provider;
 use crate::record::NonEmpty;
 
 /// A node a copied gist opens into, and its opening line.
@@ -11,23 +13,34 @@ struct Line {
 }
 
 impl Context {
-    /// The copied lines that leave no more than `keep` bytes beside them: gists
-    /// over the oldest shown nodes, by twenties until one stands over all, and
-    /// never over the newest turn. `None` when that would take nothing, or a
-    /// lone gist. Call only while no gist waits.
-    pub(crate) fn copied(&self, keep: usize) -> Option<NonEmpty<Stretch>> {
-        let shown: Vec<_> = self.tree.shown().collect();
-        let (newest, older) = shown.split_last()?;
-        let mut spent = self.sent_bytes(*newest);
-        let through = older.iter().rposition(|&node| {
-            spent = spent.saturating_add(self.sent_bytes(node));
+    /// The copied lines that leave no more than `keep` bytes beside them, and no
+    /// more than half: gists over the oldest nodes a fold would show, by twenties
+    /// until one stands over all, and never over the newest turn. `None` when
+    /// that would take nothing, or a lone gist, or not make the request to
+    /// `provider` smaller than it is, and than the fold alone would.
+    pub(crate) fn copied(&self, keep: usize, provider: &Provider) -> Option<NonEmpty<Stretch>> {
+        let shown: Vec<_> = self.tree.shown_at(self.last).collect();
+        let weights = shown.iter().map(|&node| self.folded_bytes(node, provider));
+        let weights: Vec<usize> = weights.collect();
+        let keep = keep.min(weights.iter().sum::<usize>() / 2);
+        let (newest, older) = weights.split_last()?;
+        let mut spent = *newest;
+        let through = older.iter().rposition(|weight| {
+            spent += weight;
             spent > keep
         })?;
-        let taken = &older[..=through];
+        let taken = &shown[..=through];
         if matches!(taken, [Node::Gist(..)]) {
             return None;
         }
-        NonEmpty::collect(self.tree.grouped(taken, 1))
+        let list = self.tree.grouped(taken, 1);
+        let Stretch { span, text, by } = list.last()?;
+        // It opens into no more than `WIDEST`, so it weighs no more than this.
+        let copy = message_bytes(&[framed(*span, *by, WIDEST, text)]);
+        let folded = self.bytes_folded(provider);
+        let left = folded - weights[..=through].iter().sum::<usize>() + copy;
+        let saves = left < folded.min(self.bytes_now(provider));
+        NonEmpty::collect(list).filter(|_| saves)
     }
 }
 

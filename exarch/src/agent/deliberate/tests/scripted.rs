@@ -359,6 +359,85 @@ fn an_overflow_with_nothing_to_copy_is_told() {
     assert_eq!(told(&facts), ["gists", "fold", "ask"]);
 }
 
+/// Lines over a short prompt would weigh more than it does, so an overflow by
+/// one huge turn is told, and nothing is folded or asked again.
+#[test]
+fn an_overflow_that_no_copy_relieves_changes_nothing() {
+    let mut session = Agent::for_test("system").unwrap();
+    let feed = observe(&session);
+    let huge = format!("return 1 # {}", "y".repeat(200_000));
+    let script = Script::new()
+        .then(Reply::tool_calls(vec![ral_call("c", &huge)]))
+        .then(Reply::error(overflow(128_000)));
+    let Drive { outcome, facts, .. } = drive(&mut session, &feed, "short", script);
+    assert!(
+        matches!(
+            outcome,
+            Err(Fault::Provider(ProviderError::Overflow { .. }))
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(told(&facts), ["ask", "ask"]);
+    assert_eq!(shown(&session)[0], "short");
+}
+
+/// The retry goes out as it was weighed, though what is left is past the brink
+/// of the window just learnt.
+#[test]
+fn a_retry_is_smaller_and_says_nothing_new() {
+    let mut session = Agent::for_test("system").unwrap();
+    let feed = observe(&session);
+    for _ in 0..3 {
+        close_exchange(&mut session, &"x".repeat(20_000), &"y".repeat(20_000));
+    }
+    let prompt = "z".repeat(140_000);
+    let script = Script::new()
+        .then(Reply::error(overflow(40_000)))
+        .then(Reply::text("done"));
+    let Drive { outcome, facts, .. } = drive(&mut session, &feed, &prompt, script);
+    assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
+    assert_eq!(told(&facts), ["ask", "copied", "fold", "ask"]);
+    assert!(session.body.reading(Some(40_000)).past_brink());
+}
+
+/// A fold leaves a Claude's old thoughts behind, which is enough by itself;
+/// another maker's go only with their turns.
+#[test]
+fn an_overflow_by_old_thoughts_is_relieved() {
+    for (model, relief) in [
+        ("claude-opus-5-6", &["fold"][..]),
+        ("test-model", &["copied", "fold"]),
+    ] {
+        let mut session = chat_trunk();
+        let script = Script::new()
+            .then(Reply::error(overflow(190_000)))
+            .then(Reply::text("done"));
+        set_provider(&mut session, scripted(model, script));
+        let policy = &session.fleet.launch.policy;
+        let tools = (session.body.client).tools_digest(policy.tools, policy.search);
+        let thinker = crate::provider::Thinker {
+            signer: "key".into(),
+            model: model.into(),
+            tools,
+        };
+        let thought = ChatMessage::assistant(vec![
+            ContentPart::ThoughtSignature("signed".into()),
+            ContentPart::ReasoningContent("x".repeat(100_000)),
+            ContentPart::Text("so".into()),
+        ]);
+        let log = &mut session.body.log;
+        log.append_user("think".into(), Voice::Human, None).unwrap();
+        log.append_assistant(thought, None, Some(thinker)).unwrap();
+        let before = session.body.log.context().bytes_now(&session.body.client);
+        let outcome = deliberate(&mut session, "go");
+        assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
+        let expected = [&["ask"], relief, &["ask"]].concat();
+        assert_eq!(told(&records(&session)), expected, "{model}");
+        let after = session.body.log.context().bytes_now(&session.body.client);
+        assert!(before > 100_000 && after < 2_000, "{model}: {after}");
+    }
+}
+
 #[test]
 fn non_shell_answers_add_no_syncs_to_the_two_scripted_attempts() {
     use serde_json::json;

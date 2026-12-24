@@ -96,7 +96,6 @@ impl Context {
             Transcript::System { text } => {
                 self.system = text.as_str().into();
                 self.tree.fold(self.last);
-                self.newest_edit = Some(index);
                 self.answered_at = None;
             }
             Transcript::Gisted { .. } => {
@@ -104,7 +103,6 @@ impl Context {
             }
             Transcript::Folded => {
                 self.tree.fold(self.last);
-                self.newest_edit = Some(index);
                 self.answered_at = None;
             }
             Transcript::Rewound { .. } | Transcript::Cleared => {
@@ -118,7 +116,6 @@ impl Context {
                     .expect("a checked rewind cuts no shown gist");
                 // The automaton rests where the newest turn leaves it.
                 state = resting(self.tree.newest().map_or(&[], Turn::records));
-                self.newest_edit = Some(index);
                 self.answered_at = None;
             }
             Transcript::UserPrompt { .. }

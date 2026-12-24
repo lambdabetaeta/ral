@@ -105,11 +105,23 @@ impl Run {
 
     fn fold(&mut self) {
         let context = self.log.context();
-        let copied = (!context.any_waiting() && context.is_ready() && self.rng.bool())
-            .then(|| context.copied(self.rng.usize(..2_000)))
+        let models = ["claude-opus-5-6", "glm-6"];
+        let models = models.map(|model| Provider::scripted(model, Script::new()));
+        let foreseen = models.each_ref().map(|to| context.bytes_folded(to));
+        let now = models.each_ref().map(|to| context.bytes_now(to));
+        let copier = self.rng.usize(..2);
+        let copied = (context.is_ready() && self.rng.bool())
+            .then(|| context.copied(self.rng.usize(..2_000), &models[copier]))
             .flatten();
+        let copies = copied.is_some();
         self.folded = context.current_turn();
         self.log.fold(copied).unwrap();
+        let sent = models.each_ref().map(|to| self.log.context().bytes_now(to));
+        if copies {
+            assert!(sent[copier] < now[copier].min(foreseen[copier]));
+        } else {
+            assert_eq!(sent, foreseen, "a fold is foreseen");
+        }
     }
 
     fn step(&mut self, step: usize) -> Sent {

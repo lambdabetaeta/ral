@@ -177,10 +177,9 @@ impl Tree {
         self.walk(of, move |span, _| span != of)
     }
 
-    /// How many nodes the context's gist over `of` opened into at the last
-    /// fold: a gist given since must not change what is sent.
-    pub(super) fn shown_width(&self, of: Span) -> usize {
-        let folded = self.folded;
+    /// How many nodes the gist over `of` opens into as of a fold at turn
+    /// `folded`: one given since must not change what is sent.
+    pub(super) fn shown_width(&self, of: Span, folded: u64) -> usize {
         self.walk(of, move |span, gist| {
             span != of && gist.showing(folded).is_some()
         })
@@ -197,7 +196,11 @@ impl Tree {
 
     /// The nodes the context shows, in order.
     pub(super) fn shown(&self) -> impl Iterator<Item = Node<'_>> {
-        let folded = self.folded;
+        self.shown_at(self.folded)
+    }
+
+    /// The nodes a fold at turn `folded` shows, no earlier than the last one.
+    pub(super) fn shown_at(&self, folded: u64) -> impl Iterator<Item = Node<'_>> {
         self.walk(Self::all(), move |_, gist| gist.showing(folded).is_some())
     }
 

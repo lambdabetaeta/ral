@@ -27,7 +27,7 @@ pub(crate) fn resources_card(rows: &[ProbeRow]) -> Card {
 
 /// The context rows: the very figures the judgment before a request reads, and
 /// the first line past which it acts.
-fn pressure_rows(reading: Reading, history_bytes: u64) -> Vec<ProbeRow> {
+fn pressure_rows(reading: Reading, sent: u64) -> Vec<ProbeRow> {
     let Reading { window, used, .. } = reading;
     let (mark, brink) = (reading.mark(), reading.brink());
     vec![
@@ -42,10 +42,10 @@ fn pressure_rows(reading: Reading, history_bytes: u64) -> Vec<ProbeRow> {
         ),
         ProbeRow::new(
             "log.bytes",
-            history_bytes,
+            sent,
             None,
             Policy::Fold,
-            Some("bytes of the context as shown".to_string()),
+            Some("bytes of the next request, without its tools".to_string()),
         ),
     ]
 }
@@ -138,16 +138,16 @@ fn resource_rows(
     }
 
     let context = body.log.context();
-    let (events, history_bytes) = (context.event_count() as u64, context.history_bytes() as u64);
     rows.push(ProbeRow::new(
         "log.events",
-        events,
+        context.event_count() as u64,
         None,
         Policy::Fold,
         Some("counts the events the context still owns".to_string()),
     ));
     let window = address.inspect(|view| view.model().window()).ok().flatten();
-    rows.extend(pressure_rows(body.reading(window), history_bytes));
+    let sent = context.bytes_now(&body.client) as u64;
+    rows.extend(pressure_rows(body.reading(window), sent));
 
     rows.push(ProbeRow::new(
         "bindings.count",

@@ -357,7 +357,6 @@ fn assert_same_context(live: &Context, scanned: &Context, when: &str) {
     assert_eq!(live.any_waiting(), scanned.any_waiting(), "{when}");
     assert_eq!(live.next_id(), scanned.next_id(), "{when}");
     assert_eq!(live.system(), scanned.system(), "{when}");
-    assert_eq!(live.history_bytes(), scanned.history_bytes(), "{when}");
     assert_eq!(live.in_flight(), scanned.in_flight(), "{when}");
     assert_eq!(live.answered_at(), scanned.answered_at(), "{when}");
     assert!(
@@ -491,7 +490,8 @@ fn resume_matches_live_after_every_edit() {
             });
         }),
         ("copied lines", |log| {
-            let copied = log.context().copied(0);
+            let provider = Provider::scripted("glm-6", Script::new());
+            let copied = log.context().copied(0, &provider);
             log.fold(copied).unwrap();
         }),
         ("a clear", clear_root),
@@ -707,13 +707,13 @@ fn dispatch_leaves_no_material_and_rewind_restores_the_completed_batch_state() {
             .unwrap();
     }
     let complete = shown(&log);
-    let bytes = log.context().history_bytes();
+    let rows = log.context().rows();
     log.append_assistant(ChatMessage::assistant("here"), None, None)
         .unwrap();
     log.rewind(3).unwrap();
     assert!(log.context().is_awaiting_assistant());
     assert_eq!(shown(&log), complete);
-    assert_eq!(log.context().history_bytes(), bytes);
+    assert_eq!(log.context().rows(), rows);
     replays(&log, "after a rewind of the reply");
     log.rewind(2).unwrap();
     assert!(log.context().is_awaiting_assistant());

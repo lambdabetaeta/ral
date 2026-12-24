@@ -9,7 +9,6 @@ pub(crate) mod ration;
 use crate::agent::engine::Engine;
 use crate::agent::gauge::judge::{Reading, UNSAID_LIFE, outlived, same_cache};
 use crate::agent::{Agent, Body};
-use crate::bus::AgentLog;
 use crate::latch::Latch;
 use crate::provider::{Selected, Served, Usage};
 use crate::record::{Forensic, Unavailable};
@@ -38,21 +37,21 @@ pub(crate) enum Reminder {
     },
 }
 
-/// Input tokens as the provider last counted them, the bytes that request
-/// rendered, and the log position the count stood at: stale once the context is
-/// edited past it.
-#[derive(Clone, Copy)]
-struct Measure {
-    tokens: u64,
-    bytes: usize,
-    at: usize,
-}
-
-/// Tokens for bytes.
+/// Tokens for bytes, both above nought.
 #[derive(Clone, Copy)]
 pub(crate) struct Rate {
     tokens: u64,
     bytes: u64,
+}
+
+impl Default for Rate {
+    /// A guess, until a request is counted.
+    fn default() -> Self {
+        Self {
+            tokens: 1,
+            bytes: 4,
+        }
+    }
 }
 
 impl Rate {
@@ -73,36 +72,25 @@ pub(crate) struct Gauges {
     /// When the disk ceiling was last walked; `None` before the first walk.
     disk_walked: Option<Instant>,
     ration: ration::Ration,
-    measure: Option<Measure>,
+    /// That of the last request its provider counted.
+    rate: Rate,
     /// The selection the last answered request went to.
     answered: Option<Selected>,
 }
 
 impl Gauges {
-    pub(crate) fn record_measure(&mut self, tokens: u64, bytes: usize, at: usize) {
-        self.measure = Some(Measure { tokens, bytes, at });
-    }
-
-    /// The rate of the last request measured, which no edit makes stale; a
-    /// quarter of the bytes while there is none.
-    pub(crate) fn rate(&self) -> Rate {
-        match self.measure {
-            Some(Measure { tokens, bytes, .. }) if tokens > 0 && bytes > 0 => Rate {
+    /// A request of `bytes` was counted as `tokens`.
+    pub(crate) fn record_measure(&mut self, tokens: u64, bytes: usize) {
+        if tokens > 0 && bytes > 0 {
+            self.rate = Rate {
                 tokens,
                 bytes: bytes as u64,
-            },
-            _ => Rate {
-                tokens: 1,
-                bytes: 4,
-            },
+            };
         }
     }
 
-    /// The provider's last input-token count, if it gave one that is still
-    /// current. No request has none, so a zero counts nothing.
-    pub(crate) fn measured_input(&self, log: &AgentLog) -> Option<u64> {
-        let Measure { tokens, at, .. } = self.measure?;
-        (tokens > 0 && !log.context().token_measure_is_stale(at)).then_some(tokens)
+    pub(crate) fn rate(&self) -> Rate {
+        self.rate
     }
 
     /// Whether the disk ceiling is due a walk, stamping it walked if so.
@@ -146,15 +134,12 @@ impl Body {
     pub(super) fn reading(&self, window: Option<u64>) -> Reading {
         let context = self.log.context();
         let rate = self.gauges.rate();
-        let used = self.gauges.measured_input(&self.log).unwrap_or_else(|| {
-            rate.tokens(context.request_bytes(&context.rendered_for(&self.client)))
-        });
         let folded = context
             .any_waiting()
-            .then(|| rate.tokens(context.outlook(&self.client).folded));
+            .then(|| rate.tokens(context.bytes_folded(&self.client)));
         Reading {
             window: Reading::assumed_window(window),
-            used,
+            used: rate.tokens(context.bytes_now(&self.client)),
             folded,
             turn: context.current_turn().unwrap_or_default(),
             tools: self.nudges.steers,
@@ -180,28 +165,24 @@ pub(super) fn scratch_bytes(engine: &Engine) -> Result<Option<(String, u64)>, Di
 }
 
 impl Agent {
-    /// Record a completion's usage; its input count, where reported, becomes
-    /// the measure the gauges weigh, against the `sent` bytes it was for.
+    /// Record a completion's usage; its input count, where reported, gives the
+    /// rate for the `sent` bytes it was of.
     pub(super) fn measure(
         &mut self,
         usage: Usage,
         served: Served,
         sent: usize,
     ) -> Result<(), Unavailable> {
-        let at = {
-            let log = &self.body.log;
-            log.seam()
-                .emit(Forensic::UsageDelta {
-                    usage,
-                    generation: served.generation,
-                    provider: served.provider,
-                })
-                .map(drop)?;
-            log.context().log_len()
-        };
+        self.seam()
+            .emit(Forensic::UsageDelta {
+                usage,
+                generation: served.generation,
+                provider: served.provider,
+            })
+            .map(drop)?;
         self.body.gauges.answered = Some(self.body.client.selected().clone());
         if let Some(tokens) = usage.measured_input() {
-            self.body.gauges.record_measure(tokens, sent, at);
+            self.body.gauges.record_measure(tokens, sent);
         }
         Ok(())
     }

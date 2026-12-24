@@ -14,7 +14,7 @@ use crate::agent::gauge::judge::{Step, judge};
 use crate::agent::nudge::ask_for_gists;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::tools;
-use crate::agent::{Agent, EngineLost, EngineState, Loss};
+use crate::agent::{Agent, Body, EngineLost, EngineState, Loss};
 use crate::app::now_unix_ms;
 use crate::bus::{Unit, stream::Stream};
 use crate::failure::RecordingFailure;
@@ -62,7 +62,7 @@ impl Agent {
         let mut retried = false;
         loop {
             // Every turn boundary is weighed, this one included: copied lines
-            // never cover the turn in hand.
+            // never cover the turn in hand. A retry goes out as the fold left it.
             if exchange.is_cancelled() {
                 return self.halted();
             }
@@ -73,7 +73,7 @@ impl Agent {
             // Nobody asked for more than the gists it was opened to ask for.
             if let Some(left) = &mut self.body.nudges.unattended {
                 *left -= 1;
-            } else {
+            } else if !retried {
                 self.mind_context()?;
             }
             match self.round_trip(exchange, retried)? {
@@ -406,31 +406,26 @@ impl Agent {
         }
     }
 
-    /// Fold what waits; where that leaves half the window or more taken, copy
-    /// lines too. Whether the context is lighter.
+    /// Fold where that makes the request smaller; where it then still takes half
+    /// the window, copy lines too. Whether the request is smaller.
     fn force_fold(&mut self) -> Result<bool, Unavailable> {
         let reading = self.body.reading(self.window()?);
         let rate = self.body.gauges.rate();
-        let log = &mut self.body.log;
-        let before = log.context().history_bytes();
-        if log.context().any_waiting() {
+        let Body { log, client, .. } = &mut self.body;
+        let before = log.context().bytes_now(client);
+        let folded = log.context().bytes_folded(client);
+        if folded < before {
             log.fold(None)?;
-        }
-        let shown = log.context().history_bytes();
-        let lighter = shown < before;
-        if lighter && reading.folded.is_some_and(|left| left < reading.window / 2) {
-            return Ok(true);
+            if rate.tokens(folded) < reading.window / 2 {
+                return Ok(true);
+            }
         }
         let aim = rate.bytes(reading.aim());
-        // Half of what is shown bounds it too: a refusal may come while our own
-        // estimate is under the aim, and the retry must still be lighter.
-        let keep = aim
-            .saturating_sub(log.context().system().len())
-            .min(shown / 2);
-        match log.context().copied(keep) {
-            Some(lines) => log.fold(Some(lines)).map(|()| true),
-            None => Ok(lighter),
+        let keep = aim.saturating_sub(log.context().system().len());
+        if let Some(lines) = log.context().copied(keep, client) {
+            log.fold(Some(lines))?;
         }
+        Ok(log.context().bytes_now(client) < before)
     }
 
     /// A Claude refuses a thought signed under other tools than the request

@@ -60,15 +60,20 @@ impl Reading {
         self.window / 10 * 3
     }
 
-    /// Whether to ask an agent at rest for gists: its next request would not be
-    /// short enough, waiting ones counted as shown.
-    pub(crate) fn worth_asking(&self) -> bool {
-        self.folded.unwrap_or(self.used) >= self.enough()
+    /// What the context holds once the waiting gists are shown.
+    pub(crate) fn after_fold(&self) -> u64 {
+        self.folded.unwrap_or(self.used)
     }
 
-    /// Whether the waiting gists bring the context down to the aim.
+    /// Whether to ask an agent at rest for gists: its next request would not be
+    /// short enough.
+    pub(crate) fn worth_asking(&self) -> bool {
+        self.after_fold() >= self.enough()
+    }
+
+    /// Whether the gists given bring the context down to the aim.
     pub(crate) fn suffices(&self) -> bool {
-        self.folded.is_some_and(|left| left <= self.aim())
+        self.after_fold() <= self.aim()
     }
 
     pub(crate) fn past_brink(&self) -> bool {
