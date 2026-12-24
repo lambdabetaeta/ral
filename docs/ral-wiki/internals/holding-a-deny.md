@@ -1,6 +1,6 @@
 ---
-verified_at_commit: e7f8f874
-verified_at_date: 2026-12-19
+verified_at_commit: 5eeb5c91c
+verified_at_date: 2026-12-24
 anchors: [pinned_dirs, DenyMask::of, Binds::open, Binds::names, Layer, Shown::of, Excluded::positions, ExclusionEvidence::rehold, Trace::held, build_profile, carve]
 ---
 

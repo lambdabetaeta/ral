@@ -11,7 +11,7 @@ The rule binds decoding into a fixed shape, not ral programs: a structural built
 ## Where
 
 - `#[derive(Datum)]` (`ral-derive/src/lib.rs`) reads the keys off the struct, and `exact_keys` (`core/src/data/datum.rs`) refuses a record whose keys are not exactly those, each once. An attribute that the derive does not know does not compile. `DecodeCause::UnknownField` carries the offered keys, and its text lists them and names the nearest one (`core/src/fact/error/decode.rs`).
-- Pinned by `an_unknown_tag_or_field_is_refused_at_its_place_offering_the_written_ones` (`exarch/src/agent/enquiry/tests.rs`).
+- Pinned by `a_struct_arm_reads_and_refuses_as_a_record_in_a_tuple_arm_does` (`core/src/data/datum.rs`).
 
 ## See also
 

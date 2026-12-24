@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 324b75ddb617dea888588eee45431242be38f98d
+generated_at_commit: 5eeb5c91c
 generated_at_date: 2026-12-24
 covers_paths: [core/src/shell/prelude.ral]
 ---

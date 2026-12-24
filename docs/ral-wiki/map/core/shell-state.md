@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 9b6e395c9
+generated_at_commit: 5eeb5c91c
 generated_at_date: 2026-12-24
 covers_paths: [core/src/shell/runtime.rs, core/src/shell/runtime/, core/src/shell/concurrency.rs, core/src/shell/concurrency/]
 ---

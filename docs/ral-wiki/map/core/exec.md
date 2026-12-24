@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 9b6e395c94b5a4647afd54301ec610e4e0b54eb5
+generated_at_commit: 5eeb5c91c
 generated_at_date: 2026-12-24
 covers_paths: [core/src/shell/exec.rs, core/src/shell/exec/]
 ---

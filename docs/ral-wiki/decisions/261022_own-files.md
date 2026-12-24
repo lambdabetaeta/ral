@@ -58,7 +58,7 @@ anchors: [OwnDir, OwnDir::xdg_existing, OwnDir::create_dir, OwnDir::try_stat, Ow
 ## Where
 
 - `core/src/own.rs`: `OwnDir::{xdg_existing, create_dir, try_stat, publish}`, `UserFile`, the user-named functions, `OwnError`, `reading`, `writing`. `serialize_structural`: `core/src/data/json.rs`.
-- `core/src/path/handle/`: `walk_dir_made` and `Dir::target` (`resolve.rs`), `Visibility` and `Located::{stage, stage_vacant, open_data, remove, rename}` and `StagedWrite::publish_vacant` (`object/write.rs`).
+- `core/src/path/handle/`: `walk_dir_made` and `Dir::target` (`resolve.rs`), `Visibility` and `Located::{stage, stage_vacant, open_data, remove, rename}` and `StagedWrite::install_vacant` (`object/write.rs`).
 - `Ungoverned`: `core/src/authority/policy/fs.rs`. The bans and their replacements: `clippy.toml`. The typed-site scan: `lint/tests/arch/sites.rs`.
 - `ral_core::host` (`core/src/host.rs`): the environment reader and the account-home fallback.
 - `GrantResolver::with_scratch`: `core/src/authority/grant/freeze.rs`; `ProfileResolver`: `core/src/shell/grant/spawn.rs`; exarch's roots and scratch: `exarch/src/{app,app/scratch}.rs`.

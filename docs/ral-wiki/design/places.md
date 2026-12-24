@@ -1,8 +1,3 @@
----
-generated_at_commit: a69ebf6f9
-generated_at_date: 2026-12-24
----
-
 # A place: an agent here, its engine elsewhere
 
 **A place is an argv that runs exarch on another machine or in a container; the agent keeps the record and the keys, the place keeps the shell and the files, and only first-order values and source text cross between them.** `exarch --at NAME` launches every engine of a run at one place.

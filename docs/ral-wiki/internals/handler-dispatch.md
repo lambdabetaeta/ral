@@ -1,6 +1,6 @@
 ---
-verified_at_commit: b1339c083
-verified_at_date: 2026-12-19
+verified_at_commit: 5eeb5c91c
+verified_at_date: 2026-12-24
 anchors: [HandlerStack, HandlerStack::lookup, HandlerLookup, HandlerStack::strip_matched, HandlerStack::restore_matched, dispatch_exec, render_handler_args, Frame::Unmask, Frame::abandon, WithinScope::parse, WithinUndo, assert_handler_edits_allowed]
 ---
 

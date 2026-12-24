@@ -1,6 +1,6 @@
 ---
-verified_at_commit: bb71ca623
-verified_at_date: 2026-12-19
+verified_at_commit: 5eeb5c91c
+verified_at_date: 2026-12-24
 anchors: [Shown::of, Binds::open, bwrap_argv, bwrap_command, Layer, DenyMask, SandboxFeatures, Wrapper::of_process, render_dev, GpuNodes, cgroup_tree, Landlocked]
 ---
 

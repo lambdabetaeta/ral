@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
-verified_at_date: 2026-12-20
+verified_at_commit: 5eeb5c91c
+verified_at_date: 2026-12-24
 anchors: [Shell::run, Shell::run_under, Engine::run, RunRequest, RunReport, Program, Mooring, IoLoan, compile_run, run_framed, run_phrases, dispatch_to_report]
 ---
 

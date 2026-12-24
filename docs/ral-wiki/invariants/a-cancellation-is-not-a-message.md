@@ -10,9 +10,9 @@
 
 ## Where
 
-- `Input` has the arms `Human`, `Seed`, `Task`, `Message`, `Child`, `Wakeup` and `Surface`; `Command` has `Read`, `Rewrite` and `Model` (`exarch/src/bus/mailbox.rs`).
+- `Sender` has the arms `Human`, `Agent`, `Report`, `Surface`, `Wakeup`, `Command` and `Seed` (`exarch/src/record.rs`); `Command` has `Read`, `Rewrite` and `Model` (`exarch/src/bus/mailbox.rs`).
 - `Desk::interrupt` cancels the open exchange with `Interrupted` (`exarch/src/bus/desk.rs`). A close, dismiss, clear or rebind certifies its line, cancels the closed agents' home scopes and wakes their owners (`exarch/src/bus/mailbox/decision.rs`); `Run::{exit_root, exit_run}` cancel a root or the run (`exarch/src/bus/run.rs`).
-- Not mechanically enforced beyond the shape of `Input`: a review rule for any new arm.
+- Not mechanically enforced beyond the shape of `Sender`: a review rule for any new arm.
 
 ## See also
 

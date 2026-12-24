@@ -2,7 +2,7 @@
 status: active
 verified_at_commit: 41a1ca7e
 verified_at_date: 2026-12-13
-anchors: [Login, Grant, SignIn, Method, methods, OAuthToken, Revocation, login_flow, build_oauth_client, list_login, shares_a_plan, UNWAITABLE]
+anchors: [Login, Grant, SignIn, Method, methods, OAuthToken, Revocation, login_flow, http_client, list_login, shares_a_plan, UNWAITABLE]
 ---
 
 # Sign in with ChatGPT token sharing
@@ -39,4 +39,4 @@ OpenAI publishes a token-sharing route for open-source apps and states that reus
 
 ## Where
 
-`Login` and `Meter` in `exarch/src/provider/identity.rs`; `OAuthToken`, `Grant`, `SignIn`, `Method`, `methods`, `login_flow` and `Revocation` in `exarch/src/provider/oauth/mod.rs`; `build_oauth_client` in `exarch/src/provider/transport.rs`; `list_login` and `plan_models` in `exarch/src/provider/models.rs`; `UNWAITABLE` in `exarch/src/provider/reset.rs`. Design: [[design/providers|providers]]; failure handling: [[internals/provider-fault-recovery|provider-fault-recovery]].
+`Login` and `Meter` in `exarch/src/provider/identity.rs`; `OAuthToken`, `Grant`, `SignIn`, `Method`, `methods`, `login_flow` and `Revocation` in `exarch/src/provider/oauth/mod.rs`; `http_client` in `exarch/src/provider/oauth/mod.rs`; `list_login` and `plan_models` in `exarch/src/provider/models.rs`; `UNWAITABLE` in `exarch/src/provider/reset.rs`. Design: [[design/providers|providers]]; failure handling: [[internals/provider-fault-recovery|provider-fault-recovery]].

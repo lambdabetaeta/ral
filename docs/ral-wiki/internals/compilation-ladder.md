@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 21dcee55
-verified_at_date: 2026-12-17
+verified_at_commit: 5eeb5c91c
+verified_at_date: 2026-12-24
 anchors: [compile_and_typecheck, CompileError, elaborate, Refusal, Loader, Unit, SessionSchemes, Phrase, Toplevel, Generator, SiteCell, compile_run, LoadError]
 ---
 

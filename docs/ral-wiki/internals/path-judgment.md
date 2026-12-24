@@ -1,6 +1,6 @@
 ---
-verified_at_commit: e7f8f874
-verified_at_date: 2026-12-19
+verified_at_commit: 5eeb5c91c
+verified_at_date: 2026-12-24
 anchors: [walk, walk_excluded, failure_trace, Trace, RealPath, Located, Dir, ExclusionEvidence, Excluded, GrantStack::judge, Shell::admitted_walk, rehold]
 ---
 
@@ -35,7 +35,7 @@ The entry is `Shell::locate` (and `locate_for`, `locate_dir`, `locate_existing`,
 **One method per polarity decides whether a rule covers an access.**
 
 - **`RealPath::contains`, an allowance**: the access's position lies at or within the rule's, component by component, names as stored. Position is transitive, which the `Table` meet needs; a directory removed and recreated under a grant keeps working.
-- **`Excluded::matches`, an exclusion**: the same position reading under `collision_key`, *or* an identity of the rule (a step's, never the root's) appears on the access's trace and the rest of the rule's name continues the access's past it. The object is denied wherever it is reached from and whatever it is called. An identity's only effect is negative, so a reused one over-denies and never admits ([[invariants/a-deny-holds-under-every-spelling|a-deny-holds-under-every-spelling]]).
+- **`Excluded::matches`, an exclusion**: the same position reading under the collision key, *or* an identity of the rule (a step's, never the root's) appears on the access's trace and the rest of the rule's name continues the access's past it. The object is denied wherever it is reached from and whatever it is called. An identity's only effect is negative, so a reused one over-denies and never admits ([[invariants/a-deny-holds-under-every-spelling|a-deny-holds-under-every-spelling]]).
 
 The two readings are two methods on two types, so an allowance cannot hold by identity: there is no code for it.
 

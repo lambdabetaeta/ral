@@ -1,5 +1,5 @@
 ---
-generated_at_commit: d1a42261a8eab0deea2de0fb82613eb1fd03f889
+generated_at_commit: 5eeb5c91c
 generated_at_date: 2026-12-24
 covers_paths: [core/src/io/, core/src/io.rs]
 ---

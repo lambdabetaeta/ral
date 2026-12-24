@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 41f7f1303
-generated_at_date: 2026-12-22
+generated_at_commit: 5eeb5c91c
+generated_at_date: 2026-12-24
 covers_paths: [exarch/src/card.rs, exarch/src/card/]
 ---
 

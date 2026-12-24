@@ -13,7 +13,7 @@ A directory deny is masked by a tmpfs the sandboxed uid owns and may `chmod` ope
 ## Where
 
 - `Shown::of` (`core/src/authority/sandbox/linux/shown.rs`) reads each deny with `Deny::read` into a `Deny { name, mask, position }`, sorted by name.
-- `enveloped` (`core/src/authority/sandbox/launch.rs`) calls it once and hands the same `Shown` to `landlock::build` and `bwrap_command`. `bwrap_argv` renders the planned masks; `landlock::build` keeps its exec ruleset out of `Shown::scratch`, the positions of denies planned as `DenyMask::EmptyDir`.
+- `wrapped` (`core/src/authority/sandbox/launch.rs`) calls it once and hands the same `Shown` to `landlock::build` and `bwrap_command`. `bwrap_argv` renders the planned masks; `landlock::build` keeps its exec ruleset out of `Shown::scratch`, the positions of denies planned as `DenyMask::EmptyDir`.
 - Test: `linux::tests::render::bwrap_and_landlock_take_each_denys_mask_from_one_read`.
 
 ## See also

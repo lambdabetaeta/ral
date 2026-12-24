@@ -1,5 +1,5 @@
 ---
-generated_at_commit: f87adc8f7
+generated_at_commit: 5eeb5c91c
 generated_at_date: 2026-12-24
 covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/src/shell_eval/clip/, exarch/src/shell_eval/report.rs, exarch/src/shell_eval/report/, exarch/src/shell_eval/surface.rs, exarch/src/shell_eval/tests.rs]
 ---

@@ -9,7 +9,7 @@
 ## Where
 
 - `register_producer`, `fire_grade_watches` and `producers_clash` (`core/src/typecheck/unify.rs`), the watch table `push_watch` / `take_watches` (`core/src/typecheck/unify/store.rs`); `unify_producers` applies the clash check at every merge of two returners or handles.
-- Tests: `every_scheme_pairs_a_grade_with_one_value_type` (`core/src/shell/builtins/tests.rs`); `number_kind_joins_keep_the_value_grade_in_both_orders`, `numeric_spawn_handle_lists_keep_grade_type_pairing_in_both_orders` (`core/tests/integration/api/typecheck.rs`).
+- Tests: `every_scheme_pairs_a_grade_with_one_value_type` (`core/src/shell/builtins/tests.rs`); `number_kind_joins_keep_the_value_grade_in_both_orders`, `numeric_spawn_handle_lists_keep_grade_type_pairing_in_both_orders` (`core/tests/integration/api/typecheck/binding_modes.rs`).
 
 ## See also
 

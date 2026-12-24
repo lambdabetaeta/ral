@@ -16,6 +16,6 @@ covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/ag
 ## Enquiry handling
 
 - `agent/enquiry.rs`: `Dispatch<'a>` implements `carrier::Host`, delegating surface events to `SurfaceApplier`. `row` prepares typed act rows; `finish` returns committed-act audit text and worker births.
-- `agent/enquiry/agents.rs`: helper `launch`, `message`, `agent_stop`, `agent_dismiss`, `agent_reply` and `agent_read` (the certified status read); `context.rs`, `pins.rs` and `schedules.rs` answer their respective enquiry families.
+- `agent/enquiry/agents.rs`: helper `launch`, `message`, `agent_stop`, `agent_dismiss`, `agent_reply` and `agent_read` (the certified status read); `context.rs`, `look.rs`, `pins.rs` and `schedules.rs` answer their respective enquiry families.
 
 See [[internals/session-record|session-record]] for the act rows and [[design/transcript-graphic|transcript-graphic]] for their rendering.

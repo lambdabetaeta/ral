@@ -1,6 +1,6 @@
 ---
-verified_at_commit: e7f8f874
-verified_at_date: 2026-12-19
+verified_at_commit: 5eeb5c91c
+verified_at_date: 2026-12-24
 anchors: [collision_fold, encoded_collision_key, starts_with_collision, Excluded::matches, ExclusionEvidence, RealPath::contains, MatchedBy, command_name_key, windows_stored_components, firmlink_toggle, reserved_device_refusal]
 ---
 

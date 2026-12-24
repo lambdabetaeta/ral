@@ -12,7 +12,7 @@ The unclosed turn is the newest turn while the protocol is mid-turn; at `ReadyFo
 
 ## Where
 
-- `Tree::gisted` refuses `unclosed_turn()` as an end of a stretch (`Fault::Writing`, `exarch/src/record/context/tree.rs`); it is the newest turn, so no stretch can hold it otherwise.
+- `Tree::gisted` refuses `unclosed_turn()` as an end of a stretch (`GistFault::Writing`, `exarch/src/record/context/tree.rs`); it is the newest turn, so no stretch can hold it otherwise.
 - `Context::copied` never takes the newest shown node.
 - `Context::closed` refuses it for `read` and for a `grep` over one stretch, and a `grep` over all skips it (`exarch/src/record/context/transcript.rs`).
 - Tests: `a_transcript_read_answers_each_closed_turn_and_never_the_one_being_written` (`exarch/src/bus/session/tests.rs`), `copied_lines_take_the_oldest_and_never_the_newest_turn` (`exarch/src/record/context/tests.rs`), `random_runs_keep_the_laws` (`exarch/src/record/context/tree/tests.rs`).

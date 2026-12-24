@@ -54,7 +54,7 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 ## UI
 
 - `ui/js/`: ES modules without a bundler, served as each product's `frontendDist`; `just ui` type-checks and tests them with Deno (`ui/tests/`).
-- `ipc.js` alone holds the Tauri bridge; `app.js`, `conversation.js`, `projector.js`, `folders.js`, `withdrawals.js`, `change-report.js`, `sign-in.js`, `live.js` and `live-frame.js` are the screens and pieces; `ui/vendor/` holds the vendored libraries.
+- `ipc.js` alone holds the Tauri bridge; `app.js`, `conversation.js`, `projector.js`, `folders.js`, `withdrawals.js`, `change-report.js`, `sign-in.js`, `live.js`, `live-frame.js`, `accounts.js`, `splash.js`, `welcome.js`, `pickers.js` and `model-menu.js` are the screens and pieces; `chat-document.js`, `card-renderer.js`, `prose.js`, `math.js`, `code-highlight.js` and `ral-highlight.js` render the transcript; `ui/vendor/` holds the vendored libraries.
 
 ## Rules
 

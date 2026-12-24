@@ -11,7 +11,7 @@
 ## Where
 
 - `SPAWN_FUEL = 3` (`exarch/src/agent.rs`); `Launch::helper` gives an agent child its parent's fuel less one, and `Launch::root` a human child the launch's fuel (`exarch/src/agent/fleet.rs`).
-- `Dispatch::launch` refuses a zero-fuel `` exarch-agents `start `` with `AgentFailure::NoFuel`; the prompt index omits the spawn section for such an agent (`exarch/src/agent/enquiry/agents.rs`, `exarch/src/agent/index.rs`).
+- `spawn::helper` refuses a zero-fuel `` exarch-agents `start `` with `AgentFailure::NoFuel`; the prompt index omits the spawn section for such an agent (`exarch/src/agent/spawn.rs`, `exarch/src/agent/index.rs`).
 - Tests: `agent_start_refuses_at_zero_fuel_with_the_exhaustion_text`, `fuel_bounds_depth_not_fanout` (`exarch/src/agent/enquiry/tests/agents.rs`).
 
 ## See also

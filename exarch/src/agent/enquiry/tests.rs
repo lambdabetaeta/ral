@@ -263,8 +263,7 @@ fn run_start<R>(
     (host.out, report)
 }
 
-/// An unknown tag is told the written ones, at its class, and a field no tag
-/// reads is refused rather than dropped.
+/// An unknown tag is told the written ones, at its class.
 #[test]
 fn an_unknown_tag_is_refused_at_its_place_offering_the_written_ones() {
     for (class, offered) in [

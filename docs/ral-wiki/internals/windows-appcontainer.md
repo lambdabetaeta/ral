@@ -1,6 +1,6 @@
 ---
-verified_at_commit: e7f8f874
-verified_at_date: 2026-12-19
+verified_at_commit: 5eeb5c91c
+verified_at_date: 2026-12-24
 anchors: [confine, fs_capability_name, ensure_frozen_grant, FrozenPin, carve, refuse_deny_meeting_grant, ensure_unreachable, ContainerAccess, GrantKind]
 ---
 
@@ -20,7 +20,7 @@ anchors: [confine, fs_capability_name, ensure_frozen_grant, FrozenPin, carve, re
 
 - **Derivation.** `fs_capability_name` hashes the canonical path as spelled and `DeriveCapabilitySidsFromName` turns `ral.fs.<kind>.<hash>` into a SID, with kind `rw`, `ro` or `ls` (`GrantKind`). Any session computes the same SID for the same (path, kind).
 - **Allowances.** Read, write and exec allowances render at their resolved positions. The program image is granted read and execute to this launch alone, and a bundled tool's image is `ral.exe` itself, granted the same way.
-- **Stamping on a held handle.** `FrozenPin` walks the position root first, each component opened relative to its parent's handle without following; only a name surrogate (symlink, junction, mount point) refuses the launch, naming both ends, and a cloud placeholder passes. The leaf is reopened from that walk's handle with no name lookup, including for a directory, and a share or a position that is not Unicode is refused. The ACE (`ensure_frozen_grant`) and, for a read-write directory, the `Low` mandatory label go through that handle, so the object checked is the object stamped.
+- **Stamping on a held handle.** `FrozenPin` walks the position root first, each component opened relative to its parent's handle without following; only a name surrogate (symlink, junction, mount point) refuses the launch, naming the path and the link on it, and a cloud placeholder passes. The leaf is reopened from that walk's handle with no name lookup, including for a directory, and a share or a position that is not Unicode is refused. The ACE (`ensure_frozen_grant`) and, for a read-write directory, the `Low` mandatory label go through that handle, so the object checked is the object stamped.
 - **The check precedes every shortcut.** A path not on disk, the session memo of ensured capabilities and the ambient-access probe all spare a stamp, but `pin_all` pins every resolved allowance first, warm memo or not, so a path stamped earlier and since replaced by a junction refuses this launch.
 - **A token names its own launch.** Capabilities are derived afresh at each launch, so nothing one launch was granted reaches another under the same projection.
 
@@ -30,7 +30,7 @@ An AppContainer cannot lose access beneath a grant: the access check ignores a d
 
 - **Carving.** `carve` replaces an allowance that has an exclusion strictly beneath it by grants on its entries as they exist at this launch, less the excluded ones, recursing down every entry that leads to an exclusion: `cfg` less `cfg/gh` is every entry of `cfg` but `gh`. Excluded names match under the deny reading of names, so every spelling a filesystem could merge is withheld.
 - **The spine gets a listing.** Each directory on the way is granted `GrantKind::List`: read rights on the directory object alone, by an ACE nothing inherits, so the child can enter and list it and reaches nothing through it. A name made there after carving, the excluded one included, inherits nothing granted and stays dark. That the spine carries no `DELETE` is the Windows half of [[invariants/a-denys-ancestors-cannot-move|a-denys-ancestors-cannot-move]]; its price is that nothing can be created in a carved directory.
-- **Links are never granted or followed** among the entries, and every planned path is pinned so one turned into a link since the listing is refused. A non-directory entry with an exclusion beneath it is withheld. An absent directory on the way is not granted. The exclusion is judged at its followed position alone.
+- **Links are never granted or followed** among the entries, and each listed entry is stamped on the handle it was examined by, so a link put at its name later gets nothing. A non-directory entry with an exclusion beneath it is withheld. An absent directory on the way is not granted. The exclusion is judged at its followed position alone.
 - **What carving cannot answer is refused** before anything is minted: an exclusion on or around an allowance, the program image included (`refuse_deny_meeting_grant`), and an allowance of every path, which would stamp one drive whole.
 
 ## Proof, every launch

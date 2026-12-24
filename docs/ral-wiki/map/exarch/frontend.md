@@ -21,7 +21,7 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 - `bus/sink.rs`: `Sink::accept` routes the feed to `commit` (one agent slice, by default stepping `fact`), `born` and `transient`.
 - `bus/channel.rs`: `BusSender`, `BusReceiver`, `WeakSender`, `MERGE_TEXT_CAP` (256 KiB), and the `depth` and `bytes` probes.
 - `bus/emitter.rs`: `FleetBus::session` pairs the feed with one `Publisher`, which holds the run's `UsageMeter`.
-- `bus/post.rs`: inbound vocabulary: `Read`, `Rewrite`, `AgentMessage`, `AgentOutcome`, `Source`, `ScheduleId`.
+- `bus/post.rs`: inbound vocabulary: `Read`, `Rewrite`, `AgentOutcome`, `Source`, `ScheduleId`.
 
 ## Record
 
@@ -33,7 +33,7 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 - `record/forest.rs`: `Forest`, `Node` and `Forest::subtree`, the run's lineage and ID allocation.
 - `record/control.rs`: `ControlState::{open, step_local}`; `record/{mail,schedules,model}.rs` hold its `Mail`, `Schedules` and `Model`, and `control.rs` its `Pins`.
 - `record/recover.rs`: `scan`, `ValidatedTree`, `admit`, `plan` and `Recovery::commit` ([[internals/resume|resume]]).
-- `record/context.rs` and `record/context/`: `Context`, transcript stepping; `tree.rs` holds the turns and gists (`Tree`), `copied.rs` the lines exarch copies, `render.rs` what is sent, `transcript.rs` what `exarch-context` reads ([[internals/context-fold|context-fold]]).
+- `record/context.rs` and `record/context/`: `Context`, transcript stepping; `tree.rs` holds the turns and gists (`Tree`), `copied.rs` the lines exarch copies, `render.rs` what is sent, `outline.rs` where it divides, `span.rs` a run of turn ids, `state.rs` the sequencing automaton, `transcript.rs` what `exarch-context` reads ([[internals/context-fold|context-fold]]).
 - `record/inflight.rs`: `evidence`, `act_line` and `WITNESS_LIMIT` (40 observation or change rows).
 - `record/view.rs`: `Blocks`, `BlockKind`, `Delta` and `BLOCKS_WINDOW` (10,000 blocks). The view fold alone decides what a block is, what a call owns and how long a block lives; a printer keeps only what it derives, in the block's slot, so its cache lives and dies with the block. A rewind and its preview share one cut rule, `rewind_at`, which may cut inside a burst (`a_rewind_cuts_inside_a_burst`). `record/fault.rs`: provider failure readouts. `record/non_empty.rs`: `NonEmpty`.
 
