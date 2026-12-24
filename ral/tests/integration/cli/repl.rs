@@ -56,6 +56,34 @@ fn empty_rc_reports_its_path_and_keeps_the_shell_live() {
     assert!(out.stdout.contains("alive"), "{out:?}");
 }
 
+/// An rc that exists and cannot be read stops the search: `~/.ralrc` is
+/// another configuration.
+#[test]
+fn an_unreadable_rc_is_reported_and_no_other_is_run() {
+    let (_dir, env) = rc_home("");
+    let (rc, home) = (env[0].1.join("ral/rc"), &env[1].1);
+    std::fs::remove_file(&rc).unwrap();
+    std::fs::create_dir(&rc).unwrap();
+    std::fs::write(home.join(".ralrc"), "let other = 1\n").unwrap();
+    let out = repl(&["-i"], &env, "$other\n");
+    assert!(out.stderr.contains(&ral_core::path::shown(&rc)), "{out:?}");
+    assert!(!out.stderr.contains(".ralrc:"), "{out:?}");
+    assert!(out.stderr.contains("other"), "{out:?}");
+}
+
+/// Beneath a file there is no rc, so `~/.ralrc` is the first that exists.
+#[test]
+fn an_rc_beneath_a_file_is_no_rc() {
+    let (_dir, env) = rc_home("");
+    let (xdg, home) = (env[0].1.join("ral"), &env[1].1);
+    std::fs::remove_dir_all(&xdg).unwrap();
+    std::fs::write(&xdg, "").unwrap();
+    let rc = rc_source(&[("startup", "`set { echo from-home }")]);
+    std::fs::write(home.join(".ralrc"), rc).unwrap();
+    let out = repl(&["-i"], &env, "");
+    assert!(out.stdout.contains("from-home"), "{out:?}");
+}
+
 /// The rc's tail may be any value of the rc's type.
 #[test]
 fn a_computed_rc_reaches_the_session() {

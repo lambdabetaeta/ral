@@ -36,7 +36,7 @@ impl Shell {
     /// resolved target cannot be walked, is not a directory, or is no working
     /// directory ([`CwdPath`]).
     pub(crate) fn apply_chdir(&mut self, target: &str) -> Result<(), Error> {
-        let resolved = self.resolve(target).folded();
+        let resolved = self.resolve(target);
         let dir = self.locate_for::<Reading, Dir>(IoOperation::Chdir, &resolved)?;
         let cwd = CwdPath::new(dir.real().as_path().to_path_buf())
             .map_err(|e| Error::invalid("cd", InvalidCause::Path((&e).into())))?;
@@ -86,6 +86,28 @@ mod tests {
                 (IoOperation::Chdir, &subject)
             );
             assert_eq!(shell.cwd(), before);
+        }
+    }
+
+    /// `cd a/b` is `cd a; cd b`: `..` after a file or an absent name is no
+    /// directory, and after a link is the parent of its target.
+    #[test]
+    fn a_chdir_walks_its_dots_as_the_kernel_does() {
+        let mut shell = core_shell();
+        let before = shell.cwd().to_path_buf();
+        let tmp = tempfile::tempdir().unwrap();
+        let root = real(tmp.path()).as_path().to_path_buf();
+        std::fs::write(root.join("file"), b"").unwrap();
+        for path in ["file/..", "absent/.."] {
+            shell.apply_chdir(&shown(root.join(path))).unwrap_err();
+            assert_eq!(shell.cwd(), before, "{path}");
+        }
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(root.join("real/deep/x")).unwrap();
+            std::os::unix::fs::symlink("real/deep/x", root.join("ln")).unwrap();
+            shell.apply_chdir(&shown(root.join("ln/.."))).unwrap();
+            assert_eq!(shell.cwd(), root.join("real/deep"));
         }
     }
 

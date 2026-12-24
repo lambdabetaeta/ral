@@ -5252,6 +5252,8 @@ Every interactive session then reads the first existing RC file:
 1. `$XDG_CONFIG_HOME/ral/rc`, normally `~/.config/ral/rc`
 2. `~/.ralrc`
 
+One that exists but cannot be read is reported, and no other is tried.
+
 If neither exists, ral attempts to create a documented skeleton at the first
 available location. `<config>/ral/plugins.ral`, the plugins file (§15.5), is
 read after the RC file if it exists. `--norc`, also accepted as `--noprofile`,

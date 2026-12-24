@@ -62,7 +62,7 @@ Every gap between two lookups of a name lets it change meaning: a canonicaliser 
   a link followed by the tree walk, an ignore file located beneath it — splices
   `..` through the directories the walk opened above that directory, never
   through the names a caller descended by.
-- **Anchoring is not folding.** A `LexicalPath` is absolute and anchored, with `.`, `..` and a trailing separator kept; only the logical consumers (`cd`, `within [dir: …]`, `absolute-path`, a display base) fold, explicitly, with `LexicalPath::folded`. What reaches the disk is handed unfolded, so it means what the kernel makes of it.
+- **Anchoring is not folding.** A `LexicalPath` is absolute and anchored, with `.`, `..` and a trailing separator kept; only the logical consumers (`absolute-path`, a display base) fold, explicitly, with `LexicalPath::folded`. What reaches the disk is handed unfolded, so it means what the kernel makes of it.
 - **The OS sandbox side consumes `RealPath` and `ExclusionEvidence`.** Linux and macOS
   render exclusions at recorded and verified current positions at launch;
   Landlock and Windows carving also judge enumerated entries by identity.

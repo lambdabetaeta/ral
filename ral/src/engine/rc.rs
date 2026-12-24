@@ -293,10 +293,9 @@ fn set_limit(
 
 // ── Config file locations ────────────────────────────────────────────────
 
-/// The rc's text and where it is: the first candidate that holds one, else the
-/// skeleton, written where nothing stands at the XDG name.  `None` where
-/// neither: no place for the skeleton, or something at its name that is the
-/// user's.
+/// The rc's text and where it is: the first candidate that exists, else the
+/// skeleton, written where nothing stands at the XDG name.  `None` where that
+/// candidate cannot be read, or no skeleton can be written.
 pub(super) fn rc() -> Option<(UserFile, String)> {
     // No config base is no config directory: the rc is then `~/.ralrc` or none.
     let xdg = UserFile::xdg("ral", XdgKind::Config, "rc").ok();
@@ -304,8 +303,10 @@ pub(super) fn rc() -> Option<(UserFile, String)> {
         match candidate.read() {
             Ok(Some(text)) => return Some((candidate, text)),
             Ok(None) => {}
-            // A dangling link, say: the next candidate is tried.
-            Err(e) => terminal::cmd_error("ral", &e.to_string()),
+            Err(e) => {
+                terminal::cmd_error("ral", &e.to_string());
+                return None;
+            }
         }
     }
     let xdg = xdg?;

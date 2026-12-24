@@ -1088,7 +1088,15 @@ impl UserFile {
                 None => Ok(found.trace().kind().is_some().then_some(found)),
             },
             Err(e) => match walked(OwnAct::Read, &self.path, e) {
-                absent if absent.is_absent() => Ok(None),
+                // Nothing is beneath a file.
+                OwnError::Io { error, .. }
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    Ok(None)
+                }
                 refused => Err(refused),
             },
         }
