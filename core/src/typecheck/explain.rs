@@ -2473,8 +2473,8 @@ mod tests {
             ] {
                 let producer = producer_mismatch(expected, actual, grades);
                 for reason in JOINS_AND_ARGUMENTS {
-                    let wanted = unrun(&producer, &reason)
-                        .or_else(|| grade_hint(&producer, Some(&reason)));
+                    let wanted =
+                        unrun(&producer, &reason).or_else(|| grade_hint(&producer, Some(&reason)));
                     assert!(wanted.is_some());
                     assert_eq!(guidance(&producer, Some(&reason)), wanted);
                 }

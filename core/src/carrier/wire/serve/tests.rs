@@ -191,11 +191,13 @@ impl Front {
         static DEFINITIONS: [EngineDefinition; 1] = [definition(
             "test",
             |_| {
-                crate::shell::boot::boot_runtime(
+                let mut runtime = crate::shell::boot::boot_runtime(
                     crate::io::terminal::TerminalState::default(),
                     crate::shell::boot::BakedPrelude::runtime(),
                     &crate::shell::boot::HostSurface::default(),
-                )
+                )?;
+                runtime.install_builtins(crate::shell::builtins::SURFACE_BUILTIN);
+                Ok(runtime)
             },
             |_, _| Ok(None),
         )];

@@ -260,11 +260,11 @@ fn a_type_error_blames_the_narrowest_text() {
         ("let _ = [:, z: 1, a: 'two']", "'two'"),
         ("let k = \"x\"\nlet m = [$k: 1, $k: \"two\"]", "\"two\""),
         (
-            "surface `card [`text [spans: [\"plain\", [role: \"ok\", text: \"y\"]]]]",
+            "return `card [`text [spans: [\"plain\", [role: \"ok\", text: \"y\"]]]]",
             "[role: \"ok\", text: \"y\"]",
         ),
         (
-            "surface `card [`text [spans: [[role: \"code\", text: \"x\"], [text: \"y\"]]]]",
+            "return `card [`text [spans: [[role: \"code\", text: \"x\"], [text: \"y\"]]]]",
             "[text: \"y\"]",
         ),
         ("within [dir: 7] { echo hi }", "7"),
