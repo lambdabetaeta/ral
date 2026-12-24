@@ -4,7 +4,7 @@
 
 ## One vocabulary
 
-- Every fact is an `Observation`: an envelope of `site`, `start`, `end` and `principal` around one `what`, a variant over `` `command | `write | `read | `grep | `check | `worker | `act ``. The kind is the tag; no `kind` string sits beside it to disagree with it.
+- Every fact is an `Observation`: an envelope of `site`, `start`, `end`, `dir` and `principal` around one `what`, a variant over `` `command | `write | `read | `grep | `check | `worker | `act ``. The kind is the tag; no `kind` string sits beside it to disagree with it.
 - The surface rail, `ral --audit`'s JSON and the engine protocol's trail all project this one value, so a reader that handles one handles all.
 - An observation carries only its own tag's fields. A `` `command `` carries `argv`, status and bytes, never a returned value. An optional field is a variant, `` `some `` or `` `none ``, never a missing key.
 - `` `grep `` and `` `act `` are host-authored, stamped with the same site and principal as core's own: exarch's grep builtin raises `` `grep ``, and `` `act `` is reserved for harness acts and has no producer.
@@ -50,6 +50,7 @@
 - One observation's `start`..`end` interval contains another's exactly when its extent contained the other's. Containment needs no parent pointers, so it survives a fragment crossing a process boundary or merging out of order.
 - Tail-recursive iteration adds no wrapper: a loop contributes one flat run of observations, matching how [[design/scoping|dynamic scope]] persists across tail calls.
 - Every observation names its `principal` (the `USER` in force), so a transported fragment still names its actor.
+- Every observation names its `dir` (the working directory in force when the effect began), so a relative argument or path is read where it was meant and the fact itself stays as it was written.
 
 ## Rejected
 

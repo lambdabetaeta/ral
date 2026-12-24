@@ -194,7 +194,7 @@ fn worker_delivery_groups_visible_records_without_syncing() {
     let read = Observed::Read(Read {
         path: "a.rs".into(),
     });
-    let read = Observation::instant(ral_core::test_helper::site(), None, read);
+    let read = Observation::instant(ral_core::test_helper::site(), "/work".into(), None, read);
     let done = |id| DoneEvent {
         id: WorkerId(id),
         title: "build".into(),

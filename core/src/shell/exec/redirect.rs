@@ -2,7 +2,7 @@
 //! File targets resolve against scoped cwd and open through grant-checked handles.
 
 use crate::authority::policy::FsOp;
-use crate::fact::{InvalidCause, IoOperation, IoSubject, Read, Write};
+use crate::fact::{InvalidCause, IoOperation, IoSubject, Observation, Read, Write};
 use crate::io::{IoPatch, Sink, Source, SourceReader};
 use crate::path::{
     Kind, Located, Reading, StagedWrite, Streamed, Streaming, Trace, Visibility, Writing,
@@ -336,6 +336,8 @@ fn open_write_target(
     }
     let write = PendingWrite {
         path: path.to_owned(),
+        // The body may `cd` before the write settles.
+        dir: crate::path::shown(shell.cwd()),
         mode,
         handle,
         before,
@@ -355,6 +357,7 @@ enum Fate {
 
 struct PendingWrite {
     path: String,
+    dir: String,
     mode: WriteMode,
     handle: WriteHandle,
     /// The target's content before the write, read only if someone listens.
@@ -366,6 +369,7 @@ impl PendingWrite {
     fn settle(self, fate: Fate, mooring: Option<&Mooring>, shell: &mut Shell) -> Settled<()> {
         let Self {
             path,
+            dir,
             mode,
             mut handle,
             before,
@@ -396,7 +400,10 @@ impl PendingWrite {
             new_bytes: image(after),
             old_bytes: image(before),
         };
-        shell.observe(mooring, Observed::Write(write));
+        if shell.listening(mooring) {
+            let seen = shell.observation(Observed::Write(write));
+            shell.observe_stamped(mooring, Observation { dir, ..seen });
+        }
         Ok(published?)
     }
 }

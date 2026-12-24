@@ -32,6 +32,7 @@ fn observation(what: Observed) -> Display {
     Display::Observation {
         value: ral_core::shell::runtime::Observation::instant(
             ral_core::test_helper::site(),
+            "/work".into(),
             None,
             what,
         )

@@ -125,7 +125,8 @@ fn live_surfaces_record_their_seam_twins() {
             kind: "Int".into(),
         }]);
         for value in [
-            Observation::instant(ral_core::test_helper::site(), None, read).to_surface(),
+            Observation::instant(ral_core::test_helper::site(), "/work".into(), None, read)
+                .to_surface(),
             card_value(vec![]),
             done.to_surface(),
             reap.to_surface(),

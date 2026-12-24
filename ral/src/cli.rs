@@ -117,7 +117,7 @@ AUDIT
 value, or `err of the same error record try hands a handler: beside a trail \
 of what it did. The trail lists commands, redirect reads and writes, \
 capability denials and worker births, each with its arguments, status, \
-output, timing, source location, and principal, in the order they settled. \
+output, timing, source location, working directory, and principal, in the order they settled. \
 Read a report with succeeded and commands. Use --audit to emit the whole \
 run's report as JSON.",
 )]

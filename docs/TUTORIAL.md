@@ -638,9 +638,9 @@ The prelude contains common policies:
 
 `trail` is the flat list of what the body did, the work of its `gather`s
 included; a loose `spawn` belongs to the session and leaves only its birth. Each
-entry is an envelope — source location, timing, principal — around one `what`, a
-variant tagged `` `command ``, `` `write ``, `` `read ``, `` `check ``, or one
-of their kin. Entries stand in the order in which their thread settled them,
+entry is an envelope — source location, timing, working directory, principal —
+around one `what`, a variant tagged `` `command ``, `` `write ``, `` `read ``,
+`` `check ``, or one of their kin. Entries stand in the order in which their thread settled them,
 so a command follows what happened within it; pipeline stages follow in written
 order and a `gather`'s workers in birth order. Their `start`/`end`
 intervals say which contained which. `commands $report` picks out the

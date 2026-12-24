@@ -4405,6 +4405,7 @@ Every observation shares this common shape:
 | `site` | `[script: String, line: Int, col: Int]` | total one-based source position; a run root starts at 1:1 |
 | `start` | `Int` | microseconds since the Unix epoch |
 | `end` | `Int` | microseconds since the Unix epoch |
+| `dir` | `String` | the working directory in force when the effect began: what a relative `argv` or `path` is read against |
 | `principal` | `` `some String \| `none `` | shell principal when the observation was recorded; `` `none `` where nothing named one |
 | `what` | `Variant` | which kind of fact this is, together with its own fields |
 
@@ -4465,7 +4466,7 @@ recorded:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `path` | `String` | the evaluated target, not resolved: a relative one does not say in which directory |
+| `path` | `String` | the evaluated target, not resolved: a relative one is read against the observation's `dir` |
 | `mode` | `` `write \| `append \| `stream `` | how the redirect opened its target |
 | `outcome` | `` `committed \| `aborted \| `failed `` | how the write settled |
 | `new-bytes` | optional `Bytes` | the target's whole content after the write |
@@ -5877,8 +5878,8 @@ iterations record nothing of their own either (a session `spawn`'s birth lands
 through the worker observation, and what a loose worker does lands nowhere); the
 commands executed inside them land in the open trail directly, including all
 three operands of `guard`. A `grant` may add the `deputy` finding of §12.10.
-Each observation carries its source location, timing and principal, and its own
-fields (§13.3): a command its arguments, status and captured bytes.
+Each observation carries its source location, timing, directory and principal,
+and its own fields (§13.3): a command its arguments, status and captured bytes.
 
 Batch stdout and stderr remain ordinary byte streams. A program's final ral
 value is not an operating-system pipe protocol: interior pipeline stages

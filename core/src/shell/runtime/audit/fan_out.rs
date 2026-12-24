@@ -4,9 +4,14 @@ use crate::fact::{Check, Observation, Observed};
 use crate::shell::runtime::{Mooring, Shell};
 
 impl Shell {
-    /// Stamp `what` with the current time, dispatch site and principal.
+    /// Stamp `what` with the current time, dispatch site, directory and principal.
     pub fn observation(&self, what: Observed) -> Observation {
-        Observation::instant(self.call_site(), self.dynamic_env.principal(), what)
+        Observation::instant(
+            self.call_site(),
+            crate::path::shown(self.cwd()),
+            self.dynamic_env.principal(),
+            what,
+        )
     }
 
     /// Whether an observation would reach anyone: a trail collecting it, or a
@@ -17,14 +22,7 @@ impl Shell {
     }
 
     /// Report to the surface sink, if supplied, and the open audit trail.
-    /// Writes to the [discard device](crate::path::LexicalPath::is_discard)
-    /// are omitted from both.
     pub(crate) fn observe_stamped(&mut self, mooring: Option<&Mooring>, obs: Observation) {
-        if let Observed::Write(w) = &obs.what
-            && self.resolve(&w.path).is_discard()
-        {
-            return;
-        }
         let audit = &mut self.local.audit;
         match (mooring.filter(|m| m.has_surface()), audit.active()) {
             (Some(m), true) => {

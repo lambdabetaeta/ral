@@ -199,7 +199,8 @@ mod tests {
 
     fn see(audit: &mut Audit, path: &str) {
         let what = Observed::Read(Read { path: path.into() });
-        audit.push(Observation::instant(crate::test_helper::site(), None, what));
+        let site = crate::test_helper::site();
+        audit.push(Observation::instant(site, "/work".into(), None, what));
     }
 
     fn close(audit: &mut Audit, scope: TrailScope) -> Vec<String> {

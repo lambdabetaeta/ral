@@ -6,9 +6,9 @@ use crate::source::CallSite;
 
 impl Observation {
     /// Stamp both endpoints with the current time.
-    pub fn instant(site: CallSite, principal: Option<String>, what: Observed) -> Self {
+    pub fn instant(site: CallSite, dir: String, principal: Option<String>, what: Observed) -> Self {
         let now = epoch_us();
-        Self::spanning(site, now, now, principal, what)
+        Self::spanning(site, now, now, dir, principal, what)
     }
 
     /// The caller stamps `start` before evaluation and `end` after it settles.
@@ -16,6 +16,7 @@ impl Observation {
         site: CallSite,
         start: i64,
         end: i64,
+        dir: String,
         principal: Option<String>,
         what: Observed,
     ) -> Self {
@@ -23,6 +24,7 @@ impl Observation {
             site,
             start,
             end,
+            dir,
             principal,
             what,
         }
@@ -106,7 +108,8 @@ mod tests {
         ];
         for what in every_kind().into_iter().chain(writes) {
             let site = crate::test_helper::site();
-            let seen = Observation::spanning(site, 10, 20, Some("alex".into()), what);
+            let dir = "/work".into();
+            let seen = Observation::spanning(site, 10, 20, dir, Some("alex".into()), what);
             let surfaced = seen.clone().to_surface();
             let record = seen.clone().encode();
             assert_eq!(
@@ -124,7 +127,7 @@ mod tests {
     fn decode_refuses_what_it_did_not_build() {
         let seen = || {
             let [.., act] = every_kind();
-            Observation::instant(crate::test_helper::site(), None, act).encode()
+            Observation::instant(crate::test_helper::site(), "/work".into(), None, act).encode()
         };
         assert!(Observation::decode(&seen()).is_ok());
         let empty = || FOValue::Map {

@@ -60,6 +60,7 @@ fn read(path: &str, deferred: bool) -> Display {
             site: ral_core::test_helper::site(),
             start: 0,
             end: 0,
+            dir: "/work".into(),
             principal: None,
             what: Observed::Read(Read { path: path.into() }),
         }

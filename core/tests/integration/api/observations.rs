@@ -404,3 +404,59 @@ fn a_direct_stage_refused_by_vetting_leaves_one_command_record() {
         "{command:?}"
     );
 }
+
+/// `f` in two directories is two files: each write says where its path is read,
+/// though the body under the outer redirect has moved on.
+#[cfg(unix)]
+#[test]
+fn an_observation_says_the_directory_it_was_made_in() {
+    use ral_core::data::datum::Datum as _;
+    use ral_core::fact::Observed;
+    let tmp = tempfile::tempdir().unwrap();
+    let outer = tmp.path().canonicalize().unwrap();
+    let inner = outer.join("sub");
+    std::fs::create_dir(&inner).unwrap();
+    let script = format!(
+        "cd '{}'; !{{ cd sub; /bin/echo a > f }} > f",
+        outer.display()
+    );
+    let (result, events) = run_observed(&mut fresh_shell(), &script);
+    result.expect("the writes should settle");
+    let seen: Vec<_> = events
+        .iter()
+        .map(|event| Observation::decode(&FOValue::try_from(event).unwrap()).unwrap())
+        .map(|seen| match seen.what {
+            Observed::Command(_) => ("command", seen.dir),
+            Observed::Write(_) => ("write", seen.dir),
+            what => panic!("only the command and the writes, got {what:?}"),
+        })
+        .collect();
+    let at = |dir: &std::path::Path| dir.display().to_string();
+    assert_eq!(
+        seen,
+        [
+            ("write", at(&inner)),
+            ("command", at(&inner)),
+            ("write", at(&outer)),
+        ]
+    );
+}
+
+/// A redirect that opened a file is observed, though its name would be the
+/// discard device's where its body went; one onto the device is not.
+#[cfg(unix)]
+#[test]
+fn a_write_is_the_file_it_opened_not_where_its_body_went() {
+    let tmp = tempfile::tempdir().unwrap();
+    let script = format!(
+        "cd '{}'; !{{ cd /dev; /bin/echo a }} > null",
+        tmp.path().display()
+    );
+    let (result, events) = run_observed(&mut fresh_shell(), &script);
+    result.expect("the write should settle");
+    assert_eq!(std::fs::read(tmp.path().join("null")).unwrap(), b"a\n");
+    single_observation(&events, "write");
+    let (result, events) = run_observed(&mut fresh_shell(), "cd /dev; /bin/echo a > null");
+    result.expect("the discard device takes anything");
+    assert_eq!(facts(&events, "write").len(), 0, "{events:?}");
+}

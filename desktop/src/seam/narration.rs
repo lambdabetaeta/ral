@@ -408,7 +408,7 @@ mod tests {
         let site = ral_core::test_helper::site();
         Display::Observation {
             deferred,
-            value: Observation::instant(site, None, read).encode(),
+            value: Observation::instant(site, "/work".into(), None, read).encode(),
         }
     }
 

@@ -208,7 +208,7 @@ impl LexicalPath {
     /// holds both tables).
     ///
     /// Asked where the target itself is discarded without resolving an access
-    /// (`Shell::observe_stamped`, redirect targets); failure judgment asks
+    /// (redirect targets); failure judgment asks
     /// [`is_direct_discard`](Self::is_direct_discard).
     pub(crate) fn is_discard(&self) -> bool {
         super::device::is_discard_device(

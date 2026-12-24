@@ -16,6 +16,7 @@ pub(super) struct CommandRecord(Option<Begun>);
 struct Begun {
     site: CallSite,
     time: i64,
+    dir: String,
     shown: String,
     args: Vec<String>,
     origin: CommandOrigin,
@@ -33,6 +34,7 @@ impl CommandRecord {
         Self(shell.listening(Some(mooring)).then(|| Begun {
             site: shell.call_site(),
             time: epoch_us(),
+            dir: crate::path::shown(shell.cwd()),
             shown: command.shown.clone(),
             args: Value::render_argv(args),
             origin,
@@ -49,6 +51,7 @@ impl CommandRecord {
         let Begun {
             site,
             time,
+            dir,
             shown,
             args,
             origin,
@@ -63,6 +66,7 @@ impl CommandRecord {
             site,
             time,
             epoch_us(),
+            dir,
             shell.dynamic_env.principal(),
             Observed::Command(command),
         ))
@@ -92,6 +96,7 @@ impl CommandRecord {
         Self(Some(Begun {
             site: shell.call_site(),
             time,
+            dir: crate::path::shown(shell.cwd()),
             shown: shown.into(),
             args: args.iter().map(|&arg| arg.into()).collect(),
             origin: CommandOrigin::External,

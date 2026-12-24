@@ -22,6 +22,9 @@ pub struct Observation {
     /// observation.
     pub start: i64,
     pub end: i64,
+    /// The working directory in force when the effect began: what its relative
+    /// arguments and paths are read against.
+    pub dir: String,
     /// `USER` at the time of observing; `None` where nothing named one.
     pub principal: Option<String>,
     pub what: Observed,
@@ -31,6 +34,7 @@ record!(typed Observation {
     site: "site",
     start: "start",
     end: "end",
+    dir: "dir",
     principal: "principal",
     what: "what",
 });
