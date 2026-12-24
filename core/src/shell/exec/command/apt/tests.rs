@@ -1,12 +1,15 @@
 use super::*;
 use crate::authority::grant::value::{ExecTable, Grant, Target};
+use crate::compile::{CompileError, compile_and_typecheck, no_modules};
 use crate::fact::{Check, Observed, Resource};
 use crate::host::test_support::with_vars_cleared;
 use crate::process::StdioSpec;
 use crate::shell::builtins::GUEST_ARGV_BUILTINS;
 use crate::shell::evaluator::run_source;
 use crate::shell::runtime::CapturePolicy;
+use crate::source::FileId;
 use crate::test_helper::{absolute, core_runtime, core_shell, layer, process_cwd};
+use crate::typecheck::{TypeErrorKind, Unit};
 use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt as _;
 
@@ -221,6 +224,34 @@ fn its_words_are_judged_before_a_redirect_opens_for_an_arm_too() {
             "{source}: {error}"
         );
         assert_eq!(std::fs::read_to_string(&out).unwrap(), "old", "{source}");
+    }
+}
+
+#[test]
+fn the_checker_reads_that_apt_takes_words() {
+    let mut runtime = core_runtime();
+    runtime.install_builtins(GUEST_ARGV_BUILTINS);
+    let shell = Shell::fresh(runtime.into(), process_cwd(), true);
+    for source in [
+        "apt install [a]",
+        "within [handlers: [:, apt: { |a| return () }]] { apt-get install [a] }",
+    ] {
+        let refused = compile_and_typecheck(
+            source,
+            shell.session_schemes(),
+            FileId::DUMMY,
+            None,
+            Unit::Script,
+            &mut no_modules,
+        );
+        let Err(CompileError::Types(errors)) = refused else {
+            panic!("{source}: not refused by type");
+        };
+        assert!(
+            matches!(&errors[..], [error]
+                if matches!(error.kind, TypeErrorKind::ExecArgNotText { .. })),
+            "{source}: {errors:?}"
+        );
     }
 }
 

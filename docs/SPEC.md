@@ -1405,8 +1405,10 @@ arm wants a number.
 
 A head's type and argument gate depend only on Σ (the host's manifest and
 prelude) and lexical bindings, never on the handler stack. Every base command
-has `[String] → Command` and the in-shell argument gate; every other command
-name has the same type and the external argument gate, even when handled.
+has `[String] → Command` and the argument gate its manifest row names: the
+in-shell one, as `echo`'s, or the external one, as a guest's `apt` (§12.11).
+Every other command name has the same type and the external argument gate, even
+when handled.
 Thus `ls [1, 2]` is refused under a handler for `ls` too: spread the list or
 bind a function with `let`. Handled names inform diagnostics, not typing.
 
@@ -1551,7 +1553,8 @@ A program's argument is a word, and a word has a type of kind `scalar`
 (§17.3): text, a number or a Bool. The external gate, also used for handled
 external names, refuses every other single argument. Spread a list, send bytes
 through a byte pipe or decode them first, and take a tagged value apart with
-`case`. Base-frame calls admit every value but `Unit`, which is nothing, not a
+`case`. A base command whose row takes words has the external gate too; the
+others, `echo` among them, admit every value but `Unit`, which is nothing, not a
 word: the checker refuses it at both argv boundaries. Write `'()'` for the text.
 
 The checker judges a single argument's final type head once the whole unit
@@ -6709,11 +6712,12 @@ class(c) = row(σ)    σ ⊑ A1 -> ... -> An -> C    Γ ⊢v ai : Ai
 ```
 
 `Γ ⊢ ā : argv` and `Γ ⊢ ā : argv_in-shell` require text rendering and
-list-valued spreads, with the external and in-shell gates of §6.6 respectively.
+list-valued spreads, with the external and in-shell gates of §6.6 respectively;
+a base frame whose row takes words is judged by the external one.
 For a single argv argument, inference records a deferred `gate` obligation
 rather than deciding from the head known at that visit. At unit finish, the
 gate judges the final resolved head: `Unit` is refused for all argv calls;
-at the OS boundary so is every other head outside `scalar`. A head still free
+at the external gate so is every other head outside `scalar`. A head still free
 leaves the question to the runtime check (§6.6).
 The gate imposes no kind and does not constrain a parameter at every later
 instantiation. Thus `{ |x| echo $x; return [$x, ()] }` is refused statically,

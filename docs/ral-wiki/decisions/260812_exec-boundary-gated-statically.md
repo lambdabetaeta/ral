@@ -24,7 +24,7 @@ anchors: [RefusedArg, RefusedArg::of_head, ArgvBoundary, Generator::gate, check_
   ```
 
 - **One declaration, two readings.** `RefusedArg::of_head` is the one total, wildcard-free map from a head to a refusal: the checker applies it to the argument's type head, the spawn to the value's head. A new head cannot compile without a verdict for both, and each shape has one remedy, so the static and the pre-spawn error read alike.
-- **The gate knows its boundary.** An argv builtin, handled or not (`ArgvBoundary::InShell`), gates only `()`, because rendering there is total and `echo [a: 1]` must run; an external, handled or not (`ArgvBoundary::Exec`), gates every refused shape.
+- **The gate knows its boundary.** An argv builtin whose row `Takes::Printable`, handled or not (`ArgvBoundary::InShell`), gates only `()`, because rendering there is total and `echo [a: 1]` must run; an external, or a row that `Takes::Words`, handled or not (`ArgvBoundary::Exec`), gates every refused shape.
 - **A spread is not gated.** It contributes as many words as its list holds and an empty one contributes none, so a static refusal would reject a call that spawns cleanly:
 
   ```ral

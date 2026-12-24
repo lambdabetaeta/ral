@@ -7,7 +7,7 @@ use crate::ir::{
 use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::{Name, Pattern, Redirects};
 use crate::ty::{Head, Scheme, SiteCell};
-use crate::typecheck::builtins::{Arm, BuiltinDiagnostic, Decl, Manifest};
+use crate::typecheck::builtins::{Arm, BuiltinDiagnostic, Convention, Decl, Manifest, Takes};
 use crate::typecheck::error::{ArityClash, Reason, SpreadHead, TypeErrorKind};
 use crate::typecheck::unify::{CompHead, CompId, SchemeId, TyId, WeakSource};
 use std::sync::Arc;
@@ -73,7 +73,7 @@ fn in_source_order<T>(mut generated: Vec<(usize, T)>) -> Vec<T> {
 enum HeadClass<'m> {
     Binding(SchemeId, Option<Arc<Scheme>>),
     Value(&'m Decl),
-    ArgvBuiltin,
+    ArgvBuiltin(Takes),
     External,
 }
 
@@ -487,14 +487,14 @@ impl Generator {
                         .item
                 })
             }
-            HeadClass::ArgvBuiltin => {
+            HeadClass::ArgvBuiltin(Takes::Printable) => {
                 let argv = self.argv(&exec.argv, &ArgvBoundary::InShell(name.to_string()));
                 (
                     self.u.command(),
                     exec_node(&exec.head, argv, redirects, None),
                 )
             }
-            HeadClass::External => {
+            HeadClass::External | HeadClass::ArgvBuiltin(Takes::Words) => {
                 let (cty, argv) =
                     self.external_exec_comp_ty(name, &exec.argv, self.env.is_handled(name));
                 (cty, exec_node(&exec.head, argv, redirects, None))
@@ -526,8 +526,10 @@ impl Generator {
             HeadClass::Binding(scheme, residual)
         } else if let Some(entry) = builtins.value(name) {
             HeadClass::Value(entry)
-        } else if builtins.argv_builtin(name).is_some() {
-            HeadClass::ArgvBuiltin
+        } else if let Some(Convention::Argv(takes)) =
+            builtins.argv_builtin(name).map(|row| row.convention)
+        {
+            HeadClass::ArgvBuiltin(takes)
         } else {
             HeadClass::External
         }

@@ -2,7 +2,7 @@
 
 **Only words cross into `execve(2)`: the shapes that are not words are declared once, and both the checker and the spawn read that one declaration.**
 
-A program takes the heads of the kind `scalar`, as interpolation and redirects do: `()`, a list, a map or record, a tagged value, a block or native, a handle and bytes are refused. Inside the shell every value but `()` renders, so `echo`, a handler arm over it and the trail take every shape (`echo [a: 1]` prints a map). An argv row says what it `Takes`: a guest's `apt` takes words.
+A program takes the heads of the kind `scalar`, as interpolation and redirects do: `()`, a list, a map or record, a tagged value, a block or native, a handle and bytes are refused. Inside the shell every value but `()` renders, so `echo`, a handler arm over it and the trail take every shape (`echo [a: 1]` prints a map). An argv row says what it `Takes`, and checker and machine both read it: a guest's `apt` takes words.
 
 ## Why
 
