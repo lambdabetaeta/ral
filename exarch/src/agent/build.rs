@@ -3,10 +3,9 @@
 mod lifecycle;
 
 use crate::agent::engine::Engine;
-use crate::agent::factory::{Dialled, Factory};
+use crate::agent::factory::{Factory, Home};
 use crate::agent::fleet::{Fleet, Launch, PreparedFleet, Recipe};
 use crate::agent::index::BuiltinIndex;
-use crate::agent::location::{self, Location, Unbooted};
 use crate::agent::nursery::{Joined, Nursery};
 use crate::agent::spawn::{PendingOwner, park};
 use crate::agent::{Admission, Agent, Body, EngineState, gauge, nudge};
@@ -15,17 +14,18 @@ use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
 use crate::failure::EngineStep;
 use crate::provider::{Provider, Toolset};
 use crate::record::{AgentId, Resumed, Started};
-use crate::shell_eval::builtins;
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
-use ral_core::carrier::Unanswered;
+use ral_core::carrier::{Disconnect, Unanswered};
 use ral_core::data::datum::Datum;
+#[cfg(test)]
 use ral_core::engine::EngineDefinition;
 use ral_core::error::Error;
+use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
 use ral_core::path::{CwdPath, EnginePath, FarPath};
 use ral_core::process::{Scope, SessionScope};
-use ral_core::protocol::{Attach, EngineSpec, FreshSession, RecordedGrants};
+use ral_core::protocol::{FreshSession, RecordedGrants};
 use std::{
     io,
     sync::{Arc, Mutex, mpsc::SyncSender},
@@ -35,11 +35,8 @@ use std::{
 pub(crate) const FIRST_NAME: &str = "main";
 pub(super) const FIRST_ID: AgentId = AgentId::new(0);
 
-pub(super) fn unstarted(unbooted: Unbooted, run_dir: &OwnDir) -> io::Error {
-    io::Error::other(crate::agent::EngineLost::starting(
-        &unbooted.disconnect_cause(),
-        run_dir,
-    ))
+pub(super) fn unstarted(why: &Disconnect, run_dir: &OwnDir) -> io::Error {
+    io::Error::other(crate::agent::EngineLost::starting(why, run_dir))
 }
 
 pub struct LaunchConfig {
@@ -79,59 +76,72 @@ impl LaunchConfig {
     }
 }
 
-/// Where a fleet's engines run and how they are made.
-pub enum LaunchEngine {
-    Identity {
-        scratch: Arc<Scratch>,
-        cwd: CwdPath,
-        grants: GrantStack,
-        terminal: ral_core::io::terminal::TerminalState,
-    },
-    Wire(Box<WireLaunch>),
+/// What makes a fleet's engines, and the session that each begins with.
+pub struct LaunchEngine {
+    pub(crate) factory: Arc<dyn Factory>,
+    pub(crate) session: FreshSession,
 }
 
-/// A wire fleet's first connection and the factory and recipe for its successors.
-pub struct WireLaunch {
-    pub first: Dialled,
-    pub factory: Arc<dyn Factory>,
-    pub spec: EngineSpec,
-    pub session: FreshSession,
-    /// Whether the first engine reads what the prompt says of its machine.
-    pub furnish: bool,
+#[cfg(any(test, feature = "test-util"))]
+impl LaunchEngine {
+    /// Engines in this process, where the test is, without grants to bind them.
+    ///
+    /// # Panics
+    /// As [`Self::home`] errs, or if the process has no cwd.
+    #[must_use]
+    pub fn for_test(scratch: Arc<Scratch>) -> Self {
+        let cwd = ral_core::host::cwd().expect("a test cwd");
+        Self::home(
+            scratch,
+            cwd,
+            GrantStack::default(),
+            TerminalState::default(),
+        )
+        .expect("a test host resolves its baseline")
+    }
 }
 
 impl LaunchEngine {
-    pub(crate) fn far_session(
-        cwd: FarPath,
-        scratch: &FarPath,
-        ceiling: Grant,
-    ) -> (EngineSpec, FreshSession) {
-        let spec = EngineSpec::new(builtins::ENGINE_TAG);
-        let session = FreshSession {
-            env: far_scratch_env(scratch),
-            host_config: ceiling.encode(),
-            ..FreshSession::new(EnginePath::Far(cwd))
-        };
-        (spec, session)
+    /// Engines in this process, under `grants`.
+    ///
+    /// # Errors
+    /// A host whose system reads cannot be resolved, which can run nothing.
+    pub fn home(
+        scratch: Arc<Scratch>,
+        cwd: CwdPath,
+        grants: GrantStack,
+        terminal: TerminalState,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            session: FreshSession {
+                env: scratch.env().clone(),
+                ceiling: grants,
+                ..FreshSession::new(EnginePath::Host(cwd.into_inner()))
+            },
+            factory: Arc::new(Home::new(&crate::ENGINE_DEFINITIONS[0], terminal, scratch)?),
+        })
     }
 
-    /// The first engine on another machine, with its factory, scratch and ceiling.
+    /// Engines on another machine, which resolves `ceiling`.
     #[must_use]
-    pub fn far(
-        first: Dialled,
+    pub(crate) fn far(
         factory: Arc<dyn Factory>,
         cwd: FarPath,
         scratch: &FarPath,
         ceiling: Grant,
     ) -> Self {
-        let (spec, session) = Self::far_session(cwd, scratch, ceiling);
-        Self::Wire(Box::new(WireLaunch {
-            first,
+        Self {
             factory,
-            spec,
-            session,
-            furnish: false,
-        }))
+            session: Self::far_session(cwd, scratch, ceiling),
+        }
+    }
+
+    pub(crate) fn far_session(cwd: FarPath, scratch: &FarPath, ceiling: Grant) -> FreshSession {
+        FreshSession {
+            env: far_scratch_env(scratch),
+            host_config: ceiling.encode(),
+            ..FreshSession::new(EnginePath::Far(cwd))
+        }
     }
 }
 
@@ -140,74 +150,22 @@ impl Fleet {
         cfg: LaunchConfig,
         system: String,
         launch_engine: LaunchEngine,
-        definitions: &'static [EngineDefinition],
         recorded: RecordedGrants,
     ) -> io::Result<(PreparedFleet, Engine)> {
         let run_dir = &cfg.run_dir;
-        let lost = |why: Unanswered| {
-            let why = why.into_disconnect();
-            io::Error::other(crate::agent::EngineLost::starting(&why, run_dir))
+        let lost = |why: Unanswered| unstarted(&why.into_disconnect(), run_dir);
+        let LaunchEngine { factory, session } = launch_engine;
+        let mut recipe = Recipe {
+            template: Arc::from(system),
+            engine: session,
         };
-        let template = Arc::from(system);
-        let (location, recipe, booted) = match launch_engine {
-            LaunchEngine::Identity {
-                scratch,
-                cwd,
-                grants,
-                terminal,
-            } => {
-                let location = Location::identity(definitions, terminal, Arc::clone(&scratch))
-                    .map_err(|cause| unstarted(Unbooted::Unmade(cause), run_dir))?;
-                let recipe = Recipe {
-                    template,
-                    engine: FreshSession {
-                        env: scratch.env().clone(),
-                        ceiling: grants,
-                        ..FreshSession::new(EnginePath::Host(cwd.into_inner()))
-                    },
-                };
-                let booted = location.make(recipe.fresh(recorded, true), None);
-                (location, recipe, booted)
-            }
-            LaunchEngine::Wire(wire) => {
-                let WireLaunch {
-                    first,
-                    factory,
-                    spec,
-                    session,
-                    furnish,
-                } = *wire;
-                let booted = location::attach(
-                    first,
-                    Attach::fresh(
-                        spec.clone(),
-                        FreshSession {
-                            recorded,
-                            console: true,
-                            ..session.clone()
-                        },
-                    ),
-                    None,
-                );
-                let template = match &booted {
-                    Ok(engine) if furnish => crate::prompt::furnish(&template, engine.transport())
-                        .map_err(|why| {
-                            let _ = engine.end(&SessionScope::default());
-                            io::Error::other(why)
-                        })?,
-                    _ => template,
-                };
-                (
-                    Location::Wire { spec, factory },
-                    Recipe {
-                        template,
-                        engine: session,
-                    },
-                    booted,
-                )
-            }
-        };
-        let engine = booted.map_err(|why| unstarted(why, run_dir))?;
+        let engine = (factory.make(recipe.fresh(recorded, true), None))
+            .map_err(|why| unstarted(&why, run_dir))?;
+        recipe.template =
+            crate::prompt::furnish(&recipe.template, engine.transport()).map_err(|why| {
+                let _ = engine.end(&SessionScope::default());
+                io::Error::other(why)
+            })?;
         let index = BuiltinIndex::resolve(engine.read(None, |t| t.builtin_names()).map_err(lost)?);
         let scratch = engine
             .read(None, |t| t.env_var(SCRATCH_VAR))
@@ -220,7 +178,7 @@ impl Fleet {
         Ok((
             PreparedFleet::new(Launch {
                 policy: cfg,
-                location,
+                factory,
                 scratch: scratch.into(),
                 recipe: Mutex::new(recipe),
                 index,
@@ -256,7 +214,7 @@ impl PreparedAgent {
     ) -> Result<Self, Error> {
         let system = launch
             .prompt_for(&launch.recipe().template, &engine, &who, within)
-            .map_err(|why| super::engine::failure(EngineStep::Starting, why))?;
+            .map_err(|why| super::engine::failure(EngineStep::Starting, why.into_disconnect()))?;
         let (sender, thread) = park(who.id).map_err(|why| {
             Error::io(
                 ral_core::fact::IoOperation::StartThread,
@@ -318,7 +276,7 @@ pub(crate) struct TestLaunch {
     pub(crate) policy: LaunchConfig,
     pub(crate) system: String,
     pub(crate) grants: GrantStack,
-    pub(crate) definitions: &'static [EngineDefinition],
+    pub(crate) definition: &'static EngineDefinition,
     pub(crate) scratch: Arc<Scratch>,
 }
 
@@ -342,7 +300,7 @@ impl TestLaunch {
             },
             system: system.into(),
             grants: GrantStack::default(),
-            definitions: &crate::ENGINE_DEFINITIONS,
+            definition: &crate::ENGINE_DEFINITIONS[0],
             scratch,
         })
     }

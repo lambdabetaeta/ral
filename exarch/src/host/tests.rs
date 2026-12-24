@@ -181,14 +181,12 @@ fn until_settled(host: &Host) -> Vec<Record> {
 #[cfg(unix)]
 #[test]
 fn a_retained_port_does_not_retain_the_factory_after_end() {
-    use crate::agent::Factory as _;
     use crate::test_helper::{FakeFactory, Guest};
-    let factory = FakeFactory::new(Guest::Spawns);
+    let factory = FakeFactory::new([Guest::Spawns]);
     let mut launch = crate::agent::TestLaunch::new("system");
     launch.policy.returns = false;
     launch.policy.fuel = 0;
-    let (root, _scratch) =
-        Agent::wire_for_test(launch, factory.engine(None).unwrap(), factory.clone());
+    let (root, _scratch) = Agent::wire_for_test(launch, factory.clone());
     let weak_factory = Arc::downgrade(&factory);
     drop(factory);
     let host = testkit::host(root);
@@ -374,12 +372,13 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
         ..LaunchConfig::for_test(&run_dir)
     };
     let _keep_test_dirs = Arc::clone(&scratch);
-    let engine = LaunchEngine::Identity {
+    let engine = LaunchEngine::home(
         scratch,
-        cwd: cwd_a,
-        grants: grants_a,
-        terminal: ral_core::io::terminal::TerminalState::default(),
-    };
+        cwd_a,
+        grants_a,
+        ral_core::io::terminal::TerminalState::default(),
+    )
+    .unwrap();
     let read_a = format!(
         "from-string < {}",
         ral_core::syntax::quote_word(&ral_core::path::shown(&file_a))

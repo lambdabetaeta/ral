@@ -282,15 +282,6 @@ pub(super) fn config(run_dir: &OwnDir) -> LaunchConfig {
     }
 }
 
-pub(super) fn engine(scratch: Arc<Scratch>) -> LaunchEngine {
-    LaunchEngine::Identity {
-        scratch,
-        cwd: ral_core::host::cwd().unwrap(),
-        grants: ral_core::authority::policy::GrantStack::default(),
-        terminal: ral_core::io::terminal::TerminalState::default(),
-    }
-}
-
 pub(super) fn run_json(host: &Host, seed: PostId) -> Value {
     let shown = run_frontend(host, seed, OutputFormat::Json);
     assert_eq!(shown.verdict, Ok(()));
@@ -376,7 +367,7 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
     let (host, staged) = Host::start(
         config(&run_dir),
         "system".into(),
-        engine(scratch.clone()),
+        LaunchEngine::for_test(scratch.clone()),
         provider.clone(),
         ral_core::protocol::RecordedGrants::default(),
         Some(Stage::Prompt("finish safely".into())),
@@ -440,7 +431,7 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
     let (host, staged) = Host::resume(
         config(&run_dir),
         "system, an hour later".into(),
-        engine(scratch),
+        LaunchEngine::for_test(scratch),
         &provider,
         tree,
         admitted,

@@ -31,12 +31,9 @@ fn launch_config(run_dir: &OwnDir, fuel: u32) -> LaunchConfig {
 }
 
 fn identity_engine(tag: &str) -> LaunchEngine {
-    LaunchEngine::Identity {
-        scratch: Arc::new(Scratch::for_test(crate::app::EXARCH, tag).expect("scratch")),
-        cwd: ral_core::host::cwd().expect("test process has a cwd"),
-        grants: GrantStack::default(),
-        terminal: ral_core::io::terminal::TerminalState::default(),
-    }
+    LaunchEngine::for_test(Arc::new(
+        Scratch::for_test(crate::app::EXARCH, tag).expect("scratch"),
+    ))
 }
 
 #[test]
@@ -354,12 +351,11 @@ fn disconnect(agent: &Agent) -> Disconnect {
 #[test]
 fn narrowed_wire_helper_replacement_syncs_forensic_before_reap_and_preserves_grants() {
     let (_tmp, files) = two_dirs();
-    let factory = FakeFactory::new(Guest::Spawns);
+    let factory = FakeFactory::new([Guest::Spawns]);
     let mut launch = TestLaunch::new("system");
     launch.policy.returns = false;
     launch.policy.fuel = 3;
-    let (mut parent, _scratch) =
-        Agent::wire_for_test(launch, factory.engine(None).unwrap(), factory.clone());
+    let (mut parent, _scratch) = Agent::wire_for_test(launch, factory.clone());
     let mut helper = narrowed_helper(&mut parent, &files);
     close_exchange(&mut helper, "kept-question", "kept-answer");
     let pin = helper.ral(
@@ -403,12 +399,8 @@ fn narrowed_wire_helper_replacement_syncs_forensic_before_reap_and_preserves_gra
 #[cfg(unix)]
 #[test]
 fn a_far_engine_is_certified_in_the_log_before_the_agent_has_it() {
-    let factory = FakeFactory::new(Guest::Freezes(Arc::default()));
-    let (mut root, _scratch) = Agent::wire_for_test(
-        TestLaunch::new("system"),
-        factory.engine(None).unwrap(),
-        factory.clone(),
-    );
+    let factory = FakeFactory::new([Guest::Freezes(Arc::default())]);
+    let (mut root, _scratch) = Agent::wire_for_test(TestLaunch::new("system"), factory);
     let seam = root.seam().clone();
     let made = || {
         let commits = crate::bus::commits(&seam);
@@ -440,19 +432,15 @@ fn a_far_engine_is_certified_in_the_log_before_the_agent_has_it() {
 #[test]
 fn a_stop_ends_the_wait_for_a_lost_engine_that_has_no_successor() {
     use crate::failure::{LocationError, ReapRefusal};
-    let outgoing = FakeFactory::new(Guest::Lingers);
-    let nobody = FakeFactory::new(Guest::Refuses(LocationError::NotReaped(
-        ReapRefusal::TimedOut,
-    )));
-    let (mut root, _scratch) = Agent::wire_for_test(
-        TestLaunch::new("system"),
-        outgoing.engine(None).unwrap(),
-        nobody,
-    );
+    let factory = FakeFactory::new([
+        Guest::Lingers,
+        Guest::Refuses(LocationError::NotReaped(ReapRefusal::TimedOut)),
+    ]);
+    let (mut root, _scratch) = Agent::wire_for_test(TestLaunch::new("system"), factory.clone());
     let lost = disconnect(&root);
     let exchange = Arc::new(SessionScope::default());
     let stop = Arc::clone(&exchange);
-    outgoing.before_reap(move || stop.cancel(ral_core::process::RootCause::Cancelled));
+    factory.before_reap(move || stop.cancel(ral_core::process::RootCause::Cancelled));
 
     assert_eq!(root.replace_engine(&lost, &exchange), Successor::Due);
     assert_eq!(root.disconnect_cause(), Some(lost), "the engine stays");
@@ -461,13 +449,11 @@ fn a_stop_ends_the_wait_for_a_lost_engine_that_has_no_successor() {
 #[cfg(unix)]
 #[test]
 fn uncertified_wire_reap_refuses_replacement_and_ends_cleanly() {
-    let outgoing = FakeFactory::new(Guest::Lingers);
-    let factory = FakeFactory::new(Guest::Spawns);
+    let factory = FakeFactory::new([Guest::Lingers, Guest::Spawns]);
     let mut launch = TestLaunch::new("system");
     launch.policy.returns = false;
     launch.policy.fuel = 0;
-    let (mut root, _scratch) =
-        Agent::wire_for_test(launch, outgoing.engine(None).unwrap(), factory.clone());
+    let (mut root, _scratch) = Agent::wire_for_test(launch, factory.clone());
     let seam = root.seam().clone();
     let lost = disconnect(&root);
 
@@ -483,7 +469,7 @@ fn uncertified_wire_reap_refuses_replacement_and_ends_cleanly() {
 
     let successor = root.replace_engine(&lost, &SessionScope::default());
     assert_eq!(successor, Successor::None);
-    assert_eq!(factory.dialled(), 2, "each time a successor was booted");
+    assert_eq!(factory.dialled(), 3, "each time a successor was booted");
     assert!(
         matches!(
             root.state,
@@ -496,7 +482,7 @@ fn uncertified_wire_reap_refuses_replacement_and_ends_cleanly() {
     assert!(!root.address().is_live());
     assert!(seam.closed_at().is_none(), "terminal loss cuts the root");
     assert_eq!(root.end(Cause::Ended).len(), 1);
-    assert_eq!(outgoing.reaped(), 2);
+    assert_eq!(factory.reaped(), 2);
     let teardown = forensics(&seam, |f| matches!(f, Forensic::TeardownFailed { .. }));
     let disconnected = forensics(&seam, |f| matches!(f, Forensic::EngineDisconnected { .. }));
     assert_eq!((teardown, disconnected), (1, 1));

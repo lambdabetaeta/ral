@@ -269,12 +269,9 @@ impl Conversation {
                 .clone();
             let (grants, cwd) = (product.host_workspace)(&options, &shared, &scratch)?;
             let system = (product.host_prompt)(&options, &shared, &grants, &cwd)?;
-            let engine = LaunchEngine::Identity {
-                scratch: Arc::clone(&scratch),
-                cwd,
-                grants,
-                terminal: TerminalState::default(),
-            };
+            let engine =
+                LaunchEngine::home(Arc::clone(&scratch), cwd, grants, TerminalState::default())
+                    .map_err(|e| e.plain())?;
             let (host, _) = Host::start(
                 config,
                 system,

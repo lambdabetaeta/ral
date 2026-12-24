@@ -1,8 +1,8 @@
 //! Preflight reads and boots; assembly wires owners without releasing them.
 
 use super::build::{FIRST_ID, PreparedAgent, unstarted};
+use super::factory::Files;
 use super::fleet::{Fleet, PreparedFleet};
-use super::location::Location;
 use super::nursery::Joined;
 use super::spawn::PendingOwner;
 use super::{LaunchConfig, LaunchEngine};
@@ -133,13 +133,8 @@ pub(crate) fn preflight(
     options: &ResumeOptions,
 ) -> io::Result<(PreparedRun, BTreeMap<AgentId, Outcome>)> {
     let replay = &tree.replay;
-    let goes_back = match &engine {
-        LaunchEngine::Identity { .. } => replay.place().is_none(),
-        LaunchEngine::Wire(wire) => {
-            replay.place().is_some() && wire.factory.place() == replay.place()
-        }
-    };
-    if !goes_back || cfg.tools.is_empty() {
+    let were = replay.place().map_or(Files::Here, Files::At);
+    if engine.factory.files() != were || cfg.tools.is_empty() {
         return Err(io::Error::other(
             "resume needs a launch with harness tools, where the run's shells were",
         ));
@@ -152,7 +147,6 @@ pub(crate) fn preflight(
         cfg,
         system,
         engine,
-        &crate::ENGINE_DEFINITIONS,
         replay.head(first_root).started.grants.clone(),
     )?;
     let recipe = fleet.launch.recipe();
@@ -183,9 +177,9 @@ pub(crate) fn preflight(
                     Some(engine) => engine,
                     None => fleet
                         .launch
-                        .location
+                        .factory
                         .make(recipe.fresh(grants.clone(), above.is_none()), None)
-                        .map_err(|why| unstarted(why, fleet.launch.run_dir()).to_string())?,
+                        .map_err(|why| unstarted(&why, fleet.launch.run_dir()).to_string())?,
                 };
                 let called = started.name.as_str().into();
                 let who = match &above {
@@ -256,12 +250,11 @@ impl PreparedRun {
     pub(crate) fn founding(&self) -> Decision {
         let root = &self.owners[&FIRST_ID];
         let launch = &self.fleet.launch;
-        let place = launch.location.place().map(str::to_owned);
+        let files = launch.factory.files();
         Decision::Found {
             started: root.started.clone(),
-            resumable: (place.is_some() || matches!(launch.location, Location::Identity { .. }))
-                && !launch.policy.tools.is_empty(),
-            place,
+            resumable: files != Files::Gone && !launch.policy.tools.is_empty(),
+            place: files.place().map(str::to_owned),
             system: root.system.clone(),
         }
     }

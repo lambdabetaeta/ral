@@ -80,47 +80,43 @@ fn each_agent_resolves_the_template_under_its_own_name_and_grants() {
 fn a_guest_root_carries_its_ceiling_unresolved() {
     use ral_core::authority::grant::value::Grant;
     use ral_core::data::datum::Datum;
-    let factory = FakeFactory::new(Guest::Closes);
+    let factory = FakeFactory::new([Guest::Closes]);
     let ceiling = Grant::deny_all();
     let engine = LaunchEngine::far(
-        factory.engine(None).unwrap(),
         factory,
         FarPath::from_static("/work"),
         &FarPath::from_static("/tmp"),
         ceiling.clone(),
     );
-    let LaunchEngine::Wire(wire) = engine else {
-        panic!("a guest engine is a wire engine");
-    };
     assert!(
-        wire.session.ceiling.is_empty(),
+        engine.session.ceiling.is_empty(),
         "{:?}",
-        wire.session.ceiling
+        engine.session.ceiling
     );
-    assert_eq!(wire.session.host_config, ceiling.encode());
+    assert_eq!(engine.session.host_config, ceiling.encode());
 }
 
-/// EOF before attach is `Closed`; an unknown definition is `Refused`.
+/// EOF before attach is `Closed`; a `host_config` that is no grant is `Refused`.
 #[cfg(unix)]
 #[test]
 fn startup_preserves_disconnect_cause() {
-    let (spec, session) = crate::boot::test_attach();
-    let lost = |spec, guest| match location::attach(
-        FakeFactory::new(guest).engine(None).unwrap(),
-        Attach::fresh(spec, session.clone()),
-        None,
-    ) {
-        Err(Unbooted::Disconnected { lost, .. }) => lost,
-        Err(unmade) => panic!("not a disconnect cause: {unmade:?}"),
-        Ok(_) => panic!("an engine that never attached"),
+    let lost = |guest, session| {
+        let dialled = FakeFactory::new([guest]).dial().expect("a guest");
+        match dialled.attach(ral_core::protocol::Origin::Fresh(session), None) {
+            Err(lost) => lost,
+            Ok(_) => panic!("an engine that never attached"),
+        }
     };
     assert!(matches!(
-        lost(spec, Guest::Closes),
+        lost(Guest::Closes, crate::boot::test_session()),
         Disconnect::Lost(ral_core::fact::ConnectionFailure::Closed(_)),
     ));
-    let unknown = EngineSpec::new("unknown-definition");
+    let no_grant = FreshSession {
+        host_config: ral_core::data::datum::tag("no-grant", None),
+        ..crate::boot::test_session()
+    };
     assert!(matches!(
-        lost(unknown, Guest::Spawns),
+        lost(Guest::Spawns, no_grant),
         Disconnect::Refused(_)
     ));
 }

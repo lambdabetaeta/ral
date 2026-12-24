@@ -2,15 +2,16 @@
 //! one of them needs belongs in that file instead.
 
 use crate::agent::build::PreparedAgent;
+use crate::agent::engine::failure;
 use crate::agent::fleet::Fleet;
 use crate::agent::nursery::Joined;
 use crate::agent::outcome::{Fault, Outcome};
-use crate::agent::{Agent, LaunchConfig, LaunchEngine, Prompt, TestLaunch, WireLaunch};
+use crate::agent::{Agent, LaunchConfig, LaunchEngine, Prompt, TestLaunch};
 use crate::bus::{
     AgentAddress, AgentLog, AgentMailbox, Extra, FleetBus, Lease, Name, Next, Signal, Then, Unit,
 };
 use crate::card::{Card, Mark};
-use crate::failure::AgentFailure;
+use crate::failure::{AgentFailure, EngineStep};
 use crate::host::Host;
 use crate::provider::Toolset;
 use crate::provider::scripted::{Reply, Script};
@@ -73,16 +74,16 @@ fn boot_dressed(
     Ok(ceiling)
 }
 
-static DRESSED: [EngineDefinition; 1] = [EngineDefinition {
+static DRESSED: EngineDefinition = EngineDefinition {
     tag: crate::shell_eval::builtins::ENGINE_TAG,
     runtime: dressed_runtime,
     boot: boot_dressed,
     resolve_profile: crate::policy::resolve_profile,
-}];
+};
 
-/// Engine definitions for the next boot on this thread, with a customized runtime.
+/// The engine definition for the next boot on this thread, with a customized runtime.
 /// Spent on that boot, so a `/clear` reboots undressed.
-pub(crate) fn dressed(runtime: impl FnOnce(&mut Runtime) + 'static) -> &'static [EngineDefinition] {
+pub(crate) fn dressed(runtime: impl FnOnce(&mut Runtime) + 'static) -> &'static EngineDefinition {
     dressed_over(runtime, |_| {})
 }
 
@@ -90,13 +91,13 @@ pub(crate) fn dressed(runtime: impl FnOnce(&mut Runtime) + 'static) -> &'static 
 pub(crate) fn dressed_over(
     runtime: impl FnOnce(&mut Runtime) + 'static,
     shell: impl FnOnce(&mut Shell) + 'static,
-) -> &'static [EngineDefinition] {
+) -> &'static EngineDefinition {
     RUNTIME_DRESS.set(Some(Box::new(runtime)));
     DRESS.set(Some(Box::new(shell)));
     &DRESSED
 }
 
-/// Fit the next shell booted on an already-dressed [`Location::Identity`].
+/// Fit the next shell booted on an already-dressed engine at home.
 pub(crate) fn dress_next_shell(shell: impl FnOnce(&mut Shell) + 'static) {
     DRESS.set(Some(Box::new(shell)));
 }
@@ -112,7 +113,7 @@ pub(crate) fn dressed_trunk_over(
     shell: impl FnOnce(&mut Shell) + 'static,
 ) -> Agent {
     Agent::for_test_with(crate::agent::TestLaunch {
-        definitions: dressed_over(runtime, shell),
+        definition: dressed_over(runtime, shell),
         ..crate::agent::TestLaunch::new("system")
     })
     .expect("dressed test trunk")
@@ -493,7 +494,7 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
             let engine = self
                 .fleet
                 .launch
-                .location
+                .factory
                 .make(ral_core::protocol::Origin::Child(parent), None)
                 .expect("the parent this run marshalled");
             self.child = Some((engine, spec.memory));
@@ -537,9 +538,9 @@ pub(crate) fn human_child(
     let recipe = fleet.launch.recipe();
     let engine = fleet
         .launch
-        .location
+        .factory
         .make(recipe.fresh(RecordedGrants::default(), true), None)
-        .map_err(|why| ral_core::error::Error::from(why).plain())?;
+        .map_err(|why| failure(EngineStep::Starting, why).plain())?;
     let actor = session.address().clone();
     let post = actor
         .command(crate::bus::Command::Read(crate::bus::Read::Hatch {
@@ -655,65 +656,49 @@ impl Agent {
         engine: LaunchEngine,
         provider: Arc<Provider>,
     ) -> io::Result<Self> {
-        let (fleet, engine) = Fleet::prepare(
-            cfg,
-            system,
-            engine,
-            &crate::ENGINE_DEFINITIONS,
-            RecordedGrants::default(),
-        )?;
+        let (fleet, engine) = Fleet::prepare(cfg, system, engine, RecordedGrants::default())?;
         fleet.found(engine, provider)?.drive_found()
     }
 
     #[cfg(unix)]
     pub(crate) fn wire_for_test(
         cfg: TestLaunch,
-        first: super::Dialled,
         factory: Arc<dyn super::Factory>,
     ) -> (Self, Arc<crate::app::Scratch>) {
-        Self::launched_for_test(cfg, Some((first, factory))).expect("a wire test owner")
+        Self::launched_for_test(cfg, Some(factory)).expect("a wire test owner")
     }
 
+    /// Launched over `factory`, else at home.
     fn launched_for_test(
         cfg: TestLaunch,
-        wire: Option<(super::Dialled, Arc<dyn super::Factory>)>,
+        factory: Option<Arc<dyn super::Factory>>,
     ) -> io::Result<(Self, Arc<crate::app::Scratch>)> {
+        use crate::agent::factory::Home;
+        use ral_core::io::terminal::TerminalState;
         use ral_core::path::EnginePath;
-        use ral_core::protocol::{EngineSpec, FreshSession};
+        use ral_core::protocol::FreshSession;
         let TestLaunch {
             policy,
             system,
             grants,
-            definitions,
+            definition,
             scratch,
         } = cfg;
         let cwd = ral_core::host::cwd().expect("a test cwd");
-        let engine = match wire {
-            None => LaunchEngine::Identity {
-                scratch: scratch.clone(),
-                cwd,
-                grants,
-                terminal: ral_core::io::terminal::TerminalState::default(),
-            },
-            Some((first, factory)) => LaunchEngine::Wire(Box::new(WireLaunch {
-                furnish: false,
-                first,
-                factory,
-                spec: EngineSpec::new(definitions[0].tag),
-                session: FreshSession {
-                    env: scratch.env().clone(),
-                    ceiling: grants,
-                    ..FreshSession::new(EnginePath::Host(cwd.into_inner()))
-                },
-            })),
+        let session = FreshSession {
+            env: scratch.env().clone(),
+            ceiling: grants,
+            ..FreshSession::new(EnginePath::Host(cwd.into_inner()))
         };
-        let (fleet, engine) = Fleet::prepare(
-            policy,
-            system,
-            engine,
-            definitions,
-            RecordedGrants::default(),
-        )?;
+        let factory = match factory {
+            Some(factory) => factory,
+            None => Arc::new(
+                Home::new(definition, TerminalState::default(), scratch.clone())
+                    .map_err(io::Error::other)?,
+            ),
+        };
+        let engine = LaunchEngine { factory, session };
+        let (fleet, engine) = Fleet::prepare(policy, system, engine, RecordedGrants::default())?;
         let agent = fleet
             .found(engine, scripted("test-model", Script::new()))?
             .drive_found()?;
@@ -745,9 +730,9 @@ impl Agent {
         let engine = self
             .fleet
             .launch
-            .location
+            .factory
             .make(recipe.fresh(RecordedGrants::default(), false), None)
-            .map_err(|why| ral_core::error::Error::from(why).plain())?;
+            .map_err(|why| failure(EngineStep::Starting, why).plain())?;
         drive_birth(self, name, engine, Memory::Amnemon)
     }
 

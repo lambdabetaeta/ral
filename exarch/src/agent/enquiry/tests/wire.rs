@@ -13,10 +13,7 @@ fn with_wire_enquiries<R>(
     with_fleet_enquiries(
         3,
         |launch| {
-            launch.location = crate::agent::location::Location::Wire {
-                spec: crate::boot::test_attach().0,
-                factory,
-            };
+            launch.factory = factory;
         },
         f,
     )
@@ -42,7 +39,7 @@ fn wire_spawn_registers_no_child_without_an_attached_engine() {
         )))
     };
     for (guest, told) in [(Guest::Refuses(refused()), true), (Guest::Closes, false)] {
-        with_wire_enquiries(FakeFactory::new(guest), |enquiries, _, _| {
+        with_wire_enquiries(FakeFactory::new([guest]), |enquiries, _, _| {
             let error = enquiries
                 .ask(start_req(parent_bytes(), "go", "stillborn"))
                 .unwrap_err();
@@ -67,13 +64,13 @@ fn wire_spawn_registers_no_child_without_an_attached_engine() {
 /// The parent crosses the host unread; the child attaches before the enquiries answers.
 #[test]
 fn a_marshalled_parent_reaches_the_child_engine() {
-    let factory = FakeFactory::new(Guest::Spawns);
+    let factory = FakeFactory::new([Guest::Spawns]);
     with_wire_enquiries(factory.clone(), |enquiries, _fleet, _agent| {
         let parent = parent_bytes();
         let child = enquiries
             .fleet
             .launch
-            .location
+            .factory
             .make(ral_core::protocol::Origin::Child(parent.clone()), None)
             .expect("a marshalled parent makes a child engine");
         assert_eq!(

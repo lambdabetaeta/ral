@@ -107,19 +107,13 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
         max_tokens: None,
         roles: Roles::default(),
     };
-    let engine = |scratch| LaunchEngine::Identity {
-        scratch,
-        cwd: ral_core::host::cwd().unwrap(),
-        grants: ral_core::authority::policy::GrantStack::default(),
-        terminal: ral_core::io::terminal::TerminalState::default(),
-    };
     let provider = scripted("test-model", Script::new());
     let lock = crate::app::RunLock::try_acquire(&run).unwrap();
     let scratch = Arc::new(crate::app::Scratch::found(crate::app::EXARCH, &run, lock).unwrap());
     let (mut host, _) = Host::start(
         config(),
         "system".into(),
-        engine(scratch.clone()),
+        LaunchEngine::for_test(scratch.clone()),
         provider.clone(),
         ral_core::protocol::RecordedGrants::default(),
         None,
@@ -157,7 +151,7 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
     let (mut host, staged) = Host::resume(
         config(),
         "system".into(),
-        engine(scratch),
+        LaunchEngine::for_test(scratch),
         &provider,
         tree,
         admitted,
@@ -288,7 +282,7 @@ fn parent_prose_is_copyable_while_its_helper_still_owes_a_report() {
     )]);
     let mut launch = crate::agent::TestLaunch::new("system");
     launch.policy.returns = false;
-    launch.definitions = dressed(move |runtime| runtime.install_captured_builtins(&builtins));
+    launch.definition = dressed(move |runtime| runtime.install_captured_builtins(&builtins));
     let mut parent = crate::agent::Agent::for_test_with(launch).unwrap();
     set_provider(
         &mut parent,

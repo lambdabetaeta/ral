@@ -116,15 +116,15 @@ impl Engine {
     }
 }
 
-pub(crate) fn failure(step: EngineStep, why: Unanswered) -> Error {
-    match why.into_disconnect().connection_failure() {
-        Ok(cause) => Error::new(Reason::host(&ExarchFailure::Engine(
+pub(crate) fn failure(step: EngineStep, why: Disconnect) -> Error {
+    match why {
+        Disconnect::Lost(cause) => Error::new(Reason::host(&ExarchFailure::Engine(
             EngineFailure::Helper {
                 step,
-                cause: EngineCause::Connection(cause.clone()),
+                cause: EngineCause::Connection(cause),
             },
         ))),
-        Err(refused) => refused.clone().into_error(),
+        Disconnect::Refused(refused) => refused.into_error(),
     }
 }
 

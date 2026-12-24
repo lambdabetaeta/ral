@@ -379,7 +379,7 @@ struct Seeded {
 
 fn seeded() -> Seeded {
     let mut agent = Agent::for_test_with(TestLaunch {
-        definitions: &ENGINE_DEFINITIONS,
+        definition: &ENGINE_DEFINITIONS[0],
         ..TestLaunch::new("system")
     })
     .unwrap();
@@ -705,12 +705,11 @@ exarch-pins `set [key: "goal", body: `text [spans: [[text: "old goal"]]]]"#,
 #[cfg(unix)]
 #[test]
 fn clear_on_wire_reaps_outgoing_dials_replacement_and_resets_session() {
-    let factory = FakeFactory::new(Guest::Spawns);
+    let factory = FakeFactory::new([Guest::Spawns]);
     let mut launch = TestLaunch::new("system");
     launch.policy.returns = false;
     launch.policy.fuel = 0;
-    let (mut agent, _scratch) =
-        Agent::wire_for_test(launch, factory.engine(None).unwrap(), factory.clone());
+    let (mut agent, _scratch) = Agent::wire_for_test(launch, factory.clone());
     close_exchange(&mut agent, "old", "reply");
 
     agent.clear().unwrap();

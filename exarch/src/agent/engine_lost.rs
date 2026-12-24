@@ -9,7 +9,7 @@ use std::time::Duration;
 /// When the engine disconnected: before the session started, mid-session and being
 /// replaced, or terminally ending the session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EnginePhase {
+enum EnginePhase {
     /// Before the session took a turn: the attach was refused, or the engine
     /// died before answering it.
     Starting,
@@ -23,8 +23,7 @@ pub enum EnginePhase {
 ///
 /// The engine's own words and [`Disconnect::code`] go to the log through
 /// [`Self::logged`]. An [`Error`](std::error::Error), so `Fleet::prepare` can
-/// carry it whole inside an [`io::Error`](std::io::Error) for a front-end to
-/// downcast.
+/// carry it whole inside an [`io::Error`](std::io::Error).
 #[derive(Debug)]
 pub struct EngineLost {
     phase: EnginePhase,
@@ -56,16 +55,6 @@ impl EngineLost {
     #[must_use]
     pub fn run_dir(&self) -> &OwnDir {
         &self.run_dir
-    }
-
-    #[must_use]
-    pub const fn phase(&self) -> EnginePhase {
-        self.phase
-    }
-
-    #[must_use]
-    pub fn cause(&self) -> &Disconnect {
-        &self.cause
     }
 
     /// The sentence, then the code and the engine's own account: for a log.

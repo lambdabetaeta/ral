@@ -11,8 +11,8 @@ use std::time::Duration;
 use crate::app::App;
 use crate::failure::{EngineFactoryFailure, FactoryBackend};
 use crate::host::{
-    Dialled, EngineLost, Factory, Host, LaunchConfig, LaunchEngine, LocationError, ReapRefusal,
-    Reaper, Stage,
+    Dialled, Engine, EngineLost, Factory, Files, Host, LaunchConfig, LaunchEngine, LocationError,
+    ReapRefusal, Reaper, Stage, undialled,
 };
 use crate::provider::Provider;
 use crate::record::{AgentId, PostId};
@@ -22,11 +22,12 @@ use guest_abi::init::{
 };
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::Ungoverned;
+use ral_core::carrier::Disconnect;
 use ral_core::own::OwnDir;
 use ral_core::path::{FarPath, RealPath, XdgKind, shown, spelled, walk_dir};
 use ral_core::process::Scope;
 use ral_core::protocol::channel::{Liveness, WireStream};
-use ral_core::protocol::{EngineSpec, FreshSession};
+use ral_core::protocol::{EngineSpec, FreshSession, Origin};
 use ral_core::sync::LockExt;
 use vm_manager::{
     BootMedia, Booted, DialBackend, DialError, FolderName, GuestConsole, MAX_FOLDERS, Machine,
@@ -262,6 +263,8 @@ fn read_prologue(mut stream: WireStream) -> Result<(WireStream, Serial), Locatio
 struct MachineFactory {
     machine: Arc<Mutex<Box<dyn Machine>>>,
     console: Once,
+    /// The engine that the machine booted with.
+    first: Mutex<Option<(WireStream, Serial)>>,
 }
 
 impl MachineFactory {
@@ -269,13 +272,7 @@ impl MachineFactory {
         Arc::new(Self {
             machine: Arc::new(Mutex::new(machine)),
             console: Once::new(),
-        })
-    }
-
-    fn reaper(&self, serial: Serial) -> Box<dyn Reaper> {
-        Box::new(GuestReaper {
-            machine: Arc::clone(&self.machine),
-            serial,
+            first: Mutex::default(),
         })
     }
 
@@ -331,25 +328,47 @@ fn init_read_error(err: ReadError) -> LocationError {
     }
 }
 
-impl Factory for MachineFactory {
-    fn engine(&self, _within: Option<&Scope>) -> Result<Dialled, LocationError> {
+impl MachineFactory {
+    /// Give the engine that the machine booted with, and then others.
+    fn dial(&self) -> Result<Dialled, LocationError> {
+        let first = self.first.lock_ignore_poison().take();
+        let (stream, serial) = first.map_or_else(|| self.connect(), Ok)?;
+        Ok(Dialled {
+            stream,
+            liveness: Liveness::default(),
+            reaper: Box::new(GuestReaper {
+                machine: Arc::clone(&self.machine),
+                serial,
+            }),
+        })
+    }
+
+    fn connect(&self) -> Result<(WireStream, Serial), LocationError> {
         let raw = self
             .machine
             .lock_ignore_poison()
             .dial_engine()
             .map_err(|e| LocationError::Dial(dial_failure(e)))?;
-        let (stream, serial) = read_prologue(WireStream::from(raw))?;
-        Ok(Dialled {
-            stream,
-            liveness: Liveness::default(),
-            reaper: self.reaper(serial),
-        })
+        read_prologue(WireStream::from(raw))
+    }
+}
+
+impl Factory for MachineFactory {
+    fn make(&self, origin: Origin, within: Option<&Scope>) -> Result<Engine, Disconnect> {
+        self.dial()
+            .map_err(|cause| undialled(cause, &origin))?
+            .attach(origin, within)
+    }
+
+    fn files(&self) -> Files<'_> {
+        Files::Gone
     }
 
     fn lost(&self, lost: &EngineLost) {
         self.capture_once(lost);
     }
 }
+
 fn dial_failure(error: DialError) -> EngineFactoryFailure {
     match error {
         DialError::MachineThreadStopped => EngineFactoryFailure::MachineThreadStopped,
@@ -384,10 +403,14 @@ fn factory_backend(backend: DialBackend) -> FactoryBackend {
 /// A root engine's fresh attach parameters, with its ceiling for the guest to resolve.
 #[must_use]
 pub fn root_engine(ceiling: Grant) -> (EngineSpec, FreshSession) {
-    LaunchEngine::far_session(
+    let session = LaunchEngine::far_session(
         FarPath::from_static(guest_abi::layout::WORK),
         &FarPath::from_static(guest_abi::layout::SCRATCH),
         ceiling,
+    );
+    (
+        EngineSpec::new(crate::shell_eval::builtins::ENGINE_TAG),
+        session,
     )
 }
 
@@ -444,12 +467,8 @@ impl Guest {
                 return Err(amid(why, finish_guest(factory, net)));
             }
         }
+        *factory.first.lock_ignore_poison() = Some((control, first_serial));
         let launch_engine = LaunchEngine::far(
-            Dialled {
-                stream: control,
-                liveness: Liveness::default(),
-                reaper: factory.reaper(first_serial),
-            },
             Arc::clone(&factory) as Arc<dyn Factory>,
             FarPath::from_static(guest_abi::layout::WORK),
             &FarPath::from_static(guest_abi::layout::SCRATCH),
@@ -704,7 +723,6 @@ mod tests {
     #[test]
     fn ending_the_guest_recovers_and_shuts_down_the_machine() {
         use crate::app::{EXARCH, Scratch};
-        use crate::host::WireLaunch;
         use crate::port::Ended;
         use ral_core::path::EnginePath;
 
@@ -713,25 +731,20 @@ mod tests {
         let factory = MachineFactory::new(Box::new(machine.clone()));
         let weak_factory = Arc::downgrade(&factory);
         let scratch = Scratch::for_test(EXARCH, "vm-host").expect("engine scratch");
-        let first = factory
-            .engine(None)
-            .expect("fake machine dials first engine");
+        let first = factory.connect().expect("fake machine dials first engine");
         let guest = machine.guest_ends.lock_ignore_poison().pop();
         let guest = guest.expect("first dial stored guest end");
         let mut child = crate::test_helper::spawn_engine_on(&guest);
         drop(guest);
+        *factory.first.lock_ignore_poison() = Some(first);
         let cwd = ral_core::host::cwd().expect("test cwd").into_inner();
-        let tag = crate::ENGINE_DEFINITIONS[0].tag;
-        let engine = LaunchEngine::Wire(Box::new(WireLaunch {
-            furnish: false,
-            first,
+        let engine = LaunchEngine {
             factory: Arc::clone(&factory) as Arc<dyn Factory>,
-            spec: EngineSpec::new(tag),
             session: FreshSession {
                 env: scratch.env().clone(),
                 ..FreshSession::new(EnginePath::Host(cwd))
             },
-        }));
+        };
         let (host, _) = Host::start(
             LaunchConfig::for_test(&run_dir),
             "system".into(),
@@ -803,7 +816,7 @@ mod tests {
     fn a_dialled_stream_is_past_its_prologue_and_its_deadline() {
         let machine = FakeMachine::default();
         let factory = MachineFactory::new(Box::new(machine.clone()));
-        let mut host = factory.engine(None).expect("the fake machine dials").stream;
+        let mut host = factory.dial().expect("the fake machine dials").stream;
         assert_eq!(host.read_timeout().expect("query read timeout"), None);
         let guest = machine.guest_ends.lock_ignore_poison().pop();
         guest.unwrap().write_all(b"ack").expect("the guest writes");

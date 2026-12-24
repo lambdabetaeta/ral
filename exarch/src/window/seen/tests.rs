@@ -112,15 +112,6 @@ pub(in crate::window) fn config(run: &OwnDir, roles: Roles, bureau: Vec<Script>)
     }
 }
 
-pub(in crate::window) fn engine(scratch: Arc<Scratch>) -> LaunchEngine {
-    LaunchEngine::Identity {
-        scratch,
-        cwd: ral_core::host::cwd().unwrap(),
-        grants: ral_core::authority::policy::GrantStack::default(),
-        terminal: ral_core::io::terminal::TerminalState::default(),
-    }
-}
-
 fn rewrite(host: &Host, agent: AgentId, rewrite: Rewrite) {
     let _ = host
         .port()
@@ -163,7 +154,7 @@ fn the_fold_says_what_the_live_run_says() {
     let (host, _) = Host::start(
         config(&run, roles, vec![switched]),
         "system".into(),
-        engine(scratch.clone()),
+        LaunchEngine::for_test(scratch.clone()),
         scripted("test-model", main),
         RecordedGrants::default(),
         None,
@@ -323,7 +314,7 @@ fn the_fold_says_what_the_live_run_says() {
     let (host, _) = Host::resume(
         config(&run, Roles::default(), Vec::new()),
         "system".into(),
-        engine(scratch),
+        LaunchEngine::for_test(scratch),
         &scripted("test-model", again),
         tree,
         admitted,

@@ -2,15 +2,17 @@
 
 use super::words::{Greeting, Mark, Verdict, heard};
 use super::{LIVENESS, Place};
-use crate::agent::{Dialled, Factory, LaunchEngine, Reaper, WireLaunch};
+use crate::agent::{Dialled, Engine, Factory, Files, LaunchEngine, Reaper, undialled};
 use crate::failure::{LocationError, PlaceFailure, one_line};
 use crate::record::{FarEngine, Here, Token};
 use crate::site::{Silent, site};
 use ral_core::authority::grant::value::Grant;
+use ral_core::carrier::Disconnect;
 use ral_core::data::datum::Datum;
 use ral_core::own::OwnDir;
 use ral_core::path::FarPath;
 use ral_core::process::Scope;
+use ral_core::protocol::Origin;
 use ral_core::protocol::channel::WireStream;
 use ral_core::sync::LockExt;
 use rustix::process::{Pid, Signal, kill_process_group};
@@ -42,15 +44,17 @@ struct Route {
     run_dir: OwnDir,
 }
 
-/// Makes the successors and siblings of a run's first engine, where that one is: they share its
-/// scratch, and may be born from its image.
+/// Makes a run's engines, all where the first one is: they share its scratch, and may be born
+/// from its image.
 struct Dialler {
     route: Route,
     machine: String,
     scratch: String,
+    /// Dialled to learn the two, and made into the run's first engine.
+    first: Mutex<Option<Dialled>>,
 }
 
-/// The first engine of a run at `place`, under `ceiling`, and what makes its others.
+/// A run's engines at `place`, under `ceiling`; the first is dialled already.
 pub(crate) fn launch(
     name: &str,
     place: Place,
@@ -58,6 +62,13 @@ pub(crate) fn launch(
     ceiling: Grant,
 ) -> Result<LaunchEngine, LocationError> {
     let cwd = FarPath::new(place.cwd.clone());
+    let factory = dialler(name, place, run_dir)?;
+    let scratch = FarPath::new(factory.scratch.clone());
+    Ok(LaunchEngine::far(Arc::new(factory), cwd, &scratch, ceiling))
+}
+
+/// Reach `place`, and learn what every engine there must share.
+fn dialler(name: &str, place: Place, run_dir: OwnDir) -> Result<Dialler, LocationError> {
     let route = Route {
         name: name.to_owned(),
         place,
@@ -65,19 +76,12 @@ pub(crate) fn launch(
         run_dir,
     };
     let (first, machine, scratch) = route.dial(None)?;
-    let (spec, session) = LaunchEngine::far_session(cwd, &FarPath::new(scratch.clone()), ceiling);
-    let factory = Arc::new(Dialler {
+    Ok(Dialler {
         route,
         machine,
         scratch,
-    });
-    Ok(LaunchEngine::Wire(Box::new(WireLaunch {
-        first,
-        factory,
-        spec,
-        session,
-        furnish: true,
-    })))
+        first: Mutex::new(Some(first)),
+    })
 }
 
 /// Have the `engines` that a run's log still names ended, before the run is resumed there. Where
@@ -115,16 +119,31 @@ pub(crate) fn retire(
 /// The run is over.
 impl Drop for Dialler {
     fn drop(&mut self) {
+        // An engine never asked for ends first: it runs in the scratch.
+        drop(self.first.lock_ignore_poison().take());
         self.route.clear();
     }
 }
 
 impl Factory for Dialler {
-    fn place(&self) -> Option<&str> {
-        Some(&self.route.name)
+    fn files(&self) -> Files<'_> {
+        Files::At(&self.route.name)
     }
 
-    fn engine(&self, within: Option<&Scope>) -> Result<Dialled, LocationError> {
+    fn make(&self, origin: Origin, within: Option<&Scope>) -> Result<Engine, Disconnect> {
+        self.dial(within)
+            .map_err(|cause| undialled(cause, &origin))?
+            .attach(origin, within)
+    }
+}
+
+impl Dialler {
+    /// Give the first engine, and then others.
+    fn dial(&self, within: Option<&Scope>) -> Result<Dialled, LocationError> {
+        let first = self.first.lock_ignore_poison().take();
+        if let Some(first) = first {
+            return Ok(first);
+        }
         let (dialled, machine, scratch) = self.route.dial(within)?;
         if machine == self.machine && scratch == self.scratch {
             Ok(dialled)

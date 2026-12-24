@@ -240,15 +240,13 @@ fn the_pin_reminder_continues_the_prompt_only_once_and_never_in_chat() {
 #[cfg(unix)]
 #[test]
 fn an_answer_over_a_silent_link_waits_for_no_shell_and_is_not_nudged() {
-    use crate::agent::Factory as _;
     use crate::test_helper::{FakeFactory, Guest};
     use std::sync::atomic::{AtomicBool, Ordering};
     let frozen = Arc::new(AtomicBool::new(false));
-    let factory = FakeFactory::new(Guest::Freezes(Arc::clone(&frozen)));
+    let factory = FakeFactory::new([Guest::Freezes(Arc::clone(&frozen))]);
     let mut launch = TestLaunch::new("system");
     launch.policy.returns = false;
-    let (mut agent, _scratch) =
-        Agent::wire_for_test(launch, factory.engine(None).unwrap(), factory.clone());
+    let (mut agent, _scratch) = Agent::wire_for_test(launch, factory);
     let pin = r#"exarch-pins `set [key: "goal", body: `text [spans: [[text: "none"]]]]"#;
     assert!(!agent.ral(&SessionScope::default().child(), pin, 5).failed);
     let script = Script::new().then(Reply::text("said"));

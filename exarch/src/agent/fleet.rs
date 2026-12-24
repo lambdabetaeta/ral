@@ -2,8 +2,8 @@
 
 use crate::agent::LaunchConfig;
 use crate::agent::engine::Engine;
+use crate::agent::factory::Factory;
 use crate::agent::index::{BuiltinIndex, Grants};
-use crate::agent::location::Location;
 use crate::agent::nursery::{Joined, Nursery};
 use crate::bus::{AgentAddress, AgentIdentity, Answers, FleetBus, Publisher, Run};
 use crate::record::AgentId;
@@ -25,7 +25,7 @@ pub const HELPER_IDLE: Duration = Duration::from_hours(5);
 
 pub(crate) struct Launch {
     pub(crate) policy: LaunchConfig,
-    pub(crate) location: Location,
+    pub(crate) factory: Arc<dyn Factory>,
     pub(crate) scratch: Arc<str>,
     pub(crate) recipe: Mutex<Recipe>,
     pub(crate) index: Arc<BuiltinIndex>,
@@ -160,6 +160,7 @@ pub(crate) struct Fleet {
 impl Fleet {
     #[cfg(test)]
     pub(crate) fn for_test() -> Arc<Self> {
+        use super::LaunchEngine;
         use crate::bus::{Admission, AgentMailbox};
         use crate::record::{Decision, Selected, Started};
         let scratch = OwnDir::for_test("fixture-fleet").expect("fixture run directory");
@@ -169,7 +170,10 @@ impl Fleet {
                 admission: Admission::Free,
                 ..LaunchConfig::for_test(&scratch)
             },
-            location: Location::for_test(),
+            factory: LaunchEngine::for_test(Arc::new(
+                crate::app::Scratch::for_test(crate::app::EXARCH, "fleet").expect("a test scratch"),
+            ))
+            .factory,
             scratch: Arc::from(""),
             recipe: Mutex::new(Recipe {
                 template: Arc::from(""),

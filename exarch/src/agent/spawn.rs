@@ -1,14 +1,15 @@
 //! A birth prepares the engine and thread before it changes the run.
 
-use super::build::{FIRST_ID, FIRST_NAME, PreparedAgent};
+use super::build::{FIRST_ID, FIRST_NAME, PreparedAgent, unstarted};
+use super::engine::{Engine, failure};
 use super::fleet::{Fleet, PreparedFleet};
 use super::nursery::Joined;
-use super::{Agent, Body, EngineState, engine::Engine};
+use super::{Agent, Body, EngineState};
 use crate::bus::{
     AgentAddress, AgentLog, AgentMailbox, Hand, Name, Then, WORKER_PANIC_PREFIX, panic_msg,
 };
 use crate::enquiry::{Selection, Start};
-use crate::failure::{AgentFailure, ExarchFailure};
+use crate::failure::{AgentFailure, EngineStep, ExarchFailure};
 use crate::provider::Provider;
 use crate::record::{
     AgentId, BirthKind, Cause, Display, Forensic, Memory, Presentation, Transient, Unavailable,
@@ -121,10 +122,9 @@ impl PreparedFleet {
         provider: Arc<Provider>,
     ) -> io::Result<super::recover::PreparedRun> {
         let who = self.launch.root(FIRST_ID, FIRST_NAME.into(), &self.scope);
-        let grants = first.read(None, |t| t.recorded_grants()).map_err(|why| {
-            let why = why.into_disconnect();
-            io::Error::other(super::EngineLost::starting(&why, self.launch.run_dir()))
-        })?;
+        let grants = first
+            .read(None, |t| t.recorded_grants())
+            .map_err(|why| unstarted(&why.into_disconnect(), self.launch.run_dir()))?;
         let root = PreparedAgent::new(&self.launch, who, first, provider, grants, None)
             .map_err(io::Error::other)?;
         Ok(super::recover::PreparedRun::found(self, root))
@@ -195,9 +195,14 @@ fn prepare(
     origin: Origin,
     within: Option<&Scope>,
 ) -> Result<PreparedAgent, Error> {
-    let engine = (fleet.launch.location.make(origin, within)).map_err(Error::from)?;
+    let attaching = match origin {
+        Origin::Child(_) => EngineStep::Attach,
+        Origin::Fresh(_) => EngineStep::Starting,
+    };
+    let engine =
+        (fleet.launch.factory.make(origin, within)).map_err(|why| failure(attaching, why))?;
     let grants = (engine.read(within, |t| t.recorded_grants()))
-        .map_err(|why| super::engine::failure(crate::failure::EngineStep::Starting, why))?;
+        .map_err(|why| failure(EngineStep::Starting, why.into_disconnect()))?;
     let (id, called) = (name.id(), Arc::clone(name.as_arc()));
     let who = match parent {
         None => fleet.launch.root(id, called, fleet.log.scope()),

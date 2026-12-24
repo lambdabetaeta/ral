@@ -1,10 +1,11 @@
 //! A real engine on a local socket, shared by wire tests.
 
+use crate::agent::{Dialled, Engine, Factory, Files, Reaper, undialled};
 use crate::failure::{EngineFactoryFailure, LocationError, ReapRefusal};
-use crate::host::{Dialled, Factory, Reaper};
 use crate::record::FarEngine;
-use ral_core::carrier::WireTransport;
+use ral_core::carrier::{Disconnect, WireTransport};
 use ral_core::process::Scope;
+use ral_core::protocol::Origin;
 use ral_core::protocol::channel::Liveness;
 use ral_core::sync::LockExt;
 use std::io::{Read, Write};
@@ -36,7 +37,9 @@ pub enum Guest {
 /// A [`Factory`] standing in for the guest daemon. It counts dials and
 /// reaps; its reaps kill the child and certify, unless it [`Guest::Lingers`].
 pub struct FakeFactory {
-    guest: Guest,
+    /// Who answers each dial, the last from then on.
+    guests: Vec<Guest>,
+    files: Files<'static>,
     dials: AtomicUsize,
     reaps: Arc<AtomicUsize>,
     before_reap: Hook,
@@ -44,9 +47,20 @@ pub struct FakeFactory {
 
 impl FakeFactory {
     #[must_use]
-    pub fn new(guest: Guest) -> Arc<Self> {
+    pub fn new(guests: impl IntoIterator<Item = Guest>) -> Arc<Self> {
+        Self::answering(Files::Gone, guests)
+    }
+
+    /// As `new`, but the run's files are here to be resumed.
+    #[must_use]
+    pub fn here(guests: impl IntoIterator<Item = Guest>) -> Arc<Self> {
+        Self::answering(Files::Here, guests)
+    }
+
+    fn answering(files: Files<'static>, guests: impl IntoIterator<Item = Guest>) -> Arc<Self> {
         Arc::new(Self {
-            guest,
+            guests: guests.into_iter().collect(),
+            files,
             dials: AtomicUsize::new(0),
             reaps: Arc::default(),
             before_reap: Arc::default(),
@@ -65,20 +79,20 @@ impl FakeFactory {
     pub fn before_reap(&self, hook: impl FnOnce() + Send + 'static) {
         *self.before_reap.lock_ignore_poison() = Some(Box::new(hook));
     }
-}
 
-impl Factory for FakeFactory {
-    fn engine(&self, _within: Option<&Scope>) -> Result<Dialled, LocationError> {
-        self.dials.fetch_add(1, Ordering::SeqCst);
-        if let Guest::Refuses(why) = &self.guest {
+    pub(crate) fn dial(&self) -> Result<Dialled, LocationError> {
+        let n = self.dials.fetch_add(1, Ordering::SeqCst);
+        let answers = self.guests.get(n).or_else(|| self.guests.last());
+        let answers = answers.expect("a fake factory has a guest");
+        if let Guest::Refuses(why) = answers {
             return Err(why.clone());
         }
         let (stream, guest) = UnixStream::pair().map_err(|e| {
             LocationError::Dial(EngineFactoryFailure::Io(ral_core::io::failure(&e)))
         })?;
-        let spawns = !matches!(self.guest, Guest::Closes);
+        let spawns = !matches!(answers, Guest::Closes);
         let child = spawns.then(|| spawn_engine_on(&guest));
-        let (stream, liveness) = match &self.guest {
+        let (stream, liveness) = match answers {
             Guest::Freezes(frozen) => {
                 let liveness = Liveness {
                     interval: Duration::from_millis(50),
@@ -94,12 +108,24 @@ impl Factory for FakeFactory {
             liveness,
             reaper: Box::new(FakeReaper {
                 child: Mutex::new(child),
-                far: matches!(self.guest, Guest::Freezes(_)),
-                certifies: !matches!(self.guest, Guest::Lingers),
+                far: matches!(answers, Guest::Freezes(_)),
+                certifies: !matches!(answers, Guest::Lingers),
                 reaps: Arc::clone(&self.reaps),
                 before_reap: Arc::clone(&self.before_reap),
             }),
         })
+    }
+}
+
+impl Factory for FakeFactory {
+    fn make(&self, origin: Origin, within: Option<&Scope>) -> Result<Engine, Disconnect> {
+        self.dial()
+            .map_err(|cause| undialled(cause, &origin))?
+            .attach(origin, within)
+    }
+
+    fn files(&self) -> Files<'_> {
+        self.files
     }
 }
 
@@ -125,8 +151,10 @@ fn freezing(far: &UnixStream, frozen: &Arc<AtomicBool>) -> UnixStream {
     near
 }
 
-/// Kills its child at a certifying reap, or else when dropped.
+/// Kills its child at a certifying reap, or else when dropped. It certifies the end of the
+/// engine's process alone, not of its session.
 struct FakeReaper {
+    /// Until its wait has succeeded.
     child: Mutex<Option<Child>>,
     far: bool,
     certifies: bool,
@@ -136,11 +164,15 @@ struct FakeReaper {
 
 impl FakeReaper {
     fn kill(&self) -> std::io::Result<()> {
-        let Some(mut child) = self.child.lock_ignore_poison().take() else {
+        let mut slot = self.child.lock_ignore_poison();
+        let Some(child) = slot.as_mut() else {
             return Ok(());
         };
         let _ = child.kill();
-        child.wait().map(drop)
+        child.wait()?;
+        *slot = None;
+        drop(slot);
+        Ok(())
     }
 }
 

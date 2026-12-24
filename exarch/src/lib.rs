@@ -289,12 +289,13 @@ fn run_local(mut c: cli::Cli, mode: Frontend, stage: Option<Stage>) -> Result<()
         &opened.bureau,
         roles,
     );
-    let engine = agent::LaunchEngine::Identity {
-        scratch: Arc::clone(&scratch),
-        cwd: launch_cwd.clone(),
-        grants: invocation.stack,
+    let engine = agent::LaunchEngine::home(
+        Arc::clone(&scratch),
+        launch_cwd.clone(),
+        invocation.stack,
         terminal,
-    };
+    )
+    .map_err(|e| e.with_context("exarch cannot start").plain())?;
     opened.enter(mode, &run)?;
     let (host, staged) = begin(config, system, engine, &opened.provider, resumed, stage)
         .map_err(|e| format!("run initialization of {run}: {e}"))?;
@@ -1064,12 +1065,7 @@ mod tests {
                 &Arc::new(Bureau::scripted([])),
                 Roles::default(),
             );
-            let engine = LaunchEngine::Identity {
-                scratch,
-                cwd: ral_core::host::cwd().unwrap(),
-                grants: ral_core::authority::policy::GrantStack::default(),
-                terminal: ral_core::io::terminal::TerminalState::default(),
-            };
+            let engine = LaunchEngine::for_test(scratch);
             let provider = Arc::new(Provider::scripted("test-model", Script::new()));
             Host::start(
                 cfg,

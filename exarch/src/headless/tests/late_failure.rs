@@ -75,9 +75,9 @@ fn a_helpers_failed_teardown_reaches_the_host_but_neither_the_verdict_nor_the_lo
     let worker = HeldWorker::new("headless-held-worker");
     let release = worker.release_on_drop();
     let builtins = worker.builtins();
-    let definitions = testkit::dressed(move |runtime| runtime.install_captured_builtins(&builtins));
+    let definition = testkit::dressed(move |runtime| runtime.install_captured_builtins(&builtins));
     let mut root = Agent::for_test_with(crate::agent::TestLaunch {
-        definitions,
+        definition,
         ..crate::agent::TestLaunch::new("system")
     })
     .unwrap();

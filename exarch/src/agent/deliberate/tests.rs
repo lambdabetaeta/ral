@@ -849,14 +849,12 @@ fn dispatched(records: &[Record]) -> Vec<&str> {
 #[cfg(unix)]
 #[test]
 fn mid_run_loss_answers_the_untouched_suffix_together_with_or_without_replacement() {
-    use crate::agent::Factory as _;
     use crate::test_helper::{FakeFactory, Guest};
     for replace in [true, false] {
-        let factory = FakeFactory::new(Guest::Spawns);
+        let factory = FakeFactory::new([Guest::Spawns]);
         let mut launch = crate::agent::TestLaunch::new("system");
         launch.policy.returns = false;
-        let (mut session, _scratch) =
-            Agent::wire_for_test(launch, factory.engine(None).unwrap(), factory.clone());
+        let (mut session, _scratch) = Agent::wire_for_test(launch, factory.clone());
         if !replace {
             session.losses = crate::agent::MAX_CONSECUTIVE_LOSSES;
         }

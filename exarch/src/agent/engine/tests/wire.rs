@@ -6,17 +6,13 @@ use crate::test_helper::{FakeFactory, Guest};
 use ral_core::carrier::Host;
 use ral_core::error::Error;
 use ral_core::process::{CancelCause, SessionScope};
-use ral_core::protocol::{Ending, Ran, Report};
+use ral_core::protocol::{Ending, Origin, Ran, Report};
 use std::time::Duration;
 
 fn wire_engine() -> Engine {
-    let (spec, session) = crate::boot::test_attach();
-    crate::agent::location::attach(
-        FakeFactory::new(Guest::Spawns).engine(None).unwrap(),
-        ral_core::protocol::Attach::fresh(spec, session),
-        None,
-    )
-    .unwrap_or_else(|unbooted| panic!("a freshly spawned engine attaches: {unbooted:?}"))
+    FakeFactory::new([Guest::Spawns])
+        .make(Origin::Fresh(crate::boot::test_session()), None)
+        .expect("a freshly spawned engine attaches")
 }
 
 struct SurfaceHost<F>(F);

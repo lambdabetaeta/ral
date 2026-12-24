@@ -122,7 +122,7 @@ fn a_post_close_engine_failure_is_unrecorded_but_reaches_died_and_the_join() {
     let _release = worker.release_on_drop();
     let builtins = worker.builtins();
     let mut parent = Agent::for_test_with(TestLaunch {
-        definitions: dressed(move |runtime| runtime.install_captured_builtins(&builtins)),
+        definition: dressed(move |runtime| runtime.install_captured_builtins(&builtins)),
         ..TestLaunch::new("system")
     })
     .unwrap();

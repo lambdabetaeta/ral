@@ -1,11 +1,11 @@
 //! Commands are prepared before take-up and applied only after it commits.
 
 use crate::agent::arrival::join;
-use crate::agent::engine::Engine;
+use crate::agent::engine::{Engine, failure};
 use crate::agent::fleet::Fleet;
 use crate::agent::{Body, EngineState, resources, spawn};
 use crate::bus::{AgentLog, Command, Hand, Read, Rewrite, Then, Unit};
-use crate::failure::ContextFailure;
+use crate::failure::{ContextFailure, EngineStep};
 use crate::provider::Pick;
 use crate::record::{Authored, Cause, Display, Forensic, LocalTranscript, Unavailable};
 use ral_core::process::Scope;
@@ -121,9 +121,9 @@ pub(super) fn take_front(
                         .recipe()
                         .fresh(body.log.grants().clone(), hand.address().parent().is_none());
                     launch
-                        .location
+                        .factory
                         .make(origin, within)
-                        .map_err(|why| ral_core::error::Error::from(why).plain())
+                        .map_err(|why| failure(EngineStep::Starting, why).plain())
                 });
             match prepared {
                 Ok(fresh) => {

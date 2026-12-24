@@ -30,12 +30,7 @@ fn launch_config(run: &OwnDir) -> LaunchConfig {
 }
 
 fn identity(tag: &str) -> LaunchEngine {
-    LaunchEngine::Identity {
-        scratch: Arc::new(Scratch::for_test(EXARCH, tag).unwrap()),
-        cwd: ral_core::host::cwd().unwrap(),
-        grants: ral_core::authority::policy::GrantStack::default(),
-        terminal: ral_core::io::terminal::TerminalState::default(),
-    }
+    LaunchEngine::for_test(Arc::new(Scratch::for_test(EXARCH, tag).unwrap()))
 }
 
 fn crashed_run() -> (TestDir, OwnDir) {

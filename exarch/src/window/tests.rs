@@ -1,8 +1,9 @@
 //! Windows on a live run, over the pipes.
 
-use super::seen::tests::{WAIT, config, engine, folded, held};
+use super::seen::tests::{WAIT, config, folded, held};
 use super::serve::Hub;
 use super::{Dial, News, Window, transcript};
+use crate::agent::LaunchEngine;
 use crate::agent::testkit::{self, scripted};
 use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
 use crate::card::Card;
@@ -91,7 +92,7 @@ fn start(run: &OwnDir, script: Script, bureau: Vec<Script>) -> Host {
     Host::start(
         config(run, Roles::default(), bureau),
         "system".into(),
-        engine(scratch(run)),
+        LaunchEngine::for_test(scratch(run)),
         scripted("test-model", script),
         RecordedGrants::default(),
         None,
@@ -331,7 +332,7 @@ fn a_late_window_sees_no_closed_session_and_where_the_run_was_resumed() {
     let (host, _) = Host::resume(
         config(&run, Roles::default(), vec![Script::new(), Script::new()]),
         "system".into(),
-        engine(scratch(&elsewhere)),
+        LaunchEngine::for_test(scratch(&elsewhere)),
         &scripted("test-model", Script::new()),
         tree,
         admitted,

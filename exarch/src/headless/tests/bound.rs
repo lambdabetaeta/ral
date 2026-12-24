@@ -3,11 +3,9 @@
 //! thought before it, and a request that sends one behind anything else is a 400.
 //! Another maker's, which would be a 400 too, is seen by the count of those sent.
 
-use super::provider_stream::{
-    Sse, config, end, engine, event, run_json, start, thinking, tool_block,
-};
+use super::provider_stream::{Sse, config, end, event, run_json, start, thinking, tool_block};
 use super::*;
-use crate::agent::{Prompt, testkit::human_child};
+use crate::agent::{LaunchEngine, Prompt, testkit::human_child};
 use crate::app::{EXARCH, RunLock, Scratch};
 use crate::host::Stage;
 use crate::provider::{Billing, Prices};
@@ -306,7 +304,7 @@ fn a_resume_under_the_same_prompt_keeps_the_thoughts() {
     let (host, staged) = Host::start(
         config(&run_dir),
         "system".into(),
-        engine(scratch.clone()),
+        LaunchEngine::for_test(scratch.clone()),
         provider.clone(),
         ral_core::protocol::RecordedGrants::default(),
         Some(Stage::Prompt("finish".into())),
@@ -329,7 +327,7 @@ fn a_resume_under_the_same_prompt_keeps_the_thoughts() {
     let (host, staged) = Host::resume(
         config(&run_dir),
         "system".into(),
-        engine(scratch),
+        LaunchEngine::for_test(scratch),
         &provider,
         tree,
         admitted,

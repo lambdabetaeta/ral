@@ -48,15 +48,11 @@ fn wire_preflight_refuses_before_attaching_and_leaves_the_prefix_alone() {
     let dir = tmp("resume-wire");
     drop(founded(&dir, "resume-wire"));
     let before = dir.read(RECORD).unwrap();
-    let (spec, session) = crate::boot::test_attach();
-    let factory = FakeFactory::new(Guest::Closes);
-    let launch = LaunchEngine::Wire(Box::new(WireLaunch {
-        furnish: false,
-        first: factory.engine(None).unwrap(),
+    let factory = FakeFactory::new([Guest::Closes]);
+    let launch = LaunchEngine {
         factory: factory.clone(),
-        spec,
-        session,
-    }));
+        session: crate::boot::test_session(),
+    };
     let refused = preflight(
         launch_config(&dir, 0),
         "system".into(),
@@ -71,7 +67,7 @@ fn wire_preflight_refuses_before_attaching_and_leaves_the_prefix_alone() {
         refused.to_string().contains("where the run's shells were"),
         "{refused}"
     );
-    assert_eq!(factory.dialled(), 1);
+    assert_eq!(factory.dialled(), 0);
     assert_eq!(dir.read(RECORD).unwrap(), before);
 }
 

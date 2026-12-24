@@ -4,9 +4,11 @@ use crate::agent::fleet::Fleet;
 pub use crate::agent::fleet::HELPER_IDLE;
 use crate::agent::recover::{self as owners, Assembled, PreparedRun};
 pub use crate::agent::{
-    Admission, Dialled, EngineLost, Factory, LaunchConfig, LaunchEngine, LocationError,
-    ReapRefusal, Reaper, RebindMode, RebindOutcome, SPAWN_FUEL, WireLaunch,
+    Admission, EngineLost, LaunchConfig, LaunchEngine, LocationError, ReapRefusal, RebindMode,
+    RebindOutcome, SPAWN_FUEL,
 };
+#[cfg(feature = "vm")]
+pub(crate) use crate::agent::{Dialled, Engine, Factory, Files, Reaper, undialled};
 use crate::bus::{AgentAddress, BusReceiver, Ended, FleetBus, Run};
 pub use crate::bus::{Gate, Hold};
 use crate::port::Port;
@@ -195,8 +197,7 @@ impl Launch {
         let before = before_commit(prompt.is_some(), false);
         let dir = cfg.run_dir.clone();
         let prepare = || {
-            let (fleet, engine) =
-                Fleet::prepare(cfg, system, engine, &crate::ENGINE_DEFINITIONS, recorded)?;
+            let (fleet, engine) = Fleet::prepare(cfg, system, engine, recorded)?;
             let prepared = fleet.found(engine, provider)?;
             let founder = AgentId::new(0);
             let mut draft = Draft::founding(&dir, crate::app::now_unix_ms());

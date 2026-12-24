@@ -1,18 +1,16 @@
 //! In-place engine replacement, grant rebind, `/clear`, and terminal loss.
 
-use crate::agent::engine::Engine;
+use crate::agent::engine::{Engine, failure};
 use crate::agent::fleet::Recipe;
-use crate::agent::location::Location;
 use crate::agent::{
     Agent, ENGINE_ENDED, EngineLost, EngineState, Loss, MAX_CONSECUTIVE_LOSSES, RebindMode,
     RebindOutcome, Successor, gauge,
 };
 use crate::bus::panic_msg;
-use crate::failure::LocationError;
+use crate::failure::{EngineStep, LocationError};
 use crate::record::{Cause, Forensic, NonEmpty, Presentation, Unavailable};
 use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::Disconnect;
-use ral_core::error::Error;
 use ral_core::path::{CwdPath, EnginePath};
 use ral_core::process::Scope;
 use ral_core::protocol::Origin;
@@ -59,7 +57,7 @@ impl Agent {
         };
         self.fleet
             .launch
-            .location
+            .factory
             .lost(&EngineLost::running(cause, self.run_dir()));
         self.seam().emit_or_end(Forensic::EngineDisconnected {
             cause: cause.clone(),
@@ -81,7 +79,7 @@ impl Agent {
             "agent '{}' ended without certified engine teardown: {why}",
             self.address().name()
         );
-        if let Some(place) = self.fleet.launch.location.place() {
+        if let Some(place) = self.fleet.launch.factory.files().place() {
             let _ = write!(
                 failure,
                 ". `exarch --at {place} --resume` goes on in a fresh shell, once the place answers"
@@ -182,7 +180,7 @@ impl Agent {
         }
         self.fleet
             .launch
-            .location
+            .factory
             .lost(&EngineLost::replacing(cause, self.run_dir()));
         let origin = self.replacement();
         let generation = self
@@ -193,12 +191,12 @@ impl Agent {
                 .into(),
             )
             .ok()??;
-        match self.fleet.launch.location.make(origin, Some(exchange)) {
+        match self.fleet.launch.factory.make(origin, Some(exchange)) {
             Ok(fresh) => Some((fresh, generation)),
-            Err(unbooted) => {
+            Err(why) => {
                 self.note_error(&format!(
                     "could not replace the lost ral engine: {}",
-                    Error::from(unbooted).plain()
+                    failure(EngineStep::Starting, why).plain()
                 ));
                 None
             }
@@ -253,12 +251,12 @@ impl Agent {
         }
         let fleet = Arc::clone(&self.fleet);
         let launch = &fleet.launch;
-        let Location::Identity { .. } = launch.location else {
+        if let EnginePath::Far(_) = launch.recipe().engine.cwd {
             return RebindOutcome::Failed(
-                "this root's engine runs over a wire, not in this process, so it cannot be rebooted under new grants: Host-mode rebind needs an in-process engine"
+                "this root's engine is on another machine, where grants that were resolved on this one mean nothing"
                     .into(),
             );
-        };
+        }
         // No withdrawal can certify that nothing survives an earlier uncertified teardown.
         if !self.body.failures.is_empty() {
             self.lose(Loss::Uncertified);
@@ -277,15 +275,15 @@ impl Agent {
             template: template.map_or(launched, Arc::from),
             engine: session,
         };
-        let fresh = match launch.location.make(
+        let fresh = match launch.factory.make(
             recipe.fresh(self.body.log.grants().clone(), self.owns_console()),
             None,
         ) {
             Ok(fresh) => fresh,
-            Err(unbooted) => {
+            Err(why) => {
                 return RebindOutcome::Failed(format!(
                     "could not start the shell under its new grants: {}",
-                    Error::from(unbooted).plain()
+                    failure(EngineStep::Starting, why).plain()
                 ));
             }
         };

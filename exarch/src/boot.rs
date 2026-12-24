@@ -127,7 +127,7 @@ pub(crate) fn seed_no_color(shell: &mut Shell) {
 }
 
 #[cfg(all(test, unix))]
-pub(crate) use testkit::test_attach;
+pub(crate) use testkit::test_session;
 #[cfg(test)]
 pub(crate) use testkit::{test_shell, test_transport, test_transport_under};
 
@@ -141,29 +141,26 @@ mod testkit {
     use ral_core::environ::EnvVars;
     use ral_core::protocol::{EngineSpec, FreshSession};
 
-    /// The engine and session a test attaches, the session naming the scratch.
-    pub(crate) fn test_attach() -> (EngineSpec, FreshSession) {
+    /// The session a test attaches, naming the scratch.
+    pub(crate) fn test_session() -> FreshSession {
         let temp = std::env::temp_dir();
-        (
-            EngineSpec::new(builtins::ENGINE_TAG),
-            FreshSession {
-                env: EnvVars::from_pairs([(
-                    SCRATCH_VAR.to_owned(),
-                    ral_core::path::utf8(&temp)
-                        .expect("a temp dir is Unicode")
-                        .to_owned(),
-                )])
-                .unwrap(),
-                ..FreshSession::new(ral_core::path::EnginePath::Host(temp.clone()))
-            },
-        )
+        FreshSession {
+            env: EnvVars::from_pairs([(
+                SCRATCH_VAR.to_owned(),
+                ral_core::path::utf8(&temp)
+                    .expect("a temp dir is Unicode")
+                    .to_owned(),
+            )])
+            .unwrap(),
+            ..FreshSession::new(ral_core::path::EnginePath::Host(temp.clone()))
+        }
     }
 
     /// A dressed shell for a test, over no scratch of its own.
     pub(crate) fn test_shell() -> Shell {
-        let (spec, session) = test_attach();
+        let session = test_session();
         let mut shell = Shell::fresh(
-            engine_runtime(&spec)
+            engine_runtime(&EngineSpec::new(builtins::ENGINE_TAG))
                 .expect("a test host resolves its baseline")
                 .into(),
             ral_core::test_helper::process_cwd(),
@@ -172,7 +169,7 @@ mod testkit {
         ral_core::shell::boot::seed_host_env(&mut shell);
         shell.overlay_env(&session.env);
         if let Some(layer) =
-            boot_engine(&session, &mut shell).expect("test_attach names the scratch")
+            boot_engine(&session, &mut shell).expect("test_session names the scratch")
         {
             shell.push_session_capabilities(layer);
         }
@@ -188,14 +185,13 @@ mod testkit {
     pub(crate) fn test_transport_under(
         grants: ral_core::authority::policy::GrantStack,
     ) -> ral_core::carrier::IdentityTransport {
-        let (spec, session) = test_attach();
         ral_core::carrier::IdentityTransport::boot(
             &crate::ENGINE_DEFINITIONS,
             ral_core::protocol::Attach::fresh(
-                spec,
+                EngineSpec::new(builtins::ENGINE_TAG),
                 FreshSession {
                     ceiling: grants,
-                    ..session
+                    ..test_session()
                 },
             ),
         )

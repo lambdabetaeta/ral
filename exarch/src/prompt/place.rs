@@ -24,11 +24,15 @@ struct Facts {
     skills: Vec<String>,
 }
 
-/// `template` with the place's sections filled in.
+/// `template` with the place's sections filled in. One without the placeholder is given back
+/// unchanged, and the engine is asked nothing.
 ///
 /// # Errors
 /// The place could not be read, which is also so where a program cannot start under its grants.
 pub(crate) fn furnish(template: &str, transport: &dyn Transport) -> Result<Arc<str>, String> {
+    if !template.contains(PLACEHOLDER) {
+        return Ok(template.into());
+    }
     let sections = sections(read(transport)?);
     let filled = template.replace(PLACEHOLDER, render(&sections).trim_end());
     Ok(filled.into())

@@ -106,7 +106,7 @@ fn refused(script: &str) -> PlaceFailure {
         run: ["/bin/sh", "-c", script, "sh"].map(String::from).into(),
         cwd: "/".into(),
     };
-    match launch("box", place, run_dir.clone(), Grant::default()).map(drop) {
+    match dialler("box", place, run_dir.clone()).map(drop) {
         Err(LocationError::Place { name, cause }) => {
             assert_eq!(name, "box");
             cause
@@ -177,18 +177,16 @@ fn a_runs_engines_are_all_on_one_machine() {
         run: ["/bin/sh", "-c", &script, "sh"].map(String::from).into(),
         cwd: "/".into(),
     };
-    let launched = launch("box", place, run_dir.clone(), Grant::default()).unwrap();
-    let LaunchEngine::Wire(wire) = launched else {
-        panic!("a place is across a wire")
-    };
+    let factory = dialler("box", place, run_dir.clone()).unwrap();
+    let first = factory.dial(None).unwrap();
     let elsewhere = LocationError::Place {
         name: "box".into(),
         cause: PlaceFailure::Elsewhere,
     };
-    assert_eq!(wire.factory.engine(None).map(drop), Err(elsewhere));
+    assert_eq!(factory.dial(None).map(drop), Err(elsewhere));
     let parting = Instant::now();
     std::thread::scope(|threads| {
-        threads.spawn(|| drop(wire));
+        threads.spawn(|| drop((first, factory)));
         // Nor does a stop let any other wait on a mute place go on for longer.
         let (near, _mute) = ral_core::process::cloexec_socketpair().unwrap();
         let stop = ral_core::process::SessionScope::default();
@@ -197,4 +195,26 @@ fn a_runs_engines_are_all_on_one_machine() {
         assert_eq!(stopped, Err(PlaceFailure::Silent(PARTING)));
     });
     assert!(parting.elapsed() < PARTING * 2);
+}
+
+/// A run that ends before its first engine is asked for: the link ends, and then the scratch goes.
+#[test]
+fn an_engine_never_asked_for_ends_before_its_scratch_is_cleared() {
+    let run_dir = OwnDir::for_test("place-unasked").unwrap();
+    let said = ral_core::data::json::to_datum_vec(Greeting {
+        here: here("box", "a", None),
+        scratch: "/scratch".into(),
+    });
+    let script = format!(
+        "cd {}; if [ $2 = clear ]; then kill -0 $(cat link) || : > alone; exit; fi; \
+         echo $$ > link; echo 'exarch {PROTOCOL_VERSION} {}'; cat > /dev/null",
+        run_dir.path().display(),
+        String::from_utf8(said).unwrap(),
+    );
+    let place = Place {
+        run: ["/bin/sh", "-c", &script, "sh"].map(String::from).into(),
+        cwd: "/".into(),
+    };
+    drop(dialler("box", place, run_dir.clone()).unwrap());
+    assert!(run_dir.path().join("alone").exists());
 }

@@ -15,7 +15,6 @@ mod factory;
 pub mod fleet;
 pub(crate) mod gauge;
 pub(crate) mod index;
-pub(crate) mod location;
 pub mod nudge;
 pub(crate) mod nursery;
 pub mod outcome;
@@ -35,12 +34,12 @@ pub use crate::failure::{LocationError, ReapRefusal};
 pub(crate) use arrival::Prompt;
 #[cfg(test)]
 pub(crate) use build::TestLaunch;
-pub use build::{LaunchConfig, LaunchEngine, WireLaunch};
+pub use build::{LaunchConfig, LaunchEngine};
+pub(crate) use engine::Engine;
 pub use engine_lost::EngineLost;
-pub use factory::{Dialled, Factory, Reaper};
+pub(crate) use factory::{Dialled, Factory, Files, Reaper, undialled};
 pub(crate) use shell::Evaluated;
 
-use crate::agent::engine::Engine;
 use crate::agent::fleet::Fleet;
 use crate::agent::nursery::Nursery;
 use crate::bus::{AgentAddress, AgentLog, AgentMailbox};

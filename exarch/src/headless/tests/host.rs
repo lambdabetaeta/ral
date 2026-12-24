@@ -52,12 +52,13 @@ fn headless_attends_the_hosts_exact_staged_prompt_in_both_formats() {
     let prompt = "  please work\n";
     for format in [OutputFormat::Text, OutputFormat::Json] {
         let launch = TestLaunch::new("system");
-        let engine = LaunchEngine::Identity {
-            scratch: launch.scratch.clone(),
-            cwd: ral_core::host::cwd().unwrap(),
-            grants: launch.grants,
-            terminal: ral_core::io::terminal::TerminalState::default(),
-        };
+        let engine = LaunchEngine::home(
+            launch.scratch.clone(),
+            ral_core::host::cwd().unwrap(),
+            launch.grants,
+            ral_core::io::terminal::TerminalState::default(),
+        )
+        .unwrap();
         let (host, staged) = Host::start(
             launch.policy,
             launch.system,
@@ -125,7 +126,7 @@ fn a_headless_root_that_never_replies_fails_with_a_null_result() {
 #[test]
 fn a_headless_root_is_asked_to_reply_while_a_worker_runs() {
     let mut launch = TestLaunch {
-        definitions: testkit::dressed(|runtime| {
+        definition: testkit::dressed(|runtime| {
             runtime.install_builtins(testkit::WORKER_REGISTRY_TEST_BUILTINS);
         }),
         ..TestLaunch::new("system")

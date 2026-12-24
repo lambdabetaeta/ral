@@ -238,7 +238,6 @@ fn post_ran_worker_probe_disconnect_preserves_output_and_appends_replacement_not
 #[cfg(unix)]
 #[test]
 fn a_stop_over_a_silent_link_returns_and_the_shell_stays() {
-    use crate::agent::Factory as _;
     use crate::test_helper::{FakeFactory, Guest};
     use ral_core::carrier::Unanswered;
     use ral_core::process::CancelCause;
@@ -249,10 +248,9 @@ fn a_stop_over_a_silent_link_returns_and_the_shell_stays() {
     const WAIT: Duration = Duration::from_secs(20);
     let frozen = Arc::new(AtomicBool::new(false));
     let freeze = |now| frozen.store(now, Ordering::SeqCst);
-    let factory = FakeFactory::new(Guest::Freezes(Arc::clone(&frozen)));
+    let factory = FakeFactory::new([Guest::Freezes(Arc::clone(&frozen))]);
     let launch = crate::agent::TestLaunch::new("system");
-    let (mut session, _scratch) =
-        Agent::wire_for_test(launch, factory.engine(None).unwrap(), factory.clone());
+    let (mut session, _scratch) = Agent::wire_for_test(launch, factory.clone());
     let dir = tmp("silent-link");
     let quoted = |name: &str| {
         let path = ral_core::path::shown(dir.path().join(name));

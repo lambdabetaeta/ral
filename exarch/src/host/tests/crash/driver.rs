@@ -341,15 +341,6 @@ fn config(run: &OwnDir) -> LaunchConfig {
     }
 }
 
-fn engine(scratch: Scratch) -> LaunchEngine {
-    LaunchEngine::Identity {
-        scratch: Arc::new(scratch),
-        cwd: ral_core::host::cwd().unwrap(),
-        grants: ral_core::authority::policy::GrantStack::default(),
-        terminal: TerminalState::default(),
-    }
-}
-
 fn batch(second: &str) -> Arc<Provider> {
     testkit::scripted(
         "test-model",
@@ -407,7 +398,7 @@ fn found(run: &OwnDir, action: Action) -> Launch {
     Launch::founding(
         policy,
         SYSTEM.into(),
-        engine(scratch),
+        LaunchEngine::for_test(Arc::new(scratch)),
         provider,
         RecordedGrants::default(),
         stage,
@@ -434,7 +425,7 @@ fn resume(run: &OwnDir, seed: bool) -> Launch {
     Launch::resumption(
         config(run),
         SYSTEM.into(),
-        engine(scratch),
+        LaunchEngine::for_test(Arc::new(scratch)),
         &testkit::scripted("test-model", Script::new()),
         tree,
         admitted,
@@ -451,7 +442,7 @@ fn dressed_owner(run: &OwnDir) -> Agent {
         policy: config(run),
         system: SYSTEM.into(),
         grants: ral_core::authority::policy::GrantStack::default(),
-        definitions: testkit::dressed(|runtime| runtime.install_builtins(&MARKER_BUILTINS)),
+        definition: testkit::dressed(|runtime| runtime.install_builtins(&MARKER_BUILTINS)),
         scratch: Arc::new(scratch),
     })
     .unwrap()

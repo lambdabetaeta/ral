@@ -62,12 +62,7 @@ pub(crate) fn scripted_host(
     let config = LaunchConfig::for_test(run_dir);
     let lock = RunLock::try_acquire(run_dir).expect("run lock");
     let scratch = Arc::new(Scratch::found(SYNOD, run_dir, lock).expect("bound engine scratch"));
-    let engine = LaunchEngine::Identity {
-        scratch,
-        cwd: ral_core::host::cwd().expect("test cwd"),
-        grants: ral_core::authority::policy::GrantStack::default(),
-        terminal: ral_core::io::terminal::TerminalState::default(),
-    };
+    let engine = LaunchEngine::for_test(scratch);
     let provider = Arc::new(Provider::scripted("test-model", script));
     let (host, staged) = exarch::host::Host::start(
         config,

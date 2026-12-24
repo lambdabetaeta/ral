@@ -59,7 +59,7 @@ fn read_disconnect_and_computation_refusal_keep_the_original_envelope() {
         engine.disconnect_cause().is_none(),
         "a returned disconnect cause is not replaced by a new terminal fault"
     );
-    let error = failure(EngineStep::Attach, lost);
+    let error = failure(EngineStep::Attach, lost.into_disconnect());
     assert_eq!(error.reason, original.reason);
     assert_eq!(error.context(), original.context());
     assert_eq!(error.hints(), original.hints());
