@@ -105,9 +105,27 @@ impl Agent {
         Ok(Some(generation))
     }
 
+    /// End the live engine, leaving `loss` in its place. A `within` cancelled before the end is
+    /// certified leaves the engine live.
+    fn end_live(&mut self, loss: Loss, within: &Scope) -> Result<(), String> {
+        let outgoing = mem::replace(&mut self.state, EngineState::Lost(loss));
+        let EngineState::Live { engine } = outgoing else {
+            return Err(ENGINE_ENDED.into());
+        };
+        let Err(why) = engine.end(within) else {
+            return Ok(());
+        };
+        if within.is_cancelled() {
+            self.state = EngineState::Live { engine };
+            return Err(format!("stopped before the old shell had ended: {why}"));
+        }
+        let failure = self.uncertified(&why);
+        self.record_disconnect();
+        Err(failure)
+    }
+
     /// Install `fresh` at the fenced generation once the live engine's end is
-    /// certified; else drop it unused, and end the agent with `loss`, unless `within`
-    /// was cancelled: the live engine then stays.
+    /// certified; else drop it unused, as [`Self::end_live`].
     fn swap_engine(
         &mut self,
         fresh: Engine,
@@ -115,19 +133,7 @@ impl Agent {
         loss: Loss,
         within: &Scope,
     ) -> Result<(), String> {
-        let outgoing = mem::replace(&mut self.state, EngineState::Lost(loss));
-        let EngineState::Live { engine } = outgoing else {
-            return Err(ENGINE_ENDED.into());
-        };
-        if let Err(why) = engine.end(within) {
-            if within.is_cancelled() {
-                self.state = EngineState::Live { engine };
-                return Err(format!("stopped before the old shell had ended: {why}"));
-            }
-            let failure = self.uncertified(&why);
-            self.record_disconnect();
-            return Err(failure);
-        }
+        self.end_live(loss, within)?;
         self.note_engine(&fresh)
             .and_then(|()| self.seam().admit())
             .map_err(|why| why.to_string())?;
@@ -155,13 +161,17 @@ impl Agent {
             self.losses += 1;
             return Successor::Here;
         }
-        if let EngineState::Live { .. } = self.state {
-            if exchange.is_cancelled() {
-                return Successor::Due;
-            }
-            self.lose(loss());
+        // With no successor the lost engine is ended all the same.
+        if let EngineState::Live { .. } = self.state
+            && !exchange.is_cancelled()
+            && self.end_live(loss(), exchange).is_ok()
+        {
+            self.record_disconnect();
         }
-        Successor::None
+        match self.state {
+            EngineState::Live { .. } => Successor::Due,
+            EngineState::Lost(_) | EngineState::Absent => Successor::None,
+        }
     }
 
     /// A booted successor to an engine disconnected by `cause`, its replacement

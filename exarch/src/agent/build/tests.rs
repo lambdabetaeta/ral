@@ -438,6 +438,28 @@ fn a_far_engine_is_certified_in_the_log_before_the_agent_has_it() {
 
 #[cfg(unix)]
 #[test]
+fn a_stop_ends_the_wait_for_a_lost_engine_that_has_no_successor() {
+    use crate::failure::{LocationError, ReapRefusal};
+    let outgoing = FakeFactory::new(Guest::Lingers);
+    let nobody = FakeFactory::new(Guest::Refuses(LocationError::NotReaped(
+        ReapRefusal::TimedOut,
+    )));
+    let (mut root, _scratch) = Agent::wire_for_test(
+        TestLaunch::new("system"),
+        outgoing.engine(None).unwrap(),
+        nobody,
+    );
+    let lost = disconnect(&root);
+    let exchange = Arc::new(SessionScope::default());
+    let stop = Arc::clone(&exchange);
+    outgoing.before_reap(move || stop.cancel(ral_core::process::RootCause::Cancelled));
+
+    assert_eq!(root.replace_engine(&lost, &exchange), Successor::Due);
+    assert_eq!(root.disconnect_cause(), Some(lost), "the engine stays");
+}
+
+#[cfg(unix)]
+#[test]
 fn uncertified_wire_reap_refuses_replacement_and_ends_cleanly() {
     let outgoing = FakeFactory::new(Guest::Lingers);
     let factory = FakeFactory::new(Guest::Spawns);
