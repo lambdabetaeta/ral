@@ -877,7 +877,11 @@ a number against text. Integer-to-integer ordering keeps the full 64-bit integer
 precision. String ordering is lexicographic. A bare word in a `$[…]` ordering is
 refused, since it may be a forgotten `$name`: quote it, `$['a' < 'b']`.
 `+ - * /` take two numbers of one type (`Int` or `Float`) and `%` two `Int`s;
-`"a" + "b"` is refused, and joining text is interpolation.
+`"a" + "b"` is refused, and joining text is interpolation. On `Int`s, `/`
+rounds toward zero and `%` gives the remainder, with the sign of the left
+operand: `$[-7 / 2]` is -3 and `$[-7 % 2]` is -1. An operation fails if it
+divides by zero or its result is out of range, negation included, and so does
+`%` of the least `Int` by -1. A `Float` too small to hold becomes zero.
 
 ### 4.9. Display
 
@@ -1073,8 +1077,8 @@ This is refused before anything runs, since `local` is not in scope there:
 echo $local
 ```
 
-An empty block returns `()`. A non-empty block returns the result of its
-last statement. Earlier statement results are discarded.
+A block returns the result of its last statement and discards the others. An
+empty block, or one that ends in `let`, returns `()`.
 
 ### 5.4. Functions
 
@@ -3017,7 +3021,7 @@ Resolution uses the session's environment, cwd, and filesystem grant at
 check time. A surrounding `within` or `grant`, or an earlier `cd` in the
 same unit, cannot change which file is read or authorise that read. The
 module's execution still uses the caller's dynamic environment, handlers,
-cwd, and grants: a lexical `grant` governs what its body does when it runs.
+cwd, and grants, so a `cd` in its body moves the importer: a lexical `grant` governs what its body does when it runs.
 
 ### 10.4. Module freshness, cycles, and errors
 
@@ -4917,6 +4921,11 @@ measured as `length !{chars $s}` and a map as `length !{keys $m}`. The
 predicate family returns `Bool`. A result of `false` is a successful
 computation; there is no status register, and a returning run exits 0.
 
+`union a b`, `intersection a b` and `difference a b` combine maps by key: `b`
+wins in a union, and the other two keep `a`'s values. `values m` lists a map's
+values and `entries m` its `[key, value]` pairs, both in key order; `entries`
+needs a map of text, a pair being a list.
+
 The prelude also provides
 `reduce`, `reverse`, `last`, `take`, `drop`, `take-while`, `drop-while`,
 `first-where`, `option-or`, `elem`, `contains`, `nub`, `zip`, `flat-map`, `enumerate`,
@@ -5184,7 +5193,10 @@ does, it fails and writes nothing. It also fails at end of input.
 
 Concurrency primitives are the `spawn` and `gather` forms and `await`, `poll`,
 `is-done`, `first-settled`, `race`, `cancel`, and `workers`. The prelude adds
-`par`, `both`, `first-of`, `attempt`, `tolerate`, and `passes` (§8.11). Exact ownership, cancellation, output capture, and
+`par`, `both`, `first-of`, `attempt`, `retry`, `tolerate`, and `passes` (§8.11).
+`attempt body` runs `body`, drops its value and any failure, and returns `()`.
+`retry n body` runs `body` until it succeeds, at least once and at most `n`
+times, and raises its last failure. Exact ownership, cancellation, output capture, and
 lifetime rules are specified with concurrency.
 
 ### 14.7. Host and build additions
