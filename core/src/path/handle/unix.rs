@@ -308,12 +308,11 @@ pub(super) fn reopen(dir: &File) -> io::Result<File> {
     ))
 }
 
-/// `access(2)` for writing against the real uid and gid, as `test -w` asks;
-/// follows.
+/// `access(2)` for writing, by the ids that an open is judged by; follows.
 pub(super) fn may_write(dir: &File, name: &OsStr) -> io::Result<()> {
     Ok(site!(
         Silent::WalkAccess,
-        rustix::fs::accessat(dir, name, Amode::WRITE_OK, AtFlags::empty())
+        rustix::fs::accessat(dir, name, Amode::WRITE_OK, AtFlags::EACCESS)
     )?)
 }
 

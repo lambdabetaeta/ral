@@ -230,16 +230,16 @@ fn plan(
     Ok(enter.then_some((handled, scoped)))
 }
 
-/// The tree a payload's `execve` resolves in, and the uid that writes it.
+/// The tree a payload's `execve` resolves in. The payload has ral's euid.
 #[derive(Clone, Copy)]
 pub(crate) enum View<'a> {
-    /// A bwrap envelope: its bind roots and scratch masks; the payload is ral's euid.
+    /// A bwrap envelope: its bind roots and scratch masks.
     Wrapper {
         shown: &'a Shown,
         /// Rendered writes and their aliases; `None` for unrestricted fs.
         writes: Option<&'a [Object]>,
     },
-    /// A guest's own tree from `/`, masking nothing; the payload is `GUEST_ID`.
+    /// A guest's own tree from `/`, masking nothing.
     #[cfg(seccomp)]
     Guest,
 }
@@ -262,22 +262,18 @@ impl View<'_> {
     }
 
     fn may_write(self, d: &Dir<Installing>) -> io::Result<bool> {
-        let uid = match self {
-            Self::Wrapper { writes, .. } => {
-                if writes.is_some_and(|writes| {
-                    !writes
-                        .iter()
-                        .flat_map(Object::names)
-                        .any(|w| w.holds_position(d.real()))
-                }) {
-                    return Ok(false);
-                }
-                rustix::process::geteuid().as_raw()
-            }
-            #[cfg(seccomp)]
-            Self::Guest => guest_abi::layout::GUEST_ID,
-        };
-        mutable_by(d.as_fd(), uid)
+        if let Self::Wrapper {
+            writes: Some(writes),
+            ..
+        } = self
+            && !writes
+                .iter()
+                .flat_map(Object::names)
+                .any(|w| w.holds_position(d.real()))
+        {
+            return Ok(false);
+        }
+        mutable_by(d.as_fd(), rustix::process::geteuid().as_raw())
     }
 }
 

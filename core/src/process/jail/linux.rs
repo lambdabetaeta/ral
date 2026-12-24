@@ -176,7 +176,8 @@ impl Entry {
     }
 
     /// Join the cgroup, isolate the network, take the identity, then confine.
-    /// Gid precedes uid: an unprivileged process cannot change its gid.
+    /// The engine has shed root, so the child first takes it back whole. Gid
+    /// precedes uid: an unprivileged process cannot change its gid.
     /// Only async-signal-safe work; no allocation or locks after fork.
     pub(in crate::process) fn enter_checked(
         &self,
@@ -200,6 +201,9 @@ impl Entry {
         // SAFETY: each syscall uses live owned descriptors or stack data.
         unsafe {
             join(self.admission.as_fd().as_raw_fd()).map_err(|e| (MembershipStep::WritePid, e))?;
+            if libc::setresuid(0, 0, 0) < 0 {
+                return Err((MembershipStep::SetUid, io::Error::last_os_error()));
+            }
             match self.network {
                 Network::Isolated => isolate_network()?,
                 Network::Shared => (),

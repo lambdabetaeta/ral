@@ -1,8 +1,9 @@
 //! The guest process jail: uid, network, seccomp and budgets.
 //!
 //! Commands share [`guest_abi::layout::GUEST_ID`]; `ral-guest` forbids ptrace
-//! with Yama `ptrace_scope=3`. Only the engine's own install of a package runs
-//! as root. Kept commands join session domains; surrendered commands join
+//! with Yama `ptrace_scope=3`. The engine is that user by its effective uid,
+//! with root as its saved uid alone. Only its install of a package runs as
+//! root. Kept commands join session domains; surrendered commands join
 //! [`guest_abi::layout::DETACHED_CGROUP`].
 
 #[cfg(seccomp)]

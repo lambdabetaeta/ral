@@ -147,8 +147,10 @@ impl ChildSetup {
                 }
                 #[cfg(seccomp)]
                 if let Some((jail, checks)) = guest_jail.as_ref().zip(jail_checks.as_ref()) {
-                    jail.enter_checked(checks)?;
+                    return jail.enter_checked(checks);
                 }
+                #[cfg(target_os = "linux")]
+                crate::process::root::leave()?;
                 Ok(())
             });
         }

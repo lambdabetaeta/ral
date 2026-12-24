@@ -19,7 +19,6 @@ impl policy::Baseline {
 
         let home = site!(Silent::SystemReadsHome, crate::host::home());
         Ok(Self::of_home(home.as_deref())?
-            .with_images(sandbox::reexec::own_binary(), sandbox::protected_images())
-            .with_jail(crate::process::domain::session().is_some()))
+            .with_images(sandbox::reexec::own_binary(), sandbox::protected_images()))
     }
 }

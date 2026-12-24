@@ -1,4 +1,5 @@
-//! Usage: `guest-acceptance <office|dev>` with the product's boot media, as for the desktop app.
+//! Usage: `guest-acceptance <office|dev|open>` with the product's boot media, as for the desktop app.
+//! `open` boots the development media and sets no grant, so that the kernel alone refuses.
 //! On Apple Silicon, sign and entitle the executable; on Windows, enable WHP and stage
 //! `openvmm.exe`. See `vm-image/README.md`.
 
@@ -7,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use desktop::{Product, RuntimeMode, StartOptions};
+use exarch::policy::Profile;
 use exarch::vm::{Folder, boot_media, root_engine};
 use guest_abi::init::Serial;
 use ral_core::carrier::{WireTransport, dispatch_to_report};
@@ -18,19 +20,20 @@ use ral_core::protocol::channel::{Liveness, WireStream};
 use ral_core::protocol::{Attach, Ran, Report, Run};
 use ral_core::source::SourceOrigin;
 use ral_core::{errln, outln};
-use vm_manager::{Booted, FolderName, MountError, RootfsFlavor, Share};
+use vm_manager::{Booted, FolderName, MountError, Share};
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
-    let product = match (args.next().as_deref(), args.next()) {
-        (Some("office"), None) => &synod::PRODUCT,
-        (Some("dev"), None) => &exarch_gui::PRODUCT,
+    let (product, profile, cases) = match (args.next().as_deref(), args.next()) {
+        (Some("office"), None) => (&synod::PRODUCT, None, OFFICE),
+        (Some("dev"), None) => (&exarch_gui::PRODUCT, None, DEV),
+        (Some("open"), None) => (&exarch_gui::PRODUCT, Some(Profile::Dangerous), OPEN),
         _ => {
-            errln!("usage: guest-acceptance <office|dev>");
+            errln!("usage: guest-acceptance <office|dev|open>");
             return ExitCode::from(2);
         }
     };
-    let failures = accept(product).unwrap_or_else(|why| vec![why]);
+    let failures = accept(product, profile, cases).unwrap_or_else(|why| vec![why]);
     for failure in &failures {
         errln!("FAILED: {failure}");
     }
@@ -41,10 +44,14 @@ fn main() -> ExitCode {
     }
 }
 
-fn accept(product: &Product) -> Result<Vec<String>, String> {
+fn accept(
+    product: &Product,
+    profile: Option<Profile>,
+    cases: &[Case],
+) -> Result<Vec<String>, String> {
     let options = product.normalize_options(StartOptions {
         runtime: RuntimeMode::Vm,
-        profile: None,
+        profile,
     })?;
     let (spec, session) = root_engine((product.vm_ceiling)(&options)?);
     let policy = (product.net_policy)(&options)?;
@@ -100,7 +107,7 @@ fn accept(product: &Product) -> Result<Vec<String>, String> {
             dialer: Arc::new(netgate::System),
         },
     );
-    let cases = |mut control: WireStream| -> Result<Vec<String>, String> {
+    let run = |mut control: WireStream| -> Result<Vec<String>, String> {
         machine.mount(&name, &share).map_err(|why| {
             let detail = match why {
                 MountError::Refused(why) => why.worded(|path| shown(path)).to_string(),
@@ -125,10 +132,6 @@ fn accept(product: &Product) -> Result<Vec<String>, String> {
             .await_attached(None)
             .map_err(|why| format!("could not attach the guest root engine: {why}"))?;
 
-        let cases = match product.rootfs {
-            RootfsFlavor::Office => OFFICE,
-            RootfsFlavor::Dev => DEV,
-        };
         let mut failures = cases
             .iter()
             .filter_map(|&(name, source, expected)| {
@@ -154,7 +157,7 @@ fn accept(product: &Product) -> Result<Vec<String>, String> {
         Ok(failures)
     };
     let mut failures = match &net {
-        Ok(_) => cases(wires.control.into()).unwrap_or_else(|why| vec![why]),
+        Ok(_) => run(wires.control.into()).unwrap_or_else(|why| vec![why]),
         Err(why) => {
             drop(wires.control);
             vec![format!("could not start netgate: {why}")]
@@ -698,5 +701,134 @@ else:
 }
 "#,
         Expect::Line("EACCES"),
+    ),
+];
+
+/// What the engine opens for a script is what a command could open.
+const OPEN: &[Case] = &[
+    (
+        "ral opens nothing that only root may",
+        r#"
+let refused = { |name act|
+    let why = try { !$act; return 'it was opened' } { |error| return $error[message] }
+    if $[not !{re-match #'permission denied|is not writable'# $why}] { fail [status: 1, message: "$name: $why"] }
+}
+refused 'read' { let text = from-string < /etc/shadow; return () }
+refused 'view-text' { let rows = view-text /etc/shadow 1 2; return () }
+refused 'lend to a command' { cat < /etc/shadow }
+refused 'replace' { to-string x > /etc/passwd }
+refused 'append' { to-string x >> /etc/passwd }
+refused 'make' { to-string x > /etc/acceptance-planted }
+refused 'temp-file' { within [env: [:, TMPDIR: /etc]] { let path = temp-file; return () } }
+refused 'memory' { let bytes = from-string < /proc/self/mem; return () }
+echo refused
+"#,
+        Expect::Line("refused"),
+    ),
+    (
+        "what ral makes is the work user's",
+        r#"
+let check = #'
+import os, sys
+
+path, text, mode = sys.argv[1:]
+seen = os.stat(path)
+assert (seen.st_uid, seen.st_gid) == (100000, 100000), (path, seen)
+assert seen.st_mode & 0o777 == int(mode, 8), (path, oct(seen.st_mode))
+with open(path) as file:
+    found = file.read()
+assert found == text, (path, found)
+'#
+python3 -c 'open("/tmp/acceptance-mine", "w").write("old"); __import__("os").chmod("/tmp/acceptance-mine", 0o600)'
+let [row] = view-text /tmp/acceptance-mine 1 2
+to-string $row[text] > /tmp/acceptance-mine
+python3 -c $check /tmp/acceptance-mine old 600
+to-string new > /tmp/acceptance-mine
+python3 -c $check /tmp/acceptance-mine new 600
+to-string er >> /tmp/acceptance-mine
+python3 -c $check /tmp/acceptance-mine newer 600
+to-string made > /tmp/acceptance-made
+python3 -c $check /tmp/acceptance-made made 644
+rm /tmp/acceptance-mine /tmp/acceptance-made
+echo 'the work user'
+"#,
+        Expect::Line("the work user"),
+    ),
+    (
+        "a command uses and removes what the temporary builtins make",
+        r#"
+let use-file = #'
+import os, sys
+
+with open(sys.argv[1], "w") as file:
+    file.write("used")
+os.chmod(sys.argv[1], 0o600)
+os.remove(sys.argv[1])
+'#
+let use-dir = #'
+import os, sys
+
+inner = os.path.join(sys.argv[1], "file")
+open(inner, "w").close()
+os.remove(inner)
+os.rmdir(sys.argv[1])
+'#
+with-temp-file { |path| python3 -c $use-file $path }
+with-temp-dir { |path| python3 -c $use-dir $path }
+let file = temp-file
+python3 -c $use-file $file
+let dir = temp-dir
+python3 -c $use-dir $dir
+echo removed
+"#,
+        Expect::Line("removed"),
+    ),
+    (
+        "no command holds or finds root",
+        r#"
+to-string #'
+import os, sys
+
+def ids(pid):
+    with open(f"/proc/{pid}/status") as file:
+        rows = dict(line.split(":", 1) for line in file)
+    return rows["Uid"].split(), rows["Gid"].split(), rows["Groups"].split(), int(rows["CapPrm"], 16)
+
+work = ["100000"] * 4
+assert ids("self") == (work, work, [], 0), ids("self")
+try:
+    os.setresuid(-1, 0, -1)
+except PermissionError:
+    pass
+else:
+    raise AssertionError("a command took root")
+if sys.argv[1] == "direct":
+    engine = os.getppid()
+    held = ids(engine)
+    assert held[0] == ["100001", "100000", "0", "100000"], held
+    for name in ["mem", "environ", "maps", "fd/0"]:
+        try:
+            open(f"/proc/{engine}/{name}", "rb").close()
+        except PermissionError:
+            continue
+        raise AssertionError(f"a command opened the engine's {name}")
+    try:
+        os.kill(engine, 0)
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("a command could signal the engine")
+open("/tmp/acceptance-" + sys.argv[1], "w").close()
+'# > /tmp/acceptance-ids.py
+python3 /tmp/acceptance-ids.py direct
+python3 /tmp/acceptance-ids.py staged | cat
+grant [exec: [allow: [`name python3]]] { python3 /tmp/acceptance-ids.py granted }
+grant [net: `offline] { python3 /tmp/acceptance-ids.py offline }
+let survivor = detach 'acceptance' python3 [/tmp/acceptance-ids.py, detached]
+retry 100 { sleep 0.1; rm /tmp/acceptance-detached }
+rm /tmp/acceptance-direct /tmp/acceptance-staged /tmp/acceptance-granted /tmp/acceptance-offline
+echo 'no root'
+"#,
+        Expect::Line("no root"),
     ),
 ];

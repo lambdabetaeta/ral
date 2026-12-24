@@ -21,6 +21,8 @@ pub(crate) mod outcome;
 pub(crate) mod reaper;
 #[cfg(unix)]
 pub(crate) mod report;
+#[cfg(target_os = "linux")]
+mod root;
 mod seal;
 #[cfg(seccomp)]
 pub(crate) mod seccomp;

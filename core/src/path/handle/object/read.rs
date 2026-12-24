@@ -57,7 +57,7 @@ impl<A: Vouched> Located<A> {
         }
     }
 
-    /// `access(2)` for writing against the real uid/gid (Windows: an open for
+    /// `access(2)` for writing by the effective ids (Windows: an open for
     /// writing), never the stat's mode bits, which ignore ownership.  Follows,
     /// as `test -w` does.
     ///

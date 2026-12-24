@@ -24,6 +24,9 @@ pub(in crate::process) enum Silent {
     /// Abort when the reaper loses its wake pipe; SIGCHLD cannot wake it.
     #[cfg(unix)]
     ReaperWakeLost,
+    /// Abort when a thread cannot give up the root it took back.
+    #[cfg(target_os = "linux")]
+    RootKept,
     /// A throwaway socket to bring up the jail's private loopback; no peer I/O.
     #[cfg(seccomp)]
     JailLoopbackSocket,

@@ -16,6 +16,8 @@ pub(crate) use unix::catch;
 #[cfg(target_os = "linux")]
 pub(crate) use unix::ignored;
 #[cfg(unix)]
+pub(in crate::process) use unix::send;
+#[cfg(unix)]
 use unix::terminal_cancel_signal;
 #[cfg(unix)]
 pub use unix::{Disposition, install, install_handlers};

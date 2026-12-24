@@ -1,11 +1,13 @@
-//! Cgroup access relative to held directories. Payloads running as `GUEST_ID`
-//! with `NO_NEW_PRIVS` cannot migrate through root-owned cgroupfs, nor can
-//! root's, whose Landlock layer admits no write there. A leaf
-//! observed at `populated 0` stays empty; `ENOENT` means it is gone.
+//! Cgroup access relative to held directories. Every change is made
+//! [`as_root`], so payloads running as `GUEST_ID` with `NO_NEW_PRIVS` cannot
+//! migrate through root-owned cgroupfs, nor can root's, whose Landlock layer
+//! admits no write there. A leaf observed at `populated 0` stays empty;
+//! `ENOENT` means it is gone.
 
 use super::{CgroupNotice, RetainedCgroupRow};
 use crate::fact::{Count, DomainFailure, DomainStep, OsFailure, StandardStream};
 use crate::process::jail::Identity;
+use crate::process::root::as_root;
 use crate::process::site::Silent;
 use crate::site::site;
 use crate::sync::LockExt;
@@ -103,10 +105,12 @@ impl Session {
         let leaf = self.next.fetch_add(1, Ordering::Relaxed);
         let named = leaf_name(leaf);
         let shown = || format!("{}/{named}", self.name);
-        site!(
-            Silent::DomainMake,
-            rustix::fs::mkdirat(&self.dir, &named, Mode::from_raw_mode(0o755))
-        )
+        as_root(|| {
+            site!(
+                Silent::DomainMake,
+                rustix::fs::mkdirat(&self.dir, &named, Mode::from_raw_mode(0o755))
+            )
+        })
         .map_err(|e| failure(shown(), DomainStep::Create, &e.into()))?;
         match open_at(self.dir.as_fd(), &named, DIRECTORY) {
             Ok(dir) => Ok(Domain {
@@ -126,10 +130,13 @@ impl Session {
 
     /// `ENOENT` is success: the leaf is already gone.
     fn unlink(&self, leaf: u64) -> io::Result<()> {
-        match site!(
-            Silent::DomainRemove,
-            rustix::fs::unlinkat(&self.dir, leaf_name(leaf), AtFlags::REMOVEDIR)
-        ) {
+        let named = leaf_name(leaf);
+        match as_root(|| {
+            site!(
+                Silent::DomainRemove,
+                rustix::fs::unlinkat(&self.dir, &named, AtFlags::REMOVEDIR)
+            )
+        }) {
             Err(Errno::NOENT) => Ok(()),
             result => Ok(result?),
         }
@@ -367,7 +374,7 @@ impl Drop for Domain {
 impl Admission {
     /// The cgroup `dir`'s `cgroup.procs`.
     pub(in crate::process) fn of(dir: BorrowedFd<'_>) -> io::Result<Self> {
-        open_at(dir, "cgroup.procs", OFlags::WRONLY).map(Self)
+        open_control(dir, "cgroup.procs").map(Self)
     }
 }
 
@@ -442,7 +449,12 @@ pub(in crate::process) fn write_control(
     name: &str,
     value: &str,
 ) -> io::Result<()> {
-    File::from(open_at(dir, name, OFlags::WRONLY)?).write_all(value.as_bytes())
+    File::from(open_control(dir, name)?).write_all(value.as_bytes())
+}
+
+/// The kernel judges a write to a control file by whoever opened it.
+fn open_control(dir: BorrowedFd<'_>, name: &str) -> io::Result<OwnedFd> {
+    as_root(|| open_at(dir, name, OFlags::WRONLY))
 }
 
 fn open_at(dir: BorrowedFd<'_>, name: &str, flags: OFlags) -> io::Result<OwnedFd> {

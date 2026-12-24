@@ -208,7 +208,7 @@ impl Watch {
 
     /// Signal the watched child while its pid is pinned.
     pub(crate) fn signal(&self, sig: Signal) {
-        unsafe { libc::kill(self.pid.cast_signed(), sig.number()) };
+        crate::process::signal::send(self.pid.cast_signed(), sig);
     }
 
     /// `SIGKILL` — the terminal escalation, on both platforms.

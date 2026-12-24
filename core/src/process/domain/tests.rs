@@ -572,27 +572,41 @@ impl Delegated {
     /// The session's end, as init performs it after its engine's reap: kill,
     /// observe empty, remove every leaf and the session.
     pub(crate) fn end(&self) {
-        let session = self.session();
-        put(&session.join("cgroup.kill"), "1");
-        assert!(emptied(&session), "the session's kill must empty it");
-        for leaf in self.leaves() {
-            std::fs::remove_dir(&leaf).unwrap_or_else(|e| panic!("remove {}: {e}", leaf.display()));
-        }
-        std::fs::remove_dir(&session).expect("remove the session");
+        as_init(|| {
+            let session = self.session();
+            put(&session.join("cgroup.kill"), "1");
+            assert!(emptied(&session), "the session's kill must empty it");
+            for leaf in self.leaves() {
+                std::fs::remove_dir(&leaf)
+                    .unwrap_or_else(|e| panic!("remove {}: {e}", leaf.display()));
+            }
+            std::fs::remove_dir(&session).expect("remove the session");
+        });
     }
 }
 
 impl Drop for Delegated {
     fn drop(&mut self) {
-        if !self.tree.is_dir() {
-            return;
-        }
-        let _ = std::fs::write(self.tree.join("cgroup.kill"), "1");
-        if !emptied(&self.tree) {
-            eprintln!("{} was still populated after its kill", self.tree.display());
-        }
-        remove_tree(&self.tree);
+        as_init(|| {
+            if !self.tree.is_dir() {
+                return;
+            }
+            let _ = std::fs::write(self.tree.join("cgroup.kill"), "1");
+            if !emptied(&self.tree) {
+                eprintln!("{} was still populated after its kill", self.tree.display());
+            }
+            remove_tree(&self.tree);
+        });
     }
+}
+
+/// Act for init, which is root, from a test whose engine shed it.
+fn as_init(act: impl FnOnce()) {
+    crate::process::root::as_root(|| {
+        act();
+        Ok::<_, io::Error>(())
+    })
+    .expect("take root back for init's part");
 }
 
 /// Remove `cgroup` and every cgroup below it, deepest first; a failure is
@@ -663,6 +677,8 @@ pub(crate) fn said(control: &mut UnixStream) -> String {
                 "every helper closed the control socket before saying a line: {:?}",
                 String::from_utf8_lossy(&line)
             ),
+            // A child's stop or end interrupts it.
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => panic!("no helper said a line within {WAIT:?}: {e}"),
         }
     }
@@ -705,14 +721,14 @@ fn a_real_leaf_is_killed_until_empty_then_removed() {
         .admit("member".into(), Identity::Work)
         .expect("admit");
     let (mut ours, theirs) = control();
-    let mut member = std::process::Command::new("/usr/bin/timeout");
-    member
+    let mut command = std::process::Command::new("/usr/bin/timeout");
+    command
         .args(["60", "/bin/sh", "-c", "echo $PPID >&0; exec cat >/dev/null"])
         .stdin(theirs);
     let procs = admission.as_fd().as_raw_fd();
     // SAFETY: one write of a static byte on an inherited descriptor.
     unsafe {
-        member.pre_exec(move || {
+        command.pre_exec(move || {
             if libc::write(procs, b"0".as_ptr().cast(), 1) == 1 {
                 Ok(())
             } else {
@@ -720,7 +736,9 @@ fn a_real_leaf_is_killed_until_empty_then_removed() {
             }
         });
     }
-    let mut member = crate::process::spawn(&mut member).expect("spawn the member");
+    let mut member = crate::process::spawn(&mut command).expect("spawn the member");
+    // It holds the test's copy of the helper's end.
+    drop(command);
     drop(admission);
     assert_eq!(pid(&mut ours), member.id());
     assert_eq!(domain.populated(), Ok(true));

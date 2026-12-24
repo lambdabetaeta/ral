@@ -1,5 +1,7 @@
 //! Bare fork and blocking reap by pid.
 
+use super::Signal;
+use super::signal::send;
 use super::site::Silent;
 use crate::site::site;
 use rustix::process::Pid;
@@ -33,15 +35,15 @@ pub(crate) unsafe fn fork() -> io::Result<Forked> {
 /// foreign process group, its whole group.
 pub(in crate::process) fn resume_stopped(pid: Pid) {
     let raw = pid.as_raw_pid();
-    // SAFETY: `pid` is unreaped, so neither it nor its group's number is
-    // recycled; only a positive foreign pgid is negated.
-    unsafe {
-        let pgid = libc::getpgid(raw);
-        if pgid > 0 && pgid != libc::getpgrp() {
-            libc::kill(-pgid, libc::SIGCONT);
-        }
-        libc::kill(raw, libc::SIGCONT);
+    let resume = |target| send(target, Signal::new(libc::SIGCONT));
+    // `pid` is unreaped, so neither it nor its group's number is recycled;
+    // only a positive foreign pgid is negated.
+    // SAFETY: both only ask.
+    let (pgid, own) = unsafe { (libc::getpgid(raw), libc::getpgrp()) };
+    if pgid > 0 && pgid != own {
+        resume(-pgid);
     }
+    resume(raw);
 }
 
 /// Block until `pid`, this process's child, ends, resuming any stop until it

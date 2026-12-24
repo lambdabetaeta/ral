@@ -5,7 +5,7 @@
 //! tty uses `terminal::isolated`, which installs one only in the helper.
 
 use std::fs::File;
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, Write as _};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -42,13 +42,13 @@ pub fn exact_name(module: &str, test: &str) -> String {
 #[track_caller]
 pub fn isolated(test: &str, check: impl FnOnce()) {
     if std::env::var(HELPER).as_deref() == Ok(test) {
+        // Opened first: the check may give up the right to.
+        let done = std::env::var_os(DONE).expect("helper completion path");
+        let mut done = File::create(done).expect("open helper completion");
         check();
         // Require the completion marker independently of captured output.
-        std::fs::write(
-            std::env::var_os(DONE).expect("helper completion path"),
-            b"completed",
-        )
-        .expect("write helper completion");
+        done.write_all(b"completed")
+            .expect("write helper completion");
         return;
     }
 

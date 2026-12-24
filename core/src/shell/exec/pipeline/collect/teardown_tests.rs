@@ -508,7 +508,7 @@ mod guest {
             a_double_forked_daemon_is_adopted_and_ends_with_the_session,
             || adopts_a_daemon(
                 "double-fork",
-                &format!("({} >/dev/null 2>&1 &)", daemon(AWAIT_CLOSE)),
+                &format!("(exec >/dev/null 2>&1; {} &)", daemon(AWAIT_CLOSE)),
             )
         );
     }
@@ -755,18 +755,25 @@ mod guest {
         shell
     }
 
-    /// Run the jailed command under a hard timeout with control stdin.
-    fn jailed(jail: crate::process::jail::GuestJail, script: &str, stdin: OwnedFd) -> Launch {
-        let mut launch = Launch::new("/usr/bin/timeout");
+    /// Run the jailed command under a hard timeout with control stdin. The shell
+    /// ahead of `timeout` dies of a signal, where not every `timeout` does.
+    fn jailed(
+        jail: crate::process::jail::GuestJail,
+        identity: Identity,
+        script: &str,
+        stdin: OwnedFd,
+    ) -> Launch {
+        let mut launch = Launch::new("/bin/sh");
+        let bounded = "exec 3<&0; timeout 60 /bin/sh -c \"$1\" <&3 3<&- & exec 3<&- <&-; wait";
         launch
-            .args(["60", "/bin/sh", "-c", script])
+            .args(["-c", bounded, "sh", script])
             .stdin(StdioSpec::from_owned(stdin))
             .stdout(StdioSpec::Null)
             .stderr(StdioSpec::Null);
         launch
             .apply_guest_jail(
                 jail,
-                Identity::Work,
+                identity,
                 Ownership::Kept,
                 Network::Shared,
                 crate::authority::sandbox::confinement_programs().expect("the deny-set compiles"),
@@ -790,7 +797,7 @@ mod guest {
         let script = "exec 3<&0; (f() { while :; do (f) & done; }; f) </dev/null >/dev/null 2>&1 & \
                       echo $$ >&3; read -r never <&3";
         let scope = SessionScope::default().child();
-        let started = start_leader(jailed(jail, script, theirs), &scope);
+        let started = start_leader(jailed(jail, Identity::Work, script, theirs), &scope);
         pid(&mut ours);
         scope.cancel(CancelCause::Cancelled);
         let ending = started.collect(&shell_under(&scope));
@@ -812,6 +819,45 @@ mod guest {
         ended(&mut ours);
     }
 
+    /// What an install starts is root's, which the engine is no longer.
+    #[test]
+    fn a_cancelled_install_ends_with_all_it_started() {
+        if delegated_root().is_none() {
+            return;
+        }
+        crate::isolated!(a_cancelled_install_ends_with_all_it_started, || {
+            let tree = Delegated::open("install").expect("the outer test opted in");
+            tree.install();
+            let (mut ours, theirs) = control();
+            let script = format!(
+                "exec 3<&0; setsid -f {} </dev/null >/dev/null 2>&1; exec cat >/dev/null",
+                daemon(AWAIT_CLOSE)
+            );
+            let jail = crate::process::jail::guest().expect("a guest");
+            let scope = SessionScope::default().child();
+            let started = start_leader(jailed(jail, Identity::Root, &script, theirs), &scope);
+            let member = pid(&mut ours);
+            // SAFETY: signal 0 only asks; the member lives until the cancel.
+            assert_eq!(unsafe { libc::kill(member.cast_signed(), 0) }, -1);
+            scope.cancel(CancelCause::Cancelled);
+            let ending = started.collect(&shell_under(&scope));
+            assert!(
+                matches!(
+                    &ending,
+                    Err(Break::Escape(Escape::Stopped(Stop {
+                        cause: CancelCause::Cancelled,
+                        ..
+                    })))
+                ),
+                "{ending:?}"
+            );
+            ended(&mut ours);
+            assert!(session().take_notices().is_empty());
+            assert_eq!(tree.leaves(), [] as [std::path::PathBuf; 0]);
+            tree.end();
+        });
+    }
+
     /// Unwind kills domain members outside the process group too; the session
     /// removes the leaf.
     #[test]
@@ -826,7 +872,7 @@ mod guest {
             daemon(AWAIT_CLOSE)
         );
         let scope = SessionScope::default().child();
-        let started = start_leader(jailed(jail, &script, theirs), &scope);
+        let started = start_leader(jailed(jail, Identity::Work, &script, theirs), &scope);
         pid(&mut ours);
         drop(CollectState::lone(started, &shell_under(&scope)));
         ended(&mut ours);

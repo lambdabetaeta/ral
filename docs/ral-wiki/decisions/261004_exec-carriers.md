@@ -2,7 +2,7 @@
 status: active
 verified_at_commit: 9d8a10b1e
 verified_at_date: 2026-12-19
-anchors: [carriers, trusted_real, system_only, mutable_by, GUEST_ID, accessat, live_support, KernelRules::with_support, interpreter_hint]
+anchors: [carriers, trusted_real, system_only, mutable_by, accessat, live_support, KernelRules::with_support, interpreter_hint]
 ---
 
 # Carriers are support
@@ -83,7 +83,7 @@ carriers: it judges the head the author named.
 
 - `core/src/authority/sandbox/carriers.rs`: `carriers`, `trusted_real`,
   `system_only`, `linkers`; Linux uses `mutable_by` (`core/src/path/handle/linux.rs`)
-  and `GUEST_ID` (`guest-abi/src/layout.rs`) for a guest; macOS uses `accessat`.
+  for ral's own euid, which in a guest is the commands' too; macOS uses `accessat`.
 - `core/src/authority/sandbox/projection.rs`: `live_support` computes the
   support less every exclusion; the projection joins it with
   `KernelRules::with_support` (`core/src/authority/policy/exec.rs`) and into

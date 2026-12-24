@@ -192,8 +192,7 @@ impl Denies<FsAllow> for GrantPath<Excluded> {
 
 /// Host system reads and boot-image protection, outside the grant stack.
 ///
-/// The image a bundled tool reads, pinned objects no write may alter, and
-/// whether a jail confines every command, whatever the stack says.
+/// The image a bundled tool reads, and pinned objects no write may alter.
 /// Constructed once per runtime; never carried by a grant or over the wire.
 /// Grant construction resolves the system reads; `authority.rs` attaches sandbox boot pins.
 #[derive(Clone, Debug, Default)]
@@ -201,7 +200,6 @@ pub struct Baseline {
     reads: Vec<FsAllow>,
     image: Option<&'static Trace>,
     protected: Vec<(ObjectId, crate::fact::PinnedBinary)>,
-    jailed: bool,
 }
 
 impl FromIterator<FsAllow> for Baseline {
@@ -222,10 +220,6 @@ impl Baseline {
         self.image = image;
         self.protected = protected;
         self
-    }
-
-    pub(crate) fn with_jail(self, jailed: bool) -> Self {
-        Self { jailed, ..self }
     }
 
     pub(crate) fn image(&self) -> Option<&Trace> {
@@ -410,7 +404,7 @@ impl GrantStack {
     /// [`Refused`].
     pub fn judge<O: Op, H: Handle>(&self, baseline: &Baseline, h: H) -> Result<H::As<O>, Refused> {
         self.refusal_fs(baseline, O::FS, h.trace())?;
-        if (baseline.jailed || self.is_restrictive()) && h.is_process_memory() {
+        if self.is_restrictive() && h.is_process_memory() {
             return Err(Refused::Memory);
         }
         Ok(h.judged(Verdict(PhantomData)))

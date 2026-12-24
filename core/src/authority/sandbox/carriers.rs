@@ -93,17 +93,9 @@ fn hops(program: Located) -> Vec<PathBuf> {
 /// From `/`, require every entry to be beyond the payload's write authority.
 /// The leaf must be a regular file; binding a directory would expose its subtree.
 pub(crate) fn trusted_real(path: &Path) -> Option<Located> {
-    let uid = payload_uid();
+    let uid = rustix::process::geteuid().as_raw();
     let at = LexicalPath::absolute(path)?;
     regular(walk_with(&at, LeafMode::Follow, |v| system_only(v, uid)).ok()?)
-}
-
-fn payload_uid() -> u32 {
-    #[cfg(seccomp)]
-    if crate::process::jail::guest().is_some() {
-        return guest_abi::layout::GUEST_ID;
-    }
-    rustix::process::geteuid().as_raw()
 }
 
 /// Hold `path` where it reaches a regular file.

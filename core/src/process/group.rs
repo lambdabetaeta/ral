@@ -100,9 +100,7 @@ impl<'a> LeaderGroup<'a> {
 impl LeaderGroup<'_> {
     /// Send `kill(-pgid, signal)` and ignore errors. Async-signal-safe.
     pub(crate) fn signal(self, signal: Signal) {
-        unsafe {
-            libc::kill(-self.leader.as_raw(), signal.number());
-        }
+        super::signal::send(-self.leader.as_raw(), signal);
     }
 
     pub(crate) fn kill(self) {

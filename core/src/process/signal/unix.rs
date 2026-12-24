@@ -10,6 +10,18 @@ use super::ESCALATION;
 use crate::process::Signal;
 use crate::process::cancel::{Ambient, CancelCause, RootCause, request_interrupt};
 
+/// `kill(2)`, ignoring errors, as root where a guest's engine shed it: an
+/// install's processes are root's. Async-signal-safe.
+///
+/// `target` is a child that is not yet reaped, or the negated group of one.
+pub(in crate::process) fn send(target: libc::pid_t, signal: Signal) {
+    // Without root it still reaches the engine's own user.
+    #[cfg(target_os = "linux")]
+    let _root = crate::process::root::regain();
+    // SAFETY: integer arguments; the caller's child pins the number.
+    unsafe { libc::kill(target, signal.number()) };
+}
+
 // ── Dispositions ───────────────────────────────────────────────────────────
 
 /// What a delivered signal does.

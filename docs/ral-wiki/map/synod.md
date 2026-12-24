@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 5eeb5c91c
+generated_at_commit: c3ddaa7a4
 generated_at_date: 2026-12-24
 covers_paths: [synod/]
 ---
@@ -10,7 +10,7 @@ covers_paths: [synod/]
 
 - `src/lib.rs` — `PRODUCT` (`synod::product()`): `exarch::app::SYNOD`, `providers.ral`, `TerritoryPolicy::StrictOffice`, `RootfsFlavor::Office`, live pages on, diff review and mid-session model switching off, `Runtimes::Fixed(RuntimeMode::Vm)`, no profiles, ChatGPT login only; network policy `exarch::net_policy::load()` in a machine, `NetPolicy::offline()` on the host.
 - `src/grant.rs` — `vm_ceiling` (guest `/work` and scratch, no editor, GPU withheld, no `exec`: the machine names no program, [[decisions/261224_a-guest-install-is-the-engines|a-guest-install-is-the-engines]]; golden `src/golden/ceiling-grant.md`); `host_stack` (shared folders and scratch, the office `TOOLBOX` and bundled tools, `ShellVerb::Chdir` only, offline, sealed by `exarch::policy::secure_host_stack`).
-- `examples/guest-acceptance.rs` — boots the office or development product, attaches with its guest ceiling and network policy, and checks runs through `dispatch_to_report` with a mute host.
+- `examples/guest-acceptance.rs` — boots the office or development product, attaches with its guest ceiling and network policy, or with no grant (`open`), and checks runs through `dispatch_to_report` with a mute host.
 - `src/prompt.rs` — `assemble_vm`, `assemble_host` over `data/*.md`, `exarch::prompt::{RAL_REFERENCE, EDIT_REPLACE}` and the optional `house-rules.md` from trusted config.
 - `data/` — prompt text: `system.md` (persona), `toolbox.md`, `folder.md`, `host.md`, `network.md` and `host-network.md`, `live.md`, `surface.md`, `office-examples.md`.
 - `src/main.rs` — `exarch::exit_if_re_exec_child()` first, then `desktop::run(synod::product(), context)`; `desktop::run_unavailable` where no window builds.

@@ -47,11 +47,11 @@ pub(crate) enum CgroupNotice {
 #[cfg(target_os = "linux")]
 static SESSION: std::sync::OnceLock<Session> = std::sync::OnceLock::new();
 
-/// Open the guest engine's session from its startup argument.
+/// Open the guest engine's session from its startup argument, then shed root.
 ///
 /// # Errors
-/// A malformed argument, an engine not running as root, or the session's
-/// open, described.
+/// A malformed argument, an engine not started as root, or the refusal of the
+/// session's open or of the work user's identity, described.
 #[cfg(seccomp)]
 pub(crate) fn install(args: &[std::ffi::OsString]) -> Result<(), String> {
     let [path] = args else {
@@ -69,11 +69,13 @@ pub(crate) fn install(args: &[std::ffi::OsString]) -> Result<(), String> {
     let euid = unsafe { libc::geteuid() };
     if euid != 0 {
         return Err(format!(
-            "a guest engine runs as root, since its jail drops each command to an unprivileged \
-             uid; this one is uid {euid}"
+            "a guest engine starts as root, since only root can put its commands in cgroups and \
+             jail them; this one is uid {euid}"
         ));
     }
     let session = Session::open(path.as_ref()).map_err(|failure| failure.to_string())?;
+    crate::process::root::shed()
+        .map_err(|e| format!("this guest engine could not become the work user: {e}"))?;
     SESSION
         .set(session)
         .map_err(|_| "this guest engine has already opened its session".into())

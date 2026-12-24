@@ -1916,7 +1916,7 @@ A `deny` may name a path that does not exist yet. ral's own check refuses reads 
 
 No grant admits a write onto a binary that the sandbox pinned at startup (§28.2).
 
-On Linux, under grants that restrict (§28.1) and always in a guest, ral opens no process's memory, to read or to write: procfs's `mem` is refused by whatever path or link it is reached. ral's own memory holds what confines a command.
+On Linux, under grants that restrict (§28.1), ral opens no process's memory, to read or to write: procfs's `mem` is refused by whatever path or link it is reached. ral's own memory holds what confines a command. In a guest the kernel refuses it, whatever the grants say (§30.1).
 
 ### 12.5 `net` and `gpu`
 
@@ -4070,13 +4070,15 @@ A detached program (§11.7) keeps the filesystem, network and executable restric
 
 ## 30. The Linux guest
 
-A synod guest runs ral as root in a virtual machine. `--guest-engine` takes the absolute path of the session cgroup the machine's init made for the engine, and requires root. The guest refuses to boot without Landlock ABI 6 or later.
+A synod guest runs ral in a virtual machine. `--guest-engine` takes the absolute path of the session cgroup the machine's init made for the engine. The engine must start as root, and at once becomes the unprivileged user its commands run as (§30.1). The guest refuses to boot without Landlock ABI 6 or later.
 
 ### 30.1 The jail
 
 Every command a script names runs under one shared unprivileged user and group, in a cgroup with limits of 6 GiB of memory, 1024 tasks and 400% CPU, with `NO_NEW_PRIVS`, the seccomp filter of §29.1, and its descriptors above standard error closed. Any failure to set this up refuses the launch.
 
-The jail gives each command a Landlock domain: no command can signal a process or reach an abstract Unix socket outside its own. Yama's `ptrace_scope` is 3, so no command can attach to or open another's memory; other accessible `/proc` entries stay visible. `socket(AF_VSOCK)` is refused with `EPERM`; debuggers and `strace` die of `SIGSYS`. An offline command gets its own network namespace with the loopback up: local IP works within the command, and nothing leaves. Below ABI 9 pathname Unix sockets stay reachable through the shared filesystem and can relay for it; from ABI 9 a projected command needs a stated write to reach an outside one, and a write prefix that overlaps an `fs` exclusion admits no socket.
+The engine is the same user by its effective user id, so what ral itself opens in a guest, for a redirect or a builtin, is what a command could open. The engine keeps root as its saved user id alone, for three uses: a thread takes it back for one system call, to change a cgroup or to send a signal, since an install's processes are root's (§30.3), and a child takes it back to enter its jail. A thread that cannot give it up again ends the engine. No program inherits it. The engine's real user id is no command's, so by user id too no command can signal it.
+
+The jail gives each command a Landlock domain: no command can signal a process or reach an abstract Unix socket outside its own. Yama's `ptrace_scope` is 3, so no command can attach to or open another's memory, nor can the engine open any process's; other accessible `/proc` entries stay visible. `socket(AF_VSOCK)` is refused with `EPERM`; debuggers and `strace` die of `SIGSYS`. An offline command gets its own network namespace with the loopback up: local IP works within the command, and nothing leaves. Below ABI 9 pathname Unix sockets stay reachable through the shared filesystem and can relay for it; from ABI 9 a projected command needs a stated write to reach an outside one, and a write prefix that overlaps an `fs` exclusion admits no socket.
 
 Landlock refuses renaming and hard-linking across directories in any layer that does not grant it, so the jail grants it on `/` to keep the ordinary operations; a projected layer that handles filesystem rights grants it too, and neither can lift the other's refusal.
 
@@ -4104,7 +4106,7 @@ The image cannot foresee every package a session needs, and no command of a scri
 - **`update`** succeeds and does nothing, for the package index is the image's and never changes.
 - **Every other verb** is the program's, run as any command is, as is `^apt`.
 - **What the grant must admit.** The file typed (`/usr/bin/apt` or `/usr/bin/apt-get`), `/usr/bin/dpkg` and `/usr/bin/apt-get`, each judged by that path, whatever `PATH` says. `` net: `offline `` refuses. No grant is asked about what a package's own scripts run, and `fs` is not asked about what the install writes: the install is the engine's act. A grant that narrows only `fs` therefore does not stop it from changing the machine; to forbid installs, deny `apt-get`.
-- **The process.** It runs in the guest jail as root, with a fixed environment (the system `PATH`, `HOME=/root`, a fixed locale, the engine's proxy settings) and no input, and finishes what an interrupted install left before it starts. It writes, makes and removes files only where packages do (`/usr`, `/etc`, `/var`, `/opt`, `/srv`, `/boot`, `/root`, `/home`, `/run`, `/tmp` and `/dev/null`), and creates no device node. This bounds files alone: root keeps its capabilities, and a package's script may change a file's mode or owner anywhere. Its cgroup is killed when it ends and never adopted.
+- **The process.** It runs in the guest jail as root, with a fixed environment (the system `PATH`, `HOME=/root`, a fixed locale, the engine's proxy settings) and no input, and finishes what an interrupted install left before it starts. It writes, makes and removes files only where packages do (`/usr`, `/etc`, `/var`, `/opt`, `/srv`, `/boot`, `/root`, `/home`, `/run`, `/tmp` and `/dev/null`), and creates no device node. This bounds files alone: root keeps its capabilities, and a package's script may change a file's mode or owner anywhere. A redirect of its output is opened as any other, never as root. Its cgroup is killed when it ends and never adopted.
 - **Failure.** apt-get's one status for its own failures, 100, gets hints: search for an unknown name, expect a package whose own script failed to be tried again by each later install, and wait for another install that holds the lock.
 
 ## 31. macOS

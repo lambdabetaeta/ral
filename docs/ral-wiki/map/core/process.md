@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 8cf9e65f3
+generated_at_commit: c3ddaa7a4
 generated_at_date: 2026-12-24
 covers_paths: [core/src/process/, core/src/process.rs]
 ---
@@ -22,6 +22,7 @@ covers_paths: [core/src/process/, core/src/process.rs]
 - `jail.rs`, `jail/linux.rs` — the guest spawn jail: `GuestJail`, `JailLimits` (6 GiB memory, 1024 pids, 400% CPU), `Network` (`Shared`, `Isolated`), `Identity` (`Work`, or `Root` for an install, [[decisions/261224_a-guest-install-is-the-engines|a-guest-install-is-the-engines]]), `Entry::enter_steps` and `enter_layer`; it takes the network and the compiled deny-set as values and names no `authority` path; entered in the launch's one pre-exec hook ([[internals/the-guest|the-guest]], [[invariants/core-is-layered|core-is-layered]]).
 - `landlock.rs` (Linux) — `Ruleset`, `Rights`, `Scoped`: allocation-free UAPI shared by the jail and projection.
 - `seccomp.rs` (Linux x86-64 and aarch64) — `Programs`, the compiled BPF stack the jail installs; `authority` compiles it ([[decisions/260906_seccomp-is-a-typed-deny-set|seccomp-is-a-typed-deny-set]]).
+- `root.rs` (Linux) — `shed`, `regain`, `as_root`: a guest engine's root, kept as its saved uid alone ([[internals/the-guest|the-guest]]).
 - `seal.rs` — `seal` makes this process non-dumpable on Linux: exarch, a place's keeper and every wire engine ([[invariants/a-provider-key-never-reaches-a-child|a-provider-key-never-reaches-a-child]]).
 - `domain.rs`, `domain/linux.rs` — guest command lifetime domains, one cgroup per launch: `Session` owns each `RetainedCgroup` with its `RetentionReason`, queues `CgroupNotice`s, and exposes probe rows as `RetainedCgroupRow` ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]], [[invariants/nothing-outlives-its-session-but-detach|nothing-outlives-its-session-but-detach]]).
 

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 8d327894834baa330b8d36ecba0b6b7137a32090
+generated_at_commit: c3ddaa7a4
 generated_at_date: 2026-12-24
 covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 ---
@@ -12,7 +12,7 @@ covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 
 - `sandbox.rs` — module root: `pin` and `boot` (startup pinning, and on Windows the orphan sweep), `teardown_session`, `EXEC_ENFORCED` (each backend's `RENDERS_EXEC`), `WITHHOLDS_GPU`, `protected_images`, `InstallToken` (the sandbox side's proof for `Installing` handles).
 - `projection.rs` — `SandboxProjection::of` folds a stack into `FsProjection` and `ExecProjection` (`meet_read` for guest exec). `FsLists` holds read, write and deny lists; `FsProjection::rendered` returns `RenderedFs`, with Unix `pinned_dirs` derived from `exclusion_positions` and write prefixes. Support joins as allowances ([[invariants/support-yields-to-every-exclusion|support-yields-to-every-exclusion]]).
-- `carriers.rs` — `carriers`, `linkers`, `trusted_real`, `payload_uid`, `system_only`: the live support a script or dynamic program needs to start ([[decisions/261004_exec-carriers|exec-carriers]]).
+- `carriers.rs` — `carriers`, `linkers`, `trusted_real`, `system_only`: the live support a script or dynamic program needs to start ([[decisions/261004_exec-carriers|exec-carriers]]).
 - `launch.rs` — the per-command launcher: `Confinement` (`Unconfined`, `Projected`, `Guest`), `Image` (`File`, `Tool`), `ProgramLaunch` (`Direct`, `Wrapped`, and on Windows `Contained`, whose spawn mints the AppContainer token), `sandboxed_command`, `guest_trampolined`, `interpreter_of`, `kernel_floor`; `apply_guest_jail`, which lowers the grant's `Net` to the jail's `Network` and fetches the compiled deny-set ([[internals/the-guest|the-guest]]).
 - `reexec.rs` — `Pinned`, `OWN`, `pin_self`, `own_binary`: executables pinned at boot and exec'd by descriptor ([[invariants/the-envelope-binary-is-pinned-at-boot|the-envelope-binary-is-pinned-at-boot]]).
 - `diag.rs` — `Denials`, `interpreter_hint`: hints on failures of confined commands.
