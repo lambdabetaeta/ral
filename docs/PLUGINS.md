@@ -132,7 +132,7 @@ The minimal frontend (dumb terminals, pipes) has no keys, `buffer-change` or
 **`buffer-change`** returns marks: `` `ghost text ``, shown after the line, and
 `` `paint [start, end, style] ``, offsets in characters of the whole line. The
 last ghost shows; a later paint covers an earlier one. Styles are a fixed set of
-tags (SPEC §15.7). This dims a comment:
+tags (SPEC §15.6). This dims a comment:
 
 ```ral
 `buffer-change { |[line: [left: l, right: r]]|
