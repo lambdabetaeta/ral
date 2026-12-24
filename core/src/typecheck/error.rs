@@ -58,7 +58,7 @@ pub enum Reason {
     ListPattern,
     RecordPattern,
     Argument,
-    /// What `fail` is given, against the record it takes.
+    /// What `fail` or `raise` is given, against the record it takes.
     Claim,
     /// An arm against the parameters its slot hands it.
     HandlerParams(Standing),

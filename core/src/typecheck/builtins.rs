@@ -29,7 +29,7 @@ pub(crate) enum BuiltinDiagnostic {
     /// A `from-*` decoder: an argument is not an arity slip but a misreading
     /// of where the bytes come from.
     Decoder,
-    /// `fail`: text, or a caught record, is a claim half made.
+    /// `fail` and `raise`: each is given what the other takes.
     Claim,
 }
 
