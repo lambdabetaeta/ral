@@ -34,7 +34,7 @@ fn pressure_rows(reading: Reading, sent: u64) -> Vec<ProbeRow> {
         ProbeRow::new(
             "context.tokens",
             used,
-            Some(mark.min(brink)),
+            Some(mark),
             Policy::Fold,
             Some(format!(
                 "nudged past {mark}, at the brink past {brink}; window {window} tokens"

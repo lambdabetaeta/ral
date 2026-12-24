@@ -8,8 +8,8 @@ use std::time::Duration;
 /// The window assumed of a model whose own is unknown, until a refusal teaches
 /// it: the smallest that is common.
 const UNKNOWN_WINDOW: u64 = 128_000;
-/// The least room past the brink: a command's output, some 12K tokens, and a
-/// short answer.
+/// The least room past the brink, where the window has it: a command's output,
+/// some 12K tokens, and a short answer.
 const BRINK_ROOM: u64 = 16_384;
 /// How long a cache is taken to live where its service does not say.
 pub(crate) const UNSAID_LIFE: Duration = Duration::from_mins(30);
@@ -49,10 +49,11 @@ impl Reading {
         self.window / 5 * 4
     }
 
-    /// A twentieth before the end, and never less than [`BRINK_ROOM`].
+    /// A twentieth before the end, and never less than [`BRINK_ROOM`]; but in a
+    /// small window the mark itself.
     pub(crate) fn brink(&self) -> u64 {
-        self.window
-            .saturating_sub((self.window / 20).max(BRINK_ROOM))
+        let room = (self.window / 20).max(BRINK_ROOM);
+        self.window.saturating_sub(room).max(self.mark())
     }
 
     /// Three tenths: a context under it is short enough.
@@ -119,11 +120,10 @@ pub(crate) fn judge(reading: Reading, lost: bool, told: Told) -> (Step, Told) {
     if lost && folded.is_some() {
         return (Step::Fold, told);
     }
-    let brink = reading.past_brink();
-    // In a small window the brink comes first, and then it is the only line.
-    if !brink && used <= reading.mark() {
+    if used <= reading.mark() {
         return (Step::Rest, Told::default());
     }
+    let brink = reading.past_brink();
     let enough = if brink { window / 2 } else { reading.enough() };
     if folded.is_some_and(|left| left < enough) {
         return (Step::Fold, told);

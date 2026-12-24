@@ -25,31 +25,31 @@ fn first(brink: bool) -> Step {
 #[test]
 fn the_judgment_at_and_around_each_line() {
     for (window, mark, brink) in [
-        (Some(64_000), 51_200, 47_616),
+        (Some(8_000), 6_400, 6_400),
+        (Some(16_384), 13_104, 13_104),
+        (Some(32_000), 25_600, 25_600),
+        (Some(64_000), 51_200, 51_200),
         (Some(200_000), 160_000, 183_616),
         (Some(1_000_000), 800_000, 950_000),
         (None, 102_400, 111_616),
     ] {
         let at = |used| reading(window, used);
         assert_eq!((at(0).mark(), at(0).brink()), (mark, brink), "{window:?}");
-        let line = mark.min(brink);
-        assert_eq!(step(at(line)), Step::Rest, "{window:?}");
-        assert_eq!(step(at(line + 1)), first(brink < mark), "{window:?}");
+        assert_eq!(step(at(mark)), Step::Rest, "{window:?}");
+        assert_eq!(step(at(mark + 1)), first(brink == mark), "{window:?}");
         assert_eq!(step(at(brink + 1)), first(true), "{window:?}");
 
         let w = at(0).window;
         // A fold is enough under three tenths past the mark, and under half
         // past the brink.
-        for (used, enough) in [(mark + 1, w / 10 * 3), (brink + 1, w / 2)] {
+        let past_mark = if brink == mark { w / 2 } else { w / 10 * 3 };
+        for (used, enough) in [(mark + 1, past_mark), (brink + 1, w / 2)] {
             let left = |folded| Reading {
                 folded: Some(folded),
                 ..at(used)
             };
-            if used > brink || mark < brink {
-                let enough = if used > brink { w / 2 } else { enough };
-                assert_eq!(step(left(enough - 1)), Step::Fold, "{window:?} {used}");
-                assert!(matches!(step(left(enough)), Step::Nudge(_)), "{window:?}");
-            }
+            assert_eq!(step(left(enough - 1)), Step::Fold, "{window:?} {used}");
+            assert!(matches!(step(left(enough)), Step::Nudge(_)), "{window:?}");
         }
     }
 }
@@ -95,6 +95,11 @@ fn without_tools_nothing_is_said_and_a_lost_cache_folds_what_waits() {
     };
     assert_eq!(step(chat(170_000)), Step::Rest);
     assert_eq!(step(chat(190_000)), Step::Copy);
+    let small = Reading {
+        tools: false,
+        ..reading(Some(16_384), 9_000)
+    };
+    assert_eq!(step(small), Step::Rest);
     for (lost, folded, expected) in [
         (true, Some(50), Step::Fold),
         (true, None, Step::Rest),
