@@ -66,7 +66,8 @@ fn an_unreadable_rc_is_reported_and_no_other_is_run() {
     std::fs::create_dir(&rc).unwrap();
     std::fs::write(home.join(".ralrc"), "let other = 1\n").unwrap();
     let out = repl(&["-i"], &env, "$other\n");
-    assert!(out.stderr.contains(&ral_core::path::shown(&rc)), "{out:?}");
+    let said = format!("could not read {rc:?}: is a directory");
+    assert!(out.stderr.contains(&said), "{said}: {out:?}");
     assert!(!out.stderr.contains(".ralrc:"), "{out:?}");
     assert!(out.stderr.contains("other"), "{out:?}");
 }

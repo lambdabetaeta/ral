@@ -361,11 +361,12 @@ fn a_headless_reply_is_not_printed_when_its_line_cannot_be_certified() {
     let root = frontend_root(Script::new(), true);
     let root_id = root.id();
     let recorder = root.seam().clone();
-    let host = testkit::host(root);
-    recorder.before_sync(|| Err(io::Error::other("injected sync failure")));
     let text = "settled".into();
     let settled = recorder.emit(Display::Answer { text }).unwrap();
     let line = settled.locus().seq().commit();
+    recorder.before_sync(|| Err(io::Error::other("injected sync failure")));
+    // The host may sync at once, so all is set before it starts.
+    let host = testkit::host(root);
     let seed = seed_post(root_id);
     let reply = || FOValue::String {
         value: "not durable".into(),

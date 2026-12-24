@@ -76,11 +76,12 @@ mod tests {
         let file = tmp.path().join("file");
         std::fs::write(&file, b"not a directory").unwrap();
         for path in [file, tmp.path().join("absent")] {
-            let error = shell.apply_chdir(&shown(&path)).unwrap_err();
+            let asked = shown(&path);
+            let error = shell.apply_chdir(&asked).unwrap_err();
             let Reason::Io(failure) = &error.reason else {
                 panic!("an I/O refusal, got {error}")
             };
-            let subject = IoSubject::Path(crate::text::quote_native(path.as_os_str()));
+            let subject = IoSubject::Path(crate::text::quote_native(asked.as_ref()));
             assert_eq!(
                 (failure.operation, &failure.subject),
                 (IoOperation::Chdir, &subject)
