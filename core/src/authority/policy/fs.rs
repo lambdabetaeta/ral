@@ -11,14 +11,12 @@ use super::table::{Allows, Denies, Table, Withheld, rehold_each};
 use super::{Grant, GrantStack, Join, Meet, Resolved};
 use crate::authority::grant::freeze::WrittenPath;
 use crate::authority::grant::value::FsTable;
-use crate::data::FOValue;
-use crate::data::datum::{Datum, exact_keys, field, record_map};
-use crate::fact::DecodeFailure;
+use crate::data::datum::Datum;
 use crate::path::{
     Depth, DirEntry, Excluded, GrantSpelling, Handle, LexicalPath, MatchedBy, ObjectId, Op,
     Reading, RealPath, Subject, Trace, Writing, failure_trace,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::io;
 use std::marker::PhantomData;
 use strum::IntoStaticStr;
@@ -48,27 +46,35 @@ pub enum FsAllow {
 /// Only the read table includes exec run places.
 pub(crate) type FsRules = Table<FsAllow, GrantPath<Excluded>>;
 
-/// A layer's fs opinion: each allowed prefix at its highest op (`Read < Write`,
-/// so writing implies reading) against one shared set of exclusions.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// A layer's fs opinion: the prefixes it reads, those it writes and so reads,
+/// and one shared set of exclusions.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Datum)]
 pub struct FsLayer {
-    allows: BTreeMap<GrantPath<Extent>, FsOp>,
+    read: BTreeSet<GrantPath<Extent>>,
+    write: BTreeSet<GrantPath<Extent>>,
     denies: BTreeSet<GrantPath<Excluded>>,
 }
 
 impl FsLayer {
-    /// Resolve `read`, `write` and `deny` into one layer; a prefix in both
-    /// `read` and `write` collapses to `Write`.
     pub(crate) fn new(
         read: impl IntoIterator<Item = GrantPath<Extent>>,
         write: impl IntoIterator<Item = GrantPath<Extent>>,
         deny: impl IntoIterator<Item = GrantPath<Excluded>>,
     ) -> Self {
-        let mut allows: BTreeMap<_, _> = read.into_iter().map(|p| (p, FsOp::Read)).collect();
-        allows.extend(write.into_iter().map(|p| (p, FsOp::Write)));
         Self {
-            allows,
+            read: read.into_iter().collect(),
+            write: write.into_iter().collect(),
             denies: deny.into_iter().collect(),
+        }
+        .canonical()
+    }
+
+    /// What is written is not listed as read too.
+    fn canonical(self) -> Self {
+        let Self { read, write, .. } = &self;
+        Self {
+            read: read.difference(write).cloned().collect(),
+            ..self
         }
     }
 
@@ -77,18 +83,10 @@ impl FsLayer {
         rehold_each(&mut self.denies, |deny| deny.real.rehold());
     }
 
-    /// Prefixes granted for `op`: `Write` entries are also granted for `Read`.
+    /// Prefixes granted for `op`: those written are read too.
     pub(crate) fn allows(&self, op: FsOp) -> impl Iterator<Item = &GrantPath<Extent>> {
-        self.allows
-            .iter()
-            .filter_map(move |(prefix, &granted)| (granted >= op).then_some(prefix))
-    }
-
-    /// Prefixes whose greatest granted op is `op`.
-    fn only(&self, op: FsOp) -> impl Iterator<Item = &GrantPath<Extent>> {
-        self.allows
-            .iter()
-            .filter_map(move |(prefix, &granted)| (granted == op).then_some(prefix))
+        let read = (op == FsOp::Read).then_some(&self.read);
+        self.write.iter().chain(read.into_iter().flatten())
     }
 
     /// What the layer excludes, as spelled and resolved.
@@ -110,8 +108,8 @@ impl FsLayer {
         fn places<'a>(written: impl IntoIterator<Item = &'a GrantSpelling>) -> Vec<WrittenPath> {
             written.into_iter().map(WrittenPath::from).collect()
         }
-        let read: BTreeSet<_> = self.only(FsOp::Read).map(|p| &p.written).collect();
-        let write: BTreeSet<_> = self.only(FsOp::Write).map(|p| &p.written).collect();
+        let read: BTreeSet<_> = self.read.iter().map(|p| &p.written).collect();
+        let write: BTreeSet<_> = self.write.iter().map(|p| &p.written).collect();
         let denies: BTreeSet<_> = self.denies.iter().map(|d| &d.written).collect();
         // An extension may resolve the same spelling to a different position.
         FsTable {
@@ -122,45 +120,12 @@ impl FsLayer {
     }
 }
 
-/// The prefixes it only reads, those it writes, and its exclusions.  A prefix
-/// in both `read` and `write` decodes as written, as [`FsLayer::new`] has it.
-impl Datum for FsLayer {
-    fn encode(self) -> FOValue {
-        let (mut read, mut write) = (Vec::new(), Vec::new());
-        for (prefix, op) in self.allows {
-            match op {
-                FsOp::Read => read.push(prefix),
-                FsOp::Write => write.push(prefix),
-            }
-        }
-        record_map(vec![
-            ("read".into(), read.encode()),
-            ("write".into(), write.encode()),
-            ("denies".into(), self.denies.encode()),
-        ])
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        exact_keys(v, &["read", "write", "denies"])?;
-        let read: Vec<GrantPath<Extent>> = field(v, "read")?;
-        let write: Vec<GrantPath<Extent>> = field(v, "write")?;
-        Ok(Self {
-            denies: field(v, "denies")?,
-            ..Self::new(read, write, [])
-        })
-    }
-}
-
 impl Join for FsLayer {
     fn join(mut self, other: Self) -> Self {
-        for (prefix, op) in other.allows {
-            self.allows
-                .entry(prefix)
-                .and_modify(|held| *held = (*held).max(op))
-                .or_insert(op);
-        }
+        self.read.extend(other.read);
+        self.write.extend(other.write);
         self.denies.extend(other.denies);
-        self
+        self.canonical()
     }
 }
 
@@ -170,18 +135,14 @@ impl super::Axis for FsLayer {
         if self.denies.is_empty() {
             return None;
         }
-        self.allows.insert(GrantPath::everywhere(), FsOp::Write);
-        Some(self)
+        self.write.insert(GrantPath::everywhere());
+        Some(self.canonical())
     }
 
     /// Writing reads, so writing everywhere reads everywhere too; everywhere
     /// is what a spelling that walked to the root also is.
     fn is_top(&self) -> bool {
-        self.denies.is_empty()
-            && self
-                .allows
-                .iter()
-                .any(|(p, &op)| op == FsOp::Write && p.real == Extent::Everywhere)
+        self.denies.is_empty() && (self.write.iter()).any(|place| place.real == Extent::Everywhere)
     }
 }
 

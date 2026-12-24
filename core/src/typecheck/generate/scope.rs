@@ -208,7 +208,13 @@ impl Generator {
                 });
                 self.val(value, at).1
             }
-            Holds::At(_) | Holds::Handlers | Holds::Table(_) | Holds::Each(..) => {
+            Holds::At(_)
+            | Holds::Tag(_)
+            | Holds::Tags(_)
+            | Holds::Env
+            | Holds::Handlers
+            | Holds::Table(_)
+            | Holds::Each(..) => {
                 let declared = self.key_ty(instance, key);
                 let mut owed = Vec::new();
                 let node = self.check_val(value, at, declared, &key.why(table), &mut owed);
@@ -390,7 +396,6 @@ mod tests {
                 label: "flag",
                 holds: Holds::At(|_| Ty::bool()),
                 blank: None,
-                reason: None,
             }],
             total,
         }

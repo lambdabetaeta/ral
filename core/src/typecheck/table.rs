@@ -32,6 +32,11 @@ pub enum Holds {
     /// Held at the scheme `rule` draws, instantiated at the occurrence as a
     /// builtin's is.
     At(TypeRule),
+    /// A tag of a vocabulary, or a list of them.
+    Tag(&'static Vocab),
+    Tags(&'static Vocab),
+    /// Environment variables, a map of text.
+    Env,
     /// The handler map.
     Handlers,
     /// `within`'s catch-all handler, inferred in context.
@@ -120,8 +125,6 @@ pub struct Key {
     pub holds: Holds,
     /// Source text of the key's empty value, when one is declared.
     pub blank: Option<&'static str>,
-    /// The sentence a clash here earns; the form's own when `None`.
-    pub reason: Option<Reason>,
 }
 
 impl Key {
@@ -129,6 +132,9 @@ impl Key {
     pub(super) fn ty(&self, b: &mut Binders) -> Ty {
         match self.holds {
             Holds::At(rule) => rule(b),
+            Holds::Tag(vocab) => vocab.ty(b),
+            Holds::Tags(vocab) => Ty::list(vocab.ty(b)),
+            Holds::Env => Ty::map(Ty::string()),
             Holds::Table(sub) => sub.ty(b),
             Holds::Each(sub, _) => Ty::list(sub.ty(b)),
             Holds::Handlers => handlers_ty(),
@@ -145,10 +151,14 @@ impl Key {
                 table: sub,
                 written,
             },
-            _ => self.reason.clone().unwrap_or(Reason::OptionField {
+            Holds::Tag(vocab) | Holds::Tags(vocab) => Reason::Vocabulary(vocab),
+            Holds::Env => Reason::Collection(Collection::Env),
+            Holds::Handlers => Reason::Collection(Collection::Handlers),
+            Holds::CatchAll => Reason::StandsIn(Standing::EveryCommand),
+            Holds::At(_) => Reason::OptionField {
                 form: table.form,
                 key: self.label,
-            }),
+            },
         }
     }
 }
@@ -227,25 +237,21 @@ static WITHIN: Table = Table {
             label: "dir",
             holds: Holds::At(|_| Ty::string()),
             blank: None,
-            reason: None,
         },
         Key {
             label: "env",
-            holds: Holds::At(|_| Ty::map(Ty::string())),
+            holds: Holds::Env,
             blank: None,
-            reason: Some(Reason::Collection(Collection::Env)),
         },
         Key {
             label: "handler",
             holds: Holds::CatchAll,
             blank: None,
-            reason: Some(Reason::StandsIn(Standing::EveryCommand)),
         },
         Key {
             label: "handlers",
             holds: Holds::Handlers,
             blank: None,
-            reason: Some(Reason::Collection(Collection::Handlers)),
         },
     ],
     total: false,
@@ -257,69 +263,58 @@ static RC: Table = Table {
     keys: &[
         Key {
             label: "umask",
-            holds: Holds::At(|b| SETTING_STRING.ty(b)),
+            holds: Holds::Tag(&SETTING_STRING),
             blank: Some("`inherit"),
-            reason: Some(Reason::Vocabulary(&SETTING_STRING)),
         },
         Key {
             label: "limits",
             holds: Holds::Table(&LIMITS),
             blank: Some(LIMITS_BLANK),
-            reason: None,
         },
         Key {
             label: "env",
-            holds: Holds::At(|_| Ty::map(Ty::string())),
+            holds: Holds::Env,
             blank: Some("[:]"),
-            reason: Some(Reason::Collection(Collection::Env)),
         },
         Key {
             label: "prompt",
-            holds: Holds::At(|b| SETTING_PROMPT.ty(b)),
+            holds: Holds::Tag(&SETTING_PROMPT),
             blank: Some("`inherit"),
-            reason: Some(Reason::Vocabulary(&SETTING_PROMPT)),
         },
         Key {
             label: "handlers",
             holds: Holds::Handlers,
             blank: Some("[:]"),
-            reason: Some(Reason::Collection(Collection::Handlers)),
         },
         Key {
             label: "edit-mode",
             holds: Holds::At(|_| Ty::string()),
             blank: Some("emacs"),
-            reason: None,
         },
         Key {
             label: "bell",
             holds: Holds::At(|_| Ty::bool()),
             blank: Some("false"),
-            reason: None,
         },
         Key {
             label: "surface",
             holds: Holds::At(|_| Ty::string()),
             blank: Some("readline"),
-            reason: None,
         },
         Key {
             label: "recursion-limit",
-            holds: Holds::At(|b| SETTING_INT.ty(b)),
+            holds: Holds::Tag(&SETTING_INT),
             blank: Some("`inherit"),
-            reason: Some(Reason::Vocabulary(&SETTING_INT)),
         },
         Key {
             label: "startup",
-            holds: Holds::At(|b| SETTING_BLOCK.ty(b)),
+            holds: Holds::Tag(&SETTING_BLOCK),
             blank: Some("`inherit"),
-            reason: Some(Reason::Vocabulary(&SETTING_BLOCK)),
         },
         Key {
             label: "theme",
             holds: Holds::Table(&THEME),
             blank: Some(THEME_BLANK),
-            reason: None,
         },
     ],
     total: true,
@@ -333,7 +328,6 @@ static PLUGINS: Table = Table {
         label: "plugins",
         holds: Holds::Each(&manifest::MANIFEST, manifest::LISTING),
         blank: Some("[]"),
-        reason: None,
     }],
     total: true,
 };
@@ -345,9 +339,8 @@ macro_rules! setting_table {
             form: $form,
             keys: &[$(Key {
                 label: $label,
-                holds: Holds::At(|b| $vocab.ty(b)),
+                holds: Holds::Tag(&$vocab),
                 blank: Some("`inherit"),
-                reason: Some(Reason::Vocabulary(&$vocab)),
             }),+],
             total: true,
         };
@@ -902,13 +895,11 @@ mod tests {
                     label: "a",
                     holds: Holds::At(|_| Ty::bool()),
                     blank: None,
-                    reason: None,
                 },
                 Key {
                     label: "b",
                     holds: Holds::At(|_| Ty::string()),
                     blank: None,
-                    reason: None,
                 },
             ],
         };

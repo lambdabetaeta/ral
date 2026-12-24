@@ -770,13 +770,13 @@ mod datum {
     }
 
     #[test]
-    fn a_prefix_both_read_and_written_decodes_as_written() {
+    fn a_prefix_both_read_and_written_is_written() {
         let prefix = allowing(&at("/work"));
         let listed = || vec![prefix.clone()].encode();
-        assert_eq!(
-            FsLayer::decode(&fs_wire(listed(), listed(), none())),
-            Ok(FsLayer::new([], [prefix.clone()], []))
-        );
+        let both = FsLayer::decode(&fs_wire(listed(), listed(), none())).unwrap();
+        let written = FsLayer::new([], [prefix.clone()], []);
+        assert_eq!(both.written(), written.written());
+        assert_eq!(both.allows(FsOp::Write).collect::<Vec<_>>(), [&prefix]);
     }
 
     /// A malformed fs axis is refused where it is malformed.

@@ -24,37 +24,31 @@ pub(super) static GRANT: Table = Table {
             label: "exec",
             holds: Holds::Table(&EXEC),
             blank: None,
-            reason: None,
         },
         Key {
             label: "fs",
             holds: Holds::Table(&FS),
             blank: None,
-            reason: None,
         },
         Key {
             label: "net",
-            holds: Holds::At(net),
+            holds: Holds::Tag(&NET),
             blank: None,
-            reason: Some(Reason::Vocabulary(&NET)),
         },
         Key {
             label: "gpu",
-            holds: Holds::At(gpu),
+            holds: Holds::Tag(&GPU),
             blank: None,
-            reason: Some(Reason::Vocabulary(&GPU)),
         },
         Key {
             label: "editor",
-            holds: Holds::At(editor),
+            holds: Holds::Tags(&EDITOR),
             blank: None,
-            reason: Some(Reason::Vocabulary(&EDITOR)),
         },
         Key {
             label: "shell",
-            holds: Holds::At(shell),
+            holds: Holds::Tags(&SHELL),
             blank: None,
-            reason: Some(Reason::Vocabulary(&SHELL)),
         },
     ],
     total: false,
@@ -65,15 +59,13 @@ static EXEC: Table = Table {
     keys: &[
         Key {
             label: "allow",
-            holds: Holds::At(exec_targets),
+            holds: Holds::Tags(&EXEC_TARGET),
             blank: None,
-            reason: Some(Reason::Vocabulary(&EXEC_TARGET)),
         },
         Key {
             label: "deny",
-            holds: Holds::At(exec_targets),
+            holds: Holds::Tags(&EXEC_TARGET),
             blank: None,
-            reason: Some(Reason::Vocabulary(&EXEC_TARGET)),
         },
     ],
     total: false,
@@ -84,21 +76,18 @@ static FS: Table = Table {
     keys: &[
         Key {
             label: "read",
-            holds: Holds::At(written_paths),
+            holds: Holds::Tags(&WRITTEN_PATH),
             blank: None,
-            reason: Some(Reason::Vocabulary(&WRITTEN_PATH)),
         },
         Key {
             label: "write",
-            holds: Holds::At(written_paths),
+            holds: Holds::Tags(&WRITTEN_PATH),
             blank: None,
-            reason: Some(Reason::Vocabulary(&WRITTEN_PATH)),
         },
         Key {
             label: "deny",
-            holds: Holds::At(written_paths),
+            holds: Holds::Tags(&WRITTEN_PATH),
             blank: None,
-            reason: Some(Reason::Vocabulary(&WRITTEN_PATH)),
         },
     ],
     total: false,
@@ -185,28 +174,4 @@ fn exec_target_row(b: &mut Binders) -> Tags {
     let paths = written_path_row(b);
     let dir = ("dir".to_string(), DIR_TARGET.ty(b));
     std::iter::once(name).chain(paths).chain([dir]).collect()
-}
-
-fn net(b: &mut Binders) -> Ty {
-    NET.ty(b)
-}
-
-fn gpu(b: &mut Binders) -> Ty {
-    GPU.ty(b)
-}
-
-fn editor(b: &mut Binders) -> Ty {
-    Ty::list(EDITOR.ty(b))
-}
-
-fn shell(b: &mut Binders) -> Ty {
-    Ty::list(SHELL.ty(b))
-}
-
-fn written_paths(b: &mut Binders) -> Ty {
-    Ty::list(WRITTEN_PATH.ty(b))
-}
-
-fn exec_targets(b: &mut Binders) -> Ty {
-    Ty::list(EXEC_TARGET.ty(b))
 }
