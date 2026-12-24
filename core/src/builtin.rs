@@ -21,7 +21,7 @@ pub(crate) type CapturedBuiltinFn =
 
 /// A boundary: handed the [`Site`] the checker solved at its call, which it
 /// admits the value it lets in against.
-pub type BoundaryFn = fn(&[Value], &Arc<Site>, &Mooring, &mut Shell) -> Settled<Value>;
+pub type BoundaryFn = fn(&[Value], &Site, &Mooring, &mut Shell) -> Settled<Value>;
 
 /// Host implementation of a builtin command binding.
 ///
@@ -128,7 +128,7 @@ impl BuiltinEntry {
         &self,
         _frame: &Frame,
         args: &[Value],
-        site: Option<&Arc<Site>>,
+        site: Option<&Site>,
         mooring: &Mooring,
         shell: &mut Shell,
     ) -> Settled<Value> {

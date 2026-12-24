@@ -19,7 +19,7 @@ pub enum WriteMode {
 }
 
 /// What `<` or `<<` feeds standard input.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, IntoStaticStr)]
 pub enum StdinSource<T> {
     /// `< path`.
     File(T),
@@ -42,7 +42,7 @@ pub enum Redirect<T> {
 }
 
 /// Where standard error goes once its redirect is bound.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, IntoStaticStr)]
 pub enum StderrTarget<T> {
     File(WriteMode, T),
     /// `2>&1`: wherever standard output goes, position-independently.
@@ -113,20 +113,7 @@ impl<T> Redirects<T> {
         self.stdin.is_none() && self.stdout.is_none() && self.stderr.is_none()
     }
 
-    /// The operands in opening order: stdin, stdout, stderr.
-    pub(crate) fn operands(&self) -> impl Iterator<Item = &T> {
-        let stdin = self
-            .stdin
-            .iter()
-            .map(|(StdinSource::File(t) | StdinSource::Here(t))| t);
-        let stdout = self.stdout.iter().map(|(_, t)| t);
-        let stderr = self.stderr.iter().filter_map(|e| match e {
-            StderrTarget::File(_, t) => Some(t),
-            StderrTarget::Stdout => None,
-        });
-        stdin.chain(stdout).chain(stderr)
-    }
-
+    /// `f` of each operand in opening order: stdin, stdout, stderr.
     pub(crate) fn try_map<U, E>(
         &self,
         mut f: impl FnMut(&T) -> Result<U, E>,

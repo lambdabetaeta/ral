@@ -323,7 +323,7 @@ fn or_call_site(span: Option<Span>, shell: &Shell) -> Option<Span> {
 fn run_boundary(
     entry: &BuiltinEntry,
     argv: &[Value],
-    site: Option<&Arc<Site>>,
+    site: Option<&Site>,
     span: Option<Span>,
     mooring: &Mooring,
     shell: &mut Shell,
@@ -892,7 +892,7 @@ impl<'m> Stack<'m> {
                 self.push_redirect(&redirs, span, shell)?;
                 match v.view() {
                     View::Builtin(entry) if entry.decl.is_boundary() => ControlFlow::Break(
-                        run_boundary(entry, &argv, exec.site.as_ref(), span, mooring, shell)?,
+                        run_boundary(entry, &argv, exec.site.as_deref(), span, mooring, shell)?,
                     ),
                     _ => ControlFlow::Continue((target(&v)?, argv)),
                 }

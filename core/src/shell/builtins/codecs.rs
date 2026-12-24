@@ -15,7 +15,6 @@ use crate::data::json::write::JsonDialect;
 use crate::data::json::{self, JsonDocument, JsonRef, user};
 use crate::ty::Site;
 use serde_json::ser::CompactFormatter;
-use std::sync::Arc;
 
 use super::util::{as_byte_list, lossy_line_list, read_failure};
 
@@ -100,7 +99,7 @@ pub(super) fn builtin_bytes_to_string(args: &[Value]) -> Settled<Value> {
 
 pub(crate) fn builtin_from_json(
     args: &[Value],
-    site: &Arc<Site>,
+    site: &Site,
     _mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
@@ -157,7 +156,7 @@ fn step<'d, 'a>(
 /// `from-json-at` takes unescaped RFC 6901 reference tokens.
 pub(crate) fn builtin_from_json_at(
     args: &[Value],
-    site: &Arc<Site>,
+    site: &Site,
     _mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
@@ -199,7 +198,7 @@ pub(crate) fn builtin_from_json_at(
 /// Parse each nonblank input line as a JSON document.
 pub(crate) fn builtin_from_jsonl(
     args: &[Value],
-    site: &Arc<Site>,
+    site: &Site,
     _mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
@@ -237,7 +236,7 @@ fn codec(operation: &str, cause: CodecFailure) -> Error {
 /// CSV cells stay text; the site checks each row's required shape.
 pub(super) fn builtin_from_csv(
     args: &[Value],
-    site: &Arc<Site>,
+    site: &Site,
     _mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
@@ -461,10 +460,10 @@ mod tests {
         shell
     }
 
-    fn unit_site() -> Arc<Site> {
+    fn unit_site() -> Site {
         let mut u = crate::typecheck::Unifier::new();
         let id = u.embed_ty(&Ty::unit());
-        Arc::new(u.snapshot_site(id, crate::ty::UnitId::fresh()))
+        u.snapshot_site(id, crate::ty::UnitId::fresh())
     }
 
     fn failure(result: Settled<Value>) -> InvalidFailure {

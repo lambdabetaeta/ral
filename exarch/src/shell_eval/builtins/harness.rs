@@ -19,7 +19,6 @@ use ral_core::ty::{Binders, Kind, Row, RowVar, Ty, Typed as _, closed_record, op
 use ral_core::typecheck::builtins::{fun, pure, thunk};
 use ral_core::{Shell, Value};
 use std::borrow::Cow;
-use std::sync::Arc;
 
 const AGENTS: &str = "exarch-agents";
 
@@ -105,7 +104,7 @@ fn builtin_family<F: Family>(
 /// [`builtin_family`] for a family whose answer is the script's to decide.
 fn boundary_family<F: Family>(
     args: &[Value],
-    site: &Arc<Site>,
+    site: &Site,
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
@@ -117,7 +116,7 @@ fn boundary_family<F: Family>(
 /// tag is one enquiry.
 fn builtin_agents(
     args: &[Value],
-    site: &Arc<Site>,
+    site: &Site,
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {

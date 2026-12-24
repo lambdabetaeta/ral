@@ -128,10 +128,9 @@ pub fn bake_prelude(phrases: &[Spanned<Phrase<()>>], manifest: &Manifest) -> Top
 mod tests {
     use super::*;
     use crate::compile::{CompileError, compile_and_typecheck, no_modules};
-    use crate::ir::SiteMap;
+    use crate::ir::{Part, test_sites};
     use crate::source::{FileId, Span};
     use crate::test_helper::core_schemes;
-    use crate::ty::Site;
 
     pub(super) fn check(
         unit: Unit,
@@ -139,7 +138,11 @@ mod tests {
         src: &str,
     ) -> Result<Toplevel, Vec<TypeError>> {
         match compile_and_typecheck(src, schemes, FileId::DUMMY, None, unit, &mut no_modules) {
-            Ok(top) => Ok(top),
+            Ok(top) => {
+                // Every site is filled.
+                test_sites(Part::Unit(&top), &mut Vec::new());
+                Ok(top)
+            }
             Err(CompileError::Types(errors)) => Err(errors),
             Err(other) => panic!("{src}: {other:?}"),
         }
@@ -465,20 +468,15 @@ mod tests {
         let schemes = seeded(&["config"], &stored(|_, weak| weak));
         let src = "let a = echo 1 | from-json; return $config";
         let checked = check(Unit::Script, schemes, src).unwrap();
-        let [(name, admit)] = checked.admits.as_slice() else {
+        let [(name, _)] = checked.admits.as_slice() else {
             panic!("one readmission: {:?}", checked.admits)
         };
         assert_eq!(name.as_ref(), "config");
         let mut sites = Vec::new();
-        let mut collect = SiteMap::new(|site: &Arc<Site>| {
-            sites.push(Arc::clone(site));
-            Arc::clone(site)
-        });
-        for phrase in &checked.phrases {
-            let (Phrase::Define { comp, .. } | Phrase::Run(comp)) = &phrase.item;
-            collect.comp(comp);
-        }
-        assert!(!sites.is_empty(), "`from-json` is a boundary");
-        assert!(sites.iter().all(|site| site.same_unit(admit)));
+        test_sites(Part::Unit(&checked), &mut sites);
+        let [boundary, readmitted] = &sites[..] else {
+            panic!("`from-json` and `config`: {sites:?}")
+        };
+        assert!(boundary.same_unit(readmitted));
     }
 }

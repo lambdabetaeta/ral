@@ -17,7 +17,6 @@ use ral_core::ty::{Binders, CompTy, Grade, Kind, Ty, Typed, closed_record};
 use ral_core::typecheck::builtins::{fun, pure, thunk};
 use ral_core::{Shell, Value, View};
 use std::borrow::Cow;
-use std::sync::Arc;
 
 use crate::command_at::command_at;
 use crate::protocol::enquiry::{ClipboardReq, Enquiry};
@@ -185,7 +184,7 @@ pub fn builtin_ed_clipboard(
 /// produced by typed code and is stored as it is.
 pub fn builtin_ed_state(
     args: &[Value],
-    site: &Arc<Site>,
+    site: &Site,
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {

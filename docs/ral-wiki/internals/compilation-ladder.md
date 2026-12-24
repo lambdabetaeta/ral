@@ -1,7 +1,7 @@
 ---
 verified_at_commit: 21dcee55
 verified_at_date: 2026-12-17
-anchors: [compile_and_typecheck, CompileError, elaborate, Refusal, Loader, Unit, SessionSchemes, Phrase, Toplevel, Generator, SiteMap, compile_run, LoadError]
+anchors: [compile_and_typecheck, CompileError, elaborate, Refusal, Loader, Unit, SessionSchemes, Phrase, Toplevel, Generator, SiteCell, compile_run, LoadError]
 ---
 
 # The compilation ladder: source to checked IR
@@ -27,7 +27,7 @@ anchors: [compile_and_typecheck, CompileError, elaborate, Refusal, Loader, Unit,
 - **IR → checked IR.** Single-pass Algorithm J builds the checked IR directly ([[internals/type-inference|type-inference]]).
   - It is the only rung that inserts `Capture` and `Decode`, at a `let` or `guard` acquisition ([[design/capture|capture]]); the evaluator executes them and does not decide where they belong.
   - It generalises at each `Bind` along the groups the elaborator found.
-  - It stamps boundary calls with placeholder sites and seals them under one unit id when the unit succeeds; an erroneous unit is refused whole and its IR discarded ([[invariants/a-boundary-returns-data|a-boundary-returns-data]]).
+  - It gives each boundary call an empty `SiteCell` and fills them all under one unit id when the unit succeeds; an erroneous unit is refused whole and its IR discarded ([[invariants/a-boundary-returns-data|a-boundary-returns-data]]).
   - A pipeline stage carries nothing: every interior edge is a positional byte pipe ([[design/pipelines|pipelines]]).
 
 ## What a unit is

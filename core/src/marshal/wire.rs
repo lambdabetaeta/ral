@@ -1,37 +1,24 @@
 //! The marshalled form: flat-DAG rows in topological order, each naming only
 //! earlier rows; a wire value carries a flat tag spine and a non-recursive foot.
 
+use super::Unadmitted;
 use crate::data::json::RawDatum;
 use crate::data::{Finite, Str};
-use crate::ir::{Comp, IrData, Val};
+use crate::ir::Comp;
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{DynamicEnv, FrameKind, Terms};
-use crate::source::{SourceDb, Spanned};
-use crate::syntax::Name;
-use crate::ty::{Fixings, RawGraph, RawSite};
+use crate::source::SourceDb;
+use crate::ty::{Fixings, Scheme};
 use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RawData {}
-
-impl IrData for RawData {
-    /// Checked by `Scheme::new` once decoded.
-    type Scheme = RawGraph;
-    /// Checked by `Site::new` once decoded.
-    type Site = RawSite;
-    /// Pairs as written: any order, any repeat, until admission.
-    type Fields = Vec<(Name, Spanned<Val<Self>>)>;
-}
 
 pub(super) type RowId = u32;
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(bound = "")]
-pub(super) struct Wire<D: IrData = RawData> {
-    pub rows: Vec<Row<D>>,
+pub(super) struct Wire {
+    pub rows: Vec<Row>,
     pub env: Option<RowId>,
     pub context: RawDatum<DynamicEnv<()>>,
-    pub handlers: Vec<Frame<D>>,
+    pub handlers: Vec<Frame>,
     pub sources: SourceDb,
     pub terms: Terms,
     pub fixings: Fixings,
@@ -39,40 +26,35 @@ pub(super) struct Wire<D: IrData = RawData> {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(bound = "")]
-pub(super) enum Row<D: IrData = RawData> {
+pub(super) enum Row {
     /// An environment: each name once.
-    Env(Vec<(String, Binding<D>)>),
-    List(Vec<WireValue<D>>),
+    Env(Vec<(String, Binding)>),
+    List(Vec<WireValue>),
     /// Key-ordered map entries: ascending and distinct.
-    Map(Vec<(String, WireValue<D>)>),
+    Map(Vec<(String, WireValue)>),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(bound = "")]
-pub(super) struct Binding<D: IrData = RawData> {
-    pub value: WireValue<D>,
-    pub scheme: Option<D::Scheme>,
+pub(super) struct Binding {
+    pub value: WireValue,
+    pub scheme: Option<Unadmitted<Scheme>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(bound = "")]
-pub(super) struct Frame<D: IrData = RawData> {
-    pub entries: Vec<(String, WireValue<D>)>,
-    pub catch_all: Option<WireValue<D>>,
+pub(super) struct Frame {
+    pub entries: Vec<(String, WireValue)>,
+    pub catch_all: Option<WireValue>,
     pub kind: FrameKind,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(bound = "")]
-pub(super) struct WireValue<D: IrData = RawData> {
+pub(super) struct WireValue {
     pub tags: Vec<String>,
-    pub foot: Foot<D>,
+    pub foot: Foot,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(bound = "")]
-pub(super) enum Foot<D: IrData = RawData> {
+pub(super) enum Foot {
     Unit,
     Bool(bool),
     Int(i64),
@@ -82,7 +64,7 @@ pub(super) enum Foot<D: IrData = RawData> {
     List(RowId),
     Map(RowId),
     Thunk {
-        comp: Comp<D>,
+        comp: Unadmitted<Comp>,
         env: Option<RowId>,
     },
     /// A builtin's name, resolved against the child's Σ.

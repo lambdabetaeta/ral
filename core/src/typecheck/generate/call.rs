@@ -6,14 +6,14 @@ use crate::ir::{
 };
 use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::{Name, Redirects};
-use crate::ty::{Head, Scheme, Site};
+use crate::ty::{Head, Scheme, SiteCell};
 use crate::typecheck::builtins::{Arm, BuiltinDiagnostic, Decl, Manifest};
 use crate::typecheck::error::{ArityClash, Reason, SpreadHead, TypeErrorKind};
 use crate::typecheck::unify::{CompHead, CompId, SchemeId, TyId, WeakSource};
 use std::sync::Arc;
 
 /// A boundary call's pending site and the arguments it still awaits.
-pub(super) type Boundary = (Arc<Site>, usize);
+pub(super) type Boundary = (SiteCell, usize);
 
 type BuiltinCall = (CompId, Vec<Spanned<Val>>, Option<Boundary>);
 

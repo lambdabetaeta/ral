@@ -15,7 +15,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, Index};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The nesting ceiling on individual unifier bindings. A graph can exceed it
 /// by composing bindings.
@@ -201,7 +201,7 @@ impl Tail {
     }
 }
 
-/// A type graph before [`Graph::new`] checks it.
+/// A type graph in the making, and as it is spelled.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RawGraph<R = ValIx> {
     pub(crate) vals: Vec<Node<ValShape>>,
@@ -240,7 +240,8 @@ impl From<CompIx> for Ix {
 }
 
 /// The nodes of a checked graph: every index in bounds, every cycle through
-/// data, and every variable described once.
+/// data, and every variable described once.  A decoded one is checked by
+/// [`Graph::check`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Nodes {
     vals: Vec<Node<ValShape>>,
@@ -249,7 +250,8 @@ pub struct Nodes {
 
 /// Checked nodes entered at `R`; a [`crate::ty::Scheme`] or [`Site`] is
 /// entered at one value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(from = "RawGraph<R>", bound = "R: Deserialize<'de>")]
 pub struct Graph<R = ValIx> {
     nodes: Nodes,
     root: R,
@@ -279,22 +281,35 @@ impl Index<CompIx> for Nodes {
     }
 }
 
+/// Unchecked.
+impl<R> From<RawGraph<R>> for Graph<R> {
+    fn from(RawGraph { vals, comps, root }: RawGraph<R>) -> Self {
+        Self {
+            nodes: Nodes { vals, comps },
+            root,
+        }
+    }
+}
+
 impl<R: Roots> Graph<R> {
+    /// # Errors
+    /// As [`Self::check`].
+    pub(crate) fn new(raw: RawGraph<R>) -> Result<Self, DecodeFailure> {
+        let graph = Self::from(raw);
+        graph.check()?;
+        Ok(graph)
+    }
+
     /// # Errors
     /// The first index out of bounds, variable described twice, or cycle
     /// through no data.
-    pub(crate) fn new(raw: RawGraph<R>) -> Result<Self, DecodeFailure> {
-        check_bounds(&raw)?;
-        let graph = Self {
-            nodes: Nodes {
-                vals: raw.vals,
-                comps: raw.comps,
-            },
-            root: raw.root,
-        };
-        graph.check_vars()?;
-        graph.check_guarded()?;
-        Ok(graph)
+    pub(crate) fn check(&self) -> Result<(), DecodeFailure> {
+        if let Some(failure) = self.root.each().find_map(|ix| self.dangling(ix)) {
+            return Err(failure.field("root"));
+        }
+        self.check_bounds()?;
+        self.check_vars()?;
+        self.check_guarded()
     }
 
     pub(crate) const fn root(&self) -> R {
@@ -436,6 +451,29 @@ impl Nodes {
         true
     }
 
+    fn dangling(&self, ix: Ix) -> Option<DecodeFailure> {
+        let (sort, id) = sorted(ix);
+        let nodes = match sort {
+            NodeSort::Value => self.vals.len(),
+            NodeSort::Computation => self.comps.len(),
+        };
+        (id >= nodes).then(|| {
+            DecodeFailure::new(DecodeCause::DanglingNode {
+                sort,
+                id: id.into(),
+                nodes: nodes.into(),
+            })
+        })
+    }
+
+    fn check_bounds(&self) -> Result<(), DecodeFailure> {
+        let dangling = |ix| Some((ix, self.children(ix).find_map(|to| self.dangling(to))?));
+        match self.nodes().find_map(dangling) {
+            Some((ix, failure)) => Err(located(failure, ix)),
+            None => Ok(()),
+        }
+    }
+
     fn check_vars(&self) -> Result<(), DecodeFailure> {
         let mut described = HashMap::new();
         for ix in self.nodes() {
@@ -569,39 +607,6 @@ fn located(failure: DecodeFailure, ix: Ix) -> DecodeFailure {
         })
 }
 
-fn check_bounds<R: Roots>(raw: &RawGraph<R>) -> Result<(), DecodeFailure> {
-    let dangling = |ix: Ix| {
-        let (sort, id) = sorted(ix);
-        let nodes = match sort {
-            NodeSort::Value => raw.vals.len(),
-            NodeSort::Computation => raw.comps.len(),
-        };
-        (id >= nodes).then(|| {
-            DecodeFailure::new(DecodeCause::DanglingNode {
-                sort,
-                id: id.into(),
-                nodes: nodes.into(),
-            })
-        })
-    };
-    if let Some(failure) = raw.root.each().find_map(dangling) {
-        return Err(failure.field("root"));
-    }
-    let vals = raw
-        .vals
-        .iter()
-        .enumerate()
-        .map(|(i, node)| (Ix::Val(ValIx(i)), node.shape.edges()));
-    let comps =
-        (raw.comps.iter().enumerate()).map(|(i, node)| (Ix::Comp(CompIx(i)), node.shape.edges()));
-    for (ix, edges) in vals.chain(comps) {
-        if let Some(failure) = children(edges).find_map(dangling) {
-            return Err(located(failure, ix));
-        }
-    }
-    Ok(())
-}
-
 impl Serialize for Graph {
     /// As the [`RawGraph`] it was checked from.
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -611,15 +616,6 @@ impl Serialize for Graph {
         raw.serialize_field("comps", &self.nodes.comps)?;
         raw.serialize_field("root", &self.root)?;
         raw.end()
-    }
-}
-
-impl<'de> Deserialize<'de> for Graph {
-    /// Serde reports graph validation as text; the marshalled image validates
-    /// [`RawGraph`] through [`Graph::new`].
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::new(RawGraph::deserialize(deserializer)?)
-            .map_err(|failure| serde::de::Error::custom(failure.to_string()))
     }
 }
 
@@ -702,13 +698,6 @@ pub struct Site {
     pub(crate) unit: UnitId,
 }
 
-/// A site as the wire carries it, before [`Site::new`] checks its graph.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct RawSite {
-    pub(crate) graph: RawGraph,
-    pub(crate) unit: UnitId,
-}
-
 impl Deref for Site {
     type Target = Graph;
 
@@ -717,39 +706,52 @@ impl Deref for Site {
     }
 }
 
+/// A boundary call's site, which the checker fills once its unit is solved.
+/// Clones of a call share the cell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteCell(Arc<OnceLock<Site>>);
+
+impl SiteCell {
+    pub(crate) fn unfilled() -> Self {
+        Self(Arc::default())
+    }
+
+    /// # Panics
+    /// If the site is filled already.
+    pub(crate) fn fill(&self, site: Site) {
+        self.0.set(site).expect("a site is solved once");
+    }
+}
+
+/// # Panics
+/// If the checker left the site unfilled, which is its defect.
+impl Deref for SiteCell {
+    type Target = Site;
+
+    fn deref(&self) -> &Site {
+        self.0.get().expect("the checker fills a unit's sites")
+    }
+}
+
+impl From<Site> for SiteCell {
+    fn from(site: Site) -> Self {
+        Self(Arc::new(site.into()))
+    }
+}
+
+impl Serialize for SiteCell {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (**self).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SiteCell {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Site::deserialize(deserializer).map(Self::from)
+    }
+}
+
 impl Site {
-    /// # Errors
-    /// As [`Graph::new`], beneath `graph`.
-    pub(crate) fn new(raw: RawSite) -> Result<Self, DecodeFailure> {
-        Ok(Self {
-            graph: Graph::new(raw.graph).map_err(|failure| failure.field("graph"))?,
-            unit: raw.unit,
-        })
-    }
-
-    /// A boundary `Exec`'s pending site. Sealing must replace each one through
-    /// `ir::SiteMap`; its empty variant rejects every value at admission.
-    pub(crate) fn placeholder() -> Arc<Self> {
-        static EMPTY: LazyLock<Graph> = LazyLock::new(|| {
-            Graph::new(RawGraph {
-                vals: vec![Node {
-                    shape: ValShape::Variant(Fields {
-                        labels: Vec::new(),
-                        tail: Tail::Closed,
-                    }),
-                    witness: None,
-                }],
-                comps: Vec::new(),
-                root: ValIx(0),
-            })
-            .expect("the empty variant is a graph")
-        });
-        Arc::new(Self {
-            graph: EMPTY.clone(),
-            unit: UnitId::fresh(),
-        })
-    }
-
     /// Whether both sites belong to one unit.
     #[cfg(test)]
     pub(crate) fn same_unit(&self, other: &Self) -> bool {

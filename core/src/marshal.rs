@@ -8,6 +8,7 @@ use crate::shell::runtime::{Error, Image, Runtime};
 use crate::protocol::Marshalled;
 
 mod read;
+pub(crate) use read::Unadmitted;
 mod wire;
 mod write;
 
@@ -27,7 +28,7 @@ pub(crate) fn read(runtime: &Runtime, parent: &Marshalled) -> Result<(Image, Spa
             let document = JsonDocument::parse(&parent.0)
                 .map_err(|cause| DecodeFailure::new(DecodeCause::JsonSyntax(cause)))?;
             read::nesting(document.root())?;
-            let wire = decode_structural::<wire::Wire<wire::RawData>>(document.root())?;
+            let wire = decode_structural::<wire::Wire>(document.root())?;
             read::image(runtime, wire)
         })
     };

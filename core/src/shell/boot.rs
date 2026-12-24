@@ -9,6 +9,7 @@ use crate::error::Error;
 use crate::io::Source;
 use crate::io::terminal::TerminalState;
 use crate::ir::{CompKind, Phrase, Toplevel};
+use crate::marshal::Unadmitted;
 use crate::path::CwdPath;
 use crate::shell::evaluator::{Mode, run_phrases};
 use crate::shell::runtime::{Env, Mooring, PreludeMap, Runtime, Shell};
@@ -40,7 +41,10 @@ impl BakedPrelude {
     /// Panics if the embedded IR blob fails to deserialize.
     pub fn comp(&self) -> &Arc<Toplevel> {
         self.comp.get_or_init(|| {
-            Arc::new(postcard::from_bytes(self.ir).expect("prelude IR deserialization failed"))
+            postcard::from_bytes::<Unadmitted<Toplevel>>(self.ir)
+                .expect("prelude IR deserialization failed")
+                .admit()
+                .expect("the baked prelude is admissible")
         })
     }
 

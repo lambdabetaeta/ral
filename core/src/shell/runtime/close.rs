@@ -3,7 +3,7 @@
 use super::signature::{Signature, lookup};
 use super::{Env, Error, Value};
 use crate::fact::{EvalFailure, Reason};
-use crate::ir::{FieldMap, Val, ValListElem};
+use crate::ir::{Val, ValListElem};
 use std::sync::Arc;
 
 impl Value {
@@ -28,7 +28,7 @@ impl Value {
             }
             Val::Record(node) | Val::Map(node) => {
                 let mut entries = imbl::OrdMap::new();
-                for (key, elem) in node.shape().entries() {
+                for (key, elem) in node.shape().iter() {
                     entries.insert(key.clone(), Self::close(&elem.item, env, sig)?);
                 }
                 Ok(Self::from_map(entries))
@@ -82,7 +82,6 @@ mod tests {
     use crate::ir::{CompKind, Node};
     use crate::shell::runtime::{Binding, View, captured};
     use crate::source::Spanned;
-    use std::collections::BTreeMap;
 
     fn variable(name: &str) -> Spanned<Val> {
         Spanned::synthetic(Val::Variable(name.into()))
@@ -153,10 +152,10 @@ mod tests {
         }
         let body = CompKind::Return(variable("tiny").item);
         let body = Val::Thunk(Node::new(Arc::new(Spanned::synthetic(body))));
-        let literal = Val::Record(Node::new(BTreeMap::from([
+        let literal = Val::record([
             ("f".into(), Spanned::synthetic(body)),
             ("blob".into(), variable("huge")),
-        ])));
+        ]);
         let record = Value::close(&literal, &env, &Signature::default()).unwrap();
         let env = captured(record.as_map("test").unwrap().get("f"));
         assert_eq!(env.get("tiny"), Some(&Value::int(1)));

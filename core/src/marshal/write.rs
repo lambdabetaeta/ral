@@ -2,13 +2,13 @@
 
 use super::wire::{self, Foot, Frame, Row, RowId, Wire, WireValue};
 use crate::data::json::RawDatum;
-use crate::ir::RuntimeData;
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{Env, Image, ListRef, MapRef, Value, View};
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
-pub(super) fn wire(image: Image, grant: &SpawnGrant) -> Wire<RuntimeData> {
+pub(super) fn wire(image: Image, grant: &SpawnGrant) -> Wire {
     let Image {
         env,
         dynamic_env,
@@ -106,7 +106,7 @@ enum Visit<'a> {
 #[derive(Default)]
 struct Writer {
     ids: HashMap<NodeKey, RowId>,
-    rows: Vec<Row<RuntimeData>>,
+    rows: Vec<Row>,
 }
 
 impl Writer {
@@ -157,7 +157,7 @@ impl Writer {
         env.addr().map(|addr| self.ids[&NodeKey::Env(addr)])
     }
 
-    fn row(&self, node: Node<'_>) -> Row<RuntimeData> {
+    fn row(&self, node: Node<'_>) -> Row {
         match node {
             Node::Env(env) => Row::Env(
                 env.iter()
@@ -166,7 +166,7 @@ impl Writer {
                             name.to_string(),
                             wire::Binding {
                                 value: self.value(&binding.value),
-                                scheme: binding.scheme.clone(),
+                                scheme: binding.scheme.clone().map(Into::into),
                             },
                         )
                     })
@@ -181,7 +181,7 @@ impl Writer {
         }
     }
 
-    fn value(&self, value: &Value) -> WireValue<RuntimeData> {
+    fn value(&self, value: &Value) -> WireValue {
         let (labels, foot) = value.peel_variants();
         let tags = labels.into_iter().map(ToString::to_string).collect();
         let foot = match foot.view() {
@@ -194,7 +194,7 @@ impl Writer {
             View::List(list) => Foot::List(self.ids[&NodeKey::List(list.alloc_addr())]),
             View::Map(map) => Foot::Map(self.ids[&NodeKey::Map(map.alloc_addr())]),
             View::Thunk { comp, env } => Foot::Thunk {
-                comp: (**comp).clone(),
+                comp: Arc::clone(comp).into(),
                 env: self.env_id(env),
             },
             View::Builtin(entry) => Foot::Builtin(entry.decl.name.to_string()),

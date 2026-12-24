@@ -14,13 +14,12 @@ use super::table::{self, Table};
 use super::unify::{CompHead, CompId, GradeHead, GradeId, RowId, SchemeId, TOP, TyId, Unifier};
 use super::{SessionSchemes, Unit};
 use crate::ir::{
-    CommandName, CommandWord, Comp, CompKind, DefineSchemes, Exec, FieldMap, Fields, FieldsNode,
-    GroupNode, Phrase, Prim, SiteMap, Toplevel, Val, ValListElem, argv_arity, is_synthetic,
-    public_exports, synthetic,
+    CommandName, CommandWord, Comp, CompKind, DefineSchemes, Exec, Fields, FieldsNode, GroupNode,
+    Phrase, Prim, Toplevel, Val, ValListElem, argv_arity, is_synthetic, public_exports, synthetic,
 };
 use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::{Name, Pattern, Redirects};
-use crate::ty::{Head, Label, RefusedArg, Scheme, Site, UnitId};
+use crate::ty::{Head, Label, RefusedArg, Scheme, SiteCell, UnitId};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -75,8 +74,8 @@ pub(super) fn written(value: &Val) -> Option<&str> {
 }
 
 /// Written fields ordered by their value spans; `Fields` itself is alphabetical.
-pub(super) fn in_span_order(fields: &Fields) -> Vec<(&Name, &Spanned<Val>)> {
-    let mut written: Vec<_> = fields.entries().collect();
+pub(super) fn in_span_order(fields: &Fields) -> Vec<&(Name, Spanned<Val>)> {
+    let mut written: Vec<_> = fields.iter().collect();
     written.sort_by_key(|(_, value)| value.span.map(|span| span.start));
     written
 }
@@ -131,7 +130,7 @@ pub(super) fn exec_node(
     head: &CommandWord,
     argv: Box<[ValListElem]>,
     redirects: Redirects<Val>,
-    site: Option<Arc<Site>>,
+    site: Option<SiteCell>,
 ) -> CompKind {
     CompKind::Exec(Exec {
         head: head.clone(),
@@ -201,8 +200,8 @@ pub(super) struct Generator {
     /// Where `bind_rhs` decided an undescribed computation returns a value,
     /// with the head it ran.
     commitments: HashMap<Span, Option<String>>,
-    /// Each boundary placeholder by address, held so the address stays its own.
-    pending_sites: HashMap<*const Site, (Arc<Site>, TyId)>,
+    /// Each boundary's site, to be filled with its type once that is solved.
+    pending_sites: Vec<(SiteCell, TyId)>,
     rec_groups: HashMap<*const GroupNode, RecGroup>,
     /// Builtin names are unique in a manifest, so a name keys its import.
     builtin_schemes: HashMap<Cow<'static, str>, SchemeId>,
@@ -238,7 +237,7 @@ impl Generator {
             gates: Vec::new(),
             unit_reads: Vec::new(),
             commitments: HashMap::new(),
-            pending_sites: HashMap::new(),
+            pending_sites: Vec::new(),
             rec_groups: HashMap::new(),
             builtin_schemes: HashMap::new(),
             residual_uses: Vec::new(),
@@ -272,11 +271,10 @@ impl Generator {
             .or_insert_with(|| self.u.import_scheme(entry.scheme()))
     }
 
-    pub(super) fn pending_site(&mut self, ty: TyId) -> Arc<Site> {
-        let placeholder = Site::placeholder();
-        self.pending_sites
-            .insert(Arc::as_ptr(&placeholder), (Arc::clone(&placeholder), ty));
-        placeholder
+    pub(super) fn pending_site(&mut self, ty: TyId) -> SiteCell {
+        let site = SiteCell::unfilled();
+        self.pending_sites.push((site.clone(), ty));
+        site
     }
 
     // ── Constraints & diagnostics ───────────────────────────────────────
@@ -448,17 +446,9 @@ impl Generator {
             return Err(errors);
         }
         let unit_id = UnitId::fresh();
-        let seal = |site: &Arc<Site>| {
-            let (_, ty) = pending_sites.get(&Arc::as_ptr(site)).expect(
-                "every checked `Exec` site is a placeholder `Generator::pending_site` minted",
-            );
-            Arc::new(u.snapshot_site(*ty, unit_id))
-        };
-        let mut sites = (!pending_sites.is_empty()).then(|| SiteMap::new(seal));
-        let mut sealed = |comp: Arc<Comp>| match &mut sites {
-            Some(sites) => Arc::new(sites.comp(&comp)),
-            None => comp,
-        };
+        for (site, ty) in pending_sites {
+            site.fill(u.snapshot_site(ty, unit_id));
+        }
         let phrases = pending
             .into_iter()
             .map(|phrase| {
@@ -469,19 +459,19 @@ impl Generator {
                         schemes,
                     } => Phrase::Define {
                         pattern,
-                        comp: sealed(comp),
+                        comp,
                         schemes: schemes
                             .into_iter()
                             .map(|(name, scheme)| (name, u.snapshot_scheme(scheme)))
                             .collect(),
                     },
-                    Phrase::Run(comp) => Phrase::Run(sealed(comp)),
+                    Phrase::Run(comp) => Phrase::Run(comp),
                 })
             })
             .collect();
         let admits = residual_uses
             .into_iter()
-            .map(|(name, ty)| (name, Arc::new(u.snapshot_site(ty, unit_id))))
+            .map(|(name, ty)| (name, u.snapshot_site(ty, unit_id).into()))
             .collect();
         Ok(Toplevel { phrases, admits })
     }
@@ -698,7 +688,7 @@ impl Generator {
     ) -> Vec<Spanned<Phrase<LiveSchemes>>> {
         let Some((last, prefix)) = phrases.split_last() else {
             if let Some(table) = options {
-                self.check_options(&FieldsNode::new(Fields::new()), table, None);
+                self.check_options(&FieldsNode::new(Fields::default()), table, None);
             }
             return Vec::new();
         };

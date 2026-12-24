@@ -3,7 +3,6 @@
 use crate::fact::{AmbientSetting, Reason, StateFailure};
 use crate::shell::runtime::{Error, Mooring, Settled, Shell, Value};
 use crate::ty::Site;
-use std::sync::Arc;
 
 pub(super) fn cwd(shell: &Shell) -> Settled<Value> {
     let cwd = crate::path::to_text(shell.cwd()).map_err(|e| {
@@ -34,7 +33,7 @@ pub(super) fn env(shell: &Shell) -> Value {
 
 pub(super) fn builtin_env(
     _args: &[Value],
-    site: &Arc<Site>,
+    site: &Site,
     _mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {

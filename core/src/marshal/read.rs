@@ -1,6 +1,6 @@
 //! Reconstruct rows in wire order; only completed rows can be referenced.
 
-use super::wire::{self, Foot, RawData, Row, RowId, Wire, WireValue};
+use super::wire::{self, Foot, Row, RowId, Wire, WireValue};
 use crate::data::Bytes;
 use crate::data::json::JsonRef;
 use crate::fact::{DecodeCause, DecodeFailure, Expected, RowDefect, RowKind, ValueShape};
@@ -8,11 +8,10 @@ use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{
     Binding, Env, HandlerEntry, HandlerFrame, Image, Runtime, Signature, Value, View,
 };
-use crate::ty::Scheme;
 use std::collections::HashSet;
-use std::sync::Arc;
 
 mod ir;
+pub(crate) use ir::Unadmitted;
 
 /// Levels of JSON nesting an image may hold, scalars counted.
 // 100 linked files (`MAX_SOURCE_DEPTH`) through `Use`, each at most 64 source levels
@@ -44,10 +43,7 @@ pub(super) fn nesting(root: JsonRef<'_, '_>) -> Result<(), DecodeFailure> {
     Ok(())
 }
 
-pub(super) fn image(
-    runtime: &Runtime,
-    wire: Wire<RawData>,
-) -> Result<(Image, SpawnGrant), DecodeFailure> {
+pub(super) fn image(runtime: &Runtime, wire: Wire) -> Result<(Image, SpawnGrant), DecodeFailure> {
     let mut reader = Reader {
         sig: &runtime.sig,
         total: wire.rows.len(),
@@ -108,7 +104,7 @@ pub(super) fn image(
 ///
 /// # Errors
 /// [`DecodeCause::MissingField`] at the first unschemed binding of `root`.
-fn schemed(rows: &[Row<RawData>], root: RowId) -> Result<(), DecodeFailure> {
+fn schemed(rows: &[Row], root: RowId) -> Result<(), DecodeFailure> {
     let row = usize::try_from(root).unwrap_or(usize::MAX);
     let Some(Row::Env(entries)) = rows.get(row) else {
         return Ok(());
@@ -217,7 +213,7 @@ impl Reader<'_> {
             .ok_or_else(|| DecodeFailure::new(DecodeCause::UnknownBuiltin(name.into())))
     }
 
-    fn row(&self, row: &Row<RawData>) -> Result<DecodedRow, DecodeFailure> {
+    fn row(&self, row: &Row) -> Result<DecodedRow, DecodeFailure> {
         match row {
             Row::Env(entries) => {
                 let bindings = entries
@@ -254,7 +250,8 @@ impl Reader<'_> {
                 .map(|items| DecodedRow::List(Value::list(items)))
                 .map_err(|error| error.payload("List")),
             Row::Map(entries) => {
-                ir::check_sorted_keys(entries).map_err(|error| error.payload("Map"))?;
+                ir::check_sorted_keys(entries.iter().map(|(key, _)| key))
+                    .map_err(|error| error.payload("Map"))?;
                 let pairs = entries
                     .iter()
                     .enumerate()
@@ -270,11 +267,11 @@ impl Reader<'_> {
         }
     }
 
-    fn binding(&self, binding: &wire::Binding<RawData>) -> Result<Binding, DecodeFailure> {
+    fn binding(&self, binding: &wire::Binding) -> Result<Binding, DecodeFailure> {
         let scheme = binding
             .scheme
             .as_ref()
-            .map(|scheme| Scheme::new(scheme.clone()).map(Arc::new))
+            .map(Unadmitted::admit)
             .transpose()
             .map_err(|error| error.field("scheme"))?;
         Ok(Binding {
@@ -285,7 +282,7 @@ impl Reader<'_> {
         })
     }
 
-    fn value(&self, value: &WireValue<RawData>) -> Result<Value, DecodeFailure> {
+    fn value(&self, value: &WireValue) -> Result<Value, DecodeFailure> {
         let foot = self
             .foot(&value.foot)
             .map_err(|error| error.field("foot"))?;
@@ -294,7 +291,7 @@ impl Reader<'_> {
         }))
     }
 
-    fn foot(&self, foot: &Foot<RawData>) -> Result<Value, DecodeFailure> {
+    fn foot(&self, foot: &Foot) -> Result<Value, DecodeFailure> {
         match foot {
             Foot::Unit => Ok(Value::UNIT),
             Foot::Bool(b) => Ok(Value::bool(*b)),
@@ -316,9 +313,9 @@ impl Reader<'_> {
                 let env = self
                     .environment(*env)
                     .map_err(|error| error.field("env").payload("Thunk"))?;
-                let comp =
-                    ir::admit_comp(comp).map_err(|error| error.field("comp").payload("Thunk"))?;
-                Ok(Value::thunk(Arc::new(comp), &env))
+                comp.admit()
+                    .map(|comp| Value::thunk(comp, &env))
+                    .map_err(|error| error.field("comp").payload("Thunk"))
             }
             Foot::Builtin(name) => self
                 .builtin(name)
@@ -329,7 +326,7 @@ impl Reader<'_> {
     }
 
     /// A handler thunk, which `HandlerEntry::ral_per_name` trusts to be a block.
-    fn arm(&self, value: &WireValue<RawData>) -> Result<Value, DecodeFailure> {
+    fn arm(&self, value: &WireValue) -> Result<Value, DecodeFailure> {
         let value = self.value(value)?;
         // `within` installs any thunk its checker admitted, builtins included.
         match value.shape() {
@@ -341,7 +338,7 @@ impl Reader<'_> {
         }
     }
 
-    fn frame(&self, frame: &wire::Frame<RawData>) -> Result<HandlerFrame, DecodeFailure> {
+    fn frame(&self, frame: &wire::Frame) -> Result<HandlerFrame, DecodeFailure> {
         let mut names = HashSet::with_capacity(frame.entries.len());
         let mut entries = Vec::with_capacity(frame.entries.len());
         for (index, (name, value)) in frame.entries.iter().enumerate() {

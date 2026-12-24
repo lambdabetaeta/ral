@@ -158,14 +158,14 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/absence-is-a-variant|absence-is-a-variant]] — ral has no option type and no null: a value that may be absent is an open variant, `some v` or `none`.
 - [[invariants/atoms-never-touch|atoms-never-touch]] — Two atoms with no whitespace between them are a parse error unless the grammar attaches them: an index, spread, `^`, `!` or redirect target.
 - [[invariants/exec-argv-is-words|exec-argv-is-words]] — Only words cross into `execve(2)`: the shapes that are not words are declared once, and both the checker and the spawn read that declaration.
-- [[invariants/marshalled-ir-is-admitted-before-it-runs|marshalled-ir-is-admitted-before-it-runs]] — A child receives its parent's IR only through admission that rebuilds every node through its constructor; the evaluator never sees raw IR.
+- [[invariants/marshalled-ir-is-admitted-before-it-runs|marshalled-ir-is-admitted-before-it-runs]] — Decoded IR is `Unadmitted`, and leaves it only by a check of every part; the evaluator never sees a term that was not checked.
 - [[invariants/numerals-denote-numbers|numerals-denote-numbers]] — A bare word the numeral grammar accepts denotes that number in every position, and every number has exactly one printed spelling inside that grammar.
 - [[invariants/only-a-binding-captures|only-a-binding-captures]] — A command's output becomes a value only at a binding, a `let` or a `guard`'s acquisition; arguments, joins and handler arms unify and never coerce.
 - [[invariants/only-a-boundary-decides-a-type|only-a-boundary-decides-a-type]] — A builtin whose scheme quantifies a variable only its result mentions is a registered boundary or diverges.
 - [[invariants/output-grade-pairs-only-with-unit|output-grade-pairs-only-with-unit]] — Inference never produces an output-graded returner or handle of a non-unit type: written output pairs only with `Unit`.
 - [[invariants/paths-are-shown-with-slash|paths-are-shown-with-slash]] — Every path value and ordinary path display is `/`-separated on every host: `C:/blah/bleh`, `//server/share/x`, `src/x/f`.
 - [[invariants/redirects-are-the-three-standard-streams|redirects-are-the-three-standard-streams]] — A redirect names one of the three standard streams, and its type admits nothing else at any tier.
-- [[invariants/schemes-leave-closed|schemes-leave-closed]] — A scheme leaves its minting unifier only as a graph accepted by `Graph::new`, so an open scheme is unrepresentable.
+- [[invariants/schemes-leave-closed|schemes-leave-closed]] — A scheme leaves its minting unifier only as a graph accepted by `Graph::new`, and one that is decoded is `Unadmitted` until the same check accepts it.
 - [[invariants/value-depth-costs-no-stack|value-depth-costs-no-stack]] — Marshalling, cloning or dropping a runtime value, and every walk over first-order data, uses host stack constant in its depth; no walk recurses through a closure's captured environment.
 
 ### Failure, endings and scoped cleanup
@@ -444,7 +444,7 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 - [[map/core|core]] — `core/` is the `ral-core` crate, the language engine that `ral` and exarch embed; this hub names its crate-root seams and links one page per subsystem.
 - [[map/core/syntax|core/syntax]] — `core/src/syntax/` turns bytes into the flat surface AST and is the only layer that sees raw text.
 - [[map/core/elaboration|core/elaboration]] — The elaborator lowers the flat surface AST to CBPV IR and is the only phase that knows surface sugar.
-- [[map/core/ir|core/ir]] — `core/src/ir.rs` is the one pure syntactic `Val`/`Comp` call-by-push-value grammar, parameterised only by representation (`D: IrData = RuntimeData`).
+- [[map/core/ir|core/ir]] — `core/src/ir.rs` is the one pure syntactic `Val`/`Comp` call-by-push-value grammar.
 - [[map/core/ty|core/ty]] — `ty.rs` and `ty/` are the type language as data, below the IR and the checker: finite declaration types and the one checked `Graph`.
 - [[map/core/typecheck|core/typecheck]] — `core/src/typecheck/` runs single-pass Algorithm J over a ranked graph unifier (`Unifier`) and emits checked IR directly.
 - [[map/core/evaluator|core/evaluator]] — `shell/evaluator/` is a CEK machine over checked CBPV IR: a configuration ⟨M, ρ | K⟩ of computation closure and stack of frames, the live `Shell` as store.

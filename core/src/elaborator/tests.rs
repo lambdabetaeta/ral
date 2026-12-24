@@ -1,5 +1,5 @@
 use super::*;
-use crate::ir::Prim;
+use crate::ir::{Fields, Prim};
 use crate::syntax::parser::parse;
 use std::convert::Infallible;
 use std::fmt::Write as _;
@@ -10,8 +10,8 @@ fn list<T>(items: impl IntoIterator<Item = T>, shown: impl Fn(T) -> String) -> S
     items.into_iter().map(shown).collect::<Vec<_>>().join(", ")
 }
 
-fn shown_fields<'a>(fields: impl IntoIterator<Item = (&'a Name, &'a Spanned<Val>)>) -> String {
-    list(fields, |(k, v)| format!("{k}: {}", val(&v.item)))
+fn shown_fields(fields: &Fields) -> String {
+    list(fields.iter(), |(k, v)| format!("{k}: {}", val(&v.item)))
 }
 
 fn val(v: &Val) -> String {
@@ -108,7 +108,11 @@ fn comp(c: &Comp) -> String {
             for arg in &exec.argv {
                 write!(words, " {}", slot(arg)).unwrap();
             }
-            let redirects = exec.redirects.operands().count();
+            let mut redirects = 0;
+            let Ok(_) = exec.redirects.try_map(|_| {
+                redirects += 1;
+                Ok::<_, Infallible>(())
+            });
             if redirects > 0 {
                 write!(words, " with {redirects} redirects").unwrap();
             }

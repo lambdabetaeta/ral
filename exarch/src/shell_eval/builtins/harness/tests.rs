@@ -334,7 +334,7 @@ mod typed_boundaries {
 
     #[test]
     fn first_order_keeps_the_opaque_leaf_and_root_or_nested_position() {
-        let native = Value::builtin(Arc::new(HARNESS_BUILTINS[0].clone()));
+        let native = Value::builtin(std::sync::Arc::new(HARNESS_BUILTINS[0].clone()));
         let mut shell = shell();
         let partial = ral_core::shell::load::evaluate_closed(
             &Mooring::adrift(),

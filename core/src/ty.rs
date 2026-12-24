@@ -17,10 +17,10 @@ pub(crate) use kind::Head;
 pub use kind::Kind;
 pub use scheme::{Binders, Scheme};
 pub use site::{
-    CompIx, CompShape, Fields, Fixings, GradeShape, Graph, Ix, Node, Nodes, Roots, Site, Tail,
-    ValIx, ValShape,
+    CompIx, CompShape, Fields, Fixings, GradeShape, Graph, Ix, Node, Nodes, Roots, Site, SiteCell,
+    Tail, ValIx, ValShape,
 };
-pub(crate) use site::{Fixed, MAX_UNIFY_DEPTH, RawGraph, RawSite, Side, UnitId, on_graph_stack};
+pub(crate) use site::{Fixed, MAX_UNIFY_DEPTH, RawGraph, Side, UnitId, on_graph_stack};
 pub use typed::{
     Typed, closed_record, closed_variant, open_record, open_variant, optional_ty, record_row,
     variant_row,

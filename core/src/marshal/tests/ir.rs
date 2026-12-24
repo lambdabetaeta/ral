@@ -11,8 +11,8 @@ use crate::shell::runtime::{Binding, Env, Value, View};
 use crate::source::{FileId, SourceFile, SourceOrigin, Span, Spanned};
 use crate::syntax::{NESTING_DEPTH_LIMIT, Pattern, Redirects};
 use crate::ty::{
-    CompIx, CompShape, Fields, GradeShape, Node, RawGraph, Scheme, Site, Tail, UnitId, ValIx,
-    ValShape,
+    CompIx, CompShape, Fields, GradeShape, Node, RawGraph, Scheme, Site, SiteCell, Tail, UnitId,
+    ValIx, ValShape,
 };
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
@@ -160,7 +160,7 @@ fn node<S>(shape: S) -> Node<S> {
 /// A module that links another, whose definition's scheme, call's site and
 /// admitted site are all `scheme`.
 fn linked(scheme: &Arc<Scheme>) -> Arc<Comp> {
-    let site = Arc::new(Site {
+    let site = SiteCell::from(Site {
         graph: (**scheme).clone(),
         unit: UnitId::fresh(),
     });
@@ -174,7 +174,7 @@ fn linked(scheme: &Arc<Scheme>) -> Arc<Comp> {
         head: CommandWord::External(CommandName::Path("/bin/echo".into())),
         argv: Box::default(),
         redirects: Redirects::default(),
-        site: Some(Arc::clone(&site)),
+        site: Some(site.clone()),
     });
     let module = |phrases, admits, origin| {
         let top = Toplevel { phrases, admits };

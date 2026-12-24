@@ -1,6 +1,7 @@
 use super::*;
 use crate::path::{Abbrev, Base};
 use crate::syntax::{ArithOp, BinaryOp, Redirects, StderrTarget, StdinSource, WriteMode};
+use crate::ty::Site;
 
 #[test]
 fn synthetic_names_are_outside_the_identifier_alphabet() {
@@ -294,36 +295,13 @@ fn try_map_visits_operands_in_opening_order_and_stops_at_the_first_error() {
     assert_eq!(seen, [1, 2, 3, 1, 2]);
 }
 
-#[test]
-fn site_map_preserves_every_variant() {
-    let mut identity = SiteMap::new(Arc::clone);
-    for form in every_variant() {
-        assert_eq!(identity.comp(&form), *form);
+/// Every site in `part`; a cell the checker left unfilled panics.
+pub(crate) fn sites(part: Part<'_>, found: &mut Vec<Site>) {
+    if let Part::Site(site) = part {
+        found.push(Site::clone(site));
     }
-}
-
-#[test]
-fn site_map_replaces_each_site_and_shares_rec_groups() {
-    let (placeholder, sealed) = (Site::placeholder(), Site::placeholder());
-    let boundary = comp(CompKind::Exec(Exec {
-        head: CommandWord::Name(CommandName::Bare("from-json".into())),
-        argv: Box::default(),
-        redirects: Redirects::default(),
-        site: Some(Arc::clone(&placeholder)),
-    }));
-    let group = GroupNode::new([("f".into(), boundary)].into());
-    let projection = comp(CompKind::Rec { group, index: 0 });
-    let mut map = SiteMap::new(|site: &Arc<Site>| {
-        assert!(Arc::ptr_eq(site, &placeholder));
-        Arc::clone(&sealed)
+    let Ok(()) = part.each(&mut |_way, part| {
+        sites(part, found);
+        Ok::<_, Infallible>(())
     });
-    let [a, b] = [(); 2].map(|()| match map.comp(&projection).item {
-        CompKind::Rec { group, .. } => group,
-        other => panic!("expected a projection, got {other:?}"),
-    });
-    assert!(Arc::ptr_eq(&a, &b));
-    let CompKind::Exec(Exec { site, .. }) = &a.shape()[0].1.item else {
-        panic!("expected a sealed boundary")
-    };
-    assert!(Arc::ptr_eq(site.as_ref().unwrap(), &sealed));
 }

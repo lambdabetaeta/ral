@@ -124,7 +124,7 @@ impl Generator {
         match value {
             Val::Record(fields) => Val::Record(self.check_options(fields, table, instance)),
             Val::Unit => {
-                self.check_options(&FieldsNode::new(Fields::new()), table, instance);
+                self.check_options(&FieldsNode::new(Fields::default()), table, instance);
                 Val::Unit
             }
             _ => unreachable!("only a record or `()` writes a table"),
@@ -153,7 +153,7 @@ impl Generator {
         let missing: Vec<_> = table
             .keys
             .iter()
-            .filter(|key| table.total && !opts.shape().contains_key(key.label))
+            .filter(|key| table.total && opts.shape().get(key.label).is_none())
             .collect();
         if !missing.is_empty() {
             self.diagnose(TypeErrorKind::OptionsMissing {

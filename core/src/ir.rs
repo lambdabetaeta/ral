@@ -6,62 +6,17 @@
 //! blame; `None` marks a synthetic position.
 
 use crate::data::{Finite, Str};
+use crate::fact::DecodeFailure;
 use crate::path::Abbrev;
 use crate::source::{SourceOrigin, Span, Spanned};
-use crate::syntax::{BinaryOp, Name, Pattern, Redirects};
-use crate::ty::Site;
-use serde::de::DeserializeOwned;
+use crate::syntax::{BinaryOp, Name, Pattern, Redirects, StderrTarget, StdinSource};
+use crate::ty::{Scheme, SiteCell};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
-use std::fmt::Debug;
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
-
-// ── Representations ─────────────────────────────────────────────────────
-
-/// The leaves an IR tree carries.
-pub trait IrData: Debug + Clone + PartialEq {
-    type Scheme: Debug + Clone + PartialEq + Serialize + DeserializeOwned;
-    /// The type solved at a boundary call.
-    type Site: Debug + Clone + PartialEq + Serialize + DeserializeOwned;
-    /// A record or map node's fields: sorted and distinct at run time, the
-    /// pairs as written on the wire, where admission checks them.
-    type Fields: FieldMap<Data = Self>
-        + FromIterator<(Name, Spanned<Val<Self>>)>
-        + Debug
-        + Clone
-        + PartialEq;
-}
-
-/// The fields of a record or map node, as its representation reads them.
-pub trait FieldMap {
-    type Data: IrData;
-    /// In stored order: ascending by key at run time.
-    fn entries(&self) -> impl DoubleEndedIterator<Item = (&Name, &Spanned<Val<Self::Data>>)>;
-}
-
-impl<D: IrData> FieldMap for BTreeMap<Name, Spanned<Val<D>>> {
-    type Data = D;
-    fn entries(&self) -> impl DoubleEndedIterator<Item = (&Name, &Spanned<Val<D>>)> {
-        self.iter()
-    }
-}
-
-impl<D: IrData> FieldMap for Vec<(Name, Spanned<Val<D>>)> {
-    type Data = D;
-    fn entries(&self) -> impl DoubleEndedIterator<Item = (&Name, &Spanned<Val<D>>)> {
-        self.iter().map(|(name, elem)| (name, elem))
-    }
-}
-
-/// Closed definition schemes, checked sites, and sorted field maps.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RuntimeData {}
-
-impl IrData for RuntimeData {
-    type Scheme = std::sync::Arc<crate::ty::Scheme>;
-    type Site = Arc<Site>;
-    type Fields = BTreeMap<Name, Spanned<Val>>;
-}
+use strum::IntoStaticStr;
 
 // ── Values ──────────────────────────────────────────────────────────────
 
@@ -100,11 +55,39 @@ impl Occ {
     }
 }
 
-/// An overapproximation of names, including binders and untaken branches.
-/// Match each shape exhaustively. Nested [`Node`]s contribute their cached
-/// [`Occ`].
+/// A shape that names occur in: an overapproximation, with binders and
+/// untaken branches. A nested [`Node`] answers from its cached [`Occ`].
 pub(crate) trait Mentions {
     fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>);
+}
+
+impl Mentions for Comp {
+    fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
+        Part::Comp(self).mentions(out);
+    }
+}
+
+impl Mentions for Arc<Comp> {
+    fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
+        self.as_ref().mentions(out);
+    }
+}
+
+/// Every member's: the group is one unit.
+impl Mentions for Box<[(Name, Arc<Comp>)]> {
+    fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
+        for (_name, member) in self {
+            member.mentions(out);
+        }
+    }
+}
+
+impl Mentions for Fields {
+    fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
+        for (_key, value) in self.iter() {
+            Part::Val(&value.item).mentions(out);
+        }
+    }
 }
 
 /// An IR shape with lazily computed name occurrences.
@@ -159,47 +142,15 @@ impl<'de, S: Deserialize<'de>> Deserialize<'de> for Node<S> {
     }
 }
 
-pub type ThunkNode<D = RuntimeData> = Node<Arc<Comp<D>>>;
-pub type GroupNode<D = RuntimeData> = Node<Box<[(Name, Arc<Comp<D>>)]>>;
-/// A node's fields under `D`'s representation. Derives see no projection of
-/// `D` through the alias, so none adds a bound that recurses through `Val`.
-pub type FieldsOf<D> = <D as IrData>::Fields;
-/// A run-time record or map node's fields: sorted and distinct.
-pub type Fields = FieldsOf<RuntimeData>;
+pub type ThunkNode = Node<Arc<Comp>>;
+pub type GroupNode = Node<Box<[(Name, Arc<Comp>)]>>;
+/// A record or map node's fields: ascending by key and distinct, which
+/// admission checks of a decoded one.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Fields(Vec<(Name, Spanned<Val>)>);
 pub type FieldsNode = Node<Fields>;
 /// A record update's entries, in written order; the checker refuses equal keys.
-pub type UpdateFields<D = RuntimeData> = Box<[(Name, Spanned<Val<D>>)]>;
-
-impl<D: IrData> Mentions for Arc<Comp<D>> {
-    fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
-        self.as_ref().mentions(out);
-    }
-}
-
-impl<D: IrData> Mentions for Box<[(Name, Arc<Comp<D>>)]> {
-    // Every member's: the group is one unit.
-    fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
-        for (_name, member) in self {
-            member.mentions(out);
-        }
-    }
-}
-
-impl<D: IrData> Mentions for [Spanned<Val<D>>] {
-    fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
-        for elem in self {
-            elem.item.mentions(out);
-        }
-    }
-}
-
-impl<F: FieldMap> Mentions for F {
-    fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
-        for (_key, value) in self.entries() {
-            value.item.mentions(out);
-        }
-    }
-}
+pub type UpdateFields = Box<[(Name, Spanned<Val>)]>;
 
 /// The head word of a command, in the shape the source wrote it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,9 +188,8 @@ impl CommandName {
 }
 
 /// The CBPV value category: inert terms, including the typed literals of `$[…]`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "")]
-pub enum Val<D: IrData = RuntimeData> {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, IntoStaticStr)]
+pub enum Val {
     Unit,
     String(Str),
     Int(i64),
@@ -248,13 +198,13 @@ pub enum Val<D: IrData = RuntimeData> {
     Variable(Name),
     /// A suspended computation, eliminated by [`CompKind::Force`]: `⟨M,
     /// ρ|occ(M)⟩`.
-    Thunk(Arc<ThunkNode<D>>),
+    Thunk(Arc<ThunkNode>),
     /// A plain list literal: no spread, so every element is here already.
     List(Box<[Spanned<Self>]>),
     /// `[key: val, …]`: static labels, no spread.
-    Record(#[serde(with = "pairs")] Arc<Node<FieldsOf<D>>>),
+    Record(Arc<FieldsNode>),
     /// `[:, key: val, …]`: keys written out, no spread.
-    Map(#[serde(with = "pairs")] Arc<Node<FieldsOf<D>>>),
+    Map(Arc<FieldsNode>),
     /// The label has no leading backtick; a bare tag carries `Unit`.
     Variant {
         label: Name,
@@ -262,23 +212,49 @@ pub enum Val<D: IrData = RuntimeData> {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "")]
-pub enum Key<D: IrData = RuntimeData> {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, IntoStaticStr)]
+pub enum Key {
     Label(Str),
     Position(usize),
-    Data(Val<D>),
+    Data(Val),
 }
 
-impl<D: IrData> Val<D> {
+impl Val {
     /// `thunk M`, from an already-built `M`.
-    pub(crate) fn thunk(comp: Arc<Comp<D>>) -> Self {
+    pub(crate) fn thunk(comp: Arc<Comp>) -> Self {
         Self::Thunk(Node::new(comp))
     }
 
     /// A plain list literal with no spread.
     pub(crate) fn list(items: impl IntoIterator<Item = Spanned<Self>>) -> Self {
         Self::List(items.into_iter().collect())
+    }
+}
+
+impl Deref for Fields {
+    type Target = [(Name, Spanned<Val>)];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Fields {
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &Name> + Clone {
+        self.iter().map(|(key, _)| key)
+    }
+
+    pub(crate) fn get(&self, key: &str) -> Option<&Spanned<Val>> {
+        let at = self.0.binary_search_by(|(name, _)| name.as_ref().cmp(key));
+        at.ok().map(|at| &self.0[at].1)
+    }
+}
+
+/// The last of a repeated key wins.
+impl FromIterator<(Name, Spanned<Val>)> for Fields {
+    fn from_iter<I: IntoIterator<Item = (Name, Spanned<Val>)>>(entries: I) -> Self {
+        let distinct: BTreeMap<_, _> = entries.into_iter().collect();
+        Self(distinct.into_iter().collect())
     }
 }
 
@@ -290,7 +266,7 @@ impl FieldsNode {
     }
 }
 
-impl Val<RuntimeData> {
+impl Val {
     /// `[key: val, …]`; the last of a repeated key wins.
     pub(crate) fn record(entries: impl IntoIterator<Item = (Name, Spanned<Self>)>) -> Self {
         Self::Record(FieldsNode::from_entries(entries))
@@ -302,56 +278,30 @@ impl Val<RuntimeData> {
     }
 }
 
-/// A node's fields on the wire: a sequence of pairs, collected as written (a
-/// run-time map keeps the last of a repeated key; the raw form keeps them all).
-mod pairs {
-    use super::{FieldMap, Name, Node, Spanned, Val};
-    use serde::{Deserialize, Deserializer, Serializer};
-    use std::sync::Arc;
-
-    pub fn serialize<F: FieldMap, S: Serializer>(
-        node: &Arc<Node<F>>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(node.shape().entries())
-    }
-
-    pub fn deserialize<'de, F, De>(deserializer: De) -> Result<Arc<Node<F>>, De::Error>
-    where
-        F: FieldMap + FromIterator<(Name, Spanned<Val<F::Data>>)>,
-        De: Deserializer<'de>,
-    {
-        Vec::<(Name, Spanned<Val<F::Data>>)>::deserialize(deserializer)
-            .map(|pairs| Node::new(pairs.into_iter().collect()))
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "")]
-pub enum ValListElem<D: IrData = RuntimeData> {
-    Single(Spanned<Val<D>>),
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, IntoStaticStr)]
+pub enum ValListElem {
+    Single(Spanned<Val>),
     /// `...x`, spliced into the surrounding list, its `...` included in an argument span.
-    Spread(Spanned<Val<D>>),
+    Spread(Spanned<Val>),
 }
 
-impl<D: IrData> ValListElem<D> {
+impl ValListElem {
     /// The slot's value, whichever form the slot takes.
-    pub(crate) fn slot(&self) -> &Spanned<Val<D>> {
+    pub(crate) fn slot(&self) -> &Spanned<Val> {
         match self {
             Self::Single(v) | Self::Spread(v) => v,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "")]
-pub enum MapEntryV<D: IrData = RuntimeData> {
-    Entry(Spanned<Val<D>>, Spanned<Val<D>>),
-    Spread(Spanned<Val<D>>),
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, IntoStaticStr)]
+pub enum MapEntryV {
+    Entry(Spanned<Val>, Spanned<Val>),
+    Spread(Spanned<Val>),
 }
 
 /// The positional arguments, or `None` if any spread makes arity dynamic.
-pub(crate) fn argv_positional<D: IrData>(argv: &[ValListElem<D>]) -> Option<Vec<&Spanned<Val<D>>>> {
+pub(crate) fn argv_positional(argv: &[ValListElem]) -> Option<Vec<&Spanned<Val>>> {
     argv.iter()
         .map(|elem| match elem {
             ValListElem::Single(value) => Some(value),
@@ -361,7 +311,7 @@ pub(crate) fn argv_positional<D: IrData>(argv: &[ValListElem<D>]) -> Option<Vec<
 }
 
 /// The argument count, or `None` if any spread makes arity dynamic.
-pub(crate) fn argv_arity<D: IrData>(argv: &[ValListElem<D>]) -> Option<usize> {
+pub(crate) fn argv_arity(argv: &[ValListElem]) -> Option<usize> {
     argv.iter()
         .all(|elem| matches!(elem, ValListElem::Single(_)))
         .then_some(argv.len())
@@ -370,51 +320,48 @@ pub(crate) fn argv_arity<D: IrData>(argv: &[ValListElem<D>]) -> Option<usize> {
 // ── Phrases ─────────────────────────────────────────────────────────────
 
 /// A phrase of a checked unit, with its representation's stored schemes.
-pub type UnitPhrase<D = RuntimeData> = Spanned<Phrase<DefineSchemes<<D as IrData>::Scheme>, D>>;
+pub type UnitPhrase = Spanned<Phrase>;
 
 /// A whole program (or `source`d file): the phrases run in order, each
 /// extending the environment the next one sees.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "")]
-pub struct Toplevel<D: IrData = RuntimeData> {
-    pub phrases: Vec<UnitPhrase<D>>,
+pub struct Toplevel {
+    pub phrases: Vec<UnitPhrase>,
     /// Stored session data the checker solved this unit's uses of, each to be
     /// admitted against that type before the first phrase runs.
-    pub admits: Vec<(Name, D::Site)>,
+    pub admits: Vec<(Name, SiteCell)>,
 }
 
 /// A checked module and where it was read from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "")]
-pub struct Module<D: IrData = RuntimeData> {
-    pub top: Toplevel<D>,
+pub struct Module {
+    pub top: Toplevel,
     pub origin: SourceOrigin,
 }
 
 /// A `Phrase::Define`'s names, each with its checker-closed scheme.
-pub type DefineSchemes<S = std::sync::Arc<crate::ty::Scheme>> = Vec<(Name, S)>;
+pub type DefineSchemes<S = Arc<Scheme>> = Vec<(Name, S)>;
 
 /// One top-level statement, checked unless `S` says it is not: the schemes
 /// are the checker's, so elaboration holds none.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound(serialize = "S: Serialize", deserialize = "S: Deserialize<'de>"))]
-pub enum Phrase<S = DefineSchemes, D: IrData = RuntimeData> {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, IntoStaticStr)]
+pub enum Phrase<S = DefineSchemes> {
     /// `let p = M` at the top level: run M, extend the session environment.
     /// `schemes` has one entry per name `pattern` binds, closed and
     /// generalised by the checker — a destructuring `let` carries one per
     /// component.
     Define {
         pattern: Arc<Pattern>,
-        comp: Arc<Comp<D>>,
+        comp: Arc<Comp>,
         schemes: S,
     },
     /// Any other statement.
-    Run(Arc<Comp<D>>),
+    Run(Arc<Comp>),
 }
 
 /// Public bindings in the final environment, with their winning definition spans.
-pub(crate) fn public_exports<S, D: IrData>(
-    phrases: &[Spanned<Phrase<DefineSchemes<S>, D>>],
+pub(crate) fn public_exports<S>(
+    phrases: &[Spanned<Phrase<DefineSchemes<S>>>],
 ) -> BTreeMap<&Name, (&S, Option<Span>)> {
     phrases
         .iter()
@@ -432,14 +379,14 @@ pub(crate) fn public_exports<S, D: IrData>(
 }
 
 /// What elaboration yields, and the checker alone turns into a [`Toplevel`].
-pub type Unchecked<D = RuntimeData> = Vec<Spanned<Phrase<(), D>>>;
+pub type Unchecked = Vec<Spanned<Phrase<()>>>;
 
-impl<D: IrData> CompKind<D> {
+impl CompKind {
     /// `comp` to `pattern`, then `rest`.
     pub(crate) fn bind(
         pattern: Pattern,
-        comp: impl Into<Arc<Comp<D>>>,
-        rest: impl Into<Arc<Comp<D>>>,
+        comp: impl Into<Arc<Comp>>,
+        rest: impl Into<Arc<Comp>>,
     ) -> Self {
         Self::Bind {
             comp: comp.into(),
@@ -449,7 +396,7 @@ impl<D: IrData> CompKind<D> {
     }
 }
 
-impl<D: IrData> Toplevel<D> {
+impl Toplevel {
     /// True for exactly one `Run(Exec(..))` phrase, regardless of runtime dispatch.
     pub(crate) fn is_single_command(&self) -> bool {
         let [phrase] = self.phrases.as_slice() else {
@@ -463,7 +410,7 @@ impl<D: IrData> Toplevel<D> {
 
     /// The scheme each top-level name was closed at, the last `let` of a name
     /// winning as it does in the environment the phrases build.
-    pub(crate) fn exported_schemes(&self) -> DefineSchemes<D::Scheme> {
+    pub(crate) fn exported_schemes(&self) -> DefineSchemes {
         let last: std::collections::BTreeMap<_, _> = self
             .phrases
             .iter()
@@ -494,316 +441,147 @@ impl<D: IrData> Toplevel<D> {
 
 /// A computation with the source span elaboration gave it — the type the
 /// evaluator interprets.
-pub type Comp<D = RuntimeData> = Spanned<CompKind<D>>;
-
-impl<D: IrData> Mentions for Comp<D> {
-    fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
-        stacker::maybe_grow(64 * 1024, 2 * 1024 * 1024, || match &self.item {
-            CompKind::Lam { param: _, body } | CompKind::Capture(body) => body.mentions(out),
-            CompKind::Bind {
-                comp,
-                pattern: _,
-                rest,
-            }
-            | CompKind::Seq { first: comp, rest } => {
-                comp.mentions(out);
-                rest.mentions(out);
-            }
-            CompKind::App { head, args } => {
-                head.mentions(out);
-                args.mentions(out);
-            }
-            CompKind::Exec(exec) => {
-                exec.head.mentions(out);
-                exec.argv.mentions(out);
-                exec.redirects.mentions(out);
-            }
-            CompKind::Pipeline { stages } => {
-                for stage in stages {
-                    stage.mentions(out);
-                }
-            }
-            CompKind::Prim(prim) => {
-                for value in prim.operands() {
-                    value.mentions(out);
-                }
-            }
-            CompKind::Force(v) | CompKind::Return(v) => {
-                v.mentions(out);
-            }
-            CompKind::Rec { group, index: _ } => out.extend(group.occ().names()),
-            // A linked module is closed under the prelude, not the importer.
-            CompKind::Abbrev(_) | CompKind::Use(_) => {}
-            CompKind::If { cond, then, else_ } => {
-                cond.item.mentions(out);
-                then.mentions(out);
-                else_.mentions(out);
-            }
-            CompKind::Case {
-                scrutinee,
-                arms,
-                rest,
-            } => {
-                scrutinee.item.mentions(out);
-                for arm in arms {
-                    arm.body.mentions(out);
-                }
-                if let Some(rest) = rest {
-                    rest.mentions(out);
-                }
-            }
-            CompKind::Try { body, handler } => {
-                body.item.mentions(out);
-                handler.item.mentions(out);
-            }
-            CompKind::Guard {
-                acquire,
-                body,
-                release,
-            } => {
-                acquire.item.mentions(out);
-                body.item.mentions(out);
-                release.item.mentions(out);
-            }
-            CompKind::Within { opts, body } => {
-                out.extend(opts.occ().names());
-                body.item.mentions(out);
-            }
-            CompKind::Grant { caps, body } => {
-                out.extend(caps.occ().names());
-                body.item.mentions(out);
-            }
-            CompKind::Audit { body } | CompKind::Gather { body } => body.item.mentions(out),
-            CompKind::Spawn { title, body } => {
-                if let Some(t) = title {
-                    t.item.mentions(out);
-                }
-                body.item.mentions(out);
-            }
-            CompKind::Redirect { body, redirects } => {
-                body.mentions(out);
-                redirects.mentions(out);
-            }
-        });
-    }
-}
-
-impl<D: IrData> Mentions for Val<D> {
-    fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
-        stacker::maybe_grow(64 * 1024, 2 * 1024 * 1024, || match self {
-            Self::Unit | Self::String(_) | Self::Int(_) | Self::Float(_) | Self::Bool(_) => {}
-            Self::Variable(name) => out.push(name),
-            Self::Thunk(node) => out.extend(node.occ().names()),
-            Self::List(items) => items.mentions(out),
-            Self::Record(node) | Self::Map(node) => out.extend(node.occ().names()),
-            Self::Variant { payload, .. } => payload.mentions(out),
-        });
-    }
-}
-
-impl<D: IrData> Mentions for [ValListElem<D>] {
-    fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
-        for elem in self {
-            elem.slot().item.mentions(out);
-        }
-    }
-}
-
-/// Both dispatch forms contribute their head name.  A `^name` head can
-/// never reach a binding, so collecting it over-approximates — the same
-/// safe direction as an untaken branch.
-impl Mentions for CommandWord {
-    fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
-        if let CommandName::Bare(name) = self.name() {
-            out.push(name);
-        }
-    }
-}
-
-impl<D: IrData> Mentions for Redirects<Val<D>> {
-    fn mentions<'a>(&'a self, out: &mut Vec<&'a Name>) {
-        for v in self.operands() {
-            v.mentions(out);
-        }
-    }
-}
+pub type Comp = Spanned<CompKind>;
 
 /// The CBPV computation category — the evaluator steps a program by
 /// matching on this.  Variant docs use Levy's CBPV notation.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "")]
-pub enum CompKind<D: IrData = RuntimeData> {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, IntoStaticStr)]
+pub enum CompKind {
     // CBPV core.
     /// return V — produce a value.
-    Return(Val<D>),
+    Return(Val),
     /// force V — run a thunk.
-    Force(Val<D>),
+    Force(Val),
     /// λ — evaluates to a closure.
     Lam {
         param: Name,
-        body: Arc<Comp<D>>,
+        body: Arc<Comp>,
     },
     /// `M V₁ … Vₙ`, `n ≥ 1`: push the arguments, then run `head`.
     /// Trailing redirects wrap application in [`CompKind::Redirect`].
     App {
-        head: Arc<Comp<D>>,
-        args: Box<[Spanned<Val<D>>]>,
+        head: Arc<Comp>,
+        args: Box<[Spanned<Val>]>,
     },
     /// M to p. N: run `comp`, bind its result, continue with `rest`.
     Bind {
-        comp: Arc<Comp<D>>,
+        comp: Arc<Comp>,
         pattern: Arc<Pattern>,
-        rest: Arc<Comp<D>>,
+        rest: Arc<Comp>,
     },
     /// M ⨟ N: run `first`, discard its result, continue with `rest`.
     Seq {
-        first: Arc<Comp<D>>,
-        rest: Arc<Comp<D>>,
+        first: Arc<Comp>,
+        rest: Arc<Comp>,
     },
     /// The `index`-th member of a recursive group: `x⃗ : U C⃗ ⊢ Mᵢ : Cᵢ`, and the
     /// node has type `C_index`. A group of one is Levy's `rec x. M`.
     Rec {
-        group: Arc<GroupNode<D>>,
+        group: Arc<GroupNode>,
         index: usize,
     },
     /// `if V then M₁ else M₂` with `V : Bool` and `M₁, M₂ : C`.
     If {
-        cond: Spanned<Val<D>>,
-        then: Arc<Comp<D>>,
-        else_: Arc<Comp<D>>,
+        cond: Spanned<Val>,
+        then: Arc<Comp>,
+        else_: Arc<Comp>,
     },
     /// Levy's sum eliminator: one arm per tag, each a computation `Aᵢ → C`
     /// of the payload, and `rest`, a computation of the variant itself for the
     /// tags no arm names.  The alternatives are a finite list fixed at parse
     /// time, so exhaustiveness is always decided statically.
     Case {
-        scrutinee: Spanned<Val<D>>,
-        arms: Vec<CaseArm<D>>,
-        rest: Option<Arc<Comp<D>>>,
+        scrutinee: Spanned<Val>,
+        arms: Vec<CaseArm>,
+        rest: Option<Arc<Comp>>,
     },
     /// `try BODY HANDLER` — catch an error out of `body` and pass it to
     /// `handler`, a thunk of one argument.
     Try {
-        body: Spanned<Val<D>>,
-        handler: Spanned<Val<D>>,
+        body: Spanned<Val>,
+        handler: Spanned<Val>,
     },
     /// Shield `acquire`, then install the release before calling `body resource`.
     /// Shield `release resource exit_case`; preserve the body's outcome unless release halts.
     Guard {
-        acquire: Spanned<Val<D>>,
-        body: Spanned<Val<D>>,
-        release: Spanned<Val<D>>,
+        acquire: Spanned<Val>,
+        body: Spanned<Val>,
+        release: Spanned<Val>,
     },
     /// Checker-inserted capture of `body`'s byte channel as lossless `Bytes`.
-    Capture(Arc<Comp<D>>),
-    Prim(Prim<D>),
+    Capture(Arc<Comp>),
+    Prim(Prim),
     // Shell layer.
     /// Shell command invocation. Install its redirects after head admission,
     /// inside any enclosing capture.
-    Exec(Exec<D>),
+    Exec(Exec),
     /// Two or more concurrent stages: stdout of stage N feeds stdin of stage N+1.
     Pipeline {
-        stages: Vec<Arc<Comp<D>>>,
+        stages: Vec<Arc<Comp>>,
     },
     /// Redirect frame around a computation such as `App` or a nested scope.
     Redirect {
-        body: Arc<Comp<D>>,
-        redirects: Redirects<Val<D>>,
+        body: Arc<Comp>,
+        redirects: Redirects<Val>,
     },
     /// `within OPTS BODY` — install option overrides for the duration of `body`.
     /// `opts` is a spread-free record node, as `grant`'s capabilities are.
     Within {
-        #[serde(with = "pairs")]
-        opts: Arc<Node<FieldsOf<D>>>,
-        body: Spanned<Val<D>>,
+        opts: Arc<FieldsNode>,
+        body: Spanned<Val>,
     },
     /// `grant CAPS BODY` — attenuate the active capability set across `body`.
     Grant {
-        #[serde(with = "pairs")]
-        caps: Arc<Node<FieldsOf<D>>>,
-        body: Spanned<Val<D>>,
+        caps: Arc<FieldsNode>,
+        body: Spanned<Val>,
     },
     /// `spawn [TITLE] BODY` — run `body` on a worker of its own and return its
     /// handle; the title names it to people.
     Spawn {
-        title: Option<Spanned<Val<D>>>,
-        body: Spanned<Val<D>>,
+        title: Option<Spanned<Val>>,
+        body: Spanned<Val>,
     },
     /// `gather BODY` — run `body`, owning the workers spawned inside it:
     /// they are joined at its return and ended at its halt.
     Gather {
-        body: Spanned<Val<D>>,
+        body: Spanned<Val>,
     },
     /// `audit BODY` — record an audit subtree over `body` and reify it as a
     /// `[outcome: `ok v | `err e, trail]` record.
     Audit {
-        body: Spanned<Val<D>>,
+        body: Spanned<Val>,
     },
     /// A `~` or `xdg:NAME` word in value position: its directory with the
     /// suffix appended. Never a value, since reading the store is an effect.
     Abbrev(Abbrev),
     /// A module linked at check time, run under the prelude alone.
-    Use(Arc<Module<D>>),
+    Use(Arc<Module>),
 }
 
 /// A fixed operation on values: no name is looked up and nothing runs inside it;
 /// it may fail.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "")]
-pub enum Prim<D: IrData = RuntimeData> {
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, IntoStaticStr)]
+pub enum Prim {
     /// Arithmetic, comparison, or equality.
-    Binary(BinaryOp, Val<D>, Val<D>),
+    Binary(BinaryOp, Val, Val),
     /// Numeric negation, without choosing a zero's type.
-    Negate(Val<D>),
-    Not(Val<D>),
+    Negate(Val),
+    Not(Val),
     /// Scalar rendering for interpolation.
-    Render(Val<D>),
-    Concat(Box<[Val<D>]>),
+    Render(Val),
+    Concat(Box<[Val]>),
     /// Drop one trailing line terminator, then decode strict UTF-8.
-    Decode(Val<D>),
+    Decode(Val),
     Index {
-        target: Val<D>,
-        key: Spanned<Key<D>>,
+        target: Val,
+        key: Spanned<Key>,
     },
     Update {
-        base: Spanned<Val<D>>,
-        fields: UpdateFields<D>,
+        base: Spanned<Val>,
+        fields: UpdateFields,
     },
-    List(Box<[ValListElem<D>]>),
-    Map(Box<[MapEntryV<D>]>),
-}
-
-impl<D: IrData> Prim<D> {
-    pub fn operands(&self) -> impl Iterator<Item = &Val<D>> {
-        let mut operands = Vec::new();
-        match self {
-            Self::Binary(_, lhs, rhs) => operands.extend([lhs, rhs]),
-            Self::Negate(value) | Self::Not(value) | Self::Render(value) | Self::Decode(value) => {
-                operands.push(value);
-            }
-            Self::Concat(parts) => operands.extend(parts.iter()),
-            Self::Index { target, key } => {
-                operands.push(target);
-                if let Key::Data(value) = &key.item {
-                    operands.push(value);
-                }
-            }
-            Self::Update { base, fields } => {
-                operands.push(&base.item);
-                operands.extend(fields.iter().map(|(_, value)| &value.item));
-            }
-            Self::List(elems) => operands.extend(elems.iter().map(|elem| &elem.slot().item)),
-            Self::Map(entries) => {
-                for entry in entries {
-                    match entry {
-                        MapEntryV::Entry(key, value) => operands.extend([&key.item, &value.item]),
-                        MapEntryV::Spread(value) => operands.push(&value.item),
-                    }
-                }
-            }
-        }
-        operands.into_iter()
-    }
+    List(Box<[ValListElem]>),
+    Map(Box<[MapEntryV]>),
 }
 
 /// One arm of a [`CompKind::Case`]: a tag and a computation `Aᵢ → C` of its
@@ -811,26 +589,24 @@ impl<D: IrData> Prim<D> {
 ///
 /// The bare label compares directly with [`Val::Variant`]'s label.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "")]
-pub struct CaseArm<D: IrData = RuntimeData> {
+pub struct CaseArm {
     pub tag: Spanned<Name>,
-    pub(crate) body: Arc<Comp<D>>,
+    pub(crate) body: Arc<Comp>,
 }
 
 /// Body of a [`CompKind::Exec`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(bound = "")]
-pub struct Exec<D: IrData = RuntimeData> {
+pub struct Exec {
     pub(crate) head: CommandWord,
     /// Each element crosses rendered, whichever boundary it reaches — a
     /// handler arm, an argv builtin, or the syscall itself.
-    pub(crate) argv: Box<[ValListElem<D>]>,
-    pub(crate) redirects: Redirects<Val<D>>,
+    pub(crate) argv: Box<[ValListElem]>,
+    pub(crate) redirects: Redirects<Val>,
     /// The type the checker solved at a boundary call, which the boundary admits
     /// the value it lets in against.  Unchecked, `None` everywhere; checked,
     /// `None` means no boundary head, since that is decided by name resolution
     /// at run time.
-    pub(crate) site: Option<D::Site>,
+    pub(crate) site: Option<SiteCell>,
 }
 
 /// Dispatch mode of an [`Exec`] head.
@@ -852,227 +628,373 @@ impl CommandWord {
     }
 }
 
-// ── Site map ────────────────────────────────────────────────────────────
+// ── Parts ───────────────────────────────────────────────────────────────
 
-/// Rebuilds trees with each [`Exec`] site replaced by its image under `seal`.
-/// A recursive group is rebuilt once, so all its projections share one image.
-pub(crate) struct SiteMap<F, D: IrData = RuntimeData> {
-    seal: F,
-    groups: Images<D>,
+/// What a term is made of. [`Self::each`] alone says so, for names and for
+/// admission; it names every field of every variant, so that a new one does
+/// not compile until it is placed.
+#[derive(Clone, Copy)]
+pub(crate) enum Part<'a> {
+    Comp(&'a Comp),
+    Val(&'a Val),
+    Thunk(&'a ThunkNode),
+    Group(&'a GroupNode),
+    /// Which member of its group a [`CompKind::Rec`] is.
+    Member(usize, &'a GroupNode),
+    Fields(&'a FieldsNode),
+    Update(&'a UpdateFields),
+    Head(&'a CommandWord),
+    Site(&'a SiteCell),
+    Unit(&'a Toplevel),
+    Definition(&'a Pattern, &'a DefineSchemes),
+    Scheme(&'a Scheme),
 }
 
-/// Each group by address, beside its image; held so the address stays its own.
-type Images<D> = HashMap<*const GroupNode<D>, (Arc<GroupNode<D>>, Arc<GroupNode<D>>)>;
+/// The way from a term to a part of it, as its encoding spells the steps.
+#[derive(Clone, Copy)]
+pub(crate) enum Way<'w> {
+    Here,
+    Field(&'w Self, &'static str),
+    Index(&'w Self, usize),
+    Payload(&'w Self, &'static str),
+}
 
-impl<F: FnMut(&D::Site) -> D::Site, D: IrData> SiteMap<F, D> {
-    pub(crate) fn new(seal: F) -> Self {
-        Self {
-            seal,
-            groups: HashMap::new(),
+impl Way<'_> {
+    fn field(&self, name: &'static str) -> Way<'_> {
+        Way::Field(self, name)
+    }
+
+    fn index(&self, index: usize) -> Way<'_> {
+        Way::Index(self, index)
+    }
+
+    /// Into the variant that `shape` is.
+    fn within(&self, shape: impl Into<&'static str>) -> Way<'_> {
+        Way::Payload(self, shape.into())
+    }
+
+    /// `failure`, met at the end of this way.
+    pub(crate) fn locate(&self, failure: DecodeFailure) -> DecodeFailure {
+        match *self {
+            Self::Here => failure,
+            Self::Field(from, name) => from.locate(failure.field(name)),
+            Self::Index(from, index) => from.locate(failure.index(index.into())),
+            Self::Payload(from, tag) => from.locate(failure.payload(tag)),
         }
     }
+}
 
-    pub(crate) fn comp(&mut self, comp: &Comp<D>) -> Comp<D> {
-        stacker::maybe_grow(64 * 1024, 2 * 1024 * 1024, || {
-            let item = match &comp.item {
-                CompKind::Return(v) => CompKind::Return(self.val(v)),
-                CompKind::Force(v) => CompKind::Force(self.val(v)),
-                CompKind::Lam { param, body } => CompKind::Lam {
-                    param: param.clone(),
-                    body: self.arc(body),
-                },
-                CompKind::App { head, args } => CompKind::App {
-                    head: self.arc(head),
-                    args: args.iter().map(|arg| self.spanned(arg)).collect(),
-                },
-                CompKind::Bind {
-                    comp,
-                    pattern,
-                    rest,
-                } => CompKind::Bind {
-                    comp: self.arc(comp),
-                    pattern: Arc::clone(pattern),
-                    rest: self.arc(rest),
-                },
-                CompKind::Seq { first, rest } => CompKind::Seq {
-                    first: self.arc(first),
-                    rest: self.arc(rest),
-                },
-                CompKind::Rec { group, index } => CompKind::Rec {
-                    group: self.group(group),
-                    index: *index,
-                },
-                CompKind::If { cond, then, else_ } => CompKind::If {
-                    cond: self.spanned(cond),
-                    then: self.arc(then),
-                    else_: self.arc(else_),
-                },
-                CompKind::Case {
-                    scrutinee,
-                    arms,
-                    rest,
-                } => CompKind::Case {
-                    scrutinee: self.spanned(scrutinee),
-                    arms: arms
-                        .iter()
-                        .map(|arm| CaseArm {
-                            tag: arm.tag.clone(),
-                            body: self.arc(&arm.body),
-                        })
-                        .collect(),
-                    rest: rest.as_ref().map(|rest| self.arc(rest)),
-                },
-                CompKind::Try { body, handler } => CompKind::Try {
-                    body: self.spanned(body),
-                    handler: self.spanned(handler),
-                },
-                CompKind::Guard {
-                    acquire,
-                    body,
-                    release,
-                } => CompKind::Guard {
-                    acquire: self.spanned(acquire),
-                    body: self.spanned(body),
-                    release: self.spanned(release),
-                },
-                CompKind::Capture(body) => CompKind::Capture(self.arc(body)),
-                CompKind::Prim(prim) => CompKind::Prim(self.prim(prim)),
-                CompKind::Exec(exec) => CompKind::Exec(Exec {
-                    head: exec.head.clone(),
-                    argv: exec.argv.iter().map(|elem| self.elem(elem)).collect(),
-                    redirects: exec.redirects.map(|v| self.val(v)),
-                    site: exec.site.as_ref().map(&mut self.seal),
-                }),
-                CompKind::Pipeline { stages } => CompKind::Pipeline {
-                    stages: stages.iter().map(|stage| self.arc(stage)).collect(),
-                },
-                CompKind::Redirect { body, redirects } => CompKind::Redirect {
-                    body: self.arc(body),
-                    redirects: redirects.map(|v| self.val(v)),
-                },
-                CompKind::Within { opts, body } => CompKind::Within {
-                    opts: self.fields(opts),
-                    body: self.spanned(body),
-                },
-                CompKind::Grant { caps, body } => CompKind::Grant {
-                    caps: self.fields(caps),
-                    body: self.spanned(body),
-                },
-                CompKind::Spawn { title, body } => CompKind::Spawn {
-                    title: title.as_ref().map(|t| self.spanned(t)),
-                    body: self.spanned(body),
-                },
-                CompKind::Gather { body } => CompKind::Gather {
-                    body: self.spanned(body),
-                },
-                CompKind::Audit { body } => CompKind::Audit {
-                    body: self.spanned(body),
-                },
-                CompKind::Abbrev(path) => CompKind::Abbrev(path.clone()),
-                CompKind::Use(module) => CompKind::Use(Arc::clone(module)),
-            };
-            Spanned::with_span(comp.span, item)
-        })
+impl<'a> From<&'a Comp> for Part<'a> {
+    fn from(comp: &'a Comp) -> Self {
+        Self::Comp(comp)
     }
+}
 
-    fn arc(&mut self, comp: &Arc<Comp<D>>) -> Arc<Comp<D>> {
-        Arc::new(self.comp(comp))
+impl<'a> From<&'a Toplevel> for Part<'a> {
+    fn from(unit: &'a Toplevel) -> Self {
+        Self::Unit(unit)
     }
+}
 
-    fn group(&mut self, group: &Arc<GroupNode<D>>) -> Arc<GroupNode<D>> {
-        let key = Arc::as_ptr(group);
-        if let Some((_, image)) = self.groups.get(&key) {
-            return Arc::clone(image);
-        }
-        let image = Node::new(
-            group
-                .shape()
-                .iter()
-                .map(|(name, member)| (name.clone(), self.arc(member)))
-                .collect(),
-        );
-        self.groups
-            .insert(key, (Arc::clone(group), Arc::clone(&image)));
-        image
+impl<'a> From<&'a Scheme> for Part<'a> {
+    fn from(scheme: &'a Scheme) -> Self {
+        Self::Scheme(scheme)
     }
+}
 
-    fn val(&mut self, val: &Val<D>) -> Val<D> {
-        stacker::maybe_grow(64 * 1024, 2 * 1024 * 1024, || match val {
-            Val::Thunk(node) => Val::thunk(self.arc(node.shape())),
-            Val::List(items) => Val::list(items.iter().map(|v| self.spanned(v))),
-            Val::Record(node) => Val::Record(self.fields(node)),
-            Val::Map(node) => Val::Map(self.fields(node)),
-            Val::Variant { label, payload } => Val::Variant {
-                label: label.clone(),
-                payload: Box::new(self.val(payload)),
-            },
-            Val::Unit
-            | Val::String(_)
-            | Val::Int(_)
-            | Val::Float(_)
-            | Val::Bool(_)
-            | Val::Variable(_) => val.clone(),
-        })
-    }
-
-    fn spanned(&mut self, value: &Spanned<Val<D>>) -> Spanned<Val<D>> {
-        Spanned::with_span(value.span, self.val(&value.item))
-    }
-
-    fn elem(&mut self, elem: &ValListElem<D>) -> ValListElem<D> {
-        match elem {
-            ValListElem::Single(v) => ValListElem::Single(self.spanned(v)),
-            ValListElem::Spread(v) => ValListElem::Spread(self.spanned(v)),
-        }
-    }
-
-    fn fields(&mut self, node: &Node<FieldsOf<D>>) -> Arc<Node<FieldsOf<D>>> {
-        Node::new(
-            node.shape()
-                .entries()
-                .map(|(name, value)| (name.clone(), self.spanned(value)))
-                .collect(),
-        )
-    }
-
-    fn prim(&mut self, prim: &Prim<D>) -> Prim<D> {
-        match prim {
-            Prim::Binary(op, lhs, rhs) => Prim::Binary(*op, self.val(lhs), self.val(rhs)),
-            Prim::Negate(v) => Prim::Negate(self.val(v)),
-            Prim::Not(v) => Prim::Not(self.val(v)),
-            Prim::Render(v) => Prim::Render(self.val(v)),
-            Prim::Concat(parts) => Prim::Concat(parts.iter().map(|v| self.val(v)).collect()),
-            Prim::Decode(v) => Prim::Decode(self.val(v)),
-            Prim::Index { target, key } => Prim::Index {
-                target: self.val(target),
-                key: Spanned::with_span(
-                    key.span,
-                    match &key.item {
-                        Key::Data(v) => Key::Data(self.val(v)),
-                        Key::Label(label) => Key::Label(label.clone()),
-                        Key::Position(index) => Key::Position(*index),
-                    },
-                ),
-            },
-            Prim::Update { base, fields } => Prim::Update {
-                base: self.spanned(base),
-                fields: fields
-                    .iter()
-                    .map(|(name, v)| (name.clone(), self.spanned(v)))
-                    .collect(),
-            },
-            Prim::List(elems) => Prim::List(elems.iter().map(|elem| self.elem(elem)).collect()),
-            Prim::Map(entries) => Prim::Map(
-                entries
-                    .iter()
-                    .map(|entry| match entry {
-                        MapEntryV::Entry(k, v) => {
-                            MapEntryV::Entry(self.spanned(k), self.spanned(v))
+impl<'a> Part<'a> {
+    /// Show `see` each part directly beneath this one, and the way there.
+    ///
+    /// # Errors
+    /// The first that `see` returns.
+    pub(crate) fn each<E>(
+        self,
+        see: &mut impl FnMut(&Way<'_>, Self) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let here = Way::Here;
+        match self {
+            Self::Comp(Spanned { item, span: _ }) => Self::of_kind(item, &here.field("item"), see),
+            Self::Val(value) => {
+                let at = here.within(value);
+                match value {
+                    Val::Unit
+                    | Val::String(_)
+                    | Val::Int(_)
+                    | Val::Float(_)
+                    | Val::Bool(_)
+                    | Val::Variable(_) => Ok(()),
+                    Val::Thunk(node) => see(&at, Self::Thunk(node)),
+                    Val::List(items) => (items.iter().enumerate())
+                        .try_for_each(|(i, item)| Self::spanned(item, &at.index(i), see)),
+                    Val::Record(node) | Val::Map(node) => see(&at, Self::Fields(node)),
+                    Val::Variant { label: _, payload } => {
+                        see(&at.field("payload"), Self::Val(payload))
+                    }
+                }
+            }
+            Self::Thunk(node) => see(&here, Self::Comp(node.shape())),
+            Self::Group(node) => {
+                (node.shape().iter().enumerate()).try_for_each(|(i, (_name, member))| {
+                    see(&here.index(i).index(1), Self::Comp(member))
+                })
+            }
+            Self::Fields(node) => {
+                (node.shape().iter().enumerate()).try_for_each(|(i, (_key, value))| {
+                    Self::spanned(value, &here.index(i).index(1), see)
+                })
+            }
+            Self::Update(entries) => {
+                (entries.iter().enumerate()).try_for_each(|(i, (_key, value))| {
+                    Self::spanned(value, &here.index(i).index(1), see)
+                })
+            }
+            Self::Unit(Toplevel { phrases, admits }) => {
+                let at = here.field("phrases");
+                for (i, Spanned { item, span: _ }) in phrases.iter().enumerate() {
+                    match (item, at.index(i).field("item").within(item)) {
+                        (
+                            Phrase::Define {
+                                pattern,
+                                comp,
+                                schemes,
+                            },
+                            at,
+                        ) => {
+                            see(&at.field("schemes"), Self::Definition(pattern, schemes))?;
+                            see(&at.field("comp"), Self::Comp(comp))?;
                         }
-                        MapEntryV::Spread(v) => MapEntryV::Spread(self.spanned(v)),
-                    })
-                    .collect(),
+                        (Phrase::Run(comp), at) => see(&at, Self::Comp(comp))?,
+                    }
+                }
+                let at = here.field("admits");
+                (admits.iter().enumerate())
+                    .try_for_each(|(i, (_name, site))| see(&at.index(i).index(1), Self::Site(site)))
+            }
+            Self::Definition(_pattern, schemes) => {
+                (schemes.iter().enumerate()).try_for_each(|(i, (_name, scheme))| {
+                    see(&here.index(i).index(1), Self::Scheme(scheme))
+                })
+            }
+            Self::Member(..) | Self::Head(_) | Self::Site(_) | Self::Scheme(_) => Ok(()),
+        }
+    }
+
+    fn spanned<E>(
+        Spanned { item, span: _ }: &'a Spanned<Val>,
+        at: &Way<'_>,
+        see: &mut impl FnMut(&Way<'_>, Self) -> Result<(), E>,
+    ) -> Result<(), E> {
+        see(&at.field("item"), Self::Val(item))
+    }
+
+    fn of_kind<E>(
+        kind: &'a CompKind,
+        at: &Way<'_>,
+        see: &mut impl FnMut(&Way<'_>, Self) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let at = at.within(kind);
+        match kind {
+            CompKind::Return(value) | CompKind::Force(value) => see(&at, Self::Val(value)),
+            CompKind::Lam { param: _, body } => see(&at.field("body"), Self::Comp(body)),
+            CompKind::App { head, args } => {
+                see(&at.field("head"), Self::Comp(head))?;
+                let at = at.field("args");
+                (args.iter().enumerate())
+                    .try_for_each(|(i, arg)| Self::spanned(arg, &at.index(i), see))
+            }
+            CompKind::Bind {
+                comp,
+                pattern: _,
+                rest,
+            } => {
+                see(&at.field("comp"), Self::Comp(comp))?;
+                see(&at.field("rest"), Self::Comp(rest))
+            }
+            CompKind::Seq { first, rest } => {
+                see(&at.field("first"), Self::Comp(first))?;
+                see(&at.field("rest"), Self::Comp(rest))
+            }
+            CompKind::Rec { group, index } => {
+                see(&at.field("index"), Self::Member(*index, group))?;
+                see(&at.field("group"), Self::Group(group))
+            }
+            CompKind::If { cond, then, else_ } => {
+                Self::spanned(cond, &at.field("cond"), see)?;
+                see(&at.field("then"), Self::Comp(then))?;
+                see(&at.field("else_"), Self::Comp(else_))
+            }
+            CompKind::Case {
+                scrutinee,
+                arms,
+                rest,
+            } => {
+                Self::spanned(scrutinee, &at.field("scrutinee"), see)?;
+                for (i, CaseArm { tag: _, body }) in arms.iter().enumerate() {
+                    see(&at.field("arms").index(i).field("body"), Self::Comp(body))?;
+                }
+                (rest.iter()).try_for_each(|rest| see(&at.field("rest"), Self::Comp(rest)))
+            }
+            CompKind::Try { body, handler } => {
+                Self::spanned(body, &at.field("body"), see)?;
+                Self::spanned(handler, &at.field("handler"), see)
+            }
+            CompKind::Guard {
+                acquire,
+                body,
+                release,
+            } => {
+                Self::spanned(acquire, &at.field("acquire"), see)?;
+                Self::spanned(body, &at.field("body"), see)?;
+                Self::spanned(release, &at.field("release"), see)
+            }
+            CompKind::Capture(body) => see(&at, Self::Comp(body)),
+            CompKind::Prim(prim) => Self::of_prim(prim, &at, see),
+            CompKind::Exec(Exec {
+                head,
+                argv,
+                redirects,
+                site,
+            }) => {
+                see(&at.field("head"), Self::Head(head))?;
+                Self::elems(argv, &at.field("argv"), see)?;
+                Self::redirects(redirects, &at.field("redirects"), see)?;
+                (site.iter()).try_for_each(|site| see(&at.field("site"), Self::Site(site)))
+            }
+            CompKind::Pipeline { stages } => (stages.iter().enumerate())
+                .try_for_each(|(i, stage)| see(&at.field("stages").index(i), Self::Comp(stage))),
+            CompKind::Redirect { body, redirects } => {
+                see(&at.field("body"), Self::Comp(body))?;
+                Self::redirects(redirects, &at.field("redirects"), see)
+            }
+            CompKind::Within { opts, body } => {
+                see(&at.field("opts"), Self::Fields(opts))?;
+                Self::spanned(body, &at.field("body"), see)
+            }
+            CompKind::Grant { caps, body } => {
+                see(&at.field("caps"), Self::Fields(caps))?;
+                Self::spanned(body, &at.field("body"), see)
+            }
+            CompKind::Spawn { title, body } => {
+                (title.iter())
+                    .try_for_each(|title| Self::spanned(title, &at.field("title"), see))?;
+                Self::spanned(body, &at.field("body"), see)
+            }
+            CompKind::Gather { body } | CompKind::Audit { body } => {
+                Self::spanned(body, &at.field("body"), see)
+            }
+            CompKind::Abbrev(_) => Ok(()),
+            CompKind::Use(module) => {
+                let Module { top, origin: _ } = &**module;
+                see(&at.field("top"), Self::Unit(top))
+            }
+        }
+    }
+
+    fn of_prim<E>(
+        prim: &'a Prim,
+        at: &Way<'_>,
+        see: &mut impl FnMut(&Way<'_>, Self) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let at = at.within(prim);
+        match prim {
+            Prim::Binary(_op, lhs, rhs) => {
+                see(&at.index(1), Self::Val(lhs))?;
+                see(&at.index(2), Self::Val(rhs))
+            }
+            Prim::Negate(value) | Prim::Not(value) | Prim::Render(value) | Prim::Decode(value) => {
+                see(&at, Self::Val(value))
+            }
+            Prim::Concat(parts) => (parts.iter().enumerate())
+                .try_for_each(|(i, part)| see(&at.index(i), Self::Val(part))),
+            Prim::Index {
+                target,
+                key: Spanned { item: key, span: _ },
+            } => {
+                see(&at.field("target"), Self::Val(target))?;
+                match key {
+                    Key::Data(value) => {
+                        see(&at.field("key").field("item").within(key), Self::Val(value))
+                    }
+                    Key::Label(_) | Key::Position(_) => Ok(()),
+                }
+            }
+            Prim::Update { base, fields } => {
+                Self::spanned(base, &at.field("base"), see)?;
+                see(&at.field("fields"), Self::Update(fields))
+            }
+            Prim::List(elems) => Self::elems(elems, &at, see),
+            Prim::Map(entries) => entries.iter().enumerate().try_for_each(|(i, entry)| {
+                match (entry, at.index(i).within(entry)) {
+                    (MapEntryV::Entry(key, value), at) => {
+                        Self::spanned(key, &at.index(0), see)?;
+                        Self::spanned(value, &at.index(1), see)
+                    }
+                    (MapEntryV::Spread(value), at) => Self::spanned(value, &at, see),
+                }
+            }),
+        }
+    }
+
+    fn elems<E>(
+        elems: &'a [ValListElem],
+        at: &Way<'_>,
+        see: &mut impl FnMut(&Way<'_>, Self) -> Result<(), E>,
+    ) -> Result<(), E> {
+        (elems.iter().enumerate())
+            .try_for_each(|(i, elem)| Self::spanned(elem.slot(), &at.index(i).within(elem), see))
+    }
+
+    fn redirects<E>(
+        redirects: &'a Redirects<Val>,
+        at: &Way<'_>,
+        see: &mut impl FnMut(&Way<'_>, Self) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let Redirects {
+            stdin,
+            stdout,
+            stderr,
+        } = redirects;
+        if let Some(source @ (StdinSource::File(value) | StdinSource::Here(value))) = stdin {
+            see(&at.field("stdin").within(source), Self::Val(value))?;
+        }
+        if let Some((_mode, value)) = stdout {
+            see(&at.field("stdout").index(1), Self::Val(value))?;
+        }
+        match stderr {
+            Some(target @ StderrTarget::File(_mode, value)) => see(
+                &at.field("stderr").within(target).index(1),
+                Self::Val(value),
             ),
+            Some(StderrTarget::Stdout) | None => Ok(()),
+        }
+    }
+
+    fn mentions(self, out: &mut Vec<&'a Name>) {
+        match self {
+            Self::Val(Val::Variable(name)) => out.push(name),
+            // A `^name` head never reaches a binding, so this over-approximates.
+            Self::Head(head) => {
+                if let CommandName::Bare(name) = head.name() {
+                    out.push(name);
+                }
+            }
+            Self::Thunk(node) => out.extend(node.occ().names()),
+            Self::Group(node) => out.extend(node.occ().names()),
+            Self::Fields(node) => out.extend(node.occ().names()),
+            // A linked module is closed under the prelude, not the importer.
+            Self::Unit(_)
+            | Self::Member(..)
+            | Self::Site(_)
+            | Self::Definition(..)
+            | Self::Scheme(_) => {}
+            Self::Comp(_) | Self::Val(_) | Self::Update(_) => {
+                stacker::maybe_grow(64 * 1024, 2 * 1024 * 1024, || {
+                    let Ok(()) = self.each(&mut |_way, part| {
+                        part.mentions(out);
+                        Ok::<_, Infallible>(())
+                    });
+                });
+            }
         }
     }
 }
@@ -1081,15 +1003,15 @@ impl<F: FnMut(&D::Site) -> D::Site, D: IrData> SiteMap<F, D> {
 /// need one without elaborating a program.
 #[cfg(test)]
 pub(crate) fn test_occ(names: &[&str]) -> Occ {
-    let elems: Vec<Spanned<Val>> = names
-        .iter()
-        .map(|n| Spanned::synthetic(Val::Variable(Arc::from(*n))))
+    let names = names.iter().map(|n| Name::from(*n));
+    let fields: Fields = names
+        .map(|n| (n.clone(), Spanned::synthetic(Val::Variable(n))))
         .collect();
-    Occ::of(elems.as_slice())
+    Occ::of(&fields)
 }
 
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
-pub(crate) use tests::every_variant as test_comps;
+pub(crate) use tests::{every_variant as test_comps, sites as test_sites};

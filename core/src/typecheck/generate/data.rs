@@ -46,20 +46,17 @@ impl Generator {
     }
 
     fn record_val(&mut self, entries: &Fields) -> (TyId, Arc<FieldsNode>) {
-        let mut tys = HashMap::with_capacity(entries.len());
-        let mut nodes = Fields::new();
-        for (key, value) in super::in_span_order(entries) {
-            let (ty, node) = self.field_val(value);
-            tys.insert(key.as_ref(), ty);
-            nodes.insert(key.clone(), node);
-        }
-        let fields = entries
-            .keys()
-            .map(|key| (key.clone(), tys[key.as_ref()]))
-            .collect();
+        let (tys, nodes): (HashMap<_, _>, Vec<_>) = super::in_span_order(entries)
+            .into_iter()
+            .map(|(key, value)| {
+                let (ty, node) = self.field_val(value);
+                ((key, ty), (key.clone(), node))
+            })
+            .unzip();
+        let fields = entries.keys().map(|key| (key.clone(), tys[key])).collect();
         let empty = self.u.empty_row();
         let row = self.fields_row(fields, empty);
-        (self.u.record(row), FieldsNode::new(nodes))
+        (self.u.record(row), FieldsNode::from_entries(nodes))
     }
 
     fn update(&mut self, base: &Spanned<Val>, entries: &UpdateFields) -> (TyId, Prim) {

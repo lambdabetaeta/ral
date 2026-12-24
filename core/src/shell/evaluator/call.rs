@@ -3,13 +3,12 @@
 
 use crate::builtin::BuiltinEntry;
 use crate::shell::runtime::{Mooring, Settled, Shell, Value};
-use std::sync::Arc;
 
 /// Run a native body in a fresh call frame.
 pub(crate) fn run_native(
     entry: &BuiltinEntry,
     args: &[Value],
-    site: Option<&Arc<crate::ty::Site>>,
+    site: Option<&crate::ty::Site>,
     span: Option<crate::source::Span>,
     mooring: &Mooring,
     shell: &mut Shell,

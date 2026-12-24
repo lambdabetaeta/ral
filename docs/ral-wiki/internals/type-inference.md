@@ -1,7 +1,7 @@
 ---
 verified_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
 verified_at_date: 2026-12-20
-anchors: [Unifier, Generator, Rank, SchemeId, Graph, Site, SiteMap, bind_rhs, suspended, comp_in, generalizing, mark_weak, MAX_UNIFY_DEPTH]
+anchors: [Unifier, Generator, Rank, SchemeId, Graph, Site, SiteCell, bind_rhs, suspended, comp_in, generalizing, mark_weak, MAX_UNIFY_DEPTH]
 ---
 
 # Type inference: single-pass Algorithm J over a ranked type graph
@@ -21,7 +21,7 @@ anchors: [Unifier, Generator, Rank, SchemeId, Graph, Site, SiteMap, bind_rhs, su
 - A key's form selects its projection at once: a label demands a record slot, a position a list, a computed string a map ([[design/records-and-maps|records-and-maps]]).
 - `bind_rhs` decides a binding's `BindMode` once, from the right-hand side's head; the one guess it makes is recorded so a later clash can cite the binding ([[design/capture|capture]]). `Run` binds the value; `Capture` wraps the right-hand side in capture and decode; `Suspend` is a function head, typed `U(C)`.
 - **A function-typed right-hand side is suspended as syntax.** `suspended` follows the written spine of the right-hand side (its `to`s, `;`s and blocks forced in place) to its tail `T` and replaces `T` with `return {T}`. By `(M to y. T) to x. N ≡ M to y. (T to x. N)` (`y ∉ fv(N)`) and `force {M} ≡ M` the prefix, hoisted `!{…}` operands included, runs once at the binding in written order, and only the function-typed tail is suspended. Any other tail (`if`, `case`, `try`, application, the force of a held block, command) is suspended whole. `coerced` applies a binder's mode, capture or suspension, in `let_` and to a `guard`'s acquisition; an acquisition is a scope body, so by typing a producer, and only capture reaches it. Types, schemes, spans and diagnostics are those of the unsuspended term; `M to x. N` then meets `M : F A` in the checked tree.
-- A boundary call marks its result weak and stamps a placeholder `Site`, which is sealed at the end of the unit.
+- A boundary call marks its result weak and leaves an empty `SiteCell` at the call, which is filled at the end of the unit.
 
 ## Unify
 
@@ -63,7 +63,7 @@ A host file's tail is checked against its table during the pass ([[design/record
 ## Finish and seal
 
 - `Generator::finish` checks deferred argv gates against final heads and checks module exports. It returns errors in span order or seals the checked `Toplevel`.
-- Each `Define`'s schemes are snapshotted into `Graph`s, first-use readmissions into the toplevel's admit sites, and a unit with boundary calls is rebuilt through `SiteMap`, which replaces each placeholder with its sealed `Site` under one fresh unit id.
+- Each `Define`'s schemes are snapshotted into `Graph`s, first-use readmissions into the toplevel's admit sites, and each boundary's type into its `SiteCell`, all sites under one fresh unit id.
 - Re-checking a checked tree accepts it and inserts no further capture.
 
 See [[related/omnidirectional-type-inference|omnidirectional-type-inference]] for the road not taken, and `docs/SPEC.md` §§17.3–17.9.
