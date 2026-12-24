@@ -40,8 +40,12 @@ pub(crate) fn reopenable(id: AgentId, replay: &Replay, options: &ResumeOptions) 
     };
     // A place's grants are for its own engine to judge.
     if replay.place().is_none() {
-        (started.grants.open())
-            .map_err(|why| unusable(format!("has unusable recorded grants: {}", why.plain())))?;
+        (started.grants.open()).map_err(|why| {
+            unusable(format!(
+                "has grants this exarch does not read ({}); was this session recorded by an older exarch?",
+                why.plain()
+            ))
+        })?;
     }
     let selected = control.model().selected();
     if [&selected.account, &selected.service, &selected.model]
