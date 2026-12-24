@@ -113,9 +113,8 @@ pub fn load_extension_from_path(
 /// peers: none restricts how another loads or what it means.
 ///
 /// A front-end passes its command-line paths already anchored at the
-/// invocation cwd: by the time they load, the startup files and every earlier
-/// profile have run and may have moved the shell's cwd, against which a
-/// relative path would anchor.
+/// invocation cwd: by the time they load, the startup files have run and may
+/// have moved the shell's cwd, against which a relative path would anchor.
 ///
 /// Every profile resolves against the shell's environment and cwd at entry.
 ///
@@ -188,6 +187,37 @@ mod tests {
                 && grant.editor.is_none()
                 && grant.shell.is_none()
         );
+    }
+
+    #[test]
+    fn a_profile_leaves_no_cwd_or_worker_behind() {
+        let mut shell = shell();
+        let before = shell.cwd().to_path_buf();
+        load_capabilities_from_str(
+            &Mooring::adrift(),
+            &mut shell,
+            "cd ..\nlet _worker = spawn { return () }\nreturn ()",
+            &SourceOrigin::named("<test:wanders>"),
+            &resolver(),
+        )
+        .unwrap();
+        assert_eq!(shell.cwd(), before);
+        assert!(shell.workers().is_empty());
+    }
+
+    #[test]
+    fn a_profile_reads_none_of_the_programs_input() {
+        let mut shell = shell();
+        let input = crate::io::SourceReader::from_bytes(b"the program's".to_vec()).unwrap();
+        shell.io.stdin = crate::io::Source::Reader(input);
+        load_capabilities_from_str(
+            &Mooring::adrift(),
+            &mut shell,
+            "let read = !{from-string}\nif $[$read != ''] { fail $read }\nreturn ()",
+            &SourceOrigin::named("<test:reads>"),
+            &resolver(),
+        )
+        .unwrap();
     }
 
     #[test]

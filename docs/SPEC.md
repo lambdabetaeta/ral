@@ -4074,7 +4074,9 @@ ral --capabilities base.ral,offline.ral script.ral
 The loader parses, elaborates, type-checks, and evaluates each profile, then
 decodes its options. Like a module, a profile is checked against Σ (natives
 and the prelude) and runs under Σ. It sees no rc or session bindings; its
-helper `let`s stay private, and its value is its tail, not its bindings.
+helper `let`s stay private, and its value is its tail, not its bindings. A
+`cd` in it ends with it, as does a worker it spawns, and it reads none of the
+program's input.
 A profile may `use` modules. Every profile key is optional: an omitted
 axis states nothing, and `return ()` is the lattice top. Nested tables follow
 §15.3 too. Unknown keys and incompatible field types are refused before the
@@ -5885,7 +5887,7 @@ the session only with its settings, when the whole rc is applied; effects
 before a runtime failure, `exit`, or a refusal are not rolled back. Boot
 continues after errors; `exit` ends the session.
 
-`--norc`, also accepted as `--noprofile`, skips POSIX login environment adoption, the rc file and `plugins.ral`. Command-line `--recursion-limit` and `--surface` values are applied after the rc and therefore override it. Session `--capabilities` profiles are also applied after startup files: startup is operator-trusted setup, and the capability profile becomes the ceiling for subsequent work. A relative profile path names a file in the directory ral was started in, even when a startup file or an earlier profile changes directory.
+`--norc`, also accepted as `--noprofile`, skips POSIX login environment adoption, the rc file and `plugins.ral`. Command-line `--recursion-limit` and `--surface` values are applied after the rc and therefore override it. Session `--capabilities` profiles are also applied after startup files: startup is operator-trusted setup, and the capability profile becomes the ceiling for subsequent work. A relative profile path names a file in the directory ral was started in, even when a startup file changes directory.
 
 ### 16.5. Interactive surfaces
 

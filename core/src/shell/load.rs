@@ -182,6 +182,9 @@ fn run_over_session(
 
 /// Check `source` against Σ and run it under Σ; its value is its tail.
 ///
+/// Closed both ways: its definitions, `cd`s and workers end with it, and it
+/// reads none of the session's input.
+///
 /// # Errors
 /// A compile refusal or the file's own failure.
 pub fn evaluate_closed(
@@ -192,9 +195,15 @@ pub fn evaluate_closed(
     options: Option<&'static Table>,
 ) -> Result<Value, LoadError> {
     let top = check_source(source, origin, &Env::new(), shell, options)?;
-    run_closed(&top, mooring, shell)
-        .outcome
-        .map_err(LoadError::Run)
+    let cwd = shell.dynamic_env.cwd().clone();
+    let fresh = shell.session.workers.fresh();
+    let workers = std::mem::replace(&mut shell.session.workers, fresh);
+    let stdin = std::mem::replace(&mut shell.io.stdin, crate::io::Source::Empty);
+    let ran = run_closed(&top, mooring, shell);
+    shell.io.stdin = stdin;
+    shell.session.workers = workers;
+    shell.restore_cwd(cwd);
+    ran.outcome.map_err(LoadError::Run)
 }
 
 fn run_closed(top: &Toplevel, mooring: &Mooring, shell: &mut Shell) -> Ran {
