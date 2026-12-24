@@ -42,7 +42,7 @@ Its *projection* is a function of the line alone: the rows each agent's readers 
 
 - A `Commit` outside the writer is one agent's slice with the number of the previous line that gave that agent one. A tab ignores redelivery, steps a contiguous slice directly and reads a gap only through the triggering slice. Its physical cursor still crosses lines belonging solely to other agents. This preserves the order of descendant closures and the epoch that superseded them.
 - `Blocks` groups observations into the foreground call until its verdict; deferred observations stand apart. A tab drops its open job on a settlement, a resume, a clear, a rebind or a close. A `SessionClosed` can settle a resident unverdicted call as failed for display, without inventing a result. The view window bounds memory, not the exportable transcript ([[design/transcript-graphic|transcript graphic]]).
-- A resumed tab recalls up to the pre-reconciliation cutoff before showing the resume marker and catching up to attachment. Live export certifies the agent's last line and opens that fixed prefix; standalone export validates under the run lock, selects an agent, and syncs the source and its held directories before creating output. Both render the selected agent's projection.
+- A resumed tab recalls up to the pre-reconciliation cutoff before showing the resume marker and catching up to attachment. Live export certifies the agent's last line and opens that fixed prefix; standalone export takes no lock: it validates the record up to its last whole line, whether or not the run lives, selects an agent, and syncs the source and its held directories before creating output. Both render the selected agent's projection.
 
 ## See also
 

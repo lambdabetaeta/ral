@@ -21,11 +21,6 @@ fn managed(tag: &str) -> (ManagedRun, TestDir) {
     )
 }
 
-fn export_held(held: &ManagedRun, agent: Option<&str>, dest: Option<&Path>) -> Result<(), String> {
-    let (_lock, tree) = crate::locked_scan(&held.run)?.map_err(|why| why.to_string())?;
-    export_run(held, tree, agent, dest)
-}
-
 fn started(name: &str) -> Started {
     Started {
         name: name.into(),
@@ -104,16 +99,16 @@ fn conversation(run: &OwnDir) {
 }
 
 #[test]
-fn inactive_export_keeps_the_preclear_transcript_and_ignores_a_torn_tail_without_mutation() {
+fn export_of_a_held_run_keeps_the_preclear_transcript_and_ignores_a_torn_tail_without_mutation() {
     let (held, _state) = managed("export");
-    drop(held.run.open_write("run.lock").unwrap());
+    let _lock = RunLock::try_acquire(&held.run).unwrap();
     conversation(&held.run);
     let mut file = held.run.append(RECORD).unwrap();
     file.write_all(br#"{"sum":"0123456789abcdef","commit":{"records":["#)
         .unwrap();
     let before = held.run.read(RECORD).unwrap();
     let dest = held.state.path().join("export.txt");
-    export_held(&held, None, Some(&dest)).unwrap();
+    export_run(&held, None, Some(&dest)).unwrap();
     let text = std::fs::read_to_string(dest).unwrap();
     let positions = ["first prompt", "the answer", "second prompt"].map(|s| text.find(s).unwrap());
     assert!(
@@ -121,25 +116,25 @@ fn inactive_export_keeps_the_preclear_transcript_and_ignores_a_torn_tail_without
         "{text:?}"
     );
     assert_eq!(held.run.read(RECORD).unwrap(), before);
-    RunLock::try_existing(&held.run).unwrap();
+    assert_eq!(
+        RunLock::try_existing(&held.run).err().unwrap().kind(),
+        io::ErrorKind::WouldBlock
+    );
 }
 
 #[test]
-fn inactive_export_never_creates_a_lock_or_destination_on_refusal() {
+fn export_never_creates_a_lock_or_destination_on_refusal() {
     let (held, _state) = managed("refused-export");
     let dest = held.state.path().join("absent.txt");
-    assert!(export_held(&held, None, Some(&dest)).is_err());
+    let unpublished = export_run(&held, None, Some(&dest)).unwrap_err();
+    assert!(unpublished.contains("not published"), "{unpublished}");
     assert!(held.run.stat("run.lock").is_none());
-    assert!(!dest.exists());
-    let lock = RunLock::try_acquire(&held.run).unwrap();
-    let founding = export_held(&held, None, Some(&dest)).unwrap_err();
+    let _lock = RunLock::try_acquire(&held.run).unwrap();
+    let founding = export_run(&held, None, Some(&dest)).unwrap_err();
     assert!(founding.contains("not published"), "{founding}");
     assert!(held.run.stat(RECORD).is_none());
     held.run.make_dir(RECORD).unwrap();
-    let locked = export_held(&held, None, Some(&dest)).unwrap_err();
-    assert!(locked.contains("lock"), "{locked}");
-    drop(lock);
-    assert!(export_held(&held, None, Some(&dest)).is_err());
+    assert!(export_run(&held, None, Some(&dest)).is_err());
     assert!(!dest.exists());
 }
 
@@ -147,7 +142,6 @@ fn inactive_export_never_creates_a_lock_or_destination_on_refusal() {
 fn invalid_source_and_failed_sync_refuse_before_opening_the_destination() {
     for invalid in [false, true] {
         let (held, _state) = managed("export-fails");
-        drop(held.run.open_write("run.lock").unwrap());
         if invalid {
             let mut file = held.run.open_write(RECORD).unwrap();
             append(&mut file, &head());
@@ -160,34 +154,32 @@ fn invalid_source_and_failed_sync_refuse_before_opening_the_destination() {
         }
         let before = held.run.read(RECORD).unwrap();
         let dest = held.state.path().join("absent.txt");
-        assert!(export_held(&held, None, Some(&dest)).is_err());
+        assert!(export_run(&held, None, Some(&dest)).is_err());
         assert!(!dest.exists());
         assert_eq!(held.run.read(RECORD).unwrap(), before);
-        RunLock::try_existing(&held.run).unwrap();
+        assert!(held.run.stat("run.lock").is_none());
     }
 }
 
 #[cfg(unix)]
 #[test]
-fn inactive_export_refuses_record_links_and_special_files() {
+fn export_refuses_record_links_and_special_files() {
     use std::ffi::CString;
     use std::os::unix::{ffi::OsStrExt as _, fs::symlink};
     let (held, _state) = managed("export-source-kinds");
-    drop(held.run.open_write("run.lock").unwrap());
     conversation(&held.run);
     held.run.rename(RECORD, "original.jsonl").unwrap();
     symlink("original.jsonl", held.run.path().join(RECORD)).unwrap();
-    let error = export_held(&held, None, None).unwrap_err();
+    let error = export_run(&held, None, None).unwrap_err();
     assert!(error.contains("is a link"), "{error}");
     let (held, _state) = managed("export-fifo");
-    drop(held.run.open_write("run.lock").unwrap());
     let fifo = CString::new(held.run.path().join(RECORD).as_os_str().as_bytes()).unwrap();
     // SAFETY: mkfifo reads this NUL-terminated path without retaining it.
     assert_eq!(
         unsafe { libc::mkfifo(fifo.as_ptr(), libc::S_IRUSR | libc::S_IWUSR) },
         0
     );
-    let error = export_held(&held, None, None).unwrap_err();
+    let error = export_run(&held, None, None).unwrap_err();
     assert!(error.contains("regular file"), "{error}");
 }
 
@@ -219,7 +211,7 @@ fn live_snapshot_certifies_what_it_reads_and_excludes_later_rows() {
 }
 
 #[test]
-fn inactive_export_lists_closed_heads_on_ambiguity_and_renders_only_the_explicit_id() {
+fn export_lists_closed_heads_on_ambiguity_and_renders_only_the_explicit_id() {
     use crate::agent::{
         Agent, TestLaunch,
         testkit::{close_exchange, human_child},
@@ -247,7 +239,7 @@ fn inactive_export_lists_closed_heads_on_ambiguity_and_renders_only_the_explicit
         (Some("2"), "ambiguous agent"),
         (Some("missing"), "no agent matches"),
     ] {
-        let error = export_held(&held, selector, Some(&dest)).unwrap_err();
+        let error = export_run(&held, selector, Some(&dest)).unwrap_err();
         for expected in [message, "id:0 (main)", "id:1 (2)", "id:2 (later)"] {
             assert!(error.contains(expected), "{error}");
         }
@@ -262,7 +254,7 @@ fn inactive_export_lists_closed_heads_on_ambiguity_and_renders_only_the_explicit
             .state
             .path()
             .join(format!("{selector}.txt").replace(':', "-"));
-        export_held(&held, Some(selector), Some(&dest)).unwrap();
+        export_run(&held, Some(selector), Some(&dest)).unwrap();
         let rendered = std::fs::read_to_string(&dest).unwrap();
         for prompt in ["founding prompt", "closed prompt", "later prompt"] {
             assert_eq!(

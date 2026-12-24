@@ -894,20 +894,13 @@ fn locked_scan(run: &OwnDir) -> Result<ScanSelection, String> {
 }
 
 fn export(target: &Path, agent: Option<&str>, out: Option<&Path>) -> Result<(), String> {
-    let failed = |why| {
+    let managed = app::ManagedRun::named(target).map_err(|why| {
         format!(
             "could not open {} for export: {why}",
             ral_core::path::shown(target)
         )
-    };
-    let managed = app::ManagedRun::named(target).map_err(failed)?;
-    let (_lock, tree) = locked_scan(&managed.run)
-        .map_err(failed)?
-        .map_err(|why| match why {
-            RunDeclined::Held => format!("{why}; use /export in its TUI, or end the run and retry"),
-            _ => why.to_string(),
-        })?;
-    tui::export_run(&managed, tree, agent, out)
+    })?;
+    tui::export_run(&managed, agent, out)
 }
 
 /// The provider a launch opens with: `opening` built, or — when it names no

@@ -68,11 +68,12 @@ conversation. All agents in a run share one `record.jsonl` under
 `/export <path>` renders the focused agent's certified transcript without
 flushing the run. Type `/quit` (or send EOF) to exit.
 
-For an inactive run, `exarch export <run> [--agent <ID|NAME>] [--out <PATH>]`
-accepts either the run directory or its `record.jsonl`. The sole human root
-is the default. Use `--agent` to select another agent, including a closed
-one; `--agent id:3` selects ID 3 even if an agent is named `3`. With no
-`--out`, export writes to stdout; it never overwrites an existing file.
+`exarch export <run> [--agent <ID|NAME>] [--out <PATH>]` reads a run, active
+or not, up to the last whole line of its record. It accepts either the run
+directory or its `record.jsonl`. The sole human root is the default. Use
+`--agent` to select another agent, including a closed one; `--agent id:3`
+selects ID 3 even if an agent is named `3`. With no `--out`, export writes to
+stdout; it never overwrites an existing file.
 
 Run one headless exchange with `--prompt`; it implies `--headless`, writes the
 final reply to standard output, and exits. A file can still seed the interactive

@@ -324,10 +324,10 @@ pub enum Command {
     },
     /// List the accounts signed in to Exarch, across all sign-in services.
     Accounts,
-    /// Render one agent's transcript from an inactive Exarch or Synod run.
+    /// Render one agent's transcript from an Exarch or Synod run.
     ///
-    /// Exarch locks and validates the run before writing any output. For an
-    /// active run, use `/export` in its TUI, or end the run and retry.
+    /// The run may be active: what its record holds up to the last whole line
+    /// is validated and synced before any output.
     Export {
         /// A managed run directory or its `record.jsonl`.
         run: std::path::PathBuf,

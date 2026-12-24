@@ -6,7 +6,7 @@ use super::mirror::Mirror;
 use super::palette::AgentSlot;
 use super::text::is_blank;
 use crate::app::ManagedRun;
-use crate::record::{AgentId, Block, Lineage, RECORD, Snapshot, recover::ValidatedTree};
+use crate::record::{AgentId, Block, Lineage, RECORD, Snapshot, recover};
 use crate::site::{Silent, site};
 use ral_core::own::create_named;
 use std::io::{self, Write};
@@ -63,23 +63,33 @@ fn write_new(dest: &Path, text: &[u8]) -> io::Result<()> {
     site!(Silent::ExportDestination, create_named(dest))?.write_all(text)
 }
 
-/// Export the scanner's valid prefix. The caller holds the inactive run's lock.
+/// Export a run, living or not, up to its last whole line. It needs no lock: a
+/// published record only grows, but for a torn tail that a resume cuts off.
 pub(crate) fn export_run(
-    held: &ManagedRun,
-    tree: ValidatedTree,
+    managed: &ManagedRun,
     agent: Option<&str>,
     dest: Option<&Path>,
 ) -> Result<(), String> {
-    export_validated(held, tree, agent, dest)
-        .map_err(|error| format!("could not export {}: {error}", held.run))
+    export_standing(managed, agent, dest)
+        .map_err(|error| format!("could not export {}: {error}", managed.run))
 }
 
-fn export_validated(
-    held: &ManagedRun,
-    tree: ValidatedTree,
+fn export_standing(
+    managed: &ManagedRun,
     agent: Option<&str>,
     dest: Option<&Path>,
 ) -> io::Result<()> {
+    if managed.run.try_stat(RECORD)?.is_none() {
+        return Err(io::Error::other("the run has not published a record"));
+    }
+    // Opened for writing: Windows syncs no other handle.
+    let file = managed.run.open_update(RECORD)?;
+    let tree = recover::scan(file, &managed.run).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("could not validate {}/{RECORD}: {error}", managed.run),
+        )
+    })?;
     let heads = tree.replay.forest().iter().map(|(id, node)| {
         let name = tree.replay.head(id).started.name.as_str();
         (id, node.lineage, name)
@@ -91,12 +101,12 @@ fn export_validated(
     tree.file.sync_all().map_err(|error| {
         io::Error::new(
             error.kind(),
-            format!("could not sync {}/{}: {error}", held.run, RECORD),
+            format!("could not sync {}/{RECORD}: {error}", managed.run),
         )
     })?;
-    held.run.sync()?;
-    held.project.sync()?;
-    held.state.sync()?;
+    managed.run.sync()?;
+    managed.project.sync()?;
+    managed.state.sync()?;
     drop(tree);
     match dest {
         Some(path) => write_new(path, &rendered),
