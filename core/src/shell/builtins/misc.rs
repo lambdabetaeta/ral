@@ -80,7 +80,8 @@ pub(super) fn builtin_warn(args: &[Value], shell: &mut Shell) -> Settled<Value> 
 }
 
 /// Prompts and reads at the leased terminal: stdin is data, and stderr may be
-/// seen too late.
+/// seen too late. An answer follows its question, so what already waits there is
+/// discarded first, and not after: a quick reply must survive.
 pub(super) fn builtin_ask(args: &[Value], mooring: &Mooring, shell: &Shell) -> Settled<Value> {
     let prompt = &args[0];
     let terminal = mooring
@@ -88,6 +89,9 @@ pub(super) fn builtin_ask(args: &[Value], mooring: &Mooring, shell: &Shell) -> S
         .reach(shell.session.terminal_lease.as_ref(), &mooring.home, true)
         .and_then(TerminalPermit::foreground)
         .ok_or_else(|| Error::new(Reason::State(Box::new(StateFailure::TerminalDenied))))?;
+    terminal
+        .discard_input()
+        .map_err(|e| Error::io(IoOperation::Read, IoSubject::Terminal, &e).with_context("ask"))?;
     write!(&terminal.output, "{prompt}")
         .map_err(|e| Error::io(IoOperation::Write, IoSubject::Terminal, &e).with_context("ask"))?;
     let mut line = terminal
@@ -290,8 +294,37 @@ mod tests {
             );
         }
 
+        /// Neither a whole line nor an unfinished one typed before the question
+        /// is part of the answer.
+        #[test]
+        fn ask_discards_what_was_typed_before_its_question() {
+            terminal::isolated(
+                "shell::builtins::misc::tests::at_the_terminal::ask_discards_what_was_typed_before_its_question",
+                Mode::Controlling,
+                |pty: &PrivatePty| {
+                    let mut shell = leasing(pty.slave().try_clone().unwrap());
+                    // The echo says the line discipline holds the keys.
+                    pty.type_keys("early\n2");
+                    assert_eq!(pty.shown_until("2"), "early\r\n");
+                    let ending = std::thread::scope(|threads| {
+                        threads.spawn(|| {
+                            pty.shown_until("name? ");
+                            pty.type_keys("2\n");
+                        });
+                        let run = run(r#"ask "name? ""#, RequestedTerminalAccess::Leased);
+                        shell.run(run).expect_ran()
+                    });
+                    match ending {
+                        End::Ok(answer) => assert_eq!(answer.as_str("ask").unwrap(), "2"),
+                        other => panic!("expected an answer, got {other:?}"),
+                    }
+                },
+            );
+        }
+
         /// The prompt is shown before the answer is awaited; the wait ends
-        /// with a line, the end of input or a stop; no prompt, no read.
+        /// with a line, the end of input or a stop. A prompt that cannot be
+        /// written fails the `ask`, with what waited already discarded.
         #[test]
         fn ask_prompts_and_reads_at_the_leased_terminal() {
             terminal::isolated(
@@ -336,7 +369,7 @@ mod tests {
                         matches!(&reason, Reason::Io(failure) if failure.operation == IoOperation::Write),
                         "{reason:?}"
                     );
-                    assert_eq!(pty.unread(), "typed\n");
+                    assert_eq!(pty.unread(), "");
                 },
             );
         }

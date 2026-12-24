@@ -257,7 +257,7 @@ builtin_registry! {
         doc: "to-csv <rows>  — encode records or maps with the same keys as CSV to the byte channel, with sorted columns and text, number or boolean cells rendered as `str` renders them; other cells are refused by row index and key.",
         call: |args, _mooring, shell| codecs::builtin_to_csv(args, shell), },
     Ask { names: ["ask"], ty: scheme::ask,
-        doc: "ask <prompt>  — prompt at the terminal and return the line typed there; stdin is left alone.",
+        doc: "ask <prompt>  — prompt at the terminal and return the line typed there after it; stdin is left alone.",
         call: |args, mooring, shell| misc::builtin_ask(args, mooring, shell), },
     Cwd { names: ["cwd"], ty: scheme::pure_string,
         doc: "cwd  — the shell's working directory, absolute.",

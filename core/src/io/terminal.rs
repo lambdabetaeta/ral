@@ -305,6 +305,22 @@ impl ControllingTerminal {
     pub(crate) const fn in_foreground(&self) -> bool {
         true
     }
+
+    /// Drop what was typed and not yet read, an unfinished line included.
+    #[cfg(unix)]
+    pub(crate) fn discard_input(&self) -> io::Result<()> {
+        use rustix::termios::{QueueSelector, tcflush};
+        Ok(tcflush(&self.input, QueueSelector::IFlush)?)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn discard_input(&self) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle as _;
+        if unsafe { FlushConsoleInputBuffer(self.input.as_raw_handle()) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
 }
 
 fn probe_foreground() -> bool {
@@ -355,8 +371,8 @@ fn vte_version_at_least(version: &str) -> bool {
 
 #[cfg(windows)]
 use windows_sys::Win32::System::Console::{
-    GetConsoleMode, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-    SetConsoleMode,
+    FlushConsoleInputBuffer, GetConsoleMode, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+    STD_OUTPUT_HANDLE, SetConsoleMode,
 };
 
 /// Snapshot stdin's mode for [`restore_console_mode`]. Return `None` when

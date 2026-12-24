@@ -5158,7 +5158,8 @@ standard error.
 surface sink; without one, it safely produces no visible event.
 
 `ask prompt` writes `prompt` to the controlling terminal and returns the line
-typed there, without its terminator. No redirect or capture touches it: the
+typed there, without its terminator. It first discards what was typed and not yet
+read, so the answer follows its question. No redirect or capture touches it: the
 prompt never goes to standard error, and an answer is never taken from standard
 input, which is data. It works only in a run that may use the terminal, while ral
 is in the terminal's foreground. In a pipeline stage, a worker, an event hook or
