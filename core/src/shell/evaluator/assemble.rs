@@ -42,17 +42,23 @@ pub(super) fn eval_update(
     Ok(base.as_map("spread")?.insert_many(updates))
 }
 
+/// Entries are laid down left to right, a later one replacing an earlier; all
+/// operands run before a repeated written key is refused.
 pub(super) fn eval_map(entries: &[MapEntryV], env: &Env, shell: &Shell) -> Settled<Value> {
-    let sig = shell.sig();
+    let close = |operand: &Spanned<Val>| {
+        Value::close(&operand.item, env, shell.sig())
+            .map_err(|error| Break::from(error).locate("map", operand.span, shell))
+    };
     let mut seen = HashSet::new();
     let mut duplicate = None;
-    let mut explicit = Vec::new();
-    let mut spreads = Vec::new();
+    let mut result = Value::EMPTY_MAP;
     for entry in entries {
-        match entry {
+        let View::Map(map) = result.view() else {
+            unreachable!("the accumulator is a map")
+        };
+        result = match entry {
             MapEntryV::Entry(key, value) => {
-                let formed = Value::close(&key.item, env, sig)
-                    .map_err(|error| Break::from(error).locate("map", key.span, shell))?;
+                let formed = close(key)?;
                 let View::String(label) = formed.view() else {
                     return Err(Break::from(formed.expected("map", ValueShape::String))
                         .locate("map", key.span, shell));
@@ -61,37 +67,19 @@ pub(super) fn eval_map(entries: &[MapEntryV], env: &Env, shell: &Shell) -> Settl
                 if !seen.insert(label.clone()) && duplicate.is_none() {
                     duplicate = Some((label.clone(), key.span));
                 }
-                let value = Value::close(&value.item, env, sig)
-                    .map_err(|error| Break::from(error).locate("map", value.span, shell))?;
-                explicit.push((label, value));
+                map.insert_many([(label, close(value)?)])
             }
-            MapEntryV::Spread(value) => {
-                let formed = Value::close(&value.item, env, sig)
-                    .map_err(|error| Break::from(error).locate("map", value.span, shell))?;
-                formed
+            MapEntryV::Spread(value) => map.union(
+                close(value)?
                     .as_map("spread")
-                    .map_err(|error| Break::from(error).locate("map", value.span, shell))?;
-                spreads.push(formed);
-            }
-        }
+                    .map_err(|error| Break::from(error).locate("map", value.span, shell))?,
+            ),
+        };
     }
     if let Some((label, span)) = duplicate {
         let failure = EvalFailure::DuplicateMapKey(label.to_string());
         let error = Error::new(Reason::Evaluation(Box::new(failure)));
         return Err(Break::from(error).locate("map", span, shell));
-    }
-    let mut result = spreads
-        .into_iter()
-        .reduce(|acc, extra| match (acc.view(), extra.view()) {
-            (View::Map(left), View::Map(right)) => left.union(right),
-            _ => unreachable!("spreads were validated as maps above"),
-        })
-        .unwrap_or(Value::EMPTY_MAP);
-    if !explicit.is_empty() {
-        let View::Map(map) = result.view() else {
-            unreachable!("the accumulator is a map")
-        };
-        result = map.insert_many(explicit);
     }
     Ok(result)
 }

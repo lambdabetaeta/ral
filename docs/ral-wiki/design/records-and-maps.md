@@ -20,7 +20,7 @@ A bare word, a single-quoted word, or a double-quoted string without a splice is
 - **Any computed key gives a map:** `[$k: 1, b: 2]`; the written keys become data too and every value has one type.
 - **`[:, …]` builds a map explicitly:** `[:, a: 1]` or `[:, ...$m, a: 1]`. Unkeyed entries are refused. `[:]` is the empty map, `[]` the empty list; there is no empty-record literal.
 - **Patterns take written keys only:** `let ["user name": u] = $r`; a spliced key is refused.
-- A map spread must be a map. Explicit entries beat spreads, and the first spread wins among spreads. A record spread is an update of one base ([[design/row-types|row-types]]).
+- A map spread must be a map. Entries are laid down left to right, a later one replacing an earlier; two written entries with one key are refused. A record spread is an update of one base ([[design/row-types|row-types]]).
 
 ## A read has one rule
 

@@ -1,4 +1,4 @@
-# Map operands run in written order; assembly follows all operands.
+# Map operands run in written order.
 let mark = { |label value| echo $label; return $value }
 let k = 'a'
 let m = ["!{mark key z}": !{mark value 1}, ...!{mark spread [:, a: 2]}, "!{mark last b}": !{mark final 3}]
@@ -38,7 +38,7 @@ try {
     return ()
 } { |e| echo $e[message] }
 
-# Explicit beats every spread; among spreads the first wins. Iteration is sorted.
+# A later entry replaces an earlier one, written or spread. Iteration is sorted.
 let a = [:, a: 1, b: 10, c: 100]
 let b = [:, a: 2, b: 20, d: 200]
 to-json [...$a, ...$b, $k: 3]; echo

@@ -275,7 +275,7 @@ let entries = { |m| map { |k| return [$k, $m[$k]] } !{keys $m} }
 ## Map keys to their values as a list.
 let values = { |m| map { |k| return $m[$k] } !{keys $m} }
 ## Merge two maps; b's entries win on conflict.
-let union = { |a b| fold { |m k| return [...$m, $k: $b[$k]] } $a !{keys $b} }
+let union = { |a b| return [:, ...$a, ...$b] }
 ## Keys present in both maps, with a's values.
 let intersection = { |a b| fold { |m k| return [...$m, $k: $a[$k]] } [:] !{filter { |k| has $b $k } !{keys $a}} }
 ## Keys in a but not in b, with a's values.

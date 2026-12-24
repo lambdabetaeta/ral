@@ -300,7 +300,11 @@ For a computed list position, write `nth $i $hosts`, not `$hosts[$i]`.
     ls ...$flags ...$directories
 
 A spread of a record comes first, and the fields written after it replace the ones
-it already has; it never adds one.
+it already has; it never adds one. A map takes spreads anywhere, and a later entry
+replaces an earlier one:
+
+    let given = [:, web: 9090]
+    let ports = [:, web: 8080, db: 5432, ...$given]   # web is 9090
 
 Patterns take values apart:
 

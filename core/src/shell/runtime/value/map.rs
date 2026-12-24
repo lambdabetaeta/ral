@@ -77,12 +77,14 @@ impl<'a> MapRef<'a> {
         Value::from_map(entries)
     }
 
-    /// Left-biased union: keys in `self` beat keys in `other`, in `O(min(M, N) log max(M, N))`.
-    pub(crate) fn union(self, other: Self) -> Value {
-        match (self.0, other.0) {
-            (None, _) => other.to_value(),
+    /// Keys in `later` replace those in `self`, in `O(min(M, N) log max(M, N))`.
+    pub(crate) fn union(self, later: Self) -> Value {
+        match (self.0, later.0) {
+            (None, _) => later.to_value(),
             (_, None) => self.to_value(),
-            (Some(left), Some(right)) => Value::from_map((**left).clone().union((**right).clone())),
+            (Some(earlier), Some(later)) => {
+                Value::from_map((**later).clone().union((**earlier).clone()))
+            }
         }
     }
 

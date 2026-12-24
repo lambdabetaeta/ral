@@ -773,9 +773,10 @@ let by_data = [:, host: 'db', port: 'https']
 let computed = [$key: 5432]
 ```
 
-In a map literal every explicit entry wins over every spread entry, regardless
-of position, and if spread entries conflict with each other the first spread
-entry wins.
+A map literal's entries, written and spread, are laid down from left to right,
+and a later one replaces an earlier. So `[:, ...$a, ...$b]` is `union $a $b`,
+`[:, ...$defaults, port: 9090]` overrides, and `[:, port: 9090, ...$given]` is a
+default.
 
 A record literal with a spread is an update of that one base: `[...$r, k: v]`.
 The `...` comes first and there is only one; a spread after a field, and a

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
+generated_at_commit: 9b6e395c9
 generated_at_date: 2026-12-20
 covers_paths: [core/src/shell/evaluator.rs, core/src/shell/evaluator/]
 ---
@@ -19,7 +19,7 @@ covers_paths: [core/src/shell/evaluator.rs, core/src/shell/evaluator/]
   - `Frame` holds the continuation forms (`To`, `Seq`, `Arg`, `CallSite`) and the frames of the scoped forms (`Capture`, `Redirect`, `Try`, `Acquire`, `Guard`, `Cleanup`, `Unmask`, `Within`, `Grant`, `Audit`, `Gather`); `Frame::abandon` applies undo.
   - `Stack::dispatch_exec` resolves commands and prepares handler entry; `Frame::Unmask` holds the hidden handler suffix ([[internals/handler-dispatch|handler-dispatch]]). `use` runs its linked module through `shell::load::run_module`.
 - `evaluator/expr.rs` — `eval_prim` interprets every `Prim` on values; `field`, `position` and `lookup` read `Key::{Label, Position, Data}`.
-- `evaluator/assemble.rs` — `eval_list` (direct `cons` on `[head, ...$tail]`, `snoc`/`concat`), `eval_update` (`MapRef::insert_many`), `eval_map` (left-to-right operand evaluation, first spread wins, explicit beats spreads).
+- `evaluator/assemble.rs` — `eval_list` (direct `cons` on `[head, ...$tail]`, `snoc`/`concat`), `eval_update` (`MapRef::insert_many`), `eval_map` (left to right, a later entry replaces an earlier).
 - `evaluator/pattern.rs` — `destructure` stages every binding of a `Pattern` before `bind` installs any.
 - `evaluator/scope.rs` — `WithinScope::parse` and `enter`, and the `WithinUndo` that `Frame::Within` applies on exit.
 - `evaluator/call.rs` — `run_native` runs a builtin body inside `BuiltinEntry::framed`; the body may re-enter the machine; `BuiltinEntry::run` is its public form for hosts.
