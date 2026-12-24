@@ -203,6 +203,7 @@ return [
     ],
     deny: [
       `name kill,  # signalling is not reading; a review job has nothing to signal
+      `name apt-get,  # nor is installing; `apt search` and `dpkg -l` still run
 
       # Shells.  `cmd`/`powershell`/`pwsh` are the Windows analogues of
       # bash/zsh — `system` admits them unconditionally via

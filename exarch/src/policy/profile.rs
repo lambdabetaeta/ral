@@ -78,6 +78,12 @@ impl Profile {
         matches!(self, Self::Confined)
     }
 
+    /// Whether a guest's `apt install` works under this profile: online, and
+    /// free to run `apt-get`.
+    pub(crate) fn installs(self) -> bool {
+        !self.offline() && !matches!(self, Self::ReadOnly)
+    }
+
     /// Whether a spawn's `grant` may name this profile. Each spawnable profile admits
     /// the bundled coreutils (`ral_core::uutils`), which spawn by bare name: a
     /// profile stating its exec admissions as directory prefixes alone denies
@@ -362,6 +368,16 @@ mod tests {
             let resolver = resolver.with_scratch(Some("/tmp"));
             for &profile in Profile::VARIANTS {
                 layer(profile, &resolver);
+            }
+        }
+
+        #[test]
+        fn a_profile_installs_exactly_where_it_is_online_and_runs_apt_get() {
+            let apt_get = Target::Name("apt-get".into());
+            for &profile in Profile::VARIANTS {
+                let grant = profile_grant(profile).unwrap();
+                let runs = !(grant.exec).is_some_and(|exec| exec.deny.contains(&apt_get));
+                assert_eq!(profile.installs(), runs && grant.net.is_none(), "{profile}");
             }
         }
 

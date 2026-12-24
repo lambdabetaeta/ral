@@ -126,6 +126,9 @@ also fail and should be pointed at the directory named by the environment
 variable `EXARCH_SCRATCH` where possible — writable but not exec-admitted, so a
 binary written there cannot then be run.
 
+`apt-get` is denied: installing is not reading. In a machine `apt install` is
+therefore refused, while `apt search` and `dpkg -l` still run.
+
 The profile still has network access and broad reads of config and toolchain
 caches. “Read-only” describes project mutation, not confidentiality or
 network isolation.

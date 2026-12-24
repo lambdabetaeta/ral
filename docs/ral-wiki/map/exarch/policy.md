@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 7337c4afee3f757a5456433e6cc95842d704c75e
-generated_at_date: 2026-12-23
+generated_at_commit: 5eeb5c91c
+generated_at_date: 2026-12-24
 covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exarch/data/dangerous.exarch.ral, exarch/data/reasonable.exarch.ral, exarch/data/edit-only.exarch.ral, exarch/data/read-only.exarch.ral, exarch/data/minimal.exarch.ral, exarch/data/confined.exarch.ral]
 ---
 

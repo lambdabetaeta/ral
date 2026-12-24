@@ -98,6 +98,18 @@ LibreOffice converts every office format, headless:
 
 Three rules. Give it a private `-env:UserInstallation` directory away from the folder, and never run two conversions against the same profile at once — they deadlock. Check that the output file exists afterwards: it exits 0 having written nothing when it dislikes a document. And it writes only the *first* sheet when converting a workbook to csv; use `in2csv --sheet` for the rest.
 
+## LaTeX
+
+LaTeX is not installed. Install what the document needs; these are big, hundreds of megabytes together:
+
+    apt install texlive-latex-base texlive-latex-recommended texlive-fonts-recommended latexmk
+    apt install texlive-latex-extra texlive-science   # most other styles; maths and computer science (mathpartir)
+    apt install texlive-publishers                    # journal classes, acmart included
+    apt install texlive-bibtex-extra biber            # biblatex
+    apt install texlive-fonts-extra                   # other fonts, such as acmart's: 1.8 GB unpacked
+
+`apt search` usually finds the package that holds a style, by the style's name.
+
 ## Mail merge
 
 A merge is a table, a template, and a loop, done as three visible steps.

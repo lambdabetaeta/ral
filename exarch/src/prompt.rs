@@ -134,7 +134,14 @@ pub fn assemble_guest(
     let net_body = if profile.offline() {
         "Networking is offline (`` net: `offline ``): no network call is permitted.\n".to_string()
     } else {
-        "Outbound HTTPS passes through the host `netgate` allowlist on port 443; nothing installed inside the guest survives session end.\n".to_string()
+        let install = if profile.installs() {
+            " A missing program is an `apt install NAME…` away (`apt search WORD` finds the name; raise `timeout_secs` for a big one) if your grant runs `apt-get`, by ral's own `apt`, not one started from Python or `sh`."
+        } else {
+            ""
+        };
+        format!(
+            "Outbound HTTPS passes through the host `netgate` allowlist on port 443; nothing installed inside the guest survives session end.{install}\n"
+        )
     };
 
     let folder_refs: Vec<&Path> = host_folders.iter().map(PathBuf::as_path).collect();
@@ -611,6 +618,19 @@ mod tests {
         .unwrap();
         assert!(prompt_online.contains("netgate"));
         assert!(!prompt_online.contains("# Surfacing"));
+    }
+
+    #[test]
+    fn a_guest_is_told_it_can_install_only_where_its_profile_can() {
+        use strum::VariantArray as _;
+        for &profile in crate::policy::Profile::VARIANTS {
+            let prompt = assemble_guest(&[], &[], false, EditScheme::Replace, profile).unwrap();
+            assert_eq!(
+                prompt.contains("apt install"),
+                profile.installs(),
+                "{profile}"
+            );
+        }
     }
 
     /// A skill `name` under `root`, as `skill` finds one.

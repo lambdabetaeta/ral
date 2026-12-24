@@ -54,6 +54,13 @@ fn accept(product: &Product) -> Result<Vec<String>, String> {
     ]
     .into_iter()
     .find(|host| !policy.admits(host));
+    // The guest's architecture is the host's, and so is its package mirror.
+    let mirror = Host::parse(if cfg!(target_arch = "aarch64") {
+        "ports.ubuntu.com"
+    } else {
+        "archive.ubuntu.com"
+    })?;
+    let mirror_refused = (!policy.admits(&mirror)).then_some(mirror);
     let temp = OwnDir::for_test("guest-acceptance")
         .map_err(|why| format!("could not create the acceptance directory: {why}"))?;
     let audit = temp
@@ -125,7 +132,11 @@ fn accept(product: &Product) -> Result<Vec<String>, String> {
         let mut failures = cases
             .iter()
             .filter_map(|&(name, source, expected)| {
-                match check(&transport, name, source, expected, refused.as_ref()) {
+                let refused = Refused {
+                    pypi: refused.as_ref(),
+                    mirror: mirror_refused.as_ref(),
+                };
+                match check(&transport, name, source, expected, &refused) {
                     Ok(()) => {
                         outln!("PASS: {name}");
                         None
@@ -168,6 +179,14 @@ enum Expect {
     Line(&'static str),
     Wheel,
     PdfinfoReadDenial,
+    /// [`Expect::Line`] after `apt install`, or apt's failure where the mirror is off the list.
+    Install(&'static str),
+}
+
+/// The hosts a case needs that the product's policy does not admit.
+struct Refused<'a> {
+    pypi: Option<&'a Host>,
+    mirror: Option<&'a Host>,
 }
 
 type Case = (&'static str, &'static str, Expect);
@@ -177,10 +196,15 @@ fn check(
     name: &str,
     source: &str,
     expected: Expect,
-    refused: Option<&Host>,
+    refused: &Refused<'_>,
 ) -> Result<(), String> {
+    // An install downloads hundreds of megabytes.
+    let wall = match expected {
+        Expect::Install(_) => 600,
+        _ => 120,
+    };
     let run = Run {
-        wall: Some(Duration::from_secs(120)),
+        wall: Some(Duration::from_secs(wall)),
         ..Run::captured(
             source,
             SourceOrigin::named(format!("<guest-acceptance:{name}>")),
@@ -210,7 +234,7 @@ fn check(
     };
     let (pass, wanted) = match expected {
         Expect::Line(text) => (line(text), format!("exit 0 and stdout ending in {text:?}")),
-        Expect::Wheel => match refused {
+        Expect::Wheel => match refused.pypi {
             None => (
                 line("six-1.17.0-py2.py3-none-any.whl"),
                 "exit 0 and the six wheel".into(),
@@ -225,6 +249,20 @@ fn check(
                             .iter()
                             .any(|stream| stream.contains(diagnostic.as_str())),
                     format!("pip3 exit 1 and {diagnostic:?}"),
+                )
+            }
+        },
+        Expect::Install(text) => match refused.mirror {
+            None => (line(text), format!("exit 0 and stdout ending in {text:?}")),
+            Some(host) => {
+                let diagnostic = format!("'{host}' is not on the list");
+                (
+                    matches!(reason, Some(Reason::Process(process))
+                        if process.program == "apt-get" && process.failure == Failure::Exited(100))
+                        && [&stdout, &stderr]
+                            .iter()
+                            .any(|stream| stream.contains(diagnostic.as_str())),
+                    format!("apt-get exit 100 and {diagnostic:?}"),
                 )
             }
         },
@@ -327,21 +365,136 @@ print(wheel.name)
         Expect::Wheel,
     ),
     (
-        "office ceiling refuses a dpkg descendant",
+        "apt refuses a program's child",
         r#"
 python3 << #'
-import errno, subprocess
+import subprocess
 
-try:
-    subprocess.run(["/usr/bin/dpkg", "--version"], check=True)
-except PermissionError as error:
-    assert error.errno == errno.EACCES, error
-    print("EACCES")
-else:
-    raise AssertionError("dpkg ran under the office ceiling")
+result = subprocess.run(["apt", "install", "-y", "hello"], capture_output=True, text=True)
+assert result.returncode != 0 and "are you root?" in result.stderr, (result.returncode, result.stderr)
+print("refused")
 '#
 "#,
-        Expect::Line("EACCES"),
+        Expect::Line("refused"),
+    ),
+    (
+        "the kernel guards what root does in a shared /tmp, and takes no modules",
+        r#"
+python3 << #'
+from pathlib import Path
+
+settings = ["fs/protected_symlinks", "fs/protected_hardlinks", "fs/protected_regular",
+            "fs/protected_fifos", "kernel/modules_disabled"]
+print(*(Path("/proc/sys", name).read_text().strip() for name in settings))
+'#
+"#,
+        Expect::Line("1 1 2 2 1"),
+    ),
+    (
+        "apt install tree, leaving no root process",
+        r#"
+to-string #'
+import os, sys
+from pathlib import Path
+
+def roots():
+    found = set()
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            # A kernel thread has no command line.
+            if os.stat(f"/proc/{pid}").st_uid == 0 and Path(f"/proc/{pid}/cmdline").read_bytes():
+                found.add(pid)
+        except FileNotFoundError:
+            pass
+    return found
+
+noted = Path("/tmp/acceptance-roots")
+if sys.argv[1] == "note":
+    noted.write_text(" ".join(roots()))
+else:
+    left = roots() - set(noted.read_text().split())
+    assert not left, [Path(f"/proc/{pid}/cmdline").read_bytes() for pid in left]
+'# > /tmp/acceptance-roots.py
+python3 /tmp/acceptance-roots.py note
+apt install tree
+python3 /tmp/acceptance-roots.py check
+mkdir -p /tmp/acceptance-tree/leaf
+tree --noreport --charset=ascii /tmp/acceptance-tree
+"#,
+        Expect::Install("`-- leaf"),
+    ),
+    (
+        "a planted .dpkg.cfg runs nothing",
+        r#"
+python3 << #'
+from pathlib import Path
+
+home = Path("/tmp/home")
+home.mkdir(exist_ok=True)
+(home / ".dpkg.cfg").write_text("pre-invoke=touch /tmp/acceptance-dpkg-ran\n")
+'#
+apt install hello
+python3 << #'
+from pathlib import Path
+
+assert not Path("/tmp/acceptance-dpkg-ran").exists(), "dpkg ran the planted pre-invoke"
+print("pre-invoke ignored")
+'#
+"#,
+        Expect::Install("pre-invoke ignored"),
+    ),
+    (
+        "a package script cannot set core_pattern",
+        r#"
+python3 << #'
+from pathlib import Path
+
+Path("/tmp/acceptance-core").write_text(Path("/proc/sys/kernel/core_pattern").read_text())
+'#
+apt install corekeeper
+python3 << #'
+from pathlib import Path
+
+asked = Path("/etc/sysctl.d/corekeeper.conf").read_text()
+assert "kernel.core_pattern" in asked, asked
+before = Path("/tmp/acceptance-core").read_text()
+after = Path("/proc/sys/kernel/core_pattern").read_text()
+assert before == after, (before, after)
+print("core_pattern unchanged")
+'#
+"#,
+        Expect::Install("core_pattern unchanged"),
+    ),
+    (
+        "a paper with a bibliography builds twice",
+        r#"
+apt install texlive-latex-base texlive-science latexmk
+mkdir -p A/paper
+to-string #'\documentclass{article}
+\usepackage{mathpartir}
+\begin{document}
+A citation~\cite{dijkstra} and a rule \[\inferrule{A}{B}\]
+\bibliographystyle{plain}
+\bibliography{refs}
+\end{document}
+'# > A/paper/paper.tex
+to-string #'@book{dijkstra, author={E. W. Dijkstra}, title={A Discipline of Programming},
+  publisher={Prentice-Hall}, year={1976}}
+'# > A/paper/refs.bib
+within [dir: A/paper] {
+    latexmk -pdf -interaction=nonstopmode -halt-on-error paper.tex
+    latexmk -g -pdf -interaction=nonstopmode -halt-on-error paper.tex
+}
+python3 << #'
+from pathlib import Path
+
+assert "bibitem{dijkstra}" in Path("A/paper/paper.bbl").read_text()
+with open("A/paper/paper.pdf", "rb") as pdf:
+    assert pdf.read(4) == b"%PDF"
+print("%PDF")
+'#
+"#,
+        Expect::Install("%PDF"),
     ),
     (
         "law 7: guard refuses pdfinfo",
@@ -468,6 +621,15 @@ cat A/terminated
 ];
 
 const DEV: &[Case] = &[
+    (
+        "apt install tree",
+        "
+apt install tree
+mkdir -p A/tree/leaf
+tree --noreport --charset=ascii A/tree
+",
+        Expect::Install("`-- leaf"),
+    ),
     (
         "cargo new and build offline",
         "

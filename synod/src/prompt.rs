@@ -10,9 +10,11 @@ use ral_core::path::{CwdPath, XdgKind};
 /// Trusted config, never a granted folder; instructions cannot widen authority.
 const HOUSE_RULES: &str = "house-rules.md";
 
-const VM_TOOLBOX: &str = "Everything named below is already installed. `pip3 install --user` can add \
-    more from permitted package sites, but nothing installed survives past this conversation — \
-    solve the problem with these first.";
+const VM_TOOLBOX: &str = "Everything named below is already installed, LaTeX aside, so solve the problem with it \
+    first. What is missing is an `apt install NAME…` away, for this conversation only: find the name \
+    with `apt search WORD`, and raise `timeout_secs` for a big one. Only ral's own `apt` installs, \
+    not one started from Python or `sh`. `pip3 install --user` adds Python packages from permitted \
+    package sites.";
 
 const HOST_TOOLBOX: &str = "This is the user's own computer, not a prepared machine: of the \
     programs the grant under Host names, only those it has installed will run, and nothing can be \

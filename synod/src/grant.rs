@@ -9,7 +9,7 @@ use ral_core::environ::EnvVars;
 use ral_core::path::CwdPath;
 use std::collections::BTreeSet;
 
-/// Bare names keep the toolbox independent of additions to image directories.
+/// What the host stack admits, by bare name so that additions to image directories change nothing.
 const TOOLBOX: &[&str] = &[
     "soffice",
     "libreoffice",
@@ -86,13 +86,9 @@ const TOOLBOX: &[&str] = &[
     "gunzip",
 ];
 
-const GUEST_HELPER_NAMES: &[&str] = &["gs", "uname"];
-const GUEST_HELPER_FILES: &[&str] = &[
-    "/usr/lib/libreoffice/program/oosplash",
-    "/usr/lib/libreoffice/program/soffice.bin",
-];
-
-/// Guest ceiling over `/work`, scratch, the office toolbox and its helpers, no editor, and withheld GPU.
+/// Guest ceiling over `/work` and scratch, with no editor and withheld GPU.
+///
+/// `exec` is omitted: the guest's uid and jail bound what any program does.
 /// `shell` is omitted: the guest VM bounds every survivor a detach could create.
 #[must_use]
 pub fn vm_ceiling() -> Grant {
@@ -102,19 +98,6 @@ pub fn vm_ceiling() -> Grant {
             .to_vec()
     };
     Grant {
-        exec: Some(ExecTable {
-            allow: TOOLBOX
-                .iter()
-                .chain(GUEST_HELPER_NAMES)
-                .map(|&name| Target::Name(name.to_owned()))
-                .chain(
-                    GUEST_HELPER_FILES
-                        .iter()
-                        .map(|&path| Target::File(PathBase::Absolute.path(path))),
-                )
-                .collect(),
-            deny: Vec::new(),
-        }),
         fs: Some(FsTable {
             read: places(),
             write: places(),
@@ -186,7 +169,7 @@ mod tests {
     use super::*;
     use ral_core::authority::policy::{Flag, FsOp};
     use ral_core::data::FOValue;
-    use ral_core::data::datum::Datum;
+    use ral_core::data::datum::Datum as _;
     use std::path::Path;
 
     fn tagged<'a>(list: Option<&'a FOValue>, label: &str) -> Vec<&'a str> {
@@ -235,48 +218,10 @@ mod tests {
         });
     }
 
-    #[cfg(unix)]
     #[test]
-    fn the_office_toolbox_is_admitted_and_the_developer_one_is_not() {
+    fn the_ceiling_restricts_no_program() {
         let ceiling = vm_ceiling().encode();
-        let exec = (ceiling.field("exec")).expect("the office grant restricts exec");
-        let allowed = Vec::<Target>::decode(exec.field("allow").expect("exec allows tools"))
-            .expect("exec allowances decode");
-        assert!(exec.field("deny").is_none(), "{exec:?}");
-        for tool in [
-            "pandoc", "soffice", "python3", "qpdf", "csvcut", "gs", "uname",
-        ] {
-            assert!(
-                allowed.contains(&Target::Name(tool.to_owned())),
-                "the office ceiling must admit {tool} by name"
-            );
-        }
-        for path in [
-            "/usr/lib/libreoffice/program/oosplash",
-            "/usr/lib/libreoffice/program/soffice.bin",
-        ] {
-            assert!(
-                allowed.contains(&Target::File(PathBase::Absolute.path(path))),
-                "the office ceiling must admit {path} by exact path"
-            );
-        }
-        let cuts = ["cc", "gcc", "make", "cargo", "sh", "bash", "apt"];
-        let tmp = tempfile::tempdir().unwrap();
-        let bin =
-            ral_core::test_helper::Tree::lay(tmp.path(), cuts.map(|cut| format!("/usr/bin/{cut}")));
-        let mut shell = ral_core::test_helper::core_shell();
-        let layer = shell
-            .resolve_grant(&vm_ceiling(), "the ceiling")
-            .expect("the ceiling resolves");
-        shell.with_layer(layer, |sh| {
-            for cut in cuts {
-                let path = bin.at(&format!("/usr/bin/{cut}"));
-                assert!(
-                    !ral_core::test_access::admits_file(sh, &path),
-                    "the office grant must not admit {cut}"
-                );
-            }
-        });
+        assert!(ceiling.field("exec").is_none(), "{ceiling:?}");
     }
 
     #[cfg(unix)]
@@ -285,18 +230,10 @@ mod tests {
         use ral_core::authority::grant::freeze::GrantResolver;
         use ral_core::authority::policy::GrantStack;
         use ral_core::protocol::probe::Grants;
-        use std::os::unix::fs::PermissionsExt;
-        let bin = tempfile::tempdir().expect("a stub bin");
-        for name in TOOLBOX.iter().chain(GUEST_HELPER_NAMES) {
-            let stub = bin.path().join(name);
-            std::fs::write(&stub, "").expect("a stub");
-            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let path = ral_core::path::utf8(bin.path()).expect("a Unicode tempdir");
         let cwd = ral_core::path::CwdPath::new(std::path::PathBuf::from(guest_abi::layout::WORK))
             .unwrap();
-        let env = EnvVars::from_pairs([("PATH", path)]).unwrap();
-        let resolver = GrantResolver::at(env, cwd).with_scratch(Some(guest_abi::layout::SCRATCH));
+        let resolver =
+            GrantResolver::at(EnvVars::new(), cwd).with_scratch(Some(guest_abi::layout::SCRATCH));
         let layer = vm_ceiling()
             .resolve("the ceiling", &resolver)
             .expect("the ceiling resolves");
