@@ -8,5 +8,5 @@ true true
 [2, 9, 10]
 [10, 9, 2]
 [a, bb, ccc]
-<native upper> <native lower> <native dedent> <native posix-quote> <native posix-split>
+<block> <block> <block> <block> <block>
 comparison tests done

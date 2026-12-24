@@ -144,8 +144,7 @@ returned(Arg(w), v, K; σ) → deliver(Err(not-a-function), K; σ)
   none.
 - Boundary builtins run saturated with the checker's `Site`; inference expands
   partial boundaries over `Exec`.
-- Every `Thunk` prints `<block>` and a `Builtin` prints `<native NAME>`; both
-  carry type name `Block`. A builtin crosses the child wire as its name alone
+- A `Thunk` and a `Builtin` both print `<block>` and carry type name `Block`. A builtin crosses the child wire as its name alone
   ([[map/core/transport|transport]]).
 - `run_native` may write, fail, escape or apply a callback in a nested machine;
   its break is located at the builtin call.

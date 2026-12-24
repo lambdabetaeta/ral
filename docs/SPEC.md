@@ -892,10 +892,8 @@ interactive hosts. They serve different purposes.
 
 Text conversion writes strings without quotes and every other scalar value in
 its usual form. It shows lists, records, maps, and variants with brackets and
-tags. It shows bytes as lossy UTF-8, every user block (plain or parameterised)
-as `<block>`, a builtin as `<native NAME>` (or as `<block>` if its result is a
-checked boundary, §7.3), and a handle as `<handle:TITLE>`. Every user block and
-builtin has runtime shape `Block` (`ValueShape::Block`, type name `"Block"`).
+tags. It shows bytes as lossy UTF-8, every block, a builtin included, as
+`<block>`, and a handle as `<handle:TITLE>`.
 `str` and `to-string` expose it on data; every value has a text conversion. This
 form is readable but is not always valid ral source and is not a serialization
 format.
@@ -1450,13 +1448,9 @@ let five = add-two 3
 
 A call to a parameterized block or builtin with too few arguments, when bound,
 binds a block that suspends the call: `let inc = add 1` binds a block of one
-parameter, displayed `<block>`. The arguments are evaluated once, at the
-binding; each application of the block runs the call afresh (§17.5). Every user
-block displays as `<block>`, and a builtin as `<native NAME>`, except one whose
-result is a checked boundary (§7.3), which displays as `<block>`. All user
-blocks and builtins share the runtime shape `Block` (`ValueShape::Block`, type
-name `"Block"`). Boundary builtins are η-expanded during inference into blocks
-carrying the call's checked site (§17.9).
+parameter. The arguments are evaluated once, at the binding; each application
+of the block runs the call afresh (§17.5). Boundary builtins are η-expanded
+during inference into blocks carrying the call's checked site (§17.9).
 
 If arguments remain after the function returns, ral applies them to the
 returned function:
@@ -7302,10 +7296,8 @@ every argument.
 
 No rule produces a function awaiting arguments as a result: a call with too few
 arguments is suspended by the checker where it is bound (§17.5), so it is a
-`Thunk` of the call. `Builtin(c)` has runtime shape `Block`
-(`ValueShape::Block`, type name `"Block"`), matching every `Thunk`, and displays
-`<native NAME>` (§4.9, §6.5). Every `Thunk` displays as `<block>`, preserving
-α-equivalence and extensionality of `U(C)`. A builtin crosses the child-shell
+`Thunk` of the call. `Builtin(c)` is to every program a block like any `Thunk`
+(§4.9), preserving extensionality of `U(C)`. A builtin crosses the child-shell
 wire as its name alone. Boundary builtins remain inference-built λ-closures over
 `Exec` with their per-use checked site; that site crosses as IR.
 

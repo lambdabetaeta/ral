@@ -498,8 +498,7 @@ fn fmt_head<'a>(
             Ok(())
         }
         View::Variant { .. } => unreachable!("the tag spine was peeled above"),
-        View::Thunk { .. } => write!(f, "<block>"),
-        View::Builtin(entry) => write!(f, "<native {}>", entry.decl.name),
+        View::Thunk { .. } | View::Builtin(_) => write!(f, "<block>"),
         View::Handle(h) => write!(f, "<handle:{}>", h.title()),
     }
 }
