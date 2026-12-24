@@ -2,13 +2,12 @@
 //! `exit`, `surface`, `warn`, and `ask`.
 
 use super::util::read_failure;
-use crate::data::datum::Datum;
 use crate::error::{Error, Provenance};
 use crate::fact::{Claim, ErrorFact, ErrorRecord};
-use crate::fact::{InvalidCause, IoOperation, IoSubject, Reason, StateFailure};
+use crate::fact::{IoOperation, IoSubject, Reason, StateFailure};
 use crate::io::SourceReader;
 use crate::process::{Scope, TerminalPermit};
-use crate::shell::runtime::{Break, Escape, Mooring, Settled, Shell, Value, View};
+use crate::shell::runtime::{Break, Escape, Mooring, Settled, Shell, Value};
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, Write as _};
 
@@ -32,23 +31,13 @@ fn raise(args: &[Value]) -> Result<Break, Error> {
         reason,
         site,
         witness: _,
-    } = record::<ErrorRecord>("raise", &args[0])?.claim();
+    } = args[0].read::<ErrorRecord>("raise")?.claim();
     Ok(Break::from(Error::new(reason)).claimed_by(|| Provenance::resolved(frame, site)))
 }
 
 fn fail(args: &[Value]) -> Result<Break, Error> {
-    let Claim { message, status } = record("fail", &args[0])?;
+    let Claim { message, status } = args[0].read("fail")?;
     Ok(Error::new(Reason::raised(status, message)).into())
-}
-
-/// The failure that `operation` is given, whose `status` is no success.
-fn record<T: Datum>(operation: &str, value: &Value) -> Result<T, Error> {
-    if let View::Map(given) = value.view()
-        && matches!(given.get("status").map(Value::view), Some(View::Int(0)))
-    {
-        return Err(Error::invalid(operation, InvalidCause::ZeroStatus));
-    }
-    value.read(operation)
 }
 
 pub(super) fn builtin_fail(args: &[Value]) -> Break {
@@ -124,7 +113,8 @@ fn read_answer(tty: File, scope: &Scope) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::Failure;
+    use crate::data::datum::Datum as _;
+    use crate::fact::{Failure, InvalidCause};
     use std::num::NonZeroU8;
 
     fn status(n: u8) -> NonZeroU8 {
@@ -193,8 +183,11 @@ mod tests {
             asserted: true,
             site: crate::test_helper::site(),
         };
-        assert_eq!(refusal(with_status(record(), 0)), InvalidCause::ZeroStatus);
-        for value in [with_status(record(), 256), Value::UNIT] {
+        for value in [
+            with_status(record(), 0),
+            with_status(record(), 256),
+            Value::UNIT,
+        ] {
             assert!(matches!(refusal(value), InvalidCause::Decode(_)));
         }
         assert!(matches!(

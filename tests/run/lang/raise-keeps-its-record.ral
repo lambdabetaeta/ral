@@ -62,14 +62,14 @@ assert_eq 'reworded site' $failed[site] $reworded[site]
 let restated = [...$refused, status: 7]
 assert_eq 'restated' $restated !{caught { raise $restated }}
 
-# Success is no failure: status 0 is refused, and `return` is the way to succeed
+# Success is no failure: status 0 is refused
 let zero = caught { raise [...$claimed, status: 0] }
 assert_eq 'zero refusal operation' raise $zero[frame]
-assert_eq 'zero refusal message' "raise: a failure's status is 1 to 255; 0 is success" $zero[message]
+assert_eq 'zero refusal message' "raise: field \"status\": 0 is not a failure status (1..=255; 0 is success)" $zero[message]
 assert_eq 'zero refusal status' 1 $zero[status]
 
 let zero = caught { fail [status: 0, message: x] }
-assert_eq 'zero claim' "fail: a failure's status is 1 to 255; 0 is success" $zero[message]
+assert_eq 'zero claim' "fail: field \"status\": 0 is not a failure status (1..=255; 0 is success)" $zero[message]
 
 # A status is one byte
 let wide = caught { raise [...$claimed, status: 256] }

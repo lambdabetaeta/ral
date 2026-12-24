@@ -30,7 +30,7 @@ impl DecodeFailure {
 pub enum DecodeIntegerTarget {
     #[error("a byte (0..=255)")]
     Byte,
-    #[error("a failure status (1..=255)")]
+    #[error("a failure status (1..=255; 0 is success)")]
     FailureStatus,
     #[error("an i32 (-2147483648..=2147483647)")]
     I32,

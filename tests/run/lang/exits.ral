@@ -29,7 +29,7 @@ assert_eq 'the handler fails' 1 !{caught { exits [1] $no { |_| !$no } }}[status]
 # The list is read before the body starts, and holds what a failure can be
 each { |bad|
     let e = caught { exits [1, $bad] { echo ran } { |_| () } }
-    assert_eq 'the refused status' "exits: element 1: $bad is not a failure status (1..=255)" $e[message]
+    assert_eq 'the refused status' "exits: element 1: $bad is not a failure status (1..=255; 0 is success)" $e[message]
 } [0, -1, 256]
 
 # `passes` is true, false, or the failure of a test that broke

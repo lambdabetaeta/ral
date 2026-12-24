@@ -63,8 +63,6 @@ pub enum InvalidCause {
     IntegerRange(Finite),
     #[error("a path must not be empty")]
     EmptyPath,
-    #[error("a failure's status is 1 to 255; 0 is success")]
-    ZeroStatus,
     /// Standard error's target, the file standard output already writes.
     #[error("standard output is already redirected to the file {0:?}")]
     SharedOutput(String),
@@ -982,7 +980,6 @@ impl InvalidCause {
     fn advice(&self) -> Vec<String> {
         match self {
             Self::Admission(cause) => cause.advice().into_iter().map(str::to_owned).collect(),
-            Self::ZeroStatus => vec!["to succeed, use `return`".into()],
             Self::SharedOutput(_) => vec![
                 "to send standard error there too, write `2>&1` in place of its own redirect"
                     .into(),
