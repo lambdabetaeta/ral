@@ -1,95 +1,89 @@
 use super::{
     Arc, Ast, CommandName, CommandWord, Comp, CompKind, ElaborateErrorKind, Elaborator, Exec, Head,
-    Pattern, Redirects, Spanned, Val, ValListElem, WithSpan, Word, Written,
+    Operand, Pattern, Redirect, Redirects, Spanned, Val, ValListElem, WithSpan, Word,
 };
 use crate::syntax::ast::WordLiteral;
+use either::Either;
 
 impl<'s, E> Elaborator<'_, E> {
-    fn exec(&self, head: CommandWord, argv: Box<[ValListElem]>, redirects: Redirects<Val>) -> Comp {
+    /// A command; a bare `exit` or `quit` gets its required status, `0`.
+    fn exec(
+        &self,
+        head: CommandWord,
+        mut argv: Vec<ValListElem>,
+        redirects: Redirects<Val>,
+    ) -> Comp {
+        if argv.is_empty()
+            && let CommandWord::Name(CommandName::Bare(name)) = &head
+            && matches!(&**name, "exit" | "quit")
+        {
+            argv.push(ValListElem::Single(Spanned::synthetic(Val::Int(0))));
+        }
         comp!(
             self,
             CompKind::Exec(Exec {
                 head,
-                argv,
+                argv: argv.into(),
                 redirects,
                 site: None,
             })
         )
     }
 
-    /// A head applied to `args`, with the stage's trailing `redirects`.
+    /// A head, then its operands, hoisted as written.
     pub(super) fn elab_call(
         &mut self,
         head: &Spanned<Head<'s>>,
-        args: &[Spanned<Ast<'s>>],
-        redirects: &Written<Ast<'s>>,
+        operands: &[Operand<'s>],
         binds: &mut Vec<(Pattern, Comp)>,
     ) -> Comp {
-        // A value head runs before the arguments' hoists, whatever its type.
-        let value_head = if let Head::Value(value) = &head.item {
-            Some(self.with_span(head.span, |this| {
+        let head = self.with_span(head.span, |this| match &head.item {
+            Head::ExternalName(s) => {
+                Either::Left(CommandWord::External(CommandName::Bare((*s).into())))
+            }
+            Head::Bare(s) => {
+                this.refer(s);
+                if this.is_bound(s) {
+                    // The `Force` is what makes the `Force` rule run a
+                    // bound block inside the redirect frame wrapped
+                    // around it.
+                    Either::Right(comp!(this, CompKind::Force(Val::Variable((*s).into()))))
+                } else {
+                    Either::Left(CommandWord::Name(CommandName::Bare((*s).into())))
+                }
+            }
+            Head::Path(path) => {
+                Either::Left(CommandWord::Name(CommandName::Path((*path).to_owned())))
+            }
+            Head::Abbrev(path) => {
+                Either::Left(CommandWord::Name(CommandName::Abbrev(path.clone())))
+            }
+            Head::Value(value) => {
                 let value = this.to_val(value, binds);
-                comp!(this, CompKind::Force(value))
-            }))
-        } else {
-            None
-        };
+                Either::Right(comp!(this, CompKind::Force(value)))
+            }
+        });
 
         // Only an argument-position spread splices here: a list-literal
         // argument `f [...$xs]` stays one arg carrying its own spread.
-        let argv = args
-            .iter()
-            .map(|a| match &a.item {
-                Ast::Spread(inner) => ValListElem::Spread(Spanned::with_span(
-                    a.span,
-                    self.with_span(a.span, |this| this.to_val(&inner.item, binds)),
-                )),
-                other => ValListElem::Single(Spanned::with_span(
-                    a.span,
-                    self.with_span(a.span, |this| this.command_word(other, binds)),
-                )),
-            })
-            .collect();
-        let redirect_vals = self.lower_redirects(redirects, binds);
+        let mut argv = Vec::new();
+        let mut redirects = Redirects::default();
+        for operand in operands {
+            match operand {
+                Operand::Arg(arg) => argv.push(ValListElem::Single(Spanned::with_span(
+                    arg.span,
+                    self.with_span(arg.span, |this| this.command_word(&arg.item, binds)),
+                ))),
+                Operand::Spread(list) => {
+                    argv.push(ValListElem::Spread(self.spanned_val(list, binds)));
+                }
+                Operand::Redirect(redirect) => self.lower_redirect(redirect, &mut redirects, binds),
+            }
+        }
 
-        match &head.item {
-            Head::ExternalName(s) => self.exec(
-                CommandWord::External(CommandName::Bare((*s).into())),
-                argv,
-                redirect_vals,
-            ),
-            Head::Bare(s) if self.is_bound(s) => {
-                // The `Force` is what makes the `Force` rule run a
-                // bound block inside the redirect frame wrapped
-                // around it.
-                let head_comp = self.with_span(head.span, |this| {
-                    this.refer(s);
-                    comp!(this, CompKind::Force(Val::Variable((*s).into())))
-                });
-                self.apply_head(head_comp, argv, redirect_vals)
-            }
-            Head::Bare(s) => {
-                self.with_span(head.span, |this| this.refer(s));
-                self.exec(
-                    CommandWord::Name(CommandName::Bare((*s).into())),
-                    desugar_zero_arg_exit(s, argv),
-                    redirect_vals,
-                )
-            }
-            Head::Path(path) => self.exec(
-                CommandWord::Name(CommandName::Path((*path).to_owned())),
-                argv,
-                redirect_vals,
-            ),
-            Head::Abbrev(path) => self.exec(
-                CommandWord::Name(CommandName::Abbrev(path.clone())),
-                argv,
-                redirect_vals,
-            ),
-            Head::Value(_) => {
-                let head_comp = value_head.expect("lowered above for Head::Value");
-                self.apply_head(head_comp, argv, redirect_vals)
-            }
+        match head {
+            Either::Left(head) => self.exec(head, argv, redirects),
+            Either::Right(head) => self.apply_head(head, argv, redirects),
         }
     }
 
@@ -98,7 +92,7 @@ impl<'s, E> Elaborator<'_, E> {
     fn apply_head(
         &mut self,
         head_comp: Comp,
-        argv: Box<[ValListElem]>,
+        argv: Vec<ValListElem>,
         redirects: Redirects<Val>,
     ) -> Comp {
         let args: Box<[Spanned<Val>]> = argv
@@ -140,14 +134,17 @@ impl<'s, E> Elaborator<'_, E> {
         )
     }
 
-    /// Lower each redirect's operand, hoisting an effectful one into `binds`
-    /// like any other value.
-    pub(super) fn lower_redirects(
+    /// Bind `redirect`'s stream among `redirects`, hoisting its operand like
+    /// any other value.
+    pub(super) fn lower_redirect(
         &mut self,
-        redirects: &Written<Ast<'s>>,
+        redirect: &Redirect<Ast<'s>>,
+        redirects: &mut Redirects<Val>,
         binds: &mut Vec<(Pattern, Comp)>,
-    ) -> Redirects<Val> {
-        redirects.map(|a| self.command_word(a, binds))
+    ) {
+        redirects
+            .bind(redirect.map(|operand| self.command_word(operand, binds)))
+            .expect("the parser refuses a stream redirected twice");
     }
 
     /// An argument or a redirect's operand: a numeral too large for its kind
@@ -161,14 +158,5 @@ impl<'s, E> Elaborator<'_, E> {
             }
             _ => self.to_val(ast, binds),
         }
-    }
-}
-
-/// Fill the required `Int` status with `0` for bare `exit` and `quit`.
-fn desugar_zero_arg_exit(name: &str, argv: Box<[ValListElem]>) -> Box<[ValListElem]> {
-    if argv.is_empty() && (name == "exit" || name == "quit") {
-        Box::new([ValListElem::Single(Spanned::synthetic(Val::Int(0)))])
-    } else {
-        argv
     }
 }

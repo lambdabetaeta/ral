@@ -1,7 +1,6 @@
 use super::*;
 use crate::syntax::ast::{Options, ScopeAst};
-use crate::syntax::{NESTING_DEPTH_LIMIT, StderrTarget, nesting_too_deep_message};
-use std::fmt::Write as _;
+use crate::syntax::{NESTING_DEPTH_LIMIT, nesting_too_deep_message};
 
 // ── Trees, written as s-expressions ─────────────────────────────────
 
@@ -27,6 +26,24 @@ fn word(word: &Word<'_>) -> String {
     }
 }
 
+fn operand(operand: &Operand<'_>) -> String {
+    match operand {
+        Operand::Arg(a) => format!(" {}", shape(&a.item)),
+        Operand::Spread(a) => format!(" ...{}", shape(&a.item)),
+        Operand::Redirect(r) => redirect(r),
+    }
+}
+
+fn redirect(redirect: &Redirect<Ast<'_>>) -> String {
+    match redirect {
+        Redirect::Stdin(StdinSource::File(t)) => format!(" < {}", shape(t)),
+        Redirect::Stdin(StdinSource::Here(t)) => format!(" << {}", shape(t)),
+        Redirect::Stdout(mode, t) => format!(" {}> {}", <&str>::from(mode), shape(t)),
+        Redirect::Stderr(mode, t) => format!(" {} 2> {}", <&str>::from(mode), shape(t)),
+        Redirect::StderrToStdout => " 2>&1".into(),
+    }
+}
+
 /// `ast` without its spans. A call is `(head args…)`, its head in `<…>` when
 /// it is a value; quoted text is quoted and a word is not.
 fn shape(ast: &Ast<'_>) -> String {
@@ -38,7 +55,7 @@ fn shape(ast: &Ast<'_>) -> String {
         Ast::Let { pattern, value } => format!("(let {} {})", pattern.item, shape(&value.item)),
         Ast::Return(None) => "(return)".into(),
         Ast::Return(Some(v)) => format!("(return {})", shape(&v.item)),
-        Ast::Call { head, args } => {
+        Ast::Call { head, operands } => {
             let head = match &head.item {
                 Head::Bare(s) => (*s).into(),
                 Head::ExternalName(s) => format!("^{s}"),
@@ -46,30 +63,10 @@ fn shape(ast: &Ast<'_>) -> String {
                 Head::Abbrev(path) => path.to_literal(),
                 Head::Value(v) => format!("<{}>", shape(v)),
             };
-            format!(
-                "({head}{})",
-                each(args, "", |a| format!(" {}", shape(&a.item)))
-            )
+            format!("({head}{})", each(operands, "", operand))
         }
         Ast::Redirected { stage, redirects } => {
-            let mut out = shape(&stage.item);
-            let redirects = redirects.map(shape);
-            match &redirects.stdin {
-                Some(StdinSource::File(t)) => write!(out, " < {t}").unwrap(),
-                Some(StdinSource::Here(t)) => write!(out, " << {t}").unwrap(),
-                None => {}
-            }
-            if let Some((mode, t)) = &redirects.stdout {
-                write!(out, " {}> {t}", <&str>::from(mode)).unwrap();
-            }
-            match &redirects.stderr {
-                Some(StderrTarget::File(mode, t)) => {
-                    write!(out, " {} 2> {t}", <&str>::from(mode)).unwrap();
-                }
-                Some(StderrTarget::Stdout) => out += " 2>&1",
-                None => {}
-            }
-            format!("[{out}]")
+            format!("[{}{}]", shape(&stage.item), each(redirects, "", redirect))
         }
         Ast::Scope(op) => match op {
             ScopeAst::Try {
@@ -178,7 +175,6 @@ fn shape(ast: &Ast<'_>) -> String {
             })
         ),
         Ast::Force(v) => format!("!{}", shape(&v.item)),
-        Ast::Spread(v) => format!("...{}", shape(&v.item)),
         Ast::If { branches, else_ } => {
             let branch =
                 |b: &IfBranch<'_>| format!(" {} {}", shape(&b.cond.item), shape(&b.body.item));
@@ -495,7 +491,7 @@ fn expressions_group_by_precedence_over_any_atom() {
         ("$[$x<3]", "($x < 3)"),
         ("$[`a == `b]", "(`a == `b)"),
         // Outside `$[…]`, `>=` redirects to a file.
-        ("echo a >= b", "[(echo a b) write> =]"),
+        ("echo a >= b", "(echo a write> = b)"),
     ]);
 }
 
@@ -772,15 +768,18 @@ fn a_case_arm_is_a_tag_and_a_one_parameter_body() {
 
 // ── Redirects ───────────────────────────────────────────────────────
 
-/// Each stream binds once, in any order, on any stage; stderr always streams.
+/// Each stream binds once, on any stage, and stands where it is written;
+/// stderr always streams.
 #[test]
 fn redirects_bind_each_stream_once() {
     parses(&[
-        ("cmd < i > o 2> e", "[(cmd) < i write> o stream 2> e]"),
-        ("cmd 2> e > o < i", "[(cmd) < i write> o stream 2> e]"),
-        ("cmd 2>&1 > o", "[(cmd) write> o 2>&1]"),
-        ("cat << $body", "[(cat) << $body]"),
-        ("cmd > $c[log]", "[(cmd) write> (ix $c .log)]"),
+        ("cmd < i > o 2> e", "(cmd < i write> o stream 2> e)"),
+        ("cmd 2> e > o < i", "(cmd stream 2> e write> o < i)"),
+        ("cmd 2>&1 > o", "(cmd 2>&1 write> o)"),
+        ("cat << $body", "(cat << $body)"),
+        ("cmd > $c[log]", "(cmd write> (ix $c .log))"),
+        ("cmd a > o b ...$c", "(cmd a write> o b ...$c)"),
+        ("$f > o a", "(<$f> write> o a)"),
         ("$f > out", "[$f write> out]"),
         ("return 1 > f", "[(return 1) write> f]"),
         (

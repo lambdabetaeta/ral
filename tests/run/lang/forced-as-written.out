@@ -1,0 +1,48 @@
+-- a call and its redirects
+1
+2
+3
+4
+5
+6
+a: one two three
+
+-- a redirect first
+1
+2
+a: one
+
+-- a function
+1
+2
+3
+a: one two
+
+-- a computed head
+1
+2
+3
+4
+a: one two
+
+-- a stage
+[1, 2]
+a: one
+
+-- a form and its redirect
+1
+2
+a: 3
+one
+
+-- an operand within an operand
+1
+2
+3
+4
+2
+-- an index
+1
+one
+1
+index 1 out of bounds for list of length 1

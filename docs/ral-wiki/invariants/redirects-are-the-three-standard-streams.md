@@ -8,7 +8,7 @@ ral has no fd plumbing: stdout and stderr go through the shell's own sinks, neve
 
 ## Where
 
-- `Redirect<T>` (`Stdin | Stdout | Stderr | StderrToStdout`), `Written<T>` (as parsed), `Redirects<T>` (elaborated and evaluated) and `StderrTarget<T>` in `core/src/syntax/redirect.rs`.
+- `Redirect<T>` (`Stdin | Stdout | Stderr | StderrToStdout`), `Redirects<T>` (elaborated and evaluated) and `StderrTarget<T>` in `core/src/syntax/redirect.rs`.
 - `REDIRECTS` in `core/src/syntax/lexer.rs` is the table of nine spellings, looked up whole, never parsed numerically; every excluded spelling is refused with its own advice ([[map/core/syntax|syntax]]).
 - Pinned by `redirects_have_exactly_the_nine_spellings` (`core/tests/integration/api/syntax/lexer.rs`).
 

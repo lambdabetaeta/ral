@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 9b6e395c9
+generated_at_commit: 569d9a9dd
 generated_at_date: 2026-12-24
 covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/highlight.rs, core/src/syntax/lexer.rs, core/src/syntax/numeral.rs, core/src/syntax/op.rs, core/src/syntax/parser.rs, core/src/syntax/parser/, core/src/syntax/pattern.rs, core/src/syntax/quote.rs, core/src/syntax/redirect.rs, editors/]
 ---
@@ -22,11 +22,11 @@ covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/highl
   - `glued` is the one adjacency primitive; `end_unit` applies the words rule once per unit and raises `ParseErrorKind::Touching`; `eat_comma` applies it to a separating `,` ([[design/words|words]], [[invariants/atoms-never-touch|atoms-never-touch]]).
   - `signed_numeral` slices the source across a touching sign and numeral inside `$[…]`.
   - `require_continuation` is the one place a missing stage, branch or body is reported, incomplete only at end of input; `eat_continuation` skips newlines after a trailing `|` or `?`.
-  - `collect_trailing_redirects` gathers a stage's redirects into one `Ast::Redirected`; `Written::bind` (`redirect.rs`), which keeps the written order, refuses a second binding of a stream ([[decisions/260930_redirects-are-bindings|redirects-are-bindings]]).
+  - `parse_command` keeps a call's arguments, spreads and redirects as one list of `Operand`s in written order; any other stage's redirects follow it in `Ast::Redirected`. `bind_redirect` refuses a second binding of a stream ([[decisions/260930_redirects-are-bindings|redirects-are-bindings]]).
   - `shell_assignment` refuses a `name=value` head.
-- `ast.rs` — the flat surface AST (`Ast<'s>`, `Stmt<'s>`, `Head<'s>`, `ScopeAst<'s>`, `Word<'s>`). `Word::{Plain, Path}`, variable names and tag labels borrow source text; string literals and labels in record, option and index expressions use `Cow<'s, str>`. `WordLiteral::classify` decides numerals lexically ([[invariants/numerals-denote-numbers|numerals-denote-numbers]]). `$[…]` leaves no node.
+- `ast.rs` — the flat surface AST (`Ast<'s>`, `Stmt<'s>`, `Head<'s>`, `Operand<'s>`, `ScopeAst<'s>`, `Word<'s>`). `Word::{Plain, Path}`, variable names and tag labels borrow source text; string literals and labels in record, option and index expressions use `Cow<'s, str>`. `WordLiteral::classify` decides numerals lexically ([[invariants/numerals-denote-numbers|numerals-denote-numbers]]). `$[…]` leaves no node.
 - `numeral.rs` — the one numeral grammar (`prefix`, `shape`), read by the lexer, `WordLiteral::classify` and `signed_numeral`, and the message for a numeral its kind cannot hold (`Shape::too_large`).
-- `op.rs` (`BinaryOp`, `ArithOp`, `CompareOp`, `EqOp`), `pattern.rs` (`Pattern`, `FieldPattern`), `redirect.rs` (`Redirect`, `Redirects`, `Written`, `StderrTarget`, `StdinSource`, `WriteMode`) — shared surface vocabulary living below [[map/core/ir|ir]] so `syntax` and `fact` never depend on `ir`.
+- `op.rs` (`BinaryOp`, `ArithOp`, `CompareOp`, `EqOp`), `pattern.rs` (`Pattern`, `FieldPattern`), `redirect.rs` (`Redirect`, `Redirects`, `StderrTarget`, `StdinSource`, `WriteMode`) — shared surface vocabulary living below [[map/core/ir|ir]] so `syntax` and `fact` never depend on `ir`.
 - `quote.rs` — `is_bare_word` and `quote_word`, the dual of `WordLiteral::classify`; `quoted` is the one quotation, a raw fence at least a floor wide, or, for a string with a hidden character, `"…"` with that character escaped. `is_hidden` holds for a bidi control and for any control character but newline and tab; `is_bare_word` refuses them too. `printable` spells a name on one line of a list. The REPL's completion, the `ral-quote` builtin and the value printer (`data/print.rs`) all quote through `quoted`.
 - `highlight.rs` — `classify(src)` returns token `Class`es read off the lexer, for the exarch and synod highlighters.
 - `report.rs` — turns a `ParseError` into a `Report`; mapped in [[map/core/diagnostics|diagnostics]].

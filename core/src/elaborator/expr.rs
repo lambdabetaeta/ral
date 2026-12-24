@@ -1,8 +1,8 @@
 use super::branches::Junction;
 use super::{
     Arc, Ast, Comp, CompKind, ElaborateErrorKind, Elaborator, Idle, ListElem, MapEntry, MapEntryV,
-    Name, Pattern, RecordEntry, ScopeAst, Span, Spanned, UsePath, Val, ValListElem, WithSpan, Word,
-    Written, forces_nothing,
+    Name, Pattern, RecordEntry, Redirect, Redirects, ScopeAst, Span, Spanned, UsePath, Val,
+    ValListElem, WithSpan, Word, forces_nothing,
 };
 
 use crate::ir::{FieldsNode, Key, Prim};
@@ -130,29 +130,26 @@ impl<'s, E> Elaborator<'_, E> {
                 comp!(this, CompKind::Force(this.to_val(&value.item, binds)))
             }),
 
-            Ast::Call { head, args } => self.elab_call(head, args, &Written::default(), binds),
+            Ast::Call { head, operands } => self.elab_call(head, operands, binds),
 
-            // The stage's own operands lower first, then its redirects.
-            Ast::Redirected { stage, redirects } => match &*stage.item {
-                Ast::Call { head, args } => self.with_span(stage.span, |this| {
-                    this.elab_call(head, args, redirects, binds)
-                }),
-                other => {
-                    let hoisted = binds.len();
-                    let body = self.with_span(stage.span, |this| this.elab_expr(other, binds));
-                    if other.is_value() {
-                        let to_file = redirects.writes_stdout();
-                        let meant = if to_file || forces_nothing(&binds[hoisted..], &body) {
-                            Idle::of(other, false, to_file)
-                        } else {
-                            Idle::Forced
-                        };
-                        self.refuse(stage.span, ElaborateErrorKind::IdleValue(meant));
-                    }
-                    let redirects = self.lower_redirects(redirects, binds);
-                    self.wrap_redirect(body, redirects)
+            Ast::Redirected { stage, redirects } => {
+                let hoisted = binds.len();
+                let body = self.with_span(stage.span, |this| this.elab_expr(&stage.item, binds));
+                if stage.item.is_value() {
+                    let to_file = redirects.iter().any(|r| matches!(r, Redirect::Stdout(..)));
+                    let meant = if to_file || forces_nothing(&binds[hoisted..], &body) {
+                        Idle::of(&stage.item, false, to_file)
+                    } else {
+                        Idle::Forced
+                    };
+                    self.refuse(stage.span, ElaborateErrorKind::IdleValue(meant));
                 }
-            },
+                let mut lowered = Redirects::default();
+                for redirect in redirects {
+                    self.lower_redirect(redirect, &mut lowered, binds);
+                }
+                self.wrap_redirect(body, lowered)
+            }
 
             Ast::Scope(op) => match op {
                 ScopeAst::Use { path } => self.elab_use(path),
@@ -490,16 +487,12 @@ impl<'s, E> Elaborator<'_, E> {
             ),
 
             Ast::Let { .. } => unreachable!("assignment in elab_expr"),
-
-            Ast::Spread(_) => {
-                unreachable!("Ast::Spread must be consumed by Ast::Call's arg lowering")
-            }
         }
     }
 
     /// [`Self::to_val`], spanned at `ast`'s own range — every literal
     /// element and entry value.
-    fn spanned_val(
+    pub(super) fn spanned_val(
         &mut self,
         ast: &Spanned<Ast<'s>>,
         binds: &mut Vec<(Pattern, Comp)>,

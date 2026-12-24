@@ -19,7 +19,7 @@ anchors: [compile_and_typecheck, CompileError, elaborate, Refusal, Loader, Unit,
   - It resolves command heads against lexical scope.
   - It splits each stretch of block definitions (`elaborator/group.rs`) into strongly connected groups along the references resolution finds; each group lowers to an n-ary `Rec` with a projection per member.
   - `a; b` is `Seq`; a written `let`, including `let _`, is `Bind`; destructuring becomes binds after the lambda chain, located at the parameters.
-  - Collection operands hoist in written order before their assembly primitive; interpolation hoists all parts, then renders and concatenates. A value head hoists before its arguments.
+  - One rule orders evaluation: a form's operands hoist in written order, all before the form itself. So a redirect's operand takes its place among a call's arguments, all splices of a string run before any is rendered, and all keys of `$x[…][…]` before any read. The machine sees only the nesting of the `Bind`s.
   - A spread into a written value head or a lexically bound head is refused here ([[invariants/a-spread-fills-only-an-argv|a-spread-fills-only-an-argv]]), and so is a key written twice in one literal.
   - Every error of the source is collected and reported at once (`Refusal::Static`); a module loads only while there is none, and its refusal (`Refusal::Use`) is reported only if none follows. `compile.rs` lowers `Refusal<UseRefusal>` into `CompileError`.
   - `use` takes one written path. The `Loader<'_, E>` callback resolves it during elaboration against the session's environment and grant, checks the module against Σ alone, and links its `Toplevel` into `Use`; a check-time chain bounds depth and refuses cycles ([[design/modules|modules]]).

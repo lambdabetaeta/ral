@@ -1,0 +1,34 @@
+# The `!{…}` of a statement run as written, whatever they are part of, and then the statement.
+let say = { |label value| echo $label; return $value }
+let pair = { |x y| echo $x $y }
+
+echo '-- a call and its redirects'
+echo !{say 1 one} > !{say 2 a} !{say 3 two} 2> !{say 4 b} ...!{say 5 [three]} << !{say 6 in}
+echo "a: !{from-string < a}"
+echo '-- a redirect first'
+echo > !{say 1 a} !{say 2 one}
+echo "a: !{from-string < a}"
+echo '-- a function'
+pair > !{say 1 a} !{say 2 one} !{say 3 two}
+echo "a: !{from-string < a}"
+echo '-- a computed head'
+!{say 1 $pair} !{say 2 one} > !{say 3 a} !{say 4 two}
+echo "a: !{from-string < a}"
+echo '-- a stage'
+let read = echo > !{say 1 a} !{say 2 one} | from-lines
+echo $read
+echo "a: !{from-string < a}"
+
+# An `elsif` is reached only within the `if`, whose output is redirected.
+echo '-- a form and its redirect'
+if !{say 1 false} { () } elsif !{say 3 true} { echo one } > !{say 2 a}
+echo "a: !{from-string < a}"
+
+echo '-- an operand within an operand'
+within [env: [:, B: !{say 1 one}, A: "$[!{say 2 1} + !{say 3 1}]"], dir: !{say 4 '.'}] { echo !{env}[A] }
+
+# A read is no `!{…}`: it is made once all its keys are.
+echo '-- an index'
+let xs = [[:, k: one]]
+echo $xs[0][!{say 1 k}]
+try { echo $xs[1][!{say 1 k}] } { |e| echo $e[message] }

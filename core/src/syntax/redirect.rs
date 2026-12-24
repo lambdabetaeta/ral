@@ -49,7 +49,7 @@ pub enum StderrTarget<T> {
 }
 
 impl<T> Redirect<T> {
-    fn map<U>(&self, f: impl FnOnce(&T) -> U) -> Redirect<U> {
+    pub(crate) fn map<U>(&self, f: impl FnOnce(&T) -> U) -> Redirect<U> {
         match self {
             Self::Stdin(StdinSource::File(t)) => Redirect::Stdin(StdinSource::File(f(t))),
             Self::Stdin(StdinSource::Here(t)) => Redirect::Stdin(StdinSource::Here(f(t))),
@@ -150,43 +150,5 @@ impl<T> Redirects<T> {
     pub(crate) fn map<U>(&self, mut f: impl FnMut(&T) -> U) -> Redirects<U> {
         let Ok(r) = self.try_map(|t| Ok::<_, std::convert::Infallible>(f(t)));
         r
-    }
-}
-
-/// A redirect list as parsed, in the order written: each stream is bound at
-/// most once.  Surface redirects attach to
-/// [`Ast::Redirected`](crate::syntax::ast::Ast::Redirected).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Written<T>(Vec<Redirect<T>>);
-
-impl<T> Default for Written<T> {
-    fn default() -> Self {
-        Self(Vec::new())
-    }
-}
-
-impl<T> Written<T> {
-    /// Append `r`; `Err` as [`Redirects::bind`].
-    pub(crate) fn bind(&mut self, r: Redirect<T>) -> Result<(), &'static str> {
-        self.map(|_| ()).bind(r.map(|_| ()))?;
-        self.0.push(r);
-        Ok(())
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub fn writes_stdout(&self) -> bool {
-        self.0.iter().any(|r| matches!(r, Redirect::Stdout(..)))
-    }
-
-    /// `f` of each operand, in written order.
-    pub(crate) fn map<U>(&self, mut f: impl FnMut(&T) -> U) -> Redirects<U> {
-        let mut streams = Redirects::default();
-        for r in &self.0 {
-            streams.bind(r.map(&mut f)).expect("`bind` admitted it");
-        }
-        streams
     }
 }

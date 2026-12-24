@@ -16,9 +16,10 @@ use crate::source::Span;
 use crate::source::Spanned;
 use crate::source::WithSpan;
 use crate::syntax::ast::{
-    self, Ast, Head, IfBranch, ListElem, MapEntry, RecordEntry, ScopeAst, Stmt, Word, WordLiteral,
+    self, Ast, Head, IfBranch, ListElem, MapEntry, Operand, RecordEntry, ScopeAst, Stmt, Word,
+    WordLiteral,
 };
-use crate::syntax::{Name, Pattern, Redirects, Written};
+use crate::syntax::{Name, Pattern, Redirect, Redirects};
 pub use error::{ElaborateError, ElaborateErrorKind, Idle};
 use group::Def;
 use std::collections::{HashMap, HashSet};

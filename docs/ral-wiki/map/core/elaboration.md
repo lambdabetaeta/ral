@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 3a2345d70025a730cf128e0f8c1b2e7d59d4109d
-generated_at_date: 2026-12-23
+generated_at_commit: 569d9a9dd
+generated_at_date: 2026-12-24
 covers_paths: [core/src/elaborator.rs, core/src/elaborator/]
 ---
 
@@ -12,7 +12,7 @@ covers_paths: [core/src/elaborator.rs, core/src/elaborator/]
 - `elaborator/error.rs` — `ElaborateError`, a spanned `ElaborateErrorKind`, with its `E` code, message, label, hint and `report`.
 - `elaborator/group.rs` — `parts` partitions a statement list into statements and stretches of block definitions with pairwise distinct names (SPEC §5.6); `sccs` splits a stretch's dependency graph into recursive groups.
 - `elaborator/statements.rs` — `toplevel_phrase`, nested statements, and `elab_stretch`, which takes a stretch of block definitions from `group::parts` and splits it into recursive groups with `group::sccs`.
-- `elaborator/calls.rs` — head dispatch: a bound bare head becomes an application of its value, an unbound one `Exec`; `^name`, path and abbreviated heads select external dispatch directly ([[design/name-resolution|name-resolution]]); redirects.
+- `elaborator/calls.rs` — head dispatch: a bound bare head becomes an application of its value, an unbound one `Exec`; `^name`, path and abbreviated heads select external dispatch directly ([[design/name-resolution|name-resolution]]); `elab_call` hoists arguments and redirect operands in one pass, as written.
 - `elaborator/branches.rs` — `if`, `elsif` and `case` arms, the `_:` arm included (`elab_if`, `elab_case_arm`, `elab_arm`, `elab_arm_unit`) and short-circuit joins emit `Arc<Comp>` arms directly (unwrapping literal blocks and wrapping held values in `Force`); a context that may not run gets a fresh binds accumulator, so an untaken arm's effects cannot escape.
 - `elaborator/expr.rs` — `elab_expr`, the exhaustive traversal of `Ast`, and literal lowering.
 - `$SCRIPT` is baked as a string from the compiling file's path; a virtual source has none and refuses the reference.

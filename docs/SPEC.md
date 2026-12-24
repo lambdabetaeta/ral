@@ -398,7 +398,7 @@ let middle = [2, 3]
 return [1, ...$middle, 4]
 ```
 
-Spreading what is not a list is an error. A literal's parts are evaluated left to right, and a failing spread fails where it is written.
+Spreading what is not a list is an error.
 
 ### 4.7 Records and maps
 
@@ -574,7 +574,7 @@ make 2 3                      # returns 23
 let h = make 2; h 3           # the same
 ```
 
-This call is the two-step form written out: `make 2` runs once, on its own argument, and the block it returns runs on the rest. Where the rest is still too few, `let g = f 1 2` runs `f 1` at the binding and only what it returned waits. All arguments are evaluated first, in written order. A redirect on the call covers both parts, and so does a capture: where the returned block is a command, `let x = make 2 3` binds what both parts write. What is returned must be a block: `identity 1 2` is refused, since `identity 1` returns an `Int`, and so is a surplus argument to a function that never returns, as in `fail [status: 1, message: 'no'] 'no'`.
+This call is the two-step form written out: `make 2` runs once, on its own argument, and the block it returns runs on the rest. Where the rest is still too few, `let g = f 1 2` runs `f 1` at the binding and only what it returned waits. All arguments are evaluated first. A redirect on the call covers both parts, and so does a capture: where the returned block is a command, `let x = make 2 3` binds what both parts write. What is returned must be a block: `identity 1 2` is refused, since `identity 1` returns an `Int`, and so is a surplus argument to a function that never returns, as in `fail [status: 1, message: 'no'] 'no'`.
 
 `{ |a b| M }` and `{ |a| return { |b| M } }` can both be called as `f 1 2`, but they are different functions with different types, `{α → β → Returns[ν] γ}` and `{α → Returns {β → Returns[ν] γ}}`, and neither stands for the other as an argument: `fold { |acc| { |x| … } }` is refused, where `fold { |acc x| … }` is meant. To pass a function you cannot change, wrap it: `{ |a b| f $a $b }`. A function received as a parameter and applied to several arguments is taken to be of the first kind: `{ |f| f 2 3 }` takes a function of two parameters.
 
@@ -1015,6 +1015,16 @@ publish $result
 
 Execution stops at the first break, so the later statements do not run. A sequence that returns has a block's value (§5.1). Bytes that earlier statements wrote remain observable when a later one fails, unless a capture around the sequence fails (§5.3).
 
+**Within a statement, operands are evaluated in the order written, and then the statement itself.** So every `!{…}` runs where it stands, in a redirect as in an argument:
+
+```ral
+cmd > !{a} !{b}               # a, then b, then cmd
+$x[0][!{k}]                   # k, then both reads
+!{a} > !{b}                   # b, then a: here `!{a}` is the statement
+```
+
+A block, a stage of a pipeline and an alternative of `?` hold statements of their own. The condition of an `elsif` and the right operand of `&&` or `||` are evaluated only when reached.
+
 ### 8.2 `if`
 
 ```text
@@ -1342,13 +1352,13 @@ Any stage takes trailing redirects, `if` and `case` included (`if $ok { a } else
 
 A redirected stage must be ready to run, not waiting for arguments: `to-json > f` is refused (T0011) and `to-json $value > f` is ready. An operand is any atom, so a path held in a record is read where it is used, `cmd > $paths[log]`. It names a path, or after `<<` the text fed in, and is rendered as an interpolation part is: a string, number or Bool. Bytes, a list, record, map, block or `()` is refused (T0074) before anything runs.
 
-Only the forms in the table are accepted. `1>`, `02>`, `2>&01` and bash's `&> file`, `>& file` and `|&` are parse errors (P0001) that name the ral spelling, as are `3>`, `4<`, `>&5` and every other numbered descriptor: ral has no descriptors beyond the three streams and no facility for managing a program's inherited handles. A number meant as an argument takes a space, `echo 1 > file`. `1>&2` and `>&2` are refused too; a diagnostic is what `warn` is for, and `2>&1` is the other direction. Each stream may be redirected once (`cmd > a > b` is refused), and order does not matter: `cmd 2>&1 > f` and `cmd > f 2>&1` both send both streams to `f`.
+Only the forms in the table are accepted. `1>`, `02>`, `2>&01` and bash's `&> file`, `>& file` and `|&` are parse errors (P0001) that name the ral spelling, as are `3>`, `4<`, `>&5` and every other numbered descriptor: ral has no descriptors beyond the three streams and no facility for managing a program's inherited handles. A number meant as an argument takes a space, `echo 1 > file`. `1>&2` and `>&2` are refused too; a diagnostic is what `warn` is for, and `2>&1` is the other direction. Each stream may be redirected once (`cmd > a > b` is refused), and where a stream goes does not depend on the order: `cmd 2>&1 > f` and `cmd > f 2>&1` both send both streams to `f`.
 
 A regular file takes one stream: `cmd > f 2> f` is refused before `f` is opened, whatever the modes and however the two operands spell the file, a link included; `cmd > f 2>&1` is how both streams reach it. A device or named pipe has no content for one stream to overwrite, and takes both.
 
-All operands are evaluated, left to right as written and after the call's arguments, before any file is opened, and by then a program has been found and the arguments of a command or a handler judged (§6.4), so a missing program or a refused argument leaves the files alone. Files are opened in the order stdin, stdout, stderr. Relative paths are read against the scoped working directory (§10.2).
+All operands are evaluated before any file is opened, and by then a program has been found and the arguments of a command or a handler judged (§6.4), so a missing program or a refused argument leaves the files alone. Files are opened in the order stdin, stdout, stderr. Relative paths are read against the scoped working directory (§10.2).
 
-A redirect on a stage overrides the pipeline's wire. In `cmd > file | next`, `cmd` writes to `file` and `next` sees end of input, unless a `!{…}` among `cmd`'s arguments or targets writes to the pipe. A stage after a `|` may not take its standard input from elsewhere at its own root: `a | b < f` and `a | b << $v` are type errors (T0070), because the feed would answer every read `b` makes and leave `a` writing to nobody. Drop the pipe, run the producer on its own, or `spawn` it. A read redirected deeper in the stage, within a block or on one call among several, supplies that call alone and is legal.
+A redirect on a stage overrides the pipeline's wire. In `cmd > file | next`, `cmd` writes to `file` and `next` sees end of input, unless a `!{…}` in `cmd` itself writes to the pipe. A stage after a `|` may not take its standard input from elsewhere at its own root: `a | b < f` and `a | b << $v` are type errors (T0070), because the feed would answer every read `b` makes and leave `a` writing to nobody. Drop the pipe, run the producer on its own, or `spawn` it. A read redirected deeper in the stage, within a block or on one call among several, supplies that call alone and is legal.
 
 **Atomic `>`.** For a regular file, `>` writes a temporary file beside the destination, flushes it, then renames it over the destination. If the body fails, ral discards the temporary file and leaves the old content. It keeps an existing file's mode and follows a symbolic link to update its target. This is failure-atomic, not a lock: concurrent writers may still race. For a device or other non-regular destination `>` streams. A commit that fails is an error. An `exit` or a stop discards the temporary file as a failure does.
 
@@ -1422,7 +1432,7 @@ So `if` lifts a condition to the whole form: `if $c { within [dir: $d] { … } }
 
 The maps `env:` and `handlers:` are ordinary values whose keys are data, not names: `handlers: $table` and `handlers: [:, ...$table, ll: { |args| ls -lh ...$args }]` are both valid. A record such as `[ll: …]` or `[PATH: …]` is refused with the map spelling; the empty handler map is `[:]`, not `[]`.
 
-All values are evaluated left to right as written and checked before the body runs, against the incoming context: `dir` is resolved before a new `env` overlay takes effect, so a `HOME` override beside it does not change how `dir` is read. The environment is installed outermost, then the directory, then the handlers.
+All values are evaluated and checked before the body runs, against the incoming context: `dir` is resolved before a new `env` overlay takes effect, so a `HOME` override beside it does not change how `dir` is read. The environment is installed outermost, then the directory, then the handlers.
 
 The scopes cover the body, including functions defined elsewhere, nested blocks and tail calls. Handler dispatch may mask handlers (§10.6) but never the directory or environment. When the body ends, `within` restores exactly what it scoped (the directory under `dir`, the overlay, the handlers); any other shell state, such as a `cd` in a body without `dir`, persists. A worker spawned in the body inherits the context in force at its birth.
 
@@ -2591,7 +2601,7 @@ P ::= · | let q = M ; P | M ; P
 
 ### 17.2 Elaboration
 
-Elaboration turns the tree into core terms. A non-value operand is *hoisted*: bound by `to` to a fresh name before its parent, in written order, and the parent takes the name. Two things don't follow the written order: a call's redirect operands come after all its arguments, and the computed keys of `$x[…][…]` before any of its reads. The hoisted binds of a pipeline stage stay in the stage; those of an arm of `if`, `case`, `?`, or the right of `&&` or `||`, stay inside that arm; those of an `elsif` condition stay inside the `else` that reaches it.
+Elaboration turns the tree into core terms. A non-value operand is *hoisted*: bound by `to` to a fresh name before its parent, and the parent takes the name. A form's operands are hoisted in written order, all of them before anything of the form itself: a call's are its head, if a value, its arguments, spreads and redirect operands; those of `$x[…][…]` are `$x` and the computed keys; those of a string its splices. Core terms thus have values for operands, and the order is that of the `to`s. Hoisted binds stay within their statement, stage or alternative of `?`; those of the right operand of `&&` or `||` stay in that operand, and those of an `elsif` condition inside the `else` that reaches it.
 
 | Written | Core |
 | --- | --- |
@@ -2600,7 +2610,7 @@ Elaboration turns the tree into core terms. A non-value operand is *hoisted*: bo
 | `return V` | `return V` |
 | `$x` | `return x`; `$SCRIPT` is the script's path, a string literal |
 | `~…`, `xdg:NAME…` | `abbrev`, hoisted |
-| `"a$x b"` | each splice is `prim render`, hoisted, then `prim concat` of the parts |
+| `"a$x b"` | a `prim render` for each splice, hoisted, then `prim concat` of the parts |
 | `!V` | `force V` |
 | `{ M }` | `thunk M` |
 | `{ \|x y\| M }` | `thunk (lambda x. lambda y. M)`; a pattern parameter, or a name that an earlier one binds, is a `to` after the whole `lambda` chain |
@@ -2612,7 +2622,7 @@ Elaboration turns the tree into core terms. A non-value operand is *hoisted*: bo
 | a map with a computed key or a spread | `prim map` |
 | `[...$r, l: V]` | `prim update` |
 | `` `l V ``, `` `l `` | `` `l V ``, `` `l () `` |
-| `$x[…]`, `$x[…][…]` | `prim proj`, `index` or `lookup` (§19.3), the inner ones hoisted |
+| `$x[…]`, `$x[…][…]` | a `prim proj`, `index` or `lookup` (§19.3) for each key, all but the last hoisted |
 | `M1 ? M2 ? M3` | `try (thunk M1) (thunk (lambda x. try (thunk M2) (thunk (lambda y. M3))))`, `x` and `y` fresh |
 | `if` … `elsif` … `else` | nested `if` |
 | `if` without `else` | each arm `M ; return ()`, the else arm `return ()` |

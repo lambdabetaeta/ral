@@ -12,16 +12,16 @@
 
 use crate::source::{Span, Spanned};
 use crate::syntax::ast::{
-    Ast, CaseArm, Head, IfBranch, IndexKey, ListElem, MapEntry, Options, RecordEntry, ScopeAst,
-    Stmt, Word, WordLiteral,
+    Ast, CaseArm, Head, IfBranch, IndexKey, ListElem, MapEntry, Operand, Options, RecordEntry,
+    ScopeAst, Stmt, Word, WordLiteral,
 };
 use crate::syntax::lexer::{
     self, LexError, LexErrorKind, Lexeme, Operator, RedirectOp, StringPart, Token,
 };
 use crate::syntax::numeral::{self, Shape};
 use crate::syntax::{
-    ArithOp, BinaryOp, CONTROL_OPERATORS, FieldPattern, Pattern, Redirect, StdinSource, WriteMode,
-    Written,
+    ArithOp, BinaryOp, CONTROL_OPERATORS, FieldPattern, Pattern, Redirect, Redirects, StdinSource,
+    WriteMode,
 };
 use crate::text::plural;
 use std::{borrow::Cow, fmt, mem::discriminant};
@@ -614,7 +614,7 @@ impl<'s, 't> Parser<'s, 't> {
         } else {
             Ast::Redirected {
                 stage: Spanned::boxed(span, form),
-                redirects: Box::new(redirects),
+                redirects,
             }
         })
     }
@@ -626,9 +626,9 @@ impl<'s, 't> Parser<'s, 't> {
         &mut self,
         keyword: &str,
         parse: impl FnOnce(&mut Self) -> Result<Ast<'s>, ParseError>,
-    ) -> Result<(Ast<'s>, Written<Ast<'s>>), ParseError> {
+    ) -> Result<(Ast<'s>, Vec<Redirect<Ast<'s>>>), ParseError> {
         let form = parse(self)?;
-        let redirects = self.collect_trailing_redirects()?;
+        let redirects = self.parse_redirects(&mut Redirects::default())?;
         if !self.at_cmd_end() {
             let found = self.peek();
             return Err(self.error(format!(
@@ -639,19 +639,20 @@ impl<'s, 't> Parser<'s, 't> {
         Ok((form, redirects))
     }
 
-    /// Only a fixed-arity form can collect redirects at the end like this;
-    /// `parse_command` interleaves them, since a command takes them anywhere.
-    fn collect_trailing_redirects(&mut self) -> Result<Written<Ast<'s>>, ParseError> {
-        let mut redirects = Written::default();
-        while !self.at_cmd_end() && self.at_redirect() {
-            self.parse_redirect_into(&mut redirects)?;
+    /// The redirects at the cursor, up to the first token that opens none.
+    fn parse_redirects(
+        &mut self,
+        bound: &mut Redirects<()>,
+    ) -> Result<Vec<Redirect<Ast<'s>>>, ParseError> {
+        let mut redirects = Vec::new();
+        while self.at_redirect() {
+            redirects.push(self.bind_redirect(bound)?);
         }
         Ok(redirects)
     }
 
     /// The control operator `name` and exactly its operands, each an atom or
-    /// the form's own option bracket — not an argument: `parse_arg` would
-    /// admit an `Ast::Spread` that these fixed positions have no lowering for.
+    /// the form's own option bracket — not an argument, which could be a spread.
     fn parse_control_op(&mut self, name: &str) -> Result<Ast<'s>, ParseError> {
         self.advance(); // consume the head name
         let op = match name {
@@ -1627,12 +1628,17 @@ impl<'s, 't> Parser<'s, 't> {
         }
     }
 
-    /// One redirect, bound into `into`; a clash is reported at the whole
-    /// second redirect.
-    fn parse_redirect_into(&mut self, into: &mut Written<Ast<'s>>) -> Result<(), ParseError> {
+    /// One redirect, its stream added to the stage's `bound` ones; a clash is
+    /// reported at the whole second redirect.
+    fn bind_redirect(
+        &mut self,
+        bound: &mut Redirects<()>,
+    ) -> Result<Redirect<Ast<'s>>, ParseError> {
         let (span, redirect) = self.capture_span(Self::parse_redirect)?;
-        into.bind(redirect)
-            .map_err(|m| ParseError::new(Some(span), m))
+        bound
+            .bind(redirect.map(|_| ()))
+            .map_err(|m| ParseError::new(Some(span), m))?;
+        Ok(redirect)
     }
 
     fn at_redirect(&self) -> bool {
@@ -1640,36 +1646,33 @@ impl<'s, 't> Parser<'s, 't> {
     }
 
     /// arg = atom | '...' atom
-    ///
-    /// The [`Ast::Spread`] node tells the elaborator to splice `x`'s elements
-    /// into the argument list; `[...x]` is a literal and stays one argument.
-    fn parse_arg(&mut self) -> Result<Ast<'s>, ParseError> {
+    fn parse_arg(&mut self) -> Result<Operand<'s>, ParseError> {
         self.arg_of(Self::parse_atom)
     }
 
     /// [`Self::parse_arg`] without the words rule on its atom, which
     /// [`Self::touching`] needs to read the run it refuses.
-    fn parse_arg_unchecked(&mut self) -> Result<Ast<'s>, ParseError> {
+    fn parse_arg_unchecked(&mut self) -> Result<Operand<'s>, ParseError> {
         self.arg_of(Self::parse_atom_unchecked)
     }
 
     fn arg_of(
         &mut self,
         atom: fn(&mut Self) -> Result<Ast<'s>, ParseError>,
-    ) -> Result<Ast<'s>, ParseError> {
-        if self.eat(&Token::Spread) {
+    ) -> Result<Operand<'s>, ParseError> {
+        let start = self.span();
+        let operand = if self.eat(&Token::Spread) {
             if self.at_cmd_end() {
-                return Err(ParseError::new(
-                    Some(self.prev_byte_span()),
-                    SPREAD_NEEDS_A_VALUE,
-                ));
+                return Err(ParseError::new(Some(start), SPREAD_NEEDS_A_VALUE));
             }
             self.attached(SPREAD_ATTACHES)?;
-            let (span, inner) = self.capture_span(atom)?;
-            Ok(Ast::Spread(Spanned::boxed(span, inner)))
+            Operand::Spread
         } else {
-            atom(self)
-        }
+            Operand::Arg
+        };
+        let item = atom(self)?;
+        let span = start.join(self.prev_byte_span());
+        Ok(operand(Spanned::new(span, item)))
     }
 
     fn parse_head(&mut self) -> Result<Head<'s>, ParseError> {
@@ -1724,7 +1727,7 @@ impl<'s, 't> Parser<'s, 't> {
     }
 
     /// command = head (arg | redir)*
-    fn parse_command(&mut self) -> Result<(Ast<'s>, Written<Ast<'s>>), ParseError> {
+    fn parse_command(&mut self) -> Result<(Ast<'s>, Vec<Redirect<Ast<'s>>>), ParseError> {
         if self.at_redirect() {
             return Err(self.error("redirect must follow a command"));
         }
@@ -1738,24 +1741,24 @@ impl<'s, 't> Parser<'s, 't> {
             return Err(self.error(message));
         }
         let head = self.spanned(Self::parse_head)?;
-        let mut args: Vec<Spanned<Ast<'s>>> = Vec::new();
-        let mut redirects = Written::default();
-        while !self.at_cmd_end() {
-            if self.at_redirect() {
-                self.parse_redirect_into(&mut redirects)?;
-            } else {
-                args.push(self.spanned(Self::parse_arg)?);
-            }
-        }
-
+        let mut bound = Redirects::default();
+        let redirects = self.parse_redirects(&mut bound)?;
         // A value head with nothing applied sheds the `Ast::Call` wrapper,
         // so downstream passes see the value itself.
-        if args.is_empty()
+        if self.at_cmd_end()
             && let Head::Value(value) = head.item
         {
             return Ok((*value, redirects));
         }
-        Ok((Ast::Call { head, args }, redirects))
+        let mut operands: Vec<_> = redirects.into_iter().map(Operand::Redirect).collect();
+        while !self.at_cmd_end() {
+            operands.push(if self.at_redirect() {
+                Operand::Redirect(self.bind_redirect(&mut bound)?)
+            } else {
+                self.parse_arg()?
+            });
+        }
+        Ok((Ast::Call { head, operands }, Vec::new()))
     }
 
     /// Byte span of the last consumed token — where the production that just

@@ -8,7 +8,7 @@ use crate::data::Finite;
 use crate::path::Abbrev;
 use crate::source::Spanned;
 use crate::syntax::numeral::{self, Shape};
-use crate::syntax::{BinaryOp, Pattern, Written};
+use crate::syntax::{BinaryOp, Pattern, Redirect};
 use std::borrow::Cow;
 
 /// Unquoted word, shaped once by the lexer. A separator under the host's
@@ -57,16 +57,16 @@ pub enum Ast<'a> {
     },
     /// `return [<value>]` — the explicit lift from value to command.
     Return(Option<Spanned<Box<Self>>>),
-    /// A head applied to arguments: `Exec` for command dispatch, `App` for a value.
+    /// A head and what follows it: `Exec` for command dispatch, `App` for a
+    /// value. Each stream is redirected at most once.
     Call {
         head: Spanned<Head<'a>>,
-        args: Vec<Spanned<Self>>,
+        operands: Vec<Operand<'a>>,
     },
-    /// A stage with redirects. `Exec` stores them on the invocation; other
-    /// computations get a `Redirect` frame.
+    /// Any other stage, then its redirects, each stream at most once.
     Redirected {
         stage: Spanned<Box<Self>>,
-        redirects: Box<Written<Self>>,
+        redirects: Vec<Redirect<Self>>,
     },
     /// A control operator. Operand shape is fixed per [`ScopeAst`] variant;
     /// the parser checks arity.
@@ -124,8 +124,6 @@ pub enum Ast<'a> {
     },
     /// `!atom`; the span covers the `!` along with the operand.
     Force(Spanned<Box<Self>>),
-    /// `f ...x` splices the elements into argv; `f [...x]` passes one list argument.
-    Spread(Spanned<Box<Self>>),
     /// `if cond then [elsif cond then]* [else else_]`. Without `else`, the
     /// result is Unit; with it, all branches must agree on a type.
     If {
@@ -164,7 +162,6 @@ impl Ast<'_> {
             | Self::Pipeline(_)
             | Self::Chain(_)
             | Self::Force(_)
-            | Self::Spread(_)
             | Self::If { .. }
             | Self::Case { .. } => false,
         }
@@ -214,6 +211,16 @@ pub enum Head<'a> {
     /// A value head: `$f`, `!$f`, a block literal, `$[…]`, a literal word,
     /// a lone `~`.
     Value(Box<Ast<'a>>),
+}
+
+/// What stands after a call's head, in written order.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Operand<'a> {
+    Arg(Spanned<Ast<'a>>),
+    /// `f ...x` splices the elements into argv; `f [...x]` passes one list
+    /// argument. The span covers the `...`.
+    Spread(Spanned<Ast<'a>>),
+    Redirect(Redirect<Ast<'a>>),
 }
 
 /// Element of a list literal.
