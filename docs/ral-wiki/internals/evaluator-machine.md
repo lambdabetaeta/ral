@@ -149,8 +149,8 @@ returned(Arg(w), v, K; σ) → deliver(Err(not-a-function), K; σ)
   ([[map/core/transport|transport]]).
 - `run_native` may write, fail, escape or apply a callback in a nested machine;
   its break is located at the builtin call.
-- A returned thunk is data: the checker inserts no force, so a program applies
-  one by binding or forcing it, `let h = M; h V` or `!{M} V`. `M to x. N`
+- A returned thunk is data, which no rule forces: where a call's arguments go on
+  into one, the checker has written `M to h. (force h) V`. `M to x. N`
   requires `M : F A`: the checker suspends a function-typed right-hand side as
   syntax, so `let inc = add 1` binds a thunk of `add 1`
   ([[internals/type-inference|type-inference]]).

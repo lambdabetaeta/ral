@@ -90,7 +90,7 @@ Six layers, each with a different relationship to staleness:
 
 ### Compilation and evaluation
 
-- [[internals/compilation-ladder|compilation-ladder]] — Source descends text, tokens, flat AST, CBPV IR, checked IR; the parser classifies heads, the elaborator alone desugars and links, the checker alone inserts captures and suspensions.
+- [[internals/compilation-ladder|compilation-ladder]] — Source descends text, tokens, flat AST, CBPV IR, checked IR; the parser classifies heads, the elaborator alone desugars and links, the checker alone inserts captures, suspensions and call splits.
 - [[internals/type-inference|type-inference]] — Inference is one syntax-directed pass of Algorithm J over a ranked union-find graph that builds checked IR directly; only closed graphs leave the unit.
 - [[internals/evaluator-machine|evaluator-machine]] — The evaluator is a CEK machine over checked CBPV: a configuration ⟨M, ρ | K⟩ delivers every value and failure to K at once, while shell effects act on the caller's live state.
 - [[internals/handler-dispatch|handler-dispatch]] — Dispatch searches handler frames innermost-first, then hides the suffix from the matched frame through the innermost until the arm exits.
@@ -499,7 +499,7 @@ Each page sets one published system or tight cluster beside ral's own pages: wha
 - [[related/rows-and-handlers|rows-and-handlers]] — Links types effects with the row machinery ral reserves for data; ral keeps rows off arrows and makes the world effects the handleable ones.
 - [[related/system-c|system-c]] — System C is the typed account of what `grant` does dynamically: boxing is thunking, self-masking is capability-set subtraction, and ral keeps only the restriction half.
 - [[related/extensible-records|extensible-records]] — ral keeps the update of one base, which has principal types, and refuses record concatenation, which has none.
-- [[related/omnidirectional-type-inference|omnidirectional-type-inference]] — ral's coercions are local to a binding and decided eagerly, so it keeps single-pass Algorithm J and accepts left-to-right sensitivity there.
+- [[related/omnidirectional-type-inference|omnidirectional-type-inference]] — ral's coercions are local to a binding or a call and decided eagerly, so it keeps single-pass Algorithm J and accepts left-to-right sensitivity there.
 
 ### Concurrency and protocol
 

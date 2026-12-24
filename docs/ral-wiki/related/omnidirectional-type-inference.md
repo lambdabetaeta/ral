@@ -6,7 +6,7 @@ against: [design/types, design/capture, internals/type-inference, decisions/2612
 
 # Omnidirectional inference: why ral stays single-pass
 
-**Omnidirectional inference exists to settle shape-dependent elaboration. ral has none beyond the coercions local to `let`, so it keeps single-pass Algorithm J over integer ranks and accepts left-to-right sensitivity at `let`.**
+**Omnidirectional inference exists to settle shape-dependent elaboration. ral has none beyond the coercions local to a `let` or a call, so it keeps single-pass Algorithm J over integer ranks and accepts left-to-right sensitivity there.**
 
 The paper is O'Brien, Rémy and Scherer's; ral's side is [[decisions/261206_single-pass-graph-hm|single-pass-graph-hm]] and [[internals/type-inference|type-inference]].
 

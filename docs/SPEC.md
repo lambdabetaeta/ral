@@ -6516,7 +6516,8 @@ K ⊢ C1 ~ C2                        graph unification
 syntax-directed pass walks the elaborated IR, mutates one union-find graph
 unifier (`Unifier`), and constructs the checked `Comp` directly — inserting
 capture/decode immediately at command bindings, suspending the function tail
-of function bindings, and checking host-file options inline.
+of function bindings, splitting a call whose head returns a block, and checking
+host-file options inline.
 
 Every type node in `Unifier` — both variables and constructors across value
 types, computation types, rows and grades — is a ranked slot in one union-find
@@ -6892,7 +6893,7 @@ can name:
 keep binary data. These internal producer grades are fresh; they do not
 choose the binding branch.
 
-This is the sole coercion: `let x = M` captures the whole RHS exactly when
+This is the sole capture: `let x = M` captures the whole RHS exactly when
 `M`'s inferred head is `F_w Unit`. Arguments, control-flow arms and handler
 arms only unify with their demands. They are not wrapped or implicitly
 captured. A value-position `!{…}` is a hoisted `let`, so it follows the binding
@@ -7184,7 +7185,8 @@ o ∈ Outcome ::= v | X
   `unapplied-function` to that frame. Likewise, a value delivered to an `Arg`
   frame is unreachable on checked IR and delivers the break
   `applied-unforced-value`: no rule applies a returned value or forces
-  implicitly (`C-App`).
+  implicitly, since the checker has written the force that `App-U` inserts
+  (§17.3).
 
 The core CBPV, application, native, continuation, and branch rules are:
 

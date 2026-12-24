@@ -30,7 +30,7 @@ The checked tree is what the evaluator runs and what the checker types. If opera
 
 - **Primitives take only values,** so the checker's typing of a primitive is the calculus's: a value judgement with no effect, and the evaluator never needs a nested evaluation to compute one.
 - **The elaborator and the checker write what would otherwise be evaluator mechanism.** Computations an operation depends on are hoisted into binds in written order, so a repeated computed map key fails only after every operand has run; interpolation is render binds followed by one concatenation.
-- **The checker writes two coercions.** A binding that captures a command's output is `Capture(M) to d. Decode(d)` in the tree. A function-typed right-hand side runs its written prefix and has its function tail `T` suspended as `return {T}` ([[internals/type-inference|type-inference]]). So no runtime rule forces implicitly, converts a producer to a command, or boxes a function ([[decisions/260811_a-coercion-is-syntax|a coercion is syntax]], [[decisions/261206_single-pass-graph-hm|single-pass graph HM]]).
+- **The checker writes three coercions.** A binding that captures a command's output is `Capture(M) to d. Decode(d)` in the tree. A function-typed right-hand side runs its written prefix and has its function tail `T` suspended as `return {T}`. A call `M V` whose `M` returns a block is `M to h. (force h) V` ([[internals/type-inference|type-inference]]). So no runtime rule forces implicitly, converts a producer to a command, or boxes a function ([[decisions/260811_a-coercion-is-syntax|a coercion is syntax]], [[decisions/261206_single-pass-graph-hm|single-pass graph HM]]).
 
 ## Where
 

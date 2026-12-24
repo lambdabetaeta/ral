@@ -80,7 +80,7 @@ pub(super) fn in_span_order(fields: &Fields) -> Vec<&(Name, Spanned<Val>)> {
     written
 }
 
-/// `node` as a binder of `mode` receives it: the checker's two coercions.
+/// `node` as a binder of `mode` receives it: captured, suspended or as it is.
 pub(super) fn coerced(node: Comp, mode: BindMode, counter: &mut usize) -> Comp {
     match mode {
         BindMode::Run => node,
