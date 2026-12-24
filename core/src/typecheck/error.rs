@@ -4,7 +4,6 @@
 use super::table::{Table, Vocab};
 use super::unify::WeakSource;
 use crate::source::Span;
-use crate::syntax::numeral::Shape;
 use crate::syntax::{BinaryOp, Name};
 use crate::ty::{CompIx, CompShape, GradeShape, Graph, Kind, Label, RefusedArg, ValIx, ValShape};
 use std::sync::Arc;
@@ -64,28 +63,23 @@ pub struct Argument {
     /// The whole types of the parameter and of the argument, which the clash
     /// may lie deep inside.
     pub(super) types: Graph<[ValIx; 2]>,
-    /// A bare numeral that its kind cannot hold, which a command line reads as text.
-    pub(super) too_large: Option<(String, Shape)>,
+    /// What is wrong with a bare numeral that its kind cannot hold, which a
+    /// command line reads as text.
+    pub(super) too_large: Option<String>,
     /// What made the parameter what it is was an argument too, in a call that
     /// the function makes to itself.
     pub(super) recursive: bool,
 }
 
-/// What a wrong number of arguments met.
+/// What the arguments left over of a call met.
 #[derive(Debug, Clone)]
-pub enum Beside {
-    /// Too few, and the context wants something that runs.
-    Context,
-    /// Too few, and another part of the same join gives something.
-    Part(Graph<[CompIx; 1]>),
-    /// Too many: `by`, which took the last that was taken, gives something, or
-    /// never returns.
-    Given {
-        by: Callee,
-        gives: Option<Graph<[CompIx; 1]>>,
-        /// The head's last parameter is a list, and no block took any.
-        list: bool,
-    },
+pub struct Spent {
+    /// What took the last that was taken.
+    pub(super) by: Callee,
+    /// The call of it, or `None` if it never returns.
+    pub(super) gives: Option<Graph<[CompIx; 1]>>,
+    /// The head's last parameter is a list, and no block took any.
+    pub(super) list: bool,
 }
 
 /// A form of which one part gives the result.
@@ -170,8 +164,6 @@ pub enum Reason {
     Join {
         form: Join,
         many: bool,
-        /// Where the form stands: an `elsif` is an `if` of its own, there too.
-        at: Option<Span>,
     },
     /// A `try` handler against the one-argument function shape it must have.
     TryHandler,
@@ -444,7 +436,8 @@ pub enum TypeErrorKind {
         callee: Callee,
         params: Vec<Option<Name>>,
         given: usize,
-        beside: Beside,
+        /// Where some are left over.
+        spent: Option<Spent>,
     },
     /// A block written where something must run, which takes `params`.
     BlockWaits {

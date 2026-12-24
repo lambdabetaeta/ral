@@ -9,7 +9,7 @@ use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::{ArithOp, BinaryOp, Name, Redirects};
 use crate::ty::{Head, Kind, Label};
 use crate::typecheck::builtins::{Decl, LANGUAGE_CONSTANTS};
-use crate::typecheck::error::{Reason, TypeError, TypeErrorKind, UnitCall};
+use crate::typecheck::error::{Reason, TypeErrorKind, UnitCall};
 use crate::typecheck::unify::{RowId, TyId};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -40,7 +40,7 @@ impl Generator {
         })
     }
 
-    fn field_val(&mut self, value: &Spanned<Val>) -> (TyId, Spanned<Val>) {
+    pub(super) fn field_val(&mut self, value: &Spanned<Val>) -> (TyId, Spanned<Val>) {
         let (ty, node) = self.with_span(value.span, |this| this.val(&value.item, value.span));
         (ty, Spanned::with_span(value.span, node))
     }
@@ -465,20 +465,15 @@ impl Generator {
         };
         let types = self.u.show_tys([wanted, ty]);
         let whole = Some(TypeErrorKind::TyMismatch { types });
-        if let Some(decided) = self.u.witness(ty)
-            && let Some(name) = self.returning(ty, decided)
-        {
-            self.raise(TypeError {
-                reason: Some(Reason::LetRecSelf { name }),
-                other: at,
-                whole,
-                ..TypeError::at(Some(decided), err.kind)
-            });
-            return false;
-        }
-        let name = written(side).map(Into::into);
-        let why = Reason::Operand { op, name, texts };
-        self.with_span(at, |this| this.refuse(Box::new((*err, why)), whole, None));
+        let decided = self.u.witness(ty);
+        let member = decided.and_then(|place| self.returning(ty, place));
+        let (pos, why, other) = if let Some(name) = member {
+            (decided, Reason::LetRecSelf { name }, at)
+        } else {
+            let name = written(side).map(Into::into);
+            (at, Reason::Operand { op, name, texts }, None)
+        };
+        self.with_span(pos, |this| this.refuse(Box::new((*err, why)), whole, other));
         false
     }
 

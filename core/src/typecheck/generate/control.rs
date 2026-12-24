@@ -1,9 +1,9 @@
 //! Joins, cases, pipelines, redirects and capture.
 
-use super::{BindMode, Demand, Expected, Generator, JoinPart, called_head, coerced, tail};
+use super::{BindMode, Demand, Expected, Generator, called_head, coerced, tail};
 use crate::fact::ErrorRecord;
 use crate::ir::{CaseArm, Comp, CompKind, Val};
-use crate::source::{Spanned, WithSpan};
+use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::{Redirects, StderrTarget, StdinSource, WriteMode};
 use crate::ty::{Head, Kind, Label, Ty, Typed as _};
 use crate::typecheck::builtins::exit_case_ty;
@@ -11,54 +11,43 @@ use crate::typecheck::error::{Join, Reason, StdinFeed, TypeErrorKind};
 use crate::typecheck::unify::{CompHead, CompId, GradeId, TyId};
 use std::sync::Arc;
 
-/// What the next part of a join answers to: the context if that settled the
-/// result, else its peers from the second on.
-struct Parts<'r> {
-    demand: Demand<'r>,
-    peers: Option<&'r Reason>,
-}
-
 impl Generator {
-    /// Checks `part`, if it is written in place, as the next of `parts`.
-    fn next_part<'r, T>(
+    /// Checks `parts`, each with where it ends if it is written in place, against
+    /// one target.  They answer to the context if that settled the result; else
+    /// those after the first answer to their peers, in a `form` of `many` parts
+    /// or two, or in the one of that form which this one continues.
+    fn join<P, T>(
         &mut self,
-        parts: &mut Parts<'r>,
-        part: Option<JoinPart<'r>>,
-        check: impl FnOnce(&mut Self, Demand<'r>) -> T,
-    ) -> T {
-        let errors = self.errors.len();
-        let checked = check(self, parts.demand);
-        parts.demand.why = parts.peers.unwrap_or(parts.demand.why);
-        if self.errors.len() == errors {
-            parts.demand.by = part;
+        (form, many): (Join, bool),
+        expected: Expected<'_>,
+        parts: impl IntoIterator<Item = (Option<Span>, P)>,
+        mut check: impl FnMut(&mut Self, P, Demand<'_>) -> T,
+    ) -> (CompId, Vec<T>) {
+        let own = Reason::Join { form, many };
+        let peers = (expected.map(|demand| demand.why))
+            .filter(|why| matches!(why, Reason::Join { form: outer, .. } if *outer == form))
+            .unwrap_or(&own);
+        let mut demand = expected.unwrap_or_else(|| Demand::new(self.u.fresh_comp(), peers));
+        let settled = match self.u.inspect_comp(demand.target) {
+            CompHead::Fun(..) => true,
+            CompHead::Return(_, ty) => self.u.inspect_ty_head(ty).is_some(),
+            CompHead::Free => false,
+        };
+        let mut nodes = Vec::new();
+        for (end, part) in parts {
+            let errors = self.errors.len();
+            nodes.push(check(self, part, demand));
+            if !settled {
+                demand.why = peers;
+            }
+            if self.errors.len() == errors {
+                demand.by = end;
+            }
         }
-        checked
+        (demand.target, nodes)
     }
 
-    /// The parts of a `form` of `many` parts or two, which answer to one another
-    /// under `join`, or to the join that this one continues.
-    fn parts<'r>(
-        &mut self,
-        form: Join,
-        many: bool,
-        expected: Expected<'r>,
-        join: &'r mut Option<Reason>,
-    ) -> Parts<'r> {
-        let at = self.u.at;
-        let continued = expected.map(|demand| demand.why).filter(|why| {
-            matches!(why, Reason::Join { form: outer, at: there, .. }
-                if *outer == form && (form == Join::Chain || *there == at))
-        });
-        let peers = continued.unwrap_or_else(|| join.insert(Reason::Join { form, many, at }));
-        let demand = expected.unwrap_or_else(|| Demand::new(self.u.fresh_comp(), peers));
-        let settled = self.u.is_settled(demand.target);
-        Parts {
-            demand,
-            peers: (!settled).then_some(peers),
-        }
-    }
-
-    /// `arm` as a block of `params` whose tail meets `target` under `body_why`.
+    /// `arm` as a block of `params` whose tail meets `demand`.
     pub(super) fn check_arm(
         &mut self,
         arm: &Spanned<&Val>,
@@ -77,7 +66,7 @@ impl Generator {
         }
     }
 
-    /// A held thunk's parameters meet `params`; its tail meets `target`.
+    /// A held thunk's parameters meet `params`; its tail meets `demand`.
     fn check_held(
         &mut self,
         arm: &Spanned<&Val>,
@@ -166,21 +155,19 @@ impl Generator {
             CompKind::Return(Val::Bool(true)) => Join::Or,
             _ => Join::And,
         };
-        let (next, _) = tail(JoinPart(else_, false));
+        let next = tail(else_, false);
         let elsif = matches!(next.item, CompKind::If { .. }) && next.span == self.u.at;
-        let mut join = None;
-        let mut parts = self.parts(form, elsif, expected, &mut join);
-        let target = parts.demand.target;
-        let then_node = self.next_part(&mut parts, Some(JoinPart(then, false)), |this, demand| {
-            Arc::new(this.check_if_arm(then, demand, surface))
+        let parts = [then, else_].map(|arm| (tail(arm, false).span, arm));
+        let (target, nodes) = self.join((form, elsif), expected, parts, |this, arm, demand| {
+            Arc::new(this.check_if_arm(arm, demand, surface))
         });
-        let else_node = Arc::new(self.check_if_arm(else_, parts.demand, surface));
+        let [then, else_] = nodes.try_into().expect("a node for each part");
         (
             target,
             CompKind::If {
                 cond: Spanned::with_span(cond.span, cond_node),
-                then: then_node,
-                else_: else_node,
+                then,
+                else_,
             },
         )
     }
@@ -221,7 +208,7 @@ impl Generator {
             .map(|arm| Label::Case(arm.tag.item.clone()))
             .collect();
         // A `_:` arm leaves the row open to the tags the arms do not name.
-        let tail = match rest {
+        let others = match rest {
             Some(_) => self.u.fresh_row(),
             None => self.u.empty_row(),
         };
@@ -229,8 +216,8 @@ impl Generator {
             .iter()
             .zip(&payloads)
             .rev()
-            .fold(tail, |tail, (label, &payload)| {
-                self.u.extend_row(label.clone(), payload, tail)
+            .fold(others, |row, (label, &payload)| {
+                self.u.extend_row(label.clone(), payload, row)
             });
         // Coverage also pushes each payload into its arm before generation.
         self.equate_row(row, covered, |u| {
@@ -242,36 +229,33 @@ impl Generator {
                 rest: rest.is_some(),
             }
         });
-        let many = arms.len() + usize::from(rest.is_some()) > 2;
-        let mut join = None;
-        let mut parts = self.parts(Join::Case, many, expected, &mut join);
-        let target = parts.demand.target;
-        let checked_arms = arms
-            .iter()
-            .zip(payloads)
-            .map(|(arm, payload)| {
-                let named = &Reason::CaseArmHandler;
-                let part = Some(JoinPart(&arm.body, true));
-                let body = self.next_part(&mut parts, part, |this, demand| {
-                    this.check_case_arm(&arm.body, payload, named, demand)
-                });
-                CaseArm {
-                    tag: arm.tag.clone(),
-                    body: Arc::new(body),
-                }
+        // The `_:` arm receives the variant as it came.
+        let parts: Vec<_> = (arms.iter().zip(payloads))
+            .map(|(arm, payload)| (&*arm.body, payload, &Reason::CaseArmHandler))
+            .chain(rest.map(|rest| (rest, variant, &Reason::CaseRestHandler)))
+            .map(|part| (tail(part.0, true).span, part))
+            .collect();
+        let (target, nodes) = self.join(
+            (Join::Case, parts.len() > 2),
+            expected,
+            parts,
+            |this, (arm, argument, named), demand| {
+                Arc::new(this.check_case_arm(arm, argument, named, demand))
+            },
+        );
+        let mut nodes = nodes.into_iter();
+        let checked_arms = (arms.iter().zip(&mut nodes))
+            .map(|(arm, body)| CaseArm {
+                tag: arm.tag.clone(),
+                body,
             })
             .collect();
-        // The `_:` arm receives the variant as it came.
-        let rest = rest.map(|rest| {
-            let named = &Reason::CaseRestHandler;
-            Arc::new(self.check_case_arm(rest, variant, named, parts.demand))
-        });
         (
             target,
             CompKind::Case {
                 scrutinee: Spanned::with_span(scrutinee.span, scrut_node),
                 arms: checked_arms,
-                rest,
+                rest: nodes.next(),
             },
         )
     }
@@ -334,22 +318,26 @@ impl Generator {
             None => Join::Try,
         };
         let more = matches!(&handler.item, Val::Thunk(block)
-            if matches!(&tail(JoinPart(block.shape(), true)).0.item, CompKind::Try { body, handler, .. }
+            if matches!(&tail(block.shape(), true).item, CompKind::Try { body, handler, .. }
                 if chain(body, handler)));
-        let mut join = None;
-        let mut parts = self.parts(form, more, expected, &mut join);
-        let target = parts.demand.target;
-        let written = match &body.item {
-            Val::Thunk(block) => Some(JoinPart(block.shape(), false)),
+        let end = match &body.item {
+            Val::Thunk(block) => tail(block.shape(), false).span,
             _ => None,
         };
-        let body_node = self.next_part(&mut parts, written, |this, demand| {
-            this.check_arm(&body.as_ref(), &[], demand, &Reason::ScopeBody, None)
-        });
-        let handler_node =
-            self.check_arm(&handler.as_ref(), &[caught], parts.demand, &why, Some(&why));
-        let body = Spanned::with_span(body.span, body_node);
-        let handler = Spanned::with_span(handler.span, handler_node);
+        let parts = [
+            (end, (body, &[][..], &Reason::ScopeBody, None)),
+            (None, (handler, &[caught][..], &why, Some(&why))),
+        ];
+        let (target, nodes) = self.join(
+            (form, more),
+            expected,
+            parts,
+            |this, (arm, params, thunk_why, params_why), demand| {
+                let node = this.check_arm(&arm.as_ref(), params, demand, thunk_why, params_why);
+                Spanned::with_span(arm.span, node)
+            },
+        );
+        let [body, handler] = nodes.try_into().expect("a node for each part");
         let node = CompKind::Try {
             codes,
             body,

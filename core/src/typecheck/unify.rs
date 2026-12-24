@@ -115,15 +115,9 @@ enum CompDesc {
     Fun(Param, TyId, CompId),
 }
 
-/// What an arrow's functions call its parameter, for messages alone.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Param {
-    Unnamed,
-    /// By its index among the names met.
-    Named(u32),
-    /// Two functions of one type call it differently.
-    Disputed,
-}
+/// What an arrow's functions call its parameter, as an index into
+/// `Unifier::params`, for messages alone.
+type Param = Option<u32>;
 
 #[derive(Clone)]
 enum RowDesc {
@@ -196,8 +190,9 @@ pub(crate) struct Unifier {
     comps: Vec<Slot<CompId>>,
     rows: Vec<Slot<RowId>>,
     grades: Vec<Slot<GradeId>>,
-    /// The parameters' names, which `Param::Named` indexes.
-    params: Vec<Name>,
+    /// The parameters' names; `None` is that of functions of one type which
+    /// name theirs differently.
+    params: Vec<Option<Name>>,
     trail: Vec<Undo>,
     tx_depth: u32,
     /// Free grades waiting on a free payload, keyed on its root: if that
@@ -337,64 +332,35 @@ impl Unifier {
     }
 
     pub(crate) fn fun(&mut self, param: TyId, body: CompId) -> CompId {
-        self.alloc(CompDesc::Fun(Param::Unnamed, param, body))
+        self.alloc(CompDesc::Fun(None, param, body))
     }
 
     /// The type of a function that names its parameter `name`.
     pub(crate) fn lambda(&mut self, name: &Name, param: TyId, body: CompId) -> CompId {
-        let name = self.param(named(name));
+        let name = named(name).map(|name| self.param(Some(name)));
         self.alloc(CompDesc::Fun(name, param, body))
     }
 
-    fn param(&mut self, name: Option<Name>) -> Param {
-        name.map_or(Param::Unnamed, |name| {
-            self.params.push(name);
-            Param::Named(u32::try_from(self.params.len() - 1).expect("fewer names than nodes"))
-        })
+    fn param(&mut self, name: Option<Name>) -> u32 {
+        self.params.push(name);
+        u32::try_from(self.params.len() - 1).expect("fewer names than nodes")
     }
 
     /// The parameter of the arrow `comp`, as its functions name it.
     pub(crate) fn param_name(&self, comp: CompId) -> Option<Name> {
         match *self.desc(comp) {
-            CompDesc::Fun(Param::Named(at), ..) => Some(self.params[at as usize].clone()),
+            CompDesc::Fun(Some(at), ..) => self.params[at as usize].clone(),
             _ => None,
         }
     }
 
     /// The name of one arrow in place of two.
-    fn one_param(&self, a: Param, b: Param) -> Param {
-        match (a, b) {
-            (Param::Unnamed, param) | (param, Param::Unnamed) => param,
-            (Param::Named(a), Param::Named(b))
-                if self.params[a as usize] == self.params[b as usize] =>
-            {
-                Param::Named(a)
-            }
-            _ => Param::Disputed,
+    fn one_param(&mut self, a: Param, b: Param) -> Param {
+        match a.zip(b) {
+            None => a.or(b),
+            Some((a, b)) if self.params[a as usize] == self.params[b as usize] => Some(a),
+            Some(_) => Some(self.param(None)),
         }
-    }
-
-    /// Whether `comp` is a function or returns something of a known head.
-    pub(crate) fn is_settled(&self, comp: CompId) -> bool {
-        match self.inspect_comp(comp) {
-            CompHead::Fun(..) => true,
-            CompHead::Return(_, ty) => self.inspect_ty_head(ty).is_some(),
-            CompHead::Free => false,
-        }
-    }
-
-    /// The computation of the block that `scheme` types.
-    pub(crate) fn scheme_block(&self, scheme: SchemeId) -> Option<CompId> {
-        self.inspect_thunk(scheme.0)
-    }
-
-    /// How many arrows `comp` is, and what they end at.
-    pub(crate) fn arity(&self, mut comp: CompId) -> (usize, CompId) {
-        let mut arrows = 0;
-        while let CompHead::Fun(_, rest) = self.inspect_comp(comp) {
-            (comp, arrows) = (rest, arrows + 1);
-        }
-        (arrows, comp)
     }
 
     /// `comp`'s parameters, each with its name, and what its arrows end at.
@@ -405,6 +371,15 @@ impl Unifier {
             comp = rest;
         }
         (params, comp)
+    }
+
+    /// The names of `comp`'s parameters.
+    pub(crate) fn param_names(&self, comp: CompId) -> Vec<Option<Name>> {
+        self.spine(comp)
+            .0
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
     }
 
     /// What made `ty` what it is.
@@ -820,7 +795,7 @@ impl Unifier {
     /// Whether `scheme` is `∀α. A… → F α` with no `α` among the `A…`: by
     /// parametricity such a computation never returns.
     pub(crate) fn never_returns(&self, scheme: SchemeId) -> bool {
-        let Some(body) = self.scheme_block(scheme) else {
+        let Some(body) = self.inspect_thunk(scheme.0) else {
             return false;
         };
         let (params, comp) = self.spine(body);

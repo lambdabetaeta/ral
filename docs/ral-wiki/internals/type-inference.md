@@ -58,7 +58,7 @@ The graph carries two facts that no equation reads, so that an error can say wha
 - **A node's witness**: the span that fixed a variable or narrowed its kind. `instantiate` keeps it, so a call that a generalised function refuses can point into the function's body. A stored scheme drops it, for another unit's spans mean nothing here.
 - **An arrow's parameter name**, from the function that writes it or the usage line of a builtin. It goes wherever the type goes: through aliases, records, partial applications, stored schemes and modules. Two functions of one type that name it differently leave it without a name.
 
-A `Demand` carries a third, what an earlier part of a join said of the target, so that two parts that disagree are both labelled and a part short of an argument is blamed whichever comes first. A second label is shown only where one place decided the matter; otherwise there is none.
+A `Demand` carries a third, where the last part of a join that met the target ends, so that two parts that disagree are both labelled. Each call is kept as it was typed (`Call`: its head's name and type, and its arguments' spans), so that one short of arguments is told of with every parameter, and blamed whichever part of a join comes first. A second label is shown only where one place decided the matter; otherwise there is none.
 
 What a region with an error generalises is any type, so one mistake in a definition is not reported again at each use.
 

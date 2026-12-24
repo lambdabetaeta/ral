@@ -23,7 +23,7 @@ use crate::syntax::{
     ArithOp, BinaryOp, CONTROL_OPERATORS, FieldPattern, Pattern, Redirect, Redirects, StdinSource,
     WriteMode,
 };
-use crate::text::{code, listed, plural};
+use crate::text::{plural, which};
 use std::{borrow::Cow, fmt, mem::discriminant};
 
 // ── Parse Error ──────────────────────────────────────────────────────────
@@ -1045,26 +1045,19 @@ impl<'s, 't> Parser<'s, 't> {
         }
         self.advance(); // consume the opening `|`
         let (param_span, param) = self.parse_binder()?;
-        let mut extra = Vec::new();
+        let mut names = vec![None];
+        let mut extra: Option<Span> = None;
         while self.peek() != &Token::Pipe {
-            extra.push(self.parse_binder()?);
+            let (span, param) = self.parse_binder()?;
+            extra = Some(extra.map_or(span, |first| first.join(span)));
+            names.push(match param {
+                Pattern::Name(name) => Some(name),
+                _ => None,
+            });
         }
-        if let (Some((first, _)), Some((last, _))) = (extra.first(), extra.last()) {
-            let names: Option<Vec<_>> = (extra.iter())
-                .map(|(_, param)| match param {
-                    Pattern::Name(name) => Some(code(name)),
-                    _ => None,
-                })
-                .collect();
-            let which = names.map_or_else(
-                || match extra.len() {
-                    1 => "this parameter".into(),
-                    _ => "these parameters".into(),
-                },
-                |names| listed(&names),
-            );
-            let message = format!("{takes} {}", extra.len() + 1);
-            let error = ParseError::new(Some(first.join(*last)), message)
+        if extra.is_some() {
+            let which = which(&names, 1, "parameter");
+            let error = ParseError::new(extra, format!("{takes} {}", names.len()))
                 .with_label(format!("nothing is passed for {which}"));
             return Err(match tag {
                 Some(_) => error.with_hint(

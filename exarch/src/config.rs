@@ -638,7 +638,7 @@ mod tests {
             ),
             (
                 "return [\n x: [key: $[1 + 'sk-FAKE']]]",
-                "line 2, column 11: [T0010]",
+                "line 2, column 17: [T0074]",
             ),
             (
                 "return [\n x: [key: $sk-FAKE]]",

@@ -4,6 +4,7 @@
 
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
+use std::sync::Arc;
 
 /// Byte offset to character offset — ariadne and the REPL frontends index by char.
 pub fn byte_to_char(source: &str, byte_offset: usize) -> usize {
@@ -58,8 +59,37 @@ pub fn listed(items: &[String]) -> String {
 /// The word for a place in an order that starts at 1.
 pub fn ordinal(n: usize) -> String {
     const WORDS: [&str; 6] = ["first", "second", "third", "fourth", "fifth", "sixth"];
-    (n.checked_sub(1).and_then(|n| WORDS.get(n)))
-        .map_or_else(|| format!("{n}th"), |&word| word.into())
+    if let Some(&word) = n.checked_sub(1).and_then(|n| WORDS.get(n)) {
+        return word.into();
+    }
+    let ending = match n % 10 {
+        _ if (11..=13).contains(&(n % 100)) => "th",
+        1 => "st",
+        2 => "nd",
+        3 => "rd",
+        _ => "th",
+    };
+    format!("{n}{ending}")
+}
+
+/// The names of `params` as a sentence lists them, if there are any and each
+/// has its own.
+pub fn named(params: &[Option<Arc<str>>]) -> Option<String> {
+    let names: Option<Vec<_>> = (params.iter())
+        .map(|name| name.as_deref().map(code))
+        .collect();
+    names
+        .filter(|names| !names.is_empty())
+        .map(|names| listed(&names))
+}
+
+/// Those of `params` from the `from`th on, by their names or else their places.
+pub fn which(params: &[Option<Arc<str>>], from: usize, noun: &str) -> String {
+    named(&params[from..]).unwrap_or_else(|| {
+        let places: Vec<_> = (from + 1..=params.len()).map(ordinal).collect();
+        let s = if places.len() == 1 { "" } else { "s" };
+        format!("the {} {noun}{s}", listed(&places))
+    })
 }
 
 /// A duration to the nanosecond: `1.000000250 seconds`.
@@ -137,6 +167,17 @@ pub fn code(src: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ordinals_past_the_words_end_as_they_are_read() {
+        let read = [1, 6, 7, 11, 21, 22, 112, 123].map(ordinal);
+        assert_eq!(
+            read,
+            [
+                "first", "sixth", "7th", "11th", "21st", "22nd", "112th", "123rd"
+            ]
+        );
+    }
 
     #[test]
     fn char_byte_round_trip_unicode() {

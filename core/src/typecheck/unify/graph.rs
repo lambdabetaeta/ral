@@ -249,7 +249,7 @@ impl Unifier {
             .rev()
             .fold(end, |rest, (slot, param, domain)| {
                 let domain = self.import_val(graph, domain, env);
-                let param = self.param(param);
+                let param = param.map(|name| self.param(Some(name)));
                 self.fill(slot, CompDesc::Fun(param, domain, rest));
                 slot
             });

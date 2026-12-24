@@ -1,7 +1,7 @@
 //! Render structured type errors and their constraint provenance.
 
 use super::error::{
-    Argument, Beside, Callee, Collection, Commitment, CycleVia, Join, Reason, Slot, SpreadHead,
+    Argument, Callee, Collection, Commitment, CycleVia, Join, Reason, Slot, Spent, SpreadHead,
     Standing, TypeError, TypeErrorKind, UnitCall, Unwritten,
 };
 use super::table::{Key, Table, Vocab};
@@ -11,7 +11,7 @@ use crate::fact::ErrorRecord;
 use crate::source::Span;
 use crate::syntax::quote::quote_label;
 use crate::syntax::{ArithOp, BinaryOp, Name};
-use crate::text::{code, indefinite, listed, ordinal, plural};
+use crate::text::{code, indefinite, named, ordinal, plural, which};
 use crate::ty::{
     CompIx, CompShape, Fields, GradeShape, Graph, Head, Ix, Kind, Label, Nodes, RefusedArg,
     TAG_PREFIX, Tail, Ty, TyNode, Typed as _, ValIx, ValShape, show,
@@ -143,10 +143,9 @@ impl TypeErrorKind {
                     0 => "no argument".into(),
                     n => plural(n, "argument"),
                 };
-                let names = named(params).filter(|names| !names.is_empty());
                 format!(
                     "{callee} takes {takes},{} but this call gives it {}",
-                    names.map_or_else(String::new, |names| format!(" {names},")),
+                    named(params).map_or_else(String::new, |names| format!(" {names},")),
                     count(*given)
                 )
             }
@@ -236,28 +235,20 @@ impl TypeErrorKind {
             | Self::HandlerNotFirstClass { .. }
             | Self::BuiltinNotFirstClass { .. }
             | Self::DecoderTakesNoArgument { .. } => "here".into(),
-            Self::ArgumentCount { params, given, .. } => {
-                let Some(missing) = params.get(*given..).filter(|missing| !missing.is_empty())
-                else {
-                    return "left over".into();
-                };
-                let (are, noun) = match missing.len() {
-                    1 => ("is", "argument"),
-                    _ => ("are", "arguments"),
-                };
-                let which = named(missing).unwrap_or_else(|| {
-                    let which: Vec<_> = (given + 1..=params.len()).map(ordinal).collect();
-                    format!("the {} {noun}", listed(&which))
-                });
-                format!("{which} {are} missing")
+            Self::ArgumentCount { params, given, .. } if *given >= params.len() => {
+                "left over".into()
             }
-            Self::BlockWaits { params } => format!(
-                "nothing is passed for {}",
-                named(params).unwrap_or_else(|| match params.len() {
-                    1 => "its parameter".into(),
-                    _ => "its parameters".into(),
-                })
-            ),
+            Self::ArgumentCount { params, given, .. } => {
+                let are = if params.len() - given == 1 {
+                    "is"
+                } else {
+                    "are"
+                };
+                format!("{} {are} missing", which(params, *given, "argument"))
+            }
+            Self::BlockWaits { params } => {
+                format!("nothing is passed for {}", which(params, 0, "parameter"))
+            }
             Self::UnboundVariable { .. } => "not defined".into(),
             Self::IndexOnLiteral { literal, .. } => {
                 format!("this index belongs to {literal} alone")
@@ -270,10 +261,10 @@ impl TypeErrorKind {
 }
 
 impl TypeErrorKind {
-    /// A related use, unless the error already stands there.
-    pub(crate) fn witness(&self, at: Option<Span>) -> Option<(Span, String)> {
+    /// A related use.
+    fn witness(&self) -> Option<(Span, String)> {
         let (witness, text) = match self {
-            Self::UndecidedExport { source, .. } => return weak_witness(source, at),
+            Self::UndecidedExport { source, .. } => return weak_witness(source),
             Self::ReadAsUnit { name, witness } => (
                 witness,
                 name.as_ref()
@@ -284,8 +275,7 @@ impl TypeErrorKind {
             }
             _ => return None,
         };
-        let span = witness.filter(|&span| Some(span) != at)?;
-        Some((span, text))
+        Some(((*witness)?, text))
     }
 }
 
@@ -297,26 +287,18 @@ fn shown<I: Copy + Into<Ix>, const N: usize>(types: &Graph<[I; N]>) -> [String; 
 /// Two types that clash, in words where their heads tell them apart, else as
 /// written.
 fn contrasted(nodes: &Nodes, sides: [ValIx; 2]) -> [String; 2] {
-    let is = sides.map(|side| &nodes[side].shape);
+    let [a, b] = sides.map(|side| &nodes[side].shape);
+    let alike = std::mem::discriminant(a) == std::mem::discriminant(b);
     // A type against a kind that admits its head has the fault within.
-    let deep = |[kind, ty]: [&ValShape; 2]| matches!((kind, ty.head()), (ValShape::Free { kind, .. }, Some(head)) if kind.admits(head));
-    let [a, b] = is;
-    if std::mem::discriminant(a) == std::mem::discriminant(b) {
-        return show(nodes, sides.map(Ix::Val));
-    }
+    let fits = |ty: &ValShape, kind: &ValShape| matches!((kind, ty.head()), (ValShape::Free { kind, .. }, Some(head)) if kind.admits(head));
     let [shown_a, shown_b] = show(nodes, sides.map(Ix::Val));
-    [
-        if deep([b, a]) {
-            shown_a
+    [(a, b, shown_a), (b, a, shown_b)].map(|(one, other, shown)| {
+        if alike || fits(one, other) {
+            shown
         } else {
-            describe(a).into()
-        },
-        if deep([a, b]) {
-            shown_b
-        } else {
-            describe(b).into()
-        },
-    ]
+            describe(one).into()
+        }
+    })
 }
 
 /// The head of a single-type snapshot.
@@ -829,13 +811,12 @@ fn fmt_case_exhaustiveness(missing: &[String], extra: &[String]) -> String {
     }
 }
 
-fn weak_witness(source: &WeakSource, at: Option<Span>) -> Option<(Span, String)> {
+fn weak_witness(source: &WeakSource) -> Option<(Span, String)> {
     match source {
-        WeakSource::Boundary {
-            name,
-            span: Some(span),
-        } if Some(*span) != at => Some((*span, format!("`{name}` left this shape undecided here"))),
-        _ => None,
+        WeakSource::Boundary { name, span } => {
+            Some(((*span)?, format!("`{name}` left this shape undecided here")))
+        }
+        WeakSource::Residual => None,
     }
 }
 
@@ -857,47 +838,31 @@ fn weak_note(source: &WeakSource) -> String {
 }
 
 impl TypeError {
-    /// Spanless when `pos` is `None`; the secondary label is dropped when the
-    /// witness lies in another file.
+    /// Spanless when `pos` is `None`.  Of what made the other side what it is,
+    /// the first place in the same file that lies apart from the error's.
     pub fn report(&self) -> Report {
-        let at = |span, text| diagnostic::Label {
+        let at = |(span, text)| diagnostic::Label {
             span: Some(span),
             text,
         };
+        let Blame {
+            headline,
+            label,
+            also,
+        } = self.blame();
+        let ran = (self.committed.as_ref())
+            .map(|commitment| (commitment.at, "run here as returning a value".to_string()));
+        let also = (also.into_iter())
+            .chain(ran)
+            .chain(self.weak.as_ref().and_then(weak_witness))
+            .find(|(span, _)| {
+                (self.pos).is_some_and(|pos| span.file == pos.file && !span.encloses(pos))
+            });
         Report {
             code: Some(self.kind.code()),
-            message: self.message(),
-            at: self.pos.map(|sp| at(sp, self.label())),
-            also: self.pos.and_then(|pos| {
-                let also = match (&self.kind, &self.reason, self.blame()) {
-                    (
-                        TypeErrorKind::ArgumentCount {
-                            beside: Beside::Part(gives),
-                            ..
-                        },
-                        Some(Reason::Join { form, many, .. }),
-                        _,
-                    ) => {
-                        let ([comp], (_, [part, _])) = (gives.root(), form.words());
-                        let which = if *many { "another" } else { "the other" };
-                        let says = format!("{which} {part} {}", producing(gives, comp));
-                        (self.other).map(|part| (within(part, decided_at(gives, comp)), says))
-                    }
-                    (.., Some(blame)) => blame.also,
-                    (.., None) => self.kind.witness(Some(pos)),
-                };
-                (also.into_iter())
-                    .chain(self.committed.as_ref().map(|commitment| {
-                        (commitment.at, "run here as returning a value".to_string())
-                    }))
-                    .chain(
-                        self.weak
-                            .as_ref()
-                            .and_then(|source| weak_witness(source, Some(pos))),
-                    )
-                    .find(|(span, _)| span.file == pos.file && !span.encloses(pos))
-                    .map(|(span, text)| at(span, text))
-            }),
+            message: headline,
+            at: self.pos.map(|pos| at((pos, label))),
+            also: also.map(at),
             hint: self.hint(),
         }
     }
@@ -1070,6 +1035,10 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         }
     }
     let from_kind = match kind {
+        // The headline says what must run.
+        TypeErrorKind::BlockWaits { .. } => {
+            return matches!(reason?, Reason::PipelineStageShape).then(|| STAGE_INPUT.into());
+        }
         TypeErrorKind::DelayedResidual { name, .. } => Some(format!(
             "a shape is decided in the unit that uses it: define `{name}` in this unit, or have it return text and decode where the shape is used"
         )),
@@ -1133,16 +1102,16 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         TypeErrorKind::ArgumentCount {
             callee,
             params,
-            beside,
+            spent,
             ..
-        } => match (beside, reason) {
-            (Beside::Given { list: true, .. }, _) => Some(format!(
+        } => match (spent, reason) {
+            (Some(Spent { list: true, .. }), _) => Some(format!(
                 "the last of {callee}'s {} is a list: write the arguments from the {} on as one \
                  list, `[a, b]`",
                 plural(params.len(), "argument"),
                 ordinal(params.len())
             )),
-            (Beside::Given { by, gives, .. }, _) => Some(format!(
+            (Some(Spent { by, gives, .. }), _) => Some(format!(
                 "an argument left over goes to the block a function returns, and {by} {}",
                 (gives.as_ref()).map_or_else(
                     || "never returns".into(),
@@ -1257,9 +1226,6 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         Reason::IfArm => Some(
             "an `if` arm is a block, as in `if $c { … } else { … }`, or a name holding one"
                 .to_string(),
-        ),
-        Reason::Head { .. } => Some(
-            "a call's head must be a block, not data: pass the value as an argument instead".into(),
         ),
         Reason::ListPattern => Some(
             "the pattern `[a, b, ...]` only destructures a list: \
@@ -1396,11 +1362,7 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
                 .to_string(),
         ),
         Reason::PipelineStageShape => Some(STAGE_INPUT.into()),
-        Reason::ReturnShape | Reason::DiscardedValueShape | Reason::ElselessBody
-            if !matches!(kind, TypeErrorKind::BlockWaits { .. }) =>
-        {
-            reason?.runs()
-        }
+        Reason::ReturnShape | Reason::DiscardedValueShape | Reason::ElselessBody => reason?.runs(),
         Reason::HandlerParams(standing) => Some(match standing {
             Standing::Command(_) => HANDLER_PARAM_HINT.into(),
             Standing::EveryCommand => {
@@ -1413,6 +1375,7 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         // These constraints cannot fail on user input, already have a complete
         // diagnosis, or apply only to checker-inserted nodes.
         Reason::Claim
+        | Reason::Head { .. }
         | Reason::CaseScrutinee
         | Reason::CaseCoverage { .. }
         | Reason::CaseArm
@@ -1426,9 +1389,6 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         | Reason::Operands(_)
         // A clash of the kind these words, `ArgumentCount`, has its own help.
         | Reason::Call
-        | Reason::ReturnShape
-        | Reason::DiscardedValueShape
-        | Reason::ElselessBody
         | Reason::RedirectShape(_) => None,
     }
 }
@@ -1888,8 +1848,8 @@ fn coded(known: &[String]) -> String {
     known.iter().map(|k| code(k)).collect::<Vec<_>>().join(", ")
 }
 
-/// The most of a report that comes from why the types met: a headline, a caret
-/// label, and the place that made the other side what it is.
+/// What a report says where the kind of the error alone would say less: a
+/// headline, a caret label, and the place that made the other side what it is.
 struct Blame {
     headline: String,
     label: String,
@@ -1897,179 +1857,178 @@ struct Blame {
 }
 
 impl TypeError {
-    /// What a declared table, or a list of them, was given in its place: what
-    /// was wanted and what was found, the types left unprinted.
-    fn table_mismatch(&self) -> Option<(String, &'static str)> {
+    /// What was given in place of a declared table, a list of them, or a
+    /// vocabulary's tag, the types left unprinted.
+    fn misplaced(&self) -> Option<Blame> {
         let TypeErrorKind::TyMismatch { types } = &self.kind else {
             return None;
         };
-        let wanted = match self.reason {
-            Some(Reason::Each { table, .. })
-                if matches!(types[types.root()[0]].shape, ValShape::List(_)) =>
-            {
-                format!("a list of {}s", table.form)
+        let [wanted, found] = types.root().map(|side| &types[side].shape);
+        let list = matches!(wanted, ValShape::List(_));
+        let found = describe(found);
+        let (wanted, label) = match self.reason.as_ref()? {
+            Reason::Each { table, .. } if list => {
+                (format!("a list of {}s", table.form), found.into())
             }
-            Some(Reason::Each { table, .. } | Reason::Declared(table)) => {
-                format!("the record `{}`", table.form)
+            Reason::Each { table, .. } | Reason::Declared(table) => {
+                (format!("the record `{}`", table.form), found.into())
+            }
+            Reason::Vocabulary(vocab) if untagged_mismatch(types) => {
+                let wanted = if list {
+                    format!("a list of {}s", vocab.noun())
+                } else {
+                    indefinite(vocab.noun())
+                };
+                (wanted, self.kind.render_label())
             }
             _ => return None,
         };
-        Some((wanted, describe(&types[types.root()[1]].shape)))
+        Some(Blame {
+            headline: format!("expected {wanted}, got {found}"),
+            label,
+            also: None,
+        })
     }
 
-    fn blame(&self) -> Option<Blame> {
-        let reason = self.reason.as_ref()?;
+    /// What is said of two types that clash under a reason of its own.
+    fn clash(&self) -> Option<Blame> {
+        let reason = self.reason.as_ref().filter(|_| self.kind.is_type_clash())?;
         let whole = self.whole.as_ref().unwrap_or(&self.kind);
-        match reason {
-            _ if !self.kind.is_type_clash() => return None,
-            Reason::Argument(argument) => return Some(argument.blame()),
-            Reason::Block { slot, params } => {
-                if let TypeErrorKind::CompTyMismatch { types } = whole {
-                    let clash = ParamsClash::beneath(types, params, types.root());
-                    if let Some(clash) = clash {
-                        return Some(clash.blame(types, slot, "this one", true));
-                    }
-                    let functions = types.root().map(|comp| spine(types, comp).0.is_empty());
-                    if params.is_empty() && functions == [false, false] {
-                        let [wanted, given] = shown(types).map(|comp| format!("{{{comp}}}"));
-                        return Some(slot.takes(&wanted, given, None));
-                    }
-                }
-            }
-            _ => {}
+        if let Reason::Argument(argument) = reason {
+            return Some(argument.blame());
         }
-        let Sides { is, made } = Sides::of(whole)?;
-        let [wanted, given] = &is;
-        Some(match reason {
-            Reason::Block { slot, .. } => {
-                let wants = if wanted == COMMAND {
-                    "a command or a block that returns `()`".into()
-                } else {
-                    format!("a block that returns {wanted}")
-                };
-                let (callee, aside, subject) = (&slot.callee, slot.aside(), slot.subject());
-                Blame {
-                    headline: format!(
-                        "{callee} takes{aside} {wants}, but this one {}",
-                        gives(given)
-                    ),
-                    label: given.clone(),
-                    also: (made[0].filter(|_| ![wanted, given].contains(&&COMMAND.to_owned())))
-                        .map(|at| (at, format!("this makes {subject} return {wanted}"))),
-                }
+        let sides = sides(whole);
+        if let (Reason::Block { slot, params }, TypeErrorKind::CompTyMismatch { types }) =
+            (reason, whole)
+        {
+            if let Some(clash) = ParamsClash::beneath(types, params, types.root()) {
+                return Some(clash.blame(types, slot, "this one", true));
             }
-            Reason::Join { form, many, .. } => Blame {
-                headline: form.disagree(*many, &is),
-                also: self
-                    .other
-                    .map(|part| (within(part, made[0]), wanted.clone())),
-                label: given.clone(),
-            },
+            if sides.is_none() {
+                let [wanted, given] = shown(types).map(|comp| format!("{{{comp}}}"));
+                return Some(slot.takes(&wanted, given, None));
+            }
+        }
+        let ([wanted, given], made) = sides?;
+        let (headline, also) = match reason {
+            Reason::Block { slot, .. } => {
+                let wants = match &wanted {
+                    Side::Command => slot.wants("a command or a block", Some("`()`")),
+                    Side::Value(is) => slot.wants("a block", Some(is)),
+                };
+                let values = matches!((&wanted, &given), (Side::Value(_), Side::Value(_)));
+                (
+                    format!("{wants}, but this one {}", given.gives()),
+                    made[0].filter(|_| values).map(|at| {
+                        let subject = slot.subject();
+                        (at, format!("this makes {subject} return {wanted}"))
+                    }),
+                )
+            }
+            Reason::Join { form, many, .. } => (
+                form.disagree(*many, [&wanted, &given]),
+                (self.other).map(|part| (within(part, made[0]), wanted.to_string())),
+            ),
             Reason::LetRecSelf { name } => {
-                let (must, whose) = match (wanted == COMMAND, given == COMMAND) {
-                    (true, _) => ("it must be", ""),
-                    (_, true) => ("it must return", "'s result"),
+                let (must, whose) = match (&wanted, &given) {
+                    (Side::Command, _) => ("it must be", ""),
+                    (_, Side::Command) => ("it must return", "'s result"),
                     _ => ("its result must be", "'s result"),
                 };
-                Blame {
-                    headline: format!("`{name}` {}, but {must} {wanted}", gives(given)),
-                    label: given.clone(),
-                    also: (self.other)
+                (
+                    format!("`{name}` {}, but {must} {wanted}", given.gives()),
+                    (self.other)
                         .map(|at| (at, format!("`{name}`{whose} is used as {wanted} here"))),
-                }
+                )
             }
             Reason::Operand { op, name, .. } => {
-                let subject = name
-                    .as_ref()
-                    .map_or_else(|| "this".into(), |name| code(name));
+                let subject = name.as_deref().map_or_else(|| "this".into(), code);
                 let (op, does) = (op.map_or("-", BinaryOp::symbol), operates(*op));
-                Blame {
-                    headline: format!("{subject} is {given}, but `{op}` {does}"),
-                    label: given.clone(),
-                    also: (name.as_ref().and(made[1]))
+                (
+                    format!("{subject} is {given}, but `{op}` {does}"),
+                    (name.as_ref().and(made[1]))
                         .map(|at| (at, format!("this makes {subject} {given}"))),
-                }
+                )
             }
             Reason::Operands(op) => {
                 let does = match op {
                     BinaryOp::Arith(_) => operates(Some(*op)),
                     _ => "compares values",
                 };
-                Blame {
-                    headline: format!(
-                        "`{}` {does} of one type, but its sides are {wanted} and {given}",
-                        op.symbol()
-                    ),
-                    label: given.clone(),
-                    also: self.other.map(|left| (left, wanted.clone())),
-                }
+                let op = op.symbol();
+                (
+                    format!("`{op}` {does} of one type, but its sides are {wanted} and {given}"),
+                    self.other.map(|left| (left, wanted.to_string())),
+                )
             }
             _ => return None,
+        };
+        Some(Blame {
+            headline,
+            label: given.to_string(),
+            also,
         })
     }
 
-    /// The headline: the kind's own, or its vocabulary's when the failed
-    /// constraint was against one.
-    pub fn message(&self) -> String {
-        if let Some((wanted, found)) = self.table_mismatch() {
-            return format!("expected {wanted}, got {found}");
-        }
-        if let Some(blame) = self.blame() {
-            return blame.headline;
-        }
-        if let (TypeErrorKind::BlockWaits { params }, Some(reason)) = (&self.kind, &self.reason) {
-            let this = match reason {
-                Reason::RedirectShape(_) => "this one",
-                Reason::ReturnShape => "it",
-                _ => "this block",
-            };
-            if let Some(must) = reason.runs() {
-                return format!("{must}, but {this} takes {}", parameters(params));
+    fn blame(&self) -> Blame {
+        self.misplaced()
+            .or_else(|| self.clash())
+            .unwrap_or_else(|| self.told())
+    }
+
+    /// What the kind says, but for what its reason alone knows.
+    fn told(&self) -> Blame {
+        let mut told = Blame {
+            headline: self.kind.render_message(),
+            label: self.kind.render_label(),
+            also: self.kind.witness(),
+        };
+        let Some(reason) = &self.reason else {
+            return told;
+        };
+        match (&self.kind, reason) {
+            (TypeErrorKind::BlockWaits { params }, _) => {
+                let this = match reason {
+                    Reason::RedirectShape(_) => "this one",
+                    Reason::ReturnShape => "it",
+                    _ => "this block",
+                };
+                let must = reason.runs().unwrap_or_default();
+                told.headline = format!("{must}, but {this} takes {}", parameters(params));
             }
-        }
-        match (&self.kind, &self.reason) {
             (
                 TypeErrorKind::RowExtraField {
                     label: Label::Case(tag),
                     ..
                 },
-                Some(Reason::Vocabulary(vocab)),
-            ) => Some(vocab.refuse(tag).to_string()),
-            (TypeErrorKind::TyMismatch { types }, Some(Reason::Vocabulary(vocab)))
-                if untagged_mismatch(types) =>
-            {
-                let [expected, actual] = types.root();
-                let wanted = match types[expected].shape {
-                    ValShape::List(_) => format!("a list of {}s", vocab.noun()),
-                    _ => indefinite(vocab.noun()),
-                };
-                Some(format!(
-                    "expected {wanted}, got {}",
-                    describe(&types[actual].shape)
-                ))
+                Reason::Vocabulary(vocab),
+            ) => told.headline = vocab.refuse(tag).to_string(),
+            // The unifier does not say which side was `()`, so these are true of either.
+            (TypeErrorKind::ReadAsUnit { .. }, Reason::PipelineStageWrites { .. }) => {
+                told.label = "piped on here".into();
             }
-            _ => None,
+            (TypeErrorKind::ReadAsUnit { .. }, Reason::Join { .. }) => {
+                told.label = "the arms disagree here".into();
+            }
+            (TypeErrorKind::ArgumentCount { .. }, Reason::Join { form, many }) => {
+                if let (Some(part), Some(TypeErrorKind::CompTyMismatch { types })) =
+                    (self.other, &self.whole)
+                    && let Some(ready) = (types.root().into_iter())
+                        .find(|&comp| matches!(types[comp].shape, CompShape::Return(..)))
+                {
+                    let (_, [noun, _]) = form.words();
+                    let which = if *many { "another" } else { "the other" };
+                    let says = format!("{which} {noun} {}", producing(types, ready));
+                    told.also = Some((within(part, decided_at(types, ready)), says));
+                }
+            }
+            _ => {}
         }
-        .unwrap_or_else(|| self.kind.render_message())
+        told
     }
 
-    fn label(&self) -> String {
-        if let Some((_, found)) = self.table_mismatch() {
-            return found.into();
-        }
-        if let Some(blame) = self.blame() {
-            return blame.label;
-        }
-        // The unifier does not say which side was `()`, so these are true of either.
-        match (&self.kind, &self.reason) {
-            (TypeErrorKind::ReadAsUnit { .. }, Some(Reason::PipelineStageWrites { .. })) => {
-                "piped on here".into()
-            }
-            (TypeErrorKind::ReadAsUnit { .. }, Some(Reason::Join { .. })) => {
-                "the arms disagree here".into()
-            }
-            _ => self.kind.render_label(),
-        }
+    pub fn message(&self) -> String {
+        self.blame().headline
     }
 }
 
@@ -2089,31 +2048,25 @@ impl std::fmt::Display for Callee {
 }
 
 impl Slot {
-    /// Which parameter it is, after what is taken: for `n`.
-    fn place(&self) -> String {
-        match (&self.param, self.nth) {
+    /// It takes `what`, which `returns` something, for this parameter.
+    fn wants(&self, what: &str, returns: Option<&str>) -> String {
+        let callee = &self.callee;
+        let place = match (&self.param, self.nth) {
             (Some(param), _) => format!(" for `{param}`"),
             (None, Some(nth)) => format!(" as its {} argument", ordinal(nth)),
             (None, None) => String::new(),
-        }
-    }
-
-    /// As [`Self::place`], where a clause about the block follows.
-    fn aside(&self) -> String {
-        match self.place() {
-            place if place.is_empty() => place,
-            place => format!(",{place},"),
+        };
+        match returns {
+            Some(is) if place.is_empty() => format!("{callee} takes {what} that returns {is}"),
+            Some(is) => format!("{callee} takes,{place}, {what} that returns {is}"),
+            None => format!("{callee} takes {what}{place}"),
         }
     }
 
     /// It takes `wanted`, but was given `given`.
     fn takes(&self, wanted: &str, given: String, also: Option<(Span, String)>) -> Blame {
         Blame {
-            headline: format!(
-                "{} takes {wanted}{}, but this is {given}",
-                self.callee,
-                self.place()
-            ),
+            headline: format!("{}, but this is {given}", self.wants(wanted, None)),
             label: given,
             also,
         }
@@ -2135,59 +2088,63 @@ fn count(n: usize) -> String {
     if n == 0 { "none".into() } else { n.to_string() }
 }
 
-/// How many parameters `names` are, and which.
-fn parameters(names: &[Option<Name>]) -> String {
-    let which = named(names).map_or_else(String::new, |names| format!(", {names}"));
-    format!("{}{which}", plural(names.len(), "parameter"))
+/// How many `params` are, and which.
+fn parameters(params: &[Option<Name>]) -> String {
+    let names = named(params).map_or_else(String::new, |names| format!(", {names}"));
+    format!("{}{names}", plural(params.len(), "parameter"))
 }
 
-/// The parameters `names` as a sentence lists them, if each has its name.
-fn named(names: &[Option<Name>]) -> Option<String> {
-    let names: Option<Vec<_>> = names.iter().map(|name| name.as_deref().map(code)).collect();
-    names.map(|names| listed(&names))
+/// One side of a clash: a command, or a producer of a value and what that is.
+enum Side {
+    Command,
+    Value(String),
 }
 
-const COMMAND: &str = "a command";
-
-/// The two sides of a clash: what was wanted and what was found, in words, and
-/// the places that made them so.
-struct Sides {
-    is: [String; 2],
-    made: [Option<Span>; 2],
-}
-
-impl Sides {
-    fn of(kind: &TypeErrorKind) -> Option<Self> {
-        let is = if let Some((value, command_found)) = command_against_value(kind) {
-            let mut is = [COMMAND, describe(value)].map(str::to_owned);
-            if command_found {
-                is.reverse();
-            }
-            is
-        } else {
-            let (nodes, wanted, found) = value_sides(kind)?;
-            contrasted(nodes, [wanted, found])
-        };
-        let made = match kind {
-            TypeErrorKind::CompTyMismatch { types } => types.root().map(|c| decided_at(types, c)),
-            TypeErrorKind::TyMismatch { types } => types.root().map(|v| types[v].witness),
-            _ => [None; 2],
-        };
-        Some(Self { is, made })
+impl std::fmt::Display for Side {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Command => "a command",
+            Self::Value(is) => is,
+        })
     }
 }
 
-/// What a computation with this for its result does.
-fn gives(what: &str) -> String {
-    let does = if what == COMMAND { "is" } else { "returns" };
-    format!("{does} {what}")
+impl Side {
+    fn gives(&self) -> String {
+        let does = match self {
+            Self::Command => "is",
+            Self::Value(_) => "returns",
+        };
+        format!("{does} {self}")
+    }
 }
 
-/// What `comp` does, as [`gives`] says it.
+/// What was wanted and what was found, and the places that made them so.
+fn sides(kind: &TypeErrorKind) -> Option<([Side; 2], [Option<Span>; 2])> {
+    let is = if let Some((value, command_found)) = command_against_value(kind) {
+        let value = Side::Value(describe(value).into());
+        if command_found {
+            [value, Side::Command]
+        } else {
+            [Side::Command, value]
+        }
+    } else {
+        let (nodes, wanted, found) = value_sides(kind)?;
+        contrasted(nodes, [wanted, found]).map(Side::Value)
+    };
+    let made = match kind {
+        TypeErrorKind::CompTyMismatch { types } => types.root().map(|c| decided_at(types, c)),
+        TypeErrorKind::TyMismatch { types } => types.root().map(|v| types[v].witness),
+        _ => [None; 2],
+    };
+    Some((is, made))
+}
+
+/// What the producer `comp` does.
 fn producing(nodes: &Nodes, comp: CompIx) -> String {
     match nodes[comp].shape {
-        CompShape::Return(GradeShape::Output, _) => gives(COMMAND),
-        CompShape::Return(_, ty) => gives(describe(&nodes[ty].shape)),
+        CompShape::Return(GradeShape::Output, _) => Side::Command.gives(),
+        CompShape::Return(_, ty) => Side::Value(describe(&nodes[ty].shape).into()).gives(),
         CompShape::Fun(..) | CompShape::Free { .. } => "takes an argument".into(),
     }
 }
@@ -2207,22 +2164,22 @@ fn within(part: Span, witness: Option<Span>) -> Span {
 
 impl Join {
     /// Two of its parts, or its only two, as what they give, the earlier first.
-    fn disagree(self, many: bool, [one, other]: &[String; 2]) -> String {
+    fn disagree(self, many: bool, [one, other]: [&Side; 2]) -> String {
         let (whole, [part, parts]) = self.words();
-        let command = [one, other].iter().any(|is| *is == COMMAND);
-        let but = match self {
-            Self::Try | Self::Exits if command => {
-                format!("its body {} and its handler {}", gives(one), gives(other))
+        let but = match (self, one, other) {
+            (Self::Try | Self::Exits, Side::Value(one), Side::Value(other)) => {
+                format!("its body returns {one} and its handler {other}")
             }
-            Self::Try | Self::Exits => format!("its body returns {one} and its handler {other}"),
-            _ if command => {
-                let value = if one == COMMAND { other } else { one };
-                let rest = if many { "another" } else { "the other" };
-                format!("one {part} is a command and {rest} returns {value}")
+            (Self::Try | Self::Exits, ..) => {
+                format!("its body {} and its handler {}", one.gives(), other.gives())
             }
-            _ => {
+            (_, Side::Value(one), Side::Value(other)) => {
                 let its = if many { "two of its" } else { "its" };
                 format!("{its} {parts} return {one} and {other}")
+            }
+            (_, Side::Command, value) | (_, value, Side::Command) => {
+                let rest = if many { "another" } else { "the other" };
+                format!("one {part} is a command and {rest} {}", value.gives())
             }
         };
         format!("{whole} returns one type, but {but}")
@@ -2243,10 +2200,10 @@ fn spine(nodes: &Nodes, mut comp: CompIx) -> (Vec<Option<Name>>, CompIx) {
 /// A block with other than the number of parameters that is wanted of it.
 struct ParamsClash {
     wanted: usize,
-    own: Vec<Option<Name>>,
-    /// Those of the block that the one of fewer parameters returns, if it
-    /// returns one that has any.
-    inner: Vec<Option<Name>>,
+    /// The block's `own`, then those of the block that the side of fewer
+    /// parameters returns.
+    params: Vec<Option<Name>>,
+    own: usize,
     /// Where the type wanted goes on alone, or ends.
     at: CompIx,
     /// What the block ends in.
@@ -2258,13 +2215,12 @@ const BLOCK_TYPE: &str =
 
 impl ParamsClash {
     fn of(nodes: &Nodes, sides: [ValIx; 2]) -> Option<Self> {
-        let [ValShape::Thunk(wanted), ValShape::Thunk(found)] =
-            sides.map(|side| nodes[side].shape.clone())
+        let [&ValShape::Thunk(wanted), &ValShape::Thunk(found)] =
+            sides.map(|side| &nodes[side].shape)
         else {
             return None;
         };
-        let (names, _) = spine(nodes, found);
-        Self::beneath(nodes, &names, [wanted, found])
+        Self::beneath(nodes, &spine(nodes, found).0, [wanted, found])
     }
 
     /// Of a block of the parameters `own`, whose last ones, or none, `found` is
@@ -2285,67 +2241,66 @@ impl ParamsClash {
         let CompShape::Return(_, ty) = nodes[shorter].shape else {
             return None;
         };
-        let inner = match nodes[ty].shape {
-            ValShape::Thunk(block) => spine(nodes, block).0,
-            _ => Vec::new(),
-        };
+        let mut params = own.to_vec();
+        if let ValShape::Thunk(block) = nodes[ty].shape {
+            params.extend(spine(nodes, block).0);
+        }
         let wants = shared + more.len();
-        (wants != own.len()).then(|| Self {
+        (wants != own.len()).then_some(Self {
             wanted: wants,
-            own: own.to_vec(),
-            inner,
+            params,
+            own: own.len(),
             at: wanted,
             end,
         })
     }
 
+    /// Whether the side of fewer parameters returns a block that has some.
+    fn is_curried(&self) -> bool {
+        self.params.len() > self.own
+    }
+
     /// The place that made the parameter `subject` want what it does.
     fn decider(&self, nodes: &Nodes, subject: &str) -> Option<(Span, String)> {
-        let does = if self.own.len() < self.wanted {
+        let does = if self.own < self.wanted {
             format!("take {}", plural(self.wanted, "argument"))
+        } else if self.is_curried() {
+            "return a block".into()
         } else {
-            "return a block".to_owned()
+            return None;
         };
-        let known = self.own.len() < self.wanted || !self.inner.is_empty();
-        let at = decided_at(nodes, self.at).filter(|_| known)?;
+        let at = decided_at(nodes, self.at)?;
         Some((at, format!("this makes {subject} {does}")))
     }
 
     /// `this` is the block, which may be `written` in place.
     fn blame(&self, nodes: &Nodes, slot: &Slot, this: &str, written: bool) -> Blame {
-        let (len, curried) = (self.own.len(), !self.inner.is_empty());
-        let has = count(len);
-        let too_few = len < self.wanted;
-        let listed = |names: &[Option<Name>]| match named(names) {
-            Some(names) if names.is_empty() => "nothing".into(),
-            names => names.unwrap_or_else(|| "its parameters".into()),
-        };
-        let (callee, takes) = (&slot.callee, format!("takes {}", listed(&self.own)));
-        let wants = format!("a block of {}", plural(self.wanted, "parameter"));
-        let headline = if curried && !too_few {
-            let aside = slot.aside();
-            format!("{callee} takes{aside} {wants} that returns a block, but {this} has {has}")
-        } else if curried {
-            let (place, next) = (slot.place(), ordinal(len + 1));
-            format!(
-                "{callee} takes {wants}{place}, but {this} has {has} and returns a block for \
-                 the {next}"
-            )
-        } else {
-            format!(
-                "{callee} takes {wants}{}, but {this} has {has}",
-                slot.place()
-            )
+        let (own, curried, too_few) = (self.own, self.is_curried(), self.own < self.wanted);
+        let next = ordinal(own + 1);
+        let what = format!("a block of {}", plural(self.wanted, "parameter"));
+        let wants = slot.wants(&what, (curried && !too_few).then_some("a block"));
+        let mut headline = format!("{wants}, but {this} has {}", count(own));
+        if curried && too_few {
+            write!(headline, " and returns a block for the {next}")
+                .expect("writing to a string cannot fail");
+        }
+        let takes = match own {
+            0 => "takes nothing".into(),
+            _ => format!("takes {}", which(&self.params[..own], 0, "parameter")),
         };
         let label = match (too_few, written) {
-            (true, true) => format!("returned in place of a {} parameter", ordinal(len + 1)),
+            (true, true) => format!("returned in place of a {next} parameter"),
             (true, false) if curried => {
-                format!("{takes}, then returns a block for {}", listed(&self.inner))
+                let rest = which(&self.params, own, "parameter");
+                format!("{takes}, then returns a block for {rest}")
             }
             (true, false) => format!("{takes}, then {}", producing(nodes, self.end)),
             (false, _) if curried => format!("{takes} at once"),
             (false, false) => takes,
-            (false, true) => format!("nothing is passed for {}", listed(&self.own[self.wanted..])),
+            (false, true) => {
+                let rest = which(&self.params, self.wanted, "parameter");
+                format!("nothing is passed for {rest}")
+            }
         };
         Blame {
             headline,
@@ -2381,13 +2336,8 @@ pub(super) fn decider(slot: &Slot, types: &Graph<[ValIx; 2]>) -> Option<(Span, S
             }
             (want, _) => {
                 let at = (nodes[wanted].witness).filter(|_| differ(nodes, wanted, found))?;
-                let one = describe(want);
-                let noun = one.strip_prefix("an ").or_else(|| one.strip_prefix("a "));
-                let what = match noun {
-                    Some(noun) if many => format!("{noun}s"),
-                    _ => one.to_owned(),
-                };
-                return Some((at, format!("this makes {subject} {what}")));
+                let each = if many { "each " } else { "" };
+                return Some((at, format!("this makes {subject} {each}{}", describe(want))));
             }
         }
     }
@@ -2418,9 +2368,9 @@ impl Argument {
             return clash.blame(types, slot, &this, false);
         }
         let also = decider(slot, types);
-        if let Some((numeral, shape)) = &self.too_large {
+        if let Some(headline) = &self.too_large {
             return Blame {
-                headline: shape.too_large(numeral),
+                headline: headline.clone(),
                 label: "so it is passed as text (String)".into(),
                 also,
             };
@@ -2454,7 +2404,7 @@ fn sent_hint(argument: &Argument) -> Option<String> {
              must give `{param}` the same type"
         ));
     }
-    if ParamsClash::of(types, types.root()).is_some_and(|clash| !clash.inner.is_empty()) {
+    if ParamsClash::of(types, types.root()).is_some_and(|clash| clash.is_curried()) {
         return Some(BLOCK_TYPE.into());
     }
     let sides = types.root().map(|side| &types[side].shape);
@@ -2479,23 +2429,19 @@ impl Reason {
 /// Why a call short of arguments is wrong where it stands.
 fn short_hint(reason: &Reason) -> String {
     const NOTHING: &str = "short of an argument, a call runs nothing";
-    match reason {
-        Reason::PipelineStageShape => STAGE_INPUT.into(),
+    let must = match reason {
+        Reason::PipelineStageShape => return STAGE_INPUT.into(),
         Reason::RedirectShape(op @ ("<" | "<<")) => {
-            format!("{NOTHING}, so it reads nothing from `{op}`")
+            return format!("{NOTHING}, so it reads nothing from `{op}`");
         }
-        Reason::RedirectShape(op) => format!("{NOTHING}, so it writes nothing for `{op}` to send"),
-        _ => {
-            let must = match reason {
-                Reason::Block { slot, .. } => {
-                    Some(format!("{}'s block must return a value", slot.callee))
-                }
-                _ => reason.runs(),
-            };
-            let must = must.map_or_else(String::new, |must| format!(", and {must}"));
-            format!("{NOTHING}: it is a function of the rest{must}")
+        Reason::RedirectShape(op) => {
+            return format!("{NOTHING}, so it writes nothing for `{op}` to send");
         }
-    }
+        Reason::Block { slot, .. } => Some(format!("{}'s block must return a value", slot.callee)),
+        _ => reason.runs(),
+    };
+    let must = must.map_or_else(String::new, |must| format!(", and {must}"));
+    format!("{NOTHING}: it is a function of the rest{must}")
 }
 
 const STAGE_INPUT: &str = "a pipe feeds a stage's standard input, not its arguments";
@@ -2840,11 +2786,7 @@ mod tests {
     }
 
     fn join(form: Join) -> Reason {
-        Reason::Join {
-            form,
-            many: false,
-            at: None,
-        }
+        Reason::Join { form, many: false }
     }
 
     fn joins_and_arguments() -> [Reason; 4] {
