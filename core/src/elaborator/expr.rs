@@ -55,40 +55,25 @@ impl<'s, E> Elaborator<'_, E> {
         }
     }
 
-    fn elab_lambda(&mut self, param: &Spanned<Pattern>, body: &[Stmt<'s>]) -> Comp {
-        let mut params = vec![(self.current_span, param)];
-        let mut body = body;
-        let mut body_span = self.current_span;
-        while let [stmt] = body {
-            let (span, ast) = match &stmt.item {
-                Ast::Return(Some(value)) => (value.span, value.item.as_ref()),
-                ast => (stmt.span, ast),
-            };
-            let Ast::Lambda { param, body: inner } = ast else {
-                break;
-            };
-            params.push((span, param));
-            body = inner;
-            body_span = span;
-        }
+    fn elab_lambda(&mut self, params: &[Spanned<Pattern>], body: &[Stmt<'s>]) -> Comp {
         let body = self.with_new_scope(|this| {
-            for (_, param) in &params {
+            for param in params {
                 this.bind_pattern(param);
             }
-            this.with_span(body_span, |this| this.stmts_nested(body))
+            this.stmts_nested(body)
         });
         let mut destructured = HashSet::new();
         let params: Vec<_> = params
-            .into_iter()
-            .map(|(span, param)| {
+            .iter()
+            .map(|param| {
                 let (name, pattern) = self.lambda_param(&param.item, &mut destructured);
-                (span, param.span, name, pattern)
+                (param.span, name, pattern)
             })
             .collect();
         let body = params
             .iter()
             .rev()
-            .fold(body, |rest, (_, span, name, pattern)| match pattern {
+            .fold(body, |rest, (span, name, pattern)| match pattern {
                 Some(pattern) => Spanned::with_span(
                     *span,
                     CompKind::bind(
@@ -99,18 +84,15 @@ impl<'s, E> Elaborator<'_, E> {
                 ),
                 None => rest,
             });
-        let lambda = params
-            .into_iter()
-            .rev()
-            .fold(body, |body, (span, _, param, _)| {
-                Spanned::with_span(
-                    span,
-                    CompKind::Lam {
-                        param,
-                        body: Arc::new(body),
-                    },
-                )
-            });
+        let lambda = params.into_iter().rev().fold(body, |body, (_, param, _)| {
+            comp!(
+                self,
+                CompKind::Lam {
+                    param,
+                    body: Arc::new(body),
+                }
+            )
+        });
         comp!(self, CompKind::Return(Val::thunk(Arc::new(lambda))))
     }
 
@@ -136,7 +118,7 @@ impl<'s, E> Elaborator<'_, E> {
                 comp!(self, CompKind::Return(Val::thunk(Arc::new(body_comp))))
             }
 
-            Ast::Lambda { param, body } => self.elab_lambda(param, body),
+            Ast::Lambda { params, body } => self.elab_lambda(params, body),
 
             Ast::Force(value) => self.with_span(value.span, |this| {
                 comp!(this, CompKind::Force(this.to_val(&value.item, binds)))

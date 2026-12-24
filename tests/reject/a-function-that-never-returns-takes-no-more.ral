@@ -1,0 +1,8 @@
+# codes: T0011
+# status: 1
+# at: 8:19
+# contains: one takes an argument, the other is ready to run
+# contains: remove this argument, or give the function a parameter for it
+# `die` returns at every type, a block's too, but never does: the path would be lost.
+let die = { |message| warn $message; exit 1 }
+die 'cannot open' 'notes.txt'

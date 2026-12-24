@@ -77,10 +77,9 @@ pub enum Ast<'a> {
     Chain(Vec<Spanned<Self>>),
     /// `{ … }`
     Block(Vec<Stmt<'a>>),
-    /// `{ |param| … }` — always exactly one parameter; the parser curries the
-    /// rest into nested lambdas.
+    /// `{ |p q| … }`, of one parameter or more.
     Lambda {
-        param: Spanned<Pattern>,
+        params: Vec<Spanned<Pattern>>,
         body: Vec<Stmt<'a>>,
     },
     /// `()` — punctuation that denotes the unit value, like `[]` and `[:]`,

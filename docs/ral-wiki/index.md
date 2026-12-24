@@ -363,7 +363,7 @@ Chronological within a topic.
 - [[decisions/261102_the-checked-ir-is-the-calculus|the-checked-ir-is-the-calculus]] — The checked IR has the CBPV partition: control is syntax, value operations are primitives, and shell interpretation is a separate layer.
 - [[decisions/261105_the-error-record|the-error-record]] — A failure is one reason and one provenance; its message and code are projections, and a program reads only the projection.
 - [[decisions/261111_a-guard-acquires|a-guard-acquires]] — `guard ACQUIRE BODY RELEASE` owns acquisition and release as one shielded extent; release observes the body's ending but cannot consume it.
-- [[decisions/261206_single-pass-graph-hm|single-pass-graph-hm]] — Type inference is one syntax-directed pass over a ranked first-order union-find graph, with plain CBPV application and eager binding-mode selection.
+- [[decisions/261206_single-pass-graph-hm|single-pass-graph-hm]] — Type inference is one syntax-directed pass over a ranked first-order union-find graph, with binding modes and call splits chosen eagerly.
 - [[decisions/261216_runtime-values-are-evaluated-data|runtime-values-are-evaluated-data]] — A runtime value is evaluated semantic data where only thunks carry an environment, a builtin is a bare descriptor, and the CEK machine steps ⟨M, ρ | K⟩, delivering every value and failure to K at once.
 
 ### Core and hosting

@@ -220,6 +220,11 @@ Multi-parameter blocks are curried:
     let add-five = add 5
     add-five 3                              # 8
 
+A block may also return a block, and arguments left over go to it:
+
+    let scale = { |k| let twice = $[$k * 2]; return { |x| $[$x * $twice] } }
+    scale 5 3                               # 30
+
 A function in ral is a parameterised, stored command.
 
 ## 4  Expressions and control flow

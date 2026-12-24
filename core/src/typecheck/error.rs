@@ -51,12 +51,6 @@ pub enum Collection {
 pub enum Reason {
     /// A call's head against its next argument and result.
     Call,
-    /// A call's head, which returns a block, against its next argument: the
-    /// block must be forced before it can be applied.  `callee` is the head's
-    /// name, when it is written.
-    CallsReturnedBlock {
-        callee: Option<String>,
-    },
     /// A call's head against the thunk shape it must have.
     Head {
         name: Option<String>,

@@ -267,9 +267,16 @@ grant [fs: [...$o, read: ['/']]] { echo hi }
 ### T0011
 let f = { |g| $g 1 2 }
 f { |x| return $x }
-### runs
+### T0011
 let f = { |g| $g 1 2 }
 f { |x| return { |y| echo "$x $y" } }
+### T0011
+let f = { |x| return { |y| echo "$x $y" } }
+f 1 2 3
+### runs
+let f = { |g| $g 1 2 }
+let make = { |x| return { |y| echo "$x $y" } }
+f { |x y| make $x $y }
 ### T0011
 let t = try { return 1 } { |e| return 'a' }
 echo $t

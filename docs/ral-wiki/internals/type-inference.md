@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
-verified_at_date: 2026-12-20
-anchors: [Unifier, Generator, Rank, SchemeId, Graph, Site, SiteCell, bind_rhs, suspended, comp_in, generalizing, mark_weak, MAX_UNIFY_DEPTH]
+verified_at_commit: 84fbac632924aa6cad300cc8c918a463920360e5
+verified_at_date: 2026-12-24
+anchors: [Unifier, Generator, Rank, SchemeId, Graph, Site, SiteCell, bind_rhs, apply_args, suspended, comp_in, generalizing, mark_weak, MAX_UNIFY_DEPTH]
 ---
 
 # Type inference: single-pass Algorithm J over a ranked type graph
@@ -12,8 +12,9 @@ anchors: [Unifier, Generator, Rank, SchemeId, Graph, Site, SiteCell, bind_rhs, s
 
 `Generator` owns the `Unifier` and returns `(TyId, Val)` or `(CompId, Comp)` from every rule, so the checked tree is built as types are inferred.
 
-- Application is plain CBPV application: arrow equations `head ≐ param → result` chain left to right. Non-block arguments are checked before literal block arguments so siblings can guide a block's parameter types; source order is then restored.
-- A computation that returns a block must be bound or forced before it is applied (`Reason::CallsReturnedBlock`).
+- `apply_args` takes a call's arguments left to right. A function takes the next one, by `head ≐ param → result`; a producer is split there, by the counit `F (U C) → C` ([[design/types|types]]). What it reads is the head's type once the arguments before have told what they can: a literal block by its text, and where that leaves the step undecided, each by being checked. Among the arguments one function takes, literal blocks are checked last, so siblings can guide their parameter types; source order is then restored.
+- `run_returned` writes the split into the checked tree as `first to h. force h V…`, an ordinary `Bind` and `App`, so no later pass or machine step knows of it.
+- `written_shape` is what a block's text tells: its arrows, its producers and those of the blocks it returns. A recursive group is told its members' before any is checked, so a call among them splits whichever is written first.
 - `comp_in` is the one judgement. It synthesises, or checks against an `Expected` type handed through tail positions: `Bind` and `Seq` pass it to their rest, and `if`, `case`, `try`, `guard`, `within`, `grant` and `gather` make it their join target.
 - Discarded statements, pipeline stages and scope bodies are checked against a ready producer, so a shape clash lands at the offending tail leaf ([[invariants/a-discarded-value-is-ready|a-discarded-value-is-ready]]).
 - Each join arm meets the join as soon as it is checked, so later arms see what earlier ones decided. If the context fixed the join's value head first, every arm answers to the context; otherwise the first arm shapes the join and later arms answer to their peers.

@@ -103,7 +103,11 @@ fn shape(ast: &Ast<'_>) -> String {
         Ast::Pipeline(stages) => format!("({})", each(stages, " | ", |s| shape(&s.item))),
         Ast::Chain(parts) => format!("({})", each(parts, " ? ", |s| shape(&s.item))),
         Ast::Block(body) => format!("{{{}}}", stmts(body)),
-        Ast::Lambda { param, body } => format!("{{|{}| {}}}", param.item, stmts(body)),
+        Ast::Lambda { params, body } => format!(
+            "{{|{}| {}}}",
+            each(params, " ", |p| p.item.to_string()),
+            stmts(body)
+        ),
         Ast::List(elems) => format!(
             "[{}]",
             each(elems, ", ", |e| match e {
@@ -694,7 +698,7 @@ fn an_entry_that_runs_a_command_says_how() {
 fn a_pattern_binds_each_name_once_and_its_rest_last() {
     parses(&[
         ("let [a, ...r,] = $x", "(let [a, ...r] $x)"),
-        ("echo { |x x| $x }", "(echo {|x| {|x| $x}})"),
+        ("echo { |x x| $x }", "(echo {|x x| $x})"),
     ]);
     refuses(&[
         ("let [x, x] = [1, 2]", "binds `x` more than once"),
@@ -807,7 +811,7 @@ fn a_control_operator_reads_its_operands() {
     parses(&[
         (
             "guard { a } { |r| b } { |r end| c }",
-            "(guard {(a)} {|r| (b)} {|r| {|end| (c)}})",
+            "(guard {(a)} {|r| (b)} {|r end| (c)})",
         ),
         (
             "grant [exec: [allow: []]] { b }",

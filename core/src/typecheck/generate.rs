@@ -874,12 +874,55 @@ impl Generator {
         (cty, CompKind::Rec { group: node, index })
     }
 
+    /// The arrows and producers that `comp`'s text shows, whatever its types:
+    /// where a call of it stops taking arguments.
+    pub(super) fn written_shape(&mut self, comp: &Comp) -> CompId {
+        match &comp.item {
+            CompKind::Lam { body, .. } => {
+                let param = self.u.fresh_ty();
+                let result = self.written_shape(body);
+                self.u.fun(param, result)
+            }
+            CompKind::Return(Val::Thunk(block)) => {
+                let returned = self.written_shape(block.shape());
+                let ty = self.u.thunk(returned);
+                self.produces(ty)
+            }
+            CompKind::Return(_) | CompKind::Prim(_) => {
+                let ty = self.u.fresh_ty();
+                self.produces(ty)
+            }
+            CompKind::Bind { rest, .. } | CompKind::Seq { rest, .. } => self.written_shape(rest),
+            CompKind::Force(Val::Thunk(block)) => self.written_shape(block.shape()),
+            CompKind::If { then, else_, .. } => {
+                let shape = self.written_shape(then);
+                let other = self.written_shape(else_);
+                // Checking the arms reports a clash.
+                let _ = self.u.unify_comp(shape, other);
+                shape
+            }
+            CompKind::Case { arms, rest, .. } => {
+                let shape = self.u.fresh_comp();
+                for body in arms.iter().map(|arm| &arm.body).chain(rest) {
+                    let payload = self.u.fresh_ty();
+                    let wanted = self.u.fun(payload, shape);
+                    let written = self.written_shape(body);
+                    let _ = self.u.unify_comp(wanted, written);
+                }
+                shape
+            }
+            _ => self.u.fresh_comp(),
+        }
+    }
+
     /// Every projection instantiates these schemes, so the group's own
     /// variables never reach a sibling region.
     fn rec_group(&mut self, group: &GroupNode) -> (Box<[SchemeId]>, Arc<GroupNode>) {
         let members = group.shape();
         let (nodes, schemes) = self.generalizing(|this| {
-            let types: Vec<_> = members.iter().map(|_| this.u.fresh_comp()).collect();
+            let types: Vec<_> = (members.iter())
+                .map(|(_, member)| this.written_shape(member))
+                .collect();
             let thunks: Vec<_> = types.iter().map(|&ty| this.u.thunk(ty)).collect();
             let nodes = this.scope(|this| {
                 for ((name, _), &thunk) in members.iter().zip(&thunks) {
@@ -959,7 +1002,8 @@ impl Generator {
 
     fn discarded_builtin_arity(&self, comp: &Comp) -> Option<ArityClash> {
         let (exec, entry) = self.direct_builtin(comp)?;
-        Some(ArityClash::of(entry, argv_arity(&exec.argv).unwrap_or(0)))
+        let given = argv_arity(&exec.argv).unwrap_or(0);
+        (given < entry.fixed_arity()).then(|| ArityClash::of(entry, given))
     }
 
     fn note_called(&mut self, pattern: &Pattern, rhs: &Comp) {

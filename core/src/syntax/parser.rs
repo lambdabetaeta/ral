@@ -1025,7 +1025,7 @@ impl<'s, 't> Parser<'s, 't> {
         let body = self.parse_program()?;
         self.expect(&Token::RBrace)?;
         Ok(Ast::Lambda {
-            param: Spanned::new(param_span, param),
+            params: vec![Spanned::new(param_span, param)],
             body,
         })
     }
@@ -1884,31 +1884,7 @@ impl<'s, 't> Parser<'s, 't> {
             }
             let body = self.parse_program()?;
             self.expect(&Token::RBrace)?;
-            if params.len() == 1 {
-                Ok(Ast::Lambda {
-                    param: params.remove(0),
-                    body,
-                })
-            } else {
-                // Curry: { |x y z| body } → { |x| { |y| { |z| body } } }.  The
-                // synthetic wrapper statements borrow the real body's span, so
-                // a diagnostic inside them still lands on user code.
-                let synth_span: Option<Span> = body
-                    .first()
-                    .and_then(|s| s.span)
-                    .or_else(|| Some(self.span()));
-                let mut result = Ast::Lambda {
-                    param: params.pop().unwrap(),
-                    body,
-                };
-                while let Some(p) = params.pop() {
-                    result = Ast::Lambda {
-                        param: p,
-                        body: vec![Spanned::with_span(synth_span, result)],
-                    };
-                }
-                Ok(result)
-            }
+            Ok(Ast::Lambda { params, body })
         } else {
             let body = self.parse_program()?;
             self.expect(&Token::RBrace)?;

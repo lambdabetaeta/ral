@@ -972,8 +972,8 @@ fn concerns_unit(kind: &TypeErrorKind) -> bool {
 fn unit_note(call: &UnitCall) -> String {
     let UnitCall { name, callee } = call;
     format!(
-        "`${name}` is `()`: `let {name} = {callee} …` binds what `{callee}` returns, and \
-         `{callee}` returns `()`. If `{callee}` prints what you want, capture it: \
+        "`${name}` is `()`: `let {name} = {callee} …` binds what the call returns, and \
+         it returns `()`. If `{callee}` prints what you want, capture it: \
          `let {name} = {callee} … | from-line`"
     )
 }
@@ -1197,6 +1197,11 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
     if let Some(hint) = grade_hint(kind, reason) {
         return Some(hint);
     }
+    if !matches!(reason, Some(Reason::HandlerParams(_)))
+        && let Some(hint) = uncurried_hint(kind)
+    {
+        return Some(hint);
+    }
     if matches!(reason, Some(Reason::IfBranches)) && not_a_block(kind) {
         return Some(
             "an `if` arm is a block, as in `if $c { … } else { … }`, or a name holding one"
@@ -1211,9 +1216,10 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
 
     match reason? {
         Reason::Call => Some(
-            "an application needs a function, and its argument and result must agree with that function".into(),
+            "the arguments before this one are all that the function takes, and it returns no \
+             block to take more: remove this argument, or give the function a parameter for it"
+                .into(),
         ),
-        Reason::CallsReturnedBlock { callee } => Some(returned_block_hint(callee.as_deref(), kind)),
         Reason::Head { .. } => Some(
             "a call's head must be a block, not data: pass the value as an argument instead".into(),
         ),
@@ -1415,30 +1421,25 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
     }
 }
 
-/// A call applied a block's maker to the block's own argument: the block's
-/// type, then the two spellings that run it.
-fn returned_block_hint(callee: Option<&str>, kind: &TypeErrorKind) -> String {
-    let call = callee.map_or_else(|| "…".to_string(), |callee| format!("{callee} …"));
-    let block = match kind {
-        TypeErrorKind::CompTyMismatch { types } => {
-            (types.root().into_iter()).find_map(|side| match types[side].shape {
-                CompShape::Return(_, ty) if matches!(types[ty].shape, ValShape::Thunk(_)) => {
-                    let [block] = show(types, [Ix::Val(ty)]);
-                    Some(block)
-                }
-                _ => None,
-            })
-        }
-        _ => None,
+/// A function against a computation that returns one: either is wrapped as the other.
+fn uncurried_hint(kind: &TypeErrorKind) -> Option<String> {
+    let TypeErrorKind::CompTyMismatch { types } = kind else {
+        return None;
     };
-    let returns = block.map_or_else(
-        || "returns a block".to_string(),
-        |block| format!("returns the block {block}"),
-    );
-    format!(
-        "`{call}` {returns}, which is a value, not a function to apply: run the block on \
-         the next argument with `!{{{call}}} …`, or bind it first, `let h = {call}; h …`"
-    )
+    let function = |side: CompIx| matches!(types[side].shape, CompShape::Fun(..));
+    let returns_function = |side: CompIx| match types[side].shape {
+        CompShape::Return(_, ty) => {
+            matches!(types[ty].shape, ValShape::Thunk(body) if function(body))
+        }
+        _ => false,
+    };
+    let [a, b] = types.root();
+    ((function(a) && returns_function(b)) || (function(b) && returns_function(a))).then(|| {
+        "one is a function here and the other returns a block that is one, as `{ |a b| … }` and \
+         `{ |a| return { |b| … } }` differ: write both the same way, or wrap the one that \
+         returns a block, with all the arguments it takes, as in `{ |a b| f $a $b }`"
+            .to_string()
+    })
 }
 
 /// A spread updates the fields its record has and adds none, so a label the

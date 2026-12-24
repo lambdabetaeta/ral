@@ -11,7 +11,7 @@ within [handlers: [:, mycmd: { |args| echo 'got' ...$args }]] {
 }
 
 # An arm's arity is its type: a block whose body is a function of the argv
-let prefixed = { |prefix| return { |args| echo $prefix ...$args } }
+let prefixed = { |prefix args| echo $prefix ...$args }
 within [handlers: [:, mycmd: { prefixed 'made' }]] {
     mycmd a b
 }

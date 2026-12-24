@@ -691,6 +691,43 @@ impl Unifier {
         SchemeId(r)
     }
 
+    /// The adjunction's counit `F (U C) → C` at `comp`: its `C`, if `comp`
+    /// is a producer whose payload can be a thunk.
+    pub(crate) fn counit(&mut self, comp: CompId) -> Option<CompId> {
+        let CompHead::Return(_, payload) = self.inspect_comp(comp) else {
+            return None;
+        };
+        let body = self.fresh_comp();
+        let thunk = self.thunk(body);
+        self.unify_ty(payload, thunk).is_ok().then_some(body)
+    }
+
+    /// Whether `comp` occurs in any of `tys`.
+    pub(crate) fn occurs_in(&self, comp: CompId, tys: impl IntoIterator<Item = TyId>) -> bool {
+        self.reach(tys.into_iter().map(Into::into), |_| true)
+            .contains(&self.root(comp).into())
+    }
+
+    /// Whether `scheme` is `∀α. A… → F α` with no `α` among the `A…`: by
+    /// parametricity such a computation never returns.
+    pub(crate) fn never_returns(&self, scheme: SchemeId) -> bool {
+        let Some(mut comp) = self.inspect_thunk(scheme.0) else {
+            return false;
+        };
+        let mut params: Vec<AnyId> = Vec::new();
+        while let CompHead::Fun(param, next) = self.inspect_comp(comp) {
+            params.push(param.into());
+            comp = next;
+        }
+        let CompHead::Return(_, result) = self.inspect_comp(comp) else {
+            return false;
+        };
+        let result = self.root(result);
+        self.inspect_ty_head(result).is_none()
+            && self.root_slot(result).rank == Rank::Generic
+            && !self.reach(params, |_| true).contains(&result.into())
+    }
+
     pub(crate) fn instantiate(&mut self, scheme: SchemeId) -> TyId {
         let mut copies = Copies::default();
         let out = self.inst_ty(scheme.0, &mut copies);

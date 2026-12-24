@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 680e4796e625b408ca4fc68ab140f4b08b282bfb
+generated_at_commit: 84fbac632924aa6cad300cc8c918a463920360e5
 generated_at_date: 2026-12-24
 covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 ---
@@ -10,7 +10,7 @@ covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 
 - `typecheck.rs` — entry. `typecheck(phrases, SessionSchemes, Unit) -> Result<Toplevel, Vec<TypeError>>` seeds a `Generator`, runs the phrases, and only on success snapshots `Define` schemes, fills `Toplevel.admits` and fills each boundary's `SiteCell` ([[map/core/ty|ty]]). `Unit::{Script, File, Host(&'static Table), Module}` selects what is checked; `bake_prelude` checks `prelude.ral` against a `Manifest` ([[map/core/prelude|prelude]]). `SessionSchemes` carries the live bindings, the handled names (diagnostics only) and the `Manifest`.
 - `generate.rs`, `generate/` — `Generator` owns the `Unifier`, `TyEnv` and the unit's pending state; `comp_in(comp, Expected)` is the one judgement, synthesising or checking.
-  - `call.rs` — application (`apply_args`), `head_class` (binding, value builtin, argv builtin, external), boundary calls.
+  - `call.rs` — application (`apply_args`; `run_returned` writes the split of a call whose head returns a block), `head_class` (binding, value builtin, argv builtin, external), boundary calls.
   - `data.rs` — values, records, maps, primitives, updates, indexing.
   - `control.rs` — `if`, `case`, `try`, `guard`, pipelines, redirects, capture, linked `use`; `if_` and `case` check `Arc<Comp>` arms directly against one target (`join_target`), while `check_arm` checks `Val`-arm forms.
   - `scope.rs` — `within`, `grant`, options, `audit`, `spawn`, `gather`, and the typing of a host file's tail against its `Table`.

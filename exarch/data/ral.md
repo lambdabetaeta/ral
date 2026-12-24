@@ -35,10 +35,12 @@ In `explain`, `Returns a` returns a value, `Command` produces output, and `Comma
 
 A `let` decides from what comes before it, never from later uses. If nothing earlier shows that a block parameter `f` is a command, `let y = !$f` binds what `f` returns, never its output, and a later use that runs `f` as a command is refused. Use a command parameter as a command before binding its output, or capture at the call site: `g { return !{hostname} }`.
 
-Application always calls a function directly and never implicitly forces a computation that returns a block. To call a returned block, bind or force it explicitly:
+Arguments left over when a function returns go to the block it returned:
 
-    let h = !$f; h 1        # bind the returned block, then call it
-    !{!$f} 1                # or force it inline
+    let make = { |x| let y = $[$x * 10]; return { |z| $[$y + $z] } }
+    make 2 3                # 23, as `let h = make 2; h 3`
+
+As an argument, `{ |a| return { |b| … } }` is no `{ |a b| … }`: write `fold { |acc x| … }`, and wrap a function you can't change, `{ |a b| f $a $b }`.
 
 Use forcing to put a computation in a value position:
 

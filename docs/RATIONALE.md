@@ -41,7 +41,8 @@ mechanisms conventional shells keep apart:
 - handlers and callbacks.
 
 A bound block in head position is forced implicitly, so `greet alice` remains
-ordinary application. So is a name that stands as an arm of `if` or `case`.
+ordinary application. So is a block that a call returns with arguments left for
+it, as in `make 2 3`, and a name that stands as an arm of `if` or `case`.
 Everywhere else the crossing is visible.
 
 Capturing byte output in a `let` decodes it as strict UTF-8, strips one trailing
@@ -96,8 +97,9 @@ it from context.**
 
 - `$name` retrieves a value. It never performs command lookup.
 - `!$block` forces a stored command.
-- A bound name in head position is application, a convenient implicit force; an
-  arm of `if` or `case` is the other.
+- A bound name in head position is application, a convenient implicit force, and
+  so is a returned block given the arguments left over; an arm of `if` or `case`
+  is the other.
 
 The same rule explains why `ral` breaks from POSIX. POSIX compatibility requires
 word splitting, `$IFS`, glob expansion on unquoted variables, and several

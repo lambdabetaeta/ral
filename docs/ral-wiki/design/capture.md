@@ -78,7 +78,8 @@ One rule governs local `let`s, top-level definitions, hoisted `!{…}` and a `gu
 | `sort-list-by { \|f\| echo $f } $xs` | refused, argument hint |
 | `let g = { \|f\| if true { !$f } else { echo a }; let y = !$f; return $y }` | `y` captures: the `if` established `f` as a command first |
 | `let g = { \|f\| let y = !$f; if true { !$f } else { echo a } }` | refused, citing `let y`, which committed `f` to `Returns α` |
-| `let make = { \|n\| let h = { \|m\| return $[$n + $m] }; return $h }; make 1 2` | refused; the hint names `!{make …} …` and `let h = make …; h …` |
+| `let make = { \|n\| echo a; return { \|m\| return $m } }; let x = make 1 2` | writes `a`, binds `2` |
+| `let make = { \|n\| echo a; return { \|m\| echo $m } }; let x = make 1 2` | binds `"a\n2"`: the whole call is a command |
 
 Where a command is wrong for a value, return an explicit capture (`{ return !{…} }`), bind it first, use `succeeds { … }` for a yes/no answer, or decode the output to the required type.
 

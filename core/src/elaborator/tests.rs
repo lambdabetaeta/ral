@@ -240,10 +240,12 @@ fn a_statement_elaborates_to_its_computation() {
             "within [handlers: [:]] { () }",
             "within [handlers: [: ]] {return ()}",
         ),
-        // Parameters curry; a pattern is bound in the body once all are in.
+        // Parameters curry, and a returned block stays one; a pattern is bound
+        // in the body once all are in.
+        ("{ |x y| $y }", "return {λx. λy. return $y}"),
         (
             "{ |x| return { |y| return $y } }",
-            "return {λx. λy. return $y}",
+            "return {λx. return {λy. return $y}}",
         ),
         ("{ |x x| $x }", "return {λx. λx. return $x}"),
         (

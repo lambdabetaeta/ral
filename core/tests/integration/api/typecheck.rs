@@ -176,6 +176,23 @@ fn a_binding_closes_at_its_principal_type() {
                 ),
             ],
         ),
+        // A block returned is a type of its own, and a call goes on into it.
+        (
+            "let make = { |x| let _ = 0; return { |y| return [$x, $y] } }; let pair = make 1 2\n\
+             let given = { |x| let p = make $x 2; return $p }; let ask = { |f| f 2 3 }",
+            &[
+                ("make", "∀α. α → Returns {α → Returns [α]}"),
+                ("pair", "[Int]"),
+                ("given", "Int → Returns [Int]"),
+                ("ask", "∀ϕ. {Int → Int → ϕ} → ϕ"),
+            ],
+        ),
+        // Each of a group's members is told what the others' texts return.
+        (
+            "let even = { |n| let k = $[$n - 1]; return { |s| odd $k $s } }\n\
+             let odd = { |n| if $[$n == 0] { return { |s| $s } } else { return { |s| even $n $s } } }",
+            &[("even", "∀α ν. Int → Returns {α → Command[ν] α}")],
+        ),
     ] {
         let top = checked(src);
         for (name, want) in want {
@@ -201,6 +218,16 @@ fn well_typed_programs_check() {
         "let probe = { |f| return [\n\
             z: { if true { !{$f} } else { echo hi } },\n\
             a: { let out = !{$f}; return $out }] }",
+        // A call on a head of unknown type checks its literal blocks last.
+        "let test = { |k f| k { let s = !$f; return $s } [$f, { echo hi }] }",
+        // A block's text tells what a call on it does, and its siblings what it takes.
+        "let app = { |f x| f $x }; let h = { echo host }\n\
+         app { |p q| let y = !$q; echo \"$p $y\" } 1 $h; app { |p| return { |q| echo $q } } 1 2",
+        // A group's texts tell of the blocks they return, and of the last arm.
+        "let go = { |n| return { |a| return { |b|\n\
+            if $[$n == 0] { return $b } else { go 0 $a $b } } } }; let x = go 1 2 3",
+        "let step = { |v| case $v [`go: { |_| let _ = step `done () 1; step `done },\n\
+             _: { |_| return { |x| return $x } }] }",
         // A type of 2^32 leaves is a graph of 32 nodes.
         "let d0 = { |x| return [a: $x, b: $x] }; let d1 = { |x| d0 !{d0 $x} }\n\
          let d2 = { |x| d1 !{d1 $x} }; let d3 = { |x| d2 !{d2 $x} }\n\

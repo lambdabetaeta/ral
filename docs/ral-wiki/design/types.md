@@ -8,7 +8,10 @@
 - **Computation types** are `F^ε A` (produces an `A`), `A → C` (a function of one value) and variables. A block with parameters has the value type `{A → C}`.
 - A block `{ … }` is a thunk and `!` forces it; no other construct moves between the sorts ([[design/cbpv|cbpv]]).
 - A variable is a type, computation, row or grade variable.
-- Application is plain CBPV application (`A → C`). A computation that returns a block is bound or forced explicitly before it is applied ([[decisions/261206_single-pass-graph-hm|single-pass graph HM]]).
+- Application is CBPV application (`A → C`), and where arguments remain after a producer, inference inserts the counit of `F ⊣ U`, `F (U C) → C`: `make 2 3` is `make 2 to h. (force h) 3`.
+- **The insertion is forced wherever the head's type is known.** Applied to a value, `A → C` admits only application and `F^ε B` only the counit, with `B ≐ U C` and so `ε = p`: a returned block is never captured, and `B` need not be known. A head of unknown type, as a parameter's, is taken for a function: the one guess, made from what comes before it as a `let`'s is ([[design/capture|capture]]).
+- Arguments are values, so the split moves no evaluation. `{ |a b| M } : {A → B → C}` and `{ |a| return { |b| M } } : {A → F (U (B → C))}` are called alike and are not interchangeable as arguments; `{ |a b| f $a $b }` wraps either as the first.
+- A head `∀α. A… → F α` with no `α` among its parameters never returns, by parametricity. An argument past its arity would be dropped, so it is refused.
 
 ## Grades
 

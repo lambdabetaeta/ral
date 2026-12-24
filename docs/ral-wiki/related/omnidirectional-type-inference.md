@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 8d010598a55ff435145ff7cdbacd5dab1c00f143
-verified_at_date: 2026-12-20
+verified_at_commit: 84fbac632924aa6cad300cc8c918a463920360e5
+verified_at_date: 2026-12-24
 against: [design/types, design/capture, internals/type-inference, decisions/261206_single-pass-graph-hm]
 ---
 
@@ -20,16 +20,16 @@ In ML with shape-dependent elaboration, such as disambiguating nominal record pr
 
 ## Why ral does not adopt it
 
-One local coercion site does not pay for a second elaboration phase and a deferred solver.
+Two local coercion sites do not pay for a second elaboration phase and a deferred solver.
 
-- **Application has no shape dispatch.** Application is plain CBPV and never splits a returned thunk implicitly. Records are structural open rows ([[design/row-types|row-types]]) and the form of a key selects record, list or map indexing syntactically ([[decisions/261102_a-written-key-is-a-name|a-written-key-is-a-name]]). Nothing waits for a constructor.
-- **The binding's coercion is decided eagerly.** Only a binding inspects a computation head to choose between running, capturing and suspending ([[invariants/only-a-binding-captures|only-a-binding-captures]], [[design/capture|capture]]). Deciding at the binding needs no pending nodes, suspended-match queue or defaulting diagnostics.
+- **A call is split eagerly.** Where a head is known to return, the split is the only typing of the call, and a head of unknown type is taken for a function ([[design/types|types]]). Records are structural open rows ([[design/row-types|row-types]]) and the form of a key selects record, list or map indexing syntactically ([[decisions/261102_a-written-key-is-a-name|a-written-key-is-a-name]]). Nothing waits for a constructor.
+- **The binding's coercion is decided eagerly.** Only a binding chooses between running, capturing and suspending ([[invariants/only-a-binding-captures|only-a-binding-captures]], [[design/capture|capture]]). Deciding at the binding needs no pending nodes, suspended-match queue or defaulting diagnostics.
 - **Integer ranks suffice.** Every `let` closes and generalises at the exit of its region, schemes leave closed ([[invariants/schemes-leave-closed|schemes-leave-closed]]), and each definition has one checked body before it runs ([[internals/type-inference|type-inference]]).
 - **Grade entailment is local to unification.** A returner or handle payload that excludes `Unit` entails the value grade at the moment it is unified, with no general constraint solver.
 
 ## The accepted boundary
 
-- **Left-to-right sensitivity at `let` on an unconstrained parameter.** A binding decides from what precedes it, never from a later use. Checking through tail positions narrows the gap the paper's §5 closes by propagation: each arm of a join meets the target the context and earlier arms shaped, so a `let` in a later arm sees an earlier arm's `Command`. A refusal cites the committing `let`.
+- **Left-to-right sensitivity on an unconstrained parameter.** A binding or a call decides from what precedes it, never from a later use. Checking through tail positions narrows the gap the paper's §5 closes by propagation: each arm of a join meets the target the context and earlier arms shaped, so a `let` in a later arm sees an earlier arm's `Command`. A refusal cites the committing `let`.
 - **No instance-to-definition back-propagation.** A definition has one closed body and runs eagerly in a session, so partial schemes and incremental instantiation have nothing to refine.
 
 Cite: O'Brien, Rémy and Scherer, *Omnidirectional type inference for ML: principality any way*, 2025, [arXiv:2511.10343](https://arxiv.org/abs/2511.10343).

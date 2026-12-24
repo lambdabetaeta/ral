@@ -1447,10 +1447,33 @@ blocks and builtins share the runtime shape `Block` (`ValueShape::Block`, type
 name `"Block"`). Boundary builtins are η-expanded during inference into blocks
 carrying the call's checked site (§17.9).
 
-Application always passes arguments directly to a function (`A -> C`). A
-computation that returns a block (`Returns {A -> C}`) is never forced
-implicitly at a call site; bind or force it first (for example
-`let h = make 1; h 2` or `!{make 1} 2`). A value is never applied at run time.
+If arguments remain after the function returns, ral applies them to the
+returned function:
+
+```ral
+let make = { |x| let y = $[$x * 10]; return { |z| $[$y + $z] } }
+make 2 3                      # 23
+let h = make 2; h 3           # the same
+```
+
+The call is the binding written out: `make 2` runs once, on its own argument,
+and the block it returns runs on the rest (§17.3). So where the rest is still
+too few, `let g = f 1 2` runs `f 1` at the binding, and only what it returned
+waits. All the arguments are evaluated first, in written order. A redirect on
+the call covers both parts, and so does a capture: where the block returned is a
+command, `let x = make 2 3` binds what both parts write.
+
+What is returned must be a block: `identity 1 2` is refused, since `identity 1`
+returns an `Int`, and so is a surplus argument to a function that never returns, as in
+`fail 'no' 'no'`.
+
+`{ |a b| M }` and `{ |a| return { |b| M } }` can both be called as `f 1 2`, but
+they are different functions with different types, `{A -> B -> C}` and
+`{A -> Returns {B -> C}}`, and one does not stand for the other as an argument:
+`fold { |acc| { |x| … } }` is refused, and `fold { |acc x| … }` is meant. To
+pass a function that you can't change, wrap it: `{ |a b| f $a $b }`. A function
+received as a parameter is taken to be of the first kind when it is applied to
+several arguments: `{ |f| f 2 3 }` takes a function of two parameters.
 
 ral checks known arity and argument-type errors before execution. An
 application's arity is always known, so the arguments written at a call site are
@@ -6171,11 +6194,9 @@ containing a path separator (§3.5) or a `~/` path is a direct path head.
 block, and every other atom are value heads. With no arguments or redirects, a
 value head is simply its value.
 
-The parser curries a multi-parameter block:
-
-```text
-{|p q| M}  =  {|p| {|q| M}}
-```
+A multi-parameter block denotes one curried function, `lambda p. lambda q. M`.
+It is not `{|p| {|q| M}}`, which returns a block after its first argument
+(§6.5).
 
 Each pattern binds all its names simultaneously and may not bind one name more
 than once. A list rest pattern is terminal.
@@ -6522,10 +6543,11 @@ mismatch together with that provenance; provenance does not change the
 unification relation. The types a diagnostic shows are snapshotted together
 into one graph, so a variable they share is one node and prints with one name;
 names are given in order of appearance. A clash with a computation that a
-binding decided by default (§17.5) cites that binding, and a call whose head
-returns a block names both explicit spellings (`!{f x} y`, `let h = f x; h y`). Deferred argv gates and `()`-binding notes are resolved
-at unit finish, and errors are stably sorted by source span; a refused unit
-exports neither a checked tree nor a stored scheme.
+binding decided by default (§17.5) cites that binding, and one between a
+function that takes its arguments together and one that returns a block after
+some shows how to wrap either as the other. Deferred argv gates and
+`()`-binding notes are resolved at unit finish, and errors are stably sorted by
+source span; a refused unit exports neither a checked tree nor a stored scheme.
 
 Representative rules are:
 
@@ -6542,18 +6564,50 @@ Representative rules are:
 ---------------------------- Lambda
 Γ ⊢c lambda p.M : A -> C
 
-Γ ⊢c M : A -> C    Γ ⊢v v : A
--------------------------------- App
-Γ ⊢c M v : C
+Γ ⊢c M ⇝ M' : A -> C    Γ ⊢v v : A
+------------------------------------ App
+Γ ⊢c M v ⇝ M' v : C
+
+Γ ⊢c M ⇝ M' : F_p (U C)    Γ, h : U C ⊢c (force h) v ⇝ N : D    h fresh
+------------------------------------------------------------------------ App-U
+Γ ⊢c M v ⇝ M' to h. N : D
 ```
 
-`App` is the one rule for application (`C-App`): an n-argument call equates its
-head left-to-right with `A1 -> ... -> An -> D` directly. A computation
-returning a thunk (`F_p (U (A -> C))`) is never split or forced implicitly at a
-call site; bind or force it explicitly (`let h = !$f; h 1` or `!{!$f} 1`).
-Non-block arguments are checked before literal `{ ... }` block arguments so
-sibling arguments can guide block parameters, while the arrow chain stays
-left-to-right. Checking a lambda against an expected computation equates
+`App-U` inserts the counit `F (U C) -> C` of the adjunction between `F` and `U`.
+An n-argument call takes its arguments from left to right, and what is known of
+`M`'s type when `v` is reached, the arguments before `v` included, picks the
+rule:
+
+| `M : C` | rule |
+| --- | --- |
+| `A -> D` | `App` |
+| `F_ε B` | `App-U`, equating `B ≐ U D` with fresh `D`; ε is then `p`, since a thunk is not `Unit` |
+| `β` (free) | `App`, equating `β ≐ A -> D` with fresh `D` |
+
+The first two rows are forced: no other rule types the call. So the choice is
+free only at a head of unknown type, as a parameter's, where it is an arrow, and
+a later use of the head as a producer clashes with it. A head whose scheme is
+`∀α. A1 -> ... -> An -> F α`, no `Ai` mentioning α, never returns, so an argument
+past the nth is refused rather than dropped.
+
+Arguments are values, evaluated before the call (§6.5), so `App-U` moves no
+evaluation: `M'` runs on its own arguments, then what it returned on the rest,
+in tail position. The block is bound by `to`, so what `M'` writes goes where the
+call's output goes. A redirect encloses the whole call.
+
+A recursive group's members are monomorphic within it. The arrows and producers
+that a member's text shows, through its parameters, `let`s, sequences, `if` and
+`case` arms and the blocks it returns, are told before any member is checked, so
+a call among them splits where the callee's text does, whichever is written
+first. The text of a literal block tells the same of a function that it is given
+to.
+
+Among the arguments that one function takes, non-block arguments are checked
+before literal `{ ... }` block arguments so sibling arguments can guide block
+parameters, while the arrow chain stays left-to-right. The arguments so far are
+checked early, and so without the later ones to guide them, only where they can
+decide the next step: at a producer, or where the call's unknown type occurs in
+their own. Checking a lambda against an expected computation equates
 `expected ≐ A -> D` with fresh A and D before checking its body under the
 monomorphic parameter A.
 
@@ -6767,14 +6821,13 @@ let g = { |f| let y = !$f; if true { !$f } else { echo a } }             # refus
 Place a use that establishes a parameter as a command before binding it, or
 bind its captured output at the call site.
 
-Application has no split or defaulting rule: `apply_args` applies plain CBPV
-`C-App` (`A1 -> ... -> An -> D`). A computation that returns a block must be
-forced or bound explicitly:
+Application is left to right in the same way (§17.3): a parameter applied to an
+argument is a function unless something before said that it returns a block.
 
 ```ral
-{ |f| let a = $f; let b = f 1; return $b }   # f : {Int -> Returns α}
+{ |f| let b = f 1; return $b }               # f : {Int -> Returns α}
 { |f| let h = !$f; let b = h 1; return $b }  # f : {Returns {Int -> Returns α}}
-{ |f| let b = !{!$f} 1; return $b }          # inline force of the returned block
+{ |f| let h = !$f; let b = f 1; return $b }  # the same f: `!$f` told what it is
 ```
 
 **Generalization is by rank.** At an enclosing rank r, `let q = M; N` enters

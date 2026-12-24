@@ -248,19 +248,19 @@ fn a_command_callback_is_refused_where_a_value_is_wanted() {
 fn a_let_commits_what_it_ran_to_return() {
     for (src, bind) in [
         (
-            "let g = { |f| let a = !$f; let b = f 1; return $b }",
+            "let g = { |f| let a = !$f; let b = f $[$a + 1]; return $b }",
             "bind it with `$f`",
         ),
         (
-            "let g = { |run| let a = run; let b = run 1; return $b }",
+            "let g = { |run| let a = run; let b = run $[$a + 1]; return $b }",
             "bind it with `$run`",
         ),
         (
-            "let g = { |f| let a = if true { !$f } else { !$f }; let b = f 1; return $b }",
+            "let g = { |f| let a = if true { !$f } else { !$f }; let b = f $[$a + 1]; return $b }",
             "bind it without",
         ),
         (
-            "let g = { |r| let a = !$r[k]; let b = $r[k] 1; return $b }",
+            "let g = { |r| let a = !$r[k]; let b = $r[k] $[$a + 1]; return $b }",
             "bind it without",
         ),
         (
@@ -282,6 +282,9 @@ fn a_let_commits_what_it_ran_to_return() {
     }
     let top = checked("let g = { |f| let b = f 1; let a = !$f; return $b }");
     assert!(scheme(&top, "g").contains("{Int → Returns"));
+    // Run first, `f` returns what the call applies.
+    let top = checked("let g = { |f| let a = !$f; let b = f 1; return $b }");
+    assert!(scheme(&top, "g").contains("{Returns {Int → Returns"));
     for (src, code) in [
         (
             "let app = { |k mk| let t = !$mk; k $t }; app { |f| let y = !$f; $y } { return { echo hi } }",
@@ -360,6 +363,6 @@ fn a_row_met_in_its_own_field_closes_as_a_recursive_record() {
 
 #[test]
 fn diagnostics_come_in_source_order() {
-    let src = "let g = { |x| echo $x; return [$x, ()] }; let h = { |f| let a = !$f; let b = f 1; return $b }";
+    let src = "let g = { |x| echo $x; return [$x, ()] }; let h = { |f| let a = !$f; let b = f $[$a + 1]; return $b }";
     assert_eq!(codes_of(&raw_errors(src)), ["T0057", "T0011"]);
 }
