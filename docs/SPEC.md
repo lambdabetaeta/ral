@@ -5775,6 +5775,7 @@ lossily after removing exactly one trailing LF or CRLF, and supply `output`.
 A lone CR and any preceding terminator remain. A body failure
 is returned as data in `output` and `status` rather than raised; a grant that
 withholds `` editor: `tui `` raises, and an `exit` in the body is not caught.
+Output past 16 MiB is such a failure.
 `_ed-tui` opens only in a run holding the terminal: a keybinding handler, or an
 input line, its command handlers included. In any other hook, and nested inside
 another `_ed-tui`, it is reported as status 1.

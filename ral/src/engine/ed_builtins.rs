@@ -87,13 +87,11 @@ pub fn builtin_ed_tui(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> S
             1,
         ));
     };
-    // A TUI plugin's own screen output, not a value the program binds: the
-    // kept prefix is the whole report a 16 MiB draw deserves.
     let (result, retained) = ral_core::shell::evaluator::with_capture(shell, |shell| {
         ral_core::shell::evaluator::apply(&args[0], Vec::new(), &loaned, shell)
     });
-    match result {
-        Ok(_) => Ok(tui_result(Value::string(captured_line(&retained.bytes)), 0)),
+    match result.and_then(|_| retained.whole().map_err(Break::from)) {
+        Ok(bytes) => Ok(tui_result(Value::string(captured_line(&bytes)), 0)),
         Err(Break::Error(e)) => Ok(tui_result(
             Value::string(e.describe().into_owned()),
             i64::from(e.failure_code().get()),
@@ -436,6 +434,19 @@ mod tests {
         let result = value.as_map("_ed-tui").expect("a result record");
         assert_eq!(result.get("status"), Some(&Value::int(1)));
         assert_eq!(asked, 0);
+    }
+
+    /// A prefix of what the body drew is not its output.
+    #[cfg(unix)]
+    #[test]
+    fn tui_output_past_the_capture_limit_is_a_failure() {
+        let run = line_run("_ed-tui { /bin/sh -c 'head -c 17000000 /dev/zero' }");
+        let (result, _) = run_before(Ok(FOValue::Unit), run);
+        let value = result.expect("_ed-tui reports rather than raises");
+        let result = value.as_map("_ed-tui").expect("a result record");
+        assert_eq!(result.get("status"), Some(&Value::int(1)));
+        let said = result.get("output").expect("output").to_string();
+        assert!(said.contains("16"), "{}", said.get(..200).unwrap_or(&said));
     }
 
     /// An answer that is no answer is the protocol's failure; a refusal is

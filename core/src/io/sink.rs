@@ -4,7 +4,8 @@ use super::edge::Edge;
 use super::{Streams, blocking};
 use crate::data::datum::{Datum, exact_keys, field, record_map};
 use crate::data::{Bytes, FOValue};
-use crate::fact::{Count, DecodeCause, DecodeFailure};
+use crate::error::Error;
+use crate::fact::{Count, DecodeCause, DecodeFailure, Reason, StateFailure};
 use crate::process::{CancelCause, Cancellation, Scope, ScopeNode};
 use crate::sync::LockExt as _;
 use std::io::{self, Write};
@@ -110,6 +111,20 @@ impl Retained {
 
     pub fn is_whole(&self) -> bool {
         self.dropped() == 0
+    }
+
+    /// The bytes as a value.
+    ///
+    /// # Errors
+    /// The capture dropped bytes past its limit, so it has no value.
+    pub fn whole(self) -> Result<Vec<u8>, Error> {
+        if self.is_whole() {
+            Ok(self.bytes)
+        } else {
+            Err(Error::new(Reason::State(Box::new(
+                StateFailure::CaptureLimit(SINK_BUFFER_CAP.into()),
+            ))))
+        }
     }
 }
 

@@ -299,12 +299,6 @@ fn exit_case(outcome: &Settled<Value>, shell: &Shell) -> Value {
     Value::variant(label, Some(payload))
 }
 
-fn capture_overflowed() -> Error {
-    Error::new(Reason::State(Box::new(StateFailure::CaptureLimit(
-        io::SINK_BUFFER_CAP.into(),
-    ))))
-}
-
 /// A value reached an argument: checked applications force their heads.
 fn not_a_function(v: &Value) -> Error {
     Error::new(Reason::Invariant(Box::new(
@@ -963,11 +957,9 @@ impl<'m> Stack<'m> {
 
             Frame::Capture { prev, buf, span } => {
                 shell.io.stdout = prev;
-                let retained = buf.take();
-                if retained.is_whole() {
-                    Ok(ControlFlow::Break(Value::bytes(retained.bytes)))
-                } else {
-                    Err(Break::from(capture_overflowed()).locate("capture", span, shell))
+                match buf.take().whole() {
+                    Ok(bytes) => Ok(ControlFlow::Break(Value::bytes(bytes))),
+                    Err(error) => Err(Break::from(error).locate("capture", span, shell)),
                 }
             }
 
@@ -1801,7 +1793,7 @@ mod tests {
             let before = shell.local.audit.call_site().clone();
             let handler = native(
                 |_| thunk(fun(Ty::unit(), pure(Ty::unit()))),
-                crate::builtin::BuiltinBody::Static(|_, _, _| Err(capture_overflowed().into())),
+                crate::builtin::BuiltinBody::Static(|_, _, _| Err(unapplied_function().into())),
             );
             let mooring = Mooring::adrift();
             let mut stk = Stack::new(&mooring);
@@ -1812,7 +1804,7 @@ mod tests {
                     span: None,
                 });
             }
-            let outcome = stk.resume(Err(capture_overflowed().into()), &mut shell);
+            let outcome = stk.resume(Err(unapplied_function().into()), &mut shell);
             assert!(matches!(outcome, ControlFlow::Break(Err(_))));
             assert!(stk.frames.is_empty());
             assert_eq!(shell.local.audit.call_site(), &before);
