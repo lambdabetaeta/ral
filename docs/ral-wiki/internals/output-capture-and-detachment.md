@@ -12,7 +12,7 @@ anchors: [Connection, Drains::join_under, Drains::finish_cut, Drains::hand_off, 
 
 A drain serves one distinct destination through the pipe it owns before spawn ([[internals/pipeline-execution|pipeline-execution]]). The frame that turns bytes into a value is [[design/capture|capture]], a separate mechanism.
 
-- **EOF join.** `join_under` waits for the last writer to close, not just the child to exit. It can kill an owned group once under cancellation and, on Windows, keeps interrupting blocked drains under the ordinary teardown rule.
+- **EOF join.** `join_under` waits for the last writer to close, not just the child to exit, background children included. Once cancelled it waits no longer: it kills the owned group once, and each drain delivers the finite prefix its pipe then holds. On Windows it keeps interrupting blocked drains until they have.
 - **Finite finish.** `finish_cut` delivers the finite prefix, releases the sink, closes the reader and joins the drain without waiting for descendant EOF.
 - **Linux hand-off.** `hand_off` uses the same finite delivery boundary. Each drain checks for hang-up before counting, releases its sink, and reports any stream that may still have a writer. For a held stream it discards to EOF without a sink, so survivors do not get EPIPE from the hand-off. The collector waits for the replies, not the discard loops.
 - **Domain disposition.** In the guest, cancellation finishes the domain before the selected join or finite finish. An empty domain is released, but its emptiness does not prove pipe EOF. Cleanup failure or possible adoption needs hand-off; held-stream reporting is independent of delivery failure or panic, and adoption is resolved before rethrowing a hand-off panic ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
@@ -32,7 +32,9 @@ A drain serves one distinct destination through the pipe it owns before spawn ([
 A server holds stdout open for its whole life, so its drain never sees EOF and the foreground blocks.
 
 - **The release is the foreground wall.** The run request carries a wall, armed on the foreground scope as a disarmable entry on the shared deadline scheduler (`arm_lifetime`); on expiry the child's collector, which reads the scope every slice, tears the group down. exarch arms its call wall at 60 s by default (`CALL_TIMEOUT_SECS`), overridable per call by `timeout_secs`.
-- A headless exarch external leads a session of its own, so the teardown's `SIGTERM` and then `SIGKILL` reach the whole group, grandchildren included. Every copy of the write end closes, the drain sees EOF, and the call returns at the wall with status 124 ([[internals/cancellation|cancellation]]).
+- A headless exarch external leads a session of its own, so the teardown's `SIGTERM` and then `SIGKILL` reach the whole group, grandchildren included, and the call returns at the wall with status 124 ([[internals/cancellation|cancellation]]). What the group said on its way down is in the pipes, and is delivered.
+- A process that left the group (`setsid -f`) keeps its copy of the write end. The wall, or Ctrl-C, still returns the call: the drain takes what the pipe holds and closes its reader. On a host the process lives on, unhunted, and its next write fails; in a guest it is in the command's cgroup and dies with it.
+- A command with no group of its own (an external inside a pipeline's ral-written stage, say) has no group for the collector to kill: what its descendants say after it has gone is not waited for once cancelled.
 - The report names the cause, not the signal: a death by the wall's own teardown signal reads `timed out`, not `killed by signal 15`.
 - An inline command that never closes its pipe is work the run cannot finish, so the run bounds it and kills its tree.
 

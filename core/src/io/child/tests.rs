@@ -293,8 +293,35 @@ fn a_drain_blocked_on_a_full_edge_still_drains_its_source_after_cancellation() {
     std::thread::sleep(2 * crate::process::POLL_SLICE);
     assert!(!feeder.is_finished());
     scope.cancel(CancelCause::Interrupted);
+    wait(&in_background(move || feeder.join())).unwrap();
     wait(&in_background(move || drains.join_under(&scope, || {})));
-    feeder.join().unwrap();
+}
+
+#[test]
+fn a_cancelled_join_cuts_a_drain_that_had_not_yet_looked() {
+    let (setup, arrived, resume) = pause();
+    let (reader, _writer) = crate::process::cloexec_pipe().unwrap();
+    let (sink, _bytes) = new_buffer();
+    let scope = SessionScope::default().child();
+    let drain = PendingDrain {
+        reader,
+        sink,
+        #[cfg(target_os = "linux")]
+        stream: StandardStream::Stdout,
+    }
+    .start_with(Scope::clone(&scope), setup)
+    .unwrap();
+    wait(&arrived);
+    scope.cancel(crate::process::CancelCause::Interrupted);
+    // `kill` runs once the join is under way and about to ask for the cut.
+    let (asked, asking) = mpsc::channel();
+    let joined = in_background(move || {
+        Drains(vec![drain]).join_under(&scope, move || asked.send(()).unwrap());
+    });
+    wait(&asking);
+    thread::sleep(2 * crate::process::POLL_SLICE);
+    resume.send(()).unwrap();
+    wait(&joined);
 }
 
 #[cfg(target_os = "linux")]

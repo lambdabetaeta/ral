@@ -257,7 +257,8 @@ impl PendingDrain {
             stream,
         } = self;
         let receive = || {
-            let disposition = requests.recv().ok()?;
+            // One wake may stand for several requests: the last holds.
+            let disposition = requests.try_iter().last()?;
             // A closed pipe has already received every byte it will hold.
             let closed = match &disposition {
                 Disposition::HandOff(_) => hung_up(&reader),
@@ -370,7 +371,8 @@ fn deliver_unix(
             if on_wake() {
                 return deliver_cut(reader, sink, scope, &mut buf);
             }
-            wake = None;
+            // Poll again: the wake said nothing about the source.
+            continue;
         }
         match read_chunk(&mut reader, &mut buf)? {
             Some(0) => return Ok(()),
@@ -533,7 +535,7 @@ impl DrainThread {
             match rustix::io::write(&*self.wake, &1u64.to_ne_bytes()) {
                 Err(Errno::INTR) => {}
                 result => {
-                    result.expect("a fresh eventfd takes one increment");
+                    result.expect("an eventfd takes these few increments");
                     return;
                 }
             }
@@ -576,23 +578,31 @@ fn combine_delivery(first: Delivery, next: Delivery) -> Delivery {
 }
 
 impl Drains {
-    /// On cancellation, kill once to release writers. Windows also needs
-    /// repeated interruption of drains blocked writing to an undrained edge.
+    /// Wait for end of file. Once cancelled, kill once and take only what the
+    /// pipes then hold: a process that left the group may never close them.
     pub(crate) fn join_under(self, scope: &Scope, kill: impl FnOnce()) {
         #[cfg(target_os = "linux")]
         for drain in &self.0 {
             drain.request(Disposition::Join);
         }
-        let mut kill = Some(kill);
-        for drain in &self.0 {
-            while drain.ended.recv_timeout(POLL_SLICE) == Err(mpsc::RecvTimeoutError::Timeout) {
-                if scope.is_cancelled() {
-                    if let Some(kill) = kill.take() {
-                        kill();
-                    }
-                    #[cfg(windows)]
-                    self.0.iter().for_each(DrainThread::interrupt);
+        let held = self.0.iter().any(|drain| {
+            loop {
+                match drain.ended.recv_timeout(POLL_SLICE) {
+                    Err(mpsc::RecvTimeoutError::Timeout) if scope.is_cancelled() => break true,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    _ => break false,
                 }
+            }
+        });
+        if held {
+            // The count each drain takes is after the kill: nothing said before it is lost.
+            kill();
+            self.0.iter().for_each(DrainThread::request_finish);
+            // Windows reads and sink writes block until interrupted.
+            #[cfg(windows)]
+            while self.0.iter().any(|drain| !drain.thread.is_finished()) {
+                self.0.iter().for_each(DrainThread::interrupt);
+                thread::sleep(POLL_SLICE);
             }
         }
         for drain in self.0 {

@@ -1292,3 +1292,53 @@ fn temp_acquires_refuse_rm_denial_before_creation_or_body() {
         }
     );
 }
+
+/// What `source` wrote, and whether it met the wall of one second in time or
+/// ran to its end. `/usr/bin/setsid -f` puts its program out of the group.
+#[cfg(target_os = "linux")]
+fn walled(source: &str) -> (String, String) {
+    let run = Run {
+        wall: Some(Duration::from_secs(1)),
+        ..captured(source)
+    };
+    let started = Instant::now();
+    let (verdict, written) = played(&mut core_shell(), run);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{source}: held for {:?}",
+        started.elapsed()
+    );
+    (verdict, written.stdout)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wall_returns_though_an_escaped_process_holds_the_output() {
+    for source in [
+        "/bin/sh -c 'echo early; /usr/bin/setsid -f sleep 30'",
+        "echo early | /bin/sh -c 'cat; /usr/bin/setsid -f sleep 30'",
+        "/bin/sh -c 'echo early; /usr/bin/setsid -f sleep 30' | /bin/cat",
+    ] {
+        assert_eq!(
+            walled(source),
+            ("TimedOut".into(), "early\n".into()),
+            "{source}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_dying_at_the_wall_is_heard_though_the_output_is_held() {
+    let source = "/bin/sh -c 'trap \"echo goodbye; exit 0\" TERM; \
+                  /usr/bin/setsid -f sleep 30; sleep 30 & wait'";
+    assert_eq!(walled(source), ("TimedOut".into(), "goodbye\n".into()));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn without_a_wall_an_escaped_writers_late_output_is_captured() {
+    let source = "/bin/sh -c '/usr/bin/setsid -f sh -c \"sleep 0.3; echo late\"'";
+    let (_, written) = played(&mut core_shell(), captured(source));
+    assert_eq!(written.stdout, "late\n");
+}
