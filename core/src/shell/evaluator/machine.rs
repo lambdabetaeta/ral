@@ -424,10 +424,7 @@ impl<'m> Stack<'m> {
             match self.pop_frame() {
                 Some(Frame::CallSite(prev)) => shell.local.audit.restore_site(*prev),
                 Some(Frame::Try { .. }) => {}
-                Some(Frame::Arg { value, span }) => {
-                    shell.poll().map_err(|b| b.locate("apply", span, shell))?;
-                    return Ok((value, span));
-                }
+                Some(Frame::Arg { value, span }) => return Ok((value, span)),
                 _ => unreachable!("the top frame was just inspected"),
             }
         }
@@ -506,9 +503,6 @@ impl<'m> Stack<'m> {
         let arity = entry.decl.fixed_arity();
         if args.len() > arity {
             return Err(wrong_arity(&entry, args.len()).locate(at, span, shell));
-        }
-        if !args.is_empty() {
-            shell.poll().map_err(|b| b.locate("apply", span, shell))?;
         }
         let mut last = span;
         while args.len() < arity {
@@ -601,21 +595,20 @@ impl<'m> Stack<'m> {
         env: Env,
         shell: &mut Shell,
     ) -> Settled<Flow> {
-        let (name, flow) = if let Some(name) = operation_name(&comp.item) {
-            let flow = shell.at_site(name.clone(), span, |shell| {
-                self.eval_rules(comp, span, env, shell)
-                    .map_err(|b| b.locate(&name, span, shell))
-            });
-            (name, flow)
-        } else {
-            let name = call_name(&comp.item);
+        let operation = operation_name(&comp.item);
+        let is_call = operation.is_none();
+        let name = operation.unwrap_or_else(|| call_name(&comp.item));
+        // The one poll of the loop. A λ only binds: its body polls.
+        shell.poll().map_err(|b| b.locate(&name, span, shell))?;
+        let flow = if is_call {
             self.enter_call(name.clone(), span, shell);
-            let flow = self
-                .eval_call(comp, span, env, shell)
-                .map_err(|b| b.locate(&name, span, shell));
-            (name, flow)
+            self.eval_call(comp, span, env, shell)
+        } else {
+            shell.at_site(name.clone(), span, |shell| {
+                self.eval_rules(comp, span, env, shell)
+            })
         };
-        match flow? {
+        match flow.map_err(|b| b.locate(&name, span, shell))? {
             ControlFlow::Break(v) => Ok(ControlFlow::Break(v)),
             ControlFlow::Continue((target, args)) => self.enter(target, args, &name, span, shell),
         }
@@ -634,7 +627,6 @@ impl<'m> Stack<'m> {
                 Vec::new(),
             ))),
             CompKind::App { head, args } => {
-                shell.poll()?;
                 let args = args
                     .iter()
                     .map(|arg| Value::close(&arg.item, &env, shell.sig()))
@@ -666,7 +658,6 @@ impl<'m> Stack<'m> {
             }
 
             CompKind::Rec { group, index } => {
-                shell.poll()?;
                 // ρ|occ(g), computed once: the identity after the first unfold.
                 let restricted = env.restrict(group.occ());
                 let mut env2 = restricted.clone();
@@ -702,7 +693,6 @@ impl<'m> Stack<'m> {
                 pattern,
                 rest,
             } => {
-                shell.poll()?;
                 self.reserve(shell)?.push(Frame::To {
                     pattern: Arc::clone(pattern),
                     rest: Arc::clone(rest),
@@ -713,7 +703,6 @@ impl<'m> Stack<'m> {
             }
 
             CompKind::Seq { first, rest } => {
-                shell.poll()?;
                 self.reserve(shell)?.push(Frame::Seq {
                     rest: Arc::clone(rest),
                     env: env.clone(),
@@ -802,7 +791,6 @@ impl<'m> Stack<'m> {
             } => {
                 // Acquire and Guard pop back to this depth; Cleanup and two Args need three slots.
                 self.room(3, shell)?;
-                shell.poll()?;
                 let acquire = Value::close(&acquire.item, &env, shell.sig())?;
                 let body = Value::close(&body.item, &env, shell.sig())?;
                 let release = Value::close(&release.item, &env, shell.sig())?;
@@ -875,7 +863,6 @@ impl<'m> Stack<'m> {
         shell: &mut Shell,
     ) -> Settled<ControlFlow<Value, (Target, Vec<Value>)>> {
         let mooring = self.mooring;
-        shell.poll()?;
         let argv = Value::close_argv(&exec.argv, env, shell.sig())?;
         let redirs = close_redirects(&exec.redirects, env, shell.sig())?;
         Ok(match Resolution::of(&exec.head, env, shell) {
@@ -1810,8 +1797,7 @@ mod tests {
 
     // ── cancellation ───────────────────────────────────────────────────
 
-    /// A loop of forces polls at `Rec`, a block at its `let`, and the stop
-    /// is located where it was met.
+    /// A loop of forces stops, as a block does, located where it met the stop.
     #[test]
     fn a_cancelled_run_stops_located() {
         for source in ["let f = { !$f }\n!$f", "if true { let x = 1; return $x }"] {
@@ -1830,7 +1816,7 @@ mod tests {
         }
     }
 
-    /// A λ polls as it takes its argument, and a native as it runs.
+    /// A λ polls at its body, and a native as it runs.
     #[test]
     fn an_application_polls_cancellation() {
         let mut shell = core_shell();
@@ -1842,6 +1828,48 @@ mod tests {
         for f in [block, native] {
             let stopped = apply(&f, vec![Value::EMPTY_LIST], &mooring, &mut shell);
             assert_eq!(stopped.expect_err("a pending stop").code(), 130, "{f}");
+        }
+    }
+
+    /// Whatever the head of its call, a redirect opens nothing past a stop:
+    /// neither a truncated file nor one replaced by a body that did nothing.
+    #[test]
+    fn a_cancelled_run_leaves_a_redirects_file_alone() {
+        let unit: fn(&mut crate::ty::Binders) -> Ty = |_| thunk(pure(Ty::unit()));
+        let strike = native(
+            unit,
+            crate::builtin::BuiltinBody::Static(|_, mooring, shell| {
+                shell.scope = Scope::clone(&mooring.home);
+                mooring.home.cancel(CancelCause::Cancelled);
+                Ok(Value::UNIT)
+            }),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        let path = crate::path::shown(&out);
+        for call in [
+            "echo new",
+            "to-line new",
+            "^true",
+            "f",
+            "!$f",
+            "!{ return () }",
+        ] {
+            for redirect in [">", ">~"] {
+                let mut shell = core_shell();
+                let scheme = crate::ty::Binders::close(unit);
+                shell.set_var("strike".into(), strike.clone(), scheme);
+                std::fs::write(&out, "old").unwrap();
+                let source = format!(
+                    "let f = {{ return () }}\nif true {{ strike; {call} {redirect} #'{path}'# }}"
+                );
+                let ended = run_source(&source, &mut shell);
+                assert!(
+                    matches!(ended, Err(Break::Escape(Escape::Stopped(_)))),
+                    "{source}: {ended:?}"
+                );
+                assert_eq!(std::fs::read_to_string(&out).unwrap(), "old", "{source}");
+            }
         }
     }
 

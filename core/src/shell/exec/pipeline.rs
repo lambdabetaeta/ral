@@ -39,7 +39,6 @@ pub(crate) fn run(
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
-    shell.poll()?;
     let launches = resolve_pipeline(stages, env, mooring, shell)?;
 
     let (tx, rx) = std::sync::mpsc::channel();

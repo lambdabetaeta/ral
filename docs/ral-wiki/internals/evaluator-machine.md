@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 73c8b90993007e2da4e5fc77d1153fc3bcf7ed58
-verified_at_date: 2026-12-20
+verified_at_commit: 9b6e395c94b5a4647afd54301ec610e4e0b54eb5
+verified_at_date: 2026-12-24
 anchors: [Machine, Stack, Stack::step, Stack::resume, Stack::next_arg, Stack::enter, Frame, Frame::abandon, Value::close, Env::restrict, run_phrases, NESTED_MACHINE_LIMIT]
 ---
 
@@ -68,7 +68,7 @@ deliver(Err b, φ :: K; σ) = unwound(φ, b, K; σ)
 ```text
 next_arg(CallSite(p) :: K; σ) = next_arg(K; σ ◁ p)       σ ◁ p restores provenance
 next_arg(Try(h) :: K; σ)      = next_arg(K; σ)       and so for Exits(ns, h)
-next_arg(Arg(w) :: K; σ)      = (w, K; σ)                polls after the pop
+next_arg(Arg(w) :: K; σ)      = (w, K; σ)
 next_arg(K; σ)                = fail unapplied-function   otherwise (To, any other frame, ε)
 ```
 
@@ -130,7 +130,7 @@ returned(Arg(w), v, K; σ) → deliver(Err(not-a-function), K; σ)
   `Value::Thunk`; a nullary builtin runs at once.
 - `App` closes arguments in order and pushes them right-to-left, reserving all
   frames at once. `enter` on a closure pushes its arguments under one
-  reservation. β and a builtin poll after popping each argument. A tail call
+  reservation. A tail call
   consumes the caller's remaining arguments, so no call frame survives. A
   returned value meeting `Arg` is an error, never an implicit force.
 - `enter` is the one entry for bound heads, handlers, `try`, `guard` and host
@@ -171,7 +171,7 @@ returned(Seq(N, ρ), v, K; σ) → ⟨N, ρ | K; σ⟩
 ⟨case V of {ℓᵢ ⇒ Mᵢ; _ ⇒ N}, ρ | K; σ⟩ → ⟨N, ρ | Arg(w) :: K; σ⟩  w = ⟦V⟧_{ρ,Σ} = Variant(ℓ, v), ℓ ∉ {ℓᵢ}
 
 G = [(xⱼ, Mⱼ)]    ρ₀ = ρ↾occ(G)    ρG = ρ₀[xⱼ ↦ Thunk(rec G j, ρ₀)]
-⟨rec G i, ρ | K; σ⟩ → ⟨Mᵢ, ρG | K; σ⟩                       (polls first)
+⟨rec G i, ρ | K; σ⟩ → ⟨Mᵢ, ρG | K; σ⟩
 
 v⃗ = ⟦V⃗⟧_{ρ,Σ}    δq(v⃗) = Ok(v)    ⟨prim q(V⃗), ρ | K; σ⟩ → deliver(Ok v, K; σ)
 ```
@@ -242,7 +242,7 @@ unwound(Cleanup(o, s₀), b′, K; σ)    = deliver(Err(b′), K; σ[scope := s�
   frames do not count.
 - A pending stop runs no acquisition; a failing acquire runs no release. On
   success, scope restoration and pushing `Guard` have no intervening poll; the
-  body's β polls with `Guard` below its argument.
+  body's first poll finds `Guard` on K.
 - `exit_case` borrows the saved outcome: `ok` omits the body value, `err` is the
   plain record, `exited` carries the byte, `stopped` the cause. A successful
   release restores the saved outcome; a release error or escape overrides it.
@@ -356,9 +356,13 @@ continuation.**
   installed when reservation for `Unmask` fails; the handler stack is still
   untouched, and the redirect unwinds. Pinned by
   `stack_cap_refuses_and_leaves_stdout_untouched`.
-- Cancellation is cooperative at binds, sequences, application, β, native
-  application, recursion, guard entry and host poll points. No step promises
-  constant work or one poll.
+- **The loop polls once before each computation** (`Stack::eval`), whatever its
+  form; a λ only binds, and its body polls. `run_native` polls once more before a
+  builtin's body, which a frame or a host may enter with no computation before
+  it, and which a redirect that waited to open precedes. So no rule, and no
+  redirect, acts under a stop that was in force before it
+  (`a_cancelled_run_leaves_a_redirects_file_alone`). No step promises constant
+  work.
 - A callback from `fold-lines`, a host builtin or a hook can nest a machine on
   the host stack, as can fresh phrases from `use` or host-loaded source.
   `Machine::run` checks [[map/core/evaluator|the nesting limit]] before any

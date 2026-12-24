@@ -55,28 +55,16 @@ pub(crate) fn run_phrases(
     };
     let last = top.phrases.len().saturating_sub(1);
     for (i, phrase) in top.phrases.iter().enumerate() {
-        let result = shell
-            .poll()
-            .map_err(|b| {
-                b.locate(
-                    match &phrase.item {
-                        Phrase::Run(_) => "sequence",
-                        Phrase::Define { .. } => "let",
-                    },
-                    phrase.span,
-                    shell,
-                )
-            })
-            .and_then(|()| match &phrase.item {
-                Phrase::Run(m) => machine::evaluate(Arc::clone(m), ran.env.clone(), mooring, shell),
-                Phrase::Define {
-                    pattern,
-                    comp,
-                    schemes,
-                } => ran
-                    .define(pattern, comp, schemes, mode, mooring, shell)
-                    .map_err(|b| b.locate("let", phrase.span, shell)),
-            });
+        let result = match &phrase.item {
+            Phrase::Run(m) => machine::evaluate(Arc::clone(m), ran.env.clone(), mooring, shell),
+            Phrase::Define {
+                pattern,
+                comp,
+                schemes,
+            } => ran
+                .define(pattern, comp, schemes, mode, mooring, shell)
+                .map_err(|b| b.locate("let", phrase.span, shell)),
+        };
         match result {
             Ok(v) => ran.outcome = Ok(v),
             // A non-final phrase's error says what it abandoned, as

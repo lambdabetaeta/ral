@@ -9,7 +9,7 @@
 
 ## Where
 
-- `Frame::Acquire` restores the scope, pushes `Frame::Guard` and calls the body with no poll between; `CompKind::Guard` polls once on entry, before acquiring (`core/src/shell/evaluator/machine.rs`).
+- `Frame::Acquire` restores the scope, pushes `Frame::Guard` and calls the body with no poll between; the loop polls before `CompKind::Guard`, so before acquiring (`core/src/shell/evaluator/machine.rs`).
 - Pinned by `a_stop_pending_at_guard_entry_runs_no_acquire` and `an_acquire_struck_within_grace_installs_release_before_the_body_polls` (`core/src/shell/run/tests.rs`).
 
 ## See also

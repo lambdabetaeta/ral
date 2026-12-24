@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 82648dbdc
-verified_at_date: 2026-12-23
+verified_at_commit: 9b6e395c94b5a4647afd54301ec610e4e0b54eb5
+verified_at_date: 2026-12-24
 anchors: [Scope::poll, ScopeNode::cancel, SessionScope, CancelCause, POLL_SLICE, Shell::shield, final_poll, signal_before_kill, WaitOutcome::cancelled_by, FirstFailure::bind_root, Run::exit_root, Run::exit_run]
 ---
 
@@ -68,9 +68,9 @@ The owner's node is run-invariant and lives on `Mooring::home`, a `ScopeNode`; w
 
 **Step boundaries.** `Shell::poll` reads the current scope and raises the stop in force at:
 
-- the machine's step arms: the β-step, `Bind`, `Seq`, `App`, `Rec`, guard entry and the exec step, so any loop of ral calls is preemptible;
+- the machine's loop, once before each computation, and before a builtin's body, so any loop of ral calls is preemptible and a call opens no redirect under a stop ([[internals/evaluator-machine|the machine]]);
 - the native loops in `fold-lines` and `range` ([[invariants/an-iterating-builtin-polls-per-element|iteration polls]]);
-- pipeline launch, before and between stage spawns;
+- pipeline launch, before each stage's spawn;
 - a base's **closing poll** (`final_poll`), the first half of its return clause: a run, a worker and a stage read their node once more after the body settled, so a stop that landed after the last poll is not lost. The join supersedes the body's ending unless that ending outranks it in the one order of endings (`Break::rank`, the pipeline fold's) or is the join itself, located; an `exit` has already left. A run's wall is disarmed first, and a firing already claimed is waited for, so nothing fires after this poll.
 
 Returning a value is not a poll boundary: delivering a returned value to a frame polls nothing, and a successful acquiring guard restores its scope and installs release before its body's first poll ([[decisions/261216_runtime-values-are-evaluated-data|runtime-values-are-evaluated-data]]).
@@ -102,7 +102,7 @@ A computation that reaches neither a step nor a slice, a tight Rust loop inside 
 
 - A shielded node admits from its ancestors only `Aborted` and, once `since + grace` has passed, everything. `since` is the earliest strike on the chain above it, and the grace is capped by the nearest enclosing shield's. The shield exists only as a `Scope`, so its own flag is never written and a descendant's own cause stays visible. Every cleanup of one unwinding therefore ends by one instant ([[invariants/a-strike-buys-one-grace|a-strike-buys-one-grace]]).
 - **The shield covers owned work, not every birth inside it.** Pipeline stages hang under the current scope, and external children and nested machines read it. A worker hangs under its owner's scope, so a worker spawned during acquisition is not moved under the shield; a `gather` opened inside either phase owns masked children. Delegate acquisition through that owner: `guard { gather { let h = spawn { … }; await $h } } { |r| … } { |r _| … }`.
-- Entry polls before acquisition, so a pending stop holds nothing. `Acquire` restores the scope and installs `Guard` without a poll, so the body's first β-poll can stop it only after release is secured ([[invariants/a-guard-installs-release-before-the-body-polls|a-guard-installs-release-before-the-body-polls]]). A halting acquisition runs no release; one that outlasts the grace can leak what it held, and one finishing just inside it leaves the release only the remaining budget ([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
+- Entry polls before acquisition, so a pending stop holds nothing. `Acquire` restores the scope and installs `Guard` without a poll, so the body's first poll can stop it only after release is secured ([[invariants/a-guard-installs-release-before-the-body-polls|a-guard-installs-release-before-the-body-polls]]). A halting acquisition runs no release; one that outlasts the grace can leak what it held, and one finishing just inside it leaves the release only the remaining budget ([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
 - The shield is cooperative. A signal the tty or a collector sends to the group still reaches acquisition's or release's children, and a child that dies of it is a process failure, since the current scope carries no cause to attribute it to; in acquisition that can halt before any release is installed.
 
 ## External children: teardown by cause

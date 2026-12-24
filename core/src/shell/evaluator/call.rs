@@ -4,7 +4,8 @@
 use crate::builtin::BuiltinEntry;
 use crate::shell::runtime::{Mooring, Settled, Shell, Value};
 
-/// Run a native body in a fresh call frame.
+/// Run a native body in a fresh call frame. A poll comes first: a frame or a
+/// host may call it, or its redirect have waited to open, since the last.
 pub(crate) fn run_native(
     entry: &BuiltinEntry,
     args: &[Value],
@@ -14,6 +15,7 @@ pub(crate) fn run_native(
     shell: &mut Shell,
 ) -> Settled<Value> {
     entry.framed(span, shell, |shell, frame| {
+        shell.poll()?;
         entry.call_body(frame, args, site, mooring, shell)
     })
 }

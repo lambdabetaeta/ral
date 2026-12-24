@@ -2465,11 +2465,12 @@ and site described above, never by parsing the rendered text.
 
 ### 8.10. Cancellation and signals
 
-Cancellation is cooperative and scoped. The evaluator polls at stable
-boundaries, including between sequence elements and fallback arms, during
-collection loops and tail-call steps, and while launching or waiting for
-pipelines and external commands. A cancelled external process is terminated
-and reaped before control returns.
+Cancellation is cooperative and scoped. The evaluator polls once before each
+computation, whatever its form, so between sequence elements, fallback arms and
+the steps of a loop; again before a builtin runs; and while launching or waiting
+for pipelines and external commands. A call under a stop therefore opens none of
+its redirects' files, whatever its head: `f > out` leaves `out` as it was. A
+cancelled external process is terminated and reaped before control returns.
 
 A stop is an escape, not a failure: it carries a cause, no error record, and no
 `try` catches it; the run it reaches ends stopped, with the cause's status.
