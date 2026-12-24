@@ -1,0 +1,6 @@
+# codes: T0011
+# at: 6:11
+# contains: `greet` takes 2 arguments, `greeting` and `name`, but this call gives it 1
+# contains: the body of an `if` without `else` must run
+let greet = { |greeting name| echo "$greeting, $name" }
+if true { greet "hello" }

@@ -1,4 +1,4 @@
 # codes: T0074
-# at: 4:82
-# contains: but a number (Int or Float) is needed
+# at: 4:84
+# contains: `r` is text (String), but `+` adds numbers
 let r = !{ within [handlers: [:, greet: { |args| echo hi }]] { greet } }; return $[$r + 0]

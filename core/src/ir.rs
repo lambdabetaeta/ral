@@ -310,13 +310,6 @@ pub(crate) fn argv_positional(argv: &[ValListElem]) -> Option<Vec<&Spanned<Val>>
         .collect()
 }
 
-/// The argument count, or `None` if any spread makes arity dynamic.
-pub(crate) fn argv_arity(argv: &[ValListElem]) -> Option<usize> {
-    argv.iter()
-        .all(|elem| matches!(elem, ValListElem::Single(_)))
-        .then_some(argv.len())
-}
-
 // ── Phrases ─────────────────────────────────────────────────────────────
 
 /// A phrase of a checked unit, with its representation's stored schemes.
@@ -565,7 +558,7 @@ pub enum CompKind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, IntoStaticStr)]
 pub enum Prim {
     /// Arithmetic, comparison, or equality.
-    Binary(BinaryOp, Val, Val),
+    Binary(BinaryOp, Spanned<Val>, Spanned<Val>),
     /// Numeric negation, without choosing a zero's type.
     Negate(Val),
     Not(Val),
@@ -906,8 +899,8 @@ impl<'a> Part<'a> {
         let at = at.within(prim);
         match prim {
             Prim::Binary(_op, lhs, rhs) => {
-                see(&at.index(1), Self::Val(lhs))?;
-                see(&at.index(2), Self::Val(rhs))
+                Self::spanned(lhs, &at.index(1), see)?;
+                Self::spanned(rhs, &at.index(2), see)
             }
             Prim::Negate(value) | Prim::Not(value) | Prim::Render(value) | Prim::Decode(value) => {
                 see(&at, Self::Val(value))

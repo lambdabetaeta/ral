@@ -1,4 +1,4 @@
-# contains: couldn't match
+# contains: the block takes an Int for `n`, but this is text (String)
 # contains: Int
 # contains: String
 let m = use '../lib/modules/functions.ral'

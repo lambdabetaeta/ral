@@ -1,7 +1,7 @@
 # codes: T0010
-# at: 7:15
-# contains: α
-# contains: ρ
+# at: 7:6
+# contains: `take` takes [a: α, b: Int, ...ρ] for `x`
 # absent: [a: _,
-let take = { |x| return $x[a] }
-return !{take 1}
+let take = { |x| let _ = $x[a]; return $[$x[b] + 1] }
+let r = [a: 1, b: 's']
+take $r

@@ -1,6 +1,6 @@
 # codes: T0011
 # at: 7:57
-# contains: one takes an argument, the other is ready to run
+# contains: `f` takes no argument, but this call gives it 1
 # contains: nothing before the marked binding said what `f` is
 # contains: if it is a function, bind it with `$f` rather than running it, or move this call above the binding
 # The `let` runs `f` before any use says `f` takes an argument.

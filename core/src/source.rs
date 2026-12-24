@@ -45,6 +45,11 @@ impl Span {
         }
     }
 
+    /// Whether `other` lies in this span.  Files must match.
+    pub(crate) const fn encloses(self, other: Self) -> bool {
+        self.start <= other.start && other.end <= self.end
+    }
+
     /// As a `usize` range, for slicing source text.
     pub fn range(self) -> std::ops::Range<usize> {
         self.start as usize..self.end as usize

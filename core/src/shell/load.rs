@@ -396,7 +396,7 @@ mod tests {
 
     #[test]
     fn check_source_returns_compile_rejection_with_context_and_plain_rendering() {
-        for (source, code) in [("let = ", "P0001"), ("$[1 + true]", "T0010")] {
+        for (source, code) in [("let = ", "P0001"), ("$[1 + true]", "T0074")] {
             let mut shell = crate::test_helper::core_shell();
             let origin = SourceOrigin::named("<load-summary>");
             let error = check_source(source, &origin, &Env::new(), &mut shell, None)

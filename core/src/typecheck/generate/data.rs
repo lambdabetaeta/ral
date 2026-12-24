@@ -1,15 +1,15 @@
 //! Values and primitives.
 
-use super::{Generator, written};
+use super::{Generator, gives_at, written};
 use crate::ir::{
     CommandName, CommandWord, Fields, FieldsNode, Key, MapEntryV, Prim, UpdateFields, Val,
     ValListElem,
 };
 use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::{ArithOp, BinaryOp, Name, Redirects};
-use crate::ty::{Kind, Label};
+use crate::ty::{Head, Kind, Label};
 use crate::typecheck::builtins::{Decl, LANGUAGE_CONSTANTS};
-use crate::typecheck::error::{Reason, TypeErrorKind, UnitCall};
+use crate::typecheck::error::{Reason, TypeError, TypeErrorKind, UnitCall};
 use crate::typecheck::unify::{RowId, TyId};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -194,9 +194,8 @@ impl Generator {
 
     fn builtin_value(&mut self, entry: &Decl, at: Option<Span>) -> (TyId, Val) {
         if entry.is_boundary() {
-            let (params, tail) = self.declared_spine(entry);
+            let (body, tail) = self.builtin_type(entry);
             let boundary = self.boundary(entry, tail, entry.fixed_arity());
-            let body = self.u.arrows(params, tail);
             let ty = self.u.thunk(body);
             if let Some(boundary) = boundary {
                 let block = self.builtin_exec(
@@ -366,10 +365,13 @@ impl Generator {
         match prim {
             Prim::Binary(op, lhs, rhs) => self.binary(*op, lhs, rhs),
             Prim::Negate(value) => {
-                let (ty, value) = self.val(value, None);
-                let number = self.u.fresh_kinded(Kind::Number);
-                self.equate(ty, number, &Reason::Negation);
-                (number, Prim::Negate(value))
+                let (ty, node) = self.val(value, None);
+                let number = if self.operand(None, value, None, ty, false) {
+                    ty
+                } else {
+                    self.u.fresh_ty()
+                };
+                (number, Prim::Negate(node))
             }
             Prim::Not(value) => self.not(value),
             Prim::Index { target, key } => self.index(target, key),
@@ -408,26 +410,84 @@ impl Generator {
         (self.u.bool(), Prim::Not(val))
     }
 
-    fn binary(&mut self, op: BinaryOp, lhs: &Val, rhs: &Val) -> (TyId, Prim) {
-        let (lhs_ty, lhs) = self.val(lhs, None);
-        let (rhs_ty, rhs) = self.val(rhs, None);
-        let why = Reason::BinaryOperands(op);
-        let operand = match op {
-            BinaryOp::Arith(_) => self.u.fresh_kinded(Kind::Number),
-            BinaryOp::Compare(_) => self.u.fresh_kinded(Kind::Comparable),
-            BinaryOp::Eq(_) => self.u.fresh_kinded(Kind::Data),
-        };
-        self.equate(operand, lhs_ty, &why);
-        self.equate(operand, rhs_ty, &why);
-        if op == BinaryOp::Arith(ArithOp::Mod) {
-            let int = self.u.int();
-            self.equate(operand, int, &why);
-        }
+    /// Both sides are held to what `op` takes, and then to one type.  A refused
+    /// operation gives any type.
+    fn binary(&mut self, op: BinaryOp, lhs: &Spanned<Val>, rhs: &Spanned<Val>) -> (TyId, Prim) {
+        let [(lhs_ty, lhs_node), (rhs_ty, rhs_node)] = [lhs, rhs].map(|side| self.field_val(side));
+        let texts =
+            [lhs_ty, rhs_ty].map(|ty| self.u.inspect_ty_head(ty)) == [Some(Head::String); 2];
+        let held = self.operand(Some(op), &lhs.item, lhs.span, lhs_ty, texts)
+            && self.operand(Some(op), &rhs.item, rhs.span, rhs_ty, texts)
+            && self.sides_agree(op, lhs.span, [lhs_ty, rhs_ty], rhs.span);
         let ty = match op {
             BinaryOp::Eq(_) | BinaryOp::Compare(_) => self.u.bool(),
-            BinaryOp::Arith(_) => operand,
+            BinaryOp::Arith(_) if held => lhs_ty,
+            BinaryOp::Arith(_) => self.u.fresh_ty(),
         };
-        (ty, Prim::Binary(op, lhs, rhs))
+        (ty, Prim::Binary(op, lhs_node, rhs_node))
+    }
+
+    fn sides_agree(
+        &mut self,
+        op: BinaryOp,
+        left: Option<Span>,
+        [lhs, rhs]: [TyId; 2],
+        right: Option<Span>,
+    ) -> bool {
+        let Err(err) = self.u.unify_ty(lhs, rhs) else {
+            return true;
+        };
+        let types = self.u.show_tys([lhs, rhs]);
+        let whole = Some(TypeErrorKind::TyMismatch { types });
+        let clash = Box::new((*err, Reason::Operands(op)));
+        self.with_span(right, |this| this.refuse(clash, whole, left));
+        false
+    }
+
+    /// Holds `side`, which stands at `at`, to what `op` or unary `-` takes of an
+    /// operand; `texts` if both sides are text.
+    fn operand(
+        &mut self,
+        op: Option<BinaryOp>,
+        side: &Val,
+        at: Option<Span>,
+        ty: TyId,
+        texts: bool,
+    ) -> bool {
+        let wanted = match op {
+            Some(BinaryOp::Arith(ArithOp::Mod)) => self.u.int(),
+            Some(BinaryOp::Arith(_)) | None => self.u.fresh_kinded(Kind::Number),
+            Some(BinaryOp::Compare(_)) => self.u.fresh_kinded(Kind::Comparable),
+            Some(BinaryOp::Eq(_)) => self.u.fresh_kinded(Kind::Data),
+        };
+        let Err(err) = self.u.unify_ty(wanted, ty) else {
+            return true;
+        };
+        let types = self.u.show_tys([wanted, ty]);
+        let whole = Some(TypeErrorKind::TyMismatch { types });
+        if let Some(decided) = self.u.witness(ty)
+            && let Some(name) = self.returning(ty, decided)
+        {
+            self.raise(TypeError {
+                reason: Some(Reason::LetRecSelf { name }),
+                other: at,
+                whole,
+                ..TypeError::at(Some(decided), err.kind)
+            });
+            return false;
+        }
+        let name = written(side).map(Into::into);
+        let why = Reason::Operand { op, name, texts };
+        self.with_span(at, |this| this.refuse(Box::new((*err, why)), whole, None));
+        false
+    }
+
+    /// The member of a recursion in checking that returns `ty`, having decided
+    /// it where it returns at `at`.
+    fn returning(&self, ty: TyId, at: Span) -> Option<Name> {
+        (self.env.returning())
+            .find(|&(_, member, result)| self.u.same_ty(result, ty) && gives_at(member, at))
+            .map(|(name, ..)| name.clone())
     }
 }
 

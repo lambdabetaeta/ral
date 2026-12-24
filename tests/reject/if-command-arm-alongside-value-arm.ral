@@ -1,6 +1,6 @@
 # codes: T0011
 # at: 6:35
-# contains: couldn't match type Command with type Returns String
-# contains: this branch returns a value and an earlier one is a command; a branch's output is not captured: make that one return it, `{ return !{…} }`
+# contains: an `if` returns one type, but one branch is a command and the other returns text (String)
+# contains: the command's output is not captured: return it, `return !{…}`, or write the text out with `echo`
 # Only `let` implicitly captures command output (SPEC §19.6).
 if true { echo hi } else { return 's' }

@@ -1,8 +1,8 @@
 //! Render structured type errors and their constraint provenance.
 
 use super::error::{
-    ArityClash, Collection, Commitment, CycleVia, Reason, SpreadHead, Standing, TypeError,
-    TypeErrorKind, UnitCall, Unwritten,
+    Argument, Beside, Callee, Collection, Commitment, CycleVia, Join, Reason, Slot, SpreadHead,
+    Standing, TypeError, TypeErrorKind, UnitCall, Unwritten,
 };
 use super::table::{Key, Table, Vocab};
 use super::unify::WeakSource;
@@ -10,8 +10,8 @@ use crate::diagnostic::{self, Report};
 use crate::fact::ErrorRecord;
 use crate::source::Span;
 use crate::syntax::quote::quote_label;
-use crate::syntax::{ArithOp, BinaryOp};
-use crate::text::{code, indefinite, plural};
+use crate::syntax::{ArithOp, BinaryOp, Name};
+use crate::text::{code, indefinite, listed, ordinal, plural};
 use crate::ty::{
     CompIx, CompShape, Fields, GradeShape, Graph, Head, Ix, Kind, Label, Nodes, RefusedArg,
     TAG_PREFIX, Tail, Ty, TyNode, Typed as _, ValIx, ValShape, show,
@@ -133,19 +133,24 @@ impl TypeErrorKind {
                     describe(head(ty))
                 )
             }
-            Self::BuiltinArity {
-                clash:
-                    ArityClash {
-                        name,
-                        expected,
-                        got,
-                        ..
-                    },
+            Self::ArgumentCount {
+                callee,
+                params,
+                given,
                 ..
-            } => format!(
-                "`{name}` expected {}, got {got}",
-                plural(*expected, "argument")
-            ),
+            } => {
+                let takes = match params.len() {
+                    0 => "no argument".into(),
+                    n => plural(n, "argument"),
+                };
+                let names = named(params).filter(|names| !names.is_empty());
+                format!(
+                    "{callee} takes {takes},{} but this call gives it {}",
+                    names.map_or_else(String::new, |names| format!(" {names},")),
+                    count(*given)
+                )
+            }
+            Self::BlockWaits { params } => format!("this block takes {}", parameters(params)),
             Self::DecoderTakesNoArgument { name } => {
                 format!("`{name}` takes no argument: it reads the byte channel")
             }
@@ -230,8 +235,29 @@ impl TypeErrorKind {
             | Self::ControlOperatorAsValue { .. }
             | Self::HandlerNotFirstClass { .. }
             | Self::BuiltinNotFirstClass { .. }
-            | Self::BuiltinArity { .. }
             | Self::DecoderTakesNoArgument { .. } => "here".into(),
+            Self::ArgumentCount { params, given, .. } => {
+                let Some(missing) = params.get(*given..).filter(|missing| !missing.is_empty())
+                else {
+                    return "left over".into();
+                };
+                let (are, noun) = match missing.len() {
+                    1 => ("is", "argument"),
+                    _ => ("are", "arguments"),
+                };
+                let which = named(missing).unwrap_or_else(|| {
+                    let which: Vec<_> = (given + 1..=params.len()).map(ordinal).collect();
+                    format!("the {} {noun}", listed(&which))
+                });
+                format!("{which} {are} missing")
+            }
+            Self::BlockWaits { params } => format!(
+                "nothing is passed for {}",
+                named(params).unwrap_or_else(|| match params.len() {
+                    1 => "its parameter".into(),
+                    _ => "its parameters".into(),
+                })
+            ),
             Self::UnboundVariable { .. } => "not defined".into(),
             Self::IndexOnLiteral { literal, .. } => {
                 format!("this index belongs to {literal} alone")
@@ -254,7 +280,7 @@ impl TypeErrorKind {
                     .map_or_else(|| "read here".into(), |name| format!("`{name}` reads here")),
             ),
             Self::KindMismatch { kind, witness, .. } => {
-                (witness, format!("used as {} here", role(*kind)))
+                (witness, format!("used as {} here", needs(*kind)))
             }
             _ => return None,
         };
@@ -271,12 +297,26 @@ fn shown<I: Copy + Into<Ix>, const N: usize>(types: &Graph<[I; N]>) -> [String; 
 /// Two types that clash, in words where their heads tell them apart, else as
 /// written.
 fn contrasted(nodes: &Nodes, sides: [ValIx; 2]) -> [String; 2] {
-    let [a, b] = sides.map(|side| &nodes[side].shape);
+    let is = sides.map(|side| &nodes[side].shape);
+    // A type against a kind that admits its head has the fault within.
+    let deep = |[kind, ty]: [&ValShape; 2]| matches!((kind, ty.head()), (ValShape::Free { kind, .. }, Some(head)) if kind.admits(head));
+    let [a, b] = is;
     if std::mem::discriminant(a) == std::mem::discriminant(b) {
-        show(nodes, sides.map(Ix::Val))
-    } else {
-        [describe(a).into(), describe(b).into()]
+        return show(nodes, sides.map(Ix::Val));
     }
+    let [shown_a, shown_b] = show(nodes, sides.map(Ix::Val));
+    [
+        if deep([b, a]) {
+            shown_a
+        } else {
+            describe(a).into()
+        },
+        if deep([a, b]) {
+            shown_b
+        } else {
+            describe(b).into()
+        },
+    ]
 }
 
 /// The head of a single-type snapshot.
@@ -300,27 +340,16 @@ fn describe(head: &ValShape) -> &'static str {
         ValShape::Variant(_) => "a tagged value",
         ValShape::Thunk(_) => "a block",
         ValShape::Handle(..) => "a handle",
-        ValShape::Free { .. } => "a value of unknown type",
+        ValShape::Free { kind, .. } => needs(*kind),
     }
 }
 
 /// What a kind asks of a value.
 fn needs(kind: Kind) -> &'static str {
     match kind {
-        Kind::Number => "a number (Int or Float)",
+        Kind::Number => "a number",
         Kind::Comparable => "a number or text",
         Kind::Scalar => "text, a number or a Bool",
-        Kind::Nonunit | Kind::Data => "data (no blocks or handles)",
-        Kind::Any => "any value",
-    }
-}
-
-/// What a value is being used as, under a kind.
-fn role(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Number => "a number",
-        Kind::Comparable => "something ordered with `<`",
-        Kind::Scalar => "something interpolated into a string",
         Kind::Nonunit | Kind::Data => "data",
         Kind::Any => "a value",
     }
@@ -333,13 +362,6 @@ const REDIRECT_OPERAND: &str = "a redirect's operand is the path of a file, or a
 /// the rewrite, both read off the reason and the type that was found.
 fn kind_hint(found: &ValShape, required: Kind, reason: Option<&Reason>) -> Option<String> {
     let lead = match reason {
-        Some(Reason::BinaryOperands(BinaryOp::Arith(ArithOp::Mod))) => Some("`%` takes Ints"),
-        Some(Reason::BinaryOperands(BinaryOp::Arith(_))) => {
-            Some("`+ - * /` work on numbers (Int or Float)")
-        }
-        Some(Reason::Negation) => Some("`-` negates a number (Int or Float)"),
-        Some(Reason::BinaryOperands(BinaryOp::Compare(_))) => Some("`<` compares numbers or text"),
-        Some(Reason::BinaryOperands(BinaryOp::Eq(_))) => Some("`==` compares data"),
         Some(Reason::Interpolation) => {
             Some("only text, numbers and `true`/`false` go into a string")
         }
@@ -347,11 +369,14 @@ fn kind_hint(found: &ValShape, required: Kind, reason: Option<&Reason>) -> Optio
         _ => None,
     };
     let way = match (reason, found) {
-        (Some(Reason::BinaryOperands(BinaryOp::Arith(op))), ValShape::String)
-            if *op != ArithOp::Mod =>
-        {
-            Some("to join text, interpolate: `\"$a$b\"`")
-        }
+        (
+            Some(Reason::Operand {
+                op: Some(BinaryOp::Arith(ArithOp::Add)),
+                texts: true,
+                ..
+            }),
+            _,
+        ) => Some("to join text, interpolate: `\"$a$b\"`"),
         (_, ValShape::List(_) | ValShape::Record(_) | ValShape::Map(_))
             if required == Kind::Comparable =>
         {
@@ -467,98 +492,75 @@ fn command_against_value(kind: &TypeErrorKind) -> Option<(&ValShape, bool)> {
     }
 }
 
-enum JoinForm {
-    Branch,
-    Arm,
-    Outcome,
-}
-
-impl JoinForm {
-    fn words(&self) -> (&'static str, &'static str) {
+impl Join {
+    /// The form, and what its parts are called, one and several.
+    const fn words(self) -> (&'static str, [&'static str; 2]) {
         match self {
-            Self::Branch => ("branch", "a branch"),
-            Self::Arm => ("arm", "an arm"),
-            Self::Outcome => ("outcome", "an outcome"),
+            Self::If => ("an `if`", ["branch", "branches"]),
+            Self::Case => ("a `case`", ["arm", "arms"]),
+            Self::Try => ("a `try`", ["part", "parts"]),
+            Self::Exits => ("an `exits`", ["part", "parts"]),
+            Self::Chain => ("`?`", ["side", "sides"]),
+            Self::And => ("`&&`", ["side", "sides"]),
+            Self::Or => ("`||`", ["side", "sides"]),
         }
     }
 }
 
-/// The hint where a command met a value producer, by what demanded which.
+/// How to have a command's output as the value, or the value as output, where
+/// `kind` has one against the other.
 fn grade_hint(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
     let (value, command_found) = command_against_value(kind)?;
-    let form = match reason {
-        Some(Reason::IfBranches) => Some(JoinForm::Branch),
-        Some(Reason::CaseArms) => Some(JoinForm::Arm),
-        Some(Reason::TryArms) => Some(JoinForm::Outcome),
-        Some(Reason::Argument) => None,
-        // Every other reason says what it demanded in its own words.
-        _ => return None,
+    let any = match value {
+        ValShape::String => true,
+        ValShape::Free { kind, .. } => *kind != Kind::Number,
+        _ => false,
     };
-    Some(match (form.map(|form| form.words()), command_found, value) {
-        (Some((form, phrase)), true, ValShape::String | ValShape::Free { .. }) => format!(
-            "this {form} is a command and an earlier one returns a value; {phrase}'s output is not captured: return it, `{{ return !{{…}} }}`"
-        ),
-        (Some((form, phrase)), false, ValShape::String | ValShape::Free { .. }) => format!(
-            "this {form} returns a value and an earlier one is a command; {phrase}'s output is not captured: make that one return it, `{{ return !{{…}} }}`"
-        ),
-        (Some((form, _)), true, ValShape::Bool) => format!(
-            "this {form} is a command and an earlier one returns a Bool; for a yes/no answer from a command, `passes {{ … }}`"
-        ),
-        (Some((form, _)), false, ValShape::Bool) => format!(
-            "this {form} returns a Bool and an earlier one is a command; for a yes/no answer from that command, `passes {{ … }}`"
-        ),
-        (Some((form, _)), true, _) => format!(
-            "this {form} is a command and an earlier one returns {}; give this {form} a value of that type too (`… | from-json`, or `return` one), or write the earlier one's value out with `echo`",
-            describe(value)
-        ),
-        (Some((form, _)), false, _) => format!(
-            "this {form} returns {} and an earlier one is a command; give that one a value of that type too (`… | from-json`, or `return` one), or write this {form}'s value out with `echo`",
-            describe(value)
-        ),
-        (None, true, ValShape::Free { kind: Kind::Number, .. }) =>
-            "this block is a command, but a block that returns a number is wanted here: decode its output (`return !{… | from-json}`) or `return` a number".into(),
-        (None, true, ValShape::String | ValShape::Free { .. }) => {
-            let capture = "this block is a command, but a block that returns a value is wanted here: return its output, `{ |…| return !{…} }`";
-            if matches!(value, ValShape::Free { kind, .. } if kind.admits(Head::Unit)) {
-                format!("{capture}, or end it with `return ()` to let the output through")
-            } else {
-                capture.into()
-            }
+    match reason {
+        Some(Reason::Join { .. }) => {
+            let lead = "the command's output is not captured";
+            let writer = match value {
+                _ if any => {
+                    return Some(format!(
+                        "{lead}: return it, `return !{{…}}`, or write the text out with `echo`"
+                    ));
+                }
+                ValShape::Bool => {
+                    return Some("for a yes/no answer from a command, `passes { … }`".into());
+                }
+                ValShape::Thunk(_) | ValShape::Handle(..) => return None,
+                ValShape::Int | ValShape::Float | ValShape::Free { .. } => "echo",
+                _ => "to-json",
+            };
+            Some(format!(
+                "{lead}: decode it, `return !{{… | from-json}}`, or write the value out with \
+                 `{writer}`"
+            ))
         }
-        (None, true, ValShape::Unit) =>
-            "this block is a command, but a block that returns `()` is wanted here: end it with `return ()` to let the output through".into(),
-        (None, true, ValShape::Bool) =>
-            "this block is a command, but a block that returns a Bool is wanted here; for a yes/no answer, `passes { … }`".into(),
-        (None, true, _) => format!(
-            "this block is a command, but a block that returns {} is wanted here: decode its output (`return !{{… | from-json}}`) or `return` one",
-            describe(value)
-        ),
-        (None, false, _) => format!(
-            "a command is wanted here, and this returns {}: write it out: `echo …`, `to-json …`",
-            describe(value)
-        ),
-    })
-}
-
-/// The hint for two arms of a form that disagree.  `form` names what the
-/// arms are (`branch`, `arm`, `outcome`).
-fn arm_join_hint(form: &str) -> String {
-    format!(
-        "exactly one {form} happens, so there is a single type that every {form} must \
-         produce: convert the odd one to that type, or have every one return a tagged \
-         value and `case` on it downstream"
-    )
-}
-
-/// An arm that is no block, where an `if` or `case` forces one.
-fn not_a_block(kind: &TypeErrorKind) -> bool {
-    let TypeErrorKind::TyMismatch { types } = kind else {
-        return false;
-    };
-    let [expected, actual] = types
-        .root()
-        .map(|v| matches!(types[v].shape, ValShape::Thunk(_)));
-    expected != actual
+        Some(Reason::Argument(_) | Reason::Block { .. }) => Some(match (command_found, value) {
+            (true, ValShape::Unit) => "end it with `return ()` to let the output through".into(),
+            (true, ValShape::Bool) => "for a yes/no answer, `passes { … }`".into(),
+            (true, _) if any => {
+                let through =
+                    matches!(value, ValShape::Free { kind, .. } if kind.admits(Head::Unit));
+                format!(
+                    "return its output, `{{ |…| return !{{…}} }}`{}",
+                    if through {
+                        ", or end it with `return ()` to let the output through"
+                    } else {
+                        ""
+                    }
+                )
+            }
+            (true, _) => format!(
+                "decode its output, `return !{{… | from-json}}`, or `return` {}",
+                describe(value)
+            ),
+            (false, _) => "write it out: `echo …`, `to-json …`".into(),
+        }),
+        // Every other reason says what it demanded in its own words.
+        _ => None,
+    }
 }
 
 /// What a producer's value is, for a sentence: a command's is its output.
@@ -867,23 +869,33 @@ impl TypeError {
             message: self.message(),
             at: self.pos.map(|sp| at(sp, self.label())),
             also: self.pos.and_then(|pos| {
-                self.kind
-                    .witness(Some(pos))
-                    .into_iter()
-                    .chain(
-                        self.committed
-                            .as_ref()
-                            .filter(|commitment| commitment.at != pos)
-                            .map(|commitment| {
-                                (commitment.at, "run here as returning a value".to_string())
-                            }),
-                    )
+                let also = match (&self.kind, &self.reason, self.blame()) {
+                    (
+                        TypeErrorKind::ArgumentCount {
+                            beside: Beside::Part(gives),
+                            ..
+                        },
+                        Some(Reason::Join { form, many, .. }),
+                        _,
+                    ) => {
+                        let ([comp], (_, [part, _])) = (gives.root(), form.words());
+                        let which = if *many { "another" } else { "the other" };
+                        let says = format!("{which} {part} {}", producing(gives, comp));
+                        (self.other).map(|part| (within(part, decided_at(gives, comp)), says))
+                    }
+                    (.., Some(blame)) => blame.also,
+                    (.., None) => self.kind.witness(Some(pos)),
+                };
+                (also.into_iter())
+                    .chain(self.committed.as_ref().map(|commitment| {
+                        (commitment.at, "run here as returning a value".to_string())
+                    }))
                     .chain(
                         self.weak
                             .as_ref()
                             .and_then(|source| weak_witness(source, Some(pos))),
                     )
-                    .find(|(span, _)| span.file == pos.file)
+                    .find(|(span, _)| span.file == pos.file && !span.encloses(pos))
                     .map(|(span, text)| at(span, text))
             }),
             hint: self.hint(),
@@ -894,29 +906,27 @@ impl TypeError {
 /// Guidance, then weak-variable and `()` notes when applicable.  A clash
 /// with a shape a binding decided by default is explained by that decision,
 /// so its note replaces the guidance, which takes the decided shape as meant.
-pub(super) fn hint(
-    kind: &TypeErrorKind,
-    reason: Option<&Reason>,
-    weak: Option<&WeakSource>,
-    unit: Option<&UnitCall>,
-    committed: Option<&Commitment>,
-) -> Option<String> {
-    let lines: Vec<String> = committed
+pub(super) fn hint(error: &TypeError) -> Option<String> {
+    let kind = &error.kind;
+    let lines: Vec<String> = (error.committed.as_ref())
         .and_then(|commitment| commitment_note(commitment, kind))
-        .or_else(|| guidance(kind, reason))
+        .or_else(|| guidance(kind, error.reason.as_ref()))
         .into_iter()
-        .chain(weak.map(weak_note))
-        .chain(unit.filter(|_| concerns_unit(kind)).map(unit_note))
+        .chain(error.weak.as_ref().map(weak_note))
+        .chain((error.unit.as_ref().filter(|_| concerns_unit(kind))).map(unit_note))
         .collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// Why a shape clash follows from a binding's default, and the ways out.
 fn commitment_note(commitment: &Commitment, kind: &TypeErrorKind) -> Option<String> {
-    let TypeErrorKind::CompTyMismatch { types } = kind else {
-        return None;
+    let function = match kind {
+        TypeErrorKind::ArgumentCount { .. } => true,
+        TypeErrorKind::CompTyMismatch { types } => {
+            (types.root().into_iter()).any(|comp| matches!(types[comp].shape, CompShape::Fun(..)))
+        }
+        _ => return None,
     };
-    let function = (types.root().into_iter()).any(|c| matches!(types[c].shape, CompShape::Fun(..)));
     let it = commitment.head.as_ref().map_or_else(
         || "this computation".to_string(),
         |head| format!("`{head}`"),
@@ -960,12 +970,12 @@ fn unit_read_hint(name: Option<&str>, reason: Option<&Reason>) -> String {
              encoder, as in `to-json $x | …`"
                 .into()
         }
-        (Some(Reason::IfBranches | Reason::CaseArms | Reason::TryArms), Some(name)) => format!(
+        (Some(Reason::Join { .. }), Some(name)) => format!(
             "the arms give one result, and one of them returns `()`: let it return a value of the \
              shape you expect from `{name}`, or end it in `fail`; to drop what `{name}` reads, \
              write `let _ = {name} …`"
         ),
-        (Some(Reason::IfBranches | Reason::CaseArms | Reason::TryArms), None) => {
+        (Some(Reason::Join { .. }), None) => {
             "the arms give one result, and one of them returns `()`: let it return a value of the \
              shape you expect of the data, or end it in `fail`"
                 .into()
@@ -1025,7 +1035,10 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         );
     }
     // Before the grade and shape hints, which say nothing of `!`.
-    if matches!(reason, Some(Reason::TryArms))
+    if let Some(Reason::Join {
+        form: Join::Try | Join::Exits | Join::Chain,
+        ..
+    }) = reason
         && let Some(hint) = unforced_hint(kind)
     {
         return Some(hint);
@@ -1055,15 +1068,6 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
             TypeErrorKind::CompTyMismatch { .. } => return Some(vocab.payload.to_string()),
             _ => {}
         }
-    }
-    if let Some(Reason::RecursiveArity { name, takes, given }) = reason
-        && kind.is_arity_clash()
-    {
-        return Some(if given > takes {
-            format!("pass `{name}` no more than it takes, or give it more parameters")
-        } else {
-            format!("pass `{name}` every argument it takes")
-        });
     }
     let from_kind = match kind {
         TypeErrorKind::DelayedResidual { name, .. } => Some(format!(
@@ -1126,34 +1130,27 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         TypeErrorKind::HeadBoundToValue { name, .. } => Some(format!(
             "`${name}` is the value; if you meant a command named `{name}`, `^{name}` runs it"
         )),
-        TypeErrorKind::BuiltinArity { clash, list_last } => {
-            let ArityClash {
-                name,
-                expected,
-                synopsis,
-                ..
-            } = clash;
-            let gather = if *list_last {
-                let suffix = match (expected % 100, expected % 10) {
-                    (11..=13, _) => "th",
-                    (_, 1) => "st",
-                    (_, 2) => "nd",
-                    (_, 3) => "rd",
-                    _ => "th",
-                };
-                format!(
-                    "the last of `{name}`'s {} is a list: write the arguments from the \
-                     {expected}{suffix} on as one list, `[a, b]`; ",
-                    plural(*expected, "argument")
+        TypeErrorKind::ArgumentCount {
+            callee,
+            params,
+            beside,
+            ..
+        } => match (beside, reason) {
+            (Beside::Given { list: true, .. }, _) => Some(format!(
+                "the last of {callee}'s {} is a list: write the arguments from the {} on as one \
+                 list, `[a, b]`",
+                plural(params.len(), "argument"),
+                ordinal(params.len())
+            )),
+            (Beside::Given { by, gives, .. }, _) => Some(format!(
+                "an argument left over goes to the block a function returns, and {by} {}",
+                (gives.as_ref()).map_or_else(
+                    || "never returns".into(),
+                    |gives| producing(gives, gives.root()[0])
                 )
-            } else {
-                String::new()
-            };
-            Some(format!(
-                "usage: {}; {gather}`explain {name}` gives its command shape",
-                code(synopsis)
-            ))
-        }
+            )),
+            (_, reason) => reason.map(short_hint),
+        },
         TypeErrorKind::SpreadIntoApplication { head } => Some(match head {
             SpreadHead::Builtin { name, arity, list_last: true } => format!(
                 "the last of `{name}`'s {} is a list: spread inside it, `[...$xs]`",
@@ -1243,16 +1240,12 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
     if let Some(hint) = grade_hint(kind, reason) {
         return Some(hint);
     }
-    if !matches!(reason, Some(Reason::HandlerParams(_)))
-        && let Some(hint) = uncurried_hint(kind)
+    if !matches!(
+        reason,
+        Some(Reason::HandlerParams(_) | Reason::Argument(_) | Reason::Block { .. })
+    ) && let Some(hint) = uncurried_hint(kind)
     {
         return Some(hint);
-    }
-    if matches!(reason, Some(Reason::IfBranches)) && not_a_block(kind) {
-        return Some(
-            "an `if` arm is a block, as in `if $c { … } else { … }`, or a name holding one"
-                .to_string(),
-        );
     }
     if reason.is_some_and(meets_as_peers)
         && let Some(shape) = shape_hint(kind)
@@ -1261,10 +1254,9 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
     }
 
     match reason? {
-        Reason::Call => Some(
-            "the arguments before this one are all that the function takes, and it returns no \
-             block to take more: remove this argument, or give the function a parameter for it"
-                .into(),
+        Reason::IfArm => Some(
+            "an `if` arm is a block, as in `if $c { … } else { … }`, or a name holding one"
+                .to_string(),
         ),
         Reason::Head { .. } => Some(
             "a call's head must be a block, not data: pass the value as an argument instead".into(),
@@ -1280,14 +1272,10 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
              with at least the named fields"
                 .to_string(),
         ),
-        Reason::Argument => argument_hint(kind).or_else(|| {
-            Some(
-                "the function's parameter type and the argument's type \
-                 must agree: check what the function expects and what \
-                 you're passing in"
-                    .to_string(),
-            )
-        }),
+        Reason::Argument(argument) => sent_hint(argument).or_else(|| argument_hint(kind)),
+        Reason::Block { .. } => (kind.is_arity_clash() && uncurried_hint(kind).is_some())
+            .then(|| BLOCK_TYPE.to_string())
+            .or_else(|| argument_hint(kind)),
         Reason::NotOperand => Some(
             "`not` flips a Bool: its operand has to be a Bool (`true` / `false` or a comparison)"
                 .to_string(),
@@ -1318,7 +1306,6 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
              something else, write the arm out, as in `_: { |_| return 5 }`"
                 .to_string(),
         ),
-        Reason::CaseArms => Some(arm_join_hint("arm")),
         Reason::ForceOperand => Some(
             "the `!` operator runs a block: its operand must be a \
              block value (something built with `{ ... }`), not data"
@@ -1329,47 +1316,10 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
              or an expression that produces one (e.g. `$[$x == 1]`)"
                 .to_string(),
         ),
-        Reason::IfBranches => Some(arm_join_hint("branch")),
-        Reason::TryArms => Some(arm_join_hint("outcome")),
         Reason::StandsIn(standing) => Some(stands_in_hint(standing, kind)),
         Reason::PipelineStageWrites { stage, next } => {
             Some(stage_writes_hint(stage.as_deref(), next.as_deref(), kind))
         }
-        Reason::BinaryOperands(op) => Some(
-            match op {
-                BinaryOp::Arith(ArithOp::Mod) => "`%` takes Ints: a float has no remainder here",
-                BinaryOp::Arith(_) => {
-                    "the two sides of a `+` / `-` / `*` / `/` must have the same numeric type"
-                }
-                BinaryOp::Compare(_) => {
-                    "you can only compare two values of the same type with `<` / `>` / `<=` / `>=`"
-                }
-                BinaryOp::Eq(_) => {
-                    "you can only check equality between two values of the same type"
-                }
-            }
-            .to_string(),
-        ),
-        Reason::PipelineStageShape { .. } => Some(
-            "a pipeline stage must be ready to run, not still waiting for an \
-             argument: apply it to its argument (`f $x`) rather than piping \
-             into it, or read the incoming bytes with a decoder such as \
-             `from-line` if it should consume the stream instead"
-                .to_string(),
-        ),
-        Reason::DiscardedValueShape { .. } => Some(
-            "a discarded statement's value is thrown away, so it must be \
-             ready to run, not still waiting for an argument: apply it to \
-             what's left, or write `$name` if you meant to keep the function \
-             itself"
-                .to_string(),
-        ),
-        Reason::RedirectShape => Some(
-            "a redirect needs a computation ready to run, not a function still waiting for \
-             an argument: apply the missing arguments before redirecting (`f $x > out`), \
-             or put the redirect inside a block (`{ |x| f $x > out }`)"
-                .to_string(),
-        ),
         Reason::OptionField { form, key } => Some(option_field_hint(form, key)),
         Reason::Collection(collection) => Some(collection_hint(*collection, kind)),
         Reason::Keybinding => Some(keybinding_hint(kind)),
@@ -1445,14 +1395,11 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
              `guard { temp-dir } { |t| … } { |t end| … }`"
                 .to_string(),
         ),
-        Reason::ReturnShape => Some(
-            "this position needs a computation that is ready to run, and this one is \
-             still waiting for an argument: apply it to what's missing (`f $x`), or \
-             write `$name` if you meant to hand over the function itself"
-                .to_string(),
-        ),
-        Reason::LetRecSelf { name } | Reason::RecursiveArgument { name, .. } => {
-            Some(format!("inside its own recursion, `{name}` has one type"))
+        Reason::PipelineStageShape => Some(STAGE_INPUT.into()),
+        Reason::ReturnShape | Reason::DiscardedValueShape | Reason::ElselessBody
+            if !matches!(kind, TypeErrorKind::BlockWaits { .. }) =>
+        {
+            reason?.runs()
         }
         Reason::HandlerParams(standing) => Some(match standing {
             Standing::Command(_) => HANDLER_PARAM_HINT.into(),
@@ -1468,12 +1415,21 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         Reason::Claim
         | Reason::CaseScrutinee
         | Reason::CaseCoverage { .. }
-        | Reason::Negation
+        | Reason::CaseArm
         | Reason::Interpolation
         | Reason::Vocabulary(_)
         | Reason::Capture
-        // Said above, where the clash is one of arity; otherwise the kind speaks.
-        | Reason::RecursiveArity { .. } => None,
+        // The headline and the labels say it all.
+        | Reason::Join { .. }
+        | Reason::LetRecSelf { .. }
+        | Reason::Operand { .. }
+        | Reason::Operands(_)
+        // A clash of the kind these words, `ArgumentCount`, has its own help.
+        | Reason::Call
+        | Reason::ReturnShape
+        | Reason::DiscardedValueShape
+        | Reason::ElselessBody
+        | Reason::RedirectShape(_) => None,
     }
 }
 
@@ -1594,7 +1550,7 @@ fn available_fields(fields: &Fields) -> Option<String> {
 fn meets_as_peers(reason: &Reason) -> bool {
     matches!(
         reason,
-        Reason::Argument | Reason::IfBranches | Reason::CaseArms | Reason::TryArms
+        Reason::Argument(_) | Reason::Block { .. } | Reason::Join { .. }
     )
 }
 
@@ -1627,13 +1583,6 @@ fn shape_hint(kind: &TypeErrorKind) -> Option<String> {
              are reached by name (`$r[a]`), while a map's keys are data; if these keys are \
              data, build a map: `[$k: v]`, `[:, a: 1, b: 2]` for keys written out, and \
              `[:]` for the empty one"
-                .to_string(),
-        );
-    }
-    if differ(|s| matches!(s, ValShape::Thunk(_))) {
-        return Some(
-            "one side is a block value (something built with `{ ... }` or `|x| ...`) \
-             and the other isn't"
                 .to_string(),
         );
     }
@@ -1939,17 +1888,15 @@ fn coded(known: &[String]) -> String {
     known.iter().map(|k| code(k)).collect::<Vec<_>>().join(", ")
 }
 
-impl TypeError {
-    fn is_redirect_shape(&self) -> bool {
-        matches!(
-            (&self.kind, &self.reason),
-            (
-                TypeErrorKind::CompTyMismatch { .. },
-                Some(Reason::RedirectShape)
-            )
-        )
-    }
+/// The most of a report that comes from why the types met: a headline, a caret
+/// label, and the place that made the other side what it is.
+struct Blame {
+    headline: String,
+    label: String,
+    also: Option<(Span, String)>,
+}
 
+impl TypeError {
     /// What a declared table, or a list of them, was given in its place: what
     /// was wanted and what was found, the types left unprinted.
     fn table_mismatch(&self) -> Option<(String, &'static str)> {
@@ -1970,66 +1917,115 @@ impl TypeError {
         Some((wanted, describe(&types[types.root()[1]].shape)))
     }
 
-    /// What a clash inside a recursion says, as a headline and a caret label:
-    /// which function, and what the call and the function disagree on.
-    fn recursion(&self) -> Option<(String, Option<String>)> {
-        let clash = matches!(
-            self.kind,
-            TypeErrorKind::TyMismatch { .. } | TypeErrorKind::CompTyMismatch { .. }
-        );
-        match self.reason.as_ref().filter(|_| clash)? {
-            Reason::RecursiveArgument { name, nth, types } => {
-                let [takes, passed] = contrasted(types, types.root());
-                let slot = nth.map_or_else(String::new, |nth| format!(" as argument {nth}"));
-                Some((
-                    format!(
-                        "`{name}` takes {takes}{slot}, but a recursive call passes it {passed}"
-                    ),
-                    Some(format!("this is {passed}")),
-                ))
+    fn blame(&self) -> Option<Blame> {
+        let reason = self.reason.as_ref()?;
+        let whole = self.whole.as_ref().unwrap_or(&self.kind);
+        match reason {
+            _ if !self.kind.is_type_clash() => return None,
+            Reason::Argument(argument) => return Some(argument.blame()),
+            Reason::Block { slot, params } => {
+                if let TypeErrorKind::CompTyMismatch { types } = whole {
+                    let clash = ParamsClash::beneath(types, params, types.root());
+                    if let Some(clash) = clash {
+                        return Some(clash.blame(types, slot, "this one", true));
+                    }
+                    let functions = types.root().map(|comp| spine(types, comp).0.is_empty());
+                    if params.is_empty() && functions == [false, false] {
+                        let [wanted, given] = shown(types).map(|comp| format!("{{{comp}}}"));
+                        return Some(slot.takes(&wanted, given, None));
+                    }
+                }
             }
-            Reason::RecursiveArity { name, takes, given } if self.kind.is_arity_clash() => {
-                let label = if given > takes {
-                    "too many arguments from here"
-                } else {
-                    "too few arguments"
-                };
-                Some((
-                    format!(
-                        "`{name}` takes {}, but a recursive call passes it {given}",
-                        plural(*takes, "argument")
-                    ),
-                    Some(label.into()),
-                ))
-            }
-            Reason::LetRecSelf { name } if !self.kind.is_arity_clash() => {
-                let headline = if let Some((value, _)) = command_against_value(&self.kind) {
-                    format!(
-                        "`{name}` cannot both run a command and return {}",
-                        describe(value)
-                    )
-                } else {
-                    let (nodes, expected, actual) = value_sides(&self.kind)?;
-                    let [one, other] = contrasted(nodes, [expected, actual]);
-                    format!("`{name}` cannot return both {one} and {other}")
-                };
-                Some((headline, None))
-            }
-            _ => None,
+            _ => {}
         }
+        let Sides { is, made } = Sides::of(whole)?;
+        let [wanted, given] = &is;
+        Some(match reason {
+            Reason::Block { slot, .. } => {
+                let wants = if wanted == COMMAND {
+                    "a command or a block that returns `()`".into()
+                } else {
+                    format!("a block that returns {wanted}")
+                };
+                let (callee, aside, subject) = (&slot.callee, slot.aside(), slot.subject());
+                Blame {
+                    headline: format!(
+                        "{callee} takes{aside} {wants}, but this one {}",
+                        gives(given)
+                    ),
+                    label: given.clone(),
+                    also: (made[0].filter(|_| ![wanted, given].contains(&&COMMAND.to_owned())))
+                        .map(|at| (at, format!("this makes {subject} return {wanted}"))),
+                }
+            }
+            Reason::Join { form, many, .. } => Blame {
+                headline: form.disagree(*many, &is),
+                also: self
+                    .other
+                    .map(|part| (within(part, made[0]), wanted.clone())),
+                label: given.clone(),
+            },
+            Reason::LetRecSelf { name } => {
+                let (must, whose) = match (wanted == COMMAND, given == COMMAND) {
+                    (true, _) => ("it must be", ""),
+                    (_, true) => ("it must return", "'s result"),
+                    _ => ("its result must be", "'s result"),
+                };
+                Blame {
+                    headline: format!("`{name}` {}, but {must} {wanted}", gives(given)),
+                    label: given.clone(),
+                    also: (self.other)
+                        .map(|at| (at, format!("`{name}`{whose} is used as {wanted} here"))),
+                }
+            }
+            Reason::Operand { op, name, .. } => {
+                let subject = name
+                    .as_ref()
+                    .map_or_else(|| "this".into(), |name| code(name));
+                let (op, does) = (op.map_or("-", BinaryOp::symbol), operates(*op));
+                Blame {
+                    headline: format!("{subject} is {given}, but `{op}` {does}"),
+                    label: given.clone(),
+                    also: (name.as_ref().and(made[1]))
+                        .map(|at| (at, format!("this makes {subject} {given}"))),
+                }
+            }
+            Reason::Operands(op) => {
+                let does = match op {
+                    BinaryOp::Arith(_) => operates(Some(*op)),
+                    _ => "compares values",
+                };
+                Blame {
+                    headline: format!(
+                        "`{}` {does} of one type, but its sides are {wanted} and {given}",
+                        op.symbol()
+                    ),
+                    label: given.clone(),
+                    also: self.other.map(|left| (left, wanted.clone())),
+                }
+            }
+            _ => return None,
+        })
     }
 
     /// The headline: the kind's own, or its vocabulary's when the failed
-    /// constraint was against one, or the redirect's when a function met one.
+    /// constraint was against one.
     pub fn message(&self) -> String {
-        if self.is_redirect_shape() {
-            return "a redirect was applied to a function that still waits for arguments".into();
-        }
         if let Some((wanted, found)) = self.table_mismatch() {
             return format!("expected {wanted}, got {found}");
         }
-        if let Some((headline, _)) = self.recursion() {
-            return headline;
+        if let Some(blame) = self.blame() {
+            return blame.headline;
+        }
+        if let (TypeErrorKind::BlockWaits { params }, Some(reason)) = (&self.kind, &self.reason) {
+            let this = match reason {
+                Reason::RedirectShape(_) => "this one",
+                Reason::ReturnShape => "it",
+                _ => "this block",
+            };
+            if let Some(must) = reason.runs() {
+                return format!("{must}, but {this} takes {}", parameters(params));
+            }
         }
         match (&self.kind, &self.reason) {
             (
@@ -2057,30 +2053,452 @@ impl TypeError {
         .unwrap_or_else(|| self.kind.render_message())
     }
 
-    /// The caret label, specialised for a redirect.
     fn label(&self) -> String {
-        if self.is_redirect_shape() {
-            return "this still needs arguments".into();
-        }
         if let Some((_, found)) = self.table_mismatch() {
             return found.into();
         }
-        if let Some((_, Some(label))) = self.recursion() {
-            return label;
+        if let Some(blame) = self.blame() {
+            return blame.label;
         }
         // The unifier does not say which side was `()`, so these are true of either.
         match (&self.kind, &self.reason) {
             (TypeErrorKind::ReadAsUnit { .. }, Some(Reason::PipelineStageWrites { .. })) => {
                 "piped on here".into()
             }
-            (
-                TypeErrorKind::ReadAsUnit { .. },
-                Some(Reason::IfBranches | Reason::CaseArms | Reason::TryArms),
-            ) => "the arms disagree here".into(),
+            (TypeErrorKind::ReadAsUnit { .. }, Some(Reason::Join { .. })) => {
+                "the arms disagree here".into()
+            }
             _ => self.kind.render_label(),
         }
     }
 }
+
+impl Callee {
+    pub(super) fn of(name: Option<&str>) -> Self {
+        Self(name.map(Into::into))
+    }
+}
+
+impl std::fmt::Display for Callee {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            Some(name) => f.write_str(&code(name)),
+            None => f.write_str("the block"),
+        }
+    }
+}
+
+impl Slot {
+    /// Which parameter it is, after what is taken: for `n`.
+    fn place(&self) -> String {
+        match (&self.param, self.nth) {
+            (Some(param), _) => format!(" for `{param}`"),
+            (None, Some(nth)) => format!(" as its {} argument", ordinal(nth)),
+            (None, None) => String::new(),
+        }
+    }
+
+    /// As [`Self::place`], where a clause about the block follows.
+    fn aside(&self) -> String {
+        match self.place() {
+            place if place.is_empty() => place,
+            place => format!(",{place},"),
+        }
+    }
+
+    /// It takes `wanted`, but was given `given`.
+    fn takes(&self, wanted: &str, given: String, also: Option<(Span, String)>) -> Blame {
+        Blame {
+            headline: format!(
+                "{} takes {wanted}{}, but this is {given}",
+                self.callee,
+                self.place()
+            ),
+            label: given,
+            also,
+        }
+    }
+
+    /// The parameter as a noun.
+    fn subject(&self) -> String {
+        let Self { callee, param, nth } = self;
+        match (param, nth) {
+            (Some(param), _) => format!("`{param}`"),
+            (None, Some(nth)) => format!("{callee}'s {} argument", ordinal(*nth)),
+            (None, None) => format!("{callee}'s argument"),
+        }
+    }
+}
+
+/// How many arguments or parameters there are, after a verb.
+fn count(n: usize) -> String {
+    if n == 0 { "none".into() } else { n.to_string() }
+}
+
+/// How many parameters `names` are, and which.
+fn parameters(names: &[Option<Name>]) -> String {
+    let which = named(names).map_or_else(String::new, |names| format!(", {names}"));
+    format!("{}{which}", plural(names.len(), "parameter"))
+}
+
+/// The parameters `names` as a sentence lists them, if each has its name.
+fn named(names: &[Option<Name>]) -> Option<String> {
+    let names: Option<Vec<_>> = names.iter().map(|name| name.as_deref().map(code)).collect();
+    names.map(|names| listed(&names))
+}
+
+const COMMAND: &str = "a command";
+
+/// The two sides of a clash: what was wanted and what was found, in words, and
+/// the places that made them so.
+struct Sides {
+    is: [String; 2],
+    made: [Option<Span>; 2],
+}
+
+impl Sides {
+    fn of(kind: &TypeErrorKind) -> Option<Self> {
+        let is = if let Some((value, command_found)) = command_against_value(kind) {
+            let mut is = [COMMAND, describe(value)].map(str::to_owned);
+            if command_found {
+                is.reverse();
+            }
+            is
+        } else {
+            let (nodes, wanted, found) = value_sides(kind)?;
+            contrasted(nodes, [wanted, found])
+        };
+        let made = match kind {
+            TypeErrorKind::CompTyMismatch { types } => types.root().map(|c| decided_at(types, c)),
+            TypeErrorKind::TyMismatch { types } => types.root().map(|v| types[v].witness),
+            _ => [None; 2],
+        };
+        Some(Self { is, made })
+    }
+}
+
+/// What a computation with this for its result does.
+fn gives(what: &str) -> String {
+    let does = if what == COMMAND { "is" } else { "returns" };
+    format!("{does} {what}")
+}
+
+/// What `comp` does, as [`gives`] says it.
+fn producing(nodes: &Nodes, comp: CompIx) -> String {
+    match nodes[comp].shape {
+        CompShape::Return(GradeShape::Output, _) => gives(COMMAND),
+        CompShape::Return(_, ty) => gives(describe(&nodes[ty].shape)),
+        CompShape::Fun(..) | CompShape::Free { .. } => "takes an argument".into(),
+    }
+}
+
+/// Where the arrow `comp`, or what the producer `comp` returns, was decided.
+fn decided_at(nodes: &Nodes, comp: CompIx) -> Option<Span> {
+    match nodes[comp].shape {
+        CompShape::Return(_, ty) => nodes[ty].witness,
+        CompShape::Fun(..) | CompShape::Free { .. } => nodes[comp].witness,
+    }
+}
+
+/// `witness` if it lies in `part` of a join, a finer place, or else `part`.
+fn within(part: Span, witness: Option<Span>) -> Span {
+    witness.filter(|&at| part.encloses(at)).unwrap_or(part)
+}
+
+impl Join {
+    /// Two of its parts, or its only two, as what they give, the earlier first.
+    fn disagree(self, many: bool, [one, other]: &[String; 2]) -> String {
+        let (whole, [part, parts]) = self.words();
+        let command = [one, other].iter().any(|is| *is == COMMAND);
+        let but = match self {
+            Self::Try | Self::Exits if command => {
+                format!("its body {} and its handler {}", gives(one), gives(other))
+            }
+            Self::Try | Self::Exits => format!("its body returns {one} and its handler {other}"),
+            _ if command => {
+                let value = if one == COMMAND { other } else { one };
+                let rest = if many { "another" } else { "the other" };
+                format!("one {part} is a command and {rest} returns {value}")
+            }
+            _ => {
+                let its = if many { "two of its" } else { "its" };
+                format!("{its} {parts} return {one} and {other}")
+            }
+        };
+        format!("{whole} returns one type, but {but}")
+    }
+}
+
+/// The names of an arrow spine's parameters, and what it ends in.
+fn spine(nodes: &Nodes, mut comp: CompIx) -> (Vec<Option<Name>>, CompIx) {
+    let mut names = Vec::new();
+    // Every cycle passes through data, so an arrow spine ends.
+    while let CompShape::Fun(_, rest) = nodes[comp].shape {
+        names.push(nodes[comp].param.clone());
+        comp = rest;
+    }
+    (names, comp)
+}
+
+/// A block with other than the number of parameters that is wanted of it.
+struct ParamsClash {
+    wanted: usize,
+    own: Vec<Option<Name>>,
+    /// Those of the block that the one of fewer parameters returns, if it
+    /// returns one that has any.
+    inner: Vec<Option<Name>>,
+    /// Where the type wanted goes on alone, or ends.
+    at: CompIx,
+    /// What the block ends in.
+    end: CompIx,
+}
+
+const BLOCK_TYPE: &str =
+    "a block's type counts its own parameters, not those of the block it returns";
+
+impl ParamsClash {
+    fn of(nodes: &Nodes, sides: [ValIx; 2]) -> Option<Self> {
+        let [ValShape::Thunk(wanted), ValShape::Thunk(found)] =
+            sides.map(|side| nodes[side].shape.clone())
+        else {
+            return None;
+        };
+        let (names, _) = spine(nodes, found);
+        Self::beneath(nodes, &names, [wanted, found])
+    }
+
+    /// Of a block of the parameters `own`, whose last ones, or none, `found` is
+    /// still a function of.
+    fn beneath(
+        nodes: &Nodes,
+        own: &[Option<Name>],
+        [mut wanted, mut found]: [CompIx; 2],
+    ) -> Option<Self> {
+        let mut shared = own.len().checked_sub(spine(nodes, found).0.len())?;
+        while let (CompShape::Fun(_, a), CompShape::Fun(_, b)) =
+            (nodes[wanted].shape, nodes[found].shape)
+        {
+            (wanted, found, shared) = (a, b, shared + 1);
+        }
+        let ((more, _), (_, end)) = (spine(nodes, wanted), spine(nodes, found));
+        let shorter = if more.is_empty() { wanted } else { found };
+        let CompShape::Return(_, ty) = nodes[shorter].shape else {
+            return None;
+        };
+        let inner = match nodes[ty].shape {
+            ValShape::Thunk(block) => spine(nodes, block).0,
+            _ => Vec::new(),
+        };
+        let wants = shared + more.len();
+        (wants != own.len()).then(|| Self {
+            wanted: wants,
+            own: own.to_vec(),
+            inner,
+            at: wanted,
+            end,
+        })
+    }
+
+    /// The place that made the parameter `subject` want what it does.
+    fn decider(&self, nodes: &Nodes, subject: &str) -> Option<(Span, String)> {
+        let does = if self.own.len() < self.wanted {
+            format!("take {}", plural(self.wanted, "argument"))
+        } else {
+            "return a block".to_owned()
+        };
+        let known = self.own.len() < self.wanted || !self.inner.is_empty();
+        let at = decided_at(nodes, self.at).filter(|_| known)?;
+        Some((at, format!("this makes {subject} {does}")))
+    }
+
+    /// `this` is the block, which may be `written` in place.
+    fn blame(&self, nodes: &Nodes, slot: &Slot, this: &str, written: bool) -> Blame {
+        let (len, curried) = (self.own.len(), !self.inner.is_empty());
+        let has = count(len);
+        let too_few = len < self.wanted;
+        let listed = |names: &[Option<Name>]| match named(names) {
+            Some(names) if names.is_empty() => "nothing".into(),
+            names => names.unwrap_or_else(|| "its parameters".into()),
+        };
+        let (callee, takes) = (&slot.callee, format!("takes {}", listed(&self.own)));
+        let wants = format!("a block of {}", plural(self.wanted, "parameter"));
+        let headline = if curried && !too_few {
+            let aside = slot.aside();
+            format!("{callee} takes{aside} {wants} that returns a block, but {this} has {has}")
+        } else if curried {
+            let (place, next) = (slot.place(), ordinal(len + 1));
+            format!(
+                "{callee} takes {wants}{place}, but {this} has {has} and returns a block for \
+                 the {next}"
+            )
+        } else {
+            format!(
+                "{callee} takes {wants}{}, but {this} has {has}",
+                slot.place()
+            )
+        };
+        let label = match (too_few, written) {
+            (true, true) => format!("returned in place of a {} parameter", ordinal(len + 1)),
+            (true, false) if curried => {
+                format!("{takes}, then returns a block for {}", listed(&self.inner))
+            }
+            (true, false) => format!("{takes}, then {}", producing(nodes, self.end)),
+            (false, _) if curried => format!("{takes} at once"),
+            (false, false) => takes,
+            (false, true) => format!("nothing is passed for {}", listed(&self.own[self.wanted..])),
+        };
+        Blame {
+            headline,
+            label,
+            also: self.decider(nodes, &slot.subject()),
+        }
+    }
+}
+
+/// The place that made the parameter `slot`, or a part of it, what the
+/// argument is not; `types` are theirs, whole.  Nothing is said of a clash
+/// that does not lie in one place.
+pub(super) fn decider(slot: &Slot, types: &Graph<[ValIx; 2]>) -> Option<(Span, String)> {
+    let nodes: &Nodes = types;
+    let ([mut wanted, mut found], mut subject, mut many) = (types.root(), slot.subject(), false);
+    // Bounded: a type may be cyclic.
+    for _ in 0..nodes.size() {
+        match (&nodes[wanted].shape, &nodes[found].shape) {
+            (ValShape::List(a), ValShape::List(b)) => {
+                (wanted, found, many) = (*a, *b, true);
+                subject = format!("the elements of {subject}");
+            }
+            (ValShape::Record(a), ValShape::Record(b)) => {
+                let (label, a, b) = a.unique_labels().into_iter().find_map(|(label, a)| {
+                    let (_, b) = b.labels.iter().find(|(other, _)| other == label)?;
+                    differ(nodes, *a, *b).then_some((label, *a, *b))
+                })?;
+                (wanted, found, many) = (a, b, false);
+                subject = format!("the field `{label}` of {subject}");
+            }
+            (ValShape::Thunk(_), ValShape::Thunk(_)) => {
+                return ParamsClash::of(nodes, [wanted, found])?.decider(nodes, &subject);
+            }
+            (want, _) => {
+                let at = (nodes[wanted].witness).filter(|_| differ(nodes, wanted, found))?;
+                let one = describe(want);
+                let noun = one.strip_prefix("an ").or_else(|| one.strip_prefix("a "));
+                let what = match noun {
+                    Some(noun) if many => format!("{noun}s"),
+                    _ => one.to_owned(),
+                };
+                return Some((at, format!("this makes {subject} {what}")));
+            }
+        }
+    }
+    None
+}
+
+/// Whether two types differ, going by their heads or by what is beneath two
+/// that agree in theirs.
+fn differ(nodes: &Nodes, a: ValIx, b: ValIx) -> bool {
+    match (&nodes[a].shape, &nodes[b].shape) {
+        (ValShape::Free { .. }, ValShape::Free { .. }) => false,
+        (ValShape::Free { kind, .. }, shape) | (shape, ValShape::Free { kind, .. }) => {
+            shape.head().is_some_and(|head| !kind.admits(head))
+        }
+        _ => !nodes.bisimilar(Ix::Val(a), Ix::Val(b)),
+    }
+}
+
+impl Argument {
+    fn blame(&self) -> Blame {
+        let Self {
+            slot, name, types, ..
+        } = self;
+        if let Some(clash) = ParamsClash::of(types, types.root()) {
+            let this = name
+                .as_ref()
+                .map_or_else(|| "this one".into(), |name| code(name));
+            return clash.blame(types, slot, &this, false);
+        }
+        let also = decider(slot, types);
+        if let Some((numeral, shape)) = &self.too_large {
+            return Blame {
+                headline: shape.too_large(numeral),
+                label: "so it is passed as text (String)".into(),
+                also,
+            };
+        }
+        let [takes, given] = contrasted(types, types.root());
+        slot.takes(&takes, given, also)
+    }
+}
+
+/// What an operator does with its operands, `None` being unary `-`.
+const fn operates(op: Option<BinaryOp>) -> &'static str {
+    match op {
+        None => "negates numbers",
+        Some(BinaryOp::Arith(ArithOp::Add)) => "adds numbers",
+        Some(BinaryOp::Arith(ArithOp::Sub)) => "subtracts numbers",
+        Some(BinaryOp::Arith(ArithOp::Mul)) => "multiplies numbers",
+        Some(BinaryOp::Arith(ArithOp::Div)) => "divides numbers",
+        Some(BinaryOp::Arith(ArithOp::Mod)) => "gives the remainder of Ints",
+        Some(BinaryOp::Compare(_)) => "compares numbers or text",
+        Some(BinaryOp::Eq(_)) => "compares data",
+    }
+}
+
+/// Help for an argument that is not a matter of its shape alone.
+fn sent_hint(argument: &Argument) -> Option<String> {
+    let Argument { slot, types, .. } = argument;
+    if let (true, Callee(Some(name)), Some(param)) = (argument.recursive, &slot.callee, &slot.param)
+    {
+        return Some(format!(
+            "inside its own definition, `{name}` is not generic: every call it makes to itself \
+             must give `{param}` the same type"
+        ));
+    }
+    if ParamsClash::of(types, types.root()).is_some_and(|clash| !clash.inner.is_empty()) {
+        return Some(BLOCK_TYPE.into());
+    }
+    let sides = types.root().map(|side| &types[side].shape);
+    (argument.name.is_some() && matches!(sides, [ValShape::Int, ValShape::String]))
+        .then(|| "`int` reads an Int from text".into())
+}
+
+impl Reason {
+    /// What must run, not wait for arguments, under this reason.
+    pub(super) fn runs(&self) -> Option<String> {
+        Some(match self {
+            Self::DiscardedValueShape => "a statement must run".into(),
+            Self::ElselessBody => "the body of an `if` without `else` must run".into(),
+            Self::ReturnShape => "this block must run".into(),
+            Self::PipelineStageShape => "a pipeline stage must run".into(),
+            Self::RedirectShape(op) => format!("a block redirected with `{op}` must run"),
+            _ => return None,
+        })
+    }
+}
+
+/// Why a call short of arguments is wrong where it stands.
+fn short_hint(reason: &Reason) -> String {
+    const NOTHING: &str = "short of an argument, a call runs nothing";
+    match reason {
+        Reason::PipelineStageShape => STAGE_INPUT.into(),
+        Reason::RedirectShape(op @ ("<" | "<<")) => {
+            format!("{NOTHING}, so it reads nothing from `{op}`")
+        }
+        Reason::RedirectShape(op) => format!("{NOTHING}, so it writes nothing for `{op}` to send"),
+        _ => {
+            let must = match reason {
+                Reason::Block { slot, .. } => {
+                    Some(format!("{}'s block must return a value", slot.callee))
+                }
+                _ => reason.runs(),
+            };
+            let must = must.map_or_else(String::new, |must| format!(", and {must}"));
+            format!("{NOTHING}: it is a function of the rest{must}")
+        }
+    }
+}
+
+const STAGE_INPUT: &str = "a pipe feeds a stage's standard input, not its arguments";
 
 #[cfg(test)]
 mod tests {
@@ -2117,12 +2535,8 @@ mod tests {
                 (mismatch(&Ty::int(), &Ty::string()), Some(source)),
             ] {
                 let error = TypeError {
-                    pos,
-                    kind,
-                    reason: None,
                     weak,
-                    unit: None,
-                    committed: None,
+                    ..TypeError::at(pos, kind)
                 };
                 let also = error.report().also;
                 assert_eq!(also.is_some(), labelled, "{pos:?} {span:?}");
@@ -2400,28 +2814,59 @@ mod tests {
         let head = Reason::Head {
             name: Some("d10".into()),
         };
-        for reason in [
-            head,
-            Reason::Argument,
-            Reason::LetRecSelf { name: "f".into() },
-        ] {
+        for reason in [head, argument(), Reason::LetRecSelf { name: "f".into() }] {
             let hint = guidance(&TypeErrorKind::TypeTooDeep, Some(&reason)).unwrap();
             assert!(hint.contains("reduce the type's nesting"), "{hint}");
         }
     }
 
-    const JOINS_AND_ARGUMENTS: [Reason; 4] = [
-        Reason::Argument,
-        Reason::IfBranches,
-        Reason::CaseArms,
-        Reason::TryArms,
-    ];
+    /// An argument to `f`, of a type that says nothing.
+    fn argument() -> Reason {
+        let TypeErrorKind::TyMismatch { types } = mismatch(&Ty::unit(), &Ty::unit()) else {
+            unreachable!("two types make a mismatch")
+        };
+        let slot = Slot {
+            callee: Callee(Some("f".into())),
+            param: None,
+            nth: None,
+        };
+        Reason::Argument(Box::new(Argument {
+            slot,
+            name: None,
+            types,
+            too_large: None,
+            recursive: false,
+        }))
+    }
+
+    fn join(form: Join) -> Reason {
+        Reason::Join {
+            form,
+            many: false,
+            at: None,
+        }
+    }
+
+    fn joins_and_arguments() -> [Reason; 4] {
+        [
+            argument(),
+            join(Join::If),
+            join(Join::Case),
+            join(Join::Chain),
+        ]
+    }
 
     /// Among the outcomes of `?` and `try`, a block's own hint comes first.
     fn unrun(kind: &TypeErrorKind, reason: &Reason) -> Option<String> {
-        matches!(reason, Reason::TryArms)
-            .then(|| unforced_hint(kind))
-            .flatten()
+        matches!(
+            reason,
+            Reason::Join {
+                form: Join::Chain,
+                ..
+            }
+        )
+        .then(|| unforced_hint(kind))
+        .flatten()
     }
 
     #[test]
@@ -2434,11 +2879,6 @@ mod tests {
             ),
             (Ty::variant(Row::empty()), Ty::int(), "a tagged value"),
             (
-                Ty::thunk(CompTy::pure(Ty::unit())),
-                Ty::int(),
-                "a block value",
-            ),
-            (
                 ErrorRecord::ty(),
                 Ty::string(),
                 "the record `try` hands its handler",
@@ -2448,14 +2888,14 @@ mod tests {
         for (left, right, fragment) in shapes {
             for (expected, actual) in [(&left, &right), (&right, &left)] {
                 let plain = mismatch(expected, actual);
-                let wanted = guidance(&plain, Some(&Reason::Argument));
+                let wanted = guidance(&plain, Some(&argument()));
                 let hint = wanted.as_deref().unwrap_or_default();
                 assert!(hint.contains(fragment), "{hint}");
                 assert!(!hint.contains("`fail`"), "{hint}");
                 for grade in [Grade::Value, Grade::Var(crate::ty::GradeVar(0))] {
                     let producer =
                         producer_mismatch(expected.clone(), actual.clone(), (grade, grade));
-                    for reason in JOINS_AND_ARGUMENTS {
+                    for reason in joins_and_arguments() {
                         let wanted = unrun(&producer, &reason).or_else(|| wanted.clone());
                         assert_eq!(
                             guidance(&producer, Some(&reason)),
@@ -2470,18 +2910,13 @@ mod tests {
 
     #[test]
     fn command_value_grade_hints_take_priority_over_payload_shapes() {
-        for value in [
-            ErrorRecord::ty(),
-            Ty::variant(Row::empty()),
-            Ty::thunk(CompTy::pure(Ty::unit())),
-            Ty::bytes(),
-        ] {
+        for value in [ErrorRecord::ty(), Ty::variant(Row::empty()), Ty::bytes()] {
             for (expected, actual, grades) in [
                 (value.clone(), Ty::unit(), (Grade::Value, Grade::Output)),
                 (Ty::unit(), value, (Grade::Output, Grade::Value)),
             ] {
                 let producer = producer_mismatch(expected, actual, grades);
-                for reason in JOINS_AND_ARGUMENTS {
+                for reason in joins_and_arguments() {
                     let wanted =
                         unrun(&producer, &reason).or_else(|| grade_hint(&producer, Some(&reason)));
                     assert!(wanted.is_some());
@@ -2502,12 +2937,12 @@ mod tests {
             ),
         ] {
             for (expected, actual) in [(&left, &right), (&right, &left)] {
-                let wanted = guidance(&mismatch(expected, actual), Some(&Reason::Argument));
+                let wanted = guidance(&mismatch(expected, actual), Some(&argument()));
                 assert!(wanted.as_deref().is_some_and(|h| h.contains(fragment)));
                 for grade in [Grade::Value, Grade::Var(crate::ty::GradeVar(0))] {
                     let producer =
                         producer_mismatch(expected.clone(), actual.clone(), (grade, grade));
-                    assert_eq!(guidance(&producer, Some(&Reason::Argument)), wanted);
+                    assert_eq!(guidance(&producer, Some(&argument())), wanted);
                 }
             }
         }

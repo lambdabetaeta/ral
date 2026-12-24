@@ -1,0 +1,4 @@
+# codes: T0010
+# at: 4:10
+# contains: `==` compares values of one type, but its sides are [Int] and [String]
+$[[1] == ['s']]

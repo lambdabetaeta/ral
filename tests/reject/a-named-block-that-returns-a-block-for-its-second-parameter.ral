@@ -1,0 +1,7 @@
+# codes: T0011
+# at: 7:7
+# contains: `apply` takes a block of 2 parameters for `f`, but `add` has 1 and returns a block for the second
+# contains: takes `a`, then returns a block for `b`
+let apply = { |f| f 1 2 }
+let add = { |a| return { |b| return $[$a + $b] } }
+apply $add

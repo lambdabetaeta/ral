@@ -46,6 +46,22 @@ pub fn plural<N: std::fmt::Display + PartialEq + From<u8> + Copy>(n: N, noun: &s
     }
 }
 
+/// `items` as a sentence lists them: "a, b and c".
+pub fn listed(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
+}
+
+/// The word for a place in an order that starts at 1.
+pub fn ordinal(n: usize) -> String {
+    const WORDS: [&str; 6] = ["first", "second", "third", "fourth", "fifth", "sixth"];
+    (n.checked_sub(1).and_then(|n| WORDS.get(n)))
+        .map_or_else(|| format!("{n}th"), |&word| word.into())
+}
+
 /// A duration to the nanosecond: `1.000000250 seconds`.
 pub fn precise_seconds(duration: std::time::Duration) -> String {
     format!(

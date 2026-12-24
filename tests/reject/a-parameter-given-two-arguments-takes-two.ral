@@ -1,6 +1,6 @@
 # codes: T0011
 # at: 6:30
-# contains: as in `{ |a b| f $a $b }`
+# contains: `both` takes a block of 2 parameters for `f`, but this one has 1 and returns a block for the second
 # Nothing before `f 2 3` says that `f` returns a block after the first.
 let both = { |f| f 2 3 }
 both { |x| let z = 1; return { |y| $[$x * $y] } }

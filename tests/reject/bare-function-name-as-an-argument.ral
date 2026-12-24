@@ -1,4 +1,4 @@
 # codes: T0010
 # at: 4:7
-# contains: couldn't match
+# contains: `map` takes a block for `f`, but this is text (String)
 !{map upper [hello, world]}

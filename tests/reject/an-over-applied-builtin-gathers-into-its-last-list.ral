@@ -1,3 +1,3 @@
-# codes: T0050
-# contains: write the arguments from the 2nd on as one list
+# codes: T0011
+# contains: `intercalate` takes 2 arguments, `sep` and `items`, but this call gives it 4
 intercalate ', ' a b c

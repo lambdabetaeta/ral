@@ -17,16 +17,16 @@ impl ParseError {
     /// Two labels where the failure's structure gives two; otherwise one red
     /// label on the offending token, or on the end of input.
     pub fn report(&self, src: &Source) -> Report {
-        let plain = |hint: Option<&String>| Report {
+        let plain = |text: Option<&String>, hint: Option<&String>| Report {
             code: Some("P0001"),
             message: self.message.clone(),
-            at: Some(label(self.span, "here")),
+            at: Some(label(self.span, text.map_or("here", String::as_str))),
             also: None,
             hint: hint.cloned(),
         };
         match &self.kind {
             ParseErrorKind::Lex(kind) => {
-                lex_report(src, kind, self.span).unwrap_or_else(|| plain(None))
+                lex_report(src, kind, self.span).unwrap_or_else(|| plain(None, None))
             }
             ParseErrorKind::Touching { first, second, run } => {
                 self.touching(src, *first, *second, *run)
@@ -36,7 +36,7 @@ impl ParseError {
                 head,
                 reading,
             } => self.entry_runs(src, *entry, *head, reading),
-            ParseErrorKind::Plain { hint } => plain(hint.as_ref()),
+            ParseErrorKind::Plain { label, hint } => plain(label.as_ref(), hint.as_ref()),
         }
     }
 

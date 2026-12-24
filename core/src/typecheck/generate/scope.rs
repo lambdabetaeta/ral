@@ -1,6 +1,6 @@
 //! Scope forms and options.
 
-use super::{Expected, Generator, Owed, written};
+use super::{Demand, Expected, Generator, Owed, written};
 use crate::ir::{Comp, CompKind, Fields, FieldsNode, Prim, Val, is_synthetic};
 use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::Pattern;
@@ -96,7 +96,7 @@ impl Generator {
                         .1
                 }
                 CompKind::Seq { first, rest } => {
-                    this.seq(first, |this| ((), this.file_options(rest, table)))
+                    this.seq(first, rest, |this| ((), this.file_options(rest, table)))
                         .1
                 }
                 CompKind::Return(value @ (Val::Record(_) | Val::Unit)) => {
@@ -107,7 +107,7 @@ impl Generator {
                     this.with_span(tail.span, |this| {
                         this.diagnose_unwritten(table, unwritten(tail));
                     });
-                    this.statement(comp).1.item
+                    this.statement(comp, &Reason::DiscardedValueShape).1.item
                 }
             };
             Spanned::with_span(comp.span, item)
@@ -368,14 +368,11 @@ impl Generator {
         let grade = self.u.fresh_grade();
         let ty = self.u.fresh_ty();
         let producer = self.u.ret(grade, ty);
-        let tail_why = match expected {
-            Some((exp, exp_why)) => {
-                self.equate_comp(exp, producer, exp_why);
-                exp_why
-            }
-            None => ready,
-        };
-        let node = self.check_arm(&body.as_ref(), params, producer, why, Some(ready), tail_why);
+        if let Some(Demand { target, why, .. }) = expected {
+            self.equate_comp(target, producer, why);
+        }
+        let demand = Demand::new(producer, expected.map_or(ready, |outer| outer.why));
+        let node = self.check_arm(&body.as_ref(), params, demand, why, Some(ready));
         (producer, (grade, ty), Spanned::with_span(body.span, node))
     }
 }

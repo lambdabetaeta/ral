@@ -1,0 +1,6 @@
+# codes: T0010
+# at: 6:7
+# contains: `total` takes [Int] for `xs`, but this is [String]
+# contains: this makes the elements of `xs` Ints
+let total = { |xs| fold { |a x| return $[$a + $x] } 0 $xs }
+total ["1", "2"]

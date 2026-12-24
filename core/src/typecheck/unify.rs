@@ -6,7 +6,9 @@
 //! path-compressing `find` (amortised O(α(n)); the non-compressing `root` is
 //! O(log n)).  Compound constructors unite before recursing (Hopcroft–Karp /
 //! Huet), so equi-recursive cycles — including differently anchored streams —
-//! terminate because each union removes a class. Binds and constructor merges
+//! terminate: a merge removes a class, and a bind a free one, to which it gives
+//! the other's description, so that each variable keeps the span that fixed it.
+//! Binds and constructor merges
 //! walk the involved structure for cycle, depth, and kind checks. Cycles must
 //! cross data (`List`, `Map`, `Record`, `Variant`); row spines stay finite.
 //! `unify_*` mutations roll back atomically on error.
@@ -110,7 +112,17 @@ enum ValDesc {
 enum CompDesc {
     Free,
     Return(GradeId, TyId),
-    Fun(TyId, CompId),
+    Fun(Param, TyId, CompId),
+}
+
+/// What an arrow's functions call its parameter, for messages alone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Param {
+    Unnamed,
+    /// By its index among the names met.
+    Named(u32),
+    /// Two functions of one type call it differently.
+    Disputed,
 }
 
 #[derive(Clone)]
@@ -146,14 +158,17 @@ impl ValDesc {
         })
     }
 
+    /// A constructor with no children.
+    const fn is_leaf(self) -> bool {
+        matches!(
+            self,
+            Self::Unit | Self::Bool | Self::Int | Self::Float | Self::String | Self::Bytes
+        )
+    }
+
     /// A free type whose kind was narrowed, which carries a witness.
     fn narrowed(&self) -> bool {
         matches!(self, Self::Free { kind } if *kind != Kind::Any)
-    }
-
-    /// A copy's witness: the original's, or the use at `at` where the kind was declared.
-    fn copied(root: &Root<Self>, at: Option<Span>) -> Option<Span> {
-        root.witness.or(at.filter(|_| root.desc.narrowed()))
     }
 }
 
@@ -162,17 +177,17 @@ impl RowDesc {
     const fn narrowed(&self) -> bool {
         matches!(self, Self::Free { deep: true })
     }
-
-    /// As [`ValDesc::copied`].
-    fn copied(root: &Root<Self>, at: Option<Span>) -> Option<Span> {
-        root.witness.or(at.filter(|_| root.desc.narrowed()))
-    }
 }
 
 impl_sort!(TyId, ValDesc, tys, Ty);
 impl_sort!(CompId, CompDesc, comps, Comp);
 impl_sort!(RowId, RowDesc, rows, Row);
 impl_sort!(GradeId, GradeDesc, grades, Grade);
+
+/// A parameter's name, if the program gives it one.
+pub(crate) fn named(param: &Name) -> Option<Name> {
+    (!is_synthetic(param) && &**param != "_").then(|| param.clone())
+}
 
 #[cfg_attr(test, derive(Clone))]
 pub(crate) struct Unifier {
@@ -181,6 +196,8 @@ pub(crate) struct Unifier {
     comps: Vec<Slot<CompId>>,
     rows: Vec<Slot<RowId>>,
     grades: Vec<Slot<GradeId>>,
+    /// The parameters' names, which `Param::Named` indexes.
+    params: Vec<Name>,
     trail: Vec<Undo>,
     tx_depth: u32,
     /// Free grades waiting on a free payload, keyed on its root: if that
@@ -218,6 +235,7 @@ impl Unifier {
             comps: Vec::new(),
             rows: Vec::new(),
             grades: Vec::new(),
+            params: Vec::new(),
             trail: Vec::new(),
             tx_depth: 0,
             grade_watchers: HashMap::new(),
@@ -319,22 +337,84 @@ impl Unifier {
     }
 
     pub(crate) fn fun(&mut self, param: TyId, body: CompId) -> CompId {
-        self.alloc(CompDesc::Fun(param, body))
+        self.alloc(CompDesc::Fun(Param::Unnamed, param, body))
     }
 
     /// The type of a function that names its parameter `name`.
     pub(crate) fn lambda(&mut self, name: &Name, param: TyId, body: CompId) -> CompId {
-        let arrow = self.fun(param, body);
-        self.name_param(
-            arrow,
-            (!is_synthetic(name) && &**name != "_").then(|| name.clone()),
-        );
-        arrow
+        let name = self.param(named(name));
+        self.alloc(CompDesc::Fun(name, param, body))
     }
 
-    /// The parameter of the arrow `comp`, as a function names it.
-    pub(crate) fn param_name(&self, comp: CompId) -> Option<&Name> {
-        self.root_slot(self.root(comp)).param.as_ref()
+    fn param(&mut self, name: Option<Name>) -> Param {
+        name.map_or(Param::Unnamed, |name| {
+            self.params.push(name);
+            Param::Named(u32::try_from(self.params.len() - 1).expect("fewer names than nodes"))
+        })
+    }
+
+    /// The parameter of the arrow `comp`, as its functions name it.
+    pub(crate) fn param_name(&self, comp: CompId) -> Option<Name> {
+        match *self.desc(comp) {
+            CompDesc::Fun(Param::Named(at), ..) => Some(self.params[at as usize].clone()),
+            _ => None,
+        }
+    }
+
+    /// The name of one arrow in place of two.
+    fn one_param(&self, a: Param, b: Param) -> Param {
+        match (a, b) {
+            (Param::Unnamed, param) | (param, Param::Unnamed) => param,
+            (Param::Named(a), Param::Named(b))
+                if self.params[a as usize] == self.params[b as usize] =>
+            {
+                Param::Named(a)
+            }
+            _ => Param::Disputed,
+        }
+    }
+
+    /// Whether `comp` is a function or returns something of a known head.
+    pub(crate) fn is_settled(&self, comp: CompId) -> bool {
+        match self.inspect_comp(comp) {
+            CompHead::Fun(..) => true,
+            CompHead::Return(_, ty) => self.inspect_ty_head(ty).is_some(),
+            CompHead::Free => false,
+        }
+    }
+
+    /// The computation of the block that `scheme` types.
+    pub(crate) fn scheme_block(&self, scheme: SchemeId) -> Option<CompId> {
+        self.inspect_thunk(scheme.0)
+    }
+
+    /// How many arrows `comp` is, and what they end at.
+    pub(crate) fn arity(&self, mut comp: CompId) -> (usize, CompId) {
+        let mut arrows = 0;
+        while let CompHead::Fun(_, rest) = self.inspect_comp(comp) {
+            (comp, arrows) = (rest, arrows + 1);
+        }
+        (arrows, comp)
+    }
+
+    /// `comp`'s parameters, each with its name, and what its arrows end at.
+    pub(crate) fn spine(&self, mut comp: CompId) -> (Vec<(Option<Name>, TyId)>, CompId) {
+        let mut params = Vec::new();
+        while let CompHead::Fun(param, rest) = self.inspect_comp(comp) {
+            params.push((self.param_name(comp), param));
+            comp = rest;
+        }
+        (params, comp)
+    }
+
+    /// What made `ty` what it is.
+    pub(crate) fn witness(&self, ty: TyId) -> Option<Span> {
+        self.root_slot(self.root(ty)).witness
+    }
+
+    /// Whether `a` and `b` are one class.
+    pub(crate) fn same_ty(&self, a: TyId, b: TyId) -> bool {
+        self.root(a) == self.root(b)
     }
 
     pub(crate) fn arrows(
@@ -389,7 +469,7 @@ impl Unifier {
 
     pub(crate) fn inspect_comp(&self, id: CompId) -> CompHead {
         match *self.desc(id) {
-            CompDesc::Fun(param, body) => CompHead::Fun(param, body),
+            CompDesc::Fun(_, param, body) => CompHead::Fun(param, body),
             CompDesc::Return(grade, ty) => CompHead::Return(self.inspect_grade(grade), ty),
             CompDesc::Free => CompHead::Free,
         }
@@ -435,8 +515,9 @@ impl Unifier {
         })
     }
 
-    fn committed_span(&self, root: CompId) -> Option<Span> {
-        match self.root_slot(root).desc {
+    /// What committed `comp` to returning a value.
+    pub(crate) fn committed_span(&self, comp: CompId) -> Option<Span> {
+        match *self.desc(comp) {
             CompDesc::Return(g, _) if self.inspect_grade(g) == GradeHead::Value => {
                 self.root_slot(self.root(g)).witness
             }
@@ -582,7 +663,7 @@ impl Unifier {
             },
             AnyId::Comp(c) => match self.root_slot(c).desc {
                 CompDesc::Return(g, a) => [Some(g.into()), Some(a.into())],
-                CompDesc::Fun(a, b) => [Some(a.into()), Some(b.into())],
+                CompDesc::Fun(_, a, b) => [Some(a.into()), Some(b.into())],
                 CompDesc::Free => [None, None],
             },
             AnyId::Row(row) => match &self.root_slot(row).desc {
@@ -739,21 +820,19 @@ impl Unifier {
     /// Whether `scheme` is `∀α. A… → F α` with no `α` among the `A…`: by
     /// parametricity such a computation never returns.
     pub(crate) fn never_returns(&self, scheme: SchemeId) -> bool {
-        let Some(mut comp) = self.inspect_thunk(scheme.0) else {
+        let Some(body) = self.scheme_block(scheme) else {
             return false;
         };
-        let mut params: Vec<AnyId> = Vec::new();
-        while let CompHead::Fun(param, next) = self.inspect_comp(comp) {
-            params.push(param.into());
-            comp = next;
-        }
+        let (params, comp) = self.spine(body);
         let CompHead::Return(_, result) = self.inspect_comp(comp) else {
             return false;
         };
         let result = self.root(result);
         self.inspect_ty_head(result).is_none()
             && self.root_slot(result).rank == Rank::Generic
-            && !self.reach(params, |_| true).contains(&result.into())
+            && !self
+                .reach(params.into_iter().map(|(_, param)| param.into()), |_| true)
+                .contains(&result.into())
     }
 
     pub(crate) fn instantiate(&mut self, scheme: SchemeId) -> TyId {
@@ -772,7 +851,7 @@ impl Unifier {
         &mut self,
         id: I,
         copies: &mut HashMap<I, I>,
-        witness: fn(&Root<I::Desc>, Option<Span>) -> Option<Span>,
+        narrowed: fn(&I::Desc) -> bool,
     ) -> ControlFlow<I, (I, I::Desc)> {
         let r = self.find(id);
         if let Some(&copy) = copies.get(&r) {
@@ -783,20 +862,16 @@ impl Unifier {
             return ControlFlow::Break(r);
         }
         let desc = root.desc.clone();
-        let root = Root {
-            rank: Rank::Region(self.rank),
-            witness: witness(root, self.at),
-            param: root.param.clone(),
-            desc: desc.clone(),
-        };
-        let copy = self.alloc_root(root);
+        // A declared kind is witnessed by the use.
+        let witness = root.witness.or_else(|| self.at.filter(|_| narrowed(&desc)));
+        let copy = self.alloc_raw(Rank::Region(self.rank), witness, desc.clone());
         copies.insert(r, copy);
         ControlFlow::Continue((copy, desc))
     }
 
     fn inst_ty(&mut self, id: TyId, copies: &mut Copies) -> TyId {
         on_graph_stack(|| {
-            let (copy, desc) = match self.copy(id, &mut copies.tys, ValDesc::copied) {
+            let (copy, desc) = match self.copy(id, &mut copies.tys, ValDesc::narrowed) {
                 ControlFlow::Break(done) => return done,
                 ControlFlow::Continue(fresh) => fresh,
             };
@@ -829,8 +904,14 @@ impl Unifier {
         payload: TyId,
         copies: &mut Copies,
     ) -> (GradeId, TyId) {
-        let grade = match self.copy(grade, &mut copies.grades, |_, _| None) {
-            ControlFlow::Break(grade) | ControlFlow::Continue((grade, _)) => grade,
+        let g = self.find(grade);
+        let grade = match self.root_slot(g) {
+            // Without the witness, for what committed it committed it alone.
+            root if root.rank == Rank::Generic => {
+                let desc = root.desc;
+                *copies.grades.entry(g).or_insert_with(|| self.alloc(desc))
+            }
+            _ => g,
         };
         let payload = self.inst_ty(payload, copies);
         copies.producers.push((grade, payload));
@@ -843,7 +924,7 @@ impl Unifier {
         let mut arrows = Vec::new();
         let mut at = id;
         let end = loop {
-            let (copy, desc) = match self.copy(at, &mut copies.comps, |root, _| root.witness) {
+            let (copy, desc) = match self.copy(at, &mut copies.comps, |_| false) {
                 ControlFlow::Break(done) => break done,
                 ControlFlow::Continue(fresh) => fresh,
             };
@@ -854,17 +935,20 @@ impl Unifier {
                     self.fill(copy, CompDesc::Return(g, a));
                     break copy;
                 }
-                CompDesc::Fun(domain, rest) => {
-                    arrows.push((copy, self.inst_ty(domain, copies)));
+                CompDesc::Fun(param, domain, rest) => {
+                    arrows.push((copy, param, self.inst_ty(domain, copies)));
                     at = rest;
                 }
             }
         };
-        let head = arrows.first().map_or(end, |&(copy, _)| copy);
-        arrows.into_iter().rev().fold(end, |rest, (copy, domain)| {
-            self.fill(copy, CompDesc::Fun(domain, rest));
-            copy
-        });
+        let head = arrows.first().map_or(end, |&(copy, ..)| copy);
+        arrows
+            .into_iter()
+            .rev()
+            .fold(end, |rest, (copy, param, domain)| {
+                self.fill(copy, CompDesc::Fun(param, domain, rest));
+                copy
+            });
         head
     }
 
@@ -874,7 +958,7 @@ impl Unifier {
         let mut links = Vec::new();
         let mut at = id;
         let end = loop {
-            let (copy, desc) = match self.copy(at, &mut copies.rows, RowDesc::copied) {
+            let (copy, desc) = match self.copy(at, &mut copies.rows, RowDesc::narrowed) {
                 ControlFlow::Break(done) => break done,
                 ControlFlow::Continue(fresh) => fresh,
             };
@@ -927,7 +1011,6 @@ impl Unifier {
                 let merged = Root {
                     rank: sa.rank.meet(&sb.rank),
                     witness,
-                    param: None,
                     desc: ValDesc::Free { kind },
                 };
                 let root = self.union(rb, ra, merged);
@@ -942,15 +1025,19 @@ impl Unifier {
             }
             (ValDesc::Free { .. }, _) => self.bind_ty(ra, rb, depth),
             (_, ValDesc::Free { .. }) => self.bind_ty(rb, ra, depth),
+            (desc_a, desc_b) if desc_a.is_leaf() && desc_a.head() == desc_b.head() => {
+                // Two classes still, each with what fixed it, but one rank.
+                let rank = self.root_slot(ra).rank.meet(&self.root_slot(rb).rank);
+                for r in [ra, rb] {
+                    if self.root_slot(r).rank.needs_lower(&rank) {
+                        self.set_rank(r.into(), rank.clone());
+                    }
+                }
+                Ok(())
+            }
             (desc_a, desc_b) => {
                 let depth = deeper(depth)?;
                 match (desc_a, desc_b) {
-                    (ValDesc::Unit, ValDesc::Unit)
-                    | (ValDesc::Bool, ValDesc::Bool)
-                    | (ValDesc::Int, ValDesc::Int)
-                    | (ValDesc::Float, ValDesc::Float)
-                    | (ValDesc::String, ValDesc::String)
-                    | (ValDesc::Bytes, ValDesc::Bytes) => Ok(()),
                     (ValDesc::List(a1), ValDesc::List(b1))
                     | (ValDesc::Map(a1), ValDesc::Map(b1)) => {
                         self.merge_roots(rb, ra);
@@ -1024,10 +1111,15 @@ impl Unifier {
                     )
                 })
             }
-            (CompDesc::Fun(a1, b1), CompDesc::Fun(a2, b2)) => {
+            (CompDesc::Fun(p, a1, b1), CompDesc::Fun(q, a2, b2)) => {
                 let param_depth = deeper(depth)?;
                 self.refuse_data_free_merge(ra.into(), rb.into())?;
                 self.merge_roots(rb, ra);
+                let param = self.one_param(p, q);
+                if param != p {
+                    let root = self.root(ra);
+                    self.update(root, |root| root.desc = CompDesc::Fun(param, a1, b1));
+                }
                 self.unify_ty_inner(a1, a2, param_depth)?;
                 // Curried arrow tails are width, matching `dag_height`.
                 self.unify_comp_inner(b1, b2, depth)
@@ -1171,7 +1263,7 @@ impl Unifier {
                 },
                 AnyId::Comp(c) => match self.root_slot(c).desc {
                     CompDesc::Return(_, a) => pending.push((a.into(), crossed_arg, true)),
-                    CompDesc::Fun(arg, res) => {
+                    CompDesc::Fun(_, arg, res) => {
                         pending.push((res.into(), crossed_arg, true));
                         pending.push((arg.into(), true, crossed_wrapper || crossed_arg));
                     }
@@ -1308,7 +1400,7 @@ impl Unifier {
             spine.push(cur);
             let desc = self.root_slot(cur).desc;
             let payload = match desc {
-                CompDesc::Fun(arg, _) | CompDesc::Return(_, arg) => arg,
+                CompDesc::Fun(_, arg, _) | CompDesc::Return(_, arg) => arg,
                 CompDesc::Free => break,
             };
             if cur_depth >= limit {
@@ -1317,7 +1409,7 @@ impl Unifier {
             let sub = self.dag_height(payload.into(), cur_depth + 1, limit)?;
             max_h = max_h.max(1_u32.saturating_add(sub));
             match desc {
-                CompDesc::Fun(_, res) => cur = self.root(res),
+                CompDesc::Fun(_, _, res) => cur = self.root(res),
                 CompDesc::Return(..) | CompDesc::Free => break,
             }
         }
@@ -1634,7 +1726,6 @@ impl Unifier {
             let merged = Root {
                 rank: sa.rank.meet(&sb.rank),
                 witness,
-                param: None,
                 desc: RowDesc::Free {
                     deep: deep_a || deep_b,
                 },
@@ -2254,6 +2345,43 @@ mod tests {
         let v = u.fresh_ty();
         u.unify_ty(v, dag).unwrap();
         assert_eq!(u.inspect_ty_head(v), Some(Head::Record));
+    }
+
+    /// Two variables fixed alike keep each its own span, and so do their copies;
+    /// an arrow keeps its parameter's name from scheme to scheme.
+    #[test]
+    fn a_variables_witness_and_a_parameters_name_survive_generalisation() {
+        let mut u = Unifier::new();
+        let at = |start| Some(Span::new(FileId::DUMMY, start, start + 1));
+        let scheme = u.in_region(|u| {
+            let (first, second) = (u.fresh_ty(), u.fresh_ty());
+            let int = u.int();
+            for (var, start) in [(first, 1), (second, 2)] {
+                u.at = at(start);
+                u.unify_ty(var, int).unwrap();
+            }
+            let ret = u.pure(second);
+            let named = u.lambda(&"n".into(), first, ret);
+            u.thunk(named)
+        });
+        let scheme = u.generalize(scheme);
+        u.at = at(9);
+        let copy = u.instantiate(scheme);
+        let stored = u.snapshot_scheme(scheme);
+        let stored = u.import_scheme(&stored);
+        let stored = u.instantiate(stored);
+        for (ty, witnesses) in [(copy, [at(1), at(2)]), (stored, [None, None])] {
+            let block = u.inspect_thunk(ty).unwrap();
+            let (params, end) = u.spine(block);
+            let CompHead::Return(_, result) = u.inspect_comp(end) else {
+                panic!("a producer")
+            };
+            let [(Some(name), param)] = &params[..] else {
+                panic!("one named parameter: {params:?}")
+            };
+            assert_eq!(&**name, "n");
+            assert_eq!([*param, result].map(|ty| u.witness(ty)), witnesses);
+        }
     }
 
     #[test]

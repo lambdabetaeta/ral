@@ -1,0 +1,7 @@
+# codes: T0010
+# at: 7:8
+# contains: `99999999999999999999` is too large for an Int, which runs from -9223372036854775808 to 9223372036854775807
+# contains: so it is passed as text (String)
+# contains: this makes `n` an Int
+let double = { |n| return $[$n * 2] }
+double 99999999999999999999

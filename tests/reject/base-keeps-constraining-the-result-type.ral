@@ -1,5 +1,5 @@
-# codes: T0010
-# at: 5:8
-# contains: couldn't match
+# codes: T0074
+# at: 5:21
+# contains: this is a Bool, but `+` adds numbers
 let r = [...[dummy: 0, flag: 1], dummy: 0]
 return $[$r[flag] + true]

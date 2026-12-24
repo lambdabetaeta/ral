@@ -1,4 +1,4 @@
-# codes: T0011 T0074
-# at: 4:28
-# contains: couldn't match
+# codes: T0074
+# at: 4:43
+# contains: this is text (String), but `+` adds numbers
 within [handlers: [:, inc: { |a| return $[$a[0] + 1] }]] { inc 5 }

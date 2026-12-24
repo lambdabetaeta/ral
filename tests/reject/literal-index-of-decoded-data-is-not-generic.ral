@@ -1,6 +1,6 @@
 # codes: T0010
 # at: 8:14
-# contains: couldn't match type String with type Int
+# contains: `upper` takes text (String) for `s`, but this is an Int
 let d = from-json < data.json
 let n = length $d
 let first = $d[0]

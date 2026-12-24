@@ -1,6 +1,5 @@
-# codes: T0050
-# at: 6:1
-# contains: `cd` expected 1 argument
-# contains: usage: `cd <path>`
-# contains: explain cd
+# codes: T0011
+# at: 5:1
+# contains: `cd` takes 1 argument, `path`, but this call gives it none
+# contains: short of an argument, a call runs nothing: it is a function of the rest, and a statement must run
 cd

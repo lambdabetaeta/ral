@@ -1,7 +1,7 @@
 # codes: T0011
 # at: 7:19
-# contains: one takes an argument, the other is ready to run
-# contains: remove this argument, or give the function a parameter for it
+# contains: `die` takes 1 argument, `message`, but this call gives it 2
+# contains: an argument left over goes to the block a function returns, and `die` never returns
 # `die` returns at every type, a block's too, but never does: the path would be lost.
 let die = { |message| warn $message; exit 1 }
 die 'cannot open' 'notes.txt'

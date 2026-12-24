@@ -1,0 +1,6 @@
+# codes: T0010
+# at: 6:5
+# contains: `f` takes text (String) for `acc`, but this is an Int
+# contains: this makes `acc` text (String)
+let f = { |n acc| if $[$n == 0] { return $acc } else { f $[$n - 1] "x" } }
+f 3 0

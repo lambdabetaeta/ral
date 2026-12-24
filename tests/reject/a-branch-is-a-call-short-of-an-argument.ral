@@ -1,0 +1,7 @@
+# codes: T0011
+# at: 6:30
+# contains: `add` takes 2 arguments, `a` and `b`, but this call gives it 1
+# contains: the other branch returns an Int
+let add = { |a b| return $[$a + $b] }
+let f = { |n| if $[$n > 0] { add $n } else { return 0 } }
+f 1

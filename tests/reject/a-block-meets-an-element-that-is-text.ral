@@ -1,0 +1,5 @@
+# codes: T0074
+# at: 5:20
+# contains: `n` is text (String), but `+` adds numbers
+# contains: this makes `n` text (String)
+map { |n| return $[$n + 1] } ["a", "b"]

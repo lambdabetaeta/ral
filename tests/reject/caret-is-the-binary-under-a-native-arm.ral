@@ -1,4 +1,4 @@
 # codes: T0074
-# at: 4:89
-# contains: but a number (Int or Float) is needed
+# at: 4:91
+# contains: `r` is text (String), but `+` adds numbers
 within [handlers: [:, length: { |xs| echo mocked }]] { let r = !{^length hello}; return $[$r + 0] }

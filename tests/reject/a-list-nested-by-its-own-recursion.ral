@@ -1,0 +1,6 @@
+# codes: T0074
+# at: 5:111
+# contains: `x` is a list, but `+` adds numbers
+# contains: this makes `x` a list
+let sum = { |xs| if !{is-empty $xs} { return 0 } else { let [x, ...rest] = $xs; let r = sum [$rest]; return $[$x + $r] } }
+sum [1, 2]

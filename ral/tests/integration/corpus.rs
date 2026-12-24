@@ -19,7 +19,7 @@
 //! line must have a space before its first colon.
 //!
 //! ```text
-//! # codes: T0050 T0020      reject: exact ordered diagnostic codes
+//! # codes: T0011 T0020      reject: exact ordered diagnostic codes
 //! # at: 2:5                 reject: LINE:COL of the first diagnostic, header included
 //! # status: 1               run: exact exit status (default 0)
 //! # contains: <fragment>    must appear in the report (reject) or stderr (run); repeatable

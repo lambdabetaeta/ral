@@ -1192,7 +1192,7 @@ to-json $record | jq '.name' | from-line
 
 Stages may be builtins, programs or ral code. An encoder takes its value as an ordinary argument, so the pipeline begins with bytes, and a decoder ends it.
 
-Every stage but the last must be a command or otherwise return `()`, since it feeds the next by writing; so a decoder, which returns a value and writes nothing, can only be last. Each stage must also be ready to run: a stage still waiting for an argument is a type error that says what it needs, for a builtin with its usage (T0050). A redirect or a `|` needs a computation to act on, so one standing on a value is refused (§17.4).
+Every stage but the last must be a command or otherwise return `()`, since it feeds the next by writing; so a decoder, which returns a value and writes nothing, can only be last. Each stage must also be ready to run: a stage still waiting for an argument is a type error that says what it needs, for a builtin with its usage (T0011). A redirect or a `|` needs a computation to act on, so one standing on a value is refused (§17.4).
 
 ```ral
 echo !{length $xs} | cat      # runs: the count is written, then piped
@@ -3581,7 +3581,7 @@ A source-aware diagnostic has a stable code, the source name with the range unde
 
 Parsing stops at its first error. Elaboration reports every error of a source at once, in source order, before any type is checked, and so does type checking after it. Positions are given in characters. Where a range cannot be placed in the file it came from, ral prints the code, message and help without a caret. A type error is reported before any of the program runs; a runtime failure keeps the innermost source position it has while it unwinds, and code from another file is diagnosed against that file.
 
-A type error is placed as near its cause as the source allows. In a table or list written out, as the options of `grant` are, it stands at the entry that is wrong. A clash between a function of two parameters and one that returns a block shows how to wrap the one as the other (§5.2), and an error on a name that was bound to a call returning `()` says so.
+A type error is placed as near its cause as the source allows. In a table or list written out, as the options of `grant` are, it stands at the entry that is wrong. A refused argument is told by the name of its parameter, with the place that made the parameter's type what it is. An error on a name that was bound to a call returning `()` says so. What a refused definition binds may have any type, so one mistake is not reported again at each use.
 
 ```text
 $ cat d.ral

@@ -1,5 +1,5 @@
 # codes: T0011
 # at: 5:14
-# contains: couldn't match type Returns Bool with type Command
+# contains: `filter` takes, for `keep`, a block that returns a Bool, but this one is a command
 # contains: `passes { … }`
 filter { |f| grep -q x $f } [a, b]

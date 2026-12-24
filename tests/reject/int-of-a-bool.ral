@@ -1,4 +1,4 @@
 # codes: T0074
 # at: 4:12
-# contains: this is a Bool, but a number or text is needed
+# contains: `int` takes a number or text for `val`, but this is a Bool
 echo !{int true}

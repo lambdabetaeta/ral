@@ -1,4 +1,4 @@
 # codes: T0011
 # at: 4:11
-# contains: apply it to its argument
+# contains: a pipeline stage must run, but this block takes 1 parameter, `x`
 echo hi | !{ |x| echo $x }

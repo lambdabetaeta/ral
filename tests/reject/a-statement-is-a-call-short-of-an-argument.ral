@@ -1,0 +1,8 @@
+# codes: T0011
+# at: 7:1
+# contains: `greet` takes 2 arguments, `greeting` and `name`, but this call gives it 1
+# contains: `name` is missing
+# contains: and a statement must run
+let greet = { |greeting name| echo "$greeting, $name" }
+greet "hello"
+echo done

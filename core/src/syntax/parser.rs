@@ -23,7 +23,7 @@ use crate::syntax::{
     ArithOp, BinaryOp, CONTROL_OPERATORS, FieldPattern, Pattern, Redirect, Redirects, StdinSource,
     WriteMode,
 };
-use crate::text::plural;
+use crate::text::{code, listed, plural};
 use std::{borrow::Cow, fmt, mem::discriminant};
 
 // ── Parse Error ──────────────────────────────────────────────────────────
@@ -45,6 +45,7 @@ pub struct ParseError {
 pub(crate) enum ParseErrorKind {
     /// One label on the offending token, and the repair where one is known.
     Plain {
+        label: Option<String>,
         hint: Option<String>,
     },
     Lex(LexErrorKind),
@@ -95,21 +96,29 @@ impl ParseError {
         Self {
             message: message.into(),
             span,
-            kind: ParseErrorKind::Plain { hint: None },
+            kind: ParseErrorKind::Plain {
+                label: None,
+                hint: None,
+            },
             incomplete: false,
         }
     }
 
     /// The repair a plain error's help line offers: what to write instead,
     /// shown as code wherever it can be.
-    pub(crate) fn with_hint(self, hint: impl Into<String>) -> Self {
-        debug_assert!(matches!(self.kind, ParseErrorKind::Plain { hint: None }));
-        Self {
-            kind: ParseErrorKind::Plain {
-                hint: Some(hint.into()),
-            },
-            ..self
+    pub(crate) fn with_hint(mut self, text: impl Into<String>) -> Self {
+        if let ParseErrorKind::Plain { hint, .. } = &mut self.kind {
+            *hint = Some(text.into());
         }
+        self
+    }
+
+    /// What a plain error says beside the underline.
+    pub(crate) fn with_label(mut self, text: impl Into<String>) -> Self {
+        if let ParseErrorKind::Plain { label, .. } = &mut self.kind {
+            *label = Some(text.into());
+        }
+        self
     }
 
     /// The REPL reads another line instead of reporting it.
@@ -1014,29 +1023,56 @@ impl<'s, 't> Parser<'s, 't> {
     /// Literal arms require exactly one parameter and use arm-specific
     /// arity diagnostics.
     fn parse_case_arm_lambda(&mut self, tag: Option<&str>) -> Result<Ast<'s>, ParseError> {
+        let takes = tag.map_or_else(
+            || "the `_:` arm takes 1 parameter, the whole variant, but this one has".to_owned(),
+            |tag| {
+                format!("a `case` arm takes 1 parameter, the tag's payload, but the `{tag} arm has")
+            },
+        );
+        let open = self.span();
         self.advance(); // consume `{`
         if self.peek() != &Token::Pipe {
-            return Err(self.error(match tag {
-                Some(label) => format!(
-                    "the `{label} arm must bind its payload: write {{ |p| … }}, \
-                     or {{ |_| … }} where the tag carries nothing."
+            let (label, hint) = match tag {
+                Some(_) => (
+                    "nothing binds the payload",
+                    "a tag that carries nothing passes `()`: ignore it with `{ |_| … }`",
                 ),
-                None => "the `_:` arm must bind the variant it receives: write { |other| … }, \
-                         or { |_| … } to ignore it"
-                    .into(),
-            }));
+                None => ("nothing binds the variant", "ignore it with `{ |_| … }`"),
+            };
+            return Err(ParseError::new(Some(open), format!("{takes} none"))
+                .with_hint(hint)
+                .with_label(label));
         }
         self.advance(); // consume the opening `|`
         let (param_span, param) = self.parse_binder()?;
-        if self.peek() != &Token::Pipe {
-            return Err(self.error(match tag {
-                Some(label) => format!(
-                    "a `case` arm binds exactly one payload, so the `{label} arm takes one \
-                     parameter: destructure it in place if it carries several fields, \
-                     as in {{ |[head: h, tail: t]| … }}."
+        let mut extra = Vec::new();
+        while self.peek() != &Token::Pipe {
+            extra.push(self.parse_binder()?);
+        }
+        if let (Some((first, _)), Some((last, _))) = (extra.first(), extra.last()) {
+            let names: Option<Vec<_>> = (extra.iter())
+                .map(|(_, param)| match param {
+                    Pattern::Name(name) => Some(code(name)),
+                    _ => None,
+                })
+                .collect();
+            let which = names.map_or_else(
+                || match extra.len() {
+                    1 => "this parameter".into(),
+                    _ => "these parameters".into(),
+                },
+                |names| listed(&names),
+            );
+            let message = format!("{takes} {}", extra.len() + 1);
+            let error = ParseError::new(Some(first.join(*last)), message)
+                .with_label(format!("nothing is passed for {which}"));
+            return Err(match tag {
+                Some(_) => error.with_hint(
+                    "destructure a payload of several fields in that one parameter, as in \
+                     `{ |[a: x, b: y]| … }`",
                 ),
-                None => "the `_:` arm takes one parameter, the variant itself".into(),
-            }));
+                None => error,
+            });
         }
         self.advance(); // consume the closing `|`
         let body = self.parse_program()?;

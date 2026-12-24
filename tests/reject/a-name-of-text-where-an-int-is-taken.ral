@@ -1,0 +1,7 @@
+# codes: T0010
+# at: 7:8
+# contains: `double` takes an Int for `n`, but this is text (String)
+# contains: `int` reads an Int from text
+let double = { |n| return $[$n * 2] }
+let s = "three"
+double $s

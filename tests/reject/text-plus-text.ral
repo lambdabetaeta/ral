@@ -1,5 +1,5 @@
 # codes: T0074
-# at: 5:14
-# contains: this is text (String), but a number (Int or Float) is needed
+# at: 5:16
+# contains: this is text (String), but `+` adds numbers
 # contains: to join text, interpolate
 let joined = $["a" + "b"]

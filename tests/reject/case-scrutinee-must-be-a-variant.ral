@@ -1,5 +1,5 @@
 # codes: T0011
 # at: 5:14
-# contains: couldn't match
+# contains: `bad` takes, for `x`, a block that returns a tagged value, but this one returns an Int
 let bad = { |x| case !$x [`ok: { |v| return $v }] }
 bad { return 1 }

@@ -1,6 +1,6 @@
 # codes: T0011
 # at: 6:14
-# contains: one takes an argument, the other is ready to run
-# contains: write both the same way, or wrap the one that returns a block
+# contains: `fold` takes a block of 2 parameters for `f`, but this one has 1 and returns a block for the second
+# contains: a block's type counts its own parameters, not those of the block it returns
 # `fold` hands its step two arguments; this one takes one and returns a block.
 fold { |acc| { |x| $[$acc + $x] } } 0 [1, 2]

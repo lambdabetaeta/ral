@@ -8,14 +8,15 @@ mod scope;
 use super::builtins::{Decl, Manifest};
 use super::env::TyEnv;
 use super::error::{
-    ArityClash, Clash, Commitment, Reason, TypeError, TypeErrorKind, UnitCall, Unwritten,
+    Beside, Callee, Clash, Commitment, Reason, TypeError, TypeErrorKind, UnitCall, Unwritten,
 };
 use super::table::{self, Table};
-use super::unify::{CompHead, CompId, GradeHead, GradeId, RowId, SchemeId, TOP, TyId, Unifier};
+use super::unify::{CompHead, CompId, GradeHead, RowId, SchemeId, TOP, TyId, Unifier};
 use super::{SessionSchemes, Unit};
 use crate::ir::{
     CommandName, CommandWord, Comp, CompKind, DefineSchemes, Exec, Fields, FieldsNode, GroupNode,
-    Phrase, Prim, Toplevel, Val, ValListElem, argv_arity, is_synthetic, public_exports, synthetic,
+    Phrase, Prim, Toplevel, Val, ValListElem, argv_positional, is_synthetic, public_exports,
+    synthetic,
 };
 use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::{Name, Pattern, Redirects};
@@ -30,8 +31,33 @@ pub(super) type LiveSchemes = DefineSchemes<SchemeId>;
 /// A recursive group checked once: its pinned source, member schemes, and checked node.
 type RecGroup = (Arc<GroupNode>, Box<[SchemeId]>, Arc<GroupNode>);
 
-/// `None` synthesises; `Some((expected, why))` checks, refusing a mismatch under `why`.
-pub(super) type Expected<'r> = Option<(CompId, &'r Reason)>;
+/// The type a computation is checked against.
+#[derive(Clone, Copy)]
+pub(super) struct Demand<'r> {
+    pub(super) target: CompId,
+    /// What a mismatch is refused under.
+    pub(super) why: &'r Reason,
+    /// The last part of a join that met `target`.
+    pub(super) by: Option<JoinPart<'r>>,
+}
+
+/// A part of a join: its computation, and whether that is a function of a
+/// tag's payload.
+#[derive(Clone, Copy)]
+pub(super) struct JoinPart<'r>(pub(super) &'r Comp, pub(super) bool);
+
+impl<'r> Demand<'r> {
+    pub(super) const fn new(target: CompId, why: &'r Reason) -> Self {
+        Self {
+            target,
+            why,
+            by: None,
+        }
+    }
+}
+
+/// `None` synthesises, and `Some` checks.
+pub(super) type Expected<'r> = Option<Demand<'r>>;
 
 /// An equation a key owes: at a span, `declared` against `found`, a clash
 /// worded by the reason.
@@ -251,13 +277,18 @@ impl Generator {
     }
 
     /// `f` in a fresh region, with the types it names generalised once the
-    /// region closes.
+    /// region closes. Of a region with an error they are any type, so that no
+    /// use of them is refused for what the error left behind.
     pub(super) fn generalizing<T>(
         &mut self,
         f: impl FnOnce(&mut Self) -> (T, Vec<TyId>),
     ) -> (T, Vec<SchemeId>) {
+        let errors = self.errors.len();
         self.u.enter();
-        let (result, tys) = f(self);
+        let (result, mut tys) = f(self);
+        if self.errors.len() > errors {
+            tys.fill_with(|| self.u.fresh_ty());
+        }
         self.u.exit();
         let schemes = tys.into_iter().map(|ty| self.u.generalize(ty)).collect();
         (result, schemes)
@@ -336,31 +367,36 @@ impl Generator {
     }
 
     fn held(&mut self, outcome: Result<(), Clash>) -> bool {
-        let Err(clash) = outcome else {
-            return true;
-        };
+        (outcome.map_err(|clash| self.refuse(clash, None, None))).is_ok()
+    }
+
+    /// Reports `clash`, met within `whole`, whose other side is written at `other`.
+    pub(super) fn refuse(
+        &mut self,
+        clash: Clash,
+        whole: Option<TypeErrorKind>,
+        other: Option<Span>,
+    ) {
         let (err, why) = *clash;
-        let committed = err
-            .committed_at
-            .filter(|_| err.kind.is_shape_clash())
-            .and_then(|at| {
-                self.commitments.get(&at).map(|head| Commitment {
-                    at,
-                    head: head.clone(),
-                })
-            });
+        let committed = (err.committed_at.filter(|_| err.kind.is_shape_clash()))
+            .and_then(|at| self.commitment(at));
         let kind = err.kind.reported(&why, err.weak.as_ref());
         // `ReadAsUnit` tells of the read itself.
         let weak = (err.weak).filter(|_| !matches!(kind, TypeErrorKind::ReadAsUnit { .. }));
         self.raise(TypeError {
-            pos: self.u.at,
-            kind,
             reason: Some(why),
             weak,
-            unit: None,
             committed,
+            other,
+            whole,
+            ..TypeError::at(self.u.at, kind)
         });
-        false
+    }
+
+    /// The binding at `at` that decided a computation returns a value.
+    pub(super) fn commitment(&self, at: Span) -> Option<Commitment> {
+        let head = self.commitments.get(&at)?.clone();
+        Some(Commitment { at, head })
     }
 
     pub(super) fn gate(&mut self, ty: TyId, boundary: ArgvBoundary) {
@@ -372,17 +408,10 @@ impl Generator {
     }
 
     pub(super) fn diagnose(&mut self, kind: TypeErrorKind) {
-        self.raise(TypeError {
-            pos: self.u.at,
-            kind,
-            reason: None,
-            weak: None,
-            unit: None,
-            committed: None,
-        });
+        self.raise(TypeError::at(self.u.at, kind));
     }
 
-    fn raise(&mut self, error: TypeError) {
+    pub(super) fn raise(&mut self, error: TypeError) {
         if self.said.insert((error.pos, error.message())) {
             self.errors.push(error);
         }
@@ -483,16 +512,16 @@ impl Generator {
     }
 
     pub(super) fn check(&mut self, comp: &Comp, expected: CompId, why: &Reason) -> Comp {
-        self.comp_in(comp, Some((expected, why))).1
+        self.comp_in(comp, Some(Demand::new(expected, why))).1
     }
 
     /// Tail positions inherit `expected`, so each arm of a join sees what its
     /// context and the earlier arms decided; elsewhere the synthesised type
     /// meets `expected` at `comp`. Checking yields `expected` itself.
-    fn comp_in(&mut self, comp: &Comp, expected: Expected<'_>) -> (CompId, Comp) {
+    pub(super) fn comp_in(&mut self, comp: &Comp, expected: Expected<'_>) -> (CompId, Comp) {
         self.with_span(comp.span, |this| {
             let (cty, item) = match &comp.item {
-                CompKind::Lam { param, body } => this.lam_in(param, body, expected),
+                CompKind::Lam { param, body } => this.lam_in(comp, param, body, expected),
                 CompKind::Bind {
                     comp: rhs,
                     pattern,
@@ -502,7 +531,7 @@ impl Generator {
                     this.bind(pattern, rhs, |this| this.comp_in(rest, expected))
                 }
                 CompKind::Seq { first, rest } => {
-                    this.seq(first, |this| this.comp_in(rest, expected))
+                    this.seq(first, rest, |this| this.comp_in(rest, expected))
                 }
                 CompKind::If { cond, then, else_ } => this.if_(cond, then, else_, expected),
                 CompKind::Case {
@@ -526,7 +555,11 @@ impl Generator {
                 // Checking per field preserves the expected record's constraints
                 // while attaching blame to each written value.
                 CompKind::Return(value @ (Val::Record(_) | Val::Unit))
-                    if let Some((cty, &Reason::Declared(table))) = expected
+                    if let Some(Demand {
+                        target: cty,
+                        why: &Reason::Declared(table),
+                        ..
+                    }) = expected
                         && let CompHead::Return(_, record) = this.u.inspect_comp(cty) =>
                 {
                     let value = this.written_options(value, table, Some(record));
@@ -541,38 +574,135 @@ impl Generator {
         })
     }
 
-    fn meet(&mut self, comp: &Comp, found: CompId, expected: Expected<'_>) -> CompId {
-        let Some((expected, why)) = expected else {
+    pub(super) fn meet(&mut self, comp: &Comp, found: CompId, expected: Expected<'_>) -> CompId {
+        let Some(demand) = expected else {
             return found;
         };
-        let outcome = table::unify_comp_as(&mut self.u, why, expected, found);
-        let outcome = outcome.map_err(|clash| {
-            let (err, why) = *clash;
-            let why = if err.kind.is_arity_clash()
-                && let Some(short) = self.short_recursion(comp, found)
-            {
-                short
-            } else {
-                self.refused_at(comp, why)
+        let Demand { target, why, .. } = demand;
+        if let Err(clash) = table::unify_comp_as(&mut self.u, why, target, found)
+            && !self.refuse_short(comp, found, demand)
+            && !self.refuse_waiting(comp, why)
+        {
+            let other = match &clash.1 {
+                Reason::Join { .. } => demand.by.and_then(|by| tail(by).0.span),
+                Reason::LetRecSelf { name } => {
+                    (self.env.member(name)).and_then(|(_, result)| self.u.witness(result?))
+                }
+                _ => None,
             };
-            Box::new((err, why))
-        });
-        self.held(outcome);
-        expected
+            let types = self.u.show_comps([target, found]);
+            self.refuse(clash, Some(TypeErrorKind::CompTyMismatch { types }), other);
+        }
+        target
     }
 
-    /// `why`, naming the builtin `comp` leaves waiting for arguments when
-    /// `why` refuses a non-producer.
-    fn refused_at(&self, comp: &Comp, why: Reason) -> Reason {
-        match why {
-            Reason::DiscardedValueShape { builtin: None } => Reason::DiscardedValueShape {
-                builtin: self.discarded_builtin_arity(comp),
-            },
-            Reason::PipelineStageShape { builtin: None } => Reason::PipelineStageShape {
-                builtin: self.discarded_builtin_arity(comp),
-            },
-            other => other,
+    /// Refuses the call that is short of arguments where `demand` wants a
+    /// producer: `comp`, or the part of the join that wants a function for it.
+    fn refuse_short(&mut self, comp: &Comp, found: CompId, demand: Demand<'_>) -> bool {
+        let Demand { target, why, by } = demand;
+        let waits = |cty| matches!(self.u.inspect_comp(cty), CompHead::Fun(..));
+        let here = JoinPart(comp, false);
+        let (call, waiting, other, at) = match (waits(target), waits(found), by) {
+            (false, true, _) => (here, found, target, by.and_then(|by| tail(by).0.span)),
+            (true, false, Some(call)) => (call, target, found, comp.span),
+            _ => return false,
+        };
+        let beside = match why {
+            Reason::Join { .. } => Beside::Part(self.u.show_comps([other])),
+            _ => Beside::Context,
+        };
+        let Some((kind, span)) = self.short_call(call, waiting, beside) else {
+            return false;
+        };
+        self.raise(TypeError {
+            reason: Some(why.clone()),
+            other: at,
+            ..TypeError::at(span.or(self.u.at), kind)
+        });
+        true
+    }
+
+    /// Refuses `comp`, a block written with parameters, where `why` wants
+    /// something that runs.
+    fn refuse_waiting(&mut self, comp: &Comp, why: &Reason) -> bool {
+        let block = match &comp.item {
+            CompKind::Force(Val::Thunk(block)) => block.shape(),
+            _ => comp,
+        };
+        let params = call::written_params(block);
+        let waits = why.runs().is_some() && !params.is_empty();
+        if waits {
+            self.raise(TypeError {
+                reason: Some(why.clone()),
+                ..TypeError::at(self.u.at, TypeErrorKind::BlockWaits { params })
+            });
         }
+        waits
+    }
+
+    /// The call that `part` ends in, whose type `cty` awaits arguments, as the
+    /// refusal of so few, and where it stands.
+    fn short_call(
+        &mut self,
+        part: JoinPart<'_>,
+        cty: CompId,
+        beside: Beside,
+    ) -> Option<(TypeErrorKind, Option<Span>)> {
+        let (comp, bound) = tail(part);
+        let (name, args, span) = match &comp.item {
+            CompKind::App { head, args } => {
+                let args: Vec<_> = args.iter().collect();
+                (call::forced_variable(head), args, None)
+            }
+            CompKind::Force(value) => (Some(written(value)?), Vec::new(), comp.span),
+            CompKind::Exec(exec) => {
+                let CommandWord::Name(CommandName::Bare(name)) = &exec.head else {
+                    return None;
+                };
+                (Some(&**name), argv_positional(&exec.argv)?, None)
+            }
+            _ => return None,
+        };
+        let span = span.or_else(|| call::call_span(comp.span, name, &args));
+        let (rest, _) = self.u.spine(cty);
+        // A name that `part` binds is no longer in scope.
+        let scheme =
+            (name.filter(|name| !bound.contains(name))).and_then(|name| self.named_scheme(name));
+        let mut block = scheme.and_then(|scheme| self.u.scheme_block(scheme));
+        let (mut callee, mut given) = (name, args.len());
+        // Blocks that the head returned take what is past its own parameters.
+        while let Some(own) = block {
+            let (params, end) = self.u.spine(own);
+            if params.is_empty() {
+                break;
+            }
+            if given + rest.len() == params.len() {
+                let kind = TypeErrorKind::ArgumentCount {
+                    callee: Callee::of(callee),
+                    params: params.into_iter().map(|(name, _)| name).collect(),
+                    given,
+                    beside,
+                };
+                return Some((kind, span));
+            }
+            given = given.checked_sub(params.len())?;
+            callee = None;
+            block = match self.u.inspect_comp(end) {
+                CompHead::Return(_, ty) => self.u.inspect_thunk(ty),
+                _ => None,
+            };
+        }
+        // Of a head not known, one argument at most is surely its own.
+        let names = (0..given).map(|_| None);
+        let kind = TypeErrorKind::ArgumentCount {
+            callee: Callee::of(callee),
+            params: names
+                .chain(rest.into_iter().map(|(name, _)| name))
+                .collect(),
+            given,
+            beside,
+        };
+        (given < 2).then_some((kind, span))
     }
 
     /// The forms without a tail position.
@@ -628,20 +758,46 @@ impl Generator {
         }
     }
 
-    fn lam_in(&mut self, param: &Name, body: &Comp, expected: Expected<'_>) -> (CompId, CompKind) {
-        let param_ty = self.u.fresh_ty();
-        let body_expected = expected.map(|(cty, why)| {
-            let result = self.u.fresh_comp();
-            let shape = self.u.lambda(param, param_ty, result);
-            self.equate_comp(cty, shape, why);
-            (result, why)
-        });
+    fn lam_in(
+        &mut self,
+        comp: &Comp,
+        param: &Name,
+        body: &Comp,
+        expected: Expected<'_>,
+    ) -> (CompId, CompKind) {
+        let (param_ty, body_expected) = match expected {
+            None => (self.u.fresh_ty(), None),
+            Some(demand) => {
+                let (param_ty, target) = self.parted(comp, param, demand);
+                (param_ty, Some(Demand { target, ..demand }))
+            }
+        };
         let (body_ty, item) = self.lam(param, param_ty, |this| this.comp_in(body, body_expected));
         let cty = match expected {
-            Some((cty, _)) => cty,
+            Some(demand) => demand.target,
             None => self.u.lambda(param, param_ty, body_ty),
         };
         (cty, item)
+    }
+
+    /// The parameter and the result that `demand` wants of the function `comp`.
+    fn parted(&mut self, comp: &Comp, param: &Name, demand: Demand<'_>) -> (TyId, CompId) {
+        let Demand { target, why, .. } = demand;
+        let (param_ty, result) = match self.u.inspect_comp(target) {
+            CompHead::Fun(param_ty, result) => return (param_ty, result),
+            CompHead::Return(..) => {
+                if !self.refuse_waiting(comp, why) {
+                    // The clash is told of the whole spine.
+                    let shape = self.written_shape(comp);
+                    self.equate_comp(target, shape, why);
+                }
+                return (self.u.fresh_ty(), self.u.fresh_comp());
+            }
+            CompHead::Free => (self.u.fresh_ty(), self.u.fresh_comp()),
+        };
+        let shape = self.u.lambda(param, param_ty, result);
+        self.equate_comp(target, shape, why);
+        (param_ty, result)
     }
 
     fn lam<T>(
@@ -680,9 +836,20 @@ impl Generator {
         )
     }
 
-    fn seq<T>(&mut self, first: &Comp, rest: impl FnOnce(&mut Self) -> (T, Comp)) -> (T, CompKind) {
-        let (_, first) = self.statement(first);
-        let (metadata, rest) = rest(self);
+    /// `first`, then what `then` makes of `rest`.  The elaborator ends the body
+    /// of an `if` without `else` in a `()` that stands where the whole `if` does.
+    fn seq<T>(
+        &mut self,
+        first: &Comp,
+        rest: &Comp,
+        then: impl FnOnce(&mut Self) -> (T, Comp),
+    ) -> (T, CompKind) {
+        let why = match rest.span.zip(first.span) {
+            Some((made, first)) if made.encloses(first) => &Reason::ElselessBody,
+            _ => &Reason::DiscardedValueShape,
+        };
+        let (_, first) = self.statement(first, why);
+        let (metadata, rest) = then(self);
         (
             metadata,
             CompKind::Seq {
@@ -759,7 +926,7 @@ impl Generator {
                 }
             }
             Phrase::Run(comp) => {
-                let (_, comp) = self.statement(comp);
+                let (_, comp) = self.statement(comp, &Reason::DiscardedValueShape);
                 Phrase::Run(Arc::new(comp))
             }
         }
@@ -803,11 +970,10 @@ impl Generator {
         Arc::new(node)
     }
 
-    pub(super) fn statement(&mut self, comp: &Comp) -> (CompId, Comp) {
+    pub(super) fn statement(&mut self, comp: &Comp, why: &Reason) -> (CompId, Comp) {
         let ty = self.u.fresh_ty();
         let producer = self.produces(ty);
-        let why = Reason::DiscardedValueShape { builtin: None };
-        let node = self.check(comp, producer, &why);
+        let node = self.check(comp, producer, why);
         (producer, node)
     }
 
@@ -940,9 +1106,14 @@ impl Generator {
                 .collect();
             let thunks: Vec<_> = types.iter().map(|&ty| this.u.thunk(ty)).collect();
             let nodes = this.scope(|this| {
-                for ((name, _), &thunk) in members.iter().zip(&thunks) {
+                for (((name, member), &thunk), &ty) in members.iter().zip(&thunks).zip(&types) {
                     let mono = this.u.monomorphic(thunk);
-                    this.env.bind_recursive(name.clone(), mono);
+                    let (_, end) = this.u.arity(ty);
+                    let result = match this.u.inspect_comp(end) {
+                        CompHead::Return(_, result) => Some(result),
+                        _ => None,
+                    };
+                    (this.env).bind_recursive(name.clone(), mono, Arc::clone(member), result);
                 }
                 members
                     .iter()
@@ -987,39 +1158,11 @@ impl Generator {
         }
     }
 
-    pub(super) fn force_return_shape(&mut self, cty: CompId, why: &Reason) -> (GradeId, TyId) {
-        let grade = self.u.fresh_grade();
-        let ty = self.u.fresh_ty();
-        let ret = self.u.ret(grade, ty);
-        self.equate_comp(cty, ret, why);
-        (grade, ty)
-    }
-
     fn discard_tail(mut comp: &Comp) -> &Comp {
         while let CompKind::Bind { rest, .. } | CompKind::Seq { rest, .. } = &comp.item {
             comp = rest;
         }
         comp
-    }
-
-    /// The value builtin `comp` runs, when it is an exec of an unshadowed bare name.
-    fn direct_builtin<'c>(&'c self, comp: &'c Comp) -> Option<(&'c Exec, &'c Decl)> {
-        let CompKind::Exec(exec) = &comp.item else {
-            return None;
-        };
-        let CommandWord::Name(CommandName::Bare(name)) = &exec.head else {
-            return None;
-        };
-        if self.env.lookup_scheme(name).is_some() {
-            return None;
-        }
-        Some((exec, self.builtins.value(name)?))
-    }
-
-    fn discarded_builtin_arity(&self, comp: &Comp) -> Option<ArityClash> {
-        let (exec, entry) = self.direct_builtin(comp)?;
-        let given = argv_arity(&exec.argv).unwrap_or(0);
-        (given < entry.fixed_arity()).then(|| ArityClash::of(entry, given))
     }
 
     fn note_called(&mut self, pattern: &Pattern, rhs: &Comp) {
@@ -1061,6 +1204,44 @@ impl Generator {
     }
 }
 
+/// What `part`, unwrapped of its block, ends in, and the names it binds there.
+pub(super) fn tail(JoinPart(mut comp, mut arm): JoinPart<'_>) -> (&Comp, Vec<&str>) {
+    let mut bound: Vec<&str> = Vec::new();
+    loop {
+        comp = match &comp.item {
+            CompKind::Lam { param, body } if arm => {
+                arm = false;
+                bound.push(param);
+                body
+            }
+            CompKind::Bind { pattern, rest, .. } => {
+                bound.extend(pattern.names().into_iter().map(|name| &**name));
+                rest
+            }
+            CompKind::Seq { rest, .. } => rest,
+            CompKind::Force(Val::Thunk(block)) => block.shape(),
+            _ => return (comp, bound),
+        };
+    }
+}
+
+/// Whether `comp` gives its result at `at`.
+pub(super) fn gives_at(comp: &Comp, at: Span) -> bool {
+    let held = |value: &Val| matches!(value, Val::Thunk(block) if gives_at(block.shape(), at));
+    match &comp.item {
+        CompKind::Lam { body, .. } => gives_at(body, at),
+        CompKind::Bind { rest, .. } | CompKind::Seq { rest, .. } => gives_at(rest, at),
+        CompKind::If { then, else_, .. } => gives_at(then, at) || gives_at(else_, at),
+        CompKind::Case { arms, rest, .. } => {
+            let bodies = arms.iter().map(|arm| &arm.body).chain(rest);
+            bodies.into_iter().any(|body| gives_at(body, at))
+        }
+        CompKind::Try { body, handler, .. } => held(&body.item) || held(&handler.item),
+        CompKind::Force(value) if held(value) => true,
+        _ => comp.span == Some(at),
+    }
+}
+
 /// The public definitions left undecided whose schemes `refused` picks out.
 fn undecided_exports(
     u: &Unifier,
@@ -1072,17 +1253,14 @@ fn undecided_exports(
         .filter_map(|(name, (&scheme, span))| {
             let source = u.undecided_source_in_scheme(scheme)?;
             let scheme = u.snapshot_scheme(scheme);
-            refused(&scheme).then(|| TypeError {
-                pos: span,
-                kind: TypeErrorKind::UndecidedExport {
-                    name: name.to_string(),
+            refused(&scheme).then(|| {
+                let name = name.to_string();
+                let kind = TypeErrorKind::UndecidedExport {
+                    name,
                     scheme,
                     source,
-                },
-                reason: None,
-                weak: None,
-                unit: None,
-                committed: None,
+                };
+                TypeError::at(span, kind)
             })
         })
         .collect()

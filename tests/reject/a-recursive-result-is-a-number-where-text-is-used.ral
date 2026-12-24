@@ -1,0 +1,5 @@
+# codes: T0074
+# at: 5:38
+# contains: `f` returns a number, but its result must be text (String)
+# contains: `f`'s result is used as text (String) here
+let f = { |x| let _ = upper !{f $x}; $[$x + $x] }

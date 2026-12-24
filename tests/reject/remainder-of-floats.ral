@@ -1,4 +1,4 @@
 # codes: T0010
-# at: 4:9
-# contains: a float has no remainder here
+# at: 4:11
+# contains: this is a Float, but `%` gives the remainder of Ints
 let r = $[5.0 % 2.0]

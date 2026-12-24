@@ -6,7 +6,7 @@
 
 Nothing will ever supply the rest of a discarded function, so the statement did nothing; refusing it names the missing argument instead of dropping it silently. A sequence's *tail* is not discarded: it is the block's value, and `{ |x| $x }` is a block whose value is a function. This is the demand a [[design/pipelines|pipeline]] stage already meets (a stage must be ready to run), generalised from a stage to any discarded value.
 
-Readiness is separate from arity. Under-application builds a partial application, which is fine until it is discarded; bare `cd` as a statement reads `cd expected 1 argument, got 0`.
+Readiness is separate from arity. Under-application builds a partial application, which is fine until it is discarded; bare `cd` as a statement reads `` `cd` takes 1 argument, `path`, but this call gives it none ``.
 
 ## Where
 

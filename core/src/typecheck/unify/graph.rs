@@ -228,7 +228,6 @@ impl Unifier {
                     self.alloc_raw(Rank::Generic, None, CompDesc::Free)
                 }
             };
-            self.name_param(slot, graph[at].param.clone());
             env.comps[at.0] = Some(slot);
             match shape {
                 CompShape::Free { .. } => break slot,
@@ -239,17 +238,21 @@ impl Unifier {
                     break slot;
                 }
                 CompShape::Fun(domain, rest) => {
-                    arrows.push((slot, domain));
+                    arrows.push((slot, graph[at].param.clone(), domain));
                     at = rest;
                 }
             }
         };
-        let head = arrows.first().map_or(end, |&(slot, _)| slot);
-        arrows.into_iter().rev().fold(end, |rest, (slot, domain)| {
-            let domain = self.import_val(graph, domain, env);
-            self.fill(slot, CompDesc::Fun(domain, rest));
-            slot
-        });
+        let head = arrows.first().map_or(end, |&(slot, ..)| slot);
+        arrows
+            .into_iter()
+            .rev()
+            .fold(end, |rest, (slot, param, domain)| {
+                let domain = self.import_val(graph, domain, env);
+                let param = self.param(param);
+                self.fill(slot, CompDesc::Fun(param, domain, rest));
+                slot
+            });
         head
     }
 
@@ -461,7 +464,7 @@ impl GraphBuilder<'_> {
                     weak: self.weak(r),
                 },
                 CompDesc::Return(g, a) => CompShape::Return(self.grade(g), self.ty(a)),
-                CompDesc::Fun(a, b) => {
+                CompDesc::Fun(_, a, b) => {
                     arrows.push((id, self.ty(a), r));
                     at = b;
                     continue;
@@ -479,7 +482,7 @@ impl GraphBuilder<'_> {
             self.comps[id.0] = Some(Node {
                 shape: CompShape::Fun(domain, rest),
                 witness: self.witness(r),
-                param: self.u.root_slot(r).param.clone(),
+                param: self.u.param_name(r),
             });
             id
         });

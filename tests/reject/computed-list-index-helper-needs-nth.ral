@@ -1,4 +1,4 @@
-# codes: T0010 T0010
+# codes: T0010
 # at: 5:21
 # contains: a computed key reads a map; for a list element at a computed position, write `nth $i $xs`
 let xs = [1, 2]

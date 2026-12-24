@@ -1,4 +1,4 @@
 # codes: T0074
-# at: 4:69
-# contains: this is text (String), but a number (Int or Float) is needed
+# at: 4:71
+# contains: `x` is text (String), but `+` adds numbers
 let f = { |t| if true { echo hi } else { !$t }; let x = !$t; return $[$x + 1] }

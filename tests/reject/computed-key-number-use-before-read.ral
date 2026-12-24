@@ -1,4 +1,4 @@
-# codes: T0010 T0010 T0010
+# codes: T0010
 # at: 6:19
 # contains: a computed key reads a map, whose keys are Strings; for a list position, write `nth $i $xs`
 let run = { |i|

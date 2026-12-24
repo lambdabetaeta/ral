@@ -1,0 +1,5 @@
+# codes: T0011
+# at: 4:62
+# contains: an `if` returns one type, but its branches return text (String) and an Int
+let size = { |n| if $[$n > 9] { return "big" } else { return $n } }
+size 3

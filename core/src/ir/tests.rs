@@ -80,8 +80,8 @@ pub(crate) fn every_variant() -> Vec<Arc<Comp>> {
     let prims = [
         Prim::Binary(
             BinaryOp::Arith(ArithOp::Add),
-            var("r_binary_a"),
-            var("r_binary_b"),
+            Spanned::synthetic(var("r_binary_a")),
+            Spanned::synthetic(var("r_binary_b")),
         ),
         Prim::Negate(var("r_negate")),
         Prim::Not(var("r_not")),

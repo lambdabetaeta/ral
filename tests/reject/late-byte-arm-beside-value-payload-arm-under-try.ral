@@ -1,6 +1,6 @@
 # codes: T0011
 # at: 5:26
-# contains: `f` cannot both run a command and return an Int
+# contains: `f` is a command, but it must return an Int
 let h = { |v| try { !{f $v} } { |_| return 5 } }
 let f = { |n| return $h; echo x }
 return ()

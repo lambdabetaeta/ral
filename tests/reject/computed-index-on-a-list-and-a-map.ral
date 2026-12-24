@@ -1,6 +1,6 @@
 # codes: T0010 T0010
 # at: 5:14
-# contains: couldn't match type Map α with type [
+# contains: `pick` takes a map for `m`, but this is a list
 let pick = { |m k| $m[$k] }
 let a = pick [1, 2] 0
 let b = pick [:, y: 2] 'y'

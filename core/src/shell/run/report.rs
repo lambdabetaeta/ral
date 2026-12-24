@@ -198,7 +198,7 @@ mod tests {
             ("let = ", ["[P0001]", "<test>:1:5", "╰"]),
             (
                 "$[1 + true]",
-                ["[T0010]", "Int doesn't match Bool", "Help:"],
+                ["[T0074]", "this is a Bool, but `+` adds numbers", "a Bool"],
             ),
         ] {
             let [run, check] =

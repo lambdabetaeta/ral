@@ -1,0 +1,6 @@
+# codes: T0074
+# at: 5:38
+# contains: `f` returns text (String), but its result must be a number
+# contains: `f`'s result is used as a number here
+let f = { |n| if $[$n == 0] { return "x" } else { let r = f $[$n - 1]; return $[$r + 1] } }
+f 2

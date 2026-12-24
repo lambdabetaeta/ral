@@ -1,7 +1,7 @@
 # codes: T0011
 # at: 7:8
-# contains: couldn't match type Returns α with type Command
-# contains: this block is a command, but a block that returns a value is wanted here: return its output, `{ |…| return !{…} }`
+# contains: `time` takes, for `t`, a block that returns a value, but this one is a command
+# contains: return its output, `{ |…| return !{…} }`, or end it with `return ()` to let the output through
 # A let-binding wrapper requires a value-producing argument (SPEC §19.6).
 let time = { |t| let r = !$t; $r }
 time { echo hi }

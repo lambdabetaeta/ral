@@ -1,4 +1,4 @@
 # codes: T0011
 # at: 4:61
-# contains: `f` takes 1 argument, but a recursive call passes it 2
+# contains: `f` takes 1 argument, `n`, but this call gives it 2
 let f = { |n| if $[$n == 0] { return 0 } else { f $[$n - 1] 2 } }

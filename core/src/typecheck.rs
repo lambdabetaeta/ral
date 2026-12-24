@@ -186,7 +186,7 @@ mod tests {
                 "let id = { |x| $x }; let n = $[!{id 1} + 1]; upper !{id a}",
                 "{ |id| let n = $[!{id 1} + 1]; upper !{id a} }",
                 "T0010",
-                "!{id a}",
+                "a",
             ),
             (
                 "a let of a parameter does not generalise",
@@ -256,7 +256,7 @@ mod tests {
                 "let odd = { |n| $[$n % 2 == 1] }; odd 3",
                 "$[5.0 % 2.0]",
                 "T0010",
-                "$[5.0 % 2.0]",
+                "5.0",
             ),
             (
                 "a list is spread",
@@ -305,7 +305,7 @@ mod tests {
                 "let r = [...[a: 1], a: 'x']; upper $r[a]",
                 "let r = [...[a: 1], a: 'x']; $[$r[a] + 1]",
                 "T0074",
-                "$[$r[a] + 1]",
+                "$r[a]",
             ),
             (
                 "the output grade carries unit alone",
@@ -318,7 +318,7 @@ mod tests {
                 "a function is not a computation that is ready",
                 "let f = { |x| $x }; let g = $f; g 1",
                 "if true { upper } else { 1 }",
-                "T0050",
+                "T0011",
                 "upper",
             ),
         ] {
@@ -427,7 +427,7 @@ mod tests {
         );
         // A unit refused for another reason is not told of its exports too.
         let src = "let config = echo 3 | from-json; return $[1 + 'bad']";
-        refuses(Unit::Module, &[(src, "T0010", "", "$[1 + 'bad']")]);
+        refuses(Unit::Module, &[(src, "T0074", "", "'bad'")]);
     }
 
     /// The scheme a session stores for a value of `ty`, left undecided.

@@ -389,11 +389,11 @@ echo $[$j == $j] $[$j[0] == 1]
 echo $[not 3]
 ### T0010
 echo $[5.0 % 2.0]
-### T0010
+### T0074
 echo $[1 + 'a']
 ### T0074
 echo $[- 'a']
-### T0010
+### T0074
 echo $[() == { echo 1 }]
 ### T0010
 round 3 1
@@ -409,15 +409,15 @@ await 3
 exit abc
 ### T0010
 fail [status: 1, message: 3]
-### T0050
+### T0011
 fail
-### T0050
+### T0011
 fail [status: 1, message: a] b
-### T0050
+### T0011
 raise
 ### T0010
 raise 3
-### T0050
+### T0011
 ask
 ### T0010
 range 'a' 3

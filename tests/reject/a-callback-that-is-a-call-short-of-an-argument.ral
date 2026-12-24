@@ -1,0 +1,6 @@
+# codes: T0011
+# at: 6:11
+# contains: `add` takes 2 arguments, `a` and `b`, but this call gives it 1
+# contains: and `map`'s block must return a value
+let add = { |a b| return $[$a + $b] }
+map { |x| add $x } [1, 2]

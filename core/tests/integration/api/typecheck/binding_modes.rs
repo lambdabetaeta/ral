@@ -71,77 +71,77 @@ fn a_unit_producer_joins_a_command() {
     }
 }
 
-/// A join of a command and a value blames its later part and says which part
-/// to write otherwise; a capture written there repairs it.
+/// A join of a command and a value blames its later part and says how
+/// to have the output; a capture written there repairs it.
 #[test]
 fn a_command_and_a_value_join_only_by_an_explicit_capture() {
-    const COMMAND: &str = "a command and an earlier one returns a value";
-    const VALUE: &str = "returns a value and an earlier one is a command";
+    const TEXT: &str = "'s output is not captured: return it, `return !{…}`";
+    const DECODED: &str = "decode it, `return !{… | from-json}`";
     for (src, hint, later, x) in [
         (
             "let x = if true { hostname } else { return 'b' }",
-            VALUE,
+            TEXT,
             "'b'",
             "String",
         ),
         (
             "let x = if true { return 'b' } else { hostname }",
-            COMMAND,
+            TEXT,
             "hostname",
             "String",
         ),
         (
             "let t = { hostname }; let x = if true $t else { return b }",
-            VALUE,
+            TEXT,
             "b",
             "",
         ),
         (
             "let x = try { hostname } { |e| return none }",
-            VALUE,
+            TEXT,
             "none",
             "String",
         ),
         (
             "let x = try { return none } { |e| hostname }",
-            COMMAND,
+            TEXT,
             "hostname",
             "String",
         ),
         (
             "let x = case `a hi [`a: { |p| return $p }, `b: { |_| hostname }]",
-            COMMAND,
+            TEXT,
             "hostname",
             "String",
         ),
         (
             "let x = case `a hi [`b: { |_| hostname }, `a: { |p| return $p }]",
-            VALUE,
+            TEXT,
             "$p",
             "String",
         ),
         (
             "let x = if true { hostname } else { from-json < f }",
-            VALUE,
+            TEXT,
             "from-json < f",
             "String",
         ),
         // An integer is offered a decoder.
         (
             "let x = if true { hostname } else { return 1 }",
-            "returns an Int",
+            DECODED,
             "1",
             "",
         ),
         (
             "let x = if true { return 1 } else { hostname }",
-            "| from-json`",
+            DECODED,
             "hostname",
             "",
         ),
         (
             "let x = { |n| if true { return $[$n - 1] } else { hostname } }",
-            "returns an Int",
+            DECODED,
             "hostname",
             "",
         ),
@@ -173,10 +173,9 @@ fn number_kind_joins_keep_the_value_grade_in_both_orders() {
         let src = format!("let f = {{ |n| let r = if true {{ {first} }} else {{ {later} }}; $r }}");
         let err = refused(&src, "T0011");
         assert!(later.ends_with(blamed(&src, &err)), "{src}: {err:?}");
-        let message = err.message();
-        assert!(
-            message.contains("Command") && message.contains("Returns α"),
-            "{message}"
+        assert_eq!(
+            err.message(),
+            "an `if` returns one type, but one branch is a command and the other returns a number"
         );
         checked(&src.replace("echo done", "return 0"));
     }

@@ -1,6 +1,6 @@
 # codes: T0010
-# at: 6:8
-# contains: couldn't match
+# at: 6:15
+# contains: `+` adds numbers of one type, but its sides are a Float and an Int
 let x = 3.14
 let y = 1
 return $[$x + $y]

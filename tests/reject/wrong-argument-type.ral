@@ -1,6 +1,5 @@
 # codes: T0010
-# at: 6:5
-# contains: couldn't match
-# contains: Help:
+# at: 5:5
+# contains: `f` takes an Int for `x`, but this is text (String)
 let f = { |x| return $[$x + 1] }
 !{f hello}

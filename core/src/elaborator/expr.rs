@@ -423,8 +423,10 @@ impl<'s, E> Elaborator<'_, E> {
             }
 
             Ast::Binary(l, op, r) => {
-                let lv = self.with_span(l.span, |this| this.to_val(&l.item, binds));
-                let rv = self.with_span(r.span, |this| this.to_val(&r.item, binds));
+                let [lv, rv] = [l, r].map(|side| {
+                    let val = self.with_span(side.span, |this| this.to_val(&side.item, binds));
+                    Spanned::with_span(side.span, val)
+                });
                 comp!(self, CompKind::Prim(Prim::Binary(*op, lv, rv)))
             }
             Ast::Negate(inner) => {

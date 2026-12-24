@@ -1,6 +1,5 @@
 # codes: T0011
-# at: 6:41
-# contains: couldn't match type [a: Int] with type [b: Int]
-# contains: exactly one branch happens
+# at: 5:41
+# contains: an `if` returns one type, but its branches return [a: Int] and [b: Int]
 # Value-only joins require matching result types (SPEC §19.7).
 if true { return [a: 1] } else { return [b: 2] }

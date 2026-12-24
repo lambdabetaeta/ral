@@ -298,7 +298,7 @@ fn a_hint_is_specific_to_the_clash() {
         (
             "let f = { |a b| echo \"$a $b\" }; let g = f left > out",
             "T0011",
-            "redirect needs",
+            "it writes nothing for `>` to send",
         ),
     ] {
         let err = refused(src, code);
@@ -314,7 +314,7 @@ fn a_hint_is_specific_to_the_clash() {
     }
     // A refusal inside a stage does not hide what the stage writes.
     let errs = raw_errors("!{ return [a: $[1 + 'x']] } | upper");
-    assert_eq!(codes_of(&errs), ["T0011", "T0010", "T0050"], "{errs:?}");
+    assert_eq!(codes_of(&errs), ["T0011", "T0074", "T0011"], "{errs:?}");
 }
 
 #[test]
@@ -336,14 +336,14 @@ fn discarded_join_and_scope_statements_push_ready_shape_to_offending_leaf() {
         "if true { upper } else { echo hi }",
         "gather { if true { upper } else { echo hi } }",
     ] {
-        assert_eq!(blamed(src, &refused(src, "T0050")), "upper", "{src}");
+        assert_eq!(blamed(src, &refused(src, "T0011")), "upper", "{src}");
     }
 }
 
 /// The advice on a definition's own calls, given only where one is at fault.
 #[test]
 fn recursion_is_blamed_only_for_a_definitions_own_calls() {
-    const ADVICE: &str = "inside its own recursion, `f` has one type";
+    const ADVICE: &str = "inside its own definition, `f` is not generic";
     for (src, advised) in [
         (
             "let f = { |x| let _ = !{f 1}; let _ = !{f \"s\"}; return $x }",
@@ -546,8 +546,8 @@ fn detach_is_a_value_taking_its_argv_as_one_list() {
         ("detach 'nap' sleep [300]", "T0010", ""),
         (
             "detach 'docs' python3 -m http.server",
-            "T0050",
-            "from the 3rd on as one list",
+            "T0011",
+            "from the third on as one list",
         ),
         (
             "within [handlers: [:, detach: { |a| return 1 }]] { () }",
@@ -689,10 +689,8 @@ fn a_rejected_equation_does_not_poison_what_follows() {
             "{src}: {err:?}"
         );
         let message = err.message();
-        assert!(
-            message.contains("Int") && message.contains("Returns[ν] Unit"),
-            "{message}"
-        );
+        let unit = ["nothing (`()`)", "Returns[ν] Unit"].map(|unit| message.contains(unit));
+        assert!(message.contains("Int") && unit.contains(&true), "{message}");
     }
 
     // The data imposed on `f`'s result is refused at the join, not at the `let`.

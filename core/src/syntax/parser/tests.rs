@@ -754,15 +754,27 @@ fn a_case_arm_is_a_tag_and_a_one_parameter_body() {
         ("$[`a]", "`a"),
     ]);
     refuses(&[
-        ("case $r [`ok: $f, _: { a }]", "must bind the variant"),
-        ("case $r [`ok: $f, _: { |a b| c }]", "takes one parameter"),
+        (
+            "case $r [`ok: $f, _: { a }]",
+            "the whole variant, but this one has none",
+        ),
+        (
+            "case $r [`ok: $f, _: { |a b| c }]",
+            "the whole variant, but this one has 2",
+        ),
         ("case $r $handlers", "`case` wants its arms here"),
         (
             "case $r [`ok: { |v| a }, `ok: { |v| b }]",
             "already has a `ok arm",
         ),
-        ("case $r [`ok: { a }]", "must bind its payload"),
-        ("case $r [`ok: { |a b| c }]", "binds exactly one payload"),
+        (
+            "case $r [`ok: { a }]",
+            "the tag's payload, but the `ok arm has none",
+        ),
+        (
+            "case $r [`ok: { |a b| c }]",
+            "the tag's payload, but the `ok arm has 2",
+        ),
     ]);
 }
 
@@ -1060,7 +1072,10 @@ fn a_reflex_is_refused_with_its_ral_spelling() {
     ] {
         let err = parse(src).expect_err(src);
         assert!(err.message.contains(said), "{src:?}: {}", err.message);
-        let ParseErrorKind::Plain { hint: Some(hint) } = &err.kind else {
+        let ParseErrorKind::Plain {
+            hint: Some(hint), ..
+        } = &err.kind
+        else {
             panic!("{src:?} must offer help, got: {err:?}");
         };
         assert!(hint.contains(help), "{src:?}: {hint}");

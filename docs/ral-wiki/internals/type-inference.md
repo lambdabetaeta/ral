@@ -1,7 +1,7 @@
 ---
 verified_at_commit: 84fbac632924aa6cad300cc8c918a463920360e5
 verified_at_date: 2026-12-24
-anchors: [Unifier, Generator, Rank, SchemeId, Graph, Site, SiteCell, bind_rhs, apply_args, suspended, comp_in, generalizing, mark_weak, MAX_UNIFY_DEPTH]
+anchors: [Unifier, Generator, Demand, Rank, SchemeId, Graph, Site, SiteCell, bind_rhs, apply_args, suspended, comp_in, generalizing, mark_weak, MAX_UNIFY_DEPTH]
 ---
 
 # Type inference: single-pass Algorithm J over a ranked type graph
@@ -29,6 +29,7 @@ anchors: [Unifier, Generator, Rank, SchemeId, Graph, Site, SiteCell, bind_rhs, a
 - Every type, computation, row and grade is a ranked slot in one union-find arena; classes unite by size under path-compressing `find`.
 - **A failed equation rolls back.** `unify_ty`, `unify_comp` and `unify_row` run in a transaction whose undo trail restores slot writes, arena growth and grade-watch edits on `Err` ([[invariants/a-failed-equation-leaves-the-graph-clean|a-failed-equation-leaves-the-graph-clean]]).
 - Compound constructors union their roots before recursing on children, so a class is removed per step and equi-recursive types terminate.
+- A free class that meets a constructor takes a copy of its head over the same children and stays a class of its own. Each step still leaves fewer free classes, and every variable keeps the span that fixed it.
 - A cycle crossing only thunks, arrows, `F` and handles is refused; one through a list, map, record or variant is admitted ([[decisions/260930_recursion-is-guarded-by-data|recursion-is-guarded-by-data]]).
 - Rows unify in one pass with scoped labels; leftovers over a shared tail are refused ([[design/row-types|row-types]]).
 - Kinds unite at the smaller; a deep kind (`nonunit`, `data`) constrains every reachable type and row ([[decisions/260930_operators-are-kinded|operators-are-kinded]]).
@@ -49,6 +50,17 @@ anchors: [Unifier, Generator, Rank, SchemeId, Graph, Site, SiteCell, bind_rhs, a
 - A scheme leaves the unit as a closed `Graph`, with weak nodes recorded as such; importing it allocates them weak again ([[invariants/schemes-leave-closed|schemes-leave-closed]]).
 - A stored name whose scheme reaches a weak node beneath a thunk or handle is refused in a later unit; weak first-order data is readmitted instead ([[invariants/a-weak-type-beneath-a-thunk-does-not-cross-units|a-weak-type-beneath-a-thunk-does-not-cross-units]]). A module's public definition that reaches a weak node is refused at the definition.
 - A diagnostic snapshots every type it shows into one multi-root `Graph`, so a variable they share prints as one name.
+
+## What messages need
+
+The graph carries two facts that no equation reads, so that an error can say what the program did elsewhere:
+
+- **A node's witness**: the span that fixed a variable or narrowed its kind. `instantiate` keeps it, so a call that a generalised function refuses can point into the function's body. A stored scheme drops it, for another unit's spans mean nothing here.
+- **An arrow's parameter name**, from the function that writes it or the usage line of a builtin. It goes wherever the type goes: through aliases, records, partial applications, stored schemes and modules. Two functions of one type that name it differently leave it without a name.
+
+A `Demand` carries a third, what an earlier part of a join said of the target, so that two parts that disagree are both labelled and a part short of an argument is blamed whichever comes first. A second label is shown only where one place decided the matter; otherwise there is none.
+
+What a region with an error generalises is any type, so one mistake in a definition is not reported again at each use.
 
 ## Host-file options
 

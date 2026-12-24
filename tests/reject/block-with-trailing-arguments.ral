@@ -1,6 +1,6 @@
 # codes: T0011
 # at: 6:4
-# contains: couldn't match type Command with type
-# contains: one takes an argument, the other is ready to run
+# contains: `b` takes no argument, but this call gives it 1
+# contains: an argument left over goes to the block a function returns, and `b` is a command
 let b = { echo hi }
 $b extra

@@ -1,5 +1,5 @@
 # codes: T0011
 # at: 5:13
-# contains: couldn't match
+# contains: `g` takes, for `t`, a block that returns an Int, but this one is a command
 let g = { |t x| if true { !$t } else { return $x } }
 let y = g { echo hi } 3

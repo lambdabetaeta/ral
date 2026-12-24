@@ -1,6 +1,7 @@
 //! Lexical typing environment.
 
-use super::unify::SchemeId;
+use super::unify::{SchemeId, TyId};
+use crate::ir::Comp;
 use crate::syntax::Name;
 use crate::ty::Scheme;
 use std::collections::{HashMap, HashSet};
@@ -11,8 +12,9 @@ pub(super) enum BindingOrigin {
     Plain,
     /// Seeded from an earlier unit's stored scheme.
     Residual(Arc<Scheme>),
-    /// A recursive group's member, while the group is checked.
-    Recursive,
+    /// A recursive group's member, while the group is checked, and the type of
+    /// what it returns where its text shows that it does.
+    Recursive(Arc<Comp>, Option<TyId>),
     /// Bound by `let` to what calling this head returned.
     Called(String),
 }
@@ -59,8 +61,22 @@ impl TyEnv {
         })
     }
 
-    pub(super) fn is_recursive_binding(&self, name: &str) -> bool {
-        matches!(self.lookup(name), Some((_, BindingOrigin::Recursive)))
+    /// `name`'s definition and result, if it is a member of a group in checking.
+    pub(super) fn member(&self, name: &str) -> Option<(&Comp, Option<TyId>)> {
+        match self.lookup(name) {
+            Some((_, BindingOrigin::Recursive(member, result))) => Some((member, *result)),
+            _ => None,
+        }
+    }
+
+    /// The members of the groups in checking whose text shows that they return.
+    pub(super) fn returning(&self) -> impl Iterator<Item = (&Name, &Comp, TyId)> {
+        (self.scopes.iter())
+            .flat_map(|scope| &scope.bindings)
+            .filter_map(|(name, (_, origin))| match origin {
+                BindingOrigin::Recursive(member, Some(result)) => Some((name, &**member, *result)),
+                _ => None,
+            })
     }
 
     /// The callee of the call the innermost binding of `name` was made of.
@@ -112,8 +128,14 @@ impl TyEnv {
         self.bind_with(name, scheme, origin);
     }
 
-    pub(super) fn bind_recursive(&mut self, name: Name, scheme: SchemeId) {
-        self.bind_with(name, scheme, BindingOrigin::Recursive);
+    pub(super) fn bind_recursive(
+        &mut self,
+        name: Name,
+        scheme: SchemeId,
+        member: Arc<Comp>,
+        result: Option<TyId>,
+    ) {
+        self.bind_with(name, scheme, BindingOrigin::Recursive(member, result));
     }
 
     /// Note that the binding of `name` in the innermost scope is what `callee`
@@ -132,25 +154,27 @@ impl TyEnv {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ir::{CompKind, Val};
 
     #[test]
-    fn recursive_binding_provenance_respects_shadowing_rebinding_and_scope_exit() {
+    fn a_member_is_known_until_it_is_shadowed_rebound_or_out_of_scope() {
         let mut u = super::super::Unifier::new();
-        let s = |u: &mut super::super::Unifier| {
-            let t = u.fresh_ty();
-            u.monomorphic(t)
+        let mut scheme = || {
+            let ty = u.fresh_ty();
+            u.monomorphic(ty)
         };
+        let member = Arc::new(Comp::synthetic(CompKind::Return(Val::Unit)));
         let mut env = TyEnv::new();
-        env.bind_recursive("f".into(), s(&mut u));
-        env.bind("g".into(), s(&mut u));
-        assert!(env.is_recursive_binding("f"));
-        assert!(!env.is_recursive_binding("g"));
+        env.bind_recursive("f".into(), scheme(), member, None);
+        env.bind("g".into(), scheme());
+        assert!(env.member("f").is_some());
+        assert!(env.member("g").is_none());
         env.push();
-        env.bind("f".into(), s(&mut u));
-        assert!(!env.is_recursive_binding("f"));
+        env.bind("f".into(), scheme());
+        assert!(env.member("f").is_none());
         env.pop();
-        assert!(env.is_recursive_binding("f"));
-        env.bind("f".into(), s(&mut u));
-        assert!(!env.is_recursive_binding("f"));
+        assert!(env.member("f").is_some());
+        env.bind("f".into(), scheme());
+        assert!(env.member("f").is_none());
     }
 }

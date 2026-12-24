@@ -1,0 +1,6 @@
+# codes: T0011
+# at: 5:1
+# contains: a statement must run, but this block takes 1 parameter, `x`
+# contains: nothing is passed for `x`
+!{ |x| echo $x }
+echo done

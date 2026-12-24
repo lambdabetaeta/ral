@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 324b75ddb617dea888588eee45431242be38f98d
+generated_at_commit: 9b6e395c9
 generated_at_date: 2026-12-24
 covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 ---
@@ -12,10 +12,10 @@ covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 - `generate.rs`, `generate/` — `Generator` owns the `Unifier`, `TyEnv` and the unit's pending state; `comp_in(comp, Expected)` is the one judgement, synthesising or checking.
   - `call.rs` — application (`apply_args`; `run_returned` writes the split of a call whose head returns a block), `head_class` (binding, value builtin, argv builtin, external), boundary calls.
   - `data.rs` — values, records, maps, primitives, updates, indexing.
-  - `control.rs` — `if`, `case`, `try` and `exits` (`try_`), `guard`, pipelines, redirects, capture, linked `use`; `if_` and `case` check `Arc<Comp>` arms directly against one target (`join_target`), while `check_arm` checks `Val`-arm forms.
+  - `control.rs` — `if`, `case`, `try` and `exits` (`try_`), `guard`, pipelines, redirects, capture, linked `use`; `if_` and `case` check `Arc<Comp>` arms directly against one target (`Parts` says what the next arm answers to), while `check_arm` checks `Val`-arm forms.
   - `scope.rs` — `within`, `grant`, options, `audit`, `spawn`, `gather`, and the typing of a host file's tail against its `Table`.
   - `bind_rhs` picks a binding's `BindMode::{Run, Suspend, Capture}` once ([[design/capture|capture]]); `coerced` (`generate.rs`) writes a binder's coercion, capture or suspension; a `guard`'s acquisition, a producer, meets only capture.
-- `env.rs` — `TyEnv`: bound names to `(SchemeId, BindingOrigin)`.
+- `env.rs` — `TyEnv`: bound names to `(SchemeId, BindingOrigin)`; a member of a recursive group in checking keeps its definition.
 - `unify.rs`, `unify/` — the `Unifier`: CBPV, row, kind and grade unification; `generalize`, `instantiate`, `SchemeId`; failed equations return a boxed `UnifyError` and roll back ([[invariants/a-failed-equation-leaves-the-graph-clean|a-failed-equation-leaves-the-graph-clean]]).
   - `unify/store.rs` — ranked union-find arenas per sort (`Rank`, `Slot`), the grade watch table and the undo trail; `transactional` and `probe`.
   - `unify/graph.rs` — the representation boundary: `embed_ty`, `import_scheme`, `snapshot_scheme`, `snapshot_site`, and `show_tys`/`show_comps` for diagnostics.
@@ -23,6 +23,6 @@ covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
 - `builtins.rs` — `Decl`, `Manifest`, `Convention::{Value, Argv}`: builtin declarations and their closed schemes; `Manifest::argv_builtins` enumerates argv declarations; `builtin_type_hint` shows their types.
 - `table.rs`, `table/` — `Table`, `Key`, `Holds`, `Vocab`, `declared(Form)` with `Form::{Within, Grant, Rc, Plugins}`: the declared shape of an option record. A total table is a closed record type, a partial one is only written ([[design/records-and-maps|records-and-maps]]). `table/grant.rs` holds `GRANT`, `EXEC`, `FS`; `table/manifest.rs` holds the plugin `MANIFEST` and `ADDS`, the vocabulary of what a plugin adds, generated from `hook_events!` (reading `fact::hook` rather than `shell` or `protocol`, [[invariants/core-is-layered|core-is-layered]]).
 - `error.rs` — `TypeError`, `TypeErrorKind`, `Reason`, `Standing`, `Collection`; kinds that show types hold a multi-root `Graph`, never a `Ty` tree.
-- `explain.rs` — pure rendering of errors and hints from those graphs through `ty::show`.
+- `explain.rs` — pure rendering of errors and hints from those graphs through `ty::show`: `TypeError::blame` gives the headline, the caret's label and the second label that a `Reason` makes of a clash, `decider` the place that made a parameter what it is.
 
 A builtin that decodes declares a data result at its boundary ([[invariants/a-boundary-returns-data|a-boundary-returns-data]]); a stored scheme leaves a unit closed ([[invariants/schemes-leave-closed|schemes-leave-closed]]).

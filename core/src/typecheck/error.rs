@@ -4,9 +4,9 @@
 use super::table::{Table, Vocab};
 use super::unify::WeakSource;
 use crate::source::Span;
+use crate::syntax::numeral::Shape;
 use crate::syntax::{BinaryOp, Name};
 use crate::ty::{CompIx, CompShape, GradeShape, Graph, Kind, Label, RefusedArg, ValIx, ValShape};
-use crate::typecheck::builtins::Decl;
 use std::sync::Arc;
 
 /// Which commands an arm stands in for; its value is their output.
@@ -42,6 +42,65 @@ pub enum Collection {
     Env,
 }
 
+/// A call's head: its name, or `None` for a block that has none.
+#[derive(Debug, Clone)]
+pub struct Callee(pub(super) Option<Name>);
+
+/// The parameter that an argument fills.
+#[derive(Debug, Clone)]
+pub struct Slot {
+    pub(super) callee: Callee,
+    pub(super) param: Option<Name>,
+    /// Its number in the call, from 1, where the call has several.
+    pub(super) nth: Option<usize>,
+}
+
+/// An argument that its parameter refuses.
+#[derive(Debug, Clone)]
+pub struct Argument {
+    pub(super) slot: Slot,
+    /// The variable that it is, when it is one.
+    pub(super) name: Option<Name>,
+    /// The whole types of the parameter and of the argument, which the clash
+    /// may lie deep inside.
+    pub(super) types: Graph<[ValIx; 2]>,
+    /// A bare numeral that its kind cannot hold, which a command line reads as text.
+    pub(super) too_large: Option<(String, Shape)>,
+    /// What made the parameter what it is was an argument too, in a call that
+    /// the function makes to itself.
+    pub(super) recursive: bool,
+}
+
+/// What a wrong number of arguments met.
+#[derive(Debug, Clone)]
+pub enum Beside {
+    /// Too few, and the context wants something that runs.
+    Context,
+    /// Too few, and another part of the same join gives something.
+    Part(Graph<[CompIx; 1]>),
+    /// Too many: `by`, which took the last that was taken, gives something, or
+    /// never returns.
+    Given {
+        by: Callee,
+        gives: Option<Graph<[CompIx; 1]>>,
+        /// The head's last parameter is a list, and no block took any.
+        list: bool,
+    },
+}
+
+/// A form of which one part gives the result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Join {
+    If,
+    Case,
+    Try,
+    Exits,
+    /// `a ? b`.
+    Chain,
+    And,
+    Or,
+}
+
 /// Why the inferencer demanded that two types agree.
 ///
 /// Present exactly on constraint failures; a direct diagnosis stands alone
@@ -49,7 +108,8 @@ pub enum Collection {
 /// composed in `explain.rs`.
 #[derive(Debug, Clone)]
 pub enum Reason {
-    /// A call's head against its next argument and result.
+    /// A call's head against its next argument and result, a function put in
+    /// itself; one that takes no more is an [`TypeErrorKind::ArgumentCount`].
     Call,
     /// A call's head against the thunk shape it must have.
     Head {
@@ -57,7 +117,13 @@ pub enum Reason {
     },
     ListPattern,
     RecordPattern,
-    Argument,
+    Argument(Box<Argument>),
+    /// What a block written as an argument does, against what its parameter
+    /// wants of it; `params` are the block's own.
+    Block {
+        slot: Slot,
+        params: Vec<Option<Name>>,
+    },
     /// What `fail` or `raise` is given, against the record it takes.
     Claim,
     /// An arm against the parameters its slot hands it.
@@ -78,17 +144,14 @@ pub enum Reason {
     },
     /// A pipeline stage forced to `Return` shape: a stage still waiting for an
     /// argument is not a computation that can run.
-    PipelineStageShape {
-        /// The builtin the stage leaves waiting for arguments.
-        builtin: Option<ArityClash>,
-    },
+    PipelineStageShape,
     /// A statement in sequence or program tail checked for `Return` shape.
-    DiscardedValueShape {
-        /// The builtin the statement leaves waiting for arguments.
-        builtin: Option<ArityClash>,
-    },
-    /// A redirect scopes a ready computation, not a future application.
-    RedirectShape,
+    DiscardedValueShape,
+    /// The same of the body of an `if` without `else`.
+    ElselessBody,
+    /// A redirect scopes a ready computation, not a future application; how
+    /// the first one is written.
+    RedirectShape(&'static str),
     /// An unresolved computation forced to `Return` shape to read its value.
     ReturnShape,
     /// An arm against the command it stands in for: its value is its output.
@@ -100,10 +163,16 @@ pub enum Reason {
         next: Option<String>,
     },
     IfCond,
-    /// The `if` arms against one another.
-    IfBranches,
-    /// Shared by `try` and `?`, which elaborates to nested `try`.
-    TryArms,
+    /// A held `if` arm against the block it must be.
+    IfArm,
+    /// A form's parts against one another, where exactly one of them gives the
+    /// result; `many` when there are more than two.
+    Join {
+        form: Join,
+        many: bool,
+        /// Where the form stands: an `elsif` is an `if` of its own, there too.
+        at: Option<Span>,
+    },
     /// A `try` handler against the one-argument function shape it must have.
     TryHandler,
     /// The statuses `exits` lists, against `[Int]`.
@@ -122,8 +191,8 @@ pub enum Reason {
     CaseArmHandler,
     /// The same of a `_:` arm, applied to the variant.
     CaseRestHandler,
-    /// The `case` arms against one another, where exactly one of them runs.
-    CaseArms,
+    /// A written `case` arm against the function of one payload it must be.
+    CaseArm,
     CaseScrutinee,
     /// The scrutinee's solved labels, and whether its row is open, against
     /// the labels the arms cover.
@@ -163,34 +232,29 @@ pub enum Reason {
     /// sentence ever needs it.
     Capture,
     NotOperand,
-    /// Unary `-`'s operand, which must be a number.
-    Negation,
     /// One part of an interpolated string.
     Interpolation,
     /// A redirect's operand: a path, or the text `<<` feeds.
     RedirectOperand,
-    BinaryOperands(BinaryOp),
+    /// An operand against what its operator takes, `op` being `None` for unary
+    /// `-`; `name` is its own when it is a written variable.
+    Operand {
+        op: Option<BinaryOp>,
+        name: Option<Name>,
+        /// Both sides are text.
+        texts: bool,
+    },
+    /// An operator's right side against its left.
+    Operands(BinaryOp),
     MapIndexKey,
     RecordFieldRead,
     ListPositionRead,
     /// A computed key reads a map.
     MapKeyRead,
-    /// A recursive group's member against its own body.
+    /// What a recursive group's member returns, against what its uses in the
+    /// group make of it.
     LetRecSelf {
         name: Name,
-    },
-    /// An argument of a recursive call against the parameter it fills;
-    /// `nth` counts from 1, where the call has several.
-    RecursiveArgument {
-        name: Name,
-        nth: Option<usize>,
-        types: Graph<[ValIx; 2]>,
-    },
-    /// A recursive call with other than as many arguments as the function takes.
-    RecursiveArity {
-        name: Name,
-        takes: usize,
-        given: usize,
     },
 }
 
@@ -211,26 +275,6 @@ impl StdinFeed {
         match self {
             Self::File => "<",
             Self::HereString => "<<",
-        }
-    }
-}
-
-/// A builtin given other than the arguments its signature declares.
-#[derive(Debug, Clone)]
-pub struct ArityClash {
-    pub name: Name,
-    pub expected: usize,
-    pub got: usize,
-    pub synopsis: &'static str,
-}
-
-impl ArityClash {
-    pub(super) fn of(entry: &Decl, got: usize) -> Self {
-        Self {
-            name: entry.name.as_ref().into(),
-            expected: entry.fixed_arity(),
-            got,
-            synopsis: entry.synopsis(),
         }
     }
 }
@@ -395,11 +439,16 @@ pub enum TypeErrorKind {
         name: String,
         ty: Graph<[ValIx; 1]>,
     },
-    /// Wrong argument count for a builtin.
-    BuiltinArity {
-        clash: ArityClash,
-        /// Surplus arguments could have been gathered into a final list.
-        list_last: bool,
+    /// A call short of arguments where it must run, or with some left over.
+    ArgumentCount {
+        callee: Callee,
+        params: Vec<Option<Name>>,
+        given: usize,
+        beside: Beside,
+    },
+    /// A block written where something must run, which takes `params`.
+    BlockWaits {
+        params: Vec<Option<Name>>,
     },
     /// A `from-*` decoder reads the byte channel — no argument slot to fill.
     DecoderTakesNoArgument {
@@ -524,20 +573,16 @@ impl TypeErrorKind {
                     Self::CaseNotExhaustive { missing, extra }
                 }
             }
-            (
-                Reason::PipelineStageShape {
-                    builtin: Some(clash),
-                }
-                | Reason::DiscardedValueShape {
-                    builtin: Some(clash),
-                },
-                kind @ Self::CompTyMismatch { .. },
-            ) if kind.is_arity_clash() => Self::BuiltinArity {
-                clash: clash.clone(),
-                list_last: false,
-            },
             (_, kind) => kind,
         }
+    }
+
+    /// Two types that differ, rather than one that is ill-formed or a label amiss.
+    pub(crate) const fn is_type_clash(&self) -> bool {
+        matches!(
+            self,
+            Self::TyMismatch { .. } | Self::CompTyMismatch { .. } | Self::KindMismatch { .. }
+        )
     }
 
     /// A function against a ready computation.
@@ -563,7 +608,10 @@ impl TypeErrorKind {
             Self::CyclicType { .. } => "T0073",
             Self::KindMismatch { .. } | Self::ReadAsUnit { .. } => "T0074",
             Self::TyMismatch { .. } => "T0010",
-            Self::CompTyMismatch { .. } | Self::CommandNotFunction { .. } => "T0011",
+            Self::CompTyMismatch { .. }
+            | Self::CommandNotFunction { .. }
+            | Self::ArgumentCount { .. }
+            | Self::BlockWaits { .. } => "T0011",
             Self::RowExtraField { .. } => "T0020",
             Self::RowMissingField { .. } => "T0021",
             Self::UnknownKey { .. } => "T0076",
@@ -575,7 +623,6 @@ impl TypeErrorKind {
             Self::ControlOperatorAsValue { .. } => "T0040",
             Self::HandlerNotFirstClass { .. } => "T0041",
             Self::BuiltinNotFirstClass { .. } => "T0042",
-            Self::BuiltinArity { .. } => "T0050",
             Self::DecoderTakesNoArgument { .. } => "T0054",
             Self::SpreadIntoApplication { .. } => "T0056",
             Self::ExecArgNotText { .. } => "T0057",
@@ -629,18 +676,30 @@ pub struct TypeError {
     pub(crate) unit: Option<UnitCall>,
     /// The failed constraint met a shape a binding decided by default.
     pub(crate) committed: Option<Commitment>,
+    /// Where the other side of the clash stands, if it is written: an earlier
+    /// part of a join, an operator's left side, or a use of a recursive result.
+    pub(crate) other: Option<Span>,
+    /// The two whole types that met, where the clash itself may lie deep inside.
+    pub(crate) whole: Option<TypeErrorKind>,
 }
 
 impl TypeError {
+    pub(crate) const fn at(pos: Option<Span>, kind: TypeErrorKind) -> Self {
+        Self {
+            pos,
+            kind,
+            reason: None,
+            weak: None,
+            unit: None,
+            committed: None,
+            other: None,
+            whole: None,
+        }
+    }
+
     /// The optional guidance sentence for this error, composed in `explain.rs`.
     pub fn hint(&self) -> Option<String> {
-        super::explain::hint(
-            &self.kind,
-            self.reason.as_ref(),
-            self.weak.as_ref(),
-            self.unit.as_ref(),
-            self.committed.as_ref(),
-        )
+        super::explain::hint(self)
     }
 }
 
@@ -711,50 +770,6 @@ mod tests {
         }
     }
 
-    fn short_add() -> ArityClash {
-        ArityClash {
-            name: "add".into(),
-            expected: 2,
-            got: 1,
-            synopsis: "add <a> <b>",
-        }
-    }
-
-    #[test]
-    fn reported_shape_failures_name_under_applied_builtins_only() {
-        let producer = CompTy::pure(Ty::unit());
-        let function = CompTy::arrows([Ty::int()], producer.clone());
-        for (expected, actual) in [(&function, &producer), (&producer, &function)] {
-            for pipeline in [false, true] {
-                for builtin in [false, true] {
-                    let context = builtin.then(short_add);
-                    let reason = if pipeline {
-                        Reason::PipelineStageShape { builtin: context }
-                    } else {
-                        Reason::DiscardedValueShape { builtin: context }
-                    };
-                    let reported =
-                        TypeErrorKind::of_comps(expected, actual).reported(&reason, None);
-                    if builtin {
-                        assert!(matches!(
-                            reported,
-                            TypeErrorKind::BuiltinArity {
-                                clash: ArityClash {
-                                    expected: 2,
-                                    got: 1,
-                                    ..
-                                },
-                                list_last: false,
-                            }
-                        ));
-                    } else {
-                        assert!(matches!(reported, TypeErrorKind::CompTyMismatch { .. }));
-                    }
-                }
-            }
-        }
-    }
-
     #[test]
     fn reported_preserves_failures_that_are_not_the_reason_target() {
         let reasons = [
@@ -769,14 +784,9 @@ mod tests {
                 arms: vec![],
                 rest: false,
             },
-            Reason::PipelineStageShape {
-                builtin: Some(short_add()),
-            },
-            Reason::DiscardedValueShape {
-                builtin: Some(short_add()),
-            },
+            Reason::PipelineStageShape,
+            Reason::DiscardedValueShape,
             Reason::Call,
-            Reason::Argument,
         ];
         for reason in reasons {
             let kept = mismatch(&Ty::int(), &Ty::string()).reported(&reason, None);

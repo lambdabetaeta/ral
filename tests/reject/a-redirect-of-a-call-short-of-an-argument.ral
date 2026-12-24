@@ -1,0 +1,6 @@
+# codes: T0011
+# at: 6:1
+# contains: `greet` takes 2 arguments, `greeting` and `name`, but this call gives it 1
+# contains: so it writes nothing for `>` to send
+let greet = { |greeting name| echo "$greeting, $name" }
+greet "hello" > out.txt

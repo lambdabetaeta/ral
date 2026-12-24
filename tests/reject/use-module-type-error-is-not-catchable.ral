@@ -1,6 +1,4 @@
 # contains: could not be checked
 # contains: ill-typed.ral
-# contains: [T0010]
-# contains: couldn't match type Int with type Bool
-# contains: the two sides of a `+` / `-` / `*` / `/` must have the same numeric type
+# contains: this is a Bool, but `+` adds numbers
 try { let _ = use '../lib/modules/ill-typed.ral' } { |_| return () }

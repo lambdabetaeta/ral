@@ -1,15 +1,21 @@
 //! Calls, argv boundaries and handler arms.
 
-use super::{ArgvBoundary, Generator, eta_exec, exec_node, fresh_name, written};
+use super::{ArgvBoundary, Demand, Generator, eta_exec, exec_node, fresh_name, written};
 use crate::ir::{
-    CommandName, CommandWord, Comp, CompKind, Exec, ThunkNode, Val, ValListElem, argv_positional,
+    CommandName, CommandWord, Comp, CompKind, Exec, Part, ThunkNode, Val, ValListElem,
+    argv_positional,
 };
 use crate::source::{Span, Spanned, WithSpan};
+use crate::syntax::ast::WordLiteral;
+use crate::syntax::numeral::Shape;
 use crate::syntax::{Name, Pattern, Redirects};
-use crate::ty::{Head, Scheme, SiteCell};
+use crate::ty::{Head as TyHead, Kind, Scheme, SiteCell, ValShape};
 use crate::typecheck::builtins::{Arm, BuiltinDiagnostic, Convention, Decl, Manifest, Takes};
-use crate::typecheck::error::{ArityClash, Reason, SpreadHead, TypeErrorKind};
-use crate::typecheck::unify::{CompHead, CompId, SchemeId, TyId, WeakSource};
+use crate::typecheck::error::{
+    Argument, Beside, Callee, Reason, Slot, SpreadHead, TypeError, TypeErrorKind,
+};
+use crate::typecheck::explain::decider;
+use crate::typecheck::unify::{CompHead, CompId, SchemeId, TyId, WeakSource, named};
 use std::sync::Arc;
 
 /// A boundary call's pending site and the arguments it still awaits.
@@ -52,16 +58,118 @@ fn applied(head: Comp, args: Vec<Spanned<Val>>) -> CompKind {
     }
 }
 
+/// The head of a call, for what a refusal says of it.
+struct Head<'n> {
+    /// The variable or builtin that it names.
+    name: Option<&'n str>,
+    /// The call it heads, its redirects left out.
+    call: Option<Span>,
+    /// What stands for all that a refused argument would be told.
+    why: Option<&'static Reason>,
+}
+
 /// An argument, the parameter it fills, and its number in the call where that
 /// call has several.
-type Slot<'v> = (&'v Spanned<Val>, TyId, Option<usize>);
+struct Passed<'v> {
+    arg: &'v Spanned<Val>,
+    ty: TyId,
+    param: Option<Name>,
+    nth: Option<usize>,
+    /// The head takes it itself, and not a block that it returned.
+    own: bool,
+}
+
+impl Passed<'_> {
+    fn slot(&self, head: &Head<'_>) -> Slot {
+        Slot {
+            callee: Callee::of(head.name.filter(|_| self.own)),
+            param: self.param.clone(),
+            nth: self.nth,
+        }
+    }
+}
 
 /// The variable `head` forces, when it is written `!$x`.
-fn forced_variable(head: &Comp) -> Option<&str> {
+pub(super) fn forced_variable(head: &Comp) -> Option<&str> {
     match &head.item {
         CompKind::Force(value) => written(value),
         _ => None,
     }
+}
+
+/// The numeral that `arg` writes bare and no number can hold, which a command
+/// line passes as text, where `wanted` is a number's type.
+fn too_large(arg: &Spanned<Val>, wanted: &ValShape) -> Option<(String, Shape)> {
+    let number = match wanted {
+        ValShape::Int | ValShape::Float => true,
+        ValShape::Free { kind, .. } => *kind == Kind::Number,
+        _ => false,
+    };
+    let Val::String(text) = &arg.item else {
+        return None;
+    };
+    // A quoted word is longer than its text.
+    let bare = arg.span?.range().len() == text.len();
+    match WordLiteral::classify(text) {
+        Some(WordLiteral::TooLarge(shape)) if bare && number => Some((text.to_string(), shape)),
+        _ => None,
+    }
+}
+
+/// Whether a call of `name` within `part` has an argument at `at`.
+fn passes_at(part: Part<'_>, name: &str, at: Span) -> bool {
+    let is = |arg: &Spanned<Val>| arg.span == Some(at);
+    // Each member of a group shows the whole group.
+    if matches!(part, Part::Comp(comp) if matches!(comp.item, CompKind::Rec { index: 1.., .. })) {
+        return false;
+    }
+    let here = matches!(part, Part::Comp(comp) if match &comp.item {
+        CompKind::App { head, args } => {
+            forced_variable(head) == Some(name) && args.iter().any(is)
+        }
+        CompKind::Exec(exec) => {
+            matches!(&exec.head, CommandWord::Name(CommandName::Bare(head)) if **head == *name)
+                && exec.argv.iter().map(ValListElem::slot).any(is)
+        }
+        _ => false,
+    });
+    here || part
+        .each(&mut |_, part| {
+            if passes_at(part, name, at) {
+                Err(())
+            } else {
+                Ok(())
+            }
+        })
+        .is_err()
+}
+
+/// Where the call of `name` on `args` stands, within `whole`.
+pub(super) fn call_span(
+    whole: Option<Span>,
+    name: Option<&str>,
+    args: &[&Spanned<Val>],
+) -> Option<Span> {
+    let whole = whole?;
+    let end = match (args.last(), name) {
+        (Some(last), _) => last.span?.end,
+        (None, Some(name)) => whole.start + u32::try_from(name.len()).ok()?,
+        (None, None) => whole.end,
+    };
+    Some(Span {
+        end: end.min(whole.end),
+        ..whole
+    })
+}
+
+/// The names of the parameters that `block` writes.
+pub(super) fn written_params(mut block: &Comp) -> Vec<Option<Name>> {
+    let mut params = Vec::new();
+    while let CompKind::Lam { param, body } = &block.item {
+        params.push(named(param));
+        block = body;
+    }
+    params
 }
 
 /// Nodes generated in argument order, put back in source order.
@@ -91,9 +199,19 @@ impl Generator {
             }
             _ => this.comp(head),
         });
-        let Applied { cty, own, returned } =
-            self.apply_args(head_ty, forced_variable(head), args.iter());
+        let args: Vec<_> = args.iter().collect();
+        let head = self.head(forced_variable(head), &args);
+        let Applied { cty, own, returned } = self.apply_args(head_ty, &head, &args);
         (cty, self.run_returned(applied(head_node, own), returned))
+    }
+
+    fn head<'n>(&self, name: Option<&'n str>, args: &[&Spanned<Val>]) -> Head<'n> {
+        let call = call_span(self.u.at, name, args);
+        Head {
+            name,
+            call,
+            why: None,
+        }
     }
 
     /// `first to h. force h V…`, once for each thunk returned.
@@ -111,158 +229,205 @@ impl Generator {
         })
     }
 
-    /// `cty`, which the variable `callee` names when it is one, applied to
-    /// `args`, left to right: a function takes the next, and a thunk returned
-    /// before they are all taken is run on the rest.
+    /// `cty`, the type of `head`, applied to `args`, left to right: a function
+    /// takes the next, and a thunk returned before they are all taken is run
+    /// on the rest.
     fn apply_args<'v>(
         &mut self,
         cty: CompId,
-        callee: Option<&str>,
-        args: impl ExactSizeIterator<Item = &'v Spanned<Val>>,
+        head: &Head<'_>,
+        args: &[&'v Spanned<Val>],
     ) -> Applied {
-        let recursive: Option<Name> = callee
-            .filter(|name| self.env.is_recursive_binding(name))
-            .map(Into::into);
-        let given = args.len();
-        let returns = callee
+        let (takes, end) = self.u.arity(cty);
+        let beyond = args.len() > takes;
+        // Only a call given more than its own asks.
+        let returns = (head.name.filter(|_| beyond))
             .and_then(|name| self.named_scheme(name))
             .is_none_or(|scheme| !self.u.never_returns(scheme));
+        let gives = !beyond
+            || !matches!(self.u.inspect_comp(end), CompHead::Return(..))
+            || returns && self.u.probe(|u| u.counit(end).is_some());
+        if !gives {
+            self.refuse_surplus(head, cty, args, takes, returns.then_some(end));
+            self.infer_refused_args(args.iter().copied());
+            return Applied {
+                cty: self.u.fresh_comp(),
+                own: Vec::new(),
+                returned: Vec::new(),
+            };
+        }
         let mut applied = Applied {
             cty,
             own: Vec::new(),
             returned: Vec::new(),
         };
-        let mut unchecked: Vec<Slot<'v>> = Vec::new();
-        for (index, arg) in args.enumerate() {
+        let mut unchecked: Vec<Passed<'v>> = Vec::new();
+        for (index, &arg) in args.iter().enumerate() {
             if self.undecided(applied.cty, &unchecked) {
                 let checked = std::mem::take(&mut unchecked);
-                let nodes = self.check_arguments(&checked, &Reason::Argument, recursive.as_ref());
+                let nodes = self.check_arguments(head, &checked);
                 applied.last().extend(nodes);
             }
             while returns && let Some(body) = self.u.counit(applied.cty) {
                 applied.cty = body;
                 applied.returned.push(Vec::new());
             }
-            let param = self.u.fresh_ty();
-            let result = self.u.fresh_comp();
-            let arrow = self.u.fun(param, result);
-            self.with_span(arg.span, |this| {
-                this.equate_comp_with(applied.cty, arrow, || match &recursive {
-                    Some(name) => Reason::RecursiveArity {
-                        name: name.clone(),
-                        takes: index,
-                        given,
-                    },
-                    None => Reason::Call,
-                })
+            let param = self.u.param_name(applied.cty);
+            let (ty, result) = match self.u.inspect_comp(applied.cty) {
+                CompHead::Fun(ty, result) => (ty, result),
+                CompHead::Return(..) => {
+                    let gives = returns.then_some(applied.cty);
+                    self.refuse_surplus(head, cty, args, index, gives);
+                    self.infer_refused_args(args[index..].iter().copied());
+                    applied.cty = self.u.fresh_comp();
+                    break;
+                }
+                CompHead::Free => {
+                    let (ty, result) = (self.u.fresh_ty(), self.u.fresh_comp());
+                    let arrow = self.u.fun(ty, result);
+                    let outcome =
+                        self.with_span(head.call, |this| this.u.unify_comp(applied.cty, arrow));
+                    self.with_span(arg.span, |this| {
+                        this.held(outcome.map_err(|err| Box::new((*err, Reason::Call))))
+                    });
+                    (ty, result)
+                }
+            };
+            let own = applied.returned.is_empty();
+            unchecked.push(Passed {
+                arg,
+                ty,
+                param,
+                nth: (args.len() > 1 && own).then_some(index + 1),
+                own,
             });
-            unchecked.push((arg, param, (given > 1).then_some(index + 1)));
             applied.cty = result;
         }
-        let nodes = self.check_arguments(&unchecked, &Reason::Argument, recursive.as_ref());
+        let nodes = self.check_arguments(head, &unchecked);
         applied.last().extend(nodes);
         applied
     }
 
-    /// The reason a clash at `comp` gives if it is a recursive call that leaves
-    /// `cty`, its type, waiting for arguments.
-    pub(super) fn short_recursion(&self, comp: &Comp, mut cty: CompId) -> Option<Reason> {
-        let (head, given) = match &comp.item {
-            CompKind::App { head, args } => (&**head, args.len()),
-            _ => (comp, 0),
+    /// Refuses the arguments from `taken` on, for which `head`, of type `cty`,
+    /// has no use: past its own parameters blocks that it returned took them,
+    /// and then the call `gives` what it does, or never returns.
+    fn refuse_surplus(
+        &mut self,
+        head: &Head<'_>,
+        cty: CompId,
+        args: &[&Spanned<Val>],
+        taken: usize,
+        gives: Option<CompId>,
+    ) {
+        let (params, _) = self.u.spine(cty);
+        let whole = taken == params.len();
+        let last = params.last().filter(|_| whole).map(|&(_, ty)| ty);
+        let kind = TypeErrorKind::ArgumentCount {
+            callee: Callee::of(head.name),
+            given: args.len(),
+            beside: Beside::Given {
+                by: Callee::of(head.name.filter(|_| whole)),
+                gives: gives.map(|cty| self.u.show_comps([cty])),
+                list: last.is_some_and(|ty| self.u.inspect_ty_head(ty) == Some(TyHead::List)),
+            },
+            params: params.into_iter().map(|(name, _)| name).collect(),
         };
-        let name = forced_variable(head).filter(|name| self.env.is_recursive_binding(name))?;
-        let mut takes = given;
-        while let CompHead::Fun(_, body) = self.u.inspect_comp(cty) {
-            cty = body;
-            takes += 1;
-        }
-        (takes > given).then(|| Reason::RecursiveArity {
-            name: name.into(),
-            takes,
-            given,
-        })
+        let at = (args[taken].span).zip(args.last().and_then(|arg| arg.span));
+        let at = at.map(|(first, last)| first.join(last));
+        self.raise(TypeError {
+            committed: gives.and_then(|cty| self.commitment(self.u.committed_span(cty)?)),
+            ..TypeError::at(at.or(self.u.at), kind)
+        });
     }
 
     /// Whether checking `args` may tell what `cty`, a call on them, does with
     /// one more: it returns, or its type is unknown but for theirs.
-    fn undecided(&self, cty: CompId, args: &[Slot<'_>]) -> bool {
+    fn undecided(&self, cty: CompId, args: &[Passed<'_>]) -> bool {
         match self.u.inspect_comp(cty) {
             CompHead::Fun(..) => false,
             CompHead::Return(..) => true,
-            CompHead::Free => (self.u).occurs_in(cty, args.iter().map(|&(_, param, _)| param)),
+            CompHead::Free => (self.u).occurs_in(cty, args.iter().map(|passed| passed.ty)),
         }
     }
 
-    fn named_scheme(&mut self, name: &str) -> Option<SchemeId> {
+    pub(super) fn named_scheme(&mut self, name: &str) -> Option<SchemeId> {
         self.env.lookup_scheme(name).or_else(|| {
             let builtins = self.builtins.clone();
             Some(self.builtin_scheme(builtins.value(name)?))
         })
     }
 
-    /// Each argument against its own parameter type; `recursive` names the
-    /// function called inside its own recursion.
-    fn check_arguments(
-        &mut self,
-        args: &[Slot<'_>],
-        why: &Reason,
-        recursive: Option<&Name>,
-    ) -> Vec<Spanned<Val>> {
+    /// Each argument against its own parameter type.
+    fn check_arguments(&mut self, head: &Head<'_>, args: &[Passed<'_>]) -> Vec<Spanned<Val>> {
         let blocks: Vec<_> = args
             .iter()
-            .map(|&(arg, ty, nth)| match &arg.item {
+            .map(|passed| match &passed.arg.item {
                 Val::Thunk(body) => {
-                    let wanted = self.u.fresh_comp();
-                    self.with_span(arg.span, |this| {
-                        let thunk = this.u.thunk(wanted);
-                        this.equate_argument(ty, thunk, why, recursive, nth);
+                    let wanted = self.u.inspect_thunk(passed.ty).unwrap_or_else(|| {
+                        let wanted = self.u.fresh_comp();
+                        let thunk = self.u.thunk(wanted);
+                        self.equate_argument(head, passed, thunk);
+                        wanted
                     });
                     Some((body, wanted))
                 }
                 _ => None,
             })
             .collect();
-        let generated = argument_order(args.iter().map(|&(arg, ..)| arg))
+        let generated = argument_order(args.iter().map(|passed| passed.arg))
             .into_iter()
             .map(|i| {
-                let &(arg, ty, nth) = &args[i];
-                let node = self.with_span(arg.span, |this| {
-                    if let Some((body, wanted)) = blocks[i] {
-                        this.demand_block(arg.span, body, wanted, why)
-                    } else {
-                        let (found, value) = this.val(&arg.item, arg.span);
-                        this.equate_argument(ty, found, why, recursive, nth);
-                        Spanned::with_span(arg.span, value)
-                    }
-                });
+                let arg = args[i].arg;
+                let node = if let Some((body, wanted)) = blocks[i] {
+                    let block = Reason::Block {
+                        slot: args[i].slot(head),
+                        params: written_params(body.shape()),
+                    };
+                    self.with_span(arg.span, |this| {
+                        this.demand_block(arg.span, body, wanted, head.why.unwrap_or(&block))
+                    })
+                } else {
+                    let (found, value) =
+                        self.with_span(arg.span, |this| this.val(&arg.item, arg.span));
+                    self.equate_argument(head, &args[i], found);
+                    Spanned::with_span(arg.span, value)
+                };
                 (i, node)
             })
             .collect();
         in_source_order(generated)
     }
 
-    /// `found`, an argument, against the parameter `param`.
-    fn equate_argument(
-        &mut self,
-        param: TyId,
-        found: TyId,
-        why: &Reason,
-        recursive: Option<&Name>,
-        nth: Option<usize>,
-    ) {
-        let outcome = self.u.unify_ty(param, found);
-        self.held(outcome.map_err(|err| {
-            let why = match recursive {
-                Some(name) => Reason::RecursiveArgument {
-                    name: name.clone(),
-                    nth,
-                    types: self.u.show_tys([param, found]),
-                },
-                None => why.clone(),
+    /// `found`, the type of an argument, against its parameter's.
+    fn equate_argument(&mut self, head: &Head<'_>, passed: &Passed<'_>, found: TyId) {
+        let &Passed { arg, ty, .. } = passed;
+        self.with_span(arg.span, |this| {
+            let Err(err) = this.u.unify_ty(ty, found) else {
+                return;
             };
-            Box::new((*err, why))
-        }));
+            if let Some(why) = head.why {
+                return this.refuse(Box::new((*err, why.clone())), None, None);
+            }
+            let types = this.u.show_tys([ty, found]);
+            let slot = passed.slot(head);
+            let decided = decider(&slot, &types).map(|(at, _)| at);
+            let itself = (head.name).and_then(|name| Some((name, this.env.member(name)?.0)));
+            let recursive = (itself.zip(decided))
+                .is_some_and(|((name, member), at)| passes_at(Part::Comp(member), name, at));
+            let too_large = too_large(arg, &types[types.root()[0]].shape);
+            let argument = Argument {
+                slot,
+                name: written(&arg.item).map(Into::into),
+                types,
+                too_large,
+                recursive,
+            };
+            this.refuse(
+                Box::new((*err, Reason::Argument(Box::new(argument)))),
+                None,
+                None,
+            );
+        });
     }
 
     fn demand_block(
@@ -299,20 +464,13 @@ impl Generator {
         }
     }
 
-    /// Unpack a declared builtin's curried spine directly in the unifier.
-    pub(in crate::typecheck) fn declared_spine(&mut self, entry: &Decl) -> (Vec<TyId>, CompId) {
+    /// A builtin's declared type, instantiated, and what its arrows end at.
+    pub(in crate::typecheck) fn builtin_type(&mut self, entry: &Decl) -> (CompId, CompId) {
         let scheme = self.builtin_scheme(entry);
-        let declared = self.u.instantiate(scheme);
-        let mut tail = self
-            .u
-            .inspect_thunk(declared)
-            .expect("builtin declarations have thunk types");
-        let mut params = Vec::new();
-        while let CompHead::Fun(param, next) = self.u.inspect_comp(tail) {
-            params.push(param);
-            tail = next;
-        }
-        (params, tail)
+        let ty = self.u.instantiate(scheme);
+        let body = self.u.inspect_thunk(ty);
+        let body = body.expect("builtin declarations have thunk types");
+        (body, self.u.arity(body).1)
     }
 
     /// `entry` applied to `argv`, and the boundary of its own call; `None` if refused.
@@ -323,12 +481,11 @@ impl Generator {
         argv: &[ValListElem],
     ) -> Option<(Applied, Option<Boundary>)> {
         let arity = entry.fixed_arity();
-        let (mut params, tail) = self.declared_spine(entry);
-        let list_last = params
-            .last()
-            .is_some_and(|&ty| self.u.inspect_ty_head(ty) == Some(Head::List));
+        let (cty, tail) = self.builtin_type(entry);
         let Some(args) = argv_positional(argv) else {
             self.infer_refused_args(argv.iter().map(ValListElem::slot));
+            let list_last = (self.u.spine(cty).0.last())
+                .is_some_and(|&(_, ty)| self.u.inspect_ty_head(ty) == Some(TyHead::List));
             self.refuse_spread(
                 argv,
                 SpreadHead::Builtin {
@@ -339,43 +496,18 @@ impl Generator {
             );
             return None;
         };
-        if args.len() > arity && !self.may_return_a_block(entry, tail) {
-            self.diagnose(match entry.diagnostic {
-                BuiltinDiagnostic::Decoder if arity == 0 => {
-                    TypeErrorKind::DecoderTakesNoArgument { name: name.into() }
-                }
-                _ => TypeErrorKind::BuiltinArity {
-                    clash: ArityClash::of(entry, args.len()),
-                    list_last,
-                },
-            });
+        if entry.diagnostic == BuiltinDiagnostic::Decoder && arity == 0 && !args.is_empty() {
+            self.diagnose(TypeErrorKind::DecoderTakesNoArgument { name: name.into() });
             self.infer_refused_args(args.iter().copied());
             return None;
         }
-        let (own, surplus) = args.split_at(args.len().min(arity));
-        let boundary = self.boundary(entry, tail, arity - own.len());
-        let rest = params.split_off(own.len());
-        let typed: Vec<_> = (own.iter().copied())
-            .zip(params)
-            .map(|(arg, ty)| (arg, ty, None))
-            .collect();
-        let why = match entry.diagnostic {
-            BuiltinDiagnostic::Claim => Reason::Claim,
-            BuiltinDiagnostic::Decoder | BuiltinDiagnostic::None => Reason::Argument,
+        let boundary = self.boundary(entry, tail, arity - args.len().min(arity));
+        let claim = entry.diagnostic == BuiltinDiagnostic::Claim;
+        let head = Head {
+            why: claim.then_some(&Reason::Claim),
+            ..self.head(Some(name), &args)
         };
-        let own = self.check_arguments(&typed, &why, None);
-        let cty = self.u.arrows(rest, tail);
-        let past = self.apply_args(cty, None, surplus.iter().copied());
-        Some((Applied { own, ..past }, boundary))
-    }
-
-    /// Whether `entry`, which ends in `tail`, may return a block to take more
-    /// arguments than its own.
-    fn may_return_a_block(&mut self, entry: &Decl, tail: CompId) -> bool {
-        let scheme = self.builtin_scheme(entry);
-        matches!(self.u.inspect_comp(tail), CompHead::Return(_, ty)
-            if matches!(self.u.inspect_ty_head(ty), None | Some(Head::Thunk)))
-            && !self.u.never_returns(scheme)
+        Some((self.apply_args(cty, &head, &args), boundary))
     }
 
     /// For a boundary row, its call's weak result sealed into a pending site,
@@ -447,7 +579,7 @@ impl Generator {
         let cty = if exec.redirects.is_empty() {
             cty
         } else {
-            self.redirected(cty, exec.redirects.stdout.is_some())
+            self.redirected(comp, cty, &exec.redirects)
         };
         (cty, node)
     }
@@ -471,7 +603,8 @@ impl Generator {
                     self.refuse_spread(&exec.argv, SpreadHead::Applied);
                     return (self.u.fresh_comp(), CompKind::Return(Val::Unit));
                 };
-                let applied = self.apply_args(head_ty, Some(name), args.into_iter());
+                let head = self.head(Some(name), &args);
+                let applied = self.apply_args(head_ty, &head, &args);
                 self.exec_applied(applied, redirects, |_, own, redirects| {
                     let argv = own.into_iter().map(ValListElem::Single).collect();
                     exec_node(&exec.head, argv, redirects, None)
@@ -590,28 +723,26 @@ impl Generator {
         let params_why = Reason::HandlerParams(arm.standing());
         let block = Spanned::with_span(at, block);
         let cmd = self.u.command();
-        let stands_in = || Reason::StandsIn(arm.standing());
+        let stands_in = Reason::StandsIn(arm.standing());
         if matches!(block.item, Val::Thunk(_)) {
             let value = self.u.fresh_ty();
             let producer = self.produces(value);
             let node = self.check_arm(
                 &block,
                 &params,
-                producer,
+                Demand::new(producer, &params_why),
                 &Reason::HandlerArm,
                 Some(&params_why),
-                &params_why,
             );
-            self.with_span(at, |this| this.equate_comp_with(cmd, producer, stands_in));
+            self.with_span(at, |this| this.equate_comp(cmd, producer, &stands_in));
             node
         } else {
             self.check_arm(
                 &block,
                 &params,
-                cmd,
+                Demand::new(cmd, &stands_in),
                 &Reason::HandlerArm,
                 Some(&params_why),
-                &stands_in(),
             )
         }
     }
@@ -674,7 +805,8 @@ mod tests {
         let mut generator = generator();
         generator.scope(|this| {
             this.env.bind_handler("tool".into());
-            this.statement(&bare("tool", vec![ValListElem::Single(block(1))].into()));
+            let call = bare("tool", vec![ValListElem::Single(block(1))].into());
+            this.statement(&call, &Reason::DiscardedValueShape);
         });
         assert!(!generator.env.is_handled("tool"));
         let (_, errors) = refused(generator);
@@ -729,48 +861,38 @@ mod tests {
 
     #[test]
     fn a_call_is_typed_by_what_its_head_names() {
-        const LIST: &str = "write the arguments from the 2nd on as one list";
+        const LIST: &str = "write the arguments from the second on as one list";
         refuses(
             Unit::Script,
             &[
-                (
-                    "intercalate ', ' a b c",
-                    "T0050",
-                    LIST,
-                    "intercalate ', ' a b c",
-                ),
-                (
-                    "upper 1 2",
-                    "T0050",
-                    "`upper` expected 1 argument",
-                    "upper 1 2",
-                ),
+                ("intercalate ', ' a b c", "T0011", LIST, "b c"),
+                ("upper 1 2", "T0011", "`upper` takes 1 argument", "2"),
                 // What never returns, however it is named, returns no block.
                 (
                     "$fail [status: 1, message: 'a'] 'b'",
                     "T0011",
-                    "remove this argument",
+                    "`fail` never returns",
                     "'b'",
                 ),
                 // The surplus went to the function returned.
                 (
                     "nth 0 [{ |x y| return $y }] 1",
                     "T0011",
-                    "apply it to what's left",
+                    "the block takes 2 arguments, but this call gives it 1",
                     "nth 0 [{ |x y| return $y }] 1",
                 ),
                 // A handler leaves a command's output text.
                 (
                     "let n = tool x; $[$n + 1]",
                     "T0074",
-                    "a number",
-                    "$[$n + 1]",
+                    "`n` is text (String)",
+                    "$n",
                 ),
                 (
                     "within [handlers: [:, tool: { |a| echo 1 }]] { let n = tool x; $[$n + 1] }",
                     "T0074",
-                    "a number",
-                    "$[$n + 1]",
+                    "`n` is text (String)",
+                    "$n",
                 ),
             ],
         );

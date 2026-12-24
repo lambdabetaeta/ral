@@ -1,6 +1,6 @@
 # codes: T0010
 # at: 6:17
-# contains: `f` takes an Int, but a recursive call passes it text (String)
+# contains: `f` takes an Int for `n`, but this is text (String)
 # Between two definitions that call each other, too.
 let f = { |n| if $[$n == 0] { return 0 } else { g $n } }
 let g = { |n| f 'x' }

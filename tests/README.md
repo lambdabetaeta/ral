@@ -27,7 +27,7 @@ Directives are leading `# key:` lines; an unknown one-word key is an error.
     # status: N          run only: exit status, default 0
     # contains: TEXT     on stderr, minus the program's own path (repeatable)
     # absent: TEXT       not on stderr (repeatable)
-    # codes: T0050 ...   reject only: the diagnostic codes, in order
+    # codes: T0011 ...   reject only: the diagnostic codes, in order
     # at: LINE:COL       reject only: where the first diagnostic points
 
 ## Commands

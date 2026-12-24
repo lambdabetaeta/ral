@@ -73,7 +73,7 @@ pub(crate) fn eval_prim(
 ) -> Settled<Value> {
     let sig = shell.sig();
     Ok(match prim {
-        Prim::Binary(op, lhs, rhs) => eval_binary(*op, lhs, rhs, &env, sig)?,
+        Prim::Binary(op, lhs, rhs) => eval_binary(*op, &lhs.item, &rhs.item, &env, sig)?,
         Prim::Negate(value) => eval_negate(value, &env, sig)?,
         Prim::Not(value) => eval_not(value, &env, sig)?,
         Prim::Index { target, key } => {

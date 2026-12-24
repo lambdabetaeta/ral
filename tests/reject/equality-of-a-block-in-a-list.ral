@@ -1,4 +1,4 @@
 # codes: T0074
-# at: 4:6
-# contains: `==` compares data; a block has no equality
+# at: 4:8
+# contains: this is [{Returns Int}], but `==` compares data
 echo $[[{ return 1 }] == [{ return 1 }]]
