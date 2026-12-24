@@ -15,7 +15,7 @@ mod report;
 pub use op::{ArithOp, BinaryOp, CompareOp, EqOp};
 pub use pattern::{FieldPattern, Pattern};
 pub use quote::{is_bare_word, is_hidden, printable, quote_word};
-pub use redirect::{Redirect, Redirects, StderrTarget, StdinSource, WriteMode};
+pub use redirect::{Redirect, Redirects, StderrTarget, StdinSource, WriteMode, Written};
 
 use std::sync::Arc;
 

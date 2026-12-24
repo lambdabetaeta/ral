@@ -18,7 +18,7 @@ use crate::source::WithSpan;
 use crate::syntax::ast::{
     self, Ast, Head, IfBranch, ListElem, MapEntry, RecordEntry, ScopeAst, Stmt, Word, WordLiteral,
 };
-use crate::syntax::{Name, Pattern, Redirects};
+use crate::syntax::{Name, Pattern, Redirects, Written};
 pub use error::{ElaborateError, ElaborateErrorKind, Idle};
 use group::Def;
 use std::borrow::Cow;

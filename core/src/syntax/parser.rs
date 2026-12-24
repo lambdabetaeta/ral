@@ -20,8 +20,8 @@ use crate::syntax::lexer::{
 };
 use crate::syntax::numeral::{self, Shape};
 use crate::syntax::{
-    ArithOp, BinaryOp, CONTROL_OPERATORS, FieldPattern, Pattern, Redirect, Redirects, StdinSource,
-    WriteMode,
+    ArithOp, BinaryOp, CONTROL_OPERATORS, FieldPattern, Pattern, Redirect, StdinSource, WriteMode,
+    Written,
 };
 use crate::text::plural;
 use std::{borrow::Cow, fmt, mem::discriminant};
@@ -626,7 +626,7 @@ impl<'s, 't> Parser<'s, 't> {
         &mut self,
         keyword: &str,
         parse: impl FnOnce(&mut Self) -> Result<Ast<'s>, ParseError>,
-    ) -> Result<(Ast<'s>, Redirects<Ast<'s>>), ParseError> {
+    ) -> Result<(Ast<'s>, Written<Ast<'s>>), ParseError> {
         let form = parse(self)?;
         let redirects = self.collect_trailing_redirects()?;
         if !self.at_cmd_end() {
@@ -641,8 +641,8 @@ impl<'s, 't> Parser<'s, 't> {
 
     /// Only a fixed-arity form can collect redirects at the end like this;
     /// `parse_command` interleaves them, since a command takes them anywhere.
-    fn collect_trailing_redirects(&mut self) -> Result<Redirects<Ast<'s>>, ParseError> {
-        let mut redirects = Redirects::default();
+    fn collect_trailing_redirects(&mut self) -> Result<Written<Ast<'s>>, ParseError> {
+        let mut redirects = Written::default();
         while !self.at_cmd_end() && self.at_redirect() {
             self.parse_redirect_into(&mut redirects)?;
         }
@@ -1629,7 +1629,7 @@ impl<'s, 't> Parser<'s, 't> {
 
     /// One redirect, bound into `into`; a clash is reported at the whole
     /// second redirect.
-    fn parse_redirect_into(&mut self, into: &mut Redirects<Ast<'s>>) -> Result<(), ParseError> {
+    fn parse_redirect_into(&mut self, into: &mut Written<Ast<'s>>) -> Result<(), ParseError> {
         let (span, redirect) = self.capture_span(Self::parse_redirect)?;
         into.bind(redirect)
             .map_err(|m| ParseError::new(Some(span), m))
@@ -1724,7 +1724,7 @@ impl<'s, 't> Parser<'s, 't> {
     }
 
     /// command = head (arg | redir)*
-    fn parse_command(&mut self) -> Result<(Ast<'s>, Redirects<Ast<'s>>), ParseError> {
+    fn parse_command(&mut self) -> Result<(Ast<'s>, Written<Ast<'s>>), ParseError> {
         if self.at_redirect() {
             return Err(self.error("redirect must follow a command"));
         }
@@ -1739,7 +1739,7 @@ impl<'s, 't> Parser<'s, 't> {
         }
         let head = self.spanned(Self::parse_head)?;
         let mut args: Vec<Spanned<Ast<'s>>> = Vec::new();
-        let mut redirects = Redirects::default();
+        let mut redirects = Written::default();
         while !self.at_cmd_end() {
             if self.at_redirect() {
                 self.parse_redirect_into(&mut redirects)?;

@@ -1,8 +1,8 @@
 use super::branches::Junction;
 use super::{
     Arc, Ast, Comp, CompKind, ElaborateErrorKind, Elaborator, Idle, ListElem, MapEntry, MapEntryV,
-    Name, Pattern, RecordEntry, Redirects, ScopeAst, Span, Spanned, UsePath, Val, ValListElem,
-    WithSpan, Word, forces_nothing, word_text,
+    Name, Pattern, RecordEntry, ScopeAst, Span, Spanned, UsePath, Val, ValListElem, WithSpan, Word,
+    Written, forces_nothing, word_text,
 };
 
 use crate::ir::{FieldsNode, Key, Prim};
@@ -124,7 +124,7 @@ impl<'s, E> Elaborator<'_, E> {
                 comp!(this, CompKind::Force(this.to_val(&value.item, binds)))
             }),
 
-            Ast::Call { head, args } => self.elab_call(head, args, &Redirects::default(), binds),
+            Ast::Call { head, args } => self.elab_call(head, args, &Written::default(), binds),
 
             // The stage's own operands lower first, then its redirects.
             Ast::Redirected { stage, redirects } => match &*stage.item {
@@ -135,7 +135,7 @@ impl<'s, E> Elaborator<'_, E> {
                     let hoisted = binds.len();
                     let body = self.with_span(stage.span, |this| this.elab_expr(other, binds));
                     if other.is_value() {
-                        let to_file = redirects.stdout.is_some();
+                        let to_file = redirects.writes_stdout();
                         let meant = if to_file || forces_nothing(&binds[hoisted..], &body) {
                             Idle::of(other, false, to_file)
                         } else {

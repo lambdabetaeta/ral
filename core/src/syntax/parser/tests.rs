@@ -53,17 +53,18 @@ fn shape(ast: &Ast<'_>) -> String {
         }
         Ast::Redirected { stage, redirects } => {
             let mut out = shape(&stage.item);
+            let redirects = redirects.map(shape);
             match &redirects.stdin {
-                Some(StdinSource::File(t)) => write!(out, " < {}", shape(t)).unwrap(),
-                Some(StdinSource::Here(t)) => write!(out, " << {}", shape(t)).unwrap(),
+                Some(StdinSource::File(t)) => write!(out, " < {t}").unwrap(),
+                Some(StdinSource::Here(t)) => write!(out, " << {t}").unwrap(),
                 None => {}
             }
             if let Some((mode, t)) = &redirects.stdout {
-                write!(out, " {}> {}", <&str>::from(mode), shape(t)).unwrap();
+                write!(out, " {}> {t}", <&str>::from(mode)).unwrap();
             }
             match &redirects.stderr {
                 Some(StderrTarget::File(mode, t)) => {
-                    write!(out, " {} 2> {}", <&str>::from(mode), shape(t)).unwrap();
+                    write!(out, " {} 2> {t}", <&str>::from(mode)).unwrap();
                 }
                 Some(StderrTarget::Stdout) => out += " 2>&1",
                 None => {}

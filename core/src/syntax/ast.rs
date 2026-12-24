@@ -8,7 +8,7 @@ use crate::data::Finite;
 use crate::path::Abbrev;
 use crate::source::Spanned;
 use crate::syntax::numeral::{self, Shape};
-use crate::syntax::{BinaryOp, Pattern, Redirects};
+use crate::syntax::{BinaryOp, Pattern, Written};
 use std::borrow::Cow;
 
 /// Unquoted word, shaped once by the lexer. A separator under the host's
@@ -66,7 +66,7 @@ pub enum Ast<'a> {
     /// computations get a `Redirect` frame.
     Redirected {
         stage: Spanned<Box<Self>>,
-        redirects: Box<Redirects<Self>>,
+        redirects: Box<Written<Self>>,
     },
     /// A control operator. Operand shape is fixed per [`ScopeAst`] variant;
     /// the parser checks arity.

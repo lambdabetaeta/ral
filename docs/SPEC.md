@@ -1970,7 +1970,7 @@ and so are bash's `&> file`, `>& file` and `|&`, each naming `> file 2>&1` or
 To pass a number as an argument before a redirect, leave a space: `echo 1 > file`.
 
 Each standard stream may be redirected at most once; `cmd > a > b` is an error.
-Redirect order does not matter: `cmd 2>&1 > f` and `cmd > f 2>&1` both send
+The order of redirects does not change where a stream goes: `cmd 2>&1 > f` and `cmd > f 2>&1` both send
 standard output and standard error to `f`.
 
 A regular file takes one stream. `cmd > f 2> f` is refused before `f` is opened,
@@ -1978,8 +1978,8 @@ whatever the two modes and however the two operands spell the file, a link
 included; `cmd > f 2>&1` is how both streams reach it. A device or a named pipe
 has no content for one stream to overwrite, and takes both.
 
-All redirect operands are evaluated before any file is opened. Files are then
-opened in the order stdin, stdout, stderr. Relative paths are resolved against
+All redirect operands are evaluated, from left to right as written, before any
+file is opened. Files are then opened in the order stdin, stdout, stderr. Relative paths are resolved against
 the scoped working directory.
 
 ral has no numbered descriptors beyond these three streams. A redirect naming any other file descriptor — `3> path`, `4< path`, `>&5` — is rejected outright, with a diagnostic listing the nine spellings; there is no general facility for managing a spawned process's own inherited handles.

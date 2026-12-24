@@ -1,6 +1,6 @@
 use super::{
     Arc, Ast, CommandName, CommandWord, Comp, CompKind, ElaborateErrorKind, Elaborator, Exec, Head,
-    Pattern, Redirects, Spanned, Val, ValListElem, WithSpan, Word,
+    Pattern, Redirects, Spanned, Val, ValListElem, WithSpan, Word, Written,
 };
 use crate::syntax::ast::WordLiteral;
 
@@ -22,7 +22,7 @@ impl<'s, E> Elaborator<'_, E> {
         &mut self,
         head: &Spanned<Head<'s>>,
         args: &[Spanned<Ast<'s>>],
-        redirects: &Redirects<Ast<'s>>,
+        redirects: &Written<Ast<'s>>,
         binds: &mut Vec<(Pattern, Comp)>,
     ) -> Comp {
         // A value head runs before the arguments' hoists, whatever its type.
@@ -144,7 +144,7 @@ impl<'s, E> Elaborator<'_, E> {
     /// like any other value.
     pub(super) fn lower_redirects(
         &mut self,
-        redirects: &Redirects<Ast<'s>>,
+        redirects: &Written<Ast<'s>>,
         binds: &mut Vec<(Pattern, Comp)>,
     ) -> Redirects<Val> {
         redirects.map(|a| self.command_word(a, binds))

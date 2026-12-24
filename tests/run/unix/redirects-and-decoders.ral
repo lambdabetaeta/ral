@@ -59,5 +59,10 @@ let body = "\ngamma"
 let h2 = from-string << $body
 assert_eq 'here-string round-trips' gamma $h2
 
+# Operands run as written, whichever streams they feed
+let note = { |name value| echo $name >> "$d/order"; return $value }
+cat 2> !{note err "$d/e"} > !{note out "$d/o"} << !{note in x}
+assert_eq 'operands run as written' "err\nout\nin\n" !{from-string < "$d/order"}
+
 rm -rf $d
 echo 'redirect tests done'
