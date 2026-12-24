@@ -33,13 +33,21 @@ fn reads_back(line: &Line) {
     assert_eq!(format!("{:?}", back.line()), format!("{line:?}"));
 }
 
-fn rows(rows: impl IntoIterator<Item = impl Into<LocalRow>>) {
-    for row in rows {
-        reads_back(&Line::Local {
-            agent: AgentId::new(7),
-            rows: NonEmpty::one(row.into()),
-        });
+fn line_of(row: LocalRow) -> Line {
+    Line::Local {
+        agent: AgentId::new(7),
+        rows: NonEmpty::one(row),
     }
+}
+
+/// Lines of every shape the log holds.
+pub(crate) fn sample_lines() -> Vec<Line> {
+    let rows = local_rows().into_iter().map(line_of);
+    decisions()
+        .into_iter()
+        .map(Line::Decision)
+        .chain(rows)
+        .collect()
 }
 
 fn says(parts: Vec<ContentPart>) -> ChatMessage {
@@ -66,13 +74,31 @@ fn custom(model_iden: Option<ModelIden>) -> ContentPart {
 #[test]
 fn record_json_a_part_that_names_its_model_reads_back() {
     let model = ModelIden::new(AdapterKind::OpenAI, r#"a "b""#);
-    rows([Authored::Transcript(assistant(says(vec![custom(Some(
-        model,
-    ))])))]);
+    reads_back(&line_of(
+        Authored::Transcript(assistant(says(vec![custom(Some(model))]))).into(),
+    ));
+}
+
+fn add(all: &mut Vec<LocalRow>, rows: impl IntoIterator<Item = impl Into<LocalRow>>) {
+    all.extend(rows.into_iter().map(Into::into));
 }
 
 #[test]
 fn every_local_row_reads_back() {
+    for row in local_rows() {
+        reads_back(&line_of(row));
+    }
+}
+
+#[test]
+fn every_decision_reads_back() {
+    for decision in decisions() {
+        reads_back(&Line::Decision(decision));
+    }
+}
+
+fn local_rows() -> Vec<LocalRow> {
+    let mut all = Vec::new();
     let parts = vec![
         ContentPart::Text("text".into()),
         ContentPart::Binary(Binary::from_base64("image/png", "AA==", None)),
@@ -93,7 +119,8 @@ fn every_local_row_reads_back() {
         text: "gist".into(),
         by: Author::Agent,
     });
-    rows(
+    add(
+        &mut all,
         [
             LocalTranscript::System { text: "s".into() },
             LocalTranscript::UserPrompt {
@@ -115,6 +142,8 @@ fn every_local_row_reads_back() {
             }),
             LocalTranscript::Gisted { gists },
             LocalTranscript::Folded,
+            LocalTranscript::Notice { text: "n".into() },
+            LocalTranscript::Looked(picture()),
             LocalTranscript::Rewound { anchor: 1 },
         ]
         .map(Authored::Transcript),
@@ -141,12 +170,15 @@ fn every_local_row_reads_back() {
     ]
     .into_iter()
     .chain(verbs.map(LocalSender::Command));
-    rows(senders.map(|sender| {
-        LocalControl::Posted(LocalPost {
-            sender,
-            text: "text".into(),
-        })
-    }));
+    add(
+        &mut all,
+        senders.map(|sender| {
+            LocalControl::Posted(LocalPost {
+                sender,
+                text: "text".into(),
+            })
+        }),
+    );
     let scheduled = |origin| LocalControl::Scheduled {
         label: "wake".into(),
         schedule: Schedule {
@@ -158,52 +190,70 @@ fn every_local_row_reads_back() {
             origin,
         },
     };
-    rows([
-        LocalControl::JobOpened,
-        LocalControl::JobSettled {
-            job: JobId(1),
-            stopped: true,
-        },
-        LocalControl::Taken {
-            posts: NonEmpty::one(PostId(1)),
-        },
-        LocalControl::Withdrawn {
-            posts: NonEmpty::one(PostId(2)),
-        },
-        scheduled(ScheduleOrigin::Agent),
-        scheduled(ScheduleOrigin::ProviderReset),
-        LocalControl::Unscheduled {
-            label: "wake".into(),
-        },
-        LocalControl::ModelChanged {
-            selected: Selected::for_test("m"),
-        },
-        LocalControl::Pinned {
-            key: "tasks".into(),
-            card: Some(Card(vec![Mark::heading("tasks 0/1")])),
-        },
-        LocalControl::Pinned {
-            key: "tasks".into(),
-            card: None,
-        },
-        LocalControl::WindowNarrowed {
-            model: "m".into(),
-            context_window: u64::MAX,
-        },
-        LocalControl::EngineMade(crate::record::FarEngine::for_test()),
-    ]);
-    rows(
+    add(
+        &mut all,
+        [
+            LocalControl::JobOpened,
+            LocalControl::JobSettled {
+                job: JobId(1),
+                stopped: true,
+            },
+            LocalControl::Taken {
+                posts: NonEmpty::one(PostId(1)),
+            },
+            LocalControl::Withdrawn {
+                posts: NonEmpty::one(PostId(2)),
+            },
+            scheduled(ScheduleOrigin::Agent),
+            scheduled(ScheduleOrigin::ProviderReset),
+            LocalControl::Unscheduled {
+                label: "wake".into(),
+            },
+            LocalControl::ModelChanged {
+                selected: Selected::for_test("m"),
+            },
+            LocalControl::Pinned {
+                key: "tasks".into(),
+                card: Some(Card(vec![Mark::heading("tasks 0/1")])),
+            },
+            LocalControl::Pinned {
+                key: "tasks".into(),
+                card: None,
+            },
+            LocalControl::WindowNarrowed {
+                model: "m".into(),
+                context_window: u64::MAX,
+            },
+            LocalControl::EngineMade(crate::record::FarEngine::for_test()),
+            LocalControl::Asked {
+                window: "c".repeat(Token::LEN).parse().unwrap(),
+                act: 1,
+            },
+        ],
+    );
+    add(
+        &mut all,
         displays()
             .into_iter()
             .map(Presentation::Display)
             .map(Authored::Present),
     );
-    rows(
+    add(
+        &mut all,
         forensics()
             .into_iter()
             .map(Presentation::Forensic)
             .map(Authored::Present),
     );
+    all
+}
+
+/// A stored picture, not one decoded from a file, so that no encoder is in the sample.
+fn picture() -> crate::record::Picture {
+    let stored = serde_json::json!({
+        "path": "p", "format": "png", "width": 32, "height": 32, "data": "AA==",
+    });
+    serde_json::from_value(stored).unwrap()
 }
 
 fn wire() -> WireError {
@@ -334,6 +384,7 @@ fn displays() -> Vec<Display> {
             deferred: true,
         },
         Display::Card { card: card() },
+        Display::Resources { card: card() },
         done(Done::Ok(())),
         done(Done::Err(error.record())),
         Display::Context {
@@ -497,8 +548,7 @@ fn forensics() -> Vec<Forensic> {
     forensics
 }
 
-#[test]
-fn every_decision_reads_back() {
+fn decisions() -> Vec<Decision> {
     let id = AgentId::new;
     let started = Started {
         name: "agent".into(),
@@ -593,9 +643,7 @@ fn every_decision_reads_back() {
         status,
         report: report(),
     }));
-    for decision in decisions {
-        reads_back(&Line::Decision(decision));
-    }
+    decisions
 }
 
 /// How the line sealing `body` is refused: its path, and why.

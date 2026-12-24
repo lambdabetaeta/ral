@@ -24,6 +24,8 @@ use std::sync::Arc;
 mod raw;
 #[cfg(test)]
 use raw::seal;
+#[cfg(test)]
+pub(crate) use raw::tests::sample_lines;
 use raw::{enclose, encode, unseal};
 
 #[derive(Debug)]

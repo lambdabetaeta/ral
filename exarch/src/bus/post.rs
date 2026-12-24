@@ -3,6 +3,7 @@
 use crate::record::{Cause, Memory, Sender, Verb};
 use genai::chat::StopReason;
 use ral_core::shell::runtime::DoneEvent;
+use serde::{Deserialize, Serialize};
 use std::{fmt, time::Duration};
 
 /// Monotonic and never reused, including across `/clear`.
@@ -22,7 +23,8 @@ impl fmt::Display for ScheduleId {
         fmt::Display::fmt(&self.0, f)
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Read {
     Hatch {
         memory: Memory,
@@ -31,7 +33,8 @@ pub enum Read {
     Context,
     Resources,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Rewrite {
     Clear,
     Rewind(u64),

@@ -34,6 +34,7 @@ mod usage;
 pub mod via;
 mod wire;
 
+pub(crate) use bureau::Named;
 pub use bureau::{Bureau, Choice, Holdings, Pick};
 pub use error::{CutShort, Limit, ProviderError, Refusal};
 pub use identity::{

@@ -1,0 +1,217 @@
+//! The stored shapes: one line of each kind of the log, and one word of each
+//! kind, held against what is written today.
+
+use super::{Act, Asking, Down, Greeting, Grown, Present, SHAPE, Up, Vitals, say};
+use crate::card::{Card, Mark};
+use crate::port::{Read, Rewrite};
+use crate::provider::{Named, Tuning, Via};
+use crate::record::{
+    AgentId, AgentState, Authored, Cursor, Decision, Display, Forensic, JobId, Line, LocalControl,
+    LocalRow, LocalTranscript, Memory, Presentation, Resumed, Token, commit_line, sample_lines,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The names of a type's variants, and a value's. A new variant does not
+/// compile until it is named here, and then fails until it has a sample.
+macro_rules! kinds {
+    ($($name:ident: $ty:ident { $($variant:ident),* $(,)? })*) => {$(
+        fn $name(value: &$ty) -> (&'static str, &'static [&'static str]) {
+            let name = match value {
+                $($ty::$variant { .. } => stringify!($variant),)*
+            };
+            (name, &[$(stringify!($variant)),*])
+        }
+    )*};
+}
+
+kinds! {
+    decision: Decision {
+        Found, Birth, Message, Pay, Close, Dismiss, Clear, Rebind, Fire, Stage, Open,
+    }
+    control: LocalControl {
+        JobOpened, JobSettled, Posted, Taken, Withdrawn, Scheduled, Unscheduled, ModelChanged,
+        Pinned, WindowNarrowed, EngineMade, Asked,
+    }
+    transcript: LocalTranscript {
+        System, UserPrompt, Steering, Notice, AssistantMessage, ToolDispatched, ToolResult,
+        Looked, Gisted, Folded, Rewound,
+    }
+    display: Display {
+        Thinking, Answer, ToolCall, HarnessCall, Verdict, SubagentDone, Observation, Change,
+        Card, Done, Context, Resources,
+    }
+    forensic: Forensic {
+        EngineDisconnected, EngineReplacing, TeardownFailed, TurnStarted, UsageDelta, Cancelled,
+        Error, Nudge, ProviderError, Retried, SystemNote, HarnessResult, Reap, Prune,
+    }
+    up: Up { Hello, Act, Sync, Quit }
+    asking: Asking { Post, Read, Rewrite, Model, Recall, Stop }
+    down: Down { Greeting, Present, Certified, Declined, Trouble, Over }
+}
+
+/// The kind of a log line, as its type and variant, with that type's variants.
+fn line_kind(line: &Line) -> Kind {
+    match line {
+        Line::Decision(it) => ("decision", decision(it)),
+        Line::Local { rows, .. } => match &rows.first {
+            LocalRow::Control(it) => ("control", control(it)),
+            LocalRow::Authored(Authored::Transcript(it)) => ("transcript", transcript(it)),
+            LocalRow::Authored(Authored::Present(Presentation::Display(it))) => {
+                ("display", display(it))
+            }
+            LocalRow::Authored(Authored::Present(Presentation::Forensic(it))) => {
+                ("forensic", forensic(it))
+            }
+        },
+    }
+}
+
+type Kind = (&'static str, (&'static str, &'static [&'static str]));
+
+/// That every kind of every type among `samples` has one.
+fn all_sampled<T>(samples: &[T], kind: impl Fn(&T) -> Kind) {
+    let kinds: Vec<_> = samples.iter().map(kind).collect();
+    let seen: BTreeSet<_> = kinds.iter().map(|&(ty, (name, _))| (ty, name)).collect();
+    for (ty, (_, names)) in kinds {
+        for &name in names {
+            assert!(seen.contains(&(ty, name)), "no sample of {ty} {name}");
+        }
+    }
+}
+
+/// The first sample of each kind of line.
+fn lines() -> Vec<Line> {
+    let samples = sample_lines();
+    all_sampled(&samples, line_kind);
+    let mut seen = BTreeSet::new();
+    samples
+        .into_iter()
+        .filter(|line| {
+            let (ty, (name, _)) = line_kind(line);
+            seen.insert((ty, name))
+        })
+        .collect()
+}
+
+fn token() -> Token {
+    "c".repeat(Token::LEN).parse().unwrap()
+}
+
+fn ups() -> Vec<Up> {
+    let named = Named {
+        account: "openrouter".into(),
+        model: "m".into(),
+        via: Some(Via::parse("upstream").unwrap()),
+        tuning: Tuning::initial(),
+    };
+    let deeds = [
+        Asking::Post("hi".into()),
+        Asking::Read(Read::Hatch {
+            memory: Memory::Mnemon,
+            name: Some("side".into()),
+        }),
+        Asking::Rewrite(Rewrite::Rewind(3)),
+        Asking::Model(named),
+        Asking::Recall { life: 1 },
+        Asking::Stop {
+            life: 1,
+            job: JobId::from(2),
+        },
+    ];
+    let reads = [Read::Context, Read::Resources].map(Asking::Read);
+    let rewrites = [Rewrite::Clear, Rewrite::Close].map(Asking::Rewrite);
+    let deeds: Vec<_> = deeds.into_iter().chain(reads).chain(rewrites).collect();
+    all_sampled(&deeds, |deed| ("asking", asking(deed)));
+    let mut ups = vec![
+        Up::Hello {
+            shape: SHAPE,
+            window: token(),
+        },
+        Up::Sync(4),
+        Up::Quit { life: 1 },
+    ];
+    ups.extend(deeds.into_iter().map(|deed| {
+        Up::Act(Act {
+            number: 1,
+            agent: AgentId::new(0),
+            deed,
+        })
+    }));
+    all_sampled(&ups, |word| ("up", up(word)));
+    ups
+}
+
+fn downs() -> Vec<Down> {
+    let at = Cursor { commit: 1, end: 2 };
+    let downs = vec![
+        Down::Greeting(Greeting {
+            shape: SHAPE,
+            life: 1,
+            now: 2,
+            card: Card(vec![Mark::heading("card")]),
+            resumed: BTreeMap::from([(AgentId::new(0), Resumed { turn: 1, bytes: 2 })]),
+            written: at,
+        }),
+        Down::Present(Present {
+            agent: AgentId::new(0),
+            answer: Grown {
+                keep: 1,
+                add: "a".into(),
+            },
+            thought: Grown {
+                keep: 0,
+                add: String::new(),
+            },
+            vitals: Vitals {
+                state: AgentState::WaitingOnAgents,
+                since: 1,
+                streamed: 2,
+                silent: Some(3),
+                fault: Some("full".into()),
+                gone: true,
+            },
+        }),
+        Down::Certified(at),
+        Down::Declined {
+            act: 1,
+            why: "over".into(),
+        },
+        Down::Trouble("trouble".into()),
+        Down::Over {},
+    ];
+    all_sampled(&downs, |word| ("down", down(word)));
+    downs
+}
+
+fn today() -> Vec<u8> {
+    let mut stored = Vec::new();
+    for line in lines() {
+        stored.extend(commit_line(&line));
+        stored.push(b'\n');
+    }
+    for word in ups() {
+        say(&mut stored, &word).unwrap();
+    }
+    for word in downs() {
+        say(&mut stored, &word).unwrap();
+    }
+    stored
+}
+
+#[test]
+fn a_shape_changes_only_with_its_number() {
+    let name = format!("src/window/words/shape-{SHAPE}.jsonl");
+    let stored = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(&name);
+    let today = today();
+    if std::fs::read(&stored).is_ok_and(|then| then == today) {
+        return;
+    }
+    let fresh = std::env::temp_dir().join(format!("shape-{SHAPE}.jsonl"));
+    std::fs::write(&fresh, &today).unwrap();
+    panic!(
+        "what exarch writes is not what {name} holds. If a line of the log or a word changed \
+         shape, raise SHAPE in window/words.rs and store {} under the new number; if only a \
+         sample changed, store it over {name}",
+        fresh.display()
+    );
+}

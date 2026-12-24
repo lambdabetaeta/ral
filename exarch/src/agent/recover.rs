@@ -28,6 +28,16 @@ pub(crate) struct PreparedRun {
     names: BTreeMap<AgentId, Arc<str>>,
 }
 
+impl PreparedRun {
+    /// What each reopened agent picked up.
+    pub(crate) fn resumed(&self) -> BTreeMap<AgentId, Resumed> {
+        let owners = self.owners.iter();
+        owners
+            .filter_map(|(&id, owner)| Some((id, owner.resumed?)))
+            .collect()
+    }
+}
+
 /// Whether `agent` can be reopened, and which of its bookings are due.
 pub(crate) fn reopenable(id: AgentId, replay: &Replay, options: &ResumeOptions) -> io::Result<Due> {
     let started = &replay.head(id).started;

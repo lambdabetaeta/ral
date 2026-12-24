@@ -15,8 +15,8 @@ use crate::provider::{Selected, Usage};
 use crate::record::context::Context;
 use crate::record::{
     AgentId, AppendError, Appended, Cause, Commit, ControlState, Cursor, Decision, End, Failure,
-    JobId, Line, LocalRow, Log, NonEmpty, PostId, Pre, ReadStep, Refusal, Resumed, Snapshot,
-    Transient, Unavailable,
+    JobId, Line, LocalRow, Log, NonEmpty, PostId, Pre, RECORD, ReadStep, Refusal, Resumed,
+    Snapshot, Transient, Unavailable,
 };
 #[cfg(test)]
 use crate::record::{Draft, Pins, recover::Unwritten};
@@ -25,6 +25,7 @@ use ral_core::own::OwnDir;
 use ral_core::process::{CancelCause, FirstFailure, RootCause, Scope, SessionScope};
 use ral_core::sync::{CondvarExt as _, LockExt as _};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::ops::{Deref, DerefMut};
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -635,6 +636,21 @@ impl Run {
 
     pub(crate) fn life(&self) -> u64 {
         self.life
+    }
+
+    pub(crate) fn reach(&self) -> Reach {
+        self.state.lock_ignore_poison().reach()
+    }
+
+    /// Send the feed the reach again, which wakes whoever waits on it.
+    pub(crate) fn retell(&self) {
+        let state = self.state.lock_ignore_poison();
+        self.publisher.log(state.reach());
+    }
+
+    /// The run log, open for reading.
+    pub(crate) fn record(&self) -> io::Result<File> {
+        Ok(self.dir.open(RECORD)?)
     }
 
     pub(crate) fn written(&self) -> Result<Cursor, Unavailable> {

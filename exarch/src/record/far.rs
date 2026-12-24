@@ -13,10 +13,6 @@ pub struct Token(String);
 impl Token {
     pub(crate) const LEN: usize = 32;
 
-    #[cfg_attr(
-        not(unix),
-        expect(dead_code, reason = "a window is to mint its name on every platform")
-    )]
     pub(crate) fn mint() -> std::io::Result<Self> {
         crate::app::random_stem().map(Self)
     }

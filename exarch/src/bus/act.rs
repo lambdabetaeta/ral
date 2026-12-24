@@ -15,7 +15,6 @@ pub(crate) struct Asked {
     pub(crate) act: u64,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "the window is to act"))]
 pub(crate) enum Deed {
     Post(String),
     Command(Command),

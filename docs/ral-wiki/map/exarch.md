@@ -1,7 +1,7 @@
 ---
-generated_at_commit: a69ebf6f9
+generated_at_commit: c99a55845
 generated_at_date: 2026-12-24
-covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/src/app.rs, exarch/src/app/, exarch/src/boot.rs, exarch/src/clock.rs, exarch/src/config.rs, exarch/src/crash.rs, exarch/src/crash/, exarch/src/failure.rs, exarch/src/failure/, exarch/src/file_lock.rs, exarch/src/latch.rs, exarch/src/signals.rs, exarch/src/site.rs, exarch/src/net_policy.rs, exarch/src/net_policy/, exarch/src/place.rs, exarch/src/place/, exarch/src/port.rs, exarch/src/port/, exarch/src/prompt.rs, exarch/src/prompt/, exarch/src/vm.rs, exarch/src/test_helper.rs, exarch/data/system.md, exarch/data/ral.md, exarch/data/context.md, exarch/data/tasks.md, exarch/data/surface.md, exarch/data/grant-legend.md, exarch/data/edit-hash.md, exarch/data/edit-replace.md, exarch/data/agents.md, exarch/data/spawned.md, exarch/data/reply.md, exarch/data/roles.md, exarch/data/place.ral, exarch/data/skills/, exarch-gui/]
+covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/src/app.rs, exarch/src/app/, exarch/src/boot.rs, exarch/src/clock.rs, exarch/src/config.rs, exarch/src/crash.rs, exarch/src/crash/, exarch/src/failure.rs, exarch/src/failure/, exarch/src/file_lock.rs, exarch/src/latch.rs, exarch/src/signals.rs, exarch/src/site.rs, exarch/src/net_policy.rs, exarch/src/net_policy/, exarch/src/place.rs, exarch/src/place/, exarch/src/port.rs, exarch/src/port/, exarch/src/prompt.rs, exarch/src/prompt/, exarch/src/vm.rs, exarch/src/test_helper.rs, exarch/src/window.rs, exarch/src/window/, exarch/data/system.md, exarch/data/ral.md, exarch/data/context.md, exarch/data/tasks.md, exarch/data/surface.md, exarch/data/grant-legend.md, exarch/data/edit-hash.md, exarch/data/edit-replace.md, exarch/data/agents.md, exarch/data/spawned.md, exarch/data/reply.md, exarch/data/roles.md, exarch/data/place.ral, exarch/data/skills/, exarch-gui/]
 ---
 
 # Map: exarch
@@ -19,7 +19,7 @@ covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/
 **Other crates reach agents through `host` and `port` only.** The boundary is [[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]'s.
 
 - `host.rs`: `Host` and launch types on [[map/exarch/agent|agent]].
-- `port.rs`: `Port::{submit, command, recall, stop, act, life, end, certify}`, `AgentRow` and the feed re-exports. `row_of` projects `AgentAddress::inspect`; `end` cuts a human root.
+- `port.rs`: `Port::{submit, command, recall, stop, act, life, reach, record, retell, end, end_run, certify}`, `AgentRow` and the feed re-exports. `row_of` projects `AgentAddress::inspect`; `end` cuts a human root.
 - `vm.rs` (feature `vm`): the VM harness for the CLI and [[map/desktop|desktop]]: `boot_media`, `root_engine`, `Folder`, `room_for`, `opening_folders`, `Guest::{start, end}`, `MachineFactory` and `GuestReaper` ([[map/vm|vm]], [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
 - `exarch-gui/`: the companion desktop product over [[map/desktop|desktop]], using `policy::for_workspace` and `prompt::{assemble_guest, assemble_workspace}`.
 
@@ -27,7 +27,7 @@ covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/
 
 The module order is in `LAYERED` (`lint/tests/arch/exarch_layering.rs`); see [[invariants/exarch-is-a-dag|exarch-is-a-dag]].
 
-- Layered, mapped elsewhere: `provider`, `wallet` ([[map/exarch/provider|provider]]); `record`, `bus`, `headless` ([[map/exarch/frontend|frontend]]); `agent`, `schedule`, `host` ([[map/exarch/agent|agent]]); `shell_eval` ([[map/exarch/shell-eval|shell-eval]], [[map/exarch/builtins|builtins]]); `tui` ([[map/exarch/tui|tui]]).
+- Layered, mapped elsewhere: `provider`, `wallet` ([[map/exarch/provider|provider]]); `record`, `bus`, `headless` ([[map/exarch/frontend|frontend]]); `agent`, `schedule`, `host` ([[map/exarch/agent|agent]]); `shell_eval` ([[map/exarch/shell-eval|shell-eval]], [[map/exarch/builtins|builtins]]); `tui` ([[map/exarch/tui|tui]]); `window`, above `port`, `record` and `provider` and below `tui`.
 - Not layered: `policy` ([[map/exarch/policy|policy]]); `card` ([[map/exarch/cards|cards]]); `enquiry`, `skill`, `library` ([[map/exarch/builtins|builtins]]).
 - `failure.rs` and `failure/`: `ExarchFailure` and `DecodeRefusal` (`ral_core::fact::HostCause`); `agent.rs` defines durable `Status<V>`, `Cause` and report `notice`; `record.rs` and `recording.rs` name record and writer failures; `engine.rs` defines `LocationError` and `ReapRefusal`.
 - `app.rs`: `App::{xdg_dir, own, project, new_run}`, `run_name`, `parse_run_name`, `resume_candidates`, `ManagedRun::named`, `RunLock` and `RECORD` (`record.jsonl`); `app/slug.rs` supplies `project_slug` ([[design/exarch-config-dir|exarch-config-dir]], [[decisions/261022_own-files|own-files]]).
@@ -40,6 +40,16 @@ The module order is in `LAYERED` (`lint/tests/arch/exarch_layering.rs`); see [[i
 - `config.rs`: `config.ral` loading, evaluated under a deny-all grant via `evaluate_closed` (a failure is told by `LoadError::unquoted`: placed, never quoting the file; [[invariants/config-ral-runs-without-authority|config-ral-runs-without-authority]]); `disk_warn_bytes`.
 - `net_policy.rs` and `net_policy/default-policy.ral`: the guest's destination allowlist ([[design/egress|egress]]); `for_profile` is offline under `confined`.
 - `site.rs`: the crate's `Silent` typed-site enum ([[invariants/a-banned-call-is-exempt-only-at-a-typed-site|a-banned-call-is-exempt-only-at-a-typed-site]]). `latch.rs`: `Latch`, a once-per-excursion rung counter. `clock.rs`: time as exarch words it. `test_helper.rs` (tests and `test-util`): `FakeFactory`, a wire location whose `Guest` spawns a real engine on a local socket, spawns one no reap certifies (`Lingers`) or one behind a link that a test can freeze (`Freezes`), closes, or refuses, counting dials and reaps.
+
+## Windows
+
+A window is a fold of the run's log and a sender of acts, over a stream of bytes; no frontend is built on one.
+
+- `window.rs`: `Window` (`open`, `wait`, `poll`, the acts), its `News`, `Now`, `Dial` and `transcript`. An agent's slices wait until its birth is certified; a session closed before the greeting is not shown.
+- `window/seen.rs`: `Seen`, the ledger folded from the lines, and what it does not keep. `window/send.rs`: `Acts` numbers and settles acts, and gives words back once the line that took them is certified.
+- `window/words.rs`: `Up`, `Down` and `SHAPE`, the one number for the log's lines and these words; `window/words/shape-1.jsonl` holds one of each kind, and its test fails when a shape changes without the number.
+- `window/present.rs`: `Presents`, what no line says of each agent, as a state: its unfinished lines, what it is doing, whether it is gone.
+- `window/serve.rs`: `Hub` follows the host's feed and serves each stream: lines read from the file, then presents, then how far the log is certified, `Over` last. Its lock is never held across a read or a write, so a window that does not read holds up nobody. `Hub::host` serves over `std::io::pipe` while its body runs.
 
 ## Prompt
 

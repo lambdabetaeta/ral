@@ -1,0 +1,406 @@
+//! Windows on a live run, over the pipes.
+
+use super::seen::tests::{WAIT, config, engine, folded, held};
+use super::serve::Hub;
+use super::{Dial, News, Window, transcript};
+use crate::agent::testkit::{self, scripted};
+use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
+use crate::card::Card;
+use crate::host::Host;
+use crate::port::{Read, Rewrite};
+use crate::provider::roles::Roles;
+use crate::provider::scripted::{Reply, Script};
+use crate::provider::{Account, Bureau, Choice, Pick, Tuning, scripted_service, state};
+use crate::record::recover::{self, Shells};
+use crate::record::{
+    AgentId, Commit, Control, Display, Memory, RECORD, Record, SeedKind, Transient,
+};
+use ral_core::own::OwnDir;
+use ral_core::protocol::RecordedGrants;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::mpsc::RecvTimeoutError;
+
+/// [`Window::wait`], which a broken run would leave waiting.
+fn next(window: &mut Window) -> News {
+    loop {
+        if let Some(news) = window.news.pop_front() {
+            return news;
+        }
+        let Some(heard) = &window.heard else {
+            return window.last_word();
+        };
+        let next = match heard.recv_timeout(WAIT) {
+            Ok(next) => Some(next),
+            Err(RecvTimeoutError::Disconnected) => None,
+            Err(RecvTimeoutError::Timeout) => panic!("the window heard nothing"),
+        };
+        window.take(next);
+    }
+}
+
+/// All news through the first at which `done` holds.
+fn until(window: &mut Window, mut done: impl FnMut(&Window, &News) -> bool) -> Vec<News> {
+    let mut all = Vec::new();
+    loop {
+        let news = next(window);
+        let stop = done(window, &news);
+        if let News::Lost(why) = &news {
+            assert!(stop, "lost: {why}");
+        }
+        assert!(stop || !matches!(news, News::Over), "over too soon");
+        all.push(news);
+        if stop {
+            return all;
+        }
+    }
+}
+
+fn over(window: &mut Window) -> Vec<News> {
+    until(window, |_, news| matches!(news, News::Over))
+}
+
+fn born(window: &mut Window) -> AgentId {
+    match until(window, |_, news| matches!(news, News::Born(_))).pop() {
+        Some(News::Born(agent)) => agent,
+        _ => unreachable!("`until` stops at a birth"),
+    }
+}
+
+fn slices(news: &[News]) -> impl Iterator<Item = &Commit> {
+    news.iter().filter_map(|news| match news {
+        News::Slice(commit) => Some(commit),
+        _ => None,
+    })
+}
+
+fn backs(news: &[News]) -> Vec<(AgentId, Vec<String>, bool)> {
+    news.iter()
+        .filter_map(|news| match news {
+            News::Back { agent, texts, lost } => Some((*agent, texts.clone(), *lost)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn hatch(window: &mut Window, from: AgentId, name: &str) -> AgentId {
+    let name = Some(name.into());
+    let memory = Memory::Amnemon;
+    window.read(from, Read::Hatch { memory, name });
+    born(window)
+}
+
+fn scratch(run: &OwnDir) -> Arc<Scratch> {
+    let lock = RunLock::try_acquire(run).unwrap();
+    Arc::new(Scratch::found(EXARCH, run, lock).unwrap())
+}
+
+fn hub(host: &Host, project: Result<OwnDir, String>) -> Hub {
+    let bureau = Arc::new(Bureau::scripted([]));
+    let resumed = host.resumed().clone();
+    Hub::new(host.port(), bureau, Card(Vec::new()), resumed, project)
+}
+
+fn start(run: &OwnDir, script: Script, bureau: Vec<Script>) -> Host {
+    Host::start(
+        config(run, Roles::default(), bureau),
+        "system".into(),
+        engine(scratch(run)),
+        scripted("test-model", script),
+        RecordedGrants::default(),
+        None,
+    )
+    .unwrap()
+    .0
+}
+
+#[test]
+fn a_window_that_does_not_read_holds_up_nobody_and_loses_nothing() {
+    const ROUNDS: usize = 500;
+    let host = testkit::host(testkit::trunk(false));
+    let hub = hub(&host, Err("no project".into()));
+    hub.host(host.feed(), |dial| {
+        let mut eager = Window::open(dial).unwrap();
+        let mut frozen = Window::open(dial).unwrap();
+        // Never read, and dropped with the run's writer stuck on it.
+        let _gone = Window::open(dial).unwrap();
+        let main = born(&mut eager);
+        let agents = [main, hatch(&mut eager, main, "other")];
+
+        let line = format!("{}\n", "x".repeat(2000));
+        let emitters = agents.map(|agent| host.fleet().log.emitter(agent));
+        let mut written = Vec::new();
+        for _ in 0..ROUNDS {
+            for (agent, emit) in agents.iter().zip(&emitters) {
+                emit.transient(Transient::Token(line.clone()));
+                let text = line.clone();
+                let row = emit.emit(Display::Answer { text }).unwrap();
+                written.push((*agent, row.locus().seq().commit()));
+            }
+        }
+        for (emit, tail) in emitters.iter().zip(["one", "two"]) {
+            emit.transient(Transient::Token(tail.into()));
+        }
+        let last = written.last().unwrap().1;
+        let kept = hub.kept();
+        assert!(kept < line.len(), "the hub keeps {kept} bytes");
+
+        let sees_all = |window: &mut Window| {
+            let news = until(window, |window, _| {
+                window.seen().written().commit >= last
+                    && agents
+                        .iter()
+                        .zip(["one", "two"])
+                        .all(|(&id, tail)| window.present(id).is_some_and(|now| now.answer == tail))
+            });
+            let mut seen: Vec<_> = slices(&news)
+                .filter(|slice| {
+                    (slice.records().iter())
+                        .any(|row| matches!(row.value(), Record::Display(Display::Answer { .. })))
+                })
+                .map(|slice| (slice.agent(), slice.number()))
+                .collect();
+            // Each agent's slices keep their order; a tab that waits for its
+            // birth falls behind the others.
+            seen.sort_by_key(|&(agent, _)| agent);
+            seen
+        };
+        written.sort_by_key(|&(agent, _)| agent);
+        // The one is told all while the other has read nothing.
+        assert_eq!(sees_all(&mut eager), written);
+        assert_eq!(sees_all(&mut frozen), written);
+        eager.quit();
+        let _ = over(&mut eager);
+        let _ = over(&mut frozen);
+    });
+}
+
+#[test]
+fn a_window_types_stops_recalls_and_quits() {
+    let run = OwnDir::for_test("window-acts").unwrap();
+    let (stopped, stop_asked, let_stop) = held(Reply::text("stopped"));
+    let (recalled, recall_asked, let_recall) = held(Reply::text("recalled"));
+    let (closed, close_asked, let_close) = held(Reply::text("closing"));
+    let script = Script::new()
+        .then(Reply::text("hello").input(5))
+        .then(stopped)
+        .then(recalled)
+        .then(closed);
+    let host = start(&run, script, Vec::new());
+    let hub = hub(&host, Err("no project".into()));
+    hub.host(host.feed(), |dial| {
+        let mut window = Window::open(dial).unwrap();
+        let mut other = Window::open(dial).unwrap();
+        let main = born(&mut window);
+        assert_eq!(born(&mut other), main);
+
+        window.post(main, "one".into());
+        let _ = until(&mut window, |window, _| {
+            window.seen().usage().input > 0 && window.seen().at_rest(main)
+        });
+
+        // The unfinished line, as it grows.
+        let emit = host.fleet().log.emitter(main);
+        for (delta, whole) in [("par", "par"), ("tial", "partial")] {
+            emit.transient(Transient::Token(delta.into()));
+            let _ = until(&mut window, |window, _| {
+                window.present(main).is_some_and(|now| now.answer == whole)
+            });
+        }
+
+        // Stop, with a prompt queued; a second Stop of the job is not sent.
+        window.post(main, "hold".into());
+        stop_asked.recv_timeout(WAIT).unwrap();
+        window.post(main, "queued".into());
+        let _ = until(&mut window, |window, _| {
+            window.seen().job(main).is_some() && window.seen().recallable(main) == ["queued"]
+        });
+        let before = window.acts.unsettled();
+        window.stop(main);
+        window.stop(main);
+        assert_eq!(window.acts.unsettled(), before + 1);
+        let news = until(&mut window, |_, news| matches!(news, News::Back { .. }));
+        assert_eq!(backs(&news), [(main, vec!["queued".to_owned()], false)]);
+        let_stop.send(()).unwrap();
+        let after = until(&mut window, |window, _| window.seen().at_rest(main));
+        assert_eq!(backs(&after), []);
+
+        window.post(main, "again".into());
+        recall_asked.recv_timeout(WAIT).unwrap();
+        window.post(main, "taken back".into());
+        let _ = until(&mut window, |window, _| {
+            window.seen().recallable(main) == ["taken back"]
+        });
+        window.recall(main);
+        let news = until(&mut window, |_, news| matches!(news, News::Back { .. }));
+        assert_eq!(backs(&news), [(main, vec!["taken back".to_owned()], false)]);
+        let_recall.send(()).unwrap();
+
+        // A tab opens once its birth is certified.
+        let side = hatch(&mut window, main, "side");
+        let birth = until(&mut window, |_, news| matches!(news, News::Slice(_)));
+        assert!(slices(&birth).all(|slice| window.certified(slice.number())));
+
+        // A post whose session is closed under it goes back to who sent it.
+        window.post(side, "busy".into());
+        close_asked.recv_timeout(WAIT).unwrap();
+        let _ = born(&mut other);
+        other.rewrite(side, Rewrite::Close);
+        let _ = until(&mut other, |other, _| {
+            other.seen().queued(side) == ["/close"]
+        });
+        window.post(side, "too late".into());
+        let _ = until(&mut window, |window, _| {
+            window.seen().queued(side) == ["/close", "too late"]
+        });
+        let_close.send(()).unwrap();
+        let news = until(&mut window, |_, news| matches!(news, News::Back { .. }));
+        assert_eq!(backs(&news), [(side, vec!["too late".to_owned()], true)]);
+
+        let line = window.seen().written().commit;
+        let mut told = Vec::new();
+        transcript(dial, main, line, |slice| {
+            told.push(slice.number());
+            Ok(())
+        })
+        .unwrap();
+        let mine: Vec<_> = folded(&run)
+            .1
+            .iter()
+            .filter(|slice| slice.agent() == main && slice.number() <= line)
+            .map(Commit::number)
+            .collect();
+        assert_eq!(told, mine);
+
+        window.quit();
+        assert_eq!(backs(&over(&mut window)), []);
+        assert_eq!(backs(&over(&mut other)), []);
+        assert!(matches!(next(&mut window), News::Over));
+        window.post(main, "after".into());
+        assert!(matches!(
+            next(&mut window),
+            News::Declined { back: Some(text), .. } if text == "after"
+        ));
+    });
+}
+
+/// Which agents a new window is shown, and each one's slices and resume mark.
+fn late(dial: &Dial<'_>) -> BTreeMap<AgentId, (usize, Vec<bool>)> {
+    let mut window = Window::open(dial).unwrap();
+    let mut shown = BTreeMap::<AgentId, (usize, Vec<bool>)>::new();
+    let mut resumed = BTreeMap::new();
+    while !window.caught_up() {
+        match next(&mut window) {
+            News::Born(agent) => {
+                let _ = shown.insert(agent, (0, Vec::new()));
+            }
+            News::Resumed(agent, at) => {
+                let _ = resumed.insert(agent, at);
+                let slices = shown[&agent].1.len();
+                shown.get_mut(&agent).unwrap().0 = slices;
+            }
+            News::Slice(slice) => {
+                let since = resumed
+                    .get(&slice.agent())
+                    .is_some_and(|at| slice.bytes().end > at.bytes);
+                shown.get_mut(&slice.agent()).unwrap().1.push(since);
+            }
+            _ => {}
+        }
+    }
+    shown
+}
+
+#[test]
+fn a_late_window_sees_no_closed_session_and_where_the_run_was_resumed() {
+    let run = OwnDir::for_test("window-late").unwrap();
+    let host = start(&run, Script::new(), Vec::new());
+    let first = hub(&host, Err("no project".into()));
+    let (main, kept) = first.host(host.feed(), |dial| {
+        let mut window = Window::open(dial).unwrap();
+        let main = born(&mut window);
+        let shut = hatch(&mut window, main, "shut");
+        let kept = hatch(&mut window, main, "kept");
+        window.rewrite(shut, Rewrite::Close);
+        let _ = until(
+            &mut window,
+            |_, news| matches!(news, News::Gone(agent) if *agent == shut),
+        );
+        let shown = late(dial);
+        assert!(shown.keys().copied().eq(vec![main, kept]), "{shown:?}");
+        (main, kept)
+    });
+    drop(first);
+    assert_eq!(host.end(), [] as [String; 0]);
+
+    let mut tree = recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
+    let options = recover::ResumeOptions {
+        now: now_unix_ms(),
+        headless: false,
+        resume_on_reset: false,
+        seed: None::<(SeedKind, String)>,
+        shells: Shells::Here,
+    };
+    let admitted = crate::admit_resume(&mut tree, &options).unwrap();
+    // The first life's scratch is still in the run's folder.
+    let elsewhere = OwnDir::for_test("window-late-again").unwrap();
+    let (host, _) = Host::resume(
+        config(&run, Roles::default(), vec![Script::new(), Script::new()]),
+        "system".into(),
+        engine(scratch(&elsewhere)),
+        &scripted("test-model", Script::new()),
+        tree,
+        admitted,
+        &options,
+    )
+    .unwrap();
+    let second = hub(&host, Err("no project".into()));
+    second.host(host.feed(), |dial| {
+        let shown = late(dial);
+        assert!(shown.keys().copied().eq(vec![main, kept]), "{shown:?}");
+        for (agent, (before, since)) in shown {
+            assert!(before > 0 && before < since.len(), "{agent}: {since:?}");
+            let marked: Vec<_> = (0..since.len()).map(|at| at >= before).collect();
+            assert_eq!(since, marked, "{agent}");
+        }
+    });
+}
+
+#[test]
+fn the_run_saves_a_landed_switch_and_says_when_it_cannot() {
+    let account = Account::of_service(scripted_service());
+    let choice = Choice {
+        account,
+        model: "other-model".into(),
+        via: None,
+    };
+    let tuning = Tuning::default();
+    let pick = Pick { choice, tuning };
+    let project = OwnDir::for_test("window-project").unwrap();
+    for saved in [Ok(project.clone()), Err("no project here".to_owned())] {
+        let run = OwnDir::for_test("window-model").unwrap();
+        let host = start(&run, Script::new(), vec![Script::new()]);
+        let fails = saved.is_err();
+        hub(&host, saved).host(host.feed(), |dial| {
+            let mut window = Window::open(dial).unwrap();
+            let main = born(&mut window);
+            window.model(main, &pick);
+            let news = until(&mut window, |_, news| {
+                matches!(news, News::Slice(slice) if slice.records().iter().any(|row| {
+                    matches!(row.value(), Record::Control(Control::ModelChanged { .. }))
+                }))
+            });
+            let trouble =
+                |news: &News| matches!(news, News::Trouble(why) if why.contains("no project here"));
+            if fails {
+                if !news.iter().any(trouble) {
+                    let _ = until(&mut window, |_, news| trouble(news));
+                }
+            } else {
+                assert_eq!(state::load(&project).unwrap().model, "other-model");
+            }
+            window.quit();
+            let _ = over(&mut window);
+        });
+    }
+}

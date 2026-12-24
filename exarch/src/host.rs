@@ -13,20 +13,21 @@ use crate::port::Port;
 use crate::provider::Provider;
 pub use crate::record::Stage;
 use crate::record::{
-    AgentId, Decision, Draft, Line, NonEmpty, PostId, SeedKind,
+    AgentId, Decision, Draft, Line, NonEmpty, PostId, Resumed, SeedKind,
     recover::{self, Recovered, Unwritten},
 };
 use ral_core::own::OwnDir;
 use ral_core::process::{AmbientForward, RootCause};
 use ral_core::protocol::RecordedGrants;
 use ral_core::sync::LockExt;
-use std::{io, sync::Arc};
+use std::{collections::BTreeMap, io, sync::Arc};
 
 /// Owns a fleet and joins the human's children.
 pub struct Host {
     bus: FleetBus,
     signals: Option<AmbientForward>,
     fleet: Arc<Fleet>,
+    resumed: BTreeMap<AgentId, Resumed>,
 }
 
 impl Host {
@@ -69,7 +70,14 @@ impl Host {
             bus,
             signals: Some(signals),
             fleet,
+            resumed: BTreeMap::new(),
         }
+    }
+
+    /// What each agent that a resume reopened picked up; empty for a new run.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the TUI is to serve them"))]
+    pub(crate) fn resumed(&self) -> &BTreeMap<AgentId, Resumed> {
+        &self.resumed
     }
 
     /// Every child the human adopted, in birth order, joined or not.
@@ -151,6 +159,7 @@ struct Launch {
     assembled: Assembled,
     signals: AmbientForward,
     bus: FleetBus,
+    resumed: BTreeMap<AgentId, Resumed>,
     /// The submissions the run records.
     staged: Vec<(AgentId, PostId)>,
 }
@@ -246,11 +255,13 @@ impl Launch {
         let run = Run::new(log, prepared.root_scope(), prepared.publisher().clone());
         // Faced before any owner exists. A shutdown already raised is replayed.
         let signals = crate::signals::face(&run);
+        let resumed = prepared.resumed();
         let (assembled, bus) = prepared.assemble(run, contexts);
         Self {
             assembled,
             signals,
             bus,
+            resumed,
             staged,
         }
     }
@@ -266,6 +277,7 @@ impl Launch {
             mut assembled,
             signals,
             bus,
+            resumed,
             mut staged,
         } = self;
         let fleet = Arc::clone(assembled.fleet());
@@ -287,6 +299,7 @@ impl Launch {
                 bus,
                 signals: Some(signals),
                 fleet,
+                resumed,
             },
             staged,
         ))

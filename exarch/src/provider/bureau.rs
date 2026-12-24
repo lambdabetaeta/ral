@@ -7,6 +7,7 @@
 //! network, so a test holds [`Bureau::Scripted`], which mints each provider
 //! from its next script.
 
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -16,7 +17,7 @@ use ral_core::sync::LockExt;
 
 use super::allowance::{self, Survey};
 use super::credential::CredentialStore;
-use super::identity::{self, Auth, scripted_service};
+use super::identity::{self, Auth, built_in_services, scripted_service};
 use super::models::{Ask, Listed, LiveSource, ModelCatalog, ProviderEndpoint};
 use super::pricing::ModelCaps;
 use super::{
@@ -114,6 +115,32 @@ impl Pick {
         Self {
             choice: provider.choice(),
             tuning: provider.tuning().clone(),
+        }
+    }
+}
+
+/// What of a [`Pick`] crosses to the run, which finds the account.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Named {
+    pub(crate) account: String,
+    pub(crate) model: String,
+    pub(crate) via: Option<Via>,
+    pub(crate) tuning: Tuning,
+}
+
+impl Named {
+    pub(crate) fn of(pick: &Pick) -> Self {
+        let Choice {
+            account,
+            model,
+            via,
+        } = &pick.choice;
+        Self {
+            account: account.id.as_str().into(),
+            model: model.clone(),
+            via: via.clone(),
+            tuning: pick.tuning.clone(),
         }
     }
 }
@@ -263,6 +290,34 @@ impl Bureau {
             Self::Live(holdings) => holdings.store.lock_ignore_poison().available(),
             Self::Scripted(_) => Vec::new(),
         }
+    }
+
+    /// The pick `named` names on this session's accounts. A scripted session has
+    /// those of the scripted and the built-in services.
+    ///
+    /// # Errors
+    /// No such account is known.
+    pub(crate) fn pick(&self, named: Named) -> Result<Pick, String> {
+        let Named {
+            account: id,
+            model,
+            via,
+            tuning,
+        } = named;
+        let account = match self {
+            Self::Live(holdings) => accounts::find(&holdings.store.lock_ignore_poison(), &id)?,
+            Self::Scripted(_) => std::iter::once(scripted_service())
+                .chain(built_in_services())
+                .map(Account::of_service)
+                .find(|account| account.id.as_str() == id)
+                .ok_or_else(|| format!("no account '{id}' is known on this computer"))?,
+        };
+        let choice = Choice {
+            account,
+            model,
+            via,
+        };
+        Ok(Pick { choice, tuning })
     }
 
     /// Mint `choice` on this session's engine — the one place every

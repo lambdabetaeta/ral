@@ -54,7 +54,7 @@ pub(crate) use inflight::{act_line, evidence};
 pub(crate) use log::{AppendError, Appended, Draft, Head, Ledger, Log, ReadStep, Replay, Snapshot};
 pub use log::{Failure, Unavailable};
 #[cfg(test)]
-pub(crate) use log::{commit_line, parse_line};
+pub(crate) use log::{commit_line, parse_line, sample_lines};
 pub use mail::Mail;
 pub(crate) use mail::{grouped, joined, listed};
 pub use model::Model;
@@ -141,7 +141,8 @@ pub enum Memory {
 /// what makes a silent provider stream legible: [`Self::AwaitingModel`] standing
 /// for minutes with no token arriving is a stall, where a label reset by each
 /// arriving chunk could not tell the two apart.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AgentState {
     /// Parked at a human-input boundary, or between one and the next: nothing
     /// is in flight and the prompt is the agent's own next move.
@@ -949,7 +950,8 @@ impl From<LocalRow> for Record {
 }
 
 /// What a resumed session picked up: its newest turn and the record's size.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Resumed {
     pub turn: u64,
     pub bytes: u64,
@@ -1047,7 +1049,9 @@ impl Seq {
 
 /// How far a reader has come through one log: the last commit it read, by
 /// its number and the byte its line ends at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Cursors of one log are ordered as their commits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Cursor {
     pub commit: u64,
     pub end: u64,

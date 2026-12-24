@@ -19,7 +19,6 @@ use std::sync::mpsc::TryRecvError;
 use super::{
     App,
     app::{CommandCtx, Handoff, Job, Overlay},
-    banner,
     paste_burst::{Input, PasteBurst},
     prompt::{History, PromptState},
     render::{draw, emit_tab_title},
@@ -65,7 +64,7 @@ pub(crate) fn run(
                 .project(info.cwd.as_path())
                 .map_err(|error| error.to_string()),
             PromptState::new(vi, history),
-            banner::session_card(info),
+            crate::card::session::session_card(info),
             jobs,
         ),
     };

@@ -115,4 +115,4 @@ pub(super) fn sealed_fixture(commit: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

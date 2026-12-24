@@ -13,6 +13,16 @@ pub struct Reach {
     pub certified: Cursor,
 }
 
+impl Reach {
+    /// The further of each.
+    pub(crate) fn join(self, other: Self) -> Self {
+        Self {
+            written: self.written.max(other.written),
+            certified: self.certified.max(other.certified),
+        }
+    }
+}
+
 /// The ordered presentation feed of one run.
 #[allow(
     clippy::large_enum_variant,

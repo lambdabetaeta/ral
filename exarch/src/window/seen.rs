@@ -143,4 +143,4 @@ impl Seen {
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
-mod tests;
+pub(in crate::window) mod tests;

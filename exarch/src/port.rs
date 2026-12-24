@@ -14,6 +14,9 @@ use crate::bus::{AgentAddress, Run, View};
 use crate::card::Card;
 use crate::provider::{Selected, Usage};
 use crate::record::{AgentId, Cause, JobId, PostId, Unavailable};
+use ral_core::process::RootCause;
+use std::fs::File;
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -79,7 +82,6 @@ impl Port {
     }
 
     /// Which life of the run this is: a [`Deed::Recall`] or [`Deed::Stop`] names it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the window is to ask it"))]
     pub(crate) fn life(&self) -> u64 {
         self.run.life()
     }
@@ -89,7 +91,6 @@ impl Port {
     ///
     /// # Errors
     /// It cannot be done, and nothing was written; or the run could not record it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the window is to act"))]
     pub(crate) fn act(
         &self,
         asked: Asked,
@@ -97,6 +98,29 @@ impl Port {
         deed: Deed,
     ) -> Result<Option<u64>, Declined> {
         self.run.judge(asked, agent, deed)
+    }
+
+    /// How far the run log is written and certified.
+    pub(crate) fn reach(&self) -> Reach {
+        self.run.reach()
+    }
+
+    /// Send the feed the reach again, which wakes whoever waits on it.
+    pub(crate) fn retell(&self) {
+        self.run.retell();
+    }
+
+    /// The run log, open for reading.
+    ///
+    /// # Errors
+    /// It cannot be opened.
+    pub(crate) fn record(&self) -> io::Result<File> {
+        self.run.record()
+    }
+
+    /// End the run, as [`crate::host::Host::end`] begins to.
+    pub(crate) fn end_run(&self) {
+        self.run.exit_run(RootCause::Cancelled);
     }
 
     /// The live agents, in id order.

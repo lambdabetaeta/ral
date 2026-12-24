@@ -20,10 +20,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-const WAIT: Duration = Duration::from_secs(20);
+pub(in crate::window) const WAIT: Duration = Duration::from_secs(20);
 
 /// Every whole line of the log, folded, and what the lines held.
-fn folded(dir: &OwnDir) -> (Seen, Vec<Commit>) {
+pub(in crate::window) fn folded(dir: &OwnDir) -> (Seen, Vec<Commit>) {
     let log = dir.read(RECORD).expect("the run log reads");
     let mut seen = Seen::new();
     let commits = log
@@ -91,7 +91,7 @@ fn agrees(dir: &OwnDir, said: &[Said]) {
 }
 
 /// `reply`, held until released; the receiver hears the request go out.
-fn held(reply: Reply) -> (Reply, mpsc::Receiver<()>, mpsc::Sender<()>) {
+pub(in crate::window) fn held(reply: Reply) -> (Reply, mpsc::Receiver<()>, mpsc::Sender<()>) {
     let (entered, hears) = mpsc::channel();
     let (release, released) = mpsc::channel::<()>();
     let reply = reply.meanwhile(move || {
@@ -101,7 +101,7 @@ fn held(reply: Reply) -> (Reply, mpsc::Receiver<()>, mpsc::Sender<()>) {
     (reply, hears, release)
 }
 
-fn config(run: &OwnDir, roles: Roles, bureau: Vec<Script>) -> LaunchConfig {
+pub(in crate::window) fn config(run: &OwnDir, roles: Roles, bureau: Vec<Script>) -> LaunchConfig {
     LaunchConfig {
         admission: Admission::Free,
         tools: Toolset::offered(false),
@@ -112,7 +112,7 @@ fn config(run: &OwnDir, roles: Roles, bureau: Vec<Script>) -> LaunchConfig {
     }
 }
 
-fn engine(scratch: Arc<Scratch>) -> LaunchEngine {
+pub(in crate::window) fn engine(scratch: Arc<Scratch>) -> LaunchEngine {
     LaunchEngine::Identity {
         scratch,
         cwd: ral_core::host::cwd().unwrap(),

@@ -152,6 +152,7 @@ fn end_preserves_join_failures() {
         })),
     );
     let host = Host {
+        resumed: std::collections::BTreeMap::new(),
         bus,
         signals: None,
         fleet: fleet.clone(),
