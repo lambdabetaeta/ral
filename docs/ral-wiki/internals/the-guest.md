@@ -1,7 +1,7 @@
 ---
-verified_at_commit: bb71ca623
-verified_at_date: 2026-12-19
-anchors: [Fleet, Serial, Request::Reap, Request::Halt, Cgroup::finish, ENGINE_CGROUP, FROZEN_BUDGET, GuestJail, Domain::finish, enter_scope, landlock_scopes, guest_trampolined]
+verified_at_commit: 5eeb5c91c
+verified_at_date: 2026-12-24
+anchors: [Fleet, Serial, Request::Reap, Request::Halt, Cgroup::finish, ENGINE_CGROUP, FROZEN_BUDGET, GuestJail, Domain::finish, landlock_scopes, guest_trampolined, Identity, enter_layer, PLAN]
 ---
 
 # The guest: PID 1, sessions and the jail
@@ -36,12 +36,13 @@ One engine is one session ([[decisions/261212_a-commands-remnants-belong-to-its-
 
 ## The jail
 
-**Every command enters the jail. A projected command enters a further kernel layer below it for restricted exec or pathname socket resolution.** The jail does not create per-grant mounts ([[internals/capability-enforcement|capability-enforcement]]).
+**Every command enters the jail, the engine's own installs included. A projected command enters a further kernel layer below it for restricted exec or pathname socket resolution.** The jail does not create per-grant mounts ([[internals/capability-enforcement|capability-enforcement]]).
 
 - **A budgeted leaf.** `Session::admit` makes `exec-<k>` with `mkdirat` on the held session directory, and `JailLimits` writes `memory.max` (6 GiB), `pids.max` (1024) and `cpu.max` (400%) into it. The budget is per command; the `detached` leaf carries one budget for all survivors together. A budget that cannot be written abandons the leaf and refuses the launch: no command runs uncapped.
-- **Entry, in the child before exec.** Join the leaf's `cgroup.procs`; under ``net: `offline`` unshare the network namespace and raise loopback; drop supplementary groups; set gid then uid to `GUEST_ID`; set `NO_NEW_PRIVS`; enter a Landlock domain scoped to signals and abstract Unix sockets; mark inherited descriptors close-on-exec if starting the program directly; install seccomp. Each failed step refuses the launch. Signals and abstract Unix sockets cannot reach outside the command's domain. The jail handles only `REFER` and grants it on `/` so that Landlock does not deny ordinary cross-directory rename or hard link.
+- **Entry, in the child before exec.** Join the leaf's `cgroup.procs`; under ``net: `offline`` unshare the network namespace and raise loopback; drop supplementary groups; set gid then uid to those of its `Identity` (`GUEST_ID`; 0 for an install); set `NO_NEW_PRIVS`; enter a Landlock domain scoped to signals and abstract Unix sockets; mark inherited descriptors close-on-exec if starting the program directly; install seccomp. Each failed step refuses the launch. Signals and abstract Unix sockets cannot reach outside the command's domain. For a script's command the jail handles only `REFER` and grants it on `/` so that Landlock does not deny ordinary cross-directory rename or hard link.
 - **A projection is entered by the trampoline.** The jail leaves descriptor handling to this launcher. It enters any ruleset built from the typed projection, without rendering filesystem names, and sweeps inherited descriptors before starting the program ([[internals/confined-launch|confined-launch]]). The projected layer grants `REFER` independently of the jail and adds no scopes ([[decisions/260906_landlock-exec-layer|Landlock exec layer]]).
-- **Kernel settings, fatal if absent.** The guest refuses to boot without Landlock ABI 6 or later. Before any engine runs, `user.max_user_namespaces` is 0 and `kernel.yama.ptrace_scope` is 3, so commands sharing a uid cannot attach to one another or read one another's memory. Other accessible `/proc` entries remain visible.
+- **An install is root in the same jail** ([[decisions/261224_a-guest-install-is-the-engines|a-guest-install-is-the-engines]]). No projection is laid on it. Its layer also handles writing, truncating, making and removing, admitted beneath `PACKAGE_PLACES` alone (`/usr`, `/etc`, `/var`, `/opt`, `/srv`, `/boot`, `/root`, `/home`, `/run`, `/tmp`; on `/dev/null` the first two), and `MAKE_CHAR` and `MAKE_BLOCK`, admitted nowhere. Landlock has no right for mode, ownership or times, and none for what is no file: root's scripts may chmod or chown anywhere, shared folders included, and keep every capability that seccomp leaves of use (the clock, the host's name, routes).
+- **Kernel settings, fatal if absent.** The guest refuses to boot without Landlock ABI 6 or later. Before any engine runs, `user.max_user_namespaces` is 0 and `kernel.yama.ptrace_scope` is 3, so commands sharing a uid cannot attach to one another or read one another's memory. The four `fs.protected_*` guards are on, so that root follows no link and creates over no file or FIFO that a command planted directly in `/tmp` or another sticky directory; a directory that a command made there is not guarded; the engine creates with `O_EXCL` and walks links itself. `kernel.modules_disabled` is 1, since an installed package may bring modules for the running kernel. Other accessible `/proc` entries remain visible.
 - **A closed environment.** An engine gets only `HOME`, `PATH`, `TMPDIR`, `LANG`, `TERM=dumb`, and the proxy variables when the machine has a network ([[design/egress|egress]]). A command's file perimeter is the machine's mounts and Unix modes; its destination gate is the host's.
 
 ## What outlives a command
@@ -49,7 +50,7 @@ One engine is one session ([[decisions/261212_a-commands-remnants-belong-to-its-
 A command's domain is its leaf, and only that command may kill it ([[invariants/nothing-outlives-its-session-but-detach|nothing-outlives-its-session-but-detach]]).
 
 - When the command's own process ends and no cause is in force, an empty leaf is removed and a populated one adopted: the held directory moves to the session's ledger of remnants, and its processes stay where they are. Adoptions are reported on the next run's stderr, naming at most three processes.
-- A cause in force (stop, wall, cancel, teardown) kills the leaf: `Domain::finish` kills and re-kills on each populated reading until `populated 0` within `TEARDOWN_GRACE` (500 ms), then `Domain::release` removes it with one checked `unlinkat`. A leaf still populated at the grace is reported with its pids and kept as unkilled.
+- A cause in force (stop, wall, cancel, teardown) kills the leaf, and an install's leaf is killed however it ends, since what it left would be root's: `Domain::finish` kills and re-kills on each populated reading until `populated 0` within `TEARDOWN_GRACE` (500 ms), then `Domain::release` removes it with one checked `unlinkat`. A leaf still populated at the grace is reported with its pids and kept as unkilled.
 - A leaf is removed only once seen empty, with no retry; a failed removal or a kill that did not take is a session notice, and the session's end collects the leaf. A domain's `Drop` requests `cgroup.kill` as an emergency and certifies nothing.
 - Folder maintenance freezes `ral-engine` and may stop every command under `ral-exec`; it is bounded by `FROZEN_BUDGET` (10 s), checked once after the frozen flush and before the unmount ([[internals/a-folder-change|a-folder-change]]).
 - `detach` outside a domain joins `detached` and outlives its session; inside a domain it is refused, naming the domain.

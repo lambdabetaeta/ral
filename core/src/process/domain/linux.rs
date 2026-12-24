@@ -1,9 +1,11 @@
 //! Cgroup access relative to held directories. Payloads running as `GUEST_ID`
-//! with `NO_NEW_PRIVS` cannot migrate through root-owned cgroupfs. A leaf
+//! with `NO_NEW_PRIVS` cannot migrate through root-owned cgroupfs, nor can
+//! root's, whose Landlock layer admits no write there. A leaf
 //! observed at `populated 0` stays empty; `ENOENT` means it is gone.
 
 use super::{CgroupNotice, RetainedCgroupRow};
 use crate::fact::{Count, DomainFailure, DomainStep, OsFailure, StandardStream};
+use crate::process::jail::Identity;
 use crate::process::site::Silent;
 use crate::site::site;
 use crate::sync::LockExt;
@@ -36,6 +38,7 @@ pub(crate) struct Domain {
     /// The command line it was admitted for, as typed: what names it in the
     /// ledger and the notices.
     command: String,
+    identity: Identity,
 }
 
 /// A cgroup's `cgroup.procs`, spent by the child's pre-exec write.
@@ -82,8 +85,9 @@ impl Session {
     pub(crate) fn admit(
         &'static self,
         command: String,
+        identity: Identity,
     ) -> Result<(Domain, Admission), DomainFailure> {
-        let domain = self.leaf(command)?;
+        let domain = self.leaf(command, identity)?;
         match Admission::of(domain.controls()) {
             Ok(admission) => Ok((domain, admission)),
             Err(e) => {
@@ -95,7 +99,7 @@ impl Session {
     }
 
     /// Number `exec-<k>` from the session counter.
-    fn leaf(&'static self, command: String) -> Result<Domain, DomainFailure> {
+    fn leaf(&'static self, command: String, identity: Identity) -> Result<Domain, DomainFailure> {
         let leaf = self.next.fetch_add(1, Ordering::Relaxed);
         let named = leaf_name(leaf);
         let shown = || format!("{}/{named}", self.name);
@@ -110,6 +114,7 @@ impl Session {
                 dir,
                 leaf,
                 command,
+                identity,
             }),
             Err(e) => {
                 // Empty, as nobody was admitted.
@@ -200,6 +205,11 @@ impl Domain {
     /// The command line it was admitted for.
     pub(crate) fn command(&self) -> &str {
         &self.command
+    }
+
+    /// Whom the command ran as.
+    pub(crate) fn identity(&self) -> Identity {
+        self.identity
     }
 
     fn failure(&self, step: DomainStep, e: &io::Error) -> DomainFailure {
@@ -377,7 +387,12 @@ impl Session {
     /// A plain `exec-<k>` with no control files: an empty domain, as far as
     /// it can tell.
     pub(crate) fn stand_in_leaf(&'static self) -> Domain {
-        self.leaf("stand-in".into()).expect("make a stand-in leaf")
+        self.stand_in_leaf_of(Identity::Work)
+    }
+
+    pub(crate) fn stand_in_leaf_of(&'static self, identity: Identity) -> Domain {
+        self.leaf("stand-in".into(), identity)
+            .expect("make a stand-in leaf")
     }
 }
 

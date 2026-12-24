@@ -4,7 +4,7 @@
 
 ## Why a machine
 
-- A grant narrows what a program may ask the host kernel ([[design/two-enforcers|two-enforcers]]); a machine gives the program a kernel of its own. What an agent's commands can reach is then fixed by the machine's mounts, its one unprivileged uid and its network, whatever the commands do. This is the shipped form of the reimplementation-strength isolation that [[related/gvisor|gvisor]] reaches with a userspace kernel.
+- A grant narrows what a program may ask the host kernel ([[design/two-enforcers|two-enforcers]]); a machine gives the program a kernel of its own. What an agent's commands can reach is then fixed by the machine's mounts, its one unprivileged uid and its network, whatever the commands do. No list of programs adds to that: the office ceiling names none, and the engine installs Ubuntu's packages by name ([[decisions/261224_a-guest-install-is-the-engines|a-guest-install-is-the-engines]]). This is the shipped form of the reimplementation-strength isolation that [[related/gvisor|gvisor]] reaches with a userspace kernel.
 - Synod always runs in a machine; exarch runs in one on request. Both drive the same host harness.
 - Only real machines exist: Virtualization.framework on macOS arm64, and an unprivileged OpenVMM on the Windows Hypervisor Platform on Windows x86_64 ([[decisions/261124_windows-runs-openvmm|windows-runs-openvmm]]). A host with neither refuses; nothing is emulated and nothing weaker is substituted.
 

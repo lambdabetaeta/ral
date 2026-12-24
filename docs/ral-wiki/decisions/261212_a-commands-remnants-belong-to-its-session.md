@@ -1,5 +1,6 @@
 ---
 status: active
+amended_by: [decisions/261224_a-guest-install-is-the-engines]
 verified_at_commit: c6a023bd9
 verified_at_date: 2026-12-20
 anchors: [Session::admit, Domain, Admission, Domain::adopt, Domain::abandon, CgroupNotice, Drains::hand_off, amend, enclosing, LaunchFailure::DetachInDomain, TEARDOWN_GRACE, session_cgroup]
@@ -23,7 +24,7 @@ anchors: [Session::admit, Domain, Admission, Domain::adopt, Domain::abandon, Cgr
 
   | event | the domain |
   |---|---|
-  | the command's own process ends, with any status or a signal ral did not send, and no cause is in force | empty: removed; populated or unreadable: adopted |
+  | the command's own process ends, with any status or a signal ral did not send, and no cause is in force | empty: removed; populated or unreadable: adopted; an install's, which is root's: killed |
   | a cause in force: the scope's (Ctrl-C, a wall or deadline, `cancel $h`, a halt, a reader gone above), the collector's teardown, or one it sent | killed, every stage's included |
   | a stage cut for a dead write | that stage's alone, killed |
   | a failed birth or its rollback | killed (`Domain::abandon`) |

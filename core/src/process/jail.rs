@@ -1,14 +1,26 @@
 //! The guest process jail: uid, network, seccomp and budgets.
 //!
 //! Commands share [`guest_abi::layout::GUEST_ID`]; `ral-guest` forbids ptrace
-//! with Yama `ptrace_scope=3`. Kept commands join session domains; surrendered
-//! commands join [`guest_abi::layout::DETACHED_CGROUP`].
+//! with Yama `ptrace_scope=3`. Only the engine's own install of a package runs
+//! as root. Kept commands join session domains; surrendered commands join
+//! [`guest_abi::layout::DETACHED_CGROUP`].
 
 #[cfg(seccomp)]
 use crate::process::domain::Session;
 
 #[cfg(seccomp)]
 pub(crate) mod linux;
+
+/// Whom a jailed command runs as.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Identity {
+    /// [`guest_abi::layout::GUEST_ID`]: every command a script names.
+    Work,
+    /// Uid 0, for the package manager alone. It writes only where packages do,
+    /// and nothing it leaves running outlives it.
+    Root,
+}
 
 /// Cgroup limits for jailed commands.
 #[cfg(seccomp)]

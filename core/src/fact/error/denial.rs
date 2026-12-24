@@ -33,6 +33,11 @@ pub enum Denial {
     },
     #[error("{}", withheld(.who, *.flag))]
     Flag { who: String, flag: Flag },
+    #[error(
+        "command {requested:?} denied by active grant: installing needs the network, and the grant sets {}",
+        crate::text::code("net: `offline")
+    )]
+    Offline { requested: String },
     #[error("path {requested:?} names the reserved DOS device {device:?}, not a filesystem object")]
     Device { requested: String, device: String },
 }
@@ -186,6 +191,11 @@ impl Denial {
         Self::Flag { who, flag }
     }
 
+    #[cfg(seccomp)]
+    pub(crate) fn offline(requested: String) -> Self {
+        Self::Offline { requested }
+    }
+
     pub(crate) fn device(requested: String, device: String) -> Self {
         Self::Device { requested, device }
     }
@@ -197,7 +207,7 @@ impl Denial {
             Self::Fs { cause, .. } => {
                 matches!(cause, FsRefusal::Withheld(Withholding::MissingAllowance(_)))
             }
-            Self::Flag { .. } | Self::Device { .. } => false,
+            Self::Flag { .. } | Self::Offline { .. } | Self::Device { .. } => false,
         }
     }
 
@@ -250,6 +260,13 @@ impl Denial {
                 };
                 let fields = std::collections::BTreeMap::from([("verb".into(), verb.into())]);
                 (resource, fields)
+            }
+            Self::Offline { requested } => {
+                let fields = std::collections::BTreeMap::from([
+                    ("name".into(), requested.clone()),
+                    ("net".into(), "offline".into()),
+                ]);
+                (Resource::Exec, fields)
             }
             Self::Device { .. } => return None,
         };
@@ -305,6 +322,9 @@ impl Denial {
                 }
                 Flag::Shell(ShellVerb::Chdir) | Flag::Editor(_) => return Vec::new(),
             },
+            Self::Offline { .. } => {
+                "nothing inside can lift it: install outside the grant that sets `net`, or ask whoever wrote it"
+            }
             Self::Device { device, .. } if is_null_device(device) => {
                 r"use \\.\NUL to name the Windows null device explicitly"
             }

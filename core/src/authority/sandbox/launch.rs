@@ -36,7 +36,7 @@ use crate::fact::{ParcelRole, ParcelStep};
 
 use crate::path::{CwdPath, RealPath};
 #[cfg(seccomp)]
-use crate::process::jail::Network;
+use crate::process::jail::{Identity, Network};
 #[cfg(target_os = "linux")]
 use crate::process::launch::WrappedLaunch;
 #[cfg(unix)]
@@ -179,6 +179,7 @@ impl Confinement {
     pub(crate) fn apply_guest_jail(
         &self,
         launch: &mut crate::process::Launch,
+        identity: Identity,
         ownership: Ownership,
         net: Option<Net>,
         shown: &str,
@@ -197,7 +198,7 @@ impl Confinement {
             };
             let deny =
                 super::confinement_programs().map_err(|e| refused(LaunchFailure::Filter(e)))?;
-            launch.apply_guest_jail(*jail, ownership, network, deny, command)?;
+            launch.apply_guest_jail(*jail, identity, ownership, network, deny, command)?;
         }
         Ok(())
     }

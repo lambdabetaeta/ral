@@ -7,5 +7,7 @@ mod record;
 pub(crate) mod redirect;
 pub(crate) mod resolve;
 
+#[cfg(seccomp)]
+pub(in crate::shell) use command::apt;
 #[cfg(unix)]
 pub(in crate::shell) use command::detach;

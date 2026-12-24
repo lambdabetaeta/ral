@@ -68,6 +68,11 @@ pub enum InvalidCause {
     SharedOutput(String),
     #[error("cannot print Unit")]
     EchoUnit,
+    /// A word `apt install` does not take.
+    #[error(
+        "{0:?} is not a package name; only a plain name is taken, with no version, path, option or pattern"
+    )]
+    PackageName(String),
     #[error("cannot pass {found} as an argument")]
     Argv { found: Found, refused: RefusedArg },
     #[error("{0}")]
@@ -990,6 +995,10 @@ impl InvalidCause {
                     .into(),
             ],
             Self::EchoUnit => vec![RefusedArg::Unit.remedy("echo")],
+            Self::PackageName(_) => vec![
+                "find the name with `apt search WORD`; the only options taken are `-y`, `-q`, `-qq` and `--no-install-recommends`, and none is needed"
+                    .into(),
+            ],
             Self::RangeTooLong { .. } => vec![
                 "to count further without a list, let a block call itself last: `let go = { |i| if $[$i < $end] { …; go $[$i + 1] } else { () } }`"
                     .into(),

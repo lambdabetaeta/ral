@@ -6,9 +6,12 @@ use crate::authority::policy::{self, Admitted, Baseline, GrantStack};
 use crate::authority::sandbox::{Confinement, Denials, Image, ProgramLaunch};
 use crate::error::Error;
 use crate::fact::{Failure, NotRunnable, PrepareStep, Reason, Unrunnable};
+use crate::io::Source;
 use crate::io::child::{Connection, Drains};
 use crate::ir::{CommandName, Exec};
 use crate::path::{self, Candidate, CwdPath, Kind, failure_trace};
+#[cfg(seccomp)]
+use crate::process::jail::Identity;
 use crate::process::launch::nul_free;
 use crate::process::{
     CancelCause, Group, Ownership, Placement, Scope, Spawned, Unstarted, WaitOutcome,
@@ -24,6 +27,11 @@ use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+
+#[cfg(seccomp)]
+mod apt;
+#[cfg(seccomp)]
+pub(in crate::shell) use apt::apt;
 
 #[cfg(unix)]
 mod detach;
@@ -490,6 +498,7 @@ impl Command<Call<'_>> {
         #[cfg(seccomp)]
         confinement.apply_guest_jail(
             launch.launch_mut(),
+            Identity::Work,
             ownership,
             shell.dynamic_env.grants.net(),
             &shown,
@@ -550,9 +559,14 @@ pub(crate) struct Prepared {
 impl Prepared {
     /// Run the command on the shell's streams and wait for it.
     pub(crate) fn run(self, mooring: &Mooring, shell: &Shell) -> Settled<Value> {
+        self.run_reading(&shell.io.stdin, mooring, shell)
+    }
+
+    /// [`run`](Self::run) with `stdin` for the shell's own.
+    fn run_reading(self, stdin: &Source, mooring: &Mooring, shell: &Shell) -> Settled<Value> {
         let placement = Placement::command(shell.group_owner(mooring));
         let io = Connection::new(
-            shell.io.stdin.offered(placement.input()),
+            stdin.offered(placement.input()),
             &shell.io.stdout,
             &shell.io.stderr,
         )

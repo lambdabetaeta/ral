@@ -6,6 +6,8 @@ use super::stage::{ExternalEnd, LiveExternal, StageFrame, StageHandle, StageKind
 use crate::fact::{AuditIo, DomainFailure, IoOperation, IoSubject, LaunchFailure, Observation};
 use crate::io::child::Drains;
 use crate::process::domain::{Domain, Session};
+#[cfg(target_os = "linux")]
+use crate::process::jail::Identity;
 use crate::process::{
     CancelCause, Group, GroupHandle, POLL_SLICE, Scope, ScopeId, Spawned, TEARDOWN_GRACE,
     TerminalGuard, WaitOutcome, Watch, signal_before_kill,
@@ -218,7 +220,7 @@ fn drained(
 }
 
 /// Hand off pumps when survivors may remain. Resolve the domain before
-/// propagating a hand-off panic.
+/// propagating a hand-off panic. Root's survivors are killed, never adopted.
 #[cfg(target_os = "linux")]
 fn disposed(
     domain: Domain,
@@ -226,7 +228,8 @@ fn disposed(
     drains: Drains,
     join: impl FnOnce(Drains) -> io::Result<()>,
 ) -> (Result<(), DomainFailure>, io::Result<()>) {
-    let (cleanup, delivery) = if in_force {
+    let kill = in_force || domain.identity() == Identity::Root;
+    let (cleanup, delivery) = if kill {
         match domain.finish(TEARDOWN_GRACE) {
             Ok(()) => return (Ok(()), join(drains)),
             failed => (failed, drains.hand_off().1),

@@ -254,7 +254,8 @@ impl HostSurface {
     }
 }
 
-/// Install core and host builtins, then the prelude.
+/// Install core and host builtins, then the prelude; in a guest, `apt` and
+/// `apt-get` too.
 ///
 /// # Errors
 /// [`HostSurface::runtime`]'s.
@@ -268,6 +269,10 @@ pub fn boot_runtime(
     surface: &HostSurface,
 ) -> Result<Runtime, Error> {
     let mut runtime = surface.runtime(terminal)?;
+    #[cfg(seccomp)]
+    if crate::process::domain::session().is_some() {
+        runtime.install_set(&Set::Static(crate::shell::builtins::GUEST_ARGV_BUILTINS));
+    }
     prelude.seat(&mut runtime);
     Ok(runtime)
 }

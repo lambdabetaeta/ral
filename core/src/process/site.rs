@@ -27,9 +27,9 @@ pub(in crate::process) enum Silent {
     /// A throwaway socket to bring up the jail's private loopback; no peer I/O.
     #[cfg(seccomp)]
     JailLoopbackSocket,
-    /// Open the fixed root for the jail scope's REFER rule; no model I/O.
+    /// Open a fixed place that the jail's Landlock layer names; no model I/O.
     #[cfg(seccomp)]
-    JailScopeRoot,
+    JailLayerPlace,
     /// Mark inherited descriptors before jailed exec; no model I/O.
     #[cfg(seccomp)]
     JailDescriptorMark,

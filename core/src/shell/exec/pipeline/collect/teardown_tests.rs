@@ -150,6 +150,7 @@ mod disposition {
     use super::*;
     use crate::fact::{DomainFailure, DomainStep};
     use crate::process::domain::{CgroupNotice, Session};
+    use crate::process::jail::Identity;
     use std::path::{Path, PathBuf};
 
     fn put(path: &Path, text: &str) {
@@ -235,6 +236,32 @@ mod disposition {
             [CgroupNotice::Adopted { command, total: 1, .. }] if command == "stand-in"
         ));
         assert_eq!(session.retained_cgroups().len(), 1);
+    }
+
+    /// What root's command left running is root's, so it is never adopted.
+    #[test]
+    fn with_no_cause_roots_populated_domain_is_killed_not_adopted() {
+        let root = tempfile::tempdir().unwrap();
+        let session = Session::stand_in(root.path());
+        let leaf = root.path().join("exec-0");
+        let domain = session.stand_in_leaf_of(Identity::Root);
+        put(&leaf.join("cgroup.kill"), "");
+        populate(&leaf);
+        let scope = crate::process::SessionScope::default().child();
+        let window = Window {
+            scope: &scope,
+            owned: None,
+            teardown: None,
+        };
+        let (cause, cleanup, _) = drained(Some(domain), Drains::default(), None, window);
+        assert_eq!(cause, None);
+        assert_eq!(read(&leaf.join("cgroup.kill")), "1");
+        assert!(
+            matches!(cleanup, Err((DomainFailure::Outlived { .. }, ..))),
+            "a stand-in never empties"
+        );
+        assert!(session.take_notices().is_empty(), "nothing was adopted");
+        assert!(session.retained_cgroups()[0].unkilled);
     }
 
     /// On an unreadable population, report the failure and hand off cleanup
@@ -389,7 +416,7 @@ mod guest {
     use crate::process::domain::tests::{
         Delegated, control, delegated_root, emptied, ended, pid, populated, said,
     };
-    use crate::process::jail::{JailLimits, Network};
+    use crate::process::jail::{Identity, JailLimits, Network};
     use crate::process::{Launch, Ownership, SessionScope, StdioSpec};
     use crate::shell::run::{RunReport, RunRequest};
     use std::io::Write;
@@ -739,6 +766,7 @@ mod guest {
         launch
             .apply_guest_jail(
                 jail,
+                Identity::Work,
                 Ownership::Kept,
                 Network::Shared,
                 crate::authority::sandbox::confinement_programs().expect("the deny-set compiles"),

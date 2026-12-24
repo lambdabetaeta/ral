@@ -356,6 +356,27 @@ static CORE_ARGV_ROWS: [BuiltinEntry; 1] = [BuiltinEntry::argv(
 )];
 pub(crate) static CORE_ARGV_BUILTINS: &[BuiltinEntry] = &CORE_ARGV_ROWS;
 
+/// Installed by [`boot_runtime`](crate::shell::boot::boot_runtime) in a guest alone.
+#[cfg(seccomp)]
+static GUEST_ARGV_ROWS: [BuiltinEntry; 2] = [
+    BuiltinEntry::argv(
+        Cow::Borrowed("apt"),
+        "apt <args...>  — `apt install NAME…` installs Ubuntu packages, for as long as this machine lasts; `apt update` has nothing to do; anything else goes to the program. `^apt` is the program itself, which cannot install.",
+        BuiltinBody::Static(|args, mooring, shell| {
+            crate::shell::exec::apt("apt", args, mooring, shell)
+        }),
+    ),
+    BuiltinEntry::argv(
+        Cow::Borrowed("apt-get"),
+        "apt-get <args...>  — as `apt` does it: `install NAME…` installs, `update` has nothing to do, anything else goes to the program, which is `^apt-get`.",
+        BuiltinBody::Static(|args, mooring, shell| {
+            crate::shell::exec::apt("apt-get", args, mooring, shell)
+        }),
+    ),
+];
+#[cfg(seccomp)]
+pub(crate) static GUEST_ARGV_BUILTINS: &[BuiltinEntry] = &GUEST_ARGV_ROWS;
+
 /// Boundary builtins admit incoming values against the [`Site`](crate::ty::Site)
 /// solved by the checker at each call.
 static BOUNDARY_BUILTINS_ARR: [BuiltinEntry; 5] = [

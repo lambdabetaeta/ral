@@ -31,7 +31,18 @@ pub(crate) struct Rights(u64);
 impl Rights {
     pub(crate) const NONE: Self = Self(0);
     pub(crate) const EXECUTE: Self = Self(1 << 0);
+    pub(crate) const WRITE_FILE: Self = Self(1 << 1);
+    pub(crate) const REMOVE_DIR: Self = Self(1 << 4);
+    pub(crate) const REMOVE_FILE: Self = Self(1 << 5);
+    pub(crate) const MAKE_CHAR: Self = Self(1 << 6);
+    pub(crate) const MAKE_DIR: Self = Self(1 << 7);
+    pub(crate) const MAKE_REG: Self = Self(1 << 8);
+    pub(crate) const MAKE_SOCK: Self = Self(1 << 9);
+    pub(crate) const MAKE_FIFO: Self = Self(1 << 10);
+    pub(crate) const MAKE_BLOCK: Self = Self(1 << 11);
+    pub(crate) const MAKE_SYM: Self = Self(1 << 12);
     pub(crate) const REFER: Self = Self(1 << 13);
+    pub(crate) const TRUNCATE: Self = Self(1 << 14);
     pub(crate) const RESOLVE_UNIX: Self = Self(1 << 16);
 
     pub(crate) fn contains(self, other: Self) -> bool {

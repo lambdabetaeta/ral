@@ -30,7 +30,7 @@ The core manifest has three sets:
 
 - `CORE_BUILTINS`: value rows. A row is a curried, first-class function (`$upper`), installed in the base signature as a native value and reached as a binding.
 - `BOUNDARY_BUILTINS`: the decoders (`from-json`, `from-jsonl`, `from-json-at`, `from-csv`) and `env`, whose bodies receive the call's solved type and admit data against it ([[invariants/a-boundary-returns-data|a-boundary-returns-data]]).
-- `CORE_ARGV_BUILTINS`: argv rows, of which `echo` is the only one. An argv row takes `[String] → Command` by construction, has no arity and no curried form, and lives at the bottom of the handler stack ([[internals/handler-dispatch|handler-dispatch]]).
+- `CORE_ARGV_BUILTINS`: argv rows, of which `echo` is the only one everywhere; an engine in a guest has `apt` and `apt-get` too ([[decisions/261224_a-guest-install-is-the-engines|a-guest-install-is-the-engines]]). An argv row takes `[String] → Command` by construction, has no arity and no curried form, and lives at the bottom of the handler stack ([[internals/handler-dispatch|handler-dispatch]]).
 
 The two conventions show in the surface: `warn` takes one `String`, so `$warn` is a value; `echo` takes an argv, so there is no `$echo`, and a handler stacked on `echo` intercepts it ([[decisions/260819_diagnostics-are-a-builtin|diagnostics-are-a-builtin]]).
 

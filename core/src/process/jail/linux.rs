@@ -1,6 +1,6 @@
 //! The jail's Linux edge: budgets, network isolation, identity, Landlock and seccomp.
 
-use super::{GuestJail, JailLimits, Network};
+use super::{GuestJail, Identity, JailLimits, Network};
 use crate::fact::{CgroupLimitFile, JailFailure, LaunchFailure, MembershipStep, OsFailure};
 use crate::process::Ownership;
 use crate::process::domain::{Admission, Domain, cgroup_dir, cgroup_name, write_control};
@@ -10,6 +10,7 @@ use crate::process::seccomp::Programs;
 use crate::process::site::Silent;
 use crate::site::site;
 use guest_abi::layout::GUEST_ID;
+use std::ffi::CStr;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 
@@ -59,12 +60,14 @@ fn budget(dir: BorrowedFd<'_>, cgroup: &str, limits: JailLimits) -> Result<(), J
 /// abandoned if its budgets fail.
 fn admit(
     jail: GuestJail,
+    identity: Identity,
     ownership: Ownership,
     command: String,
 ) -> Result<(Option<Domain>, Admission, String), LaunchFailure> {
     match ownership {
         Ownership::Kept => {
-            let (domain, admission) = jail.session.admit(command).map_err(LaunchFailure::Domain)?;
+            let (domain, admission) =
+                (jail.session.admit(command, identity)).map_err(LaunchFailure::Domain)?;
             let cgroup = domain.name();
             match budget(domain.controls(), &cgroup, jail.limits) {
                 Ok(()) => Ok((Some(domain), admission, cgroup)),
@@ -103,6 +106,7 @@ fn join(fd: RawFd) -> io::Result<()> {
 
 /// Everything needed to enter a jail, prepared before fork.
 pub(in crate::process) struct Entry {
+    identity: Identity,
     network: Network,
     deny: &'static Programs,
     /// Whether the jail execs the program and marks its inherited descriptors.
@@ -117,16 +121,19 @@ impl Entry {
     /// The kept command's domain, if any, and its entry.
     pub(in crate::process) fn prepare(
         jail: GuestJail,
+        identity: Identity,
         ownership: Ownership,
         network: Network,
         deny: &'static Programs,
         execs_program: bool,
         command: String,
     ) -> Result<(Option<Domain>, Self), crate::error::Error> {
-        let (domain, admission, cgroup) = admit(jail, ownership, command).map_err(refused)?;
+        let (domain, admission, cgroup) =
+            admit(jail, identity, ownership, command).map_err(refused)?;
         Ok((
             domain,
             Self {
+                identity,
                 network,
                 deny,
                 execs_program,
@@ -168,7 +175,7 @@ impl Entry {
         })
     }
 
-    /// Join the cgroup, isolate the network, drop identity, then confine.
+    /// Join the cgroup, isolate the network, take the identity, then confine.
     /// Gid precedes uid: an unprivileged process cannot change its gid.
     /// Only async-signal-safe work; no allocation or locks after fork.
     pub(in crate::process) fn enter_checked(
@@ -186,6 +193,10 @@ impl Entry {
     }
 
     fn enter_steps(&self) -> Result<(), (MembershipStep, io::Error)> {
+        let id = match self.identity {
+            Identity::Work => GUEST_ID,
+            Identity::Root => 0,
+        };
         // SAFETY: each syscall uses live owned descriptors or stack data.
         unsafe {
             join(self.admission.as_fd().as_raw_fd()).map_err(|e| (MembershipStep::WritePid, e))?;
@@ -196,16 +207,16 @@ impl Entry {
             if libc::setgroups(0, std::ptr::null()) < 0 {
                 return Err((MembershipStep::DropGroups, io::Error::last_os_error()));
             }
-            if libc::setresgid(GUEST_ID, GUEST_ID, GUEST_ID) < 0 {
+            if libc::setresgid(id, id, id) < 0 {
                 return Err((MembershipStep::SetGid, io::Error::last_os_error()));
             }
-            if libc::setresuid(GUEST_ID, GUEST_ID, GUEST_ID) < 0 {
+            if libc::setresuid(id, id, id) < 0 {
                 return Err((MembershipStep::SetUid, io::Error::last_os_error()));
             }
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0 {
                 return Err((MembershipStep::NoNewPrivileges, io::Error::last_os_error()));
             }
-            enter_scope().map_err(|e| (MembershipStep::EnterScope, e))?;
+            enter_layer(self.identity).map_err(|e| (MembershipStep::EnterScope, e))?;
             if self.execs_program {
                 mark_descriptors().map_err(|e| (MembershipStep::MarkDescriptors, e))?;
             }
@@ -239,29 +250,57 @@ fn isolate_network() -> Result<(), (MembershipStep, io::Error)> {
     }
 }
 
-fn enter_scope() -> io::Result<()> {
+/// Where packages and their scripts write, make and remove. A missing one
+/// refuses the launch.
+const PACKAGE_PLACES: [&CStr; 10] = [
+    c"/usr", c"/etc", c"/var", c"/opt", c"/srv", c"/boot", c"/root", c"/home", c"/run", c"/tmp",
+];
+
+/// Scope signals and abstract sockets. Root's layer also bounds what it writes,
+/// makes and removes, and admits no device node, which would name a disk from
+/// a place it may write.
+fn enter_layer(identity: Identity) -> io::Result<()> {
+    let writes = Rights::WRITE_FILE | Rights::TRUNCATE;
+    let changes = writes
+        | Rights::MAKE_REG
+        | Rights::MAKE_DIR
+        | Rights::MAKE_SYM
+        | Rights::MAKE_FIFO
+        | Rights::MAKE_SOCK
+        | Rights::REMOVE_FILE
+        | Rights::REMOVE_DIR;
+    let bounded = match identity {
+        Identity::Work => Rights::NONE,
+        Identity::Root => changes | Rights::MAKE_CHAR | Rights::MAKE_BLOCK,
+    };
     // A later layer cannot restore REFER if the jail omits it.
-    let ruleset = Ruleset::create(Rights::REFER, Scoped::ABSTRACT_UNIX_AND_SIGNAL)?;
-    ruleset.admit(scope_root()?.as_fd(), Rights::REFER)?;
+    let ruleset = Ruleset::create(Rights::REFER | bounded, Scoped::ABSTRACT_UNIX_AND_SIGNAL)?;
+    ruleset.admit(place(c"/")?.as_fd(), Rights::REFER)?;
+    if identity == Identity::Root {
+        for path in PACKAGE_PLACES {
+            ruleset.admit(place(path)?.as_fd(), changes)?;
+        }
+        ruleset.admit(place(c"/dev/null")?.as_fd(), writes)?;
+    }
     ruleset.restrict_self()
 }
 
-fn scope_root() -> io::Result<OwnedFd> {
-    // SAFETY: the path is a static C string.
-    let root = unsafe {
+fn place(path: &CStr) -> io::Result<OwnedFd> {
+    // SAFETY: the path is a live C string.
+    let fd = unsafe {
         site!(
-            Silent::JailScopeRoot,
+            Silent::JailLayerPlace,
             libc::open(
-                c"/".as_ptr(),
-                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+                path.as_ptr(),
+                libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW,
             )
         )
     };
-    if root < 0 {
+    if fd < 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: open returned this fresh descriptor.
-    Ok(unsafe { OwnedFd::from_raw_fd(root) })
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 fn mark_descriptors() -> io::Result<()> {
@@ -319,7 +358,7 @@ mod tests {
                         let on: libc::c_ulong = 1;
                         let off: libc::c_ulong = 0;
                         checked(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, on, off, off, off))?;
-                        enter_scope()
+                        enter_layer(Identity::Work)
                     });
                 }
                 command
@@ -360,12 +399,12 @@ mod tests {
                     let on: libc::c_ulong = 1;
                     let off: libc::c_ulong = 0;
                     checked(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, on, off, off, off))?;
-                    enter_scope()?;
+                    enter_layer(Identity::Work)?;
                     if stacked {
                         // The second layer must not change either path's rights.
                         let rights = Rights::EXECUTE | Rights::REFER;
                         let ruleset = Ruleset::create(rights, Scoped::NONE)?;
-                        ruleset.admit(scope_root()?.as_fd(), rights)?;
+                        ruleset.admit(place(c"/")?.as_fd(), rights)?;
                         ruleset.restrict_self()?;
                     }
                     checked(libc::rename(from_c.as_ptr(), to_c.as_ptr())).map(|_| ())
@@ -378,6 +417,107 @@ mod tests {
                 assert_eq!(missing.kind(), io::ErrorKind::NotFound);
                 let after = to.symlink_metadata().expect("stat renamed file");
                 assert_eq!((after.dev(), after.ino()), identity);
+            }
+        }
+
+        type Act = Box<dyn Fn() -> libc::c_int + Send + Sync>;
+
+        /// What a script may do to a directory besides writing a file in it.
+        fn changes(dir: &std::path::Path) -> [(&'static str, Act); 6] {
+            use std::os::unix::ffi::OsStrExt;
+            let at = |name: &str| {
+                std::ffi::CString::new(dir.join(name).as_os_str().as_bytes())
+                    .expect("fixture path has no NUL")
+            };
+            for file in ["gone", "from", "over"] {
+                std::fs::write(dir.join(file), file).expect("create a fixture file");
+            }
+            std::fs::create_dir(dir.join("empty")).expect("create a fixture directory");
+            let (made, link, fifo) = (at("made"), at("link"), at("fifo"));
+            let (gone, empty, from, over) = (at("gone"), at("empty"), at("from"), at("over"));
+            // SAFETY: every path is a live C string.
+            unsafe {
+                [
+                    ("mkdir", Box::new(move || libc::mkdir(made.as_ptr(), 0o700))),
+                    (
+                        "symlink",
+                        Box::new(move || libc::symlink(c"/etc".as_ptr(), link.as_ptr())),
+                    ),
+                    (
+                        "mkfifo",
+                        Box::new(move || libc::mkfifo(fifo.as_ptr(), 0o600)),
+                    ),
+                    ("unlink", Box::new(move || libc::unlink(gone.as_ptr()))),
+                    ("rmdir", Box::new(move || libc::rmdir(empty.as_ptr()))),
+                    (
+                        "rename over",
+                        Box::new(move || libc::rename(from.as_ptr(), over.as_ptr())),
+                    ),
+                ]
+            }
+        }
+
+        #[test]
+        fn roots_layer_admits_changes_only_where_packages_go() {
+            use std::ffi::CString;
+            use std::os::unix::ffi::OsStrExt;
+
+            crate::require_landlock!(6);
+            let tree = tempfile::tempdir_in("/tmp").expect("create a fixture in /tmp");
+            let within = |name: &str| {
+                CString::new(tree.path().join(name).as_os_str().as_bytes())
+                    .expect("fixture path has no NUL")
+            };
+            let open = |path: CString| {
+                move || {
+                    // SAFETY: the path is a live C string.
+                    unsafe { libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CREAT, 0o600) }
+                }
+            };
+            let node = |path: CString, kind: libc::mode_t, device: libc::dev_t| {
+                move || {
+                    // SAFETY: the path is a live C string.
+                    unsafe { libc::mknod(path.as_ptr(), kind | 0o600, device) }
+                }
+            };
+            fn under(
+                identity: Identity,
+                act: impl Fn() -> libc::c_int + Send + Sync + 'static,
+            ) -> Result<(), Option<i32>> {
+                in_child(move || {
+                    let on: libc::c_ulong = 1;
+                    let off: libc::c_ulong = 0;
+                    // SAFETY: prctl affects only the child.
+                    checked(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, on, off, off, off) })?;
+                    enter_layer(identity)?;
+                    checked(act()).map(|_| ())
+                })
+                .map_err(|e| e.raw_os_error())
+            }
+            let refused = Err(Some(libc::EACCES));
+
+            for path in [within("file"), c"/dev/null".to_owned()] {
+                assert_eq!(under(Identity::Root, open(path)), Ok(()));
+            }
+            // A kernel file that any process may write for itself.
+            let setting = || open(c"/proc/self/comm".to_owned());
+            assert_eq!(under(Identity::Work, setting()), Ok(()));
+            assert_eq!(under(Identity::Root, setting()), refused);
+            // Any user may change `/dev/shm`, where no package goes.
+            for (place, change) in [("/dev/shm", refused), ("/tmp", Ok(()))] {
+                let tree = tempfile::tempdir_in(place).expect("create a fixture");
+                for (name, act) in changes(tree.path()) {
+                    assert_eq!(under(Identity::Root, act), change, "{name} in {place}");
+                }
+            }
+            // Landlock's EACCES comes before the kernel's own EPERM.
+            for (name, kind, device) in [
+                ("null", libc::S_IFCHR, libc::makedev(1, 3)),
+                ("disk", libc::S_IFBLK, libc::makedev(8, 0)),
+            ] {
+                let make = || node(within(name), kind, device);
+                assert_eq!(under(Identity::Root, make()), refused);
+                assert_ne!(under(Identity::Work, make()), refused);
             }
         }
 
@@ -540,7 +680,7 @@ mod tests {
 
             jail.limits.cpu_quota_pct = 0;
             assert_eq!(
-                admit(jail, Ownership::Surrendered, "test".into())
+                admit(jail, Identity::Work, Ownership::Surrendered, "test".into())
                     .err()
                     .unwrap(),
                 zero_cpu(cgroup_name(jail.detached)),
@@ -552,6 +692,7 @@ mod tests {
             failed
                 .apply_guest_jail(
                     jail,
+                    Identity::Work,
                     Ownership::Surrendered,
                     Network::Shared,
                     deny(),
@@ -568,6 +709,7 @@ mod tests {
             abandoned
                 .apply_guest_jail(
                     jail,
+                    Identity::Work,
                     Ownership::Surrendered,
                     Network::Shared,
                     deny(),
@@ -584,7 +726,9 @@ mod tests {
             // Leaves are numbered from 0 within the session.
             jail.limits.cpu_quota_pct = 0;
             assert_eq!(
-                admit(jail, Ownership::Kept, "test".into()).err().unwrap(),
+                admit(jail, Identity::Work, Ownership::Kept, "test".into())
+                    .err()
+                    .unwrap(),
                 zero_cpu(cgroup_name(&crate::path::shown(tree.leaf(0))))
             );
             assert!(
@@ -596,6 +740,7 @@ mod tests {
             failed
                 .apply_guest_jail(
                     jail,
+                    Identity::Work,
                     Ownership::Kept,
                     Network::Shared,
                     deny(),
@@ -614,6 +759,7 @@ mod tests {
             abandoned
                 .apply_guest_jail(
                     jail,
+                    Identity::Work,
                     Ownership::Kept,
                     Network::Shared,
                     deny(),
@@ -646,6 +792,7 @@ mod tests {
             launch
                 .apply_guest_jail(
                     tree.jail(JailLimits::default()),
+                    Identity::Work,
                     Ownership::Kept,
                     Network::Shared,
                     deny(),
@@ -691,7 +838,14 @@ mod tests {
                     .stdout(StdioSpec::Null)
                     .stderr(StdioSpec::Null);
                 launch
-                    .apply_guest_jail(jail, ownership, Network::Shared, deny(), command.into())
+                    .apply_guest_jail(
+                        jail,
+                        Identity::Work,
+                        ownership,
+                        Network::Shared,
+                        deny(),
+                        command.into(),
+                    )
                     .unwrap();
                 launch
             };
@@ -728,7 +882,7 @@ mod tests {
         }
 
         #[test]
-        fn the_whole_jail_drops_identity_and_installs_the_deny_set() {
+        fn the_whole_jail_takes_the_identity_and_installs_the_deny_set() {
             // SAFETY: geteuid has no preconditions.
             if unsafe { libc::geteuid() } != 0 {
                 eprintln!("skipping whole guest jail: it requires euid 0");
@@ -761,34 +915,37 @@ mod tests {
                 detached: crate::path::shown(root.path()).leak(),
                 limits: JailLimits::default(),
             };
-            let mut launch = crate::process::Launch::new("/bin/true");
-            launch
-                .apply_guest_jail(
-                    jail,
-                    Ownership::Surrendered,
-                    Network::Shared,
-                    deny(),
-                    "/bin/true".into(),
-                )
-                .unwrap();
-            let (mut cmd, _domain) = launch.installed();
-            // SAFETY: the probe only makes raw syscalls after the installed setup.
-            unsafe {
-                cmd.pre_exec(move || {
-                    if libc::getuid() != GUEST_ID {
-                        return Err(io::Error::from_raw_os_error(libc::EINVAL));
-                    }
-                    let vsock = libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM, 0);
-                    let errno = io::Error::last_os_error().raw_os_error();
-                    if vsock != -1 || errno != Some(libc::EPERM) {
-                        return Err(io::Error::from_raw_os_error(libc::EINVAL));
-                    }
-                    let inet = checked(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0))?;
-                    libc::close(inet);
-                    Ok(())
-                });
+            for (identity, id) in [(Identity::Work, GUEST_ID), (Identity::Root, 0)] {
+                let mut launch = crate::process::Launch::new("/bin/true");
+                launch
+                    .apply_guest_jail(
+                        jail,
+                        identity,
+                        Ownership::Surrendered,
+                        Network::Shared,
+                        deny(),
+                        "/bin/true".into(),
+                    )
+                    .unwrap();
+                let (mut cmd, _domain) = launch.installed();
+                // SAFETY: the probe only makes raw syscalls after the installed setup.
+                unsafe {
+                    cmd.pre_exec(move || {
+                        if libc::getuid() != id {
+                            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+                        }
+                        let vsock = libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM, 0);
+                        let errno = io::Error::last_os_error().raw_os_error();
+                        if vsock != -1 || errno != Some(libc::EPERM) {
+                            return Err(io::Error::from_raw_os_error(libc::EINVAL));
+                        }
+                        let inet = checked(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0))?;
+                        libc::close(inet);
+                        Ok(())
+                    });
+                }
+                assert!(cmd.spawn().unwrap().wait().unwrap().success());
             }
-            assert!(cmd.spawn().unwrap().wait().unwrap().success());
         }
     }
 }

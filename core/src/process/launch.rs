@@ -267,6 +267,17 @@ impl Launch {
 
 #[cfg(unix)]
 impl Launch {
+    /// [`situate`](Self::situate) for a launch that takes nothing from the
+    /// script: `env` is all of its environment, and it starts in `/`.
+    #[cfg(seccomp)]
+    pub(crate) fn seclude<'a>(
+        &mut self,
+        env: impl IntoIterator<Item = (&'a str, std::ffi::OsString)>,
+    ) -> &mut Self {
+        self.cmd.env_clear().envs(env);
+        self.current_dir("/".as_ref())
+    }
+
     pub fn new(program: impl AsRef<OsStr>) -> Self {
         let cmd = site!(Surface::ProcessLaunch, std::process::Command::new(program));
         Self::from_command(cmd)
@@ -373,6 +384,7 @@ impl Launch {
     pub(crate) fn apply_guest_jail(
         &mut self,
         jail: crate::process::jail::GuestJail,
+        identity: crate::process::jail::Identity,
         ownership: Ownership,
         network: crate::process::jail::Network,
         deny: &'static crate::process::seccomp::Programs,
@@ -380,6 +392,7 @@ impl Launch {
     ) -> Result<(), Error> {
         let (domain, entry) = crate::process::jail::linux::Entry::prepare(
             jail,
+            identity,
             ownership,
             network,
             deny,

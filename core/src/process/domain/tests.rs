@@ -6,6 +6,7 @@
 
 use super::{CgroupNotice, RetainedCgroupRow, Session};
 use crate::fact::{DomainFailure, DomainStep, LaunchFailure, StandardStream};
+use crate::process::jail::Identity;
 use guest_abi::layout::EXEC_CONTROLLERS;
 use std::io::{self, Read};
 use std::os::fd::OwnedFd;
@@ -107,7 +108,7 @@ fn an_admission_that_cannot_be_opened_leaves_no_leaf() {
     let (dir, session) = stand_in();
     let missing = Session::open(&dir.path().join("missing"));
     failed_at(&missing.err().unwrap(), DomainStep::Open);
-    let admit = || session.admit("tool".into()).err().unwrap();
+    let admit = || session.admit("tool".into(), Identity::Work).err().unwrap();
     failed_at(&admit(), DomainStep::Open);
     assert!(!dir.path().join("exec-0").exists());
     assert!(session.take_notices().is_empty());
@@ -700,7 +701,9 @@ fn a_real_leaf_is_killed_until_empty_then_removed() {
         return;
     };
     let session = tree.opened();
-    let (domain, admission) = session.admit("member".into()).expect("admit");
+    let (domain, admission) = session
+        .admit("member".into(), Identity::Work)
+        .expect("admit");
     let (mut ours, theirs) = control();
     let mut member = std::process::Command::new("/usr/bin/timeout");
     member

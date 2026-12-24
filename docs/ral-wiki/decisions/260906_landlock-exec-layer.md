@@ -3,7 +3,7 @@ status: active
 amended_by: [decisions/261027_unix-sockets-follow-writes]
 verified_at_commit: bb71ca623
 verified_at_date: 2026-12-19
-anchors: [plan, build, guest_trampolined, ExecProjection::meet_read, View, WrappedLaunch::jailed, enter_scope, mutable_by, Walk::clean, Walk::whole, Excluded::positions, Rights::REFER]
+anchors: [plan, build, guest_trampolined, ExecProjection::meet_read, View, WrappedLaunch::jailed, enter_layer, mutable_by, Walk::clean, Walk::whole, Excluded::positions, Rights::REFER]
 ---
 
 # Kernel exec confinement on Linux is a Landlock layer inside the envelope
@@ -16,7 +16,7 @@ anchors: [plan, build, guest_trampolined, ExecProjection::meet_read, View, Wrapp
 
 ## Decision
 
-- **Entry follows the outer confinement.** A layer handling a filesystem right forbids mounts, so on a host bwrap mounts first. In a guest the jail scopes signals and abstract Unix sockets for every command. It handles only the cross-directory reference right and grants it on `/`. With a projection, it leaves the inherited descriptors to the trampoline, which enters the projected layer, sweeps the descriptors and supervises in a fresh process group.
+- **Entry follows the outer confinement.** A layer handling a filesystem right forbids mounts, so on a host bwrap mounts first. In a guest the jail scopes signals and abstract Unix sockets for every command. For a script's command it handles only the cross-directory reference right and grants it on `/`; an install's also bounds writes ([[decisions/261224_a-guest-install-is-the-engines|a-guest-install-is-the-engines]]). With a projection, it leaves the inherited descriptors to the trampoline, which enters the projected layer, sweeps the descriptors and supervises in a fresh process group.
 - **The guest table is `exec ∧ read` (law 7).** No per-grant mount holds the read region, so the same table decides both halves of executable admission. The trampoline enters a layer only for restricted exec or pathname socket resolution (from ABI 9). It adds no scope and handles no read or write right. The veto walk judges writability for the guest payload's uid. Pathname sockets follow the typed write prefixes and exclusions, without rendering ([[invariants/a-unix-socket-needs-a-stated-write|a-unix-socket-needs-a-stated-write]]).
 - **The parent builds the ruleset and lends it.** It opens admissions without following symlinks and lends the descriptor in the warrant. The trampoline probes nothing and adds only the cross-directory reference rule on `/` when needed, since a host envelope's root exists only inside.
 - **The floor fails closed.** The guest refuses to boot below ABI 6. On a host without Landlock an exec restriction that needs kernel rules is refused. An unexpected probe error or a promised but missing ruleset refuses launch. Floors are probed by syscall.
@@ -50,7 +50,7 @@ Four facts about Landlock shape the layer:
 
 - `core/src/authority/sandbox/linux/landlock.rs`: `plan`, `build`, `View`, `admit_sockets`, `Walk::clean`, `Walk::whole`, `Landlocked::enter`. `mutable_by` reads the held descriptor (`core/src/path/handle/linux.rs`). The shared `Ruleset`, `Rights::REFER` and `Scoped::ABSTRACT_UNIX_AND_SIGNAL` are in `core/src/process/landlock.rs`.
 - `Confinement::Guest`, `guest_trampolined` (`core/src/authority/sandbox/launch.rs`), `ExecProjection::meet_read` (`core/src/authority/sandbox/projection.rs`) and `WrappedLaunch::jailed` (`core/src/process/launch/wrapper.rs`).
-- `execs_program` and `enter_scope` (`core/src/process/jail/linux.rs`); `enter_scope` grants the jail's reference right before entering its ruleset. `landlock_scopes` (`ral-guest/src/sysctl.rs`) checks ABI 6 at boot.
+- `execs_program` and `enter_layer` (`core/src/process/jail/linux.rs`); `enter_layer` grants the jail's reference right before entering its ruleset. `landlock_scopes` (`ral-guest/src/sysctl.rs`) checks ABI 6 at boot.
 - The lend: `FdPlan::lend` with `ParcelRole::Ruleset` (`core/src/authority/sandbox/warrant/handoff.rs`).
 - Rename coverage: `a_layer_handles_what_its_view_and_its_kernel_need` (`core/src/authority/sandbox/linux/landlock/tests.rs`), `a_cross_directory_rename_inside_the_write_prefix_still_works` (`core/src/authority/sandbox/linux/tests/exec.rs`), `the_scope_allows_renaming_between_sibling_directories` with and without a second filesystem layer (`core/src/process/jail/linux.rs`), and the Office case “guest-local rename across sibling directories” (`synod/examples/guest-acceptance.rs`).
 - See also [[internals/linux-envelope|linux-envelope]], [[design/two-enforcers|two-enforcers]].

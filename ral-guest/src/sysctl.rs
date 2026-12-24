@@ -15,7 +15,7 @@ impl Sysctl {
 }
 
 /// A missing control is a hard boot failure: the kernel lacks what the jail relies on.
-pub(crate) const PLAN: [Sysctl; 2] = [
+pub(crate) const PLAN: [Sysctl; 7] = [
     // No command gains capabilities inside a user namespace of its own.
     Sysctl {
         path: "/proc/sys/user/max_user_namespaces",
@@ -26,6 +26,31 @@ pub(crate) const PLAN: [Sysctl; 2] = [
     Sysctl {
         path: "/proc/sys/kernel/yama/ptrace_scope",
         value: "3",
+    },
+    // The engine installs packages as root, and their scripts share `/tmp` with
+    // commands: root follows no link and opens no file planted there.
+    Sysctl {
+        path: "/proc/sys/fs/protected_symlinks",
+        value: "1",
+    },
+    Sysctl {
+        path: "/proc/sys/fs/protected_hardlinks",
+        value: "1",
+    },
+    Sysctl {
+        path: "/proc/sys/fs/protected_regular",
+        value: "2",
+    },
+    Sysctl {
+        path: "/proc/sys/fs/protected_fifos",
+        value: "2",
+    },
+    // Assembly has loaded what the guest needs. A package may bring modules for
+    // this very kernel, which a command could have loaded by asking for a socket.
+    // Irrevocable until the guest powers off.
+    Sysctl {
+        path: "/proc/sys/kernel/modules_disabled",
+        value: "1",
     },
 ];
 

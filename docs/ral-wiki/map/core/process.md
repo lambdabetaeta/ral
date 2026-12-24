@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 33317f517
-generated_at_date: 2026-12-23
+generated_at_commit: 5eeb5c91c
+generated_at_date: 2026-12-24
 covers_paths: [core/src/process/, core/src/process.rs]
 ---
 
@@ -19,7 +19,7 @@ covers_paths: [core/src/process/, core/src/process.rs]
 - `spawn_lock.rs` — platform spawn locks and `cloexec_pipe`, `cloexec_socketpair`; `spawn` wraps `Command::spawn`. `wait`, `output` and `status` resume stopped children on Unix ([[invariants/a-child-inherits-only-named-handles|a-child-inherits-only-named-handles]], [[invariants/a-stopped-child-is-resumed-at-once|a-stopped-child-is-resumed-at-once]]).
 - `report.rs` (Unix) — the launch report socket: `StartupReporter` and `ExitReporter` write from the trampoline; `ReportReader` reads in the parent ([[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]], [[invariants/a-first-word-is-waited-for-under-the-scope|a-first-word-is-waited-for-under-the-scope]]).
 - `limits.rs`, `limits/fork_brake.rs` — a grant's child budget, applied before the child runs ([[invariants/a-process-limit-binds-before-the-child-runs|a-process-limit-binds-before-the-child-runs]]).
-- `jail.rs`, `jail/linux.rs` — the guest spawn jail: `GuestJail`, `JailLimits` (6 GiB memory, 1024 pids, 400% CPU), `Network` (`Shared`, `Isolated`), `Entry::enter_steps` and `enter_scope`; it takes the network and the compiled deny-set as values and names no `authority` path; entered in the launch's one pre-exec hook ([[internals/the-guest|the-guest]], [[invariants/core-is-layered|core-is-layered]]).
+- `jail.rs`, `jail/linux.rs` — the guest spawn jail: `GuestJail`, `JailLimits` (6 GiB memory, 1024 pids, 400% CPU), `Network` (`Shared`, `Isolated`), `Identity` (`Work`, or `Root` for an install, [[decisions/261224_a-guest-install-is-the-engines|a-guest-install-is-the-engines]]), `Entry::enter_steps` and `enter_layer`; it takes the network and the compiled deny-set as values and names no `authority` path; entered in the launch's one pre-exec hook ([[internals/the-guest|the-guest]], [[invariants/core-is-layered|core-is-layered]]).
 - `landlock.rs` (Linux) — `Ruleset`, `Rights`, `Scoped`: allocation-free UAPI shared by the jail and projection.
 - `seccomp.rs` (Linux x86-64 and aarch64) — `Programs`, the compiled BPF stack the jail installs; `authority` compiles it ([[decisions/260906_seccomp-is-a-typed-deny-set|seccomp-is-a-typed-deny-set]]).
 - `domain.rs`, `domain/linux.rs` — guest command lifetime domains, one cgroup per launch: `Session` owns each `RetainedCgroup` with its `RetentionReason`, queues `CgroupNotice`s, and exposes probe rows as `RetainedCgroupRow` ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]], [[invariants/nothing-outlives-its-session-but-detach|nothing-outlives-its-session-but-detach]]).
