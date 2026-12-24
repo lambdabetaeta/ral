@@ -72,6 +72,7 @@ impl State {
             let pending = |post| mail.is_some_and(|mail| mail.post(post).is_some());
             desk.lent.retain(|&post| pending(post));
             desk.extras.retain(|&post, _| pending(post));
+            desk.surfaced.retain(|&post, _| pending(post));
         }
     }
 

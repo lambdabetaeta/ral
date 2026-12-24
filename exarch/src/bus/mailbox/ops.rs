@@ -7,10 +7,10 @@ use super::queue::{grouped, joined};
 use super::{Admission, AgentAddress, AgentMailbox, Answers, Command, Extra, Gate, Refused};
 use crate::card::Card;
 use crate::record::{
-    Authored, FarEngine, JobId, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty, PostId,
-    Presentation, Schedule, ScheduleOrigin, Sender, Unavailable,
+    AgentId, Authored, FarEngine, Forensic, JobId, LocalControl, LocalPost, LocalRow, LocalSender,
+    NonEmpty, PostId, Presentation, Schedule, ScheduleOrigin, Sender, Unavailable,
 };
-use ral_core::shell::runtime::DoneEvent;
+use ral_core::shell::runtime::{Done, DoneEvent};
 use std::collections::BTreeMap;
 
 #[derive(Debug)]
@@ -34,12 +34,66 @@ pub(crate) enum StopAttempt {
     Ended,
 }
 
+/// The bytes of surface posts that may wait to be read; past them only endings are kept.
+const UNREAD_SURFACE: usize = 64 * 1024 * 1024;
+
+/// What a post weighs beyond its rows, however little it says.
+const POST_WEIGHT: usize = 1024;
+
+const DROPPED: &str = "[EXARCH // Your shell's workers have surfaced more than 64 MiB that you have \
+    not read. Until you have, the rest is dropped, though you still hear when a worker finishes.]";
+
+fn weight(value: &impl serde::Serialize) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
+}
+
+/// What is kept of each of an ending's strings past [`UNREAD_SURFACE`].
+const ENDING_WORDS: usize = 1024;
+
+/// An ending with its strings, which the engine chose, cut short.
+fn brief(mut done: DoneEvent) -> DoneEvent {
+    let head = |words: &str| words[..words.floor_char_boundary(ENDING_WORDS)].to_owned();
+    let cut = |words: &mut String| *words = head(words);
+    cut(&mut done.title);
+    match &mut done.outcome {
+        Done::Err(error) => {
+            cut(&mut error.frame);
+            cut(&mut error.message);
+            error.site.script = head(&error.site.script).into();
+        }
+        Done::Panic(text) => cut(text),
+        Done::Ok(()) | Done::Exited(_) | Done::Stopped(_) => {}
+    }
+    done
+}
+
 /// One control row and what is shown with it, as a line's rows.
 fn line(control: LocalControl, tail: Vec<Presentation>) -> NonEmpty<LocalRow> {
     rows_of(NonEmpty::one(control), tail.into_iter().map(Authored::from))
 }
 
 impl Guard<'_> {
+    fn surface_post(
+        &mut self,
+        owner: AgentId,
+        text: String,
+        tail: Vec<Presentation>,
+        done: Option<DoneEvent>,
+        size: Option<usize>,
+    ) {
+        let post = LocalPost {
+            sender: LocalSender::Surface,
+            text,
+        };
+        let rows = line(LocalControl::Posted(post), tail);
+        // A refused write has already told the run why.
+        if let Ok(commit) = self.local(owner, rows, None, done.map(Extra::Done))
+            && let Ok(desk) = self.desk_mut(owner)
+        {
+            let _ = desk.surfaced.insert(PostId::of(&commit), size);
+        }
+    }
+
     /// Withdraw the pending human runs, lent ones too: their texts and the line.
     fn recall(&mut self, owner: &AgentAddress) -> Result<(Vec<String>, Option<u64>), Unavailable> {
         let mail = self.view(&owner.who)?.control.mail();
@@ -105,32 +159,47 @@ impl AgentAddress {
         self.queue_external(LocalPost { sender, text }, None)
     }
 
-    /// Commits `[Posted] + tail` iff the agent is live and `generation` current.
+    /// Commits `[Posted] + tail` iff the agent is live and `generation` current. Past
+    /// [`UNREAD_SURFACE`] a delivery keeps only the worker's ending it has, [`brief`].
     pub(crate) fn post_surface(
         &self,
         generation: u64,
-        done: Option<DoneEvent>,
-        tail: Vec<Presentation>,
+        mut done: Option<DoneEvent>,
+        mut tail: Vec<Presentation>,
     ) {
+        let ending = |done: Option<&DoneEvent>| {
+            let words = done.map_or(0, |done| weight(&done.clone().to_surface()));
+            POST_WEIGHT.saturating_add(words)
+        };
+        let mut size = ending(done.as_ref()).saturating_add(weight(&tail));
         let Ok(mut guard) = self.run().lock() else {
             return;
         };
-        if guard
-            .desk(self.id())
-            .is_ok_and(|desk| desk.generation == generation)
-        {
-            let post = LocalPost {
-                sender: LocalSender::Surface,
-                text: surface_notice(done.as_ref()),
-            };
-            // A refused write has already told the run why.
-            let _ = guard.local(
-                self.id(),
-                line(LocalControl::Posted(post), tail),
-                None,
-                done.map(Extra::Done),
-            );
+        let Ok(desk) = guard.desk(self.id()) else {
+            return;
+        };
+        if desk.generation != generation {
+            return;
         }
+        let unread = (desk.surfaced.values().flatten()).fold(0, |a: usize, &b| a.saturating_add(b));
+        let told = desk.surfaced.values().any(Option::is_none);
+        // Where nothing waits, a delivery of any size fits.
+        if unread > 0 && unread.saturating_add(size) > UNREAD_SURFACE {
+            if !told {
+                let shown = Forensic::SystemNote {
+                    text: DROPPED.into(),
+                };
+                guard.surface_post(self.id(), DROPPED.into(), vec![shown.into()], None, None);
+            }
+            done = done.map(brief);
+            if done.is_none() {
+                return;
+            }
+            tail.clear();
+            size = ending(done.as_ref());
+        }
+        let text = surface_notice(done.as_ref());
+        guard.surface_post(self.id(), text, tail, done, Some(size));
     }
 
     pub(crate) fn recall(&self) -> Result<Vec<String>, Unavailable> {

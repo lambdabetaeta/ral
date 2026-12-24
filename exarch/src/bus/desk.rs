@@ -22,6 +22,8 @@ pub(super) struct Desk {
     pub(super) lent: BTreeSet<PostId>,
     /// Of pending posts, what each cannot say.
     pub(super) extras: BTreeMap<PostId, Extra>,
+    /// Of pending surface posts, what each weighs; `None` for the one that says some were dropped.
+    pub(super) surfaced: BTreeMap<PostId, Option<usize>>,
     /// Helpers whose threads have ended.
     pub(super) joins: VecDeque<AgentId>,
     pub(super) who: Arc<AgentIdentity>,
@@ -51,6 +53,7 @@ impl Desk {
         Self {
             lent: BTreeSet::new(),
             extras: BTreeMap::new(),
+            surfaced: BTreeMap::new(),
             joins: VecDeque::new(),
             who,
             attached: false,
