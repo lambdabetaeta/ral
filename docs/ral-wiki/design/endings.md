@@ -1,6 +1,6 @@
 # Endings
 
-**Every ending is one `Ending` with typed projections per observer; a worker's lifetime is independent of its failure, and a run's status is a function of its ending.** `Ending` describes every ending; `ExitCase` describes what a frame can observe, and a panic runs no frame.
+**Every ending is one `Ending` with typed projections per observer; a worker's lifetime is independent of its failure, and a run's status is a function of its ending.** `Ending` describes every ending; an exit case is what a program reads of one as data.
 
 ## The type and its projections
 
@@ -9,10 +9,10 @@ Ending<V, F, S> = Ok(V) | Err(F) | Exited(u8) | Stopped(S) | Panic(String)
 End             = Ending<Value, Error, Stop>            the machine's own
 Done            = Ending<(), ErrorRecord, CancelCause>  worker events and listings
 wire Ending     = Ending<FOValue, ErrorFact, CancelCause>
-ExitCase<F>     = Ok | Err(F) | Exited(u8) | Stopped(CancelCause)
+exit case α     = `ok α | `err ErrorRecord | `exited Int | `stopped CancelCause
 ```
 
-- `ExitCase` is what a `guard` release reads: no success value and no panic. It shares `Ending`'s tag table and four payload types; a unit test pins its closed type to `Done`'s without `panic`. The machine builds it from the borrowed body outcome and keeps that outcome to restore after the release ([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
+- An exit case (`exit_case_ty`, `exit_case`) is what a `guard` release reads, with `α = Unit`, and what `poll`'s `ready.outcome` carries, with the block's value: `Ending` without `panic`, under its tag table; a unit test pins the closed type to `Done`'s without `panic`. The machine builds a release's from the borrowed body outcome and keeps that outcome to restore after it ([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
 - `Stop { cause, owner, at }` keeps the scope that may consume a stop and the location it unwound through. Errors and stops stay distinct types because observers consume them differently.
 - `Settled<T> = Result<T, Break>` is the machine's currency in flight, not another ending.
 - One tag table names `ok`, `err`, `exited`, `stopped` and `panic` for data and checker labels.
@@ -27,9 +27,9 @@ ExitCase<F>     = Ok | Err(F) | Exited(u8) | Stopped(CancelCause)
 |---|---|---|---|---|---|
 | Run top (`End`) | value | error | byte | `Stop` | text |
 | Wire ending | `FOValue`, placeholders where not data | record | byte | cause | text |
-| `poll`'s `ready.outcome` | data | record, including a converted own stop | re-raise | foreign: re-raise | resume unwind |
+| `poll`'s `ready.outcome` | data | record, including a converted own stop | byte | foreign: cause | resume unwind |
 | `audit B` | data | record | passes, trail dropped | passes, trail dropped | unwind |
-| `guard` release (`ExitCase`) | Unit | record | byte | cause | no release |
+| `guard` release (exit case) | Unit | record | byte | cause | no release |
 | `await`, `race` winner, gather join | return | raise | raise | raise | resume unwind |
 | Worker `done`, `workers` row (`Done`) | Unit | record | byte | cause | text |
 | Pipeline collector | last value | ranked verdict | tears siblings down, ranks | forgives by stage name; foreign: tears down, ranks | tears down, resumes at the fold |

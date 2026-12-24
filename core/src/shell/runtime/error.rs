@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use std::num::NonZeroU8;
 
 mod record;
-pub use record::outcome_value;
+pub use record::{exit_case, outcome_value};
 
 /// Said the same way wherever a block is sequenced: a phrase list
 /// (`evaluator::run_phrases`) and a `Bind` chain (`evaluator::machine`).

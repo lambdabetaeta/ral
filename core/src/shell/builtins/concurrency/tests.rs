@@ -292,37 +292,38 @@ fn a_workers_panic_is_reraised() {
     assert!(!raises(|h, _| builtin_is_done(&arg(h))));
 }
 
-/// An `exit`, and a stop owned outside the worker, end whoever observes them;
-/// the stop is located where the worker met it.
+/// An `exit`, and a stop owned outside the worker, are data to `poll`, which
+/// claims nothing, and end whoever awaits; the stop is located where the worker
+/// met it.
 #[test]
-fn an_exit_and_a_foreign_stop_pass_through_await_and_poll() {
+fn an_exit_and_a_foreign_stop_are_polled_as_data_and_awaited_as_themselves() {
     for exit in [true, false] {
         let mut shell = core_shell();
         let foreign = shell.session.root.id();
-        for polled in [true, false] {
-            let foreign = foreign.clone();
-            let handle = spawn_with(&Mooring::adrift(), &mut shell, move |_, _| {
-                Err(if exit {
-                    Break::Escape(Escape::Exit(3))
-                } else {
-                    Break::stopped(CancelCause::Terminated, Some(foreign))
-                })
-            });
-            wait_ended(&handle);
-            let ended = if polled {
-                builtin_poll(&arg(&handle), &shell)
+        let handle = spawn_with(&Mooring::adrift(), &mut shell, move |_, _| {
+            Err(if exit {
+                Break::Escape(Escape::Exit(3))
             } else {
-                await_handle(&handle, "await", &mut shell)
-            };
-            match ended {
-                Err(Break::Escape(Escape::Exit(3))) if exit => {}
-                Err(Break::Escape(Escape::Stopped(Stop {
-                    cause: CancelCause::Terminated,
-                    at: Some(_),
-                    ..
-                }))) if !exit => {}
-                other => panic!("exit={exit}, polled={polled}: {other:?}"),
-            }
+                Break::stopped(CancelCause::Terminated, Some(foreign))
+            })
+        });
+        wait_ended(&handle);
+        let polled = builtin_poll(&arg(&handle), &shell).expect("poll only observes");
+        let outcome = field(tagged(&polled).1, "outcome");
+        let expected = if exit {
+            Value::variant("exited", Some(Value::int(3)))
+        } else {
+            Value::variant("stopped", Some(Value::from_datum(CancelCause::Terminated)))
+        };
+        assert_eq!(outcome.to_string(), expected.to_string());
+        match await_handle(&handle, "await", &mut shell) {
+            Err(Break::Escape(Escape::Exit(3))) if exit => {}
+            Err(Break::Escape(Escape::Stopped(Stop {
+                cause: CancelCause::Terminated,
+                at: Some(_),
+                ..
+            }))) if !exit => {}
+            other => panic!("exit={exit}: {other:?}"),
         }
     }
 }

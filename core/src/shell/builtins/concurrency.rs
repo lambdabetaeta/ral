@@ -10,8 +10,7 @@ use crate::shell::concurrency::{
     Birth, HandleInner, Sample, await_handle, first_settled, race, spawn_child,
 };
 use crate::shell::evaluator::machine;
-use crate::shell::runtime::End;
-use crate::shell::runtime::{Mooring, Settled, Shell, Value, View, outcome_value};
+use crate::shell::runtime::{Mooring, Settled, Shell, Value, View, exit_case};
 #[cfg(unix)]
 use crate::{fact::InvalidCause, shell::concurrency::legible_title};
 
@@ -113,9 +112,8 @@ pub(super) fn builtin_is_done(args: &[Value]) -> Settled<Value> {
 /// buffers stay empty, so a poll on one reports no bytes.  Past the buffer's
 /// cap a poll sees the kept prefix; only `await` says what was cut.
 ///
-/// In `ready`, an ordinary failure or the worker's own stop surfaces as
-/// `` `err ``; an `exit`, a foreign stop and a panic are re-raised, as `await`
-/// raises them.
+/// In `ready`, `outcome` says how the block ended, raising nothing; only a
+/// panic resumes its unwind, as under `await`.
 pub(super) fn builtin_poll(args: &[Value], shell: &Shell) -> Settled<Value> {
     let handle = args[0].expect_handle("poll")?;
     let snap = handle.snapshot_io();
@@ -127,15 +125,12 @@ pub(super) fn builtin_poll(args: &[Value], shell: &Shell) -> Settled<Value> {
         )),
         Sample::Stopping => Ok(Value::variant("stopping", Some(elapsed_record(elapsed)))),
         Sample::Ready(settle) => {
-            let outcome = match settle.end {
-                End::Ok(value) => Ok(value),
-                End::Err(error) => Err(error.fact(shell)),
-                halt => return halt.into_settled(),
-            };
+            let ending = settle.end.into_settled();
+            let outcome = exit_case(&ending, Value::clone, shell);
             let io: Io = settle.written.map(|retained| retained.bytes.into());
             let fields = [
                 ("elapsed", Value::float(elapsed.into())),
-                ("outcome", outcome_value(outcome)),
+                ("outcome", outcome),
             ];
             Ok(Value::variant("ready", Some(beside(io, fields))))
         }

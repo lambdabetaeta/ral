@@ -2411,10 +2411,10 @@ exit 7
 
 The default status is 0. An explicit status must lie in `0..=255`, one byte;
 anything else is refused. `exit` is a control escape, not an ordinary failure:
-`?` and `try` do not catch it. `await`, `race` and `poll` re-raise a worker's
-`exit`: an `exit` in a worker ends the run that observes it, and no other. An
-`exit` in a loose worker that nothing observes ends no run; batch tells of a
-nonzero one (§11.1). A command-line host translates it to the platform's process
+`?` and `try` do not catch it. `await` and `race` re-raise a worker's `exit`:
+an `exit` in a worker ends the run that awaits it, and no other; `poll` reads
+it as data (§11.2). An `exit` in a loose worker that nothing awaits ends no run;
+batch tells of a nonzero one (§11.1). A command-line host translates it to the platform's process
 exit status; an embedding host receives the structured exit request.
 
 ### 8.9. Diagnostics
@@ -2443,7 +2443,7 @@ A stop is an escape, not a failure: it carries a cause, no error record, and no
 Two boundaries within a program own stops: a worker's boundary owns
 `cancelled` and `timed out` struck anywhere inside the session — on its own
 handle, on a worker that started it, or on the call that owns it (§11.1,
-§11.3) — which `await` and `poll` report as the awaiter's failure (§8.6); a pipeline owns the stops naming its own
+§11.3) — which `await` raises, and `poll` reads, as a failure (§8.6); a pipeline owns the stops naming its own
 stages, the reader-gone stop of one whose reader left and the teardown it runs
 for a sibling's escape, and forgives them (§7.6). Every other stop is the
 host's and reaches the top of the run uninterpreted, as `exit` does. A stop in
@@ -3297,13 +3297,15 @@ result under one lock and returns one of four variants:
     stdout: Bytes,
     stderr: Bytes,
     elapsed: Float,
-    outcome: <`ok A | `err ErrorRecord>,
+    outcome: <`ok A | `err ErrorRecord | `exited Int | `stopped Cause>,
 ]
 
 `consumed [elapsed: Float]
 ```
 
-`ErrorRecord` is exactly `[frame, message, status, site]` (§8.6). The worker completes
+`outcome` says how the block ended, as a `guard`'s release reads an evaluation
+(§17.7): it returned, failed, ran `exit` with a status, or was stopped with a
+cause (§11.4). `ErrorRecord` is exactly `[frame, message, status, site]` (§8.6). The worker completes
 its provenance before publication, so this record agrees with `done` and
 `try` around `await`, regardless of the observer's source context.
 
@@ -3325,19 +3327,17 @@ outcome fields. A `` `ready `` poll leaves the handle unclaimed and its entry in
 the registry (§11.4), so a script may poll until the worker is `` `ready `` and
 then `await` it, its bytes written once.
 
-`poll` is total over ordinary worker failures and claimed states. The `` `ready ``
-arm reports an ordinary worker failure, including a block stopped by its scope
-through a parent cancel or a timeout, as `outcome: `err ...`; it does not raise
-that failure, and leaves status zero. Special non-value endings in `` `ready ``
-preserve the `await` rule: a worker's `exit`, a foreign stop, or a worker panic
-is re-raised when polled in `` `ready ``.
+`poll` observes and raises no ending: only `await` (and `race`, and a gather's
+join, which await) does. A block stopped by its scope through a parent cancel or
+a timeout ends as a failure of its own, so it is `` `err `` here, and
+`` `stopped `` is left for a stop from outside the session. The one thing `poll`
+does not read as data is a panic of ral itself, which resumes its unwind.
 
 `is-done handle` (`forall ε ν A. Handle_ε A -> F_ν Bool`) is a core builtin that
 tests only whether the worker's execution has ended: it returns `false` for
 `` `running `` and `` `stopping `` and `true` for `` `ready `` and
 `` `consumed ``. Unlike `poll`, `is-done` never copies stream buffers, never
-constructs an outcome record, and never re-raises a completed `exit`, foreign
-stop, or panic.
+constructs an outcome, and never resumes a panic.
 
 #### `first-settled`
 
@@ -3557,8 +3557,10 @@ Cause = `reader-gone | `interrupted | `cancelled | `timed-out
       | `terminated | `aborted
 ```
 
-`poll`'s and `audit`'s `outcome` is this ending's `` `ok ``/`` `err `` half;
-`await`, `race` and `poll` re-raise the rest (resuming an unwind for `panic`).
+`poll`'s `outcome` is this ending with the value under `` `ok ``, and
+`audit`'s is its `` `ok ``/`` `err `` half; `await` and `race` raise every
+ending but `ok`. A `panic` is data in a row alone: `poll`, `await` and `race`
+resume its unwind.
 
 | Field | Meaning |
 |---|---|
@@ -4347,8 +4349,8 @@ The report is not itself an observation. It has two fields:
 `outcome` is the `` `ok ``/`` `err `` half of the body's ending.
 `` `ok `` carries the body's value.
 `` `err `` carries exactly the error record `try` hands its handler (§8.6), so
-one outcome vocabulary serves `try`, `poll` (§11.2), and `audit`: a reader who
-can read one can read all three. Its `message` is the failure's description;
+one failure vocabulary serves `try`, `poll` (§11.2), and `audit`; `poll`'s
+`outcome` has two more arms, for the endings `audit` lets pass. Its `message` is the failure's description;
 hints and advice are for a person and never enter that data (§13.1).
 
 `audit` therefore handles an ordinary runtime error as data: evaluating the
@@ -6973,9 +6975,10 @@ Let `Error` be the closed error record
 `` S = {script:String, line:Int, col:Int} `` — the one
 vocabulary `try`, `poll`, and `audit` all report failure in (§8.6). The scope forms
 take their bodies as thunks and are typed by them. Let
-`` ExitCase = <`ok Unit | `err Error | `exited Int | `stopped CancelCause> ``;
+`` ExitCase A = <`ok A | `err Error | `exited Int | `stopped CancelCause> ``;
 `CancelCause` is §11.4's `Cause`. Unlike a worker's `Ending` there, `ExitCase`
-has no `panic` arm.
+has no `panic` arm. A `guard`'s release reads an `ExitCase Unit`, and `poll`
+(§11.2) an `ExitCase A` with the block's value.
 
 ```text
 body : U (F_ε A)
@@ -6984,7 +6987,7 @@ within opts body : F_ε A
 grant  caps body : F_ε A
 
 acquire : U (F_p R)    body : U (R -> F_ε A)
-release : U (R -> ExitCase -> F_μ B)
+release : U (R -> ExitCase Unit -> F_μ B)
 ------------------------------------------------ Guard
 guard acquire body release : F_ε A
 
@@ -7009,7 +7012,7 @@ is a run-time effect that changes no type (§11.3).
 `try` is §17.6's rule. `within`, `grant` and `guard` have their body's type,
 grade included.
 `guard`'s acquisition must produce the resource type `R`. Its body accepts
-`R`; its release accepts `R` and the closed `ExitCase`, and must produce a
+`R`; its release accepts `R` and the closed `ExitCase Unit`, and must produce a
 value of any type `B`. The release runs for its effects and halts alone: its
 value is discarded, what it writes goes to the current output, and its type
 and grade are not joined with the body's. The scope-body, handler-shape, and
@@ -7244,7 +7247,7 @@ later guard-frame or argument-frame push infallible.
 
 A body value, error, exit, or stop pops `Guard`, raises the shield, and pushes
 `Cleanup` holding the body's outcome and previous scope. It applies `release`
-to `r` and the outcome's `ExitCase` (§17.7). A release value restores the
+to `r` and the outcome's `ExitCase Unit` (§17.7). A release value restores the
 scope and resumes the saved outcome unchanged; a release error or escape
 restores the scope and takes priority. `Acquire` and `Cleanup` also restore
 their scopes when abandoned during panic unwinding, but no release runs for

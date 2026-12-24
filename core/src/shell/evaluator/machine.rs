@@ -5,8 +5,8 @@
 //! state holds a returned value or a function awaiting arguments.
 
 use crate::fact::{
-    CountRule, DepthKind, ErrorFact, ExitCase, Expected, InvalidCause, InvariantFailure, Reason,
-    StateFailure, ValueShape, tag,
+    CountRule, DepthKind, Expected, InvalidCause, InvariantFailure, Reason, StateFailure,
+    ValueShape,
 };
 use either::Either;
 use std::ops::ControlFlow;
@@ -26,9 +26,9 @@ use crate::shell::exec::redirect::RedirectState;
 use crate::shell::exec::resolve::Resolution;
 use crate::shell::grant::decode_capability_map;
 use crate::shell::runtime::{
-    Binding, Break, CapturePolicy, DisplacedSite, Env, Error, Escape, FrameHandle, FrameName,
-    HandlerArity, HandlerFrame, HandlerLookup, Mooring, Settled, Shell, Signature, TitlePolicy,
-    TrailScope, Value, View, report_value,
+    Binding, Break, CapturePolicy, DisplacedSite, Env, Error, FrameHandle, FrameName, HandlerArity,
+    HandlerFrame, HandlerLookup, Mooring, Settled, Shell, Signature, TitlePolicy, TrailScope,
+    Value, View, exit_case, report_value,
 };
 use crate::source::{Span, Spanned};
 use crate::syntax::{Name, Pattern, Redirects};
@@ -273,22 +273,6 @@ fn forced_name(value: &Val) -> Option<&Name> {
         Val::Variable(name) if !is_synthetic(name) => Some(name),
         _ => None,
     }
-}
-
-fn exit_case(outcome: &Settled<Value>, shell: &Shell) -> Value {
-    let ending: ExitCase<ErrorFact> = match outcome {
-        Ok(_) => ExitCase::Ok(()),
-        Err(Break::Error(error)) => ExitCase::Err(error.fact(shell)),
-        Err(Break::Escape(Escape::Exit(code))) => ExitCase::Exited(*code),
-        Err(Break::Escape(Escape::Stopped(stop))) => ExitCase::Stopped(stop.cause),
-    };
-    let (label, payload) = match ending {
-        ExitCase::Ok(()) => (tag::OK, Value::UNIT),
-        ExitCase::Err(fact) => (tag::ERR, Value::from_datum(fact.record())),
-        ExitCase::Exited(code) => (tag::EXITED, Value::int(code.into())),
-        ExitCase::Stopped(cause) => (tag::STOPPED, Value::from_datum(cause)),
-    };
-    Value::variant(label, Some(payload))
 }
 
 /// A value reached an argument: checked applications force their heads.
@@ -561,7 +545,7 @@ impl<'m> Stack<'m> {
         shell: &mut Shell,
     ) -> Settled<Flow> {
         let mooring = self.mooring;
-        let ending = exit_case(&outcome, shell);
+        let ending = exit_case(&outcome, |_| Value::UNIT, shell);
         let slot = self.reserve(shell).expect("room reserved at guard entry");
         let prev = shell.shield(mooring.cleanup_grace);
         slot.push(Frame::Cleanup { outcome, prev });
@@ -1240,7 +1224,7 @@ mod tests {
     use crate::ir::{GroupNode, Occ, Phrase};
     use crate::process::CancelCause;
     use crate::shell::evaluator::{run_source, with_capture};
-    use crate::shell::runtime::{Stop, captured};
+    use crate::shell::runtime::{Escape, Stop, captured};
     use crate::source::SourceOrigin;
     use crate::test_helper::deep::on_a_small_stack;
     use crate::test_helper::{BOOM, core_shell, fresh_shell, shell_with};

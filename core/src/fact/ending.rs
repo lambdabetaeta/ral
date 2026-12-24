@@ -28,15 +28,6 @@ pub enum Ending<V, F, S> {
     Panic(String),
 }
 
-/// The ending visible to a `guard` release. A panic skips the release.
-#[derive(Debug, Clone, PartialEq, Eq, Datum, Typed)]
-pub enum ExitCase<F> {
-    Ok(()),
-    Err(F),
-    Exited(u8),
-    Stopped(CancelCause),
-}
-
 /// The process status of what can end in success. Enum matching allocates
 /// and locks nothing: a signal handler may call it.
 pub trait ExitCode {
@@ -193,8 +184,8 @@ impl Done {
 mod tests {
     use super::*;
     use crate::data::datum;
-    use crate::fact::{DecodeCause, DecodeFailure, Expected, Found, ValueShape};
-    use crate::ty::{TyNode, closed_variant};
+    use crate::ty::{Ty, TyNode, closed_variant};
+    use crate::typecheck::builtins::exit_case_ty;
     use strum::VariantArray as _;
 
     fn dones() -> [Done; 5] {
@@ -241,42 +232,6 @@ mod tests {
             .filter(|(label, _)| label.name() != tag::PANIC)
             .map(|(label, ty)| (label.name(), ty.clone()))
             .collect();
-        assert_eq!(ExitCase::<ErrorRecord>::ty(), closed_variant(&arms));
-    }
-
-    #[test]
-    fn an_exit_case_reads_and_refuses_payloads_as_an_ending_does() {
-        for case in [
-            ExitCase::Ok(()),
-            ExitCase::Err(7_i64),
-            ExitCase::Exited(3),
-            ExitCase::Stopped(CancelCause::TimedOut),
-        ] {
-            assert_eq!(ExitCase::decode(&case.clone().encode()), Ok(case));
-        }
-        let mismatch = |shape| {
-            DecodeFailure::new(DecodeCause::Shape {
-                expected: Expected::Shape(shape),
-                found: Found::Bool(false),
-            })
-        };
-        let missing = DecodeFailure::new(DecodeCause::MissingPayload(tag::EXITED.into()));
-        for (label, payload, refusal) in [
-            (tag::EXITED, None, missing),
-            (
-                tag::EXITED,
-                Some(false.encode()),
-                mismatch(ValueShape::Int).payload(tag::EXITED),
-            ),
-            (
-                tag::OK,
-                Some(false.encode()),
-                mismatch(ValueShape::Unit).payload(tag::OK),
-            ),
-        ] {
-            let wire = datum::tag(label, payload);
-            assert_eq!(ExitCase::<()>::decode(&wire), Err(refusal.clone()));
-            assert_eq!(Ending::<(), (), CancelCause>::decode(&wire), Err(refusal));
-        }
+        assert_eq!(exit_case_ty(Ty::unit()), closed_variant(&arms));
     }
 }

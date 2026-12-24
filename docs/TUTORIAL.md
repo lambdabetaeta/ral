@@ -676,8 +676,12 @@ A handle's result is claimed once: a second `await` of it fails, as does an
 printing or claiming, and never fails merely because the result was claimed:
 it returns `` `running `` with the output so far and the seconds elapsed,
 `` `stopping `` with the elapsed time while a cancelled worker finishes,
-`` `ready `` with the output, the time it took, and an `` `ok `` / `` `err ``
-outcome, or `` `consumed `` with the time it took after the result was claimed.
+`` `ready `` with the output, the time it took, and how the block ended
+(`` `ok `` with the value, `` `err `` with the error record, `` `exited `` with
+the status, or `` `stopped `` with the cause), or `` `consumed `` with the time
+it took after the result was claimed. `poll` only looks: a failure or an `exit`
+in the block reaches your script where the block is awaited, by `await` or by
+the `gather` that owns it.
 A `` `ready `` handle can still be awaited after `poll`. `is-done $tests`
 returns `false` while `` `running `` or `` `stopping `` and `true` once
 `` `ready `` or `` `consumed ``. `cancel $tests` stops a worker, and everything

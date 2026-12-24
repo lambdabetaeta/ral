@@ -30,7 +30,7 @@ pub use crate::data::Bytes;
 
 mod error;
 pub use crate::error::{Error, FrameName, Place, Provenance, Unwound};
-pub use error::outcome_value;
+pub use error::{exit_case, outcome_value};
 
 mod exit_hints;
 pub use exit_hints::ExitHints;

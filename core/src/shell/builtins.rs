@@ -321,7 +321,7 @@ builtin_registry! {
         doc: "is-done <handle>  — true once a worker's execution has ended (`ready or `consumed), false while it is `running or `stopping. Claims nothing and copies no buffers.",
         call: |args, _mooring, _shell| concurrency::builtin_is_done(args), },
     Poll { names: ["poll"], ty: scheme::poll,
-        doc: "poll <handle>  — sample a concurrent block without waiting or writing: `running [stdout, stderr, elapsed], `stopping [elapsed], `ready [stdout, stderr, elapsed, outcome: `ok value | `err error], or `consumed [elapsed]. Claims nothing: a failed block, or one stopped by its scope, settles as `err data in `ready; an exit, a foreign stop and a panic are re-raised when sampling `ready; `stopping and `consumed return data without failing.",
+        doc: "poll <handle>  — sample a concurrent block without waiting or writing: `running [stdout, stderr, elapsed], `stopping [elapsed], `ready [stdout, stderr, elapsed, outcome: `ok value | `err error | `exited status | `stopped cause], or `consumed [elapsed]. Claims nothing and raises no ending: how the block ended is data in `outcome, and only what awaits it (`await`, `race`, a gather's join) raises it. Only a panic of ral itself resumes.",
         call: |args, _mooring, shell| concurrency::builtin_poll(args, shell), },
     Race { names: ["race"], ty: scheme::race,
         doc: "race <handles>  — wait for the first of several concurrent blocks to finish, then claim it and behave as `await` on it; the rest are claimed, cancelled and drained before `race` returns. A handle another caller claimed is skipped; if every handle is claimed, `race` fails.",

@@ -195,7 +195,7 @@ fn well_typed_programs_check() {
         "let h = spawn { return 1 }; case !{poll $h} [\n\
              `running: { |r| let _ = $[$r[elapsed] + 1.0]; length !{lines !{bytes-to-string $r[stdout]}} },\n\
              `stopping: { |s| let _ = $[$s[elapsed] + 1.0]; -1 },\n\
-             `ready: { |d| case $d[outcome] [`ok: { |v| $v }, `err: { |_| -2 }] },\n\
+             `ready: { |d| case $d[outcome] [`ok: { |v| $v }, `err: { |_| -2 }, `exited: { |n| $n }, `stopped: { |_| -4 }] },\n\
              `consumed: { |c| let _ = $[$c[elapsed] + 1.0]; -3 }]",
         // The record's fields are checked as written: `z` leaves `f` free for `a`.
         "let probe = { |f| return [\n\

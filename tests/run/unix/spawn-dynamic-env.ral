@@ -57,7 +57,7 @@ let settled = { |h| case !{poll $h} [
     `consumed: { |_| fail "unexpected consumed" }
 ] }
 let sampled = settled $hs
-echo !{case $sampled[outcome] [`ok: { |v| return $v }, `err: { |_| return -2 }]}
+echo !{case $sampled[outcome] [`ok: { |v| return $v }, `err: { |_| return -2 }, `exited: { |_| return -3 }, `stopped: { |_| return -4 }]}
 echo !{is-done $hs}
 echo !{await $hs}
 let hc = !{spawn { sleep 30 }}

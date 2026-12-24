@@ -189,8 +189,9 @@ let par = { |f items jobs|
         ## child fails honestly.
         let _claimed = { |_| fail "par: this worker's result was already claimed" }
         let _raise-if-failed = { |h|
+            let _raise = { |_| await $h; return () }
             case !{poll $h} [
-                `ready: { |s| case $s[outcome] [`err: { |_| await $h; return () }, `ok: { |_| return () }] },
+                `ready: { |s| case $s[outcome] [`ok: { |_| return () }, `err: $_raise, `exited: $_raise, `stopped: $_raise] },
                 `running: { |_| return () },
                 `stopping: $_claimed,
                 `consumed: $_claimed

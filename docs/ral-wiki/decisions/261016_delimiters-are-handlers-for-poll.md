@@ -58,7 +58,7 @@ Which construct intercepts which halt is tabulated in [[design/control-operators
 ## Consequences
 
 - The one stop a handler can meet is a worker's, converted into the awaiter's error.
-- An `exit` in a worker reaches the run that observes the worker (`await`, `poll`, `race`) and no further; an unobserved worker's escape is data on its `done` card.
+- An `exit` in a worker reaches the run that awaits the worker (`await`, `race`) and no further; `poll` reads it as data; an unobserved worker's escape is data on its `done` card.
 
 ## Where
 

@@ -33,11 +33,11 @@ A halt is a failure (`fail`, a nonzero status), an `exit n`, or a stop naming th
 | `gather` | cancels and drains its children, passes | same | same |
 | pipeline collector | folds into its verdict | tears the siblings down, folds | naming one of its stages: consumes; foreign: tears the siblings down, folds |
 | `await`, `race` | re-raises | re-raises | a cancel or timeout struck in the session: the awaiter's failure; any other stop: re-raises |
-| `poll` | `` `err `` record | re-raises | as `await`: `` `err `` for the converted stop, otherwise re-raises |
+| `poll` | `` `err `` record | `` `exited `` status | `` `err `` for the converted stop, otherwise `` `stopped `` cause |
 | the top of a run | `Err` ending | `Exited` ending | `Stopped` ending |
 
 - A `guard` release that halts replaces the halt it ran under; one that returns restores it.
-- A worker's base performs the conversion `await` and `poll` report; it consumes any `cancelled` or `timed out` stop not owned by the session root ([[invariants/await-is-the-block-run-here|await-is-the-block-run-here]]).
-- `exit` is consumed by nothing but the host. A stop in force at the step before an `exit` wins, because the poll fires first. A worker's `exit` reaches the run that observes the worker and no further.
+- A worker's base performs the conversion `await` raises and `poll` reads; it consumes any `cancelled` or `timed out` stop not owned by the session root ([[invariants/await-is-the-block-run-here|await-is-the-block-run-here]]).
+- `exit` is consumed by nothing but the host. A stop in force at the step before an `exit` wins, because the poll fires first. A worker's `exit` reaches the run that awaits the worker and no further.
 
 See also [[design/failure|failure]], [[design/endings|endings]], [[design/scoping|scoping]], [[design/effects-handlers|effects-handlers]], [[design/grant|grant]], [[design/audit|audit]]; `docs/SPEC.md` §3.6, §8.

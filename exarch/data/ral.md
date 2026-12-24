@@ -342,7 +342,7 @@ Every worker moves through one four-state lifecycle: `running` (executing, resul
 
 A block may `spawn` inside itself: those workers belong to it, and it finishes only after they have, their output and failures folded into its own.
 
-`poll $h` samples without waiting, printing or claiming: `running` with `[stdout, stderr, elapsed]`, `stopping` with `[elapsed]`, `ready` with `[stdout, stderr, elapsed, outcome]` (`ok`/`err`, after which `await $h` still works), or `consumed` with `[elapsed]`. Use it to read a long-running server's output; to wait, `sleep 30; poll $h`.
+`poll $h` samples without waiting, printing or claiming: `running` with `[stdout, stderr, elapsed]`, `stopping` with `[elapsed]`, `ready` with `[stdout, stderr, elapsed, outcome]` (`ok value`, `err record`, `exited status` or `stopped cause`; it raises nothing; `await $h`, which still works afterwards, does), or `consumed` with `[elapsed]`. Use it to read a long-running server's output; to wait, `sleep 30; poll $h`.
 
 Fan-out that must leave nothing behind is a `gather`, not a set of loose spawns:
 

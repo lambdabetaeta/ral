@@ -115,23 +115,23 @@ fn a_cancelled_pipeline_stage_leaves_no_process_that_ignores_sigterm() {
     }
 }
 
-/// A worker's `exit` is the host's: it ends the run that observes it.
+/// A worker's `exit` is the host's: it ends the run that awaits it, and `poll`
+/// reads it as data.
 #[test]
-fn an_exit_in_a_worker_ends_the_run_that_observes_it() {
-    for observed in [
-        "await $h",
-        "let settled = { |_| if !{is-done $h} { return () } else { sleep 0.01; settled () } }; settled (); poll $h",
-    ] {
-        let out = ral(&[
-            "-c",
-            &format!("let h = spawn {{ exit 3 }}; {observed}; echo after"),
-        ]);
-        assert_eq!(
-            (out.status, out.stdout.as_str()),
-            (3, ""),
-            "{observed}: {out:?}"
-        );
-    }
+fn an_exit_in_a_worker_is_polled_as_data_and_ends_the_run_that_awaits_it() {
+    let exited = "let h = spawn { exit 3 }; let _i = first-settled [$h]";
+    let out = ral(&[
+        "-c",
+        &format!(
+            "{exited}; case !{{poll $h}} [`ready: {{ |r| case $r[outcome] [\
+             `ok: {{ |_| echo ok }}, `err: {{ |_| echo err }}, `exited: {{ |n| echo $n }}, \
+             `stopped: {{ |_| echo stopped }}] }}, `running: {{ |_| echo running }}, \
+             `stopping: {{ |_| echo stopping }}, `consumed: {{ |_| echo consumed }}]; cancel $h"
+        ),
+    ]);
+    assert_eq!((out.status, out.stdout.as_str()), (0, "3\n"), "{out:?}");
+    let out = ral(&["-c", &format!("{exited}; await $h; echo after")]);
+    assert_eq!((out.status, out.stdout.as_str()), (3, ""), "{out:?}");
 }
 
 fn loose(script: &str) -> Output {

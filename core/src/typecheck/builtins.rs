@@ -9,6 +9,7 @@
 use super::error::Standing;
 use super::unify::{TyId, Unifier};
 use crate::fact::{DirEntry, ErrorRecord, FileInfo, Io, Observation, Receipt, WorkerRow};
+use crate::process::CancelCause;
 use crate::syntax::Name;
 use crate::ty::{
     Binders, CompShape, CompTy, CompTyNode, Grade, Kind, Row, Scheme, Ty, TyNode, TyVar, Typed,
@@ -359,21 +360,30 @@ pub(crate) fn outcome_ty(value_ty: Ty) -> Ty {
     ])
 }
 
+/// How an evaluation ended, as `poll` and a `guard`'s release read it: the
+/// failure is the record `try` hands its handler.
+pub(crate) fn exit_case_ty(value_ty: Ty) -> Ty {
+    closed_variant(&[
+        (crate::fact::tag::OK, value_ty),
+        (crate::fact::tag::ERR, ErrorRecord::ty()),
+        (crate::fact::tag::EXITED, Ty::int()),
+        (crate::fact::tag::STOPPED, CancelCause::ty()),
+    ])
+}
+
 /// The `{stdout, stderr, elapsed, outcome}` record `poll` carries in its
-/// `` `ready `` arm.  The `` `err `` payload is the very record `try` hands
-/// its handler, so the block's status lives inside it.
+/// `` `ready `` arm.
 fn settle_record(value_ty: Ty) -> Ty {
     Io::ty()
         .extend("elapsed", Ty::float())
-        .extend("outcome", outcome_ty(value_ty))
+        .extend("outcome", exit_case_ty(value_ty))
 }
 
 /// The variant `poll` returns: [`settle_record`] in `` `ready `` once the block
 /// has finished with an unclaimed result, what it has written so far while it
 /// runs in `` `running `` (a cumulative, non-destructive snapshot), and
 /// `[elapsed: Float]` in `` `stopping `` or `` `consumed `` once its result has
-/// been claimed.  In `` `ready ``, an ordinary failure or scope stop settles
-/// inside `` `err ``; a panic, an `exit` and a foreign stop are re-raised.
+/// been claimed.
 pub(crate) fn poll_variant(value_ty: Ty) -> Ty {
     closed_variant(&[
         ("running", Io::ty().extend("elapsed", Ty::float())),
@@ -484,7 +494,7 @@ pub mod scheme {
         on_handle(binders, |handle, body, _| fun(handle, body))
     }
 
-    /// `poll :: ∀ε α. Handle^ε α → F <running: {stdout, stderr, elapsed} | stopping: {elapsed} | ready: {stdout, stderr, elapsed, outcome: <ok: α | err: ErrRecord>} | consumed: {elapsed}>`
+    /// `poll :: ∀ε α. Handle^ε α → F <running: {stdout, stderr, elapsed} | stopping: {elapsed} | ready: {stdout, stderr, elapsed, outcome: <ok: α | err: ErrRecord | exited: Int | stopped: Cause>} | consumed: {elapsed}>`
     pub(crate) fn poll(binders: &mut Binders) -> Ty {
         on_handle(binders, |handle, _, a| fun(handle, pure(poll_variant(a))))
     }

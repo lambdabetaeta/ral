@@ -338,7 +338,8 @@ fn an_undecided_result_beneath_a_thunk_stays_in_its_unit() {
                 `running: { |_| return 0 }, `stopping: { |_| return 0 }, \
                 `consumed: { |_| return 0 }, \
                 `ready: { |d| case $d[outcome] [\
-                    `ok: { |n| return $[$n + 1] }, `err: { |_| return 0 }\
+                    `ok: { |n| return $[$n + 1] }, `err: { |_| return 0 }, \
+                    `exited: { |n| return $n }, `stopped: { |_| return 0 }\
                 ] }\
             ]",
         ),

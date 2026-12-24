@@ -3,7 +3,7 @@ status: active
 amended_by: [decisions/261105_the-error-record]
 verified_at_commit: f0f06629
 verified_at_date: 2026-12-17
-anchors: [Frame::Acquire, Frame::Guard, Frame::Cleanup, guard_release, exit_case, ExitCase, Shell::shield, Scope::shielded, would_run, spawn_child, launch_thread_stage]
+anchors: [Frame::Acquire, Frame::Guard, Frame::Cleanup, guard_release, exit_case, exit_case_ty, Shell::shield, Scope::shielded, would_run, spawn_child, launch_thread_stage]
 ---
 
 # A guard acquires
@@ -20,7 +20,7 @@ anchors: [Frame::Acquire, Frame::Guard, Frame::Cleanup, guard_release, exit_case
 ## Decision
 
 - **Shape.** The body takes the resource; the release takes the resource and the ending. A resource-less guard is `guard { () } { |_| … } { |_ _| … }`. The result is the body's value; acquisition and release do not change its grade. The acquisition binds as `let` does ([[design/capture|capture]]): `guard { mktemp -d } { |d| … } …` gives `d` the captured path.
-- **The ending is an `ExitCase`.** The evaluator builds `ExitCase<ErrorFact>` (`exit_case`) and hands the release its record projection, typed `ExitCase<ErrorRecord>`: `` `ok | `err record | `exited Int | `stopped CancelCause ``. `ok` is nullary and the body's value is not passed. A panic runs no release, so `ExitCase` is its own type rather than an `Ending` projection ([[design/endings|endings]]).
+- **The release reads an exit case.** The evaluator's `exit_case` gives it `` `ok | `err record | `exited Int | `stopped CancelCause ``, the type `poll` also reads ([[design/endings|endings]]). `ok` is nullary here and the body's value is not passed. A panic runs no release, so an exit case has no `panic`.
 - **A release cannot consume the ending.** A returning release discards its value and restores the body's outcome; a halting release replaces it, whichever kinds the two are ([[invariants/a-release-cannot-consume-the-ending|a release cannot consume the ending]]). Log-and-continue is the caller's to spell: `try` inside the release reports and carries on, `attempt` swallows.
 - **One shield, one budget.** `guard` polls once on entry, so a pending stop runs no acquisition. Acquisition and release each run under `Shell::shield(cleanup_grace)`, masking every stop but `Aborted` until the earliest strike above plus the grace ([[invariants/a-strike-buys-one-grace|a strike buys one grace]], [[internals/cancellation|cancellation]] §shield). Acquisition beyond the grace is stopped and runs no release; one finishing near the deadline can leave the release stopped at its first command. Either may leak what it held.
 - **The release is installed before the body polls.** `Frame::Acquire` restores the scope, pushes `Frame::Guard` and calls the body with no poll between, so a stop struck during acquisition ends the body only once the release is secured ([[invariants/a-guard-installs-release-before-the-body-polls|a guard installs release before the body polls]]).
@@ -40,8 +40,8 @@ anchors: [Frame::Acquire, Frame::Guard, Frame::Cleanup, guard_release, exit_case
 
 ## Where
 
-- `core/src/shell/evaluator/machine.rs`: `Frame::Acquire`, `Frame::Guard`, `Frame::Cleanup`, `Stack::guard_release`, `exit_case`.
-- `core/src/fact/ending.rs`: `ExitCase`; `core/src/typecheck/generate/control.rs`: the guard rule and `ExitCase::<ErrorRecord>::ty()`.
+- `core/src/shell/evaluator/machine.rs`: `Frame::Acquire`, `Frame::Guard`, `Frame::Cleanup`, `Stack::guard_release`.
+- `core/src/shell/runtime/error/record.rs`: `exit_case`; `core/src/typecheck/builtins.rs`: `exit_case_ty`; `core/src/typecheck/generate/control.rs`: the guard rule.
 - `core/src/process/cancel.rs`: `Scope::shielded`, `resolve`; `core/src/shell/runtime/state/mod.rs`: `Shell::shield`.
 - `core/src/shell/exec/command.rs`: `would_run`; `core/src/shell/builtins/fs.rs`: `require_rm`; `core/src/shell/prelude.ral`: `with-temp-dir`, `with-temp-file`.
 - `core/src/shell/exec/pipeline/thread.rs`: `launch_thread_stage`; `core/src/shell/concurrency/birth.rs`: `spawn_child`.

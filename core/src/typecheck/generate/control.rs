@@ -1,11 +1,12 @@
 //! Joins, cases, pipelines, redirects and capture.
 
 use super::{BindMode, Expected, Generator, called_head, coerced};
-use crate::fact::{ErrorRecord, ExitCase};
+use crate::fact::ErrorRecord;
 use crate::ir::{CaseArm, Comp, CompKind, Val};
 use crate::source::{Spanned, WithSpan};
 use crate::syntax::{Redirects, StdinSource};
-use crate::ty::{Head, Kind, Label, Typed as _};
+use crate::ty::{Head, Kind, Label, Ty, Typed as _};
+use crate::typecheck::builtins::exit_case_ty;
 use crate::typecheck::error::{Reason, StdinFeed, TypeErrorKind};
 use crate::typecheck::unify::{CompHead, CompId, GradeId, TyId};
 use std::sync::Arc;
@@ -321,7 +322,7 @@ impl Generator {
             &Reason::GuardBody,
             &Reason::GuardBody,
         );
-        let exit_case = self.u.embed_ty(&ExitCase::<ErrorRecord>::ty());
+        let exit_case = self.u.embed_ty(&exit_case_ty(Ty::unit()));
         let (_, _, release) = self.body_block(
             release,
             None,
