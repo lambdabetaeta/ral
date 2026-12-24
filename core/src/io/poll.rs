@@ -53,8 +53,9 @@ pub(crate) fn pending_bytes(reader: &os_pipe::PipeReader) -> io::Result<u64> {
     }
 }
 
-/// Whether the pipe or socket on fd 1 has lost its reader. Windows cannot ask.
-pub(crate) fn stdout_abandoned() -> bool {
+/// Whether the pipe or socket on fd 1 has lost its reader, or the terminal there has closed.
+/// Windows cannot ask.
+pub fn stdout_abandoned() -> bool {
     #[cfg(unix)]
     {
         // Darwin reports a hang-up only to a caller that asks to write.

@@ -15,9 +15,10 @@ pub use bounded::read_bounded;
 pub(crate) use edge::Edge;
 #[cfg(unix)]
 pub(crate) use poll::poll_slice;
+pub use poll::stdout_abandoned;
 #[cfg(windows)]
 pub(crate) use poll::{Interrupter, aborted};
-pub(crate) use poll::{blocking, pending_bytes, stdout_abandoned};
+pub(crate) use poll::{blocking, pending_bytes};
 pub use regime::{RunIo, RunStdin};
 pub use sink::{ByteBuffer, Captured, CapturedBytes, LineFn, Retained, Sink, without_terminator};
 pub(crate) use sink::{WriteFault, new_buffer, tee_with_buffer};

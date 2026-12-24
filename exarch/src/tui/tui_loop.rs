@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crossterm::event::{Event as CtEvent, KeyEventKind, poll as ct_poll, read as ct_read};
+use crossterm::event::{Event as CtEvent, KeyEventKind};
 
 use crate::{
     SessionInfo,
@@ -23,7 +23,7 @@ use super::{
     paste_burst::{Input, PasteBurst},
     prompt::{History, PromptState},
     render::{draw, emit_tab_title},
-    terminal::TerminalGuard,
+    terminal::{TerminalGuard, next_event},
 };
 
 /// Terminal and app, kept as two fields so the loop can borrow `guard.term()`
@@ -212,8 +212,8 @@ fn ui_loop(tui: &mut Tui, inbox: &Receiver<Job>, ctx: &CommandCtx<'_>) -> Result
         let timeout = paste.deadline().map_or(timeout, |at| {
             timeout.min(at.saturating_duration_since(Instant::now()))
         });
-        if ct_poll(timeout)? {
-            match ct_read()? {
+        if let Some(event) = next_event(timeout)? {
+            match event {
                 // The one kind filter: only presses carry input, and Windows
                 // also reports releases.
                 CtEvent::Key(k) if k.kind == KeyEventKind::Press => {

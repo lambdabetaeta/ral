@@ -5,12 +5,13 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use crossterm::{
     cursor::Show,
     event::{
-        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-        KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        Event, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
     style::Print,
@@ -58,6 +59,8 @@ pub(super) fn install_panic_restore_hook() {
 /// the child editor exits, without building a second [`Term`].
 pub(super) fn apply_terminal_modes() -> io::Result<()> {
     enable_raw_mode()?;
+    #[cfg(unix)]
+    never_wait_in_a_read()?;
     execute!(
         io::stdout(),
         EnterAlternateScreen,
@@ -79,6 +82,37 @@ pub(super) fn apply_terminal_modes() -> io::Result<()> {
         KBD_ENHANCED.store(true, Ordering::Release);
     }
     Ok(())
+}
+
+/// A read of the terminal returns at once, though it has nothing: crossterm reads on after an
+/// unfinished escape sequence, such as Alt-[ sends.
+#[cfg(unix)]
+fn never_wait_in_a_read() -> io::Result<()> {
+    use rustix::termios::{OptionalActions, SpecialCodeIndex, tcgetattr, tcsetattr};
+    let mut modes = tcgetattr(rustix::stdio::stdout())?;
+    modes.special_codes[SpecialCodeIndex::VMIN] = 0;
+    Ok(tcsetattr(
+        rustix::stdio::stdout(),
+        OptionalActions::Now,
+        &modes,
+    )?)
+}
+
+/// The terminal's next event, waiting at most `timeout`, in whole milliseconds.
+///
+/// # Errors
+/// The terminal has closed, or could not be read.
+pub(super) fn next_event(timeout: Duration) -> io::Result<Option<Event>> {
+    if ral_core::io::stdout_abandoned() {
+        return Err(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "the terminal has closed",
+        ));
+    }
+    let millis = u64::try_from(timeout.as_micros().div_ceil(1000)).unwrap_or(u64::MAX);
+    // Crossterm spins through a part of a millisecond, and given no time reads nothing.
+    let timeout = Duration::from_millis(millis) + Duration::from_micros(100);
+    event::poll(timeout)?.then(event::read).transpose()
 }
 
 pub fn enter_terminal_modes() -> io::Result<Term> {
@@ -529,6 +563,8 @@ mod tests {
     use ral_core::external_editor::MAX_DRAFT_BYTES;
     use ral_core::own::OwnDir;
 
+    #[cfg(unix)]
+    mod closed;
     mod stderr;
 
     fn draft(name: &str, text: &str) -> (ral_core::own::TestDir, DraftFile) {

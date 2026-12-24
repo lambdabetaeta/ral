@@ -10,7 +10,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crossterm::event::{Event as CtEvent, KeyEventKind, poll as ct_poll, read as ct_read};
+use crossterm::event::{Event as CtEvent, KeyEventKind};
 
 use crate::provider::identity::Account;
 use crate::provider::listing::{Fetches, Listing};
@@ -20,7 +20,7 @@ use crate::record::AgentId;
 
 use super::app::{App, CommandCtx, Input, Overlay, input_of};
 use super::picker::{self, Picker};
-use super::terminal::TerminalGuard;
+use super::terminal::{TerminalGuard, next_event};
 
 /// An open picker with the listing that fills it and the endpoint fetches in
 /// flight.
@@ -141,10 +141,11 @@ pub fn choose(
             .term()
             .draw(|f| session.picker.render(f, f.area()))
             .map_err(tty)?;
-        if !ct_poll(Duration::from_millis(100)).map_err(tty)? {
-            continue;
+        let event = next_event(Duration::from_millis(100)).map_err(tty)?;
+        if ral_core::process::escalation_pending() {
+            return Err("a shutdown signal stopped the launch".into());
         }
-        let CtEvent::Key(k) = ct_read().map_err(tty)? else {
+        let Some(CtEvent::Key(k)) = event else {
             continue;
         };
         if k.kind != KeyEventKind::Press {

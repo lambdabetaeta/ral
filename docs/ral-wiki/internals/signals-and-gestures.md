@@ -82,6 +82,7 @@ What each host does with an ambient cause:
 | Ctrl-C, Ctrl-D, Esc | TUI overlay | closes the overlay; no job stop |
 | SIGINT | exarch process | `Interrupt`, forwarded by `signals::face` to every live root's current job |
 | SIGTERM, SIGHUP | exarch process | `Shutdown`, forwarded as the fleet's end with `Terminated`; ladder +1 |
+| none: the terminal closes | exarch TUI | the next wait for an event fails, so the TUI returns and the host ends the run as for `/quit`, but with exit 1; it needs no SIGHUP |
 | Ctrl-C, Ctrl-Break | exarch on a Windows console | exarch's handler requests an interrupt and reports it handled, so ral's ladder never sees it; `face` forwards it |
 
 An agent's life, exchanges and the host's own endings (`/quit`, a writer failure, an idle timeout) are in [[internals/agent-lifecycle|agent-lifecycle]]; the lent terminal's return of the key is [[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]].

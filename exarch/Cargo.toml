@@ -41,7 +41,9 @@ clap       = { workspace = true }
 strum      = { version = "0.28", features = ["derive"] }
 shlex      = { workspace = true }
 ratatui      = { version = "0.30", features = ["unstable-rendered-line-info"] }
-crossterm    = { version = "0.29", features = ["bracketed-paste"] }
+# `use-dev-tty` for the reader: the default one never returns from a terminal that has
+# closed (crossterm-rs/crossterm#793).
+crossterm    = { version = "0.29", features = ["bracketed-paste", "use-dev-tty"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 # LaTeX laid out on a character grid ([`tui::md`]'s `math_rows`).
 # `default-features = false` takes the renderer alone, leaving the crate's own
@@ -89,7 +91,7 @@ guest-abi  = { path = "../guest-abi" }
 # which do not compile on Windows.
 [target.'cfg(unix)'.dependencies]
 ral-core = { path = "../core", features = ["coreutils", "coreutils-unix-only"] }
-rustix = { workspace = true, features = ["fs", "process", "stdio", "system"] }
+rustix = { workspace = true, features = ["fs", "process", "stdio", "system", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
@@ -114,3 +116,6 @@ tempfile = "3.27"
 # are test-only, and the integration tests are targets of this package, so
 # they cannot select it through a dependency line of their own.
 exarch = { path = ".", default-features = false, features = ["test-util"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["pty"] }
