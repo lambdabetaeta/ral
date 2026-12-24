@@ -336,12 +336,10 @@ mod tests {
             Some(object(&ral_core::path::locate("git", Some(&path), None)?))
         }
 
-        /// Each resolution starts from a cold `PATH` memo, whose search walks.
         #[test]
         fn a_profile_is_walked_once() {
             let resolver = resolver_at("/");
             let walked = |resolve: &dyn Fn()| {
-                ral_core::path::forget_located_commands();
                 let before = ral_core::test_access::walk_steps();
                 resolve();
                 ral_core::test_access::walk_steps() - before

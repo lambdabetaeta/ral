@@ -188,7 +188,7 @@ A variant is a value tagged by a `` `tag ``, recording one of several outcomes a
       `file:   { |f| "$path: file, $f[bytes] bytes" }
     ]
 
-A nullary tag passes `()` — ignore it with `_`. An arm may also name a function: `` `dir: $describe `` applies it to the payload. A last arm `_: { |v| … }` takes every tag not named above it, and binds the whole variant, not a payload. Call `explain case` for the arm restrictions.
+A nullary tag passes `()` — ignore it with `_`. An arm may also name a function: `` `dir: $describe `` applies it to the payload. A last arm `_: { |v| … }` takes every tag not named above it, and binds the whole variant, not a payload. All arms return one type.
 
 `range 1 11` returns the list `[1, …, 10]` (`seq` is the external coreutil, and prints bytes).
 
@@ -217,7 +217,7 @@ Use `<` for input, `>` for atomic output, `>>` to append, and `2>` for stderr. `
 
     sort in.txt > sorted.txt 2> errors.txt
 
-`warn "…"` writes one line to stderr and returns unit; use it instead of `1>&2`. A redirect target is a path, and `<<` feeds text, quoted or held in a name: a string, number or Bool, never a list or record (`< $r[path]`, not `< $r`). Call `explain redirects` for all redirect forms and restrictions.
+`warn "…"` writes one line to stderr and returns unit; use it instead of `1>&2`. A redirect target is a path, and `<<` feeds text, quoted or held in a name: a string, number or Bool, never a list or record (`< $r[path]`, not `< $r`). `explain redirects` lists the forms; a stream takes at most one.
 
 Read with `from-X < PATH`, write with `to-X $v > PATH`:
 
@@ -261,7 +261,7 @@ A failed call ends a `ral` script unless its failure is caught. Definitions that
 
 Choose how to handle a failure: `try` runs a recovery handler, `audit` records the outcome and command output for inspection, and `attempt` deliberately ignores the failure. This also applies to tools whose exit codes carry data, such as `grep`, `diff`, and `test`; distinguish expected nonzero exits from actual errors.
 
-`try`'s handler receives exactly `[frame: String, message: String, status: Int, site: [script: String, line: Int, col: Int]]`, the same record an `audit` report's `` `err `` outcome carries. `frame` names where the failure is reported (a command, `index`, `fail`, your function, etc.) and `message` is the failure's text. Call `explain try` for details:
+`try`'s handler receives exactly `[frame: String, message: String, status: Int, site: [script: String, line: Int, col: Int]]`, the same record an `audit` report's `` `err `` outcome carries. `frame` names where the failure is reported (a command, `index`, `fail`, your function, etc.) and `message` is the failure's text. For example:
 
     let log =
       try { sort in.txt 2>&1 | from-string } { |err|

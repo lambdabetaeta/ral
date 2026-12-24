@@ -79,6 +79,6 @@ The two readings are two methods on two types, so an allowance cannot hold by id
 - **A file moved or hard-linked out of a denied directory** by a process that may write it is a new name, judged on its own. A secret that must follow its moves is denied by its own name.
 - **Identity is imperfect on some volumes.** FUSE, NFS, overlayfs without `xino` and FAT can reuse or fail to keep ids; an exclusion there can over-deny and position still holds. No volume refuses an exclusion.
 - **A held directory keeps its ancestry open**, so a tree walk holds one handle per directory above where it stands, and a deep or looping set of absolute links can exhaust descriptors; a link the walk cannot follow is reported as not entered, never shown as a plain link with its subtree dropped.
-- **Probes by name** (`may_write`, the `is-writable` builtin, git's session-start reading of `.git`) answer by name and grant nothing.
+- **Probes by name** (`may_write`, git's session-start reading of `.git`) answer by name and grant nothing.
 
 The platform-specific residuals, the macOS special-file opens among them, are declared in [[design/sandbox-limits|sandbox-limits]]. See `docs/SPEC.md` §12.2–12.4.

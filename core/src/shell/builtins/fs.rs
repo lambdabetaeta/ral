@@ -298,18 +298,6 @@ pub(super) fn builtin_is_link(args: &[Value], shell: &mut Shell) -> Settled<Valu
     )
 }
 
-pub(super) fn builtin_is_readable(args: &[Value], shell: &mut Shell) -> Settled<Value> {
-    fs_probe("is-readable", args, shell, LeafMode::Follow, |located| {
-        located.may_read().is_ok()
-    })
-}
-
-pub(super) fn builtin_is_writable(args: &[Value], shell: &mut Shell) -> Settled<Value> {
-    fs_probe("is-writable", args, shell, LeafMode::Follow, |located| {
-        located.may_write().is_ok()
-    })
-}
-
 #[cfg(all(test, unix))]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {

@@ -2,21 +2,13 @@
 //!
 //! `$PATH` is a list of directories tried in turn, so a candidate is a
 //! directory joined with the name (on Windows, with each `%PATHEXT%` suffix),
-//! reached by [`walk()`](crate::path::walk()) as any other spelling is.  That is a walk per `PATH`
-//! entry, so where the walks find the first program is remembered for the
-//! extent of a run; [`LOCATED`] argues what that costs in freshness.
+//! reached by [`walk()`](crate::path::walk()) as any other spelling is.
 //! Dispatch arrives via `shell::exec::command`.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io;
 use std::ops::ControlFlow;
-#[cfg(windows)]
-use std::path::Path;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
 
 use super::lex::{anchor_on, fold_dots};
 #[cfg(windows)]
@@ -28,22 +20,17 @@ use crate::site::site;
 /// A command's file as a launch reaches it: its spelling, and the walk of it.
 pub(crate) struct Candidate {
     /// What the program sees as `argv[0]`.
-    pub(crate) arg0: PathBuf,
     pub(crate) spelled: LexicalPath,
     /// Links followed, as `execve` follows them.
     pub(crate) walked: io::Result<Located>,
 }
 
 impl Candidate {
-    /// `arg0` walked; `None` where it is not absolute, so names nothing.
-    pub(crate) fn walk(arg0: PathBuf) -> Option<Self> {
-        let spelled = LexicalPath::absolute(&arg0)?;
+    /// `file` walked; `None` where it is not absolute, so names nothing.
+    pub(crate) fn walk(file: &Path) -> Option<Self> {
+        let spelled = LexicalPath::absolute(file)?;
         let walked = walk(&spelled, LeafMode::Follow);
-        Some(Self {
-            arg0,
-            spelled,
-            walked,
-        })
+        Some(Self { spelled, walked })
     }
 
     /// For ordering alone: no judgment has read it.
@@ -53,216 +40,57 @@ impl Candidate {
 }
 
 /// The first program on `path_value` for the bare `name`: what a launch
-/// under no grant runs.
-///
-/// Relative entries are read against `cwd`.  Remembered for the current run
-/// ([`LOCATED`]); a remembered answer needs no candidate construction or walk.
+/// under no grant runs. Relative entries are read against `cwd`.
 pub fn locate(name: &str, path_value: Option<&str>, cwd: Option<&CwdPath>) -> Option<PathBuf> {
-    locate_at(name, path_value, cwd, Instant::now())
-}
-
-/// [`locate`] with the clock passed in, so the negative-answer TTL is
-/// testable without sleeping through it.
-fn locate_at(
-    name: &str,
-    path_value: Option<&str>,
-    cwd: Option<&CwdPath>,
-    now: Instant,
-) -> Option<PathBuf> {
-    let key = LocateKey::new(name, path_value?, cwd);
-    match recall(&key, now) {
-        Recalled::Remembered(answer) => answer,
-        Recalled::Cold => {
-            let candidates = key.candidate_paths(cwd);
-            fold(key, &candidates, None, now, |candidate| {
-                if candidate.holds_program() {
-                    ControlFlow::Break(candidate.arg0)
-                } else {
-                    ControlFlow::Continue(())
-                }
-            })
-            .ok()
-        }
-    }
+    first_program(&candidate_paths(name, path_value?, cwd))
 }
 
 /// The first of bare `name`'s `PATH` candidates `judge` takes, each walked
-/// at most once; else what `judge` made of each candidate it passed over,
-/// in `PATH` order.  `judge` takes only a program
-/// ([`Located::holds_program`]): the remembered one is tried first, on the
-/// strength of no earlier candidate being one.
+/// once; else what `judge` made of each candidate, in `PATH` order.
 pub(crate) fn search<T, C>(
     name: &str,
     path_value: Option<&str>,
     cwd: Option<&CwdPath>,
-    judge: impl FnMut(Candidate) -> ControlFlow<T, C>,
-) -> Result<T, Vec<C>> {
-    let Some(path_value) = path_value else {
-        return Err(Vec::new());
-    };
-    let now = Instant::now();
-    let key = LocateKey::new(name, path_value, cwd);
-    let candidates = key.candidate_paths(cwd);
-    let first = match recall(&key, now) {
-        Recalled::Remembered(Some(hit)) => candidates.iter().position(|c| *c == hit),
-        Recalled::Remembered(None) | Recalled::Cold => None,
-    };
-    fold(key, &candidates, first, now, judge)
-}
-
-/// `candidates` walked and judged, `first` before the rest, each verdict
-/// kept at its place in `PATH` order.  The memo then learns the first
-/// program, where the walks decide it: every candidate before it walked.
-fn fold<T, C>(
-    key: LocateKey,
-    candidates: &[PathBuf],
-    first: Option<usize>,
-    now: Instant,
     mut judge: impl FnMut(Candidate) -> ControlFlow<T, C>,
 ) -> Result<T, Vec<C>> {
-    // Per candidate: unwalked, or whether its walk found a program.
-    let mut programs = vec![None; candidates.len()];
-    let mut passed: Vec<Option<C>> = candidates.iter().map(|_| None).collect();
-    let rest = (0..candidates.len()).filter(|at| Some(*at) != first);
-    let mut taken = None;
-    for at in first.into_iter().chain(rest) {
-        let candidate = Candidate::walk(candidates[at].clone());
-        programs[at] = Some(candidate.as_ref().is_some_and(Candidate::holds_program));
-        match candidate.map(&mut judge) {
-            Some(ControlFlow::Break(it)) => {
-                debug_assert_eq!(programs[at], Some(true), "`judge` takes only a program");
-                taken = Some(it);
-                break;
-            }
-            Some(ControlFlow::Continue(verdict)) => passed[at] = Some(verdict),
+    let paths = path_value.map(|path| candidate_paths(name, path, cwd));
+    let mut passed = Vec::new();
+    for path in paths.unwrap_or_default() {
+        match Candidate::walk(&path).map(&mut judge) {
+            Some(ControlFlow::Break(taken)) => return Ok(taken),
+            Some(ControlFlow::Continue(verdict)) => passed.push(verdict),
             None => {}
         }
     }
-    match programs
-        .iter()
-        .zip(candidates)
-        .find(|(walked, _)| **walked != Some(false))
-    {
-        None => remember(key, None, now),
-        Some((Some(true), hit)) => remember(key, Some(hit.clone()), now),
-        Some(_) => {}
-    }
-    taken.ok_or_else(|| passed.into_iter().flatten().collect())
+    Err(passed)
 }
 
-/// The first program named `name` in `dirs`, without memoisation.
+/// The first program named `name` in `dirs`.
 #[cfg(target_os = "linux")]
 pub(crate) fn locate_in(name: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
-    dirs.into_iter()
-        .filter_map(|dir| Candidate::walk(dir.join(name)))
-        .find(Candidate::holds_program)
-        .map(|found| found.arg0)
-}
-
-/// How long a *negative* answer is trusted, inside the run that took it:
-/// short enough that `cargo install foo; foo` in one dispatch works.
-const NEGATIVE_TTL: Duration = Duration::from_secs(1);
-
-/// Bumped by [`forget_located_commands`]; a thread's memo is stale the moment
-/// its stamp differs.  Process-global while the map is per-thread, so a bump
-/// made anywhere is honoured everywhere — conservatively, since a thread that
-/// remembered nothing loses nothing by clearing.
-static GENERATION: AtomicU64 = AtomicU64::new(0);
-
-struct Answer {
-    hit: Option<PathBuf>,
-    probed: Instant,
-}
-
-/// The key includes the effective `PATH`, the cwd for relative entries, and
-/// on Windows the process's `PATHEXT` suffixes.
-#[derive(PartialEq, Eq, Hash)]
-struct LocateKey {
-    name: String,
-    path_value: String,
-    cwd: Option<PathBuf>,
-    #[cfg(windows)]
-    suffixes: Vec<String>,
-}
-
-impl LocateKey {
-    fn new(name: &str, path_value: &str, cwd: Option<&CwdPath>) -> Self {
-        Self {
-            name: name.to_owned(),
-            path_value: path_value.to_owned(),
-            cwd: cwd.map(|c| c.as_path().to_path_buf()),
-            #[cfg(windows)]
-            suffixes: windows_pathext_suffixes(),
-        }
-    }
-
-    /// `cwd` is the one this key was built from.
-    fn candidate_paths(&self, cwd: Option<&CwdPath>) -> Vec<PathBuf> {
-        let dirs = path_dirs(&self.path_value, cwd);
-        #[cfg(windows)]
-        let paths = dirs
+    first_program(
+        &dirs
             .into_iter()
-            .flat_map(|dir| windows_command_candidates(&dir.join(&self.name), &self.suffixes));
-        #[cfg(not(windows))]
-        let paths = dirs.into_iter().map(|dir| dir.join(&self.name));
-        paths.collect()
-    }
+            .map(|dir| dir.join(name))
+            .collect::<Vec<_>>(),
+    )
 }
 
-struct LocateCache {
-    generation: u64,
-    entries: HashMap<LocateKey, Answer>,
+fn first_program(paths: &[PathBuf]) -> Option<PathBuf> {
+    let program = |path: &&PathBuf| Candidate::walk(path).is_some_and(|it| it.holds_program());
+    paths.iter().find(program).cloned()
 }
 
-thread_local! {
-    /// Entries last for the run; a miss expires sooner at [`NEGATIVE_TTL`].
-    static LOCATED: RefCell<LocateCache> = RefCell::new(LocateCache {
-        generation: GENERATION.load(Ordering::Relaxed),
-        entries: HashMap::new(),
-    });
-}
-
-/// A cache lookup distinguishes an unknown name from a cached miss.
-enum Recalled {
-    /// No live memory: the caller walks and then [`remember`]s.
-    Cold,
-    /// The walk's own answer, `None` where it found nothing.
-    Remembered(Option<PathBuf>),
-}
-
-/// What is remembered for `key`, as of `now`.
-fn recall(key: &LocateKey, now: Instant) -> Recalled {
-    LOCATED.with_borrow_mut(|cache| {
-        let live = GENERATION.load(Ordering::Relaxed);
-        if cache.generation != live {
-            cache.entries.clear();
-            cache.generation = live;
-        }
-        let Some(entry) = cache.entries.get(key) else {
-            return Recalled::Cold;
-        };
-        if entry.hit.is_none() && now.duration_since(entry.probed) >= NEGATIVE_TTL {
-            return Recalled::Cold;
-        }
-        Recalled::Remembered(entry.hit.clone())
-    })
-}
-
-/// Remember `hit` for `key`, stamped `now`.
-fn remember(key: LocateKey, hit: Option<PathBuf>, now: Instant) {
-    LOCATED.with_borrow_mut(|cache| {
-        cache.entries.insert(key, Answer { hit, probed: now });
-    });
-}
-
-/// Forget every remembered `PATH` answer, on every thread: the next
-/// [`locate`] or [`search`] walks every candidate again.
-///
-/// The top-level run calls this, so a caller needs it only to admit a
-/// *mid-run* change to the filesystem — planting a binary and resolving it in
-/// the same dispatch.  What staleness that leaves is argued at [`LOCATED`].
-pub fn forget_located_commands() {
-    GENERATION.fetch_add(1, Ordering::Relaxed);
+fn candidate_paths(name: &str, path_value: &str, cwd: Option<&CwdPath>) -> Vec<PathBuf> {
+    let files = path_dirs(path_value, cwd)
+        .into_iter()
+        .map(|dir| dir.join(name));
+    #[cfg(windows)]
+    let files = {
+        let suffixes = windows_pathext_suffixes();
+        files.flat_map(move |file| windows_command_candidates(&file, &suffixes))
+    };
+    files.collect()
 }
 
 /// `PATH` directories anchored to `cwd`; relative entries are dropped when
@@ -289,8 +117,6 @@ const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
 /// The Windows resolver's `%PATHEXT%` suffixes, leading dots stripped, with
 /// the resolver's own default when the variable is unset.  An entry that is
 /// not Unicode is dropped, since a suffix is appended as text.
-///
-/// Captured once per [`LocateKey`] for both the memo key and candidate paths.
 #[cfg(windows)]
 fn windows_pathext_suffixes() -> Vec<String> {
     let pathext = site!(Silent::Pathext, std::env::var_os("PATHEXT"))
@@ -336,183 +162,8 @@ pub(crate) fn with_exec_extensions(file: &Path) -> impl Iterator<Item = (&'stati
     super::lex::WINDOWS_EXEC_EXTENSIONS
         .iter()
         .filter_map(|&ext| {
-            Candidate::walk(super::lex::with_appended_suffix(file, ext)).map(|found| (ext, found))
+            Candidate::walk(&super::lex::with_appended_suffix(file, ext)).map(|found| (ext, found))
         })
-}
-
-/// The memo's tests, on every platform — separate from the walk's `tests`
-/// below only because those are written against Unix permission bits.
-#[cfg(test)]
-#[allow(clippy::disallowed_methods, reason = "test code")]
-mod memo_tests {
-    use super::*;
-    use crate::sync::LockExt as _;
-    use std::path::Path;
-    use std::sync::{Mutex, MutexGuard};
-
-    fn cwd_at(dir: &Path) -> CwdPath {
-        CwdPath::new(dir.to_path_buf()).expect("a fixture cwd is absolute")
-    }
-
-    /// [`GENERATION`] is process-global, so a concurrent sibling's
-    /// [`forget_located_commands`] would clear the memo a test is asserting
-    /// about.  Poison-tolerant, so a failure does not wedge the rest.
-    static CACHE_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    /// Take the lock and start from a known generation.
-    pub(super) fn cache_guard() -> MutexGuard<'static, ()> {
-        let guard = CACHE_TEST_LOCK.lock_ignore_poison();
-        forget_located_commands();
-        guard
-    }
-
-    fn make_executable(p: &Path) {
-        std::fs::write(p, b"#!/bin/sh\nexit 0\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = std::fs::metadata(p).unwrap().permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(p, perms).unwrap();
-        }
-    }
-
-    /// An executable a *bare-name* walk will find in `dir`.  Off Unix a bare
-    /// name only resolves through `%PATHEXT%`, so the file needs a suffix from
-    /// that list; on Unix the stem is the whole name.
-    fn plant(dir: &Path, stem: &str) -> PathBuf {
-        let planted = if cfg!(windows) {
-            dir.join(format!("{stem}.bat"))
-        } else {
-            dir.join(stem)
-        };
-        make_executable(&planted);
-        planted
-    }
-
-    fn as_path_value(dir: &Path) -> String {
-        dir.to_str().unwrap().to_owned()
-    }
-
-    #[test]
-    fn a_remembered_answer_does_not_probe() {
-        let _guard = cache_guard();
-        let now = Instant::now();
-        // No walk of `/nonexistent` could answer with this spelling.
-        let spelling = OsStr::new("bin/./tool");
-        let key = LocateKey::new("cmd", "/nonexistent", None);
-        remember(key, Some(spelling.into()), now);
-        let hit = locate_at("cmd", Some("/nonexistent"), None, now);
-        assert_eq!(hit.as_deref().map(Path::as_os_str), Some(spelling));
-
-        // A walk would find this one.
-        let tmp = tempfile::tempdir().unwrap();
-        plant(tmp.path(), "runme");
-        let path_value = as_path_value(tmp.path());
-        remember(LocateKey::new("runme", &path_value, None), None, now);
-        assert_eq!(locate_at("runme", Some(&path_value), None, now), None);
-    }
-
-    #[test]
-    fn an_answer_stands_until_any_thread_forgets_it() {
-        let _guard = cache_guard();
-        let tmp = tempfile::tempdir().unwrap();
-        let planted = plant(tmp.path(), "runme");
-        let path_value = as_path_value(tmp.path());
-
-        let first = locate("runme", Some(&path_value), None).expect("planted binary must resolve");
-        std::fs::remove_file(&planted).unwrap();
-        assert_eq!(locate("runme", Some(&path_value), None), Some(first));
-        std::thread::spawn(forget_located_commands).join().unwrap();
-        assert_eq!(locate("runme", Some(&path_value), None), None);
-    }
-
-    #[test]
-    fn forgetting_re_probes_a_newly_installed_executable() {
-        let _guard = cache_guard();
-        let tmp = tempfile::tempdir().unwrap();
-        let path_value = as_path_value(tmp.path());
-
-        // A remembered miss must not outlive the run's forget, or
-        // `cargo install foo` then `foo` still says "not found".
-        assert_eq!(locate("runme", Some(&path_value), None), None);
-        plant(tmp.path(), "runme");
-        forget_located_commands();
-        assert!(locate("runme", Some(&path_value), None).is_some());
-    }
-
-    #[test]
-    fn a_negative_answer_re_probes_when_its_ttl_expires() {
-        let _guard = cache_guard();
-        let tmp = tempfile::tempdir().unwrap();
-        let path_value = as_path_value(tmp.path());
-        let probed = Instant::now();
-
-        assert_eq!(locate_at("runme", Some(&path_value), None, probed), None);
-        plant(tmp.path(), "runme");
-        assert_eq!(
-            locate_at("runme", Some(&path_value), None, probed),
-            None,
-            "inside the TTL the remembered miss stands"
-        );
-        assert!(
-            locate_at("runme", Some(&path_value), None, probed + NEGATIVE_TTL).is_some(),
-            "past it the walk runs again"
-        );
-    }
-
-    #[test]
-    fn a_different_path_override_does_not_read_another_paths_answer() {
-        let _guard = cache_guard();
-        let a = tempfile::tempdir().unwrap();
-        let b = tempfile::tempdir().unwrap();
-        plant(a.path(), "runme");
-        plant(b.path(), "runme");
-
-        let from_a = locate("runme", Some(&as_path_value(a.path())), None).unwrap();
-        let from_b = locate("runme", Some(&as_path_value(b.path())), None).unwrap();
-        assert!(from_a.starts_with(a.path()), "got {from_a:?}");
-        // A `within [shell: PATH=…]` block cannot be handed the enclosing
-        // scope's answer.
-        assert!(from_b.starts_with(b.path()), "got {from_b:?}");
-    }
-
-    #[test]
-    fn a_changed_cwd_re_anchors_a_relative_entry() {
-        let _guard = cache_guard();
-        let a = tempfile::tempdir().unwrap();
-        let b = tempfile::tempdir().unwrap();
-        let bin = a.path().join("bin");
-        std::fs::create_dir(&bin).unwrap();
-        plant(&bin, "runme");
-
-        assert!(locate("runme", Some("./bin"), Some(&cwd_at(a.path()))).is_some());
-        // Same name and same `PATH`; only the anchor differs.
-        assert_eq!(
-            locate("runme", Some("./bin"), Some(&cwd_at(b.path()))),
-            None
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_changed_pathext_re_probes() {
-        use crate::host::test_support::with_var;
-        let _guard = cache_guard();
-        let tmp = tempfile::tempdir().unwrap();
-        make_executable(&tmp.path().join("runme.bat"));
-        let path_value = as_path_value(tmp.path());
-
-        // No `forget` between the two: `%PATHEXT%` is in the key itself.
-        let without = with_var("PATHEXT", Some(".EXE"), || {
-            locate("runme", Some(&path_value), None)
-        });
-        let with = with_var("PATHEXT", Some(".BAT"), || {
-            locate("runme", Some(&path_value), None)
-        });
-        assert_eq!(without, None);
-        assert!(with.is_some(), "got {with:?}");
-    }
 }
 
 /// The Windows resolver's own rules: `%PATHEXT%` suffixes append to the name
@@ -555,21 +206,7 @@ mod windows_tests {
     }
 
     #[test]
-    fn candidate_paths_use_captured_pathext() {
-        let _guard = super::memo_tests::cache_guard();
-        let key = with_var("PATHEXT", Some(".EXE"), || {
-            LocateKey::new("tool", r"C:\bin", None)
-        });
-        let candidates = with_var("PATHEXT", Some(".BAT"), || key.candidate_paths(None));
-        assert_eq!(
-            candidates.iter().map(|p| p.as_os_str()).collect::<Vec<_>>(),
-            [OsStr::new(r"C:\bin\tool.EXE")],
-        );
-    }
-
-    #[test]
     fn a_suffixed_name_does_not_resolve_to_a_sibling_extension() {
-        let _guard = super::memo_tests::cache_guard();
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("build.exe"), b"MZ").unwrap();
         let path_value = tmp.path().to_str().unwrap().to_owned();
@@ -580,7 +217,6 @@ mod windows_tests {
                 None,
                 "`build.ps1` names a PowerShell script, not whatever build.exe is first on PATH",
             );
-            forget_located_commands();
             assert!(locate("build", Some(&path_value), None).is_some());
         });
     }
@@ -604,7 +240,6 @@ mod windows_tests {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::Path;
 
     fn cwd_at(dir: &Path) -> CwdPath {
         CwdPath::new(dir.to_path_buf()).expect("a fixture cwd is absolute")
@@ -628,7 +263,6 @@ mod tests {
 
     #[test]
     fn a_relative_path_entry_is_read_only_against_a_cwd() {
-        let _guard = super::memo_tests::cache_guard();
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join("bin")).unwrap();
         touch(&tmp.path().join("bin/tool"), 0o755);
@@ -660,7 +294,6 @@ mod tests {
 
     #[test]
     fn locate_takes_the_first_executable_file_in_path_order() {
-        let _guard = super::memo_tests::cache_guard();
         let (_tmp, dirs) = shadowed_tool();
         let path = std::env::join_paths(&dirs).unwrap();
         assert_eq!(
@@ -680,54 +313,14 @@ mod tests {
     /// A search hands its judge a file `locate` passes over as no program.
     #[test]
     fn a_search_hands_the_judge_a_non_executable_file() {
-        let _guard = super::memo_tests::cache_guard();
         let tmp = tempfile::tempdir().unwrap();
         touch(&tmp.path().join("noexec"), 0o644);
         let path_value = tmp.path().to_str();
 
         assert_eq!(locate("noexec", path_value, None), None);
         let passed = search("noexec", path_value, None, |candidate| {
-            ControlFlow::<(), _>::Continue(candidate.arg0)
+            ControlFlow::<(), _>::Continue(candidate.spelled.as_path().to_path_buf())
         });
         assert_eq!(passed, Err(vec![tmp.path().join("noexec")]));
-    }
-
-    /// The remembered program is walked first, and its verdict keeps its
-    /// place in `PATH` order.
-    #[test]
-    fn a_search_tries_the_remembered_program_first() {
-        let (_tmp, dirs) = shadowed_tool();
-        let path = std::env::join_paths(&dirs).unwrap();
-        let key = LocateKey::new("tool", path.to_str().unwrap(), None);
-        let candidates = key.candidate_paths(None);
-        let mut walked = Vec::new();
-        let passed = fold(key, &candidates, Some(2), Instant::now(), |candidate| {
-            walked.push(candidate.arg0.clone());
-            ControlFlow::<(), _>::Continue(candidate.arg0)
-        });
-        assert_eq!(walked, [2, 0, 1, 3].map(|at| candidates[at].clone()));
-        assert_eq!(passed, Err(candidates));
-    }
-
-    /// Whatever its judge takes, a search's walks teach the memo where the
-    /// first program is.
-    #[test]
-    fn a_search_remembers_the_first_program_its_walks_found() {
-        let _guard = super::memo_tests::cache_guard();
-        let (_tmp, dirs) = shadowed_tool();
-        let path = std::env::join_paths(&dirs).unwrap();
-        let path = path.to_str();
-
-        let taken = search("tool", path, None, |candidate| {
-            if candidate.arg0.starts_with(&dirs[3]) {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        });
-        assert_eq!(taken, Ok(()));
-        std::fs::remove_file(dirs[2].join("tool")).unwrap();
-        // The file is gone, so only the memo can answer with it.
-        assert_eq!(locate("tool", path, None), Some(dirs[2].join("tool")));
     }
 }

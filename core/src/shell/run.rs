@@ -142,8 +142,6 @@ impl Shell {
     /// Close the trail outside `catch_unwind`: rollback excludes `local.audit`.
     /// Discard the closed trail if the run panicked.
     fn run_here(&mut self, under: &Scope, req: RunRequest<'_>) -> RunReport {
-        // Invalidate cached PATH lookups at each run boundary.
-        crate::path::forget_located_commands();
         if matches!(req.run.program, Program::Source(_)) {
             self.session.bindings.tick();
             self.session.workers.tick_epoch();

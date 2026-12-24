@@ -9,7 +9,7 @@ use super::{
     Step, Visibility,
 };
 use crate::path::site::{Silent, Surface};
-use crate::site::site;
+use crate::site::{Site, site};
 use crate::text::quote_native;
 use cap_fs_ext::OpenOptionsFollowExt;
 use cap_primitives::fs::{FollowSymlinks, OpenOptions, OpenOptionsExt};
@@ -20,7 +20,7 @@ use std::mem::offset_of;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
-use std::ptr::null;
+use std::ptr::{null, null_mut};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::vec::IntoIter;
@@ -32,8 +32,8 @@ use windows_sys::Wdk::Storage::FileSystem::{
 };
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NO_MORE_FILES,
-    ERROR_NOT_SUPPORTED, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS,
-    OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, STATUS_SUCCESS, UNICODE_STRING,
+    ERROR_NOT_SUPPORTED, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE,
+    RtlNtStatusToDosError, STATUS_SUCCESS, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
@@ -150,38 +150,68 @@ fn query<T: Default>(f: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<T
     Ok(info)
 }
 
-/// A new synchronous handle on the object `f` holds, with `rights` and
-/// `SYNCHRONIZE`, sharing `share`. An empty native name reopens the object
-/// itself, without resolving its name again. Unlike `ReOpenFile`, this does
-/// not force `FILE_NON_DIRECTORY_FILE`, so directories can be reopened too.
-/// `FILE_OPEN_REPARSE_POINT` keeps a held link the link, never its target.
-fn reopen(f: &File, rights: u32, share: u32) -> io::Result<File> {
-    let name = UNICODE_STRING::default();
+/// What an `NtCreateFile` asks, beside `SYNCHRONIZE` and a synchronous handle
+/// on the object itself, never what a link leads to.
+struct Opening<'a> {
+    /// Applied to what is created.
+    descriptor: Option<&'a owner_only::OwnerOnly>,
+    rights: u32,
+    share: u32,
+    disposition: u32,
+    options: u32,
+}
+
+/// `NtCreateFile` of the entry `name` under the handle `dir`, on shares and
+/// unlettered volumes too. An empty `name` is the object `dir` holds, whose own
+/// name is not resolved again.
+///
+/// # Errors
+/// `AlreadyExists` where a name to create is taken; the call's.
+fn nt_create(site: impl Site, dir: &File, name: &OsStr, asks: &Opening<'_>) -> io::Result<File> {
+    let mut units: Vec<u16> = name.encode_wide().collect();
+    let bytes = u16::try_from(units.len() * size_of::<u16>())
+        .map_err(|_| io::Error::from(io::ErrorKind::InvalidFilename))?;
+    let object = UNICODE_STRING {
+        Length: bytes,
+        MaximumLength: bytes,
+        Buffer: if units.is_empty() {
+            null_mut()
+        } else {
+            units.as_mut_ptr()
+        },
+    };
     let attributes = OBJECT_ATTRIBUTES {
         Length: u32::try_from(size_of::<OBJECT_ATTRIBUTES>()).expect("a struct is small"),
-        RootDirectory: f.as_raw_handle(),
-        ObjectName: &raw const name,
+        RootDirectory: dir.as_raw_handle(),
+        ObjectName: &raw const object,
         Attributes: OBJ_CASE_INSENSITIVE,
-        SecurityDescriptor: null(),
+        SecurityDescriptor: asks
+            .descriptor
+            .map_or(null(), owner_only::OwnerOnly::as_ptr),
         SecurityQualityOfService: null(),
+    };
+    let made = if asks.disposition == FILE_CREATE {
+        FILE_ATTRIBUTE_NORMAL
+    } else {
+        0
     };
     let mut handle = INVALID_HANDLE_VALUE;
     let mut block = IO_STATUS_BLOCK::default();
-    // SAFETY: `f` is live; the empty name and attributes describe that same
-    // object, and all inputs and out-parameters outlive the synchronous call.
+    // SAFETY: `dir` is live, and the name, the attributes that point at it and
+    // both out-parameters outlive the synchronous call.
     let status = unsafe {
         site!(
-            Silent::WalkReopen,
+            site,
             NtCreateFile(
                 &raw mut handle,
-                rights | SYNCHRONIZE,
+                asks.rights | SYNCHRONIZE,
                 &raw const attributes,
                 &raw mut block,
                 null(),
-                0,
-                share,
-                FILE_OPEN,
-                FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+                made,
+                asks.share,
+                asks.disposition,
+                asks.options | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
                 null(),
                 0,
             )
@@ -196,16 +226,25 @@ fn reopen(f: &File, rights: u32, share: u32) -> io::Result<File> {
     Ok(unsafe { File::from_raw_handle(handle) })
 }
 
+/// A new handle on the object `f` holds, with `rights`, sharing `share`.
+/// Unlike `ReOpenFile`, this reopens directories too.
+fn reopen(f: &File, rights: u32, share: u32) -> io::Result<File> {
+    let asks = Opening {
+        descriptor: None,
+        rights,
+        share,
+        disposition: FILE_OPEN,
+        options: 0,
+    };
+    nt_create(Silent::WalkReopen, f, OsStr::new(""), &asks)
+}
+
 /// A new handle on the object `f` holds with `access`, sharing read, write
 /// and delete: what a DACL stamp needs beyond the attributes a held handle
 /// asks.  Derived from the held handle, so no name is resolved again, and a
 /// reparse point is the object it is, never followed.
 pub(super) fn reopen_shared(f: &File, access: u32) -> io::Result<File> {
-    reopen(
-        f,
-        access,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-    )
+    reopen(f, access, SHARED)
 }
 
 /// Whether the object `f` holds is on a local fixed volume: the volume's GUID
@@ -622,8 +661,7 @@ pub(super) fn derive(
     // Streaming writes query the returned handle's metadata before truncating.
     let access = rights(access) | FILE_READ_ATTRIBUTES;
     if stat.reparse_tag.is_none() {
-        let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
-        return reopen(leaf, access, share);
+        return reopen(leaf, access, SHARED);
     }
     let mut options = OpenOptions::new();
     options.access_mode(access).follow(FollowSymlinks::No);
@@ -703,173 +741,72 @@ fn descriptor_for(visibility: Visibility, kind: Kind) -> io::Result<Option<owner
     }
 }
 
-/// Prepares an `NtCreateFile` call with `dir` as `RootDirectory`. The entry
-/// is created under that handle, including on shares and unlettered volumes.
-/// An optional `descriptor` applies at creation.
-///
-/// # Errors
-/// `AlreadyExists` where the name is taken; the create's.
-fn made_under(
-    dir: &File,
-    name: &EntryName,
-    descriptor: Option<&owner_only::OwnerOnly>,
-    call: impl FnOnce(*mut HANDLE, *const OBJECT_ATTRIBUTES, *mut IO_STATUS_BLOCK) -> NTSTATUS,
-) -> io::Result<File> {
-    let mut units: Vec<u16> = name.as_os_str().encode_wide().collect();
-    let bytes = u16::try_from(units.len() * size_of::<u16>())
-        .map_err(|_| io::Error::from(io::ErrorKind::InvalidFilename))?;
-    let object = UNICODE_STRING {
-        Length: bytes,
-        MaximumLength: bytes,
-        Buffer: units.as_mut_ptr(),
-    };
-    let attributes = OBJECT_ATTRIBUTES {
-        Length: u32::try_from(size_of::<OBJECT_ATTRIBUTES>()).expect("a struct is small"),
-        RootDirectory: dir.as_raw_handle(),
-        ObjectName: &raw const object,
-        Attributes: OBJ_CASE_INSENSITIVE,
-        SecurityDescriptor: descriptor.map_or(null(), owner_only::OwnerOnly::as_ptr),
-        SecurityQualityOfService: null(),
-    };
-    let mut handle = INVALID_HANDLE_VALUE;
-    let mut block = IO_STATUS_BLOCK::default();
-    let status = call(&raw mut handle, &raw const attributes, &raw mut block);
-    if status != STATUS_SUCCESS {
-        // SAFETY: a plain conversion of a status code.
-        let code = unsafe { RtlNtStatusToDosError(status) };
-        return Err(io::Error::from_raw_os_error(code.cast_signed()));
-    }
-    // SAFETY: `handle` is a fresh handle the call filled, and this owns it.
-    Ok(unsafe { File::from_raw_handle(handle) })
-}
-
-/// What a created file asks beyond its `rights`: the synchronize right its
-/// synchronous handle needs, and the attributes right a stat of it needs, as
-/// `CreateFileW` adds both.
-const MADE: u32 = SYNCHRONIZE | FILE_READ_ATTRIBUTES;
-
 /// Every sharing a file made here allows, as `std` opens one.
 const SHARED: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
 
-/// The entry `name` made exclusively for `access`: what a leaf absent at the
-/// walk becomes.  `FILE_CREATE` fails on a taken name, a link included, which
-/// `FILE_OPEN_REPARSE_POINT` keeps from being followed.  A `Secret` file is
-/// made with the owner-only descriptor, so it never exists under the
-/// directory's inherited ACL.
+/// The entry `name` made exclusively, with `rights` and the attributes right a
+/// stat of it needs. `FILE_CREATE` fails on a taken name, a link included. A
+/// `Secret` entry is made with the owner-only descriptor, so it never exists
+/// under the directory's inherited ACL.
+///
+/// # Errors
+/// `AlreadyExists` where the name is taken; the create's.
+fn make(
+    site: impl Site,
+    dir: &File,
+    name: &EntryName,
+    (kind, rights): (Kind, u32),
+    visibility: Visibility,
+) -> io::Result<File> {
+    let descriptor = descriptor_for(visibility, kind)?;
+    let asks = Opening {
+        descriptor: descriptor.as_ref(),
+        rights: rights | FILE_READ_ATTRIBUTES,
+        share: SHARED,
+        disposition: FILE_CREATE,
+        options: match kind {
+            Kind::Dir => FILE_DIRECTORY_FILE,
+            _ => FILE_NON_DIRECTORY_FILE,
+        },
+    };
+    nt_create(site, dir, name.as_os_str(), &asks)
+}
+
+/// The entry `name` made for `access`: what a leaf absent at the walk becomes.
 pub(super) fn create(
     dir: &File,
     name: &EntryName,
     access: Access,
     visibility: Visibility,
 ) -> io::Result<File> {
-    let descriptor = descriptor_for(visibility, Kind::File)?;
-    made_under(
+    make(
+        Surface::Create,
         dir,
         name,
-        descriptor.as_ref(),
-        |handle, attributes, block| {
-            // SAFETY: `made_under` hands the call a handle and a status block to
-            // fill and attributes that name the entry under `dir`, all of which
-            // outlive it.
-            unsafe {
-                site!(
-                    Surface::Create,
-                    NtCreateFile(
-                        handle,
-                        rights(access) | MADE,
-                        attributes,
-                        block,
-                        null(),
-                        FILE_ATTRIBUTE_NORMAL,
-                        SHARED,
-                        FILE_CREATE,
-                        FILE_NON_DIRECTORY_FILE
-                            | FILE_SYNCHRONOUS_IO_NONALERT
-                            | FILE_OPEN_REPARSE_POINT,
-                        null(),
-                        0,
-                    )
-                )
-            }
-        },
+        (Kind::File, rights(access)),
+        visibility,
     )
 }
 
 /// A fresh sibling, read and write, that no one else has, with `DELETE`
-/// access, which renaming it by handle needs; made as [`create`] makes a file.
+/// access, which renaming it by handle needs.
 pub(super) fn create_sibling(
     dir: &File,
     name: &EntryName,
     visibility: Visibility,
 ) -> io::Result<File> {
-    let descriptor = descriptor_for(visibility, Kind::File)?;
-    made_under(
-        dir,
-        name,
-        descriptor.as_ref(),
-        |handle, attributes, block| {
-            // SAFETY: as in `create`.
-            unsafe {
-                site!(
-                    Surface::Stage,
-                    NtCreateFile(
-                        handle,
-                        GENERIC_READ | GENERIC_WRITE | DELETE | MADE,
-                        attributes,
-                        block,
-                        null(),
-                        FILE_ATTRIBUTE_NORMAL,
-                        SHARED,
-                        FILE_CREATE,
-                        FILE_NON_DIRECTORY_FILE
-                            | FILE_SYNCHRONOUS_IO_NONALERT
-                            | FILE_OPEN_REPARSE_POINT,
-                        null(),
-                        0,
-                    )
-                )
-            }
-        },
-    )
+    let rights = GENERIC_READ | GENERIC_WRITE | DELETE;
+    make(Surface::Stage, dir, name, (Kind::File, rights), visibility)
 }
 
-/// Make the directory `name` in `dir` ([`made_under`]).  The handle it opens
-/// is closed at once; the caller steps onto the name. `Secret` uses a protected
-/// owner-only DACL inherited by descendants; other visibilities inherit.
+/// Make the directory `name` in `dir`.  The handle it opens is closed at once;
+/// the caller steps onto the name. `Secret` uses a protected owner-only DACL
+/// inherited by descendants; other visibilities inherit.
 ///
 /// # Errors
 /// `AlreadyExists` where the name is taken; the create's.
 pub(super) fn mkdir(dir: &File, name: &EntryName, visibility: Visibility) -> io::Result<()> {
-    let descriptor = descriptor_for(visibility, Kind::Dir)?;
-    made_under(
-        dir,
-        name,
-        descriptor.as_ref(),
-        |handle, attributes, block| {
-            // SAFETY: as in `create`.
-            unsafe {
-                site!(
-                    Silent::WalkMkdir,
-                    NtCreateFile(
-                        handle,
-                        FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-                        attributes,
-                        block,
-                        null(),
-                        FILE_ATTRIBUTE_NORMAL,
-                        SHARED,
-                        FILE_CREATE,
-                        FILE_DIRECTORY_FILE
-                            | FILE_SYNCHRONOUS_IO_NONALERT
-                            | FILE_OPEN_REPARSE_POINT,
-                        null(),
-                        0,
-                    )
-                )
-            }
-        },
-    )
-    .map(drop)
+    make(Silent::WalkMkdir, dir, name, (Kind::Dir, 0), visibility).map(drop)
 }
 
 /// `error`, with what `class` needs said where the volume or the OS refuses it
@@ -1040,19 +977,9 @@ pub(super) fn discard(_dir: &File, sibling: &File, _name: &EntryName) -> io::Res
     Ok(())
 }
 
-/// Whether the entry `name` of `dir` may be opened for reading, following a
-/// link: `Err` is the open's refusal.
-pub(super) fn may_read(dir: &File, name: &OsStr) -> io::Result<()> {
-    access(dir, name, true, false)
-}
-
 /// Whether the entry `name` of `dir` may be opened for writing, following a
 /// link: `Err` is the open's refusal.
 pub(super) fn may_write(dir: &File, name: &OsStr) -> io::Result<()> {
-    access(dir, name, false, true)
-}
-
-fn access(dir: &File, name: &OsStr, readable: bool, writable: bool) -> io::Result<()> {
     let name: &Path = name.as_ref();
     site!(
         Silent::WalkAccess,
@@ -1060,8 +987,8 @@ fn access(dir: &File, name: &OsStr, readable: bool, writable: bool) -> io::Resul
             dir,
             name,
             cap_primitives::fs::AccessType::Access(cap_primitives::fs::AccessModes {
-                readable,
-                writable,
+                readable: false,
+                writable: true,
                 executable: false,
             }),
             FollowSymlinks::Yes,

@@ -12,12 +12,12 @@ mod lookup {
     #[cfg(unix)]
     impl policy::Program {
         /// The present file `path` names, walked but unjudged.
-        pub(crate) fn file(path: PathBuf) -> Option<Self> {
-            let Candidate { arg0, walked, .. } = Candidate::walk(path)?;
+        pub(crate) fn file(path: impl AsRef<Path>) -> Option<Self> {
+            let Candidate { spelled, walked } = Candidate::walk(path.as_ref())?;
             let located = walked.ok()?;
             located.trace().kind()?;
             Some(Self::File {
-                arg0,
+                arg0: spelled.as_path().to_path_buf(),
                 located: Box::new(located),
             })
         }
@@ -206,7 +206,6 @@ mod lookup {
     /// they agree where "here" is; and a file of the cwd is on no `PATH`.
     #[test]
     fn a_bare_name_is_what_the_walk_from_the_cwd_finds() {
-        crate::path::forget_located_commands();
         let (tmp, [bin]) = dirs(["bin"]);
         let name = plant(&bin, "zzwalk");
         let mut shell = shell_in(tmp.path());
@@ -222,35 +221,26 @@ mod lookup {
         assert_eq!(error.failure_code().get(), 127);
     }
 
-    /// Each `PATH` candidate is walked once, the remembered hit included
-    /// where the grant refuses it and the search goes on. On Windows a
-    /// directory has one for the name as written and one per suffix.
+    /// Each `PATH` candidate is walked once, one that the grant refuses too.
+    /// On Windows a directory has one for the name as written and one per suffix.
     #[test]
     fn a_search_passes_refused_candidates_walking_each_once() {
         let suffixes = ".COM;.EXE;.BAT;.CMD";
         let spellings = if cfg!(windows) { 5 } else { 1 };
         crate::host::test_support::with_var("PATHEXT", Some(suffixes), || {
-            for primed in [false, true] {
-                crate::path::forget_located_commands();
-                let (_tmp, dirs) = dirs(["absent", "refused", "admitted"]);
-                let name = plant(&dirs[1], "zzonce");
-                plant(&dirs[2], "zzonce");
-                let mut dynamic_env = under(exec(vec![dir_key(&dirs[2])], vec![]));
-                let path = set_path(&mut dynamic_env, &dirs);
-                if primed {
-                    let first = path::locate(&name, Some(&path), Some(dynamic_env.cwd()));
-                    assert_eq!(first, Some(dirs[1].join(&name)));
-                }
-                let steps = crate::test_access::walk_steps;
-                let before = steps();
-                drop(Candidate::walk(dirs[2].join(&name)));
-                let each = steps() - before;
-                let before = steps();
-                let found = look_up(&bare(&name), &dynamic_env);
-                let candidates = 2 * spellings + 1;
-                assert_eq!(steps() - before, candidates * each, "primed={primed}");
-                assert_eq!(file_of(&found).0, dirs[2].join(&name));
-            }
+            let (_tmp, dirs) = dirs(["absent", "refused", "admitted"]);
+            let name = plant(&dirs[1], "zzonce");
+            plant(&dirs[2], "zzonce");
+            let mut dynamic_env = under(exec(vec![dir_key(&dirs[2])], vec![]));
+            set_path(&mut dynamic_env, &dirs);
+            let steps = crate::test_access::walk_steps;
+            let before = steps();
+            drop(Candidate::walk(&dirs[2].join(&name)));
+            let each = steps() - before;
+            let before = steps();
+            let found = look_up(&bare(&name), &dynamic_env);
+            assert_eq!(steps() - before, (2 * spellings + 1) * each);
+            assert_eq!(file_of(&found).0, dirs[2].join(&name));
         });
     }
 
@@ -345,7 +335,6 @@ mod lookup {
     /// plants another `git` does not inherit `git: allow`.
     #[test]
     fn a_scoped_path_cannot_redirect_a_bare_key() {
-        crate::path::forget_located_commands();
         let (_tmp, [planted]) = dirs(["planted"]);
         let git = planted.join(plant(&planted, "git"));
         let mut dynamic_env = under(exec(vec![Target::Name("git".into())], vec![]));
@@ -486,7 +475,6 @@ mod lookup {
     #[cfg(windows)]
     #[test]
     fn bare_name_of_a_cwd_file_is_127_not_126() {
-        crate::path::forget_located_commands();
         let here = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
         let name = plant(here.path(), "zzcwdonly");

@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 7337c4afee3f757a5456433e6cc95842d704c75e
-generated_at_date: 2026-12-23
+generated_at_commit: d1a42261a8eab0deea2de0fb82613eb1fd03f889
+generated_at_date: 2026-12-24
 covers_paths: [core/src/io/, core/src/io.rs]
 ---
 
@@ -18,7 +18,7 @@ covers_paths: [core/src/io/, core/src/io.rs]
 - `poll.rs` — `pending_bytes`, the shared unread-pipe probe; Unix `poll_slice` and Windows `Interrupter` and `aborted` support scoped waits, and `blocking` makes a call that may block wait for the interrupt under way ([[internals/cancellation|cancellation]]).
 - `regime.rs` — `RunIo` and `RunStdin`, what a run asks of its streams.
 - `bounded.rs` — `read_bounded`, a read that refuses a stream over a limit.
-- `terminal.rs`, `terminal/stderr.rs` — `TerminalState`, capabilities probed at start (isatty, colour, hyperlinks, mode) and installed by the frontend, plus `TerminalState::record` and `TerminalState::scheme` (`TERMINAL_FIELDS`) owning the 18-field `TERMINAL` host record; `ControllingTerminal`, the terminal opened by name for the lease; `stdin_is_terminal`, the one stdin probe; `cmd_error` and `shell_warning`, stderr lines below the renderer ([[map/core/diagnostics|diagnostics]]).
+- `terminal.rs`, `terminal/stderr.rs` — `TerminalState`, capabilities probed at start (isatty, colour, hyperlinks, mode) and installed by the frontend, plus `TerminalState::record` and `TerminalState::scheme` (`TERMINAL_FIELDS`) owning the `TERMINAL` host record, which says which standard streams are terminals and what a program may write to this one; `ControllingTerminal`, the terminal opened by name for the lease; `stdin_is_terminal`, the one stdin probe; `cmd_error` and `shell_warning`, stderr lines below the renderer ([[map/core/diagnostics|diagnostics]]).
 - `ansi.rs` — escape constants, OSC builders (which strip payload controls), and scanners (`escape_seq_len`, `strip`, `visible`); `terminal` gates emission.
 - `io.rs` — facade; `io::failure` classifies an `io::Error` into an `IoCause` directly (no `own` dependency).
 

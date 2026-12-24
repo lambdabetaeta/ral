@@ -22,10 +22,9 @@ own: no `--extend` on the command line means no personal rules, and
 ## Reading a denial
 
 - `… denied by grant` names a path; `… denied by active grant` names a command.
-- An OS-sandbox hint lists the kernel's lines, then a remedy per class: paths
-  outside `fs.read` or `fs.write`, programs outside the exec allow-list,
-  `` net: `offline ``, `` gpu: `withheld ``, a service, or a Unix socket. A
-  pathname socket needs a stated fs write, e.g.
+- An OS-sandbox hint lists the kernel's lines, then says which part of a grant
+  withholds what: `fs` a path, `exec` a program, `net` the network, `gpu` the
+  GPU. A pathname socket needs a stated fs write, e.g.
   `` fs: [write: [`absolute /path/to/socket]] ``; an fs deny still wins.
   Linux Landlock ABI < 9 does not enforce this pathname-socket limit.
   A service withheld by the base profile cannot be opened by a grant.

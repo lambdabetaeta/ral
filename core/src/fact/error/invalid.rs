@@ -936,7 +936,7 @@ impl InvalidFailure {
                 },
             ) if index.to_u64() == 1 => Some("0 rounds to a whole number, 2 to hundredths".into()),
             ("int", [], InvalidCause::NonIntegral(_)) => {
-                Some("convert with floor, ceil or trunc, which return an Int".into())
+                Some("convert with floor, which returns an Int".into())
             }
             (
                 "int",

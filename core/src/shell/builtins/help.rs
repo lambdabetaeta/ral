@@ -21,38 +21,24 @@ use std::path::PathBuf;
 static LANGUAGE_DOCS: &[(&str, &str)] = &[
     (
         "audit",
-        "audit { body }  — run a block and return its outcome and a structured trail instead of failing.\n\n\
-         The result is `[outcome: `ok value | `err error, trail: observations]`. The trail records commands, reads, writes, workers, host acts, and denied capability checks performed by the body. Each command observation keeps `argv`, `status`, `stdout`, `stderr`, and total byte counts; each stream retains at most 1 MiB.\n\n\
-         Use `succeeded $report` for a Boolean and `commands $report` for just the command observations. Inspect a failure with `case $report[outcome] [...]`. Output still flows to the surrounding pipe or redirect while it is recorded.\n\n\
-         An uncaught failure stops the body; wrap individual calls in `attempt` when later calls should still run.\n\n\
-         Example:\n  let report = audit { grep -c ERROR app.log }\n  case $report[outcome] [\n    `ok: { |_| bytes-to-string !{commands $report}[0][stdout] },\n    `err: { |e|\n      if $[$e[status] == 1] { 'no matches' } else { raise $e }\n    }\n  ]",
+        "audit { body }  — run a block and return its outcome and a structured trail instead of failing.",
     ),
     (
         "case",
-        "case <variant> [`tag: { |payload| body }, ...]  — run the arm matching a variant's tag.\n\n\
-         Write every arm at the `case`; the checker uses that fixed set to prove the match exhaustive. Each arm is a one-argument block, or a name holding one. A tag without a payload passes `()`. A last arm, `_: { |variant| body }`, takes every tag the others do not name, and receives the variant itself. All arms must return compatible results.\n\n\
-         Example:\n  case $result [\n    `ok:  { |value| return $value },\n    `err: { |error| raise $error },\n  ]",
+        "case <variant> [`tag: { |payload| body }, ...]  — run the arm matching a variant's tag.",
     ),
     (
         "else",
-        "else { body }  — supply the fallback branch of an `if`.\n\n\
-         It follows the final `if` or `elsif` branch. The body is a block, or a name holding one, and runs only when every preceding condition is false. With `else`, every branch must return a compatible result. See `explain if` for the complete form.",
+        "else { body }  — supply the fallback branch of an `if`.",
     ),
     (
         "elsif",
-        "elsif <condition> { body }  — add another condition and branch to an `if`.\n\n\
-         Conditions are tested in order and must be `Bool`; only the first true branch runs. The body is a block, or a name holding one. See `explain if` for the complete form.",
+        "elsif <condition> { body }  — add another condition and branch to an `if`.",
     ),
-    (
-        "false",
-        "false  — the Boolean false value.\n\n\
-         It is a successful value, not a failure: `?` does not react to it and `try` does not catch it. It selects another `if` branch, and a top-level result of `false` gives the process status 1.",
-    ),
+    ("false", "false  — the Boolean false value."),
     (
         "gather",
-        "gather { body }  — run a block that owns the workers spawned inside it: nothing it started outlives it.\n\n\
-         A `spawn` inside `gather` is the gather's: its node hangs under this expression, so an interrupt or a timeout on the run reaches it. When the block returns, every such worker whose result no one has claimed is awaited in birth order, as `await` would: its output joins the block's, and the first failure, in birth order, is the block's, the rest cancelled and drained. A raise, an exit or a stop cancels and drains them. A worker's body is a gather of its own. So a gather leaves nothing running.\n\n\
-         Example:\n  gather {\n    let b = spawn \"build\" { cargo build }\n    let l = spawn \"lint\"  { cargo clippy }\n    return [build: !{await $b}, lint: !{await $l}]\n  }",
+        "gather { body }  — run a block that owns the workers spawned inside it: nothing it started outlives it.",
     ),
     (
         "grant",
@@ -67,55 +53,32 @@ static LANGUAGE_DOCS: &[(&str, &str)] = &[
     ),
     (
         "guard",
-        "guard { acquire } { |resource| body } { |resource end| release }  — acquire a resource, run body, then release it however body ends.\n\n\
-         Acquisition is shielded from ral's stops within the cleanup grace, and release is installed before cancellation can reach the body. If acquisition fails, exits or stops, no release runs. Acquisition and release share one grace budget from the stop; if it expires, the resource may leak. External children still receive terminal signals. To shield a delegated worker, open its `gather` inside acquisition or release: workers of an already enclosing gather, worker body, or session do not gain the shield merely by being spawned there.\n\n\
-         Release receives the resource and one of `ok, `err error, `exited status, or `stopped cause. The `ok arm receives `()`; `err carries the same error record as `try`. Release's value is discarded: the body's value, failure, exit or stop continues unchanged. A release that itself fails, exits or stops takes precedence. Use `attempt { ... }` inside release when its failure should be ignored.\n\n\
-         Prefer `with-temp-dir { |t| ... }` or `with-temp-file { |f| ... }` for temporary paths. Keep workers using the path inside a `gather` in the body, so they finish before release.\n\n\
-         Rollback: remove a staging file unless the body succeeded, including on a stop:\n  guard { temp-file } { |stage|\n    cat source >~ $stage\n    mv $stage artifact\n  } { |stage end|\n    case $end [\n      `ok: { |_| () },\n      `err: { |_| rm -f $stage },\n      `exited: { |_| rm -f $stage },\n      `stopped: { |_| rm -f $stage }\n    ]\n  }",
+        "guard { acquire } { |resource| body } { |resource end| release }  — acquire a resource, run body, then release it however body ends.",
     ),
     (
         "if",
-        "if <Bool> { body } [elsif <Bool> { body } ...] [else { body }]  — choose the first true branch.\n\n\
-         Conditions are evaluated in order. Branch bodies are blocks, or names holding blocks, and unchosen bodies do not run. With `else`, all branches must return compatible results. Without `else`, the form is for effects and returns `()`. Bind a computed block first, then name it as the body.\n\n\
-         Example:\n  if $[$n == 0] { 'zero' }\n  elsif $[$n > 0] { 'positive' }\n  else { 'negative' }",
+        "if <Bool> { body } [elsif <Bool> { body } ...] [else { body }]  — choose the first true branch.",
     ),
     (
         "let",
-        "let <pattern> = <command>  — evaluate a command and bind its result for the rest of the surrounding scope.\n\n\
-         Use the binding as `$name`; a bare name in command position applies it. External-command output is captured as a `String` unless a final decoder such as `from-lines` or `from-json` returns another value. Patterns may destructure lists and records: `let [head, ...tail] = $items`. Bindings are immutable, but a later binding may shadow an earlier one.\n\n\
-         Example:\n  let files = glob #'**/*.rs'#\n  let counts = map { |file| line-count $file } $files",
+        "let <pattern> = <command>  — evaluate a command and bind its result for the rest of the surrounding scope.",
     ),
     (
         "return",
-        "return [value]  — finish successfully with a value; without one, return `()`.\n\n\
-         `return` constructs a successful computation; it does not exit the process and does not escape an enclosing function early. A block's result is the final computation it runs, so `return` is most useful when lifting data explicitly or returning unit from an otherwise empty path.\n\n\
-         In an rc file, a plugins file, or a capability profile whose terminal result a host checks against a fixed keyset, return a record: `return [edit-mode: 'vi']`. A misspelled key is a type error before the file runs. `return [:, edit-mode: 'vi']` is a map, and `[]` is a list; neither is a configuration record. A file with nothing to set returns `()`.\n\n\
-         Example:\n  let twice = { |n| return $[$n * 2] }",
+        "return [value]  — finish successfully with a value; without one, return `()`.",
     ),
     (
         "spawn",
-        "spawn \"title\" { body }  — run a block on a worker thread and return its handle at once.\n\n\
-         The title names the work to people: it appears in `workers`, in the birth and completion notices, and may be required by an embedding host (the interactive shell accepts `spawn { body }`, naming the worker by its line). The worker is owned by the `gather` or the worker it was started inside, else by the session: it lives until it finishes, is cancelled, or the session ends, and a worker finishes only after every worker it started has. `await $h` behaves as if the block had run there; `is-done $h` checks whether its execution has ended; `poll $h` samples it; `cancel $h` stops it and everything it started.\n\n\
-         Example:\n  let h = spawn \"sort the log\" { sort huge.log > sorted.log }\n  …\n  await $h",
+        "spawn \"title\" { body }  — run a block on a worker thread and return its handle at once.",
     ),
-    (
-        "true",
-        "true  — the Boolean true value.\n\n\
-         It is a successful value and selects an `if` branch. A top-level result of `true` gives the process status 0.",
-    ),
+    ("true", "true  — the Boolean true value."),
     (
         "try",
-        "try { body } { |error| handler }  — recover from a failure raised while running body.\n\n\
-         On success, return the body's value without running the handler. On failure, call the handler with a record with fields `frame`, `message`, `status`, and `site`; `message` is the failure's text and `status` its failure code, 1 to 255; use `raise $e` to re-raise it unchanged. `site` is a record with fields `script`, `line`, and `col`. Body and handler must return compatible results. Output is not captured: use `audit` when stdout, stderr, or the full trail is needed. Exits and internal control escapes bypass the handler.\n\n\
-         Example:\n  try { from-string < config.txt } { |error|\n    warn \"config: $error[message]\"\n    return #'{}'#\n  }",
+        "try { body } { |error| handler }  — recover from a failure raised while running body.",
     ),
     (
         "use",
-        "use <written-path>  — link a module and return a record of its public definitions.\n\n\
-         Write one literal path, bare or quoted; variables, interpolation, expressions, and spreads are refused. Relative paths start at the containing file's directory, or the session cwd for source without a file. `~` and `xdg:` heads expand; there is no module search path or extension fallback.\n\n\
-         The module is read and checked when its importer is checked, before any code in the importer runs. Missing, denied, ill-typed, or cyclic modules are static errors, not failures that `try` can catch. Each check reads the file again; each evaluation runs the linked body again.\n\n\
-         Modules see only natives, the prelude, and their own definitions, never session or importer bindings. Public definitions must have fully decided types; names starting with `_` stay private. Runtime effects obey the active grant, but a surrounding `within` or `grant` cannot change the earlier check-time read.\n\n\
-         Example:\n  let math = use './math.ral'\n  $math[twice] 21",
+        "use <written-path>  — link a module and return a record of its public definitions.",
     ),
     (
         "within",
@@ -129,12 +92,7 @@ static LANGUAGE_DOCS: &[(&str, &str)] = &[
 
 static LANGUAGE_GUIDES: &[(&str, &str)] = &[(
     "redirects",
-    "Redirects bind a computation's byte streams.\n\n\
-         `< file` reads stdin from a file; `<< text` feeds a string, dropping one newline at its very start. `> file` writes stdout atomically, `>> file` appends, and `>~ file` truncates and streams output directly. `2> file` and `2>~ file` truncate and stream stderr, while `2>> file` appends it. `2>&1` sends stderr wherever stdout goes, whichever side of `> file` it is written.\n\n\
-         Each stream takes at most one redirect: `cmd > a > b` and `cmd 2> e 2>&1` are parse errors. There is no general fd plumbing: `1<`, `1>`, `0<`, `0>`, `1>&2`, and descriptors past 2 are refused. `echo 1>file` is refused rather than writing an empty file. Use `warn \"message\"` to write one line to stderr and return unit.\n\n\
-         A redirected stage must be ready to run, not a partial application waiting for arguments; this holds for every redirect, `2>&1` included. `to-json > f` is refused because `to-json` still awaits its argument, while `to-json $value > f` is ready. To redirect a function's eventual result, put the redirect inside a block: `{ |x| f $x > out }`. A redirect on a value is refused, since a value reads and writes nothing: `!$block > f` runs a held block, and `echo $x > f` or `to-json $x > f` writes data.\n\n\
-         Example:\n  sort in.txt > sorted.txt 2> errors.txt\n\n\
-         See `explain from-string` and `explain to-string` for reading and writing text values.",
+    "< file, << text, > file (atomic), >> file, >~ file (streamed), 2> file, 2>> file, 2>~ file, 2>&1  — bind a computation's standard streams.",
 )];
 
 /// A checked `let` installs its generalised scheme beside the value, so a
@@ -332,7 +290,7 @@ pub(super) fn builtin_help(_args: &[Value], shell: &mut Shell) -> Settled<Value>
         });
     let out = format!(
         "{index}{dim}──{reset}\n\
-         {dim}Use `explain <name>` for the full guide, type when applicable, source, and shadowing details.{reset}\n"
+         {dim}Use `explain <name>` for a name's whole doc, type when applicable, source, and shadowing details.{reset}\n"
     );
 
     shell.write_stdout(out.as_bytes())?;

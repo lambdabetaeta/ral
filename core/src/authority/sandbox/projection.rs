@@ -651,7 +651,7 @@ mod tests {
             })]);
             let baseline = Baseline::of_host().expect("the host baseline resolves");
             let program =
-                crate::authority::policy::Program::file(script.as_path().into()).expect("a script");
+                crate::authority::policy::Program::file(script.as_path()).expect("a script");
             let admitted = stack.admit(&baseline, program).expect("admitted");
             let rendered = super::SandboxProjection::of(&stack, &baseline, Some(&admitted))
                 .expect("fs restricted")
@@ -674,7 +674,7 @@ mod tests {
             eprintln!("skipping: this host has no system script");
             return;
         };
-        let program = crate::authority::policy::Program::file(script.as_path().into());
+        let program = crate::authority::policy::Program::file(script.as_path());
         let admitted = super::super::launch::admitted(program.unwrap());
         let carried = |exec: &[_], fs: &[_]| {
             let deny = |paths: &[&crate::path::RealPath]| {

@@ -193,7 +193,7 @@ impl Command<Request> {
                     },
                 )
             }
-            Request::Path(file) => lookup_path(file, &shown, grants, baseline),
+            Request::Path(file) => lookup_path(&file, &shown, grants, baseline),
             Request::NoHome => Err(Missing::NoHome.into()),
             Request::Search { path, cwd } => {
                 path::search(&shown, path.as_deref(), Some(&cwd), |file| {
@@ -252,15 +252,13 @@ impl Origin {
 
 /// Look up a path the user typed. On Windows, if it is missing, suggest an
 /// extension that would find it.
-fn lookup_path(file: PathBuf, shown: &str, grants: &GrantStack, baseline: &Baseline) -> Lookup {
-    #[cfg(windows)]
-    let stem = file.clone();
+fn lookup_path(file: &Path, shown: &str, grants: &GrantStack, baseline: &Baseline) -> Lookup {
     let lookup = Candidate::walk(file).map_or(Err(LookupFailure::ABSENT), |file| {
         try_file(file, Origin::Path, shown, grants, baseline)
     });
     #[cfg(windows)]
     if lookup.as_ref().is_err_and(LookupFailure::is_absent) {
-        let suggested_extension = path::with_exec_extensions(&stem).find_map(|(ext, file)| {
+        let suggested_extension = path::with_exec_extensions(file).find_map(|(ext, file)| {
             try_file(file, Origin::Path, shown, grants, baseline)
                 .is_ok()
                 .then_some(ext)
@@ -282,12 +280,8 @@ fn try_file(
     grants: &GrantStack,
     baseline: &Baseline,
 ) -> Lookup {
-    let Candidate {
-        arg0,
-        spelled,
-        walked,
-    } = file;
-    let at = path::shown(&arg0);
+    let Candidate { spelled, walked } = file;
+    let at = path::shown(spelled.as_path());
     let located = match walked {
         Ok(located) => located,
         Err(error) => {
@@ -303,7 +297,7 @@ fn try_file(
             return Err(match error.kind() {
                 ErrorKind::NotFound | ErrorKind::NotADirectory => LookupFailure::ABSENT,
                 _ => origin
-                    .not_runnable(shown, &arg0, Unrunnable::from_io(&error))
+                    .not_runnable(shown, spelled.as_path(), Unrunnable::from_io(&error))
                     .into(),
             });
         }
@@ -313,7 +307,7 @@ fn try_file(
         baseline,
         shown,
         policy::Program::File {
-            arg0,
+            arg0: spelled.as_path().to_path_buf(),
             located: Box::new(located),
         },
     )

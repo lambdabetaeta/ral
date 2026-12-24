@@ -22,8 +22,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 pub(super) use super::unix::{
-    DirInfo, Lister, copy_mode, create, create_sibling, discard, list, may_read, may_write, mkdir,
-    names, open_discard, remove, remove_empty_dir, rename, rename_staged, sync_dir,
+    DirInfo, Lister, copy_mode, create, create_sibling, discard, list, may_write, mkdir, names,
+    open_discard, remove, remove_empty_dir, rename, rename_staged, sync_dir,
     validate_scoped_directory, validate_scoped_parent,
 };
 
@@ -70,8 +70,8 @@ impl From<&rustix::fs::Stat> for ObjectId {
     fn from(stat: &rustix::fs::Stat) -> Self {
         use rustix::fs::{major, makedev, minor};
         Self {
-            dev: makedev(major(stat.st_dev), minor(stat.st_dev)),
-            ino: stat.st_ino,
+            volume: makedev(major(stat.st_dev), minor(stat.st_dev)),
+            id: stat.st_ino.into(),
         }
     }
 }
@@ -164,8 +164,8 @@ fn from_statx(sx: &Statx) -> ObjectStat {
     let btime = (sx.stx_mask & StatxFlags::BTIME.bits() != 0).then_some(&sx.stx_btime);
     ObjectStat {
         id: ObjectId {
-            dev: rustix::fs::makedev(sx.stx_dev_major, sx.stx_dev_minor),
-            ino: sx.stx_ino,
+            volume: rustix::fs::makedev(sx.stx_dev_major, sx.stx_dev_minor),
+            id: sx.stx_ino.into(),
         },
         stat: Stat {
             kind,

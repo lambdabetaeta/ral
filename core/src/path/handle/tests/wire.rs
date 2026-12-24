@@ -12,16 +12,9 @@ use crate::fact::{
 use std::ffi::{OsStr, OsString};
 
 fn id() -> ObjectId {
-    #[cfg(unix)]
-    {
-        ObjectId { dev: 1, ino: 2 }
-    }
-    #[cfg(windows)]
-    {
-        ObjectId {
-            volume: 1,
-            id: u128::MAX,
-        }
+    ObjectId {
+        volume: 1,
+        id: u128::MAX,
     }
 }
 

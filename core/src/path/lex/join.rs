@@ -111,15 +111,3 @@ pub fn with_appended_suffix(base: &Path, ext: &str) -> PathBuf {
     name.push(ext);
     PathBuf::from(name)
 }
-
-/// The counterpart of [`with_appended_suffix`]: `path` less a trailing
-/// `.ext`, `ledger.json.tmp` less `tmp` being `ledger.json`; `None` when the
-/// name does not end in `.ext` after a non-empty stem.
-///
-/// One extension of `ext` at a time, by `Path::extension`, so the stem is cut
-/// on the `OsStr` and a name that is not UTF-8 strips like any other.
-pub fn strip_appended_suffix(path: &Path, ext: &str) -> Option<PathBuf> {
-    ext.rsplit('.').try_fold(path.to_path_buf(), |stem, piece| {
-        (stem.extension()? == piece).then(|| stem.with_extension(""))
-    })
-}

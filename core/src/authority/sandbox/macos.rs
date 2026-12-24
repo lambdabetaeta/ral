@@ -68,25 +68,21 @@ const BASE_PROFILE: &str = include_str!("macos-base.sbpl");
 /// resolver and trust-evaluation Mach services that ride the same veto.
 const NET_PROFILE: &str = include_str!("macos-net.sbpl");
 
-/// A denial naming this resolver socket is attributed to the network veto.
-pub(super) const RESOLVER_SOCKET: &str = "/private/var/run/mDNSResponder";
+/// The one Unix socket that [`NET_PROFILE`] opens.
+#[cfg(test)]
+const RESOLVER_SOCKET: &str = "/private/var/run/mDNSResponder";
 
 /// The rules a frame that leaves the GPU appends: Metal's device, its
 /// `IOSurface`s and its compiler.
 const GPU_PROFILE: &str = include_str!("macos-gpu.sbpl");
 
 /// What [`GPU_PROFILE`] opens, as Seatbelt logs a denial of it.
+#[cfg(test)]
 const GPU_NAMES: [&str; 3] = [
     "AGXDeviceUserClient",
     "IOSurfaceRootUserClient",
     "com.apple.MTLCompilerService",
 ];
-
-/// Whether a denied `IOKit` class or Mach name is one only [`GPU_PROFILE`]
-/// admits, for [`crate::authority::sandbox::diag`]'s hint.
-pub(super) fn gpu_name(name: &str) -> bool {
-    GPU_NAMES.iter().any(|gpu| name.starts_with(gpu))
-}
 
 /// The profile as sections, in the order Seatbelt reads them.  Last match
 /// wins, so a section overrides only those above it: a deny reaches the allows

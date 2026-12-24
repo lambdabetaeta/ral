@@ -154,16 +154,7 @@ pub(super) fn create(
     access: Access,
     visibility: Visibility,
 ) -> io::Result<File> {
-    let flags = oflags(access) | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    opened(site!(
-        Surface::Create,
-        rustix::fs::openat(
-            dir,
-            name.as_os_str(),
-            flags,
-            Mode::from_bits_truncate(file_mode(visibility))
-        )
-    ))
+    make(Surface::Create, dir, name, oflags(access), visibility)
 }
 
 /// A fresh sibling, read and write, that no one else has.
@@ -172,15 +163,21 @@ pub(super) fn create_sibling(
     name: &EntryName,
     visibility: Visibility,
 ) -> io::Result<File> {
-    let flags = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    make(Surface::Stage, dir, name, OFlags::RDWR, visibility)
+}
+
+fn make(
+    site: Surface,
+    dir: &File,
+    name: &EntryName,
+    access: OFlags,
+    visibility: Visibility,
+) -> io::Result<File> {
+    let flags = access | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mode = Mode::from_bits_truncate(file_mode(visibility));
     opened(site!(
-        Surface::Stage,
-        rustix::fs::openat(
-            dir,
-            name.as_os_str(),
-            flags,
-            Mode::from_bits_truncate(file_mode(visibility))
-        )
+        site,
+        rustix::fs::openat(dir, name.as_os_str(), flags, mode)
     ))
 }
 
@@ -311,22 +308,12 @@ pub(super) fn reopen(dir: &File) -> io::Result<File> {
     ))
 }
 
-/// `access(2)` for reading against the real uid and gid, as `test -r` asks;
-/// follows.
-pub(super) fn may_read(dir: &File, name: &OsStr) -> io::Result<()> {
-    access(dir, name, Amode::READ_OK)
-}
-
 /// `access(2)` for writing against the real uid and gid, as `test -w` asks;
 /// follows.
 pub(super) fn may_write(dir: &File, name: &OsStr) -> io::Result<()> {
-    access(dir, name, Amode::WRITE_OK)
-}
-
-fn access(dir: &File, name: &OsStr, mode: Amode) -> io::Result<()> {
     Ok(site!(
         Silent::WalkAccess,
-        rustix::fs::accessat(dir, name, mode, AtFlags::empty())
+        rustix::fs::accessat(dir, name, Amode::WRITE_OK, AtFlags::empty())
     )?)
 }
 

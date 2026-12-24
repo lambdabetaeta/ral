@@ -2,11 +2,11 @@
 //! extension, its names beneath a root, and its text.
 
 use std::ffi::{OsStr, OsString};
-use std::path::{Component, MAIN_SEPARATOR_STR, Path, PathBuf};
+use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 
 use super::head::is_sep_byte;
 use crate::path::site::Silent;
-use crate::path::{EntryName, LexicalPath, NotAnEntryName, PathRules};
+use crate::path::{EntryName, NotAnEntryName, PathRules};
 use crate::site::site;
 
 /// `spelled`, less a leading `.` name, then each of `names` after a
@@ -72,23 +72,7 @@ pub fn file_name(path: &Path) -> Option<&OsStr> {
     site!(Silent::SpelledName, path => file_name())
 }
 
-/// The names of the spelling `shown` beneath the spelling `root`, slash-joined.
-///
-/// Lexical history that needs no live root to be compared; `None` where
-/// `shown` is not beneath `root` or a name is not UTF-8.  A walked entry has
-/// its own ([`WalkEntry::key`](crate::path::tree::WalkEntry::key)).
-pub fn relative_key(shown: &LexicalPath, root: &LexicalPath) -> Option<String> {
-    let rest = site!(Silent::RelativeKey, shown.as_path() => strip_prefix(root.as_path())).ok()?;
-    let names: Option<Vec<&str>> = site!(Silent::RelativeKey, rest => components())
-        .map(|c| match c {
-            Component::Normal(name) => utf8(name.as_ref()).ok(),
-            _ => None,
-        })
-        .collect();
-    Some(names?.join("/"))
-}
-
-/// Whether the key `key` ([`relative_key`], [`WalkEntry::key`]) is `root` or
+/// Whether the key `key` ([`WalkEntry::key`]) is `root` or
 /// lies beneath it, name by name: `a/b` is within `a`, and `ab` is not.
 ///
 /// [`WalkEntry::key`]: crate::path::tree::WalkEntry::key

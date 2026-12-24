@@ -8,8 +8,8 @@ let refusal = { |body| try $body { |e| echo $e[message]; return () } }
 echo !{round 3.7 0} !{round 3.4 0} !{round 3.14159 2} !{round 2.71828 3}
 echo !{round 2.5 0} !{round -2.5 0} !{round 0.125 2}
 
-# floor, ceil and trunc return the Int in their direction
-echo !{floor 3.9} !{floor -2.5} !{ceil 3.1} !{ceil -3.9} !{trunc 3.9} !{trunc -3.9}
+# floor returns the Int below
+echo !{floor 3.9} !{floor -2.5}
 
 # Floats are finite by construction
 refusal { float 'NaN'; return () }
@@ -19,7 +19,6 @@ try { let big = $[1.0e308 * 10.0]; return () } { |_| echo "float overflow refuse
 
 # Results outside the integer range, and places outside 0..
 refusal { floor !{float "1e300"}; return () }
-refusal { trunc !{float "-1e300"}; return () }
 refusal { round 3.14 -1; return () }
 refusal { round 3.14 400; return () }
 refusal { int 1.0e300; return () }

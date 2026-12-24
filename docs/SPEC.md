@@ -1968,7 +1968,7 @@ For a regular file, `>` writes a temporary file beside the destination, flushes 
 
 This operation is failure-atomic, not a locking scheme: concurrent writers may still race. For non-regular destinations, `>` uses streaming behavior.
 
-A file's own write permission guards it from `>` as from `>~` and `>>`: an existing destination that `is-writable` reports unwritable, a read-only file among them, is refused before the command runs, although its directory would let the rename replace it. `>` also needs the directory, to make the temporary file and to rename it over the destination, which a sticky directory refuses over another user's file; a writable file whose directory refuses either takes `>~`.
+A file's own write permission guards it from `>` as from `>~` and `>>`: an existing destination that the user may not write, a read-only file among them, is refused before the command runs, although its directory would let the rename replace it. `>` also needs the directory, to make the temporary file and to rename it over the destination, which a sticky directory refuses over another user's file; a writable file whose directory refuses either takes `>~`.
 
 Use `>~` when readers should observe output as it is produced, or when writing a device, named pipe, or similar destination. `2>` is also streaming so diagnostics are not delayed until a command finishes. A streaming write is `committed` byte by byte as it lands, so it is observed `committed` even if the body later fails; only an atomic `>` can be `aborted`.
 
@@ -4075,7 +4075,7 @@ Dynamic loader injection variables such as `LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY
 
 ### 12.11. Host differences and limits
 
-**macOS.** ral launches confined children under Seatbelt. Filesystem, offline-network, withheld-GPU, and executable-path restrictions are kernel-enforced. Network access means IP sockets, loopback included, and the system resolver's Unix socket. Other pathname Unix sockets bound outside the sandbox require a stated `fs.write` prefix covering their path; an fs exclusion wins. An unrestricted filesystem projection admits no outside socket through fs. Binding and accepting connections at a pathname socket likewise require a stated write. Admitting a socket (ssh-agent's, say) admits a daemon acting with the user's authority outside the sandbox. The executable allow-list also constrains programs launched internally by an admitted child. Since Seatbelt logs filesystem, executable, network, and Mach/IPC denials through one stream, a denial's diagnostic hint (§13.2) is classed by what was actually refused, never assumed to be a filesystem read merely because a hint has to say something. The read floor is `/bin`, `/usr`, `/lib`, `/System`, `/dev`, the Command Line Tools and Xcode developer directories, the system-wide package prefixes of §12.3 (`` `homebrew ``, `` `macports ``, `` `nix ``, `` `pkgsrc ``) that exist, the dyld cache directory, `/etc` wholesale, and the `xcode-select` and runtime-socket directories under `/var`; Rosetta's runtime is likewise runnable by every confined child.
+**macOS.** ral launches confined children under Seatbelt. Filesystem, offline-network, withheld-GPU, and executable-path restrictions are kernel-enforced. Network access means IP sockets, loopback included, and the system resolver's Unix socket. Other pathname Unix sockets bound outside the sandbox require a stated `fs.write` prefix covering their path; an fs exclusion wins. An unrestricted filesystem projection admits no outside socket through fs. Binding and accepting connections at a pathname socket likewise require a stated write. Admitting a socket (ssh-agent's, say) admits a daemon acting with the user's authority outside the sandbox. The executable allow-list also constrains programs launched internally by an admitted child. Since Seatbelt logs filesystem, executable, network, and Mach/IPC denials through one stream, a denial's diagnostic hint (§13.2) lists what was actually refused. The read floor is `/bin`, `/usr`, `/lib`, `/System`, `/dev`, the Command Line Tools and Xcode developer directories, the system-wide package prefixes of §12.3 (`` `homebrew ``, `` `macports ``, `` `nix ``, `` `pkgsrc ``) that exist, the dyld cache directory, `/etc` wholesale, and the `xcode-select` and runtime-socket directories under `/var`; Rosetta's runtime is likewise runnable by every confined child.
 
 **Linux hosts.** ral uses bubblewrap for filesystem restrictions, ``net: `offline`` and ``gpu: `withheld``; on x86-64 and aarch64 every confined child also runs under a seccomp deny-set: kernel attack surface (ptrace, bpf, module loading, kexec/reboot/swap, keyrings, `userfaultfd`, `open_by_handle_at`, the mount family) is killed with SIGSYS, and user-namespace creation, `setns`, `clone3`, `ioctl(TIOCSTI)` and `ioctl(TIOCLINUX)` are refused with an errno: no mounting and no containers inside a grant. The deny-set also refuses `socket` outside Unix, IPv4, IPv6 and `AF_NETLINK`/`NETLINK_ROUTE`, `socketpair` outside Unix, and all three io_uring syscalls with `EPERM`, independently of `net`; io_uring can create and connect sockets without a syscall this filter sees. Routing netlink remains available for interface discovery; Unix sockets remain admitted by this deny-set. ral opens each path the envelope shows itself, never through a symbolic link, and has bubblewrap mount that open file rather than a name, so a path replaced by a link after the grant was read shows nothing the grant did not name, and one whose components became a link refuses the launch, as does a mount destination turned into a link after the open, rather than moving the mount; this needs bubblewrap 0.10.0 or later, and under an older one no confined command runs. A grant that limits which programs may run is refused on a kernel without Landlock, and every confined command is refused on a kernel older than 5.9, which cannot close every descriptor above stderr before its program starts. A confined command that ral keeps (everything but `detach`) is refused on a kernel older than 6.9: ral signals that command's process group only through a pidfd on it, never by number, and only from 6.9 can a pidfd signal a process group. A directory the `exec` grant admits is readable inside, as on macOS. The read floor is `/bin`, `/usr`, `/lib`, `/lib64`, the files under `/etc` that dynamic linking, name resolution, user lookup and toolchain resolution need, the system-wide package prefixes of §12.3 (`` `homebrew ``, `` `macports ``, `` `nix ``, `` `pkgsrc ``) that exist, and of `/sys` only what sizes a program (`/sys/devices/system/cpu`, `/sys/kernel/mm/transparent_hugepage`); the envelope binds it read-only. The rest of `/sys` describes the host — its `class/net` lists the host's interfaces whatever `net` says — and a grant that wants it lists `/sys` under `read`. Every confined child runs in its own ipc and uts namespaces and, wherever the host can mount a fresh procfs, its own pid namespace with its own `/proc`: on every projection it sees and can signal no host process. Wherever the kernel builds a cgroup namespace the child has one, and on every projection `/sys/fs/cgroup` is the tree its own `/proc/self/cgroup` names — ral's cgroup, so a runtime reads its real limits; where the kernel cannot, the child sees the host's tree. A container runtime that masks `/proc` prevents the pid namespace; the launch still runs, and the table is the container's own. Each other invariant the host cannot build is likewise absent while the launch still runs. A confined command has no controlling terminal. A confined command whose working directory lies at or beneath a directory the grant denies is refused. Bubblewrap has no path-based executable filter, so the confined child enters a Landlock domain of its own inside the envelope: executable-path restrictions are kernel-enforced on kernels with Landlock (Linux 5.13 and later), constraining programs launched internally by an admitted child as on macOS, and on Landlock 6 kernels (Linux 6.12 and later) the child can signal no process outside the envelope even where no pid namespace could be built, nor connect to an abstract Unix socket bound outside it. On Landlock ABI >= 9 (Linux 7.1), connecting to a pathname Unix socket bound outside the envelope requires a stated `fs.write` prefix covering its path; an fs exclusion hides it. An unrestricted filesystem projection admits no outside pathname socket. No Linux resolver socket is admitted: name resolution falls back to DNS over IP. Below ABI 9, every pathname socket the envelope shows remains reachable, even under ``net: `offline``. What the kernel gates is the path passed to `execve`. Landlock is allow-list only: a directory that must be listed admits its other entries as they stand at launch, so a program added there afterwards is refused until the next launch. A bare-name deny is held by ral's own check alone beneath a directory that the child can write, or make writable as its owning uid, and beneath a table that admits every program. Where a name veto is walked, a directory is admitted whole only if a complete read of its relevant subtree found no vetoed file. A vetoed name the host adds after launch to a directory admitted whole runs until the next launch. The writability check does not model filesystem servers that allow writes their modes do not show, or a directory shown read-only at one bind position and writable at another. Landlock lists a directory where an exclusion's recorded position lies inside it or the directory is on that exclusion's recorded spine by identity. It judges enumerated entries and exact-file allowances by identity as well as position. A program denied from running but not reading, moved into an allowed directory on no exclusion's recorded spine and holding no recorded position, runs. Within a listed directory the walk refuses an excluded inode under every name. An excluded path that is a hard link to an admitted file runs only when the admitted name lies beneath a directory admitted whole, since Landlock admits inodes. A symbolic link inside an admitted directory to a file outside it does not run unless the target is independently admitted. Under every program with exclusions, a program created during a launch on the spine of an excluded path waits for the next launch, and the sandbox's private `/tmp` runs nothing. Neither ral's own check nor the kernel reads a command's arguments: an admitted dynamic loader or interpreter runs any file it can read, whether ral starts it or a child does. An attenuated `exec` alone is enough to build the envelope, so a grant that narrows only which programs run is still kernel-enforced.
 
@@ -4271,17 +4271,13 @@ sources use the source-aware form instead.
 
 On macOS a failed confined command can get a hint from its own denial records
 in a bounded log window measured from just before spawn (§12.11); descendants'
-records are not included. The hint answers once for each class the log
-contains. A denied filesystem read or write names the fully-resolved path — so a symlink inside a granted directory does
-not make the link's own directory sufficient — and the grant's matching `read`
-or `write` set; a denied executable names the path and the grant's `exec`
-allow-list, the only layer a re-exec such as `sh -c` or `find -exec` reaches; a
-denied socket names the ``net: `offline`` grant as the whole of the remedy, unless it
-is a Unix socket other than the resolver's, which needs a stated write instead; a denied Metal device, IOSurface or shader compiler names the ``gpu: `withheld`` grant as the whole of the remedy; and a
-denied Mach or IPC lookup names the service itself, quoting the base profile's own
-recorded reason for withholding it where one exists — an unexplained service is
-still named, since it is usually a harmless probe rather than the failure's
-real cause. On Linux x86-64 and aarch64, a confined command killed by `SIGSYS`
+records are not included. The hint lists at most
+three distinct records, each the operation and what it names: a path, fully
+resolved, so a symlink inside a granted directory does not make the link's own
+directory sufficient; a program; or a service, with the base profile's own
+reason for withholding it where one is recorded. One sentence then says which
+part of a grant withholds a path, a program, the network, the GPU or a service.
+On Linux x86-64 and aarch64, a confined command killed by `SIGSYS`
 or exiting 159 gets a hint listing the calls the seccomp deny-set kills and
 why, including its rejection of foreign syscall ABIs. The hint uses only the
 ending: it identifies no particular call, and exit 159 can be an ordinary exit.
@@ -4759,7 +4755,7 @@ for a sourced library, help also prints a `Library:` section.
 signature where one exists, and where the name comes from. It understands
 language forms and literals, core and host builtins, prelude entries,
 documented host libraries, session bindings, handlers, and external
-commands. Language entries are short standalone usage guides. The renderer
+commands. A language entry is one line, but for `grant` and `within`, which have a page. The renderer
 heads the entry with the name and its source, prints the prose, then labels the
 facts it has as `usage`, `type`, `path`, and `shadows`; a missing fact is omitted.
 The source is `language syntax`, `session`, `prelude`, `handler`,
@@ -4877,8 +4873,8 @@ re-lexed automatically.
 whitespace around a string's number. `round x places` returns a
 `Float`, rounds halves away from zero, and accepts 0 through 308 decimal places.
 It has an answer for every `Float`.
-`floor`, `ceil`, and `trunc` accept a finite, in-range `Float` and return an
-`Int`; an `Int` is already integral and is rejected at the type level.
+`floor` accepts a finite, in-range `Float` and returns an `Int`; an `Int` is
+already integral and is rejected at the type level.
 
 `lines` splits a string by the line rule of §7.3, and `chars` into its Unicode
 scalar values. The prelude adds `words`,
@@ -4905,7 +4901,7 @@ text output of `ls` or `stat`:
 
 - `cwd`, `absolute-path`, `resolve-path`, and `abbreviate-home`;
 - `list-dir`, `file-info`, and `glob`;
-- `exists`, `is-file`, `is-dir`, `is-link`, `is-readable`, and `is-writable`;
+- `exists`, `is-file`, `is-dir` and `is-link`;
 - `temp-dir` and `temp-file`.
 
 `absolute-path` is lexical: it resolves `.` and `..` against the logical
@@ -5001,9 +4997,8 @@ is returned as `./-…`, so that a program does not read it as an option.
 never at the name it points to: a dangling link is judged and reported there,
 not as absent. `exists` and `is-link` both answer `true` for a dangling link,
 and `file-info` reports its own `symlink` type and target rather than failing
-as though nothing were there. `is-file`, `is-dir`, `is-readable`, and
-`is-writable` instead resolve through the link, so a dangling link answers
-`false` to each of them.
+as though nothing were there. `is-file` and `is-dir`
+instead resolve through the link, so a dangling link answers `false` to both.
 
 A lookup whose symbolic-link budget is exhausted discloses that diagnosis only
 if the grant admits the requested operation at the link where resolution
@@ -5434,8 +5429,8 @@ prelude bindings, and any library documentation supplied by the host. Names
 beginning with `_` are hidden. The lists are sorted.
 
 `explain name` shows the entry's full documentation, inferred or declared type
-where one exists, and where it comes from. For a language entry the full
-documentation is a standalone usage guide. The source heads the entry, as in
+where one exists, and where it comes from. A language entry is one
+line, but for `grant` and `within`. The source heads the entry, as in
 §14.1; the other facts are labelled `usage`, `type`, `path`, and `shadows`. When no exact
 entry resolves, `explain` performs a case-insensitive search and prints matching public
 entries. A query that finds nothing prints a message and leaves status zero.

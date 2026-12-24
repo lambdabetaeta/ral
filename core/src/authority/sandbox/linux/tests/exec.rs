@@ -235,7 +235,7 @@ fn a_confined_script_sees_its_real_path_and_its_siblings() {
         exec: admitting([allow(&at)]),
         ..restricted(&[&dir], &[], &[])
     };
-    let program = admitted(Program::file(at.clone()).unwrap());
+    let program = admitted(Program::file(&at).unwrap());
     let out = run_admitted(&env, &policy, &program, &[]).unwrap();
     assert!(out.status.success(), "{out:?}");
     let told = format!("{}\nSIBLING\n", at.display());
@@ -251,7 +251,7 @@ fn a_masked_script_does_not_run() {
     let (_tmp, dir) = tmp();
     let at = dir.join("script");
     script(&at, Path::new("/bin/sh"), "echo RAN");
-    let program = admitted(Program::file(at.clone()).unwrap());
+    let program = admitted(Program::file(&at).unwrap());
     for denied in [&[][..], &[at.as_path()]] {
         let policy = SandboxProjection {
             exec: admitting([allow(&at)]),
@@ -461,7 +461,7 @@ fn folded(
         ..Grant::default()
     })]);
     let baseline = host_system_reads();
-    let program = Program::file(program.to_path_buf()).expect("the program exists");
+    let program = Program::file(program).expect("the program exists");
     let admitted = stack
         .admit(&baseline, program)
         .unwrap_or_else(|why| panic!("the stack refuses the program: {why:?}"));

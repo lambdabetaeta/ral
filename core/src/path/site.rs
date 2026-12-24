@@ -35,8 +35,6 @@ pub(in crate::path) enum Silent {
     ParentOrCwd,
     /// Detects a doubled Windows separator that `std::path` cannot parse as a prefix.
     UnparsedHead,
-    /// Slash-joined key for a spelling relative to a root.
-    RelativeKey,
     /// The UTF-8 check itself.  The text is the path's native spelling, lifted
     /// back unchanged, so a name no string can hold is refused where it
     /// enters.  A conversion, not an access.
@@ -178,10 +176,9 @@ pub(in crate::path) enum Silent {
     /// and sandbox reopens raise no card of their own.
     #[cfg(windows)]
     WalkReopen,
-    /// Whether a read or write open would be granted, by name under the held
-    /// directory: the `is-readable` and `is-writable` predicates, and a staged
-    /// write's check of the file it would replace.  A permission predicate,
-    /// not turn-time model data I/O.
+    /// Whether a write open would be granted, by name under the held directory:
+    /// a staged write's check of the file it would replace.  A permission
+    /// predicate, not turn-time model data I/O.
     WalkAccess,
     /// The discard device (`/dev/null`, `\\.\NUL`) opened by its fixed name: no
     /// bytes reach or leave the model, and no grant region can contain a

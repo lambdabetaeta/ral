@@ -551,7 +551,7 @@ mod tests {
     use crate::test_helper::{copy_program, plant_program};
 
     fn sh() -> Program {
-        Program::file("/bin/sh".into()).expect("/bin/sh exists")
+        Program::file("/bin/sh").expect("/bin/sh exists")
     }
 
     /// What an unrestricted guard admits of `program`, as a launch runs it.
@@ -711,7 +711,7 @@ mod tests {
         let (a, b) = (plant(&work, "a"), plant(&work, "b"));
         let link = work.join("build");
         std::os::unix::fs::symlink(&a, &link).expect("link to a");
-        let judged = Program::file(link.clone()).expect("the link names a program");
+        let judged = Program::file(&link).expect("the link names a program");
         std::fs::remove_file(&link).expect("unlink");
         std::os::unix::fs::symlink(&b, &link).expect("retarget to b");
 
@@ -741,7 +741,7 @@ mod tests {
         let mark = work.join("argv0");
         let cmd = macos_sandboxed_command(
             &write_confined_to(&work.to_string_lossy()),
-            &image(Program::file(link.clone()).expect("the link names a program")),
+            &image(Program::file(&link).expect("the link names a program")),
             &[
                 "-c".into(),
                 format!("printf %s \"$0\" > {}", mark.display()).into(),
@@ -986,7 +986,7 @@ mod tests {
         })]);
         let baseline = host_system_reads();
         let admitted = grants
-            .admit(&baseline, Program::file(script.clone()).unwrap())
+            .admit(&baseline, Program::file(&script).unwrap())
             .unwrap();
         let projection = SandboxProjection::of(&grants, &baseline, Some(&admitted)).unwrap();
         let interpreter = interpreter_of(&admitted).expect("a script names its interpreter");
@@ -1006,7 +1006,7 @@ mod tests {
 
         let scripts = std::fs::read_dir("/usr/bin").ok()?;
         scripts.flatten().map(|e| e.path()).find(|script| {
-            let Some(program) = Program::file(script.clone()) else {
+            let Some(program) = Program::file(&script) else {
                 return false;
             };
             let admitted = admitted(program);
@@ -1039,7 +1039,7 @@ mod tests {
         };
         let stack = stack([layer(caps)]);
         let baseline = host_system_reads();
-        let program = Program::file(script.to_path_buf()).expect("a program");
+        let program = Program::file(script).expect("a program");
         let admitted = stack
             .admit(&baseline, program)
             .expect("the grant admits the script");
@@ -1108,7 +1108,7 @@ mod tests {
         let stack = stack([layer(caps)]);
         let baseline = host_system_reads();
         let admitted = stack
-            .admit(&baseline, Program::file(stub.into()).expect("git stub"))
+            .admit(&baseline, Program::file(stub).expect("git stub"))
             .expect("the grant admits the stub");
         let projection =
             SandboxProjection::of(&stack, &baseline, Some(&admitted)).expect("exec is restricted");
@@ -1135,7 +1135,7 @@ mod tests {
             }),
             ..SandboxProjection::default()
         };
-        let cat = Program::file("/bin/cat".into()).expect("/bin/cat exists");
+        let cat = Program::file("/bin/cat").expect("/bin/cat exists");
         let args = [file.to_string_lossy()];
         run_confined(
             macos_sandboxed_command(&projection, &image(cat), &args).expect("build command"),

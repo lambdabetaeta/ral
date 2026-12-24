@@ -64,8 +64,7 @@ pub(crate) use identity::{Depth, Subject, command_name_key};
 pub(crate) use lex::fold_dots;
 pub use lex::{
     AbsolutePathRefusal, NotUtf8, RelativeSubpathRefusal, basename, descendant, extension,
-    file_name, is_absolute, join_slash, key_within, relative_key, spelled_parent,
-    strip_appended_suffix, utf8, with_appended_suffix,
+    file_name, is_absolute, join_slash, key_within, spelled_parent, utf8, with_appended_suffix,
 };
 pub(crate) use lex::{
     classify_subpath, grant_eligibility, has_drive, names_a_path, names_a_path_for,
@@ -90,4 +89,4 @@ pub(crate) use which::locate_in;
 #[cfg(windows)]
 pub(crate) use which::with_exec_extensions;
 pub(crate) use which::{Candidate, search};
-pub use which::{forget_located_commands, locate, path_dirs, path_entries};
+pub use which::{locate, path_dirs, path_entries};

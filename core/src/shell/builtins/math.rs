@@ -1,6 +1,6 @@
 //! Numeric rounding builtins.
 //!
-//! All four take a Float only, since an integer is already rounded.  `round`
+//! Both take a Float only, since an integer is already rounded.  `round`
 //! stays in Float even at zero places: `round 3.7 0` is `4.0`.
 
 use crate::data::Finite;
@@ -58,14 +58,6 @@ pub(super) fn builtin_round(args: &[Value]) -> Settled<Value> {
 
 pub(super) fn builtin_floor(args: &[Value]) -> Settled<Value> {
     to_int("floor", args, f64::floor)
-}
-
-pub(super) fn builtin_ceil(args: &[Value]) -> Settled<Value> {
-    to_int("ceil", args, f64::ceil)
-}
-
-pub(super) fn builtin_trunc(args: &[Value]) -> Settled<Value> {
-    to_int("trunc", args, f64::trunc)
 }
 
 #[cfg(test)]

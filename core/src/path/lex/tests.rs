@@ -5,7 +5,7 @@ use crate::path::PathRules::{self, Posix as P, Windows as W};
 use HeadKind::*;
 use Namespace::{Device as NsDevice, Object, Verbatim};
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 type Kind = for<'a> fn(&'a [u8]) -> HeadKind<'a>;
 
@@ -267,14 +267,9 @@ fn a_descendant_is_entry_names_alone() {
 }
 
 #[test]
-fn a_stripped_suffix_inverts_the_appended_one() {
-    for (base, ext) in [("ledger.json", "tmp"), ("a", "tar.gz")] {
-        let appended = with_appended_suffix(Path::new(base), ext);
-        let stripped = strip_appended_suffix(&appended, ext);
-        assert_eq!(stripped, Some(PathBuf::from(base)));
-    }
-    assert_eq!(strip_appended_suffix(Path::new("x.lock"), "tmp"), None);
-    assert_eq!(strip_appended_suffix(Path::new(".lock"), "lock"), None);
+fn a_suffix_is_appended_to_the_whole_name() {
+    let appended = with_appended_suffix(Path::new("d/ledger.json"), "tar.gz");
+    assert_eq!(appended, Path::new("d/ledger.json.tar.gz"));
 }
 
 /// Under Windows rules a drive anywhere and a doubled-separator head
@@ -491,25 +486,6 @@ fn an_unparsed_head_is_one_std_reads_on_the_current_drive() {
     }
     for raw in [r"C:\x", r"\\srv\sh\x", "//?/C:/x", r"\\.\pipe\x", "/x", "x"] {
         assert!(!is_unparsed_head(Path::new(raw)), "{raw}");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn relative_key_is_the_slash_joined_names_beneath_the_root() {
-    use crate::path::LexicalPath;
-    use std::os::unix::ffi::OsStrExt;
-    let at = |p: &[u8]| LexicalPath::absolute(Path::new(OsStr::from_bytes(p))).unwrap();
-    for (shown, want) in [
-        (&b"/r/a/b"[..], Some("a/b")),
-        (b"/r", Some("")),
-        (b"/x/a", None),
-        (b"/rr/a", None),
-        (b"/r/a/../b", None),
-        (b"/r/\xff", None),
-    ] {
-        let key = relative_key(&at(shown), &at(b"/r"));
-        assert_eq!(key.as_deref(), want, "{}", shown.escape_ascii());
     }
 }
 

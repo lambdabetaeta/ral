@@ -23,8 +23,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 pub(super) use super::unix::{
-    DirInfo, Lister, copy_mode, create, create_sibling, discard, list, may_read, may_write, mkdir,
-    names, open_discard, remove, remove_empty_dir, rename, rename_staged, sync_dir,
+    DirInfo, Lister, copy_mode, create, create_sibling, discard, list, may_write, mkdir, names,
+    open_discard, remove, remove_empty_dir, rename, rename_staged, sync_dir,
     validate_scoped_directory, validate_scoped_parent,
 };
 
@@ -33,8 +33,8 @@ pub(super) use super::unix::{
 impl From<&rustix::fs::Stat> for ObjectId {
     fn from(stat: &rustix::fs::Stat) -> Self {
         Self {
-            dev: u64::from(stat.st_dev.cast_unsigned()),
-            ino: stat.st_ino,
+            volume: u64::from(stat.st_dev.cast_unsigned()),
+            id: stat.st_ino.into(),
         }
     }
 }
@@ -392,8 +392,8 @@ pub(super) fn parse_lookup(buf: &[u8]) -> io::Result<(ObjectStat, OsString)> {
     };
     let object = ObjectStat {
         id: ObjectId {
-            dev: u64::from(dev),
-            ino,
+            volume: u64::from(dev),
+            id: ino.into(),
         },
         stat: Stat {
             kind,

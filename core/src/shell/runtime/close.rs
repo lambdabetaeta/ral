@@ -66,38 +66,12 @@ fn missing(name: &str) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::io::terminal::{InteractiveMode, TerminalState};
     use crate::ir::{CompKind, Node};
     use crate::shell::runtime::{Binding, View, captured};
     use crate::source::Spanned;
 
     fn variable(name: &str) -> Spanned<Val> {
         Spanned::synthetic(Val::Variable(name.into()))
-    }
-
-    #[test]
-    fn terminal_records_match_their_closed_scheme_in_every_mode() {
-        let mut u = crate::typecheck::Unifier::new();
-        let scheme = u.import_scheme(&TerminalState::scheme());
-        let id = u.instantiate(scheme);
-        let site = u.snapshot_site(id, crate::ty::UnitId::fresh());
-        for (mode, text) in [
-            (InteractiveMode::Auto, "auto"),
-            (InteractiveMode::Minimal, "minimal"),
-            (InteractiveMode::Full, "full"),
-        ] {
-            let terminal = TerminalState {
-                mode,
-                ..TerminalState::default()
-            };
-            let value = Value::from(terminal.record());
-            site.admit(&value, &crate::ty::Fixings::default())
-                .expect(text);
-            assert_eq!(
-                value.as_map("test").unwrap().get("mode"),
-                Some(&Value::string(text))
-            );
-        }
     }
 
     /// A name the environment lacks is the prelude's, a native or a constant.

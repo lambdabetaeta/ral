@@ -573,7 +573,6 @@ pub mod scheme {
     scheme!(float_parse<av: Kind::Comparable>: [Ty::var(av)] -> Ty::float());
     scheme!(str_parse<av: Kind::Data>: [Ty::var(av)] -> Ty::string());
     scheme!(round: [Ty::float(), Ty::int()] -> Ty::float());
-    // Shared by `floor`, `ceil`, and `trunc`.
     scheme!(float_to_int: [Ty::float()] -> Ty::int());
 
     scheme!(string_to_unit: [Ty::string()] -> Ty::unit());

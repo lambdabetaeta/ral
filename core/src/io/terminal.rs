@@ -88,13 +88,9 @@ pub struct TerminalState {
     /// Whether TERM indicated ANSI support on stderr at startup.
     pub(crate) stderr_ansi_capable: bool,
     pub(crate) no_color: bool,
-    pub(crate) is_tmux: bool,
-    pub(crate) is_asciinema: bool,
-    pub(crate) is_ci: bool,
     pub(crate) truecolor: bool,
     /// The host terminal honours both OSC 8 hyperlinks and OSC 52 clipboard
-    /// writes (see [`hyperlinks`](Self::hyperlinks),
-    /// [`clipboard_write`](Self::clipboard_write)).
+    /// writes.
     pub(crate) modern_osc: bool,
     pub(crate) mode: InteractiveMode,
 }
@@ -134,29 +130,10 @@ impl TerminalState {
             supports_ansi,
             stderr_ansi_capable,
             no_color: anstyle_query::no_color(),
-            is_tmux: host::var_os("TMUX").is_some(),
-            is_asciinema: host::var_os("ASCIINEMA_REC").is_some(),
-            is_ci: anstyle_query::is_ci(),
             truecolor: probe_truecolor(),
             modern_osc: probe_modern_osc(),
             mode,
         }
-    }
-
-    /// OSC 8 hyperlinks are recognised by the host terminal.
-    pub(crate) fn hyperlinks(&self) -> bool {
-        self.modern_osc
-    }
-
-    /// OSC 52 clipboard *write* is recognised.  Read is deliberately unprobed:
-    /// too many terminals gate it behind a permission prompt.
-    pub(crate) fn clipboard_write(&self) -> bool {
-        self.modern_osc
-    }
-
-    /// Treat ANSI support as support for bracketed paste.
-    pub(crate) fn bracketed_paste(&self) -> bool {
-        self.supports_ansi
     }
 
     // ── Policy predicates ─────────────────────────────────────────────────
@@ -179,7 +156,7 @@ impl TerminalState {
 
     /// OSC 8 hyperlinks may be emitted.
     pub fn ui_hyperlinks_ok(&self) -> bool {
-        self.ui_controls_ok() && self.hyperlinks()
+        self.ui_controls_ok() && self.modern_osc
     }
 
     /// Set the terminal's title to `title`, where control sequences may be
@@ -194,14 +171,15 @@ impl TerminalState {
         let _ = stdout.flush();
     }
 
-    /// OSC 52 clipboard writes may be emitted.
+    /// OSC 52 clipboard writes may be emitted.  Read is deliberately unprobed:
+    /// too many terminals gate it behind a permission prompt.
     pub fn ui_clipboard_write_ok(&self) -> bool {
-        self.ui_controls_ok() && self.clipboard_write()
+        self.ui_controls_ok() && self.modern_osc
     }
 
     /// Bracketed-paste mode may be enabled by the line editor.
     pub(crate) fn ui_bracketed_paste_ok(&self) -> bool {
-        self.ui_controls_ok() && self.bracketed_paste()
+        self.ui_controls_ok() && self.supports_ansi
     }
 
     /// Whether stderr supports ANSI under the current diagnostic policy.
@@ -217,7 +195,7 @@ impl TerminalState {
         FOValue::Map {
             entries: TERMINAL_FIELDS
                 .iter()
-                .map(|(name, field)| ((*name).to_owned(), field.value(self)))
+                .map(|(name, read)| ((*name).to_owned(), FOValue::Bool { value: read(self) }))
                 .collect(),
         }
     }
@@ -226,79 +204,29 @@ impl TerminalState {
     pub fn scheme() -> Arc<Scheme> {
         let fields = TERMINAL_FIELDS
             .iter()
-            .map(|(name, field)| (*name, field.ty()))
+            .map(|(name, _)| (*name, Ty::bool()))
             .collect::<Vec<_>>();
         Binders::close(|_| closed_record(&fields))
     }
 }
 
-enum TerminalField {
-    Flag(fn(&TerminalState) -> bool),
-    Mode,
-}
+type Field = (&'static str, fn(&TerminalState) -> bool);
 
-impl TerminalField {
-    fn value(&self, terminal: &TerminalState) -> FOValue {
-        match self {
-            Self::Flag(read) => FOValue::Bool {
-                value: read(terminal),
-            },
-            Self::Mode => FOValue::String {
-                value: match terminal.mode {
-                    InteractiveMode::Auto => "auto",
-                    InteractiveMode::Minimal => "minimal",
-                    InteractiveMode::Full => "full",
-                }
-                .to_owned(),
-            },
-        }
-    }
-
-    fn ty(&self) -> Ty {
-        match self {
-            Self::Flag(_) => Ty::bool(),
-            Self::Mode => Ty::string(),
-        }
-    }
-}
-
-const TERMINAL_FIELDS: &[(&str, TerminalField)] = &[
-    ("stdin-tty", TerminalField::Flag(|t| t.startup_stdin_tty)),
-    ("stdout-tty", TerminalField::Flag(|t| t.startup_stdout_tty)),
-    ("stderr-tty", TerminalField::Flag(|t| t.startup_stderr_tty)),
-    ("supports-ansi", TerminalField::Flag(|t| t.supports_ansi)),
-    ("no-color", TerminalField::Flag(|t| t.no_color)),
-    ("is-tmux", TerminalField::Flag(|t| t.is_tmux)),
-    ("is-asciinema", TerminalField::Flag(|t| t.is_asciinema)),
-    ("is-ci", TerminalField::Flag(|t| t.is_ci)),
-    ("truecolor", TerminalField::Flag(|t| t.truecolor)),
-    ("hyperlinks", TerminalField::Flag(TerminalState::hyperlinks)),
-    (
-        "clipboard-write",
-        TerminalField::Flag(TerminalState::clipboard_write),
-    ),
-    (
-        "bracketed-paste",
-        TerminalField::Flag(TerminalState::bracketed_paste),
-    ),
-    ("ui-ansi-ok", TerminalField::Flag(TerminalState::ui_ansi_ok)),
-    (
-        "ui-truecolor-ok",
-        TerminalField::Flag(TerminalState::ui_truecolor_ok),
-    ),
-    (
-        "ui-hyperlinks-ok",
-        TerminalField::Flag(TerminalState::ui_hyperlinks_ok),
-    ),
+const TERMINAL_FIELDS: &[Field] = &[
+    ("stdin-tty", |t| t.startup_stdin_tty),
+    ("stdout-tty", |t| t.startup_stdout_tty),
+    ("stderr-tty", |t| t.startup_stderr_tty),
+    ("ui-ansi-ok", TerminalState::ui_ansi_ok),
+    ("ui-truecolor-ok", TerminalState::ui_truecolor_ok),
+    ("ui-hyperlinks-ok", TerminalState::ui_hyperlinks_ok),
     (
         "ui-clipboard-write-ok",
-        TerminalField::Flag(TerminalState::ui_clipboard_write_ok),
+        TerminalState::ui_clipboard_write_ok,
     ),
     (
         "ui-bracketed-paste-ok",
-        TerminalField::Flag(TerminalState::ui_bracketed_paste_ok),
+        TerminalState::ui_bracketed_paste_ok,
     ),
-    ("mode", TerminalField::Mode),
 ];
 
 // ── isatty and ANSI gating ────────────────────────────────────────────────
@@ -503,9 +431,6 @@ mod tests {
             stderr_ansi_capable: matches!(mode, InteractiveMode::Full)
                 || anstyle_query::term_supports_ansi_color(),
             no_color,
-            is_tmux: false,
-            is_asciinema: false,
-            is_ci: false,
             truecolor: extras_allowed,
             modern_osc: extras_allowed,
             mode,
@@ -546,85 +471,24 @@ mod tests {
     }
 
     #[test]
-    fn record_and_scheme_cover_every_field_in_all_modes() {
-        use crate::ty::{Tail, ValShape};
-
-        let scheme = TerminalState::scheme();
-        assert_eq!(scheme.quantified(), &[]);
-        assert_eq!(scheme.weak(), &[]);
-        let ValShape::Record(fields) = &scheme[scheme.root()].shape else {
-            panic!("TERMINAL scheme is a record");
-        };
-        assert_eq!(fields.tail, Tail::Closed);
-        assert_eq!(fields.labels.len(), TERMINAL_FIELDS.len());
-        assert_eq!(fields.unique_names().len(), TERMINAL_FIELDS.len());
-
-        let flag = |name: &str, value| (name.to_owned(), FOValue::Bool { value });
-        for (mode, mode_text) in [
-            (InteractiveMode::Auto, "auto"),
-            (InteractiveMode::Minimal, "minimal"),
-            (InteractiveMode::Full, "full"),
+    fn the_record_is_of_its_closed_scheme_and_says_what_may_be_done() {
+        let mut u = crate::typecheck::Unifier::new();
+        let scheme = u.import_scheme(&TerminalState::scheme());
+        let id = u.instantiate(scheme);
+        let site = u.snapshot_site(id, crate::ty::UnitId::fresh());
+        for mode in [
+            InteractiveMode::Auto,
+            InteractiveMode::Minimal,
+            InteractiveMode::Full,
         ] {
-            let terminal = TerminalState {
-                startup_stdin_tty: true,
-                startup_stdout_tty: true,
-                startup_stderr_tty: false,
-                startup_foreground: true,
-                supports_ansi: true,
-                stderr_ansi_capable: false,
-                no_color: false,
-                is_tmux: true,
-                is_asciinema: false,
-                is_ci: true,
-                truecolor: false,
-                modern_osc: true,
-                mode,
-            };
+            let terminal = make_state(mode, true, false, true);
             let record = terminal.record();
-            let ui_ok = !mode.is_minimal();
-            let expected = FOValue::Map {
-                entries: vec![
-                    flag("stdin-tty", true),
-                    flag("stdout-tty", true),
-                    flag("stderr-tty", false),
-                    flag("supports-ansi", true),
-                    flag("no-color", false),
-                    flag("is-tmux", true),
-                    flag("is-asciinema", false),
-                    flag("is-ci", true),
-                    flag("truecolor", false),
-                    flag("hyperlinks", true),
-                    flag("clipboard-write", true),
-                    flag("bracketed-paste", true),
-                    flag("ui-ansi-ok", ui_ok),
-                    flag("ui-truecolor-ok", false),
-                    flag("ui-hyperlinks-ok", ui_ok),
-                    flag("ui-clipboard-write-ok", ui_ok),
-                    flag("ui-bracketed-paste-ok", ui_ok),
-                    (
-                        "mode".to_owned(),
-                        FOValue::String {
-                            value: mode_text.to_owned(),
-                        },
-                    ),
-                ]
-                .into(),
-            };
-            assert_eq!(record, expected);
-
-            for (name, ix) in &fields.labels {
-                let value = record
-                    .field(name)
-                    .unwrap_or_else(|| panic!("missing field `{name}`"));
-                match &scheme[*ix].shape {
-                    ValShape::Bool => assert!(value.as_bool().is_some(), "`{name}` must be Bool"),
-                    ValShape::String => {
-                        assert_eq!(name, "mode");
-                        assert_eq!(value.as_str(), Some(mode_text));
-                    }
-                    other => panic!("unexpected shape {other:?} for `{name}`"),
-                }
-            }
+            let value = crate::shell::runtime::Value::from(record.clone());
+            let fixings = crate::ty::Fixings::default();
+            assert!(site.admit(&value, &fixings).is_ok(), "{mode:?}");
+            let says = |field: &str| record.field(field).and_then(FOValue::as_bool);
+            assert_eq!(says("stdin-tty"), Some(true));
+            assert_eq!(says("ui-ansi-ok"), Some(terminal.ui_ansi_ok()));
         }
     }
 }

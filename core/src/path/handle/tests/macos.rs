@@ -299,13 +299,13 @@ fn parse_lookup_reads_by_the_returned_set() {
 
     let (full, name) = host::parse_lookup(&reply(SET | TIMES)).unwrap();
     assert_eq!(name, "x");
-    assert_eq!((full.id.dev, full.id.ino), (7, 42));
+    assert_eq!((full.id.volume, full.id.id), (7, 42));
     assert_eq!((full.stat.kind, full.stat.mode), (Kind::File, 0o644));
     let stat = full.stat;
     assert!(stat.btime.is_some() && stat.mtime.is_some() && stat.atime.is_some());
 
     let (bare, _) = host::parse_lookup(&reply(SET)).unwrap();
-    assert_eq!((bare.id.dev, bare.id.ino), (7, 42));
+    assert_eq!((bare.id.volume, bare.id.id), (7, 42));
     assert_eq!((bare.stat.kind, bare.stat.mode), (Kind::File, 0o644));
     let stat = bare.stat;
     assert!(stat.btime.is_none() && stat.mtime.is_none() && stat.atime.is_none());

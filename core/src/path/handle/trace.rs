@@ -19,51 +19,31 @@ use crate::ty::Typed;
 /// object exists.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct ObjectId {
-    #[cfg(unix)]
-    pub(super) dev: u64,
-    #[cfg(unix)]
-    pub(super) ino: u64,
-    #[cfg(windows)]
+    /// The device number, or on Windows the volume's serial.
     pub(super) volume: u64,
-    #[cfg(windows)]
+    /// The inode number, or on Windows the file id.
     pub(super) id: u128,
 }
 
-/// Fixed-width, big-endian fields.
+/// Both numbers, fixed-width and big-endian.
 impl Datum for ObjectId {
     fn encode(self) -> FOValue {
-        #[cfg(unix)]
-        let bytes = [self.dev.to_be_bytes(), self.ino.to_be_bytes()].concat();
-        #[cfg(windows)]
-        let bytes = [
-            self.volume.to_be_bytes().as_slice(),
-            self.id.to_be_bytes().as_slice(),
-        ]
-        .concat();
-        Bytes::from(bytes).encode()
+        let (volume, id) = (self.volume.to_be_bytes(), self.id.to_be_bytes());
+        Bytes::from([&volume[..], &id].concat()).encode()
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         let bytes = Bytes::decode(v)?;
-        #[cfg(unix)]
-        let (width, parse) = (16_usize, || {
-            let (dev, ino) = bytes.split_first_chunk::<8>()?;
-            Some(Self {
-                dev: u64::from_be_bytes(*dev),
-                ino: u64::from_be_bytes(ino.try_into().ok()?),
-            })
-        });
-        #[cfg(windows)]
-        let (width, parse) = (24_usize, || {
+        let parse = || {
             let (volume, id) = bytes.split_first_chunk::<8>()?;
             Some(Self {
                 volume: u64::from_be_bytes(*volume),
                 id: u128::from_be_bytes(id.try_into().ok()?),
             })
-        });
+        };
         parse().ok_or_else(|| {
             DecodeFailure::new(DecodeCause::Length {
-                expected: CountRule::Exactly(Count::from(width)),
+                expected: CountRule::Exactly(Count::from(24_usize)),
                 got: Count::from(bytes.len()),
             })
         })
@@ -73,10 +53,7 @@ impl Datum for ObjectId {
 impl ObjectId {
     /// Whether both objects are on one device or volume.
     pub(crate) fn same_volume(self, other: Self) -> bool {
-        #[cfg(unix)]
-        return self.dev == other.dev;
-        #[cfg(windows)]
-        return self.volume == other.volume;
+        self.volume == other.volume
     }
 }
 

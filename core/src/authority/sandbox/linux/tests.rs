@@ -160,7 +160,7 @@ fn confined(env: &Wrapper<'_>, policy: &SandboxProjection, script: &str) -> (Str
 }
 
 fn sh() -> Admitted {
-    admitted(Program::file("/bin/sh".into()).expect("/bin/sh exists"))
+    admitted(Program::file("/bin/sh").expect("/bin/sh exists"))
 }
 
 fn sh_args(script: &str) -> [String; 2] {

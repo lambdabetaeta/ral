@@ -174,7 +174,7 @@ fn written_as(block: &str) -> String {
 }
 
 /// The caveat on an allowance the denial cannot tell is excluded.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(windows)]
 fn if_excluded() -> String {
     format!(
         "If an exclusion covers it, {}.",
