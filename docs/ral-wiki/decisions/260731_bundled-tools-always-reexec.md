@@ -19,6 +19,7 @@ anchors: [serve_bundled_tool, Role::BundledTool, uutils::serve, seed_host_env]
 
 - **Every bundled invocation is a child**: it is vetted, built, confined and spawned under the canonical group placement, reaped, and its end classified, exactly as a host file is. Only the image differs.
 - **The entry is a role of ral's own binary.** The role's flag is the first argument and the tool's name the second; the tool runs in a process of its own, which is where uucore's process-global exit-code cell is read.
+- **The process that runs a tool has the tool's name as `argv[0]`**, which uucore takes for the name in diagnostics and usage lines. The parent gives it to the direct child and, under a grant, to the trampoline (bwrap's `--argv0` on Linux), since there the tool runs with no `execve` of its own.
 - **The parent never runs third-party tool code**, so its descriptors, environment, cwd and panic state are never exposed to a tool.
 
 ## Rejected

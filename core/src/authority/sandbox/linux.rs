@@ -105,12 +105,18 @@ impl Wrapper<'static> {
 }
 
 /// bwrap's sealed `--args` parcel carries options only. The pinned trampoline
-/// and its warrant, report and payload stream slots are passed in argv.
+/// and its warrant, report and payload stream slots are passed in argv, its
+/// `argv[0]` being `tool` where it runs one.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is an independent part of one launch"
+)]
 pub(crate) fn bwrap_command(
     wrapper: &Wrapper<'_>,
     shown: Shown,
     mut fds: FdPlan,
     mut slots: Slots,
+    tool: Option<&str>,
     policy: &SandboxProjection,
     chdir: Option<&CwdPath>,
     ownership: Ownership,
@@ -171,7 +177,11 @@ pub(crate) fn bwrap_command(
         .lend(wrapper.trampoline.fd(), ParcelRole::Trampoline)
         .map_err(|e| refused(LaunchFailure::Parcel(e)))?;
     let mut c = wrapper.bwrap.command();
-    c.args(["--args", &args.to_string(), "--"])
+    c.args(["--args", &args.to_string()]);
+    if let Some(tool) = tool {
+        c.args(["--argv0", tool]);
+    }
+    c.arg("--")
         .arg(crate::path::proc_fd_path(trampoline.fd()))
         .args(slots.argv());
     let mut evidence = crate::process::launch::setup::Evidence::new().map_err(|e| {

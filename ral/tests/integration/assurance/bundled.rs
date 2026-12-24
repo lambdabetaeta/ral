@@ -29,6 +29,20 @@ fn a_bundled_tool_words_its_messages() {
         });
         assert_eq!((out.status, key), (0, None), "{tool}: {out:?}");
     }
+    // A tool names itself, confined or not.
+    let named = |script: &str| {
+        let out = common::run("bundled_name", script);
+        assert!(
+            out.stderr.contains("ls: cannot access"),
+            "{script}: {out:?}"
+        );
+        assert!(out.stderr.contains("Usage: uniq"), "{script}: {out:?}");
+    };
+    let body = "try { ls /ral-no-such-file; return unit } { |_| return unit }; ^uniq --bad";
+    named(body);
+    ral_core::require_landlock!(1);
+    ral_core::require_confinement!();
+    named(&format!("grant [exec: [allow: [`bundled]]] {{ {body} }}"));
 }
 
 /// `` `bundled `` is ral's own tools in either list: no host file of a tool's

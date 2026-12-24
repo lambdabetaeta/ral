@@ -104,6 +104,7 @@ fn run_trampoline(
         plan(policy),
         fds,
         slots,
+        Image::of(admitted).tool(),
         policy,
         None,
         Ownership::Kept,

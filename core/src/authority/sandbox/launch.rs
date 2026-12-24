@@ -45,6 +45,8 @@ use crate::process::{Group, Ownership, Spawned};
 use std::borrow::Cow;
 #[cfg(unix)]
 use std::os::fd::AsFd;
+#[cfg(any(target_os = "macos", seccomp))]
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use std::process::Command;
@@ -252,6 +254,16 @@ impl From<Admitted> for Image {
 }
 
 impl Image {
+    /// The `argv[0]` of the process that runs a bundled tool: uucore takes the
+    /// name a tool calls itself from it.
+    #[cfg(unix)]
+    pub(super) fn tool(&self) -> Option<&str> {
+        match self {
+            Self::File { .. } => None,
+            Self::Tool(tool) => Some(tool),
+        }
+    }
+
     /// A snapshot for tests that reuse one admitted program across launches.
     #[cfg(all(test, unix))]
     pub(crate) fn of(admitted: &Admitted) -> Self {
@@ -279,7 +291,7 @@ impl Image {
                     refused(LaunchFailure::Pin(PinFailure::CurrentExecutableRead(cause)))
                         .with_context(format!("bundled tool '{tool}'"))
                 })?;
-                launch.arg(tool);
+                launch.arg0(tool).arg(tool);
                 launch
             }
         };
@@ -423,8 +435,16 @@ pub(super) fn wrapped(
     )?;
     let warrant = Warrant::new(WarrantConfinement(confinement), ownership, image, args);
     let (slots, report) = issue(warrant, &mut fds)?;
-    let bwrap =
-        super::linux::bwrap_command(wrapper, shown, fds, slots, projection, chdir, ownership)?;
+    let bwrap = super::linux::bwrap_command(
+        wrapper,
+        shown,
+        fds,
+        slots,
+        image.tool(),
+        projection,
+        chdir,
+        ownership,
+    )?;
     Ok(bwrapped(bwrap, report, ownership))
 }
 
@@ -452,6 +472,9 @@ pub(super) fn guest_trampolined(
     let (slots, report) = issue(warrant, &mut fds)?;
     let own = super::reexec::own().map_err(|e| refused(LaunchFailure::Pin(e)))?;
     let mut cmd = own.command();
+    if let Some(tool) = image.tool() {
+        cmd.arg0(tool);
+    }
     cmd.args(slots.argv());
     let mut evidence = crate::process::launch::setup::Evidence::new().map_err(|e| {
         crate::process::launch::prepare_io(crate::fact::PrepareStep::ReadinessMark, &e)
@@ -515,6 +538,9 @@ fn macos_sandboxed_command(
         crate::process::launch::prepare_io(crate::fact::PrepareStep::ReadinessMark, &e)
     })?;
     let mut cmd = own.command();
+    if let Some(tool) = image.tool() {
+        cmd.arg0(tool);
+    }
     cmd.args(slots.argv());
     fds.install(&mut cmd, &mut evidence);
     Ok(crate::process::Launch::trampolined(cmd, report).with_setup_evidence(evidence))
