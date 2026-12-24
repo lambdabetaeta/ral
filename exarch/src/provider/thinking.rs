@@ -11,7 +11,8 @@
 //!
 //! No service takes a signature it did not make. A Claude's goes to any Claude,
 //! which passes over those it can't read; for others it is safe with the same
-//! model under the same credential alone.
+//! model under the same credential alone. So are the blocks of a tool that
+//! Gemini ran itself, which are signed and which no one else can read.
 
 use super::identity::is_claude;
 use super::{Provider, Thinker};
@@ -30,6 +31,9 @@ impl Provider {
                     *part = ContentPart::Text("[not shown: you cannot see pictures]".into());
                 }
             }
+        }
+        if !thinker.is_some_and(|by| self.is(by)) {
+            drop_server_blocks(message);
         }
         if self.binds_thinking() {
             if moved || !thinker.is_some_and(|by| is_claude(&by.model)) {
@@ -52,6 +56,15 @@ fn unsign(message: &mut ChatMessage) {
     unmirror(message);
     let parts = std::mem::take(&mut message.content).into_iter();
     message.content = parts.filter(|part| !opens_thought(part)).collect();
+}
+
+/// Take out the blocks of the tools the maker ran itself: the custom parts that
+/// are no thought.
+fn drop_server_blocks(message: &mut ChatMessage) {
+    let parts = std::mem::take(&mut message.content).into_iter();
+    message.content = parts
+        .filter(|part| !matches!(part, ContentPart::Custom(_)) || opens_thought(part))
+        .collect();
 }
 
 /// genai repeats a reply's signatures on its first tool call, and sends those if
@@ -98,7 +111,7 @@ fn opens_thought(part: &ContentPart) -> bool {
 }
 
 /// How a streamed reply's thoughts stand among its other blocks, read off the
-/// wire frames: genai puts every thought first, and drops the server's own tool
+/// wire frames: genai puts every thought first, and drops a Claude's server tool
 /// blocks, so one that followed another block would be sent behind less than it
 /// was signed over.
 #[derive(Default)]
@@ -252,6 +265,25 @@ mod tests {
         unsign(&mut message);
         assert_eq!(message.content.reasoning_contents(), ["plain"]);
         assert_eq!(message.content.len(), 1);
+    }
+
+    #[test]
+    fn a_server_tools_blocks_are_taken_out_and_the_thoughts_are_left() {
+        let thought = json!({"type": "reasoning.encrypted", "data": "d"});
+        let mut message = ChatMessage::assistant(MessageContent::from(vec![
+            custom(json!({"toolCall": {}, "thoughtSignature": "s"})),
+            custom(thought.clone()),
+            ContentPart::Text("answer".into()),
+        ]));
+        drop_server_blocks(&mut message);
+        assert_eq!(
+            serde_json::to_value(&message.content).unwrap(),
+            serde_json::to_value(MessageContent::from(vec![
+                custom(thought),
+                ContentPart::Text("answer".into()),
+            ]))
+            .unwrap()
+        );
     }
 
     #[test]

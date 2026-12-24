@@ -97,6 +97,17 @@ fn genai_error(error: &genai::Error, secrets: &[&Secret]) -> ServiceFailure {
             headers,
             canonical_reason: _,
         } => http(*status, body, headers, secrets),
+        E::StreamResponseNotSse {
+            status,
+            content_type,
+            body,
+        } => not_the_form(
+            "an event stream",
+            Some(*status),
+            content_type,
+            body,
+            secrets,
+        ),
         E::ChatResponse { model_iden, body } => {
             let status =
                 super::json_status_code(body).filter(|code| StatusCode::from_u16(*code).is_ok());
@@ -209,16 +220,7 @@ fn webc_error(error: &webc::Error, secrets: &[&Secret]) -> ServiceFailure {
             headers,
         } => http(*status, body, headers, secrets),
         E::ResponseFailedNotJson { content_type, body } => {
-            let content_type = redacted(content_type, secrets);
-            let body = redacted(body, secrets);
-            ServiceFailure {
-                message: format!(
-                    "expected a JSON response, got content type {content_type:?}: {}",
-                    response::detail(&body)
-                ),
-                status: None,
-                body: Some(body),
-            }
+            not_the_form("a JSON response", None, content_type, body, secrets)
         }
         E::ResponseFailedInvalidJson { body, cause } => {
             let body = redacted(body, secrets);
@@ -234,6 +236,27 @@ fn webc_error(error: &webc::Error, secrets: &[&Secret]) -> ServiceFailure {
         }
         E::JsonValueExt(cause) => unexpected_json(cause, secrets),
         E::Reqwest(cause) => worded_struck(cause, secrets),
+    }
+}
+
+/// A success response whose body is not what the request asked for.
+fn not_the_form(
+    expected: &str,
+    status: Option<StatusCode>,
+    content_type: &str,
+    body: &str,
+    secrets: &[&Secret],
+) -> ServiceFailure {
+    let content_type = redacted(content_type, secrets);
+    let body = redacted(body, secrets);
+    let answered = status.map_or_else(String::new, |status| format!("HTTP {}: ", status.as_u16()));
+    ServiceFailure {
+        message: format!(
+            "{answered}expected {expected}, got content type {content_type:?}: {}",
+            response::detail(&body)
+        ),
+        status: status.map(|status| status.as_u16()),
+        body: Some(body),
     }
 }
 

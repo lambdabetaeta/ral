@@ -14,7 +14,8 @@
 
 - A turn up to the last fold (`Tree::folded`, `exarch/src/record/context/tree.rs`) goes to a Claude without its thoughts. `Agent::fold_on_changed_tools` (`exarch/src/agent/deliberate.rs`) folds before a request that would send a thought behind other tools. `thinker`, on the row of each reply, says which model wrote it, under which tools and under which credential (`Credential::signer`, never anything of the key). `Context::rendered_for` gives both to `Provider::screen`, which takes out what the model can't be sent; the record keeps it.
 - `identity::is_claude` knows the maker by the model's name on every route, and `Provider::binds_thinking` asks it.
-- genai sends every thought first and drops the server's own tool blocks, so in one reply a thought that followed another block cannot be sent back: `Order` in `exarch/src/provider/thinking.rs` counts those that can, and `keep_thoughts` leaves the rest out of the committed message. Their text is in the log's `Display::Thinking`.
+- The blocks of a tool that Gemini ran itself (a hosted search) come back as signed custom parts, which genai replays. `drop_server_blocks` sends them to their maker alone: genai would pass them to Anthropic as they stand.
+- genai sends every thought first and drops a Claude's server tool blocks, so in one reply a thought that followed another block cannot be sent back: `Order` in `exarch/src/provider/thinking.rs` counts those that can, and `keep_thoughts` leaves the rest out of the committed message. Their text is in the log's `Display::Thinking`.
 - Not covered: a router whose model name does not say that a Claude answers.
 - Pinned by `exarch/src/headless/tests/bound.rs`, before a server that checks as documented, resumes under the same prompt included, and by `signed_streams_survive_durable_admission_resume_and_native_continuation` for a resume under another.
 

@@ -23,7 +23,7 @@ The match is exhaustive, with no wildcard arm: a genai release that adds a varia
 - `WebStream` boxes its cause. A boxed `genai::Error` recurses into `Fault::of`, genai's `StreamTimeout` is `Transport`, a reqwest error goes to the reqwest rule, and anything else is `Terminal`.
 - `ChatResponse` (a mid-stream error frame) is a `Response` whose body is kept whole. Its status is the numeric `code` of the body's error object, nested or flat, when that is a valid HTTP status (100 to 999). A string code or a missing code leaves the status absent.
 - The reqwest rule: `Transport` exactly for connect, timeout, request, body and decode errors; a builder or redirect fault is `Terminal`.
-- Every request-building, auth, mapping and stream-parse variant is named in the `Terminal` arm.
+- Every request-building, auth, mapping and stream-parse variant is named in the `Terminal` arm. So is `StreamResponseNotSse`, a 2xx whose body is no event stream (a web page, say), as a 2xx that is not JSON is; a stream that is merely empty is not one.
 
 ## Verdict: `ProviderError`
 

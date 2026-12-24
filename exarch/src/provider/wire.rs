@@ -1,6 +1,6 @@
 //! Wire requests: the one place owned `genai` request values are made.
 //!
-//! In genai 0.7.3, Anthropic's `into_anthropic_request_parts` consumes
+//! In genai 0.7.7, Anthropic's `into_anthropic_request_parts` consumes
 //! message cache controls by value. Its dedicated system field loses the
 //! mark; an in-sequence system message preserves it. Explicit message marks
 //! suppress request-level auto-placement.

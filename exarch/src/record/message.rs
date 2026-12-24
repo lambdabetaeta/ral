@@ -1,5 +1,5 @@
-//! A model's message as the log writes it. `genai` writes the model name of a
-//! custom part as an enum and reads it as a string.
+//! A model's message as the log writes it: unlike `genai`'s own serde, it
+//! refuses a field it does not know.
 
 use genai::ModelIden;
 use genai::adapter::AdapterKind;

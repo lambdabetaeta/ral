@@ -385,6 +385,7 @@ impl<'a> Fault<'a> {
             | genai::Error::ModelMapperFailed { .. }
             | genai::Error::ChatResponseGeneration { .. }
             | genai::Error::StreamParse { .. }
+            | genai::Error::StreamResponseNotSse { .. }
             | genai::Error::Resolver { .. }
             | genai::Error::AdapterNotSupported { .. }
             | genai::Error::CacheBreakpointNoEligibleContent { .. }

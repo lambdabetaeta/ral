@@ -98,6 +98,26 @@ fn the_context_runs_outermost_first_without_derived_wrapper_text() {
 }
 
 #[test]
+fn a_stream_without_events_tells_what_came_instead() {
+    let page = genai::Error::StreamResponseNotSse {
+        status: StatusCode::OK,
+        content_type: "text/html".into(),
+        body: "reply".into(),
+    };
+    let failure = chat_failure(&stream(page), "service", &[]);
+    assert_eq!(
+        failure.message,
+        "service \"service\" could not complete the chat request: \
+         streaming from Anthropic model \"m\": \
+         HTTP 200: expected an event stream, got content type \"text/html\": reply"
+    );
+    assert_eq!(
+        (failure.status, failure.body.as_deref()),
+        (Some(200), Some("reply"))
+    );
+}
+
+#[test]
 fn a_status_reply_is_told_with_its_headers_sorted_and_escaped() {
     let mut headers = HeaderMap::new();
     headers.append("z-last", HeaderValue::from_static("last"));
