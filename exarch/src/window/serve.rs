@@ -135,7 +135,7 @@ impl Hub {
         // sync fails the run, and each root's fault has said why.
         drop(self.port.certify(self.port.reach().written.commit));
         let reach = self.port.reach();
-        self.change(|state| state.reach = reach);
+        self.state().reach = reach;
     }
 
     fn hear(&self, signal: Signal) {
@@ -193,26 +193,26 @@ impl Hub {
         let Some(Up::Hello { shape, window }) = read_up(&mut input)? else {
             return Err(broken("a window must say hello before anything else"));
         };
-        let (number, told) = self.change(|state| {
-            state.served += 1;
-            let _ = state.declined.insert(state.served, Vec::new());
-            let told = Told {
-                reach: Reach {
-                    written: Cursor::start(),
-                    certified: Cursor::start(),
-                },
-                presents: present::Told::default(),
-                troubles: state.troubles.len(),
-            };
-            (state.served, told)
-        });
-        let left = Finally(|| drop(self.change(|state| state.declined.remove(&number))));
         say(&mut output, &Down::Greeting(self.greeting()))?;
         output.flush()?;
         if shape != SHAPE {
             // The greeting bears this run's number, and the window says both.
             return Ok(());
         }
+        let mut state = self.state();
+        state.served += 1;
+        let number = state.served;
+        let _ = state.declined.insert(number, Vec::new());
+        let told = Told {
+            reach: Reach {
+                written: Cursor::start(),
+                certified: Cursor::start(),
+            },
+            presents: present::Told::default(),
+            troubles: state.troubles.len(),
+        };
+        drop(state);
+        let left = Finally(|| drop(self.change(|state| state.declined.remove(&number))));
         // Certification has a thread of its own, so that a Stop waits for no sync.
         let (lines, certify) = mpsc::channel();
         thread::scope(|scope| {
@@ -333,35 +333,31 @@ impl Hub {
     /// the log, and the words after them. `None` once the window has gone.
     fn round(&self, number: u64, told: &mut Told) -> Option<(u64, Vec<Down>)> {
         let mut state = self.state();
-        while state.declined.get(&number)?.is_empty()
-            && state.reach == told.reach
-            && state.troubles.len() == told.troubles
-            && !state.presents.has_news(&told.presents)
-            && !state.over
-        {
+        loop {
+            // A refusal first: the certification of a later act settles all before it.
+            let declined = mem::take(state.declined.get_mut(&number)?).into_iter();
+            let mut words: Vec<_> = declined
+                .map(|(act, why)| Down::Declined { act, why })
+                .collect();
+            // Then certification: a birth is certified before its creator can die,
+            // so the window opens the new tab before it closes the old.
+            if state.reach.certified != told.reach.certified {
+                words.push(Down::Certified(state.reach.certified.commit));
+            }
+            let presents = state.presents.news(&mut told.presents);
+            words.extend(presents.into_iter().map(Down::Present));
+            let troubles = state.troubles[told.troubles..].iter().cloned();
+            words.extend(troubles.map(Down::Trouble));
+            if state.over {
+                words.push(Down::Over {});
+            }
+            let due = state.reach.written.end - told.reach.written.end;
+            (told.reach, told.troubles) = (state.reach, state.troubles.len());
+            if due > 0 || !words.is_empty() {
+                return Some((due, words));
+            }
             state = self.changed.wait_ignore_poison(state);
         }
-        // A refusal first: the certification of a later act settles all before it.
-        let declined = mem::take(state.declined.get_mut(&number)?).into_iter();
-        let mut words: Vec<_> = declined
-            .map(|(act, why)| Down::Declined { act, why })
-            .collect();
-        // Then certification: a birth is certified before its creator can die,
-        // so the window opens the new tab before it closes the old.
-        if state.reach.certified != told.reach.certified {
-            words.push(Down::Certified(state.reach.certified.commit));
-        }
-        let presents = state.presents.news(&mut told.presents);
-        words.extend(presents.into_iter().map(Down::Present));
-        let troubles = state.troubles[told.troubles..].iter().cloned();
-        words.extend(troubles.map(Down::Trouble));
-        if state.over {
-            words.push(Down::Over {});
-        }
-        let due = state.reach.written.end - told.reach.written.end;
-        (told.reach, told.troubles) = (state.reach, state.troubles.len());
-        drop(state);
-        Some((due, words))
     }
 }
 

@@ -152,11 +152,6 @@ impl Presents {
         news
     }
 
-    pub(super) fn has_news(&self, told: &Told) -> bool {
-        let rev = |agent| told.0.get(agent).map_or(0, |&(rev, _)| rev);
-        self.0.iter().any(|(agent, live)| live.rev != rev(agent))
-    }
-
     /// The bytes of unfinished lines held.
     #[cfg(test)]
     pub(super) fn kept(&self) -> usize {
