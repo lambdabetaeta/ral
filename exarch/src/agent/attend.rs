@@ -19,7 +19,8 @@ use crate::record::{
     Transient, Unavailable,
 };
 use crate::schedule::{RESUME_LABEL, Trigger};
-use ral_core::process::Scope;
+use ral_core::carrier::Unanswered;
+use ral_core::process::{CancelCause, Scope};
 use std::time::Instant;
 
 // Effects run after `Next` releases the mailbox borrow.
@@ -292,17 +293,11 @@ impl Agent {
             if exchange.is_cancelled() || has_input {
                 return outcome.map_err(|error| error.to_cause());
             }
-            let workers_idle = self
-                .live_engine()
-                .and_then(|engine| {
-                    (engine.read(Some(exchange), |transport| transport.workers())).ok()
-                })
-                .is_none_or(|workers| workers.is_empty());
             let facts = nudge::Facts {
                 must_reply,
                 pinned,
                 // A worker does not hold the job of an agent that must reply.
-                quiet: !waits && !schedules && (must_reply || workers_idle),
+                quiet: !waits && !schedules && (must_reply || self.is_workless(exchange)),
             };
             let body = &mut self.body;
             let Some(rows) = body.nudges.react(outcome.as_ref(), &facts, &body.log) else {
@@ -313,6 +308,20 @@ impl Agent {
                 .extend_turn(rows)
                 .map_err(Fault::from)
                 .and_then(|()| self.attempt(exchange));
+        }
+    }
+
+    /// Whether the shell is known to have no worker. One that is silent, or owes a report, is not
+    /// waited for.
+    fn is_workless(&self, exchange: &Scope) -> bool {
+        let at_once = exchange.child();
+        at_once.cancel(CancelCause::Cancelled);
+        let workers =
+            (self.live_engine()).map(|engine| engine.read(Some(&at_once), |t| t.workers()));
+        match workers {
+            Some(Ok(workers)) => workers.is_empty(),
+            Some(Err(Unanswered::GivenUp(_))) => false,
+            Some(Err(Unanswered::Disconnected(_))) | None => true,
         }
     }
 

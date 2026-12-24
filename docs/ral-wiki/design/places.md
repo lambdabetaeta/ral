@@ -32,6 +32,7 @@ No variable of the agent's environment crosses except the scratch directory's, a
 - **Every wait on the engine can be stopped**: for a report, a reading, an attach, an end. A stop ends it at once if the link has been silent for two pings, four seconds here, or as soon as it has; and at once if the command had not been sent. An engine that is heard has forty seconds to tell of what it stopped. A dial that is stopped has five seconds in all, but for the one that certifies the end of an engine which has just said goodbye.
 - **A stopped wait is not an answer.** The engine was asked to stop the command, and tells of it when it is heard. Until then the next command and the next probe wait, unsent; so the shell stays the same one, and no command overtakes another. A command stopped before it was sent did not run, and the model is told which of the two it was.
 - **A stop while a lost engine is being replaced** leaves the lost one in its place, and the next exchange tries again.
+- An exchange that ends in words does not wait for a silent shell. An agent that need not reply is nudged on only if no worker runs; of such a shell that is not known, so it is not nudged.
 - The window shows for how long the shell has been silent.
 
 ## Resume

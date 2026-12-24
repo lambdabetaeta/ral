@@ -236,6 +236,42 @@ fn the_pin_reminder_continues_the_prompt_only_once_and_never_in_chat() {
     assert_eq!(count(&records_for(feed.rx(), chat.id()), is_nudge), 0);
 }
 
+/// The words were said, so the exchange is over, whatever became of the link.
+#[cfg(unix)]
+#[test]
+fn an_answer_over_a_silent_link_waits_for_no_shell_and_is_not_nudged() {
+    use crate::agent::Factory as _;
+    use crate::test_helper::{FakeFactory, Guest};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let frozen = Arc::new(AtomicBool::new(false));
+    let factory = FakeFactory::new(Guest::Freezes(Arc::clone(&frozen)));
+    let mut launch = TestLaunch::new("system");
+    launch.policy.returns = false;
+    let (mut agent, _scratch) =
+        Agent::wire_for_test(launch, factory.engine(None).unwrap(), factory.clone());
+    let pin = r#"exarch-pins `set [key: "goal", body: `text [spans: [[text: "none"]]]]"#;
+    assert!(!agent.ral(&SessionScope::default().child(), pin, 5).failed);
+    let script = Script::new().then(Reply::text("said"));
+    set_provider(&mut agent, scripted("test-model", script));
+    let feed = observe(&agent);
+    frozen.store(true, Ordering::SeqCst);
+    agent.address().steer("go on".into(), None).unwrap();
+    let exchange = agent.take_exchange().expect("an input is taken up");
+    std::thread::scope(|threads| {
+        let (over, ended) = std::sync::mpsc::channel();
+        let stop = exchange.node();
+        threads.spawn(move || {
+            let ended = ended.recv_timeout(Duration::from_secs(10));
+            stop.cancel(CancelCause::Interrupted);
+            assert!(ended.is_ok(), "the exchange waits for the shell");
+        });
+        let _ = agent.exchange(&exchange);
+        over.send(()).unwrap();
+    });
+    frozen.store(false, Ordering::SeqCst);
+    assert_eq!(count(&records_for(feed.rx(), agent.id()), is_nudge), 0);
+}
+
 #[test]
 fn resume_rebooks_on_one_line_and_one_sync_per_booking() {
     let mut agent = Agent::for_test("system").unwrap();
