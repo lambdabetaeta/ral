@@ -338,8 +338,6 @@ pub(super) fn words(label: impl Into<&'static str>) -> String {
 pub enum Expected {
     #[error("{0}")]
     Shape(ValueShape),
-    #[error("{}", alternatives(.0))]
-    AnyOf(Vec<ValueShape>),
     #[error("a record with {}", if .0.is_empty() { "no fields".into() } else { format!("fields {}", quoted(.0)) })]
     Record(Vec<String>),
     #[error("one of the tags {}", quoted(.0))]

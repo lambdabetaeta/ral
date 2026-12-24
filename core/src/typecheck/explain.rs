@@ -1701,7 +1701,9 @@ pub(crate) fn hyphen_boundary_hint(prefix: &str) -> String {
 /// What an unbound `$name` most likely meant, most specific first.
 fn unbound_variable_hint(name: &str, suggestions: &[String]) -> String {
     if name == "STATUS" {
-        return crate::fact::EvalFailure::NO_STATUS_REGISTER.into();
+        return "there is no status register: a failure raises an error record: catch it with \
+                `try` and read `$e[status]` and `$e[message]` from the handler's argument"
+            .into();
     }
     let names: Vec<_> = suggestions.iter().map(|s| format!("`${s}`")).collect();
     if let Some((last, init)) = names.split_last() {

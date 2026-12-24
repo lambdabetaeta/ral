@@ -74,9 +74,9 @@ fn claimed_fact(value: &Value) -> Result<ErrorFact, Error> {
 }
 
 pub(super) fn builtin_fail(args: &[Value]) -> Break {
-    let message = args[0].as_str("fail").map(str::to_owned);
+    let message = args[0].as_str("fail");
     message.map_or_else(Break::from, |message| {
-        Error::new(Reason::raised(message)).into()
+        Error::new(Reason::raised(message.to_owned())).into()
     })
 }
 
@@ -103,9 +103,7 @@ pub(super) fn builtin_exit(args: &[Value], _env: &mut Shell) -> Settled<Value> {
     reason = "builtin dispatched through the fn-pointer table in builtins.rs; the uniform `Settled<Value>` return is fixed by the registry, not by this body."
 )]
 pub fn builtin_surface(args: &[Value], mooring: &Mooring, _shell: &mut Shell) -> Settled<Value> {
-    if let Some(event) = args.first() {
-        mooring.surface(event);
-    }
+    mooring.surface(&args[0]);
     Ok(Value::UNIT)
 }
 

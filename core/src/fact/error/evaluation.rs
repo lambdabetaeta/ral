@@ -70,10 +70,6 @@ pub enum EvalFailure {
 }
 
 impl EvalFailure {
-    pub(crate) const NO_STATUS_REGISTER: &str = "there is no status register: a failure raises an \
-        error record: catch it with `try` and read `$e[status]` and `$e[message]` from \
-        the handler's argument";
-
     pub(super) fn advice(&self) -> Vec<String> {
         match self {
             Self::MissingEntry {

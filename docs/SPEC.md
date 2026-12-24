@@ -6810,7 +6810,7 @@ A unit runs in three steps:
 
 1. Walk all phrases in a single pass, inferring types, checking any host-file
    options inline (§15.3), inserting capture/decode at command bindings and
-   `susp` at function bindings, and stamping pending site placeholders on
+   `susp` at function bindings, and stamping pending sites on
    boundary `Exec`s.
 2. Call `finish`: check deferred argv gates (§17.3) and attach `()` notes on
    error. Then refuse public definitions left undecided: for `Unit::Module`,
@@ -7295,7 +7295,7 @@ Each inference rule builds its checked IR node directly beside its type.
 Command bindings wrap their RHS in capture/decode, and function bindings
 suspend its function tail, immediately (§17.5);
 boundary calls are saturated or η-expanded at their inference rule and carry a
-pending site placeholder (`Site::placeholder`). A stored name whose scheme delays a
+pending site, an unfilled `SiteCell`. A stored name whose scheme delays a
 weak residual is refused at its use in a later unit (§17.3). An admitted
 residual occurrence remains a plain variable.
 
@@ -7303,17 +7303,16 @@ Once the single pass and unit finish (deferred argv gates, `()` notes, and
 export checks) succeed, `typecheck` snapshots each `Phrase::Define`'s
 live type IDs into schemes (`snapshot_scheme`), snapshots first-use
 readmissions into `Toplevel.admits` (`snapshot_site`), and — when the unit
-contains any boundary `Exec` — seals pending sites in place under one fresh
-`UnitId` (`ir::SiteMap`, which replaces every placeholder; a site the
-checker did not mint is a checker bug). Frozen sites may retain free weak variables; they need
+contains any boundary `Exec` — fills each pending cell under one fresh
+`UnitId`; a cell left unfilled is a checker bug. Frozen sites may retain free weak variables; they need
 not be ground. A readmission site may also contain a decided function beside
 undecided data. Re-checking a checked tree accepts it and inserts no further
 elaboration; raw node IDs are not canonical, so the re-checked tree need not be
 equal to it. Readmissions precede execution and are distinct from diagnostics
 for names bound to unit-valued calls. The runtime builds no IR for a contract.
 
-Recursive groups are memoised by `Arc` identity during inference and (when
-sealing boundaries) in `SiteMap`, so projections share one group. A unit
+Recursive groups are memoised by `Arc` identity during inference, so
+projections share one group. A unit
 with errors is refused whole and its inferred IR discarded. Pipelines carry no
 per-stage type annotations.
 
