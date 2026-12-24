@@ -732,6 +732,24 @@ fn a_write_reads_as_the_change_it_made() {
     assert!(changes(&records).is_empty() && observations(&records).is_empty());
 }
 
+/// The trail holds an edit's write, images and all; the card is the edit's own.
+#[test]
+fn an_edit_is_one_write_in_a_trail_and_one_card() {
+    let engine = fresh();
+    let (_dir, _, path) = file("one\n");
+    let cmd = format!(
+        "let t = audit {{ edit-replace '{path}' 'one' 'two' }}\n\
+         for $t[trail] {{ |o| case $o[what] [`write: {{ |w| echo $w[mode] $w[new-bytes] }}, _: {{ |_| echo other }}] }}"
+    );
+    let records = surfaced(&engine, &cmd);
+    assert_eq!(observations(&records), []);
+    assert_eq!(changes(&records).len(), 1);
+    assert_eq!(
+        ok(&engine, "return $t[trail]").matches("new-bytes").count(),
+        1
+    );
+}
+
 /// A redirect and a host builtin's read are reads, only an external command is
 /// an exec, and loading code shows nothing.
 #[test]

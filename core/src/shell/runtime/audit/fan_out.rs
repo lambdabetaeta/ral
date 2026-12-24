@@ -12,8 +12,8 @@ impl Shell {
     /// Whether an observation would reach anyone: a trail collecting it, or a
     /// host on the other end of the sink.  Sites whose facts cost something
     /// to gather, the write's before/after snapshots, ask this first.
-    pub(crate) fn listening(&self, mooring: &Mooring) -> bool {
-        self.local.audit.active() || mooring.has_surface()
+    pub(crate) fn listening(&self, mooring: Option<&Mooring>) -> bool {
+        self.local.audit.active() || mooring.is_some_and(Mooring::has_surface)
     }
 
     /// Report to the surface sink, if supplied, and the open audit trail.
@@ -37,19 +37,17 @@ impl Shell {
     }
 
     /// An instantaneous observation: stamped now, at the current dispatch site.
-    pub(crate) fn observe(&mut self, mooring: &Mooring, what: Observed) {
+    /// With `mooring: None`, report to the audit trail only.
+    pub(crate) fn observe(&mut self, mooring: Option<&Mooring>, what: Observed) {
         if self.listening(mooring) {
             let obs = self.observation(what);
-            self.observe_stamped(Some(mooring), obs);
+            self.observe_stamped(mooring, obs);
         }
     }
 
     /// Report a refusal or flagged deputy admission. With `mooring: None`,
     /// report to the audit trail only.
     pub(crate) fn record_check(&mut self, mooring: Option<&Mooring>, check: Check) {
-        if self.local.audit.active() || mooring.is_some_and(Mooring::has_surface) {
-            let obs = self.observation(Observed::Check(check));
-            self.observe_stamped(mooring, obs);
-        }
+        self.observe(mooring, Observed::Check(check));
     }
 }

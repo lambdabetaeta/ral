@@ -30,7 +30,7 @@ impl CommandRecord {
         mooring: &Mooring,
         shell: &Shell,
     ) -> Self {
-        Self(shell.listening(mooring).then(|| Begun {
+        Self(shell.listening(Some(mooring)).then(|| Begun {
             site: shell.call_site(),
             time: epoch_us(),
             shown: command.shown.clone(),

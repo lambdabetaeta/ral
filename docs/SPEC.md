@@ -4458,12 +4458,13 @@ A command's returned value is not among them. `argv`, the status, and the bytes
 are the evidence a later reader can act on; a process-local or executable value
 has no honest projection, and an external command has no value to project.
 
-A `` `write `` observation records a `>` / `>>` / `>~` redirect settling; one to
-the discard device is not recorded:
+A `` `write `` observation records a `>` / `>>` / `>~` redirect settling, or a
+host's file edit such as exarch's `edit-hash`; one to the discard device is not
+recorded:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `path` | `String` | the redirect's resolved target |
+| `path` | `String` | the evaluated target, not resolved: a relative one does not say in which directory |
 | `mode` | `` `write \| `append \| `stream `` | how the redirect opened its target |
 | `outcome` | `` `committed \| `aborted \| `failed `` | how the write settled |
 | `new-bytes` | optional `Bytes` | the target's whole content after the write |

@@ -126,7 +126,7 @@ fn restore_streams(prior: IoPatch, shell: &mut Shell) {
 fn commit_writes(writes: Vec<PendingWrite>, mooring: &Mooring, shell: &mut Shell) -> Settled<()> {
     let mut first_failure = Ok(());
     for write in writes {
-        let settled = write.settle(Fate::Commit, mooring, shell);
+        let settled = write.settle(Fate::Commit, Some(mooring), shell);
         first_failure = first_failure.and(settled);
     }
     first_failure
@@ -134,7 +134,7 @@ fn commit_writes(writes: Vec<PendingWrite>, mooring: &Mooring, shell: &mut Shell
 
 fn abort_writes(writes: Vec<PendingWrite>, mooring: &Mooring, shell: &mut Shell) {
     for write in writes {
-        let aborted = write.settle(Fate::Abort, mooring, shell);
+        let aborted = write.settle(Fate::Abort, Some(mooring), shell);
         debug_assert!(aborted.is_ok(), "an abort publishes nothing");
     }
 }
@@ -188,7 +188,7 @@ fn open_stdin_source(
                 shell.locate::<Reading>(&rp)?.read()
             }
             .map_err(io_error(IoOperation::Open, path))?;
-            shell.observe(mooring, Observed::Read(Read { path: path.clone() }));
+            shell.observe(Some(mooring), Observed::Read(Read { path: path.clone() }));
             SourceReader::file(file)
         }
         StdinSource::Here(word) => {
@@ -225,10 +225,10 @@ fn check_outputs(
     else {
         return Ok(());
     };
-    let stdout = observing_failure(out, *out_mode, mooring, shell, |shell| {
+    let stdout = observing_failure(out, *out_mode, Some(mooring), shell, |shell| {
         locate_output(out, shell)
     })?;
-    observing_failure(err, *err_mode, mooring, shell, |shell| {
+    observing_failure(err, *err_mode, Some(mooring), shell, |shell| {
         match (stdout, locate_output(err, shell)?) {
             (Some(stdout), Some(stderr)) if stdout.same_file(&stderr) => {
                 Err(Error::invalid("redirect", InvalidCause::SharedOutput(err.clone())).into())
@@ -251,7 +251,7 @@ fn locate_output(path: &str, shell: &mut Shell) -> Settled<Option<Located<Writin
 fn observing_failure<T>(
     path: &str,
     mode: WriteMode,
-    mooring: &Mooring,
+    mooring: Option<&Mooring>,
     shell: &mut Shell,
     attempt: impl FnOnce(&mut Shell) -> Settled<T>,
 ) -> Settled<T> {
@@ -274,8 +274,8 @@ fn open_output_sink(
     shell: &mut Shell,
     writes: &mut Vec<PendingWrite>,
 ) -> Settled<Sink> {
-    let heard = shell.listening(mooring);
-    let (writer, write) = observing_failure(path, mode, mooring, shell, |shell| {
+    let heard = shell.listening(Some(mooring));
+    let (writer, write) = observing_failure(path, mode, Some(mooring), shell, |shell| {
         open_write_target(path, mode, heard, shell)
     })?;
     writes.extend(write);
@@ -363,7 +363,7 @@ struct PendingWrite {
 
 impl PendingWrite {
     /// Observe the write outcome; return any publication failure.
-    fn settle(self, fate: Fate, mooring: &Mooring, shell: &mut Shell) -> Settled<()> {
+    fn settle(self, fate: Fate, mooring: Option<&Mooring>, shell: &mut Shell) -> Settled<()> {
         let Self {
             path,
             mode,
@@ -477,26 +477,28 @@ fn read_image(file: &mut File) -> Option<Vec<u8>> {
 
 impl Shell {
     /// Overwrite `path` as `>` would: follow symlinks, preserve mode, and
-    /// sync before rename. The caller is responsible for audit observations.
+    /// sync before rename. The `write` goes to the audit trail alone, the host
+    /// that asked showing its own.
     ///
     /// # Errors
     /// The open, the write, or the publish fails.
     pub fn atomic_write(&mut self, path: &str, bytes: &[u8]) -> Settled<()> {
-        let (mut writer, write) = open_write_target(path, WriteMode::Write, false, self)?;
-        writer
+        let heard = self.listening(None);
+        let (mut writer, write) = observing_failure(path, WriteMode::Write, None, self, |shell| {
+            open_write_target(path, WriteMode::Write, heard, shell)
+        })?;
+        let written = writer
             .write_all(bytes)
-            .map_err(io_error(IoOperation::Write, path))?;
+            .map_err(io_error(IoOperation::Write, path));
         drop(writer);
-        if let Some(PendingWrite {
-            handle: WriteHandle::Atomic(staged),
-            ..
-        }) = write
-        {
-            staged
-                .publish()
-                .map_err(io_error(IoOperation::Write, path))?;
-        }
-        Ok(())
+        let fate = if written.is_ok() {
+            Fate::Commit
+        } else {
+            Fate::Abort
+        };
+        let settled = write.map_or(Ok(()), |write| write.settle(fate, None, self));
+        written?;
+        settled
     }
 }
 

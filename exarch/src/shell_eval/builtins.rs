@@ -631,9 +631,9 @@ fn note_edit(shell: &mut Shell, path: &str, lines: &str, plural: bool) {
 /// and the batch is atomic: nothing is written unless each hash picks exactly one
 /// line and no two records name the same one.
 ///
-/// The read raises no card; the write goes through [`Shell::atomic_write`] below
-/// the redirect frame, which observes nothing. So `edit-hash` owns its surface
-/// entirely, and speaks it as one whole-file diff card ([`surface_edit`]).
+/// The read raises no card; the write goes through [`Shell::atomic_write`], which
+/// tells the trail alone. So `edit-hash` owns its surface entirely, and speaks it
+/// as one whole-file diff card ([`surface_edit`]).
 fn builtin_edit_hash(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     let path = args[0].as_str("edit-hash")?;
     let edits = args[1].as_list("edit-hash")?;
@@ -748,7 +748,7 @@ fn builtin_edit_hash(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Se
 /// already holds, so no file is too large to read as the edit it was, and
 /// only the diff — cut at the source — crosses the surface.
 ///
-/// The read sinks silently and `atomic_write` observes nothing, so this is the
+/// The read sinks silently and `atomic_write` surfaces nothing, so this is the
 /// whole of what an edit says, and nothing when it changed no line.
 fn surface_edit(mooring: &Mooring, path: &str, old: &str, new: &str) {
     let diff = Diff::between(old, new);

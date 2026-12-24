@@ -15,7 +15,7 @@
 
 **Facts are recorded where they reach the world, once, typed as what they are.**
 
-- A builtin application records nothing. `edit-hash` lands as the `` `write `` its commit produces, `spawn` as its `` `worker ``, `==` as nothing; the effects a builtin has are the effects capability enforcement already judges, so the trail stays proportional to effects, not to reductions.
+- A builtin application records nothing. `edit-hash` lands as the `` `write `` its commit produces (in the trail alone: its card is its own diff), `spawn` as its `` `worker ``, `==` as nothing; the effects a builtin has are the effects capability enforcement already judges, so the trail stays proportional to effects, not to reductions.
 - A command observation is one ral-dispatched invocation, not a process census: `env /bin/echo hi` records `env`. What a descendant does is the business of the OS boundary ([[internals/capability-enforcement|capability enforcement]]).
 - A redirect onto the discard device records no `` `write ``: it changed nothing. The guard and the one fan-out every redirect passes through ask the same predicate.
 - A write's `old-bytes` is `` `none `` when the grant admits no read of the target; the write still lands, and the before-image is withheld at capture, never hidden by a renderer.

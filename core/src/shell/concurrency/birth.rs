@@ -159,7 +159,7 @@ where
     }
     if group.is_none() {
         shell.observe(
-            mooring,
+            Some(mooring),
             Observed::Worker(Worker {
                 id,
                 title: handle.title().to_owned(),
