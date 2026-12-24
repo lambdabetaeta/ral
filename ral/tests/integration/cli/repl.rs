@@ -61,7 +61,7 @@ fn empty_rc_reports_its_path_and_keeps_the_shell_live() {
 #[test]
 fn an_unreadable_rc_is_reported_and_no_other_is_run() {
     let (_dir, env) = rc_home("");
-    let (rc, home) = (env[0].1.join("ral/rc"), &env[1].1);
+    let (rc, home) = (env[0].1.join("ral").join("rc"), &env[1].1);
     std::fs::remove_file(&rc).unwrap();
     std::fs::create_dir(&rc).unwrap();
     std::fs::write(home.join(".ralrc"), "let other = 1\n").unwrap();
