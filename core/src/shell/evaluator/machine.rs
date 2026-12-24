@@ -20,7 +20,7 @@ use crate::shell::concurrency::{
     Birth, WorkerGroupGuard, WorkerGroupOwner, WorkerParent, exit_worker_group, legible_title,
     spawn_child,
 };
-use crate::shell::exec::command::LookupFailure;
+use crate::shell::exec::command::{LookupFailure, check_argv};
 use crate::shell::exec::pipeline;
 use crate::shell::exec::redirect::RedirectState;
 use crate::shell::exec::resolve::Resolution;
@@ -916,6 +916,10 @@ impl<'m> Stack<'m> {
                 }
             }
             Resolution::Handler(HandlerLookup::Frame(entry, depth)) => {
+                // A stand-in takes what the command it stands for takes.
+                if shell.dynamic_env.handlers.base(&entry.name).is_none() {
+                    check_argv(&entry.name, &argv)?;
+                }
                 self.push_redirect(&redirs, span, shell)?;
                 let slot = self.reserve(shell)?;
                 let hidden = shell.dynamic_env.handlers.strip_matched(depth);

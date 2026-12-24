@@ -21,6 +21,7 @@ use crate::syntax::ast::{
 use crate::syntax::{Name, Pattern, Redirects};
 pub use error::{ElaborateError, ElaborateErrorKind, Idle};
 use group::Def;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -260,6 +261,15 @@ pub(crate) fn word_val(s: &str) -> Val {
         Some(WordLiteral::Int(n)) => Val::Int(n),
         Some(WordLiteral::Float(f)) => Val::Float(f),
         None => Val::String(s.into()),
+    }
+}
+
+/// The text of the value a bare word denotes: `007` is `7`.
+pub(crate) fn word_text(s: &str) -> Cow<'_, str> {
+    match WordLiteral::classify(s) {
+        Some(WordLiteral::Int(n)) => n.to_string().into(),
+        Some(WordLiteral::Float(f)) => f.to_string().into(),
+        Some(WordLiteral::Bool(_)) | None => s.into(),
     }
 }
 

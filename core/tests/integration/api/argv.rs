@@ -37,6 +37,33 @@ fn a_polymorphic_argument_is_left_to_the_spawn() {
     assert!(ended.is_ok(), "{ended:?}");
 }
 
+/// A stub that takes what the program would not is a wrong stub.  A base
+/// command's stand-in takes what the command takes.
+#[test]
+fn a_handler_takes_no_argument_the_program_would_refuse() {
+    for frame in [
+        "handlers: [:, probe: { |a| return () }]",
+        "handler: { |n a| return () }",
+    ] {
+        for call in ["probe $v", "probe ...[$v]"] {
+            for (value, idiom) in [("[1, 2]", "..."), ("[a: 1]", "to-json")] {
+                let src = format!("within [{frame}] {{ let f = {{ |v| {call} }}; f {value} }}");
+                let advice = failure(&src).reason.advice();
+                assert!(advice[0].contains(idiom), "{src}: {advice:?}");
+            }
+            let src = format!("within [{frame}] {{ let f = {{ |v| {call} }}; f {{ 1 }} }}");
+            failure(&src);
+            let src = format!(r#"within [{frame}] {{ let f = {{ |v| {call} }}; f "a\0b" }}"#);
+            failure(&src);
+        }
+    }
+    let base =
+        "within [handlers: [:, echo: { |a| return () }]] { let f = { |v| echo $v }; f [1, 2] }";
+    let run = Run::captured(base, SourceOrigin::named("<argv-convention>"));
+    let ended = fresh_shell().run(run).expect_ran().into_settled();
+    assert!(ended.is_ok(), "{ended:?}");
+}
+
 /// A grant refusal outranks an argument's runtime shape, alone and as a
 /// direct stage.
 #[cfg(unix)]

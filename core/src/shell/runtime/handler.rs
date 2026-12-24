@@ -184,10 +184,15 @@ impl HandlerStack {
         Some(self.frames.remove(pos).1)
     }
 
+    /// The base command `name`, such as `echo`.
+    pub(crate) fn base(&self, name: &str) -> Option<&BuiltinEntry> {
+        self.argv_builtins.iter().find(|e| e.decl.name == name)
+    }
+
     /// Search innermost-first, trying each frame's named arm before its
     /// catch-all. Catch-alls skip base commands.
     pub(crate) fn lookup(&self, name: &str) -> Option<HandlerLookup> {
-        let base = self.argv_builtins.iter().find(|e| e.decl.name == name);
+        let base = self.base(name);
         for (depth, (_, frame)) in self.frames.iter().rev().enumerate() {
             if let Some(entry) = frame.entries.iter().find(|e| e.name == name) {
                 return Some(HandlerLookup::Frame(Box::new(entry.clone()), depth + 1));

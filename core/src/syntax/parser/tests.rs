@@ -382,6 +382,11 @@ fn touching_atoms_in_command_position_are_refused() {
         "[$(r)[k]: 1]",
         "cmd 2>&1x",
         "case $x [`a: $f]b",
+        "echo `ok\"yes\"",
+        "echo `ok[1, 2]",
+        "echo `ok$y",
+        "echo `ok{a}",
+        "return $[`ok+1]",
     ] {
         touching(src);
     }
@@ -983,6 +988,25 @@ fn the_nesting_cap_admits_its_limit_and_refuses_one_more() {
             }
         }
     });
+}
+
+/// The heredoc refusal reads the word written, not what it elaborates to.
+#[test]
+fn a_here_string_takes_any_value_but_a_bare_word() {
+    for src in [
+        "cat << $[42]",
+        "cat << $[1 + 1]",
+        "cat << $n",
+        "cat << '42'",
+    ] {
+        if let Err(err) = parse(src) {
+            panic!("{src:?} must parse, got: {}", err.message);
+        }
+    }
+    for src in ["cat << 42", "cat << EOF", "cat << true"] {
+        let err = parse(src).expect_err(src);
+        assert_eq!(err.message, crate::syntax::NO_HEREDOCS, "{src:?}");
+    }
 }
 
 // ── Targeted diagnostics ────────────────────────────────────────────

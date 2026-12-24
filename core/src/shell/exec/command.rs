@@ -471,7 +471,7 @@ impl Command<Result<Admitted, Error>> {
 }
 
 /// Validate and convert argv, including shapes not known to the type checker.
-fn check_argv<'a>(cmd: &str, args: &'a [Value]) -> Result<Vec<Cow<'a, str>>, Error> {
+pub(crate) fn check_argv<'a>(cmd: &str, args: &'a [Value]) -> Result<Vec<Cow<'a, str>>, Error> {
     args.iter()
         .enumerate()
         .map(|(index, arg)| {

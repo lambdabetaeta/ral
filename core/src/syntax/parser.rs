@@ -1587,9 +1587,10 @@ impl<'s, 't> Parser<'s, 't> {
                 if self.at_cmd_end() || self.at_redirect() {
                     return Err(ParseError::new(Some(op_span), redirect_needs_a_target(op)));
                 }
+                let bare = matches!(self.peek(), Token::Word(_));
                 let (target_span, target) = self.capture_span(Self::parse_atom)?;
                 let redirect = redirect_word(op, target);
-                if let Redirect::Stdin(StdinSource::Here(Ast::Word(w))) = &redirect {
+                if bare && let Redirect::Stdin(StdinSource::Here(Ast::Word(w))) = &redirect {
                     let message = match w {
                         Word::Plain(_) => crate::syntax::NO_HEREDOCS,
                         Word::Path(_) | Word::Abbrev(_) => {
@@ -1782,8 +1783,12 @@ impl<'s, 't> Parser<'s, 't> {
             }
             Token::Bang => self.parse_bang(),
             Token::Tag(label) => {
+                let at = self.span();
                 self.advance();
                 let payload = if self.tag_takes_payload() {
+                    if self.glued(self.pos) {
+                        return Err(self.touching(at));
+                    }
                     let (payload_span, p) = self.capture_span(Self::parse_atom)?;
                     Some(Spanned::boxed(payload_span, p))
                 } else {

@@ -581,7 +581,8 @@ fn use_links_written_paths_at_their_own_spans() {
     let script: &Path = "/repo/main.ral".as_ref();
     for (written, expected) in [
         ("lib.ral", "lib.ral"),
-        ("007", "007"),
+        ("007", "7"),
+        ("1.50", "1.5"),
         ("'lib with spaces.ral'", "lib with spaces.ral"),
         ("\"lib.ral\"", "lib.ral"),
         ("~/lib.ral", "abbreviated ~/lib.ral"),

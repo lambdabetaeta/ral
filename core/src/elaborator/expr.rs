@@ -2,7 +2,7 @@ use super::branches::Junction;
 use super::{
     Arc, Ast, Comp, CompKind, ElaborateErrorKind, Elaborator, Idle, ListElem, MapEntry, MapEntryV,
     Name, Pattern, RecordEntry, Redirects, ScopeAst, Span, Spanned, UsePath, Val, ValListElem,
-    WithSpan, Word, forces_nothing, word_val,
+    WithSpan, Word, forces_nothing, word_text, word_val,
 };
 
 use crate::ir::{FieldsNode, Key, Prim};
@@ -12,8 +12,13 @@ use std::collections::{HashMap, HashSet};
 
 impl<'s, E> Elaborator<'_, E> {
     fn elab_use(&mut self, path: &Spanned<Box<Ast<'s>>>) -> Comp {
+        let denoted;
         let written = match path.item.as_ref() {
-            Ast::Word(Word::Plain(path) | Word::Path(path)) => UsePath::Text(path),
+            Ast::Word(Word::Plain(word)) => {
+                denoted = word_text(word);
+                UsePath::Text(&denoted)
+            }
+            Ast::Word(Word::Path(path)) => UsePath::Text(path),
             Ast::Literal(path) => UsePath::Text(path.as_ref()),
             Ast::Word(Word::Abbrev(abbrev)) => UsePath::Abbrev(abbrev),
             _ => {
