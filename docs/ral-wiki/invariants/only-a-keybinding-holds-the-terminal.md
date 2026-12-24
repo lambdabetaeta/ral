@@ -9,8 +9,8 @@ A keybinding is a gesture the user waits on, with the line editor out of the way
 ## Where
 
 - `event_policy` (`ral/src/engine/plugins.rs`) gives every `HookEvent` a denied policy (`prompt()`, which captures, for `prompt`, `captured().aside()` for `buffer-change` and `complete`); only the `` `key `` arm of `Plan::add` passes `DefaultPolicy::leased()`.
-- `Mooring::lend_terminal` (`core/src/shell/runtime/mooring.rs`) is `Some` only under `Leased`, so `_ed-tui` (`ral/src/engine/ed_builtins.rs`) answers status 1 in any other hook, a nested `_ed-tui` included. An input line holds the terminal too, and is no hook.
-- Pinned by `tui_without_a_held_terminal_reports_status_one` (`ral/src/engine/ed_builtins.rs`); the policy table itself has no test of its own.
+- `Mooring::lend_terminal` (`core/src/shell/runtime/mooring.rs`) is `Some` only under `Leased`, so `_ed-tui` (`ral/src/engine/ed_builtins.rs`) fails with `NoTerminalToLend` in any other hook, a nested `_ed-tui` included. An input line holds the terminal too, and is no hook.
+- Pinned by `tui_fails_without_a_terminal_to_lend` (`ral/src/engine/ed_builtins.rs`); the policy table itself has no test of its own.
 
 ## See also
 

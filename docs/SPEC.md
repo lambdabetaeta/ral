@@ -5828,7 +5828,7 @@ not work in a pipeline stage either.
 | `_ed-history prefix limit` | Return the history that starts with `prefix`, most recent first and once each; zero means no limit. |
 | `_ed-parse line` | Return `[words, current, prefix, before, word]` for the simple command around the cursor of a `Line`, as described below. |
 | `_ed-state default updater` | Read, transform, store, and return one persistent cell, that of the plugin's place in `plugins:`. |
-| `_ed-tui block` | Suspend the editor, run the block, and return `[output: String, status: Int]`. |
+| `_ed-tui block` | Suspend the editor, run the block, and return what it wrote on standard output. |
 | `_ed-clipboard text` | Copy `text` to the system clipboard, natively when local, else by OSC 52; return whether all of it landed. |
 | `_ed-hyperlink uri text` | Return an OSC 8 hyperlink where supported, otherwise return plain `text`. |
 
@@ -5859,17 +5859,16 @@ but does not invalidate the record. A lexical fault in the full line (such
 as an invalid escape or unfinished `$(…)`) gives empty `words`, `prefix`,
 `before` and `word`, and zero `current`.
 
-`_ed-tui : ∀α ν. {Command[ν] α} -> Returns [output: String, status: Int]` runs the body with its
+`_ed-tui : ∀α ν. {Command[ν] α} -> Returns String` runs the body with its
 standard output captured while allowing an interactive child to use the
 terminal. The body's value is ignored; the captured bytes are decoded as text,
-lossily after removing exactly one trailing LF or CRLF, and supply `output`.
-A lone CR and any preceding terminator remain. A body failure
-is returned as data in `output` and `status` rather than raised; a grant that
-withholds `` editor: `tui `` raises, and an `exit` in the body is not caught.
-Output past 16 MiB is such a failure.
+lossily after removing exactly one trailing LF or CRLF, and returned.
+A lone CR and any preceding terminator remain. A failure of the body passes on,
+and output past 16 MiB is one. A picker that was cancelled says so by its status,
+which `exits` reads (§8.11): `exits [1, 130] { … } { |_| return [] }` around fzf.
 `_ed-tui` opens only in a run holding the terminal: a keybinding handler, or an
 input line, its command handlers included. In any other hook, and nested inside
-another `_ed-tui`, it is reported as status 1.
+another `_ed-tui`, the call fails: there is no terminal to lend.
 
 Terminal presentation remains capability-dependent. Clipboard emission may
 return `false`; hyperlink formatting may return plain text; colour, ghost text,

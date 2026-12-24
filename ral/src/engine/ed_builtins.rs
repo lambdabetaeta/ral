@@ -7,10 +7,10 @@ use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
-use ral_core::fact::{FailureCode as _, InvalidCause, ProtocolData, ProtocolFailure, Reason};
-use ral_core::shell::runtime::{Break, CommandAt, Line, Mooring, Settled};
+use ral_core::fact::{InvalidCause, ProtocolData, ProtocolFailure, Reason, StateFailure};
+use ral_core::shell::runtime::{CommandAt, Line, Mooring, Settled};
 use ral_core::ty::Site;
-use ral_core::ty::{Binders, CompTy, Grade, Kind, Ty, Typed, closed_record};
+use ral_core::ty::{Binders, CompTy, Grade, Kind, Ty, Typed};
 use ral_core::typecheck::builtins::{fun, pure, thunk};
 use ral_core::{Shell, Value};
 use std::borrow::Cow;
@@ -45,55 +45,26 @@ fn captured_line(bytes: &[u8]) -> String {
     String::from_utf8_lossy(ral_core::io::without_terminator(bytes)).into_owned()
 }
 
-/// Build the `[output: .., status: Int]` record returned by `_ed-tui`.
-fn tui_result(output: Value, status: i64) -> Value {
-    Value::map(vec![
-        ("output".into(), output),
-        ("status".into(), Value::int(status)),
-    ])
-}
-
-/// `_ed-tui {body}` — suspend editor, run body, return `[output: Str, status: Int]`.
+/// `_ed-tui {body}` — suspend editor, run body, return what it wrote on stdout.
 ///
-/// On success: `status: 0`, `output: <the body's captured stdout>`.
-/// On error  : `status: <error exit code>`, `output: <error message>`.
+/// A TUI command (e.g. `fzf`) prints its selection on stdout and draws on
+/// /dev/tty, so the capture leaves the interface alone.  The bytes are decoded
+/// lossily, one trailing LF or CRLF stripped: the call displays a terminal
+/// selection rather than computing with it.
 ///
-/// The body's stdout is captured so that a TUI command (e.g. `fzf`) which
-/// prints its selection on stdout can have that selection delivered back to
-/// the plugin as a String.  The TUI itself draws on /dev/tty via stderr, so
-/// capturing stdout does not disrupt the interface.  The body is a command, and
-/// the captured bytes are decoded, lossily,
-/// one trailing LF or CRLF stripped — the call displays a terminal selection rather
-/// than computing with it.
-///
-/// The pipeline foreground signal is a derived [`Mooring`]:
-/// [`Mooring::lend_terminal`] raises `terminal_access` to `ExplicitLoan`,
-/// which the pipeline foreground rule honors, keeping `_ed-tui`'s body in
-/// the foreground process group despite the captured stdout pipe.  The
-/// loaned mooring dies with the call — nothing to restore.  The loan exists
-/// only in a run holding the terminal, once, so `_ed-tui` reports status 1
-/// anywhere else or nested.
+/// The body runs under [`Mooring::lend_terminal`], whose `ExplicitLoan` keeps
+/// it in the foreground process group despite the captured stdout.  The loan
+/// dies with the call, and exists only in a run holding the terminal, once.
 pub fn builtin_ed_tui(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     shell.check(Flag::Editor(EditorVerb::Tui), "_ed-tui")?;
-    let Some(loaned) = mooring.lend_terminal() else {
-        return Ok(tui_result(
-            Value::string(
-                "_ed-tui: this run holds no terminal to lend (a TUI opens from a key's handler or an input line, and not inside another)",
-            ),
-            1,
-        ));
-    };
+    let loaned = mooring.lend_terminal().ok_or_else(|| {
+        Error::new(Reason::State(Box::new(StateFailure::NoTerminalToLend))).with_context("_ed-tui")
+    })?;
     let (result, retained) = ral_core::shell::evaluator::with_capture(shell, |shell| {
         ral_core::shell::evaluator::apply(&args[0], Vec::new(), &loaned, shell)
     });
-    match result.and_then(|_| retained.whole().map_err(Break::from)) {
-        Ok(bytes) => Ok(tui_result(Value::string(captured_line(&bytes)), 0)),
-        Err(Break::Error(e)) => Ok(tui_result(
-            Value::string(e.describe()),
-            i64::from(e.failure_code().get()),
-        )),
-        Err(other) => Err(other),
-    }
+    result?;
+    Ok(Value::string(captured_line(&retained.whole()?)))
 }
 
 // ─── Queries ─────────────────────────────────────────────────────────────────
@@ -227,18 +198,11 @@ fn scheme_parse(_: &mut Binders) -> Ty {
     thunk(fun(Line::ty(), pure(CommandAt::ty())))
 }
 
-/// `_ed-tui :: ∀ε α. U(F^ε α) → F [output: Str, status: Int]` — absorbs its
-/// body, whatever it produces; the output is the record's.
+/// `_ed-tui :: ∀ε α. U(F^ε α) → F String` — whatever the body returns is dropped.
 fn scheme_tui(binders: &mut Binders) -> Ty {
     let a = Ty::var(binders.ty(Kind::Any));
     let body = CompTy::ret(Grade::Var(binders.grade()), a);
-    thunk(fun(
-        thunk(body),
-        pure(closed_record(&[
-            ("output", Ty::string()),
-            ("status", Ty::int()),
-        ])),
-    ))
+    thunk(fun(thunk(body), pure(Ty::string())))
 }
 
 fn scheme_state(binders: &mut Binders) -> Ty {
@@ -255,7 +219,7 @@ static ED_BUILTINS_ARR: [BuiltinEntry; 6] = [
     BuiltinEntry::new(
         Cow::Borrowed("_ed-tui"),
         scheme_tui,
-        "_ed-tui <thunk>  — suspend editor, run thunk, return [output: Str, status: Int]; never raises on body status.",
+        "_ed-tui <thunk>  — suspend editor, run thunk, return what it wrote on stdout. A failure passes on; read a picker's status, as fzf's 1 and 130, with `exits`.",
         BuiltinBody::Static(builtin_ed_tui),
     ),
     BuiltinEntry::new(
@@ -298,10 +262,10 @@ pub static ED_BUILTINS: &[BuiltinEntry] = &ED_BUILTINS_ARR;
 mod tests {
     use super::*;
     use crate::repl::line_run;
-    use ral_core::fact::{AdmissionCause, AdmissionFailure, Found, StateFailure};
+    use ral_core::fact::{AdmissionCause, AdmissionFailure, Found};
     use ral_core::process::Scope;
     use ral_core::shell::run::RunRequest;
-    use ral_core::shell::runtime::EnquiryHandler;
+    use ral_core::shell::runtime::{Break, EnquiryHandler};
     use ral_core::{RequestedTerminalAccess, protocol::Run};
     use std::cell::Cell;
 
@@ -412,19 +376,30 @@ mod tests {
         assert_eq!(asked, 0, "the host must not have been asked");
     }
 
-    /// A run holding no terminal has none to lend: `_ed-tui` reports status 1
-    /// and asks the host nothing.
+    /// A run holding no terminal has none to lend, and asks the host nothing.
     #[test]
-    fn tui_without_a_held_terminal_reports_status_one() {
+    fn tui_fails_without_a_terminal_to_lend() {
         let run = Run {
             terminal: RequestedTerminalAccess::Denied,
             ..line_run("_ed-tui { echo hi }")
         };
         let (result, asked) = run_before(Ok(FOValue::Unit), run);
-        let value = result.expect("_ed-tui reports rather than raises");
-        let result = value.as_map("_ed-tui").expect("a result record");
-        assert_eq!(result.get("status"), Some(&Value::int(1)));
-        assert_eq!(asked, 0);
+        let error = raised(result);
+        let lent = Reason::State(Box::new(StateFailure::NoTerminalToLend));
+        assert_eq!((error.reason, asked), (lent, 0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tui_gives_back_what_its_body_wrote_or_the_bodys_own_failure() {
+        let run = |source| run_before(Ok(FOValue::Unit), line_run(source)).0;
+        let picked = run("_ed-tui { /bin/echo picked }");
+        assert_eq!(picked.unwrap(), Value::string("picked"));
+        let error = raised(run("_ed-tui { /bin/sh -c 'echo half; exit 130' }"));
+        assert_eq!(
+            error.reason.asserted().map(std::num::NonZeroU8::get),
+            Some(130)
+        );
     }
 
     /// A prefix of what the body drew is not its output.
@@ -433,11 +408,11 @@ mod tests {
     fn tui_output_past_the_capture_limit_is_a_failure() {
         let run = line_run("_ed-tui { /bin/sh -c 'head -c 17000000 /dev/zero' }");
         let (result, _) = run_before(Ok(FOValue::Unit), run);
-        let value = result.expect("_ed-tui reports rather than raises");
-        let result = value.as_map("_ed-tui").expect("a result record");
-        assert_eq!(result.get("status"), Some(&Value::int(1)));
-        let said = result.get("output").expect("output").to_string();
-        assert!(said.contains("16"), "{}", said.get(..200).unwrap_or(&said));
+        let reason = raised(result).reason;
+        assert!(
+            matches!(&reason, Reason::State(cause) if matches!(**cause, StateFailure::CaptureLimit(_))),
+            "{reason:?}"
+        );
     }
 
     /// An answer that is no answer is the protocol's failure; a refusal is

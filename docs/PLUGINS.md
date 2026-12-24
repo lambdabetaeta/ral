@@ -251,7 +251,7 @@ line. Its other effects stay: its state, a `cd`, a file, the clipboard.
 | `_ed-history prefix limit` | entries that start with `prefix`, latest first, once each; `0` is no limit | anywhere |
 | `_ed-clipboard text` | copy; whether all of it landed | anywhere |
 | `_ed-state default f` | apply `f` to the plugin's cell, keep and return the result | in a plugin's hook |
-| `_ed-tui { … }` | suspend the editor and run the block: `[output, status]` | where the terminal is free |
+| `_ed-tui { … }` | suspend the editor, run the block and return what it wrote | where the terminal is free |
 
 "Anywhere" means anywhere in an interactive `ral`, though `_ed-history` and
 `_ed-clipboard` not in a worker. Those two and `_ed-state` do not work in a
@@ -266,12 +266,12 @@ pipeline stage either. No other host has them, and `help` hides them.
   listed twice. `default` is what the first call starts from. The cell holds
   data, and each call checks it against the type it uses it at. To read, return
   the argument. A command handler is not a hook and has no cell.
-- `_ed-tui` lets a picker draw while its output comes back as a string. A
-  failing body does not raise, but gives its status and message, so cancellation
-  (fzf's 1 and 130) is told from an error without `try`. A key's handler has the
-  terminal, and so does a line you type, command handlers included. In any other
-  hook, or inside another `_ed-tui`, it reports status 1. It raises only where a
-  grant withholds it, and does not catch an `exit` in the body.
+- `_ed-tui` lets a picker draw while its output comes back as a string. If the
+  picker fails, so does the call. A cancelled pick is an answer, fzf's 1 or 130:
+  write `exits [1, 130] { let out = _ed-tui { fzf }; … } { |_| return [] }`, and
+  an fzf that broke is still reported. A key's handler has the terminal, and so
+  does a line you type, command handlers included. In any other hook, or inside
+  another `_ed-tui`, there is no terminal to lend and the call fails.
 
 ## 8 Failing, slow, printing
 

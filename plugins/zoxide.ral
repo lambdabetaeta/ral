@@ -21,11 +21,10 @@ let _z = { |args|
 }
 
 let _zi = { |[line: l]|
-    let r = _ed-tui { zoxide query --interactive -- $l[left] }
-    if $[$r[status] == 0 && $r[output] != ''] {
-        [`run "cd !{ral-quote $r[output]}", `edit $l]
-    } elsif $[$r[status] == 0 || $r[status] == 1 || $r[status] == 130] { [] }
-    else { fail [status: 1, message: "zoxide: $r[output]"] }
+    exits [1, 130] {
+        let dir = _ed-tui { zoxide query --interactive -- $l[left] }
+        if $[$dir == ''] { [] } else { [`run "cd !{ral-quote $dir}", `edit $l] }
+    } { |_| return [] }
 }
 
 let _zi_cmd = { |args|
