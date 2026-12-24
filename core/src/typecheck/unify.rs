@@ -148,12 +148,22 @@ impl ValDesc {
     fn narrowed(&self) -> bool {
         matches!(self, Self::Free { kind } if *kind != Kind::Any)
     }
+
+    /// A copy's witness: the original's, or the use at `at` where the kind was declared.
+    fn copied(root: &Root<Self>, at: Option<Span>) -> Option<Span> {
+        root.witness.or(at.filter(|_| root.desc.narrowed()))
+    }
 }
 
 impl RowDesc {
     /// A deep free row, which carries a witness.
     const fn narrowed(&self) -> bool {
         matches!(self, Self::Free { deep: true })
+    }
+
+    /// As [`ValDesc::copied`].
+    fn copied(root: &Root<Self>, at: Option<Span>) -> Option<Span> {
+        root.witness.or(at.filter(|_| root.desc.narrowed()))
     }
 }
 
@@ -294,6 +304,12 @@ impl Unifier {
         self.alloc(CompDesc::Return(grade, ty))
     }
 
+    /// A producer that the span in force commits to returning a value.
+    pub(crate) fn committed(&mut self, ty: TyId) -> CompId {
+        let grade = self.alloc_raw(Rank::Region(self.rank), self.at, GradeDesc::Value);
+        self.ret(grade, ty)
+    }
+
     pub(crate) fn pure(&mut self, ty: TyId) -> CompId {
         let g = self.value_grade();
         self.ret(g, ty)
@@ -410,7 +426,7 @@ impl Unifier {
     fn committed_span(&self, root: CompId) -> Option<Span> {
         match self.root_slot(root).desc {
             CompDesc::Return(g, _) if self.inspect_grade(g) == GradeHead::Value => {
-                self.root_slot(root).witness
+                self.root_slot(self.root(g)).witness
             }
             _ => None,
         }
@@ -744,7 +760,7 @@ impl Unifier {
         &mut self,
         id: I,
         copies: &mut HashMap<I, I>,
-        narrowed: fn(&I::Desc) -> bool,
+        witness: fn(&Root<I::Desc>, Option<Span>) -> Option<Span>,
     ) -> ControlFlow<I, (I, I::Desc)> {
         let r = self.find(id);
         if let Some(&copy) = copies.get(&r) {
@@ -755,7 +771,7 @@ impl Unifier {
             return ControlFlow::Break(r);
         }
         let desc = root.desc.clone();
-        let witness = if narrowed(&desc) { self.at } else { None };
+        let witness = witness(root, self.at);
         let copy = self.alloc_raw(Rank::Region(self.rank), witness, desc.clone());
         copies.insert(r, copy);
         ControlFlow::Continue((copy, desc))
@@ -763,7 +779,7 @@ impl Unifier {
 
     fn inst_ty(&mut self, id: TyId, copies: &mut Copies) -> TyId {
         on_graph_stack(|| {
-            let (copy, desc) = match self.copy(id, &mut copies.tys, ValDesc::narrowed) {
+            let (copy, desc) = match self.copy(id, &mut copies.tys, ValDesc::copied) {
                 ControlFlow::Break(done) => return done,
                 ControlFlow::Continue(fresh) => fresh,
             };
@@ -796,7 +812,7 @@ impl Unifier {
         payload: TyId,
         copies: &mut Copies,
     ) -> (GradeId, TyId) {
-        let grade = match self.copy(grade, &mut copies.grades, |_| false) {
+        let grade = match self.copy(grade, &mut copies.grades, |_, _| None) {
             ControlFlow::Break(grade) | ControlFlow::Continue((grade, _)) => grade,
         };
         let payload = self.inst_ty(payload, copies);
@@ -810,7 +826,7 @@ impl Unifier {
         let mut arrows = Vec::new();
         let mut at = id;
         let end = loop {
-            let (copy, desc) = match self.copy(at, &mut copies.comps, |_| false) {
+            let (copy, desc) = match self.copy(at, &mut copies.comps, |root, _| root.witness) {
                 ControlFlow::Break(done) => break done,
                 ControlFlow::Continue(fresh) => fresh,
             };
@@ -841,7 +857,7 @@ impl Unifier {
         let mut links = Vec::new();
         let mut at = id;
         let end = loop {
-            let (copy, desc) = match self.copy(at, &mut copies.rows, RowDesc::narrowed) {
+            let (copy, desc) = match self.copy(at, &mut copies.rows, RowDesc::copied) {
                 ControlFlow::Break(done) => break done,
                 ControlFlow::Continue(fresh) => fresh,
             };
@@ -916,10 +932,7 @@ impl Unifier {
                     | (ValDesc::Int, ValDesc::Int)
                     | (ValDesc::Float, ValDesc::Float)
                     | (ValDesc::String, ValDesc::String)
-                    | (ValDesc::Bytes, ValDesc::Bytes) => {
-                        self.merge_roots(rb, ra);
-                        Ok(())
-                    }
+                    | (ValDesc::Bytes, ValDesc::Bytes) => Ok(()),
                     (ValDesc::List(a1), ValDesc::List(b1))
                     | (ValDesc::Map(a1), ValDesc::Map(b1)) => {
                         self.merge_roots(rb, ra);
@@ -961,8 +974,8 @@ impl Unifier {
         self.refuse_data_free_cycle(free.into(), structure.into())?;
         self.check_depth(structure.into(), depth)?;
         self.admit(free, structure)?;
-        let root = self.bind(free, structure);
-        if self.excludes_unit(root) {
+        self.bind(free, structure);
+        if self.excludes_unit(free) {
             self.fire_grade_watches(free)?;
         } else {
             let _ = self.take_watches(free);
@@ -2221,7 +2234,7 @@ mod tests {
         u.unify_ty(base, list).unwrap();
         let v = u.fresh_ty();
         u.unify_ty(v, dag).unwrap();
-        assert_eq!(u.root(v), u.root(dag));
+        assert_eq!(u.inspect_ty_head(v), Some(Head::Record));
     }
 
     #[test]
@@ -2230,8 +2243,8 @@ mod tests {
         let span = Span::new(FileId::DUMMY, 3, 7);
         let c = u.fresh_comp();
         let int = u.int();
-        let ret = u.pure(int);
         u.at = Some(span);
+        let ret = u.committed(int);
         u.unify_comp(c, ret).unwrap();
         let cmd = u.command();
         assert_eq!(u.unify_comp(c, cmd).unwrap_err().committed_at, Some(span));

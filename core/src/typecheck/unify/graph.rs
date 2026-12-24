@@ -292,12 +292,12 @@ impl Unifier {
 
     /// `tys` frozen together, so a variable they share is one node.
     pub(crate) fn show_tys<const N: usize>(&self, tys: [TyId; N]) -> Graph<[ValIx; N]> {
-        self.snapshot(false, |build| tys.map(|ty| build.ty(ty)))
+        self.snapshot(true, |build| tys.map(|ty| build.ty(ty)))
     }
 
     /// `comps` frozen together, so a variable they share is one node.
     pub(crate) fn show_comps<const N: usize>(&self, comps: [CompId; N]) -> Graph<[CompIx; N]> {
-        self.snapshot(false, |build| comps.map(|comp| build.comp(comp)))
+        self.snapshot(true, |build| comps.map(|comp| build.comp(comp)))
     }
 
     /// A row's labels in spine order, and whether it is open.

@@ -779,9 +779,9 @@ impl Generator {
             // Default an unconstrained computation to a value producer.
             CompHead::Free => {
                 let ty = self.u.fresh_ty();
-                let pure = self.u.pure(ty);
+                let committed = self.u.committed(ty);
                 self.u
-                    .unify_comp(cty, pure)
+                    .unify_comp(cty, committed)
                     .expect("a free computation takes a fresh producer's shape");
                 if let Some(at) = self.u.at {
                     self.commitments.insert(at, head);

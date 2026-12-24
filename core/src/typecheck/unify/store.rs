@@ -249,18 +249,20 @@ impl Unifier {
         self.union(other, kept, merged);
     }
 
-    /// Links free class `free` into `structure`'s, which keeps its
-    /// description and gains the span in force as its witness.
-    pub(super) fn bind<I: Sort>(&mut self, free: I, structure: I) -> I {
-        let (free_slot, struct_slot) = (self.root_slot(free), self.root_slot(structure));
-        let rank = free_slot.rank.meet(&struct_slot.rank);
-        let merged = Root {
-            witness: struct_slot.witness.or(self.at),
-            ..struct_slot.clone()
+    /// Gives free class `free` `structure`'s description, witnessed by the
+    /// span in force. They stay two classes, so each variable keeps what fixed
+    /// it; whatever is unified with either next meets the same children.
+    pub(super) fn bind<I: Sort>(&mut self, free: I, structure: I) {
+        let (from, to) = (self.root_slot(free), self.root_slot(structure));
+        let rank = from.rank.meet(&to.rank);
+        let bound = Root {
+            rank: rank.clone(),
+            witness: self.at,
+            desc: to.desc.clone(),
         };
-        let root = self.union(free, structure, merged);
-        self.lower(root, &rank);
-        root
+        let size = self.class(free).0;
+        self.set_slot(free, Slot::Root { size, root: bound });
+        self.lower(structure, &rank);
     }
 
     pub(crate) fn transactional<T, E>(
