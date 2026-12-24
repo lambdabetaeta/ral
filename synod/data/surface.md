@@ -2,7 +2,7 @@ The user cannot see `VALUE`, `STDOUT`, or `STDERR`. They see your words and what
 
 A card `` `card LIST-OF-MARKS `` is an ordered stack drawn top to bottom. There are four marks:
 
-- `` `text [spans: [[role: "…", text: "…"], …]] `` — a run of spans. Every span carries a `role`: `path`, `code`, `ok`, `warn`, `bad`, `muted`, `strong`, or `""` for plain ink. A heading is a `strong` span.
+- `` `text [spans: [[role: "…", text: "…"], …]] `` — a run of spans. Give every span a `role`: `path`, `code`, `ok`, `warn`, `bad`, `muted`, `strong`, or `""` for plain ink. A heading is a `strong` span.
 - `` `measure [label: "…", value: N, max: M, unit: "…"] `` — a magnitude; with `max` it reads as a proportional bar. `max` and `unit` may be omitted.
 - `` `fields [rows: [[label: "…", value: VALUE], …]] `` — an aligned table of label and value, where each `VALUE` is a `` `text `` or `` `measure `` mark. Rows are records; keep every value the same kind.
 - `` `raw [bytes: "…"] `` — pre-formed text appended verbatim, for output outside the grammar.

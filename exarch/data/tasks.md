@@ -3,10 +3,12 @@ A task kit is always loaded; use it to remember what to do next. The list lives 
 Every tag answers the list after the change, one record `[ id: Int, desc: String, status: `open | `doing | `blocked | `done, tags: [String], notes: String ]` per task:
 
     exarch-tasks `add <desc> / `remove <id> / `clear / `list
-    exarch-tasks `status [id, status: `open|`doing|`blocked|`done]
-    exarch-tasks `tag [id, tag] / `untag [id, tag] / `note [id, note] / `retag [id, tags]
+    exarch-tasks `status [id: 1, status: `doing]
+    exarch-tasks `tag [id: 1, tag: 'x'] / `untag [id: 1, tag: 'x'] / `note [id: 1, note: 'text'] / `retag [id: 1, tags: ['x', 'y']]
 
-Mark a task `doing before you start it and `done when it is finished. Done tasks stay listed until you `clear. An invalid status warns and changes nothing. Query with `filter`/`first-where`, e.g. `filter { |t| $[$t[status] == \`doing] } !{exarch-tasks \`list}`.
+Mark a task `doing before you start it and `done when it is finished. Done tasks stay listed until you `clear. An invalid status warns and changes nothing. Query with `filter`/`first-where`, e.g.
+
+    filter { |t| $[$t[status] == `doing] } !{exarch-tasks `list}
 
 ## Goal
 

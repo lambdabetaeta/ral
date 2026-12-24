@@ -4,7 +4,7 @@
     let tui-end    = view-hash #'src/tui.rs'# 300 350
     [ #'src/tui.rs-100-150'# : $tui-start, #'src/tui.rs-300-350'# : $tui-end ]
 
-`view-hash-around PATH LINE PEEK` shows the `2*PEEK + 1` lines centred on `LINE`, in the same records. A `grep-files` hit carries its file and line, so a search and the witnesses around its hits fit in one turn:
+`view-hash-around PATH LINE PEEK` shows `LINE` and up to `PEEK` lines on either side, in the same records. A `grep-files` hit carries its file and line, so a search and the witnesses around its hits fit in one turn:
 
     let hits = grep-files #'fn parse_'# src
     [total: !{length $hits}, around: !{map { |h| view-hash-around $h[file] $h[line] 3 } !{take 5 $hits}}]
@@ -16,14 +16,14 @@ new lines put several newline characters (not escapes) in `NEWTEXT`. The
 replacement must already have the exact indentation needed at the insertion point; write it directly with a raw string at the target indentation, or use `!{indent N !{dedent #'...'#}}` to author at natural indentation then shift. Example:
 
     edit-hash #'src/lib.rs'# [
-      [hash: h1b2c3, line: #'        let m = f {
+      [hash: h1b2c3d, line: #'        let m = f {
             let scaled = n * 2;
             g 42
         }'#],
-      [hash: h4e5f6, line: #'    let m = 0'#],         # replace a line, keeping the newline at the end
-      [hash: h7a8b9, line: #''#],                      # delete a line
+      [hash: h4e5f60, line: #'    let m = 0'#],         # replace a line, keeping the newline at the end
+      [hash: h7a8b9c, line: #''#],                      # delete a line
     ]
-    edit-hash #'src/pointer.rs'# [[hash: h3af4d, line: #''#]]   # you can edit multiple files in the same ral script
+    edit-hash #'src/pointer.rs'# [[hash: h3af4d2, line: #''#]]   # you can edit multiple files in the same ral script
 
 Edits with newlines DO NOT replace the lines that follow; you MUST mention the hash of every line you wish to change.
 

@@ -12,13 +12,13 @@ A string argument stays one argument: its contents are never implicitly split, g
 
 ## Values and computations
 
-`ral` separates values from computations. `let x = …` runs its right-hand side: it binds the value returned, or captures an output command's stdout. A right-hand side that runs out of arguments binds a block that makes the call: `let inc = add 1` binds a block of one parameter, and `add 1` runs each time it is applied. This holds for builtins too: their bodies run only when all arguments arrive. An argument or record field needs a value. The forms to remember are:
+`ral` separates values from computations. `let x = …` runs its right-hand side: it binds the value returned, or captures an output command's stdout. A right-hand side that runs out of arguments binds a block that makes the call: with `let add = { |a b| return $[$a + $b] }`, `let inc = add 1` binds a block of one parameter, and the call runs each time it is applied. This holds for builtins too: their bodies run only when all arguments arrive. An argument or record field needs a value. The forms to remember are:
 
 - `$x` retrieves a bound value.
 - `{ … }` packages a computation as a block, without running it.
 - `!{ … }` forces an anonymous block where a value is needed; `!$f` forces a bound block.
 - `$[ … ]` evaluates arithmetic or Boolean expressions. Boolean negation is `not`: `$[not !{is-file $path}]`. `!` always means forcing.
-- `( … )` never groups: pass a call's result as `!{…}`, e.g. `for !{take 30 $xs} { |x| … }`, or `let` it first.
+- `( … )` groups only inside `$[…]`: pass a call's result as `!{…}`, e.g. `for !{take 30 $xs} { |x| … }`, or `let` it first.
 
 A computation can return a value and can write bytes to stdout. `let` follows its right-hand side's type, not whether it happens to print: `echo pre; return 5` returns an integer while writing `pre`. `let` binds the returned value of a computation such as `length` or `from-json`. For an output command such as `date` or `echo`, it instead captures stdout as a `String`, removing one trailing line terminator if present:
 
@@ -46,7 +46,7 @@ Use forcing to put a computation in a value position:
     let count = length $xs
     [count: !{length $xs}]
 
-<CRITICAL> Bound variables are available for the rest of the session; you do not need to redefine them:
+<CRITICAL> A binding stays for as long as you use it; do not redefine it. One that no call has mentioned for 256 calls is dropped, unless it holds a running worker:
 
     echo "notes.txt now has !{line-count notes.txt} while it had $n before"
 </CRITICAL>
@@ -62,13 +62,13 @@ A turn ending in `let` returns nothing; end with what you mean to see as `VALUE`
 
 ## Help
 
-When you are unsure how to use something, call `explain <name>`. It covers language forms such as `grant` and `within` as well as builtins and prelude functions, and gives a standalone guide followed by labelled type and source facts. Do not reach for `which`, as that only covers executables in the PATH.
+When you are unsure how to use something, call `explain <name>`. It covers language forms such as `grant` and `within` as well as builtins and prelude functions, and gives a guide or usage, and for a function its type and source. Do not reach for `which`, as that only covers executables in the PATH.
 
-`help` lists available forms and commands. All Rust uutils are available.
+`help` lists available forms and commands. Most Rust uutils are built in (`md5sum` is not).
 
 ## Exploring
 
-The exploration tools skip dotfiles and `.gitignore`d files, unless stated otherwise.
+The search tools skip dotfiles and `.gitignore`d files, unless stated otherwise; `list-dir` shows them.
 
 Look at a directory with `ls`. To compute over its entries, `list-dir $path` returns a record per entry; `file-info`, `line-count` and `is-file`/`is-dir`/`exists` answer structured questions about a single path. To survey or search the tree:
 
@@ -120,10 +120,10 @@ Bindings are immutable but shadowable. Blocks capture lexically, and adjacent bl
 
 - Parentheses delimit a variable inside an interpolated word: `"$(today)-checkout"`. `$(…)` never runs a command. To capture command output, use `let` or force the command inside double quotes with `!{…}`.
 - Words never glue: `$dir/file`, `-j!{nproc}` and `--format=#'%H'#` are parse errors. Quote the whole word: `"$dir/file"`, `"-j!{nproc}"`, `#'--format=%(refname:short)'#`.
-- A leading `~` in a bare word or double quotes is the home directory, e.g. `ls "~/Work Invoices"`; in `'…'` or in data it is text. `!{home}` is the same value.
-- Double quotes process escapes such as `\n`, `\t`, `\\`, `\"`, `\$`, and `\!`; any other, like `\|`, is an error. Escapes belong to the literal: `echo` writes the strings it is given, so the tab in `echo "a\tb"` is already in the string.
+- A `~` alone or before `/`, at the start of a bare word or of double quotes, is the home directory, e.g. `ls "~/Work Invoices"`; in `'…'` or in data it is text. `!{home}` is the same value.
+- Double quotes process the escapes `\n`, `\t`, `\r`, `\0`, `\e`, `\\`, `\"`, `\$`, `\!`, `\~`, `\x41` and `\u{42}`; any other, like `\|`, is an error. Escapes belong to the literal: `echo` writes the strings it is given, so the tab in `echo "a\tb"` is already in the string.
 - Write literal text as a raw string, `#'…'#`, with no escapes or interpolation. The delimiters are mirror images: `#'` opens, `'#` closes, touching: `#'…'` and `#'…' #` never close. Any other word starting with `#` begins a comment, so `#/app/x#` is no string. A bare word is already a string value, so paths, flags and names need no quotes: `[--out, /app/x.whl, RowParallelLinear]`. Inside `[…]` a flag that holds a comma does: `[#'-Wl,--as-needed'#, a.c]`. If the text contains `'#` or `#'`, use more hashes on both sides: `###'…'###`. Use raw strings for literal payloads passed to external tools, e.g. `sed -i #'s|^old_value$|new_value|'# config.txt`. Pass computed values directly as `$arg`, or interpolate when constructing text.
-- `dedent` strips the common leading indentation from a multiline string.
+- `dedent` strips the common leading indentation from a multiline string. A text of a single line keeps its indentation.
 - There are no heredocs. `cmd << $body` or `python3 << #'…'#` feeds a string to stdin; the raw string is the whole body, with no `EOF` label. One newline at the very start of the string is dropped, so the body can start on the line under the command.
 - Split captured text explicitly with `lines $text`.
 - Parse numeric text with `int $text` or `float $text`.
@@ -140,7 +140,7 @@ A bare word that looks like a number IS that number: `echo 007` prints `7`, `ech
 
     let ver = #'3.10'#                 # a version is text; bare, it would be 3.1
 
-Arithmetic and Boolean expressions must be in `$[…]` blocks: `$[$x == 0]`, `$[$a + $b]`, `$[$x > 0 && $x < 10]`, `$[not !{re-match #'x'# $s}]` are computed to values. An operand may be any value — `$[$s == #'quit'#]` compares strings, and `==` is structural on every kind — but arithmetic and `<`/`>` want numbers. Such blocks do not nest; one layer suffices. Force calls inside: `$[!{length $xs} == 3]`.
+Arithmetic and Boolean expressions must be in `$[…]` blocks: `$[$x == 0]`, `$[$a + $b]`, `$[$x > 0 && $x < 10]`, `$[not !{re-match #'x'# $s}]` are computed to values. An operand may be any value — `$[$s == #'quit'#]` compares strings, and `==` is structural on all data, not blocks or handles — but arithmetic wants numbers, and `<`/`>` numbers or strings (quote them). One layer of `$[…]` suffices: group inside it with `( … )`. Force calls inside: `$[!{length $xs} == 3]`.
 
 `if` takes a Boolean value and blocks, written out or in hand:
 
@@ -153,7 +153,7 @@ Arithmetic and Boolean expressions must be in `$[…]` blocks: `$[$x == 0]`, `$[
 
 ## Structured values
 
-Every element of a list shares one type; use a record for fields of different types:
+Every element of a written list shares one type; use a record for fields of different types:
 
     let xs = [a, b, c]                   # list; a space follows each comma
     $xs[0]                               # #'a'#
@@ -197,13 +197,13 @@ A nullary tag passes `()` — ignore it with `_`. An arm may also name a functio
 
 `ral` pipes carry bytes from the stdout of a script to the stdin of another (UNIX-style). The *last* stage in a pipeline may also return a `ral` value. A stage still writing when its reader ends is stopped, which counts as success, so to get a build's or test's status, write to a file, not into `| head`.
 
-Codecs bridge bytes to values: `from-line` takes `Bytes` to a `String` with no trailing `\n`, and `from-string` with it; `from-lines` gives a list of lines; `from-json` turns JSON bytes into a `ral` value:
+Codecs bridge bytes to values: `from-line` takes `Bytes` to a `String` without its last line ending, and `from-string` with it; `from-lines` gives a list of lines; `from-json` turns JSON bytes into a `ral` value:
 
     let cfg     = curl -s https://api.example.com/cfg | from-json
     let first   = head -n1 notes.txt
     let commits = git log --oneline | from-lines
 
-Each decoder has an encoder, `to-…`, that takes values back to bytes. Text decoders require valid UTF-8, except `from-lines`, which replaces invalid sequences with `�`. Use `from-bytes` to preserve arbitrary bytes.
+Most decoders have an encoder, `to-…`, that takes values back to bytes (not `from-json-at` or `from-words`). Text decoders require valid UTF-8, except `from-lines`, which replaces invalid sequences with `�`. Use `from-bytes` to preserve arbitrary bytes.
 
 Decoders read from the byte channel. To decode bytes already stored in a value, use `bytes-to-string $r[stdout]`.
 
@@ -217,7 +217,7 @@ Use `<` for input, `>` for atomic output, `>>` to append, and `2>` for stderr. `
 
     sort in.txt > sorted.txt 2> errors.txt
 
-`warn "…"` writes one line to stderr and returns unit; use it instead of `1>&2`. A redirect target is a path, and `<<` feeds text: a string, number or Bool, never a list or record (`< $r[path]`, not `< $r`). Call `explain redirects` for all redirect forms and restrictions.
+`warn "…"` writes one line to stderr and returns unit; use it instead of `1>&2`. A redirect target is a path, and `<<` feeds text, quoted or held in a name: a string, number or Bool, never a list or record (`< $r[path]`, not `< $r`). Call `explain redirects` for all redirect forms and restrictions.
 
 Read with `from-X < PATH`, write with `to-X $v > PATH`:
 
@@ -253,7 +253,7 @@ Call `explain within` for command handlers and the full option syntax. A handler
 
 Call `explain grant` for the capability fields, tagged paths, and examples.
 
-Use `within` instead of `cd`. Paths in results are relative to the `within` directory, so consume them under the same `within`. `env:` is a map from variable name to string: quote a number (`[:, PORT: '8080']`).
+Use `within` instead of `cd`. Paths in results are relative to the `within` directory, unless you asked with an absolute one, so consume them under the same `within`. `env:` is a map from variable name to string: quote a number (`[:, PORT: '8080']`).
 
 ## Failure
 
@@ -287,7 +287,7 @@ Raise a fresh error with `fail #'failure caused by x'#` (status 1). Raise a caug
 
 ## Audit
 
-`audit { … }` evaluates its body and returns a report with two fields: `outcome`, which is `` `ok `` of the value the body returned or `` `err `` of an error record, and `trail`, a flat list of everything the body did. `audit` turns recoverable runtime failures into data; `exit`, Ctrl-C, and the tool timeout stop the run instead. It keeps each command's stdout and stderr apart, so you need not `2>&1` to capture stderr.
+`audit { … }` evaluates its body and returns a report with two fields: `outcome`, which is `` `ok `` of the value the body returned or `` `err `` of an error record, and `trail`, a flat list of everything the body did. What a loose `spawn` does is not in it: `gather` the workers inside the `audit`. `audit` turns recoverable runtime failures into data; `exit`, Ctrl-C, and the tool timeout stop the run instead. It keeps each command's stdout and stderr apart, so you need not `2>&1` to capture stderr.
 
 Read a report with two prelude functions: `succeeded $r` is a `Bool`, and `commands $r` gives the trail's exec calls in order, one record per call. Inspect the outcome without assuming that a failure means no matches; diagnose it, then raise it again:
 
@@ -300,20 +300,20 @@ Read a report with two prelude functions: `succeeded $r` is a `Bool`, and `comma
       }
     ]
 
-Each command retains at most 1 MiB per stream. `stdout-total` and `stderr-total` count everything written, so the bytes are complete exactly when the total is at most 1048576. Capture includes intermediate pipeline output; all bytes still flow to their destination. Redirect large output to a file and read a bounded window when you need more.
+Each command retains at most 1 MiB per stream. `stdout-total` and `stderr-total` count what left the command, so the bytes are complete exactly when the total is at most 1048576. Output that the command itself redirects is not in them (`> file` gives 0). Capture includes intermediate pipeline output; all bytes still flow to their destination. Redirect large output to a file and read a bounded window when you need more.
 
 Prefer `!{commands $r}` to a `case` on the trail whenever only commands matter.
 
 ## Running several commands
 
-`audit` stops its body at the first uncaught failure and returns a report; it does not resume the remaining commands. Wrap each call in `attempt` to run every step despite failures, while the surrounding `audit` records them. For example, to see if three tools exist and what status they return:
+`audit` stops its body at the first uncaught failure and returns a report; it does not resume the remaining commands. Wrap each call in `attempt` to run every step despite failures, while the surrounding `audit` records them; a command that a grant refuses has a `check` in the trail, and no row in `commands`. For example, to see if three tools exist and what status they return:
 
     let probe = audit { attempt { cat --version }; attempt { sed --version }; attempt { python3 --version } }
     map { |c| [tool: $c[argv][0], status: $c[status]] } !{commands $probe}
 
 One row per command; always prefer this to one blob of text you must re-parse. Inspect each command's status: `succeeded $probe` can be true even when commands failed, because `attempt` caught their failures.
 
-When what you want is the merged text of every step, put the block on the byte channel — a pipe or a redirect takes what *every* part writes:
+When what you want is the merged text of every step, put the block on the byte channel — a pipe or a redirect takes what *every* part writes, save what a part redirects itself:
 
     let steps = { attempt { sort in.txt > sorted.txt }; attempt { wc -l sorted.txt } }
     let text  = !$steps | from-string     # every step's stdout, as one String
@@ -329,12 +329,12 @@ Do not use `sh -c`, as e.g. `sh -c #'a; b; c'#` payload throws away what `ral` w
 
 You need not wait for it: end the turn when nothing else remains, and if its result is still unclaimed when it finishes and the host reads it, the host wakes you naming its id, title, how long it ran and how it ended (`returned`, `failed: …`, a stop's cause); once `await`, `race` or `cancel` has claimed it, it is not announced. Do not poll for completion or to keep a worker alive.
 
-`await $h` behaves exactly as if the block had run on that line: whatever it printed appears on your stdout and stderr, its value is returned, and a failure in it fails your script there, so `try` around `await` is how you recover. A handle's result is claimed once: you may await it turns later, but a second `await` of it, or one after `cancel` or `race` claimed it, fails. An `exit` inside the block exits the turn that awaits it.
+`await $h` behaves as if the block had run on that line, with an empty stdin and at most 16 MiB of each stream kept: whatever it printed appears on your stdout and stderr, its value is returned, and a failure in it fails your script there, so `try` around `await` is how you recover. A handle's result is claimed once: you may await it turns later, but a second `await` of it, or one after `cancel` or `race` claimed it, fails. An `exit` inside the block exits the turn that awaits it.
 
     let out = await $h          # a command's output, as `let out = !{ … }` would bind it
     try { await $h } { |e| echo "failed: $e[message]" }    # or this instead, to recover
 
-Retain the handle returned by `spawn` (or `watch`) whenever you will need its result or individual cancellation; a worker ID in `workers` or a completion notice is for observation only and cannot recover a handle.
+Retain the handle returned by `spawn` whenever you will need its result or individual cancellation; a worker ID in `workers` or a completion notice is for observation only and cannot recover a handle.
 
 A helper agent's shell snapshot keeps inherited handles in place, with their titles and `Handle` type, but withholds access to their workers. `await`, `poll`, `is-done`, `first-settled`, `race` and `cancel` all refuse such a handle with `withheld-handle`. Await it in the shell that spawned it and pass its result instead.
 
@@ -352,7 +352,7 @@ Fan-out that must leave nothing behind is a `gather`, not a set of loose spawns:
         return [build: !{await $b}, lint: !{await $l}]
     }
 
-Every worker spawned inside a `gather` is its own: when the block returns, each one not yet awaited is awaited in birth order, and on a failure or a stop they are all cancelled. The prelude builds on it: `par f items jobs` maps in parallel, keeping values and output in input order (`par { |u| curl $u; return () } $urls 4` replays the output); `both { return !{curl $a} } { return !{curl $b} }` runs two value-returning blocks at once and returns `[fst: …, snd: …]`, awaiting `fst` then `snd`, so a failure in either is raised only in its turn and the other is then cancelled; `first-of [{ … }, { … }]` behaves as the first block to finish and cancels the rest; `race [$a, $b]` does the same for handles you already hold. In `par`, `first-of` and `race`, the first failure cancels the others and is raised. A `gather` is synchronous, so it finishes within this call: work that should outlive the turn is a loose `spawn` outside any `gather`.
+Every worker spawned inside a `gather` is its own: when the block returns, each one not yet awaited is awaited in birth order, and on a failure or a stop they are all cancelled. The prelude builds on it: `par f items jobs` maps in parallel, keeping values and output in input order (`par { |u| curl $u; return () } $urls 4` replays the output); `both { return !{curl $a} } { return !{curl $b} }` runs two value-returning blocks at once and returns `[fst: …, snd: …]`, awaiting `fst` then `snd`, so a failure in either is raised only in its turn and the other is then cancelled; `first-of [{ … }, { … }]` behaves as the first block to finish and cancels the rest; `race [$a, $b]` does the same for handles you already hold, taking the first in the list if several are ready. In `par`, `first-of` and `race`, the first failure cancels the others and is raised. A `gather` is synchronous, so it finishes within this call: work that should outlive the turn is a loose `spawn` outside any `gather`.
 
 <CRITICAL>A loose `spawn`, outside any `gather`, lives as long as this session: nothing but its own completion, `cancel`, or the session's end stops it. One inside a `gather` ends with it.</CRITICAL>
 
