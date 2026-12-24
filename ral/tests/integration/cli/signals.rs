@@ -14,11 +14,13 @@ use std::process::Stdio;
 use std::time::Duration;
 
 const SIGINT_STATUS: i32 = 130;
+const SIGQUIT_STATUS: i32 = 131;
 const SIGPIPE_STATUS: i32 = 141;
 
 /// Run `script`, `READY` standing for a file it makes once it is where the
-/// SIGINT should find it; strike ral alone, call `struck`, and return its end.
-fn strike(script: &str, struck: impl FnOnce()) -> Output {
+/// signal should find it; strike ral alone with it, call `struck`, and return
+/// its end.
+fn strike(signal: libc::c_int, script: &str, struck: impl FnOnce()) -> Output {
     let ready = fresh_tmp_path("ral_strike", "ready");
     let script = script.replace("READY", &ready.display().to_string());
     let (mut child, _file) = spawn_script("ral_strike", &[], &[], &script);
@@ -29,15 +31,16 @@ fn strike(script: &str, struck: impl FnOnce()) -> Output {
         child.wait().ok();
         panic!("never got ready: {script}");
     }
-    unsafe { libc::kill(child.id().cast_signed(), libc::SIGINT) };
+    unsafe { libc::kill(child.id().cast_signed(), signal) };
     struck();
     let out = wait_with_timeout(child, Duration::from_secs(10));
-    out.unwrap_or_else(|| panic!("did not end after SIGINT: {script}"))
+    out.unwrap_or_else(|| panic!("did not end after signal {signal}: {script}"))
 }
 
 #[test]
 fn sigint_is_not_caught_by_try() {
     let out = strike(
+        libc::SIGINT,
         "try { touch READY; /bin/sleep 30 } { |e| echo caught }",
         || (),
     );
@@ -58,7 +61,7 @@ fn sigint_ends_a_pipeline_whatever_its_stages_are_blocked_in() {
         // ... and one writing more than an edge holds.
         "let big = repeat 60 !{repeat 1000 x}; !{ touch READY; echo $big; echo $big } | sleep 60",
     ] {
-        let out = strike(script, || ());
+        let out = strike(libc::SIGINT, script, || ());
         assert_eq!(out.status, SIGINT_STATUS, "{script}: {out:?}");
     }
 }
@@ -66,6 +69,7 @@ fn sigint_ends_a_pipeline_whatever_its_stages_are_blocked_in() {
 #[test]
 fn sigint_runs_a_guards_cleanup_pipelines_included() {
     let out = strike(
+        libc::SIGINT,
         "guard { () } { |_| touch READY; /bin/sleep 30 } \
          { |_ _| !{ /bin/sleep 0.1; echo done } | /bin/cat }",
         || (),
@@ -89,6 +93,7 @@ fn sigint_during_acquisition_finishes_creation_then_releases_without_running_the
         .open(&gate)
         .unwrap();
     let out = strike(
+        libc::SIGINT,
         &format!(
             "guard {{ touch READY; /bin/sh -c 'read go < \"{}\"'; mkdir '{made}'; echo made; return '{made}' }} \
              {{ |_| echo body }} {{ |d _| rmdir $d; echo released }}",
@@ -108,12 +113,44 @@ fn sigint_during_acquisition_finishes_creation_then_releases_without_running_the
 #[test]
 fn sigint_inside_with_temp_dir_removes_the_directory() {
     let out = strike(
+        libc::SIGINT,
         "with-temp-dir { |d| echo $d; touch READY; /bin/sleep 30 }",
         || (),
     );
     assert_eq!(out.status, SIGINT_STATUS, "{out:?}");
     let dir = Path::new(out.stdout.trim());
     assert!(dir.is_absolute() && !dir.exists(), "{out:?}");
+}
+
+/// A root abort passes a `guard`'s shield, so its release says nothing.
+#[test]
+fn sigquit_leaves_no_child_behind() {
+    let child = "/bin/sh -c 'echo $$ > PID; : > READY; exec /bin/sleep 30'";
+    for script in [
+        child.to_string(),
+        format!("{child} | /bin/cat"),
+        format!("let h = spawn {{ {child} }}; await $h"),
+        format!("guard {{ () }} {{ |_| {child} }} {{ |_ _| echo released }}"),
+    ] {
+        let pid = fresh_tmp_path("ral_quit", "pid");
+        let script = script.replace("PID", &pid.display().to_string());
+        let out = strike(libc::SIGQUIT, &script, || ());
+        let child: libc::pid_t = std::fs::read_to_string(&pid)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let _ = std::fs::remove_file(&pid);
+        assert_eq!(
+            (out.status, out.stdout.as_str()),
+            (SIGQUIT_STATUS, ""),
+            "{script}: {out:?}"
+        );
+        let gone = eventually(Duration::from_secs(10), || {
+            (unsafe { libc::kill(child, 0) } != 0).then_some(())
+        });
+        assert!(gone.is_some(), "{script}: child {child} outlived ral");
+    }
 }
 
 /// A ral loop writing lines of its own: an external's SIGPIPE death would be

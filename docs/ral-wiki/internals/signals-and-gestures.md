@@ -38,8 +38,8 @@ What each host does with an ambient cause:
 `TERMINAL_CANCEL_SIGNALS` maps SIGINT to `Interrupted`, SIGQUIT to `Aborted`, and SIGHUP to `Terminated`. The shutdown handler defaults to session termination for SIGTERM; `terminal_cancel_cause` uses only the terminal mapping when interpreting reports from a foreground group.
 
 - **ral REPL (Unix):** SIGINT `Interrupt`; SIGQUIT `Abort`; SIGTERM and SIGHUP `Shutdown`; SIGTSTP, SIGTTIN and SIGPIPE `Ignore`. The shell is never stopped itself, and a stop reaching one of its children is the reaper's to answer ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]]).
-- **ral batch:** `Shutdown` on SIGINT, SIGTERM and SIGHUP.
-- **exarch:** batch's table, then SIGINT replaced by `Interrupt`, so a stray SIGINT cancels the exchange and cannot kill exarch.
+- **ral batch:** `Shutdown` on SIGINT, SIGQUIT, SIGTERM and SIGHUP.
+- **exarch:** batch's table, then SIGINT replaced by `Interrupt`, so a stray SIGINT cancels the exchange and cannot kill exarch; SIGQUIT ends the fleet.
 - **Windows:** batch's console handler counts events as the ladder does; the REPL's handler is non-escalating; exarch's handler claims Ctrl-C and Ctrl-Break first and reports them handled.
 
 **No disposition restarts a call it cuts.** Every disposition is installed without `SA_RESTART`, pinned by `no_disposition_restarts_a_syscall`. A signal lands on whichever thread does not block it, so any blocked call in the process may return `EINTR`, a child's exit included, and every blocked call ral makes retries it.
@@ -49,11 +49,11 @@ What each host does with an ambient cause:
 
 ## The escalation ladder
 
-**Only a delivered shutdown signal walks the ladder.** `ESCALATION` counts `Shutdown` deliveries; the third calls `_exit` with the status of the cause the signal asks (130 for SIGINT, 143 for SIGTERM and SIGHUP), bypassing `atexit` hooks because the handler is async-signal context. It is a floor for a process whose cooperative delivery is wedged, so it is independent of the delivery it backstops: nothing else reads it for control. `clear()` resets it at acknowledgment boundaries, a fresh REPL prompt and each run's compile, and `escalation_pending()` exposes it for observation only.
+**Only a delivered shutdown signal walks the ladder.** `ESCALATION` counts `Shutdown` deliveries; the third calls `_exit` with the status of the cause the signal asks (130 for SIGINT, 131 for SIGQUIT, 143 for SIGTERM and SIGHUP), bypassing `atexit` hooks because the handler is async-signal context. It is a floor for a process whose cooperative delivery is wedged, so it is independent of the delivery it backstops: nothing else reads it for control. `clear()` resets it at acknowledgment boundaries, a fresh REPL prompt and each run's compile, and `escalation_pending()` exposes it for observation only.
 
 - On a Windows console the first two events interrupt and the third calls `ExitProcess` with 130.
 - Neither ladder signals a process: a child hears ral's teardown only from the scope that owns it.
-- **An interactive Ctrl-C cannot force exit.** The REPL's SIGINT is `Interrupt` and exarch's Ctrl-C is a job stop, neither of which touches the ladder; repeated presses rewrite the same cause with `fetch_max`. The floor serves batch scripts and SIGTERM or SIGHUP delivered to any host ([[invariants/an-interactive-interrupt-never-escalates|an-interactive-interrupt-never-escalates]]).
+- **An interactive Ctrl-C cannot force exit.** The REPL's SIGINT is `Interrupt` and exarch's Ctrl-C is a job stop, neither of which touches the ladder; repeated presses rewrite the same cause with `fetch_max`. The floor serves batch scripts, SIGQUIT delivered to exarch, and SIGTERM or SIGHUP delivered to any host ([[invariants/an-interactive-interrupt-never-escalates|an-interactive-interrupt-never-escalates]]).
 
 ## Gestures per host
 
@@ -69,6 +69,7 @@ What each host does with an ambient cause:
 | Ctrl-C, Ctrl-`\`, hangup | any ral host, terminal lent to a command or pipeline | the tty signals the foreground group; a reported signal raises `Interrupted`, `Aborted` or `Terminated` on the run's node: the job stops, no `try` sees it, the session lives |
 | Ctrl-C | batch, `-c` | SIGINT, `Shutdown`: forwarded as `Strike(_, Interrupted)`, ladder +1 |
 | SIGTERM, SIGHUP | any ral host | `Shutdown`: `request_root_cancel(Terminated)`, forwarded as `End(Terminated)`; externals are torn down SIGTERM-first, exit 143; ladder +1 |
+| SIGQUIT | batch, `-c` | `Shutdown`: `request_root_cancel(Aborted)`, forwarded as `End(Aborted)`; ladder +1 |
 | Ctrl-C, Ctrl-Break | ral on a Windows console | `request_interrupt`; batch counts the ladder; no console event is sent to any group, since the struck run's teardown breaks the groups it owns |
 
 ### exarch
