@@ -251,7 +251,11 @@ impl Agent {
         }
         let fleet = Arc::clone(&self.fleet);
         let launch = &fleet.launch;
-        if let EnginePath::Far(_) = launch.recipe().engine.cwd {
+        let Recipe {
+            template: launched,
+            engine: mut session,
+        } = launch.recipe();
+        if let EnginePath::Far(_) = session.cwd {
             return RebindOutcome::Failed(
                 "this root's engine is on another machine, where grants that were resolved on this one mean nothing"
                     .into(),
@@ -263,10 +267,6 @@ impl Agent {
             self.end_after_work(Cause::Ended);
             return self.ended();
         }
-        let Recipe {
-            template: launched,
-            engine: mut session,
-        } = launch.recipe();
         session.ceiling = grants;
         if let Some(cwd) = cwd {
             session.cwd = EnginePath::Host(cwd.into_inner());

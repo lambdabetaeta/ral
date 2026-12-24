@@ -11,7 +11,11 @@ use crate::provider::scripted::{Reply, Script};
 use crate::record::recover::{self, ResumeOptions, Shells};
 use crate::record::{Cause, RECORD, Record, Transcript};
 use crate::test_helper::{FakeFactory, Guest};
+use ral_core::authority::grant::value::Grant;
+use ral_core::authority::policy::GrantStack;
 use ral_core::io::terminal::TerminalState;
+use ral_core::own::OwnDir;
+use ral_core::path::FarPath;
 use ral_core::process::SessionScope;
 use std::sync::Arc;
 
@@ -140,4 +144,21 @@ fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
         kept.contains("kept-answer") && kept.contains("looked"),
         "{over}: {kept}"
     );
+}
+
+#[test]
+fn a_root_on_another_machine_is_not_rebound() {
+    let run = OwnDir::for_test("rebind-far").unwrap();
+    let factory = FakeFactory::new([Guest::Spawns]);
+    let at = FarPath::from_static("/tmp");
+    let engine = LaunchEngine::far(factory.clone(), at.clone(), &at, Grant::default());
+    let quiet = scripted("test-model", Script::new());
+    let mut root =
+        Agent::born_for_test(LaunchConfig::for_test(&run), "system".into(), engine, quiet).unwrap();
+    let refused = root.rebind(GrantStack::default(), None, None, RebindMode::SpareBusy);
+    assert!(
+        matches!(&refused, RebindOutcome::Failed(why) if why.contains("another machine")),
+        "{refused:?}"
+    );
+    assert_eq!(factory.dialled(), 1);
 }

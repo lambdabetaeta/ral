@@ -22,8 +22,9 @@ use std::sync::Arc;
 
 /// Everything acquired before the run's head is written.
 pub(crate) struct PreparedRun {
-    fleet: PreparedFleet,
+    // Declared before `fleet`: the engines end before their scratch is cleared.
     owners: BTreeMap<AgentId, PreparedAgent>,
+    fleet: PreparedFleet,
     /// Every recorded agent's name, to address the retained helpers.
     names: BTreeMap<AgentId, Arc<str>>,
 }
@@ -222,8 +223,8 @@ pub(crate) fn preflight(
         .collect();
     Ok((
         PreparedRun {
-            fleet,
             owners,
+            fleet,
             names,
         },
         outcomes,

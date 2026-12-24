@@ -275,15 +275,6 @@ impl MachineFactory {
             first: Mutex::default(),
         })
     }
-
-    /// Appends the guest's console to the run's `engine.log`, headed by `lost`, for the first
-    /// loss only: one machine has one console, and each loss would append all of it again.
-    fn capture_once(&self, lost: &EngineLost) {
-        self.console.call_once(|| {
-            let console = self.machine.lock_ignore_poison().console();
-            capture(lost.run_dir(), &lost.logged(), &console);
-        });
-    }
 }
 
 struct GuestReaper {
@@ -364,8 +355,13 @@ impl Factory for MachineFactory {
         Files::Gone
     }
 
+    /// Appends the guest's console to the run's `engine.log`, headed by `lost`, for the first
+    /// loss only: one machine has one console, and each loss would append all of it again.
     fn lost(&self, lost: &EngineLost) {
-        self.capture_once(lost);
+        self.console.call_once(|| {
+            let console = self.machine.lock_ignore_poison().console();
+            capture(lost.run_dir(), &lost.logged(), &console);
+        });
     }
 }
 
@@ -603,7 +599,7 @@ fn start_failed(factory: &MachineFactory, why: &std::io::Error) -> String {
     let mut error: &(dyn std::error::Error + 'static) = why;
     loop {
         if let Some(lost) = error.downcast_ref::<EngineLost>() {
-            factory.capture_once(lost);
+            factory.lost(lost);
             return why.to_string();
         }
         let next = error

@@ -27,7 +27,7 @@ impl Run {
 }
 
 impl Hold {
-    /// Reboot a root's in-process engine under `grants`, at `cwd` if given, its
+    /// Reboot a root's engine, on this machine, under `grants`, at `cwd` if given, its
     /// prompt rendered from the `system` template if given. A helper or a
     /// multi-root fleet is refused.
     ///
