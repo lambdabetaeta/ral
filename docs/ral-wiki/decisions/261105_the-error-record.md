@@ -1,6 +1,6 @@
 ---
 status: active
-verified_at_commit: 6329fa4df572a3457fcb2e8d6f870bf3f7216c25
+verified_at_commit: 324b75ddb617dea888588eee45431242be38f98d
 verified_at_date: 2026-12-24
 anchors: [Reason, Claim, HostCause, HostFailure, WitnessSite, ErrorFact, ErrorFact::record, ErrorRecord, FailureCode, Place, Provenance, Break::locate, DisplacedSite, Error, WireError]
 ---

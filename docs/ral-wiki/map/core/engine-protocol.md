@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 6329fa4df572a3457fcb2e8d6f870bf3f7216c25
+generated_at_commit: 324b75ddb617dea888588eee45431242be38f98d
 generated_at_date: 2026-12-24
 covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/src/protocol/, core/src/carrier.rs, core/src/carrier/, core/src/shell/run/report.rs]
 ---
