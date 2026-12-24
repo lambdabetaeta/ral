@@ -7,6 +7,7 @@ mod rustyline;
 pub(super) use self::rustyline::RustylineFrontend;
 pub(super) use minimal::MinimalFrontend;
 
+use ral_core::fact::OWN_FAILURE;
 use ral_core::io::terminal;
 use std::io;
 
@@ -42,7 +43,7 @@ fn failed(error: &io::Error) -> Read {
         _ if error.raw_os_error() == Some(libc::EIO) => Read::End(143),
         _ => {
             terminal::cmd_error("ral", &error.to_string());
-            Read::End(1)
+            Read::End(OWN_FAILURE.get())
         }
     }
 }

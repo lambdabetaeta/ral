@@ -1,6 +1,6 @@
 # Codecs refuse what they cannot represent, and name the refuser
 
-# A refusal names its codec as the frame, and fails with status 1
+# A refusal names its codec as the frame, and fails with ral's own status
 let refusal = { |body| try $body { |e| echo $e[frame] $e[status]; return () } }
 # The refusal's message mentions `where`: the failing position, not the stream's
 let refusal-at = { |where body|

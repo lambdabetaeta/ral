@@ -14,7 +14,7 @@
 - If every arm fails, the last failure propagates. All arms share one return type.
 - `?` elaborates to nested `try`. An arm is a computation like a statement, so a block written as one is a value, as a name holding it is: `!{…}` runs it.
 
-**`try` turns failure into data, and is ral's only command-level `||`.** `try B H` runs `B`; on success it returns `B`'s value, on failure it calls `H` with the closed record `[frame, message, status, asserted, site]` and returns `H`'s value. Both outcomes have one type.
+**`try` turns failure into data, and is ral's only command-level `||`.** `try B H` runs `B`; on success it returns `B`'s value, on failure it calls `H` with the closed record `[frame, message, status, site]` and returns `H`'s value. Both outcomes have one type.
 
 - It catches failures and nothing else: `exit` and a stop bypass it ([[invariants/a-try-never-sees-a-stop|a-try-never-sees-a-stop]]).
 - No `||` joins commands: it would force a precedence against `?` and `|` for a case `try` covers. The `||` inside `$[…]` is a `Bool` connective that never inspects command success.
@@ -24,9 +24,9 @@
 
 ## An exit status that is an answer
 
-**A status is an answer only when a program chose it, and only `exits` reads it as one.** `exits N B H` runs `B`; if `B` fails with an asserted status listed in `N`, `H` receives the number. Any other ending passes untouched, with its cause, place and advice. A shell's `if grep` takes a bad pattern, a missing program and a refused read for "no match"; here each still fails.
+**A status is an answer where `exits` lists it, and ral's own failures never have the 1 that is "no".** `exits N B H` runs `B`; if `B` fails with a status listed in `N`, `H` receives the number. Any other ending passes untouched, with its cause, place and advice. A shell's `if grep` takes a bad pattern, a missing program and a refused read for "no match"; here each still fails.
 
-- `passes B` is the test: `true`, `false` for the test's own 1, or the failure of a test that broke. `tolerate N B` lets a listed status count as success. Both are prelude code over `exits`.
+- `passes B` is the test: `true`, `false` for 1, or the failure of a test that broke. `tolerate N B` lets a listed status count as success. Both are prelude code over `exits`.
 - A claim counts as an exit does, so a stand-in for `test` written in ral can say "no".
 - `exit` is caught by nothing: a library that gives up would else read as `false`.
 - The body's whole extent counts, as it does for `try`, and a pipeline reports its first failing stage. To let a broken stage outrank an answer would, in every other pipeline, replace "`git` exited with 128" by "`from-json` read nothing".
@@ -36,9 +36,9 @@
 
 A failure is one reason and one provenance (`Place`); its message (including any resolved boundary-admission `WitnessSite`) and status are projections, and a program reads only the projection ([[decisions/261105_the-error-record|the-error-record]]).
 
-- `fail [status: n, message: m]` raises a claim; there is no default status. The prelude's refusals say 2, as `grep`, `test` and `diff` keep 1 for "no" and 2 for trouble.
+- `fail [status: n, message: m]` raises a claim; there is no default status. By the custom of `grep`, `test` and `diff`, a program keeps 1 for "no" and 2 for trouble.
 - `raise e` takes any record, caught, changed or hand-built, as it stands. Both refuse status 0 and a status above 255. The typed cause and its advice do not survive a handler ([[invariants/raise-makes-a-claim|raise-makes-a-claim]]).
-- A status is *asserted* when a program chose it, by an exit or a claim, and *derived* when ral computed it. The record says which, because the number does not: 1 is both the "no" of `grep` and a grant that denies `grep`.
+- A failure of ral's own has the status 125, in ral, in Rust and at the process edge, so a grant that denies `grep` is never its "no".
 - `frame` is provenance, not a subject: it may name an operation such as `index`, and a process failure names its own program.
 - Downstream host failures cross into core through `HostCause` as opaque `HostFailure` (`host`, `message`, `advice`), and a source rejected before evaluation is always a static diagnostic rather than a runtime failure ([[invariants/core-names-no-host|core-names-no-host]]).
 - An external's failure is classified in one place per stage, and blame follows where the failure arose, not its errno ([[internals/an-external-end-to-end|an-external-end-to-end]], [[invariants/ral-s-failure-is-never-the-programs|ral-s-failure-is-never-the-programs]]).

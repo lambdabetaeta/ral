@@ -396,10 +396,8 @@ mod tests {
         let picked = run("_ed-tui { /bin/echo picked }");
         assert_eq!(picked.unwrap(), Value::string("picked"));
         let error = raised(run("_ed-tui { /bin/sh -c 'echo half; exit 130' }"));
-        assert_eq!(
-            error.reason.asserted().map(std::num::NonZeroU8::get),
-            Some(130)
-        );
+        let ended = Some(&ral_core::fact::Failure::Exited(130));
+        assert_eq!(error.reason.failure(), ended);
     }
 
     /// A prefix of what the body drew is not its output.

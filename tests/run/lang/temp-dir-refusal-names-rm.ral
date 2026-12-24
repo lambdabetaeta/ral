@@ -1,4 +1,4 @@
-# status: 1
+# status: 125
 # contains: command "rm" denied by active grant
 # contains: `temp-dir` makes only what it can remove, so it needs `rm`
 # contains: admitted by the active grant

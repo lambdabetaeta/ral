@@ -1,7 +1,7 @@
 //! The boot native: `_ral-boot`, in no surface and bound only as the
 //! `Session "boot"` hook, is a front-end's first dispatch. It does in a run
-//! what must run — startup files evaluate ral. Capability refusals are data
-//! whose host exit is 2; an rc failure remains an error ending.
+//! what must run — startup files evaluate ral. Capability refusals are data;
+//! an rc failure remains an error ending.
 
 use super::plugins::source_plugins_file;
 use super::rc::source::source_rc_file;

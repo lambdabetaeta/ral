@@ -1,6 +1,7 @@
 //! Command-line parsing and mode selection for the `ral` binary.
 
 use clap::CommandFactory as _;
+use std::process::ExitCode;
 
 /// Execution mode derived from argv. Each variant carries exactly the flags
 /// valid for it, so misassignment between modes is unrepresentable.
@@ -24,9 +25,21 @@ pub(crate) enum Mode {
 
 impl Mode {
     /// Parse argv (without the leading program name) and distil it to a mode.
-    pub(crate) fn from_argv(args: &[String]) -> Self {
+    /// What asks for no session, `--help` or a usage error, is printed here.
+    pub(crate) fn from_argv(args: &[String]) -> Result<Self, ExitCode> {
         use clap::Parser as _;
-        Cli::parse_from(std::iter::once("ral").chain(args.iter().map(String::as_str))).into_mode()
+        let argv = std::iter::once("ral").chain(args.iter().map(String::as_str));
+        Cli::try_parse_from(argv)
+            .and_then(Cli::into_mode)
+            .map_err(|said| {
+                // Nobody is left to tell of a closed stream.
+                let _ = said.print();
+                if said.use_stderr() {
+                    crate::own_failure()
+                } else {
+                    ExitCode::SUCCESS
+                }
+            })
     }
 }
 
@@ -154,8 +167,7 @@ struct Cli {
     ///
     /// Ral boots the session, applies capability profiles, then parses,
     /// elaborates and type-checks the program without evaluating it. It returns
-    /// status 0 when the check succeeds, 1 for a type error and 2 for a syntax
-    /// error. You must give ral a script file or use `-c`.
+    /// status 0 when the check succeeds and 125 when it does not. You must give ral a script file or use `-c`.
     #[arg(long)]
     check: bool,
 
@@ -246,7 +258,7 @@ impl Cli {
     /// command rather than dropping it for an interactive REPL. Login therefore
     /// only selects between the two interactive variants, decided after
     /// `-c`/script are ruled out.
-    fn into_mode(self) -> Mode {
+    fn into_mode(self) -> Result<Mode, clap::Error> {
         let login = self.login || is_login_shell_argv0();
 
         let capabilities = self
@@ -275,49 +287,40 @@ impl Cli {
         if !self.code.is_empty() {
             let mut it = self.code.into_iter().chain(self.rest);
             let code = it.next().expect("clap requires source after -c");
-            return Mode::Command {
+            return Ok(Mode::Command {
                 code,
                 script_args: it.collect(),
                 batch,
-            };
+            });
         }
 
         if !self.rest.is_empty() {
             let mut it = self.rest.into_iter();
             let path = it.next().expect("rest is non-empty");
-            return Mode::Script {
+            return Ok(Mode::Script {
                 path: path.into(),
                 script_args: it.collect(),
                 batch,
-            };
+            });
         }
 
-        reject_batch_flags_without_batch(self.audit, self.check);
+        let batch_only = [("--audit", self.audit), ("--check", self.check)];
+        if let Some((flag, _)) = batch_only.into_iter().find(|&(_, given)| given) {
+            return Err(Self::command().error(
+                clap::error::ErrorKind::MissingRequiredArgument,
+                format!("{flag} requires a script or -c"),
+            ));
+        }
 
-        Mode::Interactive(InteractiveOpts {
+        Ok(Mode::Interactive(InteractiveOpts {
             login,
             no_rc: self.norc,
             force_interactive: self.force_interactive,
             force_stdin: self.force_stdin,
             surface: self.surface,
             run,
-        })
+        }))
     }
-}
-
-fn reject_batch_flags_without_batch(audit: bool, check: bool) {
-    let Some(flag) = audit
-        .then_some("--audit")
-        .or_else(|| check.then_some("--check"))
-    else {
-        return;
-    };
-    Cli::command()
-        .error(
-            clap::error::ErrorKind::MissingRequiredArgument,
-            format!("{flag} requires a script or -c"),
-        )
-        .exit();
 }
 
 /// True when `argv[0]` starts with `-`, the POSIX convention indicating that the
@@ -334,7 +337,7 @@ mod tests {
 
     fn parsed(args: &[&str]) -> Result<Mode, clap::Error> {
         use clap::Parser as _;
-        Cli::try_parse_from([&["ral"], args].concat()).map(Cli::into_mode)
+        Cli::try_parse_from([&["ral"], args].concat()).and_then(Cli::into_mode)
     }
 
     /// The mode, with the options and arguments that are its own.

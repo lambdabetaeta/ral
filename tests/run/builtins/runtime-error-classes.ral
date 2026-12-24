@@ -8,10 +8,10 @@ let assert_eq = { |name expected actual|
     }
 }
 
-# A refusal fails with status 1; check that without pinning refusal prose.
+# A refusal fails with 125; check that without pinning refusal prose.
 let refusal = { |body|
     try { !$body; fail [status: 1, message: 'ran'] } { |e|
-        if $[$e[status] != 1] { fail [status: 1, message: "unexpected status $e[status]"] }
+        if $[$e[status] != 125] { fail [status: 1, message: "unexpected status $e[status]"] }
         return [frame: $e[frame]]
     }
 }

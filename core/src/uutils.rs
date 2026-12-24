@@ -1,5 +1,7 @@
 //! Bundled coreutils, diffutils, and ripgrep dispatch and exit status.
 
+#[cfg(any(feature = "coreutils", feature = "diffutils", feature = "ripgrep"))]
+use crate::{fact::ExitCode as _, process::WaitOutcome};
 use std::ffi::{OsStr, OsString};
 
 /// The `unix` utilities depend on uucore modules unavailable on Windows.
@@ -123,7 +125,7 @@ pub(crate) fn serve(tool: &OsStr, args: impl IntoIterator<Item = OsString>) -> u
         #[cfg(unix)]
         crate::process::install(libc::SIGPIPE, crate::process::Disposition::Default)
             .expect("SIGPIPE takes its default");
-        return u8::try_from(invoke(tool, args)).unwrap_or(u8::MAX);
+        return WaitOutcome::Exited(invoke(tool, args)).code();
     }
     // Debug formatting preserves non-Unicode names in diagnostics.
     #[allow(clippy::unnecessary_debug_formatting)]

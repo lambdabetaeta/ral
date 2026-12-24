@@ -171,12 +171,12 @@ Six layers, each with a different relationship to staleness:
 ### Failure, endings and scoped cleanup
 
 - [[invariants/a-failed-run-keeps-its-bindings|a-failed-run-keeps-its-bindings]] — A failed top-level run undoes nothing: every binding and effect that landed before the failure stands; only a panic restores the run's entry checkpoint.
-- [[invariants/a-failure-never-exits-zero|a-failure-never-exits-zero]] — Every failure maps to a nonzero exit byte: a raw status outside `1..=255` clamps into that range, and `raise` refuses status 0.
+- [[invariants/a-failure-never-exits-zero|a-failure-never-exits-zero]] — Every failure maps to a nonzero exit byte: an exit code that no byte holds is 255, and `raise` refuses status 0.
 - [[invariants/a-guard-installs-release-before-the-body-polls|a-guard-installs-release-before-the-body-polls]] — A guard's release is installed with no poll after acquisition succeeds, so a stop can end the body only once release is secured.
 - [[invariants/a-loan-restores-on-unwind|a-loan-restores-on-unwind]] — Whatever a run or one of its frames installs on the shell is restored on unwind, so a caught panic leaves the shell at the run's entry checkpoint.
 - [[invariants/a-release-cannot-consume-the-ending|a-release-cannot-consume-the-ending]] — A guard's release observes the body's ending but cannot replace it by returning; a release that halts pre-empts it.
 - [[invariants/a-try-never-sees-a-stop|a-try-never-sees-a-stop]] — `try`, `?`, `exits`, `attempt`, `retry`, `tolerate` and `passes` catch failures only; a stop, an exit and a panic pass them.
-- [[invariants/raise-makes-a-claim|raise-makes-a-claim]] — No value holds a failure's fact: `raise` of any record raises a claim that says what the record says, whether its status is asserted included.
+- [[invariants/raise-makes-a-claim|raise-makes-a-claim]] — No value holds a failure's fact: `raise` of any record raises a claim that says what the record says.
 - [[invariants/ral-s-failure-is-never-the-programs|ral-s-failure-is-never-the-programs]] — A launch failure is the program's only when the program's own `execve` or `CreateProcessW` failed; blame follows where the failure arose, never its `errno`.
 - [[invariants/status-is-a-function-of-the-ending|status-is-a-function-of-the-ending]] — A run's exit status is computed from its ending and stored nowhere, so a computation that returns, whatever it returns, exits 0.
 - [[invariants/the-ending-is-amended-where-it-is-reaped|the-ending-is-amended-where-it-is-reaped]] — A confined child's reaped outcome is amended by its testimony in `ChildHandle::into_watch`, before any consumer sees it.

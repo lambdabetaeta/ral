@@ -15,7 +15,7 @@ pub(crate) fn serve() -> u8 {
         .into_iter()
         .try_for_each(|sig| install(sig, Disposition::Ignore));
     if piped.and(caught).and(ignored).is_err() {
-        return 1;
+        return crate::fact::OWN_FAILURE.get();
     }
     // Terminal handover waits for this byte.
     let mut report = std::io::stdout().lock();
@@ -24,7 +24,7 @@ pub(crate) fn serve() -> u8 {
         .and_then(|()| report.flush())
         .is_err()
     {
-        return 1;
+        return crate::fact::OWN_FAILURE.get();
     }
     drop(report);
     let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());

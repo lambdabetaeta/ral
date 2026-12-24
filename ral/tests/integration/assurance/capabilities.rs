@@ -28,7 +28,7 @@ fn profiled(bodies: &[&str], script: &str) -> common::Output {
 #[test]
 fn missing_profile_file_errors_clean() {
     let out = ral(&["--capabilities", "/no/such/profile.ral", "-c", "echo never"]);
-    assert_eq!((out.status, out.stdout.as_str()), (2, ""), "{out:?}");
+    assert_eq!((out.status, out.stdout.as_str()), (125, ""), "{out:?}");
 }
 
 /// Profiles meet: every deny survives, and an allowance one of them omits does
@@ -77,7 +77,7 @@ fn profiles_mean_the_same_in_every_order() {
         let out = profiled(&order, &script);
         assert_eq!(
             (out.status, out.stdout.as_str()),
-            (1, "booted\n"),
+            (125, "booted\n"),
             "{out:?}"
         );
         assert!(out.stderr.contains("does not allow read access"), "{out:?}");

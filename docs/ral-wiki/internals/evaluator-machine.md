@@ -206,7 +206,7 @@ unwound(Try(h), Error(e), K; σ)    = enter(h, [record(e, σ)], K; σ)
 unwound(Try(h), Escape(a), K; σ)   = deliver(Err(Escape(a)), K; σ)
 
 ⟨exits N V W, ρ | K; σ⟩ → enter(⟦V⟧_{ρ,Σ}, [], Exits(⟦N⟧_{ρ,Σ}, h) :: K; σ)
-unwound(Exits(ns, h), Error(e), K; σ) = enter(h, [n], K; σ)          if asserted(e) = n ∈ ns
+unwound(Exits(ns, h), Error(e), K; σ) = enter(h, [n], K; σ)          if status(e) = n ∈ ns
 unwound(Exits(ns, h), s, K; σ)        = deliver(Err(s), K; σ)        otherwise
 ```
 

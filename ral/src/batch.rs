@@ -4,6 +4,7 @@ use ral_core::carrier::{DispatchLoss, IdentityTransport, Transport as _, dispatc
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
 use ral_core::data::json::{self, write::JsonDialect};
+use ral_core::fact::OWN_FAILURE;
 use ral_core::io::terminal;
 use ral_core::own;
 use ral_core::protocol::{Program, Ran, Report, Run};
@@ -17,6 +18,7 @@ use std::sync::Arc;
 
 use crate::cli::{BatchOpts, RunOpts};
 use crate::engine::ENGINE_DEFINITIONS;
+use crate::own_failure;
 use crate::platform::{local_attach, probe_terminal};
 use crate::protocol::boot::{BATCH, BatchConfig, Boot, settle};
 use crate::site::{Silent, site};
@@ -39,14 +41,14 @@ pub(crate) fn run_file(path: &Path, script_args: Vec<String>, opts: BatchOpts) -
         Ok(source) => source,
         Err(e) => {
             terminal::cmd_error("ral", &e.to_string());
-            return ExitCode::from(1);
+            return own_failure();
         }
     };
     let file = match SourceFile::new(real.as_path().to_path_buf()) {
         Ok(file) => file,
         Err(e) => {
             terminal::cmd_error("ral", &e.to_string());
-            return ExitCode::from(1);
+            return own_failure();
         }
     };
     run_source(&SourceOrigin::File(file), source, script_args, opts)
@@ -59,7 +61,7 @@ pub(crate) fn run_stdin(run: RunOpts) -> ExitCode {
     let mut source = String::new();
     if let Err(e) = std::io::stdin().read_to_string(&mut source) {
         terminal::cmd_error("ral", &format!("<stdin>: {e}"));
-        return ExitCode::from(1);
+        return own_failure();
     }
     let batch = BatchOpts {
         run,
@@ -123,7 +125,7 @@ pub(crate) fn run_source(
         Ok(capabilities) => capabilities,
         Err(e) => {
             errln!("{e}");
-            return ExitCode::from(2);
+            return own_failure();
         }
     };
     ral_core::process::install_handlers();
@@ -146,14 +148,14 @@ pub(crate) fn run_source(
         Ok(attach) => attach,
         Err(why) => {
             errln!("ral: {why}");
-            return ExitCode::from(2);
+            return own_failure();
         }
     };
     let transport = match IdentityTransport::boot(&ENGINE_DEFINITIONS, attach) {
         Ok(transport) => transport,
         Err(cause) => {
             errln!("ral: {cause}");
-            return ExitCode::from(2);
+            return own_failure();
         }
     };
     let _signals = transport.control().forward_signals();
@@ -200,7 +202,7 @@ fn dispatch(transport: &IdentityTransport, run: Run, audit: Option<bool>) -> u8 
         Ok(report) => report,
         Err(lost) => {
             errln!("ral: {}", lost.into_disconnect());
-            return 1;
+            return OWN_FAILURE.get();
         }
     };
     let code = report.code();

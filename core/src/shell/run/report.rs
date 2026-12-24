@@ -3,9 +3,9 @@
 
 use crate::data::FOValue;
 use crate::data::datum::Datum;
-use crate::fact::{Ending, Reason};
+use crate::fact::{Ending, OWN_FAILURE, Reason};
 use crate::protocol::{Ran, Report};
-use crate::shell::run::{RunReport, spanless};
+use crate::shell::run::RunReport;
 use crate::shell::runtime::{End, Error, Shell};
 use std::convert::identity;
 
@@ -20,14 +20,11 @@ impl RunReport {
     /// Convert results to first-order values and render diagnostics.
     pub(crate) fn into_report(self, shell: &Shell) -> Report {
         match self {
-            Self::Static { diagnostics, trail } => {
-                let (rendered, status) = diagnostics.render(shell.exit_hints());
-                Report::Static {
-                    rendered,
-                    status,
-                    trail: trail.into_iter().map(Datum::encode).collect(),
-                }
-            }
+            Self::Static { diagnostics, trail } => Report::Static {
+                rendered: diagnostics.render(shell.exit_hints()),
+                status: OWN_FAILURE,
+                trail: trail.into_iter().map(Datum::encode).collect(),
+            },
             Self::Checked { trail } => Report::Checked {
                 trail: trail.into_iter().map(Datum::encode).collect(),
             },
@@ -68,13 +65,10 @@ impl RunReport {
 impl Report {
     /// A refusal before evaluation, rendered as a static diagnostic.
     pub(crate) fn refused(reason: Reason) -> Self {
-        let (rendered, status) = spanless(
-            &Error::new(reason),
-            &crate::shell::runtime::ExitHints::default(),
-        );
         Self::Static {
-            rendered,
-            status,
+            rendered: Error::new(reason)
+                .render_spanless(&crate::shell::runtime::ExitHints::default()),
+            status: OWN_FAILURE,
             trail: Vec::new(),
         }
     }
@@ -98,7 +92,7 @@ impl Report {
         .plain();
         Self::Faulted {
             rendered,
-            status: std::num::NonZeroU8::MIN,
+            status: OWN_FAILURE,
         }
     }
 }
@@ -204,11 +198,10 @@ mod tests {
 
     #[test]
     fn a_static_failure_is_reported_alike_by_a_run_and_a_check() {
-        for (src, status, parts) in [
-            ("let = ", 2, ["[P0001]", "<test>:1:5", "╰"]),
+        for (src, parts) in [
+            ("let = ", ["[P0001]", "<test>:1:5", "╰"]),
             (
                 "$[1 + true]",
-                1,
                 ["[T0010]", "Int doesn't match Bool", "Help:"],
             ),
         ] {
@@ -222,14 +215,12 @@ mod tests {
                 });
             assert_eq!(run, check);
             let Report::Static {
-                rendered,
-                status: exit,
-                ..
+                rendered, status, ..
             } = run
             else {
                 panic!("{src:?} must be refused before evaluation")
             };
-            assert_eq!(exit.get(), status);
+            assert_eq!(status, OWN_FAILURE);
             for part in parts {
                 assert!(rendered.contains(part), "{rendered}");
             }
@@ -241,9 +232,8 @@ mod tests {
         let hook = crate::fact::HookName::Session("x".into());
         let reason = Reason::State(Box::new(crate::fact::StateFailure::MissingHook(hook)));
         let expected = reason.to_string();
-        let (rendered, status) = StaticDiagnostics::Host(Error::new(reason))
+        let rendered = StaticDiagnostics::Host(Error::new(reason))
             .render(&crate::shell::runtime::ExitHints::default());
-        assert_eq!(status.get(), 1);
         assert!(rendered.contains(&expected) && rendered.ends_with('\n'));
         assert!(!rendered.contains('╰'), "{rendered}");
     }

@@ -1,7 +1,7 @@
 ---
 status: active
-verified_at_commit: 5068104a
-verified_at_date: 2026-12-14
+verified_at_commit: 9b6e395c9
+verified_at_date: 2026-12-24
 anchors: [ChildHandle::into_watch, Watch, Watch::reap, scan_one, outcome_from_waitid, WaitOutcome, ensure_installed, kick]
 ---
 
@@ -24,7 +24,7 @@ anchors: [ChildHandle::into_watch, Watch, Watch::reap, scan_one, outcome_from_wa
   - `WEXITED | WNOHANG | WNOWAIT` posts the exit once and leaves the zombie for the watch to reap. A stop must be consumed or it re-reports on every wake; an exit must not be, or the pid is free for reuse while its owner may still signal it.
   - A watch is scanned once as it is registered, since a stop or exit that preceded registration raised its `SIGCHLD` before the table knew the pid.
 - **Windows.** One `RegisterWaitForSingleObject` per watched handle posts the exit. The wait is on the child's own process handle, which the watch owns and which plays the zombie's part until the watch is reaped. There are no stops.
-- **Wait decoding is total.** An outcome is an exit code or a signal and nothing else; a status the decoder does not recognise reads as `Exited(1)` and never panics, and an exit code wider than a byte is masked to one.
+- **Wait decoding is total.** An outcome is an exit code or a signal and nothing else; a status the decoder does not recognise reads as `Exited(255)` and never panics, and an exit code wider than a byte is masked to one.
 - **Ambient causes ride the same wake.** A signal handler may not lock, so it raises its cause and writes once more to the self-pipe; the reaper's scan then forwards the cause to its listeners ([[internals/signals-and-gestures|signals-and-gestures]]). On Windows, whose console handler runs on an ordinary thread, the handler scans directly.
 - **The collector is a pure step over one channel.** Every lifecycle edge of a pipeline arrives as one event, and the collector's step maps its state and that event to at most one effect for the driver to perform ([[internals/pipeline-collector|pipeline-collector]]). The reaper is the producer for externals; stage threads and the anchor's report reader post into the same channel.
 - **Failure containment.** Channels are unbounded, so a slow subscriber cannot block the reaper; its loop is `catch_unwind`-wrapped and restarts after a panic, so a bug in one scan cannot stop reaping every other pid. A failed read of the wake pipe is not restarted: the write end is leaked for the life of the process, so a failure means no child can be reaped, and the process aborts after naming it on stderr.

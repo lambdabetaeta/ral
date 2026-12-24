@@ -497,7 +497,7 @@ pub enum CompKind {
     },
     /// `try BODY HANDLER` — catch an error out of `body` and pass it to
     /// `handler`, a thunk of one argument.  `exits` has `codes`: `handler` gets
-    /// an asserted status among them, and nothing else is caught.
+    /// its status if it is among them, and nothing else is caught.
     Try {
         codes: Option<Spanned<Val>>,
         body: Spanned<Val>,

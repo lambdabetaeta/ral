@@ -3,7 +3,7 @@
 **Nine forms are syntax because each needs a machine frame or worker across an operand's extent, or for `use` linking at check time; all other control flow is library code.** Eight scope a runtime extent: `within`, `grant`, `try`, `exits`, `guard`, `audit`, `spawn` and `gather`. `use` links a module while checking. Hindley–Milner typing is no criterion: `try`, `guard` and `gather` have ordinary types.
 
 - `try` intercepts errors and passes the error record to its handler.
-- `exits` is `try` narrowed to one cause: an asserted status that it lists, handed over as an `Int` ([[design/failure|failure]]). A function over `try` and `$e[asserted]` would answer alike, but each failure that it raised again would lose its cause, place and advice.
+- `exits` is `try` narrowed to one cause: a status that it lists, handed over as an `Int` ([[design/failure|failure]]). A function over `try` would answer alike, but each failure that it raised again would lose its cause, place and advice.
 - `guard ACQUIRE BODY RELEASE` shields acquisition, installs release before the body's first poll, then releases with the resource and the body's ending. Release observes that ending but cannot consume it; its own halt pre-empts it ([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
 - `within`, `grant` and `audit` scope handlers and context, capabilities and observation ownership, persisting across tail calls.
 - `spawn` runs a block on an owned worker. Its optional title is a syntactic operand, not a function's optional argument ([[invariants/a-function-has-fixed-arity|a-function-has-fixed-arity]]).
@@ -27,7 +27,7 @@ A halt is a failure (`fail`, a nonzero status), an `exit n`, or a stop naming th
 | construct | failure | `exit` | stop |
 |---|---|---|---|
 | `try`, `?`, `attempt`, `retry` | consumes | passes | passes |
-| `exits`, `tolerate`, `passes` | consumes a listed asserted status, passes any other untouched | passes | passes |
+| `exits`, `tolerate`, `passes` | consumes a listed status, passes any other untouched | passes | passes |
 | `audit` | consumes into an `` `err `` outcome | passes, trail dropped | passes, trail dropped |
 | `guard` | runs release shielded, then passes | same | same |
 | capture `!{…}` | passes, noting the bytes it discarded | passes | passes |

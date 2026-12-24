@@ -5,8 +5,8 @@
 //! state holds a returned value or a function awaiting arguments.
 
 use crate::fact::{
-    CountRule, DepthKind, Expected, InvalidCause, InvariantFailure, Reason, StateFailure,
-    ValueShape,
+    CountRule, DepthKind, Expected, FailureCode as _, InvalidCause, InvariantFailure, Reason,
+    StateFailure, ValueShape,
 };
 use either::Either;
 use std::num::NonZeroU8;
@@ -1055,12 +1055,13 @@ impl<'m> Stack<'m> {
                 Break::Error(e) => {
                     let (form, caught) = match codes {
                         None => ("try", Value::from_datum(e.fact(shell).record())),
-                        Some(codes) => match e.reason.asserted() {
-                            Some(status) if codes.contains(&status) => {
-                                ("exits", Value::from_datum(status))
+                        Some(codes) => {
+                            let status = e.failure_code();
+                            if !codes.contains(&status) {
+                                return Err(Break::Error(e));
                             }
-                            _ => return Err(Break::Error(e)),
-                        },
+                            ("exits", Value::from_datum(status))
+                        }
                     };
                     self.call_block(&handler, vec![caught], form, span, shell)
                 }

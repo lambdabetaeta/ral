@@ -21,6 +21,7 @@ mod surface;
 mod testkit;
 
 use cli::{InteractiveOpts, Mode};
+use ral_core::fact::OWN_FAILURE;
 use startup::Invocation;
 use std::process::ExitCode;
 
@@ -44,6 +45,11 @@ fn main() -> ExitCode {
         Invocation::Session(mode) => run(mode),
         Invocation::Exit(code) => code,
     }
+}
+
+/// The exit of a session that ral itself could not carry through.
+pub(crate) fn own_failure() -> ExitCode {
+    ExitCode::from(OWN_FAILURE.get())
 }
 
 /// Run the session the arguments named.

@@ -1,7 +1,7 @@
 //! Child exit status and cancellation attribution.
 
 use super::cancel::CancelCause;
-use crate::fact::Failure;
+use crate::fact::{ExitCode, Failure, FailureCode as _};
 use std::num::NonZeroU8;
 
 /// Windows termination status (ASCII "RALK"). A matching ordinary exit code
@@ -62,7 +62,7 @@ impl WaitOutcome {
             return Self::Signaled(Signal::new(signal));
         }
         // Only a stop, which no ended process leaves, has neither.
-        Self::Exited(status.code().unwrap_or(1))
+        Self::Exited(status.code().unwrap_or(255))
     }
 
     #[cfg(all(test, unix))]
@@ -110,18 +110,26 @@ impl WaitOutcome {
     }
 }
 
-// Negative Windows NTSTATUS values must remain failures.
+impl ExitCode for WaitOutcome {
+    fn code(&self) -> u8 {
+        self.failure()
+            .map_or(0, |failure| failure.failure_code().get())
+    }
+}
+
+/// The status of a failure with the code `n`: 255 if no byte holds it, as a
+/// Windows `NTSTATUS`, so that 1 is always a program's own.
 pub(crate) fn failure_byte(n: i32) -> NonZeroU8 {
-    u8::try_from(n.clamp(1, 255))
+    u8::try_from(n)
         .ok()
         .and_then(NonZeroU8::new)
-        .unwrap_or(NonZeroU8::MIN)
+        .unwrap_or(NonZeroU8::MAX)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::{FailureCode as _, Reason};
+    use crate::fact::Reason;
     use strum::VariantArray as _;
 
     #[cfg(unix)]
@@ -198,8 +206,8 @@ mod tests {
     fn an_externals_failure_is_never_a_clean_exit() {
         for (raw, expected) in [
             (300, 255),
-            (-1, 1),
-            (0xC000_013A_u32.cast_signed(), 1),
+            (-1, 255),
+            (0xC000_013A_u32.cast_signed(), 255),
             (3, 3),
         ] {
             assert_eq!(code(Failure::Exited(raw)), expected, "raw status {raw}");

@@ -769,7 +769,7 @@ mod tests {
             let env = EnvVars::from_pairs([(key, value)]).unwrap();
             let mut launch = Launch::new("/bin/true");
             let error = launch.situate(&env.for_child(&cwd, false)).err().unwrap();
-            assert_eq!(error.failure_code().get(), 1);
+            assert_eq!(error.failure_code(), crate::fact::OWN_FAILURE);
             assert_eq!(
                 refusal(Some(Unstarted::Refused(error))),
                 LaunchFailure::Prepare(PrepareFailure {

@@ -37,8 +37,8 @@ static LANGUAGE_DOCS: &[(&str, &str)] = &[
     ),
     (
         "exits",
-        "exits [<status>, ...] { body } { |status| handler }  — hand over an exit status that is an answer, and no failure.\n\n\
-         The handler runs only if the body fails with a status that a program chose, by exiting with it or by `fail`, and that is listed. Any other ending passes on: another status, a signal, a missing program, a refused or failed operation, whatever its number. Each listed status is 1 to 255.\n\n\
+        "exits [<status>, ...] { body } { |status| handler }  — hand over an exit status that is an answer.\n\n\
+         The handler runs only if the body fails with a listed status, each 1 to 255. Any other ending passes on. ral's own failures have 125, so a 1 is always the answer of a program.\n\n\
          `passes { body }` answers true or false for a test such as `grep -q`, and `tolerate [1] { body }` lets a status count as success.\n\n\
          Example:\n  exits [1] { diff old new } { |_| echo changed }",
     ),

@@ -58,7 +58,7 @@ fn check_links_modules_without_evaluating_them_or_the_importer() {
 fn check_and_run_refuse_an_unlinkable_module_alike_before_anything_runs() {
     let dir = Scratch::new("check_module_refusals");
     std::fs::write(dir.join("broken.ral"), "echo module-ran\nlet = \n").unwrap();
-    for (module, code, status) in [("missing.ral", "U0001", 1), ("broken.ral", "P0001", 2)] {
+    for (module, code) in [("missing.ral", "U0001"), ("broken.ral", "P0001")] {
         let script = format!(
             "echo importer-ran\nuse '{}'\n",
             ral_core::path::shown(dir.join(module))
@@ -71,14 +71,14 @@ fn check_and_run_refuse_an_unlinkable_module_alike_before_anything_runs() {
             let out = ral(args);
             assert_eq!(
                 (out.status, out.stdout.as_str()),
-                (status, ""),
+                (125, ""),
                 "{args:?}: {out:?}"
             );
             report(&out)
         });
         assert_eq!(checked, ran, "{module}");
         assert_eq!(ran["outcome"]["tag"], "static", "{ran}");
-        assert_eq!(ran["outcome"]["payload"]["status"], status, "{ran}");
+        assert_eq!(ran["outcome"]["payload"]["status"], 125, "{ran}");
         let rendered = ran["outcome"]["payload"]["rendered"].as_str().unwrap();
         assert!(
             rendered.contains(code) && rendered.contains(module),
@@ -127,7 +127,7 @@ fn check_and_run_deny_the_same_module_read_and_stamp_its_use() {
         let out = under(flags, "uses-denied.ral");
         assert_eq!(
             (out.status, out.stdout.as_str()),
-            (1, ""),
+            (125, ""),
             "{flags:?}: {out:?}"
         );
         let report = report(&out);
@@ -171,7 +171,7 @@ fn a_profile_is_evaluated_even_for_a_check_and_under_the_recursion_limit() {
          return [net: `offline]\n",
     )
     .unwrap();
-    for (limit, status) in [("4096", 0), ("64", 2)] {
+    for (limit, status) in [("4096", 0), ("64", 125)] {
         let out = output(
             ral_command()
                 .args(["--check", "--recursion-limit", limit, "--capabilities"])

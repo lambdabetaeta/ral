@@ -1,9 +1,8 @@
 //! The golden corpus: every program under `tests/` and `examples/`, judged by
 //! the directory it sits in, one test per judgment.
 //!
-//! - `tests/reject/**` must be refused by `ral --check` (status 1 for a type
-//!   error, 2 for a syntax or elaboration error — never a crash), in words a
-//!   first-year reader can follow.  A type or parse error aborts a script, so it cannot be
+//! - `tests/reject/**` must be refused by `ral --check` (never a crash), in
+//!   words a first-year reader can follow.  A type or parse error aborts a script, so it cannot be
 //!   goldened in a run.
 //! - `tests/accept/**` and `examples/**` must pass `ral --check`: programs
 //!   that cannot or should not run, yet must be well typed.  They take no
@@ -32,6 +31,7 @@
 //! not enter.  `reject` and `accept` run each program from its own directory.
 
 use crate::common::{self, Output};
+use ral_core::fact::OWN_FAILURE;
 use std::fs::File;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -181,10 +181,9 @@ fn reject_faults(path: &Path) -> Vec<String> {
     if expect.status.is_some() {
         faults.push("`# status:` is not a reject directive".into());
     }
-    if !(1..=2).contains(&status) {
-        faults.push(format!(
-            "expected status 1 (type error) or 2 (syntax or elaboration error), got {status}"
-        ));
+    let wanted = i32::from(OWN_FAILURE.get());
+    if status != wanted {
+        faults.push(format!("expected status {wanted}, got {status}"));
     }
     // The first locus line ends `file:LINE:COL ]`, the file name being stripped.
     if let Some(at) = &expect.at

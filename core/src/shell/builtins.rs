@@ -126,7 +126,7 @@ builtin_registry! {
         diagnostic: BuiltinDiagnostic::Claim,
         call: |args, _mooring, _shell| Err(misc::builtin_fail(args)), },
     Raise { names: ["raise"], ty: scheme::raise,
-        doc: "raise <ErrorRecord>  — raise an error record as it stands: its frame, message, status, whether a program asserted that status, and site.",
+        doc: "raise <ErrorRecord>  — raise an error record as it stands: its frame, message, status and site.",
         diagnostic: BuiltinDiagnostic::Claim,
         call: |args, _, _| Err(misc::builtin_raise(args)), },
     Length { names: ["length"], ty: scheme::length,

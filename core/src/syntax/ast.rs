@@ -253,8 +253,8 @@ pub enum MapEntry<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScopeAst<'a> {
     /// `try BODY HANDLER` — run `body`; on error, dispatch to `handler`.
-    /// `exits CODES BODY HANDLER` has `codes`: `handler` gets an asserted
-    /// status among them, and nothing else is caught.
+    /// `exits CODES BODY HANDLER` has `codes`: `handler` gets the
+    /// status if it is among them, and nothing else is caught.
     Try {
         codes: Option<Box<Spanned<Ast<'a>>>>,
         body: Box<Spanned<Ast<'a>>>,

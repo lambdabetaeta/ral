@@ -68,7 +68,7 @@ fn a_failure_in_a_module_names_the_module_wherever_it_ran() {
     ] {
         let script = script.replace("MOD", &ral_core::path::shown(&module));
         let out = ral(&["-c", &script]);
-        assert_eq!(out.status, 1, "{script}: {out:?}");
+        assert_eq!(out.status, 125, "{script}: {out:?}");
         assert!(
             out.stderr.contains("division by zero")
                 && out.stderr.contains("mod.ral:2:")

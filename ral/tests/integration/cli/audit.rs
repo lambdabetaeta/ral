@@ -84,7 +84,7 @@ fn an_audit_names_how_the_run_ended() {
             130,
             "stopped",
         ),
-        ("let = ", 2, "static"),
+        ("let = ", 125, "static"),
     ] {
         let out = ral(&["--audit", "-c", script]);
         assert_eq!(out.status, status, "{script}: {out:?}");
@@ -95,7 +95,7 @@ fn an_audit_names_how_the_run_ended() {
 #[test]
 fn audit_without_a_script_or_command_is_rejected() {
     let out = ral(&["--audit"]);
-    assert_ne!(out.status, 0, "{out:?}");
+    assert_eq!(out.status, 125, "{out:?}");
     assert_eq!(out.stdout, "");
 }
 

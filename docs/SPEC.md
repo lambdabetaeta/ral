@@ -2193,7 +2193,7 @@ fail [status: 64, message: 'bad command line']
 
 There is no default status. Unhandled, the failure ends the run with it, here
 with 64. By the custom of `grep`, `test` and `diff`, 1 is an answer, "no", and 2
-is trouble; the prelude's own refusals (`last []`) say 2. In visible user code
+is trouble; 125 is what ral's own failures have (§8.6). In visible user code
 the failing frame is `fail`, located at that call.
 
 `raise` takes the closed error record (§8.6) and raises it as a failure:
@@ -2205,8 +2205,8 @@ try { risky-work } { |e| raise $e }
 A record is plain data, whatever its origin: handed over by `try`, changed
 (`[...$e, status: 2]`), built by hand, or read back from data. `raise` always
 takes it as it stands, including its `frame` and `site` (`line` and `col` as
-written, from 0 to 4294967295) and whether its status is asserted (§8.6):
-`[frame: f, message: m, status: 3, asserted: true, site: s]` is reported so and
+written, from 0 to 4294967295):
+`[frame: f, message: m, status: 3, site: s]` is reported so and
 exits 3 if unhandled. To a program, therefore, `try M { |e| raise $e }` is `M`.
 The failure's original typed cause is not part of the record and
 is not restored. `fail` and `raise` refuse a `status` of 0 (use `return` for
@@ -2252,55 +2252,43 @@ receives this record:
   frame: String,
   message: String,
   status: Int,
-  asserted: Bool,
   site: [script: String, line: Int, col: Int],
 ]
 ```
 
 `message` is the failure's one human-readable description (including any
 resolved boundary-admission witness coordinate) and `status` its
-process exit code, from 1 to 255. `asserted` says whether a program chose that
-status. All three derive from the failure's typed cause,
+process exit code, from 1 to 255. Both derive from the failure's typed cause,
 which the runtime keeps for the wire, logs and hosts and a program never reads.
 Only what a program gave to `fail` or `raise` is authored; every other
 message is derived from typed subjects and causes, with opaque foreign detail
 only at foreign boundaries. Panic remains an ending, not a recoverable
 failure.
 
-`status` derives from the cause. For `fail` and `raise` it is the status they
-were given. For an external command:
-
-| The command | `status` |
-|---|---:|
-| exited with nonzero `n` | `n` clamped into `1..=255` |
-| died of signal `s`, not by a cancellation (§8.10) | 128 + `s`, clamped into `1..=255` |
-| does not exist, or only a directory of that name is on `PATH` | 127 |
-| could not be started: not executable, a directory named by its path, permission denied, or a file whose `#!` interpreter or loader does not exist | 126 |
-
-For every other cause:
+**A failure of ral's own has the status 125**, as `env`, `timeout` and `podman`
+have it for theirs. Only these causes have another:
 
 | Cause | `status` |
 |---|---:|
+| `fail` or `raise` | the status it was given |
+| a command that exited with nonzero `n` | `n` |
+| a command that died of signal `s`, not by a cancellation (§8.10) | 128 + `s` |
+| a command that does not exist, or only a directory of that name is on `PATH` | 127 |
+| a command that could not be started: not executable, a directory named by its path, permission denied, or a file whose `#!` interpreter or loader does not exist | 126 |
 | a worker a cancel inside the session stopped, observed by `await` or `poll` | 143 |
 | a worker reached by a timeout on an enclosing scope, observed likewise | 124 |
-| a refused capability, an I/O or evaluation failure, an invalid input, unavailable state, a launch, protocol or host failure, a violated runtime invariant | 1 |
 
-A status is **asserted** when a program chose it: an external exited with `n`
-from 1 to 255, or a ral program gave it to `fail`, or raised a record that says
-`asserted: true`. Every other status is **derived**: ral computed it, for a
-signal, a missing program, a timeout, a cancellation, or an operation that was
-refused or went wrong. An exit code outside 1 to 255, which only Windows has, is
-clamped and so derived.
+An ending whose code does not fit in a byte, as a crash on Windows, has 255, so 1
+is always a status that a program chose.
 
 A command confined by a grant reports these exactly as an unconfined one does:
 one that cannot start is not-found (127) or not-runnable (126), never an exit
 status, and its own end is its own, a signal or an exit. A failure of the
-confinement itself, before the command could start, has status 1 and a message
+confinement itself, before the command could start, has status 125 and a message
 naming the failed step and its cause.
 
-The number alone does not say which: status 1 also covers operational
-refusal, even when `frame` is `grep`. To take the "no" of `grep` for an answer,
-and nothing else, use `passes`, `tolerate` or `exits` (§8.11). This handler diagnoses and then raises the
+To take the "no" of `grep` for an answer, and nothing else, use `passes`,
+`tolerate` or `exits` (§8.11). This handler diagnoses and then raises the
 failure rather than assuming it means no matches:
 
 ```ral
@@ -2570,16 +2558,16 @@ exits [1] { diff old new } { |status| echo 'they differ' }
 
 The first operand lists the statuses, each from 1 to 255; the list is read
 before the body starts, and any other number in it is refused. If the body fails
-with an asserted status (§8.6) that is listed, the handler receives that status,
+with a listed status (§8.6), the handler receives that status,
 an `Int`, and its result is the form's. Every other ending passes on untouched:
-an unlisted status, a derived one whatever its number, an `exit`, a stop, and any
+an unlisted status, an `exit`, a stop, and any
 success, whose value is the form's. A failure that passes keeps its typed cause,
 its place and its advice. The body and the handler join as those of `try` do.
 Where the list is a valid value and the result is no function, `exits N B H` is to a
 program
 
 ```text
-try B { |e| if $[$e[asserted] && !{contains N $e[status]}] { H $e[status] } else { raise $e } }
+try B { |e| if !{contains N $e[status]} { H $e[status] } else { raise $e } }
 ```
 
 Two prelude functions stand on it:
@@ -2591,19 +2579,19 @@ passes   : ∀ε. U (F_ε Unit) → F_p Bool
 
 `tolerate [1] { grep p f }` lets a listed status count as success. `passes`
 runs a test, a command whose answer is its status. The test passes, and the
-result is `true`; or it does not pass, with its own status 1, and the result is
+result is `true`; or it does not pass, with status 1, and the result is
 `false`; or it breaks, with any other failure, and that failure goes on:
 
 ```ral
 passes { ^test 2 -lt 1 }                          # false
 passes { ^test x -lt 1 }                          # fails: test exited with 2
 passes { grpe x y }                               # fails: there is no such program
-passes { let s = from-string < /no/such }         # fails: the read, though its status is 1
+passes { let s = from-string < /no/such }         # fails: the read, with 125
 ```
 
 A program written in ral says "no" with `fail [status: 1, …]`, so a handler that
-stands in for `test` can. The prelude's refusals claim 2, so `passes { last [] }`
-fails and is not `false`. The body of `passes` is a command: `passes { is-dir x }`
+stands in for `test` can. The status does not say who chose it: a 125 may be
+`podman`'s, and a program may itself exit with 124, 126, 127 or 128 + `n`. The body of `passes` is a command: `passes { is-dir x }`
 is a type error, since `is-dir` returns a `Bool`, which is the answer already.
 
 The whole extent of the body counts, as it does for `try`. In
@@ -3394,7 +3382,7 @@ result under one lock and returns one of four variants:
 
 `outcome` says how the block ended, as a `guard`'s release reads an evaluation
 (§17.7): it returned, failed, ran `exit` with a status, or was stopped with a
-cause (§11.4). `ErrorRecord` is exactly `[frame, message, status, asserted, site]` (§8.6). The worker completes
+cause (§11.4). `ErrorRecord` is exactly `[frame, message, status, site]` (§8.6). The worker completes
 its provenance before publication, so this record agrees with `done` and
 `try` around `await`, regardless of the observer's source context.
 
@@ -4261,9 +4249,9 @@ pipeline edge is never an implicit diagnostic or audit channel.
 
 A runtime error carries a typed cause and provenance. It aborts the current
 computation until a construct such as `try` handles it. A program reads it as
-the closed record `[frame: String, message: String, status: Int, asserted: Bool,
+the closed record `[frame: String, message: String, status: Int,
 site: [script: String, line: Int, col: Int]]` (§8.6), whose `message` (including
-any resolved boundary-admission witness coordinate), `status` and `asserted` are
+any resolved boundary-admission witness coordinate) and `status` are
 derived from the cause and never stored beside it, and which carries no output
 bytes. The cause is not language data: it stays typed through `try`, `poll`,
 `audit`, hosts and the wire, and raising a record raises a claim, not that
@@ -4365,16 +4353,8 @@ ending: it identifies no particular call, and exit 159 can be an ordinary exit.
 Colour is presentation, not meaning. It is disabled when the terminal cannot
 support it or the usual no-colour conditions apply.
 
-Batch-mode exit status distinguishes static phases:
-
-| Failure | Exit status |
-|---|---:|
-| lexing, parsing, or elaboration | 2 |
-| type checking | 1 |
-| a `use` that cannot link its module | 1, or the module's own if it does not compile |
-| runtime error or explicit `exit` | the resulting byte status (§16.3) |
-
-Successful execution exits 0. Diagnostics go to
+A program that ral refuses, a `use` that cannot link its module included, exits
+125 (§16.3). Diagnostics go to
 standard error; they are never a payload and never pipeline traffic.
 
 ### 13.3. The audit trail
@@ -4420,7 +4400,7 @@ The report is not itself an observation. It has two fields:
 ```text
 [
     outcome: <`ok A | `err [frame: String, message: String, status: Int,
-                            asserted: Bool, site: [script: String, line: Int, col: Int]]>,
+                            site: [script: String, line: Int, col: Int]]>,
     trail:   [Observation],
 ]
 ```
@@ -5163,7 +5143,7 @@ single spaces, and ends with one newline.
 fail [status: 1, message: 'unavailable']
 ```
 
-`raise $err` raises the closed `[frame, message, status, asserted, site]`
+`raise $err` raises the closed `[frame, message, status, site]`
 record supplied by `try` as it stands (§8.5). `$err[message]` is its derived description (§8.6).
 `exit` and `quit` leave the current program rather than producing a
 recoverable failure.
@@ -5927,7 +5907,7 @@ ral -- task.ral --force
 ral -c '--version'
 ```
 
-Script arguments are returned by `args`. Arguments are text: one that is not UTF-8 is refused with status 2 rather than altered. `$SCRIPT` is a lexical string containing the source file’s path. That path is text too: a script, module, startup file, or plugin whose path is not UTF-8 is refused, naming it. It is available in script files, including sourced modules under their own names, but is rejected in the REPL, `-c`, and synthetic preloaded source.
+Script arguments are returned by `args`. Arguments are text: one that is not UTF-8 is refused with status 125 rather than altered. `$SCRIPT` is a lexical string containing the source file’s path. That path is text too: a script, module, startup file, or plugin whose path is not UTF-8 is refused, naming it. It is available in script files, including sourced modules under their own names, but is rejected in the REPL, `-c`, and synthetic preloaded source.
 
 ### 16.2. Batch processing
 
@@ -5970,7 +5950,7 @@ Explicit adapters perform any conversion between values and bytes.
 
 ### 16.3. Results, diagnostics, and exit status
 
-A static refusal prints source-labelled diagnostics and exits as §13.2 says. Failure to read the script file exits 1. A malformed or unreadable `--capabilities` profile exits 2.
+Where ral itself fails, it says why and exits 125 (§8.6): for a program that it refuses, by syntax or by type, for a script or a `--capabilities` profile that it cannot read, and for a wrong command line.
 
 At runtime:
 
@@ -5985,7 +5965,7 @@ A script is a gather: a worker it never claimed is awaited before it ends, and
 that worker's failure is the script's (§11.1).
 
 An external's raw status stays in its typed cause until the failure code is
-computed, where it is clamped into `1..=255`. `exit` refuses arguments outside
+computed, where one that no byte holds becomes 255. `exit` refuses arguments outside
 `0..=255`, and `fail` and `raise` those outside `1..=255`. A negative
 Windows `NTSTATUS` therefore cannot turn a failed external into success.
 `--audit` maps an ending to its status as an ordinary run does, and adds no
@@ -7095,7 +7075,7 @@ by `` `ok ``, a row carrying `` `ok `` twice, which no closed variant has.
 ### 17.7. Scope signatures and stand-in arms
 
 Let `Error` be the closed error record
-`` {frame:String, message:String, status:Int, asserted:Bool, site:S} ``, where
+`` {frame:String, message:String, status:Int, site:S} ``, where
 `` S = {script:String, line:Int, col:Int} `` — the one
 vocabulary `try`, `poll`, and `audit` all report failure in (§8.6). The scope forms
 take their bodies as thunks and are typed by them. Let
@@ -7351,7 +7331,7 @@ converted to `E` and passed to the handler. An escape bypasses the handler.
 Standard output and standard error remain live; `try` does not capture them.
 
 `exits statuses body handler` closes its list first, and refuses a status outside
-1 to 255. It is `try`, but for a body error whose status is not asserted or not
+1 to 255. It is `try`, but for a body error whose status is not
 listed, which propagates as an escape does; any other error's status is passed to
 the handler.
 

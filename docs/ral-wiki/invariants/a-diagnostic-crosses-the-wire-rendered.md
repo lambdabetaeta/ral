@@ -2,7 +2,7 @@
 
 **Every parse, type and runtime diagnostic is rendered in core against its source before it crosses the protocol; a host receives text and a status.**
 
-A `Report::Static` carries `rendered` and `status` (prefix, code, caret and hint included, status 2 for a parse failure and 1 for a type failure), a `Report::Ran` carries the ending's `rendered` beside its typed ending, and the host prints the text and exits on the status. No host classifies a failure to draw it, and no live error or source span crosses.
+A `Report::Static` carries `rendered` and `status` (prefix, code, caret and hint included, the status always `OWN_FAILURE`), a `Report::Ran` carries the ending's `rendered` beside its typed ending, and the host prints the text and exits on the status. No host classifies a failure to draw it, and no live error or source span crosses.
 
 ## Why
 

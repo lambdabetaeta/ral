@@ -95,7 +95,7 @@ use std::num::NonZeroU8;
 use thiserror::Error;
 
 /// Why a failure happened.  Rust-side only: a program reads its projection,
-/// [`ErrorRecord`]'s `message`, `status` and `asserted`.
+/// [`ErrorRecord`]'s `message` and `status`.
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum Reason {
     #[error("{0}")]
@@ -104,12 +104,8 @@ pub enum Reason {
     TimedOut,
     #[error("{}", CancelCause::Cancelled.message())]
     Cancelled,
-    /// The program answers for the status.
     #[error("{}", .0.message)]
     Raised(Box<Claim>),
-    /// A record of a status that ral computed, raised again.
-    #[error("{}", .0.message)]
-    Relayed(Box<Claim>),
     #[error("{0}")]
     Denied(Box<Denial>),
     #[error("{0}")]
@@ -223,8 +219,6 @@ pub struct ErrorRecord {
     pub frame: String,
     pub message: String,
     pub status: NonZeroU8,
-    /// Whether a program chose `status`; any other is ral's own.
-    pub asserted: bool,
     pub site: CallSite,
 }
 
@@ -282,11 +276,7 @@ impl Reason {
             Self::Launch(cause) => cause.advice(),
             Self::Host(cause) => cause.advice().to_vec(),
             Self::Invariant(cause) => cause.advice(),
-            Self::TimedOut
-            | Self::Cancelled
-            | Self::Raised(_)
-            | Self::Relayed(_)
-            | Self::Protocol(_) => Vec::new(),
+            Self::TimedOut | Self::Cancelled | Self::Raised(_) | Self::Protocol(_) => Vec::new(),
         }
     }
 }
@@ -383,29 +373,21 @@ impl ErrorFact {
             frame: self.frame.clone(),
             message: self.to_string(),
             status: self.reason.failure_code(),
-            asserted: self.reason.asserted().is_some(),
             site: self.site.clone(),
         }
     }
 }
 
 impl ErrorRecord {
-    /// The record raised: its status is the program's own if it says so.
+    /// The record raised.
     pub fn claim(self) -> ErrorFact {
         let Self {
             frame,
             message,
             status,
-            asserted,
             site,
         } = self;
-        let claim = Box::new(Claim { message, status });
-        let reason = if asserted {
-            Reason::Raised(claim)
-        } else {
-            Reason::Relayed(claim)
-        };
-        ErrorFact::new(reason, frame, site)
+        ErrorFact::new(Reason::raised(status, message), frame, site)
     }
 }
 
@@ -428,10 +410,6 @@ mod tests {
             Reason::TimedOut,
             Reason::Cancelled,
             Reason::raised(NonZeroU8::MIN, "authored ß"),
-            Reason::Relayed(Box::new(Claim {
-                message: "passed on".into(),
-                status: NonZeroU8::new(3).unwrap(),
-            })),
             Reason::Denied(Box::new(Denial::exec_run("git".into(), false, denial))),
             Reason::Io(Box::new(IoFailure {
                 operation: IoOperation::Read,
@@ -468,40 +446,11 @@ mod tests {
             let record = fact.record();
             assert_eq!(record.message, fact.to_string());
             assert_eq!(record.status, fact.failure_code());
-            assert_eq!(record.asserted, fact.reason.asserted().is_some());
             assert_eq!(record.clone().claim().record(), record);
             assert_eq!(ErrorRecord::decode(&record.clone().encode()), Ok(record));
         }
         let unknown = Reason::decode(&tag("teleported", None)).unwrap_err();
         assert!(matches!(*unknown.cause, DecodeCause::UnknownTag { .. }));
-    }
-
-    /// Asserted is what a program chose, whatever number ral gives the rest.
-    #[test]
-    fn only_a_chosen_status_is_asserted() {
-        for reason in families() {
-            let chosen = match &reason {
-                Reason::Process(process) => process.failure == Failure::Exited(3),
-                Reason::Raised(_) => true,
-                _ => false,
-            };
-            let status = chosen.then(|| reason.failure_code());
-            assert_eq!(reason.asserted(), status, "{reason:?}");
-        }
-        for (failure, asserted) in [
-            (Failure::Exited(1), Some(1)),
-            (Failure::Exited(255), Some(255)),
-            (Failure::Exited(0), None),
-            (Failure::Exited(256), None),
-            (Failure::Exited(-1), None),
-            (Failure::Signaled(9), None),
-            (Failure::not_runnable("sh", Unrunnable::Directory), None),
-        ] {
-            let status = Reason::process("sh", failure)
-                .asserted()
-                .map(NonZeroU8::get);
-            assert_eq!(status, asserted);
-        }
     }
 
     #[test]

@@ -14,8 +14,8 @@ use crate::engine::{DispatchEventSender, Engine, EngineDefinition, surface};
 use crate::error::Error;
 use crate::fact::Probe;
 use crate::fact::{
-    ConnectionFault, FrameFailure, ProbeFailure, ProtocolFailure, ProtocolOperation, ProtocolPeer,
-    ProtocolPhase, Reason,
+    ConnectionFault, FrameFailure, OWN_FAILURE, ProbeFailure, ProtocolFailure, ProtocolOperation,
+    ProtocolPeer, ProtocolPhase, Reason,
 };
 use crate::process::{POLL_SLICE, RootCause, Scope, wait_ended};
 use crate::protocol::channel::{WireChannel, WriteError};
@@ -256,18 +256,17 @@ pub fn run_engine(
     // fd 3 survived exec into the engine. Set CLOEXEC before spawning any commands.
     if let Err(e) = rustix::io::fcntl_setfd(&stream, rustix::io::FdFlags::CLOEXEC) {
         crate::errln!("engine: failed to set CLOEXEC on the wire fd: {e}");
-        site!(Silent::EngineAdoptExit, std::process::exit(1));
+        site!(
+            Silent::EngineAdoptExit,
+            std::process::exit(OWN_FAILURE.get().into())
+        );
     }
     let reader_ch = WireChannel::from_stream(stream);
     site!(
         Silent::EngineSessionExit,
-        std::process::exit(engine_session(
-            reader_ch,
-            definitions,
-            house,
-            patience,
-            patience
-        ))
+        std::process::exit(
+            engine_session(reader_ch, definitions, house, patience, patience).into()
+        )
     );
 }
 
@@ -299,7 +298,7 @@ fn engine_session(
     house: &GrantStack,
     silence: Duration,
     write_stall: Duration,
-) -> i32 {
+) -> u8 {
     let writer_ch = reader_ch.try_clone().expect("try_clone engine channel");
     writer_ch
         .set_write_deadline(write_stall)
@@ -337,7 +336,7 @@ fn engine_session(
             &wire_fault,
             Frame::Session(SessionEvent::Refused(refused.into())),
         );
-        1
+        OWN_FAILURE.get()
     };
     let engine = match read_frame() {
         Ok(Some(Frame::Attach(attach))) => {
@@ -357,7 +356,7 @@ fn engine_session(
                 actual: frame.kind(),
             };
             crate::errln!("engine: {}", fault.to_string());
-            return 1;
+            return OWN_FAILURE.get();
         }
         // The front end reads this refusal's version, and not its body.
         Err(FrameFailure::Version(front)) => {
@@ -365,7 +364,7 @@ fn engine_session(
         }
         Err(e) => {
             crate::errln!("engine: read error awaiting attach: {}", e.to_string());
-            return 1;
+            return OWN_FAILURE.get();
         }
     };
 
@@ -502,16 +501,18 @@ fn engine_session(
     let settle_by = Instant::now() + SETTLE_TIMEOUT;
     wait_ended(settle_by, || worker.is_finished());
     if !worker.is_finished() || worker.join().is_err() || !workers.is_drained() {
-        return 1;
+        return OWN_FAILURE.get();
     }
-    match end {
-        SessionEnd::Detached if !wire_fault.load(Ordering::SeqCst) => {
+    let sound = || !wire_fault.load(Ordering::SeqCst);
+    let ended_well = match end {
+        SessionEnd::Detached if sound() => {
             engine_send(&writer, &wire_fault, Frame::Session(SessionEvent::Ended));
-            i32::from(wire_fault.load(Ordering::SeqCst))
+            sound()
         }
-        SessionEnd::Closed if !wire_fault.load(Ordering::SeqCst) => 0,
-        _ => 1,
-    }
+        SessionEnd::Closed => sound(),
+        _ => false,
+    };
+    if ended_well { 0 } else { OWN_FAILURE.get() }
 }
 
 #[cfg(test)]

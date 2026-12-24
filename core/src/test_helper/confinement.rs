@@ -63,9 +63,7 @@ impl Output {
             RunReport::Static { diagnostics, .. } => {
                 panic!(
                     "enforcement probe did not run: {}",
-                    diagnostics
-                        .render(&crate::shell::runtime::ExitHints::default())
-                        .0
+                    diagnostics.render(&crate::shell::runtime::ExitHints::default())
                 )
             }
         };

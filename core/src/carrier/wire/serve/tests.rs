@@ -5,7 +5,7 @@ use crate::carrier::testkit::{
 };
 use crate::carrier::{Host, IdentityTransport, Transport, WireTransport, dispatch_to_report};
 use crate::data::datum::untag;
-use crate::fact::{ExitCode as _, FrameTooLarge, WorkerState};
+use crate::fact::{ExitCode as _, FrameTooLarge, OWN_FAILURE, WorkerState};
 use crate::path::EnginePath;
 use crate::process::cancel::{REQUEST_SERIAL, clear_root_request};
 use crate::process::{CancelCause, SessionScope};
@@ -148,7 +148,7 @@ fn alone() -> impl Drop {
     REQUEST_SERIAL.lock()
 }
 
-type Session = std::thread::JoinHandle<i32>;
+type Session = std::thread::JoinHandle<u8>;
 
 /// A session of `definitions`, and the front end's side of its socket.
 fn session(
@@ -254,7 +254,7 @@ impl Front {
         })
     }
 
-    fn hang_up(self) -> i32 {
+    fn hang_up(self) -> u8 {
         self.end.shutdown(std::net::Shutdown::Write).unwrap();
         self.engine.join().unwrap()
     }
@@ -291,7 +291,7 @@ fn a_session_never_attached_ends_with_its_status() {
     early.send(Frame::Ping(1));
     assert_eq!(
         early.engine.join().unwrap(),
-        1,
+        OWN_FAILURE.get(),
         "only an attach comes first"
     );
 
@@ -305,7 +305,7 @@ fn a_session_never_attached_ends_with_its_status() {
     unknown.send(Frame::Attach(attach("no-such-definition")));
     let failure = ProtocolFailure::UnknownDefinition("no-such-definition".into());
     assert_eq!(refusal(&mut unknown), Reason::Protocol(Box::new(failure)));
-    assert_eq!(unknown.engine.join().unwrap(), 1);
+    assert_eq!(unknown.engine.join().unwrap(), OWN_FAILURE.get());
 
     let mut foreign = unattached();
     foreign.end.write_all(&foreign_frame()).unwrap();
@@ -314,7 +314,7 @@ fn a_session_never_attached_ends_with_its_status() {
         engine: PROTOCOL_VERSION,
     };
     assert_eq!(refusal(&mut foreign), Reason::Protocol(Box::new(failure)));
-    assert_eq!(foreign.engine.join().unwrap(), 1);
+    assert_eq!(foreign.engine.join().unwrap(), OWN_FAILURE.get());
 }
 
 #[test]
@@ -322,7 +322,7 @@ fn a_frame_out_of_protocol_ends_the_session_with_one() {
     let _alone = alone();
     let mut front = Front::attached(PATIENCE);
     front.send(Frame::Pong(1));
-    assert_eq!(front.engine.join().unwrap(), 1);
+    assert_eq!(front.engine.join().unwrap(), OWN_FAILURE.get());
 }
 
 #[test]
@@ -433,7 +433,12 @@ fn a_front_end_that_falls_silent_is_treated_as_dead() {
     for said in [&whole[..2], &whole[..40], &whole[..]] {
         let (mut front, engine) = session(patience);
         front.write_all(said).unwrap();
-        assert_eq!(engine.join().unwrap(), 1, "{} bytes", said.len());
+        assert_eq!(
+            engine.join().unwrap(),
+            OWN_FAILURE.get(),
+            "{} bytes",
+            said.len()
+        );
     }
     let (front, engine) = session(patience);
     std::thread::sleep(2 * patience);
@@ -452,7 +457,7 @@ fn a_front_end_that_stops_reading_is_treated_as_dead() {
     front.dispatch(1, &format!("let w = '{word}'; surface `data \"{big}\""));
     let ended = eventually(WAIT, || front.engine.is_finished().then_some(()));
     assert!(ended.is_some(), "a stalled surface write ends the session");
-    assert_eq!(front.engine.join().unwrap(), 1);
+    assert_eq!(front.engine.join().unwrap(), OWN_FAILURE.get());
 }
 
 // ── The session, against the wire carrier ─────────────────────────────

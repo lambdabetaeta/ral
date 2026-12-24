@@ -1,6 +1,6 @@
-from-string 1
-from-json 1
-fold-lines 1
+from-string 125
+from-json 125
+fold-lines 125
 decode true
 from-lines true
 from-jsonl true

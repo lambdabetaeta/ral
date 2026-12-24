@@ -18,6 +18,9 @@ pub mod tag {
 /// The status a panicked base reports: Rust's own.
 pub const PANIC_CODE: u8 = 101;
 
+/// The status of a failure of ral's own, as `env`, `timeout` and `podman` have it.
+pub const OWN_FAILURE: NonZeroU8 = NonZeroU8::new(125).unwrap();
+
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Typed)]
 pub enum Ending<V, F, S> {
     Ok(V),
@@ -117,7 +120,7 @@ impl FailureCode for Reason {
             Self::Process(process) => process.failure.failure_code(),
             Self::TimedOut => CancelCause::TimedOut.failure_code(),
             Self::Cancelled => CancelCause::Cancelled.failure_code(),
-            Self::Raised(claim) | Self::Relayed(claim) => claim.status,
+            Self::Raised(claim) => claim.status,
             Self::Denied(_)
             | Self::Io(_)
             | Self::Invalid(_)
@@ -126,32 +129,7 @@ impl FailureCode for Reason {
             | Self::Launch(_)
             | Self::Protocol(_)
             | Self::Host(_)
-            | Self::Invariant(_) => NonZeroU8::MIN,
-        }
-    }
-}
-
-impl Reason {
-    /// The status, if a program chose it.
-    pub fn asserted(&self) -> Option<NonZeroU8> {
-        match self {
-            Self::Process(process) => match process.failure {
-                Failure::Exited(n) => u8::try_from(n).ok().and_then(NonZeroU8::new),
-                Failure::Signaled(_) | Failure::NotFound | Failure::NotRunnable(_) => None,
-            },
-            Self::Raised(claim) => Some(claim.status),
-            Self::Relayed(_)
-            | Self::TimedOut
-            | Self::Cancelled
-            | Self::Denied(_)
-            | Self::Io(_)
-            | Self::Invalid(_)
-            | Self::Evaluation(_)
-            | Self::State(_)
-            | Self::Launch(_)
-            | Self::Protocol(_)
-            | Self::Host(_)
-            | Self::Invariant(_) => None,
+            | Self::Invariant(_) => OWN_FAILURE,
         }
     }
 }

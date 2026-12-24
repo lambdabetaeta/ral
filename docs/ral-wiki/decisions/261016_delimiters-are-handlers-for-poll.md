@@ -1,8 +1,8 @@
 ---
 status: active
 amended_by: [decisions/261020_gather, decisions/261105_the-error-record]
-verified_at_commit: c6a023bd9
-verified_at_date: 2026-12-20
+verified_at_commit: 9b6e395c9
+verified_at_date: 2026-12-24
 anchors: [Escape, Stop, Break::stopped, Break::rank, final_poll, Shell::poll, Shell::scope, Mooring::home, convert_own_stop, StageObservation::names, Frame::Try, Frame::Cleanup, ExitCode]
 ---
 
@@ -38,7 +38,7 @@ Which construct intercepts which halt is tabulated in [[design/control-operators
 ## Laws
 
 1. `try (return V) H = return V`; `try (fail e) H = H e`; `try (esc ℓ) H = esc ℓ`, the third covering every stop and every `exit`.
-2. `M ? N = try { M } { |_| N }`; `attempt` and `retry` inherit it. `exits` is the same handler for one cause, a listed asserted status, and `tolerate` and `passes` inherit that.
+2. `M ? N = try { M } { |_| N }`; `attempt` and `retry` inherit it. `exits` is the same handler for one cause, a listed status, and `tolerate` and `passes` inherit that.
 3. `guard (return V) N ≃ shield (N ; return V)` and `guard (halt σ) N ≃ shield (N ; halt σ)`.
 4. A stop at a base is consumed only by its named owner, regardless of who struck the node.
 5. `code(fail e) = e.failure_code()`; `code(exit n) = n`; `code(stop c) = c.failure_code()`; `code(panic) = 101`.

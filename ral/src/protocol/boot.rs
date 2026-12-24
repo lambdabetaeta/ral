@@ -5,6 +5,7 @@ use super::rc::RcSettings;
 use ral_core::carrier::Disconnect;
 use ral_core::data::datum::Datum;
 use ral_core::environ::EnvVars;
+use ral_core::fact::OWN_FAILURE;
 use ral_core::path::{Resolver, is_absolute, shown, utf8};
 use ral_core::protocol::{Ending, Program, Ran, Report};
 use ral_core::shell::runtime::HookName;
@@ -77,20 +78,20 @@ impl Boot {
     }
 }
 
-/// Decode the boot answer; only the host chooses capability refusals' exit 2.
+/// Decode the boot answer, or say why there is none and with what status ral ends.
 pub(crate) fn settle(report: Result<Report, Disconnect>) -> Result<RcSettings, u8> {
     let report = match report {
         Ok(report) => report,
         Err(cause) => {
             errln!("ral: {cause}");
-            return Err(1);
+            return Err(OWN_FAILURE.get());
         }
     };
     let code = report.code();
     match report {
         Report::Checked { .. } => {
             errln!("ral: expected a boot result, received a check report");
-            Err(1)
+            Err(OWN_FAILURE.get())
         }
         Report::Ran(Ran {
             ending: Ending::Ok(value),
@@ -99,11 +100,11 @@ pub(crate) fn settle(report: Result<Report, Disconnect>) -> Result<RcSettings, u
             Ok(BootAnswer::Settled(settings)) => Ok(settings),
             Ok(BootAnswer::CapabilitiesRefused(diagnostic)) => {
                 err!("{diagnostic}");
-                Err(2)
+                Err(OWN_FAILURE.get())
             }
             Err(e) => {
                 errln!("ral: the boot hook answered a result this front-end cannot read: {e}");
-                Err(1)
+                Err(OWN_FAILURE.get())
             }
         },
         Report::Ran(Ran {
@@ -134,13 +135,13 @@ mod tests {
     }
 
     #[test]
-    fn settle_decodes_the_boot_sum_and_chooses_two_only_for_capability_refusals() {
+    fn settle_decodes_the_boot_sum() {
         assert!(settle(Ok(report(BootAnswer::Settled(RcSettings::default())))).is_ok());
         assert!(matches!(
             settle(Ok(report(BootAnswer::CapabilitiesRefused(
                 "refused\n".into()
             )))),
-            Err(2)
+            Err(status) if status == OWN_FAILURE.get()
         ));
         let report = Report::Ran(Ran {
             ending: Ending::Err(ral_core::fact::ErrorFact::new(
@@ -164,7 +165,7 @@ mod tests {
     fn a_check_report_is_not_a_boot_result() {
         assert!(matches!(
             settle(Ok(Report::Checked { trail: Vec::new() })),
-            Err(1)
+            Err(status) if status == OWN_FAILURE.get()
         ));
     }
 }

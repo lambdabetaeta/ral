@@ -30,7 +30,10 @@ pub(crate) fn refuse_setuid() {
     #[cfg(unix)]
     if rustix::process::geteuid() != rustix::process::getuid() {
         errln!("ral: refusing to run setuid");
-        site!(Silent::SetuidExit, std::process::exit(1));
+        site!(
+            Silent::SetuidExit,
+            std::process::exit(ral_core::fact::OWN_FAILURE.get().into())
+        );
     }
 }
 
@@ -50,10 +53,10 @@ pub(crate) fn identify() -> Invocation {
         return Invocation::Exit(ExitCode::from(code));
     }
     match text_args(argv) {
-        Ok(args) => Invocation::Session(Mode::from_argv(&args)),
+        Ok(args) => Mode::from_argv(&args).map_or_else(Invocation::Exit, Invocation::Session),
         Err(refusal) => {
             errln!("{refusal}");
-            Invocation::Exit(ExitCode::from(2))
+            Invocation::Exit(crate::own_failure())
         }
     }
 }

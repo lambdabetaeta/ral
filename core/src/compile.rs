@@ -8,7 +8,6 @@ use crate::ir::{Module, Toplevel};
 use crate::source::{FileId, Source, SourceOrigin, Span};
 use crate::syntax::parser::{ParseError, parse_with};
 use crate::typecheck::{SessionSchemes, TypeError, Unit, typecheck};
-use std::num::NonZeroU8;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -143,41 +142,24 @@ impl std::fmt::Display for CompileError {
 }
 
 impl CompileError {
-    /// Render against `source`: status 2 for parse and elaboration failures, 1
-    /// for type or module-loading failures, or the nested rejection's status.
+    /// The reports, drawn against `source`.
     pub fn reject(self, source: Source) -> Rejection {
-        let (reports, status, nested) = match self {
-            Self::Parse(e) => (
-                vec![e.report(&source)],
-                const { NonZeroU8::new(2).unwrap() },
-                None,
-            ),
-            Self::Elaborate(errors) => (
-                errors.iter().map(ElaborateError::report).collect(),
-                const { NonZeroU8::new(2).unwrap() },
-                None,
-            ),
-            Self::Types(errs) => (
-                errs.iter().map(TypeError::report).collect(),
-                NonZeroU8::MIN,
-                None,
-            ),
+        let (reports, nested) = match self {
+            Self::Parse(e) => (vec![e.report(&source)], None),
+            Self::Elaborate(errors) => (errors.iter().map(ElaborateError::report).collect(), None),
+            Self::Types(errs) => (errs.iter().map(TypeError::report).collect(), None),
             Self::Use { at, refusal } => {
                 let report = refusal.report(at);
                 let nested = match refusal {
                     UseRefusal::Compile(rejection) => Some(rejection),
                     _ => None,
                 };
-                let status = nested
-                    .as_ref()
-                    .map_or(NonZeroU8::MIN, |rejection| rejection.status);
-                (vec![report], status, nested)
+                (vec![report], nested)
             }
         };
         Rejection {
             source,
             reports,
-            status,
             nested,
         }
     }
@@ -292,7 +274,6 @@ mod tests {
                     if true !{mk} else { () }\n\
                     return [x: 1, x: 2]";
         let rejection = refused(text).reject(source(text));
-        assert_eq!(rejection.status.get(), 2);
         let codes: Vec<_> = rejection.reports.iter().filter_map(|r| r.code).collect();
         assert_eq!(codes, ["E0003", "E0006", "E0005", "E0007"]);
     }
@@ -321,13 +302,12 @@ mod tests {
     }
 
     #[test]
-    fn use_rejections_retain_nested_source_and_status() {
+    fn use_rejections_retain_nested_source() {
         let text = "use 'library.ral'";
         let error = compile(text, Unit::Script, &mut |_, _, _| {
             Err(UseRefusal::Compile(Box::new(nested())))
         });
         let rejection = error.unwrap_err().reject(source(text));
-        assert_eq!(rejection.status, nested().status);
         assert_eq!(rejection.nested.unwrap().source, source(")"));
     }
 

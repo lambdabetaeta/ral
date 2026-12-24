@@ -130,8 +130,7 @@ mod tests {
         ))
     }
 
-    /// Written by hand, or caught, a raised record stands as it is; of its
-    /// reason nothing is left but whether the status was asserted.
+    /// Written by hand, or caught, a raised record stands as it is.
     #[test]
     fn a_raised_record_stands() {
         let shell = crate::test_helper::core_shell();
@@ -144,22 +143,13 @@ mod tests {
             frame: "claimed".into(),
             message: "nope".into(),
             status: status(255),
-            asserted: true,
             site: site(),
         };
         for record in [by_hand, caught(3), caught(-1), caught(i32::MIN)] {
             let Break::Error(raised) = builtin_raise(&[Value::from_datum(record.clone())]) else {
                 panic!("a raised record is an error")
             };
-            let claim = Box::new(Claim {
-                message: record.message.clone(),
-                status: record.status,
-            });
-            let reason = if record.asserted {
-                Reason::Raised(claim)
-            } else {
-                Reason::Relayed(claim)
-            };
+            let reason = Reason::raised(record.status, record.message.clone());
             assert_eq!(raised.reason, reason);
             assert_eq!(raised.fact(&shell), record.claim());
         }
@@ -180,7 +170,6 @@ mod tests {
             frame: "tool".into(),
             message: "nope".into(),
             status: status(1),
-            asserted: true,
             site: crate::test_helper::site(),
         };
         for value in [

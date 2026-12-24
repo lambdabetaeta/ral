@@ -9,6 +9,7 @@
 use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
 use ral_core::data::print::{PrintParams, pretty_print};
+use ral_core::fact::OWN_FAILURE;
 use ral_core::path::to_text;
 use ral_core::protocol::{Ending, Ran, Report, Run};
 use ral_core::shell::runtime::{Chpwd, EventPayload, PostExec, PreExec};
@@ -123,7 +124,7 @@ pub(super) fn step(
         Ok(report) => report,
         Err(cause) => {
             errln!("ral: {cause}");
-            return Step::Exit(1);
+            return Step::Exit(OWN_FAILURE.get());
         }
     };
     let status = report.code();
@@ -143,7 +144,7 @@ pub(super) fn step(
         }) => Step::Exit(code),
         Report::Checked { .. } => {
             errln!("ral: expected an input-line result, received a check report");
-            return Step::Exit(1);
+            return Step::Exit(OWN_FAILURE.get());
         }
         Report::Ran(Ran {
             ending: Ending::Stopped(_),
@@ -218,7 +219,7 @@ mod tests {
         for (line, status) in [
             ("return ()", 0),
             ("fail [status: 64, message: 'x']", 64),
-            ("if", 2),
+            ("if", 125),
         ] {
             assert_eq!(
                 recorded(&[post], line),

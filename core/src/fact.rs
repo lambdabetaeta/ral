@@ -12,7 +12,7 @@ mod hook;
 mod observation;
 mod worker;
 
-pub use ending::{Done, Ending, ExitCode, FailureCode, PANIC_CODE, tag};
+pub use ending::{Done, Ending, ExitCode, FailureCode, OWN_FAILURE, PANIC_CODE, tag};
 pub(crate) use error::internal::*;
 pub use error::*;
 pub(crate) use fs::{DirEntry, FileInfo};

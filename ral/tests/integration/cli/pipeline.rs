@@ -161,7 +161,11 @@ fn a_missing_program_starts_no_stage() {
         let o = run(&script.replace('F', &mark.display().to_string()));
         let ran = mark.exists();
         let _ = std::fs::remove_file(&mark);
-        let status = if script.starts_with("grant") { 1 } else { 127 };
+        let status = if script.starts_with("grant") {
+            125
+        } else {
+            127
+        };
         assert_eq!(
             (o.status, o.stdout.as_str(), ran),
             (status, "", false),

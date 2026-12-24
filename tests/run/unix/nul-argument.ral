@@ -1,7 +1,7 @@
 # A NUL in an external's argument is refused before any process starts
 
 # Strings may hold NUL; a process argument cannot. The refusal is ral's own
-# (status 1), not a launcher failure, and names the argument.
+# (status 125), not a launcher failure, and names the argument.
 try { /usr/bin/true "a\x00b"; fail [status: 1, message: 'ran'] } { |e| echo $e[status] $e[message] }
 try { /usr/bin/true ok "a\x00b"; fail [status: 1, message: 'ran'] } { |e| echo $e[status] $e[message] }
 

@@ -372,8 +372,8 @@ stand in for an exit status, or an exit status to stand in for a proposition.
 - `if` branches on a `Bool`;
 - `?` tries the next command only when the preceding command fails;
 - `try` turns a failure into an error record and chooses recovery;
-- `exits` hands over a status that a program chose, and `passes` makes a `Bool`
-  of it; a status that ral computed is no answer, and passes both;
+- `exits` hands over a status that it lists, and `passes` makes a `Bool` of 0
+  and 1; a failure of ral's own has 125, so it is never the "no" of 1;
 - `guard` shields acquisition, passes the resource to the body, and releases
   it with the body's ending; the release cannot consume that ending, but a
   release that halts pre-empts it;
@@ -392,8 +392,8 @@ only Boolean disjunction.
 A shell takes every failure for "no": `if grep` skips its branch where nothing
 matched, and as well where the pattern is wrong or there is no `grep`. In `ral`,
 `passes { grep -q p f }` is `false` only in the first case, and fails in the
-others. The number alone cannot tell them apart, since ral's own word for a
-refused read is 1 too, so a failure records whether a program chose its status.
+others: ral's own failures have 125, as those of `env` and `timeout` do, and
+never 1.
 
 ## The grammar is the residue
 

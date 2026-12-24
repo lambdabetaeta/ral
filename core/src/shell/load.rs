@@ -99,7 +99,7 @@ impl LoadError {
             Self::Run(Break::Error(error)) => {
                 let what = match error.reason {
                     Reason::Denied(_) => "what this does is denied by active grant",
-                    Reason::Raised(_) | Reason::Relayed(_) => "the file raised this failure itself",
+                    Reason::Raised(_) => "the file raised this failure itself",
                     _ => "evaluating this failed",
                 };
                 error.provenance.as_ref().map_or_else(
@@ -396,7 +396,7 @@ mod tests {
 
     #[test]
     fn check_source_returns_compile_rejection_with_context_and_plain_rendering() {
-        for (source, code, status) in [("let = ", "P0001", 2), ("$[1 + true]", "T0010", 1)] {
+        for (source, code) in [("let = ", "P0001"), ("$[1 + true]", "T0010")] {
             let mut shell = crate::test_helper::core_shell();
             let origin = SourceOrigin::named("<load-summary>");
             let error = check_source(source, &origin, &Env::new(), &mut shell, None)
@@ -409,7 +409,6 @@ mod tests {
             assert_eq!(context.as_deref(), Some("outer: inner"));
             assert_eq!(rejection.source.origin(), &origin);
             assert_eq!(rejection.source.as_str(), source);
-            assert_eq!(rejection.status.get(), status);
             let rendered = error.render(shell.sources(), shell.exit_hints());
             assert!(rendered.starts_with("outer: inner: "), "{rendered}");
             assert!(rendered.contains(code), "{rendered}");

@@ -1,12 +1,12 @@
-# What a program exits with is its own, and what became of it is not.
+# A program that breaks is no answer to `passes`, and `exits` takes whatever status it lists.
 let dir = temp-dir
 echo hello > "$dir/f"
 
 echo !{passes { ^test 1 -lt 2 }} !{passes { ^test 2 -lt 1 }}
-let ended = { |body| try { !$body; return () } { |e| echo $e[status] $e[asserted] } }
+let ended = { |body| try { !$body; return () } { |e| echo $e[status] } }
 ended { let _ = passes { ^test x -lt 1 2> /dev/null }; return () }
 ended { let _ = passes { ^sh -c 'kill -TERM "$$"' }; return () }
-ended { exits [143] { ^sh -c 'kill -TERM "$$"' } { |_| return () } }
+exits [143] { ^sh -c 'kill -TERM "$$"' } { |n| echo $n }
 ended { let _ = passes { ^false | ^ral-no-such-command 2> /dev/null }; return () }
 ended { let _ = audit { passes { ^true } }; return () }
 exits [1, 2] { ^sh -c 'exit 2' } { |n| echo $n }

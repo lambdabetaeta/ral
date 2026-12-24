@@ -24,7 +24,7 @@ pub(crate) fn serve_report() -> u8 {
         Ok(()) => 0,
         Err(e) => {
             crate::errln!("ral: cannot write the login environment report: {e}");
-            1
+            crate::fact::OWN_FAILURE.get()
         }
     }
 }

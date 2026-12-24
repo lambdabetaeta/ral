@@ -352,7 +352,7 @@ mod tests {
         let RunReport::Static { diagnostics, .. } = run(&mut shell, "return $idle") else {
             panic!("a pruned name is unbound")
         };
-        let report = diagnostics.render(shell.exit_hints()).0;
+        let report = diagnostics.render(shell.exit_hints());
         assert!(report.contains("undefined variable: $idle"), "{report}");
     }
 

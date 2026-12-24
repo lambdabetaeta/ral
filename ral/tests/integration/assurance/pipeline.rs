@@ -126,6 +126,6 @@ fn an_exec_name_is_decoded_on_the_path_scoped_around_its_grant() {
     let o = run("confined_path", &format!("{path} {{ {grant} {{ git }} }}"));
     assert_eq!((o.status, o.stdout.as_str()), (0, "spoofed\n"), "{o:?}");
     let o = run("confined_path", &format!("{grant} {{ {path} {{ git }} }}"));
-    assert_eq!((o.status, o.stdout.as_str()), (1, ""), "{o:?}");
+    assert_eq!((o.status, o.stdout.as_str()), (125, ""), "{o:?}");
     assert!(o.stderr.contains("denied by active grant"), "{o:?}");
 }

@@ -1,4 +1,4 @@
-# A status is an answer only where a program chose it, by exiting with it or by `fail`.
+# `exits` goes by the status alone, and a failure of ral's own has 125.
 
 let assert_eq = { |name expected actual|
     if $[$expected != $actual] {
@@ -21,7 +21,8 @@ assert_eq 'the value' 7 !{exits [1, 2] { return 7 } { |n| return $n }}
 assert_eq 'an unlisted status' !{caught $three} !{caught { exits [1, 2] $three { |_| () } }}
 assert_eq 'nothing is listed' 1 !{caught { exits [] $no { |_| () } }}[status]
 assert_eq 'a refusal is no answer' !{caught $refused} !{caught { exits [1] $refused { |_| () } }}
-assert_eq 'a missing program' 127 !{caught { exits [127] { ral-no-such-command } { |_| () } }}[status]
+assert_eq 'a missing program' 127 !{exits [127] { ral-no-such-command; return 0 } { |n| return $n }}
+assert_eq "ral's own" 125 !{exits [125] { !$refused; return 0 } { |n| return $n }}
 
 # The handler's own failure is not caught again
 assert_eq 'the handler fails' 1 !{caught { exits [1] $no { |_| !$no } }}[status]
@@ -36,14 +37,14 @@ each { |bad|
 assert_eq 'passes' true !{passes { () }}
 assert_eq 'does not pass' false !{passes $no}
 assert_eq 'breaks' 2 !{caught { passes { fail [status: 2, message: trouble] } }}[status]
-assert_eq 'a refused read breaks' false !{caught { passes $refused }}[asserted]
-assert_eq "the prelude's refusals break it" 2 !{caught { passes { last [] } }}[status]
+assert_eq 'a refused read breaks' 125 !{caught { passes $refused }}[status]
+assert_eq "the prelude's refusals break it" 125 !{caught { passes { last [] } }}[status]
 assert_eq 'a stand-in may say no' false !{within [handlers: [:, probe: { |_| fail [status: 1, message: 'no'] }]] { passes { probe } }}
 
 # Raised again, a failure is what it was
 let again = { |body| try $body { |e| raise $e } }
 assert_eq 'a no, raised again' false !{passes { again $no }}
-assert_eq 'a refusal, raised again' false !{caught { passes { again $refused } }}[asserted]
+assert_eq 'a refusal, raised again' 125 !{caught { passes { again $refused } }}[status]
 assert_eq 'a no, awaited' false !{passes { await !{spawn 'w' $no } }}
 
 # `tolerate` lets a status count as success

@@ -6,7 +6,7 @@
 
 use crate::authority::policy::Grant;
 use crate::diagnostic::Rejection;
-use crate::fact::{FailureCode as _, IoOperation, IoSubject, Reason, StandardStream, StateFailure};
+use crate::fact::{IoOperation, IoSubject, Reason, StandardStream, StateFailure};
 use crate::io::{Captured, Io, RunIo, RunStdin, Sink, Source, Streams, new_buffer};
 use crate::process::domain::Session;
 use crate::process::{Deadline, Scope, ScopeNode, arm_lifetime};
@@ -18,7 +18,6 @@ use crate::shell::runtime::{
 };
 use crate::source::FileId;
 use crate::typecheck::Unit;
-use std::num::NonZeroU8;
 use std::sync::Arc;
 
 mod news;
@@ -26,8 +25,7 @@ mod report;
 #[cfg(unix)]
 pub(crate) use report::ReportFault;
 
-/// Diagnostics from a run rejected before evaluation. A parse error at the
-/// run boundary exits with status 2; a loaded file's parse error uses status 1.
+/// Diagnostics from a run rejected before evaluation.
 pub enum StaticDiagnostics {
     Compile(Rejection),
     /// A host-level error that stopped the run before it started: hook not
@@ -36,18 +34,13 @@ pub enum StaticDiagnostics {
 }
 
 impl StaticDiagnostics {
-    /// The run drawn whole, with the exit status it ends on.
-    pub fn render(&self, hints: &crate::shell::runtime::ExitHints) -> (String, NonZeroU8) {
+    /// The run drawn whole.
+    pub fn render(&self, hints: &crate::shell::runtime::ExitHints) -> String {
         match self {
-            Self::Compile(rejection) => (rejection.render(), rejection.status),
-            Self::Host(e) => spanless(e, hints),
+            Self::Compile(rejection) => rejection.render(),
+            Self::Host(e) => e.render_spanless(hints),
         }
     }
-}
-
-/// Render a host error without a span and return its exit status.
-fn spanless(e: &Error, hints: &crate::shell::runtime::ExitHints) -> (String, NonZeroU8) {
-    (e.render_spanless(hints), e.failure_code())
 }
 
 /// A protocol [`Run`] and its local host callbacks.
@@ -106,9 +99,7 @@ impl RunReport {
             Self::Checked { .. } => panic!("a check does not reach evaluation"),
             Self::Static { diagnostics, .. } => panic!(
                 "the run must reach evaluation, but was refused:\n{}",
-                diagnostics
-                    .render(&crate::shell::runtime::ExitHints::default())
-                    .0
+                diagnostics.render(&crate::shell::runtime::ExitHints::default())
             ),
         }
     }

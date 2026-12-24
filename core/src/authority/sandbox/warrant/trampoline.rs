@@ -16,7 +16,7 @@ use std::path::Path;
 use std::process::Command;
 #[cfg(target_os = "linux")]
 use {
-    crate::fact::{LauncherFailure, OsFailure},
+    crate::fact::{ExitCode as _, LauncherFailure, OsFailure},
     crate::process::Ownership,
     libc::c_int,
     rustix::process::Pid,
@@ -303,7 +303,6 @@ fn start_tool(
 /// `SIGKILL` of the group prevents reporting; the parent handles that silence.
 #[cfg(target_os = "linux")]
 fn supervise(startup_report: StartupReporter, pid: Pid) -> u8 {
-    use std::os::unix::process::ExitStatusExt;
     // Release the supervisor's stream copies without closing its report socket.
     for fd in [libc::STDIN_FILENO, libc::STDOUT_FILENO, libc::STDERR_FILENO] {
         // SAFETY: the warrant role is single-threaded, owns no Rust handles for
@@ -318,11 +317,7 @@ fn supervise(startup_report: StartupReporter, pid: Pid) -> u8 {
         return UNSTARTED;
     };
     exit_report.ended(ended);
-    ended
-        .code()
-        .or_else(|| ended.signal().map(|signal| 128 + signal))
-        .and_then(|code| u8::try_from(code).ok())
-        .unwrap_or(u8::MAX)
+    crate::process::WaitOutcome::from_exit_status(ended).code()
 }
 
 /// Report setup and run the tool in the child. A panic must exit the child

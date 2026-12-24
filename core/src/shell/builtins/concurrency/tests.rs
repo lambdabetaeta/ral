@@ -346,7 +346,7 @@ fn a_workers_failure_is_one_record_to_every_observer() {
         child.poll()?;
         unreachable!("the poll reports the stop")
     };
-    for (body, status, hints) in [(torn, 1, &["a site's hint"][..]), (timed_out, 124, &[])] {
+    for (body, status, hints) in [(torn, 125, &["a site's hint"][..]), (timed_out, 124, &[])] {
         let (sink, m) = Deferred::default().mooring();
         let mut shell = core_shell();
         let (_, birthplace) = shell.register_root(&SourceOrigin::named("birth.ral"), "spawn");
@@ -1204,9 +1204,9 @@ fn detach_vets_its_arguments_and_looks_up_a_program() {
     let mut shell = shell_with(crate::shell::builtins::DETACH_BUILTIN);
     let mut detach = |src: &str| shell.run(captured(src)).expect_ran().into_settled();
     for (src, status) in [
-        ("detach 'x' '' []", 1),
-        ("detach '  ' 'true' []", 1),
-        ("detach \"one\ntwo\" 'true' []", 1),
+        ("detach 'x' '' []", 125),
+        ("detach '  ' 'true' []", 125),
+        ("detach \"one\ntwo\" 'true' []", 125),
         ("detach 'x' definitely-not-a-real-tool-xyz []", 127),
     ] {
         let refused = error(detach(src).expect_err(src));

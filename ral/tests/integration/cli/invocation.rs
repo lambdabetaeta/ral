@@ -68,6 +68,21 @@ fn piped_stdin_runs_as_one_script() {
     );
 }
 
+#[test]
+fn what_ral_cannot_begin_ends_as_its_own_failure() {
+    for (args, status) in [
+        (&["--no-such-option"][..], 125),
+        (&["--check"], 125),
+        (&["/no/such.ral"], 125),
+        (&["--help"], 0),
+        (&["--version"], 0),
+    ] {
+        let out = ral(args);
+        assert_eq!(out.status, status, "{args:?}: {out:?}");
+        assert_eq!(out.stdout.is_empty(), status != 0, "{args:?}: {out:?}");
+    }
+}
+
 /// The host's variables and arguments may hold any bytes; ral mangles none.
 #[cfg(unix)]
 #[test]
@@ -97,7 +112,7 @@ fn bytes_that_are_not_text_are_left_out_passed_on_or_refused() {
             .arg(OsStr::from_bytes(b"caf\xe9")),
         "",
     );
-    assert_eq!((out.status, out.stdout.as_str()), (2, ""), "{out:?}");
+    assert_eq!((out.status, out.stdout.as_str()), (125, ""), "{out:?}");
     assert!(
         out.stderr.contains("argument 3 is not UTF-8 text"),
         "{out:?}"

@@ -24,6 +24,7 @@ use super::frontend::{Frontend, Read};
 use super::host::{ReplHost, hook_run, teardown_notice};
 use super::prompt::{render as render_prompt, write_terminal_title};
 use crate::engine::ENGINE_DEFINITIONS;
+use crate::own_failure;
 use crate::protocol::STARTUP_HOOK;
 use crate::protocol::boot::{Boot, REPL, settle};
 use crate::protocol::rc::OutputTheme;
@@ -69,7 +70,7 @@ impl Session {
     pub(super) fn boot(opts: &crate::cli::InteractiveOpts) -> Result<Self, ExitCode> {
         let claim = boot::setup_signals().map_err(|e| {
             errln!("ral: could not prepare interruptible input: {e}");
-            ExitCode::from(1)
+            own_failure()
         })?;
         let (interactive_mode, terminal) = crate::platform::probe_terminal(true);
         boot::setup_panic_hook();
@@ -77,12 +78,12 @@ impl Session {
         let attach = crate::platform::local_attach(REPL, terminal, ral_core::data::FOValue::Unit)
             .map_err(|why| {
             errln!("ral: {why}");
-            ExitCode::from(2)
+            own_failure()
         })?;
         let transport = Arc::new(
             IdentityTransport::boot(&ENGINE_DEFINITIONS, attach).map_err(|cause| {
                 errln!("ral: {cause}");
-                ExitCode::from(2)
+                own_failure()
             })?,
         );
         let signals = transport.control().forward_signals();
@@ -94,7 +95,7 @@ impl Session {
             recursion_limit: opts.run.recursion_limit,
             capabilities: Boot::profiles(&opts.run.capabilities).map_err(|e| {
                 errln!("{e}");
-                ExitCode::from(2)
+                own_failure()
             })?,
         };
         *host.history.lock_ignore_poison() = boot::open_history();

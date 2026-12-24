@@ -573,13 +573,12 @@ stops the current computation unless something handles it.
     }
 
 Keep the handler on the same line as the body's closing brace: `} {`.
-The handler receives exactly `[frame, message, status, asserted, site]` (SPEC §8.6).
+The handler receives exactly `[frame, message, status, site]` (SPEC §8.6).
 `frame` names the failing frame: a command, an operation such as `index`, or
 `fail` itself. `message` is the failure's text; it is not the command's stderr.
 `status` is its exit status, from 1 to 255: the command's own `n`, `128+n` for
-signal `n`, 127 for a missing command, or the number given to `fail`. `asserted`
-is `true` when a program chose that status, and `false` when ral did. `site` is
-always `[script: String, line: Int, col: Int]`.
+signal `n`, 127 for a missing command, the number given to `fail`, or 125 for a
+failure of ral's own. `site` is always `[script: String, line: Int, col: Int]`.
 
 Raise a status and a message, or raise a record:
 
@@ -634,15 +633,15 @@ The prelude contains common policies:
 
 `grep`, `diff` and `test` answer with their exit status: 0 is yes, 1 is no, and 2
 is trouble. `passes` runs such a test: it is `true` if the test passes and
-`false` if it does not, the test's own 1. A test that breaks, for a bad pattern,
+`false` if it does not, with 1. A test that breaks, for a bad pattern,
 a missing program or anything else, fails as any command does. `tolerate` lets
 the statuses it lists count as success, and under both is `exits`, which hands a
 listed status to a handler:
 
     exits [1] { diff old new } { |_| echo 'they differ' }
 
-The three ask who chose the status, as `$error[asserted]` does, so a 1 of ral's
-own, as for a refused read, is never taken for a "no". For whether a command
+A failure of ral's own, as a refused read, has 125, so it is never taken for a
+"no". For whether a command
 failed at all, write `try { cargo check -q; return true } { |_| return false }`.
 
 `audit` turns success or failure into a report — `[outcome, trail]`:

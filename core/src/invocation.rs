@@ -2,6 +2,7 @@
 //!
 //! A warrant must enter confinement before opening or pinning anything.
 
+use crate::fact::OWN_FAILURE;
 use crate::site::{Silent, site};
 use crate::{Invocation, Role, authority, classify, io::terminal, uutils};
 use std::ffi::OsString;
@@ -42,7 +43,7 @@ pub fn serve(
             authority::sandbox::boot();
             if let Err(error) = crate::process::domain::install(args) {
                 terminal::cmd_error("ral", &error);
-                return Some(126);
+                return Some(OWN_FAILURE.get());
             }
             run_engine(definitions)
         }
@@ -126,7 +127,7 @@ fn serve_bundled_tool(args: &[OsString]) -> u8 {
             "ral",
             &format!("{} requires a tool name", Role::BundledTool.flag()),
         );
-        return 2;
+        return OWN_FAILURE.get();
     };
     uutils::serve(tool, args.iter().cloned())
 }
