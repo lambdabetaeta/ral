@@ -4,6 +4,7 @@
 
 use super::{AnyId, CompId, GradeId, RowId, TyId, Unifier, WeakSource};
 use crate::source::Span;
+use crate::syntax::Name;
 use std::convert::Infallible;
 use std::hash::Hash;
 use std::num::NonZeroU32;
@@ -44,6 +45,8 @@ pub(super) struct Root<D> {
     pub(super) rank: Rank,
     /// While free, what narrowed its kind or made it deep; once fixed, what fixed it.
     pub(super) witness: Option<Span>,
+    /// An arrow's parameter, as a function names it.
+    pub(super) param: Option<Name>,
     pub(super) desc: D,
 }
 
@@ -146,16 +149,18 @@ impl Unifier {
         witness: Option<Span>,
         desc: I::Desc,
     ) -> I {
+        self.alloc_root(Root {
+            rank,
+            witness,
+            param: None,
+            desc,
+        })
+    }
+
+    pub(super) fn alloc_root<I: Sort>(&mut self, root: Root<I::Desc>) -> I {
         let arena = I::arena_mut(self);
         let id = I::at(u32::try_from(arena.len()).expect("unifier arena exhausted"));
-        arena.push(Slot::Root {
-            size: 1,
-            root: Root {
-                rank,
-                witness,
-                desc,
-            },
-        });
+        arena.push(Slot::Root { size: 1, root });
         id
     }
 
@@ -168,6 +173,14 @@ impl Unifier {
         match &mut I::arena_mut(self)[id.ix()] {
             Slot::Root { root, .. } => root.desc = desc,
             Slot::Link(_) => unreachable!("placeholder linked before it was filled"),
+        }
+    }
+
+    /// Names the parameter of `arrow`, allocated and not yet linked.
+    pub(super) fn name_param(&mut self, arrow: CompId, name: Option<Name>) {
+        match &mut self.comps[arrow.ix()] {
+            Slot::Root { root, .. } => root.param = name,
+            Slot::Link(_) => unreachable!("an arrow linked before it was named"),
         }
     }
 
@@ -244,6 +257,7 @@ impl Unifier {
         let merged = Root {
             rank: b.rank.meet(&a.rank),
             witness: b.witness.or(a.witness),
+            param: b.param.clone().or_else(|| a.param.clone()),
             desc: b.desc.clone(),
         };
         self.union(other, kept, merged);
@@ -258,6 +272,7 @@ impl Unifier {
         let bound = Root {
             rank: rank.clone(),
             witness: self.at,
+            param: to.param.clone(),
             desc: to.desc.clone(),
         };
         let size = self.class(free).0;

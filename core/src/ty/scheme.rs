@@ -244,6 +244,7 @@ impl Lower<'_> {
         self.vals.push(Node {
             shape,
             witness: None,
+            param: None,
         });
         ValIx(self.vals.len() - 1)
     }
@@ -252,6 +253,7 @@ impl Lower<'_> {
         self.comps.push(Node {
             shape,
             witness: None,
+            param: None,
         });
         CompIx(self.comps.len() - 1)
     }
@@ -364,6 +366,7 @@ mod tests {
         Node {
             shape,
             witness: None,
+            param: None,
         }
     }
 

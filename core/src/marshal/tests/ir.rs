@@ -161,6 +161,7 @@ fn ir_that_contradicts_itself_is_refused() {
 fn node<S>(shape: S) -> Node<S> {
     Node {
         shape,
+        param: None,
         witness: Some(SPAN),
     }
 }

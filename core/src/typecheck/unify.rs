@@ -12,7 +12,9 @@
 //! `unify_*` mutations roll back atomically on error.
 
 use super::error::{CycleVia, TypeErrorKind, UnifyError, UnifyResult};
+use crate::ir::is_synthetic;
 use crate::source::Span;
+use crate::syntax::Name;
 // Row and curried arrow tails count as width against the ceiling, not depth.
 use crate::ty::MAX_UNIFY_DEPTH;
 use crate::ty::{Head, Kind, Label, on_graph_stack};
@@ -304,15 +306,10 @@ impl Unifier {
         self.alloc(CompDesc::Return(grade, ty))
     }
 
-    /// A producer that the span in force commits to returning a value.
-    pub(crate) fn committed(&mut self, ty: TyId) -> CompId {
+    /// A producer of a value, which the span in force commits it to being.
+    pub(crate) fn pure(&mut self, ty: TyId) -> CompId {
         let grade = self.alloc_raw(Rank::Region(self.rank), self.at, GradeDesc::Value);
         self.ret(grade, ty)
-    }
-
-    pub(crate) fn pure(&mut self, ty: TyId) -> CompId {
-        let g = self.value_grade();
-        self.ret(g, ty)
     }
 
     pub(crate) fn command(&mut self) -> CompId {
@@ -323,6 +320,21 @@ impl Unifier {
 
     pub(crate) fn fun(&mut self, param: TyId, body: CompId) -> CompId {
         self.alloc(CompDesc::Fun(param, body))
+    }
+
+    /// The type of a function that names its parameter `name`.
+    pub(crate) fn lambda(&mut self, name: &Name, param: TyId, body: CompId) -> CompId {
+        let arrow = self.fun(param, body);
+        self.name_param(
+            arrow,
+            (!is_synthetic(name) && &**name != "_").then(|| name.clone()),
+        );
+        arrow
+    }
+
+    /// The parameter of the arrow `comp`, as a function names it.
+    pub(crate) fn param_name(&self, comp: CompId) -> Option<&Name> {
+        self.root_slot(self.root(comp)).param.as_ref()
     }
 
     pub(crate) fn arrows(
@@ -771,8 +783,13 @@ impl Unifier {
             return ControlFlow::Break(r);
         }
         let desc = root.desc.clone();
-        let witness = witness(root, self.at);
-        let copy = self.alloc_raw(Rank::Region(self.rank), witness, desc.clone());
+        let root = Root {
+            rank: Rank::Region(self.rank),
+            witness: witness(root, self.at),
+            param: root.param.clone(),
+            desc: desc.clone(),
+        };
+        let copy = self.alloc_root(root);
         copies.insert(r, copy);
         ControlFlow::Continue((copy, desc))
     }
@@ -910,6 +927,7 @@ impl Unifier {
                 let merged = Root {
                     rank: sa.rank.meet(&sb.rank),
                     witness,
+                    param: None,
                     desc: ValDesc::Free { kind },
                 };
                 let root = self.union(rb, ra, merged);
@@ -1616,6 +1634,7 @@ impl Unifier {
             let merged = Root {
                 rank: sa.rank.meet(&sb.rank),
                 witness,
+                param: None,
                 desc: RowDesc::Free {
                     deep: deep_a || deep_b,
                 },
@@ -2244,7 +2263,7 @@ mod tests {
         let c = u.fresh_comp();
         let int = u.int();
         u.at = Some(span);
-        let ret = u.committed(int);
+        let ret = u.pure(int);
         u.unify_comp(c, ret).unwrap();
         let cmd = u.command();
         assert_eq!(u.unify_comp(c, cmd).unwrap_err().committed_at, Some(span));

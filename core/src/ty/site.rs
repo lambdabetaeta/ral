@@ -9,6 +9,7 @@ use crate::data::datum::Datum;
 use crate::fact::{DecodeCause, DecodeFailure, NodeSort, VarSort};
 use crate::source::Span;
 use crate::sync::LockExt as _;
+use crate::syntax::Name;
 use crate::ty::Kind;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::hash_map::Entry;
@@ -49,6 +50,8 @@ pub struct Node<S> {
     pub(crate) shape: S,
     /// The use that imposed this structure, or this kind.
     pub(crate) witness: Option<Span>,
+    /// An arrow's parameter, as the function that it types names it.
+    pub(crate) param: Option<Name>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -330,6 +333,22 @@ impl<R: Roots> Graph<R> {
         Graph {
             nodes: self.nodes,
             root,
+        }
+    }
+}
+
+impl Graph {
+    /// Names the root thunk's parameters, in order.
+    pub(crate) fn name_params(&mut self, names: impl IntoIterator<Item = Name>) {
+        let ValShape::Thunk(mut at) = self[self.root].shape else {
+            return;
+        };
+        for name in names {
+            let CompShape::Fun(_, rest) = self[at].shape else {
+                return;
+            };
+            self.nodes.comps[at.0].param = Some(name);
+            at = rest;
         }
     }
 }
@@ -768,6 +787,7 @@ mod tests {
         Node {
             shape,
             witness: None,
+            param: None,
         }
     }
 

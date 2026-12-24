@@ -409,6 +409,7 @@ mod tests {
             Node {
                 shape,
                 witness: None,
+                param: None,
             }
         }
         Scheme::new(RawGraph {
@@ -538,6 +539,7 @@ mod tests {
             .map(|shape| Node {
                 shape,
                 witness: None,
+                param: None,
             })
             .collect(),
             comps: Vec::new(),

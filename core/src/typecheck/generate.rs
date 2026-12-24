@@ -632,14 +632,14 @@ impl Generator {
         let param_ty = self.u.fresh_ty();
         let body_expected = expected.map(|(cty, why)| {
             let result = self.u.fresh_comp();
-            let shape = self.u.fun(param_ty, result);
+            let shape = self.u.lambda(param, param_ty, result);
             self.equate_comp(cty, shape, why);
             (result, why)
         });
         let (body_ty, item) = self.lam(param, param_ty, |this| this.comp_in(body, body_expected));
         let cty = match expected {
             Some((cty, _)) => cty,
-            None => self.u.fun(param_ty, body_ty),
+            None => self.u.lambda(param, param_ty, body_ty),
         };
         (cty, item)
     }
@@ -779,9 +779,9 @@ impl Generator {
             // Default an unconstrained computation to a value producer.
             CompHead::Free => {
                 let ty = self.u.fresh_ty();
-                let committed = self.u.committed(ty);
+                let pure = self.u.pure(ty);
                 self.u
-                    .unify_comp(cty, committed)
+                    .unify_comp(cty, pure)
                     .expect("a free computation takes a fresh producer's shape");
                 if let Some(at) = self.u.at {
                     self.commitments.insert(at, head);
@@ -893,10 +893,10 @@ impl Generator {
     /// where a call of it stops taking arguments.
     fn written_shape(&mut self, comp: &Comp) -> CompId {
         match &comp.item {
-            CompKind::Lam { body, .. } => {
-                let param = self.u.fresh_ty();
+            CompKind::Lam { param, body } => {
+                let param_ty = self.u.fresh_ty();
                 let result = self.written_shape(body);
-                self.u.fun(param, result)
+                self.u.lambda(param, param_ty, result)
             }
             CompKind::Return(Val::Thunk(block)) => {
                 let returned = self.written_shape(block.shape());

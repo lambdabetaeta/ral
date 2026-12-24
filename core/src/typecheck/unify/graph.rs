@@ -228,6 +228,7 @@ impl Unifier {
                     self.alloc_raw(Rank::Generic, None, CompDesc::Free)
                 }
             };
+            self.name_param(slot, graph[at].param.clone());
             env.comps[at.0] = Some(slot);
             match shape {
                 CompShape::Free { .. } => break slot,
@@ -436,6 +437,7 @@ impl GraphBuilder<'_> {
         self.vals[id.0] = Some(Node {
             shape,
             witness: self.witness(r),
+            param: None,
         });
         id
     }
@@ -468,6 +470,7 @@ impl GraphBuilder<'_> {
             self.comps[id.0] = Some(Node {
                 shape,
                 witness: self.witness(r),
+                param: None,
             });
             break id;
         };
@@ -476,6 +479,7 @@ impl GraphBuilder<'_> {
             self.comps[id.0] = Some(Node {
                 shape: CompShape::Fun(domain, rest),
                 witness: self.witness(r),
+                param: self.u.root_slot(r).param.clone(),
             });
             id
         });

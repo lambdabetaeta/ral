@@ -131,6 +131,14 @@ pub(crate) fn split_usage(doc: &str) -> Option<(&str, &str)> {
     doc.split_once("  — ")
 }
 
+/// The parameters that `usage` writes, each as `<name>`.
+fn param_names(usage: &str) -> Vec<Name> {
+    (usage.split_whitespace())
+        .filter_map(|word| word.strip_prefix('<')?.strip_suffix('>'))
+        .map(Name::from)
+        .collect()
+}
+
 /// A builtin declaration. `doc` is what `help` and `explain` print.
 #[derive(Debug, Clone)]
 pub struct Decl {
@@ -186,7 +194,7 @@ impl Decl {
                     CompTyNode::Return(..) | CompTyNode::Var(_) => body.clone(),
                 }
             }
-            let scheme = Binders::close(|binders| match self.convention {
+            let mut scheme = Binders::close(|binders| match self.convention {
                 Convention::Argv(_) => Ty::thunk(command_handler()),
                 Convention::Value(rule) => {
                     let ty = rule(binders);
@@ -199,6 +207,10 @@ impl Decl {
                 }
             });
             let spine = Spine::of(&scheme);
+            let names = param_names(self.synopsis());
+            if names.len() == spine.arity {
+                Arc::make_mut(&mut scheme).name_params(names);
+            }
             (scheme, spine)
         })
     }
