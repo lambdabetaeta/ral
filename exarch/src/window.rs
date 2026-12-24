@@ -131,9 +131,8 @@ pub(crate) struct Window {
     held: BTreeMap<AgentId, Vec<Commit>>,
     now: BTreeMap<AgentId, Now>,
     news: VecDeque<News>,
-    heard: Option<Receiver<io::Result<Heard>>>,
-    /// Why the stream was lost; `None` while it holds or once the run is over.
-    lost: Option<String>,
+    /// The stream; once it has ended, why it was lost, or `None` if the run is over.
+    heard: Result<Receiver<io::Result<Heard>>, Option<String>>,
     reading: Option<JoinHandle<()>>,
 }
 
@@ -167,8 +166,7 @@ impl Window {
             held: BTreeMap::new(),
             now: BTreeMap::new(),
             news: VecDeque::new(),
-            heard: Some(heard),
-            lost: None,
+            heard: Ok(heard),
             reading: Some(reading),
         })
     }
@@ -188,15 +186,20 @@ impl Window {
             if let Some(news) = self.news.pop_front() {
                 return Some(news);
             }
-            let Some(heard) = &self.heard else {
-                return Some(self.last_word());
+            let next = match &self.heard {
+                Ok(heard) => heard.recv_timeout(limit),
+                Err(None) => return Some(News::Over),
+                Err(Some(why)) => return Some(News::Lost(why.clone())),
             };
-            match heard.recv_timeout(limit) {
-                Ok(next) => self.take(next),
-                Err(RecvTimeoutError::Disconnected) => {
-                    self.take(Err(broken("the stream ended before the run was over")));
-                }
+            let heard = match next {
+                Ok(heard) => heard,
                 Err(RecvTimeoutError::Timeout) => return None,
+                Err(RecvTimeoutError::Disconnected) => {
+                    Err(broken("the stream ended before the run was over"))
+                }
+            };
+            if let Err(why) = heard.and_then(|heard| self.apply(heard)) {
+                self.end(Some(why.to_string()));
             }
         }
     }
@@ -291,21 +294,9 @@ impl Window {
         self.news.extend(self.acts.act(agent, deed));
     }
 
-    fn last_word(&self) -> News {
-        self.lost.clone().map_or(News::Over, News::Lost)
-    }
-
     fn end(&mut self, lost: Option<String>) {
         self.acts.hang_up();
-        self.heard = None;
-        self.lost = lost;
-        self.news.push_back(self.last_word());
-    }
-
-    fn take(&mut self, next: io::Result<Heard>) {
-        if let Err(why) = next.and_then(|heard| self.apply(heard)) {
-            self.end(Some(why.to_string()));
-        }
+        self.heard = Err(lost);
     }
 
     fn apply(&mut self, heard: Heard) -> io::Result<()> {
@@ -419,8 +410,7 @@ impl Window {
 impl Drop for Window {
     fn drop(&mut self) {
         // Both ends go, so that the run and the reading thread each see it.
-        self.acts.hang_up();
-        self.heard = None;
+        self.end(None);
         if let Some(reading) = self.reading.take() {
             // A panic there has already ended the news.
             drop(reading.join());

@@ -17,7 +17,6 @@ use super::scrollback::{RenderWindow, Scrollback, Update};
 use super::status::StateSpan;
 use super::tabs::{TabRow, Tabs};
 use crate::SessionInfo;
-use crate::card::Card;
 use crate::provider::{Bureau, StopReason, Usage, notable_stop};
 use crate::record::{AgentId, Commit, Record, Resumed, Transcript};
 use crate::window::{Dial, News, Read, Rewrite, Window};
@@ -161,8 +160,6 @@ pub(crate) struct App {
     pub(super) window: Window,
     pub(super) tabs: Tabs,
     pub(super) prompt_state: PromptState,
-    /// What opens every root's view, born or cleared.
-    opening: Card,
     /// At most one, a later one taking its place.
     held_copy: Option<HeldCopy>,
     /// Modal in behaviour — [`Self::key`] hands it every key — and in
@@ -203,14 +200,12 @@ impl App {
         let cwd_basename = ral_core::host::cwd()
             .and_then(|p| ral_core::path::file_name(p.as_path()).map(ral_core::path::shown))
             .unwrap_or_else(|| "?".into());
-        let opening = window.card().clone();
         let name = window.seen().name(first).unwrap_or_default().to_owned();
         let parent = window.seen().parent(first);
         Self {
-            tabs: Tabs::new(first, name, parent, Some(opening.clone())),
+            tabs: Tabs::new(first, name, parent, Some(window.card().clone())),
             window,
             prompt_state: prompt,
-            opening,
             held_copy: None,
             overlay: None,
             overlay_gen: 0,
@@ -414,7 +409,7 @@ impl App {
             }
             News::Declined { agent, why, back } => {
                 // Where it was typed, if that tab still takes chrome.
-                let tab = if self.tabs.in_bar(agent) && !self.tabs.lingering(agent) {
+                let tab = if self.tabs.attended(agent) {
                     agent
                 } else {
                     self.tabs.focused()
@@ -446,7 +441,7 @@ impl App {
             seen.name(id).unwrap_or_default().to_owned(),
             seen.parent(id),
         );
-        let opening = parent.is_none().then(|| self.opening.clone());
+        let opening = parent.is_none().then(|| self.window.card().clone());
         self.tabs.born(id, name, parent, opening);
     }
 

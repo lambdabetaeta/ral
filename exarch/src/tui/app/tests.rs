@@ -35,7 +35,7 @@ pub(in crate::tui) fn serve(
     let (ask, asked) = mpsc::channel::<mpsc::Sender<io::Result<Ends>>>();
     std::thread::spawn(move || {
         let bureau = Arc::new(Bureau::scripted([]));
-        let card = Card(Vec::new());
+        let card = crate::card::Card(Vec::new());
         let project = Err("no project in this fixture".into());
         let hub = Hub::new(port, bureau, card, resumed, project);
         hub.host(feed.rx(), |dial| {

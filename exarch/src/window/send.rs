@@ -41,14 +41,9 @@ impl Acts {
 
     /// Send `word`; a stream that fails is hung up, and its reader says so.
     pub(super) fn say(&mut self, word: &Up) -> bool {
-        let said = self
-            .out
-            .as_mut()
-            .is_some_and(|out| say(out, word).and_then(|()| out.flush()).is_ok());
-        if !said {
-            self.hang_up();
-        }
-        said
+        let sent = |out: &mut Box<dyn Write + Send>| say(out, word).and_then(|()| out.flush());
+        drop(self.out.take_if(|out| sent(out).is_err()));
+        self.out.is_some()
     }
 
     pub(super) fn hang_up(&mut self) {
