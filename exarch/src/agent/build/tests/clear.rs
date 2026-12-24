@@ -303,9 +303,9 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
             ),
             Fence::Replace => {
                 agent.engine().transport().disconnect(dropped());
-                agent
-                    .replace_engine(dropped(), &ral_core::process::SessionScope::default())
-                    .unwrap();
+                let within = ral_core::process::SessionScope::default();
+                let successor = agent.replace_engine(&dropped(), &within);
+                assert_eq!(successor, crate::agent::Successor::Here);
             }
         }
         let cut = single_commit(rx.try_recv().unwrap(), agent.id());

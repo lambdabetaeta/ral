@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(unix)]
+use crate::agent::Successor;
 use crate::agent::testkit::*;
 use crate::provider::scripted::Script;
 use crate::record::{AgentId, Cause, Forensic, Lineage, Memory, RECORD, Record};
@@ -382,9 +384,9 @@ fn narrowed_wire_helper_replacement_syncs_forensic_before_reap_and_preserves_gra
         );
     });
 
-    helper
-        .replace_engine(disconnect(&helper), &SessionScope::default())
-        .unwrap();
+    let lost = disconnect(&helper);
+    let successor = helper.replace_engine(&lost, &SessionScope::default());
+    assert_eq!(successor, Successor::Here);
 
     assert_eq!(factory.reaped(), 1);
     assert_eq!(helper.generation(), 1);
@@ -427,7 +429,8 @@ fn a_far_engine_is_certified_in_the_log_before_the_agent_has_it() {
     };
     let before = made().len();
     let lost = disconnect(&root);
-    root.replace_engine(lost, &SessionScope::default()).unwrap();
+    let successor = root.replace_engine(&lost, &SessionScope::default());
+    assert_eq!(successor, Successor::Here);
     let made = made();
     assert_eq!(made.len(), before + 1);
     seam.assert_synced_through(*made.last().unwrap());
@@ -436,7 +439,6 @@ fn a_far_engine_is_certified_in_the_log_before_the_agent_has_it() {
 #[cfg(unix)]
 #[test]
 fn uncertified_wire_reap_refuses_replacement_and_ends_cleanly() {
-    use crate::agent::Unreplaced;
     let outgoing = FakeFactory::new(Guest::Lingers);
     let factory = FakeFactory::new(Guest::Spawns);
     let mut launch = TestLaunch::new("system");
@@ -449,10 +451,7 @@ fn uncertified_wire_reap_refuses_replacement_and_ends_cleanly() {
 
     let stopped = SessionScope::default();
     stopped.cancel(ral_core::process::RootCause::Cancelled);
-    assert!(matches!(
-        root.replace_engine(lost.clone(), &stopped),
-        Err(Unreplaced::Stopped)
-    ));
+    assert_eq!(root.replace_engine(&lost, &stopped), Successor::Due);
     assert!(root.address().is_live());
     assert_eq!(
         root.disconnect_cause(),
@@ -460,10 +459,8 @@ fn uncertified_wire_reap_refuses_replacement_and_ends_cleanly() {
         "the lost engine stays for the next exchange to replace"
     );
 
-    assert!(matches!(
-        root.replace_engine(lost, &SessionScope::default()),
-        Err(Unreplaced::Ended(_))
-    ));
+    let successor = root.replace_engine(&lost, &SessionScope::default());
+    assert_eq!(successor, Successor::None);
     assert_eq!(factory.dialled(), 2, "each time a successor was booted");
     assert!(
         matches!(

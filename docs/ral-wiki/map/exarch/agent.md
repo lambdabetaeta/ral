@@ -41,7 +41,7 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 
 - `agent/nursery.rs`: `Nursery` tracks adopted and retained helpers; `Joined`, a thread that yields its teardown failures; `Nursery::join_all`.
 - `agent/build.rs`: `LaunchConfig`, `LaunchEngine`, `WireLaunch`, `Fleet::prepare` and `PreparedAgent::{new, into_owner}`.
-- `agent/build/lifecycle.rs`: `Agent::{end, replace_engine, lose, rebind, apply_clear}` and `swap_engine`; `Unreplaced` says whether a stop came first or the agent has ended.
+- `agent/build/lifecycle.rs`: `Agent::{end, replace_engine, lose, rebind, apply_clear}` and `swap_engine`; `Successor` says whether a fresh engine is there, is still due after a stop, or will not come.
 - `agent/recover.rs`: `preflight`, `reopenable`, `PreparedRun::assemble` and `Assembled::{restore_timers, activate, abort}` ([[internals/resume|resume]]).
 - `agent/spawn.rs` is on [[map/exarch/tools|tools]].
 

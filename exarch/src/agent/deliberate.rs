@@ -14,7 +14,7 @@ use crate::agent::gauge::judge::{Step, judge};
 use crate::agent::nudge::{Rest, ask_for_gists};
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::tools;
-use crate::agent::{Agent, EngineLost, EngineState, Loss, Unreplaced};
+use crate::agent::{Agent, EngineLost, EngineState, Loss, Successor};
 use crate::app::now_unix_ms;
 use crate::bus::{Unit, stream::Stream};
 use crate::failure::RecordingFailure;
@@ -357,10 +357,10 @@ impl Agent {
         let Some(cause) = self.live_engine().and_then(Engine::disconnect_cause) else {
             return Ok(Vec::new());
         };
-        match self.replace_engine(cause.clone(), exchange) {
-            Ok(()) => Ok(EngineLost::told_at_rest(&cause).into()),
-            Err(Unreplaced::Stopped) => Ok(Vec::new()),
-            Err(Unreplaced::Ended(lost)) => Err(lost.into()),
+        match self.replace_engine(&cause, exchange) {
+            Successor::Here => Ok(EngineLost::told_at_rest(&cause).into()),
+            Successor::Due => Ok(Vec::new()),
+            Successor::None => Err(cause.into()),
         }
     }
 

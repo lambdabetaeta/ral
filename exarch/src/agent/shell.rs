@@ -1,12 +1,11 @@
 //! One shell call borrows the engine and body independently.
 
 use crate::agent::digest::render;
-use crate::agent::engine_lost::Successor;
 use crate::agent::enquiry::Dispatch;
-use crate::agent::{Agent, EngineLost, Unreplaced};
+use crate::agent::{Agent, EngineLost};
 use crate::record::{AgentState, Forensic, Transient};
 use crate::shell_eval;
-use ral_core::carrier::{Disconnect, DispatchLoss, Unanswered};
+use ral_core::carrier::{DispatchLoss, Unanswered};
 use ral_core::process::Scope;
 use ral_core::protocol::Report;
 use std::fmt::Write;
@@ -24,21 +23,6 @@ fn finish_evaluated(mut text: String, failed: bool, turn: Option<u64>) -> Evalua
 }
 
 impl Agent {
-    /// Replace the engine `cause` disconnected, and tell of both as `notice` says.
-    fn replaced(
-        &mut self,
-        exchange: &Scope,
-        cause: &Disconnect,
-        notice: fn(&Disconnect, Successor) -> String,
-    ) -> String {
-        let successor = match self.replace_engine(cause.clone(), exchange) {
-            Ok(()) => Successor::Here,
-            Err(Unreplaced::Stopped) => Successor::Due,
-            Err(Unreplaced::Ended(_)) => Successor::None,
-        };
-        notice(cause, successor)
-    }
-
     pub(crate) fn note_error(&self, message: &str) {
         self.seam().emit_or_end(Forensic::Error {
             text: message.to_string(),
@@ -97,7 +81,10 @@ impl Agent {
                     if !text.is_empty() && !text.ends_with('\n') {
                         text.push('\n');
                     }
-                    text.push_str(&self.replaced(exchange, &cause, EngineLost::replaced_at_rest));
+                    text.push_str(&EngineLost::replaced_at_rest(
+                        &cause,
+                        self.replace_engine(&cause, exchange),
+                    ));
                 }
                 (text, result.exit != 0)
             }
@@ -113,9 +100,10 @@ impl Agent {
             }
             Err(DispatchLoss::NotSent(why)) => {
                 let notice = match why {
-                    Unanswered::Disconnected(cause) => {
-                        self.replaced(exchange, &cause, EngineLost::replaced_before_run)
-                    }
+                    Unanswered::Disconnected(cause) => EngineLost::replaced_before_run(
+                        &cause,
+                        self.replace_engine(&cause, exchange),
+                    ),
                     Unanswered::GivenUp(long) => EngineLost::stopped_before_run(long),
                 };
                 (notice, true)
@@ -123,7 +111,7 @@ impl Agent {
             Err(DispatchLoss::InFlight(why)) => {
                 let notice = match why {
                     Unanswered::Disconnected(cause) => {
-                        self.replaced(exchange, &cause, EngineLost::replaced_mid_run)
+                        EngineLost::replaced_mid_run(&cause, self.replace_engine(&cause, exchange))
                     }
                     Unanswered::GivenUp(long) => EngineLost::stopped_mid_run(long),
                 };

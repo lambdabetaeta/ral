@@ -74,13 +74,16 @@ pub(crate) enum Loss {
     Uncertified,
 }
 
-/// Why a lost engine has no successor.
-#[derive(Debug)]
-pub(crate) enum Unreplaced {
+/// What became of a lost engine's place.
+#[must_use]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Successor {
+    /// A fresh engine has it.
+    Here,
     /// A stop came first. The agent keeps the lost engine, and its next exchange tries again.
-    Stopped,
-    /// The agent has ended.
-    Ended(Disconnect),
+    Due,
+    /// There will be none, and the agent ends.
+    None,
 }
 
 impl EngineState {

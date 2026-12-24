@@ -1,5 +1,6 @@
 //! The sentences every edge and tool notice says about a disconnected engine.
 
+use crate::agent::Successor;
 use crate::record::{LocalTranscript, Voice};
 use ral_core::carrier::Disconnect;
 use ral_core::own::OwnDir;
@@ -137,16 +138,6 @@ impl EngineLost {
     pub(crate) const UNRUN_AFTER_REPLACEMENT: &str = "[EXARCH // This tool call did not run \
         because an earlier call in this batch lost and replaced the ral engine. Re-issue against \
         the fresh shell after re-establishing any needed bindings or working directory.]";
-}
-
-/// Whether a lost engine's successor is in its place.
-#[derive(Clone, Copy)]
-pub(crate) enum Successor {
-    Here,
-    /// A stop came first, and the next exchange begins with it.
-    Due,
-    /// There will be none, so the agent has ended.
-    None,
 }
 
 impl Successor {

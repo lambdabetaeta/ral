@@ -5,7 +5,7 @@ use crate::agent::fleet::Recipe;
 use crate::agent::location::Location;
 use crate::agent::{
     Agent, ENGINE_ENDED, EngineLost, EngineState, Loss, MAX_CONSECUTIVE_LOSSES, RebindMode,
-    RebindOutcome, Unreplaced, gauge,
+    RebindOutcome, Successor, gauge,
 };
 use crate::bus::panic_msg;
 use crate::failure::LocationError;
@@ -144,35 +144,24 @@ impl Agent {
 
     /// Replace a disconnected engine in place; transcript, helpers, pins and
     /// schedules stand.
-    ///
-    /// # Errors
-    /// Why it has not been replaced.
-    pub(crate) fn replace_engine(
-        &mut self,
-        cause: Disconnect,
-        exchange: &Scope,
-    ) -> Result<(), Unreplaced> {
+    pub(crate) fn replace_engine(&mut self, cause: &Disconnect, exchange: &Scope) -> Successor {
         let EngineState::Live { .. } = self.state else {
-            return Err(Unreplaced::Ended(cause));
+            return Successor::None;
         };
-        let replaced = match self.successor(&cause, exchange) {
-            Some((fresh, generation)) => {
-                let loss = Loss::Disconnected(cause.clone());
-                self.swap_engine(fresh, generation, loss, exchange).is_ok()
-            }
-            None => false,
-        };
-        if replaced {
+        let loss = || Loss::Disconnected(cause.clone());
+        if let Some((fresh, generation)) = self.successor(cause, exchange)
+            && (self.swap_engine(fresh, generation, loss(), exchange)).is_ok()
+        {
             self.losses += 1;
-            return Ok(());
+            return Successor::Here;
         }
         if let EngineState::Live { .. } = self.state {
             if exchange.is_cancelled() {
-                return Err(Unreplaced::Stopped);
+                return Successor::Due;
             }
-            self.lose(Loss::Disconnected(cause.clone()));
+            self.lose(loss());
         }
-        Err(Unreplaced::Ended(cause))
+        Successor::None
     }
 
     /// A booted successor to an engine disconnected by `cause`, its replacement
