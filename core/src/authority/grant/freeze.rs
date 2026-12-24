@@ -357,7 +357,7 @@ impl GrantResolver {
         let spelling = match path.base {
             PathBase::Absolute => return Placed::absolute(&path.payload),
             PathBase::Cwd => join_sub(self.cwd.as_path(), sub()?)?,
-            PathBase::Tempdir => join_sub(crate::host::temp_dir(), sub()?)?,
+            PathBase::Tempdir => join_sub(self.env.temp_dir(), sub()?)?,
             PathBase::Scratch => {
                 let sub = sub()?;
                 join_sub(self.scratch().ok_or_else(scratch_unknown)?, sub)?

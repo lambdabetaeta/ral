@@ -16,7 +16,7 @@ The prelude defines `each` and `fold` by tail recursion, `map` and `filter` by `
 
 **A prelude combinator that collects values cannot be polymorphic in its callback's grade.** A [[design/capture|`let`]] fixes an undecided grade to `p`, and a command would contribute only `()`. That does not warrant a second, uncoerced binder beside `let`. A traversal frame per combinator would add machine rules for library functions outside the [[decisions/261102_the-checked-ir-is-the-calculus|IR partition]].
 
-**A temporary path is a structured acquisition.** `temp-dir` and `temp-file` return a fresh path only if `rm`, bundled or on `PATH`, is admitted by the active grants, because a program should make only what it may remove. The prelude's `with-temp-dir` and `with-temp-file` pair the acquisition with its removal in a `guard` ([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
+**A temporary path is a structured acquisition.** `temp-dir` and `temp-file` return a fresh path, under the shell's `TMPDIR` as `within [env: …]` scopes it, only if `rm`, bundled or on `PATH`, is admitted by the active grants, because a program should make only what it may remove. The prelude's `with-temp-dir` and `with-temp-file` pair the acquisition with its removal in a `guard` ([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
 
 ## The manifest
 

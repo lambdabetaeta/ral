@@ -1459,7 +1459,7 @@ The directory is used by ral's path operations, relative executable lookup, redi
 within [env: [:, PATH: 'tools:/usr/bin', DEBUG: 'true']] { build }
 ```
 
-An inner overlay shadows the same key in an outer one; other keys are inherited. The overlay is used by `env`, `user`, `home`, `~` and XDG resolution, `PATH` lookup, grant places (§12.2) and every program. One thing does not follow it: the `` `tempdir `` place, and the builtins `temp-dir` and `temp-file`, use the process's temporary directory, so `within [env: [:, TMPDIR: …]]` does not move them. An overlay sets variables and never removes one. The previous overlay is restored exactly when the scope ends. There is no general `setenv`.
+An inner overlay shadows the same key in an outer one; other keys are inherited. The overlay is used by `env`, `user`, `home`, `~` and XDG resolution, `PATH` lookup, grant places (§12.2) and every program. `temp-dir`, `temp-file` and the `` `tempdir `` place follow its `TMPDIR`; on Windows, its `TMP` and then its `TEMP`. An overlay sets variables and never removes one. The previous overlay is restored exactly when the scope ends. There is no general `setenv`.
 
 ### 10.4 Handlers
 
@@ -1798,7 +1798,7 @@ A *place* names one path. It is resolved when the grant is frozen, against the a
 | `` `absolute P `` | the absolute path `P` |
 | `` `cwd S `` | `S` against the working directory |
 | `` `home S `` | `S` against the effective home |
-| `` `tempdir S `` | `S` against the platform temporary directory (§10.3) |
+| `` `tempdir S `` | `S` against the environment's temporary directory (§10.3), or the platform's |
 | `` `scratch S `` | `S` against the session's scratch directory, made by its host; an error where the host made none |
 | `` `gitdir S `` | `S` against the current repository's real Git directory, or the working directory outside one |
 | `` `xdg-config S ``, `` `xdg-data S ``, `` `xdg-cache S ``, `` `xdg-state S ``, `` `xdg-bin S `` | `S` against that XDG base |
@@ -2261,7 +2261,7 @@ words           : String → Returns [String]
 
 ### 15.5 Paths and files
 
-ral asks structured questions rather than parsing `ls` or `stat`. `absolute-path` is lexical: it resolves `.` and `..` against the working directory without requiring the result to exist. `resolve-path` canonicalises through the filesystem, follows links, requires existence, and reads `..` after the links before it; a path ending in a separator names a directory, so a file, or a link to one, under that name is refused, and `/` is a directory every query may ask about. `abbreviate-home` folds a leading home to `~` for display. Reads and creations are checked against the filesystem grant. `temp-dir` and `temp-file` return the path they create, and refuse, before creating anything, a temporary directory whose real path is not valid UTF-8; they use the process's temporary directory (§10.3).
+ral asks structured questions rather than parsing `ls` or `stat`. `absolute-path` is lexical: it resolves `.` and `..` against the working directory without requiring the result to exist. `resolve-path` canonicalises through the filesystem, follows links, requires existence, and reads `..` after the links before it; a path ending in a separator names a directory, so a file, or a link to one, under that name is refused, and `/` is a directory every query may ask about. `abbreviate-home` folds a leading home to `~` for display. Reads and creations are checked against the filesystem grant. `temp-dir` and `temp-file` return the path they create, and refuse, before creating anything, a temporary directory whose real path is not valid UTF-8; they use the environment's (§10.3).
 
 The prelude's `with-temp-dir { |path| … }` and `with-temp-file` are the default: `guard` acquires the path and releases it with `rm -rf` or `rm -f`, even when the body fails, exits or stops (§8.7). The path goes when the body's extent ends, so a worker spawned to use it belongs inside a `gather`. Bare `temp-dir` and `temp-file` leave the path yours, for a scratch directory across tool calls or a path handed to `detach`. Before creating anything they require that the bare name `rm` would launch here (bundled where available, else found on `PATH`, and admitted by the grants), launching nothing and recording a refusal where an `rm` would be recorded; the error is the lookup's (127 if `rm` is not found) or the grant's, with a hint saying why, and `` `name rm `` admits it. The write check on the parent supplies filesystem authority. For `with-temp-*`, acquisition and release run under the same grants and `PATH`, and an enclosing `within` handler for `rm` receives the release. For bare `temp-*` this is a check at creation only.
 

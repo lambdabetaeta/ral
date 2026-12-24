@@ -24,6 +24,11 @@ pub(crate) const HOME_VARS: &[&str] = if cfg!(windows) {
 } else {
     &["HOME"]
 };
+pub(crate) const TEMP_VARS: &[&str] = if cfg!(windows) {
+    &["TMP", "TEMP"]
+} else {
+    &["TMPDIR"]
+};
 pub(crate) const USER_VARS: [&str; 2] = ["USER", "USERNAME"];
 
 /// The first of `keys` that `read` binds to a non-empty value.
@@ -49,8 +54,8 @@ pub fn vars_os() -> std::env::VarsOs {
     site!(Silent::HostVars, std::env::vars_os())
 }
 
-/// The host's temp directory: `TMPDIR`, `TMP` or `TEMP`, else the OS's
-/// default.
+/// The temp directory of the host process: [`TEMP_VARS`], else the OS's
+/// default.  Shells read [`crate::environ::EnvVars::temp_dir`].
 pub fn temp_dir() -> PathBuf {
     site!(Silent::HostTemp, std::env::temp_dir())
 }

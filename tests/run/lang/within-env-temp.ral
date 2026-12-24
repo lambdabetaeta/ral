@@ -1,0 +1,28 @@
+# `temp-dir`, `temp-file` and `` `tempdir `` follow a scoped `TMPDIR`, which
+# widens nothing.
+let refused = { |label body|
+    try { !$body; echo "UNEXPECTED $label" } { |_| echo "refused $label" }
+}
+let under = { |dir path| re-match "^$dir/" $path }
+
+with-temp-dir { |root|
+    let root = resolve-path $root
+    mkdir "$root/in" "$root/out"
+    within [env: [:, TMPDIR: "$root/in", TMP: "$root/in"]] {
+        with-temp-dir { |d| echo "dir follows: !{under "$root/in" $d}" }
+        with-temp-file { |f| echo "file follows: !{under "$root/in" $f}" }
+        grant [fs: [read: [`absolute $root], write: [`tempdir .]]] {
+            echo ok > "$root/in/f"
+            refused outside-place { echo x > "$root/out/f" }
+        }
+    }
+    grant [fs: [read: [`absolute $root], write: [`absolute "$root/in"]]] {
+        within [env: [:, TMPDIR: "$root/out", TMP: "$root/out"]] {
+            grant [fs: [write: [`tempdir .]]] {
+                refused widened-place { echo x > "$root/out/f" }
+            }
+            refused widened-temp-dir { temp-dir }
+            refused widened-temp-file { temp-file }
+        }
+    }
+}

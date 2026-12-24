@@ -21,6 +21,7 @@
 The freeze walks every spelling against one anchor (the shell's environment overlay then the host's, its logical cwd and its session scratch) and never reads the anchor again.
 
 - Places are `absolute`, `cwd`, `home`, `tempdir`, `scratch`, `gitdir` and one `xdg-*` per base directory, the last through [[invariants/an-xdg-directory-has-one-resolver|the one XDG resolver]].
+- `home`, `tempdir` and the XDG places read that environment, so a `within [env: …]` moves them for a grant written inside it, which can still only narrow. A session profile is frozen at entry and a host's own profile against the host's environment.
 - A selector expands to directories the host chooses ([[design/grant|grant]] §Selectors).
 - An `absolute` payload is classified on the raw string, before any folding: live if absolute under the host's rules, a *dead grant* if absolute only under the other platform's, refused if under neither, so one profile loads on both. The root, the raw `/`, is tested first and is the root on every host.
 - A subpath is judged lexically, so a profile fails alike everywhere: `.` is the anchor, `..` folds and may leave it.
@@ -35,7 +36,7 @@ Each refusal names the spelling and why.
 - **An exclusion of the root, or of a link to it**: it would exclude every path.
 - **An `xdg-*` place that lands outside the home**: an attacker-set `XDG_DATA_HOME=/etc`, or a `..` subpath, would widen the grant. It is asked of the position the walk reached, so `XDG_DATA_HOME=~/link` with `link → /etc` is refused, and of every frozen grant, whether or not a later meet would intersect it away.
 - **A `gitdir` whose `.git` pointer is not claimed back**: a `.git` file lies in the working tree, which a confined body may write. It is followed only to a git directory that names this tree back (a linked worktree's `gitdir` file, or `core.worktree`).
-- **An anchored place that freezes relative or has no anchor**: a relative `HOME` or `TMPDIR`, `home` or `xdg-*` with no `HOME`, `scratch` where the host made none.
+- **An anchored place that freezes relative or has no anchor**: a relative `HOME` or `TMPDIR` (`TMP` or `TEMP` on Windows), `home` or `xdg-*` with no `HOME`, `scratch` where the host made none.
 - **A `~` or `xdg:NAME` payload under any tag**: those prefixes abbreviate written words, never a grant's string, which would name a relative path.
 - **A spelling whose walk fails** other than at an absent or unenterable tail.
 - **A `` `dir `path `` over a `PATH` with no absolute entry.**

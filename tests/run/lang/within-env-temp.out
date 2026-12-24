@@ -1,0 +1,6 @@
+dir follows: true
+file follows: true
+refused outside-place
+refused widened-place
+refused widened-temp-dir
+refused widened-temp-file

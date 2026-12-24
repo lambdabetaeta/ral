@@ -37,14 +37,14 @@ pub(super) fn builtin_list_dir(args: &[Value], shell: &mut Shell) -> Settled<Val
     ))
 }
 
-/// The system temp directory, located and authorised for writing: what a
+/// The shell's temp directory, located and authorised for writing: what a
 /// fresh temp entry is created inside.
 ///
 /// Refused, before anything is created, unless its real path is UTF-8: the
 /// entry is kept and handed back as a string, which a name no string holds
 /// would leave naming some other path, and the entry itself unreachable.
 fn writable_temp_dir(ctx: &str, shell: &mut Shell) -> Settled<Dir<Writing>> {
-    let rp = shell.anchor(&crate::host::temp_dir());
+    let rp = shell.anchor(&shell.env_overrides().temp_dir());
     let dir = shell.locate_dir::<Writing>(&rp)?;
     crate::path::utf8(dir.real().as_path())
         .map_err(|e| Error::invalid(ctx, InvalidCause::Path((&e).into())))?;

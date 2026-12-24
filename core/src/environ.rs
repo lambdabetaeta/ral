@@ -22,13 +22,13 @@
 use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::fact::{DecodeCause, DecodeFailure};
-use crate::host::{self, HOME_VARS, USER_VARS, first_bound};
+use crate::host::{self, HOME_VARS, TEMP_VARS, USER_VARS, first_bound};
 use crate::path::CwdPath;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use strum::{IntoStaticStr, VariantArray};
 
 /// A variable ral manages itself, so no overlay may bind it.
@@ -132,6 +132,12 @@ impl EnvVars {
     /// host.
     pub fn home(&self) -> Option<String> {
         first_bound(HOME_VARS, |k| self.get_or_host(k))
+    }
+
+    /// The temp directory: [`TEMP_VARS`] as [`Self::home`], else the OS's
+    /// default.
+    pub(crate) fn temp_dir(&self) -> PathBuf {
+        first_bound(TEMP_VARS, |k| self.get_or_host(k)).map_or_else(host::temp_dir, PathBuf::from)
     }
 
     /// `USER`, then `USERNAME`, as [`Self::home`].
