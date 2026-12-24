@@ -661,26 +661,25 @@ fn a_worker_panic_becomes_a_named_session_failure() {
 #[test]
 #[serial_test::serial]
 #[cfg(target_os = "linux")]
-fn repeated_start_stop_leaves_thread_count_stable() {
-    fn thread_count() -> usize {
-        std::fs::read_to_string("/proc/self/status")
-            .ok()
-            .and_then(|status| {
-                status.lines().find_map(|line| {
-                    line.strip_prefix("Threads:")
-                        .map(|n| n.trim().parse().unwrap())
-                })
-            })
-            .unwrap_or(0)
-    }
-
-    let before = thread_count();
+fn repeated_start_stop_leaves_no_thread() {
+    let threads = || {
+        std::fs::read_dir("/proc/self/task")
+            .unwrap()
+            .filter_map(|task| std::fs::read_to_string(task.unwrap().path().join("comm")).ok())
+            .filter(|name| name.starts_with("netgate-"))
+            .count()
+    };
     for _ in 0..5 {
         drop(harness(TestDialer::default()));
     }
-    let after = thread_count();
-    assert!(
-        after <= before + 2,
-        "threads leaked across repeated start/stop: before={before} after={after}"
-    );
+    // A joined thread may stay listed for an instant.
+    let deadline = std::time::Instant::now() + WAIT;
+    while threads() > 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{} threads left",
+            threads()
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
 }
