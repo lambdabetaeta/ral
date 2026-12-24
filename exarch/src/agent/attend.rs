@@ -2,8 +2,8 @@
 
 use crate::agent::arrival::prepare;
 use crate::agent::command::{Decision, take_front};
-use crate::agent::gauge::judge::{UNATTENDED_REQUESTS, asks_in};
-use crate::agent::nudge::ask_at_rest;
+use crate::agent::gauge::judge::{REQUESTS_AT_REST, asks_in};
+use crate::agent::nudge::{Rest, ask_at_rest};
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Agent, Body, EngineState, Loss, nudge};
 use crate::app::now_unix_ms;
@@ -62,7 +62,7 @@ pub(super) fn take_input(
         .take(Then::Job, tail, Some(body.log.context_mut()))?
         .is_some();
     if taken {
-        body.nudges.attended();
+        body.nudges.rest = Rest::Quiet;
     }
     Ok(taken)
 }
@@ -189,51 +189,61 @@ impl Agent {
         self.mailbox.cut(reason);
     }
 
-    /// When to ask for gists if nobody comes: once in a rest, of an agent that
-    /// converses, holds a tool and has a cache worth keeping.
+    /// When to ask for gists if nobody comes: an agent that converses, holds a
+    /// tool and has a cache worth keeping.
     fn asks_at(&self) -> Option<Instant> {
-        let Body {
-            nudges,
-            log,
-            client,
-            ..
-        } = &self.body;
-        if nudges.asked_at_rest || !nudges.steers || !self.lasting() {
+        let Body { nudges, client, .. } = &self.body;
+        let Rest::Due(since) = nudges.rest else {
+            return None;
+        };
+        if !nudges.steers || !self.lasting() {
             return None;
         }
-        let answered = log.context().answered_at()?;
-        let wait = asks_in(answered, now_unix_ms(), client.cache_life(true)?)?;
+        let read = self.body.cached_at()?;
+        let wait = asks_in(read, since, now_unix_ms(), client.cache_life(true)?)?;
         Instant::now().checked_add(wait)
     }
 
     /// Open an exchange that asks for gists, if they are still worth asking for.
+    /// One look to a rest, unless somebody has come before it.
     fn ask_at_rest(&mut self) -> Result<Option<Lease>, Unavailable> {
-        self.body.nudges.asked_at_rest = true;
         let reading = self.body.reading(self.window()?);
         // The machine may have slept past the cache's life.
         if self.body.cache_lost(true, now_unix_ms())
             || self.body.client.on_hold()
             || !reading.worth_asking()
         {
+            self.body.nudges.rest = Rest::Quiet;
             return Ok(None);
         }
         let rate = self.body.gauges.rate();
         let context = self.body.log.context();
-        let outline = context.outline(|bytes| rate.tokens(bytes), reading.aim());
-        let rows = ask_at_rest(reading, &outline, &self.body.log);
+        let outline = context.outline(|bytes| rate.tokens(bytes), reading.aim(), false);
+        let rows = ask_at_rest(reading, &outline, context);
         let Some(exchange) = self.mailbox.open_own(rows, self.body.log.context_mut())? else {
-            self.body.nudges.asked_at_rest = false;
             return Ok(None);
         };
         self.seam().emit_or_end(Forensic::Nudge {
             cause: "context at rest".into(),
             spent: None,
         });
-        self.body.nudges.unattended = Some(UNATTENDED_REQUESTS);
+        self.body.nudges.rest = Rest::Asking(REQUESTS_AT_REST);
         Ok(Some(exchange))
     }
 
+    /// Run `exchange` to its end, and say where that leaves the rest: a failure
+    /// is not followed by another request unasked, nor is exarch's own question.
     fn exchange(&mut self, exchange: &Scope) -> AgentOutcome {
+        let ended = self.carry(exchange);
+        self.body.nudges.rest = match ended {
+            Ok(_) if !self.body.nudges.asking() => Rest::Due(now_unix_ms()),
+            _ => Rest::Quiet,
+        };
+        agent_outcome(ended)
+    }
+
+    /// Attempt `exchange`, and again while a nudge carries it on.
+    fn carry(&mut self, exchange: &Scope) -> Result<Outcome, Cause> {
         self.body.nudges.reset();
         let mut attempted = self.attempt(exchange);
         loop {
@@ -241,25 +251,22 @@ impl Agent {
                 Ok(outcome) => Ok(outcome),
                 Err(Fault::Provider(error)) => match self.record_failure(&error) {
                     Ok(()) => Err(error),
-                    Err(failure) => return unrecorded(&failure),
+                    Err(failure) => return Err(unrecorded(&failure)),
                 },
-                Err(Fault::Disconnected(cause)) => {
-                    return AgentOutcome::Failed(Cause::disconnected(&cause));
-                }
-                Err(Fault::Unavailable(failure)) => return unrecorded(&failure),
+                Err(Fault::Disconnected(cause)) => return Err(Cause::disconnected(&cause)),
+                Err(Fault::Unavailable(failure)) => return Err(unrecorded(&failure)),
                 Err(Fault::Refused(why)) => {
                     self.note_error(&why.describe());
-                    return AgentOutcome::Failed(Cause::Context(why));
+                    return Err(Cause::Context(why));
                 }
                 Err(Fault::Panicked(why)) => {
                     self.note_error(&why);
-                    return AgentOutcome::Failed(Cause::Panicked(why));
+                    return Err(Cause::Panicked(why));
                 }
             };
-            let final_outcome = agent_outcome(&outcome);
             // One that nobody asked for is not carried on.
-            if matches!(self.state, EngineState::Lost(_)) || self.body.nudges.unattended.is_some() {
-                return final_outcome;
+            if matches!(self.state, EngineState::Lost(_)) || self.body.nudges.asking() {
+                return outcome.map_err(|error| error.to_cause());
             }
             let returns = self.address().who().returns();
             let Ok((must_reply, schedules, waits, has_input, pinned)) =
@@ -273,10 +280,10 @@ impl Agent {
                     )
                 })
             else {
-                return final_outcome;
+                return outcome.map_err(|error| error.to_cause());
             };
             if exchange.is_cancelled() || has_input {
-                return final_outcome;
+                return outcome.map_err(|error| error.to_cause());
             }
             let workers_idle = self
                 .live_engine()
@@ -290,7 +297,7 @@ impl Agent {
             };
             let body = &mut self.body;
             let Some(rows) = body.nudges.react(outcome.as_ref(), &facts, &body.log) else {
-                return final_outcome;
+                return outcome.map_err(|error| error.to_cause());
             };
             attempted = body
                 .log
@@ -333,7 +340,7 @@ impl Agent {
             error: error.clone(),
         });
         if let ProviderError::Refused(refusal) = error
-            && self.body.nudges.unattended.is_none()
+            && !self.body.nudges.asking()
             && self.resumes_at_reset()
             && let Recovery::Deferred(at) = refusal.recovery()
         {
@@ -401,20 +408,20 @@ fn pinned_digest(pins: &Pins) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join("; "))
 }
 
-fn unrecorded(failure: &Unavailable) -> AgentOutcome {
-    AgentOutcome::Failed(match failure {
+fn unrecorded(failure: &Unavailable) -> Cause {
+    match failure {
         Unavailable::Ended => Cause::Ended,
         Unavailable::Failed(failure) => failure.cause().clone(),
-    })
+    }
 }
 
-fn agent_outcome(result: &Result<Outcome, ProviderError>) -> AgentOutcome {
-    match result {
+fn agent_outcome(ended: Result<Outcome, Cause>) -> AgentOutcome {
+    match ended {
         Ok(Outcome::Replied) => AgentOutcome::Replied,
         Ok(Outcome::Complete | Outcome::Empty) => AgentOutcome::Failed(Cause::NoReply),
-        Ok(Outcome::Stopped { reason }) => AgentOutcome::Stopped(reason.clone()),
+        Ok(Outcome::Stopped { reason }) => AgentOutcome::Stopped(reason),
         Ok(Outcome::Cancelled) => AgentOutcome::Cancelled,
-        Err(error) => AgentOutcome::Failed(error.to_cause()),
+        Err(cause) => AgentOutcome::Failed(cause),
     }
 }
 

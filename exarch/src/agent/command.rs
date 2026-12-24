@@ -66,6 +66,7 @@ pub(super) fn take_front(
                     let tail = vec![LocalTranscript::Rewound { anchor }.into()];
                     if take(hand, &mut body.log, Then::Nothing, tail)? {
                         body.nudges = body.nudges.reborn();
+                        body.gauges.edited();
                     }
                 }
                 Err(error) => {

@@ -52,7 +52,7 @@ impl Agent {
         let source = turn.map_or_else(|| "tool call".to_string(), |turn| format!("turn {turn}"));
         self.seam()
             .transient(Transient::State(AgentState::Evaluating));
-        let aside = self.body.nudges.unattended.is_some();
+        let aside = self.body.nudges.asking();
         let mut dispatch = Dispatch::new(&mut self.body, &self.mailbox, &self.fleet);
         let report = shell_eval::run_shell(
             engine.transport(),

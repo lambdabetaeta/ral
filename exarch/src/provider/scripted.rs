@@ -133,6 +133,12 @@ impl Reply {
         self
     }
 
+    /// The request is stopped once `text` has come.
+    #[cfg(test)]
+    pub(crate) fn stopped(text: &str) -> Self {
+        Self::of(text, Err(ProviderError::Cancelled))
+    }
+
     pub fn error(error: ProviderError) -> Self {
         Self::of("", Err(error))
     }
@@ -158,7 +164,8 @@ impl Script {
 
     /// A scripted completion has no stream, so the
     /// reply's reasoning fires as one [`Delta::Think`] and its text as one
-    /// [`Delta::Say`], in that order — the order a thinking model sends. Panics
+    /// [`Delta::Say`], in that order — the order a thinking model sends; a
+    /// failure after either is a [`Delta::Lost`]. Panics
     /// once the queue runs dry — a test drove more turns than it scripted —
     /// and on a [`Reply::panicking`] turn, by construction.
     pub(super) fn complete(
@@ -176,6 +183,10 @@ impl Script {
         }
         if !reply.text.is_empty() {
             on_delta(Delta::Say(&reply.text));
+        }
+        let heard = !(reply.reasoning.is_empty() && reply.text.is_empty());
+        if heard && reply.outcome.is_err() {
+            on_delta(Delta::Lost(Usage::unreported(true)));
         }
         reply.outcome
     }

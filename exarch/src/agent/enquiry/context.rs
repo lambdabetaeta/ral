@@ -1,6 +1,7 @@
 //! The context family of the enquiries.
 
 use crate::agent::gauge::judge::{Reading, thousands};
+use crate::agent::nudge::Rest;
 use crate::enquiry::{Grep, Over};
 use crate::failure::{ContextFailure, ExarchFailure};
 use crate::record::{LocalTranscript, NonEmpty, Span, Stretch};
@@ -97,9 +98,9 @@ impl Dispatch<'_> {
             taken.clone(),
         )?;
         let reading = self.reading()?;
-        // An exchange that nobody asked for ends with a list that suffices.
-        if reading.suffices() {
-            self.body.nudges.unattended = self.body.nudges.unattended.map(|_| 0);
+        // exarch's own question ends with a list that suffices.
+        if self.body.nudges.asking() && reading.suffices() {
+            self.body.nudges.rest = Rest::Asking(0);
         }
         sync_answer(&self.body.log)?;
         let mut answer = self.reckoning(&taken, reading);
@@ -116,14 +117,13 @@ impl Dispatch<'_> {
     /// What the gists just taken make of the context at the next fold, and
     /// where that stays above a fifth of the window, what is still whole.
     fn reckoning(&self, taken: &str, reading: Reading) -> String {
-        let (folded, aim) = (reading.after_fold(), reading.aim());
         let mut answer = format!(
             "{taken}.\nAt the next fold your context goes from {} to {} tokens.",
             thousands(reading.used),
-            thousands(folded)
+            thousands(reading.after_fold())
         );
-        if folded > aim {
-            let _ = write!(answer, "\nThe aim is {}", thousands(aim));
+        if !reading.suffices() {
+            let _ = write!(answer, "\nThe aim is {}", thousands(reading.aim()));
             if let Some((span, bytes)) = self.body.log.context().largest_whole() {
                 let tokens = thousands(self.body.gauges.rate().tokens(bytes));
                 let _ = write!(

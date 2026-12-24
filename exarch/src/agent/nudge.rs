@@ -31,6 +31,7 @@ use crate::agent::gauge::judge::{Nudge, Reading, Told, thousands};
 use crate::agent::outcome::Outcome;
 use crate::bus::AgentLog;
 use crate::provider::{CutShort, ProviderError};
+use crate::record::context::Context;
 use crate::record::{Forensic, LocalTranscript, NonEmpty, Outline, OutlineRow, Spent, Voice};
 use std::fmt::Write as _;
 
@@ -82,6 +83,19 @@ pub(crate) struct Facts {
     pub quiet: bool,
 }
 
+/// Where an agent stands with the one question of a rest: whether to give gists
+/// before its cache is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rest {
+    /// Nothing is to be asked.
+    Quiet,
+    /// It is to be asked; the rest began then, in Unix milliseconds.
+    Due(u64),
+    /// The question is open, with so many requests left. Its commands run aside
+    /// and may only enquire of the context.
+    Asking(u8),
+}
+
 /// Per-session nudge state, entered from [`Self::react`] at the end of a
 /// deliberation and [`Self::remind`] at a tool boundary within one.
 pub(crate) struct Nudges {
@@ -91,12 +105,7 @@ pub(crate) struct Nudges {
     pub(crate) steers: bool,
     /// What has been said of a full context.
     pub(crate) told: Told,
-    /// Whether this rest has had its question, or needs none: whoever opens a
-    /// run is there.
-    pub(crate) asked_at_rest: bool,
-    /// In an exchange that nobody asked for, the requests it has left. Its
-    /// commands run aside, and may only enquire of the context.
-    pub(crate) unattended: Option<u8>,
+    pub(crate) rest: Rest,
     /// Consecutive repairs spent.
     used: u32,
     /// The pin digest last told to the model; a differing register re-arms.
@@ -108,8 +117,7 @@ impl Nudges {
         Self {
             steers,
             told: Told::default(),
-            asked_at_rest: true,
-            unattended: None,
+            rest: Rest::Quiet,
             used: 0,
             pinned_told: None,
         }
@@ -120,10 +128,9 @@ impl Nudges {
         Self::new(self.steers)
     }
 
-    /// Somebody's input opens an exchange.
-    pub(crate) fn attended(&mut self) {
-        self.asked_at_rest = false;
-        self.unattended = None;
+    /// Whether exarch's own question is open.
+    pub(crate) fn asking(&self) -> bool {
+        matches!(self.rest, Rest::Asking(_))
     }
 
     /// Clear the repair budget: at every exchange-opening item and after every
@@ -280,14 +287,19 @@ fn notice(text: String) -> LocalTranscript {
 pub(crate) fn ask_at_rest(
     reading: Reading,
     outline: &Outline,
-    log: &AgentLog,
+    context: &Context,
 ) -> NonEmpty<LocalTranscript> {
+    let stopped = if context.is_awaiting_assistant() {
+        LAST_WAS_STOPPED
+    } else {
+        ""
+    };
     NonEmpty::one(LocalTranscript::UserPrompt {
-        turn: log.context().next_id(),
+        turn: context.next_id(),
         text: table(outline, reading.aim()),
         voice: Voice::Relay,
         preface: Some(format!(
-            "{}{WHAT_GISTS_ARE}\n\n{GIST_RULES}\n\n{AT_REST}",
+            "{}{WHAT_GISTS_ARE}\n\n{GIST_RULES}\n\n{stopped}{AT_REST}",
             too_full(reading, "Bring")
         )),
     })
@@ -393,6 +405,8 @@ const WHAT_GISTS_ARE: &str = ": give gists, short texts that will stand for the 
 
 const AT_REST: &str = "Until the next message your commands can only use `exarch-context`; no name \
     outlives its command. Read again what you need, give the gists, and stop.";
+
+const LAST_WAS_STOPPED: &str = "The last prompt was stopped. ";
 
 const ONE_IS_ENOUGH: &str = "\n\nLittle room is left, so here one gist over everything before \
     the turn in hand is enough, whatever it opens into: exarch copies lines for the parts you \

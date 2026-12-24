@@ -72,8 +72,14 @@ fn runs(items: &[Item], share: u64) -> Vec<usize> {
 
 impl Context {
     /// The outline of what is recorded, waiting gists included. `tokens` weighs
-    /// bytes, and `aim` is what the context should come down to.
-    pub(crate) fn outline(&self, tokens: impl Fn(usize) -> u64, aim: u64) -> Outline {
+    /// bytes, and `aim` is what the context should come down to; `working` says
+    /// that the newest turn is in hand.
+    pub(crate) fn outline(
+        &self,
+        tokens: impl Fn(usize) -> u64,
+        aim: u64,
+        working: bool,
+    ) -> Outline {
         let mut items: Vec<_> = self
             .tree
             .outermost()
@@ -97,7 +103,7 @@ impl Context {
                 }
             })
             .collect();
-        let in_hand = items.pop_if(|item| !item.gist);
+        let in_hand = items.pop_if(|item| working && !item.gist);
         let total: u64 = items.iter().map(|item| item.tokens).sum();
         let mut rows = Vec::new();
         // Each undivided stretch: the row a rule above it goes before, and its weight.

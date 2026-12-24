@@ -146,7 +146,7 @@ fn resource_rows(
         Some("counts the events the context still owns".to_string()),
     ));
     let window = address.inspect(|view| view.model().window()).ok().flatten();
-    let sent = context.bytes_now(&body.client) as u64;
+    let sent = body.sent() as u64;
     rows.extend(pressure_rows(body.reading(window), sent));
 
     rows.push(ProbeRow::new(

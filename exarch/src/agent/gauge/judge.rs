@@ -13,9 +13,9 @@ const UNKNOWN_WINDOW: u64 = 128_000;
 const BRINK_ROOM: u64 = 16_384;
 /// How long a cache is taken to live where its service does not say.
 pub(crate) const UNSAID_LIFE: Duration = Duration::from_mins(30);
-/// The most requests of an exchange that nobody asked for: read from the cache,
-/// so many cost no more than losing it would.
-pub(crate) const UNATTENDED_REQUESTS: u8 = 10;
+/// The most requests of an agent asked at rest: read from the cache, so many
+/// cost no more than losing it would.
+pub(crate) const REQUESTS_AT_REST: u8 = 10;
 /// Turns between reminders, so one is seen and does not nag.
 const REMIND_EVERY: u64 = 5;
 /// Nudges at the brink before lines are copied: one may be missed.
@@ -166,13 +166,15 @@ pub(crate) fn outlived(at: u64, now: u64, life: Duration) -> bool {
         .is_none_or(|elapsed| Duration::from_millis(elapsed) > life)
 }
 
-/// How long after `now` to ask an agent at rest for gists, its last request
-/// answered at `at`: once five twelfths of the cache's `life` have gone, so that
-/// a person who is quick finds every word, and there is time left to answer.
-/// `None` once the cache is gone.
-pub(crate) fn asks_in(at: u64, now: u64, life: Duration) -> Option<Duration> {
-    (!outlived(at, now, life))
-        .then(|| (life / 12 * 5).saturating_sub(Duration::from_millis(now - at)))
+/// How long after `now` to ask an agent at rest for gists: once five twelfths
+/// have gone of what the cache, last read at `read`, had left of its `life` when
+/// the rest began, at `since`. A person who is quick then finds every word, and
+/// there is time left to answer. `None` if nothing was left.
+pub(crate) fn asks_in(read: u64, since: u64, now: u64, life: Duration) -> Option<Duration> {
+    let age = Duration::from_millis(since.checked_sub(read)?);
+    let left = life.checked_sub(age).filter(|left| !left.is_zero())?;
+    let rested = Duration::from_millis(now.checked_sub(since)?);
+    Some((left * 5 / 12).saturating_sub(rested))
 }
 
 /// `812K`, or the number itself under a thousand.

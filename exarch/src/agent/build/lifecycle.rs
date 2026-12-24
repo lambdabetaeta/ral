@@ -269,6 +269,7 @@ impl Agent {
                 return RebindOutcome::LogRefused(why.to_string());
             }
         };
+        self.body.gauges.edited();
         self.join_helpers();
         if !self.body.failures.is_empty() {
             self.lose(Loss::Uncertified);

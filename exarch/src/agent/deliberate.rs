@@ -11,10 +11,10 @@ use crate::agent::command::take_front;
 use crate::agent::engine::Engine;
 use crate::agent::gauge::Warning;
 use crate::agent::gauge::judge::{Step, judge};
-use crate::agent::nudge::ask_for_gists;
+use crate::agent::nudge::{Rest, ask_for_gists};
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::tools;
-use crate::agent::{Agent, Body, EngineLost, EngineState, Loss};
+use crate::agent::{Agent, EngineLost, EngineState, Loss};
 use crate::app::now_unix_ms;
 use crate::bus::{Unit, stream::Stream};
 use crate::failure::RecordingFailure;
@@ -66,12 +66,12 @@ impl Agent {
             if exchange.is_cancelled() {
                 return self.halted();
             }
-            if self.body.nudges.unattended == Some(0) {
+            if self.body.nudges.rest == Rest::Asking(0) {
                 return Ok(Outcome::Complete);
             }
             self.fold_on_changed_tools()?;
             // Nobody asked for more than the gists it was opened to ask for.
-            if let Some(left) = &mut self.body.nudges.unattended {
+            if let Rest::Asking(left) = &mut self.body.nudges.rest {
                 *left -= 1;
             } else if !retried {
                 self.mind_context()?;
@@ -126,6 +126,7 @@ impl Agent {
                 }
             }
         });
+        let (sent_at, mut heard) = (now_unix_ms(), false);
         let taken = provider.complete(
             crate::provider::Request {
                 system: self.body.log.context().system(),
@@ -138,11 +139,14 @@ impl Agent {
                 match delta {
                     Delta::Say(t) => recorder.transient(Transient::Token(t.to_string())),
                     Delta::Think(r) => recorder.transient(Transient::Thinking(r.to_string())),
-                    Delta::Lost(usage) => recorder.emit_or_end(Forensic::UsageDelta {
-                        usage,
-                        generation: None,
-                        provider: None,
-                    }),
+                    Delta::Lost(usage) => {
+                        heard = true;
+                        recorder.emit_or_end(Forensic::UsageDelta {
+                            usage,
+                            generation: None,
+                            provider: None,
+                        });
+                    }
                     Delta::Retry(_) => {}
                 }
                 stream.push(recorder, delta);
@@ -159,6 +163,9 @@ impl Agent {
         recorder.check_available()?;
         let cancelled = exchange.is_cancelled() || matches!(taken, Err(ProviderError::Cancelled));
         stream.close(recorder);
+        if heard || taken.is_ok() {
+            self.body.gauges.heard(provider.selected(), sent_at);
+        }
         match taken {
             Ok(step) if cancelled => {
                 self.measure(step.usage, step.served, sent)?;
@@ -194,8 +201,8 @@ impl Agent {
             self.mailbox.narrow_window(model, limit)?;
         }
         // Nothing is copied for nobody: the next exchange meets it again.
-        let attended = self.body.nudges.unattended.is_none();
-        if retried || !attended || exchange.is_cancelled() || !self.force_fold()? {
+        let asking = self.body.nudges.asking();
+        if retried || asking || exchange.is_cancelled() || !self.force_fold()? {
             return Err(error.into());
         }
         self.note(format!(
@@ -386,7 +393,7 @@ impl Agent {
             match step {
                 Step::Rest => {}
                 Step::Fold => {
-                    self.body.log.fold(None)?;
+                    self.body.fold(None)?;
                     continue;
                 }
                 Step::Copy => {
@@ -396,7 +403,7 @@ impl Agent {
                     let outline = nudge.first.then(|| {
                         let rate = self.body.gauges.rate();
                         let context = self.body.log.context();
-                        context.outline(|bytes| rate.tokens(bytes), reading.aim())
+                        context.outline(|bytes| rate.tokens(bytes), reading.aim(), true)
                     });
                     let rows = ask_for_gists(nudge, reading, outline.as_ref(), &self.body.log);
                     self.body.log.extend_turn(rows)?;
@@ -411,21 +418,21 @@ impl Agent {
     fn force_fold(&mut self) -> Result<bool, Unavailable> {
         let reading = self.body.reading(self.window()?);
         let rate = self.body.gauges.rate();
-        let Body { log, client, .. } = &mut self.body;
-        let before = log.context().bytes_now(client);
-        let folded = log.context().bytes_folded(client);
+        let body = &mut self.body;
+        let before = body.sent();
+        let folded = body.log.context().bytes_folded(&body.client);
         if folded < before {
-            log.fold(None)?;
+            body.fold(None)?;
             if rate.tokens(folded) < reading.window / 2 {
                 return Ok(true);
             }
         }
-        let aim = rate.bytes(reading.aim());
-        let keep = aim.saturating_sub(log.context().system().len());
-        if let Some(lines) = log.context().copied(keep, client) {
-            log.fold(Some(lines))?;
+        let context = body.log.context();
+        let keep = (rate.bytes(reading.aim())).saturating_sub(context.system().len());
+        if let Some(lines) = context.copied(keep, &body.client) {
+            body.fold(Some(lines))?;
         }
-        Ok(log.context().bytes_now(client) < before)
+        Ok(body.sent() < before)
     }
 
     /// A Claude refuses a thought signed under other tools than the request
@@ -435,7 +442,7 @@ impl Agent {
         let policy = &self.fleet.launch.policy;
         let tools = provider.tools_digest(policy.tools, policy.search);
         if (self.body.log.context()).thought_under_other_tools(provider, &tools) {
-            self.body.log.fold(None)?;
+            self.body.fold(None)?;
         }
         Ok(())
     }

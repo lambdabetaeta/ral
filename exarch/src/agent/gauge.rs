@@ -11,7 +11,7 @@ use crate::agent::gauge::judge::{Reading, UNSAID_LIFE, outlived, same_cache};
 use crate::agent::{Agent, Body};
 use crate::latch::Latch;
 use crate::provider::{Selected, Served, Usage};
-use crate::record::{Forensic, Unavailable};
+use crate::record::{Forensic, NonEmpty, Stretch, Unavailable};
 use ral_core::carrier::Disconnect;
 use std::time::{Duration, Instant};
 
@@ -74,8 +74,12 @@ pub(crate) struct Gauges {
     ration: ration::Ration,
     /// That of the last request its provider counted.
     rate: Rate,
-    /// The selection the last answered request went to.
-    answered: Option<Selected>,
+    /// The selection under which the last request was heard.
+    heard_by: Option<Selected>,
+    /// When that request was sent, in Unix milliseconds: a cache entry's life is
+    /// counted from there. `None` once the context has been edited, since the
+    /// next request then has another beginning.
+    heard_at: Option<u64>,
 }
 
 impl Gauges {
@@ -87,6 +91,18 @@ impl Gauges {
                 bytes: bytes as u64,
             };
         }
+    }
+
+    /// A request sent at `at` under `selection` was heard: answered, or cut after
+    /// output came. One cut before proves nothing of the cache.
+    pub(super) fn heard(&mut self, selection: &Selected, at: u64) {
+        self.heard_by = Some(selection.clone());
+        self.heard_at = Some(at);
+    }
+
+    /// The context was edited, so what was heard is no beginning of it.
+    pub(super) fn edited(&mut self) {
+        self.heard_at = None;
     }
 
     pub(crate) fn rate(&self) -> Rate {
@@ -139,19 +155,37 @@ impl Body {
             .then(|| rate.tokens(context.bytes_folded(&self.client)));
         Reading {
             window: Reading::assumed_window(window),
-            used: rate.tokens(context.bytes_now(&self.client)),
+            used: rate.tokens(self.sent()),
             folded,
             turn: context.current_turn().unwrap_or_default(),
             tools: self.nudges.steers,
         }
     }
 
+    /// The bytes of the request that would be sent now.
+    pub(super) fn sent(&self) -> usize {
+        self.log.context().bytes_now(&self.client)
+    }
+
+    /// Fold, with `copied` lines if any.
+    pub(super) fn fold(&mut self, copied: Option<NonEmpty<Stretch>>) -> Result<(), Unavailable> {
+        self.gauges.edited();
+        self.log.fold(copied)
+    }
+
+    /// When the provider last read the beginning of the next request: known in
+    /// this process, else taken from the record, which is late by the length of
+    /// an answer.
+    pub(super) fn cached_at(&self) -> Option<u64> {
+        (self.gauges.heard_at).or_else(|| self.log.context().answered_at())
+    }
+
     /// Whether the provider will have to read the whole request anew at `now`.
     pub(super) fn cache_lost(&self, lasting: bool, now: u64) -> bool {
         let next = self.client.selected();
-        let elsewhere = (self.gauges.answered.as_ref()).is_some_and(|last| !same_cache(last, next));
+        let elsewhere = (self.gauges.heard_by.as_ref()).is_some_and(|last| !same_cache(last, next));
         let life = self.client.cache_life(lasting).unwrap_or(UNSAID_LIFE);
-        elsewhere || (self.log.context().answered_at()).is_some_and(|at| outlived(at, now, life))
+        elsewhere || (self.cached_at()).is_some_and(|at| outlived(at, now, life))
     }
 }
 
@@ -180,7 +214,6 @@ impl Agent {
                 provider: served.provider,
             })
             .map(drop)?;
-        self.body.gauges.answered = Some(self.body.client.selected().clone());
         if let Some(tokens) = usage.measured_input() {
             self.body.gauges.record_measure(tokens, sent);
         }

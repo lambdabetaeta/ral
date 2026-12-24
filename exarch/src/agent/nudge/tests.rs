@@ -188,7 +188,7 @@ fn an_opening_line_stands_in_the_table_and_can_forge_no_row() {
     };
     let outline = log
         .context()
-        .outline(|bytes| bytes as u64 / 4, reading.aim());
+        .outline(|bytes| bytes as u64 / 4, reading.aim(), true);
     for first in [true, false] {
         for brink in [true, false] {
             let nudge = Nudge { brink, first };
@@ -227,8 +227,13 @@ fn the_table_divides_a_long_run_and_stays_short() {
             .unwrap();
     }
     log.append_user("go".into(), Voice::Human, None).unwrap();
-    let outline = log.context().outline(|bytes| bytes as u64 / 4, 100_000);
-    let table = table(&outline, 100_000);
+    let outline = |working| (log.context()).outline(|bytes| bytes as u64 / 4, 100_000, working);
+    let at_rest = table(&outline(false), 100_000);
+    assert!(
+        at_rest.contains("\"go\"") && !at_rest.contains("in hand"),
+        "{at_rest}"
+    );
+    let table = table(&outline(true), 100_000);
     assert!(table.len() < 4096, "{}: {table}", table.len());
     for part in [
         "1–362",

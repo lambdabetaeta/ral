@@ -136,7 +136,7 @@ impl Host for Dispatch<'_> {
                 cause,
             })))
         })?;
-        if self.body.nudges.unattended.is_some() && !matches!(request, Request::Context(_)) {
+        if self.body.nudges.asking() && !matches!(request, Request::Context(_)) {
             return Err(failure(&ExarchFailure::Agent(AgentFailure::AtRest)));
         }
         match request {
