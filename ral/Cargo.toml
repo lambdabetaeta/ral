@@ -47,7 +47,7 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [target.'cfg(all(target_env = "musl", target_pointer_width = "64"))'.dependencies]
-tikv-jemallocator = { version = "0.7", optional = true }
+tikv-jemallocator = { version = "0.8", optional = true }
 
 [package.metadata.deb]
 name = "ral"
