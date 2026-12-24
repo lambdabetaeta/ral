@@ -40,14 +40,7 @@ impl Value {
             }
             let (left_labels, left) = left.peel_variants();
             let (right_labels, right) = right.peel_variants();
-            if left_labels.iter().zip(&right_labels).any(|(a, b)| a != b) {
-                return Ok(false);
-            }
-            if left_labels.len() != right_labels.len() {
-                return Ok(false);
-            }
-            // An absent tag payload short-circuits before inspecting the other payload.
-            if !left_labels.is_empty() && left.is_unit() != right.is_unit() {
+            if left_labels != right_labels {
                 return Ok(false);
             }
             let equal = match (left.view(), right.view()) {
