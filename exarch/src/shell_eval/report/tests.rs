@@ -106,31 +106,40 @@ fn overflow_past_named_is_counted_not_dropped() {
     assert!(out.contains("2 more not named here"), "{out:?}");
 }
 
-/// Audit and orphan draw only on an ending whose transcript does not
-/// otherwise show what landed, and only when there is something to say.
+/// Audit draws on an ending that is no value; the orphan sentence on that and
+/// on a value with a note.
 #[test]
 fn ending_matrix_gates_audit_and_orphan_on_unshown_effects() {
+    const SAID: &str = "engine rendering\n";
     let live = [running(3, "job")];
-    for (ending, want_exit) in [
-        (Ending::Ok(FOValue::Unit), 0),
-        (failure("boom"), 1),
-        (Ending::Stopped(CancelCause::TimedOut), 124),
-        (Ending::Exited(3), 3),
-        (Ending::Panic("boom".into()), ral_core::fact::PANIC_CODE),
+    for (ending, rendered, want_exit) in [
+        (Ending::Ok(FOValue::Unit), "", 0),
+        (Ending::Ok(FOValue::Unit), SAID, 0),
+        (failure("boom"), SAID, 1),
+        (Ending::Stopped(CancelCause::TimedOut), SAID, 124),
+        (Ending::Exited(3), "", 3),
+        (
+            Ending::Panic("boom".into()),
+            SAID,
+            ral_core::fact::PANIC_CODE,
+        ),
     ] {
-        let unshown = !matches!(ending, Ending::Ok(_));
+        let value = matches!(ending, Ending::Ok(_));
+        let silent = value && rendered.is_empty();
         for births in [born(&[3]), born(&[])] {
             for audit in [Some(AUDIT), None] {
-                let ran = ran(ending.clone(), "engine rendering\n");
+                let ran = ran(ending.clone(), rendered);
                 let (out, exit) = render(&ran, &births, audit, &live, 5);
                 let case = format!("{ending:?} {births:?} {audit:?}: {out:?}");
                 assert_eq!(exit, want_exit, "{case}");
-                assert_eq!(out.contains("audit:"), unshown && audit.is_some(), "{case}");
+                assert!(out.starts_with(rendered), "{case}");
+                assert_eq!(out.contains("audit:"), !value && audit.is_some(), "{case}");
                 assert_eq!(
                     out.contains("#3 (job)"),
-                    unshown && !births.is_empty(),
+                    !silent && !births.is_empty(),
                     "{case}"
                 );
+                assert!(!value || !out.contains("fail"), "{case}");
             }
         }
     }

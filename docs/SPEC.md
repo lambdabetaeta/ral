@@ -2050,6 +2050,11 @@ return
 `return` is not a process exit and does not turn a false Boolean into failure.
 A successful run exits 0, whatever value it returned. There is no status register.
 
+Only data leaves a run. A block or handle in the run's value, at any depth,
+leaves as `` `opaque [type: 'block'] `` or `` `opaque [type: 'handle'] ``, and the
+rest of the value is unchanged; the host says so in a note. The run has not
+failed.
+
 ### 8.2. Conditional choice
 
 The conditional form is:
@@ -3734,8 +3739,8 @@ waiting and `cancel` for termination; Ctrl-C ends what Ctrl-Z used to park.
 Handles may be stored, passed to functions, and returned through locally
 evaluated blocks. Child-shell bequests retain them only as withheld handles
 (§11.2), not opaque data placeholders. First-order host results do not carry
-handles at all: returning one fails rather than transferring its capability.
-Await it where it was spawned and pass its result instead.
+handles at all: a returned one leaves as a placeholder (§8.1), which carries no
+capability. Await it where it was spawned and pass its result instead.
 
 ## 12. Capabilities and sandboxing
 
@@ -4618,8 +4623,8 @@ The JSON projection favours legibility over round-trip fidelity:
 - `Bytes` become strings using lossy UTF-8 conversion;
 - `Unit` becomes `null`;
 - variants become objects with `tag` and, where present, `payload`;
-- a non-data final result (a block, function or handle) becomes an `` `err ``
-  ending, status 1, rather than crossing the result boundary (§11.7).
+- a block or handle in the final result reads as its placeholder variant (§8.1),
+  and no note is printed.
 
 The variant rule is what shapes the report: `outcome` reads as
 `{"tag": "ok", "payload": …}`, `{"tag": "err", "payload": {…}}`,

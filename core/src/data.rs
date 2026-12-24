@@ -355,5 +355,23 @@ crate::record!(NotData {
     nested: "nested"
 });
 
+impl NotData {
+    /// What a host says beside a value that crossed with a placeholder.
+    pub(crate) fn note(self) -> String {
+        let said = match (self.nested, self.leaf) {
+            (false, Opaque::Block) => {
+                "is a block: `!{ … }` runs one, and a function runs once it has its arguments"
+                    .into()
+            }
+            (false, Opaque::Handle) => {
+                "is a handle: a name bound with `let` keeps one, and `await` gives its result"
+                    .into()
+            }
+            (true, leaf) => format!("holds {leaf}, and only data leaves a run"),
+        };
+        format!("note: the run's value {said}\n")
+    }
+}
+
 /// The variant label for opaque placeholders.
 pub(crate) const OPAQUE_TAG: &str = "opaque";

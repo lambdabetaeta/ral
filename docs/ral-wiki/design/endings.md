@@ -17,7 +17,7 @@ ExitCase<F>     = Ok | Err(F) | Exited(u8) | Stopped(CancelCause)
 - `Settled<T> = Result<T, Break>` is the machine's currency in flight, not another ending.
 - One tag table names `ok`, `err`, `exited`, `stopped` and `panic` for data and checker labels.
 - A caught run panic is the `Panic` ending with the entry checkpoint restored and capture and trail discarded. `Report::Faulted` means only that the report was lost: what ran is unknown.
-- A failure appears as `ErrorFact` on the wire, whose `message` (including any resolved `WitnessSite`) and `status` are derived from its reason, and as `ErrorRecord` in `Done` and to a program ([[decisions/261105_the-error-record|the-error-record]]). A run whose value is not data (a handle or block) ends `Err` with status 1.
+- A failure appears as `ErrorFact` on the wire, whose `message` (including any resolved `WitnessSite`) and `status` are derived from its reason, and as `ErrorRecord` in `Done` and to a program ([[decisions/261105_the-error-record|the-error-record]]). A run whose value holds a handle or block ends `Ok`: each crosses as an `` `opaque `` placeholder, and the report's `rendered` is a note.
 - `Report::Ran` holds the rendering and run context outside the cases; hosts pass it whole. `Ok` carries no status, since a returning run exits 0.
 - The wire and Unit encodings are in [[map/core/engine-protocol|engine-protocol]].
 
@@ -26,7 +26,7 @@ ExitCase<F>     = Ok | Err(F) | Exited(u8) | Stopped(CancelCause)
 | Observer | `ok` | `err` | `exited` | `stopped` | `panic` |
 |---|---|---|---|---|---|
 | Run top (`End`) | value | error | byte | `Stop` | text |
-| Wire ending | `FOValue`, or `err` if not data | record | byte | cause | text |
+| Wire ending | `FOValue`, placeholders where not data | record | byte | cause | text |
 | `poll`'s `ready.outcome` | data | record, including a converted own stop | re-raise | foreign: re-raise | resume unwind |
 | `audit B` | data | record | passes, trail dropped | passes, trail dropped | unwind |
 | `guard` release (`ExitCase`) | Unit | record | byte | cause | no release |

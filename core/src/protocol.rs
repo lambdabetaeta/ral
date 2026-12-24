@@ -584,7 +584,8 @@ variant!(Report {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ran {
     pub ending: Ending,
-    /// The ending's whole diagnostic; empty for values, exits and reader-gone stops.
+    /// The ending's whole diagnostic, or the note on a value that crossed with a
+    /// placeholder; empty for other values, exits and reader-gone stops.
     pub rendered: String,
     /// Whether the program was one command: compact drawing and exit-tip wording.
     pub single_command: bool,

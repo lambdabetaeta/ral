@@ -78,3 +78,28 @@ fn piped_stderr_has_no_ansi() {
     assert!(out.stderr.contains("[L0002]"), "{out:?}");
     assert!(!out.stderr.contains('\x1b'), "{out:?}");
 }
+
+#[test]
+fn a_run_that_ends_in_a_block_or_a_handle_succeeds_with_a_note() {
+    for (script, note) in [
+        ("spawn 'w' { echo a }", "value is a handle"),
+        ("[n: 1, k: { echo hi }]", "value holds a block"),
+    ] {
+        let out = ral(&["-c", script]);
+        assert_eq!(out.status, 0, "{script}: {out:?}");
+        assert!(
+            out.stderr.contains(&format!("note: the run's {note}")),
+            "{out:?}"
+        );
+
+        let out = repl(&["-i", "--norc"], &[], &format!("{script}\n"));
+        assert!(out.stdout.contains("`opaque [type: '"), "{out:?}");
+        assert!(out.stderr.contains(note), "{out:?}");
+    }
+    let out = ral(&["-c", "return 5"]);
+    assert!(out.status == 0 && !out.stderr.contains("note:"), "{out:?}");
+
+    let out = ral(&["-c", "raise { echo a }"]);
+    assert_ne!(out.status, 0, "{out:?}");
+    assert!(out.stderr.contains("[T"), "{out:?}");
+}

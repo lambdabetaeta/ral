@@ -95,9 +95,8 @@ fn cut_note((stream, retained): (&str, &ral_core::Retained)) -> Option<String> {
 ///
 /// `births` and `workers` are read-only, boundary-legal snapshots: the
 /// `Observed::Worker` ids this dispatch's drain heard, and the `` `workers `` probe
-/// taken at the run boundary.  The audit and the orphan sentence never draw
-/// on a [`Ending::Ok`] ending — it leaves the model well able to see
-/// from the transcript what landed.
+/// taken at the run boundary.  A value without a note adds nothing; the audit
+/// is for an ending that is no value.
 fn render(
     ran: &Ran,
     births: &HashSet<u64>,
@@ -111,11 +110,12 @@ fn render(
         single_command,
         ..
     } = ran;
-    let mut out = String::new();
-    if matches!(ending, Ending::Ok(_)) {
-        return (out, 0);
-    }
-    out.push_str(rendered);
+    let audit = match ending {
+        Ending::Ok(_) if rendered.is_empty() => return (String::new(), 0),
+        Ending::Ok(_) => None,
+        _ => audit,
+    };
+    let mut out = rendered.clone();
     match ending {
         Ending::Err(record) if matches!(record.reason().failure(), Some(Failure::Exited(_))) => {
             out.push_str(&exit_tip(*single_command));
@@ -192,11 +192,11 @@ fn exit_tip(single_command: bool) -> String {
     tip
 }
 
-/// The sentence a failed ending owes the model about work that outlived it: a
-/// birth this dispatch made, still present in the registry — running, stopping,
-/// or ready-unclaimed — is joined against `workers` by id.  A consumed worker
-/// has already left the registry and is nobody's orphan.  `None` when this
-/// dispatch spawned nothing still present — silence is then the whole truth.
+/// The sentence a failure or a noted value owes the model about work that
+/// outlived it: a birth this dispatch made, still present in the registry
+/// (running, stopping, or ready-unclaimed) is joined against `workers` by id.
+/// A consumed worker has already left the registry and is nobody's orphan.
+/// `None` when this dispatch spawned nothing still present.
 fn orphan_note(
     births: &HashSet<u64>,
     workers: &[WorkerRow],
@@ -219,7 +219,7 @@ fn orphan_note(
     };
     let fate = if bindings_survive {
         "A handle bound by a step that completed is still bound: `await $h` reaches it; \
-         one the failing step would have bound, or that the call only returned, never landed"
+         any other never landed"
     } else {
         "The call's newly bound handles were rolled back, even those bound by completed steps"
     };

@@ -66,6 +66,11 @@ fn an_audit_dumps_the_outcome_and_the_trail_with_what_each_command_wrote() {
 fn an_audit_names_how_the_run_ended() {
     for (script, status, outcome) in [
         ("echo hi", 0, json!({"tag": "ok"})),
+        (
+            "{ echo hi }",
+            0,
+            json!({"tag": "ok", "payload": {"tag": "opaque", "payload": {"type": "block"}}}),
+        ),
         ("exit 3", 3, json!({"tag": "exited", "payload": 3})),
     ] {
         let out = ral(&["--audit", "-c", script]);

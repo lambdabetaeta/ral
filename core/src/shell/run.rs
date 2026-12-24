@@ -83,8 +83,6 @@ pub enum RunReport {
     Checked { trail: Vec<Observation> },
     Ran {
         ending: End,
-        /// The run's origin at 1:1, used when reporting a non-first-order result.
-        base: Provenance,
         compact: Option<FileId>,
         captured: Option<Captured>,
         /// Observations from the dispatch scope; empty if unrequested or panicked.
@@ -155,7 +153,6 @@ impl Shell {
             self.dynamic_env.clone(),
             self.session.bindings.clone(),
         );
-        let base = resolved_base(&req.run);
         let scope: Option<TrailScope> = req.run.trail.map(|policy| self.local.audit.open(policy));
 
         let outcome =
@@ -182,7 +179,6 @@ impl Shell {
         (self.env, self.dynamic_env, self.session.bindings) = checkpoint;
         RunReport::Ran {
             ending: End::Panic(text),
-            base,
             compact: None,
             captured: None,
             trail: Vec::new(),
@@ -278,8 +274,7 @@ impl Shell {
         compact: Option<FileId>,
         body: impl FnOnce(&Mooring, &mut Self) -> Settled<Value>,
     ) -> RunReport {
-        let base = resolved_base(&req.run);
-        let site = root.unwrap_or_else(|| base.clone());
+        let site = root.unwrap_or_else(|| resolved_base(&req.run));
         let RunRequest {
             run,
             surface,
@@ -329,7 +324,6 @@ impl Shell {
 
         RunReport::Ran {
             ending,
-            base,
             compact,
             captured: buffers.map(|buffers| buffers.map(|buf| buf.take())),
             // `run_under` fills the trail after closing the scope.

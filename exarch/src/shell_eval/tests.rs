@@ -1021,3 +1021,23 @@ fn the_prompt_grep_idioms_run() {
         assert_eq!(value.contains("hash: "), witnessed, "{value}");
     }
 }
+
+#[test]
+fn a_value_that_is_not_data_succeeds_with_a_note() {
+    let transport = fresh();
+    let (_dir, recorder) = Emitter::for_test();
+    let run = |cmd| run_shell_direct(&transport, cmd, 5, &recorder);
+
+    let noted = run("[n: 1, k: { echo hi }]");
+    let value = noted.value.as_deref().unwrap_or_default();
+    assert!(value.contains('1') && value.contains("opaque"), "{value}");
+    assert_eq!(noted.exit, 0, "{}", stderr(&noted));
+    assert!(
+        stderr(&noted).contains("value holds a block"),
+        "{}",
+        stderr(&noted)
+    );
+
+    let data = run("let h = spawn 'w' { return 1 }; return 5");
+    assert_eq!((stderr(&data).as_str(), data.exit), ("", 0));
+}

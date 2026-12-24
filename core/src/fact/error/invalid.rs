@@ -8,7 +8,7 @@ use super::shared::{
 };
 use crate::authority::grant::freeze::{PathBase, Selector, WrittenPath};
 use crate::authority::grant::value::Target;
-use crate::data::{Finite, NotData, Opaque};
+use crate::data::{Finite, NotData};
 use crate::path::{
     AbsolutePathRefusal, PathRules, RelativeSubpathRefusal, XdgKind, relative_suffix,
 };
@@ -1294,12 +1294,6 @@ impl InvalidFailure {
             ) if index.to_u64() == 1 => {
                 format!("places must be between 0 and {maximum}, got {value}")
             }
-            ("run", [], InvalidCause::NonData(_)) => {
-                format!(
-                    "a run can return only data: {}",
-                    self.detail.cause.describe()
-                )
-            }
             (
                 _,
                 [],
@@ -1430,7 +1424,11 @@ impl InvalidFailure {
                 self.operation
             )];
         }
-        let advice = match (&*self.operation, self.detail.path.as_slice(), &self.detail.cause) {
+        let advice = match (
+            &*self.operation,
+            self.detail.path.as_slice(),
+            &self.detail.cause,
+        ) {
             (
                 "glob",
                 [],
@@ -1450,19 +1448,12 @@ impl InvalidFailure {
                 "a `{…}` or `[…]` group matches within one name: write `{a,b}/x`, not `{a/x,b/x}`"
                     .into(),
             ),
-            ("spawn", [], InvalidCause::TitleRequired) => Some("spawn \"what it does\" { … }".into()),
+            ("spawn", [], InvalidCause::TitleRequired) => {
+                Some("spawn \"what it does\" { … }".into())
+            }
             ("spawn" | "detach", [], InvalidCause::Empty | InvalidCause::Multiline(_)) => {
                 Some("say what the work is in a few words, on one line: \"build the docs\"".into())
             }
-            ("run", [], InvalidCause::NonData(NotData { leaf, nested })) => Some(
-                match (*leaf, *nested) {
-                    (Opaque::Handle, false) => "did you mean to keep it? bind it (`let h = spawn \"title\" { … }`) and `await $h` when you need its value",
-                    (Opaque::Block, false) => "did you mean to run it? force it with `!{ … }`, or pass it its arguments",
-                    (Opaque::Handle, true) => "bind the handle with `let h = …`, and return only data",
-                    (Opaque::Block, true) => "return only data: force a block with `!{ … }`, or bind it with `let`",
-                }
-                .into(),
-            ),
             (_, _, InvalidCause::Decode(DecodeCause::Shape { expected, .. })) => {
                 self.shape_advice(expected)
             }
@@ -1492,9 +1483,7 @@ impl InvalidFailure {
                     maximum: Number::Int(308),
                     ..
                 },
-            ) if index.to_u64() == 1 => {
-                Some("0 rounds to a whole number, 2 to hundredths".into())
-            }
+            ) if index.to_u64() == 1 => Some("0 rounds to a whole number, 2 to hundredths".into()),
             ("int", [], InvalidCause::NonIntegral(_)) => {
                 Some("convert with floor, ceil or trunc, which return an Int".into())
             }

@@ -3,7 +3,7 @@
 
 use crate::data::FOValue;
 use crate::data::datum::Datum;
-use crate::fact::{Ending, InvalidCause, Reason};
+use crate::fact::{Ending, Reason};
 use crate::protocol::{Ran, Report};
 use crate::shell::run::{RunReport, spanless};
 use crate::shell::runtime::{End, Error, Shell};
@@ -33,25 +33,25 @@ impl RunReport {
             },
             Self::Ran {
                 ending,
-                base,
                 compact,
                 captured,
                 trail,
             } => {
+                let mut note = String::new();
                 let ending = match ending {
-                    End::Ok(value) => FOValue::try_from(&value)
-                        .map_err(|error| {
-                            let mut error = Error::invalid("run", InvalidCause::NonData(error));
-                            error.provenance = Some(base);
-                            error
-                        })
-                        .into(),
+                    End::Ok(value) => Ending::Ok(match FOValue::try_from(&value) {
+                        Ok(data) => data,
+                        Err(opaque) => {
+                            note = opaque.note();
+                            FOValue::scrubbed(&value)
+                        }
+                    }),
                     End::Err(error) => Ending::Err(error),
                     End::Exited(code) => Ending::Exited(code),
                     End::Stopped(stop) => Ending::Stopped(stop),
                     End::Panic(text) => Ending::Panic(text),
                 };
-                let rendered = ending.render(shell.sources(), compact, shell.exit_hints());
+                let rendered = note + &ending.render(shell.sources(), compact, shell.exit_hints());
                 let ending = ending.map(identity, |error| error.fact(shell), |stop| stop.cause);
                 Report::Ran(Ran {
                     ending,
@@ -117,24 +117,56 @@ mod tests {
             .into_report(shell)
     }
 
+    /// The settled run of `src`, which must succeed.
+    fn succeeded(src: &str) -> (FOValue, String) {
+        match report(&mut crate::test_helper::core_shell(), src) {
+            Report::Ran(Ran {
+                ending: Ending::Ok(value),
+                rendered,
+                ..
+            }) => (value, rendered),
+            other => panic!("{src:?} must succeed, got {other:?}"),
+        }
+    }
+
     #[test]
-    fn a_wire_data_refusal_keeps_its_run_base_after_the_register_is_restored() {
-        let mut shell = crate::test_helper::core_shell();
-        let before = shell.local.audit.call_site().clone();
-        let report = report(&mut shell, "return { return 1 }");
-        assert_eq!(shell.local.audit.call_site(), &before);
-        let Report::Ran(Ran {
-            ending: Ending::Err(record),
-            rendered,
-            ..
-        }) = report
-        else {
-            panic!("a block cannot cross the data boundary")
-        };
-        assert_eq!(record.frame(), "<test>");
-        assert_eq!(record.site().script.as_ref(), "<test>");
-        assert_eq!((record.site().line, record.site().col), (1, 1));
-        assert!(rendered.contains("<test>"), "{rendered}");
+    fn a_value_that_is_not_data_crosses_with_placeholders_and_one_note() {
+        use crate::data::Opaque;
+        let (block, handle) = (Opaque::Block.placeholder(), Opaque::Handle.placeholder());
+
+        let (value, note) = succeeded("return { return 1 }");
+        assert_eq!(value, block);
+        assert!(
+            note.starts_with("note: the run's value is a block: "),
+            "{note}"
+        );
+
+        let (value, note) = succeeded("spawn \"w\" { return 1 }");
+        assert_eq!(value, handle);
+        assert!(
+            note.starts_with("note: the run's value is a handle: "),
+            "{note}"
+        );
+
+        let (value, note) = succeeded("[b: { return 1 }, h: !{spawn \"w\" { return 1 }}, n: 1]");
+        for (field, want) in [
+            ("b", &block),
+            ("h", &handle),
+            ("n", &FOValue::Int { value: 1 }),
+        ] {
+            assert_eq!(value.field(field), Some(want), "{value:?}");
+        }
+        assert_eq!(
+            note,
+            "note: the run's value holds a block, and only data leaves a run\n"
+        );
+    }
+
+    #[test]
+    fn a_placeholder_that_a_program_wrote_earns_no_note() {
+        let (value, note) = succeeded("return `opaque [type: 'block']");
+        assert_eq!(value, crate::data::Opaque::Block.placeholder());
+        assert_eq!(note, "");
     }
 
     /// The wire report for `ending`, that of a lone command.
@@ -142,7 +174,6 @@ mod tests {
         let shell = crate::test_helper::core_shell();
         let report = RunReport::Ran {
             ending,
-            base: shell.local.audit.call_site().clone(),
             compact: Some(crate::source::FileId(0)),
             captured: None,
             trail: Vec::new(),

@@ -13,7 +13,7 @@ Open payloads are the positions a host reads or fills: a surfaced value, an enqu
 
 - `FOValue` (`core/src/data.rs`): its arms are the scalars, and lists, maps and variants of `FOValue`.
 - The positions: `Event::Surface`, `Enquiry`, `Reading`, `SessionEvent::DeferredSurface`, `Frame::Answer`, `Program::Hook` arguments, `FreshSession::host_config`, `Ran::trail` (`core/src/protocol.rs`), and the probe payloads (`core/src/protocol/probe.rs`).
-- A run's value becomes `FOValue` only through `TryFrom<&Value>`; a block or handle becomes an error with status 1 at the run's base (`core/src/shell/run/report.rs`, pinned by `a_wire_data_refusal_keeps_its_run_base_after_the_register_is_restored`).
+- A run's value becomes `FOValue` through `TryFrom<&Value>`, and where that refuses, through `FOValue::scrubbed`: each block or handle crosses as an `` `opaque `` placeholder, and the report carries a note (`core/src/shell/run/report.rs`, pinned by `a_value_that_is_not_data_crosses_with_placeholders_and_one_note`).
 
 ## See also
 

@@ -130,9 +130,11 @@ pub(super) fn step(
     let step = match report {
         Report::Ran(Ran {
             ending: Ending::Ok(value),
+            rendered,
             ..
         }) => {
             print_result(&value, theme);
+            err!("{rendered}");
             Step::Continue
         }
         Report::Ran(Ran {

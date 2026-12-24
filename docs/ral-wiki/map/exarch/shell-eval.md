@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 46866aa95
-generated_at_date: 2026-12-23
+generated_at_commit: f87adc8f7
+generated_at_date: 2026-12-24
 covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/src/shell_eval/clip/, exarch/src/shell_eval/report.rs, exarch/src/shell_eval/report/, exarch/src/shell_eval/surface.rs, exarch/src/shell_eval/tests.rs]
 ---
 
@@ -19,7 +19,7 @@ covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/s
 
 ## `report.rs`
 
-- `tool_result(ran, births, audit, workers, timeout_secs)` is the model-facing ending of a run that reached evaluation; `render` composes the stderr suffix in one order: the engine's rendering, the exit, timeout or panic tip, the audit, then the orphaned-worker sentence (`orphan_note`, at most `NAMED` survivors, the rest counted). Its exit byte is `Ending::code()` ([[design/endings|endings]]).
+- `tool_result(ran, births, audit, workers, timeout_secs)` is the model-facing ending of a run that reached evaluation; `render` composes the stderr suffix in one order: the engine's rendering, the exit, timeout or panic tip, the audit, then the orphaned-worker sentence (`orphan_note`, at most `NAMED` survivors, the rest counted). A value without a note adds nothing; after a note only the orphan sentence follows. Its exit byte is `Ending::code()` ([[design/endings|endings]]).
 - `rejection` renders a static refusal; `fault` renders a faulted report. `record_trail` replays check-time observations through `&mut dyn Host`.
 - A timed-out call keeps its effects and bindings ([[invariants/a-failed-run-keeps-its-bindings|a-failed-run-keeps-its-bindings]]); the tip says so and names the remedy.
 - `clip.rs`: the head and tail cut shared by `rejection`, `fault` and `agent::digest`.
