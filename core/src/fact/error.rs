@@ -45,8 +45,7 @@ pub(crate) mod internal {
     };
     pub(crate) use super::denial::{SingleOrNested, Withholding};
     pub(crate) use super::evaluation::{
-        Access, ArithmeticFailure, CallOrForce, DivOrMod, EqualityOrOrder, EvalFailure,
-        IntegerOverflow, KeyOrField,
+        ArithmeticFailure, DivOrMod, EvalFailure, IntegerOverflow, KeyOrField,
     };
     #[cfg(test)]
     pub(crate) use super::host::TestCause;

@@ -1,11 +1,9 @@
 //! List primitives and the buffered stdin fold. List combinators live in the prelude.
 
 use crate::error::Error;
-use crate::fact::{
-    DecodeCause, Expected, InvalidCause, InvalidFailure, Reason, Utf8Subject, ValueShape,
-};
+use crate::fact::{InvalidCause, Utf8Subject};
 use crate::shell::evaluator::{apply, expr};
-use crate::shell::runtime::{Break, Mooring, Settled, Shell, Value, View};
+use crate::shell::runtime::{Break, Mooring, Settled, Shell, Value};
 
 /// `range` pays one poll per chunk: a poll would dominate a single push.
 const INTERRUPT_POLL_CHUNK: usize = 1024;
@@ -49,21 +47,8 @@ pub(super) fn builtin_sort_indices(args: &[Value]) -> Settled<Value> {
 }
 
 pub(super) fn builtin_range(args: &[Value], shell: &Shell) -> Settled<Value> {
-    let integer = |index: usize| match args[index].view() {
-        View::Int(n) => Ok(n),
-        _ => Err(Error::new(Reason::Invalid(Box::new(
-            InvalidFailure::new(
-                "range".into(),
-                DecodeCause::Shape {
-                    expected: Expected::Shape(ValueShape::Int),
-                    found: args[index].found(),
-                },
-            )
-            .index(index.into()),
-        )))),
-    };
-    let start = integer(0)?;
-    let end = integer(1)?;
+    let start = args[0].expect_int("range")?;
+    let end = args[1].expect_int("range")?;
     let span = if end > start { end.abs_diff(start) } else { 0 };
     let Some(count) = usize::try_from(span).ok().filter(|&n| n <= RANGE_LIMIT) else {
         let limit = RANGE_LIMIT.into();
@@ -102,6 +87,7 @@ pub(super) fn builtin_fold_lines(
 mod tests {
     use super::*;
     use crate::fact::ExitCode as _;
+    use crate::fact::Reason;
 
     #[test]
     fn sort_indices_is_stable_and_orders_mixed_numbers_exactly() {

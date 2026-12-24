@@ -94,7 +94,7 @@ fn a_grant_value_refuses_what_a_grant_cannot_say() {
         ),
         (
             fs_read("xdg-cofnig", "."),
-            &["xdg-cofnig", "`` `xdg-config ``,"],
+            &["xdg-cofnig", "did you mean \"xdg-config\"?"],
         ),
         (fs_read("absolute", "proj"), &["proj", "`` `cwd proj ``"]),
         (fs_read("absolute", "./a"), &["./a"]),

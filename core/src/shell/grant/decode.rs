@@ -1,4 +1,4 @@
-//! Decode written grants and report failures in the vocabulary of `grant`.
+//! Decode written grants. The checker has refused what is no grant by its type.
 
 use crate::authority::grant::freeze::GrantResolver;
 use crate::authority::grant::value::Grant;
@@ -6,109 +6,22 @@ use crate::authority::policy::Resolved;
 use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::error::Error;
-use crate::fact::{
-    DecodeCause, DecodeFailure, Expected, InvalidCause, InvalidFailure, Projection, Reason,
-};
+use crate::fact::{InvalidCause, InvalidFailure, Projection, Reason};
 use crate::shell::runtime::Value;
-use crate::typecheck::Reason as Clash;
-use crate::typecheck::table::{Form as TableForm, Holds, Vocab, declared};
-
-/// The vocabulary of the value at `path`, as the declared `grant` table has
-/// it: a list's items are members of its key's vocabulary, and a payload of
-/// one of the member's own.
-fn vocab_at(path: &[Projection]) -> Option<&'static Vocab> {
-    let mut table = declared(TableForm::Grant);
-    let mut vocab = None;
-    for step in path {
-        match step {
-            Projection::Field(label) => {
-                let key = table.keys.iter().find(|key| key.label == label)?;
-                match (&key.holds, &key.reason) {
-                    (Holds::Table(inner), _) => (table, vocab) = (*inner, None),
-                    (_, Some(Clash::Vocabulary(own))) => vocab = Some(*own),
-                    _ => vocab = None,
-                }
-            }
-            Projection::Index(_) => {}
-            Projection::Payload(tag) => vocab = vocab.map(|own| within(own, tag).unwrap_or(own)),
-        }
-    }
-    vocab
-}
-
-/// The vocabulary a member's payload is in, for the members that have one.
-fn within(vocab: &'static Vocab, tag: &str) -> Option<&'static Vocab> {
-    vocab.within.iter().find_map(|(label, inner)| match inner {
-        Clash::Vocabulary(own) if *label == tag => Some(*own),
-        _ => None,
-    })
-}
-
-/// What a grant author is told beyond the cause: the vocabulary's advice for
-/// a value that is no tag of it, or a tag whose payload is missing or wrong,
-/// and what an `exec` or `fs` that is no table is written as.
-fn hint(failure: &DecodeFailure, vocab: Option<&'static Vocab>) -> Option<String> {
-    let in_payload = matches!(failure.path.last(), Some(Projection::Payload(_)));
-    match (&*failure.cause, vocab) {
-        (DecodeCause::Shape { expected, .. }, Some(vocab)) => match expected {
-            Expected::Tags(_) => Some(vocab.untagged.into()),
-            Expected::Shape(_) if in_payload => Some(vocab.payload.into()),
-            _ => None,
-        },
-        (DecodeCause::MissingPayload(tag), Some(vocab)) => {
-            let advice = within(vocab, tag).map_or(vocab.payload, |inner| inner.untagged);
-            Some(advice.into())
-        }
-        (DecodeCause::UnexpectedPayload { .. }, Some(vocab)) => Some(vocab.payload.into()),
-        (
-            DecodeCause::Shape {
-                expected: Expected::Record(keys),
-                ..
-            },
-            _,
-        ) => match (&failure.path[..], keys.first()) {
-            ([Projection::Field(axis)], Some(first)) => Some(format!(
-                "for a table that admits nothing write `{axis}: [{first}: []]`"
-            )),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// `failure`, a written grant's refusal, as the error its author reads.  Its
-/// context is the axis it stood in.
-fn refusal(failure: DecodeFailure, err_prefix: &str) -> Error {
-    let vocab = vocab_at(&failure.path);
-    let hint = hint(&failure, vocab);
-    let context = match failure.path.first() {
-        Some(Projection::Field(axis)) => format!("{err_prefix} {axis}"),
-        _ => err_prefix.to_owned(),
-    };
-    let unknown = match (&*failure.cause, vocab) {
-        (DecodeCause::UnknownTag { tag, .. }, Some(vocab)) => Some(vocab.refuse(tag)),
-        _ => None,
-    };
-    let invalid = match unknown {
-        Some(cause) => InvalidFailure {
-            operation: "grant".into(),
-            detail: failure.map(|_| InvalidCause::Grant(cause)),
-        },
-        None => InvalidFailure::decoding("grant".into(), failure),
-    };
-    let error = Error::new(Reason::Invalid(Box::new(invalid))).with_context(context);
-    match hint {
-        Some(hint) => error.with_hint(hint),
-        None => error,
-    }
-}
 
 /// A written grant read from first-order data.
 ///
 /// # Errors
-/// An [`Error`] naming where the data is not a grant, and what is.
+/// An [`Error`] naming where the data is not a grant.
 pub fn read_grant(value: &FOValue, err_prefix: &str) -> Result<Grant, Error> {
-    Grant::decode(value).map_err(|failure| refusal(failure, err_prefix))
+    Grant::decode(value).map_err(|failure| {
+        let context = match failure.path.first() {
+            Some(Projection::Field(axis)) => format!("{err_prefix} {axis}"),
+            _ => err_prefix.to_owned(),
+        };
+        let invalid = InvalidFailure::decoding("grant".into(), failure);
+        Error::new(Reason::Invalid(Box::new(invalid))).with_context(context)
+    })
 }
 
 /// A capability file's value as the grant it states: `()`, what an empty file
@@ -153,7 +66,7 @@ mod tests {
     use crate::path::{Excluded, Trace, utf8};
     #[cfg(unix)]
     use crate::test_helper::{located, stack, trace};
-    use crate::typecheck::table::Table;
+    use crate::typecheck::table::{Form as TableForm, Holds, Table, declared};
     #[cfg(unix)]
     use std::collections::BTreeSet;
     use std::path::Path;
@@ -240,185 +153,31 @@ mod tests {
 
     // ── refusals ──
 
-    /// Each refusal says where in the grant it stood, what was wrong (`…`
-    /// elides a vocabulary), and in its advice what to write. The axis is
-    /// report context, not the reason.
+    /// What the types of a grant do not say is refused at its place, and any
+    /// other misfit too, in a grant that a host sends. The axis is report
+    /// context, not the reason.
     #[test]
-    fn a_refusal_names_its_place_its_cause_and_its_remedy() {
-        const DIR: &str = r#"field "exec": field "allow": element 0: tag "dir""#;
-        const READ: &str = r#"field "fs": field "read": element 0"#;
-        const PLACE_OR_SELECTOR: &str =
-            "`` `dir `` takes a place or a selector: `` `dir `cwd tools ``, or `` `dir `system ``";
-        const DIR_PAYLOAD: &str = "a place takes a path and a selector takes none: `` `dir `cwd tools ``, `` `dir `system ``";
-        const NO_EXEC: &str = "for a table that admits nothing write `exec: [allow: []]`";
-        let exec = |target| on("exec", "allow", [target]);
-        let fs = |place| on("fs", "read", [place]);
-        let truth = || Value::bool(true);
-        let with = |label, payload| Value::variant(label, Some(payload));
-        for (value, place, says, advises) in [
+    fn a_refusal_names_its_place_and_its_cause() {
+        for (value, axis, says) in [
             (
-                exec(dir(tagged("name", "git"))),
-                DIR,
-                ": `` `name `` is not a place or a selector; …",
-                "`` `dir `` takes a place or a selector; write `` `name git `` in the list itself for a command",
-            ),
-            (
-                exec(dir(dir(bare("path")))),
-                DIR,
-                ": `` `dir `` is not a place or a selector; …",
-                "`` `dir `` does not nest; write `` `dir `cwd tools ``",
-            ),
-            (
-                exec(dir(Value::string("/x"))),
-                DIR,
-                ": expected one of the tags \"absolute\", …, got the string \"/x\"",
-                PLACE_OR_SELECTOR,
-            ),
-            (
-                exec(bare("dir")),
-                DIR,
-                " requires a value",
-                PLACE_OR_SELECTOR,
-            ),
-            (
-                exec(dir(tagged("cwd", "/x"))),
-                DIR,
-                ": tag \"cwd\": `` `cwd `` takes a relative path, not /x; for /x write `` `absolute /x ``",
-                "",
-            ),
-            (
-                exec(dir(with("cwd", truth()))),
-                DIR,
-                ": tag \"cwd\": expected a string, got the boolean true",
-                DIR_PAYLOAD,
-            ),
-            (
-                exec(dir(with("system", truth()))),
-                DIR,
-                ": tag \"system\" takes no value; got the boolean true",
-                DIR_PAYLOAD,
-            ),
-            (
-                rec([("exec", Value::string("allow"))]),
-                "field \"exec\"",
-                ": expected a record with fields \"allow\", \"deny\", got the string \"allow\"",
-                NO_EXEC,
-            ),
-            (
-                rec([("exec", list([Value::string("git")]))]),
-                "field \"exec\"",
-                ": expected a record with fields \"allow\", \"deny\", got a list",
-                NO_EXEC,
-            ),
-            (
-                fs(tagged("name", "git")),
-                READ,
-                ": `` `name `` is not a place; …",
-                "`` `name `` and `` `dir `` belong in an exec list; fs lists take places such as `` `absolute `` or `` `cwd ``",
-            ),
-            (
-                fs(bare("system")),
-                READ,
-                ": `` `system `` is not a place; …",
-                "`` `system `` names directories to run programs from, so it belongs in an exec list as `` `dir `system ``; fs lists take places such as `` `absolute `` or `` `cwd ``",
-            ),
-            (
-                fs(tagged("cwdd", "x")),
-                READ,
-                ": `` `cwdd `` is not a place; … (did you mean `` `cwd ``?)",
-                "",
-            ),
-            (
-                fs(Value::string("/tmp")),
-                READ,
-                ": expected one of the tags \"absolute\", …, got the string \"/tmp\"",
-                "a place is a tagged path: write `` `absolute /tmp `` or `` `cwd src `` for a path under the working directory",
-            ),
-            (
-                fs(bare("cwd")),
-                READ,
-                ": tag \"cwd\" requires a value",
-                "a place's payload is a path: `` `absolute /tmp ``, `` `cwd src ``",
-            ),
-            (
-                rec([("fs", Value::UNIT)]),
-                "field \"fs\"",
-                ": expected a record with fields \"read\", \"write\", \"deny\", got ()",
-                "for a table that admits nothing write `fs: [read: []]`",
-            ),
-            (
-                rec([("net", truth())]),
-                "field \"net\"",
-                ": expected one of the tags \"offline\", got the boolean true",
-                "a grant only narrows: omit `net` to inherit, or write `` net: `offline ``",
-            ),
-            (
-                rec([("net", bare("online"))]),
-                "field \"net\"",
-                ": `` `online `` is not a net mode; …",
-                "",
-            ),
-            (
-                rec([("net", with("offline", truth()))]),
-                "field \"net\"",
-                ": tag \"offline\" takes no value; got the boolean true",
-                "`` `offline `` takes no payload",
-            ),
-            (
-                rec([("editor", rec([("read", truth())]))]),
-                "field \"editor\"",
-                ": expected a list, got a record",
-                "",
+                on("exec", "allow", [dir(tagged("cwd", "/x"))]),
+                "exec",
+                "field \"allow\": element 0: tag \"dir\": tag \"cwd\": `` `cwd `` takes a relative path, not /x; for /x write `` `absolute /x ``",
             ),
             (
                 rec([("editor", list([bare("read"), bare("read")]))]),
-                "field \"editor\"",
-                ": element 1: element occurs more than once in the set",
-                "",
+                "editor",
+                "element 1: element occurs more than once in the set",
             ),
             (
-                rec([("shell", list([Value::string("chdir")]))]),
-                "field \"shell\"",
-                ": element 0: expected one of the tags \"chdir\", …, got the string \"chdir\"",
-                "`shell` takes the list of verbs it permits, such as `` shell: [`chdir] ``; omit it to inherit",
-            ),
-            // A retired spelling is an unknown key, refused before its value is read.
-            (
-                rec([("detach", truth())]),
-                "unknown field \"detach\"",
-                "; expected \"exec\", …",
-                "",
-            ),
-            (
-                rec([("exec", rec([("git", Value::string("allow"))]))]),
-                "field \"exec\"",
-                ": unknown field \"git\"; expected \"allow\", \"deny\"",
-                "",
-            ),
-            (
-                on("fs", "raed", [tagged("cwdd", ".")]),
-                "field \"fs\"",
-                ": unknown field \"raed\"; … (did you mean \"read\"?)",
-                "",
+                rec([("net", Value::bool(true))]),
+                "net",
+                "expected one of the tags \"offline\", got the boolean true",
             ),
         ] {
             let refused = decode(&value).unwrap_err();
-            let described = refused.describe();
-            let (head, tail) = says.split_once('…').unwrap_or((says, ""));
-            let head = format!("grant: {place}{head}");
-            assert!(
-                described.starts_with(&head) && described.ends_with(tail),
-                "{described}"
-            );
-            assert!(says.contains('…') || described == head, "{described}");
-            let hints = refused.hints().iter().map(ToString::to_string).collect();
-            let advice = [refused.reason.advice(), hints].concat();
-            assert_eq!(advice.join("\n"), advises, "{described}");
-            let context = match place.split('"').nth(1) {
-                Some("detach") | None => "test".to_owned(),
-                Some(axis) => format!("test {axis}"),
-            };
-            assert_eq!(refused.context(), Some(&*context), "{described}");
+            assert_eq!(refused.describe(), format!("grant: field {axis:?}: {says}"));
+            assert_eq!(refused.context(), Some(&*format!("test {axis}")));
         }
     }
 

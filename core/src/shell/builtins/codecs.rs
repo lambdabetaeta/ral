@@ -2,12 +2,12 @@
 
 use crate::error::Error;
 use crate::fact::{
-    CodecFailure, CountRule, CsvPosition, CsvReadFailure, DecodeCause, Expected, InvalidCause,
-    InvalidFailure, IoSubject, JsonPointerCause, JsonValueFailure, Reason, StandardStream,
-    Utf8Failure, Utf8Subject, ValueShape,
+    CodecFailure, CsvPosition, CsvReadFailure, DecodeCause, InvalidCause, InvalidFailure,
+    IoSubject, JsonPointerCause, JsonValueFailure, Reason, StandardStream, Utf8Failure,
+    Utf8Subject, ValueShape,
 };
 use crate::shell::runtime::{
-    Mooring, Settled, Shell, Value, View, decode_utf8_strict, pointer_token,
+    MapRef, Mooring, Settled, Shell, Value, View, decode_utf8_strict, pointer_token,
 };
 
 use crate::data::FOValue;
@@ -32,51 +32,21 @@ fn read_stdin_text(name: &str, shell: &Shell) -> Settled<String> {
     decode_utf8_strict(read_stdin_bytes(name, shell)?, name, Utf8Subject::Input)
 }
 
-/// Channel bytes for a `from-X` decoder.  The typechecker rejects a written
-/// argument outright, so this guard is for spread calls, whose arity it
-/// cannot see ([`crate::ir::argv_positional`] gives up on them).
-fn no_arguments(args: &[Value], name: &str) -> Settled<()> {
-    if args.is_empty() {
-        return Ok(());
-    }
-    Err(Error::invalid(
-        name,
-        InvalidCause::Arity {
-            expected: CountRule::Exactly(0usize.into()),
-            got: args.len().into(),
-        },
-    )
-    .into())
+pub(super) fn builtin_from_bytes(_args: &[Value], shell: &Shell) -> Settled<Value> {
+    Ok(Value::bytes(read_stdin_bytes("from-bytes", shell)?))
 }
 
-fn input_bytes(args: &[Value], name: &str, shell: &Shell) -> Settled<Vec<u8>> {
-    no_arguments(args, name)?;
-    read_stdin_bytes(name, shell)
+pub(super) fn builtin_from_string(_args: &[Value], shell: &Shell) -> Settled<Value> {
+    Ok(Value::string(read_stdin_text("from-string", shell)?))
 }
 
-/// Channel text for a `from-X` decoder that needs real UTF-8: the same
-/// refusal, and the same way out of it, for every one of them.
-fn input_text(args: &[Value], name: &str, shell: &Shell) -> Settled<String> {
-    no_arguments(args, name)?;
-    read_stdin_text(name, shell)
-}
-
-pub(super) fn builtin_from_bytes(args: &[Value], shell: &Shell) -> Settled<Value> {
-    Ok(Value::bytes(input_bytes(args, "from-bytes", shell)?))
-}
-
-pub(super) fn builtin_from_string(args: &[Value], shell: &Shell) -> Settled<Value> {
-    Ok(Value::string(input_text(args, "from-string", shell)?))
-}
-
-pub(super) fn builtin_from_line(args: &[Value], shell: &Shell) -> Settled<Value> {
-    let mut text = input_text(args, "from-line", shell)?;
+pub(super) fn builtin_from_line(_args: &[Value], shell: &Shell) -> Settled<Value> {
+    let mut text = read_stdin_text("from-line", shell)?;
     text.truncate(crate::io::without_terminator(text.as_bytes()).len());
     Ok(Value::string(text))
 }
 
-pub(super) fn builtin_from_lines(args: &[Value], shell: &Shell) -> Settled<Value> {
-    no_arguments(args, "from-lines")?;
+pub(super) fn builtin_from_lines(_args: &[Value], shell: &Shell) -> Settled<Value> {
     lossy_line_list(super::util::stdin_lines("from-lines", shell)?)
 }
 
@@ -98,12 +68,12 @@ pub(super) fn builtin_bytes_to_string(args: &[Value]) -> Settled<Value> {
 }
 
 pub(crate) fn builtin_from_json(
-    args: &[Value],
+    _args: &[Value],
     site: &Site,
     _mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
-    let text = input_text(args, "from-json", shell)?;
+    let text = read_stdin_text("from-json", shell)?;
     let document = JsonDocument::parse(text.as_bytes())
         .map_err(|e| codec("from-json", CodecFailure::Json(JsonValueFailure::Syntax(e))))?;
     let value = user::read(document.root())
@@ -164,21 +134,7 @@ pub(crate) fn builtin_from_json_at(
     let tokens: Vec<String> = args[0]
         .as_list(NAME)?
         .iter()
-        .enumerate()
-        .map(|(index, token)| match token.view() {
-            View::String(s) => Ok(s.to_string()),
-            _ => Err(Error::new(Reason::Invalid(Box::new(
-                InvalidFailure::new(
-                    NAME.into(),
-                    DecodeCause::Shape {
-                        expected: Expected::Shape(ValueShape::String),
-                        found: token.found(),
-                    },
-                )
-                .index(index.into())
-                .index(0usize.into()),
-            )))),
-        })
+        .map(|token| token.as_str(NAME).map(str::to_owned))
         .collect::<Result<_, _>>()?;
     let text = read_stdin_text(NAME, shell)?;
     let document = JsonDocument::parse(text.as_bytes())
@@ -197,12 +153,11 @@ pub(crate) fn builtin_from_json_at(
 
 /// Parse each nonblank input line as a JSON document.
 pub(crate) fn builtin_from_jsonl(
-    args: &[Value],
+    _args: &[Value],
     site: &Site,
     _mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
-    no_arguments(args, "from-jsonl")?;
     let mut records = Vec::new();
     for (index, line) in super::util::stdin_lines("from-jsonl", shell)?.enumerate() {
         let line = line?;
@@ -235,12 +190,12 @@ fn codec(operation: &str, cause: CodecFailure) -> Error {
 
 /// CSV cells stay text; the site checks each row's required shape.
 pub(super) fn builtin_from_csv(
-    args: &[Value],
+    _args: &[Value],
     site: &Site,
     _mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
-    let bytes = input_bytes(args, "from-csv", shell)?;
+    let bytes = read_stdin_bytes("from-csv", shell)?;
     let mut rdr = csv::Reader::from_reader(bytes.as_slice());
     let headers: Vec<String> = rdr
         .headers()
@@ -302,14 +257,14 @@ pub(super) fn builtin_to_csv(args: &[Value], shell: &mut Shell) -> Settled<Value
     let rows = args[0].as_list("to-csv")?;
     let mut wtr = csv::Writer::from_writer(Vec::new());
     if let Some(first) = rows.iter().next() {
-        let header = first.as_map("to-csv")?;
+        let header = csv_row(first)?;
         if header.is_empty() {
             return Err(codec("to-csv", CodecFailure::CsvNoColumns).into());
         }
         wtr.write_record(header.keys())
             .map_err(|e| codec("to-csv", CodecFailure::CsvRead(csv_failure(&e))))?;
         for (i, row) in rows.iter().enumerate() {
-            let map = row.as_map("to-csv")?;
+            let map = csv_row(row)?;
             let stray = header
                 .keys()
                 .chain(map.keys())
@@ -345,6 +300,18 @@ pub(super) fn builtin_to_csv(args: &[Value], shell: &mut Shell) -> Settled<Value
         )
     })?;
     write_encoded(&bytes, shell)
+}
+
+/// The scheme of `to-csv` leaves open what a row is.
+fn csv_row(row: &Value) -> Result<MapRef<'_>, Error> {
+    let View::Map(cells) = row.view() else {
+        let cause = DecodeCause::Shape {
+            expected: ValueShape::Map.into(),
+            found: row.found(),
+        };
+        return Err(Error::invalid("to-csv", cause));
+    };
+    Ok(cells)
 }
 
 fn csv_cell(value: &Value, row: usize, key: &str) -> Settled<String> {
@@ -546,16 +513,8 @@ mod tests {
         ));
     }
 
-    /// What a spread hides from the checker is refused at run time.
     #[test]
-    fn a_decoder_refuses_an_argument_and_echo_a_unit() {
-        let given = no_arguments(&[Value::UNIT], "from-string").map(|()| Value::UNIT);
-        assert_eq!(
-            failure(given).advice(),
-            [
-                "to decode a value in hand, pipe it through the matching encoder: `to-string $text | from-string`"
-            ]
-        );
+    fn echo_refuses_a_unit() {
         let args = [Value::string("x"), Value::UNIT];
         let refused = failure(builtin_echo(&args, &Mooring::adrift(), &mut input(b"")));
         assert_eq!(refused.to_string(), "echo: element 1: cannot print Unit");

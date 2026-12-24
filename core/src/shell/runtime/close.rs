@@ -2,7 +2,7 @@
 
 use super::signature::{Signature, lookup};
 use super::{Env, Error, Value};
-use crate::fact::{EvalFailure, Reason};
+use crate::fact::{InvariantFailure, Reason};
 use crate::ir::{Val, ValListElem};
 use std::sync::Arc;
 
@@ -15,9 +15,7 @@ impl Value {
             Val::Int(n) => Ok(Self::int(*n)),
             Val::Float(f) => Ok(Self::float(*f)),
             Val::String(s) => Ok(Self::string(s.clone())),
-            Val::Variable(name) => lookup(name, env, sig)
-                .cloned()
-                .ok_or_else(|| missing(name, env, sig)),
+            Val::Variable(name) => lookup(name, env, sig).cloned().ok_or_else(|| missing(name)),
             Val::Thunk(node) => Ok(Self::thunk_node(Arc::clone(node), env)),
             Val::List(elems) => {
                 let items = elems
@@ -60,19 +58,9 @@ impl Value {
     }
 }
 
-fn missing(name: &str, env: &Env, sig: &Signature) -> Error {
-    let hint = match name {
-        "STATUS" => None,
-        _ => crate::typecheck::hyphen_boundary(name, |p| lookup(p, env, sig).is_some())
-            .map(crate::typecheck::hyphen_boundary_hint),
-    };
-    let error = Error::new(Reason::Evaluation(Box::new(EvalFailure::MissingBinding(
-        name.to_string(),
-    ))));
-    match hint {
-        Some(hint) => error.with_hint(hint),
-        None => error,
-    }
+fn missing(name: &str) -> Error {
+    let unbound = InvariantFailure::Unbound(name.to_owned());
+    Error::new(Reason::Invariant(Box::new(unbound)))
 }
 
 #[cfg(test)]

@@ -13,7 +13,6 @@ mod unify;
 
 pub use self::builtins::{Decl, Manifest, builtin_type_hint};
 pub use self::error::{Collection, CycleVia, Reason, Standing, TypeError, TypeErrorKind};
-pub(crate) use self::explain::{hyphen_boundary, hyphen_boundary_hint};
 pub use self::table::{Form, Table};
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) use self::unify::Unifier;

@@ -7,14 +7,13 @@ use crate::data::{
     datum::{self, Datum},
 };
 use crate::error::{Error, Provenance};
-use crate::fact::{
-    CountRule, Expected, InvalidCause, InvalidFailure, IoOperation, IoSubject, Number, Reason,
-    StateFailure, ValueShape,
-};
 use crate::fact::{ErrorFact, ErrorRecord};
+use crate::fact::{
+    InvalidCause, InvalidFailure, IoOperation, IoSubject, Number, Reason, StateFailure,
+};
 use crate::io::SourceReader;
 use crate::process::{Scope, TerminalPermit};
-use crate::shell::runtime::{Break, Escape, Mooring, Settled, Shell, Value, View};
+use crate::shell::runtime::{Break, Escape, Mooring, Settled, Shell, Value};
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, Write as _};
 
@@ -46,15 +45,7 @@ fn exit_status(n: i64) -> Result<u8, Error> {
 }
 
 fn raise(args: &[Value]) -> Result<Break, Error> {
-    let value = args.first().ok_or_else(|| {
-        Error::invalid(
-            "raise",
-            InvalidCause::Arity {
-                expected: CountRule::Exactly(1usize.into()),
-                got: args.len().into(),
-            },
-        )
-    })?;
+    let value = &args[0];
     let ErrorFact {
         frame,
         reason,
@@ -83,22 +74,10 @@ fn claimed_fact(value: &Value) -> Result<ErrorFact, Error> {
 }
 
 pub(super) fn builtin_fail(args: &[Value]) -> Break {
-    match args.first() {
-        Some(value) => match value.view() {
-            View::String(message) => Error::new(Reason::raised(message.to_string())).into(),
-            _ => value
-                .expected("fail", Expected::Shape(ValueShape::String))
-                .into(),
-        },
-        None => Error::invalid(
-            "fail",
-            InvalidCause::Arity {
-                expected: CountRule::Exactly(1usize.into()),
-                got: 0usize.into(),
-            },
-        )
-        .into(),
-    }
+    let message = args[0].as_str("fail").map(str::to_owned);
+    message.map_or_else(Break::from, |message| {
+        Error::new(Reason::raised(message)).into()
+    })
 }
 
 pub(super) fn builtin_raise(args: &[Value]) -> Break {
@@ -106,11 +85,7 @@ pub(super) fn builtin_raise(args: &[Value]) -> Break {
 }
 
 pub(super) fn builtin_exit(args: &[Value], _env: &mut Shell) -> Settled<Value> {
-    let View::Int(n) = args[0].view() else {
-        return Err(args[0]
-            .expected("exit", Expected::Shape(ValueShape::Int))
-            .into());
-    };
+    let n = args[0].expect_int("exit")?;
     Err(Break::Escape(Escape::Exit(exit_status(n)?)))
 }
 
@@ -145,15 +120,7 @@ pub(super) fn builtin_warn(args: &[Value], shell: &mut Shell) -> Settled<Value> 
 /// Prompts and reads at the leased terminal: stdin is data, and stderr may be
 /// seen too late.
 pub(super) fn builtin_ask(args: &[Value], mooring: &Mooring, shell: &Shell) -> Settled<Value> {
-    let prompt = args.first().ok_or_else(|| {
-        Error::invalid(
-            "ask",
-            InvalidCause::Arity {
-                expected: CountRule::Exactly(1usize.into()),
-                got: args.len().into(),
-            },
-        )
-    })?;
+    let prompt = &args[0];
     let terminal = mooring
         .terminal_access
         .reach(shell.session.terminal_lease.as_ref(), &mooring.home, true)

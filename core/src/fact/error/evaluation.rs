@@ -1,6 +1,6 @@
 //! Portable evaluation failure facts.
 
-use super::shared::{Count, CountRule, Found, ValueShape, counted};
+use super::shared::{Count, CountRule, counted};
 use crate::data::Finite;
 use crate::data::datum::Datum;
 use crate::syntax::ArithOp;
@@ -11,28 +11,6 @@ use thiserror::Error;
 pub enum KeyOrField {
     Key,
     Field,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
-pub enum Access {
-    #[error("the field {0:?}")]
-    Field(String),
-    #[error("the key {0:?}")]
-    Key(String),
-    #[error("the position {0}")]
-    Position(Count),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
-pub enum CallOrForce {
-    Call,
-    Force,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
-pub enum EqualityOrOrder {
-    Equality,
-    Order,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
@@ -67,8 +45,6 @@ pub enum ArithmeticFailure {
         left: Finite,
         right: Finite,
     },
-    #[error("% requires Int operands")]
-    ModuloNeedsIntegers,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
@@ -77,8 +53,6 @@ pub enum EvalFailure {
         "handle `{0}` was spawned by another shell and is withheld here; await it where it was spawned and pass its result instead"
     )]
     WithheldHandle(String),
-    #[error("undefined variable: ${0}")]
-    MissingBinding(String),
     #[error("{kind} {key:?} not found")]
     MissingEntry {
         kind: KeyOrField,
@@ -87,37 +61,12 @@ pub enum EvalFailure {
     },
     #[error("index {index} out of bounds for list of length {length}")]
     IndexBounds { index: Count, length: Count },
-    #[error("cannot read {access} from {found}")]
-    Unreadable { access: Access, found: Found },
     #[error("map literal: key {0:?} given twice; which did you mean?")]
     DuplicateMapKey(String),
-    #[error("{}", misapplied(*.operation, .found))]
-    Apply {
-        operation: CallOrForce,
-        found: Found,
-    },
-    #[error("cannot interpolate {0} in string")]
-    Interpolate(ValueShape),
     #[error("need {}, got {got}", counted(*.expected, "value"))]
     PatternLength { expected: CountRule, got: Count },
-    #[error("no case arm handles `{tag}`; handled: {}", .handled.join(", "))]
-    CaseArm { tag: String, handled: Vec<String> },
     #[error("{0}")]
     Arithmetic(ArithmeticFailure),
-    #[error("{operation}: cannot compare {left} with {right}")]
-    Compare {
-        operation: String,
-        relation: EqualityOrOrder,
-        left: ValueShape,
-        right: ValueShape,
-    },
-}
-
-fn misapplied(operation: CallOrForce, found: &Found) -> String {
-    match operation {
-        CallOrForce::Call => format!("cannot call {found}"),
-        CallOrForce::Force => format!("cannot force {found}: ! requires a Block"),
-    }
 }
 
 impl EvalFailure {
@@ -127,10 +76,6 @@ impl EvalFailure {
 
     pub(super) fn advice(&self) -> Vec<String> {
         match self {
-            Self::MissingBinding(name) if name == "STATUS" => vec![Self::NO_STATUS_REGISTER.into()],
-            Self::MissingBinding(_) => {
-                vec!["check spelling, or ensure the variable is defined before this line".into()]
-            }
             Self::MissingEntry {
                 kind, available, ..
             } => vec![if available.is_empty() {
@@ -152,44 +97,7 @@ impl EvalFailure {
                 0 => "the list is empty".into(),
                 n => format!("valid indices: 0..{}", n - 1),
             }],
-            Self::Unreadable { access, .. } => vec![
-                match access {
-                    Access::Field(_) => "a field is read from a record",
-                    Access::Key(_) => "a computed key reads a map",
-                    Access::Position(_) => "a position is read from a list",
-                }
-                .into(),
-            ],
-            Self::Apply { operation, .. } => vec![
-                match operation {
-                    CallOrForce::Call => "only blocks and natives can be called",
-                    CallOrForce::Force => "wrap in a block: !{ expr }",
-                }
-                .into(),
-            ],
-            Self::Interpolate(shape) => vec![
-                match shape {
-                    ValueShape::Unit => "`()` is nothing to print; to print the text, write '()'",
-                    ValueShape::Bytes => {
-                        "render with `str $b` (lossy UTF-8), or decode with `bytes-to-string $b`"
-                    }
-                    _ => "use str to convert, or index into the value",
-                }
-                .into(),
-            ],
-            Self::Compare { relation, .. } => vec![
-                match relation {
-                    EqualityOrOrder::Equality => {
-                        "equality is defined on scalars, strings, bytes, lists, maps, and variants"
-                    }
-                    EqualityOrOrder::Order => "ordering is defined on numbers and strings",
-                }
-                .into(),
-            ],
             Self::PatternLength { expected, got } => pattern_length_advice(*expected, *got),
-            Self::Arithmetic(ArithmeticFailure::ModuloNeedsIntegers) => {
-                vec!["use int to convert".into()]
-            }
             _ => Vec::new(),
         }
     }

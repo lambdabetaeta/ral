@@ -403,7 +403,10 @@ mod tests {
         use crate::fact::{Denial, EvalFailure, SingleOrNested, Withholding};
         let withheld = Withholding::MissingAllowance(SingleOrNested::Nested);
         let denied = Reason::Denied(Box::new(Denial::exec_run("git".into(), withheld)));
-        let missing = Reason::Evaluation(Box::new(EvalFailure::MissingBinding("x-y".into())));
+        let missing = Reason::Evaluation(Box::new(EvalFailure::IndexBounds {
+            index: 1usize.into(),
+            length: 0usize.into(),
+        }));
         for (reason, own_first) in [(denied, true), (missing, false)] {
             let own = reason.advice()[0].clone();
             let mut notes = [&*own, "the site's hint"];

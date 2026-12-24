@@ -8,9 +8,9 @@ pub(crate) mod machine;
 pub(crate) mod pattern;
 pub(crate) mod scope;
 
-use crate::fact::{CallOrForce, EvalFailure, Reason};
+use crate::fact::ValueShape;
 use crate::ir::{Comp, Phrase, Toplevel};
-use crate::shell::runtime::{Binding, Break, Env, Error, Mooring, Settled, Shell, Value, View};
+use crate::shell::runtime::{Binding, Break, Env, Mooring, Settled, Shell, Value, View};
 use crate::syntax::{Name, Pattern};
 use crate::ty::Scheme;
 use std::sync::Arc;
@@ -144,11 +144,7 @@ pub fn apply(
 ) -> Settled<Value> {
     match val.view() {
         View::Thunk { .. } | View::Builtin(_) => machine::apply(val, args, mooring, shell),
-        _ => Err(Error::new(Reason::Evaluation(Box::new(EvalFailure::Apply {
-            operation: CallOrForce::Call,
-            found: val.found(),
-        })))
-        .into()),
+        _ => Err(val.expected("call", ValueShape::Block).into()),
     }
 }
 

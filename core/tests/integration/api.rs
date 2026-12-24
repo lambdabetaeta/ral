@@ -6,6 +6,7 @@ mod detach;
 mod gitdir;
 #[cfg(unix)]
 mod grants;
+mod ill_typed;
 mod modules;
 mod observations;
 mod paths;

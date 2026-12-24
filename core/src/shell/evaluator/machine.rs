@@ -5,8 +5,8 @@
 //! state holds a returned value or a function awaiting arguments.
 
 use crate::fact::{
-    CallOrForce, CountRule, DepthKind, ErrorFact, EvalFailure, ExitCase, Expected, InvalidCause,
-    InvariantFailure, Reason, StateFailure, ValueShape, tag,
+    CountRule, DepthKind, ErrorFact, ExitCase, Expected, InvalidCause, InvariantFailure, Reason,
+    StateFailure, ValueShape, tag,
 };
 use either::Either;
 use std::ops::ControlFlow;
@@ -60,12 +60,7 @@ fn target(v: &Value) -> Result<Target, Error> {
     match v.view() {
         View::Thunk { comp, env } => Ok(Either::Left((Arc::clone(comp), env.clone()))),
         View::Builtin(entry) => Ok(Either::Right(Arc::clone(entry))),
-        _ => Err(Error::new(Reason::Evaluation(Box::new(
-            EvalFailure::Apply {
-                operation: CallOrForce::Force,
-                found: v.found(),
-            },
-        )))),
+        _ => Err(v.expected("force", ValueShape::Block)),
     }
 }
 
@@ -102,19 +97,14 @@ fn step_case(
 ) -> Result<Call, Error> {
     let value = Value::close(&scrutinee.item, &env, sig)?;
     let View::Variant { label, payload } = value.view() else {
-        return Err(value.expected("case", Expected::Shape(ValueShape::Variant)));
+        return Err(value.expected("case", ValueShape::Variant));
     };
     let (body, argument) = match (arms.iter().find(|arm| &arm.tag.item == label), rest) {
         (Some(arm), _) => (&arm.body, payload.clone()),
         (None, Some(rest)) => (rest, value.clone()),
         (None, None) => {
             let handled = arms.iter().map(|arm| arm.tag.item.to_string()).collect();
-            return Err(Error::new(Reason::Evaluation(Box::new(
-                EvalFailure::CaseArm {
-                    tag: label.to_string(),
-                    handled,
-                },
-            ))));
+            return Err(value.expected("case", Expected::Tags(handled)));
         }
     };
     Ok((Either::Left((Arc::clone(body), env)), vec![argument]))
@@ -743,9 +733,7 @@ impl<'m> Stack<'m> {
             CompKind::If { cond, then, else_ } => {
                 let condition = Value::close(&cond.item, &env, shell.sig())?;
                 let View::Bool(b) = condition.view() else {
-                    return Err(condition
-                        .expected("if", Expected::Shape(ValueShape::Bool))
-                        .into());
+                    return Err(condition.expected("if", ValueShape::Bool).into());
                 };
                 goto(if b { then } else { else_ }, env)
             }

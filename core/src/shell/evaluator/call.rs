@@ -18,13 +18,15 @@ pub(crate) fn run_native(
     })
 }
 
+#[cfg(test)]
 impl BuiltinEntry {
-    /// Framed public surface for hosts and tests: the body runs under its
-    /// own call frame.
-    ///
-    /// # Errors
-    /// Propagates a `Break` raised by the body.
-    pub fn run(&self, args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
+    /// The body under its own call frame, its arguments unchecked.
+    pub(crate) fn run(
+        &self,
+        args: &[Value],
+        mooring: &Mooring,
+        shell: &mut Shell,
+    ) -> Settled<Value> {
         run_native(self, args, None, None, mooring, shell)
     }
 }

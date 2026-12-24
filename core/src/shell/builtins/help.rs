@@ -340,10 +340,7 @@ pub(super) fn builtin_help(_args: &[Value], shell: &mut Shell) -> Settled<Value>
 }
 
 pub(super) fn builtin_explain(args: &[Value], shell: &mut Shell) -> Settled<Value> {
-    let out = match args.first() {
-        Some(arg) => explanation(&arg.to_string(), shell, Colors::current(shell)),
-        None => "explain: expected a name, e.g. `explain map`\n".to_string(),
-    };
+    let out = explanation(&args[0].to_string(), shell, Colors::current(shell));
     shell.write_stdout(out.as_bytes())?;
     Ok(Value::UNIT)
 }

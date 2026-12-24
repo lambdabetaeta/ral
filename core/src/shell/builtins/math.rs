@@ -5,9 +5,7 @@
 
 use crate::data::Finite;
 use crate::error::Error;
-use crate::fact::{
-    DecodeCause, Expected, InvalidCause, InvalidFailure, Number, Reason, ValueShape,
-};
+use crate::fact::{InvalidCause, Number, Projection, ValueShape};
 use crate::shell::runtime::{Settled, Value, View};
 
 /// The largest `places` for which `10^places` is still finite in `f64`.
@@ -18,9 +16,7 @@ const TWO_POW_53: f64 = 9_007_199_254_740_992.0;
 fn float(name: &str, val: &Value) -> Settled<Finite> {
     match val.view() {
         View::Float(f) => Ok(f),
-        _ => Err(val
-            .expected(name, Expected::Shape(ValueShape::Float))
-            .into()),
+        _ => Err(val.expected(name, ValueShape::Float).into()),
     }
 }
 
@@ -34,25 +30,16 @@ fn to_int(name: &str, args: &[Value], op: fn(f64) -> f64) -> Settled<Value> {
 
 pub(super) fn builtin_round(args: &[Value]) -> Settled<Value> {
     let x = float("round", &args[0])?;
-    let invalid_places = |cause| {
-        Error::new(Reason::Invalid(Box::new(
-            InvalidFailure::new("round".into(), cause).index(1usize.into()),
-        )))
-    };
-    let View::Int(places) = args[1].view() else {
-        return Err(invalid_places(InvalidCause::Decode(DecodeCause::Shape {
-            expected: Expected::Shape(ValueShape::Int),
-            found: args[1].found(),
-        }))
-        .into());
-    };
+    let places = args[1].expect_int("round")?;
     if !(0..=MAX_PLACES).contains(&places) {
-        return Err(invalid_places(InvalidCause::Range {
+        let cause = InvalidCause::Range {
             value: Number::Int(places),
             minimum: Number::Int(0),
             maximum: Number::Int(MAX_PLACES),
-        })
-        .into());
+        };
+        return Err(Error::invalid("round", cause)
+            .at(Projection::Index(1usize.into()))
+            .into());
     }
     #[allow(
         clippy::cast_possible_truncation,

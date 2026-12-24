@@ -2,12 +2,12 @@
 
 use crate::error::Error;
 use crate::fact::{
-    DecodeCause, Expected, InvalidCause, InvalidFailure, IoOperation, IoSubject, Number, Reason,
-    RegexCause, RegexFailure, StandardStream, StateFailure, ValueShape,
+    InvalidCause, IoOperation, IoSubject, Number, Projection, Reason, RegexCause, RegexFailure,
+    StandardStream, StateFailure,
 };
 use crate::io::Source;
 use crate::process::Cancellation;
-use crate::shell::runtime::{Break, Settled, Shell, Value, View};
+use crate::shell::runtime::{Break, Settled, Shell, Value};
 
 /// Decode a list of byte values, one `Int` per byte.
 pub(crate) fn as_byte_list(val: &Value, ctx: &str) -> Settled<Vec<u8>> {
@@ -16,24 +16,15 @@ pub(crate) fn as_byte_list(val: &Value, ctx: &str) -> Settled<Vec<u8>> {
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            let cause = match item.view() {
-                View::Int(n) => match u8::try_from(n) {
-                    Ok(byte) => return Ok(byte),
-                    Err(_) => InvalidCause::Range {
-                        value: Number::Int(n),
-                        minimum: Number::Int(0),
-                        maximum: Number::Int(255),
-                    },
-                },
-                _ => InvalidCause::Decode(DecodeCause::Shape {
-                    expected: Expected::Shape(ValueShape::Int),
-                    found: item.found(),
-                }),
-            };
-            Err(Error::new(Reason::Invalid(Box::new(
-                InvalidFailure::new(ctx.into(), cause).index(index.into()),
-            )))
-            .into())
+            let n = item.expect_int(ctx)?;
+            u8::try_from(n).map_err(|_| {
+                let cause = InvalidCause::Range {
+                    value: Number::Int(n),
+                    minimum: Number::Int(0),
+                    maximum: Number::Int(255),
+                };
+                (Error::invalid(ctx, cause).at(Projection::Index(index.into()))).into()
+            })
         })
         .collect()
 }

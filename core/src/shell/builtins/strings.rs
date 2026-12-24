@@ -3,34 +3,25 @@
 use crate::data::Finite;
 use crate::error::Error;
 use crate::fact::{
-    CodecFailure, DecodeCause, Expected, IntOrFloat, InvalidCause, InvalidFailure, LiteralOrRegex,
-    Number, NumberFault, Reason, ValueShape,
+    CodecFailure, IntOrFloat, InvalidCause, LiteralOrRegex, Number, NumberFault, Projection,
 };
 use crate::shell::runtime::{Settled, Value, View};
+use crate::ty::Kind;
 use std::borrow::Cow;
 
 use super::util::{lossy_line_list, read_lines, regex_failure};
 
 /// Decode a `Value` as a `usize` index.
 pub(super) fn as_index(v: &Value, operation: &str, argument: usize) -> Settled<usize> {
-    let cause = match v.view() {
-        View::Int(n) => match usize::try_from(n) {
-            Ok(index) => return Ok(index),
-            Err(_) => InvalidCause::Range {
-                value: Number::Int(n),
-                minimum: Number::Int(0),
-                maximum: Number::Int(i64::MAX),
-            },
-        },
-        _ => InvalidCause::Decode(DecodeCause::Shape {
-            expected: Expected::Shape(ValueShape::Int),
-            found: v.found(),
-        }),
-    };
-    Err(Error::new(Reason::Invalid(Box::new(
-        InvalidFailure::new(operation.into(), cause).index(argument.into()),
-    )))
-    .into())
+    let n = v.expect_int(operation)?;
+    usize::try_from(n).map_err(|_| {
+        let cause = InvalidCause::Range {
+            value: Number::Int(n),
+            minimum: Number::Int(0),
+            maximum: Number::Int(i64::MAX),
+        };
+        (Error::invalid(operation, cause).at(Projection::Index(argument.into()))).into()
+    })
 }
 
 pub(super) fn builtin_upper(args: &[Value]) -> Settled<Value> {
@@ -308,13 +299,6 @@ fn number_failure(operation: &str, text: &str, target: IntOrFloat, why: NumberFa
     )
 }
 
-fn expected_numeric(operation: &str, value: &Value) -> Error {
-    value.expected(
-        operation,
-        Expected::AnyOf(vec![ValueShape::String, ValueShape::Int, ValueShape::Float]),
-    )
-}
-
 pub(super) fn builtin_to_int(args: &[Value]) -> Settled<Value> {
     match args[0].view() {
         View::Int(n) => Ok(Value::int(n)),
@@ -332,7 +316,7 @@ pub(super) fn builtin_to_int(args: &[Value]) -> Settled<Value> {
             };
             number_failure("int", s, IntOrFloat::Int, why).into()
         }),
-        _ => Err(expected_numeric("int", &args[0]).into()),
+        _ => Err(args[0].expected("int", Kind::Comparable).into()),
     }
 }
 
@@ -348,7 +332,7 @@ pub(super) fn builtin_to_float(args: &[Value]) -> Settled<Value> {
             };
             Err(number_failure("float", s, IntOrFloat::Float, why).into())
         }
-        _ => Err(expected_numeric("float", &args[0]).into()),
+        _ => Err(args[0].expected("float", Kind::Comparable).into()),
     }
 }
 
@@ -364,6 +348,7 @@ pub(super) fn builtin_to_string(args: &[Value]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fact::Reason;
     use crate::shell::runtime::Break;
 
     fn cause(result: Settled<Value>) -> InvalidCause {

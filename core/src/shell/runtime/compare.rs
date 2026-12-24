@@ -1,8 +1,8 @@
 //! ral's structural equality and exact numeric order.
 
-use super::{Error, Settled, Value, View};
+use super::{Settled, Value, View};
 use crate::data::Finite;
-use crate::fact::{EqualityOrOrder, EvalFailure, Reason, ValueShape};
+use crate::ty::Kind;
 use std::cmp::Ordering;
 
 fn cmp_int_float(i: i64, f: Finite) -> Ordering {
@@ -16,19 +16,6 @@ fn cmp_int_float(i: i64, f: Finite) -> Ordering {
     // `f - trunc(f)` is never `-0.0`.
     i.cmp(&whole)
         .then_with(|| 0.0_f64.total_cmp(&(f.get() - f.get().trunc())))
-}
-fn comparison_error(
-    left: ValueShape,
-    right: ValueShape,
-    operation: &str,
-    relation: EqualityOrOrder,
-) -> Error {
-    Error::new(Reason::Evaluation(Box::new(EvalFailure::Compare {
-        operation: operation.into(),
-        relation,
-        left,
-        right,
-    })))
 }
 impl Value {
     fn number_order(&self, other: &Self) -> Option<Ordering> {
@@ -56,20 +43,8 @@ impl Value {
             if left_labels.iter().zip(&right_labels).any(|(a, b)| a != b) {
                 return Ok(false);
             }
-            let shapes = match left_labels.len().cmp(&right_labels.len()) {
-                Ordering::Less if left.opacity().is_some() => {
-                    Some((left.shape(), ValueShape::Variant))
-                }
-                Ordering::Greater if right.opacity().is_some() => {
-                    Some((ValueShape::Variant, right.shape()))
-                }
-                Ordering::Less | Ordering::Greater => return Ok(false),
-                Ordering::Equal => None,
-            };
-            if let Some((left, right)) = shapes {
-                return Err(
-                    comparison_error(left, right, "equality", EqualityOrOrder::Equality).into(),
-                );
+            if left_labels.len() != right_labels.len() {
+                return Ok(false);
             }
             // An absent tag payload short-circuits before inspecting the other payload.
             if !left_labels.is_empty() && left.is_unit() != right.is_unit() {
@@ -99,16 +74,13 @@ impl Value {
                     }
                     same_len
                 }
-                _ if left.opacity().is_some() || right.opacity().is_some() => {
-                    return Err(comparison_error(
-                        left.shape(),
-                        right.shape(),
-                        "equality",
-                        EqualityOrOrder::Equality,
-                    )
-                    .into());
-                }
-                _ => false,
+                _ => match [left, right]
+                    .into_iter()
+                    .find(|side| side.opacity().is_some())
+                {
+                    Some(opaque) => return Err(opaque.expected("equality", Kind::Data).into()),
+                    None => false,
+                },
             };
             if !equal {
                 return Ok(false);
@@ -124,9 +96,7 @@ impl Value {
         }
         match (self.view(), other.view()) {
             (View::String(a), View::String(b)) => Ok(a.cmp(b)),
-            _ => Err(
-                comparison_error(self.shape(), other.shape(), op, EqualityOrOrder::Order).into(),
-            ),
+            _ => Err(other.expected(op, self.shape()).into()),
         }
     }
 }

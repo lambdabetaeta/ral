@@ -3,13 +3,14 @@
 use super::assemble;
 use crate::data::Finite;
 use crate::fact::{
-    Access, ArithmeticFailure, DivOrMod, EvalFailure, Expected, IntegerOverflow, InvariantFailure,
-    KeyOrField, Reason, Utf8Subject, ValueShape,
+    ArithmeticFailure, DivOrMod, EvalFailure, IntegerOverflow, InvariantFailure, KeyOrField,
+    Reason, Utf8Subject, ValueShape,
 };
 use crate::io;
 use crate::ir::{Key, Prim, Val};
 use crate::shell::runtime::{Break, Env, Error, MapRef, Settled, Signature, Value, View};
 use crate::syntax::{ArithOp, BinaryOp, CompareOp, EqOp};
+use crate::ty::Kind;
 
 // ── Reads ────────────────────────────────────────────────────────────────
 
@@ -17,14 +18,14 @@ use crate::syntax::{ArithOp, BinaryOp, CompareOp, EqOp};
 pub(crate) fn field(val: &Value, label: &str) -> Result<Value, Error> {
     match val.view() {
         View::Map(fields) => entry(fields, label, KeyOrField::Field),
-        _ => Err(unreadable(val, Access::Field(label.into()))),
+        _ => Err(val.expected("a field read", ValueShape::Map)),
     }
 }
 
 /// `$xs[n]`: a list's element, counting from 0.
 pub(crate) fn position(val: &Value, n: usize) -> Result<Value, Error> {
     let View::List(items) = val.view() else {
-        return Err(unreadable(val, Access::Position(n.into())));
+        return Err(val.expected("a position read", ValueShape::List));
     };
     items.get(n).cloned().ok_or_else(|| {
         evaluation(EvalFailure::IndexBounds {
@@ -37,11 +38,11 @@ pub(crate) fn position(val: &Value, n: usize) -> Result<Value, Error> {
 /// `$m[k]`: a map's value at a computed key.
 pub(crate) fn lookup(val: &Value, key: &Value) -> Result<Value, Error> {
     let View::String(key) = key.view() else {
-        return Err(key.expected("lookup", Expected::Shape(ValueShape::String)));
+        return Err(key.expected("a key read", ValueShape::String));
     };
     match val.view() {
         View::Map(m) => entry(m, key, KeyOrField::Key),
-        _ => Err(unreadable(val, Access::Key(key.to_string()))),
+        _ => Err(val.expected("a key read", ValueShape::Map)),
     }
 }
 
@@ -52,13 +53,6 @@ fn entry(map: MapRef<'_>, key: &str, kind: KeyOrField) -> Result<Value, Error> {
             key: key.into(),
             available: map.keys().map(str::to_owned).collect(),
         })
-    })
-}
-
-fn unreadable(val: &Value, access: Access) -> Error {
-    evaluation(EvalFailure::Unreadable {
-        access,
-        found: val.found(),
     })
 }
 
@@ -125,10 +119,7 @@ pub(crate) fn eval_prim(
 }
 
 fn render(value: &Value) -> Result<String, Error> {
-    if let Some(text) = value.scalar_text() {
-        return Ok(text);
-    }
-    Err(evaluation(EvalFailure::Interpolate(value.shape())))
+    (value.scalar_text()).ok_or_else(|| value.expected("interpolation", Kind::Scalar))
 }
 
 /// Boolean negation; rejects any other operand type.
@@ -136,7 +127,7 @@ fn eval_not(val: &Val, env: &Env, sig: &Signature) -> Result<Value, Error> {
     let value = Value::close(val, env, sig)?;
     match value.view() {
         View::Bool(b) => Ok(Value::bool(!b)),
-        _ => Err(value.expected("not", Expected::Shape(ValueShape::Bool))),
+        _ => Err(value.expected("not", ValueShape::Bool)),
     }
 }
 
@@ -162,10 +153,7 @@ fn eval_binary(op: BinaryOp, lhs: &Val, rhs: &Val, env: &Env, sig: &Signature) -
 }
 
 fn not_numeric(val: &Value) -> Error {
-    val.expected(
-        "arithmetic",
-        Expected::AnyOf(vec![ValueShape::Int, ValueShape::Float]),
-    )
+    val.expected("arithmetic", Kind::Number)
 }
 
 /// `==`/`!=` use [`Value::equals`]; closures refuse comparison.
@@ -208,9 +196,10 @@ fn arithmetic(l: &Value, op: ArithOp, r: &Value) -> Result<Value, Error> {
                 if op == ArithOp::Div && b == 0.0 {
                     return Err(div_zero());
                 }
-                let v = op
-                    .float(a, b)
-                    .ok_or_else(|| arithmetic_error(ArithmeticFailure::ModuloNeedsIntegers))?;
+                let v = op.float(a, b).ok_or_else(|| {
+                    let float = if let View::Int(_) = l.view() { r } else { l };
+                    float.expected("%", ValueShape::Int)
+                })?;
                 // Finite operands with a nonzero divisor can still overflow to ±∞.
                 Finite::new(v).map(Value::float).ok_or_else(|| {
                     arithmetic_error(ArithmeticFailure::FloatOverflow {
@@ -235,7 +224,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_read_names_its_access_and_what_there_was() {
+    fn a_failed_read_names_what_it_sought() {
         let map = Value::map([("a".into(), Value::int(1))]);
         let b = Value::string("b");
         for (read, why) in [
@@ -244,18 +233,6 @@ mod tests {
             (
                 position(&Value::EMPTY_LIST, 3),
                 "index 3 out of bounds for list of length 0",
-            ),
-            (
-                field(&b, "a"),
-                "cannot read the field \"a\" from the string \"b\"",
-            ),
-            (
-                lookup(&Value::int(1), &b),
-                "cannot read the key \"b\" from the integer 1",
-            ),
-            (
-                position(&map, 0),
-                "cannot read the position 0 from a record",
             ),
         ] {
             assert_eq!(describe(read), why);
@@ -306,25 +283,50 @@ mod tests {
                 int(2),
                 "floating-point multiply overflow for 1.7976931348623157e308 and 2.0",
             ),
-            (float(1.5), ArithOp::Mod, int(2), "% requires Int operands"),
         ] {
             assert_eq!(describe(arithmetic(&left, op, &right)), why);
         }
     }
 
-    /// Text, a number or a Bool alone is interpolated.
+    /// No typed program does any of this.
     #[test]
-    fn interpolation_refuses_what_is_no_scalar() {
-        for value in [
-            Value::UNIT,
-            Value::bytes(vec![]),
-            Value::EMPTY_LIST,
-            Value::EMPTY_MAP,
-            Value::variant("t", None),
-            crate::shell::runtime::block_over(&Env::new()),
+    fn an_ill_typed_operation_says_what_was_promised() {
+        let float = Value::float(Finite::new(1.5).unwrap());
+        let (one, text) = (Value::int(1), Value::string("b"));
+        let block = crate::shell::runtime::block_over(&Env::new());
+        let modulo = |l, r| arithmetic(l, ArithOp::Mod, r);
+        let shown = |value: &Value| render(value).map(Value::string);
+        for (refused, why) in [
+            (
+                field(&text, "a"),
+                "a field read was given the string \"b\" where the type checker promised a record",
+            ),
+            (
+                lookup(&one, &text),
+                "a key read was given the integer 1 where the type checker promised a record",
+            ),
+            (
+                position(&text, 0),
+                "a position read was given the string \"b\" where the type checker promised a list",
+            ),
+            (
+                modulo(&float, &one),
+                "% was given the float 1.5 where the type checker promised an integer",
+            ),
+            (
+                modulo(&one, &float),
+                "% was given the float 1.5 where the type checker promised an integer",
+            ),
+            (
+                arithmetic(&one, ArithOp::Add, &text),
+                "arithmetic was given the string \"b\" where the type checker promised an integer or a float",
+            ),
+            (
+                shown(&block),
+                "interpolation was given a block where the type checker promised a boolean, an integer, a float or a string",
+            ),
         ] {
-            let refusal = evaluation(EvalFailure::Interpolate(value.shape()));
-            assert_eq!(render(&value).unwrap_err().reason, refusal.reason);
+            assert_eq!(describe(refused), why);
         }
     }
 }

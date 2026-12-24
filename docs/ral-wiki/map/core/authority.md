@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 7337c4afee3f757a5456433e6cc95842d704c75e
-generated_at_date: 2026-12-23
+generated_at_commit: d1db1b149f51f9604083ff38a54f97a4571851a3
+generated_at_date: 2026-12-24
 covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/authority/policy/, core/src/authority/grant.rs, core/src/authority/grant/, core/src/authority/guard.rs, core/src/authority/guard/, core/src/authority/remedy.rs, core/src/shell/grant.rs, core/src/shell/grant/decode.rs, core/src/shell/load/profile.rs, core/src/own.rs, core/src/own/]
 ---
 
@@ -38,7 +38,7 @@ covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/aut
 ## `core/src/shell/`
 
 - `grant.rs` — `Shell::{grant_resolver, resolve_grant}`; re-exports `read_grant`, `SpawnGrant` and `ProfileResolver`.
-- `grant/decode.rs` — `read_grant` renders decode errors in the grant vocabulary; `decode_capability_map` reads and resolves a capability value ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
+- `grant/decode.rs` — `read_grant` decodes a written grant and names the axis of a refusal; the vocabulary's words are the checker's; `decode_capability_map` reads and resolves a capability value ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
 - `load/profile.rs` — `load_capabilities_from_{str,path}`, `load_extension_from_{str,path}`, `apply_session_profiles`: closed evaluation and resolution of `.ral` profiles.
 - `grant/spawn.rs` (`SpawnGrant`) is [[map/core/transport|transport]]'s; the shell adapter `Shell::{locate, judge, check, sandbox_projection}` is in `runtime/state/checks.rs`, mapped in [[map/core/shell-state|shell-state]].
 

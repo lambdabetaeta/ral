@@ -7,15 +7,12 @@ use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
-use ral_core::fact::{
-    Expected, FailureCode as _, InvalidCause, Projection, ProtocolData, ProtocolFailure, Reason,
-    ValueShape,
-};
+use ral_core::fact::{FailureCode as _, InvalidCause, ProtocolData, ProtocolFailure, Reason};
 use ral_core::shell::runtime::{Break, CommandAt, Line, Mooring, Settled};
 use ral_core::ty::Site;
 use ral_core::ty::{Binders, CompTy, Grade, Kind, Ty, Typed, closed_record};
 use ral_core::typecheck::builtins::{fun, pure, thunk};
-use ral_core::{Shell, Value, View};
+use ral_core::{Shell, Value};
 use std::borrow::Cow;
 
 use crate::command_at::command_at;
@@ -105,12 +102,7 @@ pub fn builtin_ed_tui(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> S
 pub fn builtin_ed_history(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     const OP: &str = "_ed-history";
     let prefix = args[0].as_str(OP)?.to_owned();
-    let View::Int(limit) = args[1].view() else {
-        return Err(args[1]
-            .expected(OP, Expected::Shape(ValueShape::Int))
-            .at(Projection::Index(1_usize.into()))
-            .into());
-    };
+    let limit = args[1].expect_int(OP)?;
     let limit = usize::try_from(limit).ok().filter(|&n| n > 0);
     let enquiry = Enquiry::History { prefix, limit };
     answer::<Vec<String>>(shell, mooring, OP, enquiry).map(|found| found.encode().into())

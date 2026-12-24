@@ -4,20 +4,19 @@ use super::{Break, Error, ListRef, MapRef, Value, View};
 use crate::data::{FOValue, datum::Datum};
 use crate::environ::EnvVars;
 use crate::fact::{
-    CodecFailure, DecodeCause, Expected, InvalidCause, InvalidFailure, Projection, Reason,
+    CodecFailure, Expected, InvalidCause, InvalidFailure, InvariantFailure, Projection, Reason,
     Utf8Failure, Utf8Subject, ValueShape,
 };
 use crate::shell::concurrency::HandleInner;
 
 impl Value {
-    pub fn expected(&self, operation: &str, expected: Expected) -> Error {
-        Error::invalid(
-            operation,
-            DecodeCause::Shape {
-                expected,
-                found: self.found(),
-            },
-        )
+    /// The refusal of a value that no typed program brings here.
+    pub fn expected(&self, operation: &str, expected: impl Into<Expected>) -> Error {
+        Error::new(Reason::Invariant(Box::new(InvariantFailure::IllTyped {
+            operation: operation.into(),
+            expected: expected.into(),
+            found: self.found(),
+        })))
     }
 
     /// Borrow a `String` argument without copying it.
@@ -27,7 +26,16 @@ impl Value {
     pub fn as_str(&self, ctx: &str) -> Result<&str, Error> {
         match self.view() {
             View::String(s) => Ok(s.as_str()),
-            _ => Err(self.expected(ctx, Expected::Shape(ValueShape::String))),
+            _ => Err(self.expected(ctx, ValueShape::String)),
+        }
+    }
+
+    /// # Errors
+    /// `self` is not an `Int`.
+    pub fn expect_int(&self, ctx: &str) -> Result<i64, Error> {
+        match self.view() {
+            View::Int(n) => Ok(n),
+            _ => Err(self.expected(ctx, ValueShape::Int)),
         }
     }
 
@@ -36,7 +44,7 @@ impl Value {
     pub(crate) fn as_bytes(&self, ctx: &str) -> Result<&[u8], Error> {
         match self.view() {
             View::Bytes(b) => Ok(b),
-            _ => Err(self.expected(ctx, Expected::Shape(ValueShape::Bytes))),
+            _ => Err(self.expected(ctx, ValueShape::Bytes)),
         }
     }
 
@@ -45,7 +53,7 @@ impl Value {
     pub(crate) fn expect_handle(&self, ctx: &str) -> Result<&HandleInner, Error> {
         match self.view() {
             View::Handle(h) => h.live(),
-            _ => Err(self.expected(ctx, Expected::Shape(ValueShape::Handle))),
+            _ => Err(self.expected(ctx, ValueShape::Handle)),
         }
     }
 
@@ -54,7 +62,7 @@ impl Value {
     pub fn as_list(&self, ctx: &str) -> Result<ListRef<'_>, Error> {
         match self.view() {
             View::List(items) => Ok(items),
-            _ => Err(self.expected(ctx, Expected::Shape(ValueShape::List))),
+            _ => Err(self.expected(ctx, ValueShape::List)),
         }
     }
 
@@ -63,7 +71,7 @@ impl Value {
     pub fn as_map(&self, ctx: &str) -> Result<MapRef<'_>, Error> {
         match self.view() {
             View::Map(m) => Ok(m),
-            _ => Err(self.expected(ctx, Expected::Shape(ValueShape::Map))),
+            _ => Err(self.expected(ctx, ValueShape::Map)),
         }
     }
 
@@ -73,7 +81,7 @@ impl Value {
         if matches!(self.view(), View::Thunk { .. } | View::Builtin(_)) {
             Ok(())
         } else {
-            Err(self.expected(ctx, Expected::Shape(ValueShape::Block)))
+            Err(self.expected(ctx, ValueShape::Block))
         }
     }
 

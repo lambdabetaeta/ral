@@ -1,6 +1,6 @@
 //! Pure collection assembly.
 
-use crate::fact::{EvalFailure, Expected, Reason, ValueShape};
+use crate::fact::{EvalFailure, Reason, ValueShape};
 use crate::ir::{MapEntryV, Val, ValListElem};
 use crate::shell::runtime::{Break, Env, Error, Settled, Shell, Signature, Value, View};
 use crate::source::Spanned;
@@ -54,10 +54,8 @@ pub(super) fn eval_map(entries: &[MapEntryV], env: &Env, shell: &Shell) -> Settl
                 let formed = Value::close(&key.item, env, sig)
                     .map_err(|error| Break::from(error).locate("map", key.span, shell))?;
                 let View::String(label) = formed.view() else {
-                    return Err(Break::from(
-                        formed.expected("map", Expected::Shape(ValueShape::String)),
-                    )
-                    .locate("map", key.span, shell));
+                    return Err(Break::from(formed.expected("map", ValueShape::String))
+                        .locate("map", key.span, shell));
                 };
                 let label: Name = label.as_str().into();
                 if !seen.insert(label.clone()) && duplicate.is_none() {

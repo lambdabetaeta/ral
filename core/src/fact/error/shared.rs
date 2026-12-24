@@ -356,6 +356,12 @@ pub enum Expected {
     BlockNotBuiltin(String),
 }
 
+impl From<ValueShape> for Expected {
+    fn from(shape: ValueShape) -> Self {
+        Self::Shape(shape)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
 pub enum EntryNameFailure {
     #[error("an entry name cannot be empty")]

@@ -2,7 +2,7 @@
 //! Pure and all-or-nothing: [`destructure`] collects every binding first, so a
 //! pattern that fails partway — `let [[p],[q,r]] = [[1],[2]]` — binds nothing.
 
-use crate::fact::{CountRule, EvalFailure, Expected, KeyOrField, Reason, ValueShape};
+use crate::fact::{CountRule, EvalFailure, KeyOrField, Reason, ValueShape};
 use crate::shell::runtime::{Binding, Env, Error, Settled, Value, View};
 use crate::syntax::{Name, Pattern};
 
@@ -51,9 +51,7 @@ fn stage(pattern: &Pattern, value: &Value, staged: &mut Vec<(Name, Value)>) -> S
         }
         Pattern::List { elems, rest } => {
             let View::List(items) = value.view() else {
-                return Err(value
-                    .expected("pattern", Expected::Shape(ValueShape::List))
-                    .into());
+                return Err(value.expected("pattern", ValueShape::List).into());
             };
             // List length is checked at run time.
             if elems.len() > items.len() {
@@ -76,9 +74,7 @@ fn stage(pattern: &Pattern, value: &Value, staged: &mut Vec<(Name, Value)>) -> S
         }
         Pattern::Record(entries) => {
             let View::Map(m) = value.view() else {
-                return Err(value
-                    .expected("pattern", Expected::Shape(ValueShape::Map))
-                    .into());
+                return Err(value.expected("pattern", ValueShape::Map).into());
             };
             for entry in entries {
                 let key_label = &entry.key;

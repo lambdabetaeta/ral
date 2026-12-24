@@ -795,73 +795,12 @@ impl InvalidFailure {
         }
     }
 
-    fn byte_decoder_arity(&self) -> bool {
-        matches!(
-            self.operation.as_str(),
-            "from-bytes"
-                | "from-string"
-                | "from-line"
-                | "from-lines"
-                | "from-json"
-                | "from-jsonl"
-                | "from-csv"
-        ) && self.detail.path.is_empty()
-            && matches!(&self.detail.cause, InvalidCause::Arity { expected: CountRule::Exactly(n), got } if n.to_u64() == 0 && got.to_u64() > 0)
-    }
-
     fn intrinsic_description(&self) -> String {
-        if self.byte_decoder_arity() {
-            return "takes no arguments; it reads the byte channel".into();
-        }
         match (
             self.operation.as_str(),
             self.detail.path.as_slice(),
             &self.detail.cause,
         ) {
-            (
-                "map" | "lookup",
-                _,
-                InvalidCause::Decode(DecodeCause::Shape {
-                    expected: Expected::Shape(ValueShape::String),
-                    found,
-                }),
-            ) => format!("map key must be a String, got {found}"),
-            (
-                "spread",
-                _,
-                InvalidCause::Decode(DecodeCause::Shape {
-                    expected: Expected::Shape(shape @ (ValueShape::List | ValueShape::Map)),
-                    found,
-                }),
-            ) => format!(
-                "spread requires a {}, got {}",
-                if *shape == ValueShape::List {
-                    "List"
-                } else {
-                    "Map"
-                },
-                found
-            ),
-            (
-                "arithmetic",
-                _,
-                InvalidCause::Decode(DecodeCause::Shape {
-                    expected: Expected::AnyOf(shapes),
-                    found,
-                }),
-            ) if shapes.as_slice() == [ValueShape::Int, ValueShape::Float] => {
-                format!("expected Int or Float in arithmetic, got {found}")
-            }
-            (
-                "nth",
-                [Projection::Index(index)],
-                InvalidCause::Decode(DecodeCause::Shape {
-                    expected: Expected::Shape(ValueShape::Int),
-                    found,
-                }),
-            ) if index.to_u64() == 0 => {
-                format!("list index must be a non-negative Int, got {found}")
-            }
             (
                 "nth",
                 [Projection::Index(index)],
@@ -873,14 +812,6 @@ impl InvalidFailure {
             ) if index.to_u64() == 0 && nonnegative_index_range(*minimum, *maximum) => {
                 format!("list index must be a non-negative Int, got {value}")
             }
-            (
-                "round",
-                [Projection::Index(index)],
-                InvalidCause::Decode(DecodeCause::Shape {
-                    expected: Expected::Shape(ValueShape::Int),
-                    found,
-                }),
-            ) if index.to_u64() == 1 => format!("places must be an Int, got {found}"),
             (
                 "round",
                 [Projection::Index(index)],
@@ -924,70 +855,6 @@ impl InvalidFailure {
         }
     }
 
-    fn shape_advice(&self, expected: &Expected) -> Option<String> {
-        let advice = match (
-            self.operation.as_str(),
-            self.detail.path.as_slice(),
-            expected,
-        ) {
-            ("map" | "lookup", _, Expected::Shape(ValueShape::String)) => "use str to convert",
-            ("spread", _, Expected::Shape(ValueShape::List)) => "spread (...) expands a list",
-            ("spread", _, Expected::Shape(ValueShape::Map)) => {
-                "spread (...) in a map expands key-value pairs"
-            }
-            ("pattern", _, Expected::Shape(ValueShape::List)) => "right-hand side must be a list",
-            ("pattern", _, Expected::Shape(ValueShape::Map)) => "right-hand side must be a map",
-            ("not", _, Expected::Shape(ValueShape::Bool)) => "use a comparison or explicit Bool",
-            ("arithmetic", _, Expected::AnyOf(shapes))
-                if shapes.as_slice() == [ValueShape::Int, ValueShape::Float] =>
-            {
-                "use int or float to convert"
-            }
-            (_, _, Expected::Shape(ValueShape::Bytes)) => {
-                "a list of numbers is `ints-to-bytes`; a Bytes value comes from `from-bytes`"
-            }
-            (_, _, Expected::Shape(ValueShape::Handle)) => "use spawn to create a handle",
-            (operation @ ("spawn" | "watch"), _, Expected::Shape(ValueShape::Block)) => {
-                return Some(format!(
-                    "{operation} requires a block: {operation} {{ ... }}"
-                ));
-            }
-            ("nth", [Projection::Index(index)], Expected::Shape(ValueShape::Int))
-                if index.to_u64() == 0 =>
-            {
-                "list indices are zero-based integers"
-            }
-            ("ints-to-bytes", [Projection::Index(_)], Expected::Shape(ValueShape::Int)) => {
-                "bytes must be Int values in range 0..255"
-            }
-            ("round" | "floor" | "ceil" | "trunc", [], Expected::Shape(ValueShape::Float)) => {
-                "e.g. round 3.7 0"
-            }
-            ("round", [Projection::Index(index)], Expected::Shape(ValueShape::Int))
-                if index.to_u64() == 1 =>
-            {
-                "e.g. round 3.14159 2"
-            }
-            ("int", [], Expected::AnyOf(shapes))
-                if shapes.as_slice()
-                    == [ValueShape::String, ValueShape::Int, ValueShape::Float] =>
-            {
-                "e.g. int '42'"
-            }
-            ("float", [], Expected::AnyOf(shapes))
-                if shapes.as_slice()
-                    == [ValueShape::String, ValueShape::Int, ValueShape::Float] =>
-            {
-                "e.g. float '3.14'"
-            }
-            ("fail", [], Expected::Shape(ValueShape::String)) => {
-                "use `raise $e` to re-raise an error record"
-            }
-            _ => return None,
-        };
-        Some(advice.into())
-    }
-
     fn match_count_advice(&self, kind: LiteralOrRegex, matches: Count) -> Option<String> {
         let advice = match (self.operation.as_str(), kind, matches.to_u64()) {
             ("re-replace", LiteralOrRegex::Regex, 0) => {
@@ -1010,17 +877,6 @@ impl InvalidFailure {
     pub(crate) fn advice(&self) -> Vec<String> {
         if let InvalidCause::Argv { refused, .. } = &self.detail.cause {
             return vec![refused.remedy(&self.operation)];
-        }
-        if self.byte_decoder_arity() {
-            let encoder = if self.operation == "from-bytes" {
-                "to-bytes $bytes"
-            } else {
-                "to-string $text"
-            };
-            return vec![format!(
-                "to decode a value in hand, pipe it through the matching encoder: `{encoder} | {}`",
-                self.operation
-            )];
         }
         let advice = match (
             &*self.operation,
@@ -1051,9 +907,6 @@ impl InvalidFailure {
             }
             ("spawn" | "detach", [], InvalidCause::Empty | InvalidCause::Multiline(_)) => {
                 Some("say what the work is in a few words, on one line: \"build the docs\"".into())
-            }
-            (_, _, InvalidCause::Decode(DecodeCause::Shape { expected, .. })) => {
-                self.shape_advice(expected)
             }
             (
                 "nth",
@@ -1103,16 +956,6 @@ impl InvalidFailure {
                     ..
                 },
             ) => Some("expected a numeric string, e.g. float '3.14'".into()),
-            (
-                "fail",
-                [],
-                InvalidCause::Arity {
-                    expected: CountRule::Exactly(n),
-                    got,
-                },
-            ) if n.to_u64() == 1 && got.to_u64() == 0 => {
-                Some("use `raise $e` to re-raise an error record".into())
-            }
             (_, _, InvalidCause::Codec(CodecFailure::Utf8 { subject, .. })) => match subject {
                 Utf8Subject::CapturedOutput => {
                     Some("to keep it as bytes, pipe it: `… | from-bytes`".into())
@@ -1241,13 +1084,6 @@ mod tests {
         }
     }
 
-    fn not_an_int() -> InvalidCause {
-        InvalidCause::Decode(DecodeCause::Shape {
-            expected: Expected::Shape(ValueShape::Int),
-            found: Found::Unit,
-        })
-    }
-
     #[test]
     fn a_grants_runtime_sigil_is_answered_with_its_selector() {
         let config = |suffix: &str| RuntimeSigilFailure::Xdg {
@@ -1338,13 +1174,6 @@ mod tests {
             (
                 "nth",
                 0,
-                not_an_int(),
-                "nth: element 0: list index must be a non-negative Int, got ()",
-                "list indices are zero-based integers",
-            ),
-            (
-                "nth",
-                0,
                 range(0, i64::MAX, -1),
                 "nth: element 0: list index must be a non-negative Int, got -1",
                 "list indices are zero-based integers",
@@ -1352,23 +1181,9 @@ mod tests {
             (
                 "round",
                 1,
-                not_an_int(),
-                "round: element 1: places must be an Int, got ()",
-                "e.g. round 3.14159 2",
-            ),
-            (
-                "round",
-                1,
                 range(0, 308, 309),
                 "round: element 1: places must be between 0 and 308, got 309",
                 "0 rounds to a whole number, 2 to hundredths",
-            ),
-            (
-                "ints-to-bytes",
-                7,
-                not_an_int(),
-                "ints-to-bytes: element 7: expected an integer, got ()",
-                BYTES,
             ),
             (
                 "ints-to-bytes",
