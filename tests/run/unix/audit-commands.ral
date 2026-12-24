@@ -15,7 +15,7 @@ let relay = { from-line; /bin/echo helper }
 echo !{argv0s !{audit { echo seed | !$relay }}}
 
 # ... though the stage then fails
-echo !{argv0s !{audit { echo seed | !{ from-line; /bin/echo helper; fail boom } }}}
+echo !{argv0s !{audit { echo seed | !{ from-line; /bin/echo helper; fail [status: 1, message: boom] } }}}
 
 # A bundled tool is observed as an external command
 echo !{map { |c| return "$c[argv][0] !{str $c[origin]} $c[status]" } !{commands !{audit { printf '' }}}}

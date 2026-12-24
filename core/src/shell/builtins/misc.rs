@@ -7,8 +7,8 @@ use crate::data::{
     datum::{self, Datum},
 };
 use crate::error::{Error, Provenance};
-use crate::fact::{ErrorFact, ErrorRecord};
-use crate::fact::{InvalidCause, InvalidFailure, IoOperation, IoSubject, Reason, StateFailure};
+use crate::fact::{Claim, ErrorFact, ErrorRecord};
+use crate::fact::{InvalidCause, IoOperation, IoSubject, Reason, StateFailure};
 use crate::io::SourceReader;
 use crate::process::{Scope, TerminalPermit};
 use crate::shell::runtime::{Break, Escape, Mooring, Settled, Shell, Value};
@@ -30,39 +30,31 @@ pub(super) fn builtin_reset(_args: &[Value], shell: &mut Shell) -> Settled<Value
 }
 
 fn raise(args: &[Value]) -> Result<Break, Error> {
-    let value = &args[0];
     let ErrorFact {
         frame,
         reason,
         site,
         witness: _,
-    } = claimed_fact(value)?;
+    } = record::<ErrorRecord>("raise", &args[0])?.claim();
     Ok(Break::from(Error::new(reason)).claimed_by(|| Provenance::resolved(frame, site)))
 }
 
-/// A record is plain data: whatever its origin, raising it is the program's
-/// own claim.
-fn claimed_fact(value: &Value) -> Result<ErrorFact, Error> {
-    let data = FOValue::try_from(value)
-        .map_err(|error| Error::invalid("raise", InvalidCause::NonData(error)))?;
+fn fail(args: &[Value]) -> Result<Break, Error> {
+    let Claim { message, status } = record("fail", &args[0])?;
+    Ok(Error::new(Reason::raised(status, message)).into())
+}
+
+/// The failure that `operation` is given, whose `status` is no success.
+fn record<T: Datum>(operation: &str, value: &Value) -> Result<T, Error> {
+    let data: FOValue = value.read(operation)?;
     if matches!(datum::field::<i64>(&data, "status"), Ok(0)) {
-        return Err(Error::invalid("raise", InvalidCause::ZeroStatus));
+        return Err(Error::invalid(operation, InvalidCause::ZeroStatus));
     }
-    ErrorRecord::decode(&data)
-        .map(ErrorRecord::claim)
-        .map_err(|why| {
-            Error::new(Reason::Invalid(Box::new(InvalidFailure::decoding(
-                "raise".into(),
-                why,
-            ))))
-        })
+    value.read(operation)
 }
 
 pub(super) fn builtin_fail(args: &[Value]) -> Break {
-    let message = args[0].as_str("fail");
-    message.map_or_else(Break::from, |message| {
-        Error::new(Reason::raised(message.to_owned())).into()
-    })
+    fail(args).unwrap_or_else(Break::from)
 }
 
 pub(super) fn builtin_raise(args: &[Value]) -> Break {
@@ -134,7 +126,7 @@ fn read_answer(tty: File, scope: &Scope) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fact::{Claim, Failure};
+    use crate::fact::Failure;
     use std::num::NonZeroU8;
 
     fn status(n: u8) -> NonZeroU8 {
@@ -150,10 +142,10 @@ mod tests {
         ))
     }
 
-    /// Written by hand, or caught, a raised record is the program's claim of
-    /// its frame, message, status and site; of its reason nothing is left.
+    /// Written by hand, or caught, a raised record stands as it is; of its
+    /// reason nothing is left but whether the status was asserted.
     #[test]
-    fn a_raised_record_is_its_claim() {
+    fn a_raised_record_stands() {
         let shell = crate::test_helper::core_shell();
         let site = crate::test_helper::site;
         let caught = |code| {
@@ -164,17 +156,23 @@ mod tests {
             frame: "claimed".into(),
             message: "nope".into(),
             status: status(255),
+            asserted: true,
             site: site(),
         };
         for record in [by_hand, caught(3), caught(-1), caught(i32::MIN)] {
             let Break::Error(raised) = builtin_raise(&[Value::from_datum(record.clone())]) else {
                 panic!("a raised record is an error")
             };
-            let claim = Claim {
+            let claim = Box::new(Claim {
                 message: record.message.clone(),
                 status: record.status,
+            });
+            let reason = if record.asserted {
+                Reason::Raised(claim)
+            } else {
+                Reason::Relayed(claim)
             };
-            assert_eq!(raised.reason, Reason::Raised(Box::new(claim)));
+            assert_eq!(raised.reason, reason);
             assert_eq!(raised.fact(&shell), record.claim());
         }
     }
@@ -194,6 +192,7 @@ mod tests {
             frame: "tool".into(),
             message: "nope".into(),
             status: status(1),
+            asserted: true,
             site: crate::test_helper::site(),
         };
         assert_eq!(refusal(with_status(record(), 0)), InvalidCause::ZeroStatus);

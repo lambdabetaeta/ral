@@ -90,7 +90,7 @@ fn a_halt_a_cancel_and_a_gathers_exit_reap_a_workers_external_tree() {
 fn par_raises_the_first_failure_at_once_with_its_siblings_reaped() {
     let stdout = nothing_survives(
         SLEEPING,
-        "try { par { |x| if $[$x == 1] { cat GATE; fail x } else { TREE; return () } } [0, 1] 2 } \
+        "try { par { |x| if $[$x == 1] { cat GATE; fail [status: 1, message: x] } else { TREE; return () } } [0, 1] 2 } \
          { |_| echo caught; return [] }",
     );
     assert_eq!(stdout, "caught\n");
@@ -149,13 +149,14 @@ fn a_returning_script_waits_for_its_worker() {
 }
 
 /// A worker that writes to stderr and then fails.
-const FAILING: &str = r#"let h = spawn "build" { ^sh -c "echo oops >&2"; fail "boom" }"#;
+const FAILING: &str =
+    r#"let h = spawn "build" { ^sh -c "echo oops >&2"; fail [status: 1, message: "boom"] }"#;
 
 #[test]
 fn a_worker_nothing_awaited_fails_the_script_after_its_bytes() {
     for end in [
         FAILING,
-        r#"let h = watch "build" { ^sh -c "echo oops >&2"; fail "boom" }"#,
+        r#"let h = watch "build" { ^sh -c "echo oops >&2"; fail [status: 1, message: "boom"] }"#,
     ] {
         let out = ral(&["-c", &format!("{end}; echo end")]);
         let stderr = diagnostics(&out.stderr);
@@ -174,7 +175,7 @@ fn a_worker_nothing_awaited_fails_the_script_after_its_bytes() {
 fn a_failing_script_ends_with_its_own_failure() {
     let out = ral(&[
         "-c",
-        &format!("{FAILING}; let _i = first-settled [$h]; fail \"own\""),
+        &format!("{FAILING}; let _i = first-settled [$h]; fail [status: 1, message: \"own\"]"),
     ]);
     let stderr = diagnostics(&out.stderr);
     assert!(stderr.contains("Error: own"), "{out:?}");

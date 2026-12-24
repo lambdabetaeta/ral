@@ -649,7 +649,10 @@ mod tests {
                 "line 2, column 1: [T0030]",
             ),
             ("use 'sk-FAKE.ral'", "line 1, column 5: [U0001]"),
-            ("\nfail 'sk-FAKE'", "line 2, column 1: [R0001]"),
+            (
+                "\nfail [status: 1, message: 'sk-FAKE']",
+                "line 2, column 1: [R0001]",
+            ),
             ("\nint 'sk-FAKE'", "line 2, column 1: [R0001]"),
             ("\nsk-FAKE", "line 2, column 1: [R0001]"),
         ] {

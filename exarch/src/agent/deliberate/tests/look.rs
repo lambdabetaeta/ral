@@ -144,7 +144,7 @@ fn a_denied_file_is_refused_as_view_text_refuses_it() {
 fn a_script_that_fails_after_a_look_keeps_the_picture_and_is_told_so() {
     let mut session = Agent::for_test("system").unwrap();
     let drawn = drawn();
-    let source = format!("{}\nfail #'later'#", drawn.look);
+    let source = format!("{}\nfail [status: 1, message: #'later'#]", drawn.look);
     let [answer] = &batch(&mut session, &[&source])[..] else {
         panic!("one call, one answer");
     };

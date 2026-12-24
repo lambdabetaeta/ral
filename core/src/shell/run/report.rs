@@ -186,7 +186,8 @@ mod tests {
     /// A host prints the rendering verbatim, so it ends its own line.
     #[test]
     fn a_failure_and_a_panic_render_whole_and_an_exit_renders_nothing() {
-        let error = Error::new(Reason::raised("boom")).with_hint("try harder");
+        let error =
+            Error::new(Reason::raised(std::num::NonZeroU8::MIN, "boom")).with_hint("try harder");
         let failed = projected(End::Err(error));
         assert!(matches!(&failed.ending, Ending::Err(record) if record.to_string() == "boom"));
         for part in ["error", "boom", "try harder"] {

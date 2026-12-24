@@ -152,7 +152,10 @@ mod tests {
 
     #[test]
     fn failing_prompt_thunk_falls_back_to_default() {
-        assert_eq!(render_rc("", "{ fail 'boom' }"), DEFAULT_PROMPT);
+        assert_eq!(
+            render_rc("", "{ fail [status: 1, message: 'boom'] }"),
+            DEFAULT_PROMPT
+        );
     }
 
     #[test]

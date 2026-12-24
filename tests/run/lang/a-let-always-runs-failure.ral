@@ -2,5 +2,5 @@
 # contains: boom
 let add = { |a b| return $[$a + $b] }
 # A forced block's prefix runs at the binding, even when its tail is a function.
-let g = !{ fail boom; add 1 }
+let g = !{ fail [status: 1, message: boom]; add 1 }
 echo bound

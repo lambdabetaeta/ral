@@ -129,7 +129,10 @@ fn at_rest(session: &Agent) -> bool {
 fn an_unclaimed_worker_completion_is_taken_with_its_display_and_prompt() {
     for (source, says) in [
         ("let h = spawn \"title\" { 7 }", "(title)"),
-        ("let h = spawn \"title\" { fail 'boom' }", "(failed): boom"),
+        (
+            "let h = spawn \"title\" { fail [status: 1, message: 'boom'] }",
+            "(failed): boom",
+        ),
     ] {
         let mut session = Agent::for_test("system").unwrap();
         let feed = attach_sink(&session);

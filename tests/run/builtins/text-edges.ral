@@ -3,7 +3,7 @@
 let refusal = { |body| try $body { |e| echo $e[message]; return () } }
 let check = { |name expected actual|
     if $[$expected == $actual] { echo "ok: $name" } else {
-        fail "assertion failed: $name"
+        fail [status: 1, message: "assertion failed: $name"]
     }
 }
 

@@ -22,5 +22,5 @@ echo $spawned
 grant [] !{make-job 'grant a force'}
 gather !{make-job 'gather a force'}
 
-try { fail 'boom' } !{tag-error 'try caught'}
+try { fail [status: 1, message: 'boom'] } !{tag-error 'try caught'}
 guard { return 'resource' } !{tag-body 'guard body'} !{tag-release 'guard release'}

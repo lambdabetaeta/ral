@@ -15,7 +15,7 @@ within [dir: "$root/inner"] { cd sub; cwd-is "$root/inner/sub" }
 cwd-is "$root/outer"
 
 # The cell is restored when the body fails
-try { within [dir: "$root/inner"] { cd sub; fail 'boom' } } { |_| echo 'failed' }
+try { within [dir: "$root/inner"] { cd sub; fail [status: 1, message: 'boom'] } } { |_| echo 'failed' }
 cwd-is "$root/outer"
 
 # A child launched after the `cd` starts in the moved cell, and a redirect resolves there

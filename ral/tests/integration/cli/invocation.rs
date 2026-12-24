@@ -56,7 +56,11 @@ fn piped_stdin_runs_as_one_script() {
             "{args:?}: {out:?}"
         );
     }
-    let out = repl(&["-s"], &[], "echo hi\nfail nope\necho after\n");
+    let out = repl(
+        &["-s"],
+        &[],
+        "echo hi\nfail [status: 1, message: nope]\necho after\n",
+    );
     assert_eq!((out.status, out.stdout.as_str()), (1, "hi\n"), "{out:?}");
     assert!(
         out.stderr.contains("nope") && out.stderr.contains("<stdin>:2:1"),

@@ -17,7 +17,7 @@ exit case α     = `ok α | `err ErrorRecord | `exited Int | `stopped CancelCaus
 - `Settled<T> = Result<T, Break>` is the machine's currency in flight, not another ending.
 - One tag table names `ok`, `err`, `exited`, `stopped` and `panic` for data and checker labels.
 - A caught run panic is the `Panic` ending with the entry checkpoint restored and capture and trail discarded. `Report::Faulted` means only that the report was lost: what ran is unknown.
-- A failure appears as `ErrorFact` on the wire, whose `message` (including any resolved `WitnessSite`) and `status` are derived from its reason, and as `ErrorRecord` in `Done` and to a program ([[decisions/261105_the-error-record|the-error-record]]). A run whose value holds a handle or block ends `Ok`: each crosses as an `` `opaque `` placeholder, and the report's `rendered` is a note.
+- A failure appears as `ErrorFact` on the wire, whose `message` (including any resolved `WitnessSite`), `status` and `asserted` are derived from its reason, and as `ErrorRecord` in `Done` and to a program ([[decisions/261105_the-error-record|the-error-record]]). A run whose value holds a handle or block ends `Ok`: each crosses as an `` `opaque `` placeholder, and the report's `rendered` is a note.
 - `Report::Ran` holds the rendering and run context outside the cases; hosts pass it whole. `Ok` carries no status, since a returning run exits 0.
 - The wire and Unit encodings are in [[map/core/engine-protocol|engine-protocol]].
 
@@ -51,7 +51,7 @@ exit case α     = `ok α | `err ErrorRecord | `exited Int | `stopped CancelCaus
 | external `signaled s`, not a cancellation | `128 + s`, clamped into `1..=255` |
 | `not-found` | 127 |
 | `not-runnable` | 126 |
-| `raised` claim | the claim's status (1 for `fail`) |
+| `raised` or `relayed` claim | the claim's status |
 | `timed-out` reason, `TimedOut` stop | 124 |
 | `cancelled` reason, `Cancelled` stop | 143 |
 | `Interrupted` stop | 130 |
@@ -64,7 +64,7 @@ exit case α     = `ok α | `err ErrorRecord | `exited Int | `stopped CancelCaus
 
 - A stop's code is the POSIX shell's for the signal its cause stands for: `128 +` SIGINT, SIGTERM (what `kill` sends), SIGQUIT or SIGPIPE; `TimedOut` is 124, as `timeout(1)`. A cause's code does not depend on whether it met a poll or a torn-down child.
 - The clamp's floor is 1, not 0: a Windows `NTSTATUS` read as `i32` may be negative, and a failed command must not become success. `Failure::Exited` keeps its raw `i32` for the message and the denial and limit hints.
-- `exit` refuses a number outside `0..=255` rather than clamping, which would silently change a chosen number. `fail` takes text and `raise` reports the record's own claim.
+- `exit` refuses a number outside `0..=255` rather than clamping, which would silently change a chosen number. `fail` and `raise` refuse one outside `1..=255`.
 - In code the table is `FailureCode for Reason` and `for CancelCause`, with `Error`, `ErrorFact` and process failures delegating and `ErrorRecord` storing its status. `Reason::stopped` maps the two causes a worker converts, `Cancelled` and `TimedOut`, to their reasons, so a converted stop takes its code and words from the table.
 - `exited n` is an ending (the computation ran `exit n`) and, separately, a `Failure` of a process (`process [.., failure: exited n]`); it is not a `Reason`.
 - Signal handlers call `failure_code`, which allocates and locks nothing; `Signal::of_status` decodes a status to a signal only where a supervisor left no word ([[invariants/the-ending-is-amended-where-it-is-reaped|the-ending-is-amended-where-it-is-reaped]]).

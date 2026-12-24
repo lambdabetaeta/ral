@@ -45,7 +45,7 @@ fn a_pipeline_ends_as_its_stages_ended_not_as_they_were_cut() {
         // One that writes nothing is never cut.
         ("sh -c 'exit 3' | !{ return 5 }", 3, ""),
         // An exit outranks an error, and waits for no sibling.
-        ("!{ exit 3 } | !{ fail x }", 3, ""),
+        ("!{ exit 3 } | !{ fail [status: 1, message: x] }", 3, ""),
         ("!{ exit 3 } | !{ /bin/sleep 30 }", 3, ""),
         // A cleanup's own ending is a verdict, at any depth.
         (
@@ -54,11 +54,15 @@ fn a_pipeline_ends_as_its_stages_ended_not_as_they_were_cut() {
             "y\n",
         ),
         (
-            "!{ !{ guard { () } { |_| yes } { |_ _| fail x } } | cat } | head -1",
+            "!{ !{ guard { () } { |_| yes } { |_ _| fail [status: 1, message: x] } } | cat } | head -1",
             1,
             "y\n",
         ),
-        ("!{ !{ fail x } | !{ yes } } | head -1 > /dev/null", 1, ""),
+        (
+            "!{ !{ fail [status: 1, message: x] } | !{ yes } } | head -1 > /dev/null",
+            1,
+            "",
+        ),
     ] {
         let o = run(script);
         assert_eq!(
@@ -94,7 +98,7 @@ fn a_stage_runs_on_until_it_writes_to_a_dead_edge() {
         ),
         // A cleanup runs, up to a write of its own to the dead edge.
         (
-            "!{ guard { () } { |_| yes } { |_ _| touch F; fail x } } | head -1",
+            "!{ guard { () } { |_| yes } { |_ _| touch F; fail [status: 1, message: x] } } | head -1",
             1,
             true,
         ),
@@ -110,7 +114,7 @@ fn a_stage_runs_on_until_it_writes_to_a_dead_edge() {
         ),
         // A cleanup's command writes on, whoever has left and however.
         (
-            "!{ guard { () } { |_| /bin/sleep 0.1 } { |_ _| BIG; touch F; fail x } } | !{ return () }",
+            "!{ guard { () } { |_| /bin/sleep 0.1 } { |_ _| BIG; touch F; fail [status: 1, message: x] } } | !{ return () }",
             1,
             true,
         ),

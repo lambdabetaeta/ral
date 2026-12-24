@@ -25,7 +25,7 @@ let quiet = { |name args| cd ~ }
 within [handler: $quiet] { echo installed }
 
 # A catch-all whose body diverges installs
-within [handler: { |n a| fail 'unhandled command' }] {
+within [handler: { |n a| fail [status: 1, message: 'unhandled command'] }] {
     try { zzz } { |e| echo $e[message] }
 }
 

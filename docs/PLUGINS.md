@@ -164,7 +164,7 @@ cursor; `display` is what the list shows. So complete only at a word's end:
 
 ```ral
 `pre-exec { |e|
-    if !{re-match '^git push --force' $e[src]} { return "fail 'refused'" } else { return $e[src] }
+    if !{re-match '^git push --force' $e[src]} { return "fail [status: 1, message: 'refused']" } else { return $e[src] }
 }
 ```
 

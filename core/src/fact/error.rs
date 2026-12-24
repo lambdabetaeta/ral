@@ -95,7 +95,7 @@ use std::num::NonZeroU8;
 use thiserror::Error;
 
 /// Why a failure happened.  Rust-side only: a program reads its projection,
-/// [`ErrorRecord`]'s `message` and `status`.
+/// [`ErrorRecord`]'s `message`, `status` and `asserted`.
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum Reason {
     #[error("{0}")]
@@ -104,8 +104,12 @@ pub enum Reason {
     TimedOut,
     #[error("{}", CancelCause::Cancelled.message())]
     Cancelled,
+    /// The program answers for the status.
     #[error("{}", .0.message)]
     Raised(Box<Claim>),
+    /// A record of a status that ral computed, raised again.
+    #[error("{}", .0.message)]
+    Relayed(Box<Claim>),
     #[error("{0}")]
     Denied(Box<Denial>),
     #[error("{0}")]
@@ -177,9 +181,8 @@ impl Failure {
     }
 }
 
-/// A failure the program states: `fail` (status 1), or a hand-built record
-/// `raise` was given.
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
+/// A failure as a program states it, to `fail` or in a record it raises.
+#[derive(Debug, Clone, PartialEq, Eq, Datum, Typed)]
 pub struct Claim {
     pub message: String,
     pub status: NonZeroU8,
@@ -214,12 +217,14 @@ pub struct ErrorFact {
     pub(crate) witness: Option<WitnessSite>,
 }
 
-/// The record a program reads. `message` and `status` are derived from the reason.
+/// The record a program reads. All but `frame` and `site` is derived from the reason.
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Typed)]
 pub struct ErrorRecord {
     pub frame: String,
     pub message: String,
     pub status: NonZeroU8,
+    /// Whether a program chose `status`; any other is ral's own.
+    pub asserted: bool,
     pub site: CallSite,
 }
 
@@ -234,11 +239,11 @@ impl Reason {
         }
     }
 
-    /// `fail message`: the program's claim, with status 1.
-    pub fn raised(message: impl Into<String>) -> Self {
+    /// `fail [status: status, message: message]`.
+    pub fn raised(status: NonZeroU8, message: impl Into<String>) -> Self {
         Self::Raised(Box::new(Claim {
             message: message.into(),
-            status: NonZeroU8::MIN,
+            status,
         }))
     }
 
@@ -277,7 +282,11 @@ impl Reason {
             Self::Launch(cause) => cause.advice(),
             Self::Host(cause) => cause.advice().to_vec(),
             Self::Invariant(cause) => cause.advice(),
-            Self::TimedOut | Self::Cancelled | Self::Raised(_) | Self::Protocol(_) => Vec::new(),
+            Self::TimedOut
+            | Self::Cancelled
+            | Self::Raised(_)
+            | Self::Relayed(_)
+            | Self::Protocol(_) => Vec::new(),
         }
     }
 }
@@ -374,25 +383,29 @@ impl ErrorFact {
             frame: self.frame.clone(),
             message: self.to_string(),
             status: self.reason.failure_code(),
+            asserted: self.reason.asserted().is_some(),
             site: self.site.clone(),
         }
     }
 }
 
 impl ErrorRecord {
-    /// A hand-built record, raised as the program's own claim.
+    /// The record raised: its status is the program's own if it says so.
     pub fn claim(self) -> ErrorFact {
         let Self {
             frame,
             message,
             status,
+            asserted,
             site,
         } = self;
-        ErrorFact::new(
-            Reason::Raised(Box::new(Claim { message, status })),
-            frame,
-            site,
-        )
+        let claim = Box::new(Claim { message, status });
+        let reason = if asserted {
+            Reason::Raised(claim)
+        } else {
+            Reason::Relayed(claim)
+        };
+        ErrorFact::new(reason, frame, site)
     }
 }
 
@@ -414,9 +427,9 @@ mod tests {
             Reason::process("missing", Failure::NotFound),
             Reason::TimedOut,
             Reason::Cancelled,
-            Reason::raised("authored ß"),
-            Reason::Raised(Box::new(Claim {
-                message: "claimed".into(),
+            Reason::raised(NonZeroU8::MIN, "authored ß"),
+            Reason::Relayed(Box::new(Claim {
+                message: "passed on".into(),
                 status: NonZeroU8::new(3).unwrap(),
             })),
             Reason::Denied(Box::new(Denial::exec_run("git".into(), denial))),
@@ -455,11 +468,40 @@ mod tests {
             let record = fact.record();
             assert_eq!(record.message, fact.to_string());
             assert_eq!(record.status, fact.failure_code());
+            assert_eq!(record.asserted, fact.reason.asserted().is_some());
             assert_eq!(record.clone().claim().record(), record);
             assert_eq!(ErrorRecord::decode(&record.clone().encode()), Ok(record));
         }
         let unknown = Reason::decode(&tag("teleported", None)).unwrap_err();
         assert!(matches!(*unknown.cause, DecodeCause::UnknownTag { .. }));
+    }
+
+    /// Asserted is what a program chose, whatever number ral gives the rest.
+    #[test]
+    fn only_a_chosen_status_is_asserted() {
+        for reason in families() {
+            let chosen = match &reason {
+                Reason::Process(process) => process.failure == Failure::Exited(3),
+                Reason::Raised(_) => true,
+                _ => false,
+            };
+            let status = chosen.then(|| reason.failure_code());
+            assert_eq!(reason.asserted(), status, "{reason:?}");
+        }
+        for (failure, asserted) in [
+            (Failure::Exited(1), Some(1)),
+            (Failure::Exited(255), Some(255)),
+            (Failure::Exited(0), None),
+            (Failure::Exited(256), None),
+            (Failure::Exited(-1), None),
+            (Failure::Signaled(9), None),
+            (Failure::not_runnable("sh", Unrunnable::Directory), None),
+        ] {
+            let status = Reason::process("sh", failure)
+                .asserted()
+                .map(NonZeroU8::get);
+            assert_eq!(status, asserted);
+        }
     }
 
     #[test]
@@ -479,8 +521,12 @@ mod tests {
             (Some(WitnessSite::Line(4u64.into())), "boom, line 4"),
             (Some(WitnessSite::At(other)), "boom, use at \"b.ral\":7:3"),
         ] {
-            let fact = ErrorFact::new(Reason::raised("boom"), "ask".into(), site.clone())
-                .with_witness(witness);
+            let fact = ErrorFact::new(
+                Reason::raised(NonZeroU8::MIN, "boom"),
+                "ask".into(),
+                site.clone(),
+            )
+            .with_witness(witness);
             assert_eq!(
                 ErrorFact::decode(&fact.clone().encode()).as_ref(),
                 Ok(&fact)

@@ -308,7 +308,8 @@ mod tests {
     }
 
     fn boom(at: Option<Span>, witness: Option<Span>) -> Error {
-        let mut error = Error::new(Reason::raised("boom")).with_witness(witness);
+        let mut error =
+            Error::new(Reason::raised(std::num::NonZeroU8::MIN, "boom")).with_witness(witness);
         error.provenance = at.map(|span| Provenance::live("fail", span));
         error
     }
@@ -349,9 +350,20 @@ mod tests {
     fn a_caret_is_drawn_in_the_source_its_span_names() {
         let mut db = SourceDb::default();
         register(&mut db, "main.ral", "use 'mod.ral'\n");
-        let module = register(&mut db, "mod.ral", "let a = 1\nfail 'kaboom'\n");
+        let module = register(
+            &mut db,
+            "mod.ral",
+            "let a = 1\nfail [status: 1, message: 'kaboom']\n",
+        );
         let drawn = render(&boom(Some(Span::new(module, 10, 14)), None), &db, None);
-        in_order(&drawn, &["R0001", "mod.ral:2:1", "fail 'kaboom'"]);
+        in_order(
+            &drawn,
+            &[
+                "R0001",
+                "mod.ral:2:1",
+                "fail [status: 1, message: 'kaboom']",
+            ],
+        );
         assert!(!drawn.contains("main.ral"), "{drawn}");
         let lost = render(&boom(Some(Span::new(FileId::DUMMY, 2, 6)), None), &db, None);
         in_order(&lost, &["R0001", "boom"]);

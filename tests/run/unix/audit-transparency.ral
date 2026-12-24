@@ -36,7 +36,7 @@ echo !{commands $report3}[1][argv][1]
 
 # A failing body settles into `err`, carrying the same record `try` hands a
 # handler; the audit expression itself succeeds
-let failed = audit { fail 'no index' }
+let failed = audit { fail [status: 1, message: 'no index'] }
 echo !{succeeded $failed}
 case $failed[outcome] [
     `ok:  { |_| echo 'unreachable' },

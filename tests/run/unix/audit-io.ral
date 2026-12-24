@@ -23,7 +23,7 @@ echo !{io-facts !{audit {
     to-string z >~ "$io-dir/s.txt"
 }}}
 echo !{io-facts !{audit {
-    try { !{ fail 'boom' } > "$io-dir/never.txt" } { |_| return () }
+    try { !{ fail [status: 1, message: 'boom'] } > "$io-dir/never.txt" } { |_| return () }
     try { to-string x > "$io-dir/no-such-dir/out.txt" } { |_| return () }
 }}}
 echo !{exists "$io-dir/never.txt"}

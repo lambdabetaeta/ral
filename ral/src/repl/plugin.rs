@@ -344,7 +344,11 @@ mod tests {
     /// one notice, and is not run on the fourth.
     #[test]
     fn a_failing_complete_hook_trips_the_breaker_on_the_third_tab() {
-        let (t, host, _) = dressed(&[("p", HookEvent::Complete, "{ |_| fail 'boom' }")]);
+        let (t, host, _) = dressed(&[(
+            "p",
+            HookEvent::Complete,
+            "{ |_| fail [status: 1, message: 'boom'] }",
+        )]);
         let seen = printed(&host, || {
             for _ in 0..4 {
                 assert_eq!(asked(&t, &host, "git ", ""), None);
@@ -450,7 +454,7 @@ mod tests {
     #[test]
     fn three_failures_in_a_row_turn_a_hook_off() {
         const HOOK: &str = "`complete { |c| let what = !{nth 0 $c[at][words]}; \
-            if $[$what == fault] { fail 'boom' } elsif $[$what == overrun] { spin 0 } \
+            if $[$what == fault] { fail [status: 1, message: 'boom'] } elsif $[$what == overrun] { spin 0 } \
             else { return [[replacement: ok, display: ok]] } }";
         let file = format!(
             "let spin = {{ |n| spin $[$n + 1] }}\n{}",

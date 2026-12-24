@@ -3,7 +3,7 @@
 # place without a sandbox refuses the launch here, and not the agent's first command.
 !{
   let here = cwd
-  if $[not !{is-dir $here}] { fail "it has no directory '$here', which its `cwd` names" }
+  if $[not !{is-dir $here}] { fail [status: 1, message: "it has no directory '$here', which its `cwd` names"] }
   let above = fold { |dirs name| [...$dirs, !{absolute-path "!{last $dirs}/$name"}] } ['/'] !{filter { |name| $[$name != ''] } !{re-split '/' $here}}
   let is-tree = { |dir| try { exists "$dir/.git" } { |_| false } }
   let tree = fold { |found dir|

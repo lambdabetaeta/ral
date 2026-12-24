@@ -15,7 +15,7 @@ try { /bin/sh -c 'kill -KILL $$' } { |e| echo $e[message] }
 try { /bin/sh -c 'exit 42' | from-json; return () } { |e| echo $e[message] }
 
 # A failure in a stage's own arguments is the pipeline's
-try { /bin/echo !{fail argboom} | cat } { |e| echo $e[message] }
+try { /bin/echo !{fail [status: 1, message: argboom]} | cat } { |e| echo $e[message] }
 
 # 2>&1 inside a stage merges stderr into the bytes it hands on
 let both = !{!{/bin/sh -c 'printf out; printf err >&2' 2>&1} | from-string}

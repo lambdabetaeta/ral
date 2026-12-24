@@ -230,7 +230,7 @@ fn a_stop_ends_the_wait_for_a_silent_engine_and_the_next_request_waits_for_its_r
             let report = dispatch_to_report(&transport, run(), &mut told, Some(&fresh));
             (report, transport.probe(&Probe::Cwd, Some(&fresh)))
         });
-        let refused = |why| Report::refused(Reason::raised(why));
+        let refused = |why| Report::refused(Reason::raised(std::num::NonZeroU8::MIN, why));
         let last = |peer: &mut WireChannel, id, surfaced, event| {
             let surface = Event::Surface(value(surfaced));
             peer.write_frame(Frame::Event { id, event: surface })
@@ -401,7 +401,10 @@ fn a_flood_of_events_waits_for_room_and_none_is_lost() {
             for _ in 0..EVENTS {
                 peer.put(&frame).unwrap();
             }
-            let report = Event::Report(Report::refused(Reason::raised("done")));
+            let report = Event::Report(Report::refused(Reason::raised(
+                std::num::NonZeroU8::MIN,
+                "done",
+            )));
             peer.write_frame(Frame::Event { id, event: report })
                 .unwrap();
             // Until the front end has gone.

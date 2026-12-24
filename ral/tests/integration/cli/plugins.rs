@@ -194,7 +194,11 @@ fn a_relative_use_anchors_at_the_plugins_files_directory() {
 fn a_plugins_file_refused_at_run_time_keeps_the_rc() {
     let dir = tempfile::tempdir().unwrap();
     let failing = dir.path().join("failing.ral");
-    std::fs::write(&failing, "let plugin = { |_| fail plugin-boom }").unwrap();
+    std::fs::write(
+        &failing,
+        "let plugin = { |_| fail [status: 1, message: plugin-boom] }",
+    )
+    .unwrap();
     let clashing = module(
         dir.path(),
         "clashing",

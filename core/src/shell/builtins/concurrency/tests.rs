@@ -389,7 +389,7 @@ fn a_workers_failure_in_its_own_file_is_resolved_before_it_leaves() {
     let handle = spawn_with(&Mooring::adrift(), &mut shell, |_, child| {
         let file =
             child.install_script_context(&SourceOrigin::named("mod.ral"), "let x = 1\nfail\n");
-        let mut error = Error::new(Reason::raised("boom"));
+        let mut error = Error::new(Reason::raised(std::num::NonZeroU8::MIN, "boom"));
         error.provenance = Some(Provenance::live("fail", Span::new(file, 10, 10)));
         Err(error.into())
     });
@@ -839,16 +839,24 @@ fn an_owner_ends_with_its_children() {
             |end| matches!(end, End::Ok(v) if v.as_int() == Some(1)),
             "parent\nchild\n",
         ),
-        ("spawn \"c\" { fail 'c' }; return 1".into(), failed, ""),
+        (
+            "spawn \"c\" { fail [status: 1, message: 'c'] }; return 1".into(),
+            failed,
+            "",
+        ),
         (
             // Polling a failed child claims nothing, so it is still joined.
-            "let c = spawn \"c\" { fail 'c' }; let _ = first-settled [$c]; \
+            "let c = spawn \"c\" { fail [status: 1, message: 'c'] }; let _ = first-settled [$c]; \
              let _ = poll $c; return 1"
                 .into(),
             failed,
             "",
         ),
-        (format!("{nap}; fail 'halt'"), failed, ""),
+        (
+            format!("{nap}; fail [status: 1, message: 'halt']"),
+            failed,
+            "",
+        ),
         (
             format!("{nap}; exit 3"),
             |end| matches!(end, End::Exited(3)),
@@ -914,7 +922,7 @@ fn a_gathers_child_ends_with_the_run() {
 #[test]
 fn a_child_already_stopping_is_waited_for() {
     let m = Mooring::adrift();
-    let raised = || Break::from(Error::new(Reason::raised("halt")));
+    let raised = || Break::from(Error::new(Reason::raised(std::num::NonZeroU8::MIN, "halt")));
     for case in ["return", "halt", "race"] {
         let mut shell = core_shell();
         let group = gathering(&mut shell);
@@ -1003,7 +1011,10 @@ fn a_worker_flushes_its_surface_then_done() {
     type Body = fn() -> Settled<Value>;
     let bodies: [(Body, &str); 3] = [
         (|| Ok(Value::UNIT), "ok"),
-        (|| Err(Error::new(Reason::raised("boom")).into()), "err"),
+        (
+            || Err(Error::new(Reason::raised(std::num::NonZeroU8::MIN, "boom")).into()),
+            "err",
+        ),
         (|| panic!("boom"), "panic"),
     ];
     for (body, expected) in bodies {

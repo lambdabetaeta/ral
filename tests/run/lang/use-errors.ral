@@ -3,13 +3,13 @@
 let assert_eq = { |name expected actual|
     if $[$expected != $actual] {
         warn "FAIL: $name expected: !{to-json $expected} actual: !{to-json $actual}"
-        fail "assertion failed: $name"
+        fail [status: 1, message: "assertion failed: $name"]
     }
 }
 
 let failing = try {
     let _ = use '../../lib/modules/failing.ral'
-    fail 'ran'
+    fail [status: 1, message: 'ran']
 } { |e| return $e }
 assert_eq 'module message' boom $failing[message]
 assert_eq 'module status' 1 $failing[status]

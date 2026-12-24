@@ -99,7 +99,7 @@ impl LoadError {
             Self::Run(Break::Error(error)) => {
                 let what = match error.reason {
                     Reason::Denied(_) => "what this does is denied by active grant",
-                    Reason::Raised(_) => "the file raised this failure itself",
+                    Reason::Raised(_) | Reason::Relayed(_) => "the file raised this failure itself",
                     _ => "evaluating this failed",
                 };
                 error.provenance.as_ref().map_or_else(
@@ -454,7 +454,11 @@ mod tests {
             .get(module.top.phrases[0].span.unwrap().file)
             .expect("module source registered");
         assert_eq!(source.as_str(), "let exported = 7\nlet _hidden = 8\n");
-        std::fs::write(&path, "fail 'must not read this source'").unwrap();
+        std::fs::write(
+            &path,
+            "fail [status: 1, message: 'must not read this source']",
+        )
+        .unwrap();
         let value = run_module(&module, &Mooring::adrift(), &mut shell).expect("linked module");
         assert_eq!(value, Value::map(vec![("exported".into(), Value::int(7))]));
         assert!(shell.env.get("exported").is_none());
@@ -643,7 +647,7 @@ mod tests {
         let outcome = extend_session(
             &Mooring::adrift(),
             &mut shell,
-            "let installed = 7; fail 'stop'",
+            "let installed = 7; fail [status: 1, message: 'stop']",
             &SourceOrigin::named("<session-extension>"),
             None,
         );
@@ -659,7 +663,13 @@ mod tests {
         let stage = |shell: &mut Shell, source: &str| {
             stage_session(&Mooring::adrift(), shell, source, &origin, None)
         };
-        assert!(stage(&mut shell, "let lost = 7; fail 'stop'").is_err());
+        assert!(
+            stage(
+                &mut shell,
+                "let lost = 7; fail [status: 1, message: 'stop']"
+            )
+            .is_err()
+        );
         assert!(shell.env.get("lost").is_none());
         let (staged, value) = stage(&mut shell, "let held = 7; return $held").expect("staged");
         assert_eq!(value, Value::int(7));

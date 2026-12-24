@@ -163,7 +163,11 @@ mod tests {
                 DecodeFailure::new(DecodeCause::MissingField(key.into()))
             );
         }
-        let error = ErrorFact::new(Reason::raised("x"), "sh".into(), crate::test_helper::site());
+        let error = ErrorFact::new(
+            Reason::raised(std::num::NonZeroU8::MIN, "x"),
+            "sh".into(),
+            crate::test_helper::site(),
+        );
         let unknown =
             crate::test_helper::with_field(error.encode(), "reason", tag("teleported", None));
         assert!(ErrorFact::decode(&unknown).is_err());

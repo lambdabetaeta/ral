@@ -349,7 +349,7 @@ mod tests {
         let exited = final_poll(Err(Escape::Exit(3).into()), &aborted);
         assert!(matches!(exited, Err(Break::Escape(Escape::Exit(3)))));
         for calm in [SessionScope::default().child(), node_under(C::ReaderGone)] {
-            let failed = Err(Error::new(Reason::raised("x")).into());
+            let failed = Err(Error::new(Reason::raised(std::num::NonZeroU8::MIN, "x")).into());
             assert!(matches!(final_poll(failed, &calm), Err(Break::Error(_))));
         }
     }
@@ -369,7 +369,9 @@ mod tests {
             End::Stopped(Stop { cause: C::ReaderGone, owner: Some(id), at: Some(_) }) if id == node.id()
         ));
         let calm = SessionScope::default().child();
-        let failed = shell.base(&calm, |_| Err(Error::new(Reason::raised("x")).into()));
+        let failed = shell.base(&calm, |_| {
+            Err(Error::new(Reason::raised(std::num::NonZeroU8::MIN, "x")).into())
+        });
         assert!(matches!(failed, End::Err(error) if error.provenance.is_some()));
         let panicked = shell.base(&calm, |_| panic!("boom"));
         assert!(matches!(panicked, End::Panic(text) if text == "boom"));
@@ -387,7 +389,8 @@ mod tests {
         let ends = |file| {
             let span = Span::new(file, 2, 3);
             let at = Some(Provenance::live("fail", span));
-            let mut error = Error::new(Reason::raised("x")).with_witness(Some(span));
+            let mut error =
+                Error::new(Reason::raised(std::num::NonZeroU8::MIN, "x")).with_witness(Some(span));
             error.provenance.clone_from(&at);
             let stop = Stop {
                 cause: C::Cancelled,

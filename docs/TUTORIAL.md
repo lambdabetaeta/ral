@@ -249,7 +249,7 @@ truthiness conversion. `/` on two integers is integer division.
     } elsif $[$mode == 'build'] {
         echo building
     } else {
-        fail "unknown mode: $mode"
+        fail [status: 1, message: "unknown mode: $mode"]
     }
 
 A two-armed `if` returns a value:
@@ -569,22 +569,23 @@ stops the current computation unless something handles it.
     }
 
 Keep the handler on the same line as the body's closing brace: `} {`.
-The handler receives exactly `[frame, message, status, site]` (SPEC §8.6).
+The handler receives exactly `[frame, message, status, asserted, site]` (SPEC §8.6).
 `frame` names the failing frame: a command, an operation such as `index`, or
 `fail` itself. `message` is the failure's text; it is not the command's stderr.
 `status` is its exit status, from 1 to 255: the command's own `n`, `128+n` for
-signal `n`, 127 for a missing command, and 1 for `fail`. `site` is always
-`[script: String, line: Int, col: Int]`.
+signal `n`, 127 for a missing command, or the number given to `fail`. `asserted`
+is `true` when a program chose that status, and `false` when ral did. `site` is
+always `[script: String, line: Int, col: Int]`.
 
-Raise from text, or raise a record:
+Raise a status and a message, or raise a record:
 
-    fail 'usage: deploy HOST'
+    fail [status: 2, message: 'usage: deploy HOST']
     try { risky-work } { |error| raise $error }
 
-An unhandled `fail` exits 1. To choose a code, use `exit n` at top level.
-`raise` takes any record, caught or hand-built, as the program's own claim,
-keeping its frame, message, status and site, but refuses a `status` of 0 (use
-`return`) or above 255. A caught error is plain data, so raising it again does
+An unhandled `fail` ends the script with its status. Keep 1 for a "no" and use 2
+for trouble, as `grep` and `test` do. `raise` takes any record, caught or
+hand-built, as it stands. Both refuse a `status` of 0 (use `return`) or above
+255. A caught error is plain data, so raising it again does
 not restore its typed cause or the hints that cause determined.
 
 Use `with-temp-dir` for a temporary workspace. It acquires the directory
@@ -907,7 +908,7 @@ hidden ones; a symlink is listed with its own size:
     let [root, output] = args
 
     if $[not !{is-dir $root}] {
-        fail "not a directory: $root"
+        fail [status: 1, message: "not a directory: $root"]
     }
 
     let manifest = within [dir: $root] {

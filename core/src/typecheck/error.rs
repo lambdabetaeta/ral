@@ -58,6 +58,8 @@ pub enum Reason {
     ListPattern,
     RecordPattern,
     Argument,
+    /// What `fail` is given, against the record it takes.
+    Claim,
     /// An arm against the parameters its slot hands it.
     HandlerParams(Standing),
     /// A map key's value against the map it declares.

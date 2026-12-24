@@ -1,5 +1,5 @@
 # codes: T0071
 # status: 1
-# at: 5:30
+# at: 5:52
 # contains: there is no status register
-try { fail boom } { |_| echo $STATUS }
+try { fail [status: 1, message: boom] } { |_| echo $STATUS }

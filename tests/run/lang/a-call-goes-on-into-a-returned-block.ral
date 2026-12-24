@@ -50,7 +50,7 @@ let twice = { |f| let g = !$f; return [!{g 1}, !{f 2}] }
 echo !{twice { return { |x| $[$x * $x] } }}
 
 # A failure in the second half.
-let refuse = { |a| return { |b| fail "bad $b" } }
+let refuse = { |a| return { |b| fail [status: 1, message: "bad $b"] } }
 try { refuse 1 2 } { |e| echo $e[message] }
 
 # Neither shape stands for the other as an argument, but each can be wrapped.

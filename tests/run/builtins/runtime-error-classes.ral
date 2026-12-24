@@ -4,14 +4,14 @@
 let assert_eq = { |name expected actual|
     if $[$expected != $actual] {
         warn "FAIL: $name expected: !{to-json $expected} actual: !{to-json $actual}"
-        fail "assertion failed: $name"
+        fail [status: 1, message: "assertion failed: $name"]
     }
 }
 
 # A refusal fails with status 1; check that without pinning refusal prose.
 let refusal = { |body|
-    try { !$body; fail 'ran' } { |e|
-        if $[$e[status] != 1] { fail "unexpected status $e[status]" }
+    try { !$body; fail [status: 1, message: 'ran'] } { |e|
+        if $[$e[status] != 1] { fail [status: 1, message: "unexpected status $e[status]"] }
         return [frame: $e[frame]]
     }
 }

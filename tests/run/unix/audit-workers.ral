@@ -38,7 +38,7 @@ within [env: [:, USER: 'ada']] {
     echo !{echoed !{audit { gather { spawn "outer" { spawn "inner" { /bin/echo deep } } }; return () }}}
 
     # A failed worker halts the gather, which still takes its facts home
-    let doomed = audit { both { /bin/echo doomed; fail boom } { return () } }
+    let doomed = audit { both { /bin/echo doomed; fail [status: 1, message: boom] } { return () } }
     echo !{succeeded $doomed} !{echoed $doomed}
 
     # A cancelled loser's facts, though its result is discarded. The winner

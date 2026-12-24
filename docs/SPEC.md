@@ -1465,7 +1465,7 @@ command, `let x = make 2 3` binds what both parts write.
 
 What is returned must be a block: `identity 1 2` is refused, since `identity 1`
 returns an `Int`, and so is a surplus argument to a function that never returns, as in
-`fail 'no' 'no'`.
+`fail [status: 1, message: 'no'] 'no'`.
 
 `{ |a b| M }` and `{ |a| return { |b| M } }` can both be called as `f 1 2`, but
 they are different functions with different types, `{A -> B -> C}` and
@@ -2166,7 +2166,7 @@ parse errors (§17.1).
 The `?` operator tries alternatives from left to right:
 
 ```ral
-cached-value ? fetch-value ? fail 'no value available'
+cached-value ? fetch-value ? fail [status: 1, message: 'no value available']
 ```
 
 The first successful alternative supplies the chain's result. An ordinary
@@ -2183,16 +2183,17 @@ next arm. Cancellation is checked between arms.
 
 ### 8.5. Raising failure: `fail` and `raise`
 
-`fail` takes one `String` and raises an ordinary, recoverable failure:
+`fail` takes a status and a message, and raises an ordinary, recoverable
+failure of them:
 
 ```ral
-fail 'bad command line'
+fail [status: 64, message: 'bad command line']
 ```
 
-Its message is that text and its status is 1. In visible user code its
-failing frame is `fail`, located at that call. It does not choose an exit
-code: an unhandled raised failure exits 1. To choose a process code, handle
-the failure at top level and use `exit n`.
+There is no default status. Unhandled, the failure ends the run with it, here
+with 64. By the custom of `grep`, `test` and `diff`, 1 is an answer, "no", and 2
+is trouble; the prelude's own refusals (`last []`) say 2. In visible user code
+the failing frame is `fail`, located at that call.
 
 `raise` takes the closed error record (§8.6) and raises it as a failure:
 
@@ -2202,18 +2203,19 @@ try { risky-work } { |e| raise $e }
 
 A record is plain data, whatever its origin: handed over by `try`, changed
 (`[...$e, status: 2]`), built by hand, or read back from data. `raise` always
-takes it as the program's own claim, as given, including its `frame` and `site`
-(`line` and `col` as written, from 0 to 4294967295): a claimed
-`[frame: f, message: m, status: 3, site: s]` is reported as that claim and exits
-3 if unhandled. The failure's original typed cause is not part of the record and
-is not restored. `raise` refuses a `status` of 0 (use `return` for success) and
-one above 255. Records decoded from data must also match the closed type; extra
+takes it as it stands, including its `frame` and `site` (`line` and `col` as
+written, from 0 to 4294967295) and whether its status is asserted (§8.6):
+`[frame: f, message: m, status: 3, asserted: true, site: s]` is reported so and
+exits 3 if unhandled. To a program, therefore, `try M { |e| raise $e }` is `M`.
+The failure's original typed cause is not part of the record and
+is not restored. `fail` and `raise` refuse a `status` of 0 (use `return` for
+success) and one above 255. Records decoded from data must also match the closed type; extra
 fields are not accepted.
 
 The signatures are:
 
 ```text
-fail  : ∀ε α. String → F^ε α
+fail  : ∀ε α. [message: String, status: Int] → F^ε α
 raise : ∀ε α. ErrorRecord → F^ε α
 ```
 
@@ -2249,21 +2251,23 @@ receives this record:
   frame: String,
   message: String,
   status: Int,
+  asserted: Bool,
   site: [script: String, line: Int, col: Int],
 ]
 ```
 
 `message` is the failure's one human-readable description (including any
 resolved boundary-admission witness coordinate) and `status` its
-process exit code, from 1 to 255. Both derive from the failure's typed cause,
+process exit code, from 1 to 255. `asserted` says whether a program chose that
+status. All three derive from the failure's typed cause,
 which the runtime keeps for the wire, logs and hosts and a program never reads.
-Only `fail`'s text, or a claim a program raised, is authored; every other
+Only what a program gave to `fail` or `raise` is authored; every other
 message is derived from typed subjects and causes, with opaque foreign detail
 only at foreign boundaries. Panic remains an ending, not a recoverable
 failure.
 
-`status` derives from the cause. For `fail` it is 1, and for a raised claim the
-claimed status. For an external command:
+`status` derives from the cause. For `fail` and `raise` it is the status they
+were given. For an external command:
 
 | The command | `status` |
 |---|---:|
@@ -2282,13 +2286,20 @@ For every other cause:
 
 This table is the shell tradition's code vocabulary; it may be revisited.
 
+A status is **asserted** when a program chose it: an external exited with `n`
+from 1 to 255, or a ral program gave it to `fail`, or raised a record that says
+`asserted: true`. Every other status is **derived**: ral computed it, for a
+signal, a missing program, a timeout, a cancellation, or an operation that was
+refused or went wrong. An exit code outside 1 to 255, which only Windows has, is
+clamped and so derived.
+
 A command confined by a grant reports these exactly as an unconfined one does:
 one that cannot start is not-found (127) or not-runnable (126), never an exit
 status, and its own end is its own, a signal or an exit. A failure of the
 confinement itself, before the command could start, has status 1 and a message
 naming the failed step and its cause.
 
-Status codes are not unique failure classes: status 1 also covers operational
+The number alone does not say which: status 1 also covers operational
 refusal, even when `frame` is `grep`. This handler diagnoses and then raises the
 failure rather than assuming it means no matches:
 
@@ -2577,7 +2588,7 @@ within [
     env: [:, MODE: 'test', RETRIES: '3'],
     handlers: [:, deploy: { |args| to-json [mock: true, args: $args] }],
     handler: { |name args|
-        fail "unexpected command: $name"
+        fail [status: 1, message: "unexpected command: $name"]
     },
 ] {
     deploy staging
@@ -3330,7 +3341,7 @@ result under one lock and returns one of four variants:
 
 `outcome` says how the block ended, as a `guard`'s release reads an evaluation
 (§17.7): it returned, failed, ran `exit` with a status, or was stopped with a
-cause (§11.4). `ErrorRecord` is exactly `[frame, message, status, site]` (§8.6). The worker completes
+cause (§11.4). `ErrorRecord` is exactly `[frame, message, status, asserted, site]` (§8.6). The worker completes
 its provenance before publication, so this record agrees with `done` and
 `try` around `await`, regardless of the observer's source context.
 
@@ -4364,7 +4375,7 @@ The report is not itself an observation. It has two fields:
 ```text
 [
     outcome: <`ok A | `err [frame: String, message: String, status: Int,
-                            site: [script: String, line: Int, col: Int]]>,
+                            asserted: Bool, site: [script: String, line: Int, col: Int]]>,
     trail:   [Observation],
 ]
 ```
@@ -4683,7 +4694,7 @@ small assertions from `==`, `fail`, and ordinary functions:
 ```ral
 let assert-equal = { |name expected actual|
     if $[$expected != $actual] {
-        fail "assertion failed: $name"
+        fail [status: 1, message: "assertion failed: $name"]
     }
 }
 
@@ -4696,7 +4707,7 @@ Expected failures remain explicit. For a `parse-config` that raises
 ```ral
 try {
     parse-config 'broken input'
-    fail 'parse unexpectedly succeeded'
+    fail [status: 1, message: 'parse unexpectedly succeeded']
 } { |error|
     assert-equal 'parse message' 'invalid configuration' $error[message]
 }
@@ -5099,14 +5110,14 @@ may add its own, as exarch adds `exarch-surface`. `use` is a control operator
 takes an argument list, writes each argument's text conversion separated by
 single spaces, and ends with one newline.
 
-`fail` raises a recoverable failure from exactly one `String`:
+`fail` raises a recoverable failure of a status and a message:
 
 ```ral
-fail 'unavailable'
+fail [status: 1, message: 'unavailable']
 ```
 
-`raise $err` raises the closed `[frame, message, status, site]` record
-supplied by `try` as the program's claim (§8.5). `$err[message]` is its derived description (§8.6).
+`raise $err` raises the closed `[frame, message, status, asserted, site]`
+record supplied by `try` as it stands (§8.5). `$err[message]` is its derived description (§8.6).
 `exit` and `quit` leave the current program rather than producing a
 recoverable failure.
 
@@ -5925,7 +5936,7 @@ that worker's failure is the script's (§11.1).
 
 An external's raw status stays in its typed cause until the failure code is
 computed, where it is clamped into `1..=255`. `exit` refuses arguments outside
-`0..=255`; `fail` takes text and yields code 1. A negative
+`0..=255`, and `fail` and `raise` those outside `1..=255`. A negative
 Windows `NTSTATUS` therefore cannot turn a failed external into success.
 `--audit` maps an ending to its status as an ordinary run does, and adds no
 top-level status field: it represents the dispatch outcome in `outcome` (§13.4)
@@ -6906,9 +6917,9 @@ A right-hand side of type `A -> C` runs its written prefix at the binding like
 any other; its function tail is bound as a block (`susp`, above). With
 `let add = { |a b| return $[$a + $b] }`, `let f = !{ echo hi; add 1 }` runs
 `echo hi` once, at the `let`, and binds `f` to the block `{ add 1 }`;
-`let g = !{ fail boom; add 1 }` fails at the `let` with `boom`, and a following
+`let g = !{ fail [status: 1, message: boom]; add 1 }` fails at the `let` with `boom`, and a following
 statement does not run. A function-typed `if` or `try` is suspended whole:
-`let g = try { echo body-ran; fail boom; add 1 } { |e| add 2 }` prints nothing
+`let g = try { echo body-ran; fail [status: 1, message: boom]; add 1 } { |e| add 2 }` prints nothing
 at the `let`, and `g 3` prints `body-ran` and returns `5`, its handler's
 function applied outside that `try`.
 
@@ -7024,7 +7035,7 @@ by `` `ok ``, a row carrying `` `ok `` twice, which no closed variant has.
 ### 17.7. Scope signatures and stand-in arms
 
 Let `Error` be the closed error record
-`` {frame:String, message:String, status:Int, site:S} ``, where
+`` {frame:String, message:String, status:Int, asserted:Bool, site:S} ``, where
 `` S = {script:String, line:Int, col:Int} `` — the one
 vocabulary `try`, `poll`, and `audit` all report failure in (§8.6). The scope forms
 take their bodies as thunks and are typed by them. Let
@@ -7329,9 +7340,9 @@ is open, and no allowed check ever; entering a capability layer may also record
 a flagged confused-deputy prefix. With no trail open, capability checks add no
 observations.
 
-`fail m` requires a `String` and raises a failure of message `m` and status 1
-at the innermost visible operation frame, including its own. `raise e` requires
-the closed error record, raised as the program's claim as given, whatever its
+`fail [status: n, message: m]` raises a failure of status `n`, 1 to 255, and
+message `m` at the innermost visible operation frame, including its own.
+`raise e` requires the closed error record, raised as it stands, whatever its
 origin (§8.5). `exit n` raises an exit escape and is not
 caught by `?` or `try`.
 

@@ -168,7 +168,11 @@ fn a_ctrl_c_drops_the_queued_runs_and_a_failure_does_not() {
     let dir = TempDir::new().unwrap();
     let first = |next: &str| format!("[{next}, `run 'echo after >> ~/out', `edit $l]");
     let adds = [
-        key("ctrl-t", "`always", &first("`run 'fail no'")),
+        key(
+            "ctrl-t",
+            "`always",
+            &first("`run 'fail [status: 1, message: no]'"),
+        ),
         key("alt-r", "`always", &first("`run 'sleep 30'")),
         key("alt-c", "`always", &first("`run 'cd /'")),
         key(
@@ -205,7 +209,7 @@ fn a_ctrl_c_drops_the_queued_runs_and_a_failure_does_not() {
 fn a_handler_that_fails_leaves_the_line_and_the_cursor_and_drops_the_runs() {
     let dir = TempDir::new().unwrap();
     let adds = [
-        key("ctrl-t", "`always", "cd /; fail boom"),
+        key("ctrl-t", "`always", "cd /; fail [status: 1, message: boom]"),
         key(
             "alt-r",
             "`always",

@@ -383,7 +383,7 @@ fn a_weak_field_does_not_taint_its_siblings_clash() {
         ),
         (
             "let raw = !{to-string '1' | from-json}\n\
-             try { fail 'boom' } { |e| let _ = [$e[frame], $raw]; return $[$e[message] + 1] }",
+             try { fail [status: 1, message: 'boom'] } { |e| let _ = [$e[frame], $raw]; return $[$e[message] + 1] }",
             "T0074",
         ),
     ] {

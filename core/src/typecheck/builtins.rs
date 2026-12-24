@@ -8,7 +8,7 @@
 
 use super::error::Standing;
 use super::unify::{TyId, Unifier};
-use crate::fact::{DirEntry, ErrorRecord, FileInfo, Io, Observation, Receipt, WorkerRow};
+use crate::fact::{Claim, DirEntry, ErrorRecord, FileInfo, Io, Observation, Receipt, WorkerRow};
 use crate::process::CancelCause;
 use crate::syntax::Name;
 use crate::ty::{
@@ -29,6 +29,8 @@ pub(crate) enum BuiltinDiagnostic {
     /// A `from-*` decoder: an argument is not an arity slip but a misreading
     /// of where the bytes come from.
     Decoder,
+    /// `fail`: text, or a caught record, is a claim half made.
+    Claim,
 }
 
 /// The builtin's argument convention.
@@ -396,8 +398,8 @@ pub(crate) fn poll_variant(value_ty: Ty) -> Ty {
 /// Scheme factories for builtin entries.
 pub mod scheme {
     use super::{
-        Binders, CompTy, DirEntry, ErrorRecord, FileInfo, Grade, Kind, Receipt, Row, Ty, WorkerRow,
-        command, fun, poll_variant, pure, thunk,
+        Binders, Claim, CompTy, DirEntry, ErrorRecord, FileInfo, Grade, Kind, Receipt, Row, Ty,
+        WorkerRow, command, fun, poll_variant, pure, thunk,
     };
     use crate::ty::Typed as _;
 
@@ -597,7 +599,7 @@ pub mod scheme {
     }
 
     pub(crate) fn fail(binders: &mut Binders) -> Ty {
-        thunk(fun(Ty::string(), divergent(binders)))
+        thunk(fun(Claim::ty(), divergent(binders)))
     }
 
     pub(crate) fn raise(binders: &mut Binders) -> Ty {

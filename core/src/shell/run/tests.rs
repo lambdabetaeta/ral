@@ -113,7 +113,7 @@ fn lasted(shell: &mut Shell, src: &str) -> (String, Streams<String>) {
 fn a_last_run_ends_as_the_worker_nothing_awaited_did() {
     for (body, ends) in [
         ("return ()", "()"),
-        ("fail 'boom'", "boom"),
+        ("fail [status: 1, message: 'boom']", "boom"),
         ("exit 7", "exit 7"),
         ("stop", "Interrupted"),
         ("panic-now", "panic: worker panic"),
@@ -134,8 +134,8 @@ fn a_last_run_ends_as_the_worker_nothing_awaited_did() {
 
 #[test]
 fn a_last_run_takes_the_first_born_failure_and_stops_the_rest() {
-    let src = "let a = spawn { fail 'first' }; \
-               let b = spawn { echo never; fail 'second' }; echo end";
+    let src = "let a = spawn { fail [status: 1, message: 'first'] }; \
+               let b = spawn { echo never; fail [status: 1, message: 'second'] }; echo end";
     let (verdict, written) = lasted(&mut core_shell(), src);
     assert_eq!(verdict, "first");
     assert_eq!(written.stdout, "end\n");
@@ -145,11 +145,11 @@ fn a_last_run_takes_the_first_born_failure_and_stops_the_rest() {
 fn a_halting_last_run_ends_as_it_halted_whatever_its_workers_did() {
     for (halt, ending) in [
         ("exit 3", "exit 3"),
-        ("fail 'own'", "own"),
+        ("fail [status: 1, message: 'own']", "own"),
         ("stop", "Interrupted"),
     ] {
         let src = format!(
-            "let h = spawn {{ echo late; fail 'boom' }}; let _i = first-settled [$h]; {halt}"
+            "let h = spawn {{ echo late; fail [status: 1, message: 'boom'] }}; let _i = first-settled [$h]; {halt}"
         );
         let (verdict, written) = lasted(&mut faulting_shell(), &src);
         assert_eq!(verdict, ending);
@@ -165,7 +165,8 @@ fn a_last_run_leaves_a_claimed_worker_alone() {
         "try { race [$h] } { |_| return () }",
         "cancel $h",
     ] {
-        let src = format!("let h = spawn {{ fail 'boom' }}; {claim}; echo end");
+        let src =
+            format!("let h = spawn {{ fail [status: 1, message: 'boom'] }}; {claim}; echo end");
         let (verdict, written) = lasted(&mut core_shell(), &src);
         assert_eq!((&*verdict, &*written.stderr), ("()", ""), "{claim}");
     }
@@ -393,7 +394,7 @@ fn a_hook_run_registers_no_source() {
 fn a_hook_fault_names_its_hook_at_its_origins_base() {
     let mut runtime = core_runtime();
     install_halting_act(&mut runtime, "refuse", |_| {
-        Error::new(Reason::raised("hook refused")).into()
+        Error::new(Reason::raised(std::num::NonZeroU8::MIN, "hook refused")).into()
     });
     let mut shell = shell_on(runtime);
     for (name, label) in [
@@ -689,11 +690,14 @@ fn fault(shell: &mut Shell, src: &str) -> (bool, String) {
 fn a_lambda_faults_against_the_run_that_compiled_it() {
     let mut shell = core_shell();
     shell
-        .run(captured("let boom = { |x| fail 'nope' }"))
+        .run(captured(
+            "let boom = { |x| fail [status: 1, message: 'nope'] }",
+        ))
         .expect_ran();
     let (_, rendered) = fault(&mut shell, "boom 1");
     assert!(
-        rendered.contains("fail 'nope' }") && rendered.contains("<test>:1:18"),
+        rendered.contains("fail [status: 1, message: 'nope'] }")
+            && rendered.contains("<test>:1:18"),
         "{rendered}"
     );
 }
@@ -730,20 +734,20 @@ fn a_caught_error_names_and_sites_its_innermost_visible_call() {
         ("let _last = $last", "_last []", "_last", (2, 7)),
         ("let f = { |x| return $x }", "f 1; last []", "last", (2, 12)),
         (
-            "let _boom = { |x| fail 'nope' }",
+            "let _boom = { |x| fail [status: 1, message: 'nope'] }",
             "_boom 1",
             "fail",
             (1, 19),
         ),
         (
             "let xs = [1]",
-            "let _ = return $xs[3]; fail no",
+            "let _ = return $xs[3]; fail [status: 1, message: no]",
             "index",
             (2, 22),
         ),
         (
             "let f = { |xs| return $xs[3] }",
-            "let _ = f [1]; fail no",
+            "let _ = f [1]; fail [status: 1, message: no]",
             "index",
             (1, 23),
         ),
@@ -755,12 +759,17 @@ fn a_caught_error_names_and_sites_its_innermost_visible_call() {
         #[cfg(unix)]
         (
             "",
-            "let _ = !{ ^sh -c 'exit 7' | ^cat }; fail no",
+            "let _ = !{ ^sh -c 'exit 7' | ^cat }; fail [status: 1, message: no]",
             "sh",
             (2, 18),
         ),
         #[cfg(unix)]
-        ("", "let _ = hidden-pipe; fail no", "hidden-pipe", (2, 15)),
+        (
+            "",
+            "let _ = hidden-pipe; fail [status: 1, message: no]",
+            "hidden-pipe",
+            (2, 15),
+        ),
     ] {
         let src = format!("{setup}\ntry {{ {body} }} {{ |e| return $e }}");
         let End::Ok(value) = shell.run(captured(src)).expect_ran() else {
@@ -792,7 +801,7 @@ fn recurse(limit: usize, body: &str, n: u32) -> String {
 fn visible_tail_calls_keep_a_bounded_stack_and_restore_the_register() {
     for step in [
         "loop $[$n - 1]",
-        "fail x ? loop $[$n - 1]",
+        "fail [status: 1, message: x] ? loop $[$n - 1]",
         "case `go $[$n - 1] [`go: { |m| loop $m }]",
         "let m = $[$n - 1]; loop $m",
     ] {
@@ -933,7 +942,7 @@ fn no_delimiter_sees_a_stop() {
     for src in [
         "try { stop\necho after } { |e| echo handled }",
         "audit { stop\necho after }",
-        "!{ stop\nfail 'x' } ? echo fallback",
+        "!{ stop\nfail [status: 1, message: 'x'] } ? echo fallback",
     ] {
         let (verdict, out) = ran(stopping_runtime(), captured(src));
         assert_eq!((&*verdict, &*out), ("Interrupted", ""), "{src}");
@@ -945,7 +954,7 @@ fn a_struck_run_ends_stopped_whatever_it_would_have_ended_in() {
     let mut runtime = striking_runtime();
     install_halting_act(&mut runtime, "strike-then-fail", |mooring| {
         mooring.home.cancel(CancelCause::Interrupted);
-        Error::new(Reason::raised("x")).into()
+        Error::new(Reason::raised(std::num::NonZeroU8::MIN, "x")).into()
     });
     let mut shell = shell_on(runtime);
     for src in ["strike-then-fail", "strike\nexit 3"] {
@@ -959,7 +968,7 @@ fn a_struck_run_ends_stopped_whatever_it_would_have_ended_in() {
 fn a_guard_binds_its_acquire_as_a_let_and_shows_release_each_ending() {
     for (body, ending, released) in [
         ("return \"$r!\"", "held!", "held ok"),
-        ("fail body", "body", "held err body"),
+        ("fail [status: 1, message: body]", "body", "held err body"),
         ("exit 3", "exit 3", "held exited 3"),
         ("stop", "Interrupted", "held interrupted"),
     ] {
@@ -991,14 +1000,19 @@ fn a_guard_preserves_the_bodys_capture_grade() {
 
 /// Halts a guard's part can end in, and the verdict each gives the run.
 const HALTS: [(&str, &str); 3] = [
-    ("fail halted", "halted"),
+    ("fail [status: 1, message: halted]", "halted"),
     ("exit 7", "exit 7"),
     ("stop", "Interrupted"),
 ];
 
 #[test]
 fn a_release_halt_pre_empts_the_bodys_ending() {
-    for body in ["return 42", "fail body", "exit 3", "stop"] {
+    for body in [
+        "return 42",
+        "fail [status: 1, message: body]",
+        "exit 3",
+        "stop",
+    ] {
         for (release, expected) in HALTS {
             let src = format!("guard {{ () }} {{ |_| {body} }} {{ |_ _| {release} }}");
             let (verdict, _) = ran(stopping_runtime(), captured(src));
@@ -1095,8 +1109,8 @@ fn an_acquire_struck_within_grace_installs_release_before_the_body_polls() {
         let src = format!(
             "let first = nth 0\n\
              guard {{ strike; finish-acquire; return [1] }} {body} {{ |_ end|\n\
-             case $end [`stopped: {{ |_| mark }}, `ok: {{ |_| fail unexpected }},\n\
-             `err: {{ |_| fail unexpected }}, `exited: {{ |_| fail unexpected }}] }}"
+             case $end [`stopped: {{ |_| mark }}, `ok: {{ |_| fail [status: 1, message: unexpected] }},\n\
+             `err: {{ |_| fail [status: 1, message: unexpected] }}, `exited: {{ |_| fail [status: 1, message: unexpected] }}] }}"
         );
         let (verdict, out, released) = marks((runtime, marked), GRACE, &src);
         assert_eq!((&*verdict, &*out, released), ("Interrupted", "", true));
@@ -1157,7 +1171,7 @@ fn a_signalled_child_under_a_shield_is_a_failure() {
 fn the_scope_comes_back_after_a_cleanup() {
     for src in [
         "guard { () } { |_| return 1 } { |_ _| echo in }\nstrike\necho after",
-        "try { guard { () } { |_| fail 'x' } { |_ _| echo in } } { |e|\nstrike\necho after }",
+        "try { guard { () } { |_| fail [status: 1, message: 'x'] } { |_ _| echo in } } { |e|\nstrike\necho after }",
     ] {
         let (verdict, out) = ran(striking_runtime(), captured(src));
         assert_eq!((&*verdict, &*out), ("Interrupted", "in\n"), "{src}");

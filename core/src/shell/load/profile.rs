@@ -213,7 +213,7 @@ mod tests {
         load_capabilities_from_str(
             &Mooring::adrift(),
             &mut shell,
-            "let read = !{from-string}\nif $[$read != ''] { fail $read }\nreturn ()",
+            "let read = !{from-string}\nif $[$read != ''] { fail [status: 1, message: $read] }\nreturn ()",
             &SourceOrigin::named("<test:reads>"),
             &resolver(),
         )

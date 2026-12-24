@@ -362,7 +362,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for file in [
             plugins_source(&format!("[{good}, [name: q]]")),
-            format!("fail boom\n{}", plugins_source(&format!("[{good}]"))),
+            format!(
+                "fail [status: 1, message: boom]\n{}",
+                plugins_source(&format!("[{good}]"))
+            ),
             plugins_source(&format!("[{good}, {unkeyed}]")),
         ] {
             let mut shell = repl_shell();

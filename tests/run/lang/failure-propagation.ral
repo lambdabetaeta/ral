@@ -24,15 +24,15 @@ cat /nonexistent 2> "$d/err" ? echo 'recovered'
 try { cat /nonexistent 2> "$d/err" ? cat /also-missing 2> "$d/err" } { |_| echo 'all arms failed' }
 
 # A failing pipeline under `try` and capture reports through both frames
-echo !{try { !{ echo a | fail 'boom' } } { |e| return $e[message] }}
+echo !{try { !{ echo a | fail [status: 1, message: 'boom'] } } { |e| return $e[message] }}
 
 # A non-final `?` arm's failure stays catchable inside a function
-let broken = { |x| fail 'boom' }
+let broken = { |x| fail [status: 1, message: 'boom'] }
 let fallback = { |y| broken $y ? return 7 }
 echo !{fallback 1}
 
 # A failing `guard` release fails the computation with its own message.
-echo !{try { let _ = guard { () } { |_| return 7 } { |_ _| fail 'release failed' }; return 'cleanup unexpectedly succeeded' } { |e| return $e[message] }}
+echo !{try { let _ = guard { () } { |_| return 7 } { |_ _| fail [status: 1, message: 'release failed'] }; return 'cleanup unexpectedly succeeded' } { |e| return $e[message] }}
 
 rm -rf $d
 echo 'failure propagation tests done'

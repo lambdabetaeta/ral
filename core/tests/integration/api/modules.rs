@@ -197,7 +197,7 @@ fn a_module_that_cannot_be_linked_is_a_compile_error() {
         non_utf8,
     ] {
         let source = format!(
-            "fail 'must not start'; if false {{ {} }}",
+            "fail [status: 1, message: 'must not start']; if false {{ {} }}",
             use_module(&path)
         );
         let rendered = refused(&mut shell, source).render();
@@ -211,11 +211,11 @@ fn check_links_modules_without_evaluating_either_unit_or_installing_bindings() {
     let path = module(
         &root,
         "m.ral",
-        "let answer = 42\nfail 'module must not run'\n",
+        "let answer = 42\nfail [status: 1, message: 'module must not run']\n",
     );
     let load = use_module(&path);
     let mut shell = fresh_shell();
-    let source = format!("let loaded = {load}; fail 'importer must not run'");
+    let source = format!("let loaded = {load}; fail [status: 1, message: 'importer must not run']");
     let report = shell.run(Run::captured(
         Program::Check(source),
         SourceOrigin::named("<importer>"),
@@ -421,7 +421,11 @@ fn an_imported_handler_is_judged_by_its_exported_type() {
 #[test]
 fn a_modules_failure_gets_its_loaders_context_once() {
     let (_tmp, root) = scratch();
-    let inner = module(&root, "inner.ral", "fail 'use: user text'");
+    let inner = module(
+        &root,
+        "inner.ral",
+        "fail [status: 1, message: 'use: user text']",
+    );
     let outer = module(&root, "outer.ral", "use 'inner.ral'");
     let mut shell = fresh_shell();
     for path in [&inner, &outer] {
@@ -430,7 +434,10 @@ fn a_modules_failure_gets_its_loaders_context_once() {
         };
         assert_eq!(error.context(), Some("use"));
         let record = error.fact(&shell);
-        assert_eq!(record.reason(), &Reason::raised("use: user text"));
+        assert_eq!(
+            record.reason(),
+            &Reason::raised(std::num::NonZeroU8::MIN, "use: user text")
+        );
         assert_eq!(record.frame(), "fail");
         assert_eq!(record.site().script.as_ref(), shown(&inner));
     }

@@ -1,5 +1,5 @@
-# codes: T0010
+# codes: T0020
 # status: 1
-# at: 5:6
-# contains: `raise $e` re-raises it
-fail [frame: "deploy", message: "boom", status: 1, site: [script: "manual", line: 1, col: 1]]
+# at: 5:27
+# contains: `raise $e` raises a caught error record again
+try { ^false } { |e| fail $e }

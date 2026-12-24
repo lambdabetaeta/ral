@@ -14,45 +14,45 @@ echo !{try { cat /nonexistent 2> "$d/err"; return unreached } { |e| return "$e[s
 rm -rf $d
 
 # Explicit fail: the message carries the text, and the status is 1.
-echo !{try { fail 'explicit failure' } { |e| return "$e[status] $e[message]" }}
+echo !{try { fail [status: 1, message: 'explicit failure'] } { |e| return "$e[status] $e[message]" }}
 
 # A custom message is the record's message.
-try { fail 'custom failure' } { |e|
+try { fail [status: 1, message: 'custom failure'] } { |e|
     echo $e[message]
     echo $e[status]
 }
 
 # raise inside a handler preserves the entire record.
-let original = try { fail 'boom' } { |e| return $e }
+let original = try { fail [status: 1, message: 'boom'] } { |e| return $e }
 try { raise $original } { |e|
     echo $[$e == $original]
     echo $e[message]
 }
 
 # `try` with side-effecting handler.
-try { fail 'side-effecting handler test' } { |err|
+try { fail [status: 1, message: 'side-effecting handler test'] } { |err|
     echo "caught $err[message]"
 }
 
 # Nested try.
 try {
-    try { fail 'nested try test' } { |_err| echo 'inner caught' }
+    try { fail [status: 1, message: 'nested try test'] } { |_err| echo 'inner caught' }
     echo 'continued after inner'
 } { |_err| echo 'outer caught' }
 
 # retry.
 try {
-    retry 3 { echo 'trying...'; fail 'retry test' }
+    retry 3 { echo 'trying...'; fail [status: 1, message: 'retry test'] }
 } { |_err| echo 'retry exhausted' }
 
 # The record carries the failure's message and status, its operation, and a total site.
-try { fail 'x' } { |e| echo $e[message] $e[status] $e[frame] }
-try { fail 'x' } { |e|
+try { fail [status: 1, message: 'x'] } { |e| echo $e[message] $e[status] $e[frame] }
+try { fail [status: 1, message: 'x'] } { |e|
     echo $[$e[site][line] > 0]
 }
 
 # guard: a returning release preserves the body's error.
-try { guard { () } { |_| fail 'original failure' } { |_ _| echo cleanup } } { |e|
+try { guard { () } { |_| fail [status: 1, message: 'original failure'] } { |_ _| echo cleanup } } { |e|
     echo $e[message]
 }
 

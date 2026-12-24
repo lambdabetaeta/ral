@@ -144,7 +144,7 @@ mod tests {
         ));
         let report = Report::Ran(Ran {
             ending: Ending::Err(ral_core::fact::ErrorFact::new(
-                ral_core::fact::Reason::raised("rc failed"),
+                ral_core::fact::Reason::raised(std::num::NonZeroU8::MIN, "rc failed"),
                 "fail".into(),
                 ral_core::source::CallSite {
                     script: "rc.ral".into(),

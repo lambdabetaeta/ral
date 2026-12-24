@@ -47,7 +47,7 @@ fn top_level_partial_effects_persist_on_error() {
     let dir = shown(ral_core::test_helper::real(tmp.path()).as_path());
     for mut shell in shells {
         let source = format!(
-            "let before = 41\ncd {}\nfail x\nlet after = 2",
+            "let before = 41\ncd {}\nfail [status: 1, message: x]\nlet after = 2",
             quote_word(&dir)
         );
         top_level(&mut shell, &source).expect_err("the run fails");
@@ -172,7 +172,10 @@ fn a_later_run_is_checked_against_the_schemes_it_inherits() {
         (&["let x = 3", "let x = 'hello'"], "upper $x", &[]),
         // A run that fails before a rebinding leaves the old scheme in place.
         (
-            &["let x = 1", "fail stop\nlet x = hello"],
+            &[
+                "let x = 1",
+                "fail [status: 1, message: stop]\nlet x = hello",
+            ],
             "return $[$x + 1]",
             &[],
         ),

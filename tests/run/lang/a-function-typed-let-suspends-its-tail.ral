@@ -13,6 +13,6 @@ echo bound
 echo !{b 3}
 
 # So is a try: its body runs, and fails, under its handler at the call.
-let t = try { echo body-ran; fail boom; add 1 } { |e| add 2 }
+let t = try { echo body-ran; fail [status: 1, message: boom]; add 1 } { |e| add 2 }
 echo bound
 echo !{t 3}

@@ -1,4 +1,4 @@
 # status: 1
 # contains: y
-guard { () } { |_| exit 3 } { |_ _| fail y }
+guard { () } { |_| exit 3 } { |_ _| fail [status: 1, message: y] }
 echo CONTINUED

@@ -215,17 +215,28 @@ mod tests {
             HookEvent::PostExec,
             "{ |ev| record $ev[src] $ev[status] }",
         );
-        for (line, status) in [("return ()", 0), ("fail 'x'", 1), ("if", 2)] {
+        for (line, status) in [
+            ("return ()", 0),
+            ("fail [status: 64, message: 'x']", 64),
+            ("if", 2),
+        ] {
             assert_eq!(
                 recorded(&[post], line),
                 [Value::string(line), Value::int(status)]
             );
         }
         // A hook refuses a line by rewriting it to a failing one.
-        let refuse = ("p", HookEvent::PreExec, "{ |_ev| return \"fail 'no'\" }");
+        let refuse = (
+            "p",
+            HookEvent::PreExec,
+            "{ |_ev| return \"fail [status: 1, message: 'no']\" }",
+        );
         assert_eq!(
             recorded(&[refuse, post], "record never"),
-            [Value::string("fail 'no'"), Value::int(1)]
+            [
+                Value::string("fail [status: 1, message: 'no']"),
+                Value::int(1)
+            ]
         );
     }
 
@@ -298,7 +309,11 @@ mod tests {
     fn pre_exec_rewriters_compose_in_load_order() {
         let hooks = [
             ("p", HookEvent::PreExec, "{ |ev| return \"$ev[src] one\" }"),
-            ("q", HookEvent::PreExec, "{ |_ev| fail 'boom' }"),
+            (
+                "q",
+                HookEvent::PreExec,
+                "{ |_ev| fail [status: 1, message: 'boom'] }",
+            ),
             ("r", HookEvent::PreExec, "{ |ev| return \"$ev[src] two\" }"),
         ];
         assert_eq!(

@@ -1333,11 +1333,11 @@ mod tests {
     fn a_capture_that_does_not_become_its_value_writes_nothing() {
         for (source, discarded) in [
             (
-                "let x = !{ echo ab; let y = !{ echo cde; fail 'x' }; echo z }; return $x",
+                "let x = !{ echo ab; let y = !{ echo cde; fail [status: 1, message: 'x'] }; echo z }; return $x",
                 Some(7),
             ),
             (
-                "let x = !{ echo ab; fail 'x'; echo later }; return $x",
+                "let x = !{ echo ab; fail [status: 1, message: 'x']; echo later }; return $x",
                 Some(3),
             ),
             ("let x = !{ echo ab; exit 3; echo z }; return $x", None),
@@ -1363,7 +1363,7 @@ mod tests {
     fn an_exit_passes_a_chain_and_a_try() {
         for source in [
             "exit 5 ? true",
-            "try { let _ = [a: !{exit 5}, b: !{fail 'later'}]; return () } { |_| return () }",
+            "try { let _ = [a: !{exit 5}, b: !{fail [status: 1, message: 'later']}]; return () } { |_| return () }",
         ] {
             let out = run_source(source, &mut core_shell());
             assert!(

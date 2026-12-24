@@ -9,13 +9,20 @@ use ral_core::test_helper::rc_source;
 /// that ran it.
 #[test]
 fn an_rc_handler_faults_against_the_rc_file() {
-    let rc = rc_source(&[("handlers", "[:, boom: { |args| fail 'nope' }]")]);
-    let line = 1 + rc.lines().position(|l| l.contains("fail 'nope'")).unwrap();
+    let rc = rc_source(&[(
+        "handlers",
+        "[:, boom: { |args| fail [status: 1, message: 'nope'] }]",
+    )]);
+    let line = 1 + rc
+        .lines()
+        .position(|l| l.contains("fail [status: 1, message: 'nope']"))
+        .unwrap();
     assert!(line > 1);
     let (_dir, env) = rc_home(&rc);
     let stderr = repl(&["-i"], &env, "boom\n").stderr;
     assert!(
-        stderr.contains(&format!("ral/rc:{line}:")) && stderr.contains("fail 'nope' }"),
+        stderr.contains(&format!("ral/rc:{line}:"))
+            && stderr.contains("fail [status: 1, message: 'nope'] }"),
         "{stderr}"
     );
 }
@@ -26,15 +33,22 @@ fn an_rc_handler_faults_against_the_rc_file() {
 fn a_function_faults_at_its_definition_not_at_its_call() {
     let dir = Scratch::new("ral_fault");
     let module = dir.join("mod.ral");
-    std::fs::write(&module, "let boom = { |x| fail 'nope' }\n").unwrap();
+    std::fs::write(
+        &module,
+        "let boom = { |x| fail [status: 1, message: 'nope'] }\n",
+    )
+    .unwrap();
     for (lines, at) in [
-        ("let boom = { |x| fail 'nope' }\nboom 1\n", "<stdin>:1:18"),
+        (
+            "let boom = { |x| fail [status: 1, message: 'nope'] }\nboom 1\n",
+            "<stdin>:1:18",
+        ),
         ("let m = use 'MOD'\n$m[boom] 1\n", "mod.ral:1:18"),
     ] {
         let lines = lines.replace("MOD", &ral_core::path::shown(&module));
         let stderr = repl(&["-i", "--norc"], &[], &lines).stderr;
         assert!(
-            stderr.contains(at) && stderr.contains("fail 'nope' }"),
+            stderr.contains(at) && stderr.contains("fail [status: 1, message: 'nope'] }"),
             "{lines}: {stderr}"
         );
     }

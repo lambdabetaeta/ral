@@ -33,7 +33,7 @@ refusal { nth -1 [1]; return () }
 refusal { range -2 9223372036854775807; return () }
 
 # The largest status, one byte, survives a raise and a catch unchanged.
-let claim = [frame: 'tool', message: 'claimed', status: 255, site: [script: 'manual', line: 1, col: 1]]
+let claim = [frame: 'tool', message: 'claimed', status: 255, asserted: true, site: [script: 'manual', line: 1, col: 1]]
 try { raise $claim } { |e| echo $[$e == $claim] }
 # An explicit host exit must fit one byte.
 refusal { exit 4294967296 }

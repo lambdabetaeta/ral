@@ -32,7 +32,7 @@ const AUDIT: &str = "audit: this call had already replied; that work stands; do 
 
 fn failure(message: &str) -> Ending {
     Ending::Err(ErrorFact::new(
-        Reason::raised(message),
+        Reason::raised(std::num::NonZeroU8::MIN, message),
         "<test>".into(),
         ral_core::test_helper::site(),
     ))

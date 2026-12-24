@@ -2,4 +2,4 @@
 # absent: did not run
 # Nothing followed the failure, so nothing was abandoned.
 echo first
-fail boom
+fail [status: 1, message: boom]

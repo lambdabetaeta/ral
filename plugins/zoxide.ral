@@ -25,7 +25,7 @@ let _zi = { |[line: l]|
     if $[$r[status] == 0 && $r[output] != ''] {
         [`run "cd !{ral-quote $r[output]}", `edit $l]
     } elsif $[$r[status] == 0 || $r[status] == 1 || $r[status] == 130] { [] }
-    else { fail "zoxide: $r[output]" }
+    else { fail [status: 1, message: "zoxide: $r[output]"] }
 }
 
 let _zi_cmd = { |args|

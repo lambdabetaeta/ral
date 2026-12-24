@@ -65,7 +65,10 @@ mod tests {
         if profile == "tight" {
             Ok(offline())
         } else {
-            Err(Error::new(crate::fact::Reason::raised(profile)))
+            Err(Error::new(crate::fact::Reason::raised(
+                std::num::NonZeroU8::MIN,
+                profile,
+            )))
         }
     }
 

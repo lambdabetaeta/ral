@@ -99,7 +99,7 @@ fn an_answer_already_in_hand_outranks_cancellation() {
     assert_eq!(answer.unwrap(), answered);
     assert_drained(&ready);
 
-    let refusal = || host_error(Reason::raised("no"));
+    let refusal = || host_error(Reason::raised(std::num::NonZeroU8::MIN, "no"));
     let ready = enquiries(move |pending, id| {
         pending.answer(id, Err(refusal().into()));
         Ok(())
@@ -107,7 +107,10 @@ fn an_answer_already_in_hand_outranks_cancellation() {
     let Err(Break::Error(error)) = ready.enquire(FOValue::Unit, &cancelled().child()) else {
         panic!("a ready refusal outranks the cancel");
     };
-    assert_normalized(&host_error(Reason::raised("no")), &error);
+    assert_normalized(
+        &host_error(Reason::raised(std::num::NonZeroU8::MIN, "no")),
+        &error,
+    );
     assert_drained(&ready);
 }
 

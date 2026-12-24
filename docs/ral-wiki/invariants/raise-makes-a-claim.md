@@ -1,17 +1,17 @@
 # Raise makes a claim
 
-**No value holds a failure's fact: `raise` of any record raises the program's own claim, keeping frame, message, status and site.**
+**No value holds a failure's fact: `raise` of any record raises a claim that says what the record says, whether its status is asserted included.**
 
 ## Why
 
 - A caught failure is plain record data. A witness hidden in a value could not survive a changed record or a seam (JSON, the wire), and a changed record would be indistinguishable from a hand-built one.
-- Re-raising therefore restores neither the typed cause nor the hints the cause determined; the message and status the program read are the failure.
+- Re-raising therefore restores neither the typed cause nor the hints the cause determined; the message, the status and whether it was asserted, as the program read them, are the failure. So `try M { |e| raise $e }` is `M` to a program.
 - Status 0 is refused (a success is `return`), and a status above 255 is a decode refusal.
 
 ## Where
 
-- `claimed_fact` decodes the record to an `ErrorRecord` and `ErrorRecord::claim` makes a `Reason::Raised` (`core/src/shell/builtins/misc.rs`, `core/src/fact/error.rs`).
-- Pinned by `a_raised_record_is_its_claim` (`core/src/shell/builtins/misc.rs`).
+- `builtin_raise` decodes the record to an `ErrorRecord` and `ErrorRecord::claim` makes a `Reason::Raised` of one that asserts its status, else a `Reason::Relayed` (`core/src/shell/builtins/misc.rs`, `core/src/fact/error.rs`).
+- Pinned by `a_raised_record_stands` (`core/src/shell/builtins/misc.rs`) and `tests/run/lang/raise-keeps-its-record.ral`.
 
 ## See also
 

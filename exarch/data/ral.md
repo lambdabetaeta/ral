@@ -265,14 +265,14 @@ A failed call ends a `ral` script unless its failure is caught. Definitions that
 
 Choose how to handle a failure: `try` runs a recovery handler, `audit` records the outcome and command output for inspection, and `attempt` deliberately ignores the failure. This also applies to tools whose exit codes carry data, such as `grep`, `diff`, and `test`; distinguish expected nonzero exits from actual errors.
 
-`try`'s handler receives exactly `[frame: String, message: String, status: Int, site: [script: String, line: Int, col: Int]]`, the same record an `audit` report's `` `err `` outcome carries. `frame` names where the failure is reported (a command, `index`, `fail`, your function, etc.) and `message` is the failure's text. For example:
+`try`'s handler receives exactly `[frame: String, message: String, status: Int, asserted: Bool, site: [script: String, line: Int, col: Int]]`, the same record an `audit` report's `` `err `` outcome carries. `frame` names where the failure is reported (a command, `index`, `fail`, your function, etc.) and `message` is the failure's text. For example:
 
     let log =
       try { sort in.txt 2>&1 | from-string } { |err|
         "sort failed: $err[message]"
       }
 
-`$err[status]` is the failure's exit status, from 1 to 255: a program's own `n`, `128+n` when signal `n` killed it, 127 when the command was not found, 126 when it is not runnable, 124 for a timeout, 143 for a cancellation, and 1 for anything else, including `fail`. Status codes are not unique failure classes: status 1 also covers operational refusal, even when `frame` is `grep`.
+`$err[status]` is the failure's exit status, from 1 to 255: a program's own `n`, `128+n` when signal `n` killed it, 127 when the command was not found, 126 when it is not runnable, 124 for a timeout, 143 for a cancellation, the number that `fail` was given, and 1 for anything else. `$err[asserted]` is `true` when a program chose the status: a command exited with it, or `fail` said it. Any other status is `ral`'s own word for what went wrong: a 1 that is not asserted is a refusal or an operation that failed, even when `frame` is `grep`.
 
 The handler block must start on the same line as the body's closing brace — `} { |err| … }`. `$err[message]` is the failure's text; to see the failing command's output, wrap the call in `audit`.
 
@@ -286,7 +286,7 @@ Prefer `with-temp-dir { |dir| … }` or `with-temp-file { |file| … }` for temp
 
 `guard ACQUIRE BODY RELEASE` is the underlying form: `guard { temp-file } { |file| use-file $file } { |file end| rm -f $file }`. ACQUIRE binds like `let`: a command acquisition hands its output on as the resource. The release receives the resource and `` `ok | `err Error | `exited Int | `stopped Cause ``; its value is discarded and the body's outcome continues unchanged. A release that halts pre-empts it; an acquisition that halts runs no release. Acquisition and release share one cleanup-grace budget from the stop's arrival. A delegated worker is shielded only if its `gather` is opened inside acquisition or release; birth there does not shield a worker of an enclosing gather, worker body, or session. The shield delays ral's cooperative stops, not terminal signals to external children. To ignore a release failure, use `{ |resource _| attempt { release-resource $resource } }`.
 
-Raise a fresh error with `fail #'failure caused by x'#` (status 1). Raise a caught record again with `raise $e`; use top-level `exit n` to choose a process code. `raise` takes any record with exactly the fields `frame`, `message`, `status` and `site`, caught, changed or hand-built, and raises it as your own claim, keeping those four fields as given, so `raise [...$e, status: 2]` fails with status 2; it refuses a status of 0, which is success (use `return`), and a status above 255. Situational advice and unwind notes are not in the record, and the original failure's typed cause is not restored.
+Raise a fresh error with `fail [status: 2, message: #'failure caused by x'#]`; uncaught, it ends the script with that status. As `grep` and `test` do, keep 1 for a "no" and use 2 for trouble. Raise a caught record again with `raise $e`. `raise` takes any record with exactly the fields `frame`, `message`, `status`, `asserted` and `site`, caught, changed or hand-built, and raises it as it stands, so `raise [...$e, status: 2]` fails with status 2. Both refuse a status of 0, which is success (use `return`), and a status above 255. Situational advice and unwind notes are not in the record, and the original failure's typed cause is not restored.
 
 
 ## Audit

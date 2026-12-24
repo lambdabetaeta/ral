@@ -1,0 +1,5 @@
+# codes: T0010
+# status: 1
+# at: 5:6
+# contains: as in `fail [status: 1, message: 'no such host']`
+fail 'boom'

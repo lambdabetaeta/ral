@@ -109,21 +109,28 @@ impl Value {
         }
     }
 
+    /// The `T` that `self` spells, for `operation`.
+    ///
+    /// # Errors
+    /// `self` holds a block or a handle, or spells no `T`.
+    pub(crate) fn read<T: Datum>(&self, operation: &str) -> Result<T, Error> {
+        let data = FOValue::try_from(self)
+            .map_err(|cause| Error::invalid(operation, InvalidCause::NonData(cause)))?;
+        T::decode(&data).map_err(|failure| {
+            Error::new(Reason::Invalid(Box::new(InvalidFailure::decoding(
+                operation.into(),
+                failure,
+            ))))
+        })
+    }
+
     /// Read an `env` field from a `within` or rc record.
     ///
     /// # Errors
     /// The value is not an environment map; the error starts at `env`.
     pub fn read_env(&self, operation: &str) -> Result<EnvVars, Error> {
-        let data = FOValue::try_from(self).map_err(|cause| {
-            Error::invalid(operation, InvalidCause::NonData(cause))
-                .at(Projection::Field("env".into()))
-        })?;
-        EnvVars::decode(&data).map_err(|failure| {
-            Error::new(Reason::Invalid(Box::new(InvalidFailure::decoding(
-                operation.into(),
-                failure.field("env"),
-            ))))
-        })
+        self.read(operation)
+            .map_err(|error| error.at(Projection::Field("env".into())))
     }
 }
 

@@ -29,5 +29,5 @@ let pick = { |ours theirs src args|
     }
     if $[$s == 0] { re-find-matches '[^\x00]+' $out }
     elsif $[$s == 1 || $s == 130] { [] }
-    else { fail "fzf: $out" }
+    else { fail [status: 1, message: "fzf: $out"] }
 }

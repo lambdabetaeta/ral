@@ -298,7 +298,11 @@ impl Generator {
         let boundary = self.boundary(entry, tail, arity - own.len());
         let rest = params.split_off(own.len());
         let typed: Vec<_> = own.iter().copied().zip(params).collect();
-        let own = self.check_arguments(&typed, &Reason::Argument);
+        let why = match entry.diagnostic {
+            BuiltinDiagnostic::Claim => Reason::Claim,
+            BuiltinDiagnostic::Decoder | BuiltinDiagnostic::None => Reason::Argument,
+        };
+        let own = self.check_arguments(&typed, &why);
         let cty = self.u.arrows(rest, tail);
         let past = self.apply_args(cty, None, surplus.iter().copied());
         Some((Applied { own, ..past }, boundary))
@@ -679,7 +683,12 @@ mod tests {
                     "upper 1 2",
                 ),
                 // What never returns, however it is named, returns no block.
-                ("$fail 'a' 'b'", "T0011", "remove this argument", "'b'"),
+                (
+                    "$fail [status: 1, message: 'a'] 'b'",
+                    "T0011",
+                    "remove this argument",
+                    "'b'",
+                ),
                 // The surplus went to the function returned.
                 (
                     "nth 0 [{ |x y| return $y }] 1",

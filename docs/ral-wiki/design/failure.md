@@ -14,7 +14,7 @@
 - If every arm fails, the last failure propagates. All arms share one return type.
 - `?` elaborates to nested `try`.
 
-**`try` turns failure into data, and is ral's only command-level `||`.** `try B H` runs `B`; on success it returns `B`'s value, on failure it calls `H` with the closed record `[frame, message, status, site]` and returns `H`'s value. Both outcomes have one type.
+**`try` turns failure into data, and is ral's only command-level `||`.** `try B H` runs `B`; on success it returns `B`'s value, on failure it calls `H` with the closed record `[frame, message, status, asserted, site]` and returns `H`'s value. Both outcomes have one type.
 
 - It catches failures and nothing else: `exit` and a stop bypass it ([[invariants/a-try-never-sees-a-stop|a-try-never-sees-a-stop]]).
 - A command that reports through its status, such as `grep -q`, drives a branch by `try { grep -q p f; echo found } { |_| echo missing }`.
@@ -27,8 +27,9 @@
 
 A failure is one reason and one provenance (`Place`); its message (including any resolved boundary-admission `WitnessSite`) and status are projections, and a program reads only the projection ([[decisions/261105_the-error-record|the-error-record]]).
 
-- `fail m` raises a claim of status 1 and chooses no process code; a script chooses its code with a top-level `exit n`.
-- `raise e` takes any record, caught, changed or hand-built, as the program's own claim, keeping its frame, message, status and site; it refuses status 0 and a status above 255. The typed cause and its advice do not survive a handler ([[invariants/raise-makes-a-claim|raise-makes-a-claim]]).
+- `fail [status: n, message: m]` raises a claim; there is no default status. The prelude's refusals say 2, as `grep`, `test` and `diff` keep 1 for "no" and 2 for trouble.
+- `raise e` takes any record, caught, changed or hand-built, as it stands. Both refuse status 0 and a status above 255. The typed cause and its advice do not survive a handler ([[invariants/raise-makes-a-claim|raise-makes-a-claim]]).
+- A status is *asserted* when a program chose it, by an exit or a claim, and *derived* when ral computed it. The record says which, because the number does not: 1 is both the "no" of `grep` and a grant that denies `grep`.
 - `frame` is provenance, not a subject: it may name an operation such as `index`, and a process failure names its own program.
 - Downstream host failures cross into core through `HostCause` as opaque `HostFailure` (`host`, `message`, `advice`), and a source rejected before evaluation is always a static diagnostic rather than a runtime failure ([[invariants/core-names-no-host|core-names-no-host]]).
 - An external's failure is classified in one place per stage, and blame follows where the failure arose, not its errno ([[internals/an-external-end-to-end|an-external-end-to-end]], [[invariants/ral-s-failure-is-never-the-programs|ral-s-failure-is-never-the-programs]]).

@@ -14,7 +14,7 @@ try { let _ = await $v } { |e| echo $e[message] }
 # Expected: out, 4, await: already claimed
 
 # A failed block's bytes replay before its failure is raised
-let f = spawn { echo partial; fail boom }
+let f = spawn { echo partial; fail [status: 1, message: boom] }
 try { await $f } { |e| echo 'message=' $e[message] }
 # Expected: partial, message= boom
 
@@ -31,8 +31,8 @@ let settle = { |h|
     case !{poll $h} [
         `ready: { |_| return () },
         `running: { |_| sleep 0.01; settle $h },
-        `stopping: { |_| fail "unexpected stopping" },
-        `consumed: { |_| fail "unexpected consumed" }
+        `stopping: { |_| fail [status: 1, message: "unexpected stopping"] },
+        `consumed: { |_| fail [status: 1, message: "unexpected consumed"] }
     ]
 }
 settle $p

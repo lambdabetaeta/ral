@@ -1,49 +1,75 @@
-# `raise` re-raises a caught record as it stands and takes a hand-built
-# one as the program's own claim; `fail` raises only text.
+# `raise` raises a caught record as it stands, and one written by hand as it says.
 
 let assert_eq = { |name expected actual|
     if $[$expected != $actual] {
         warn "FAIL: $name expected: !{to-json $expected} actual: !{to-json $actual}"
-        fail "assertion failed: $name"
+        fail [status: 1, message: "assertion failed: $name"]
     }
 }
 let caught = { |body|
     let result = try { !$body; return `ok } { |e| return `err $e }
     case $result [
-        `ok: { |_| fail 'expected failure' },
+        `ok: { |_| fail [status: 1, message: 'expected failure'] },
         `err: { |e| return $e },
     ]
 }
 
-# A caught record re-raises equal: frame, message, status and site
-let failed = caught { fail 'boom' }
+# A caught record re-raises equal, `asserted` and all
+let failed = caught { fail [status: 1, message: 'boom'] }
 assert_eq 're-raised fail' $failed !{caught { raise $failed }}
 let refused = caught { let _ = slice 'abc' -1 2 }
 assert_eq 're-raised refusal' $refused !{caught { raise $refused }}
 
-# A hand-built record is raised with exactly its frame, message, status and site
-let site = [script: 'manual', line: 2, col: 3]
-let claimed = [frame: tool, message: 'tool gave up', status: 3, site: $site]
-let raised = caught { raise $claimed }
-assert_eq 'claimed frame' tool $raised[frame]
-assert_eq 'claimed message' 'tool gave up' $raised[message]
-assert_eq 'claimed status' 3 $raised[status]
-assert_eq 'claimed site' $site $raised[site]
+# A program's own status is asserted, and one that ral computed is not
+assert_eq 'fail asserts' true $failed[asserted]
+assert_eq 'a refusal is derived' false $refused[asserted]
+let ended = caught { ^false }
+assert_eq 'an exit is asserted' true $ended[asserted]
+let missing = caught { ^ral-no-such-command }
+assert_eq 'a missing program is derived' false $missing[asserted]
+
+# Whoever hands a record over hands over the same, and so it is when raised again
+each { |e|
+    let again = { raise $e }
+    assert_eq 'through poll' $e !{
+        let h = spawn 'raises' $again
+        let _ = first-settled [$h]
+        let polled = poll $h
+        attempt { await $h }
+        case $polled [
+            `ready: { |r| case $r[outcome] [`err: { |e| return $e }, _: { |_| fail [status: 1, message: 'expected `err'] }] },
+            _: { |_| fail [status: 1, message: 'expected `ready'] },
+        ]
+    }
+    let trail = audit $again
+    assert_eq 'through audit' $e !{case $trail[outcome] [`err: { |e| return $e }, _: { |_| fail [status: 1, message: 'expected `err'] }]}
+    assert_eq 'through a release' $e !{caught {
+        guard { () } { |_| !$again } { |_ end| case $end [`err: { |e| raise $e }, _: { |_| return () }] }
+    }}
+} [$failed, $refused, $ended, $missing]
+
+# A hand-built record is raised exactly
+let claimed = [frame: tool, message: 'tool gave up', status: 3, asserted: true, site: [script: 'manual', line: 2, col: 3]]
+assert_eq 'claimed' $claimed !{caught { raise $claimed }}
+let relayed = [...$claimed, asserted: false]
+assert_eq 'relayed' $relayed !{caught { raise $relayed }}
 
 # A modified caught record is hand-built: the edit is what is raised
 let reworded = caught { raise [...$failed, message: 'edited'] }
 assert_eq 'reworded message' edited $reworded[message]
 assert_eq 'reworded frame' $failed[frame] $reworded[frame]
 assert_eq 'reworded site' $failed[site] $reworded[site]
-let restated = caught { raise [...$failed, status: 7] }
-assert_eq 'restated status' 7 $restated[status]
-assert_eq 'restated message' $failed[message] $restated[message]
+let restated = [...$refused, status: 7]
+assert_eq 'restated' $restated !{caught { raise $restated }}
 
 # Success is no failure: status 0 is refused, and `return` is the way to succeed
 let zero = caught { raise [...$claimed, status: 0] }
 assert_eq 'zero refusal operation' raise $zero[frame]
 assert_eq 'zero refusal message' "raise: a failure's status is 1 to 255; 0 is success" $zero[message]
 assert_eq 'zero refusal status' 1 $zero[status]
+
+let zero = caught { fail [status: 0, message: x] }
+assert_eq 'zero claim' "fail: a failure's status is 1 to 255; 0 is success" $zero[message]
 
 # A status is one byte
 let wide = caught { raise [...$claimed, status: 256] }

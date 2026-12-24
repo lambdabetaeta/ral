@@ -89,7 +89,10 @@ fn builtin_schemes_carry_their_grades() {
             "fold-lines",
             "∀α ν. {α → String → Returns α} → α → Command[ν] α",
         ),
-        ("fail", "∀α ν. String → Command[ν] α"),
+        (
+            "fail",
+            "∀α ν. [message: String, status: Int] → Command[ν] α",
+        ),
         ("cd", "∀ν. String → Command[ν] Unit"),
         ("length", "∀α. [α] → Returns Int"),
         ("chars", "String → Returns [String]"),

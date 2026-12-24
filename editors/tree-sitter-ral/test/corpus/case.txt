@@ -4,7 +4,7 @@ case with one arm per tag
 
 let result = case $reply [
   `ok:  { |value| return $value },
-  `err: { |error| fail $error },
+  `err: { |error| raise $error },
 ]
 
 --------------------------------------------------------------------------------
@@ -112,7 +112,7 @@ case
   $result
   [
     `ok: { |value| use $value },
-    `err: { |error| fail $error }
+    `err: { |error| raise $error }
   ]
 
 --------------------------------------------------------------------------------

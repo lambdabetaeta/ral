@@ -30,7 +30,7 @@ A cancellation is a fact about the environment, not a value a computation return
 - **The closed-stdout stop is unowned.** A write to the host's stdout whose reader left raises a `ReaderGone` stop naming no node, minted at each write and striking nothing; it renders to nothing and exits 141. It is caught by no `try`.
 - **Panics are defects, not signals.** A panic unwinds to its machine's base; the top reports status 101 after restoring the run's checkpoint, and a collector tears its pipeline down with `Aborted`, no grace, and re-raises at the fold.
 - **`par` is prelude code over `gather`**, which cancels and drains its children on every halt, a failure, an `exit` or a stop alike ([[decisions/261020_gather|gather]]).
-- **`raise` of a caught record raises the program's own claim**, keeping frame, message, status and site; a stop is never a record a program holds ([[invariants/raise-makes-a-claim|raise makes a claim]]).
+- **`raise` of a caught record raises what it says**, so `try M { |e| raise $e }` is `M` to a program; a stop is never a record a program holds ([[invariants/raise-makes-a-claim|raise makes a claim]]).
 - **Status is a function of the ending.** `ExitCode for Break` maps an error to its failure code, `exit n` to `n`, and a stop to its cause's code ([[invariants/status-is-a-function-of-the-ending|status is a function of the ending]]).
 
 Which construct intercepts which halt is tabulated in [[design/control-operators|control operators]].

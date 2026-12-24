@@ -134,7 +134,7 @@ fn every_frame_crosses_whole() {
 
 #[test]
 fn a_wire_error_loses_only_what_is_the_hosts() {
-    let original = host_error(Reason::raised("authored failure"));
+    let original = host_error(Reason::raised(std::num::NonZeroU8::MIN, "authored failure"));
     let back = WireError::from(original.clone()).into_error();
     assert_normalized(&original, &back);
     assert_eq!(WireError::from(back.clone()).message(), back.to_string());

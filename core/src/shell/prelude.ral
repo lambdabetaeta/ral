@@ -68,7 +68,7 @@ let from-words = {
 let for = { |list fn| each $fn $list }
 ## Reduce without an initial value; list must be non-empty.
 let reduce = { |f items|
-    if !{is-empty $items} { fail "reduce: the list is empty; use fold if you have an initial value" } else {
+    if !{is-empty $items} { fail [status: 2, message: "reduce: the list is empty; use fold if you have an initial value"] } else {
         let [head, ...tail] = $items
         fold $f $head $tail
     }
@@ -83,7 +83,7 @@ let reverse = { |items|
 let last = { |items|
     let n = !{length $items}
     if $[$n == 0] {
-        fail "last: empty list has no last element"
+        fail [status: 2, message: "last: empty list has no last element"]
     } else {
         nth $[$n - 1] $items
     }
@@ -187,7 +187,7 @@ let par = { |f items jobs|
         ## failure is raised here, and the gather ends the rest.  A success
         ## keeps its result for the ordered pass below; an already-claimed
         ## child fails honestly.
-        let _claimed = { |_| fail "par: this worker's result was already claimed" }
+        let _claimed = { |_| fail [status: 2, message: "par: this worker's result was already claimed"] }
         let _raise-if-failed = { |h|
             let _raise = { |_| await $h; return () }
             case !{poll $h} [
@@ -283,11 +283,11 @@ let max = { |a b| if $[$a >= $b] { return $a } else { return $b } }
 let min = { |a b| if $[$a <= $b] { return $a } else { return $b } }
 ## The largest element of a non-empty list.
 let maximum = { |xs|
-    if !{is-empty $xs} { fail "maximum: the list is empty" } else { reduce $max $xs }
+    if !{is-empty $xs} { fail [status: 2, message: "maximum: the list is empty"] } else { reduce $max $xs }
 }
 ## The smallest element of a non-empty list.
 let minimum = { |xs|
-    if !{is-empty $xs} { fail "minimum: the list is empty" } else { reduce $min $xs }
+    if !{is-empty $xs} { fail [status: 2, message: "minimum: the list is empty"] } else { reduce $min $xs }
 }
 
 ## Cartesian product of two lists, each pair combined by `f`.  Build a
@@ -312,7 +312,7 @@ let group-by = { |key-fn xs|
 ## Lower-middle on even length; fails on the empty list.
 let median-by = { |key-fn xs|
     if !{is-empty $xs} {
-        fail "median-by: empty list has no median"
+        fail [status: 2, message: "median-by: empty list has no median"]
     } else {
         let sorted = sort-list-by $key-fn $xs
         nth $[(!{length $sorted} - 1) / 2] $sorted
@@ -414,7 +414,7 @@ let styled = { |style text|
             elsif $[$style == 'blue']    { "\e[0;34m" }
             elsif $[$style == 'magenta'] { "\e[0;35m" }
             elsif $[$style == 'cyan']    { "\e[0;36m" }
-            else { fail "styled: unknown style '$style'" }
+            else { fail [status: 2, message: "styled: unknown style '$style'"] }
         return "$code$text\e[0m"
     } else {
         return $text

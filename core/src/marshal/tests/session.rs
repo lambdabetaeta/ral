@@ -207,7 +207,11 @@ fn a_linked_module_runs_in_the_child_without_loading_again() {
     let mut parent = fresh_shell();
     let path = crate::syntax::quote_word(file.to_str().unwrap());
     run(&mut parent, format!("let linked = {{ use {path} }}"));
-    std::fs::write(&file, "fail 'must not read this source'").unwrap();
+    std::fs::write(
+        &file,
+        "fail [status: 1, message: 'must not read this source']",
+    )
+    .unwrap();
     let mut child = child_under(&parent, &SpawnGrant::Inherit, unexpected_profile);
     let n = run(&mut child, "let m = linked; return $m[n]");
     assert_eq!(n, Value::int(7));

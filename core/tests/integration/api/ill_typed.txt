@@ -70,7 +70,7 @@ g { let y = foo a; upper $y }
 ### T0021
 try { raise [message: 3] } { |e| echo $e[message] }
 ### T0020
-try { fail 'x' } { |e| echo $e[nope] }
+try { fail [status: 1, message: 'x'] } { |e| echo $e[nope] }
 ### T0011
 try { file-info /nope } { |e| echo $e[status][x] }
 ### fails
@@ -408,11 +408,11 @@ await 3
 ### T0010
 exit abc
 ### T0010
-fail 3
+fail [status: 1, message: 3]
 ### T0050
 fail
 ### T0050
-fail a b
+fail [status: 1, message: a] b
 ### T0050
 raise
 ### T0010
@@ -554,7 +554,7 @@ let same = { |a b| return $[$a == $b] }
 >>>
 echo !{same { echo 1 } { echo 1 }}
 ### runs runs T0010
-let e = try { fail 'x' } { |e| return $e }
+let e = try { fail [status: 1, message: 'x'] } { |e| return $e }
 >>>
 echo $[$e[status] + 1]
 >>>

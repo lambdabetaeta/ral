@@ -168,10 +168,13 @@ mod tests {
             (rc_with("exit 23", &[]), |stop| {
                 matches!(stop, Stop::Exit(23))
             }),
-            (rc_with("fail 'rc failed'", &[]), |stop| {
-                matches!(stop, Stop::Refused(e)
+            (
+                rc_with("fail [status: 1, message: 'rc failed']", &[]),
+                |stop| {
+                    matches!(stop, Stop::Refused(e)
                     if matches!(&**e, LoadError::Run(Break::Error(e)) if e.describe().contains("rc failed")))
-            }),
+                },
+            ),
             (
                 rc_with("", &[("theme", purple)]),
                 |stop| matches!(stop, Stop::Failed(why) if why.contains("value-color")),

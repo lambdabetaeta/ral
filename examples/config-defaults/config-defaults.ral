@@ -14,5 +14,5 @@ let unknown = keys !{difference $config $default-config}
 if !{is-empty $unknown} {
     to-json !{union $default-config $config}
 } else {
-    fail "unknown config keys: !{intercalate ', ' $unknown}"
+    fail [status: 1, message: "unknown config keys: !{intercalate ', ' $unknown}"]
 }

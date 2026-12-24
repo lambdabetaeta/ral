@@ -78,7 +78,7 @@ fn an_audit_names_how_the_run_ended() {
         assert_eq!(report(&out)["outcome"], outcome, "{script}");
     }
     for (script, status, tag) in [
-        ("fail nope", 1, "err"),
+        ("fail [status: 64, message: nope]", 64, "err"),
         (
             "/bin/sh -c 'kill -INT $PPID'; /bin/sleep 30",
             130,

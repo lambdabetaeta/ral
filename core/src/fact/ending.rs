@@ -117,7 +117,7 @@ impl FailureCode for Reason {
             Self::Process(process) => process.failure.failure_code(),
             Self::TimedOut => CancelCause::TimedOut.failure_code(),
             Self::Cancelled => CancelCause::Cancelled.failure_code(),
-            Self::Raised(claim) => claim.status,
+            Self::Raised(claim) | Self::Relayed(claim) => claim.status,
             Self::Denied(_)
             | Self::Io(_)
             | Self::Invalid(_)
@@ -127,6 +127,31 @@ impl FailureCode for Reason {
             | Self::Protocol(_)
             | Self::Host(_)
             | Self::Invariant(_) => NonZeroU8::MIN,
+        }
+    }
+}
+
+impl Reason {
+    /// The status, if a program chose it.
+    pub fn asserted(&self) -> Option<NonZeroU8> {
+        match self {
+            Self::Process(process) => match process.failure {
+                Failure::Exited(n) => u8::try_from(n).ok().and_then(NonZeroU8::new),
+                Failure::Signaled(_) | Failure::NotFound | Failure::NotRunnable(_) => None,
+            },
+            Self::Raised(claim) => Some(claim.status),
+            Self::Relayed(_)
+            | Self::TimedOut
+            | Self::Cancelled
+            | Self::Denied(_)
+            | Self::Io(_)
+            | Self::Invalid(_)
+            | Self::Evaluation(_)
+            | Self::State(_)
+            | Self::Launch(_)
+            | Self::Protocol(_)
+            | Self::Host(_)
+            | Self::Invariant(_) => None,
         }
     }
 }
@@ -192,7 +217,10 @@ mod tests {
         let site = crate::test_helper::site();
         [
             Done::Ok(()),
-            Done::Err(ErrorFact::new(Reason::raised("boom"), "fail".into(), site).record()),
+            Done::Err(
+                ErrorFact::new(Reason::raised(NonZeroU8::MIN, "boom"), "fail".into(), site)
+                    .record(),
+            ),
             Done::Exited(3),
             Done::Stopped(CancelCause::TimedOut),
             Done::Panic("kaput".into()),

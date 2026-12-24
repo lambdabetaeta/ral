@@ -188,7 +188,10 @@ fn a_repl_announces_an_unclaimed_worker_once() {
         assert!(back, "no prompt #{prompts}: {}", session.text());
     };
     line(&mut session, None);
-    line(&mut session, Some("let h = spawn \"f\" { fail boom }"));
+    line(
+        &mut session,
+        Some("let h = spawn \"f\" { fail [status: 1, message: boom] }"),
+    );
     // A new prompt looks at the worker without claiming it.
     for _ in 0..1000 {
         if session.text().contains("note: worker #") {

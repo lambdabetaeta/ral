@@ -3,5 +3,5 @@
 # at: 6:29
 # contains: couldn't match
 # contains: an arm for `echo` stands in for a command
-within [handlers: [:, echo: { |args| fold-lines { |a l| fail 'callback never runs' } 0 }]] { echo }
+within [handlers: [:, echo: { |args| fold-lines { |a l| fail [status: 1, message: 'callback never runs'] } 0 }]] { echo }
 return ()
