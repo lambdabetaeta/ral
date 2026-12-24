@@ -117,12 +117,12 @@ SCRIPT ARGUMENTS
 also bind $SCRIPT to the script path; -c and the REPL leave $SCRIPT unbound.
 
 STARTUP FILES
-    Interactive shells read ~/.ralrc or $XDG_CONFIG_HOME/ral/rc. Login shells \
+    Interactive shells read $XDG_CONFIG_HOME/ral/rc, or else ~/.ralrc. Login shells \
 first adopt the environment /bin/sh builds from /etc/profile and ~/.profile. \
 Use --norc to skip both.
 
 ENVIRONMENT
-    RAL_INTERACTIVE_MODE  line editing: auto or minimal
+    RAL_INTERACTIVE_MODE  auto, minimal (also dumb, plain) or full
     RAL_TIMING            when present, print batch phase timings to stderr
 
 AUDIT

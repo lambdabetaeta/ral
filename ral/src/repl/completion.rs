@@ -120,6 +120,13 @@ pub(super) fn complete(
     scan: &PathScan,
 ) -> (usize, Vec<Candidate>) {
     let nothing = (pos, vec![]);
+    // A name may hold a `-` but not end in one, so those just typed lex apart.
+    if let Some(start) = variable_at(line[..pos].trim_end_matches('-')) {
+        let bindings = engine.completion_names().map_or_default(|n| n.bindings);
+        let bindings: Vec<String> = public(bindings).collect();
+        let names = bindings.iter().map(|v| Item::Name(v));
+        return (start, offer(&line[start..pos], names));
+    }
     let Some((tokens, _)) = lex_open(&line[..pos]) else {
         return nothing;
     };
@@ -158,21 +165,6 @@ pub(super) fn complete(
                 span.start as usize,
                 PartialPath::of(body, TildeReading::Literal),
             )
-        }
-        // A `$(name)` here is closed, as no open one lexes.
-        Some((
-            Token::Variable {
-                name,
-                delimited: false,
-            },
-            span,
-        )) => {
-            let bindings = engine.completion_names().map_or_default(|n| n.bindings);
-            let bindings: Vec<String> = public(bindings).collect();
-            return (
-                span.start as usize + 1,
-                offer(name, bindings.iter().map(|v| Item::Name(v))),
-            );
         }
         Some(_) => return nothing,
     };
@@ -220,6 +212,22 @@ fn innermost<'t, 's>(
     inner
         .and_then(|inner| innermost(inner, pos))
         .or(Some((last, before)))
+}
+
+/// Where the name of a `$name` that ends `text` starts.  A `$(name)` here is
+/// closed, as no open one lexes.
+fn variable_at(text: &str) -> Option<usize> {
+    let (tokens, _) = lex_open(text)?;
+    let seen = &tokens[..tokens.len() - 1]; // Exclude EOF.
+    let (atom, _) = innermost(seen, text.len())?;
+    matches!(
+        atom.token,
+        Token::Variable {
+            delimited: false,
+            ..
+        }
+    )
+    .then(|| atom.span.start as usize + 1)
 }
 
 /// The launching user's home, for a typed `~`.
@@ -491,6 +499,16 @@ mod tests {
                 (start, offered.to_vec()),
                 "{line:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_variable_completes_after_a_hyphen() {
+        let fixture = Fixture::new(&[], &[]);
+        crate::testkit::run_line(&fixture.engine, "let zz-one = 1");
+        for (line, start) in [("echo $zz-", 6), ("echo \"$zz-", 7)] {
+            let (at, found) = fixture.completed(line);
+            assert_eq!((at, displays(&found)), (start, vec!["zz-one"]), "{line:?}");
         }
     }
 
