@@ -12,6 +12,7 @@ use super::wire::{digest, manufacture, tool_defs};
 use super::{Admission, Backend, Billing, Provider, ProviderError, Submission, Thinker};
 use crate::failure::ServiceFailure;
 use futures_util::StreamExt;
+use genai::adapter::AdapterKind;
 use genai::chat::{
     CacheControl, ChatFrameSink, ChatMessage, ChatStreamEvent, FrameCtx, RawFrameRef, StopReason,
     StreamEnd,
@@ -275,6 +276,11 @@ impl Provider {
                             streamed.push_str(&chunk.content);
                             on_delta(Delta::Say(&chunk.content));
                         }
+                        // genai ends a Gemini stream that broke off like a whole one.
+                        ChatStreamEvent::End(StreamEnd {
+                            captured_stop_reason: None,
+                            ..
+                        }) if adapter == AdapterKind::Gemini => break,
                         ChatStreamEvent::End(end) => return Ok(end),
                         ChatStreamEvent::ReasoningChunk(chunk) => {
                             heard |= !chunk.content.is_empty();
@@ -392,7 +398,6 @@ mod tests {
     use super::*;
     use crate::provider::fixture::{Peer, greet};
     use crate::provider::{Account, Pool};
-    use genai::adapter::AdapterKind;
     use genai::chat::{ContentPart, MessageContent, ToolCall};
 
     fn frame(data: &str) -> RawFrameRef<'_> {
@@ -448,6 +453,26 @@ mod tests {
             let failed = greet(&engine.keyed_for_test(&account, "key", "m"), &|| {});
             assert_eq!(failed.kind(), kind, "{failed:?}");
         }
+    }
+
+    /// Its whole call is not run: genai would hand it on as an answer.
+    #[test]
+    fn a_gemini_stream_that_breaks_off_is_no_answer() {
+        let engine = Pool::direct_for_test();
+        let mut account = Account::built_in("gemini");
+        let peer = engine.block_on(Peer::start());
+        account.service.endpoint = format!("{}/v1/", peer.url);
+        let call = serde_json::json!({"candidates": [{"content": {"role": "model", "parts":
+            [{"functionCall": {"name": "ral", "args": {"command": "pwd"}}}]}}]});
+        peer.say("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+        peer.say(&format!("data: {call}\n\n"));
+        peer.hang_up();
+        peer.reply(400, "{}");
+        let failed = greet(
+            &engine.keyed_for_test(&account, "key", "gemini-3-pro"),
+            &|| {},
+        );
+        assert_eq!(failed.status(), Some(400), "asked again: {failed:?}");
     }
 
     /// Each protocol that offers a search, and a reply that only calls a tool.

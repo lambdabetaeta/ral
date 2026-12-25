@@ -90,7 +90,7 @@ Only answer prose survives into the transcript, so streaming adds a rule to the 
 - A failure before any non-whitespace answer text goes to the driver, even after reasoning or tool-call chunks; the abandoned attempt's output is sealed at the `Delta::Retry` boundary.
 - A `Transient` failure after prose commits the prefix as a `CutShort::Stalled` step through `stalled_step_out`, returned as `Attempt::Done`, and the agent's stall nudge asks the model to continue. `ProviderError::stall_cause` is the one place a survived stall is told from a fatal error.
 - Any other failure after prose goes to the driver as one before it does: a refusal has a wait to sit out, and the rest surface.
-- A stream that ends without an end frame is `Transient`.
+- A stream that ends without an end frame is `Transient`, and so is a Gemini stream without a stop reason, which genai ends like a whole one.
 - Generated work (any tool, signature, reasoning or text chunk) is counted: an attempt that generated and then failed, was refused or was cancelled emits `Delta::Lost` with one `Usage::unreported` as it fails, whether or not another attempt follows, so it is committed before any `Forensic::Retried` record. A completed `End` uses its own report, or one unreported fallback.
 
 ## A deferred refusal
