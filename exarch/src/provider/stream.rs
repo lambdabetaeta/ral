@@ -1,7 +1,9 @@
 //! Streaming turns and partial-response projection.
 
 use super::allowance;
+use super::credential::Kind;
 use super::error::CutShort;
+use super::identity::Auth;
 use super::request::{Request, complete_options};
 use super::retry::{Attempt, retry_with_backoff, wait_for_cancel};
 use super::thinking::{Order, keep_thoughts};
@@ -218,7 +220,11 @@ impl Provider {
             let mut streamed = String::new();
             let mut streamed_reasoning = String::new();
             let failed = |error: genai::Error| {
-                ProviderError::from_genai(&error, &selected.service, model, &secret)
+                let why = ProviderError::from_genai(&error, &selected.service, model, &secret);
+                match (&credential.kind, &service.auth) {
+                    (Kind::Keyless, Auth::Key(var)) => why.unkeyed(&selected.service, var),
+                    _ => why,
+                }
             };
             let attempt_result: Result<StreamEnd, ProviderError> = async {
                 admit(Submission::Model).map_err(ProviderError::Unavailable)?;

@@ -109,6 +109,9 @@ pub struct Service {
     pub model_protocol: ModelProtocol,
     pub hosted_search: HostedSearch,
     pub auth: Auth,
+    /// Asked without a key when it has none, rather than not offered: true of
+    /// declared endpoints.
+    pub key_optional: bool,
     /// The sole authority on whether this service's turns cost money.
     pub billing: Billing,
     /// Whether this service takes `vendor/model` slugs and admits a
@@ -227,8 +230,6 @@ pub enum Auth {
     Key(String),
     /// An account authenticated through this sign-in route.
     OAuth(Login),
-    /// A server that checks no key, sent the inert `NO_AUTH_PLACEHOLDER`.
-    Keyless,
 }
 
 /// Explicit sign-in routes, in display order.
@@ -282,6 +283,7 @@ impl Login {
             model_protocol: ModelProtocol::Fixed(adapter),
             hosted_search,
             auth: Auth::OAuth(self),
+            key_optional: false,
             billing: Billing::FlatRate,
             routes: false,
             meter,
@@ -353,24 +355,21 @@ impl Service {
     /// An endpoint the user declared, its address as typed: metered, unrouted,
     /// and unmetered by any readout. `None` for an address that names no
     /// `http` scheme, for the caller to refuse in its own words.
-    pub fn declared(
-        name: ServiceName,
-        endpoint: &str,
-        adapter: AdapterKind,
-        auth: Auth,
-    ) -> Option<Self> {
+    pub fn declared(name: ServiceName, endpoint: &str, adapter: AdapterKind) -> Option<Self> {
         let endpoint = endpoint.trim();
         if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
             return None;
         }
         // Paths are joined onto it as text.
         let slash = if endpoint.ends_with('/') { "" } else { "/" };
+        let auth = Auth::Key(key_var(&name));
         Some(Self {
             name,
             endpoint: format!("{endpoint}{slash}"),
             model_protocol: ModelProtocol::Fixed(adapter),
             hosted_search: HostedSearch::None,
             auth,
+            key_optional: true,
             billing: Billing::Metered(Prices::Unknown),
             routes: false,
             meter: Meter::Unpublished,
@@ -408,7 +407,7 @@ impl Account {
         Self {
             id: AccountId::of_service(&service.name),
             handle: service.name.as_str().to_string(),
-            access: Access::of(&service.auth),
+            access: Access::of(&service),
             service,
         }
     }
@@ -439,7 +438,6 @@ impl Account {
             name.clone(),
             &format!("https://{name}.example/v1/"),
             AdapterKind::OpenAI,
-            Auth::Key(key_var(&name)),
         );
         Self::of_service(service.unwrap())
     }
@@ -535,6 +533,7 @@ pub fn built_in_services() -> Vec<Service> {
             model_protocol,
             hosted_search,
             auth: Auth::Key(String::from(env)),
+            key_optional: false,
             billing,
             routes: false,
             meter,
@@ -651,7 +650,8 @@ pub fn scripted_service() -> Service {
         endpoint: "http://scripted.invalid/".to_string(),
         model_protocol: ModelProtocol::Fixed(AdapterKind::OpenAIResp),
         hosted_search: HostedSearch::None,
-        auth: Auth::Keyless,
+        auth: Auth::Key(String::from("SCRIPTED_API_KEY")),
+        key_optional: true,
         billing: Billing::Metered(Prices::Catalog),
         routes: false,
         meter: Meter::Unpublished,

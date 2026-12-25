@@ -26,10 +26,7 @@ pub(crate) fn list(store: &Mutex<CredentialStore>, product: &'static Product) ->
     // The signed-in accounts first; the sort is stable.
     entries.sort_by_key(|entry| entry.login.is_none());
     AccountList {
-        accounts: entries
-            .into_iter()
-            .map(Account::from)
-            .collect(),
+        accounts: entries.into_iter().map(Account::from).collect(),
         vault: Keychain::for_app(product.app).vault().to_string(),
         protocols: identity::protocols()
             .into_iter()

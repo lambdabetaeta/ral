@@ -53,16 +53,10 @@ pub(crate) fn save_endpoint(
     name: String,
     endpoint: String,
     protocol: String,
-    key: Option<String>,
+    key: String,
 ) -> Result<AccountList, String> {
     let holdings = accounts_state.resolved()?;
-    accounts::wallet(*product)?.add_endpoint(
-        holdings,
-        &name,
-        &endpoint,
-        &protocol,
-        key.as_deref(),
-    )?;
+    accounts::wallet(*product)?.add_endpoint(holdings, &name, &endpoint, &protocol, &key)?;
     Ok(settled(&app, holdings, *product))
 }
 

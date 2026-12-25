@@ -31,12 +31,11 @@
 #               completions  OpenAI v1 (/v1/chat/completions)
 #               responses    OpenAI v2 (/v1/responses)
 #               anthropic    Anthropic native
-#   key       optional, and only ever `none: a server that checks no key.
 #
 # A key never goes here.  An entry's key is read from NAME_API_KEY (its
 # name upper-cased, every other character an underscore) and scrubbed like
 # a famous provider's, else from the key saved with /providers; the
-# environment's wins.
+# environment's wins.  An entry with neither is asked without a key.
 #
 # The entry `places` is no endpoint: it names the machines and containers that
 # `exarch --at NAME` runs the agent's shell on.  Each has
@@ -48,12 +47,11 @@
 let host = 'http://localhost:11434'
 
 return [
-  # A local OpenAI-compatible server (llama.cpp, Ollama, vLLM, ...) that
-  # checks no key.
+  # A local OpenAI-compatible server (llama.cpp, Ollama, vLLM, ...), which
+  # needs no key.
   local-llama: [
     endpoint: "$host/v1/",
     protocol: 'completions',
-    key:      `none,
   ],
 
   # A gateway that speaks the OpenAI Responses (v2) protocol; its key is

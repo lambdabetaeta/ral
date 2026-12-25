@@ -80,7 +80,7 @@ function accountRow(account, i) {
     row.appendChild(note);
   }
 
-  if (account.source !== "signed_in" && account.source !== "keyless") {
+  if (account.source !== "signed_in") {
     row.appendChild(keyForm(account, i));
   }
   if (account.withdrawable) {
@@ -93,10 +93,9 @@ function accountRow(account, i) {
   return row;
 }
 
-// Keyless is explicit; a missing hint does not imply a service needs no key.
 function keyState(account) {
   if (account.source === "signed_in") return "Signed in";
-  if (account.source === "keyless") return "Used without a key";
+  if (account.source === "keyless") return "No key";
   return account.hint ? "•••• " + account.hint : "No key yet";
 }
 
@@ -108,9 +107,6 @@ function accountNotes(account) {
     case "signed_in":
       notes.push("This account is managed by exarch. To sign in again, run exarch login in a"
         + " terminal.");
-      break;
-    case "keyless":
-      notes.push("This one asks for no key, so there is none to type.");
       break;
     case "environment":
       notes.push(
@@ -176,28 +172,19 @@ function keyForm(account, i) {
 
 $("add-service").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const keyless = /** @type {HTMLInputElement} */ ($("add-keyless")).checked;
   /** @type {HTMLButtonElement} */ ($("add-save")).disabled = true;
-  // null is a keyless server; a blank key waits for the environment or a save.
   const added = await accountCommand(() => saveEndpoint({
     name: /** @type {HTMLInputElement} */ ($("add-name")).value,
     endpoint: /** @type {HTMLInputElement} */ ($("add-address")).value,
     protocol: /** @type {HTMLSelectElement} */ ($("add-protocol")).value,
-    key: keyless ? null : /** @type {HTMLInputElement} */ ($("add-key")).value,
+    key: /** @type {HTMLInputElement} */ ($("add-key")).value,
   }));
   /** @type {HTMLButtonElement} */ ($("add-save")).disabled = false;
   if (added) {
     for (const id of ["add-name", "add-address", "add-key"]) {
       /** @type {HTMLInputElement} */ ($(id)).value = "";
     }
-    /** @type {HTMLInputElement} */ ($("add-keyless")).checked = false;
-    /** @type {HTMLInputElement} */ ($("add-key")).disabled = false;
   }
-});
-
-$("add-keyless").addEventListener("change", (event) => {
-  /** @type {HTMLInputElement} */ ($("add-key")).disabled =
-    /** @type {HTMLInputElement} */ (event.target).checked;
 });
 
 $("open-accounts").addEventListener("click", openAccounts);

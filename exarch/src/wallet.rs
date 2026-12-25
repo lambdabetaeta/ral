@@ -68,7 +68,8 @@ impl Wallet {
     }
 
     /// Save `key` for the account named `id`, in force at once unless the
-    /// launch environment's key outranks it.
+    /// launch environment's key outranks it. Where a key is optional, a blank
+    /// one leaves the service without.
     ///
     /// # Errors
     /// Returns a plain sentence if no such account is known, if it takes no
@@ -79,6 +80,9 @@ impl Wallet {
         let name = account.service.name.as_str();
         if !matches!(account.service.auth, Auth::Key(_)) {
             return Err(format!("{name} takes no key: is it the service you meant?"));
+        }
+        if key.trim().is_empty() && account.service.key_optional {
+            return self.forget_key(holdings, id);
         }
         let key = checked_key(name, key)?;
         self.keychain.store(account.id.as_str(), &key)?;
@@ -101,8 +105,7 @@ impl Wallet {
     }
 
     /// Declare another service: a name, an address, the protocol it speaks,
-    /// and `key` — `None` for a server that checks none, else what was typed,
-    /// blank when the key is to come from the environment or a later save.
+    /// and `key` as typed, blank for none.
     ///
     /// # Errors
     /// Returns a plain sentence if the name is taken, the address is not one,
@@ -114,17 +117,16 @@ impl Wallet {
         name: &str,
         endpoint: &str,
         protocol: &str,
-        key: Option<&str>,
+        key: &str,
     ) -> Result<(), String> {
         let service = declare_endpoint(
             &holdings.store.lock_ignore_poison(),
             name,
             endpoint,
             protocol,
-            key.is_none(),
             self.label,
         )?;
-        let typed = key
+        let typed = Some(key)
             .filter(|k| !k.trim().is_empty())
             .map(|k| checked_key(service.name.as_str(), k))
             .transpose()?;
@@ -198,7 +200,7 @@ mod tests {
             let app = App::new("exarch");
             let wallet = Wallet::of(app, config::CONFIG_FILE, config::LABEL).unwrap();
             let add = |holdings: &Holdings, name| {
-                wallet.add_endpoint(holdings, name, "http://localhost/v1/", "completions", None)
+                wallet.add_endpoint(holdings, name, "http://localhost/v1/", "completions", "")
             };
             let [one, other] =
                 [(); 2].map(|()| Holdings::offline_for_test(CredentialStore::default()));

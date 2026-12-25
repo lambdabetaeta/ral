@@ -203,7 +203,7 @@ fn recorded_account(store: &CredentialStore, saved: &Selected) -> Result<Account
         let label = identity::label(&account, &store.available());
         let remedy = match &account.service.auth {
             Auth::Key(var) => format!("set {var} or save its key"),
-            Auth::OAuth(_) | Auth::Keyless => "sign in to it again".into(),
+            Auth::OAuth(_) => "sign in to it again".into(),
         };
         return Err(format!(
             "{label} has no resolved credential: {remedy}, then resume"
@@ -497,8 +497,8 @@ mod tests {
     #[test]
     fn a_reopening_refused_says_what_is_missing_and_its_remedy() {
         let account = Account::built_in("openrouter");
-        let mut keyless = CredentialStore::default();
-        keyless.declare(account.clone());
+        let mut unkeyed = CredentialStore::default();
+        unkeyed.declare(account.clone());
         let mut keyed = CredentialStore::default();
         let configured = Account::built_in("openrouter");
         keyed.declare(configured.clone());
@@ -513,7 +513,7 @@ mod tests {
                 recorded(&account),
                 &["'openrouter'", "withdrawn-model", "sign in", "resume"][..],
             ),
-            (keyless, recorded(&account), &["OPENROUTER_API_KEY"]),
+            (unkeyed, recorded(&account), &["OPENROUTER_API_KEY"]),
             (
                 keyed,
                 elsewhere,

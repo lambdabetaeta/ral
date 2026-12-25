@@ -118,12 +118,12 @@ mod tests {
     }
 
     fn accounts() -> [Account; 2] {
-        let named = |name| identity::ServiceName::declared(name).unwrap();
+        let named = |name: &str| identity::ServiceName::declared(name).unwrap();
+        let adapter = identity::adapter_for_protocol("completions", "test").unwrap();
+        // Declared, so each has a credential from the start.
         ["anthropic", "deepseek"].map(|name| {
-            let mut service = identity::built_in(&named(name)).unwrap();
-            // A credential from the start, there being no key to save here.
-            service.auth = identity::Auth::Keyless;
-            Account::of_service(service)
+            let service = identity::Service::declared(named(name), "http://localhost/", adapter);
+            Account::of_service(service.unwrap())
         })
     }
 

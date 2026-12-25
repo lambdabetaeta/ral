@@ -127,9 +127,9 @@ impl ModelSource for LiveSource {
         self.0.block_on(async {
             match &credential.kind {
                 Kind::Key(key) => list_keyed(http, account, key, admit).await,
-                Kind::Keyless => {
-                    list_keyed(http, account, &NO_AUTH_PLACEHOLDER.into(), admit).await
-                }
+                Kind::Keyless => list_keyed(http, account, &NO_AUTH_PLACEHOLDER.into(), admit)
+                    .await
+                    .map_err(|why| format!("{why} (sent without a key)")),
                 Kind::SignIn(cell) => list_login(http, account, cell, admit).await,
             }
         })
@@ -578,7 +578,7 @@ mod tests {
     use super::*;
     use crate::provider::credential::Access;
     use crate::provider::fixture::{Peer, client, token};
-    use crate::provider::identity::{AccountId, Auth};
+    use crate::provider::identity::AccountId;
     use crate::provider::unrecorded;
     use serde_json::json;
     use std::cell::{Cell, RefCell};
@@ -620,7 +620,7 @@ mod tests {
             Account::login(Login::Codex, "a", "same@work"),
         ]
         .map(|mut account| {
-            account.access = Access::of(&Auth::Keyless);
+            account.access = Access::of(&Account::declared("local").service);
             account
         });
         for _ in 0..2 {

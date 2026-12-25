@@ -3,7 +3,7 @@
 //!
 //! Built-in services need no declaration; a self-hosted or non-built-in
 //! endpoint is the one thing exarch cannot know, so it is declared here: where
-//! it lives, how it speaks, and whether it checks a key. Never the key itself,
+//! it lives and how it speaks. Never the key itself,
 //! which comes from the environment or the vault
 //! ([`crate::provider::credential`]). The file is source, not data: it runs
 //! through the same
@@ -18,7 +18,7 @@
 
 use crate::place::Place;
 use crate::provider::identity::{adapter_for_protocol, key_var, protocols};
-use crate::provider::{Auth, Service, ServiceName, built_in};
+use crate::provider::{Service, ServiceName, built_in};
 use ral_core::authority::grant::value::Grant;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
@@ -131,8 +131,8 @@ An entry looks like `name: [endpoint: 'https://...', protocol: 'completions']`."
 /// Write `declared` back to `file` as the very source [`load_declared`]
 /// reads — a file a program wrote and a person can still edit.
 ///
-/// A `key` field is written only for a server that checks none; this file
-/// carries no secret and needs no special permissions.  It is replaced whole,
+/// This file carries no secret and needs no special permissions.  It is
+/// replaced whole,
 /// through any link a dotfiles manager keeps it by.
 ///
 /// # Errors
@@ -165,10 +165,6 @@ fn declarations_source(declared: Declared, label: &str) -> Result<String, String
         .map(|service| -> Result<String, String> {
             let name = quoted(service.name.as_str(), "name", label)?;
             let endpoint = quoted(&service.endpoint, "address", label)?;
-            let key = match service.auth {
-                Auth::Keyless => ", key: `none",
-                Auth::Key(_) | Auth::OAuth(_) => "",
-            };
             let protocol = service
                 .model_protocol
                 .declaration_protocol()
@@ -181,7 +177,7 @@ fn declarations_source(declared: Declared, label: &str) -> Result<String, String
                     )
                 })?;
             Ok(format!(
-                "  {name}: [endpoint: {endpoint}{key}, protocol: '{protocol}'],\n"
+                "  {name}: [endpoint: {endpoint}, protocol: '{protocol}'],\n"
             ))
         })
         .collect::<Result<_, _>>()?;
@@ -212,7 +208,6 @@ const PREAMBLE: &str = "\
 # Written by the accounts screen, and safe to edit by hand.
 # Each entry is one service to talk to: where it lives, and how it speaks.
 # Never a key: one is read from NAME_API_KEY, else the saved keys.
-# key: `none marks a server that checks none.
 # `places` holds the places that `exarch --at NAME` reaches.
 ";
 
@@ -369,26 +364,14 @@ fn decode_one(
              provider cannot reuse its name."
         ));
     }
-    // Before any decoding, and never echoed: what was written may be the key itself.
-    let auth = match fields.get("key").map(Value::view) {
-        None => Auth::Key(key_var(&name)),
-        Some(View::Variant { label, payload }) if &**label == "none" && payload.is_unit() => {
-            Auth::Keyless
-        }
-        Some(_) => {
-            return Err(format!(
-                "{where_}: 'key' can only be `none, for a server that checks no key. \
-                 A key is read from {}, else from the saved keys, and never from \
-                 this file: drop the field?",
-                key_var(&name)
-            ));
-        }
-    };
+    // Fields are named, never their values: one may be a key.
     if let Some((unknown, _)) =
-        (fields.iter()).find(|(field, _)| !["endpoint", "protocol", "key"].contains(&&**field))
+        (fields.iter()).find(|(field, _)| !["endpoint", "protocol"].contains(&&**field))
     {
         return Err(format!(
-            "{where_}: unknown field '{unknown}'; a provider has 'endpoint', 'protocol' and 'key'"
+            "{where_}: unknown field '{unknown}': leave it out. A provider has 'endpoint' and \
+             'protocol'; its key, if it needs one, is read from {}, else from the saved keys",
+            key_var(&name)
         ));
     }
     let text = |field: &str| match fields.get(field).map(|value| (value.view(), value)) {
@@ -401,7 +384,7 @@ fn decode_one(
     };
     let endpoint = text("endpoint")?;
     let adapter = adapter_for_protocol(&text("protocol")?, &where_)?;
-    Service::declared(name, &endpoint, adapter, auth).ok_or_else(|| {
+    Service::declared(name, &endpoint, adapter).ok_or_else(|| {
         format!(
             "{where_}: 'endpoint' must be an address that begins with http:// or https://. \
              What was written is not shown, in case it is a key"
@@ -425,7 +408,7 @@ mod tests {
     }
 
     /// What a window writes, the decoder reads back — the same three fields,
-    /// the same protocol, a keyless entry still keyless, and the places untouched.
+    /// the same protocol, and the places untouched.
     #[test]
     fn declarations_round_trip_through_the_source() {
         let services = vec![
@@ -433,14 +416,12 @@ mod tests {
                 ServiceName::declared("house-llm").unwrap(),
                 "https://llm.house.example/v1/",
                 AdapterKind::OpenAIResp,
-                Auth::Key("HOUSE_LLM_API_KEY".into()),
             )
             .unwrap(),
             Service::declared(
                 ServiceName::declared("ollama").unwrap(),
                 "http://localhost:11434/v1/",
                 AdapterKind::OpenAI,
-                Auth::Keyless,
             )
             .unwrap(),
         ];
@@ -480,7 +461,7 @@ mod tests {
         let service = |name: &str| {
             let name = ServiceName::declared(name).unwrap();
             let endpoint = "https://x.example/v1/";
-            Service::declared(name, endpoint, AdapterKind::OpenAI, Auth::Keyless).unwrap()
+            Service::declared(name, endpoint, AdapterKind::OpenAI).unwrap()
         };
         let unnamed = Service {
             model_protocol: crate::provider::ModelProtocol::OpenAI,
@@ -504,39 +485,23 @@ mod tests {
     }
 
     #[test]
-    fn a_declaration_names_its_protocol_and_whether_it_takes_a_key() {
+    fn a_declaration_names_its_address_and_protocol() {
         let services = parse(
             "let c = 'https://c.example/v1'
              return [
                a: [endpoint: 'https://a.example/', protocol: 'anthropic'],
-               b: [endpoint: 'https://b.example/v1/', protocol: 'completions', key: `none],
+               b: [endpoint: 'https://b.example/v1/', protocol: 'completions'],
                c: [endpoint: $c, protocol: 'responses'],
              ]",
         );
-        let key = |var: &str| Auth::Key(var.into());
         let expected = [
-            (
-                "a",
-                "https://a.example/",
-                AdapterKind::Anthropic,
-                key("A_API_KEY"),
-            ),
-            (
-                "b",
-                "https://b.example/v1/",
-                AdapterKind::OpenAI,
-                Auth::Keyless,
-            ),
-            (
-                "c",
-                "https://c.example/v1/",
-                AdapterKind::OpenAIResp,
-                key("C_API_KEY"),
-            ),
+            ("a", "https://a.example/", AdapterKind::Anthropic),
+            ("b", "https://b.example/v1/", AdapterKind::OpenAI),
+            ("c", "https://c.example/v1/", AdapterKind::OpenAIResp),
         ]
-        .map(|(name, endpoint, adapter, auth)| {
+        .map(|(name, endpoint, adapter)| {
             let name = ServiceName::declared(name).unwrap();
-            Service::declared(name, endpoint, adapter, auth).unwrap()
+            Service::declared(name, endpoint, adapter).unwrap()
         });
         assert_eq!(services.unwrap(), expected);
     }
@@ -577,19 +542,11 @@ mod tests {
             ),
             (
                 "x: [endpoint: 'https://x/', key: 'sk-secret', protocol: 'completions']",
-                "X_API_KEY",
+                "unknown field 'key': leave it out",
             ),
             (
-                "x: [endpoint: 'https://x/', key: `some 'sk-secret', protocol: 'completions']",
-                "X_API_KEY",
-            ),
-            (
-                "x: [endpoint: 'https://x/', key: { echo 'sk-secret' }, protocol: 'completions']",
-                "X_API_KEY",
-            ),
-            (
-                "x: [endpoint: 'https://x/', key: [sk: [value: 'sk-secret']], protocol: 'completions']",
-                "X_API_KEY",
+                "x: [endpoint: 'https://x/', key: `none, protocol: 'completions']",
+                "unknown field 'key': leave it out",
             ),
             (
                 "'anthropic': [endpoint: 'https://x/', protocol: 'anthropic']",

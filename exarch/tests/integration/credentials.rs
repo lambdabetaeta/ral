@@ -57,20 +57,15 @@ fn tail(store: &CredentialStore, id: &AccountId) -> Option<String> {
 #[test]
 fn every_key_is_captured_trimmed_and_scrubbed() {
     ral_core::isolated!(every_key_is_captured_trimmed_and_scrubbed, || {
-        let endpoint = |name: &str, auth| {
+        let endpoint = |name: &str| {
             Service::declared(
                 ServiceName::declared(name).unwrap(),
                 "http://localhost/v1/",
                 genai::adapter::AdapterKind::OpenAI,
-                auth,
             )
             .unwrap()
         };
-        let declared = vec![
-            endpoint("local-llama", Auth::Key("LOCAL_LLAMA_API_KEY".into())),
-            endpoint("ollama", Auth::Keyless),
-            endpoint("unset", Auth::Key("UNSET_API_KEY".into())),
-        ];
+        let declared = ["local-llama", "ollama", "unset"].map(endpoint).to_vec();
         let keys = [
             ("ANTHROPIC_API_KEY", "  sk-anthropic-anth  "),
             ("OPENAI_API_KEY", "sk-secret\nwith-newline"),
@@ -86,6 +81,7 @@ fn every_key_is_captured_trimmed_and_scrubbed() {
             ("meta", Some("meta")),
             ("local-llama", Some("lama")),
             ("ollama", None),
+            ("unset", None),
         ];
         assert_eq!(available(&store), resolved.map(|(name, _)| service(name)));
         for (name, ending) in resolved {

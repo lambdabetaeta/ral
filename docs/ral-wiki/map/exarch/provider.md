@@ -1,5 +1,5 @@
 ---
-generated_at_commit: c99a55845
+generated_at_commit: 7e3e0408c
 generated_at_date: 2026-12-24
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.rs]
 ---
@@ -17,7 +17,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 ## Identity and credentials
 
 - `identity.rs`: `Service`, `Account`, `AccountId`, `ServiceName`, `Login`, `Auth`, `Billing`, `Prices`, `Meter`, `ModelProtocol`, `HostedSearch`; `built_in_services` (ten key-bearing services and the three `Login::ALL` sign-ins); `label` and `label_in_service`; `key_var`; `adapter_for_protocol`.
-- `credential.rs`: `Credential` (a key, a sign-in or keyless; `prepare`, `auth_data`) and `Access`, the environment's and the saved one, which every clone of an `Account` shares; `Account::{credential, is_available, save, forget, withdraw, tails}`; `CredentialStore`, the known accounts (`resolve_and_scrub`, `read_vault`, `add_login`, `declare`, `retire`); `Secret` and `redacted`; the `seal` and `erase` scrub.
+- `credential.rs`: `Credential` (a key, a sign-in or none; `prepare`, `auth_data`) and `Access`, the environment's, the saved one and a declared service's fall-back to none, which every clone of an `Account` shares; `Account::{credential, is_available, save, forget, withdraw, tails}`; `CredentialStore`, the known accounts (`resolve_and_scrub`, `read_vault`, `add_login`, `declare`, `retire`); `Secret` and `redacted`; the `seal` and `erase` scrub.
 - `keychain.rs`: `Keychain::for_app`, the platform credential manager behind one `keyring` entry per `(app, account id)`, with an owner-only `keys.json` fallback; `Vault` says where secrets land.
 - `accounts.rs`: the rows an accounts screen draws (`Entry`, `Source`), `declare_endpoint`, `withdrawable`, `checked_key`, `find`.
 - `../wallet.rs`: `Wallet` (`of`, `prepare`, `set_key`, `forget_key`, `add_endpoint`, `forget_endpoint`), the one route by which a product changes its keys and declarations.

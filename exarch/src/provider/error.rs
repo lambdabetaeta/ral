@@ -223,6 +223,27 @@ impl ProviderError {
         }
     }
 
+    /// A refusal of a request sent without a key, saying that the key is what
+    /// is missing; `var` is where one is read from.
+    pub(super) fn unkeyed(self, service: &str, var: &str) -> Self {
+        let Some(cause) = self
+            .service_failure()
+            .filter(|cause| matches!(cause.status, Some(401 | 403)))
+        else {
+            return self;
+        };
+        let message = format!(
+            "service {service:?} has no key, and refused a request sent without one (HTTP {}: {}). \
+             Add its key in the accounts screen, or set {var} before starting",
+            cause.status.unwrap_or_default(),
+            detail(cause),
+        );
+        Self::Terminal(ServiceFailure {
+            message,
+            ..cause.clone()
+        })
+    }
+
     /// The cause an agent that failed on this error reports.
     pub(crate) fn to_cause(&self) -> Cause {
         Cause::Provider {

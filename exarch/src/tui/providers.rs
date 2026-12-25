@@ -64,8 +64,6 @@ impl Field {
 struct Form {
     fields: [Field; 4],
     focus: usize,
-    /// The server checks no key, and the key field is set aside.
-    keyless: bool,
 }
 
 impl Form {
@@ -82,18 +80,12 @@ impl Form {
                 field("", true),
             ],
             focus: 0,
-            keyless: false,
         }
     }
 
-    /// The field typing reaches: not the protocol, which cycles, nor a key
-    /// the server will not check.
+    /// The field typing reaches: not the protocol, which cycles.
     fn typing(&mut self) -> Option<&mut Field> {
-        match self.focus {
-            PROTOCOL => None,
-            KEY if self.keyless => None,
-            at => Some(&mut self.fields[at]),
-        }
+        (self.focus != PROTOCOL).then(|| &mut self.fields[self.focus])
     }
 
     fn key(&mut self, code: KeyCode) -> Action {
@@ -105,7 +97,6 @@ impl Form {
             KeyCode::Left | KeyCode::Right if self.focus == PROTOCOL => {
                 self.cycle(code == KeyCode::Right);
             }
-            KeyCode::Left | KeyCode::Right if self.focus == KEY => self.keyless = !self.keyless,
             _ => {}
         }
         Action::None
@@ -127,7 +118,7 @@ impl Form {
             name: name.text.clone(),
             address: address.text.clone(),
             protocol: protocol.text.clone(),
-            key: (!self.keyless).then(|| key.text.clone()),
+            key: key.text.clone(),
         })
     }
 }
@@ -153,12 +144,11 @@ pub(super) enum Change {
         key: String,
     },
     ForgetKey(String),
-    /// `key` is `None` for a server that checks none.
     AddEndpoint {
         name: String,
         address: String,
         protocol: String,
-        key: Option<String>,
+        key: String,
     },
     Remove(String),
 }
@@ -181,7 +171,12 @@ impl Change {
         match self {
             Self::SetKey { id, key } => {
                 let result = wallet.set_key(holdings, &id, &key);
-                ("saved the key for", id, result)
+                let done = if key.trim().is_empty() {
+                    "cleared the saved key for"
+                } else {
+                    "saved the key for"
+                };
+                (done, id, result)
             }
             Self::ForgetKey(id) => {
                 let result = wallet.forget_key(holdings, &id);
@@ -193,8 +188,7 @@ impl Change {
                 protocol,
                 key,
             } => {
-                let result =
-                    wallet.add_endpoint(holdings, &name, &address, &protocol, key.as_deref());
+                let result = wallet.add_endpoint(holdings, &name, &address, &protocol, &key);
                 ("added", name, result)
             }
             Self::Remove(id) => {
@@ -321,12 +315,6 @@ impl ProvidersOverlay {
                 self.mode = Mode::Form(Form::new());
             }
             (KeyCode::Enter, Some(e)) if plan(&e) => return Action::SignIn,
-            (KeyCode::Enter | KeyCode::Char('k'), Some(e)) if e.source == Source::Keyless => {
-                self.status = Some(Err(format!(
-                    "{} checks no key, so there is none to set.",
-                    e.label
-                )));
-            }
             (KeyCode::Enter | KeyCode::Char('k'), Some(e)) if !plan(&e) => {
                 self.mode = Mode::Key {
                     id: e.id,
@@ -381,9 +369,7 @@ impl ProvidersOverlay {
                 " ↑↓ move · k key · x clear · a add endpoint · d remove · l sign in · esc close "
             }
             Mode::Key { .. } => " enter save · esc back ",
-            Mode::Form(_) => {
-                " tab next · ←→ protocol / no key · enter next / save · ^S save · esc back "
-            }
+            Mode::Form(_) => " tab next · ←→ protocol · enter next / save · ^S save · esc back ",
             Mode::Confirm { .. } => " y yes · any other key no ",
         };
         let body = overlay::draw(
@@ -427,8 +413,6 @@ impl ProvidersOverlay {
             Mode::Form(form) => lines.extend(form.fields.iter().enumerate().map(|(i, field)| {
                 let on = i == form.focus;
                 let value = match (on, i) {
-                    (true, KEY) if form.keyless => "‹ none: the server checks no key ›".into(),
-                    (false, KEY) if form.keyless => "none: the server checks no key".into(),
                     (true, PROTOCOL) => format!("‹ {} ›", field.text),
                     (true, _) => format!("{}▏", field.shown()),
                     _ => field.shown(),
@@ -495,7 +479,7 @@ impl ProvidersOverlay {
                     },
                     (Source::Vault, _) => "saved".to_string(),
                     (Source::SignedIn, _) => "signed in".to_string(),
-                    (Source::Keyless, _) => "no key needed".to_string(),
+                    (Source::Keyless, _) => "no key".to_string(),
                     (_, Some(var)) => format!("set {var} or press k"),
                     (_, None) => "press k to set a key".to_string(),
                 };

@@ -6,18 +6,21 @@
 
 use exarch::app::App;
 use exarch::provider::credential::Credential;
-use exarch::provider::identity::{Auth, ServiceName, built_in};
+use exarch::provider::identity::{Service, ServiceName};
 use exarch::provider::models::{Ask, Listed, ModelCatalog, ModelSource, ProviderEndpoint};
 use exarch::provider::{Account, Admission, unrecorded};
 use std::slice;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// A launch's account: keyless, so it has a credential from the start.
+/// A launch's account: declared, so it has a credential from the start.
 fn account(name: &str) -> Account {
-    let mut service = built_in(&ServiceName::declared(name).unwrap()).unwrap();
-    service.auth = Auth::Keyless;
-    Account::of_service(service)
+    let service = Service::declared(
+        ServiceName::declared(name).unwrap(),
+        "http://localhost/v1/",
+        genai::adapter::AdapterKind::OpenAI,
+    );
+    Account::of_service(service.unwrap())
 }
 
 /// Counts the fetches no cache could absorb.

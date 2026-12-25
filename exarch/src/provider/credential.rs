@@ -6,8 +6,8 @@
 //! child a tool call spawns inherits a live key; the scrub is also why that
 //! layer is never refilled. The vault, the computer's credential
 //! manager ([`crate::provider::keychain`]), is read just after, and changes as
-//! an accounts screen saves and forgets keys. A keyless declared endpoint
-//! authenticates with `NO_AUTH_PLACEHOLDER`.
+//! an accounts screen saves and forgets keys. Where a key is optional and
+//! neither layer has one, the request carries `NO_AUTH_PLACEHOLDER`.
 //!
 //! Signed-in accounts ([`crate::provider::oauth`]) come from the token store,
 //! one account per issuer identity. They are distinct from API-key accounts:
@@ -29,7 +29,7 @@ use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// The inert bearer bound to a keyless declared endpoint.
+/// The inert bearer of a request sent without a key.
 ///
 /// Ollama and its kin ignore `Authorization` entirely, but `genai`'s `OpenAI`
 /// adapter always attaches one.
@@ -195,6 +195,8 @@ pub(super) struct Access(Mutex<Layers>);
 struct Layers {
     environment: Option<Arc<Credential>>,
     saved: Option<Arc<Credential>>,
+    /// What a service whose key is optional is asked with when neither layer has one.
+    unkeyed: Option<Arc<Credential>>,
 }
 
 impl std::fmt::Debug for Access {
@@ -204,12 +206,12 @@ impl std::fmt::Debug for Access {
 }
 
 impl Access {
-    /// What a new account holds: nothing yet, unless its service checks no key.
-    pub(super) fn of(auth: &Auth) -> Arc<Self> {
-        let saved = matches!(auth, Auth::Keyless).then(|| Credential::of(Kind::Keyless));
+    /// What a new account of `service` holds: no key yet.
+    pub(super) fn of(service: &Service) -> Arc<Self> {
+        let unkeyed = service.key_optional.then(|| Credential::of(Kind::Keyless));
         Arc::new(Self(Mutex::new(Layers {
-            environment: None,
-            saved,
+            unkeyed,
+            ..Layers::default()
         })))
     }
 
@@ -223,7 +225,10 @@ impl Account {
     /// is what finds that the account was signed in again elsewhere.
     pub fn credential(&self) -> Option<Arc<Credential>> {
         let layers = self.access.layers();
-        layers.environment.clone().or_else(|| layers.saved.clone())
+        (layers.environment.as_ref())
+            .or(layers.saved.as_ref())
+            .or(layers.unkeyed.as_ref())
+            .cloned()
     }
 
     /// Whether this account is one to offer.
@@ -415,7 +420,7 @@ impl CredentialStore {
                 Auth::OAuth(other_login) => {
                     (*other_login, &other.handle, &other.id) > (login, &account.handle, &account.id)
                 }
-                _ => identity::built_in(&other.service.name).is_none(),
+                Auth::Key(_) => identity::built_in(&other.service.name).is_none(),
             })
             .unwrap_or(self.accounts.len());
         self.accounts.insert(pos, account);
@@ -458,23 +463,12 @@ mod tests {
     use crate::failure::CredentialCause;
     use crate::provider::fixture::{self, Peer, greet, token};
     use crate::provider::{Admission, Pool};
-    use genai::adapter::AdapterKind;
-    use identity::{Login, ServiceName};
+    use identity::Login;
     use ral_core::own::{OwnDir, TestDir};
     use ral_core::process::{CancelCause, SessionScope};
 
     // `resolve_and_scrub` is tested in `tests/integration/credentials.rs`: it
     // changes the process's environment, which no library test may share.
-
-    fn keyless(name: &str) -> Account {
-        let service = Service::declared(
-            ServiceName::declared(name).unwrap(),
-            &format!("http://{name}/v1/"),
-            AdapterKind::OpenAI,
-            Auth::Keyless,
-        );
-        Account::of_service(service.unwrap())
-    }
 
     /// An API key from the environment.
     fn keyed(account: Account) -> Account {
@@ -518,18 +512,19 @@ mod tests {
         let engine = Pool::direct_for_test();
         let typed = || Account::declared("local");
         let save: fn(&Account) = |account| account.save("sk-next".into());
+        let built_in = || Account::built_in("openrouter");
         for retried in [false, true] {
             for (mut account, change, first, next) in [
                 (typed(), save, "sk-first", Some("sk-next")),
-                (typed(), Account::forget, "sk-first", None),
-                (keyed(typed()), save, "from-env", Some("from-env")),
-                (keyed(typed()), Account::withdraw, "from-env", None),
                 (
-                    keyless("ollama"),
+                    typed(),
                     Account::forget,
-                    NO_AUTH_PLACEHOLDER,
+                    "sk-first",
                     Some(NO_AUTH_PLACEHOLDER),
                 ),
+                (built_in(), Account::forget, "sk-first", None),
+                (keyed(typed()), save, "from-env", Some("from-env")),
+                (keyed(typed()), Account::withdraw, "from-env", None),
             ] {
                 let mut peer = engine.block_on(Peer::start());
                 account.service.endpoint = format!("{}/v1/", peer.url);
@@ -557,6 +552,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_refusal_of_a_request_sent_without_a_key_says_so() {
+        let engine = Pool::direct_for_test();
+        let mut account = Account::declared("local");
+        let peer = engine.block_on(Peer::start());
+        account.service.endpoint = format!("{}/v1/", peer.url);
+        let provider = engine.keyed_for_test(&account, "sk-typed", "m");
+        account.forget();
+        peer.reply(401, r#"{"error":{"message":"who are you"}}"#);
+        let why = greet(&provider, &|| {}).summary();
+        assert!(
+            why.contains("has no key") && why.contains("LOCAL_API_KEY"),
+            "{why}"
+        );
     }
 
     #[test]
@@ -645,19 +656,13 @@ mod tests {
     }
 
     #[test]
-    fn a_vault_answers_for_neither_a_keyless_endpoint_nor_a_sign_in() {
+    fn a_vault_answers_for_no_sign_in() {
         let state = OwnDir::for_test("credentials").unwrap();
         let mut store = CredentialStore::default();
-        let ollama = keyless("ollama");
-        store.declare(ollama.clone());
-        ollama.save("ignored".into());
         let login = store.add_oauth(&state, &token(Login::Codex, "a", None));
         store.read_vault(&StickyVault);
-        for account in [&ollama, &login] {
-            account.forget();
-            assert_eq!(account.tails(), (None, None));
-        }
-        assert_eq!(sent(&ollama).as_deref(), Some(NO_AUTH_PLACEHOLDER));
+        login.forget();
+        assert_eq!(login.tails(), (None, None));
         login_cell(&login);
     }
 
@@ -676,7 +681,10 @@ mod tests {
         store.retire(&account.id);
         assert_eq!(store.known().len(), 0);
         store.declare(Account::declared("house-llm"));
-        assert_eq!(store.available(), []);
+        assert_eq!(
+            sent(&store.available()[0]).as_deref(),
+            Some(NO_AUTH_PLACEHOLDER)
+        );
         assert!(held.credential().is_none());
     }
 
@@ -710,7 +718,10 @@ mod tests {
 
     #[test]
     fn accounts_sort_by_kind_then_service_handle_and_id() {
-        let [key, declared] = [Account::built_in("anthropic"), keyless("local-llama")];
+        let [key, declared] = [
+            Account::built_in("anthropic"),
+            Account::declared("local-llama"),
+        ];
         let state = OwnDir::for_test("credentials").unwrap();
         let mut store = CredentialStore::default();
         store.declare(keyed(key.clone()));

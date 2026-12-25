@@ -11,12 +11,11 @@ use super::identity::{self, Account, Auth, Login, Service, ServiceName};
 /// Where a row's credential in force comes from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Source {
-    /// No key yet.
+    /// No key yet, and the service is not asked without one.
     None,
     /// A plan sign-in: the credential is never a key typed by the user.
     SignedIn,
-    /// A server that checks no key: a state, not a key anyone typed, so it
-    /// has no tail to show.
+    /// No key, and asked without one.
     Keyless,
     /// The vault's key, no variable outranking it.
     Vault,
@@ -63,15 +62,15 @@ fn entry(account: &Account, available: &[Account]) -> Entry {
     let (env, saved) = account.tails();
     let login = match &account.service.auth {
         Auth::OAuth(login) => Some(*login),
-        Auth::Keyless | Auth::Key(_) => None,
+        Auth::Key(_) => None,
     };
     let (source, env_var) = match &account.service.auth {
         Auth::OAuth(_) => (Source::SignedIn, None),
-        Auth::Keyless => (Source::Keyless, None),
         Auth::Key(var) => (
             match (&env, &saved) {
                 (Some(_), _) => Source::Environment,
                 (None, Some(_)) => Source::Vault,
+                (None, None) if account.service.key_optional => Source::Keyless,
                 (None, None) => Source::None,
             },
             Some(var.clone()),
@@ -96,8 +95,8 @@ fn entry(account: &Account, available: &[Account]) -> Entry {
     }
 }
 
-/// Declare another endpoint to talk to: a name, an address, the wire
-/// protocol it speaks, and whether it checks a key at all.
+/// Declare another endpoint to talk to: a name, an address and the wire
+/// protocol it speaks.
 ///
 /// `label` opens the complaints, naming the settings file the declaration
 /// came from, as it does throughout [`crate::config`].
@@ -116,7 +115,6 @@ pub fn declare_endpoint(
     name: &str,
     endpoint: &str,
     protocol: &str,
-    keyless: bool,
     label: &str,
 ) -> Result<Service, String> {
     let name = ServiceName::declared(name.trim())?;
@@ -124,12 +122,7 @@ pub fn declare_endpoint(
         return Err(format!("There is already a service called {name}."));
     }
     let adapter = identity::adapter_for_protocol(protocol, label)?;
-    let auth = if keyless {
-        Auth::Keyless
-    } else {
-        Auth::Key(identity::key_var(&name))
-    };
-    Service::declared(name, endpoint, adapter, auth).ok_or_else(|| {
+    Service::declared(name, endpoint, adapter).ok_or_else(|| {
         let endpoint = endpoint.trim();
         format!("'{endpoint}' does not look like an address: should it begin with https://?")
     })
@@ -220,7 +213,6 @@ mod tests {
                 service.name.as_str(),
                 "https://example.invalid/v1/",
                 "openai",
-                true,
                 "settings",
             )
             .unwrap_err();
