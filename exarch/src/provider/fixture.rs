@@ -54,6 +54,7 @@ pub(crate) fn greet(provider: &Provider, on_retry: &dyn Fn()) -> ProviderError {
         tools: Toolset::default(),
         search: false,
         lasting: true,
+        cache_key: "test",
     };
     let mut on_delta = |delta: Delta<'_>| {
         if matches!(delta, Delta::Retry(_)) {
@@ -197,6 +198,7 @@ pub(crate) fn sent(service: &str, model: &str, transcript: &[ChatMessage]) -> se
         tools: Toolset::default(),
         search: false,
         lasting: true,
+        cache_key: "test",
     };
     let cancel = SessionScope::default().child();
     let _ = provider.complete(request, &mut |_| {}, &unrecorded(), &cancel);

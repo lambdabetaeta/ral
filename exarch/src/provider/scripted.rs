@@ -226,6 +226,7 @@ mod tests {
             tools: Toolset::default(),
             search: false,
             lasting: false,
+            cache_key: "test",
         };
         let refuse: Admission = Arc::new(|submission| {
             assert!(matches!(submission, Submission::Model));

@@ -371,6 +371,11 @@ impl Assembled {
         &self.fleet
     }
 
+    #[cfg(test)]
+    pub(super) fn agent(&self, id: AgentId) -> &super::Agent {
+        self.owners[&id].agent()
+    }
+
     pub(crate) fn restore_timers(&mut self) -> io::Result<()> {
         self.owners
             .values_mut()

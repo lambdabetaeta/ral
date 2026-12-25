@@ -16,6 +16,9 @@ pub(crate) struct Request<'a> {
     pub search: bool,
     /// Whether a Claude's cache is asked to keep this for an hour, not five minutes.
     pub lasting: bool,
+    /// Requests under one key are sent to where their common beginning is cached,
+    /// by a service that asks for such a key.
+    pub cache_key: &'a str,
 }
 
 /// Per-selection reasoning and sampling controls. A `None` field sends no

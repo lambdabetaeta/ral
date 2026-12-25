@@ -11,10 +11,6 @@ pub struct Pool {
     http: reqwest::Client,
     /// genai over `http`.
     chat: genai::Client,
-    /// Sent as the provider's prompt-cache key on every request, so this run's
-    /// requests share one cache lineage instead of colliding with another
-    /// process's.
-    cache_key: String,
 }
 
 // The clients guard their own shared state, so a caught panic leaves none torn.
@@ -45,7 +41,6 @@ impl Pool {
                 .build()
                 .expect("with_reqwest supplies the client, so build() cannot fail"),
             http,
-            cache_key: format!("exarch-{}", std::process::id()),
         }
     }
 
@@ -59,10 +54,6 @@ impl Pool {
 
     pub(super) fn chat(&self) -> &genai::Client {
         &self.chat
-    }
-
-    pub(super) fn cache_key(&self) -> &str {
-        &self.cache_key
     }
 }
 

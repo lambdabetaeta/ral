@@ -191,6 +191,19 @@ fn a_root_keeps_its_recorded_model_unless_the_launch_names_one() {
 }
 
 #[test]
+fn a_resumed_agent_keeps_the_key_its_requests_are_cached_under() {
+    let dir = tmp("cache-key");
+    let root = founded(&dir, "cache-key");
+    let helper = root.fresh_child_named("helper").unwrap();
+    let key = root.cache_key();
+    assert_ne!(key, helper.cache_key());
+    drop((helper, root));
+    let (tree, admitted, _) = planned(&dir);
+    let (_, assembled) = recover("cache-key", resume_config(&dir), tree, admitted);
+    assert_eq!(assembled.agent(AgentId::new(0)).cache_key(), key);
+}
+
+#[test]
 fn a_reopened_helper_keeps_its_recorded_model_without_a_listing() {
     let dir = tmp("kept-model");
     let parent = founded(&dir, "kept-model");

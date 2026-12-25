@@ -151,6 +151,7 @@ impl Agent {
                 tools: self.fleet.launch.policy.tools,
                 search: self.fleet.launch.policy.search,
                 lasting: self.lasting(),
+                cache_key: &self.cache_key(),
             },
             &mut |delta: Delta<'_>| {
                 match delta {
@@ -394,6 +395,12 @@ impl Agent {
     /// Whether the agent converses, and so may rest between its requests.
     pub(super) fn lasting(&self) -> bool {
         !self.address().who().returns()
+    }
+
+    /// What this agent's requests are cached under: its place in its exarchate,
+    /// which a resume keeps.
+    pub(super) fn cache_key(&self) -> String {
+        format!("exarch-{}-{}", crate::run_name(self.run_dir()), self.id())
     }
 
     pub(super) fn window(&self) -> Result<Option<u64>, Unavailable> {

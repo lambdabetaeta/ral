@@ -41,7 +41,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 
 ## Streaming, retry and errors
 
-- `transport.rs`: `Pool`, the process-wide tokio runtime, the one HTTP client, genai over it, and the prompt-cache key; `await_pricing`.
+- `transport.rs`: `Pool`, the process-wide tokio runtime, the one HTTP client, genai over it; `await_pricing`. The prompt-cache key names the agent and its exarchate, and comes with each request (`Agent::cache_key`).
 - `stream.rs`: `Provider::complete`, the admitted streaming attempt loop; `Delta`, `StepOut`, `Served`, `step_out_from_end` and `stalled_step_out`.
 - `thinking.rs`: `Provider::screen`, what of a past message the model asked takes: a line for each picture it cannot see, and the thoughts it takes back, by their `Thinker`; `keep_thoughts` and `Order`, which of a Claude's own reply can ever be.
 - `wire.rs`: `manufacture` and `Sealed`, the one builder of an owned `genai::ChatRequest`, which sends exarch's system messages in place as bracketed user ones; `tool_defs`.

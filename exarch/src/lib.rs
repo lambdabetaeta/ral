@@ -351,7 +351,6 @@ fn run_local(
 }
 
 /// The name of `run`'s folder, which is the run's own.
-#[cfg(unix)]
 fn run_name(run: &OwnDir) -> String {
     ral_core::path::file_name(run.path()).map_or_default(ral_core::path::shown)
 }

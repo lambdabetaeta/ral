@@ -174,7 +174,7 @@ impl Provider {
         let offered = digest(&tools);
         let mark = self.cache_mark(request.lasting);
         let options = complete_options(
-            engine.cache_key(),
+            request.cache_key,
             adapter,
             service.routes,
             selected,

@@ -715,6 +715,7 @@ fn a_generated_attempt_that_ends_the_call_is_accounted() {
                 tools: Toolset::default(),
                 search: false,
                 lasting: false,
+                cache_key: "test",
             },
             &mut |delta| match delta {
                 Delta::Think(_) if cancel => {
@@ -759,6 +760,7 @@ fn a_reply_that_searched_is_billed_but_does_not_size_the_request() {
                 tools: Toolset::default(),
                 search: true,
                 lasting: false,
+                cache_key: "test",
             },
             &mut |_| {},
             &(Arc::new(|_| Ok(())) as crate::provider::Admission),

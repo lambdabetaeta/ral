@@ -15,7 +15,7 @@ Agents run on their own threads and may each use a different account and model. 
 
 ## Decision
 
-- `Pool` (`exarch/src/provider/transport.rs`) owns the multi-thread tokio runtime, one HTTP client, a genai client over it that is bound to nothing, and the process's prompt-cache key. It is built once per process, is part of its `Holdings`, and sets the price catalog loading; whoever needs the prices waits for them (`Pool::await_pricing`).
+- `Pool` (`exarch/src/provider/transport.rs`) owns the multi-thread tokio runtime, one HTTP client, and a genai client over it that is bound to nothing. It is built once per process, is part of its `Holdings`, and sets the price catalog loading; whoever needs the prices waits for them (`Pool::await_pricing`).
 - **Each attempt builds a whole `genai::ServiceTarget`**: the address of the account's service, the authentication its credential gives at that moment, and the adapter and model. genai uses a whole target as it is, so it never looks for a key in the environment, falls back to an address of its own, or guesses an adapter from a model's name.
 - Listings, a router's upstreams and the meters are asked for on the same runtime and client. Only sign-ins and the price catalog keep clients of their own, neither being asked under an account.
 - Every service states its address, so no other place spells one but the two meters and the price catalog, which are asked elsewhere, and a declared endpoint is reached exactly as a built-in one is.
