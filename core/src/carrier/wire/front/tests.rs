@@ -333,12 +333,9 @@ fn a_stop_ends_the_wait_for_a_busy_engine_before_anything_is_sent() {
         Err(DispatchLoss::NotSent(Unanswered::GivenUp(_)))
     ));
     drop(transport);
-    let frames = std::iter::from_fn(|| peer.read_frame().unwrap());
-    assert!(
-        frames
-            .into_iter()
-            .all(|f| !matches!(f, Frame::Dispatch { .. }))
-    );
+    // The drop may cut the attach or a ping short, but no dispatch: the run is over.
+    let mut frames = std::iter::from_fn(|| peer.read_frame().ok().flatten());
+    assert!(frames.all(|f| !matches!(f, Frame::Dispatch { .. })));
 }
 
 #[test]
