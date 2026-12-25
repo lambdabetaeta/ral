@@ -555,11 +555,8 @@ impl CollectState {
                 return Some(Event::Cancelled(cause));
             }
             #[cfg(windows)]
-            for t in self.live_threads() {
-                if t.is_cancelled() {
-                    t.interrupt();
-                }
-            }
+            self.live_threads()
+                .for_each(super::thread::ThreadStage::interrupt);
             let slice = deadline.map_or(POLL_SLICE, |d| {
                 d.saturating_duration_since(Instant::now()).min(POLL_SLICE)
             });

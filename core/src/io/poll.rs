@@ -1,6 +1,7 @@
 //! Pipe probes and cancellation points. Unix polls the descriptor in
 //! slices; on Windows another thread interrupts the call so it checks its scope.
 
+use crate::process::Scope;
 use std::io;
 #[cfg(unix)]
 use {
@@ -91,48 +92,81 @@ pub(crate) fn poll_slice(fd: impl AsFd, events: PollFlags) -> io::Result<Option<
 
 #[cfg(windows)]
 thread_local! {
-    /// Held by this thread's [`Interrupter`] over each of its interrupts.
-    static INTERRUPTING: OnceCell<Arc<Mutex<()>>> = const { OnceCell::new() };
+    static INTERRUPTER: OnceCell<Interrupter> = const { OnceCell::new() };
 }
 
-/// Aborts one thread's blocking calls, in turn with their issue.
+/// Aborts one thread's [`blocking`] calls. It holds the scope of the one in
+/// flight, and its lock over each interrupt.
 ///
 /// `CancelSynchronousIo` does not return while its thread has a request in
 /// flight, even one issued after the call began. So [`blocking`] issues none
-/// until the interrupt under way has returned.
+/// until the interrupt under way has returned. It ends none until then either,
+/// so an interrupt reaches the call it was meant for or nothing.
 #[cfg(windows)]
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Interrupter(Arc<Mutex<()>>);
+pub(crate) struct Interrupter(Arc<Mutex<Option<Scope>>>);
 
 #[cfg(windows)]
 impl Interrupter {
     /// Make the calling thread the one this interrupts, before it blocks.
     pub(crate) fn adopt(self) {
-        INTERRUPTING
-            .with(|mine| mine.set(self.0))
+        INTERRUPTER
+            .with(|mine| mine.set(self))
             .expect("a thread has one interrupter");
     }
 
-    /// Abort the synchronous I/O `thread`, which adopted this, has in flight,
-    /// once: a call issued after this returns needs the next.
-    pub(crate) fn interrupt<T>(&self, thread: &std::thread::JoinHandle<T>) {
+    /// Abort the [`blocking`] call that `thread`, which adopted this, has in
+    /// flight, if its scope makes that `due`; once: a later call needs another.
+    pub(crate) fn interrupt<T>(
+        &self,
+        thread: &std::thread::JoinHandle<T>,
+        due: impl FnOnce(&Scope) -> bool,
+    ) {
         use std::os::windows::io::AsRawHandle;
-        let _under_way = self.0.lock_ignore_poison();
-        // SAFETY: a `JoinHandle` keeps its thread's handle open for its own life.
-        unsafe {
-            windows_sys::Win32::System::IO::CancelSynchronousIo(thread.as_raw_handle().cast())
-        };
+        let in_flight = self.0.lock_ignore_poison();
+        if in_flight.as_ref().is_some_and(due) {
+            // SAFETY: a `JoinHandle` keeps its thread's handle open for its own life.
+            unsafe {
+                windows_sys::Win32::System::IO::CancelSynchronousIo(thread.as_raw_handle().cast())
+            };
+        }
     }
 }
 
-/// Make one call that may block, once no interrupt of this thread is under way.
-pub(crate) fn blocking<T>(call: impl FnOnce() -> T) -> T {
+/// This thread's call in flight, as its interrupter sees it, until dropped:
+/// the enclosing call's scope then stands again.
+#[cfg(windows)]
+struct InFlight {
+    interrupter: Interrupter,
+    enclosing: Option<Scope>,
+}
+
+#[cfg(windows)]
+impl InFlight {
+    /// `None` on a thread that nobody interrupts.
+    fn under(scope: &Scope) -> Option<Self> {
+        let interrupter = INTERRUPTER.with(|mine| mine.get().cloned())?;
+        let enclosing = interrupter.0.lock_ignore_poison().replace(scope.clone());
+        Some(Self {
+            interrupter,
+            enclosing,
+        })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        *self.interrupter.0.lock_ignore_poison() = self.enclosing.take();
+    }
+}
+
+/// Make one call that may block, and that stops for the cause in force on
+/// `scope`. No other call of a thread is ever interrupted.
+#[cfg_attr(unix, allow(unused_variables, reason = "Unix waits in slices"))]
+pub(crate) fn blocking<T>(scope: &Scope, call: impl FnOnce() -> T) -> T {
     #[cfg(windows)]
-    INTERRUPTING.with(|mine| {
-        if let Some(under_way) = mine.get() {
-            drop(under_way.lock_ignore_poison());
-        }
-    });
+    let _in_flight = InFlight::under(scope);
     call()
 }
 
@@ -176,17 +210,48 @@ fn a_thread_that_reads_again_at_once_is_interrupted_each_time() {
             let adopted = interrupter.clone();
             let reader = std::thread::spawn(move || {
                 adopted.adopt();
-                for _ in 0..10_000 {
-                    let error = blocking(|| idle.read(&mut [0])).expect_err("the pipe is idle");
+                let scope = crate::process::SessionScope::default().child();
+                for _ in 0..1_000 {
+                    let error =
+                        blocking(&scope, || idle.read(&mut [0])).expect_err("the pipe is idle");
                     assert!(aborted(&error), "unexpected read failure: {error}");
                 }
             });
             while !reader.is_finished() {
-                interrupter.interrupt(&reader);
+                interrupter.interrupt(&reader, |_| true);
             }
             reader.join().expect("every read was aborted");
         }
     );
+}
+
+/// The scope of a call that is over names no later one, not even while the
+/// thread blocks again.
+#[cfg(all(test, windows))]
+#[test]
+fn a_call_outside_blocking_is_never_interrupted() {
+    use std::io::{Read as _, Write as _};
+    crate::isolated!(a_call_outside_blocking_is_never_interrupted, || {
+        let (mut idle, mut writer) = crate::process::cloexec_pipe().expect("a pipe");
+        let interrupter = Interrupter::default();
+        let adopted = interrupter.clone();
+        let (about_to_read, reading) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            adopted.adopt();
+            let scope = crate::process::SessionScope::default().child();
+            blocking(&scope, || ());
+            about_to_read.send(()).expect("the test listens");
+            idle.read(&mut [0])
+        });
+        reading.recv().expect("the reader starts");
+        for _ in 0..20 {
+            interrupter.interrupt(&reader, |_| true);
+            std::thread::sleep(crate::process::POLL_SLICE);
+        }
+        writer.write_all(b"x").expect("write");
+        let read = reader.join().unwrap().expect("nobody aborted it");
+        assert_eq!(read, 1);
+    });
 }
 
 #[cfg(all(test, unix))]

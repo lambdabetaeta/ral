@@ -115,7 +115,7 @@ impl Read for ScopedReader {
         loop {
             // Never `Interrupted`, which readers retry.
             self.scope.poll().map_err(io::Error::other)?;
-            if let Some(n) = try_read(&mut self.file, buf)?
+            if let Some(n) = try_read(&mut self.file, &self.scope, buf)?
                 && (n > 0 || !self.scope.is_cancelled())
             {
                 return Ok(n);
@@ -127,7 +127,7 @@ impl Read for ScopedReader {
 /// Read once the fd is ready within a slice; `None` if the slice ends first,
 /// or a signal cuts the read.
 #[cfg(unix)]
-fn try_read(fd: &mut File, buf: &mut [u8]) -> io::Result<Option<usize>> {
+fn try_read(fd: &mut File, _: &Scope, buf: &mut [u8]) -> io::Result<Option<usize>> {
     use rustix::event::PollFlags;
     if super::poll_slice(&*fd, PollFlags::IN)?.is_none() {
         return Ok(None);
@@ -140,8 +140,8 @@ fn try_read(fd: &mut File, buf: &mut [u8]) -> io::Result<Option<usize>> {
 
 /// Read; `None` if an interrupt aborted the `ReadFile`, which took nothing.
 #[cfg(windows)]
-fn try_read(fd: &mut File, buf: &mut [u8]) -> io::Result<Option<usize>> {
-    match super::blocking(|| fd.read(buf)) {
+fn try_read(fd: &mut File, scope: &Scope, buf: &mut [u8]) -> io::Result<Option<usize>> {
+    match super::blocking(scope, || fd.read(buf)) {
         Err(e) if super::aborted(&e) => Ok(None),
         r => r.map(Some),
     }

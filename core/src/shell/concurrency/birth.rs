@@ -127,7 +127,7 @@ where
                     |child| work(mooring, child),
                 )
             });
-            let end = end.flush_streams(&mut child.io);
+            let end = end.flush_streams(&mut child.io, &child.scope);
             let end = convert_own_stop(end, &child.session.root).leaving(&child.session.sources);
             let receipt = receipt.map(|(started, title, surface)| {
                 let outcome = end.done(child);

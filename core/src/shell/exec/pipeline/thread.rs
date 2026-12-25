@@ -5,9 +5,11 @@ use super::launch::PipelineLaunch;
 use super::route::{ByteIn, ByteOut, HeldEdge};
 use crate::io::{Io, Sink};
 use crate::ir::Comp;
-use crate::process::{CancelCause, POLL_SLICE, ScopeId, ScopeNode};
+#[cfg(any(windows, test))]
+use crate::process::Scope;
 #[cfg(test)]
-use crate::process::{Scope, SessionScope};
+use crate::process::SessionScope;
+use crate::process::{CancelCause, POLL_SLICE, ScopeId, ScopeNode};
 #[cfg(test)]
 use crate::shell::runtime::Mooring;
 use crate::shell::runtime::Settled;
@@ -22,7 +24,7 @@ pub(super) struct ThreadStage {
 }
 
 impl ThreadStage {
-    /// Cancel the stage scope and interrupt pending synchronous I/O on Windows.
+    /// Strike the stage's scope; on Windows also abort a call that this stops.
     pub(super) fn cancel(&self, cause: CancelCause) {
         self.home.cancel(cause);
         #[cfg(windows)]
@@ -33,16 +35,12 @@ impl ThreadStage {
         self.home.id()
     }
 
-    #[cfg(windows)]
-    pub(super) fn is_cancelled(&self) -> bool {
-        self.home.is_cancelled()
-    }
-
-    /// Aborts only the call in flight: a new or retried one needs another.
+    /// Abort the call in flight if a cause is in force on the scope it runs
+    /// under, which in a cleanup is a shield. A later call needs another.
     #[cfg(windows)]
     pub(super) fn interrupt(&self) {
         if let Some(join) = &self.join {
-            self.interrupter.interrupt(join);
+            self.interrupter.interrupt(join, Scope::is_cancelled);
         }
     }
 
@@ -139,7 +137,7 @@ pub(super) fn launch_thread_stage(
             child.local.audit.install_active_policy(policy);
             let end = child
                 .base(&mooring.home, |child| eval(comp, env, mooring, child))
-                .flush_streams(&mut child.io)
+                .flush_streams(&mut child.io, &child.scope)
                 .leaving(&child.session.sources);
             settle.send(StageObservation {
                 end,

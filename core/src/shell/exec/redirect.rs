@@ -118,7 +118,7 @@ impl RedirectState {
 fn restore_streams(prior: IoPatch, shell: &mut Shell) {
     let own = shell.io.swap(prior);
     for mut sink in [own.stdout, own.stderr].into_iter().flatten() {
-        let _ = sink.flush();
+        let _ = sink.flush(&shell.scope);
     }
 }
 

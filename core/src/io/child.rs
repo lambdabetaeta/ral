@@ -217,7 +217,7 @@ impl PendingDrain {
         let run = move || {
             let Self { reader, mut sink } = self;
             let result = deliver_unix(&reader, &listener, &mut sink, &scope, || true);
-            sink.flush_pending();
+            sink.flush_pending(&scope);
             result
         };
         #[cfg(test)]
@@ -277,7 +277,7 @@ impl PendingDrain {
                     Some((Disposition::Finish | Disposition::HandOff(_), _))
                 )
             });
-            sink.flush_pending();
+            sink.flush_pending(&scope);
             result
         }));
         drop(scope);
@@ -321,7 +321,7 @@ impl PendingDrain {
             }
             *window = true;
             drop(window);
-            let read = read_chunk(&mut &reader, &mut buf);
+            let read = read_chunk(&mut &reader, scope, &mut buf);
             window = cut.in_read_window.lock_ignore_poison();
             *window = false;
             match read.map(|read| deliver(&mut sink, scope, &buf, read)) {
@@ -330,7 +330,7 @@ impl PendingDrain {
                 Err(error) => break Err(error),
             }
         };
-        sink.flush_pending();
+        sink.flush_pending(scope);
         drop(sink);
         drop(window);
         result
@@ -338,10 +338,10 @@ impl PendingDrain {
 }
 
 /// `None` means no bytes were consumed and control must be checked again.
-fn read_chunk(reader: &mut impl Read, buf: &mut [u8]) -> io::Result<Option<usize>> {
+fn read_chunk(reader: &mut impl Read, scope: &Scope, buf: &mut [u8]) -> io::Result<Option<usize>> {
     #[cfg(test)]
     tests::checkpoint(tests::Point::BeforeRead)?;
-    let result = super::blocking(|| reader.read(buf));
+    let result = super::blocking(scope, || reader.read(buf));
     #[cfg(test)]
     tests::checkpoint(tests::Point::AfterRead)?;
     match result {
@@ -384,7 +384,7 @@ fn deliver_unix(
             // Poll again: the wake said nothing about the source.
             continue;
         }
-        let read = read_chunk(&mut reader, &mut buf)?;
+        let read = read_chunk(&mut reader, scope, &mut buf)?;
         if deliver(sink, scope, &buf, read).is_break() {
             return Ok(());
         }
@@ -447,7 +447,7 @@ fn deliver_cut(
     #[cfg(test)]
     tests::checkpoint(tests::Point::AfterCount)?;
     while prefix.limit() != 0 {
-        let read = read_chunk(&mut prefix, buf)?;
+        let read = read_chunk(&mut prefix, scope, buf)?;
         if deliver(sink, scope, buf, read).is_break() {
             break;
         }
@@ -565,7 +565,7 @@ impl DrainThread {
 
     #[cfg(windows)]
     fn interrupt(&self) {
-        self.interrupter.interrupt(&self.thread);
+        self.interrupter.interrupt(&self.thread, |_| true);
     }
 
     #[cfg(windows)]
