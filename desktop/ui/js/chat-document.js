@@ -12,11 +12,12 @@ export function onChange(fn) {
 }
 
 // Prose and dial streams are mutually exclusive; closing leaves their blocks in the document.
-/** @type {{ kind: "assistant", raw: string, open: boolean, rev: number } | null} */
+/** `raw` is recorded; `tail` is the unfinished text after it.
+ * @type {{ kind: "assistant", raw: string, tail: string, open: boolean, rev: number } | null} */
 export let streamingProse = null;
 let openDial = null;
-// A step's leading whitespace opens no bubble and splits no dial, yet is part of the prose's source.
-let held = "";
+// The shell's `open` events count into this copy: only they and tokens change it.
+let unfinished = "";
 
 // True while the trunk awaits the model and nothing of that step has arrived.
 export let thinking = false;
@@ -32,7 +33,7 @@ export function resetDocument() {
   blocks = [];
   streamingProse = null;
   openDial = null;
-  held = "";
+  unfinished = "";
   thinking = false;
   changed();
 }
@@ -41,30 +42,45 @@ export function clearOpenDial() {
   openDial = null;
 }
 
-export function openStreamingProse(text) {
-  streamingProse = pushBlock({ kind: "assistant", raw: text, open: true });
+function prose() {
+  if (streamingProse) return streamingProse;
+  openDial = null;
+  return streamingProse = pushBlock({ kind: "assistant", raw: "", tail: "", open: true });
 }
 
-/** A model token: appended to the open prose, else held until visible text opens prose.
- * @param {string} text */
+/** Recorded prose, never blank. @param {string} text */
 export function addToken(text) {
-  if (streamingProse) {
-    streamingProse.raw += text;
-    streamingProse.open = true;
-    bump(streamingProse);
-  } else if (!text.trim()) {
-    held += text;
-  } else {
-    openDial = null;
-    openStreamingProse(held + text);
-    held = "";
-  }
+  unfinished = "";
+  const block = prose();
+  block.raw += text;
+  block.tail = "";
+  block.open = true;
+  bump(block);
 }
 
-/** A model step ended: its prose may continue in the next, its unfollowed whitespace may not. */
-export function endStep() {
-  held = "";
+/** The unfinished text: its first `keep` UTF-16 units stand, then `text`.
+ * @param {number} keep @param {string} text */
+export function setUnfinished(keep, text) {
+  unfinished = unfinished.slice(0, keep) + text;
+  // Whitespace alone opens no bubble and splits no dial.
+  if (!streamingProse?.raw && !unfinished.trim()) return dropProse();
+  const block = prose();
+  block.tail = unfinished;
+  block.open ||= unfinished !== "";
+  bump(block);
+}
+
+function dropProse() {
   if (!streamingProse) return;
+  blocks.splice(blocks.indexOf(streamingProse), 1);
+  streamingProse = null;
+  changed();
+}
+
+/** A model step ended: its prose may continue in the next, its unfinished text may not. */
+export function endStep() {
+  if (!streamingProse?.raw) return dropProse();
+  streamingProse.tail = "";
   streamingProse.open = false;
   bump(streamingProse);
 }
@@ -83,10 +99,7 @@ export function bump(block) {
 }
 
 export function closeStreamingProse() {
-  held = "";
-  if (!streamingProse) return;
-  streamingProse.open = false;
-  bump(streamingProse);
+  endStep();
   streamingProse = null;
 }
 

@@ -1,6 +1,5 @@
 import { $, show, screens, actionButton } from "./dom.js";
 import { acceptsUpdate, advance } from "./attempt.js";
-import { withdrawals } from "./withdrawals.js";
 import { confirmDialog, transcriptEl } from "./core.js";
 import {
   startConversation,
@@ -74,16 +73,6 @@ const DRAFT = { attempt: "", phase: "draft" };
 let assistant = DRAFT;
 /** @type {string[]} */
 let queued = [];
-let withdraw = withdrawalQueue(assistant.attempt);
-
-/** @param {string} attempt */
-function withdrawalQueue(attempt) {
-  return withdrawals(
-    () => assistant.attempt === attempt,
-    restoreToComposer,
-    (error) => addSystemMessage(String(error)),
-  );
-}
 
 /** @param {Attempt} next */
 function become(next) {
@@ -159,7 +148,6 @@ async function startDraft() {
   if (picked === null) return null;
   const attempt = crypto.randomUUID();
   choice = picked;
-  withdraw = withdrawalQueue(attempt);
   become({ attempt, phase: "starting" });
   try {
     await startConversation(draft.map(({ folder }) => ({ ...folder, read_only: confined(folder) })), picked, startOptions, attempt);
@@ -207,8 +195,14 @@ async function requestRewind(turn) {
     "memory, and the message returns to the composer to edit. Files it changed stay as they are.",
   { title: "Rewind to before this message?", kind: "warning", okLabel: "Rewind", cancelLabel: "Keep" });
   if (!confirmed || assistant.attempt !== attempt) return;
+  await heed(attempt, rewind(attempt, turn));
+}
+
+/** What comes of a command is news; only its failure is told here.
+ * @param {string} attempt @param {Promise<void>} sent */
+async function heed(attempt, sent) {
   try {
-    await rewind(attempt, turn);
+    await sent;
   } catch (err) {
     if (assistant.attempt === attempt) addSystemMessage(String(err));
   }
@@ -258,11 +252,7 @@ async function pick(next) {
   const attempt = assistant.attempt;
   // The pickers show the model in force; a switch shows once the agent reports making it.
   refreshControls();
-  try {
-    await switchModel(attempt, next);
-  } catch (err) {
-    if (assistant.attempt === attempt) addSystemMessage(String(err));
-  }
+  await heed(attempt, switchModel(attempt, next));
 }
 
 onPick(pick);
@@ -296,6 +286,12 @@ function heardEnding(update) {
 }
 
 onConversationEvent(({ attempt, update }) => {
+  // Words are the user's, whichever attempt gives them back.
+  if (update.type === "back") {
+    restoreToComposer(update.texts);
+    if (update.why !== null) addSystemMessage(update.why);
+    return;
+  }
   if (attempt === ending) return heardEnding(update);
   if (!acceptsUpdate(assistant, attempt)) return;
   switch (update.type) {
@@ -336,7 +332,6 @@ onConversationEvent(({ attempt, update }) => {
     case "ended":
       if (!transition({ attempt, type: "ended" })) return;
       settleJob();
-      restoreToComposer(queued);
       renderQueue([]);
       if (!update.explained) addSystemMessage("The assistant stopped unexpectedly. Choose Start again to continue.");
       break;
@@ -536,9 +531,8 @@ async function submit() {
   try {
     await sendMessage(attempt, text);
   } catch (err) {
-    if (assistant.attempt !== attempt) return;
     restoreToComposer([text]);
-    addSystemMessage(String(err));
+    if (assistant.attempt === attempt) addSystemMessage(String(err));
   }
 }
 
@@ -552,13 +546,12 @@ function restoreToComposer(prompts) {
 function stop() {
   if (assistant.phase !== "accepted" && assistant.phase !== "ready") return;
   const { attempt, job } = assistant;
-  if (job === null) return;
-  return withdraw(() => stopJob(attempt, job));
+  if (job !== null) heed(attempt, stopJob(attempt, job));
 }
 
 function recall() {
   const attempt = assistant.attempt;
-  return withdraw(() => recallQueued(attempt));
+  heed(attempt, recallQueued(attempt));
 }
 
 /** @param {string[]} messages */
@@ -617,13 +610,11 @@ $("start-again").addEventListener("click", async () => {
       "changed in your folders stays exactly as it is.", { title: "Start again?", kind: "warning" })) return;
     // Before resetting: a withdrawal still pending must not be shared again.
     const folders = tenures.length === 0 ? draft : kept(tenures, pending);
-    const unsent = queued;
     const ended = assistant.attempt;
     ending = ended;
     clearConversation();
     if (product.capabilities.runtime_choice) showSplash(folders, choice);
     else enterDraft(startOptions, folders, choice);
-    restoreToComposer(unsent);
     await endConversation(ended);
   } catch (err) {
     addSystemMessage(String(err));

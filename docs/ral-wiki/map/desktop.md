@@ -1,6 +1,6 @@
 ---
-generated_at_commit: c4651e40e
-generated_at_date: 2026-12-22
+generated_at_commit: 557b0e74a
+generated_at_date: 2026-12-25
 covers_paths: [desktop/]
 ---
 
@@ -29,24 +29,26 @@ The layers depend downward only: folder < wire < assistant < seam < window. `sit
 ## Assistant
 
 - `assistant/accounts.rs`: `wallet`, exarch's `Wallet` prepared once before any thread; `menu.rs`: cached model listings.
-- `assistant/conversation.rs`: `Conversation::begin` and `start_vm` open a fresh run ([[map/exarch|exarch]]); `Tenure`, `Ledger` and the `Seat` implementation account for shared folders.
+- `assistant/attend.rs`: `converse`, both sides of one conversation to its joined end, each a thread. `attend/words.rs` is all that crosses between them: `Ask`, `Chore`, `Done`, `Heard`, `End`.
+  - `attend/page.rs`, the page's side: `Page` holds the window on the run ([[design/window|window]]), the picture and what waits; it never blocks on work.
+  - `attend/host.rs`, the host's side: one chore at a time, the start, a walk, a folder change, admitting the next job.
+- `assistant/conversation.rs`: `Conversation::begin` and `start_vm` open a fresh run ([[map/exarch|exarch]]); `Shares`, its `Tenure`s and their `Ledger`s account for the shared folders and make the changes.
 - `assistant/runtime.rs`: `Runtime` and `HostRuntime` hold the guest with its `RunLock` or the host with its `Scratch`; `Runtime::end` orders shutdown. `Proof`, `Unmade` and `apply_rebind_outcome` project folder changes.
-- `assistant/gate.rs`: `run`, `Seat`, `Stage` and `Order` for ingress; `Seat::certify` certifies a settled job's line before its folders are walked.
-- `assistant/prompt.rs`: `preface`, exarch's note beside a human message.
+- `assistant/prompt.rs`: `brief`, what the agent is told of the folders.
 - `assistant/baseline.rs`: `Baseline`, one opening walk's thread; `take`.
 
 How a change flows through these is [[internals/a-folder-change|a-folder-change]].
 
 ## Seam
 
-- `seam/narration.rs`: `Narrator`, `Router` and `Role`; `Sink::commit` projects an agent slice into a batch of `DesktopEvent`s, including the effect of a committed close.
+- `seam/narration.rs`: `Picture` draws a window's news as batches of `DesktopEvent`s: each slice of the root and its helpers, and of the present the root's unfinished text and state and how many helpers are at work.
 - `seam/ipc.rs`: the `desktop:*` event names (`CONVERSATION_EVENT`, `MODELS_REFRESHED`, `SIGN_IN_STEP`, `SIGN_IN_DONE`).
 
 ## Window
 
 - `window/app.rs`: `run`, `open_main_window`, `navigation_guard`, `is_own_page`, `is_live_frame`, `is_dev_server`; registers every command and the single close.
-- `window/state.rs`: `Running`, `Owner`, `Handle`, `Review` and `Accounts`; `Inlet` holds `Preface` and routes submissions and root cuts through `Port` ([[map/exarch|exarch]]).
-- `window/conversation.rs`: the commands (`bootstrap`, `start_conversation`, `send_message`, `change_folder`, `rewind`, `stop_job`, ...) and `Emitter`, which publishes only while its generation owns the slot.
+- `window/state.rs`: `Running`, `Owner`, `Handle`, `Review` and `Accounts`; a `Handle` leads to the page's side of its conversation.
+- `window/conversation.rs`: the commands (`bootstrap`, `start_conversation`, `send_message`, `change_folder`, `rewind`, `stop_job`, ...), each of which puts one `Ask` there, and `Emitter`, which publishes only while its generation owns the slot, words that come back excepted.
 - `window/files.rs`: `open_file`, `open_url`, `link_to_follow`.
 - `window/accounts.rs`: key, endpoint and sign-in commands; `window/highlight.rs`: ral highlighting in UTF-16 offsets.
 - `window/live.rs`: the `ral-live` scheme (`serve`, `route`, `may_serve_shell`, `POLICY`); `window/seal.rs`: macOS only, `Sealed`, `configuration`.
@@ -54,7 +56,7 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 ## UI
 
 - `ui/js/`: ES modules without a bundler, served as each product's `frontendDist`; `just ui` type-checks and tests them with Deno (`ui/tests/`).
-- `ipc.js` alone holds the Tauri bridge; `app.js`, `conversation.js`, `projector.js`, `folders.js`, `withdrawals.js`, `change-report.js`, `sign-in.js`, `live.js`, `live-frame.js`, `accounts.js`, `splash.js`, `welcome.js`, `pickers.js` and `model-menu.js` are the screens and pieces; `chat-document.js`, `card-renderer.js`, `prose.js`, `math.js`, `code-highlight.js` and `ral-highlight.js` render the transcript; `ui/vendor/` holds the vendored libraries.
+- `ipc.js` alone holds the Tauri bridge; `app.js`, `conversation.js`, `projector.js`, `folders.js`, `change-report.js`, `sign-in.js`, `live.js`, `live-frame.js`, `accounts.js`, `splash.js`, `welcome.js`, `pickers.js` and `model-menu.js` are the screens and pieces; `chat-document.js`, `card-renderer.js`, `prose.js`, `math.js`, `code-highlight.js` and `ral-highlight.js` render the transcript; `ui/vendor/` holds the vendored libraries.
 
 ## Rules
 
@@ -64,4 +66,4 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 
 ## See also
 
-[[decisions/260721_synod-is-a-second-product|synod-is-a-second-product]], [[decisions/261125_hot-shared-folders|hot-shared-folders]], [[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]], [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]], [[design/live-page-egress|live-page-egress]].
+[[decisions/260721_synod-is-a-second-product|synod-is-a-second-product]], [[decisions/261125_hot-shared-folders|hot-shared-folders]], [[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]], [[design/window|window]], [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]], [[design/live-page-egress|live-page-egress]].

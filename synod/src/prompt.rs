@@ -30,9 +30,10 @@ pub fn assemble_vm(_opts: &StartOptions, _shared: &Shared) -> Result<String, Str
         "{}\nEach folder shared with you is a directory of `{WORK}`, named as the user knows it; \
          `{WORK}` itself cannot be written, and outside its folders there is only the scratch \
          space named under Host. A folder shared read-only can be read but not changed. The user \
-         may share another folder, or stop sharing one, at any time: a note ahead of the user's \
-         message lists the folders shared from then on and what changed. A folder no longer shared \
-         is gone from `{WORK}`. Speak of each folder by its name, never by its mounted path.\n",
+         may share another folder, or stop sharing one, at any time: a note of exarch's \
+         own lists the folders shared from then on and those shared no longer. A folder no longer \
+         shared is gone from `{WORK}`. Speak of each folder by its name, never by its mounted \
+         path.\n",
         include_str!("../data/folder.md"),
     );
     assemble_spine(

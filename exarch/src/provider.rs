@@ -123,7 +123,7 @@ async fn json_body<T: DeserializeOwned>(
 
 /// Whether a reply that stopped for `reason` owes the human a word: a routine
 /// end does not, nor does exarch's own `replied`.
-pub(crate) fn notable_stop(reason: &StopReason) -> bool {
+pub fn notable_stop(reason: &StopReason) -> bool {
     !matches!(
         reason,
         StopReason::Completed(_) | StopReason::ToolCall(_) | StopReason::MaxTokens(_)

@@ -155,6 +155,13 @@ impl Host {
         &self.fleet
     }
 
+    /// What makes the next sync of the run's log fail.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn sync_breaker(&self) -> impl Fn() + Send + 'static {
+        let run = Arc::clone(&self.fleet.log);
+        move || run.before_sync(|| Err(io::Error::other("the disk is full")))
+    }
+
     /// The feed itself, for a test whose hub follows it on a thread of its own.
     #[cfg(test)]
     pub(crate) fn take_feed(&mut self) -> FleetBus {

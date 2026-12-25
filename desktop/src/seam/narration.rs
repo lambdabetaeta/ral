@@ -1,16 +1,117 @@
-//! Role-indexed folds exhaustively match the bus; helpers are tracked by identity.
+//! What the page draws of a run: the slices of the root and its helpers, folded by role, and of
+//! the present the root's unfinished answer and state and how many helpers are at work.
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use crate::wire::{DesktopEvent, ReadoutDto, Severity, marks_dto};
 use exarch::card::{Card, change_card, observation_display_card};
-use exarch::port::Sink;
-use exarch::provider::ProviderError;
+use exarch::provider::{ProviderError, StopReason, notable_stop};
 use exarch::record::fault::Readout;
 use exarch::record::{
-    AgentId, Commit, Control, Display, Forensic, Record, Status, Transcript, Transient, Voice,
+    AgentId, AgentState, Commit, Control, Display, Forensic, Record, Status, Transcript, Voice,
     context_rows_card,
 };
+use exarch::window::Window;
 use std::collections::BTreeSet;
+
+pub(crate) struct Picture {
+    root: AgentId,
+    helpers: BTreeSet<AgentId>,
+    busy: u32,
+    state: Option<AgentState>,
+    /// The page's copy of the root's unfinished answer.
+    open: String,
+    /// Something has been drawn since `open` was said, which may have hidden it.
+    hidden: bool,
+}
+
+impl Picture {
+    pub(crate) fn new(root: AgentId) -> Self {
+        Self {
+            root,
+            helpers: BTreeSet::new(),
+            busy: 0,
+            state: None,
+            open: String::new(),
+            hidden: false,
+        }
+    }
+
+    pub(crate) fn born(&mut self, agent: AgentId) {
+        if agent != self.root {
+            let _ = self.helpers.insert(agent);
+        }
+    }
+
+    pub(crate) fn slice(&mut self, commit: &Commit) -> Vec<DesktopEvent> {
+        let role = if commit.agent() == self.root {
+            Role::Trunk
+        } else {
+            Role::Helper
+        };
+        let events: Vec<_> = (commit.records().iter())
+            .flat_map(|row| [stop_reason(role, row.value()), project(role, row.value())])
+            .flatten()
+            .collect();
+        self.drawn(&events);
+        events
+    }
+
+    fn drawn(&mut self, events: &[DesktopEvent]) {
+        if events
+            .iter()
+            .any(|e| matches!(e, DesktopEvent::Token { .. }))
+        {
+            self.open.clear();
+        }
+        // Each event may end the page's "thinking" mark.
+        if !events.is_empty() {
+            self.hidden = true;
+            let _ = self.state.take_if(|state| state.pending());
+        }
+    }
+
+    /// What of the present has changed on the page.
+    pub(crate) fn present(&mut self, window: &Window) -> Vec<DesktopEvent> {
+        let mut events = Vec::new();
+        let works = |&&helper: &&AgentId| {
+            window.lives(helper)
+                && (window.present(helper)).is_some_and(|now| now.vitals.state.pending())
+        };
+        let busy = u32::try_from(self.helpers.iter().filter(works).count())
+            .expect("busy helper count exceeds u32::MAX");
+        if busy != self.busy {
+            self.busy = busy;
+            self.hidden = true;
+            events.push(DesktopEvent::Helpers { busy });
+        }
+        if let Some(now) = window.present(self.root) {
+            events.extend(self.grown(now.answer.text()));
+            events.extend(self.told(now.vitals.state));
+        }
+        events
+    }
+
+    fn grown(&mut self, answer: &str) -> Option<DesktopEvent> {
+        let hidden = std::mem::take(&mut self.hidden) && !answer.is_empty();
+        if answer == self.open && !hidden {
+            return None;
+        }
+        let (keep, add) = (answer.strip_prefix(&self.open))
+            .map_or((0, answer), |add| (self.open.encode_utf16().count(), add));
+        let event = DesktopEvent::Open {
+            keep: u32::try_from(keep).expect("unfinished answer exceeds u32::MAX"),
+            text: add.to_owned(),
+        };
+        answer.clone_into(&mut self.open);
+        Some(event)
+    }
+
+    fn told(&mut self, state: AgentState) -> Option<DesktopEvent> {
+        (self.state.replace(state) != Some(state)).then(|| DesktopEvent::State {
+            state: state.into(),
+        })
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
@@ -45,7 +146,25 @@ fn provider_error_severity(record: &ProviderError) -> Severity {
     }
 }
 
-/// Only the trunk's human messages and rewinds reach the transcript.
+/// The word owed on why the trunk's reply stopped, ahead of its `Boundary`.
+fn stop_reason(role: Role, record: &Record) -> Option<DesktopEvent> {
+    let Record::Transcript(Transcript::AssistantMessage {
+        stop_reason: Some(raw),
+        ..
+    }) = record
+    else {
+        return None;
+    };
+    (role == Role::Trunk).then(|| notable(raw)).flatten()
+}
+
+fn notable(raw: &str) -> Option<DesktopEvent> {
+    notable_stop(&StopReason::from(raw.to_owned())).then(|| DesktopEvent::StopReason {
+        reason: raw.to_owned(),
+    })
+}
+
+/// Of the transcript, only the trunk's human messages, rewinds and reply ends are drawn.
 fn project_transcript(role: Role, transcript: &Transcript) -> Option<DesktopEvent> {
     match transcript {
         Transcript::UserPrompt {
@@ -68,6 +187,7 @@ fn project_transcript(role: Role, transcript: &Transcript) -> Option<DesktopEven
         Transcript::Rewound { anchor } if role == Role::Trunk => {
             Some(DesktopEvent::Rewound { turn: *anchor })
         }
+        Transcript::AssistantMessage { .. } if role == Role::Trunk => Some(DesktopEvent::Boundary),
         Transcript::UserPrompt { .. }
         | Transcript::Steering { .. }
         | Transcript::System { .. }
@@ -125,11 +245,29 @@ fn display(role: Role, display: &Display) -> Option<DesktopEvent> {
         Display::Card { card } => Some(standalone_card(card.clone())),
         Display::Context { rows } => Some(process_card(context_rows_card(rows))),
         Display::Resources { card } => Some(process_card(card.clone())),
+        Display::Answer { text } if role == Role::Trunk => {
+            Some(DesktopEvent::Token { text: text.clone() })
+        }
+        Display::SubagentDone {
+            name,
+            outcome,
+            elapsed_ms,
+        } => {
+            #[allow(
+                clippy::cast_precision_loss,
+                reason = "elapsed-ms display precision; far below f64's mantissa"
+            )]
+            let elapsed_secs = *elapsed_ms as f64 / 1000.0;
+            Some(DesktopEvent::HelperDone {
+                name: name.clone(),
+                ok: matches!(outcome, Status::Replied(())),
+                elapsed_secs,
+            })
+        }
         Display::Done { .. }
         | Display::Thinking { .. }
         | Display::Answer { .. }
-        | Display::Verdict { .. }
-        | Display::SubagentDone { .. } => None,
+        | Display::Verdict { .. } => None,
     }
 }
 
@@ -166,6 +304,9 @@ fn forensic(role: Role, forensic: &Forensic) -> Option<DesktopEvent> {
                 provider_error_severity(error),
             )),
         }),
+        Forensic::Cancelled | Forensic::Retried { .. } if role == Role::Trunk => {
+            Some(DesktopEvent::Boundary)
+        }
         Forensic::Cancelled
         | Forensic::Nudge { .. }
         | Forensic::SystemNote { .. }
@@ -183,164 +324,12 @@ fn forensic(role: Role, forensic: &Forensic) -> Option<DesktopEvent> {
 fn project(role: Role, record: &Record) -> Option<DesktopEvent> {
     match record {
         Record::Transcript(transcript) => project_transcript(role, transcript),
+        Record::Control(Control::SessionClosed) if role == Role::Trunk => {
+            Some(DesktopEvent::Boundary)
+        }
         Record::Control(_) => None,
         Record::Display(record) => display(role, record),
         Record::Forensic(record) => forensic(role, record),
-    }
-}
-
-fn transient(role: Role, t: &Transient) -> Option<DesktopEvent> {
-    match t {
-        Transient::Token(_)
-        | Transient::State(_)
-        | Transient::StopReason(_)
-        | Transient::Boundary
-            if role == Role::Helper =>
-        {
-            None
-        }
-        Transient::Token(text) => Some(DesktopEvent::Token { text: text.clone() }),
-        Transient::State(state) => Some(DesktopEvent::State {
-            state: (*state).into(),
-        }),
-        Transient::StopReason(reason) => Some(DesktopEvent::StopReason {
-            reason: reason.clone(),
-        }),
-        // Plumbing faults have no durable copy.
-        Transient::Fault { text } | Transient::Elided { text } => Some(DesktopEvent::Error {
-            message: text.clone(),
-        }),
-        Transient::Boundary => Some(DesktopEvent::Boundary),
-        Transient::Thinking(_)
-        | Transient::ShellSilent(_)
-        | Transient::ExchangeEnded
-        | Transient::Died { .. } => None,
-    }
-}
-
-#[derive(Default)]
-struct Router {
-    // The trunk signals before any helper can be spawned.
-    root: Option<AgentId>,
-    busy: BTreeSet<AgentId>,
-}
-
-impl Router {
-    fn role(&mut self, id: AgentId) -> Role {
-        if id == *self.root.get_or_insert(id) {
-            Role::Trunk
-        } else {
-            Role::Helper
-        }
-    }
-
-    fn route_fact(&mut self, id: AgentId, fact: &Record) -> Option<DesktopEvent> {
-        match fact {
-            Record::Control(Control::SessionClosed) => match self.role(id) {
-                Role::Trunk => Some(DesktopEvent::Boundary),
-                Role::Helper => self.set_busy(id, false),
-            },
-            Record::Display(Display::SubagentDone {
-                name,
-                outcome,
-                elapsed_ms,
-            }) => {
-                #[allow(
-                    clippy::cast_precision_loss,
-                    reason = "elapsed-ms display precision; far below f64's mantissa"
-                )]
-                let elapsed_secs = *elapsed_ms as f64 / 1000.0;
-                Some(DesktopEvent::HelperDone {
-                    name: name.clone(),
-                    ok: matches!(outcome, Status::Replied(())),
-                    elapsed_secs,
-                })
-            }
-            Record::Transcript(_)
-            | Record::Control(_)
-            | Record::Display(_)
-            | Record::Forensic(_) => project(self.role(id), fact),
-        }
-    }
-
-    fn route_born(&mut self, id: AgentId) -> Option<DesktopEvent> {
-        match self.role(id) {
-            Role::Trunk => None,
-            Role::Helper => self.set_busy(id, true),
-        }
-    }
-
-    fn route_transient(&mut self, id: AgentId, t: &Transient) -> Option<DesktopEvent> {
-        let role = self.role(id);
-        if role == Role::Helper {
-            match t {
-                Transient::State(state) => return self.set_busy(id, state.pending()),
-                Transient::Died { .. } => return self.set_busy(id, false),
-                Transient::Token(_)
-                | Transient::Thinking(_)
-                | Transient::Boundary
-                | Transient::StopReason(_)
-                | Transient::ShellSilent(_)
-                | Transient::Fault { .. }
-                | Transient::Elided { .. }
-                | Transient::ExchangeEnded => {}
-            }
-        }
-        transient(role, t)
-    }
-
-    fn set_busy(&mut self, id: AgentId, pending: bool) -> Option<DesktopEvent> {
-        let changed = if pending {
-            self.busy.insert(id)
-        } else {
-            self.busy.remove(&id)
-        };
-        changed.then(|| DesktopEvent::Helpers {
-            busy: u32::try_from(self.busy.len()).expect("busy helper count exceeds u32::MAX"),
-        })
-    }
-}
-
-pub(crate) struct Narrator<F> {
-    emit: F,
-    router: Router,
-}
-
-impl<F: FnMut(Vec<DesktopEvent>)> Narrator<F> {
-    pub(crate) fn new(emit: F) -> Self {
-        Self {
-            emit,
-            router: Router::default(),
-        }
-    }
-
-    fn send_one(&mut self, event: Option<DesktopEvent>) {
-        if let Some(event) = event {
-            (self.emit)(vec![event]);
-        }
-    }
-}
-
-impl<F: FnMut(Vec<DesktopEvent>)> Sink for Narrator<F> {
-    fn commit(&mut self, id: AgentId, commit: &Commit) {
-        let events: Vec<_> = commit
-            .records()
-            .iter()
-            .filter_map(|rec| self.router.route_fact(id, rec.value()))
-            .collect();
-        if !events.is_empty() {
-            (self.emit)(events);
-        }
-    }
-
-    fn born(&mut self, id: AgentId) {
-        let event = self.router.route_born(id);
-        self.send_one(event);
-    }
-
-    fn transient(&mut self, id: AgentId, t: &Transient) {
-        let event = self.router.route_transient(id, t);
-        self.send_one(event);
     }
 }
 
@@ -349,9 +338,8 @@ mod tests {
     use super::*;
     use exarch::card::{Change, Mark};
     use exarch::failure::ServiceFailure;
-    use exarch::port::Signal;
     use exarch::provider::{CutShort, Usage};
-    use exarch::record::{AgentState, Cause, NonEmpty};
+    use exarch::record::{Cause, NonEmpty};
     use ral_core::data::datum::Datum as _;
     use ral_core::fact::Read;
     use ral_core::shell::runtime::{Observation, Observed, WriteOutcome};
@@ -496,79 +484,41 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_helper_shows_neither_boundaries_states_stop_reasons_nor_tokens() {
-        for (signal, event) in [
-            (
-                Transient::Token("t".into()),
-                json!({"type": "token", "text": "t"}),
-            ),
-            (
-                Transient::State(AgentState::Ready),
-                json!({"type": "state", "state": "ready"}),
-            ),
-            (
-                Transient::StopReason("end_turn".into()),
-                json!({"type": "stop_reason", "reason": "end_turn"}),
-            ),
-            (Transient::Boundary, json!({"type": "boundary"})),
-        ] {
-            assert_eq!(wire(transient(Role::Trunk, &signal)), event);
-            assert_eq!(wire(transient(Role::Helper, &signal)), Value::Null);
-        }
+    fn usage(usage: Usage) -> [Value; 2] {
+        shown(Forensic::UsageDelta {
+            usage,
+            generation: None,
+            provider: None,
+        })
     }
-
-    /// A router whose root, the first to be heard, is `ROOT`.
-    fn router() -> Router {
-        let mut router = Router::default();
-        let token = router.route_transient(ROOT, &Transient::Token("hi".into()));
-        assert_eq!(wire(token)["text"], "hi");
-        router
-    }
-
-    const ROOT: AgentId = AgentId::new(7);
-    const HELPER: AgentId = AgentId::new(8);
-    const SIBLING: AgentId = AgentId::new(9);
 
     #[test]
     fn a_helpers_usage_counts_toward_the_one_bill_unless_unreported() {
-        let mut router = router();
         for (unreported, input) in [(0, json!(7)), (1, Value::Null)] {
-            let usage = Usage {
+            let told = usage(Usage {
                 input: 7,
                 unreported,
                 ..Usage::default()
-            };
-            let fact = Record::Forensic(Forensic::UsageDelta {
-                usage,
-                generation: None,
-                provider: None,
             });
-            for agent in [ROOT, HELPER] {
-                assert_eq!(wire(router.route_fact(agent, &fact))["input"], input);
+            for event in told {
+                assert_eq!(event["input"], input);
             }
         }
     }
 
     #[test]
     fn a_turn_on_a_plan_or_without_a_price_is_told_without_a_cost() {
-        let mut router = router();
         for (unmetered, unpriced, dollars) in [
             (false, 0, json!(0.0)),
             (true, 0, Value::Null),
             (false, 1, Value::Null),
         ] {
-            let usage = Usage {
+            let [trunk, _] = usage(Usage {
                 unmetered,
                 unpriced,
                 ..Usage::default()
-            };
-            let fact = Record::Forensic(Forensic::UsageDelta {
-                usage,
-                generation: None,
-                provider: None,
             });
-            assert_eq!(wire(router.route_fact(ROOT, &fact))["dollars"], dollars);
+            assert_eq!(trunk["dollars"], dollars);
         }
     }
 
@@ -578,93 +528,85 @@ mod tests {
             (Status::Replied(()), true),
             (Status::Failed(Cause::Panicked("boom".into())), false),
         ] {
-            let done = Record::Display(Display::SubagentDone {
+            let done = Display::SubagentDone {
                 name: "letters".into(),
                 outcome,
                 elapsed_ms: 2_000,
-            });
+            };
             let event = json!({
                 "type": "helper_done", "name": "letters", "ok": ok, "elapsed_secs": 2.0
             });
-            assert_eq!(wire(router().route_fact(ROOT, &done)), event);
+            assert_eq!(shown(done), [event.clone(), event]);
         }
     }
 
-    /// Each step says how many helpers are then busy, where that changed.
     #[test]
-    fn helpers_are_busy_from_birth_or_work_until_ready_closed_or_dead() {
-        type Step = fn(&mut Router, AgentId) -> Option<DesktopEvent>;
-        const BORN: Step = Router::route_born;
-        const WORKING: Step =
-            |router, id| router.route_transient(id, &Transient::State(AgentState::AwaitingModel));
-        const READY: Step =
-            |router, id| router.route_transient(id, &Transient::State(AgentState::Ready));
-        const CLOSED: Step =
-            |router, id| router.route_fact(id, &Record::Control(Control::SessionClosed));
-        const DIED: Step = |router, id| {
-            let died = Transient::Died {
-                reason: Cause::Ended,
-                failures: vec![],
-            };
-            router.route_transient(id, &died)
-        };
-        let mut router = router();
-        for (step, (act, agent, busy)) in [
-            (BORN, ROOT, None),
-            (BORN, HELPER, Some(1)),
-            (BORN, HELPER, None),
-            (BORN, SIBLING, Some(2)),
-            (READY, HELPER, Some(1)),
-            (READY, HELPER, None),
-            (WORKING, HELPER, Some(2)),
-            (WORKING, HELPER, None),
-            (CLOSED, HELPER, Some(1)),
-            (DIED, HELPER, None),
-            (DIED, SIBLING, Some(0)),
-            (DIED, SIBLING, None),
-            (DIED, ROOT, None),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let expected = busy.map(|busy: u32| json!({"type": "helpers", "busy": busy}));
-            assert_eq!(
-                wire(act(&mut router, agent)),
-                json!(expected),
-                "step {step}"
-            );
+    fn only_a_notable_stop_is_told() {
+        assert_eq!(wire(notable("content_filter"))["reason"], "content_filter");
+        for ordinary in ["end_turn", "stop", "tool_use", "max_tokens", "replied"] {
+            assert_eq!(wire(notable(ordinary)), Value::Null, "{ordinary}");
         }
-        // The root's close ends its stream without waiting for its death.
-        assert_eq!(wire(CLOSED(&mut router, ROOT)), json!({"type": "boundary"}));
+    }
+
+    const ROOT: AgentId = AgentId::new(7);
+
+    fn slice(picture: &mut Picture, records: NonEmpty<Record>) -> Value {
+        json!(picture.slice(&Commit::placeholder(ROOT, 1, records)))
     }
 
     #[test]
-    fn a_line_is_one_ordered_batch_and_an_unshown_one_is_none() {
-        let mut batches = Vec::new();
-        let mut narrator = Narrator::new(|events| batches.push(json!(events)));
+    fn a_line_is_one_ordered_batch_and_only_the_roots_tail_bounds() {
         let error = |text: &str| Record::Forensic(Forensic::Error { text: text.into() });
-        let lines = [
-            NonEmpty {
-                first: error("first"),
-                rest: vec![error("second")],
-            },
-            NonEmpty::one(Record::Control(Control::Cleared)),
-            NonEmpty::one(Record::Transcript(Transcript::Rewound { anchor: 1 })),
-        ];
-        for (number, records) in (1..).zip(lines) {
-            let line = Commit::placeholder(ROOT, number, records);
-            narrator.accept(Signal::Commit(NonEmpty::one(line)));
-        }
-        narrator.transient(HELPER, &Transient::Token("helper prose".into()));
+        let mut picture = Picture::new(ROOT);
+        let records = NonEmpty {
+            first: error("first"),
+            rest: vec![error("second"), Record::Forensic(Forensic::Cancelled)],
+        };
         assert_eq!(
-            batches,
-            [
-                json!([
-                    {"type": "error", "message": "first"},
-                    {"type": "error", "message": "second"},
-                ]),
-                json!([{"type": "rewound", "turn": 1}]),
-            ]
+            slice(&mut picture, records),
+            json!([
+                {"type": "error", "message": "first"},
+                {"type": "error", "message": "second"},
+                {"type": "boundary"},
+            ])
         );
+        let closed = Record::Control(Control::SessionClosed);
+        assert_eq!(shown(closed), [json!({"type": "boundary"}), Value::Null]);
+    }
+
+    #[test]
+    fn open_sends_growth_and_is_said_again_after_what_may_hide_it() {
+        let mut picture = Picture::new(ROOT);
+        let open = |keep: u32, text: &str| json!({"type": "open", "keep": keep, "text": text});
+        assert_eq!(wire(picture.grown("a\u{1f600}")), open(0, "a\u{1f600}"));
+        assert_eq!(wire(picture.grown("a\u{1f600}")), Value::Null);
+        assert_eq!(wire(picture.grown("a\u{1f600}b")), open(3, "b"));
+        picture.drawn(&[DesktopEvent::Helpers { busy: 1 }]);
+        assert_eq!(wire(picture.grown("a\u{1f600}b")), open(4, ""));
+        assert_eq!(wire(picture.grown("c")), open(0, "c"));
+        let answer = Record::Display(Display::Answer { text: "c\n".into() });
+        assert_eq!(
+            slice(&mut picture, NonEmpty::one(answer)),
+            json!([{"type": "token", "text": "c\n"}])
+        );
+        assert_eq!(wire(picture.grown("d")), open(0, "d"));
+    }
+
+    #[test]
+    fn a_pending_state_is_told_again_after_a_slice_that_drew() {
+        let mut picture = Picture::new(ROOT);
+        let drawn = || NonEmpty::one(Record::Forensic(Forensic::Error { text: "e".into() }));
+        let unshown = NonEmpty::one(Record::Control(Control::Cleared));
+        for (state, again) in [
+            (AgentState::AwaitingModel, true),
+            (AgentState::Ready, false),
+        ] {
+            assert!(picture.told(state).is_some());
+            assert!(picture.told(state).is_none());
+            let _ = slice(&mut picture, unshown.clone());
+            assert!(picture.told(state).is_none());
+            let _ = slice(&mut picture, drawn());
+            assert_eq!(picture.told(state).is_some(), again);
+        }
     }
 }

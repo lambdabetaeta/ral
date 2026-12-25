@@ -106,7 +106,7 @@ impl Reply {
 
     /// The reply comes after `act`.
     #[must_use]
-    pub(crate) fn meanwhile(self, act: impl FnOnce() + Send + 'static) -> Self {
+    pub fn meanwhile(self, act: impl FnOnce() + Send + 'static) -> Self {
         Self {
             meanwhile: Box::new(act),
             ..self

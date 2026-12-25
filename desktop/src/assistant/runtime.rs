@@ -2,12 +2,10 @@
 
 use crate::product::{Product, RuntimeMode, Shared, StartOptions};
 use crate::wire::Survivors;
-use exarch::host::{EngineLost, Gate, Hold, Host, RebindMode, RebindOutcome};
-use exarch::port::{BusReceiver, Port};
+use exarch::host::{Hold, Host, RebindMode, RebindOutcome};
 use exarch::record::AgentId;
 use exarch::vm::Guest;
 use ral_core::authority::policy::{Baseline, FsOp, GrantStack};
-use ral_core::carrier::Disconnect;
 use ral_core::path::{LeafMode, shown, spelled, walk_lenient};
 use std::path::Path;
 use std::sync::Arc;
@@ -21,7 +19,6 @@ pub(crate) struct HostRuntime {
     pub(crate) options: StartOptions,
     /// The host's system reads, beside the stack in judging what the session can read.
     pub(crate) baseline: Baseline,
-    pub(crate) shell_restarted: bool,
 }
 
 pub(crate) enum Runtime {
@@ -49,7 +46,7 @@ pub(crate) enum Unmade {
 }
 
 impl Runtime {
-    fn host(&self) -> &Host {
+    pub(crate) fn host(&self) -> &Host {
         match self {
             Self::Vm(g, _) => g.host(),
             Self::Host(h) => &h.host,
@@ -70,31 +67,6 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn port(&self) -> Port {
-        self.host().port()
-    }
-
-    pub(crate) fn release(&self) -> bool {
-        self.host().release(self.root())
-    }
-
-    pub(crate) fn revoke(&self) -> Option<Gate> {
-        self.host().revoke(self.root()).ok()
-    }
-
-    pub(crate) fn hold(&self) -> Option<Hold> {
-        self.host().try_hold()
-    }
-
-    pub(crate) fn feed(&self) -> &BusReceiver {
-        self.host().feed()
-    }
-
-    /// A machine's console was captured as its factory heard the loss; this only words it.
-    pub(crate) fn engine_lost(&self, cause: &Disconnect) -> String {
-        EngineLost::running(cause, self.host().run_dir()).to_string()
-    }
-
     pub(crate) fn folder_path(&self, name: &FolderName, share: &Share) -> String {
         match self {
             Self::Vm(..) => format!("{}/{}", guest_abi::layout::WORK, name.as_str()),
@@ -102,16 +74,9 @@ impl Runtime {
         }
     }
 
-    pub(crate) fn take_shell_restarted(&mut self) -> bool {
-        match self {
-            Self::Vm(..) => false,
-            Self::Host(h) => std::mem::take(&mut h.shell_restarted),
-        }
-    }
-
     /// Share `share` as `name`; `next` is everything shared once it is.
     pub(crate) fn share(
-        &mut self,
+        &self,
         name: &FolderName,
         share: &Share,
         next: &Shared,
@@ -130,7 +95,7 @@ impl Runtime {
 
     /// Withdraw `share`, shared as `name`; `rest` is everything shared once it is not.
     pub(crate) fn withdraw(
-        &mut self,
+        &self,
         name: &FolderName,
         share: &Share,
         rest: &Shared,
@@ -183,7 +148,7 @@ impl Runtime {
 
 /// Rebind the root to `shared`, returning the stack it now runs under.
 fn rebind(
-    h: &mut HostRuntime,
+    h: &HostRuntime,
     shared: &Shared,
     hold: &mut Hold,
     mode: RebindMode,
@@ -193,23 +158,19 @@ fn rebind(
     let system =
         (h.product.host_prompt)(&h.options, shared, &stack, &cwd).map_err(Unmade::Refused)?;
     let outcome = hold.rebind(h.root, stack.clone(), Some(cwd), Some(system), mode);
-    apply_rebind_outcome(outcome, stack, &mut h.shell_restarted)
+    apply_rebind_outcome(outcome, stack)
 }
 
 fn apply_rebind_outcome(
     outcome: Result<RebindOutcome, exarch::port::Ended>,
     stack: GrantStack,
-    shell_restarted: &mut bool,
 ) -> Result<GrantStack, Unmade> {
     // Only `host.end()` certifies a root's teardown, and it runs after this outcome is told.
     let unconfirmed = || StopEvidence::Unconfirmed {
         why: "nothing has yet confirmed that the commands it started have stopped".into(),
     };
     match outcome {
-        Ok(RebindOutcome::Rebound) => {
-            *shell_restarted = true;
-            Ok(stack)
-        }
+        Ok(RebindOutcome::Rebound) => Ok(stack),
         Ok(RebindOutcome::Ended { teardown_failures }) => Err(Unmade::Ended {
             why: "commands from before the change could not be confirmed stopped".into(),
             stop: if teardown_failures.is_empty() {
@@ -270,15 +231,10 @@ mod tests {
     }
 
     #[test]
-    fn ended_rebind_outcome_maps_to_unmade_ended_without_marking_shell_restarted() {
-        let mut restarted = false;
+    fn an_uncertified_retirement_is_an_ended_change() {
         let teardown_failures = vec!["worker survived".into()];
         let outcome = Ok(RebindOutcome::Ended { teardown_failures });
-        let ended = apply_rebind_outcome(outcome, GrantStack::default(), &mut restarted);
-        assert!(
-            !restarted,
-            "an uncertified retirement installs no restarted shell"
-        );
+        let ended = apply_rebind_outcome(outcome, GrantStack::default());
         assert!(matches!(
             ended,
             Err(Unmade::Ended {

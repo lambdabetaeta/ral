@@ -10,17 +10,18 @@ const settledUpTo = new WeakMap();
 export function growProse(bubble, block) {
   const live = liveTail(bubble);
   const from = settledUpTo.get(bubble) ?? 0;
-  const tail = block.raw.slice(from);
-  const cut = block.open ? settleAt(tail) : tail.length;
+  // Only recorded text settles: the unfinished may yet be replaced.
+  const recorded = block.raw.slice(from);
+  const cut = block.open ? settleAt(recorded) : recorded.length;
   if (cut) {
-    live.before(renderChunk(tail.slice(0, cut)));
+    live.before(renderChunk(recorded.slice(0, cut)));
     settledUpTo.set(bubble, from + cut);
   }
   if (!block.open) {
     live.remove();
     return;
   }
-  const nodes = renderAssistantMarkdown(tail.slice(cut));
+  const nodes = renderAssistantMarkdown(recorded.slice(cut) + block.tail);
   if (product.capabilities.live_pages) holdLiveFrames(nodes);
   live.replaceChildren(nodes);
   placeCaret(live);

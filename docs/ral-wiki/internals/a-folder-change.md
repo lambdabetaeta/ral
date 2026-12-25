@@ -1,31 +1,31 @@
 ---
-verified_at_commit: e7f8f874
-verified_at_date: 2026-12-19
-anchors: [Seat::ready, Seat::change, Stage, Release, Rewinding, Shell, Note, Inlet, Tenure, Ledger, Proof, Shares]
+verified_at_commit: 557b0e74a
+verified_at_date: 2026-12-25
+anchors: [converse, Page, Ask, Chore, Done, Shares::change, Shares::walk, Shares::tell, Host::brief, Tenure, Ledger, Proof]
 ---
 
 # A folder change
 
-**A change to the shared folders is one job: prepared once, applied under the fleet hold, certified by the guest, and told to the agent before its next prompt.** Adding and withdrawing take the same path through the window's queue, the gate loop, the runtime and the machine. Why folders are hot: [[decisions/261125_hot-shared-folders|hot-shared-folders]]; files: [[map/desktop|desktop]], [[map/vm|vm]].
+**A change to the shared folders is one job: prepared once, applied under the fleet hold, certified by the guest, and told to the agent before its next prompt.** Adding and withdrawing take the same path through the page's side of the conversation, its host's side, the runtime and the machine. Why folders are hot: [[decisions/261125_hot-shared-folders|hot-shared-folders]]; files: [[map/desktop|desktop]], [[map/vm|vm]].
 
-## 1. Entry
+## 1. What is asked waits its turn
 
-- The window numbers a change (`RequestId`) and hands it to the `Inlet`, the one ordered ingress for human messages and *orders* (a change or a rewind). Messages ahead of the first pending order go to the root's mailbox; everything from that order on is held in the `Inlet`.
-- The root is `Booting`, `Running` or `Ended`; `Ended` is absorbing: it refuses messages and changes and installs no root that boots after it.
-- Stop and recall withdraw the mailbox's messages, then the held ones; orders stay queued.
+- A conversation has two sides, each a thread ([[map/desktop|desktop]]). The page's side holds the window on the run and takes what the user asks; the host's side does one chore at a time and says what came of it.
+- *What is asked waits behind what the host has still to do that was asked before it.* During the start everything waits, and later everything from the oldest unmade change on; the rest goes to the run at once. Stop and Edit give the waiting words back, and leave the changes.
+- The window numbers a change (`RequestId`), and its outcome echoes the number.
 
-## 2. The gate waits its turn
+## 2. The gate
 
-`gate::run` is the job loop. It tracks the root's release as `Shut`, `Open` or `Taken`; only the root's `JobOpened` marks it `Taken`.
+The root is gated: no job opens unless one is admitted.
 
-- A job's settlement is acted on only after the gate has certified its line ([[internals/session-record|session record]]); if that fails, the job's changes are not reviewed and the gate ends.
-- An order at the head of the queue lets the messages already in the mailbox go first, waits for a taken release's job to be certified, and revokes an open release, asking again at each poll until the answer is `Revoked`.
-- After each certified settlement the loop walks every shared writable tenure (`Seat::settled`), then publishes the folders and `JobDone`.
+- A job is admitted once the one before it is walked, nothing sent is on its way, and no change is next. That admission stands until a walk or a change ends it: the window's fold is ahead of the news that the page's side has heard, so nothing is concluded from the fold about a job not yet heard of.
+- After a job's settlement the walk of every shared writable tenure is asked only when its line is certified ([[internals/session-record|session record]]). A run that dies before that says that the changes were not reviewed.
+- A change lets the messages sent before it go first. The host's side then withdraws an unused admission; if a job may be coming, or an agent is at work, the change waits and is tried again.
 
 ## 3. Prepare, then make
 
-- `Seat::ready` needs no hold. It checks the count, admits the folder, clears it against every live tenure ([[invariants/shared-folders-are-disjoint|shared-folders-are-disjoint]]), refuses a root that meets a machine tenure left `Vacated` until the machine is confirmed stopped, mints the name, and walks a writable folder's baseline. A prepared change is kept while the hold is refused.
-- `Seat::change` runs under the `Hold` and only exposes or withdraws ([[invariants/a-root-is-rebound-only-under-the-hold|a-root-is-rebound-only-under-the-hold]]).
+- `Shares::ready` needs no hold. It checks the count, admits the folder, clears it against every live tenure ([[invariants/shared-folders-are-disjoint|shared-folders-are-disjoint]]), refuses a root that meets a machine tenure left `Vacated` until the machine is confirmed stopped, mints the name, and walks a writable folder's baseline. A prepared change is kept while the hold is refused.
+- `Shares::change` runs under the `Hold` and only exposes or withdraws ([[invariants/a-root-is-rebound-only-under-the-hold|a-root-is-rebound-only-under-the-hold]]).
 - In a machine, `Runtime::share` and `withdraw` are `Guest::mount` and `unmount`. On the host they rebind the root's engine under the product's new stack through `Hold::rebind`, whose order is [[internals/agent-lifecycle|agent-lifecycle]]'s; a rebind that ends the root (`RebindOutcome::Ended`) is `Unmade::Ended` and restarts no shell. A host withdrawal's `Proof` is whether the rebound stack still admits reading the folder.
 - A withdrawal records its `Proof` and takes a closing walk; an ending records its stop evidence ([[invariants/a-withdrawal-never-says-more-than-it-proves|a-withdrawal-never-says-more-than-it-proves]]).
 
@@ -40,19 +40,16 @@ anchors: [Seat::ready, Seat::change, Stage, Release, Rewinding, Shell, Note, Inl
 
 ## 5. Publish and tell
 
-- The window receives the folders and `FolderChanged`, which echoes the `RequestId`; the held messages up to the next order then follow, the first carrying a fresh preface.
-- `told` is what the agent last read of the shared map. It starts empty, so the first message's preface lists every folder, and advances to the shared map only when a prefaced prompt is recorded (`Note::Heard`), the root's `ExchangeEnded` follows (`Read`), and that job's settlement is certified ([[invariants/the-agent-is-never-told-less-than-is-shared|the-agent-is-never-told-less-than-is-shared]]).
-- `Shell::{Original, Restarted, Told}` carries a host rebind's shell restart, owed in every preface until one is read. A preface on a recalled message is owed again.
+- The window receives the folders and then `FolderChanged`; the words that waited for the change follow.
+- Under the same hold the host briefs the agent (`Shares::tell`, `Host::brief`): the folders shared now, those shared no longer, and how many changes there were, so that no two briefs are alike. Before each request the agent adds the brief unless its context still shows it ([[invariants/the-agent-is-never-told-less-than-is-shared|the-agent-is-never-told-less-than-is-shared]]).
 
 ## 6. A rewind
 
-- An order may be a rewind. It is posted and waits as `Rewinding::Posted` until the root takes it (`Rewinding::Taken`), then is retired by `Transcript::Rewound` (with a fresh preface) or by an error (with nothing renewed).
-- Until then the gate neither tends nor releases, and the window refuses messages, so none meets a context its sender did not see.
-- A made rewind sets `told` to unknown and a `Told` restart to owed again, because the cut may remove any preface the agent read.
+A rewind is an act of the window. It waits behind a change like a word. Until the line that takes it up, which also makes or refuses it, words are refused and given back, and no job is admitted, so none meets a context its sender did not see.
 
 ## 7. Ending
 
-- A terminal failure (`TeardownFailed`, a nonempty `Died`, `EngineDisconnected`) and every ending the gate explains go through `gate::void`: every account of a still-shared folder becomes `Ledger::Void`, shown as unavailable, and the root is ended. A withdrawn folder's closing account stands ([[invariants/a-folder-account-is-whole-or-unavailable|a-folder-account-is-whole-or-unavailable]]).
+- The page's side ends the run, on the user's word or on a failure (`TeardownFailed`, an agent whose end went wrong, `EngineDisconnected`), and hears the window out, for words may still come back. What waits then returns to the composer. It lets the window and the chores go, and that is the host's sign to end: every account of a still-shared folder becomes `Ledger::Void`, shown as unavailable, and run and machine are ended. A panic on either side takes the same way. A withdrawn folder's closing account stands ([[invariants/a-folder-account-is-whole-or-unavailable|a-folder-account-is-whole-or-unavailable]]).
 
 ## See also
 

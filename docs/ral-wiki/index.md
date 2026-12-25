@@ -286,7 +286,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/no-webview-leaves-the-app-origin|no-webview-leaves-the-app-origin]] — Every webview navigates only to the app's own origin (plus the live frame, and the dev origin in debug builds); links open only through the checked opener.
 - [[invariants/nothing-outlives-its-session-but-detach|nothing-outlives-its-session-but-detach]] — A command's populated process domain passes to its session unless a cause is in force, the session's end kills it, and only top-level `detach` outlives a session.
 - [[invariants/shared-folders-are-disjoint|shared-folders-are-disjoint]] — No two folders shared at the same time may be equal or nested, under any spelling of their paths.
-- [[invariants/the-agent-is-never-told-less-than-is-shared|the-agent-is-never-told-less-than-is-shared]] — What the agent was told about shared folders advances only after a prefaced prompt is recorded, and a rewind or a fold resets it, so it is never told less.
+- [[invariants/the-agent-is-never-told-less-than-is-shared|the-agent-is-never-told-less-than-is-shared]] — What the agent is to know of the shared folders is one brief, which it adds before any request whose context does not show it.
 - [[invariants/the-guest-reaches-only-vetted-public-addresses|the-guest-reaches-only-vetted-public-addresses]] — A guest connection leaves the host only as a `CONNECT` to port 443 of an exactly listed name, dialled only to the public addresses one host-side resolution returned.
 
 ### exarch

@@ -1,153 +1,95 @@
-//! Shared-folder turn preface shared across VM and Host sessions.
+//! What the agent is told of the folders, in a machine and on the host alike.
 
-use crate::product::Shared;
-use vm_manager::{FolderName, Share};
+use std::collections::BTreeSet;
+use std::fmt::Write;
+use vm_manager::Share;
 
-/// Note after a human message when shared folders changed or the shell restarted; `None`
-/// for `told` says what the agent read is unknown, so every folder is told without its change.
-pub(crate) fn preface(
-    told: Option<&Shared>,
-    shared: &Shared,
-    path_for: impl Fn(&FolderName, &Share) -> String,
-    shell_restarted: bool,
-) -> Option<String> {
-    use std::fmt::Write;
-    if told == Some(shared) && !shell_restarted {
-        return None;
-    }
-    let at = |name: &FolderName, share: &Share| format!("`{}`", path_for(name, share));
-    let mut note = String::from("The folders shared with you, as of this message:\n");
-    for (name, share) in shared {
+/// The brief on every sharing so far, as (its path, itself, whether it lasts). `changes` counts
+/// what was shared and withdrawn since the start, so that no two changes give the same text;
+/// `restarts` says that each took a new shell.
+pub(crate) fn brief(
+    sharings: impl Iterator<Item = (String, Share, bool)>,
+    changes: u32,
+    restarts: bool,
+) -> String {
+    let (shared, gone): (Vec<_>, Vec<_>) = sharings.partition(|(.., lasts)| *lasts);
+    let mut brief = match changes {
+        0 => String::from("The folders shared with you:\n"),
+        n => format!("The folders shared with you, as of change {n}:\n"),
+    };
+    for (path, share, _) in &shared {
         let access = if share.read_only {
             "read-only"
         } else {
             "writable"
         };
-        let change = match told.map(|told| told.get(name)) {
-            None => "",
-            Some(None) => " (newly shared)",
-            Some(Some(was)) if was.folder != share.folder => {
-                " (a different folder from the one shared under this name before)"
-            }
-            Some(Some(was)) if was.read_only == share.read_only => "",
-            Some(Some(_)) if share.read_only => " (now read-only)",
-            Some(Some(_)) => " (now writable)",
+        let replaced = (gone.iter()).any(|(was, old, _)| was == path && old.folder != share.folder);
+        let other = if replaced {
+            " (a different folder from the one shared under this name before)"
+        } else {
+            ""
         };
-        let _ = writeln!(note, "- {}, {access}{change}", at(name, share));
+        let _ = writeln!(brief, "- `{path}`, {access}{other}");
     }
     if shared.is_empty() {
-        let _ = writeln!(note, "- none: no folders are currently shared");
+        brief.push_str("- none: no folders are currently shared\n");
     }
-    let gone: Vec<_> = (told.into_iter().flatten())
-        .filter(|(name, _)| !shared.contains_key(*name))
-        .map(|(name, was)| at(name, was))
+    let left: BTreeSet<_> = (gone.iter())
+        .filter(|(path, ..)| !shared.iter().any(|(now, ..)| now == path))
+        .map(|(path, ..)| format!("`{path}`"))
         .collect();
-    if !gone.is_empty() {
-        let _ = writeln!(note, "No longer shared, and gone: {}.", gone.join(", "));
+    if !left.is_empty() {
+        let left = Vec::from_iter(left).join(", ");
+        let _ = writeln!(brief, "No longer shared, and gone: {left}.");
     }
-    if shell_restarted {
-        let _ = writeln!(
-            note,
-            "Note: the workspace shell restarted to apply the updated folder permissions; background commands or shell state from earlier turns did not carry over."
+    if restarts && changes > 0 {
+        brief.push_str(
+            "Each change restarts your shell: commands left running and shell state from before it \
+             did not carry over.\n",
         );
     }
-    Some(note)
+    brief
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn shared(folders: &[(&str, &str, bool)]) -> Shared {
-        folders
-            .iter()
-            .map(|(name, root, read_only)| {
-                let name = FolderName::new((*name).to_owned()).expect("a name");
-                let folder = (*root).into();
-                (
-                    name,
-                    Share {
-                        folder,
-                        read_only: *read_only,
-                    },
-                )
-            })
-            .collect()
-    }
-
-    fn vm_path(name: &FolderName, _: &Share) -> String {
-        format!("/work/{}", name.as_str())
+    fn sharing(path: &str, folder: &str, read_only: bool, lasts: bool) -> (String, Share, bool) {
+        let folder = folder.into();
+        (path.into(), Share { folder, read_only }, lasts)
     }
 
     #[test]
-    fn nothing_is_said_when_the_agent_was_told_what_is_shared() {
-        let now = shared(&[("Letters", "/u/Letters", false)]);
-        assert_eq!(preface(Some(&now), &now, vm_path, false), None);
-    }
-
-    #[test]
-    fn shell_restart_note_is_emitted_only_when_restarted() {
-        let now = shared(&[("Letters", "/u/Letters", false)]);
-        let note = preface(
-            Some(&now),
-            &now,
-            |_, s| ral_core::path::shown(&s.folder),
-            true,
-        )
-        .expect("restart note");
-        assert!(note.contains("workspace shell restarted"), "{note}");
-
-        let clean = preface(
-            Some(&Shared::new()),
-            &now,
-            |_, s| ral_core::path::shown(&s.folder),
-            false,
-        )
-        .expect("initial folders");
-        assert!(
-            clean.contains("`/u/Letters`, writable (newly shared)"),
-            "{clean}"
-        );
-        assert!(!clean.contains("shell restarted"), "{clean}");
-    }
-
-    #[test]
-    fn every_change_is_named_and_every_shared_folder_listed() {
-        let told = shared(&[
-            ("Letters", "/u/Letters", false),
-            ("Budget", "/u/Budget", false),
-            ("Notes", "/u/Notes", false),
-            ("Kept", "/u/Kept", true),
-        ]);
-        let now = shared(&[
-            ("Budget", "/u/Other/Budget", false),
-            ("Notes", "/u/Notes", true),
-            ("Kept", "/u/Kept", true),
-            ("Fees", "/u/Fees", true),
-        ]);
-        let note = preface(Some(&told), &now, vm_path, false).expect("a change");
+    fn what_lasts_is_listed_and_what_left_is_gone() {
+        let sharings = [
+            sharing("/work/Letters", "/u/Letters", false, false),
+            sharing("/work/Budget", "/u/Budget", false, false),
+            sharing("/work/Budget", "/u/Other/Budget", false, true),
+            sharing("/work/Kept", "/u/Kept", true, true),
+        ];
+        let brief = brief(sharings.into_iter(), 3, false);
         for line in [
+            "as of change 3:",
             "- `/work/Budget`, writable (a different folder from the one shared under this name before)",
-            "- `/work/Notes`, read-only (now read-only)",
             "- `/work/Kept`, read-only\n",
-            "- `/work/Fees`, read-only (newly shared)",
             "No longer shared, and gone: `/work/Letters`.",
         ] {
-            assert!(note.contains(line), "{line:?} in {note}");
+            assert!(brief.contains(line), "{line:?} in {brief}");
         }
         assert!(
-            !note.contains("/u/"),
-            "no host path reaches the agent: {note}"
+            !brief.contains("/u/"),
+            "no host path reaches the agent: {brief}"
         );
+        assert!(!brief.contains("restarts"), "{brief}");
     }
 
     #[test]
-    fn withdrawing_the_last_folder_says_no_folders_shared() {
-        let told = shared(&[("Letters", "/u/Letters", false)]);
-        let note = preface(Some(&told), &Shared::new(), vm_path, false).expect("a change");
-        assert!(
-            note.contains("none: no folders are currently shared"),
-            "{note}"
-        );
+    fn no_two_changes_give_the_same_text_and_a_restart_is_said_once_there_is_one() {
+        let shared = || [sharing("/u/Letters", "/u/Letters", false, true)].into_iter();
+        assert_ne!(brief(shared(), 2, true), brief(shared(), 4, true));
+        assert!(!brief(shared(), 0, true).contains("restarts"));
+        assert!(brief(shared(), 1, true).contains("restarts your shell"));
+        assert!(brief([].into_iter(), 1, false).contains("none: no folders are currently shared"));
     }
 }

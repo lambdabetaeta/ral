@@ -7,7 +7,7 @@ anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEviden
 
 # Folders are shared and withdrawn while the machine runs
 
-**The machine boots with no folder; every folder, the first included, is mounted and withdrawn while it runs, a withdrawal is certified by a non-lazy guest unmount, and uncertainty ends the machine.** Each sharing is accounted separately, and the agent learns of changes through a harness preface kept apart from the human's text. One change, step by step: [[internals/a-folder-change|a-folder-change]].
+**The machine boots with no folder; every folder, the first included, is mounted and withdrawn while it runs, a withdrawal is certified by a non-lazy guest unmount, and uncertainty ends the machine.** Each sharing is accounted separately, and the agent learns of changes through a brief of exarch's own, kept apart from the human's text. One change, step by step: [[internals/a-folder-change|a-folder-change]].
 
 ## Context
 
@@ -28,7 +28,7 @@ anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEviden
 5. **`/work` is a read-only directory of mountpoints**, made through a root-only writable alias; a write to `/work` itself fails.
 6. **One account per tenure.** A *tenure* is one sharing, from addition to withdrawal. A writable tenure settles its baseline before exposure, is walked after each certified job settlement, and takes one closing walk after a successful withdrawal; a read-only tenure keeps no account. A failed walk is an unavailable account, never an empty one, and an uncertain withdrawal records no closing account ([[invariants/a-folder-account-is-whole-or-unavailable|a-folder-account-is-whole-or-unavailable]]).
 7. **One ordered ingress.** Human messages and folder changes enter one queue; a change waits until the work ahead of it has settled and been certified and the hold is granted. Stop and recall withdraw messages, never changes.
-8. **The filesystem is the authority; the preface is a courtesy.** Only a human gesture in the window changes folders; no path open to the agent does, and the system prompt names no folder. When the shared map differs from what the agent was told, a preface rides the next human message ([[invariants/the-agent-is-never-told-less-than-is-shared|the-agent-is-never-told-less-than-is-shared]]).
+8. **The filesystem is the authority; the brief is a courtesy.** Only a human gesture in the window changes folders; no path open to the agent does, and the system prompt names no folder. What is shared is one brief, which the agent is sent whenever its context does not show it ([[invariants/the-agent-is-never-told-less-than-is-shared|the-agent-is-never-told-less-than-is-shared]]).
 9. **Survivors.** A withdrawal blocked by detached commands names them and changes nothing. Withdrawing again with *stop* stops every command in the machine's exec tree, not only those named, and says so first. Engines are never stopped to free a folder.
 10. **The host runtime rebinds.** Run on the host, a session boots once with its opening folders; a later change rebinds the root's engine under the hold, with the new grant stack, working directory and system prompt, and keeps the transcript. Host stacks withhold `detach` (all but `dangerous`), so a rebind reaches every command the session started.
 
@@ -70,7 +70,7 @@ anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEviden
 - `vm-manager`'s public boundary carries the share request, the folder limit, the mount and unmount errors, stop evidence, `Withdrawn`, and the folder name and survivor policy from `guest-abi`.
 - VZ's forced stop is observed: a graceful stop whose force is unconfirmed refuses.
 - The session directory holds VZ's idle share, which teardown and the sweep recognise ([[design/guest-machine#What the host leaves behind|guest-machine]]).
-- Exarch has a run-wide hold, a revocable gate, an end-of-exchange transient and prefaced human posts ([[design/agents|agents]], [[internals/session-record|session-record]]).
+- Exarch has a run-wide hold, a revocable gate, and a brief of the host's that the agent is always shown ([[design/agents|agents]], [[internals/session-record|session-record]]).
 
 ## Where
 
@@ -79,5 +79,5 @@ anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEviden
 - `vm-manager/src/shares.rs` (`Shares`, `Exposure`, `Outcome`, `numbered`, `REQUEST_PATIENCE`, `PLUG_PATIENCE`); `machine.rs` (`MAX_FOLDERS`, `MountError`, `UnmountError`, `StopEvidence`, `Withdrawn`); `spec.rs` (`Share`); `lifecycle.rs` (`SessionDisk::idle`).
 - `vm-manager/src/vz/` (slots, `setShare`, forced stop); `vm-manager/src/openvmm/hypervisor.rs` (`Devices`), `proto.rs` (`add_vpci_virtio_fs`, `remove_vpci`, `instance_id`).
 - `exarch/src/bus/hold.rs` (`Hold`, `Hold::rebind`), `bus/mailbox.rs` (`Gate`, `RebindMode`, `RebindOutcome`), `host.rs` (`try_hold`, `revoke`), `vm.rs` (`Folder::{admit, clear_of, meets, mint}`).
-- `desktop/src/assistant/{conversation,gate,runtime,prompt}.rs` (`Tenure`, `judge`, the gate, `Proof`, `preface`); `desktop/src/wire.rs` (`Withdrawal`, `FolderAccount`, `RequestId`).
+- `desktop/src/assistant/{attend,conversation,runtime,prompt}.rs` (`converse`, `Tenure`, `judge`, `Proof`, `brief`); `desktop/src/wire.rs` (`Withdrawal`, `FolderAccount`, `RequestId`).
 - `synod/src/grant.rs` (`vm_ceiling`, `host_stack`).

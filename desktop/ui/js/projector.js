@@ -6,6 +6,7 @@ import {
   renderDialBlock,
   clearOpenDial,
   addToken,
+  setUnfinished,
   endStep,
   addSystemMessage,
   addUserMessage,
@@ -103,7 +104,7 @@ function renderBlock(block) {
     case "assistant": {
       const { msg, bubble } = messageShell("msg assistant");
       growProse(bubble, block);
-      msg.appendChild(messageActions(() => block.raw, null));
+      msg.appendChild(messageActions(() => block.raw + block.tail, null));
       return msg;
     }
     case "system": {
@@ -218,11 +219,16 @@ export function onDesktopEvent(p) {
       addToken(p.text);
       if (streamingProse) setThinking(false);
       break;
+    case "open":
+      setUnfinished(p.keep, p.text);
+      if (streamingProse?.open) setThinking(false);
+      break;
     case "boundary":
       endStep();
       break;
     case "state":
-      setThinking(p.state === "awaiting_model");
+      // The state is said again mid-answer, when the mark must stay out.
+      setThinking(p.state === "awaiting_model" && !streamingProse?.open);
       setStatus(stateText(p.state));
       break;
     case "preparing":

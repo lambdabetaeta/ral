@@ -8,7 +8,7 @@ anchors: [Port, Port::act, Port::certify, Run, Host::end, Selected, take_front, 
 
 # A frontend holds a port
 
-**A frontend reaches agents only through the run, never holding one: headless and Synod hold a port, the TUI is a window; a host owns their launch, feed and joined end.**
+**A frontend reaches agents only through the run, never holding one: the TUI and the desktop are windows, headless holds a port; a host owns their launch, feed and joined end.**
 
 ## Context
 
@@ -17,10 +17,10 @@ exarch's frontends, the TUI, headless and Synod, outlive individual agents. A fr
 ## Decision
 
 - **One reach.** Frontends name agents by `AgentId` and act only through the run: a port, or a window's acts, which the hub carries out through the port. The reach is pinned by [[invariants/exarch-is-a-dag|exarch-is-a-dag]].
-- **The TUI is a window** ([[design/window|window]]): a fold of the log's lines and a sender of numbered acts, over a stream. It holds no port and asks the live run nothing.
+- **The TUI and the desktop are windows** ([[design/window|window]]): a fold of the log's lines and a sender of numbered acts, over a stream. They hold no port and ask the live run nothing. What the desktop does beside that, to folders, machine and gate, it does as the run's host, through `Host`.
 - **Folded, not copied.** The agent owns the provider client. A port projects the run's live state and model selection, never the client; a window reads the selection off the log's lines. Neither has a second source of selection.
 - **Frontends never write the log.** Before releasing a durable result, a frontend has its line certified ([[internals/session-record|session record]]).
-- **A port never retains a launch.** It holds the run alone, and the run holds nothing of the launch, so retaining a port across the joined end cannot keep Synod's engine factory alive.
+- **A port never retains a launch.** It holds the run alone, and the run holds nothing of the launch, so retaining a port across the joined end cannot keep a guest's engine factory alive.
 - **A frontend observes completion.** The run is over, for a window, when every root born has died; a later root's birth precedes its creator's death, and helper death precedes root death because teardown joins helpers first.
 
 ## Rejected
@@ -42,4 +42,4 @@ exarch's frontends, the TUI, headless and Synod, outlive individual agents. A fr
 - `exarch/src/{lib,host,port}.rs`, `exarch/src/bus/run.rs`: `Port`, `Port::end`, `Run`, `Host::end` and the joined-end reporting order.
 - `exarch/src/agent/{command,recover}.rs`: `take_front`, `preflight`; `exarch/src/provider/bureau.rs`: `Bureau::reopen`.
 - `exarch/src/window.rs`, `exarch/src/window/serve.rs`: `Window`, `Hub`. `exarch/src/tui/{app,tui_loop}.rs`: `App::hear`, `tui_loop::{run, report}`.
-- `desktop/src/assistant/runtime.rs`, `desktop/src/window/{state,conversation}.rs`: root IDs, root cuts and launch-independent inlets. `lint/tests/arch/exarch_layering.rs`: frontend reach checks.
+- `desktop/src/assistant/runtime.rs`, `desktop/src/assistant/attend/`: the desktop's window and its host. `lint/tests/arch/exarch_layering.rs`: frontend reach checks.

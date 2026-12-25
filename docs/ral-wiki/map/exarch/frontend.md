@@ -6,7 +6,7 @@ covers_paths: [exarch/src/bus.rs, exarch/src/bus/act.rs, exarch/src/bus/act/, ex
 
 # Map: exarch / frontend
 
-**A frontend reaches agents through the run and never holds one; these files are the bus, the record and the headless frontend.** Headless and Synod hold a `Port` and a `BusReceiver`, never an agent or a launch ([[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]). `port.rs` and `lib.rs` are on [[map/exarch|exarch]]; `host.rs`, the mailbox and the hold are on [[map/exarch/agent|agent]].
+**A frontend reaches agents through the run and never holds one; these files are the bus, the record and the headless frontend.** Headless holds a `Port` and a `BusReceiver`, never an agent or a launch; the TUI and the desktop are windows ([[design/window|window]]) ([[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]). `port.rs` and `lib.rs` are on [[map/exarch|exarch]]; `host.rs`, the mailbox and the hold are on [[map/exarch/agent|agent]].
 
 ## Bus
 
@@ -44,4 +44,4 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 
 ## See also
 
-[[map/exarch/tui|tui]], [[map/repl/frontend|repl frontend]] (the external editor, shared with the TUI), [[map/desktop|desktop]] (Synod drives agents through the same port and feed).
+[[map/exarch/tui|tui]], [[map/repl/frontend|repl frontend]] (the external editor, shared with the TUI), [[map/desktop|desktop]] (a window beside the host of its run).

@@ -57,7 +57,7 @@ pub(super) struct State {
     syncing: bool,
     /// A [`super::Hold`] lives: no owner takes up an item.
     pub(super) held: bool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-util"))]
     before_sync: Option<Box<dyn FnOnce() -> io::Result<()> + Send>>,
     /// What the live run said as each line landed, once a test listens.
     #[cfg(test)]
@@ -455,6 +455,14 @@ impl fmt::Debug for Run {
     }
 }
 
+#[cfg(any(test, feature = "test-util"))]
+impl Run {
+    /// Do `before` ahead of the next sync, which fails with it.
+    pub(crate) fn before_sync(&self, before: impl FnOnce() -> io::Result<()> + Send + 'static) {
+        self.lock().expect("run lock intact").before_sync = Some(Box::new(before));
+    }
+}
+
 impl Run {
     /// A run over `log`, whose lines so far are durable.
     pub(crate) fn new(log: Log, scope: &SessionScope, publisher: Arc<Publisher>) -> Arc<Self> {
@@ -469,7 +477,7 @@ impl Run {
                 certified,
                 syncing: false,
                 held: false,
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-util"))]
                 before_sync: None,
                 #[cfg(test)]
                 said: None,
@@ -606,17 +614,16 @@ impl Run {
             return Err(Unavailable::Failed(Arc::new(failure)));
         }
         let sync = guard.log.syncer();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-util"))]
         let before = guard.before_sync.take();
         guard.syncing = true;
         drop(guard);
         let _syncer = Syncer(self);
         #[cfg(test)]
-        {
-            self.syncs.lock_ignore_poison().push(reached.commit);
-            if let Some(before) = before {
-                before().map_err(|error| self.fail(RecordingStage::Sync, error))?;
-            }
+        self.syncs.lock_ignore_poison().push(reached.commit);
+        #[cfg(any(test, feature = "test-util"))]
+        if let Some(before) = before {
+            before().map_err(|error| self.fail(RecordingStage::Sync, error))?;
         }
         sync().map_err(|error| self.fail(RecordingStage::Sync, error))?;
         // Before anyone can act on the line being certified.
@@ -896,10 +903,6 @@ impl Run {
 
     pub(super) fn certified(&self) -> u64 {
         self.lock().expect("run lock intact").certified.commit
-    }
-
-    pub(super) fn before_sync(&self, before: impl FnOnce() -> io::Result<()> + Send + 'static) {
-        self.lock().expect("run lock intact").before_sync = Some(Box::new(before));
     }
 
     pub(super) fn assert_synced_through(&self, commit: u64) {

@@ -47,18 +47,19 @@ export function sendMessage(attempt, message) {
   return invoke("send_message", { attempt, message });
 }
 
-/** @param {string} attempt @param {import("./bindings/JobId.ts").JobId} job @returns {Promise<string[]>} */
+/** Messages it takes back come as `back`.
+ * @param {string} attempt @param {import("./bindings/JobId.ts").JobId} job @returns {Promise<void>} */
 export function stopJob(attempt, job) {
   return invoke("stop_job", { attempt, job });
 }
 
-/** @param {string} attempt @returns {Promise<string[]>} */
+/** The queued messages come as `back`. @param {string} attempt @returns {Promise<void>} */
 export function recallQueued(attempt) {
   return invoke("recall_queued", { attempt });
 }
 
 /** Queued behind everything sent before it; answered by a `rewound` event once made, or an
- * error event if the assistant refuses it. Until then a message is refused, not queued.
+ * error event if the assistant refuses it. Until then a message is given back, not queued.
  * @param {string} attempt @param {number} turn @returns {Promise<void>} */
 export function rewind(attempt, turn) {
   return invoke("rewind", { attempt, turn });

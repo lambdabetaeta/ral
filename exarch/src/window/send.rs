@@ -23,8 +23,15 @@ pub(super) struct Acts {
     borne: Vec<(u64, u64)>,
     /// The posts this window sent, until after they have left their queue.
     posted: BTreeSet<(AgentId, PostId)>,
-    /// Words to give back once their line is certified, as (line, agent, texts, lost).
-    held: Vec<(u64, AgentId, Vec<String>, bool)>,
+    held: Vec<Held>,
+}
+
+/// Words to give back once their `line` is certified; `lost` if nobody asked for them.
+struct Held {
+    line: u64,
+    agent: AgentId,
+    texts: Vec<String>,
+    lost: bool,
 }
 
 impl Acts {
@@ -165,7 +172,12 @@ impl Acts {
             .map(|run| joined(run.into_iter()))
             .collect();
         if !texts.is_empty() {
-            self.held.push((line, agent, texts, lost));
+            self.held.push(Held {
+                line,
+                agent,
+                texts,
+                lost,
+            });
             let _ = self.say(&Up::Sync(line));
         }
     }
@@ -177,14 +189,16 @@ impl Acts {
             self.unsettled.retain(|&sent, _| sent > act);
         }
         self.held
-            .extract_if(.., move |(at, ..)| *at <= line)
-            .map(|(_, agent, texts, lost)| News::Back { agent, texts, lost })
+            .extract_if(.., move |held| held.line <= line)
+            .map(|held| News::Back {
+                agent: held.agent,
+                texts: held.texts,
+                lost: held.lost,
+            })
     }
 
     /// The words whose line is not certified, which [`Self::certified`] will not give.
     pub(super) fn uncertified(&mut self) -> Vec<String> {
-        (self.held.drain(..))
-            .flat_map(|(_, _, texts, _)| texts)
-            .collect()
+        (self.held.drain(..)).flat_map(|held| held.texts).collect()
     }
 }

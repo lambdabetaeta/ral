@@ -2,7 +2,7 @@
 
 use super::accounts::{Selected, select_account};
 use super::baseline::{self, Baseline, Taken};
-use super::gate::Seat;
+use super::prompt;
 use super::runtime::{HostRuntime, Proof, Runtime, Unmade};
 use crate::folder::changes::{JobReport, job_report};
 use crate::folder::diff::{self, Texts};
@@ -10,15 +10,12 @@ use crate::folder::grant;
 use crate::folder::manifest::{Manifest, Stop};
 use crate::product::{Product, RuntimeMode, Shared, StartOptions};
 use crate::wire::{
-    Choice, ChosenFolder, FolderAccount, FolderChange, FolderOutcome, Opening, Survivors,
-    TenureDto, TenureId, Withdrawal,
+    Choice, ChosenFolder, FolderAccount, FolderChange, FolderOutcome, Opening, RequestId,
+    Survivors, TenureDto, TenureId, Withdrawal,
 };
-use exarch::host::{Admission, HELPER_IDLE, Hold, Host, LaunchConfig, LaunchEngine};
-use exarch::port::{BusReceiver, Port};
+use exarch::host::{Admission, Gate, HELPER_IDLE, Hold, Host, LaunchConfig, LaunchEngine};
 use exarch::provider::{self, Bureau, Holdings};
-use exarch::record::AgentId;
 use exarch::vm::{Folder, Guest};
-use ral_core::carrier::Disconnect;
 use ral_core::io::terminal::TerminalState;
 use ral_core::path::{XdgKind, shown};
 use std::sync::Arc;
@@ -26,7 +23,7 @@ use std::time::SystemTime;
 use vm_manager::{FolderName, Share, StopEvidence, Withdrawn};
 
 /// One sharing of a folder, from its addition to its withdrawal.
-struct Tenure {
+pub(crate) struct Tenure {
     name: FolderName,
     folder: Folder,
     ledger: Ledger,
@@ -44,10 +41,8 @@ enum Ledger {
         texts: Option<Texts>,
         latest: Option<Result<JobReport, String>>,
     },
-    /// The conversation ended while the folder was shared, after its last walk, for `why`.
-    Void {
-        why: String,
-    },
+    /// The conversation ended while the folder was shared, after its last walk.
+    Void,
 }
 
 impl Ledger {
@@ -81,7 +76,9 @@ impl Tenure {
         match &self.ledger {
             Ledger::ReadOnly => None,
             Ledger::Kept { latest, .. } => latest.as_ref().map(FolderAccount::of),
-            Ledger::Void { why } => Some(FolderAccount::Unavailable { why: why.clone() }),
+            Ledger::Void => Some(FolderAccount::Unavailable {
+                why: "the conversation ended".into(),
+            }),
         }
     }
 
@@ -116,7 +113,7 @@ pub(crate) enum Step {
     Share {
         name: FolderName,
         folder: Folder,
-        baseline: Option<Result<Taken, String>>,
+        baseline: Option<Taken>,
     },
     Withdraw {
         tenure: TenureId,
@@ -128,15 +125,26 @@ pub(crate) enum Step {
 }
 
 pub(crate) struct Conversation {
+    pub(crate) runtime: Runtime,
+    pub(crate) shares: Shares,
+}
+
+/// What the user shares, and what became of it.
+pub(crate) struct Shares {
     product: &'static Product,
     options: StartOptions,
-    runtime: Runtime,
     /// Append-only: a tenure's index is its id.
     tenures: Vec<Tenure>,
     /// Stops every walk once the window moves on.
     stop: Stop,
     /// How the runtime was seen to end, once a change could not be confirmed.
     ended: Option<StopEvidence>,
+    /// How many changes were made.
+    changes: u32,
+    /// The next job is admitted, and none has been seen to come of it.
+    released: bool,
+    /// A change prepared, for as long as it cannot be made.
+    ready: Option<(RequestId, Step)>,
 }
 
 struct PendingFolder {
@@ -299,27 +307,37 @@ impl Conversation {
                     product,
                     options,
                     baseline,
-                    shell_restarted: false,
                 }),
                 tenures,
             )
         };
 
-        Ok((
-            Self {
-                product,
-                options,
-                runtime,
-                tenures,
-                stop: stop.clone(),
-                ended: None,
-            },
-            opening,
-        ))
+        let shares = Shares::new(product, options, tenures, stop.clone());
+        Ok((Self { runtime, shares }, opening))
     }
 
-    pub(crate) fn port(&self) -> Port {
-        self.runtime.port()
+    pub(crate) fn end(self) -> Result<(), String> {
+        self.runtime.end()
+    }
+}
+
+impl Shares {
+    pub(crate) fn new(
+        product: &'static Product,
+        options: StartOptions,
+        tenures: Vec<Tenure>,
+        stop: Stop,
+    ) -> Self {
+        Self {
+            product,
+            options,
+            tenures,
+            stop,
+            ended: None,
+            changes: 0,
+            released: false,
+            ready: None,
+        }
     }
 
     fn stopped(&self) -> bool {
@@ -350,14 +368,20 @@ impl Conversation {
         }
         let name = folder.mint(&live().map(|t| &t.name).collect::<Vec<_>>());
         let read_only = chosen.read_only || self.options.read_only();
-        let baseline = (!read_only).then(|| {
-            baseline::take(
-                folder.root().as_path(),
-                self.product,
-                &self.stop,
-                &mut |_so_far| {},
-            )
-        });
+        let baseline = (!read_only)
+            .then(|| {
+                let root = folder.root().as_path();
+                baseline::take(root, self.product, &self.stop, &mut |_so_far| {})
+            })
+            .transpose()
+            .map_err(|why| {
+                format!(
+                    "`{}` was not shared: {} could not read it first to account for changes, so \
+                     it would not be able to say what the assistant changed ({why}).",
+                    folder.root(),
+                    self.product.name
+                )
+            })?;
         Ok(Step::Share {
             name,
             folder,
@@ -368,39 +392,27 @@ impl Conversation {
     /// The hot-add path: a writable folder's baseline is settled before it is exposed.
     fn share(
         &mut self,
+        runtime: &Runtime,
         name: FolderName,
         folder: Folder,
-        baseline: Option<Result<Taken, String>>,
+        baseline: Option<Taken>,
         hold: &mut Hold,
     ) -> FolderOutcome {
         let label = folder.root().to_string();
-        let ledger = match baseline {
-            None => Ledger::ReadOnly,
-            Some(Ok(taken)) => Ledger::of(taken),
-            Some(Err(why)) => {
-                return FolderOutcome::Refused {
-                    message: format!(
-                        "`{label}` was not shared: {} could not read it first to account for \
-                         changes, so it would not be able to say what the assistant changed \
-                         ({why}).",
-                        self.product.name
-                    ),
-                };
-            }
-        };
         let tenure = Tenure {
             name,
             folder,
-            ledger,
+            ledger: baseline.map_or(Ledger::ReadOnly, Ledger::of),
             withdrawn: None,
         };
         let share = tenure.share();
         let mut next = shared_of(&self.tenures);
         next.insert(tenure.name.clone(), share.clone());
-        match self.runtime.share(&tenure.name, &share, &next, hold) {
+        match runtime.share(&tenure.name, &share, &next, hold) {
             Ok(()) => {
                 let id = TenureId::from(self.tenures.len());
                 self.tenures.push(tenure);
+                self.changes += 1;
                 FolderOutcome::Added { tenure: id }
             }
             Err(Unmade::Busy(workers)) => FolderOutcome::Refused {
@@ -410,11 +422,17 @@ impl Conversation {
                 ),
             },
             Err(Unmade::Refused(message)) => FolderOutcome::Refused { message },
-            Err(Unmade::Ended { why, stop }) => self.ending(&why, stop, Some(&label)),
+            Err(Unmade::Ended { why, stop }) => self.ending(runtime, &why, stop, Some(&label)),
         }
     }
 
-    fn withdraw(&mut self, id: TenureId, survivors: Survivors, hold: &mut Hold) -> FolderOutcome {
+    fn withdraw(
+        &mut self,
+        runtime: &Runtime,
+        id: TenureId,
+        survivors: Survivors,
+        hold: &mut Hold,
+    ) -> FolderOutcome {
         let Some(current) = self.tenures.get(usize::from(id)) else {
             return FolderOutcome::Refused {
                 message: format!(
@@ -435,35 +453,137 @@ impl Conversation {
         let (name, share) = (current.name.clone(), current.share());
         let mut rest = shared_of(&self.tenures);
         rest.remove(&name);
-        match (self.runtime).withdraw(&name, &share, &rest, survivors, hold) {
+        match runtime.withdraw(&name, &share, &rest, survivors, hold) {
             Ok(proof) => {
                 let tenure = &mut self.tenures[usize::from(id)];
                 tenure.withdrawn = Some(proof);
                 tenure.walk(self.product, &self.stop);
+                self.changes += 1;
                 FolderOutcome::Withdrawn { tenure: id }
             }
-            Err(Unmade::Busy(survivors)) => FolderOutcome::busy(
-                id,
-                name.as_str(),
-                &survivors,
-                self.product,
-                self.runtime.mode(),
-            ),
+            Err(Unmade::Busy(survivors)) => {
+                FolderOutcome::busy(id, name.as_str(), &survivors, self.product, runtime.mode())
+            }
             Err(Unmade::Refused(message)) => FolderOutcome::Refused { message },
-            Err(Unmade::Ended { why, stop }) => self.ending(&why, stop, None),
+            Err(Unmade::Ended { why, stop }) => self.ending(runtime, &why, stop, None),
         }
     }
 
     /// The runtime has ended: no later change can be made, and `ended` records how it stopped.
     /// `adding` is the folder, as the user knows it, whose sharing ended it.
-    fn ending(&mut self, why: &str, stop: StopEvidence, adding: Option<&str>) -> FolderOutcome {
-        let outcome = FolderOutcome::ended(why, &stop, adding, self.product, self.runtime.mode());
+    fn ending(
+        &mut self,
+        runtime: &Runtime,
+        why: &str,
+        stop: StopEvidence,
+        adding: Option<&str>,
+    ) -> FolderOutcome {
+        let outcome = FolderOutcome::ended(why, &stop, adding, self.product, runtime.mode());
         self.ended = Some(stop);
+        self.invalidate();
         outcome
     }
 
-    pub(crate) fn end(self) -> Result<(), String> {
-        self.runtime.end()
+    fn ready(&self, change: &FolderChange) -> Step {
+        match change {
+            FolderChange::Add { folder } => {
+                (self.judge(folder)).unwrap_or_else(|message| Step::Refuse { message })
+            }
+            FolderChange::Withdraw { tenure, survivors } => Step::Withdraw {
+                tenure: *tenure,
+                survivors: *survivors,
+            },
+        }
+    }
+
+    /// Walk every shared writable folder after a settled job, which took the release.
+    pub(crate) fn walk(&mut self) {
+        self.released = false;
+        let (product, stop) = (self.product, &self.stop);
+        (self.tenures.iter_mut())
+            .filter(|t| t.shared())
+            .for_each(|t| t.walk(product, stop));
+    }
+
+    /// Admit the next job; `false` once the root has ended.
+    pub(crate) fn release(&mut self, runtime: &Runtime) -> bool {
+        self.released = runtime.host().release(runtime.root());
+        self.released
+    }
+
+    /// Make `change` and tell the agent, or `None` while a job may come of the release, or an
+    /// agent works.
+    pub(crate) fn change(
+        &mut self,
+        runtime: &Runtime,
+        request: RequestId,
+        change: &FolderChange,
+    ) -> Result<Option<FolderOutcome>, String> {
+        if self.released {
+            if runtime.host().revoke(runtime.root()) != Ok(Gate::Revoked) {
+                return Ok(None);
+            }
+            self.released = false;
+        }
+        let ready = match self.ready.take() {
+            Some((id, ready)) if id == request => ready,
+            _ => self.ready(change),
+        };
+        let Some(mut hold) = runtime.host().try_hold() else {
+            self.ready = Some((request, ready));
+            return Ok(None);
+        };
+        let outcome = match ready {
+            Step::Share {
+                name,
+                folder,
+                baseline,
+            } => self.share(runtime, name, folder, baseline, &mut hold),
+            Step::Withdraw { tenure, survivors } => {
+                self.withdraw(runtime, tenure, survivors, &mut hold)
+            }
+            Step::Refuse { message } => FolderOutcome::Refused { message },
+        };
+        if !outcome.ends() {
+            self.tell(runtime)?;
+        }
+        Ok(Some(outcome))
+    }
+
+    /// Have the agent know what is shared now.
+    pub(crate) fn tell(&self, runtime: &Runtime) -> Result<(), String> {
+        let folders = (self.tenures.iter()).map(|t| {
+            let share = t.share();
+            (runtime.folder_path(&t.name, &share), share, t.shared())
+        });
+        let restarts = runtime.mode() == RuntimeMode::Host;
+        let brief = prompt::brief(folders, self.changes, restarts);
+        (runtime.host().brief(runtime.root(), brief))
+            .map_err(|why| format!("The assistant could not be told of its folders: {why}"))
+    }
+
+    pub(crate) fn folders(&self) -> Vec<TenureDto> {
+        let stopped = self.stopped();
+        (self.tenures.iter().enumerate())
+            .map(|(index, t)| TenureDto {
+                id: index.into(),
+                name: t.name.as_str().to_owned(),
+                label: t.label(),
+                path: t.folder.root().as_path().to_path_buf(),
+                read_only: matches!(t.ledger, Ledger::ReadOnly),
+                withdrawn: (t.withdrawn)
+                    .map(|proof| Withdrawal::of(proof, t.name.as_str(), stopped)),
+                account: t.account(),
+            })
+            .collect()
+    }
+
+    /// Void the accounts of what is still shared. A withdrawn folder's closing account stands: it
+    /// was taken after a certified unmount/rebind.
+    pub(crate) fn invalidate(&mut self) {
+        (self.tenures.iter_mut())
+            .filter(|t| t.shared() && matches!(t.ledger, Ledger::Kept { .. }))
+            .for_each(|t| t.ledger = Ledger::Void);
     }
 }
 
@@ -551,114 +671,16 @@ fn shared_of(tenures: &[Tenure]) -> Shared {
         .collect()
 }
 
-impl Seat for Conversation {
-    fn root(&self) -> AgentId {
-        self.runtime.root()
-    }
-
-    fn feed(&self) -> &BusReceiver {
-        self.runtime.feed()
-    }
-
-    fn engine_lost(&self, cause: &Disconnect) -> String {
-        self.runtime.engine_lost(cause)
-    }
-
-    fn certify(&self, line: u64) -> Result<(), String> {
-        (self.runtime.port().certify(line)).map_err(|why| why.to_string())
-    }
-
-    fn release(&self) -> Result<(), String> {
-        if self.runtime.release() {
-            Ok(())
-        } else {
-            Err("The assistant ended before it could begin the next job.".to_string())
-        }
-    }
-
-    fn revoke(&self) -> Option<exarch::host::Gate> {
-        self.runtime.revoke()
-    }
-
-    fn waiting(&self) -> bool {
-        (self.runtime.port().queued(self.root())).map_or(true, |queued| !queued.is_empty())
-    }
-
-    fn hold(&self) -> Option<Hold> {
-        self.runtime.hold()
-    }
-
-    fn settled(&mut self) {
-        let (product, stop) = (self.product, &self.stop);
-        (self.tenures.iter_mut())
-            .filter(|t| t.shared())
-            .for_each(|t| t.walk(product, stop));
-    }
-
-    type Ready = Step;
-
-    fn ready(&mut self, change: &FolderChange) -> Step {
-        match change {
-            FolderChange::Add { folder } => {
-                (self.judge(folder)).unwrap_or_else(|message| Step::Refuse { message })
-            }
-            FolderChange::Withdraw { tenure, survivors } => Step::Withdraw {
-                tenure: *tenure,
-                survivors: *survivors,
-            },
-        }
-    }
-
-    fn folder_path(&self, name: &FolderName, share: &Share) -> String {
-        self.runtime.folder_path(name, share)
-    }
-
-    fn take_shell_restarted(&mut self) -> bool {
-        self.runtime.take_shell_restarted()
-    }
-
-    fn change(&mut self, ready: Step, held: &mut Hold) -> FolderOutcome {
-        match ready {
-            Step::Share {
-                name,
-                folder,
-                baseline,
-            } => self.share(name, folder, baseline, held),
-            Step::Withdraw { tenure, survivors } => self.withdraw(tenure, survivors, held),
-            Step::Refuse { message } => FolderOutcome::Refused { message },
-        }
-    }
-
-    fn folders(&self) -> Vec<TenureDto> {
-        let stopped = self.stopped();
-        (self.tenures.iter().enumerate())
-            .map(|(index, t)| TenureDto {
-                id: index.into(),
-                name: t.name.as_str().to_owned(),
-                label: t.label(),
-                path: t.folder.root().as_path().to_path_buf(),
-                read_only: matches!(t.ledger, Ledger::ReadOnly),
-                withdrawn: (t.withdrawn)
-                    .map(|proof| Withdrawal::of(proof, t.name.as_str(), stopped)),
-                account: t.account(),
-            })
-            .collect()
-    }
-
-    fn shared(&self) -> Shared {
-        shared_of(&self.tenures)
-    }
-
-    /// A withdrawn folder's closing account stands: it was taken after a certified unmount/rebind.
-    fn invalidate(&mut self, why: &str) {
-        (self.tenures.iter_mut())
-            .filter(|t| t.shared() && matches!(t.ledger, Ledger::Kept { .. }))
-            .for_each(|t| {
-                t.ledger = Ledger::Void {
-                    why: why.to_owned(),
-                }
-            });
-        let _ended = self.runtime.port().end(self.root());
+/// A sharing of the writable folder `dir`, as a start makes it.
+#[cfg(test)]
+pub(crate) fn opened_for_test(product: &'static Product, dir: &std::path::Path) -> Tenure {
+    let folder = Folder::admit(dir).expect("an admissible folder");
+    let taken = baseline::take(dir, product, &Stop::default(), &mut |_| {}).expect("a baseline");
+    Tenure {
+        name: folder.mint(&[]),
+        folder,
+        ledger: Ledger::of(taken),
+        withdrawn: None,
     }
 }
 
