@@ -59,7 +59,7 @@ impl Shell {
     /// The exclusion of what this session's runs printed.
     ///
     /// # Errors
-    /// The folder cannot be walked.
+    /// The folder cannot be denied: its place cannot be resolved.
     fn less_kept(&self) -> Result<Extension, Error> {
         // A deny masks from a program only what is there when it starts.
         let _ = self.kept();
@@ -72,7 +72,14 @@ impl Shell {
             fs: Some(fs),
             ..Grant::default()
         }
-        .resolve_extension("what was printed", &self.grant_resolver())
+        .resolve_extension("grant", &self.grant_resolver())
+        .map_err(|error| {
+            error.with_hint(
+                "what this session printed is kept in its scratch, out of reach of any \
+                 narrower grant; that folder cannot be denied here, so nothing ran under the \
+                 grant. The scratch must be an absolute path that can be reached",
+            )
+        })
     }
 
     /// The folder, made if there is none. A link is neither it nor the scratch.
@@ -173,6 +180,21 @@ mod tests {
             assert_eq!(looks(&mut shell), (reaches, reaches), "a block");
             shell.dynamic_env.grants.remove(at);
         }
+    }
+
+    /// Were it narrowed all the same, it could read what it is to be kept from.
+    #[test]
+    fn a_session_whose_scratch_cannot_be_denied_is_not_narrowed() {
+        let mut shell = core_shell();
+        shell.set_scratch("not/absolute");
+        let before = shell.dynamic_env.grants.len();
+        let nothing = crate::authority::policy::Grant::deny_all();
+        let error = shell.narrow(nothing).unwrap_err();
+        assert!(
+            format!("{error:?}").contains("nothing ran under"),
+            "{error:?}"
+        );
+        assert_eq!(shell.dynamic_env.grants.len(), before);
     }
 
     #[cfg(unix)]
