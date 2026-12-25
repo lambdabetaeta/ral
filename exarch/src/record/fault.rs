@@ -15,6 +15,7 @@ pub enum Remedy {
     Reroute,
     RaiseMaxTokens,
     SignIn,
+    AskAgain,
 }
 
 /// A failure that ended its exchange reads `error <kind>`.
@@ -56,9 +57,8 @@ fn remedy(e: &ProviderError) -> Option<Remedy> {
         },
         ProviderError::Api { .. } if matches!(e.status(), Some(401 | 403)) => Some(Remedy::SignIn),
         ProviderError::Credential(cause) if cause.requires_sign_in() => Some(Remedy::SignIn),
+        ProviderError::Transient { .. } | ProviderError::Refused(_) => Some(Remedy::AskAgain),
         ProviderError::Cancelled
-        | ProviderError::Transient { .. }
-        | ProviderError::Refused(_)
         | ProviderError::Api { .. }
         | ProviderError::TooLarge { .. }
         | ProviderError::Terminal(_)

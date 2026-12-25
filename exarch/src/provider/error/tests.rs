@@ -1,5 +1,5 @@
 use super::*;
-use crate::provider::retry::Wait;
+use crate::provider::retry::{Recovery, Wait};
 use genai::{ModelIden, adapter::AdapterKind};
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::json;
@@ -89,7 +89,7 @@ fn a_status_routes_the_same_through_every_wrapper() {
         ]
         .map(|error| classify(&error))
     };
-    for (after, waits) in [("7", Some(7)), ("600", None)] {
+    for (after, waits) in [("7", Some(7)), ("601", None)] {
         for error in status_of(StatusCode::TOO_MANY_REQUESTS, after) {
             assert_eq!(error.status(), Some(429));
             let ProviderError::Refused(refusal) = &error else {
@@ -351,7 +351,7 @@ fn a_stall_nested_256_deep_is_still_summarised() {
         };
     }
     assert!(error.stall_cause().is_some());
-    assert_eq!(error.advice(), [] as [String; 0]);
+    assert_eq!(error.advice().len(), 1);
     let summary = error.summary();
     assert_eq!(summary.matches("stream stalled").count(), 256);
     assert!(summary.contains("without a completion event"), "{summary}");

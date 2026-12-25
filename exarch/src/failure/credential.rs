@@ -106,6 +106,19 @@ impl CredentialFailure {
         )
     }
 
+    /// Whether no request went out, so that asking again is safe and may help.
+    pub(crate) fn unsent(&self) -> bool {
+        matches!(
+            self.cause,
+            CredentialCause::LeaseTimedOut
+                | CredentialCause::PreparationDeadline
+                | CredentialCause::Refresh {
+                    outcome: RefreshOutcome::NotSubmitted,
+                    ..
+                }
+        )
+    }
+
     pub(crate) fn requires_sign_in(&self) -> bool {
         self.expired_or_revoked()
             || match &self.cause {

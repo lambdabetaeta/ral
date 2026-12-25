@@ -1,12 +1,12 @@
 ---
 verified_at_commit: e19066f20
 verified_at_date: 2026-12-25
-anchors: [Fault::of, ProviderError::from_genai, body_status, documented_status, reset::at, Refusal::recovery, Wait::patient, retry_with_backoff, budget, stalled_step_out, STREAM_READ_TIMEOUT, Delta::Retry, Forensic::Retried]
+anchors: [Fault::of, ProviderError::from_genai, body_status, documented_status, reset::at, Refusal::recovery, Wait::patient, retry_with_backoff, PATIENCE, ProviderError::mended_after, stalled_step_out, STREAM_READ_TIMEOUT, Delta::Retry, Forensic::Retried]
 ---
 
 # Provider fault recovery
 
-**Recovery from a provider failure is read from the error's typed structure, never its text: each fault is a response, a transport failure or terminal, and only a 5xx, a transport failure or a waitable 429 is retried.** Retry lives below the transcript ([[invariants/a-retry-never-enters-the-transcript|a-retry-never-enters-the-transcript]]), so the agent's nudge rules cover model behaviour only. A fault here is a transport outcome that is classified and recovered, not a status that propagates as in [[design/failure|failure]].
+**Recovery from a provider failure is read from the error's typed structure, never its text: each fault is a response, a transport failure or terminal, and only a 5xx, a transport failure or a waitable 429 is retried, for ten minutes.** Retry lives below the transcript ([[invariants/a-retry-never-enters-the-transcript|a-retry-never-enters-the-transcript]]), so the agent's nudge rules cover model behaviour only. A fault here is a transport outcome that is classified and recovered, not a status that propagates as in [[design/failure|failure]].
 
 ## Classification: `Fault`
 
@@ -41,7 +41,7 @@ The match is exhaustive, with no wildcard arm: a genai release that adds a varia
 | `Transport` | `Transient` | yes |
 | `Terminal` | `Terminal(ServiceFailure)` | no |
 
-Four more variants are never produced by `from_genai`: `Unavailable` (the record could not be written before an attempt), `Cancelled` (which ends the exchange and is never recorded), `Truncated` (a reply cut short, carrying `CutShort::OutputCap` or `CutShort::Stalled`) and `Credential` (an account could not be prepared). None is retried.
+Four more variants are never produced by `from_genai`: `Unavailable` (the record could not be written before an attempt), `Cancelled` (which ends the exchange and is never recorded), `Truncated` (a reply cut short, carrying `CutShort::OutputCap` or `CutShort::Stalled`) and `Credential` (an account could not be prepared). Of these only a `Credential` whose refresh was never sent is retried.
 
 - A status named in a body classifies a mid-stream frame exactly as an HTTP status does: `overloaded_error` (529) and `{"code":503}` are server errors, `rate_limit_exceeded` a refusal, `authentication_error` an `Api` error.
 - `Overflow` carries the `sent` and `limit` token counts when the text states them. The agent narrows the model's window, folds, and retries once.
@@ -55,7 +55,7 @@ Four more variants are never produced by `from_genai`: `Unavailable` (the record
 
 `Refusal::recovery` is the one reading of the wait, shared by the retry loop, the hold, the resume and the renderers:
 
-- `InPlace(Some(wait))`: the reset is within the patient ceiling; only `Wait::patient` makes a `Wait`.
+- `InPlace(Some(wait))`: the reset is within `PATIENCE`; only `Wait::patient` makes a `Wait`.
 - `InPlace(None)`: no reset is named; back off.
 - `Deferred(at)`: the reset lies past the ceiling.
 
@@ -65,18 +65,14 @@ Four more variants are never produced by `from_genai`: `Unavailable` (the record
 
 ## The retry driver
 
-`retry_with_backoff` runs an `Attempt` (`Done(T)` or `Failed(ProviderError)`) and consults `budget`, the single retry verdict that `ProviderError::retryable` also exposes.
+`retry_with_backoff` makes an attempt again while a wait may mend its failure and `PATIENCE`, ten minutes from the first failure of the request, lasts. It is one budget, of time and not of tries, and the time is the bound on everything: some 25 requests at most, should each be billed.
 
-| failure | attempts that may end so | delay ceiling |
-|---|---|---|
-| `Transient` | `MAX_ATTEMPTS` = 3 | `MAX_DELAY_MS` = 8 s |
-| `Refused`, `InPlace` | `RATE_LIMIT_MAX_ATTEMPTS` = 6 | `RATE_LIMIT_MAX_DELAY_MS` = 30 s |
-
-- The two budgets are counted apart: a failure is judged, and backed off, by the failures of its own kind in this call.
-- Backoff is `BASE_DELAY_MS` (750 ms) doubled per failure, capped at the ceiling. A server-named `Wait` replaces the curve; it needs no cap because `Wait::patient` refuses one past the ceiling.
-- A `Transient` out of budget is stamped with how many there were. Any other variant surfaces at once, so a 4xx never spends the budget.
-- Cancellation races the backoff sleep and is never retried.
-- Each attempt is told the failure it replaces, and the stream emits it as `Delta::Retry` before the new attempt's deltas.
+- `ProviderError::mended_after` is the one verdict, and gives the least wait: a server-named one for a `Refused` in place, none for a `Transient` and for a sign-in whose refresh was never sent (`CredentialFailure::unsent`), as when the network is gone. Any other failure surfaces at once.
+- The wait is that one or the backoff, whichever is longer: half a second, doubled each time up to 30 seconds. So a server that says *at once* is not hammered. A wait begun within the ten minutes is sat out, so a reset the server named is always tried.
+- Ten minutes are longer than a restart of a service or of a network. A longer outage may last hours, and then a person has to see it. The clock is monotonic, so a sleeping laptop spends nothing.
+- `Delta::Retry` tells of each failure as its wait begins. The agent is then `WaitingToRetry`, and `AwaitingModel` again when the next request goes out; only the first failure of a request is recorded (`Forensic::Retried`), which reads as a note in every window.
+- A stop ends the wait within 50 ms.
+- Out of patience the last failure surfaces, a `Transient` with the number of attempts, and the agent comes to rest. Nothing resumes it unasked: a message does, and the failure says so, to its reader (`Remedy::AskAgain`) and to the agent that started it (`ProviderError::advice`).
 - Each attempt asks its account for the credential in force and prepares it (an OAuth refresh) after the wait and before it builds the request ([[design/providers|providers]]). The request is built once per attempt ([[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]]).
 
 ## Liveness is wire progress
@@ -92,8 +88,8 @@ Liveness is judged by bytes on the wire, never by decoded model output, so a mod
 Only answer prose survives into the transcript, so streaming adds a rule to the driver:
 
 - A failure before any non-whitespace answer text goes to the driver, even after reasoning or tool-call chunks; the abandoned attempt's output is sealed at the `Delta::Retry` boundary.
-- A failure after prose that `retryable` would retry commits the prefix as a `CutShort::Stalled` step through `stalled_step_out`, returned as `Attempt::Done`, and the agent's stall nudge asks the model to continue. `ProviderError::stall_cause` is the one place a survived stall is told from a fatal error.
-- A failure after prose that is not retryable surfaces as itself.
+- A `Transient` failure after prose commits the prefix as a `CutShort::Stalled` step through `stalled_step_out`, returned as `Attempt::Done`, and the agent's stall nudge asks the model to continue. `ProviderError::stall_cause` is the one place a survived stall is told from a fatal error.
+- Any other failure after prose goes to the driver as one before it does: a refusal has a wait to sit out, and the rest surface.
 - A stream that ends without an end frame is `Transient`.
 - Generated work (any tool, signature, reasoning or text chunk) is counted: an attempt that generated and then failed, was refused or was cancelled emits `Delta::Lost` with one `Usage::unreported` as it fails, whether or not another attempt follows, so it is committed before any `Forensic::Retried` record. A completed `End` uses its own report, or one unreported fallback.
 

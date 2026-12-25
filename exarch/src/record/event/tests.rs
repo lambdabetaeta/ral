@@ -113,6 +113,7 @@ pub(crate) fn table() -> Vec<Record> {
             body: None,
         },
     };
+    let down = ProviderError::stream_ended_without_end("fixture", "model-a");
     let stall = ProviderError::Truncated {
         cause: Box::new(crate::provider::CutShort::Stalled(ProviderError::Terminal(
             ServiceFailure::new("a silent stream"),
@@ -160,6 +161,7 @@ pub(crate) fn table() -> Vec<Record> {
             wakeup_text("check-ci", "after 90m", "look at CI again"),
         ),
         prompt(Voice::Peer, "no header".into()),
+        Forensic::Retried { error: down }.into(),
         Forensic::ProviderError { error: api }.into(),
         Forensic::ProviderError { error: stall }.into(),
         Forensic::Error {

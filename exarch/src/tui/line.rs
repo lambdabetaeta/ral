@@ -130,6 +130,7 @@ pub(super) fn event(event: &Event, width: u16, at: Detail) -> Vec<Line<'static>>
                 "restart with --max-tokens N, or split the turn into smaller writes?"
             }
             Remedy::SignIn => "/providers to replace the key, or /login to sign in again?",
+            Remedy::AskAgain => "send a message to go on from here, once the service answers?",
         };
         out.extend(hang(
             &[Span::styled("  ↳ ", dim)],

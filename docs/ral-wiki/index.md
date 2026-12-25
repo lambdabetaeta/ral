@@ -302,7 +302,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-pin-reads-back-as-it-renders|a-pin-reads-back-as-it-renders]] — Reading a pin returns the canonical re-encoding of the stored card, never the authored value.
 - [[invariants/a-provider-key-never-reaches-a-child|a-provider-key-never-reaches-a-child]] — exarch reads each provider key once, while single-threaded, then unsets it and makes the process non-dumpable before any session runs.
 - [[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]] — Host builtins do their file I/O below the redirect frame, so a redirect observation always means model-written ral.
-- [[invariants/a-retry-never-enters-the-transcript|a-retry-never-enters-the-transcript]] — A provider retry is recorded as a forensic boundary drawn nowhere; it never commits a model message.
+- [[invariants/a-retry-never-enters-the-transcript|a-retry-never-enters-the-transcript]] — A provider retry is a note for people; it never commits a model message.
 - [[invariants/a-report-accompanies-the-debt-it-settles|a-report-accompanies-the-debt-it-settles]] — A helper payment, self-close, recovery opening or recovery close posts exactly one parent report on its own line iff it owes a reply.
 - [[invariants/a-returning-agent-returns-only-its-reply|a-returning-agent-returns-only-its-reply]] — A returning agent's value is the argument of its `reply`, never scraped prose; a finish without a reply is re-nudged up to a budget, then fails.
 - [[invariants/an-agent-name-is-unique-among-the-living|an-agent-name-is-unique-among-the-living]] — A committed birth keeps its exclusive name reservation until both certified close and local teardown.

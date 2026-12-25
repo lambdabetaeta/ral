@@ -138,7 +138,7 @@ pub enum Memory {
 
 /// What an agent is doing — a total state, not a label the next event erases.
 ///
-/// Every moment of a session's life is one of these five, so a frontend can
+/// Every moment of a session's life is one of these, so a frontend can
 /// always name the one it is in, including the idle one no label ever announced.
 /// The transition is the delta ([`Transient::State`]); the states themselves
 /// carry no clock and no counter.  A frontend times its own residence in one, which is
@@ -155,6 +155,8 @@ pub enum AgentState {
     /// two are one state because the boundary between them is not the worker's
     /// to know; a frontend tells them apart by whether anything has arrived.
     AwaitingModel,
+    /// The request failed, and is made again after a wait.
+    WaitingToRetry,
     /// A `ral` call is evaluating.
     Evaluating,
     /// Parked on a live child's result: a wait on the fleet, not on the human.
@@ -169,6 +171,7 @@ impl AgentState {
         match self {
             Self::Ready => "ready",
             Self::AwaitingModel => "awaiting model",
+            Self::WaitingToRetry => "waiting to retry",
             Self::Evaluating => "evaluating",
             Self::WaitingOnAgents => "waiting on agents",
         }
@@ -680,8 +683,7 @@ pub enum Forensic {
     ProviderError {
         error: ProviderError,
     },
-    /// A provider attempt that failed and was re-issued; the log's alone,
-    /// drawn nowhere.
+    /// The first failure of a request that is made again.
     Retried {
         error: ProviderError,
     },

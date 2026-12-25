@@ -136,13 +136,16 @@ impl Agent {
                     .with_admission(|| !exchange.is_cancelled())
                     .map_err(|why| why.failure())?;
                 if active {
+                    if matches!(request, Submission::Model) {
+                        recorder.transient(Transient::State(AgentState::AwaitingModel));
+                    }
                     Ok(())
                 } else {
                     Err(RecordingFailure::Ended)
                 }
             }
         });
-        let (sent_at, mut heard) = (now_unix_ms(), false);
+        let (sent_at, mut heard, mut failed) = (now_unix_ms(), false, false);
         let taken = provider.complete(
             crate::provider::Request {
                 system: self.body.log.context().system(),
@@ -168,9 +171,12 @@ impl Agent {
                 stream.push(recorder, delta);
                 if let Delta::Retry(cause) = delta {
                     recorder.transient(Transient::Boundary);
-                    recorder.emit_or_end(Forensic::Retried {
-                        error: cause.clone(),
-                    });
+                    recorder.transient(Transient::State(AgentState::WaitingToRetry));
+                    if !std::mem::replace(&mut failed, true) {
+                        recorder.emit_or_end(Forensic::Retried {
+                            error: cause.clone(),
+                        });
+                    }
                 }
             },
             &admit,

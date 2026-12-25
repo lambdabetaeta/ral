@@ -26,6 +26,7 @@
   look at CI again
 ↘ message
   no header
+▪ request failed, and is made again for up to 10 minutes: connection failed: service "fixture" ended the stream for model "model-a" without a completion event
 ╳ error api error
   status: 401
   model: model-a

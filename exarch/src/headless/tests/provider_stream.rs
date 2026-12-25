@@ -642,7 +642,7 @@ fn retried_generated_streams_record_one_unknown_attempt_and_meter_it_once() {
         let deltas: Vec<_> = ran.records.iter().filter_map(unreported).collect();
         let unknown = usize::try_from(unknown).unwrap();
         assert_eq!(deltas, [vec![1; unknown], vec![0]].concat());
-        assert_eq!(count(&ran.records, retried), failures.len());
+        assert_eq!(count(&ran.records, retried), 1, "the first failure alone");
         let called = |record: &Record| {
             matches!(record, Record::Transcript(Transcript::AssistantMessage { message, .. })
                 if !message.content.tool_calls().is_empty())

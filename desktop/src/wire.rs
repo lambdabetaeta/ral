@@ -395,6 +395,7 @@ fn hint(remedy: Remedy) -> Option<&'static str> {
     match remedy {
         Remedy::Reroute => Some("start again with a model that has a larger window"),
         Remedy::SignIn => Some("replace the key or sign in again under Accounts"),
+        Remedy::AskAgain => Some("once the service answers, send a message to go on"),
         Remedy::RaiseMaxTokens => None,
     }
 }
@@ -405,6 +406,7 @@ fn hint(remedy: Remedy) -> Option<&'static str> {
 pub(crate) enum AgentStateDto {
     Ready,
     AwaitingModel,
+    WaitingToRetry,
     Evaluating,
     WaitingOnAgents,
 }
@@ -414,6 +416,7 @@ impl From<AgentState> for AgentStateDto {
         match state {
             AgentState::Ready => Self::Ready,
             AgentState::AwaitingModel => Self::AwaitingModel,
+            AgentState::WaitingToRetry => Self::WaitingToRetry,
             AgentState::Evaluating => Self::Evaluating,
             AgentState::WaitingOnAgents => Self::WaitingOnAgents,
         }

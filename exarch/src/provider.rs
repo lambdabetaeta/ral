@@ -44,7 +44,7 @@ pub use identity::{
 pub use identity::{built_in, built_in_services, scripted_service};
 pub(crate) use request::Request;
 pub use request::{EFFORT_LADDER, Tuning, default_effort_label, effort_by_label, effort_label};
-pub use retry::Recovery;
+pub use retry::{PATIENCE, Recovery};
 pub use stream::{Delta, Served, StepOut};
 pub(crate) use thinking::keep_thoughts;
 pub use tools::Toolset;

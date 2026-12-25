@@ -501,6 +501,9 @@ impl Headless<'_> {
                     "rerun with --max-tokens N, or split the turn into smaller writes"
                 }
                 Remedy::SignIn => "replace the key, or run `exarch login <service>` for a sign-in",
+                Remedy::AskAgain => {
+                    "once the service answers, resume this run with --resume and a prompt"
+                }
             };
             let _ = writeln!(self.err, "  hint: {hint}");
         }

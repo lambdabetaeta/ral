@@ -1,31 +1,30 @@
-//! Cancellation-aware retry policy for the attempt loop in `stream.rs`, keyed
-//! on the variant `error.rs` classified.
+//! What waiting can mend, and for how long it is tried.
 
-use super::{ProviderError, Refusal};
+use super::{Delta, ProviderError, Refusal};
 use crate::clock;
 use jiff::Timestamp;
 use ral_core::process::Scope;
 use std::time::Duration;
+use tokio::time::Instant;
 
-/// Retry budget for transient stream and network failures.
-pub(crate) const MAX_ATTEMPTS: u32 = 3;
-/// A 429 asks for time; it is not a broken request, so it earns a longer leash.
-const RATE_LIMIT_MAX_ATTEMPTS: u32 = 6;
-const BASE_DELAY_MS: u64 = 750;
-const MAX_DELAY_MS: u64 = 8_000;
-/// High enough to honour the tens of seconds a `Retry-After` commonly asks for.
-const RATE_LIMIT_MAX_DELAY_MS: u64 = 30_000;
+/// How long after its first failure a request is given another try.
+///
+/// A restart of the service or of a network passes in it, and a request that
+/// itself breaks the service is made some 25 times at most. The clock stands
+/// while the machine sleeps.
+pub const PATIENCE: Duration = Duration::from_mins(10);
+const FIRST_WAIT: Duration = Duration::from_millis(500);
+const LONGEST_WAIT: Duration = Duration::from_secs(30);
 
-/// A server-named wait the patient tier sits out in place: only
-/// [`Wait::patient`] makes one, so no provider value can stall the loop.
+/// A server-named wait that is sat out in place: only [`Wait::patient`] makes
+/// one, so no provider value can stall the loop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Wait(Duration);
 
 impl Wait {
-    /// `None` past the patient tier's ceiling: a wait the loop does not sit
-    /// out in place.
+    /// `None` past [`PATIENCE`].
     pub(super) fn patient(wait: Duration) -> Option<Self> {
-        (wait <= Duration::from_millis(RATE_LIMIT_MAX_DELAY_MS)).then_some(Self(wait))
+        (wait <= PATIENCE).then_some(Self(wait))
     }
 
     pub fn get(self) -> Duration {
@@ -36,7 +35,7 @@ impl Wait {
 /// What the retry loop does with a refusal, read from its named wait alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Recovery {
-    /// Back off and ask again, for the server's own wait when it named one.
+    /// Ask again, no sooner than after the server's own wait when it named one.
     InPlace(Option<Wait>),
     /// The reset lies past what the loop waits in place: surfaced at once.
     Deferred(Timestamp),
@@ -56,88 +55,63 @@ impl Refusal {
     }
 }
 
-/// The server's own [`Wait`] wins when present; the shift cap only guards
-/// `1u64 << shift` against overflow.
-async fn backoff_sleep(attempt: u32, retry_after: Option<Wait>, max_delay_ms: u64) {
-    if let Some(wait) = retry_after {
-        tokio::time::sleep(wait.0).await;
-        return;
-    }
-    let shift = attempt.saturating_sub(1).min(16);
-    let delay_ms = BASE_DELAY_MS
-        .saturating_mul(1u64 << shift)
-        .min(max_delay_ms);
-    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-}
-
 pub(super) enum Attempt<T> {
     /// A completed attempt, including a committed partial stream.
     Done(T),
     Failed(ProviderError),
 }
 
-/// `(max attempts, max delay ms, server wait)` the loop grants a failure;
-/// `None` surfaces it at once.
-fn budget(error: &ProviderError) -> Option<(u32, u64, Option<Wait>)> {
-    match error {
-        ProviderError::Refused(refusal) => match refusal.recovery() {
-            Recovery::InPlace(wait) => {
-                Some((RATE_LIMIT_MAX_ATTEMPTS, RATE_LIMIT_MAX_DELAY_MS, wait))
-            }
-            Recovery::Deferred(_) => None,
-        },
-        ProviderError::Transient { .. } => Some((MAX_ATTEMPTS, MAX_DELAY_MS, None)),
-        _ => None,
-    }
-}
-
 impl ProviderError {
-    /// The retry driver's own verdict, shared with the stream's partial-reply rule.
-    pub(super) fn retryable(&self) -> bool {
-        budget(self).is_some()
+    /// The least wait after which asking again may succeed; `None` where no
+    /// wait mends it.
+    fn mended_after(&self) -> Option<Duration> {
+        match self {
+            Self::Refused(refusal) => match refusal.recovery() {
+                Recovery::InPlace(wait) => Some(wait.map_or(Duration::ZERO, Wait::get)),
+                Recovery::Deferred(_) => None,
+            },
+            Self::Transient { .. } => Some(Duration::ZERO),
+            Self::Credential(why) if why.unsent() => Some(Duration::ZERO),
+            _ => None,
+        }
     }
 }
 
-/// Drive `one` through the shared retry policy: only `Transient` and a
-/// `Refused` waited in place are retried, each judged and backed off by the
-/// failures of its own kind, and cancellation races the backoff sleep, so a
-/// cancel mid-delay never waits it out. `one` sees `None` on the first attempt, then the failure it replaces.
-pub(super) async fn retry_with_backoff<T>(
+/// Make `one` again while waiting may mend its failure and [`PATIENCE`] lasts,
+/// telling `on_delta` of each failure as its wait begins. A wait once begun is
+/// sat out, so a reset the server named is always tried. A stop ends it.
+pub(super) async fn retry_with_backoff<T, D: FnMut(Delta<'_>)>(
     cancel: &Scope,
-    mut one: impl AsyncFnMut(Option<&ProviderError>) -> Attempt<T>,
+    on_delta: &mut D,
+    mut one: impl AsyncFnMut(&mut D) -> Attempt<T>,
 ) -> Result<T, ProviderError> {
-    let (mut refused, mut broken) = (0, 0);
-    let mut replaced = None;
+    let mut first_failure = None;
+    let mut failures = 0;
+    let mut backoff = FIRST_WAIT;
     loop {
         if cancel.is_cancelled() {
             return Err(ProviderError::Cancelled);
         }
-        let mut error = match one(replaced.as_ref()).await {
+        let mut error = match one(on_delta).await {
             Attempt::Done(value) => return Ok(value),
             Attempt::Failed(error) => error,
         };
-        let Some((max_attempts, max_delay_ms, retry_after)) = budget(&error) else {
-            return Err(error);
-        };
-        let failures = match error {
-            ProviderError::Refused(_) => &mut refused,
-            _ => &mut broken,
-        };
-        *failures += 1;
-        if *failures >= max_attempts {
+        failures += 1;
+        let began: Instant = *first_failure.get_or_insert_with(Instant::now);
+        let least = (error.mended_after()).filter(|_| began.elapsed() < PATIENCE);
+        let Some(least) = least else {
             if let ProviderError::Transient { attempts, .. } = &mut error {
-                *attempts = *failures;
+                *attempts = failures;
             }
             return Err(error);
-        }
+        };
+        on_delta(Delta::Retry(&error));
         tokio::select! {
             biased;
-            () = wait_for_cancel(cancel) => {
-                return Err(ProviderError::Cancelled);
-            }
-            () = backoff_sleep(*failures, retry_after, max_delay_ms) => {}
+            () = wait_for_cancel(cancel) => return Err(ProviderError::Cancelled),
+            () = tokio::time::sleep(least.max(backoff)) => {}
         }
-        replaced = Some(error);
+        backoff = (backoff * 2).min(LONGEST_WAIT);
     }
 }
 
@@ -154,79 +128,83 @@ mod tests {
     use crate::provider::Limit;
     use ral_core::process::{CancelCause, SessionScope};
 
-    /// Fails every attempt with `error`, giving what each was told it replaces.
-    async fn attempts(error: &ProviderError) -> (Vec<Option<ProviderError>>, ProviderError) {
-        let mut replaced = Vec::new();
+    fn down() -> ProviderError {
+        ProviderError::stream_ended_without_end("fixture", "m")
+    }
+
+    /// Ask a service that fails so until `well`: how it ends, and when each
+    /// attempt was made.
+    async fn asked(
+        failure: &ProviderError,
+        well: Duration,
+    ) -> (Result<(), ProviderError>, Vec<Duration>) {
+        let start = Instant::now();
+        let mut made = Vec::new();
+        let mut told = 0;
         let scope = SessionScope::default().child();
-        let failed: Result<(), _> = retry_with_backoff(&scope, async |previous| {
-            replaced.push(previous.cloned());
-            Attempt::Failed(error.clone())
+        let ended = retry_with_backoff(&scope, &mut |_| told += 1, async |_| {
+            made.push(start.elapsed());
+            if start.elapsed() < well {
+                Attempt::Failed(failure.clone())
+            } else {
+                Attempt::Done(())
+            }
         })
         .await;
-        (replaced, failed.unwrap_err())
+        assert_eq!(told, made.len() - 1, "each failure that is waited out");
+        (ended, made)
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_transient_failure_is_retried_then_surfaced_with_its_attempts() {
-        let error = ProviderError::stream_ended_without_end("fixture", "m");
-        let (replaced, surfaced) = attempts(&error).await;
-        assert_eq!(replaced.len(), MAX_ATTEMPTS as usize);
-        assert!(replaced[0].is_none());
-        for previous in &replaced[1..] {
-            assert_eq!(previous.as_ref().unwrap().summary(), error.summary());
+    async fn an_outage_of_minutes_is_lived_through() {
+        let (ended, made) = asked(&down(), Duration::from_mins(9)).await;
+        assert!(ended.is_ok());
+        assert!(made.len() < 30, "{made:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn patience_ends_and_says_how_often_it_asked() {
+        let (ended, made) = asked(&down(), Duration::MAX).await;
+        let last = *made.last().unwrap();
+        assert!(last >= PATIENCE && last <= PATIENCE + LONGEST_WAIT);
+        let tries = u32::try_from(made.len()).unwrap();
+        assert!(
+            matches!(ended, Err(ProviderError::Transient { attempts, .. }) if attempts == tries)
+        );
+    }
+
+    /// Nor is a server that names no wait, or none worth the name, asked at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_servers_wait_is_sat_out_whole_or_not_begun() {
+        let over = PATIENCE + Duration::from_secs(1);
+        for (named, second) in [
+            (Some(Duration::from_mins(5)), Some(Duration::from_mins(5))),
+            (Some(PATIENCE), Some(PATIENCE)),
+            (Some(over), None),
+            (Some(Duration::ZERO), Some(FIRST_WAIT)),
+            (None, Some(FIRST_WAIT)),
+        ] {
+            let refusal = ProviderError::Refused(Refusal::for_test(Limit::Rate, named));
+            let (ended, made) = asked(&refusal, Duration::from_millis(1)).await;
+            assert_eq!(ended.is_ok(), second.is_some());
+            assert_eq!(
+                made.get(1).map(Duration::as_secs),
+                second.as_ref().map(Duration::as_secs)
+            );
         }
-        assert!(matches!(
-            surfaced,
-            ProviderError::Transient {
-                attempts: MAX_ATTEMPTS,
-                ..
-            }
-        ));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_refusal_is_waited_in_place_only_up_to_the_patient_ceiling() {
-        for (secs, tries) in [(30, RATE_LIMIT_MAX_ATTEMPTS), (31, 1)] {
-            let refusal = Refusal::for_test(Limit::Rate, Some(Duration::from_secs(secs)));
-            let start = tokio::time::Instant::now();
-            let (replaced, surfaced) = attempts(&ProviderError::Refused(refusal)).await;
-            assert_eq!(replaced.len(), tries as usize);
-            let waited = Duration::from_secs(secs) * (tries - 1);
-            assert_eq!(start.elapsed().as_secs(), waited.as_secs());
-            assert!(matches!(surfaced, ProviderError::Refused(_)));
-        }
-        let unnamed = Refusal::for_test(Limit::Rate, None);
-        assert_eq!(unnamed.recovery(), Recovery::InPlace(None));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn refusals_and_broken_attempts_spend_and_back_off_apart() {
-        let broken = ProviderError::stream_ended_without_end("fixture", "m");
-        let refused = ProviderError::Refused(Refusal::for_test(Limit::Rate, None));
-        let mut failures = [&refused, &refused, &broken, &broken].into_iter();
-        let start = tokio::time::Instant::now();
-        let scope = SessionScope::default().child();
-        retry_with_backoff(&scope, async |_| {
-            failures
-                .next()
-                .map_or(Attempt::Done(()), |error| Attempt::Failed(error.clone()))
-        })
-        .await
-        .unwrap();
-        let one_kind = BASE_DELAY_MS + 2 * BASE_DELAY_MS;
-        let waited = Duration::from_millis(2 * one_kind);
-        assert_eq!(start.elapsed().as_millis(), waited.as_millis());
     }
 
     #[tokio::test(start_paused = true)]
     async fn cancelling_interrupts_a_backoff() {
         let cancel = SessionScope::default().child();
-        let error = ProviderError::stream_ended_without_end("fixture", "m");
-        let failing = async |_: Option<&_>| Attempt::<()>::Failed(error.clone());
-        let (ended, ()) = tokio::join!(retry_with_backoff(&cancel, failing), async {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+        let start = Instant::now();
+        let mut ignore = |_: Delta<'_>| {};
+        let failing = async |_: &mut _| Attempt::<()>::Failed(down());
+        let (ended, ()) = tokio::join!(retry_with_backoff(&cancel, &mut ignore, failing), async {
+            tokio::time::sleep(Duration::from_secs(100)).await;
             cancel.cancel(CancelCause::Interrupted);
         });
         assert!(matches!(ended, Err(ProviderError::Cancelled)));
+        assert!(start.elapsed() < Duration::from_millis(100_100));
     }
 }

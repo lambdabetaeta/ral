@@ -6,7 +6,7 @@ use super::fault::{self, Remedy};
 use super::mail::{read_message, read_wakeup};
 use super::{Author, Display, EnquiryAction, Forensic, Record, Status, Transcript, Voice};
 use crate::card::{self, Landed, Mark, Role, Span, elapsed_phrase};
-use crate::provider::{StopReason, notable_stop};
+use crate::provider::{PATIENCE, StopReason, notable_stop};
 use ral_core::fact::Done;
 use std::time::Duration;
 
@@ -279,11 +279,15 @@ impl Event {
                 fault("engine", &format!("lost and being replaced: {cause}"))
             }
             Forensic::Cancelled => fault("turn", "cancelled"),
+            Forensic::Retried { error } => {
+                let minutes = PATIENCE.as_secs() / 60;
+                let words = format!("failed, and is made again for up to {minutes} minutes: {error}");
+                Self::new(Sign::Note, "request", None, &words)
+            }
             Forensic::SystemNote { text } => Self::note(text),
             Forensic::TurnStarted { .. }
             | Forensic::UsageDelta { .. }
             | Forensic::Nudge { .. }
-            | Forensic::Retried { .. }
             | Forensic::Reap { .. }
             | Forensic::Prune { .. } => return None,
         })

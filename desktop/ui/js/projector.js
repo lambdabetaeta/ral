@@ -178,6 +178,8 @@ function stateText(state) {
       return "";
     case "awaiting_model":
       return "Awaiting model…";
+    case "waiting_to_retry":
+      return "The model does not answer; asking again…";
     case "evaluating":
       return "Evaluating…";
     case "waiting_on_agents":

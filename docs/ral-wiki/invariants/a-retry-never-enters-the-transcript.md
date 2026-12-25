@@ -1,6 +1,6 @@
 # A provider retry never enters the transcript
 
-**A provider retry is recorded as a forensic boundary drawn nowhere; it never commits a model message.**
+**A provider retry is a note for people; it never commits a model message.**
 
 ## Why
 
@@ -9,9 +9,9 @@
 
 ## Where
 
-- `Delta::Retry` in `exarch/src/provider/stream.rs` is emitted before each re-issued attempt; `Agent::round_trip` in `exarch/src/agent/deliberate.rs` seals the failed attempt's display lanes and records `Forensic::UsageDelta` and `Forensic::Retried` and nothing else.
-- `Forensic::Retried` is the log's alone: `exarch/src/record/view.rs` maps it to `Delta::Quiet`.
-- Pinned by `retried_generated_streams_record_one_unknown_attempt_and_meter_it_once` in `exarch/src/headless/tests/provider_stream.rs` (one `Retried` per failure, one assistant message, no abandoned text in later requests) and `a_retry_seals_the_failed_attempts_lanes` in `exarch/src/bus/stream/tests.rs`.
+- `Delta::Retry` in `exarch/src/provider/stream.rs` is emitted as the wait for another attempt begins; `Agent::round_trip` in `exarch/src/agent/deliberate.rs` seals the failed attempt's display lanes and records `Forensic::UsageDelta` and `Forensic::Retried` and nothing else.
+- `Forensic::Retried` stands for the first failure of a request, so an outage is one line; `Event::of` (`exarch/src/record/event.rs`) reads it as a note.
+- Pinned by `retried_generated_streams_record_one_unknown_attempt_and_meter_it_once` in `exarch/src/headless/tests/provider_stream.rs` (one `Retried` for a request that failed, one assistant message, no abandoned text in later requests) and `a_retry_seals_the_failed_attempts_lanes` in `exarch/src/bus/stream/tests.rs`.
 
 ## See also
 

@@ -6,7 +6,6 @@ mod wording;
 
 use super::credential::{Secret, redacted};
 use super::reset;
-use super::retry::Recovery;
 use crate::clock;
 use crate::failure::{Cause, CredentialFailure, RecordingFailure, ServiceFailure, response};
 use jiff::Timestamp;
@@ -80,9 +79,9 @@ pub struct Refusal {
 
 impl Refusal {
     pub fn headline(&self) -> String {
-        match self.recovery() {
-            Recovery::Deferred(at) => format!("{} until {}", self.limit.label(), clock::local(at)),
-            Recovery::InPlace(_) => self.limit.label().to_string(),
+        match self.resets_at {
+            Some(at) => format!("{} until {}", self.limit.label(), clock::local(at)),
+            None => self.limit.label().to_string(),
         }
     }
 
@@ -261,9 +260,10 @@ impl ProviderError {
                 CutShort::Stalled(inner) => inner.advice(),
                 CutShort::OutputCap { .. } => Vec::new(),
             },
+            Self::Transient { .. } | Self::Refused(_) => {
+                vec!["a message sets the agent to work again".into()]
+            }
             Self::Cancelled
-            | Self::Transient { .. }
-            | Self::Refused(_)
             | Self::Api { .. }
             | Self::Overflow { .. }
             | Self::TooLarge { .. }

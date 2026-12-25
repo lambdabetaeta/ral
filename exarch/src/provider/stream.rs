@@ -135,8 +135,8 @@ pub enum Delta<'a> {
     /// The attempt failed after it streamed output, so this usage was spent
     /// and never reported.
     Lost(Usage),
-    /// The attempt whose deltas came before failed with this and is being
-    /// re-issued; deltas after it belong to the new attempt.
+    /// The attempt whose deltas came before failed with this and is made again
+    /// after a wait; deltas after it belong to the new attempt.
     Retry(&'a ProviderError),
 }
 
@@ -181,10 +181,7 @@ impl Provider {
         );
         let lasting = mark == Some(CacheControl::Ephemeral1h);
 
-        engine.block_on(retry_with_backoff(cancel, async |retrying| {
-            if let Some(cause) = retrying {
-                on_delta(Delta::Retry(cause));
-            }
+        engine.block_on(retry_with_backoff(cancel, on_delta, async |on_delta| {
             // Asked for each attempt: a key taken back while a retry waited is
             // not sent.
             let Some(credential) = self.account.credential() else {
@@ -298,9 +295,9 @@ impl Provider {
             }
             .await;
 
-            // Prose already streamed live cannot be unsent, so a failure the
-            // driver would retry commits as `Stalled` once it has spoken;
-            // any other failure, or one before prose, goes to the driver.
+            // Prose already streamed live cannot be unsent, so a stream that
+            // breaks once it has spoken commits as `Stalled`; any other
+            // failure, or one before prose, goes to the driver.
             let served = frames.served();
             match attempt_result {
                 Ok(end) => {
@@ -314,13 +311,15 @@ impl Provider {
                     });
                     Attempt::Done(step)
                 }
-                Err(error) if spoke && error.retryable() => Attempt::Done(stalled_step_out(
-                    &streamed,
-                    &streamed_reasoning,
-                    &error,
-                    served,
-                    billing.metered(),
-                )),
+                Err(error @ ProviderError::Transient { .. }) if spoke => {
+                    Attempt::Done(stalled_step_out(
+                        &streamed,
+                        &streamed_reasoning,
+                        &error,
+                        served,
+                        billing.metered(),
+                    ))
+                }
                 Err(error) => {
                     credential.settle(model, &error);
                     if heard {

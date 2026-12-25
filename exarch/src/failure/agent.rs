@@ -110,7 +110,9 @@ pub(crate) fn notice<V>(name: &str, status: &Status<V>, elapsed: Duration) -> St
         Status::Replied(_) => format!(
             "[agent '{name}' replied after {took}: run `` exarch-agents `read '{name}' `` to read it]"
         ),
-        Status::Failed(reason) => format!("[agent '{name}' failed after {took}: {reason}]"),
+        Status::Failed(reason) => {
+            format!("[agent '{name}' failed after {took}: {}]", reason.explain())
+        }
         Status::Stopped => format!("[agent '{name}' stopped after {took}: message it to continue]"),
     }
 }
