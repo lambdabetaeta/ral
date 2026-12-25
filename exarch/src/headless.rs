@@ -502,7 +502,7 @@ impl Headless<'_> {
                 }
                 Remedy::SignIn => "replace the key, or run `exarch login <service>` for a sign-in",
                 Remedy::AskAgain => {
-                    "once the service answers, resume this run with --resume and a prompt"
+                    "once the service answers, resume this exarchate with --resume and a prompt"
                 }
             };
             let _ = writeln!(self.err, "  hint: {hint}");

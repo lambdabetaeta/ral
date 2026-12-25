@@ -98,7 +98,6 @@ fn an_agent_broken_off_in_its_work_is_told_why_and_goes_on() {
     for (ended, message) in [
         (broken(CutShort::Stalled(timed_out())), STALLED_MESSAGE),
         (broken(capped), CUT_MESSAGE),
-        (Ok(Outcome::Unrun), UNRUN_MESSAGE),
         (Ok(stopped), EARLY_STOP_MESSAGE),
     ] {
         let mut nudges = Nudges::new(true);

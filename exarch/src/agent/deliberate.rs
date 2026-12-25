@@ -18,9 +18,7 @@ use crate::agent::{Agent, EngineLost, EngineState, Loss, Successor};
 use crate::app::now_unix_ms;
 use crate::bus::{Unit, stream::Stream};
 use crate::failure::RecordingFailure;
-use crate::provider::{
-    Admission, Delta, ProviderError, StepOut, StopReason, Submission, ToolCall, broken_off,
-};
+use crate::provider::{Admission, Delta, ProviderError, StepOut, StopReason, Submission, ToolCall};
 use crate::record::{
     AgentState, Forensic, LocalTranscript, NonEmpty, QuiesceReason, Transient, Unavailable,
 };
@@ -269,9 +267,11 @@ impl Agent {
             (Some(cause), _) => Err(ProviderError::Truncated {
                 cause: Box::new(cause),
             }),
-            (None, Some(reason)) if broken_off(&reason) => Ok(Outcome::Stopped { reason }),
-            (None, _) if !tool_calls.is_empty() => return Ok(Turn::Calls(tool_calls)),
+            // Only an answer that came to its own end is known whole.
             (None, None | Some(StopReason::Completed(_) | StopReason::ToolCall(_))) => {
+                if !tool_calls.is_empty() {
+                    return Ok(Turn::Calls(tool_calls));
+                }
                 Ok(if spoke {
                     Outcome::Complete
                 } else {
@@ -305,10 +305,12 @@ impl Agent {
         if let Some(payload) = reply {
             return self.replied(payload).map(ControlFlow::Break);
         }
-        if !ran {
+        // The results say why; a round without a call that ran spends a repair.
+        if ran {
+            self.body.nudges.reset();
+        } else if !self.body.nudges.spend("no call could run", &self.body.log) {
             return Ok(ControlFlow::Break(Outcome::Unrun));
         }
-        self.body.nudges.reset();
         self.fire_schedules()?;
         self.steer(exchange)?;
         if exchange.is_cancelled() {

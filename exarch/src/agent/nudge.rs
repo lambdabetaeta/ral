@@ -1,6 +1,6 @@
 //! What exarch tells the model unasked.
 //!
-//! Two kinds of nudge: a **repair** (`Empty`, `Unrun`, `Stopped`,
+//! Two kinds of nudge: a **repair** (`Empty`, `Stopped`,
 //! `Truncated`, a returning agent's un-replied `Complete`) is event-shaped,
 //! exceptional, and spends the consecutive-repair [`BUDGET`]; a **standing
 //! condition** — the pin register here, the ladders of
@@ -167,7 +167,6 @@ impl Nudges {
         }
         let (cause, message) = match attempt {
             // Broken off in its work, it waits for nothing.
-            Ok(Outcome::Unrun) => ("no call could run".into(), UNRUN_MESSAGE),
             Err(ProviderError::Truncated { cause }) => match cause.as_ref() {
                 CutShort::OutputCap { .. } => {
                     ("answer cut at the output limit".into(), CUT_MESSAGE)
@@ -181,25 +180,35 @@ impl Nudges {
             _ if !facts.quiet => return None,
             Ok(Outcome::Complete) => return self.on_complete(facts, log),
             Ok(Outcome::Empty) => ("empty answer".into(), EMPTY_MESSAGE),
-            // A reply is final; a cancel was asked for; every other provider
-            // error is the transport's own.
+            // A reply is final; a cancel was asked for; an unrun round has spent
+            // the count; every other provider error is the transport's own.
             _ => return None,
         };
         self.repair(cause, message, log).map(NonEmpty::one)
     }
 
-    /// The one bound on repairs, whatever their causes.
-    fn repair(&mut self, cause: String, message: &str, log: &AgentLog) -> Option<LocalTranscript> {
-        if self.used >= BUDGET {
+    /// Take one of the repairs, whatever their causes; without one left, say
+    /// that the agent stops.
+    pub fn spend(&mut self, cause: &str, log: &AgentLog) -> bool {
+        let left = self.used < BUDGET;
+        if left {
+            self.used += 1;
+        } else {
             log.seam().emit_or_end(Forensic::Error {
                 text: format!(
-                    "the agent stopped: asked {BUDGET} times in a row to go on, it ran nothing \
-                     (the last time: {cause}). A message sets it to work again"
+                    "the agent stopped: {} answers in a row ran nothing (the last: {cause}). \
+                     A message sets it to work again",
+                    BUDGET + 1
                 ),
             });
+        }
+        left
+    }
+
+    fn repair(&mut self, cause: String, message: &str, log: &AgentLog) -> Option<LocalTranscript> {
+        if !self.spend(&cause, log) {
             return None;
         }
-        self.used += 1;
         log.seam().emit_or_end(Forensic::Nudge {
             cause,
             spent: Some(Spent {
@@ -418,9 +427,6 @@ const EARLY_STOP_MESSAGE: &str = "Your previous turn ended early on a provider-s
 const CUT_MESSAGE: &str = "Your previous answer was cut off at the output limit, and none of its \
     commands ran. Go on from where it stopped, with less in one answer: write a long file in \
     parts, each in an answer of its own.";
-
-const UNRUN_MESSAGE: &str = "None of your calls could run; the results above say why. Mend them, \
-    or say what stands in the way.";
 
 const STALLED_MESSAGE: &str = "The connection to the model failed partway through your reply. \
     What you had written so far is kept above; continue from where it ends.";

@@ -79,6 +79,7 @@ fn a_broken_answer_runs_none_of_its_calls_and_answers_each() {
         (Reply::cut(calls()), true),
         (stopping("refusal"), false),
         (stopping("error"), false),
+        (stopping("of no document"), false),
     ] {
         let mut session = Agent::for_test("system").unwrap();
         let feed = observe(&session);

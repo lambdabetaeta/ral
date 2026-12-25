@@ -130,12 +130,6 @@ pub fn notable_stop(reason: &StopReason) -> bool {
     ) && reason.raw() != "replied"
 }
 
-/// Whether the service broke the answer off: a filter, or as `OpenRouter` names
-/// an upstream that failed. The output limit is a [`CutShort`].
-pub fn broken_off(reason: &StopReason) -> bool {
-    matches!(reason, StopReason::ContentFilter(_)) || reason.raw() == "error"
-}
-
 /// Every path on this computer that lets its reader act as the user, as
 /// spellings: each product's keychain fallback ([`keychain`]), the
 /// sign-in tokens ([`oauth`]) and the folder of the runs' sockets, all in a

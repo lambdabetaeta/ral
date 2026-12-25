@@ -212,9 +212,26 @@ fn an_agent_that_runs_nothing_comes_to_rest_and_says_so() {
     set_provider(&mut agent, scripted("test-model", script));
     let _ = human_exchange(&mut agent, "write it all");
     let records = records_for(feed.rx(), agent.id());
-    assert_eq!(count(&records, is_nudge), 5);
+    assert_eq!(
+        count(&records, is_nudge),
+        3,
+        "a refused call says why itself"
+    );
     let stopped = |r: &Record| matches!(r, Record::Forensic(Forensic::Error { text }) if text.starts_with("the agent stopped: "));
     assert_eq!(count(&records, stopped), 1);
+}
+
+/// It holds no tool to be steered to, but is told that there is none.
+#[test]
+fn a_chat_that_calls_a_tool_goes_on_in_words() {
+    let mut chat = chat_trunk();
+    let script = Script::new()
+        .then(Reply::tool_calls(vec![ral_call("c", "1")]))
+        .then(Reply::text("in words"));
+    set_provider(&mut chat, scripted("test-model", script));
+    let _ = human_exchange(&mut chat, "hello");
+    let messages = format!("{:?}", chat.rendered_messages());
+    assert!(messages.contains("in words"), "{messages}");
 }
 
 #[test]

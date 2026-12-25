@@ -10,8 +10,8 @@ use crate::record::Unavailable;
 use genai::chat::StopReason;
 use ral_core::carrier::Disconnect;
 
-/// [`Self::Empty`], [`Self::Unrun`] and [`Self::Stopped`] become nudges,
-/// [`Self::Cancelled`] does not.
+/// [`Self::Empty`] and [`Self::Stopped`] become nudges, [`Self::Cancelled`]
+/// does not.
 #[derive(Debug)]
 pub enum Outcome {
     /// The model spoke and called no tool.
@@ -21,7 +21,7 @@ pub enum Outcome {
     /// nudge layer never re-nudges an agent that already answered.
     Replied,
     Empty,
-    /// The model called, and none of its calls could run.
+    /// None of the model's calls could run, once too often.
     Unrun,
     Stopped {
         reason: StopReason,

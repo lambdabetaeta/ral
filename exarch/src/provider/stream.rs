@@ -276,11 +276,13 @@ impl Provider {
                             streamed.push_str(&chunk.content);
                             on_delta(Delta::Say(&chunk.content));
                         }
-                        // genai ends a Gemini stream that broke off like a whole one.
+                        // genai ends these streams, broken off, like whole ones.
                         ChatStreamEvent::End(StreamEnd {
                             captured_stop_reason: None,
                             ..
-                        }) if adapter == AdapterKind::Gemini => break,
+                        }) if matches!(adapter, AdapterKind::Gemini | AdapterKind::OpenAIResp) => {
+                            break;
+                        }
                         ChatStreamEvent::End(end) => return Ok(end),
                         ChatStreamEvent::ReasoningChunk(chunk) => {
                             heard |= !chunk.content.is_empty();
@@ -455,24 +457,28 @@ mod tests {
         }
     }
 
-    /// Its whole call is not run: genai would hand it on as an answer.
+    /// genai would hand on what came of it as an answer.
     #[test]
-    fn a_gemini_stream_that_breaks_off_is_no_answer() {
+    fn a_stream_that_breaks_off_is_no_answer() {
         let engine = Pool::direct_for_test();
-        let mut account = Account::built_in("gemini");
-        let peer = engine.block_on(Peer::start());
-        account.service.endpoint = format!("{}/v1/", peer.url);
         let call = serde_json::json!({"candidates": [{"content": {"role": "model", "parts":
             [{"functionCall": {"name": "ral", "args": {"command": "pwd"}}}]}}]});
-        peer.say("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
-        peer.say(&format!("data: {call}\n\n"));
-        peer.hang_up();
-        peer.reply(400, "{}");
-        let failed = greet(
-            &engine.keyed_for_test(&account, "key", "gemini-3-pro"),
-            &|| {},
-        );
-        assert_eq!(failed.status(), Some(400), "asked again: {failed:?}");
+        let item = serde_json::json!({"type": "response.output_item.added", "output_index": 0,
+            "item": {"type": "function_call", "call_id": "c", "name": "ral", "arguments": "{}"}});
+        for (service, model, frame) in [("gemini", "gemini-3-pro", call), ("openai", "gpt-6", item)]
+        {
+            let mut account = Account::built_in(service);
+            let peer = engine.block_on(Peer::start());
+            account.service.endpoint = format!("{}/v1/", peer.url);
+            peer.say(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            );
+            peer.say(&format!("data: {frame}\n\n"));
+            peer.hang_up();
+            peer.reply(400, "{}");
+            let failed = greet(&engine.keyed_for_test(&account, "key", model), &|| {});
+            assert_eq!(failed.status(), Some(400), "asked again: {failed:?}");
+        }
     }
 
     /// Each protocol that offers a search, and a reply that only calls a tool.
