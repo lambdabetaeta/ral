@@ -11,7 +11,8 @@ use exarch::app::{EXARCH, RunLock, Scratch};
 use exarch::host::{Hold, Host, LaunchConfig, LaunchEngine};
 use exarch::policy::Profile;
 use exarch::provider::scripted::{Reply, Script};
-use exarch::provider::{Bureau, Pick, Provider, ToolCall, Toolset};
+use exarch::provider::state::State;
+use exarch::provider::{Bureau, Pick, Provider, ToolCall, Toolset, Via};
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
 use serde_json::{Value, json};
@@ -90,6 +91,7 @@ fn begin(
         label: "a".into(),
         model: "m".into(),
         effort: "auto".into(),
+        via: None,
     };
     let conversation = Conversation {
         runtime,
@@ -113,7 +115,7 @@ struct Outcome {
     log: String,
     end: End,
     /// The model saved in the conversation's project.
-    saved: Option<String>,
+    saved: Option<State>,
 }
 
 fn play(script: Script) -> Play {
@@ -163,7 +165,7 @@ impl Play {
             updates.push(json!({"type": "back", "texts": late, "why": end.why_unsent()}));
         }
         let log = std::fs::read_to_string(run.path().join("record.jsonl")).unwrap_or_default();
-        let saved = exarch::provider::state::load(&run).map(|state| state.model);
+        let saved = exarch::provider::state::load(&run);
         Outcome {
             updates,
             log,
@@ -250,6 +252,12 @@ fn switch(model: &str) -> Ask {
     Ask::Model(Pick::of(&Provider::scripted(model, Script::new())))
 }
 
+fn switch_via(model: &str, via: &Via) -> Ask {
+    let mut pick = Pick::of(&Provider::scripted(model, Script::new()));
+    pick.choice.via = Some(via.clone());
+    Ask::Model(pick)
+}
+
 fn job(update: &Value) -> JobId {
     serde_json::from_value(update["job"].clone()).unwrap()
 }
@@ -279,12 +287,18 @@ fn a_landed_model_switch_is_saved_in_the_project() {
     let out = play.run("attend-switch", |update, page| {
         match update["type"].as_str().unwrap() {
             // A switch asked before the run has begun is given back.
-            "opening" => ask(page, switch("other-model")),
+            "opening" => ask(page, switch_via("other-model", &upstream())),
             "model_changed" => ask(page, Ask::End),
             _ => {}
         }
     });
-    assert_eq!(out.saved.as_deref(), Some("other-model"), "{}", out.log);
+    let saved = out.saved.map(|state| (state.model, state.via));
+    let expected = ("other-model".to_string(), Some(upstream()));
+    assert_eq!(saved, Some(expected), "{}", out.log);
+}
+
+fn upstream() -> Via {
+    Via::parse("deepinfra/fp8").unwrap()
 }
 
 #[test]

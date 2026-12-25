@@ -1,6 +1,6 @@
 import { $ } from "./dom.js";
 import { product } from "./product.js";
-import { flattenModelOptions, optionLabel } from "./model-menu.js";
+import { chosen, flattenModelOptions, optionLabel } from "./model-menu.js";
 
 /** @typedef {import("./bindings/Choice.ts").Choice} Choice */
 /** @typedef {import("./bindings/ModelMenu.ts").ModelMenu} ModelMenu */
@@ -14,6 +14,9 @@ const effortSelect = /** @type {HTMLSelectElement} */ ($("effort-select"));
 /** The options as last drawn; the model select's values index them.
  * @type {ModelOption[]} */
 let drawn = [];
+/** The choice as last drawn.
+ * @type {Choice | null} */
+let standing = null;
 /** @type {(choice: Choice) => void} */
 let picked = () => {};
 
@@ -50,13 +53,14 @@ function view(menu, choice, drafting) {
  * @param {ModelMenu | null} menu @param {Choice | null} choice @returns {Choice | null} */
 export function resolve(menu, choice) {
   const { model, effort } = view(menu, choice, true);
-  return model ? { account: model.key, model: model.model, effort } : null;
+  return model ? chosen(choice, model.key, model.model, effort) : null;
 }
 
 /** @param {ModelMenu | null} menu @param {Choice | null} choice @param {Mode} mode */
 export function renderPickers(menu, choice, mode) {
   const { options, model, efforts, effort } = view(menu, choice, mode === "draft");
   drawn = options;
+  standing = choice;
   modelSelect.replaceChildren(...options.map((o, i) => new Option(o.label, String(i))));
   modelSelect.value = String(options.indexOf(model));
   effortSelect.replaceChildren(...efforts.map((e) => new Option(e)));
@@ -71,7 +75,7 @@ export function renderPickers(menu, choice, mode) {
 
 function pick() {
   const option = drawn[Number(modelSelect.value)];
-  if (option) picked({ account: option.key, model: option.model, effort: effortSelect.value });
+  if (option) picked(chosen(standing, option.key, option.model, effortSelect.value));
 }
 
 modelSelect.addEventListener("change", pick);

@@ -1,6 +1,6 @@
 //! Shared folders and one dual-mode assistant runtime (`Vm` or `Host`).
 
-use super::accounts::{Selected, select_account};
+use super::accounts::select_account;
 use super::prompt;
 use super::runtime::{HostRuntime, Proof, Runtime, Unmade};
 use super::stop::Stop;
@@ -80,12 +80,23 @@ pub(crate) fn remembered(product: &'static Product, first: Option<&Path>) -> Opt
         .transpose()
         .ok()?;
     let project = product.app.existing_project(project_of(first.as_ref()));
-    let state = provider::state::load(&project.ok()??)?;
+    recalled(&project.ok()??)
+}
+
+/// The choice saved in `project`.
+fn recalled(project: &OwnDir) -> Option<Choice> {
+    let state = provider::state::load(project)?;
     Some(Choice {
         account: state.provider,
         model: state.model,
         effort: None,
+        via: state.via,
     })
+}
+
+/// Save what a conversation started on; as at a terminal launch, a failure is not fatal.
+fn keep(project: &OwnDir, selected: &provider::Selected) {
+    let _ = provider::state::save(project, &provider::state::State::of(selected));
 }
 
 pub(crate) struct Conversation {
@@ -139,12 +150,10 @@ impl Conversation {
 
         let disk_warn_bytes = exarch::config::disk_warn_bytes()?;
         let policy = (product.net_policy)(&options)?;
-        let Selected {
-            account,
-            model,
-            effort,
+        let provider::Pick {
+            choice: chosen,
+            tuning,
         } = select_account(&holdings.store, choice, product)?;
-        let tuning = provider::Tuning::at(effort.as_deref())?;
 
         let cwd = project_of(judged.first().map(|(_, folder, _)| folder));
         let (run_dir, run_lock) = product.app.new_run(cwd)?;
@@ -162,18 +171,9 @@ impl Conversation {
             .collect();
 
         let bureau = Arc::new(Bureau::Live(holdings.clone()));
-        let provider = bureau.build(
-            &provider::Choice {
-                account,
-                model,
-                via: None,
-            },
-            &tuning,
-            None,
-            &provider::unrecorded(),
-        )?;
+        let provider = bureau.build(&chosen, &tuning, None, &provider::unrecorded())?;
         let opening = Opening::from(provider.selected());
-        let chosen = provider::state::State::of(provider.selected());
+        let selected = provider.selected().clone();
 
         let config = LaunchConfig {
             run_dir,
@@ -240,8 +240,8 @@ impl Conversation {
             )
         };
 
-        // Only of a run that started; as at a terminal launch, a failure is not fatal.
-        let _ = provider::state::save(&project, &chosen);
+        // Only once the run has started.
+        keep(&project, &selected);
         let shares = Shares::new(product, options, tenures);
         let conversation = Self {
             runtime,
@@ -571,7 +571,39 @@ pub(crate) fn opened_for_test(dir: &std::path::Path) -> Tenure {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::test_fixture::workshop;
+    use crate::test_fixture::{WORKSPACE, workshop};
+    use exarch::provider::credential::CredentialStore;
+    use exarch::provider::identity::{self, Account};
+    use exarch::provider::scripted::Script;
+    use std::sync::Mutex;
+
+    #[test]
+    fn a_start_on_the_remembered_choice_leaves_it_as_saved() {
+        let [before, after] = ["remembered", "started"].map(|tag| OwnDir::for_test(tag).unwrap());
+        assert!(recalled(&before).is_none());
+        let saved = provider::state::State {
+            provider: "anthropic".into(),
+            provider_name: "anthropic".into(),
+            model: "model-a".into(),
+            via: Some(provider::Via::parse("deepinfra/fp8").unwrap()),
+        };
+        provider::state::save(&before, &saved).unwrap();
+
+        let name = identity::ServiceName::declared("anthropic").unwrap();
+        let mut service = identity::built_in(&name).unwrap();
+        // A credential from the start, there being no key to save here.
+        service.key_optional = true;
+        let mut store = CredentialStore::default();
+        store.declare(Account::of_service(service));
+        let choice = recalled(&before).unwrap();
+        let pick = select_account(&Mutex::new(store), choice, &WORKSPACE).unwrap();
+        let provider = Bureau::scripted([Script::new()])
+            .build(&pick.choice, &pick.tuning, None, &provider::unrecorded())
+            .unwrap();
+        keep(&after, provider.selected());
+
+        assert_eq!(provider::state::load(&after), Some(saved));
+    }
 
     #[test]
     fn an_ended_start_shares_nothing() {

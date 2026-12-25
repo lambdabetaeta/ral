@@ -11,7 +11,7 @@ use ts_rs::TS;
 use crate::assistant::runtime::Proof;
 use crate::product::{Product, RuntimeMode};
 use exarch::policy::Profile as PolicyProfile;
-use exarch::provider::{self, Selected};
+use exarch::provider::{self, Selected, Via};
 use vm_manager::{StopEvidence, Withdrawn};
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, TS)]
@@ -125,6 +125,8 @@ pub(crate) struct Opening {
     pub(crate) model: String,
     /// The effort actually in force after capability masking.
     pub(crate) effort: String,
+    #[ts(as = "Option<Vec<String>>")]
+    pub(crate) via: Option<Via>,
 }
 
 impl From<&Selected> for Opening {
@@ -137,6 +139,7 @@ impl From<&Selected> for Opening {
             label: selected.label.clone(),
             model: selected.model.clone(),
             effort: effort.to_string(),
+            via: selected.via.clone(),
         }
     }
 }
@@ -148,6 +151,9 @@ pub(crate) struct Choice {
     pub(crate) account: String,
     pub(crate) model: String,
     pub(crate) effort: Option<String>,
+    /// The upstreams a saved choice names; no window offers to pick them.
+    #[ts(as = "Option<Vec<String>>", optional = nullable)]
+    pub(crate) via: Option<Via>,
 }
 
 /// `exarch::provider::oauth::LoginPhase`; the window words it.

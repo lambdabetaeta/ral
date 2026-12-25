@@ -44,6 +44,16 @@ export function onModelMenu(listener) {
 
 /** @typedef {import("./bindings/Choice.ts").Choice} Choice */
 
+/** `model` of `account` at `effort`: `standing` whole when it names them already, so that what
+ * else it carries (the upstreams) lasts until another model is picked.
+ * @param {Choice | null} standing @param {string} account @param {string} model
+ * @param {string | null} effort @returns {Choice} */
+export function chosen(standing, account, model, effort) {
+  return standing?.account === account && standing.model === model
+    ? { ...standing, effort }
+    : { account, model, effort };
+}
+
 /** A draft's choice: the remembered model once the menu lists it, at the effort `choice` stands
  * on; else `choice`. An unlisted one is kept back, not adopted: a later listing may name it.
  * @param {ModelMenu | null} menu @param {Choice | null} remembered @param {Choice | null} choice

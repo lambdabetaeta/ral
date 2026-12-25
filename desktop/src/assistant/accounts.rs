@@ -4,9 +4,10 @@ use crate::product::Product;
 use crate::wire::{Account, AccountList, Choice};
 use exarch::provider::accounts;
 use exarch::provider::credential::CredentialStore;
-use exarch::provider::identity::{self, Account as ProviderAccount};
+use exarch::provider::identity;
 use exarch::provider::keychain::Keychain;
 use exarch::provider::models::resolve_account;
+use exarch::provider::{self, Pick, Tuning};
 use exarch::wallet::Wallet;
 use ral_core::sync::LockExt;
 use std::sync::Mutex;
@@ -35,18 +36,12 @@ pub(crate) fn list(store: &Mutex<CredentialStore>, product: &'static Product) ->
     }
 }
 
-pub(crate) struct Selected {
-    pub(crate) account: ProviderAccount,
-    pub(crate) model: String,
-    pub(crate) effort: Option<String>,
-}
-
 /// Resolve by account id, never by the non-unique display label; release before slow work.
 pub(crate) fn select_account(
     store: &Mutex<CredentialStore>,
     choice: Choice,
     product: &'static Product,
-) -> Result<Selected, String> {
+) -> Result<Pick, String> {
     let store = store.lock_ignore_poison();
     let available = store.available();
     if available.is_empty() {
@@ -73,13 +68,17 @@ pub(crate) fn select_account(
         account,
         model,
         effort,
+        via,
     } = choice;
     let account = resolve_account(&account, &available)
         .ok_or("the chosen account is no longer available on this computer")?;
     drop(store);
-    Ok(Selected {
-        account,
-        model,
-        effort,
+    Ok(Pick {
+        choice: provider::Choice {
+            account,
+            model,
+            via,
+        },
+        tuning: Tuning::at(effort.as_deref())?,
     })
 }

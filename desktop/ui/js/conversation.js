@@ -268,9 +268,11 @@ function refreshBar() {
 /** @param {Choice} next */
 async function pick(next) {
   if (isDraft()) {
+    if (next.account !== choice?.account || next.model !== choice.model) {
+      remembered = null;
+      choseModel = true;
+    }
     choice = next;
-    remembered = null;
-    choseModel = true;
     refreshControls();
     return;
   }
@@ -295,8 +297,8 @@ $("transcript").addEventListener("click", (e) => {
 });
 
 /** @param {Opening} opening */
-function syncConfirmedChoice({ account, model, effort }) {
-  choice = { account, model, effort };
+function syncConfirmedChoice({ account, model, effort, via }) {
+  choice = { account, model, effort, via };
   refreshControls();
 }
 

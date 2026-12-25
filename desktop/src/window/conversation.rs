@@ -14,7 +14,7 @@ use crate::wire::{
     ModelMenu, Opening, PickedFolder, Preparation, ProductBootstrap, ProductCapabilities, Profile,
     RequestId, SignInServiceInfo,
 };
-use exarch::provider::{self, oauth};
+use exarch::provider::oauth;
 use ral_core::sync::LockExt;
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter as _, Manager, State};
@@ -205,16 +205,7 @@ pub(crate) fn switch_model(
         ));
     }
     let holdings = accounts.resolved()?;
-    let selected = crate::assistant::accounts::select_account(&holdings.store, choice, *product)?;
-    let tuning = provider::Tuning::at(selected.effort.as_deref())?;
-    let pick = provider::Pick {
-        choice: provider::Choice {
-            account: selected.account,
-            model: selected.model,
-            via: None,
-        },
-        tuning,
-    };
+    let pick = crate::assistant::accounts::select_account(&holdings.store, choice, *product)?;
     registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Ask::Model(pick))
 }
 

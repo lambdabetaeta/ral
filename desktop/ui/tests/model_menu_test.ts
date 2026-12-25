@@ -1,6 +1,6 @@
 /// <reference lib="deno.ns" />
 
-import { flattenModelOptions, rememberedOr } from "../js/model-menu.js";
+import { chosen, flattenModelOptions, rememberedOr } from "../js/model-menu.js";
 import type { ModelMenu } from "../js/bindings/ModelMenu.ts";
 
 function equal(actual: unknown, expected: unknown) {
@@ -51,4 +51,11 @@ Deno.test("a draft takes the remembered model once it is listed, and not before"
   equal(rememberedOr(listed, remembered, standing), { ...remembered, effort: "high" });
   equal(rememberedOr(menu({ state: "loading" }), remembered, standing), standing);
   equal(rememberedOr(listed, { ...remembered, model: "gone" }, null), null);
+});
+
+Deno.test("a choice travels whole until another model is picked", () => {
+  const standing = { account: "acct-a", model: "kept", effort: "low", via: ["upstream"] };
+  equal(chosen(standing, "acct-a", "kept", "high"), { ...standing, effort: "high" });
+  equal(chosen(standing, "acct-a", "other", "low"), { account: "acct-a", model: "other", effort: "low" });
+  equal(chosen(standing, "acct-b", "kept", "low"), { account: "acct-b", model: "kept", effort: "low" });
 });
