@@ -16,40 +16,34 @@ case "${1:-}" in
   *) echo "usage: build-boot.sh [--clean]" >&2; exit 2 ;;
 esac
 
-# Persistent /build: cargo's target dir and home. Nothing shipped comes from it.
-# The marker confines --clean to a directory this script made.
-CACHE="${RAL_BUILD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/ral-guest-build/$ARCH}"
-MARK="$CACHE/.ral-guest-build"
-if [ ! -e "$MARK" ]; then
-  if [ -n "$(ls -A "$CACHE" 2>/dev/null)" ]; then
-    echo "error: $CACHE holds files this build did not make; point RAL_BUILD_CACHE at a new or empty directory." >&2
-    exit 1
-  fi
-  mkdir -p "$CACHE" && touch "$MARK"
-elif [ -n "$CLEAN" ]; then
-  rm -rf "$CACHE" && mkdir -p "$CACHE" && touch "$MARK"
-fi
-
 # Half the cores under WSL: the other half is Windows, and a full-width release
-# build exhausts the VM's memory by swapping the desktop.
+# build exhausts the VM's memory by swapping the desktop. On drvfs every source
+# read crosses to Windows: build from an ext4 copy (host target/ is another
+# platform's; the multi-GB rootfs is not read).
+SRC_DIR="$REPO_DIR"
 if [ -n "${WSL_DISTRO_NAME:-}" ]; then
   export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$(( ($(nproc) + 1) / 2 ))}"
-fi
-
-# On drvfs every source read crosses to Windows: build from an ext4 copy
-# (host target/ is another platform's; the multi-GB rootfs is not read).
-SRC_DIR="$REPO_DIR"
-if [ -n "${WSL_DISTRO_NAME:-}" ] && [ "${REPO_DIR#/mnt/}" != "$REPO_DIR" ]; then
-  command -v rsync >/dev/null || { echo "error: rsync not found: sudo apt-get install rsync" >&2; exit 1; }
-  SRC_DIR="$CACHE/src"
-  echo ">> copying the checkout to $SRC_DIR (ext4)"
-  rsync -a --delete --exclude '/target/' --exclude '/vm-image/out/' "$REPO_DIR/" "$SRC_DIR/"
+  if [ "${REPO_DIR#/mnt/}" != "$REPO_DIR" ]; then
+    command -v rsync >/dev/null || { echo "error: rsync not found: sudo apt-get install rsync" >&2; exit 1; }
+    SRC_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/ral-guest-src"
+    echo ">> copying the checkout to $SRC_DIR (ext4)"
+    mkdir -p "$SRC_DIR"
+    rsync -a --delete --exclude '/target/' --exclude '/vm-image/out/' "$REPO_DIR/" "$SRC_DIR/"
+  fi
 fi
 
 preflight
+
+# Persistent /build: cargo's target dir and home. Nothing shipped comes from it.
+# A named volume, since a macOS podman machine shares only listed host folders.
+CACHE="ral-guest-build-$ARCH"
+if [ -n "$CLEAN" ] && podman volume exists "$CACHE"; then
+  podman volume rm "$CACHE" >/dev/null
+fi
+
 stage boot
 echo ">> building boot.img: $SUITE/$ARCH kernel + initramfs, ral @ $GIT_HASH"
-echo ">> reusing the build tree in $CACHE"
+echo ">> build cache: podman volume $CACHE"
 
 run_container \
   -e CARGO_BUILD_JOBS \

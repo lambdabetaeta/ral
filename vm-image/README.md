@@ -45,20 +45,21 @@ publication of `out/<name>/` once the build has stamped itself done
 (`publish`). Each builder owns only its container script.
 
 `build-boot.sh` keeps a persistent build cache, mounted at `/build`, holding
-cargo's target directory and home. It lives in
-`${XDG_CACHE_HOME:-$HOME/.cache}/ral-guest-build/<arch>`; `RAL_BUILD_CACHE`
-moves it (to a new or empty directory: a marker file confines `--clean` to
-caches this build made) and `--clean` drops it. Nothing shipped comes from the cache: the
-media is rebuilt from the checkout every time, so a stale cache costs only
+cargo's target directory and home: the podman volume `ral-guest-build-<arch>`,
+which podman creates on first use and `--clean` removes. A volume needs no host
+folder shared with a macOS podman machine. Nothing shipped comes from the cache:
+the media is rebuilt from the checkout every time, so a stale cache costs only
 disk.
 
 Under WSL, `build-boot.sh` differs in two ways. A checkout on `/mnt/...`
-(drvfs) is rsynced to an ext4 copy at `<cache>/src`, which is mounted as
-`/ral`, because `cargo build` makes a great many source reads that would
-otherwise cross to Windows; the media still lands in the real `out/boot/`.
-`CARGO_BUILD_JOBS` defaults to half the cores, because the other half is
-Windows and a full-width release build makes the VM swap the desktop. Nothing on the Windows side may hold the build's stdout: killing
-the `wsl.exe` that started it closes the pipe and leaves orphaned `rustc`
+(drvfs) is rsynced to an ext4 copy at
+`${XDG_CACHE_HOME:-$HOME/.cache}/ral-guest-src`, which is mounted as `/ral`,
+because `cargo build` makes a great many source reads that would otherwise cross
+to Windows; the media still lands in the real `out/boot/`. `rsync --delete`
+keeps the copy exact, so `--clean` leaves it. `CARGO_BUILD_JOBS` defaults to
+half the cores, because the other half is Windows and a full-width release build
+makes the VM swap the desktop. Nothing on the Windows side may hold the build's
+stdout: killing the `wsl.exe` that started it closes the pipe and leaves orphaned `rustc`
 processes. To run unattended, detach inside the VM with
 `setsid nohup just vm::boot > ~/guest-boot.log 2>&1 &` and read the log.
 
@@ -68,7 +69,6 @@ processes. To run unattended, detach inside the VM with
 | `MIRROR` | both | overrides the per-arch mirror, e.g. a `snapshot.ubuntu.com` timestamp |
 | `BASE_IMAGE` | both | the build container (`docker.io/library/ubuntu:24.04`) |
 | `ZSTD_LEVEL` | rootfs | download compression |
-| `RAL_BUILD_CACHE` | boot | build cache directory; must be new, empty, or one this build made |
 | `CARGO_BUILD_JOBS` | boot | cargo jobs; under WSL, default half the cores |
 
 Outputs: `out/rootfs-<flavor>/` (`rootfs.img`, `rootfs.img.zst`, checksums,
