@@ -202,6 +202,7 @@ pub(crate) fn preflight(
                     },
                 );
                 let turn = replay.context(id).and_then(Context::current_turn);
+                owner.before = Some(replay.control(id).model().selected().clone());
                 owner.resumed = Some(Resumed {
                     turn: turn.unwrap_or(0),
                     bytes: replay.written().end,

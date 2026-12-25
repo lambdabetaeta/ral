@@ -97,7 +97,8 @@ pub(crate) struct Gauges {
     ration: ration::Ration,
     /// That of the last request its provider counted.
     rate: Rate,
-    /// The selection under which the last request was heard.
+    /// The selection under which the last request was heard; after a resume, the
+    /// one last chosen before it.
     heard_by: Option<Selected>,
     /// When that request was sent, in Unix milliseconds: a cache entry's life is
     /// counted from there. `None` once the context has been edited, since the
@@ -106,6 +107,14 @@ pub(crate) struct Gauges {
 }
 
 impl Gauges {
+    /// Those of an agent that last asked under `heard_by`, if it ever did.
+    pub(super) fn after(heard_by: Option<Selected>) -> Self {
+        Self {
+            heard_by,
+            ..Self::default()
+        }
+    }
+
     /// A request of `bytes` was counted as `tokens`.
     pub(crate) fn record_measure(&mut self, tokens: u64, bytes: usize) {
         if tokens > 0 && bytes > 0 {

@@ -191,16 +191,20 @@ fn a_root_keeps_its_recorded_model_unless_the_launch_names_one() {
 }
 
 #[test]
-fn a_resumed_agent_keeps_the_key_its_requests_are_cached_under() {
+fn a_resumed_agent_keeps_its_cache_key_and_knows_another_model_has_read_nothing() {
     let dir = tmp("cache-key");
-    let root = founded(&dir, "cache-key");
+    let mut root = founded(&dir, "cache-key");
+    close_exchange(&mut root, "read", "by the old model");
     let helper = root.fresh_child_named("helper").unwrap();
     let key = root.cache_key();
     assert_ne!(key, helper.cache_key());
     drop((helper, root));
     let (tree, admitted, _) = planned(&dir);
     let (_, assembled) = recover("cache-key", resume_config(&dir), tree, admitted);
-    assert_eq!(assembled.agent(AgentId::new(0)).cache_key(), key);
+    let agent = assembled.agent(AgentId::new(0));
+    assert_eq!(agent.cache_key(), key);
+    assert!(agent.body.cached_at().is_some(), "answered just now");
+    assert!(agent.body.cache_lost(true, crate::app::now_unix_ms()));
 }
 
 #[test]

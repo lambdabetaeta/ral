@@ -12,7 +12,7 @@ use crate::agent::{Admission, Agent, Body, EngineState, gauge, nudge};
 use crate::app::{SCRATCH_VAR, Scratch};
 use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
 use crate::failure::EngineStep;
-use crate::provider::{Provider, Toolset};
+use crate::provider::{Provider, Selected, Toolset};
 use crate::record::{AgentId, Resumed, Started};
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
@@ -202,6 +202,8 @@ pub(super) struct PreparedAgent {
     pub(super) started: Started,
     pub(super) system: String,
     pub(super) resumed: Option<Resumed>,
+    /// The selection in force before a resume.
+    pub(super) before: Option<Selected>,
     pub(super) engine: Engine,
     pub(super) provider: Arc<Provider>,
     // Declared before `thread`: dropping the sender is what lets the join return.
@@ -240,6 +242,7 @@ impl PreparedAgent {
             who,
             system,
             resumed: None,
+            before: None,
             engine,
             provider,
             sender,
@@ -263,7 +266,7 @@ impl PreparedAgent {
                 reply: None,
                 failures: Vec::new(),
                 schedules: crate::schedule::ScheduleRegistry::new(),
-                gauges: gauge::Gauges::default(),
+                gauges: gauge::Gauges::after(self.before),
                 nudges: nudge::Nudges::new(!fleet.launch.policy.tools.is_empty()),
             },
             state: EngineState::Absent,
