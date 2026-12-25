@@ -168,8 +168,8 @@ enum Shape<'a> {
     },
     Changes(&'a [Change]),
     /// A render document re-rendered from data at every width; dialable
-    /// exactly when it holds a `diff` mark.  A surfaced card is framed; a lone
-    /// effect is not.
+    /// exactly when it holds a `diff` mark.  A surfaced card is framed, unless
+    /// it is one line of text; a lone effect is not.
     Card {
         card: Cow<'a, Card>,
         framed: bool,
@@ -238,8 +238,8 @@ impl<'a> Shape<'a> {
                 outcome: outcome.clone(),
                 elapsed: Duration::from_millis(*elapsed_ms),
             }),
-            // An effect no call owns reads as an unframed line, a denial
-            // framed whole, a worker's birth on the rail.
+            // An effect no call owns reads as an unframed line, a denial as a
+            // surfaced card does, a worker's birth on the rail.
             K::Observation { landed } => match landed {
                 Landed::Announced(_) => chrome(Chrome::Spawned(card::observation_spans(landed))),
                 Landed::Effect(_) | Landed::Surfaced(_) => Self::Card {
@@ -350,7 +350,7 @@ impl<'a> Shape<'a> {
             // Diffs already carry the patch rail and gutters, so they render
             // unframed.
             Self::Card { card, framed } => {
-                if !card.has_diff() && *framed {
+                if *framed && !card.has_diff() && !card.is_line() {
                     line::render_card_framed(card, line::CARD_INDENT, width, at)
                 } else {
                     line::render_card_unframed(card, width.into(), at)

@@ -1,4 +1,5 @@
 use super::*;
+use crate::card::Mark;
 use crate::record::{AgentId, Blocks, Display, EnquiryAction, Locus, Record, Recorded, Seq};
 
 #[test]
@@ -122,6 +123,23 @@ fn a_look_is_its_shape_then_the_whole_path_beneath() {
         );
         assert_eq!(narrow[2].chars().count(), 40);
     }
+}
+
+#[test]
+fn a_card_of_one_line_is_that_line_whole_and_unframed() {
+    let line = "look refused: grant does not allow read access to a path past the width";
+    let rows = |text: &str| -> String {
+        let card = Card(vec![Mark::Text {
+            spans: vec![CardSpan::new(crate::card::Role::Muted, text)],
+        }]);
+        let block = Shown::of(vec![Display::Card { card }], Gloss::Bare);
+        let shape = Shape::of(block.kind(), &block.face().gloss);
+        let body = shape.body(30, Detail::Full, "");
+        body.iter().map(text::text).collect::<Vec<_>>().join(" ")
+    };
+    let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(words(&rows(line)), line);
+    assert!(rows("two\nlines").contains('╭'));
 }
 
 /// An open line reads inside the part that will absorb it, and never

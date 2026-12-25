@@ -214,6 +214,12 @@ impl Card {
         self.0.iter().any(|m| matches!(m, Mark::Diff { .. }))
     }
 
+    /// True when the card is one line of text, which a frame would only lift
+    /// into its title and cut.
+    pub(crate) fn is_line(&self) -> bool {
+        matches!(self.marks(), [Mark::Text { spans }] if !spans.iter().any(|s| s.text.contains('\n')))
+    }
+
     /// Total changed lines across the card's `diff` marks, `None` when it has
     /// none.  The rail's value step and the matrix's lines-touched readout
     /// both rank cards by this.

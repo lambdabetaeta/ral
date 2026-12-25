@@ -752,11 +752,9 @@ fn builtin_look(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled
     harness::ask("exarch-look", request, mooring, shell)
 }
 
-/// Two marks: a lone one would be lifted into the frame's title and cut.
 fn surface_unread_look(mooring: &Mooring, why: &str) {
-    let marks = [Span::new(Role::Bad, "look refused"), Span::plain(why)]
-        .map(|span| Mark::Text { spans: vec![span] });
-    mooring.surface_data(encode_card(&Card(marks.into())));
+    let spans = vec![Span::new(Role::Bad, "look refused: "), Span::plain(why)];
+    mooring.surface_data(encode_card(&Card(vec![Mark::Text { spans }])));
 }
 
 /// [`read_file`] of a whole text, decoded through its [`Eol`], which the writer

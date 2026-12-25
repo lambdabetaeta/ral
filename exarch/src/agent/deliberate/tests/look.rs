@@ -147,7 +147,7 @@ fn a_denied_file_is_refused_as_view_text_refuses_it() {
     };
     let named = drawn.path.trim_matches(|c| c == '#' || c == '\'');
     assert!(
-        told.starts_with("look refused ") && told.contains(named),
+        told.starts_with("look refused: ") && told.contains(named),
         "{told}"
     );
     assert_eq!(pictures(&sent_to(&session, &session.body.client)), 0);
