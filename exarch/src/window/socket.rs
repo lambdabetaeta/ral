@@ -121,7 +121,8 @@ pub(super) fn reach(run: &str) -> io::Result<UnixStream> {
 pub(super) fn survey() -> io::Result<Vec<(String, Option<String>)>> {
     let mut runs = Vec::new();
     for entry in EXARCH.windows()?.list()? {
-        let Some(run) = entry.name.strip_suffix(SUFFIX) else {
+        let run = entry.name.strip_suffix(SUFFIX);
+        let Some(run) = run.filter(|run| parse_run_name(run).is_some()) else {
             continue;
         };
         match reach(run) {
@@ -162,7 +163,11 @@ impl Drop for Half {
 impl Read for Half {
     /// The end of a link that had something to say is an error, in its words.
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let read = (&*self.stream).read(buffer)?;
+        let read = match (&*self.stream).read(buffer) {
+            // The far end left before it had read all that was said to it.
+            Err(why) if why.kind() == ErrorKind::ConnectionReset => 0,
+            read => read?,
+        };
         if let Some(link) = &self.link
             && read == 0
         {
@@ -235,6 +240,7 @@ mod tests {
                 assert!(!at.exists());
                 reach(RUN).unwrap_err();
 
+                std::fs::write(folder.join("notes.sock"), "").unwrap();
                 drop(UnixListener::bind(&at).unwrap());
                 assert!(at.exists());
                 assert!(reach(RUN).unwrap_err().to_string().contains("no run"));
@@ -252,6 +258,22 @@ mod tests {
                 reach("../elsewhere").unwrap_err();
             }
         );
+    }
+
+    #[test]
+    fn a_link_that_dies_unread_says_why() {
+        let (near, far) = UnixStream::pair().unwrap();
+        let ssh = [
+            "sh",
+            "-c",
+            "sleep 0.2; echo no route to box >&2; exit 255",
+            "ssh",
+        ];
+        let link = Link::open(&ssh.map(str::to_owned), &["window"], far).unwrap();
+        let mut half = Half::new(near, Some(link));
+        half.write_all(b"hello\n").unwrap();
+        let why = half.read_to_end(&mut Vec::new()).unwrap_err().to_string();
+        assert_eq!(why, "no route to box");
     }
 
     #[test]
