@@ -17,7 +17,7 @@
 use super::identity::is_claude;
 use super::{ModelProtocol, Provider, Thinker};
 use genai::adapter::AdapterKind;
-use genai::chat::{ChatMessage, ChatRole, ContentPart, CustomPart, MessageContent};
+use genai::chat::{ChatMessage, ChatRole, ContentPart, CustomPart};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
@@ -52,7 +52,11 @@ impl Provider {
             return;
         }
         if !substantive(message) {
-            message.content = MessageContent::from_text(EMPTY_ASSISTANT_STUB);
+            let thoughts = std::mem::take(&mut message.content)
+                .into_iter()
+                .filter(thinks);
+            let stub = ContentPart::Text(EMPTY_ASSISTANT_STUB.into());
+            message.content = thoughts.chain([stub]).collect();
         }
         // It wants the field on every turn, and a stopped answer has no thoughts.
         if self.account.service.model_protocol == ModelProtocol::Fixed(AdapterKind::DeepSeek)
@@ -131,6 +135,10 @@ pub(crate) fn keep_thoughts(message: &mut ChatMessage, kept: usize) {
             _ => true,
         })
         .collect();
+}
+
+fn thinks(part: &ContentPart) -> bool {
+    matches!(part, ContentPart::ReasoningContent(_)) || opens_thought(part)
 }
 
 fn opens_thought(part: &ContentPart) -> bool {
@@ -229,7 +237,7 @@ impl Order {
 mod tests {
     use super::*;
     use crate::provider::{Account, Pool};
-    use genai::chat::ToolCall;
+    use genai::chat::{MessageContent, ToolCall};
     use serde_json::json;
 
     fn custom(data: serde_json::Value) -> ContentPart {
@@ -289,6 +297,36 @@ mod tests {
                 order.frame(&frame.to_string());
             }
             assert_eq!(order.sendable(), sendable, "{frames:?}");
+        }
+    }
+
+    #[test]
+    fn a_thought_without_an_answer_goes_back_before_the_stub() {
+        let engine = Pool::direct_for_test();
+        let claude = "claude-opus-5-6";
+        let provider = engine.keyed_for_test(&Account::built_in("anthropic"), "key", claude);
+        let by = Thinker {
+            signer: "key".into(),
+            model: claude.into(),
+            tools: String::new(),
+            sendable: None,
+        };
+        let thought = [
+            ContentPart::ThoughtSignature("signed".into()),
+            ContentPart::ReasoningContent("weighing".into()),
+        ];
+        let stub = ContentPart::Text(EMPTY_ASSISTANT_STUB.into());
+        let thought = |last: ContentPart| MessageContent::from([&thought[..], &[last]].concat());
+        for (moved, sent) in [
+            (false, thought(stub.clone())),
+            (true, MessageContent::from(vec![stub])),
+        ] {
+            let mut message = ChatMessage::assistant(thought(ContentPart::Text("\n".into())));
+            provider.screen(&mut message, Some(&by), moved);
+            assert_eq!(
+                serde_json::to_value(message.content).unwrap(),
+                serde_json::to_value(sent).unwrap()
+            );
         }
     }
 
