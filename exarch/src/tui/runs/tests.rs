@@ -41,20 +41,20 @@ fn drawn(menu: &RunsOverlay, width: u16, height: u16) -> Vec<String> {
 
 #[test]
 fn a_list_clamps_and_keeps_the_choice_in_view() {
-    assert!(List::new(0, 0, 8).is_none());
-    let mut list = List::new(20, 99, 8).expect("twenty rows");
-    assert_eq!(list.selected(), 19);
+    assert!(List::new(Vec::<usize>::new(), 0, 8).is_none());
+    let mut list = List::new((0..20).collect(), 99, 8).expect("twenty rows");
+    assert_eq!(*list.selected(), 19);
     assert!(!list.key(KeyCode::Down));
     assert_eq!(list.visible(8), 12..20);
     assert!(list.key(KeyCode::Home));
     assert!(!list.key(KeyCode::PageUp));
     assert_eq!(list.visible(8), 0..8);
     list.key(KeyCode::PageDown);
-    assert!(list.visible(8).contains(&list.selected()));
-    assert!(list.visible(1).contains(&list.selected()));
+    assert!(list.visible(8).contains(list.selected()));
+    assert!(list.visible(1).contains(list.selected()));
     assert!(list.visible(0).is_empty());
     list.key(KeyCode::End);
-    assert_eq!(list.selected(), 19);
+    assert_eq!(*list.selected(), 19);
 }
 
 #[test]
@@ -87,7 +87,7 @@ fn enter_asks_and_stays_and_a_refusal_lasts_until_the_highlight_moves() {
         press(&mut menu, KeyCode::Enter),
         ControlFlow::Continue(Some(Handoff::Take("b".into())))
     );
-    menu.refuse("its last session was closed".into());
+    menu.refuse("its last session was closed");
     let says = |menu: &RunsOverlay| drawn(menu, 100, 30).join("\n").contains("was closed");
     assert!(says(&menu));
     assert_eq!(

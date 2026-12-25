@@ -21,52 +21,44 @@ const WHEN_W: usize = 11;
 const GAP: usize = 2;
 
 pub(super) struct RunsOverlay {
-    entries: Vec<Entry>,
-    list: List,
+    list: List<Entry>,
     /// Why the last one asked for was not taken.
-    refusal: Option<String>,
+    refusal: String,
 }
 
 impl RunsOverlay {
     /// Over `entries`, the first highlighted; `None` of none.
     fn new(entries: Vec<Entry>) -> Option<Self> {
-        let list = List::new(entries.len(), 0, VISIBLE_ROWS)?;
         Some(Self {
-            entries,
-            list,
-            refusal: None,
+            list: List::new(entries, 0, VISIBLE_ROWS)?,
+            refusal: String::new(),
         })
     }
 
-    pub(super) fn refuse(&mut self, why: String) {
-        self.refusal = Some(why);
+    pub(super) fn refuse(&mut self, why: &str) {
+        self.refusal = crate::failure::one_line(why);
     }
 
     /// Move the highlight, or on Enter name the highlighted one.
     fn key(&mut self, code: KeyCode) -> Option<String> {
         if code == KeyCode::Enter {
-            return Some(self.entries[self.list.selected()].name.clone());
+            return Some(self.list.selected().name.clone());
         }
         if self.list.key(code) {
-            self.refusal = None;
+            self.refusal.clear();
         }
         None
     }
 
     pub(super) fn render(&self, f: &mut Frame, frame: Rect) {
-        let row = |i: usize, width| row(&self.entries[i], |style| self.list.lit(i, style), width);
-        let note = crate::failure::one_line(self.refusal.as_deref().unwrap_or_default());
         let whose = ("RESUME", "open");
-        (self.list).draw(f, (frame, Anchor::Centre), whose, row, &note);
+        (self.list).draw(f, (frame, Anchor::Centre), whose, row, &self.refusal);
     }
 }
 
 /// Age and first words, then at the right why it cannot be resumed.
-fn row(entry: &Entry, lit: impl Fn(Style) -> Style, width: usize) -> Line<'static> {
-    let (cyan, slate) = (
-        lit(Style::default().fg(CYAN)),
-        lit(Style::default().fg(SLATE)),
-    );
+fn row(entry: &Entry, width: usize) -> Line<'static> {
+    let (cyan, slate) = (Style::default().fg(CYAN), Style::default().fg(SLATE));
     let when = if entry.lives {
         "open".to_owned()
     } else {

@@ -22,9 +22,8 @@ use ratatui::text::{Line, Span};
 const VISIBLE_ROWS: usize = 8;
 
 pub(super) struct RewindOverlay {
-    /// Turn-opening prompts on screen, oldest first; never empty.
-    prompts: Vec<(u64, String)>,
-    list: List,
+    /// Turn-opening prompts on screen, oldest first.
+    list: List<(u64, String)>,
     /// The tab being rewound and where its viewport sat, which the preview moves.
     pub(super) tab: AgentId,
     viewport: Viewport,
@@ -33,10 +32,8 @@ pub(super) struct RewindOverlay {
 impl RewindOverlay {
     /// Over `prompts`, the latest highlighted; `None` with nothing to rewind.
     fn new(prompts: Vec<(u64, String)>, tab: AgentId, viewport: Viewport) -> Option<Self> {
-        let list = List::new(prompts.len(), usize::MAX, VISIBLE_ROWS)?;
         Some(Self {
-            prompts,
-            list,
+            list: List::new(prompts, usize::MAX, VISIBLE_ROWS)?,
             tab,
             viewport,
         })
@@ -44,7 +41,7 @@ impl RewindOverlay {
 
     /// The turn the highlighted prompt opened — the anchor Enter would post.
     pub(super) fn anchor(&self) -> u64 {
-        self.prompts[self.list.selected()].0
+        self.list.selected().0
     }
 
     /// Move the highlight, or resolve on Enter.
@@ -57,16 +54,18 @@ impl RewindOverlay {
     }
 
     pub(super) fn render(&self, f: &mut Frame, frame: Rect) {
-        let turns: Vec<String> = (self.prompts.iter())
+        let turns: Vec<_> = (self.list.rows().iter())
             .map(|(turn, _)| turn.to_string())
             .collect();
         let figures = Col::of(turns.iter().map(String::as_str));
-        let row = |i: usize, width| {
-            let style = |colour| self.list.lit(i, Style::default().fg(colour));
-            let opening = self.prompts[i].1.lines().next().unwrap_or_default();
+        let row = |(turn, prompt): &(u64, String), width| {
+            let opening = prompt.lines().next().unwrap_or_default();
             let spans = [
-                Span::styled(format!("turn {}  ", figures.right(&turns[i])), style(CYAN)),
-                Span::styled(opening.to_owned(), style(SLATE)),
+                Span::styled(
+                    format!("turn {}  ", figures.right(&turn.to_string())),
+                    Style::default().fg(CYAN),
+                ),
+                Span::styled(opening.to_owned(), Style::default().fg(SLATE)),
             ];
             Line::from(truncate_spans(&spans, width))
         };

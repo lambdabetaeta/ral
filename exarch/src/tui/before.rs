@@ -133,7 +133,7 @@ pub(crate) fn before<T: Send, K>(
                     Ok(another) => break Ok(Went::Taken(another)),
                     Err(why) => {
                         if let Some(Overlay::Runs(menu)) = &mut tui.app.overlay {
-                            menu.refuse(why);
+                            menu.refuse(&why);
                         }
                         continue;
                     }

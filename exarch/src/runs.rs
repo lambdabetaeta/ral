@@ -45,7 +45,7 @@ pub(crate) struct Resume {
 pub fn list(project: &OwnDir, at: Option<&str>) -> Result<Vec<Entry>, String> {
     let entry = |name: String| {
         let run = project.dir(&name).ok()?;
-        let used = run.stat(record::RECORD)?.mtime;
+        let used = (run.stat(record::RECORD)?.mtime).unwrap_or(SystemTime::UNIX_EPOCH);
         let lives = lives(&name);
         let (words, folders, unfit) = match recover::head(&run) {
             Ok(head) if head.returns || (head.words.is_none() && !lives) => return None,
@@ -65,7 +65,7 @@ pub fn list(project: &OwnDir, at: Option<&str>) -> Result<Vec<Entry>, String> {
         Some(Entry {
             name,
             words,
-            used: used.unwrap_or(SystemTime::UNIX_EPOCH),
+            used,
             folders,
             lives,
             unfit,
@@ -231,24 +231,21 @@ fn declined(resumable: bool, place: Option<&str>, at: Option<&str>) -> Option<Ru
 pub(crate) type ScanSelection = Result<(app::RunLock, recover::ValidatedTree), RunDeclined>;
 
 fn resumable(run: &OwnDir, at: Option<&str>) -> Result<ScanSelection, String> {
-    let scanned = match locked_scan(run)? {
-        Ok(scanned) => scanned,
-        Err(why) => return Ok(Err(why)),
-    };
-    let replay = &scanned.1.replay;
-    let founder = (replay.forest().get(AgentId::new(0))).map(|node| node.lineage);
-    let founded = matches!(founder, Some(record::Lineage::Found { resumable: true }));
-    if let Some(why) = declined(founded, replay.place(), at) {
-        return Ok(Err(why));
-    }
-    if !replay
-        .forest()
-        .iter()
-        .any(|(_, node)| node.is_open() && node.lineage.parent().is_none())
-    {
-        return Ok(Err(RunDeclined::NoOpenRoot));
-    }
-    Ok(Ok(scanned))
+    Ok(locked_scan(run)?.and_then(|scanned| {
+        let replay = &scanned.1.replay;
+        let founded = (replay.forest().get(AgentId::new(0)))
+            .is_some_and(|node| matches!(node.lineage, record::Lineage::Found { resumable: true }));
+        if let Some(why) = declined(founded, replay.place(), at) {
+            return Err(why);
+        }
+        let answers = (replay.forest().iter())
+            .any(|(_, node)| node.is_open() && node.lineage.parent().is_none());
+        if answers {
+            Ok(scanned)
+        } else {
+            Err(RunDeclined::NoOpenRoot)
+        }
+    }))
 }
 
 pub(crate) fn locked_scan(run: &OwnDir) -> Result<ScanSelection, String> {

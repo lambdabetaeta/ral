@@ -582,13 +582,14 @@ impl Launching<'_> {
             runs: Some(&|| self.others()),
         };
         // With a log there is a run, though it failed: its words are not to be sent again.
-        let begin = |choice: &Choice, tuning: &Tuning, text, stop: &Scope| {
-            let begun = begin(choice, tuning, Some(Stage::Prompt(text)), stop);
-            let logged = !matches!(self.run.try_stat(record::RECORD), Ok(None));
-            if begun.is_err() && !logged {
-                return begun.map(Ok);
-            }
-            Ok(begun)
+        let begin = |choice: &Choice, tuning: &Tuning, text, stop: &Scope| match begin(
+            choice,
+            tuning,
+            Some(Stage::Prompt(text)),
+            stop,
+        ) {
+            Err(why) if matches!(self.run.try_stat(record::RECORD), Ok(None)) => Err(why),
+            begun => Ok(begun),
         };
         let went = tui::before(
             tui::enter(self.run)?,
