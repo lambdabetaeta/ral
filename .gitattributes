@@ -1,15 +1,10 @@
-# A shell script is read by an interpreter, not by a text editor, and every
-# interpreter that reads ours treats a carriage return as part of the word it
-# ends: `set -o pipefail\r` is not an option bash has, and `#!/usr/bin/env
-# bash\r` names no program.  A Windows clone with `core.autocrlf=true` — the
-# default a Git for Windows installer offers — therefore checks out a
-# vm-image/build-boot.sh that cannot run at all, which is how a Windows
-# developer building the guest media their own machine will boot met
-# `$'\r': command not found` on line 62.  The scripts are run from WSL, from
-# CI, and from `curl | sh` on the site, and not one of those readers wants
-# CRLF, so the checkout is pinned to LF regardless of what the clone was
-# configured to prefer.
-*.sh text eol=lf
+# Every text file is checked out as committed, with LF, on every platform: tests
+# compare output with files kept here, shells take a carriage return for part of
+# a word, and Git for Windows would otherwise write CRLF.
+* text=auto eol=lf
+
+# Fuzzing inputs are bytes: an HTTP head ends its lines with CRLF.
+netgate/fuzz/corpus/** -text
 
 # Third-party files vendored verbatim, each beside its licence (see
 # synod/ui/vendor/README.md). `-text` keeps every byte as upstream published
@@ -17,12 +12,3 @@
 # stay true on every platform; `linguist-vendored` keeps them out of the
 # repository's language statistics.
 synod/ui/vendor/** -text linguist-vendored
-
-# CRLF is what tests/lang/crlf.ral tests; keep it as committed.
-tests/lang/crlf.ral -text
-
-# Its programs are cut at line ends, which a carriage return would join to the verdict.
-core/tests/integration/api/ill_typed.txt text eol=lf
-
-# What exarch writes, compared byte for byte.
-exarch/src/window/words/*.jsonl text eol=lf
