@@ -36,7 +36,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 
 - `allowance.rs`: `Allowance`, `Scope`, `Consumption`, `read` (a meter under a credential), `Survey`; `allowance/meters/`: `codex.rs` and `openrouter.rs`, one module per `Meter` variant.
 - `rations.rs`: `Standing`, what a service has said to one credential, its listing included, and `Credential::{check, meter, settle, reading, climb, land, answer}` over it.
-- `pricing.rs`: the OpenRouter catalog fetched once per process, `price`, `ModelPricing::dollars`, `ModelCaps` (whose `sees` reads the input modalities), and the native DeepSeek rate table.
+- `pricing.rs`: the OpenRouter catalog, asked for in the background until it is there and then kept by the process (a start waits for the first request alone, at most 10 s), `price`, `ModelPricing::dollars`, `ModelCaps` (whose `sees` reads the input modalities), and the native DeepSeek rate table.
 - `usage.rs`: `Usage` (with `unreported`, `unpriced`, `searched`, `measured_input`, `exact_dollars`), `UsageParts` and `humanize_tokens`, the one token formatter.
 
 ## Streaming, retry and errors

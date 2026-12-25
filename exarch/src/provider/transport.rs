@@ -24,14 +24,14 @@ impl Pool {
     /// Build the process engine and set the price catalog loading.
     pub(super) fn new() -> Arc<Self> {
         let pool = Self::over(super::tls::client());
-        pool.runtime.spawn(super::pricing::ensure_loaded());
+        pool.runtime.spawn(super::pricing::keep_asking());
         Arc::new(pool)
     }
 
-    /// Wait for the price catalog, which also says what each model admits. Never
-    /// from within a runtime.
+    /// Wait until the price catalog, which also says what each model admits, came
+    /// or failed to come once. Never from within a runtime.
     pub fn await_pricing(&self) {
-        self.block_on(super::pricing::ensure_loaded());
+        self.block_on(super::pricing::asked());
     }
 
     pub(super) fn over(http: reqwest::Client) -> Self {

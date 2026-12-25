@@ -10,6 +10,7 @@ use super::identity::Prices;
 use crate::site::{Silent, site};
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::sync::OnceCell;
 
@@ -134,18 +135,32 @@ impl ModelCaps {
 
 /// Prices and caps ride one payload, so one cell holds both maps: two cells
 /// would fetch twice, and could tear with only one of them populated.
-static CATALOG: OnceCell<Snapshot> = OnceCell::const_new();
-
-/// Fetch the catalog, once per process; concurrent callers share the one
-/// fetch.
 ///
-/// A failed fetch caches an *empty* snapshot rather than retrying, so every
-/// lookup stays `None` for the life of the process: `Usage::parts` prints `—`
-/// for cost and the status line drops its ctx segment.
-pub(super) async fn ensure_loaded() {
-    CATALOG
-        .get_or_init(|| async { fetch().await.unwrap_or_default() })
-        .await;
+/// While it is empty every lookup is `None`: `Usage::parts` prints `—` for cost
+/// and the status line drops its ctx segment.
+static CATALOG: OnceLock<Snapshot> = OnceLock::new();
+static ASKED: OnceCell<()> = OnceCell::const_new();
+
+/// Ask for the catalog a first time in this process, or wait for whoever does.
+/// It may fail, and nobody waits for a later one.
+pub(super) async fn asked() {
+    ASKED.get_or_init(ask).await;
+}
+
+async fn ask() {
+    if let Ok(catalog) = fetch().await {
+        let _ = CATALOG.set(catalog);
+    }
+}
+
+/// Ask until the catalog is there: an exarchate may begin offline, and live for
+/// days.
+pub(super) async fn keep_asking() {
+    asked().await;
+    while CATALOG.get().is_none() {
+        tokio::time::sleep(Duration::from_mins(5)).await;
+        ask().await;
+    }
 }
 
 /// A `DeepSeek` rate card in dollars per 1M tokens, quoted off-peak; every
@@ -209,7 +224,7 @@ fn deepseek_price(model: &str) -> Option<ModelPricing> {
 }
 
 /// What `model` costs where `prices` are stated; `None` if they don't say, or
-/// before [`ensure_loaded`] finishes.
+/// before the catalog is there.
 pub(super) fn price(model: &str, prices: Prices) -> Option<ModelPricing> {
     let catalog = || CATALOG.get()?.prices.get(model).copied();
     match prices {
