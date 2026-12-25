@@ -194,7 +194,7 @@ mod held {
             let scope = SessionScope::default().child();
             let drains = tail_drain(&scope, child, Arc::new(|_| std::panic::panic_any(37u8)));
             let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                drained(Some(domain), None, drains, None, window(&scope))
+                drained(Some(domain), drains, None, window(&scope))
             })) else {
                 panic!("hand-off must rethrow the sink panic");
             };

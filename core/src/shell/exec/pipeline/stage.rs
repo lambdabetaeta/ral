@@ -139,7 +139,9 @@ impl StageHandle {
     }
 
     /// Reap only after the live slot is cleared and can no longer signal this
-    /// PID. A group handle keeps its leader unreaped.
+    /// PID. A group handle keeps its leader unreaped. What a wrapped stage left
+    /// in its group ends here, as a private pid namespace would have ended it;
+    /// what a guest's domain holds is the session's to adopt.
     pub(super) fn file_external_end(self, outcome: WaitOutcome) -> StageEnd {
         let Self {
             held, kind, sent, ..
@@ -155,6 +157,9 @@ impl StageHandle {
         };
         if let Ok(watch) = Arc::try_unwrap(watch) {
             let _ = watch.reap();
+        }
+        if let (Some(group), None) = (&end.payload, &end.domain) {
+            group.kill();
         }
         drop(held);
         let abandoned = run_output

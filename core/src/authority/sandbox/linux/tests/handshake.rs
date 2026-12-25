@@ -148,6 +148,30 @@ fn a_kill_through_the_payload_group_reaches_a_member_left_after_its_leaders_reap
     ours.ended().expect("the kill must end the member");
 }
 
+/// What a confined command leaves in its group ends with it, and holds up no
+/// pipe, where no private pid namespace would end it.
+#[test]
+fn what_a_confined_command_left_in_its_group_ends_with_it() {
+    let policy = unrestricted();
+    let Some(mut env) = live_wrapper() else {
+        return;
+    };
+    env.host.private_pids = false;
+    let (mut ours, theirs) =
+        crate::test_helper::terminal::checkpoints().expect("a checkpoint socket");
+    let script = "{ printf M; exec sleep 30; } & read -r _ <&1";
+    let shell = crate::test_helper::core_shell();
+    let spawned = confined_sh(&env, &policy, script, Ownership::Kept, theirs)
+        .spawn(&shell.scope)
+        .expect("spawn the confined sh");
+    ours.expect(b'M').expect("the leftover must start");
+    ours.release_line().expect("the command is cued");
+    let settled = crate::shell::exec::pipeline::collect_spawned(spawned, &shell);
+    assert!(settled.is_ok(), "{settled:?}");
+    ours.ended()
+        .expect("the leftover must end with its command");
+}
+
 /// A detached launch must omit the group handoff; a group record rejects it.
 #[test]
 fn a_detached_wrapper_performs_no_handshake() {

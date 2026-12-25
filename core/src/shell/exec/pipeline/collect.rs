@@ -49,9 +49,9 @@ impl ExternalEnd {
             name,
             frame,
             denials,
-            payload,
+            ..
         } = self;
-        let (cause, cleanup, delivery) = drained(domain, payload.as_ref(), drains, sent, window);
+        let (cause, cleanup, delivery) = drained(domain, drains, sent, window);
         let ending = command::ending(
             &name,
             outcome,
@@ -186,11 +186,9 @@ fn outranked(cleanup: Cleanup) {
 /// Kill a cancelled domain before joining its pumps: surviving members may
 /// hold pipe ends. Without cancellation, release an empty domain or adopt a
 /// populated one with its pumps. A sent cut needs only finite delivery;
-/// cancellation during an EOF join kills the group that may hold the pipes, a
-/// wrapped program's `payload` or the owned one.
+/// cancellation during an EOF join kills the owned group.
 fn drained(
     domain: Option<Domain>,
-    payload: Option<&GroupHandle>,
     drains: Drains,
     sent: Option<CancelCause>,
     Window {
@@ -199,12 +197,11 @@ fn drained(
         teardown,
     }: Window<'_>,
 ) -> (Option<CancelCause>, Cleanup, io::Result<()>) {
-    let holder = payload.or(owned);
     let join = |drains: Drains| {
         if sent == Some(CancelCause::ReaderGone) {
             drains.finish_cut()
         } else {
-            drains.join_under(scope, || holder.into_iter().for_each(GroupHandle::kill));
+            drains.join_under(scope, || owned.into_iter().for_each(GroupHandle::kill));
             Ok(())
         }
     };
@@ -642,8 +639,8 @@ impl CollectState {
         self.drain_while(None, Self::live);
     }
 
-    /// Every external's, live or filed: what a filed one left behind is still
-    /// a teardown's to kill.
+    /// Every external's, live or filed: what a filed one left in a guest's
+    /// domain is still a teardown's to kill.
     fn externals(&self) -> impl Iterator<Item = &ExternalEnd> {
         let live = self.stages.iter().flatten();
         let filed = self.observed.iter().flatten();
@@ -790,14 +787,12 @@ impl CollectState {
         std::mem::take(&mut self.terminal).reclaim(outcome.death());
         let ExternalEnd {
             domain,
-            payload,
             drains,
             name,
             denials,
             ..
         } = end;
-        let (cause, cleanup, delivery) =
-            drained(domain, payload.as_ref(), drains, sent, self.window());
+        let (cause, cleanup, delivery) = drained(domain, drains, sent, self.window());
         drop(self.owned.take());
         let ending = command::ending(
             &name,

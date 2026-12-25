@@ -914,7 +914,7 @@ fn a_lone_wrapped_commands_payload_group_is_addressed_once() {
     let payload = sh("exec sleep 30").child;
     let payload = Arc::new(payload.into_watch(unheard, std::convert::identity));
     let mut wrapper = sh("exit 0");
-    wrapper.group = Group::Wrapped(GroupHandle::led_by(Arc::clone(&payload)));
+    wrapper.group = Group::Wrapped(GroupHandle::led_by(payload));
 
     let shell = lone_shell(&SessionScope::default().child());
     let mut lone = CollectState::lone(unconfined(wrapper, "wrapper", Drains::default()), &shell);
@@ -926,7 +926,6 @@ fn a_lone_wrapped_commands_payload_group_is_addressed_once() {
     );
     lone.drive();
     assert_eq!(lone.addresses(true).count(), 1, "once filed");
-    payload.kill();
     assert!(lone.settle_lone().is_ok());
 }
 
@@ -1172,33 +1171,43 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
     );
 }
 
-/// What a wrapped stage leaves holding its pipe is in its payload's group, not
-/// the pipeline's.
-#[cfg(unix)]
+/// What a wrapped command leaves in its group ends with it, unless a guest's
+/// domain holds it for the session to adopt.
+#[cfg(target_os = "linux")]
 #[test]
-fn a_teardown_kills_what_a_filed_wrapped_stage_left() {
-    let frame = SessionScope::default().child();
-    let (mut group, mut collect, tx) = owning_pipeline();
-    collect.scope = Scope::clone(&frame);
-    let (Spawned { child, .. }, drains, mut descendant) =
-        captured_descendant("exit 0", &frame, spawned);
-    let slot = Slot { ix: 0, tx };
-    let watch = slot.watch(child);
-    let stage = LiveExternal {
-        run_output: false,
-        end: ExternalEnd {
-            payload: Some(GroupHandle::led_by(Arc::clone(&watch))),
-            drains,
-            ..ExternalEnd::bare()
-        },
-        watch,
+fn what_a_wrapped_command_left_ends_with_it_unless_a_domain_holds_it() {
+    let sh = |script| {
+        let mut launch = Launch::new("/bin/sh");
+        launch.args(["-c", script]);
+        spawned(launch).child
     };
-    collect.push(StageHandle::new(StageKind::External(stage), None, slot));
-    descendant.expect(b'R').expect("descendant holds stdout");
-    collect.drive();
-    collect.cancel_all(CancelCause::Cancelled);
-    descendant.ended().expect("the holder is killed");
-    group.end_anchor();
+    let root = tempfile::tempdir().unwrap();
+    let session = Session::stand_in(root.path());
+    for (domain, ending) in [
+        (None, libc::SIGKILL),
+        (Some(session.stand_in_leaf()), libc::SIGTERM),
+    ] {
+        let (heard, ended) = std::sync::mpsc::channel();
+        let left = sh("exec sleep 30").into_watch(heard, std::convert::identity);
+        let payload = GroupHandle::led_by(Arc::new(left));
+        let (mut collect, tx) = CollectState::for_step_test();
+        let slot = Slot { ix: 0, tx };
+        let stage = LiveExternal {
+            watch: slot.watch(sh("exit 0")),
+            run_output: false,
+            end: ExternalEnd {
+                domain,
+                payload: Some(payload.clone()),
+                ..ExternalEnd::bare()
+            },
+        };
+        collect.push(StageHandle::new(StageKind::External(stage), None, slot));
+        collect.drive();
+        // One already killed reports the kill all the same.
+        payload.signal(Signal::new(libc::SIGTERM));
+        let ended = ended.recv_timeout(Duration::from_secs(5));
+        assert_eq!(ended, Ok(WaitOutcome::Signaled(Signal::new(ending))));
+    }
 }
 
 /// The fork-brake hint for exit 128 needs the child's confinement evidence,

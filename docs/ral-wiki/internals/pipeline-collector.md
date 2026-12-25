@@ -14,7 +14,7 @@ Every external, in a pipeline or alone, is waited by one collector. A standalone
 
 Every lifecycle edge arrives as one `Event` on one channel. `Event` has five variants:
 
-- `Ended(ix, outcome)`: an external's raw exit, posted by the reaper's watch ([[decisions/260904_one-reaper-one-fold|one-reaper-one-fold]]).
+- `Ended(ix, outcome)`: an external's raw exit, posted by the reaper's watch ([[decisions/260904_one-reaper-one-fold|one-reaper-one-fold]]). Filing it (`file_external_end`) kills what a wrapped stage left in its payload group, the moment at which a private pid namespace would have ended it and so before the terminal returns or a drain is joined; what a guest's domain holds is spared for the session to adopt.
 - `Returned(ix, observation)`: a thread stage's own report, sent as its last act or, if it unwinds, by its `SettleOnDrop` as an unreported panic. No stage index can go silent.
 - `Wrote(ix)`: the sentinel read a byte past its snapshot on an abandoned edge.
 - `Cancelled(cause)`: a cause on the run's scope stronger than the teardown so far. Only `recv` mints it, reading the scope before each wait of at most `POLL_SLICE`, so a stop is read cooperatively.

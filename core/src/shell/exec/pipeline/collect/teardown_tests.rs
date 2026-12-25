@@ -205,7 +205,7 @@ mod disposition {
             owned: None,
             teardown,
         };
-        let (cause, cleanup, delivery) = drained(domain, None, drains, sent, window);
+        let (cause, cleanup, delivery) = drained(domain, drains, sent, window);
         delivery.expect("no output drains");
         (cause, cleanup, session, root)
     }
@@ -253,7 +253,7 @@ mod disposition {
             owned: None,
             teardown: None,
         };
-        let (cause, cleanup, _) = drained(Some(domain), None, Drains::default(), None, window);
+        let (cause, cleanup, _) = drained(Some(domain), Drains::default(), None, window);
         assert_eq!(cause, None);
         assert_eq!(read(&leaf.join("cgroup.kill")), "1");
         assert!(
