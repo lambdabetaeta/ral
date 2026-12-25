@@ -27,9 +27,10 @@ impl Here {
         self.runs().into_iter().find(says).expect("a log")
     }
 
-    /// A new window with the menu open.
+    /// A new window with the menu open, launched for a model that no earlier one has.
     fn menu(&self) -> Pane {
-        let pane = self.open(&[]);
+        let another = ["--model", "second", "--effort", "high"];
+        let pane = self.open(&[&["--provider", "fake"][..], &another].concat());
         pane.shows("agents");
         pane.enter("/resume");
         pane.shows("RESUME");
@@ -42,12 +43,6 @@ fn an_ended_one_is_resumed_and_a_living_one_attached_to_by_enter_alone() {
     let here = Here::new();
     quit(here.talk("marmalade"));
     let living = here.talk("parsley");
-    let project = here.saying("parsley").parent().unwrap().to_owned();
-    let saved = project.join("state.json");
-    let second = std::fs::read_to_string(&saved)
-        .unwrap()
-        .replace("scripted", "second");
-    std::fs::write(&saved, second).unwrap();
 
     // The last written comes first: the living one.
     let mut window = here.menu();

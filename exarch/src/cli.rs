@@ -68,11 +68,9 @@ pub struct Cli {
     pub vi: bool,
 }
 
-/// The flags of every run, whether a window or none begins it.
-#[derive(Args, Debug)]
-// Each bool is its own switch, not a field of some bundle worth grouping.
-#[allow(clippy::struct_excessive_bools)]
-pub struct Launch {
+/// What the agents are to run on. One resumed from the menu has none of it from its launch.
+#[derive(Args, Debug, Default)]
+pub struct ModelFlags {
     /// Choose the model that Exarch uses when it starts.
     ///
     /// The provider must list the model. If you do not also use `--provider`,
@@ -146,6 +144,28 @@ pub struct Launch {
         conflicts_with = "chat"
     )]
     pub role_via: Vec<(String, crate::provider::Via)>,
+    /// Limit the number of output tokens in each model request.
+    ///
+    /// If you omit this option, Exarch sends no limit and the provider chooses
+    /// its own default.
+    #[arg(long = "max-tokens", value_name = "N")]
+    pub max_tokens: Option<u32>,
+    /// Choose how much reasoning effort the model may use.
+    ///
+    /// The choices are `auto`, `zero`, `low`, `med`, `high`, `xhigh` and
+    /// `max`. Availability depends on the model and provider. `auto` sends no
+    /// explicit setting, so the provider decides.
+    #[arg(long = "effort", value_name = "RUNG")]
+    pub effort: Option<String>,
+}
+
+/// The flags of every run, whether a window or none begins it.
+#[derive(Args, Debug)]
+// Each bool is its own switch, not a field of some bundle worth grouping.
+#[allow(clippy::struct_excessive_bools)]
+pub struct Launch {
+    #[command(flatten)]
+    pub on: ModelFlags,
     /// Read the opening prompt from a file.
     ///
     /// Exarch reads the whole file as text. An empty file or one containing
@@ -193,19 +213,6 @@ pub struct Launch {
     /// agent cannot change its own permissions.
     #[arg(long = "restrict", value_name = "FILE")]
     pub restrict: Vec<std::path::PathBuf>,
-    /// Limit the number of output tokens in each model request.
-    ///
-    /// If you omit this option, Exarch sends no limit and the provider chooses
-    /// its own default.
-    #[arg(long = "max-tokens", value_name = "N")]
-    pub max_tokens: Option<u32>,
-    /// Choose how much reasoning effort the model may use.
-    ///
-    /// The choices are `auto`, `zero`, `low`, `med`, `high`, `xhigh` and
-    /// `max`. Availability depends on the model and provider. `auto` sends no
-    /// explicit setting, so the provider decides.
-    #[arg(long = "effort", value_name = "RUNG")]
-    pub effort: Option<String>,
     /// Reopen a recorded run without automatically starting work.
     ///
     /// With no TARGET, Exarch chooses the newest eligible unlocked run for the

@@ -233,14 +233,17 @@ fn launch(mut c: cli::Launch, mode: Frontend, prompt: Option<String>) -> Result<
     let (_mode, terminal, _warn) = TerminalState::probe_from_env();
     boot::face_process_signals(&terminal);
     let holdings = holdings()?;
-    let host = |stage, resume| match at.as_deref() {
+    let host = |c: &cli::Launch, stage, resume| match at.as_deref() {
         #[cfg(unix)]
-        Some(name) => run_at(&c, mode, &cwd, &holdings, stage, resume, name),
-        _ => run_local(&c, mode, &cwd, &holdings, terminal, stage, resume),
+        Some(name) => run_at(c, mode, &cwd, &holdings, stage, resume, name),
+        _ => run_local(c, mode, &cwd, &holdings, terminal, stage, resume),
     };
-    match host(stage, resume)? {
+    match host(&c, stage, resume)? {
         None => Ok(()),
-        Some(Taken::Resume(resume)) => host(None, Some(*resume)).map(drop),
+        Some(Taken::Resume(resume)) => {
+            c.on = cli::ModelFlags::default();
+            host(&c, None, Some(*resume)).map(drop)
+        }
         #[cfg(unix)]
         Some(Taken::Window(run, window)) => {
             let vi = matches!(mode, Frontend::Terminal { vi: true });
@@ -293,7 +296,7 @@ fn run_local(
     let bound = resume.as_mut().and_then(|resume| resume.scratch.take());
     let disk_warn_bytes = config::disk_warn_bytes()?;
     let search = net_policy::load()?.search;
-    let opened = prepare_provider(c, cwd, holdings, resume.is_some())?;
+    let opened = prepare_provider(&c.on, cwd, holdings, resume.is_some())?;
     // Bound first, so that it goes last.
     let (_unbegun, run, lock, resumed) = run_of(resume, cwd.as_path())?;
     let scratch = match bound {
@@ -541,7 +544,7 @@ impl Launching<'_> {
     }
 
     fn build(&self, choice: &Choice, tuning: &Tuning) -> Result<Arc<Provider>, String> {
-        let (cap, admit) = (self.c.max_tokens, provider::unrecorded());
+        let (cap, admit) = (self.c.on.max_tokens, provider::unrecorded());
         self.opened.bureau.build(choice, tuning, cap, &admit)
     }
 
@@ -632,15 +635,12 @@ impl Launching<'_> {
         if let Some(window) = window::attach::living(name)? {
             return Ok(Taken::Window(name.into(), Box::new(window)));
         }
-        let own = keeps_model(self.c)?;
         let project = app::EXARCH
             .existing_project(self.info.cwd.as_path())?
             .ok_or("it is gone")?;
         let options = resume_options(self.mode, None);
         let resume = runs::claim(app::EXARCH, project.dir(name)?, options, self.info.at)?;
-        if own {
-            resume.runnable(&self.opened.bureau)?;
-        }
+        resume.runnable(&self.opened.bureau)?;
         Ok(Taken::Resume(Box::new(resume)))
     }
 
@@ -761,7 +761,7 @@ impl Launching<'_> {
             returns: headless,
             admission: agent::Admission::Free,
             helper_idle: c.helper_idle,
-            max_tokens: c.max_tokens,
+            max_tokens: c.on.max_tokens,
             tools: if c.chat {
                 provider::Toolset::default()
             } else {
@@ -790,18 +790,25 @@ impl Launching<'_> {
 }
 
 /// The accounts and the model that the launch opens on, and the roles minted on its bureau. A run
-/// that is `resumed` keeps its own model unless `c` names one.
+/// that is `resumed` keeps its own model unless `on` names one.
 fn prepare_provider(
-    c: &cli::Launch,
+    on: &cli::ModelFlags,
     cwd: &CwdPath,
     holdings: &Holdings,
     resumed: bool,
 ) -> Result<Opened, String> {
-    let own = resumed && keeps_model(c)?;
+    let own = resumed && on.model.is_none();
+    if own && (on.provider.is_some() || on.effort.is_some() || on.max_tokens.is_some()) {
+        return Err(
+            "a resumed exarchate keeps its own model, with its account, effort and output limit: \
+             to change one of them, pass --model NAME too"
+                .into(),
+        );
+    }
     let available = holdings.store.lock_ignore_poison().available();
     let state = app::EXARCH.existing_project(cwd.as_path())?;
     let saved = state.as_ref().and_then(provider::state::load);
-    let tuning = Tuning::at(c.effort.as_deref())?;
+    let tuning = Tuning::at(on.effort.as_deref())?;
     let admit = provider::unrecorded();
     let listing =
         |account: &provider::Account, ask: Ask<'_>| holdings.catalog.listing(account, ask, &admit);
@@ -809,22 +816,27 @@ fn prepare_provider(
         Opening::Choose(None)
     } else {
         opening(
-            c.provider.as_deref(),
-            c.model.as_deref(),
-            c.via.as_ref(),
+            on.provider.as_deref(),
+            on.model.as_deref(),
+            on.via.as_ref(),
             saved.as_ref(),
             &available,
             listing,
         )?
     };
-    let roles =
-        provider::roles::bindings(&c.role, &c.role_provider, &c.role_via, &available, listing)?;
+    let roles = provider::roles::bindings(
+        &on.role,
+        &on.role_provider,
+        &on.role_via,
+        &available,
+        listing,
+    )?;
     let bureau = Arc::new(Bureau::Live(holdings.clone()));
-    let roles = provider::roles::Roles::mint(roles, &bureau, &tuning, c.max_tokens)?;
+    let roles = provider::roles::Roles::mint(roles, &bureau, &tuning, on.max_tokens)?;
     let choice = match opening {
         Opening::Named(choice) => {
             // A wrong name ends the launch before anything is made.
-            let _ = bureau.build(&choice, &tuning, c.max_tokens, &admit)?;
+            let _ = bureau.build(&choice, &tuning, on.max_tokens, &admit)?;
             Ok(choice)
         }
         Opening::Restored(choice) => Ok(choice),
@@ -836,19 +848,6 @@ fn prepare_provider(
         tuning,
         roles,
     })
-}
-
-/// Whether an exarchate that `c` resumes keeps its own model.
-fn keeps_model(c: &cli::Launch) -> Result<bool, String> {
-    let own = c.model.is_none();
-    if own && (c.provider.is_some() || c.effort.is_some() || c.max_tokens.is_some()) {
-        return Err(
-            "a resumed exarchate keeps its own model, with its account, effort and output limit: \
-             to change one of them, pass --model NAME too"
-                .into(),
-        );
-    }
-    Ok(own)
 }
 
 /// The accounts there are. It takes the providers' keys out of the environment, so it comes once,
@@ -925,7 +924,7 @@ fn run_at(
     let search = net_policy::for_profile(profile)?.search;
     let place = config::place(name)?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
-    let opened = prepare_provider(c, cwd, holdings, resume.is_some())?;
+    let opened = prepare_provider(&c.on, cwd, holdings, resume.is_some())?;
     let system = prompt::assemble_far(&c.system_files, !mode.is_headless(), c.edit)?;
     let (_unbegun, run, _lock, mut resumed) = run_of(resume, cwd.as_path())?;
     let stop = signals::stop();
@@ -980,7 +979,7 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
     let folders = opening_shares(&c.folders, launch_cwd.as_path(), profile)?;
     let ceiling = policy::profile_grant(profile).map_err(|e| e.plain())?;
     let net_policy = net_policy::for_profile(profile)?;
-    let opened = prepare_provider(c, &launch_cwd, &holdings()?, false)?;
+    let opened = prepare_provider(&c.on, &launch_cwd, &holdings()?, false)?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
     // Last of the checks: detection may inflate and hash the boot media.
     let hypervisor = vm_manager::detect(vm::boot_media(app::EXARCH, flavor)?)
