@@ -48,6 +48,17 @@ pub struct Entry {
     pub withdrawable: bool,
 }
 
+impl Entry {
+    /// What a screen says of a key that comes from the environment.
+    #[must_use]
+    pub fn environment_note(&self) -> Option<String> {
+        let var = (self.env_var.as_ref()).filter(|_| self.source == Source::Environment)?;
+        Some(format!(
+            "Using {var} from the environment (it overrides a saved key)."
+        ))
+    }
+}
+
 /// Every account, in the store's own order: built-in services first, then
 /// signed-in accounts, then declared endpoints.
 pub fn entries(store: &CredentialStore) -> Vec<Entry> {

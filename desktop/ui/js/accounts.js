@@ -36,7 +36,7 @@ async function accountCommand(call) {
 function renderAccounts({ accounts, vault, protocols }) {
   renderLogins(accounts);
   $("accounts-vault").textContent = vault
-    ? "Keys are kept in " + vault + ". Once saved, a key is never shown here again."
+    ? "Keys are stored in " + vault + " and not shown again."
     : "";
   // Accounts the product can sign in to are the sign-in rows above; every other is listed here.
   const listed = accounts.filter((account) =>
@@ -102,23 +102,16 @@ function keyState(account) {
 function accountNotes(account) {
   const notes = [];
   if (account.protocol) notes.push("API: " + account.protocol);
-  const appName = product.name;
   switch (account.source) {
     case "signed_in":
-      notes.push("This account is managed by exarch. To sign in again, run exarch login in a"
-        + " terminal.");
+      notes.push("This account is managed by exarch. To sign in again, run exarch login "
+        + account.login + " in a terminal.");
       break;
     case "environment":
-      notes.push(
-        "This key comes from " + account.env_var + " in the environment " + appName + " was"
-          + " started in, and is used ahead of any key saved here."
-          + (account.shadowed
-            ? " The saved key (•••• " + account.shadowed + ") is used when it isn't set."
-            : ""),
-      );
+      notes.push(account.environment_note);
       break;
     case "none":
-      notes.push("Paste the key this service gave you to start using it.");
+      notes.push("Add a key to use this service.");
       break;
   }
   return notes;
@@ -136,7 +129,7 @@ function keyForm(account, i) {
   label.textContent = account.source === "vault"
     ? "Replace the saved key for " + account.label
     : account.source === "environment"
-    ? "Save a key for " + account.label + ", for when " + account.env_var + " isn't set"
+    ? "Fallback key for " + account.label
     : "Key for " + account.label;
 
   const input = document.createElement("input");

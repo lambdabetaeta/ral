@@ -49,7 +49,8 @@ pub(crate) struct Account {
     /// At most the last four key characters.
     pub(crate) hint: Option<String>,
     pub(crate) shadowed: Option<String>,
-    pub(crate) env_var: Option<String>,
+    /// Says which variable's key is in force, when the environment's is.
+    pub(crate) environment_note: Option<String>,
     /// The service a signed-in account signs in to.
     pub(crate) login: Option<SignInService>,
     pub(crate) endpoint: String,
@@ -59,13 +60,14 @@ pub(crate) struct Account {
 
 impl From<Entry> for Account {
     fn from(entry: Entry) -> Self {
+        let environment_note = entry.environment_note();
         Self {
             id: entry.id,
             label: entry.label,
             source: entry.source.into(),
             hint: entry.hint,
             shadowed: entry.shadowed,
-            env_var: entry.env_var,
+            environment_note,
             login: entry.login.map(Into::into),
             endpoint: entry.endpoint,
             protocol: entry.protocol,
@@ -907,6 +909,15 @@ pub(crate) enum SignInDone {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The page prints `exarch login <this>`.
+    #[test]
+    fn a_sign_in_service_is_sent_as_its_service_name() {
+        for login in exarch::provider::identity::Login::ALL {
+            let sent = serde_json::to_value(SignInService::from(login)).unwrap();
+            assert_eq!(sent, login.service().name.as_str());
+        }
+    }
 
     #[test]
     fn a_readout_renders_seconds_as_a_span_and_keeps_only_actionable_hints() {

@@ -34,7 +34,7 @@ const FALLBACK_FILE: &str = "keys.json";
 const LOCK_FILE: &str = "accounts.lock";
 
 /// Where this computer's secrets actually land.  The window shows this
-/// verbatim, so both arms read as the end of the sentence "kept in …".
+/// verbatim, so both arms read as the end of the sentence "stored in …".
 pub enum Vault {
     Os(&'static str),
     /// No credential manager could be reached; this owner-only file instead,

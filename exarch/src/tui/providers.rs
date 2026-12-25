@@ -393,16 +393,8 @@ impl ProvidersOverlay {
                     Span::styled(format!("▸ key for {label}  "), HOT),
                     Span::styled(format!("{}▏", field.shown()), HOT),
                 ]));
-                if let Some(Entry {
-                    source: Source::Environment,
-                    env_var: Some(var),
-                    ..
-                }) = self.entries.iter().find(|e| &e.id == id)
-                {
-                    let note = format!(
-                        "{var} is set in your environment and takes priority; \
-                         a key saved here is used when it isn't."
-                    );
+                let entry = self.entries.iter().find(|e| &e.id == id);
+                if let Some(note) = entry.and_then(Entry::environment_note) {
                     lines.extend(text::hang(
                         &[Span::raw("  ")],
                         vec![Span::styled(note, DIM)],
