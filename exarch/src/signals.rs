@@ -30,7 +30,7 @@
 //! ceremony, once per process.
 
 use crate::bus::Run;
-use ral_core::process::{Ambient, AmbientForward};
+use ral_core::process::{Ambient, AmbientForward, RootCause, SessionScope};
 use std::sync::Arc;
 
 /// Forward this process's signals to every live root of `run` for as long as
@@ -45,6 +45,19 @@ pub(crate) fn face(run: &Arc<Run>) -> AmbientForward {
         }
         Ambient::Root(cause) => run.exit_run(cause),
     })
+}
+
+/// A scope that this process's signals stop, for a wait that no run hears of.
+pub(crate) fn stop() -> (SessionScope, AmbientForward) {
+    let stop = SessionScope::default();
+    let heard = stop.clone();
+    let forward = ral_core::process::forward_ambient(move |ambient| {
+        heard.cancel(match ambient {
+            Ambient::Interrupt => RootCause::Cancelled,
+            Ambient::Root(cause) => cause,
+        });
+    });
+    (stop, forward)
 }
 
 /// Give SIGINT ral's non-escalating `Interrupt`, leaving SIGQUIT, SIGTERM and

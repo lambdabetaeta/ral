@@ -55,28 +55,39 @@ struct Dialler {
     first: Mutex<Option<Dialled>>,
 }
 
-/// A run's engines at `place`, under `ceiling`; the first is dialled already.
+/// What stops a wait, and how long it may still take from its beginning.
+type Stop<'a> = (&'a Scope, Duration);
+
+/// A run's engines at `place`, under `ceiling`; the first is dialled already, unless `stop` ends
+/// the wait.
 pub(crate) fn launch(
     name: &str,
     place: Place,
     run_dir: OwnDir,
     ceiling: Grant,
+    stop: &Scope,
 ) -> Result<LaunchEngine, LocationError> {
     let cwd = FarPath::new(place.cwd.clone());
-    let factory = dialler(name, place, run_dir)?;
+    let factory = dialler(name, place, run_dir, stop)?;
     let env = Scratch::far_env(&FarPath::new(factory.scratch.clone()));
     Ok(LaunchEngine::far(Arc::new(factory), cwd, env, ceiling))
 }
 
 /// Reach `place`, and learn what every engine there must share.
-fn dialler(name: &str, place: Place, run_dir: OwnDir) -> Result<Dialler, LocationError> {
+fn dialler(
+    name: &str,
+    place: Place,
+    run_dir: OwnDir,
+    stop: &Scope,
+) -> Result<Dialler, LocationError> {
     let route = Route {
         name: name.to_owned(),
         place,
         run: mint(name)?,
         run_dir,
     };
-    let (first, machine, scratch) = route.dial(None)?;
+    // Nobody has the engine yet, so nothing is lost with the link.
+    let (first, machine, scratch) = route.dial(Some((stop, Duration::ZERO)))?;
     Ok(Dialler {
         route,
         machine,
@@ -95,6 +106,7 @@ pub(crate) fn retire(
     place: Place,
     run_dir: OwnDir,
     engines: &[FarEngine],
+    stop: &Scope,
 ) -> Result<Option<LocationError>, LocationError> {
     let Some(FarEngine { run, .. }) = engines.first() else {
         return Ok(None);
@@ -106,7 +118,7 @@ pub(crate) fn retire(
         run_dir,
     };
     let mut unsaid = None;
-    for ended in route.end(engines, None)? {
+    for ended in route.end(engines, Some((stop, PARTING)))? {
         match ended {
             Ok(()) => {}
             Err(PlaceFailure::Alive) => return Err(route.failed(PlaceFailure::Alive)),
@@ -145,7 +157,8 @@ impl Dialler {
         if let Some(first) = first {
             return Ok(first);
         }
-        let (dialled, machine, scratch) = self.route.dial(within)?;
+        let (dialled, machine, scratch) =
+            self.route.dial(within.map(|within| (within, PARTING)))?;
         if machine == self.machine && scratch == self.scratch {
             Ok(dialled)
         } else {
@@ -163,7 +176,7 @@ fn mint(place: &str) -> Result<Token, LocationError> {
 
 impl Route {
     /// A new engine there, with its machine and its scratch.
-    fn dial(&self, within: Option<&Scope>) -> Result<(Dialled, String, String), LocationError> {
+    fn dial(&self, within: Option<Stop<'_>>) -> Result<(Dialled, String, String), LocationError> {
         let (id, secret) = (mint(&self.name)?, mint(&self.name)?);
         let (link, stream, Greeting { here, scratch }) =
             self.ask("run", &[&id], Some(&secret), PATIENCE, within)?;
@@ -190,7 +203,7 @@ impl Route {
     fn end(
         &self,
         engines: &[FarEngine],
-        within: Option<&Scope>,
+        within: Option<Stop<'_>>,
     ) -> Result<Vec<Result<(), PlaceFailure>>, LocationError> {
         let mut judged = Vec::new();
         for engines in engines.chunks(AT_ONCE) {
@@ -220,7 +233,7 @@ impl Route {
         ids: &[&Token],
         secret: Option<&Token>,
         patience: Duration,
-        within: Option<&Scope>,
+        within: Option<Stop<'_>>,
     ) -> Result<(Link, WireStream, T), LocationError> {
         let words: Vec<&str> = (["place", verb, self.run.as_str()].into_iter())
             .chain(ids.iter().map(|id| id.as_str()))
@@ -280,14 +293,14 @@ fn first_line(
     stream: &mut WireStream,
     room: usize,
     patience: Duration,
-    within: Option<&Scope>,
+    within: Option<Stop<'_>>,
 ) -> Result<String, PlaceFailure> {
     let began = Instant::now();
     let mut line = Vec::new();
     let mut byte = [0];
     while line.len() < room && line.last() != Some(&b'\n') {
-        let stopped = within.is_some_and(Scope::is_cancelled);
-        let patience = if stopped { PARTING } else { patience };
+        let stopped = within.filter(|(stop, _)| stop.is_cancelled());
+        let patience = stopped.map_or(patience, |(_, parting)| parting);
         if began.elapsed() >= patience {
             return Err(PlaceFailure::Silent(patience));
         }
@@ -389,7 +402,10 @@ impl Reaper for FarReaper {
     }
 
     fn reap(&self, within: Option<&Scope>) -> Result<(), LocationError> {
-        let ended = self.route.end(std::slice::from_ref(&self.engine), within)?;
+        let ended = (self.route).end(
+            std::slice::from_ref(&self.engine),
+            within.map(|within| (within, PARTING)),
+        )?;
         // The keeper has ended, or is past asking.
         let link = self.link.lock_ignore_poison().take();
         if let Some(link) = link {

@@ -1,6 +1,6 @@
 //! The window before a run: it has no agent, and its first message begins one.
 
-use crate::place::{EXARCH, Model, declare, log_in, soon};
+use crate::place::{EXARCH, Model, declare, log_in, running, soon};
 use crate::window::{Pane, at_home, said};
 use rustix::process::{Signal, kill_process};
 use serde_json::Value;
@@ -208,17 +208,82 @@ fn a_launch_with_no_screen_to_choose_on_names_login_and_makes_no_run() {
     }
 }
 
+/// A place that refuses, one whose engine cannot start in its `cwd`, and one that never answers.
 #[test]
-fn a_place_that_is_not_reached_gives_the_message_back() {
+fn a_run_that_does_not_begin_gives_the_message_back() {
+    let refuses = ["/bin/sh", "-c", "echo the road is closed >&2; exit 3"];
+    let mute = ["/bin/sh", "-c", "exec sleep 6789"];
+    for (run, cwd, says) in [
+        (&refuses[..], "/", "closed"),
+        (&[EXARCH], "/no/such/folder", "submission"),
+        (&mute, "/", "stopped"),
+    ] {
+        let here = Here::new();
+        let run: Vec<String> = run.iter().copied().map(str::to_owned).collect();
+        declare(here.home.path(), &run, cwd, &here.model);
+        let window = here.open(&["--provider", "fake", "--model", "scripted", "--at", "there"]);
+        window.shows("fake/scripted");
+        window.enter("marmalade");
+        window.shows("Reaching");
+        if says == "stopped" {
+            window.press("jam");
+            window.press("\x03");
+        }
+        window.shows(says);
+        assert_eq!(here.logged(), 0, "{says}");
+        let left = if says == "stopped" {
+            "marmalade\\n\\njam"
+        } else {
+            "marmalade"
+        };
+        here.holds(window, left);
+        assert_eq!(here.runs(), Vec::<PathBuf>::new(), "{says}");
+        assert_eq!(running(&["sleep", "6789"]), []);
+    }
+}
+
+/// The signal comes while a mute place is waited for, with the window or without one.
+#[test]
+fn a_signal_ends_a_wait_for_a_place_and_leaves_nothing() {
+    let at = ["--provider", "fake", "--model", "scripted", "--at", "there"];
+    for signal in [Signal::TERM, Signal::HUP] {
+        let here = Here::new();
+        let mute = ["/bin/sh", "-c", "exec sleep 6798"].map(str::to_owned);
+        declare(here.home.path(), &mute, "/", &here.model);
+        let words = here.home.path().join("words");
+        std::fs::write(&words, "/quit is a word here").unwrap();
+        let mut window = here.open(&[&at[..], &["--file", words.to_str().unwrap()]].concat());
+        window.shows("Reaching");
+        soon("the link", || {
+            (!running(&["sleep", "6798"]).is_empty()).then_some(())
+        });
+        kill_process(window.pid(), signal).unwrap();
+        let _ = window.ended();
+        assert_eq!(here.runs(), Vec::<PathBuf>::new());
+        assert_eq!(running(&["sleep", "6798"]), []);
+    }
+}
+
+/// Its endpoint does not answer, which may pass.
+#[test]
+fn a_model_that_cannot_be_had_now_stays_chosen() {
     let here = Here::new();
-    let fails = ["/bin/sh", "-c", "echo the road is closed >&2; exit 3"].map(str::to_owned);
-    declare(here.home.path(), &fails, "/", &here.model);
-    let window = here.open(&["--provider", "fake", "--model", "scripted", "--at", "there"]);
+    here.ran();
+    let config = here.home.path().join(".config/exarch/config.ral");
+    let source = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        source
+            .replace("/v1/", "/v2/")
+            .replace("127.0.0.1:", "127.0.0.1:1"),
+    )
+    .unwrap();
+    let window = here.open(&[]);
     window.shows("fake/scripted");
     window.enter("marmalade");
-    window.shows("road");
+    window.shows("list");
     here.holds(window, "marmalade");
-    assert_eq!(here.runs(), Vec::<PathBuf>::new());
+    assert_eq!(here.logged(), 1);
 }
 
 #[test]

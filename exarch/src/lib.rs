@@ -57,6 +57,7 @@ use provider::models::Ask;
 use provider::state::{Opening, State, opening};
 use provider::{Bureau, Choice, Holdings, Provider, Tuning};
 use ral_core::own::OwnDir;
+use ral_core::process::{AmbientForward, Scope, SessionScope};
 use ral_core::protocol::RecordedGrants;
 use record::{AgentId, PostId, Resumed, recover};
 use std::{collections::BTreeMap, io, path::Path, sync::Arc};
@@ -274,7 +275,7 @@ fn run_local(mut c: cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result
     boot::face_process_signals(&terminal);
     let opened = prepare_provider(&c, state.as_ref(), resume.is_some())?;
     // Bound first, so that it goes last.
-    let (mut unbegun, run, lock, resumed) = run_of(resume, launch_cwd.as_path())?;
+    let (_unbegun, run, lock, resumed) = run_of(resume, launch_cwd.as_path())?;
     let scratch = match bound {
         Some(bound) => bound.open(lock),
         None => app::Scratch::found(app::EXARCH, &run, lock),
@@ -320,9 +321,10 @@ fn run_local(mut c: cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result
         opened,
         disk_warn_bytes,
         search,
+        stop: signals::stop(),
     };
-    let engine = move || Ok(engine.clone());
-    launching.host(&mut unbegun, stage, resumed, system, engine)
+    let engine = |_: &Scope| Ok(engine.clone());
+    launching.host(stage, resumed, system, engine)
 }
 
 /// The name of `run`'s folder, which is the run's own.
@@ -372,6 +374,9 @@ fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), Stri
     Ok(())
 }
 
+/// A run's host, and the posts that were staged as it began.
+type Begun = (Host, Vec<(AgentId, PostId)>);
+
 type RunOf = (
     Option<app::Unbegun>,
     OwnDir,
@@ -392,7 +397,7 @@ fn run_of(resume: Option<Resume>, cwd: &Path) -> Result<RunOf, String> {
 struct Opened {
     bureau: Arc<Bureau>,
     /// Or why the launch names none, where that is news.
-    model: Result<Arc<Provider>, Option<String>>,
+    choice: Result<Choice, Option<String>>,
     tuning: Tuning,
     roles: provider::roles::Roles,
 }
@@ -406,6 +411,8 @@ struct Launching<'a> {
     opened: Opened,
     disk_warn_bytes: Option<u64>,
     search: bool,
+    /// What the process's signals stop, until the run hears them.
+    stop: (SessionScope, AmbientForward),
 }
 
 /// A frontend that is ready for the run's agents to begin.
@@ -413,7 +420,7 @@ enum Entered {
     Headless(headless::OutputFormat),
     Terminal {
         vi: bool,
-        screen: tui::TerminalGuard,
+        screen: tui::Screen,
         /// Without one, why no other window can come.
         #[cfg(unix)]
         socket: Result<window::socket::Socket, String>,
@@ -430,113 +437,91 @@ impl Launching<'_> {
     /// until it is over.
     fn host(
         &self,
-        unbegun: &mut Option<app::Unbegun>,
         stage: Option<Stage>,
         resumed: Option<Resumption>,
         system: String,
-        reach: impl Fn() -> Result<agent::LaunchEngine, String>,
+        reach: impl Fn(&Scope) -> Result<agent::LaunchEngine, String> + Sync,
     ) -> Result<(), String> {
         let Some(resumption) = resumed else {
-            let reaching = self.info.at;
             let reaching =
-                reaching.map(|name| format!("Reaching the place '{name}' for your message…"));
-            return self.first(
-                unbegun,
-                stage,
-                reaching,
-                reach,
-                |entered, on, stage, engine| {
-                    let (grants, provider) = (RecordedGrants::default(), Arc::clone(&on));
-                    let begun = Host::start(self.config(), system, engine, provider, grants, stage);
-                    self.stay(entered, begun, Some(&on))
-                },
-            );
+                (self.info.at).map(|name| format!("Reaching the place '{name}' for your message…"));
+            let start = |provider, stage, stop: &Scope| {
+                let (grants, engine) = (RecordedGrants::default(), reach(stop)?);
+                let system = system.clone();
+                Host::start(self.config(), system, engine, provider, grants, stage)
+                    .map_err(|e| e.to_string())
+            };
+            return self.first(stage, reaching.as_deref(), start, |entered, begun| {
+                self.stay(entered, begun)
+            });
         };
         let Resumption {
             tree,
             admitted,
             options,
         } = resumption;
-        let (engine, entered) = (reach()?, self.enter(None)?);
-        let named = self.opened.model.as_ref().ok();
-        let begun = Host::resume(
+        let choice = self.opened.choice.as_ref().ok();
+        let named = (choice.map(|choice| self.build(choice, &self.opened.tuning))).transpose()?;
+        let (engine, entered) = (reach(&self.stop.0)?, self.enter(None)?);
+        let resumed = Host::resume(
             self.config(),
             system,
             engine,
-            named,
+            named.as_ref(),
             tree,
             admitted,
             &options,
-        );
-        self.stay(entered, begun, named)
+        )
+        .map_err(|e| self.uninitialized(e))?;
+        if let Some(provider) = named {
+            self.remember(&provider);
+        }
+        self.stay(entered, resumed)
     }
 
-    /// Attend the run that has `begun`, on the model that the launch `named` for it.
-    fn stay(
-        &self,
-        entered: Entered,
-        begun: io::Result<(Host, Vec<(AgentId, PostId)>)>,
-        named: Option<&Arc<Provider>>,
-    ) -> Result<(), String> {
-        let (host, staged) =
-            begun.map_err(|e| format!("run initialization of {}: {e}", self.run))?;
-        if let Some(provider) = named {
-            self.remember(provider);
-        }
+    fn uninitialized(&self, why: impl std::fmt::Display) -> String {
+        format!("run initialization of {}: {why}", self.run)
+    }
+
+    /// Attend the run until it is over.
+    fn stay(&self, entered: Entered, (host, staged): Begun) -> Result<(), String> {
         let result = self.attend(entered, &host, &staged);
         let port = host.port();
         let failures = host.end();
         self.report_and_combine(result, &port, &failures)
     }
 
-    /// `begin` a new run with its model, its first words and what `reach` gets for it. A terminal
-    /// that lacks either of the first two asks in a window, where `reaching` is said of a wait, and
-    /// which he may leave instead.
-    fn first<T>(
-        &self,
-        unbegun: &mut Option<app::Unbegun>,
-        stage: Option<Stage>,
-        reaching: Option<String>,
-        reach: impl Fn() -> Result<T, String>,
-        begin: impl FnOnce(Entered, Arc<Provider>, Option<Stage>, T) -> Result<(), String>,
-    ) -> Result<(), String> {
-        let (screen, provider, stage, reached) = match (&self.opened.model, self.mode) {
-            (model, Frontend::Terminal { vi }) if stage.is_none() || model.is_err() => {
-                match self.draft(vi, stage.as_ref(), reaching, reach)? {
-                    tui::Drafted::Left => return Ok(()),
-                    tui::Drafted::Said(screen, text, provider, reached) => {
-                        (Some(screen), provider, Some(Stage::Prompt(text)), reached)
-                    }
-                }
-            }
-            (Ok(provider), _) => (None, Arc::clone(provider), stage, reach()?),
-            (Err(why), mode) => {
-                let whom = if mode.is_headless() {
-                    "for a headless run"
-                } else {
-                    "to `exarch start`, which has no screen to pick one on"
-                };
-                return Err(format!(
-                    "{}: pass --model NAME {whom}. Its provider needs an API key in the \
-                     environment (e.g. ANTHROPIC_API_KEY), one stored with /providers, or a plan \
-                     signed in to with `exarch login`",
-                    why.as_deref().unwrap_or("no model is chosen")
-                ));
-            }
-        };
-        let entered = self.enter(screen)?;
-        // A run that cannot begin keeps its folder too, for its error names it.
-        std::mem::forget(unbegun.take());
-        begin(entered, provider, stage, reached)
+    fn build(&self, choice: &Choice, tuning: &Tuning) -> Result<Arc<Provider>, String> {
+        let (cap, admit) = (self.c.max_tokens, provider::unrecorded());
+        self.opened.bureau.build(choice, tuning, cap, &admit)
     }
 
-    fn draft<T>(
+    /// `start` a new run with its model and its first words, and `stay` until it is over. A
+    /// terminal has a window from the first: there he says what is lacking, has his words back
+    /// where the run does not begin, and may leave instead. `reaching` is said there of a wait.
+    fn first<T: Send>(
         &self,
-        vi: bool,
-        stage: Option<&Stage>,
-        reaching: Option<String>,
-        reach: impl Fn() -> Result<T, String>,
-    ) -> Result<tui::Drafted<T>, String> {
+        stage: Option<Stage>,
+        reaching: Option<&str>,
+        start: impl Fn(Arc<Provider>, Option<Stage>, &Scope) -> Result<T, String> + Sync,
+        stay: impl FnOnce(Entered, T) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let begin = |choice: &Choice, tuning: &Tuning, stage, stop: &Scope| {
+            let provider = self.build(choice, tuning)?;
+            let begun = start(Arc::clone(&provider), stage, stop)?;
+            self.remember(&provider);
+            Ok(begun)
+        };
+        let Frontend::Terminal { vi } = self.mode else {
+            let choice = (self.opened.choice.as_ref()).map_err(|why| {
+                unchosen(why.as_deref().unwrap_or("no model is chosen"), self.mode)
+            })?;
+            let entered = self.enter(None)?;
+            return stay(
+                entered,
+                begin(choice, &self.opened.tuning, stage, &self.stop.0)?,
+            );
+        };
         let window = window::Window::before(about(&self.info, BTreeMap::new()))
             .map_err(|why| format!("the window cannot open: {why}"))?;
         let ctx = tui::CommandCtx {
@@ -544,33 +529,33 @@ impl Launching<'_> {
             cwd: self.info.cwd,
             dial: &|| Err(io::Error::other("the run has not begun")),
         };
-        let (choice, tuning) = match &self.opened.model {
-            Ok(provider) => (Ok(provider.choice()), provider.tuning().clone()),
-            Err(why) => (Err(why.clone()), self.opened.tuning.clone()),
+        // With a log there is a run, though it failed: its words are not to be sent again.
+        let begin = |choice: &Choice, tuning: &Tuning, text, stop: &Scope| {
+            let begun = begin(choice, tuning, Some(Stage::Prompt(text)), stop);
+            let logged = !matches!(self.run.try_stat(record::RECORD), Ok(None));
+            if begun.is_err() && !logged {
+                return begun.map(Ok);
+            }
+            Ok(begun)
         };
-        let draft = tui::Draft {
-            choice,
-            tuning,
-            waiting: (stage.iter())
-                .map(|stage| stage.seed().1.to_owned())
-                .collect(),
-        };
-        let build = |choice: &Choice, tuning: &Tuning| {
-            let (cap, admit) = (self.c.max_tokens, provider::unrecorded());
-            self.opened.bureau.build(choice, tuning, cap, &admit)
-        };
-        tui::draft(
+        let begun = tui::before(
             tui::enter(self.run)?,
             window,
             (&ctx, vi),
-            draft,
-            build,
-            (reaching, reach),
-        )
+            tui::Before::new(self.opened.choice.clone(), self.opened.tuning.clone()),
+            stage.map(|stage| stage.seed().1.to_owned()),
+            reaching,
+            begin,
+        )?;
+        let Some((screen, begun)) = begun else {
+            return Ok(());
+        };
+        let entered = self.enter(Some(screen))?;
+        stay(entered, begun.map_err(|why| self.uninitialized(why))?)
     }
 
     /// Ready the frontend, on `screen` where there is one already.
-    fn enter(&self, screen: Option<tui::TerminalGuard>) -> Result<Entered, String> {
+    fn enter(&self, screen: Option<tui::Screen>) -> Result<Entered, String> {
         let run = self.run;
         #[cfg(unix)]
         let socket = || {
@@ -753,20 +738,34 @@ fn prepare_provider(
         provider::roles::bindings(&c.role, &c.role_provider, &c.role_via, &available, listing)?;
     let bureau = Arc::new(Bureau::Live(holdings));
     let roles = provider::roles::Roles::mint(roles, &bureau, &tuning, c.max_tokens)?;
-    let build = |choice: &Choice| bureau.build(choice, &tuning, c.max_tokens, &admit);
-    let model = match opening {
-        Opening::Named(choice) => Ok(build(&choice)?),
-        Opening::Restored(choice) => {
-            build(&choice).map_err(|why| Some(format!("could not restore the saved model: {why}")))
+    let choice = match opening {
+        Opening::Named(choice) => {
+            // A wrong name ends the launch before anything is made.
+            let _ = bureau.build(&choice, &tuning, c.max_tokens, &admit)?;
+            Ok(choice)
         }
+        Opening::Restored(choice) => Ok(choice),
         Opening::Choose(why) => Err(why),
     };
     Ok(Opened {
         bureau,
-        model,
+        choice,
         tuning,
         roles,
     })
+}
+
+/// What a launch without a window to choose a model in is told.
+fn unchosen(why: &str, mode: Frontend) -> String {
+    let whom = if mode.is_headless() {
+        "for a headless run"
+    } else {
+        "to `exarch start`, which has no screen to pick one on"
+    };
+    format!(
+        "{why}: pass --model NAME {whom}. Its provider needs an API key in the environment (e.g. \
+         ANTHROPIC_API_KEY), one stored with /providers, or a plan signed in to with `exarch login`"
+    )
 }
 
 /// What the window's opening card says of the launch.
@@ -831,10 +830,11 @@ fn run_at(
     // Takes the providers' keys out of the environment, before any link is started.
     let opened = prepare_provider(&c, state.as_ref(), resume.is_some())?;
     let system = prompt::assemble_far(&c.system_files, !mode.is_headless(), c.edit)?;
-    let (mut unbegun, run, _lock, mut resumed) = run_of(resume, launch_cwd.as_path())?;
+    let (_unbegun, run, _lock, mut resumed) = run_of(resume, launch_cwd.as_path())?;
+    let stop = signals::stop();
     if let Some(Resumption { tree, options, .. }) = &mut resumed {
         let engines = tree.replay.engines();
-        let unsaid = place::retire(name, place.clone(), run.clone(), engines)
+        let unsaid = place::retire(name, place.clone(), run.clone(), engines, &stop.0)
             .map_err(|e| format!("cannot resume {run}, whose shells were at '{name}': {e}"))?;
         let place = name.to_owned();
         options.shells = match unsaid {
@@ -859,11 +859,17 @@ fn run_at(
         opened,
         disk_warn_bytes,
         search,
+        stop,
     };
-    let reach = || {
-        place::launch(name, place.clone(), run.clone(), ceiling.clone()).map_err(|e| e.to_string())
+    let reach = |stop: &Scope| {
+        place::launch(name, place.clone(), run.clone(), ceiling.clone(), stop).map_err(|e| {
+            match stop.poll() {
+                Ok(()) => e.to_string(),
+                Err(_) => format!("the wait for the place '{name}' was stopped"),
+            }
+        })
     };
-    launching.host(&mut unbegun, stage, resumed, system, reach)
+    launching.host(stage, resumed, system, reach)
 }
 
 #[cfg(feature = "vm")]
@@ -886,7 +892,7 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
     let (_mode, terminal, _warn) = ral_core::io::terminal::TerminalState::probe_from_env();
     boot::face_process_signals(&terminal);
     // `--vm` conflicts with `--resume`, so the run is a new one.
-    let (mut unbegun, run, _lock, _) = run_of(None, launch_cwd.as_path())?;
+    let (_unbegun, run, _lock, _) = run_of(None, launch_cwd.as_path())?;
     let host_folders: Vec<std::path::PathBuf> =
         folders.values().map(|share| share.folder.clone()).collect();
     let system = prompt::assemble_guest(
@@ -904,19 +910,20 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
         opened,
         disk_warn_bytes,
         search: net_policy.search,
+        stop: signals::stop(),
     };
-    let booting = Some("Starting the machine for your message…".into());
-    let boot = || vm::boot(app::EXARCH, &*hypervisor, net_policy.clone());
+    let start = |provider, stage, stop: &Scope| {
+        let booted = vm::boot(app::EXARCH, &*hypervisor, net_policy.clone())?;
+        // Nothing stops a boot, so it is asked once that is over.
+        stop.poll().map_err(|_| "the machine was stopped")?;
+        let (config, system, ceiling) = (launching.config(), system.clone(), ceiling.clone());
+        vm::Guest::start(booted, config, system, ceiling, provider, &folders, stage)
+    };
     launching.first(
-        &mut unbegun,
         stage,
-        booting,
-        boot,
-        |entered, on, stage, booted| {
-            let (config, provider) = (launching.config(), Arc::clone(&on));
-            let (guest, staged) =
-                vm::Guest::start(booted, config, system, ceiling, provider, &folders, stage)?;
-            launching.remember(&on);
+        Some("Starting the machine for your message…"),
+        start,
+        |entered, (guest, staged)| {
             let result = launching.attend(entered, guest.host(), &staged);
             let port = guest.host().port();
             let failures = guest.end().err();
@@ -1244,12 +1251,13 @@ mod tests {
                 info: session_info(&c.launch, &cwd, None, "", &[]),
                 opened: Opened {
                     bureau: Arc::new(Bureau::scripted([])),
-                    model: Err(None),
+                    choice: Err(None),
                     tuning: Tuning::default(),
                     roles: Roles::default(),
                 },
                 disk_warn_bytes: None,
                 search: false,
+                stop: crate::signals::stop(),
             }
             .config();
             let engine = LaunchEngine::for_test(scratch);

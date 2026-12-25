@@ -18,7 +18,7 @@ use ral_core::process::escalation_pending;
 use std::ops::ControlFlow;
 
 use super::{
-    App,
+    App, Screen,
     app::{CommandCtx, Handoff, Job, Overlay},
     paste_burst::{Input, PasteBurst},
     prompt::{History, PromptState},
@@ -50,7 +50,7 @@ pub(crate) enum Left {
 /// # Errors
 /// Returns `Err` if the run is lost, or the terminal input/render loop fails.
 pub(crate) fn run(
-    screen: impl FnOnce() -> Result<TerminalGuard, String>,
+    screen: impl FnOnce() -> Result<Screen, String>,
     mut window: Window,
     ctx: &CommandCtx<'_>,
     vi: bool,
@@ -74,12 +74,11 @@ pub(crate) fn run(
             return Ok(Left::Over);
         }
     }
-    let mut tui = Tui {
-        guard: screen()?,
-        app,
-    };
+    let Screen { guard, typed } = screen()?;
+    app.prompt_state.set_prompt(&typed);
+    let mut tui = Tui { guard, app };
     let mut paste = PasteBurst::default();
-    let ended = ui_loop(&mut tui, &mut paste, &inbox, ctx);
+    let ended = ui_loop(&mut tui, &mut paste, &inbox, ctx, &|| false);
     // What was typed last may still wait to be told from a paste.
     let _ = deliver(&mut tui, paste.finish(), ctx);
     drop(tui.guard);
@@ -203,19 +202,20 @@ fn take_news(
 }
 
 /// One last frame, with everything heard in it.
-pub(super) fn last_frame(tui: &mut Tui) -> io::Result<()> {
+fn last_frame(tui: &mut Tui) -> io::Result<()> {
     draw(&mut tui.app, tui.guard.term())?;
     emit_tab_title(&mut tui.app);
     Ok(())
 }
 
-/// The merged render + input loop, on the UI thread.  Returns once the run is
-/// over, after one last frame with all of its news.
+/// The merged render + input loop, on the UI thread.  Returns once `until`
+/// holds, or the run is over, after one last frame with all of its news.
 pub(super) fn ui_loop(
     tui: &mut Tui,
     paste: &mut PasteBurst,
     inbox: &Receiver<Job>,
     ctx: &CommandCtx<'_>,
+    until: &dyn Fn() -> bool,
 ) -> Result<(), Exit> {
     const BATCH: usize = 64;
     let frame = Duration::from_millis(16); // ~60 FPS max
@@ -232,6 +232,9 @@ pub(super) fn ui_loop(
         // The signal ends a run of this process, and an attached window's nothing but the window.
         if escalation_pending() {
             return Err(Exit::Detach);
+        }
+        if until() {
+            return Ok(());
         }
         dirty |= flush_due_input(tui, paste, Instant::now(), ctx)?;
         let prev_focus = tui.app.tabs.focused();

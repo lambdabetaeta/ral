@@ -82,8 +82,8 @@ pub(super) fn pick_model(app: &mut App, bureau: &Bureau) {
     // Open on the focused agent's live tuning; a settled one falls back to the
     // defaults.
     let tab = app.tabs.focused();
-    let tuning = match &app.draft {
-        Some(draft) => draft.tuning.clone(),
+    let tuning = match &app.before {
+        Some(before) => before.tuning.clone(),
         None => (app.window.seen().selected(tab))
             .filter(|_| app.window.lives(tab))
             .map_or_default(|selected| selected.tuning.clone()),
@@ -112,12 +112,10 @@ pub(super) fn input(
         Input::Cancel => false,
         Input::Key(code) => match s.picker.key(*code) {
             Some(pick) => {
-                match &mut app.draft {
-                    Some(draft) => {
-                        let waited = draft.choose(pick);
-                        app.prompt_state.restore_stopped_prompts(waited);
-                    }
-                    None => app.window.model(tab, &pick),
+                if app.before.is_some() {
+                    app.choose(pick);
+                } else {
+                    app.window.model(tab, &pick);
                 }
                 false
             }

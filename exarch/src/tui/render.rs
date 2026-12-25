@@ -311,12 +311,12 @@ pub(super) fn status_model(app: &App) -> String {
         let effort = effort_label(&tuning.effort).unwrap_or("custom");
         format!("{label}/{model} ({effort})")
     };
-    if let Some(draft) = &app.draft {
-        return draft.choice.as_ref().map_or_else(
+    if let Some(before) = &app.before {
+        return before.choice.as_ref().map_or_else(
             |_| "no model".into(),
             |choice| {
                 let label = identity::label(&choice.account, &[]);
-                shown(&label, &choice.model, &draft.tuning)
+                shown(&label, &choice.model, &before.tuning)
             },
         );
     }

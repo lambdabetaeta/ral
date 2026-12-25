@@ -8,9 +8,9 @@ covers_paths: [exarch/src/tui.rs, exarch/src/tui/, vendor/edtui/]
 
 **The TUI is a window on the run, drawn on one UI thread with one `Scrollback` per agent.** The window is on [[map/exarch|exarch]] and its idea on [[design/window|window]]; see [[internals/session-record|session-record]] for what it reads.
 
-- `tui.rs`: `enter` and re-exports `draft`, `run` and `report`; `LINGER` (90 s), `DEMOTE_IDLE` (5 min).
+- `tui.rs`: `enter` and re-exports `before`, `run` and `report`; `LINGER` (90 s), `DEMOTE_IDLE` (5 min).
 - `tui/tui_loop.rs`: `run`, which says how the window was `Left`, `ui_loop`, `leave`, `take_news` and `report`; `tui/terminal.rs`: `TerminalGuard`, terminal modes, `next_event`, stderr capture and external-editor handoff ([[map/repl/frontend|repl frontend]]).
-- `tui/draft.rs`: `draft`, the same loop and `App` before there is a run, over `Window::before`; `Draft` is the model chosen so far and the message that waits for one, and `Drafted` how it was left ([[design/window|window]]).
+- `tui/before.rs`: `before`, the same loop and `App` before there is a run, over `Window::before`, going on while the run is begun on another thread; `Before` is the model chosen so far, the message that waits for one, and what stops the start ([[design/window|window]]).
 - `tui/app.rs`: `App::hear` takes the window's `News`; `App::{copy_line, copy_certified}` hold a copy until its line is certified; `key`, `KeyAction` and `Handoff` route input. `tui/commands.rs`: slash-command registry and `route_submit`; `Accounts` are the commands that an attached window refuses.
 - `tui/tabs.rs`: `Tabs`, `Tab` and its `Life`; `tui/matrix.rs`: the multi-agent strip.
 - `tui/scrollback.rs`: `Scrollback::{commit, render_window}`, the per-agent view over its slices, drawn under the unfinished lines the window gives. `tui/mirror.rs`: `Mirror` steps `Blocks<Face>`. `tui/export.rs`: `export_to` renders the slices of a stream of its own; `export_run` validates a run's record, living or not, and renders the selected agent.

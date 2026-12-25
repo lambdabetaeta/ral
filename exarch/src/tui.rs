@@ -1,7 +1,7 @@
 //! The full-screen TUI frontend.
 //!
 //! [`enter`] takes the terminal — raw mode, alternate screen, bracketed paste,
-//! mouse capture — [`draft`] holds it until the first message begins a run,
+//! mouse capture — [`before()`] holds it until the first message begins a run,
 //! and [`run`] for the REPL loop the user types into.
 //!
 //! The frontend is a [`crate::window`] on the run: it takes the news on its
@@ -10,11 +10,11 @@
 
 mod app;
 mod banner;
+mod before;
 mod block;
 mod commands;
 mod dial;
 mod diff;
-mod draft;
 mod export;
 mod fidelity;
 mod gauge;
@@ -51,9 +51,9 @@ use std::time::Duration;
 
 pub(super) use app::App;
 pub(crate) use app::CommandCtx;
-pub(crate) use draft::{Draft, Drafted, draft};
+pub(crate) use before::{Before, before};
 pub(crate) use export::export_run;
-pub use terminal::TerminalGuard;
+use terminal::TerminalGuard;
 #[cfg(unix)]
 pub(crate) use terminal::{StderrRedirect, stderr_to};
 #[cfg_attr(
@@ -68,8 +68,17 @@ pub(crate) use tui_loop::{report, run};
 ///
 /// # Errors
 /// If the terminal cannot be put into those modes, or the log not opened.
-pub fn enter(dir: &OwnDir) -> Result<TerminalGuard, String> {
-    TerminalGuard::enter(dir).map_err(|e| format!("ratatui init: {e}"))
+pub(crate) fn enter(dir: &OwnDir) -> Result<Screen, String> {
+    let guard = TerminalGuard::enter(dir).map_err(|e| format!("ratatui init: {e}"))?;
+    let typed = String::new();
+    Ok(Screen { guard, typed })
+}
+
+/// The terminal as one window hands it to the next.
+pub(crate) struct Screen {
+    guard: TerminalGuard,
+    /// Typed, and not sent.
+    typed: String,
 }
 
 /// How long a dead subagent's tab survives in the bar, so its last frame is

@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use super::App;
 use super::app::{CommandCtx, Handoff};
+use super::before;
 use super::block::Chrome;
-use super::draft;
 use super::export::export_to;
 use super::gesture::Toast;
 use super::login;
@@ -512,6 +512,9 @@ fn allowance_field(a: &Allowance, now: Timestamp) -> Field {
 pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff> {
     let trimmed = text.trim();
     let focused = app.tabs.focused();
+    if app.before.as_ref().is_some_and(|before| before.gave(&text)) {
+        return Some(Handoff::Begin(text));
+    }
     match lookup_command(trimmed) {
         Some((spec, arg)) => match spec.arg {
             Arg::Required(hint) if arg.is_empty() => {
@@ -523,7 +526,7 @@ pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) ->
         // model as one.
         None => match unrecognized_command(trimmed) {
             Some(head) => app.push_error(focused, &format!("unknown command: {head} (see /help)")),
-            None if app.draft.is_some() => {
+            None if app.before.is_some() => {
                 return (!trimmed.is_empty()).then_some(Handoff::Begin(text));
             }
             // The run refuses a line whose agent has ended, and it comes back.
@@ -545,8 +548,8 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         command,
         Command::Accounts(_) | Command::Help | Command::Legend | Command::Quit
     );
-    if app.draft.is_some() && !sessionless {
-        app.push_error(app.tabs.focused(), draft::NO_SESSION);
+    if app.before.is_some() && !sessionless {
+        app.push_error(app.tabs.focused(), before::NO_RUN);
         return None;
     }
     match command {

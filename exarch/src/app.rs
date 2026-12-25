@@ -155,7 +155,7 @@ impl App {
     }
 }
 
-/// The folder of a run that has not begun, which goes unless it does.
+/// The folder of a new run, which goes again if no log was begun in it.
 pub(crate) struct Unbegun {
     cwd: PathBuf,
     run: String,
@@ -172,7 +172,12 @@ impl Unbegun {
 
 impl Drop for Unbegun {
     fn drop(&mut self) {
-        if let Ok(Some(project)) = EXARCH.existing_project(&self.cwd) {
+        if let Ok(Some(project)) = EXARCH.existing_project(&self.cwd)
+            && let Ok(run) = project.dir(&self.run)
+            && matches!(run.try_stat(RECORD), Ok(None))
+        {
+            // Windows removes no folder that is held.
+            drop(run);
             let _ = project.remove(&self.run);
         }
     }

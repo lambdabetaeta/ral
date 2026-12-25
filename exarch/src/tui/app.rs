@@ -3,9 +3,9 @@
 //! holds is asked of the window and kept nowhere else.
 
 use super::DEMOTE_IDLE;
+use super::before::Before;
 use super::block::Chrome;
 use super::commands;
-use super::draft::Draft;
 use super::gesture::{Effect, GestureState, Toast};
 use super::login::{self, LoginOverlay};
 use super::matrix::{self, Matrix, Nav};
@@ -22,6 +22,7 @@ use crate::record::{AgentId, Commit, Record, Resumed, Transcript};
 use crate::window::{Dial, News, Read, Rewrite, Window};
 use clipboard::Clipboard;
 use ral_core::path::CwdPath;
+use ral_core::process::{RootCause, SessionScope};
 
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -169,7 +170,7 @@ pub(crate) struct App {
     /// The run is another process's, and goes on without this window.
     pub(super) attached: bool,
     /// What a window before its run has settled of it.
-    pub(super) draft: Option<Draft>,
+    pub(super) before: Option<Before>,
     pub(super) tabs: Tabs,
     pub(super) prompt_state: PromptState,
     /// At most one, a later one taking its place.
@@ -217,7 +218,7 @@ impl App {
             tabs: Tabs::new(first, name, parent, Some(window.about().card.clone())),
             window,
             attached,
-            draft: None,
+            before: None,
             prompt_state: prompt,
             held_copy: None,
             overlay: None,
@@ -638,12 +639,16 @@ impl App {
         match action {
             KeyAction::Stop | KeyAction::Cancel => {
                 let focused = self.tabs.focused();
-                if self.window.lives(focused) && self.window.seen().job(focused).is_some() {
+                if let Some(stop) = self.starting() {
+                    stop.cancel(RootCause::Cancelled);
+                } else if self.window.lives(focused) && self.window.seen().job(focused).is_some() {
                     self.window.stop(focused);
                 } else if action == KeyAction::Cancel && can_edit {
                     self.prompt_state.edit_input(k);
                 }
             }
+            // The box keeps it while the message before it begins the run.
+            KeyAction::Submit if self.starting().is_some() => {}
             KeyAction::Submit => {
                 // Every tab funnels through the one path, which parses
                 // before it forks on the focused tab — so no slash line can
@@ -654,6 +659,11 @@ impl App {
             KeyAction::Edit => self.edit(k),
         }
         None
+    }
+
+    /// What stops the run that is being begun.
+    fn starting(&self) -> Option<&SessionScope> {
+        self.before.as_ref()?.starting.as_ref()
     }
 
     /// Matrix navigation is modal: while it owns the keyboard every key but

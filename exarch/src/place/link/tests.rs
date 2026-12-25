@@ -80,7 +80,13 @@ fn the_engines_of_a_long_life_are_judged_together() {
             run: ["/bin/sh", "-c", &script, "sh"].map(String::from).into(),
             cwd: "/".into(),
         };
-        retire("box", place, run_dir.clone(), &engines)
+        retire(
+            "box",
+            place,
+            run_dir.clone(),
+            &engines,
+            &ral_core::process::SessionScope::default(),
+        )
     };
     let swept = |secret: &Token| Mark::Free(secret.as_str().into());
     let (first, second) = secrets.split_at(AT_ONCE);
@@ -106,7 +112,14 @@ fn refused(script: &str) -> PlaceFailure {
         run: ["/bin/sh", "-c", script, "sh"].map(String::from).into(),
         cwd: "/".into(),
     };
-    match dialler("box", place, run_dir.clone()).map(drop) {
+    match dialler(
+        "box",
+        place,
+        run_dir.clone(),
+        &ral_core::process::SessionScope::default(),
+    )
+    .map(drop)
+    {
         Err(LocationError::Place { name, cause }) => {
             assert_eq!(name, "box");
             cause
@@ -177,7 +190,13 @@ fn a_runs_engines_are_all_on_one_machine() {
         run: ["/bin/sh", "-c", &script, "sh"].map(String::from).into(),
         cwd: "/".into(),
     };
-    let factory = dialler("box", place, run_dir.clone()).unwrap();
+    let factory = dialler(
+        "box",
+        place,
+        run_dir.clone(),
+        &ral_core::process::SessionScope::default(),
+    )
+    .unwrap();
     let first = factory.dial(None).unwrap();
     let elsewhere = LocationError::Place {
         name: "box".into(),
@@ -191,7 +210,7 @@ fn a_runs_engines_are_all_on_one_machine() {
         let (near, _mute) = ral_core::process::cloexec_socketpair().unwrap();
         let stop = ral_core::process::SessionScope::default();
         stop.cancel(ral_core::process::RootCause::Cancelled);
-        let stopped = first_line(&mut near.into(), ROOM, PATIENCE, Some(&stop));
+        let stopped = first_line(&mut near.into(), ROOM, PATIENCE, Some((&stop, PARTING)));
         assert_eq!(stopped, Err(PlaceFailure::Silent(PARTING)));
     });
     assert!(parting.elapsed() < PARTING * 2);
@@ -215,6 +234,14 @@ fn an_engine_never_asked_for_ends_before_its_scratch_is_cleared() {
         run: ["/bin/sh", "-c", &script, "sh"].map(String::from).into(),
         cwd: "/".into(),
     };
-    drop(dialler("box", place, run_dir.clone()).unwrap());
+    drop(
+        dialler(
+            "box",
+            place,
+            run_dir.clone(),
+            &ral_core::process::SessionScope::default(),
+        )
+        .unwrap(),
+    );
     assert!(run_dir.path().join("alone").exists());
 }

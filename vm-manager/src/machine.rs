@@ -10,7 +10,7 @@ pub const MAX_FOLDERS: usize = 8;
 /// Takes each stream that a guest opens to `ports::NET`, from its boot to its end. It must not block.
 pub type Tunnels = Box<dyn Fn(Socket) + Send + Sync>;
 
-pub trait Hypervisor {
+pub trait Hypervisor: Sync {
     /// # Errors
     /// Returns the backend's boot refusal.
     fn boot(&self, tunnels: Tunnels) -> Result<Booted, Error>;
