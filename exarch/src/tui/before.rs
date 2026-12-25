@@ -1,6 +1,6 @@
 //! The window before a run: it has no agent, and its first message begins one.
 
-use super::app::CommandCtx;
+use super::app::{CommandCtx, Overlay};
 use super::paste_burst::PasteBurst;
 use super::tui_loop::{Exit, Tui, deliver, open, ui_loop};
 use super::{App, Screen};
@@ -24,6 +24,15 @@ pub(crate) struct Before {
     given: String,
     /// Stops the run that is being begun.
     pub(super) starting: Option<SessionScope>,
+}
+
+/// How a window before its run was left.
+pub(crate) enum Went<T, K> {
+    /// With what the first message began.
+    Begun(Screen, T),
+    /// For one that was there.
+    Taken(K),
+    Left,
 }
 
 impl Before {
@@ -58,22 +67,27 @@ impl Before {
 impl App {
     /// Take `pick` for the first message, which is back in the box if it waited.
     pub(super) fn choose(&mut self, pick: Pick) {
-        let waited = self.of_before(|before| {
-            before.choice = Ok(pick.choice);
-            before.tuning = pick.tuning;
-            std::mem::take(&mut before.waiting)
-        });
+        let before = self.before();
+        before.choice = Ok(pick.choice);
+        before.tuning = pick.tuning;
+        let waited = std::mem::take(&mut before.waiting);
         self.give_back(waited);
     }
 
     fn give_back(&mut self, words: Vec<String>) {
         self.prompt_state.restore_stopped_prompts(words);
-        let given = self.prompt_state.prompt_text();
-        self.of_before(|before| before.given = given);
+        self.before().given = self.prompt_state.prompt_text();
     }
 
-    fn of_before<R>(&mut self, f: impl FnOnce(&mut Before) -> R) -> R {
-        f(self.before.as_mut().expect("no run has begun"))
+    /// Have `text` wait for a model.
+    fn wait(&mut self, text: String) {
+        self.before().waiting.push(text);
+        let missing = self.before().missing();
+        self.tell(missing);
+    }
+
+    fn before(&mut self) -> &mut Before {
+        self.before.as_mut().expect("no run has begun")
     }
 
     fn tell(&mut self, why: Option<String>) {
@@ -84,19 +98,23 @@ impl App {
 }
 
 /// Hold `screen` until `start` has begun a run with the first message, which is `words` if there
-/// are any; `reaching` says what it waits for, where that takes a while. `None` if he left.
+/// are any, or `take` has another by its name; `reaching` says what the start waits for, where
+/// that takes a while.
 ///
 /// # Errors
 /// The terminal fails.
-pub(crate) fn before<T: Send>(
+pub(crate) fn before<T: Send, K>(
     screen: Screen,
     window: Window,
     (ctx, vi): (&CommandCtx<'_>, bool),
     before: Before,
     mut words: Option<String>,
-    reaching: Option<&str>,
-    start: impl Fn(&Choice, &Tuning, String, &Scope) -> Result<T, String> + Sync,
-) -> Result<Option<(Screen, T)>, String> {
+    (reaching, start): (
+        Option<&str>,
+        impl Fn(&Choice, &Tuning, String, &Scope) -> Result<T, String> + Sync,
+    ),
+    take: impl Fn(&str) -> Result<K, String>,
+) -> Result<Went<T, K>, String> {
     let root = AgentId::new(0);
     let (mut app, inbox) = open(window, false, root, vi);
     app.tell(before.missing());
@@ -106,27 +124,36 @@ pub(crate) fn before<T: Send>(
         app,
     };
     let mut paste = PasteBurst::default();
-    let ended = loop {
+    let went = loop {
         let text = match words.take() {
             Some(words) => words,
             None => match ui_loop(&mut tui, &mut paste, &inbox, ctx, &|| false) {
                 Err(Exit::Begin(text)) => text,
-                ended => break ended,
+                Err(Exit::Take(name)) => match take(&name) {
+                    Ok(another) => break Ok(Went::Taken(another)),
+                    Err(why) => {
+                        if let Some(Overlay::Runs(menu)) = &mut tui.app.overlay {
+                            menu.refuse(why);
+                        }
+                        continue;
+                    }
+                },
+                ended => break left(ended),
             },
         };
-        let (choice, tuning) = tui.app.of_before(|b| (b.choice.clone(), b.tuning.clone()));
+        let (choice, tuning) = (
+            tui.app.before().choice.clone(),
+            tui.app.before().tuning.clone(),
+        );
         let Ok(choice) = choice else {
-            tui.app.of_before(|before| before.waiting.push(text));
-            let missing = tui.app.of_before(|before| before.missing());
-            tui.app.tell(missing);
+            tui.app.wait(text);
             continue;
         };
         if let Some(reaching) = reaching {
             tui.app.push_note(root, reaching);
         }
-        let stop = SessionScope::default();
-        tui.app
-            .of_before(|before| before.starting = Some(stop.clone()));
+        let (stop, _signals) = crate::signals::stop();
+        tui.app.before().starting = Some(stop.clone());
         let (ended, begun) = thread::scope(|scope| {
             let starting = scope.spawn(|| start(&choice, &tuning, text.clone(), &stop));
             let over = || starting.is_finished();
@@ -137,13 +164,13 @@ pub(crate) fn before<T: Send>(
             let begun = starting.join();
             (ended, begun.unwrap_or_else(|panic| resume_unwind(panic)))
         });
-        tui.app.of_before(|before| before.starting = None);
+        tui.app.before().starting = None;
         let why = match begun {
             Ok(run) => {
                 let _ = deliver(&mut tui, paste.finish(), ctx);
                 let typed = tui.app.prompt_state.prompt_text();
                 let guard = tui.guard;
-                return Ok(Some((Screen { guard, typed }, run)));
+                return Ok(Went::Begun(Screen { guard, typed }, run));
             }
             Err(_) if stop.is_cancelled() => "stopped".into(),
             Err(why) => why,
@@ -152,15 +179,11 @@ pub(crate) fn before<T: Send>(
             tui.app.tell(Some(why));
             tui.app.give_back(vec![text]);
         } else {
-            tui.app.of_before(|before| {
-                before.choice = Err(Some(why));
-                before.waiting.push(text);
-            });
-            let missing = tui.app.of_before(|before| before.missing());
-            tui.app.tell(missing);
+            tui.app.before().choice = Err(Some(why));
+            tui.app.wait(text);
         }
         if ended.is_err() {
-            break ended;
+            break left(ended);
         }
     };
     // What was typed last may still wait to be told from a paste.
@@ -169,9 +192,13 @@ pub(crate) fn before<T: Send>(
     if let Err(e) = tui.app.prompt_state.keep_draft() {
         ral_core::errln!("{e}");
     }
+    went
+}
+
+fn left<T, K>(ended: Result<(), Exit>) -> Result<Went<T, K>, String> {
     match ended {
         Err(Exit::Io(e)) => Err(e.to_string()),
-        Ok(()) | Err(Exit::Begin(_) | Exit::Quit | Exit::Detach) => Ok(None),
+        _ => Ok(Went::Left),
     }
 }
 

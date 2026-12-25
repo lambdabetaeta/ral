@@ -306,7 +306,7 @@ fn the_fold_says_what_the_live_run_says() {
     // The run ends, is resumed, and goes on.
     assert_eq!(host.end(), [] as [String; 0]);
     drop((live, scratch));
-    let (lock, mut tree) = crate::locked_scan(&run).unwrap().unwrap();
+    let (lock, mut tree) = crate::runs::locked_scan(&run).unwrap().unwrap();
     let options = recover::ResumeOptions {
         now: now_unix_ms(),
         headless: false,
@@ -314,7 +314,7 @@ fn the_fold_says_what_the_live_run_says() {
         resume_on_reset: false,
         shells: recover::Shells::Here,
     };
-    let admitted = crate::admit_resume(&mut tree, &options).unwrap();
+    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     let scratch = Arc::new(Scratch::resumed(EXARCH, &run, lock).unwrap());
     let again = Script::new().then(Reply::text("back").input(23));
     let (host, _) = Host::resume(

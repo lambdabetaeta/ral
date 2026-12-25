@@ -97,7 +97,7 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
         seed: Some((kind, text.into())),
         shells: crate::record::recover::Shells::Here,
     };
-    let admitted = crate::admit_resume(&mut tree, &options).unwrap();
+    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     let (host, staged) = Host::resume(
         LaunchConfig {
             admission: Admission::Free,
@@ -167,7 +167,7 @@ fn a_resume_whose_record_grew_after_the_scan_stages_nothing() {
         seed: Some((SeedKind::Prompt, "never staged".into())),
         shells: crate::record::recover::Shells::Here,
     };
-    let admitted = crate::admit_resume(&mut tree, &options).unwrap();
+    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     run.append(RECORD).unwrap().write_all(b"{").unwrap();
     let bytes = run.read(RECORD).unwrap();
     let error = Host::resume(
@@ -221,7 +221,7 @@ fn stopped_resume_child() {
         seed: Some((SeedKind::Prompt, "never staged".into())),
         shells: crate::record::recover::Shells::Here,
     };
-    let admitted = crate::admit_resume(&mut tree, &options).unwrap();
+    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     crate::boot::face_process_signals(&ral_core::io::terminal::TerminalState::default());
     assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0, "raise SIGTERM");
     let error = Host::resume(
@@ -295,7 +295,7 @@ fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
         seed: None,
         shells: crate::record::recover::Shells::Here,
     };
-    let admitted = crate::admit_resume(&mut tree, &options).unwrap();
+    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     // Another model than the helper's, and no script left to reopen it on.
     let provider = Arc::new(Provider::scripted(
         "other-model",

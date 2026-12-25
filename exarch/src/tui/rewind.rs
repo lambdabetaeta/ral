@@ -6,6 +6,7 @@
 //! Display and input only; [`input`] drives it and posts the [`Rewrite`].
 
 use super::app::{App, Input, Overlay};
+use super::list::List;
 use super::overlay::{self, Anchor};
 use super::palette::{CYAN, Col, SLATE};
 use super::scrollback::Viewport;
@@ -19,13 +20,13 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-const BODY_W: u16 = 96;
+pub(super) const BODY_W: u16 = 96;
 const VISIBLE_ROWS: usize = 8;
 
 pub(super) struct RewindOverlay {
     /// Turn-opening prompts on screen, oldest first; never empty.
     prompts: Vec<(u64, String)>,
-    selected: usize,
+    list: List,
     /// The tab being rewound and where its viewport sat, which the preview moves.
     pub(super) tab: AgentId,
     viewport: Viewport,
@@ -34,10 +35,10 @@ pub(super) struct RewindOverlay {
 impl RewindOverlay {
     /// Over `prompts`, the latest highlighted; `None` with nothing to rewind.
     fn new(prompts: Vec<(u64, String)>, tab: AgentId, viewport: Viewport) -> Option<Self> {
-        let selected = prompts.len().checked_sub(1)?;
+        let list = List::new(prompts.len(), usize::MAX)?;
         Some(Self {
             prompts,
-            selected,
+            list,
             tab,
             viewport,
         })
@@ -45,23 +46,15 @@ impl RewindOverlay {
 
     /// The turn the highlighted prompt opened — the anchor Enter would post.
     pub(super) fn anchor(&self) -> u64 {
-        self.prompts[self.selected].0
+        self.prompts[self.list.selected()].0
     }
 
     /// Move the highlight, or resolve on Enter.
     fn key(&mut self, code: KeyCode) -> Option<u64> {
-        match code {
-            KeyCode::Up => self.selected = self.selected.saturating_sub(1),
-            KeyCode::Down => self.selected = (self.selected + 1).min(self.prompts.len() - 1),
-            KeyCode::PageUp => self.selected = self.selected.saturating_sub(VISIBLE_ROWS),
-            KeyCode::PageDown => {
-                self.selected = (self.selected + VISIBLE_ROWS).min(self.prompts.len() - 1);
-            }
-            KeyCode::Home => self.selected = 0,
-            KeyCode::End => self.selected = self.prompts.len() - 1,
-            KeyCode::Enter => return Some(self.anchor()),
-            _ => {}
+        if code == KeyCode::Enter {
+            return Some(self.anchor());
         }
+        self.list.key(code, VISIBLE_ROWS);
         None
     }
 
@@ -74,7 +67,11 @@ impl RewindOverlay {
             frame,
             Anchor::Corner,
             (BODY_W, usize::from(heights.iter().sum::<u16>())),
-            &format!(" REWIND {}/{} ", self.selected + 1, self.prompts.len()),
+            &format!(
+                " REWIND {}/{} ",
+                self.list.selected() + 1,
+                self.prompts.len()
+            ),
             " ↑↓ choose · pgup/pgdn page · home/end · enter rewind · esc keep ",
         );
         let [list, _, note] = Layout::vertical(heights.map(Constraint::Length)).areas(body);
@@ -101,16 +98,11 @@ impl RewindOverlay {
             .map(|(turn, _)| turn.to_string())
             .collect();
         let figures = Col::of(turns.iter().map(String::as_str));
-        let start = self
-            .selected
-            .saturating_sub(window / 2)
-            .min(self.prompts.len().saturating_sub(window));
-        (start..)
-            .zip(&turns[start..])
-            .take(window)
-            .map(|(i, turn)| {
+        self.list
+            .visible(window)
+            .map(|i| {
                 let lit = |style: Style| {
-                    if i == self.selected {
+                    if i == self.list.selected() {
                         style.add_modifier(Modifier::REVERSED)
                     } else {
                         style
@@ -119,7 +111,7 @@ impl RewindOverlay {
                 let opening = self.prompts[i].1.lines().next().unwrap_or_default();
                 let spans = [
                     Span::styled(
-                        format!("turn {}  ", figures.right(turn)),
+                        format!("turn {}  ", figures.right(&turns[i])),
                         lit(Style::default().fg(CYAN)),
                     ),
                     Span::styled(opening.to_owned(), lit(Style::default().fg(SLATE))),

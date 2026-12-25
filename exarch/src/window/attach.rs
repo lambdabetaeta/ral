@@ -3,7 +3,7 @@
 
 use super::socket::Half;
 use super::words::Greeting;
-use super::{Ends, greeted, socket};
+use super::{Ends, Window, greeted, socket};
 use crate::app::{EXARCH, parse_run_name};
 use crate::failure::one_line;
 use crate::place::{Link, Place, carry};
@@ -140,6 +140,13 @@ impl Machine {
             Self::At { name, .. } => format!("at '{name}'"),
         }
     }
+}
+
+/// A window on `run`, if it is to be reached here.
+pub(crate) fn living(run: &str) -> Result<Option<Window>, String> {
+    let open = || Window::open(&|| Machine::Here.dial(run)).map(Some);
+    let window = socket::answers(run).and_then(|there| if there { open() } else { Ok(None) });
+    window.map_err(|why| format!("it lives, and does not answer: {why}"))
 }
 
 /// What `exarch window` lists at `place`.

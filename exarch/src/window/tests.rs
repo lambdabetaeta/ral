@@ -341,7 +341,7 @@ fn a_late_window_sees_no_closed_session_and_where_the_run_was_resumed() {
         seed: None::<(SeedKind, String)>,
         shells: Shells::Here,
     };
-    let admitted = crate::admit_resume(&mut tree, &options).unwrap();
+    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     // The first life's scratch is still in the run's folder.
     let elsewhere = OwnDir::for_test("window-late-again").unwrap();
     let (host, _) = Host::resume(

@@ -388,20 +388,26 @@ impl Bureau {
     /// If a scripted bureau has no script left, or if the recorded account is
     /// unknown, is on another service, or has no resolved credential.
     pub(crate) fn reopen(&self, saved: &Selected) -> Result<Arc<Provider>, String> {
+        let account = self.account_for(saved)?;
+        let backend = match self {
+            Self::Live(holdings) => Backend::Live(Arc::clone(&holdings.engine)),
+            Self::Scripted(scripts) => Backend::Scripted(next_script(scripts, &saved.model)?),
+        };
+        Ok(Arc::new(Provider {
+            backend,
+            account,
+            selected: saved.clone(),
+        }))
+    }
+
+    /// The account that [`Self::reopen`] would rebuild `saved` on, building nothing.
+    ///
+    /// # Errors
+    /// If the recorded account is unknown, is on another service, or has no resolved credential.
+    pub(crate) fn account_for(&self, saved: &Selected) -> Result<Account, String> {
         match self {
-            Self::Live(holdings) => {
-                let account = recorded_account(&holdings.store.lock_ignore_poison(), saved)?;
-                Ok(Arc::new(Provider {
-                    backend: Backend::Live(Arc::clone(&holdings.engine)),
-                    account,
-                    selected: saved.clone(),
-                }))
-            }
-            Self::Scripted(scripts) => Ok(Arc::new(Provider {
-                backend: Backend::Scripted(next_script(scripts, &saved.model)?),
-                account: Account::of_service(scripted_service()),
-                selected: saved.clone(),
-            })),
+            Self::Live(holdings) => recorded_account(&holdings.store.lock_ignore_poison(), saved),
+            Self::Scripted(_) => Ok(Account::of_service(scripted_service())),
         }
     }
 

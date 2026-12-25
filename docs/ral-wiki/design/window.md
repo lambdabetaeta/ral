@@ -28,6 +28,7 @@
 - The choice is the window's until then, and so are the accounts: `/model`, `/login` and `/providers` work as in a session. What is about a conversation has none yet to be about.
 - **A message that finds no model waits, and is given back once one is chosen**; it is never sent by itself. The provider is built when the message is sent, since the account may have gone meanwhile. One that cannot be built stays chosen, for the cause may pass, unless its account is gone.
 - A place or a machine is reached for the first message, not for the window: an engine there does not wait for ever to be spoken to. **If the run does not begin, whatever the reason, he has the message back**, with what he typed meanwhile after it; the window goes on while he waits, and Ctrl-C ends the wait. Once there is a log the words are in it, and are not to be sent again.
+- **An earlier exarchate is taken up from there too.** `/resume` lists those of the folder by their first message. Attaching to one that lives and resuming one that has ended is one act, for either way what was said is there and waits. A refusal is told in the menu, and claiming writes nothing, so it costs nothing to try. A window that has its exarchate keeps it: its process hosts one.
 - Without a terminal there is nobody to ask, so such a launch names its model or is refused.
 
 ## Who may speak

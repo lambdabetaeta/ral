@@ -116,7 +116,7 @@ fn leave(mut app: App, ended: Result<(), Exit>) -> Result<Left, String> {
         Err(Exit::Quit) => Ok(Left::Quit),
         Err(Exit::Detach) => Ok(Left::Detached),
         Err(Exit::Io(e)) => Err(e.to_string()),
-        Err(Exit::Begin(_)) => unreachable!("the run has begun"),
+        Err(Exit::Begin(_) | Exit::Take(_)) => unreachable!("the run has begun"),
     };
     while left != Ok(Left::Over)
         && let Some(patience) = deadline.checked_duration_since(Instant::now())
@@ -161,6 +161,8 @@ pub(crate) fn report(run_dir: &ral_core::own::OwnDir, spent: Usage) {
 pub(super) enum Exit {
     /// Only a window before its run leaves so.
     Begin(String),
+    /// Likewise: take up the earlier one of this name.
+    Take(String),
     Quit,
     Detach,
     Io(io::Error),
@@ -402,6 +404,7 @@ pub(super) fn deliver(
         match input {
             Input::Key(k) => match tui.app.key(k, ctx) {
                 Some(Handoff::Begin(text)) => return Err(Exit::Begin(text)),
+                Some(Handoff::Take(name)) => return Err(Exit::Take(name)),
                 Some(Handoff::Compose) => compose_in_editor(tui)?,
                 Some(Handoff::Quit) => return Err(Exit::Quit),
                 Some(Handoff::Detach) => return Err(Exit::Detach),

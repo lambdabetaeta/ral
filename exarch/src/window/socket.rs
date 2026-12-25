@@ -8,7 +8,8 @@ use crate::place::Link;
 use crate::record::Token;
 use crate::site::{Silent, site};
 use ral_core::own::OwnDir;
-use ral_core::path::Kind;
+use ral_core::path::{Kind, XdgKind};
+use std::collections::BTreeSet;
 use std::fs::Permissions;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::Shutdown;
@@ -113,6 +114,26 @@ pub(super) fn reach(run: &str) -> io::Result<UnixStream> {
     })
 }
 
+/// The names of the runs that listen on this machine: somebody answers a connect. Nothing is
+/// greeted, waited for or written.
+pub(crate) fn living() -> BTreeSet<String> {
+    let folder = || {
+        let state = OwnDir::xdg_existing(EXARCH.name(), XdgKind::State).ok()??;
+        state.within(&EXARCH.windows_dir()?).ok()
+    };
+    let Some(folder) = folder() else {
+        return BTreeSet::new();
+    };
+    (folder.list().into_iter().flatten())
+        .filter_map(|entry| {
+            let run = entry.name.strip_suffix(SUFFIX)?;
+            let (_, address) = address(&folder, run).ok()?;
+            UnixStream::connect_addr(&address).ok()?;
+            Some(run.to_owned())
+        })
+        .collect()
+}
+
 /// Every run on this machine that is not known to be dead, with the line of its greeting, if it gave
 /// one in time.
 pub(super) fn survey() -> io::Result<Vec<(String, Option<String>)>> {
@@ -185,6 +206,17 @@ impl Write for Half {
     fn flush(&mut self) -> io::Result<()> {
         (&*self.stream).flush()
     }
+}
+
+/// Whether the run of that name is to be reached.
+///
+/// # Errors
+/// It is, and does not greet in time.
+pub(super) fn answers(run: &str) -> io::Result<bool> {
+    let Ok(stream) = reach(run) else {
+        return Ok(false);
+    };
+    greeting(stream).map(|_| true)
 }
 
 fn greeting(mut stream: UnixStream) -> io::Result<String> {

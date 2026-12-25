@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
 
-struct Here {
-    home: TempDir,
-    model: Model,
+pub(crate) struct Here {
+    pub(crate) home: TempDir,
+    pub(crate) model: Model,
 }
 
 impl Here {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         // A headless run ends at its `reply` alone.
         let model = Model::new(|last, before| {
             if last.contains("headless") {
@@ -29,7 +29,7 @@ impl Here {
         Self { home, model }
     }
 
-    fn exarch(&self, words: &[&str]) -> Command {
+    pub(crate) fn exarch(&self, words: &[&str]) -> Command {
         let mut exarch = Command::new(EXARCH);
         exarch
             .args(words)
@@ -38,16 +38,16 @@ impl Here {
         exarch
     }
 
-    fn done(&self, words: &[&str]) -> Output {
+    pub(crate) fn done(&self, words: &[&str]) -> Output {
         self.exarch(words).stdin(Stdio::null()).output().unwrap()
     }
 
-    fn open(&self, words: &[&str]) -> Pane {
+    pub(crate) fn open(&self, words: &[&str]) -> Pane {
         Pane::open(&mut self.exarch(&[&["--base", "dangerous"], words].concat()))
     }
 
     /// A run made with no window, which saves its model; and its folder.
-    fn ran(&self) -> PathBuf {
+    pub(crate) fn ran(&self) -> PathBuf {
         said(self.done(&[
             "--base",
             "dangerous",
@@ -64,7 +64,7 @@ impl Here {
     }
 
     /// The folders of the runs of every project.
-    fn runs(&self) -> Vec<PathBuf> {
+    pub(crate) fn runs(&self) -> Vec<PathBuf> {
         let state = self.home.path().join(".local/state/exarch");
         let dirs = |of: &Path| -> Vec<PathBuf> {
             let entries = std::fs::read_dir(of).into_iter().flatten().flatten();
@@ -98,7 +98,7 @@ impl Here {
     }
 }
 
-fn quit(mut pane: Pane) {
+pub(crate) fn quit(mut pane: Pane) {
     pane.enter("/quit");
     let (well, screen) = pane.ended();
     assert!(well, "{screen}");
@@ -237,7 +237,10 @@ fn a_run_that_does_not_begin_gives_the_message_back() {
             "marmalade"
         };
         here.holds(window, left);
-        assert_eq!(here.runs(), Vec::<PathBuf>::new(), "{says}");
+        // A folder stays only for what the engine said there.
+        assert_eq!(here.logged(), 0, "{says}");
+        let mut left = here.runs().into_iter();
+        assert!(left.all(|run| run.join("engine.log").exists()), "{says}");
         assert_eq!(running(&["sleep", "6789"]), []);
     }
 }

@@ -10,6 +10,8 @@ mod model_cache;
 mod place;
 mod policy;
 #[cfg(target_os = "linux")]
+mod resume;
+#[cfg(target_os = "linux")]
 mod window;
 mod wire;
 

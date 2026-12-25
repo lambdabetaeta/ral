@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 7e3e0408c
+verified_at_commit: 7607d8f56
 verified_at_date: 2026-12-25
-anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, Bureau::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingOwner::activate, Headless::run]
+anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, Bureau::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingOwner::activate, Headless::run, runs::list, runs::claim, runs::select, Resume::runnable, recover::head, recover::answering, socket::living, Bureau::account_for]
 ---
 
 # Resume
@@ -10,9 +10,15 @@ anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, pre
 
 The order is scan, admit, preflight, plan, stop check, commit, assemble, activate. Nothing is written to the record before commit.
 
+## List and claim
+
+- The list is every one of the project's that has a record, the last written first. It takes no lock and writes nothing. Each is read to the first words said to it; its agents that answer the human are counted from the lines of births alone. One lives if somebody answers at its socket.
+- Left out: headless runs, and runs without words that do not live. One whose first line cannot be read is listed as unfit. The first line also tells the other unfit: a machine's, one without tools, shells elsewhere than the launch is.
+- A claim locks, scans, admits and, for local shells, checks the scratch binding. It writes nothing, and a refusal releases the lock. Whether each open human root's recorded selection has an account is asked apart, by the check that reopening makes.
+
 ## Select and admit
 
-- A target names a managed run or its `record.jsonl`. Without a target, discovery visits the current project's candidates newest first, skipping unpublished, locked, non-resumable and all-closed runs. Damage, I/O failure and admission refusal stop the search rather than selecting an older run.
+- A target names a managed run or its `record.jsonl`. Without a target, discovery visits the current project's candidates newest first, skipping unpublished, locked, non-resumable and all-closed runs; an interactive launch also skips headless runs and those with a brief, which are apps'. Damage, I/O failure and admission refusal stop the search rather than selecting an older run.
 - With the existing run lock held, scan the measured extent on the handle that will become the writer. The scan accepts each line into a `Replay` (forest, control state, open contexts, each agent's start and last live activity) and sums usage, without buffering the log; recovery's planner drafts its lines onto that same replay. Only a final unterminated fragment or a final syntax or sum failure after the founding line is a tear. Foreign shape or records, damage inside the prefix, a refused line and short reads are errors, not tears.
 - An admissible run was founded in process or at a [[design/places|place]], with harness tools, and has an open human root. It resumes where its shells were: `--at` must name the founding line's place, or be absent if that has none, and discovery skips the runs that are elsewhere. Admission checks open names, that every open root is reopenable (recorded grants open, a complete model selection, parsable bookings) and the scratch binding. Headless requires exactly one open root and a nonblank prompt or an eligible `--continue` ([[invariants/resume-admission-is-read-only|read-only admission]]). One bounded read obtains the [[internals/context-fold|interrupted-call evidence]].
 

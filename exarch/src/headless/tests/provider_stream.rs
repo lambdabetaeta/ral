@@ -396,7 +396,7 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
         })
         .unwrap();
     assert_eq!(signed_parts(canonical), pairs);
-    let (lock, mut tree) = crate::locked_scan(&run_dir).unwrap().unwrap();
+    let (lock, mut tree) = crate::runs::locked_scan(&run_dir).unwrap().unwrap();
     let resumed = tree.replay.context(id).unwrap();
     let rendered = resumed.rendered();
     let stored = rendered
@@ -426,7 +426,7 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
         resume_on_reset: false,
         shells: crate::record::recover::Shells::Here,
     };
-    let admitted = crate::admit_resume(&mut tree, &options).unwrap();
+    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     let scratch = Arc::new(Scratch::resumed(EXARCH, &run_dir, lock).unwrap());
     let (host, staged) = Host::resume(
         config(&run_dir),

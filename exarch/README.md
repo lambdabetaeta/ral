@@ -85,6 +85,10 @@ cargo run -p exarch -- --file task.md
 cargo run -p exarch -- --headless --file task.md
 ```
 
+Type `/resume` in a fresh window for the earlier exarchates of the folder, the last
+used first: Enter attaches to one that is alive, and goes on with one that has
+ended.
+
 Use `--resume [<run>]` to reopen a local run. With no path, exarch selects
 an eligible inactive run. Reopening does not replay commands or restart
 interrupted work. Use `--continue` to explicitly continue interrupted work,

@@ -112,7 +112,7 @@ fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
         seed: None,
         shells: Shells::Here,
     };
-    let admitted = crate::admit_resume(&mut tree, &options).unwrap();
+    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     let asks = Script::new()
         .then(Reply::tool_calls(vec![ral_call("mark", "return $mark")]))
         .then(Reply::text("looked"));

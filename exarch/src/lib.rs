@@ -36,6 +36,7 @@ pub(crate) mod port;
 pub mod prompt;
 pub mod provider;
 pub mod record;
+pub mod runs;
 pub(crate) mod schedule;
 pub(crate) mod shell_eval;
 pub(crate) mod signals;
@@ -56,10 +57,14 @@ use host::{Host, Stage};
 use provider::models::Ask;
 use provider::state::{Opening, State, opening};
 use provider::{Bureau, Choice, Holdings, Provider, Tuning};
+use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
+use ral_core::path::CwdPath;
 use ral_core::process::{AmbientForward, Scope, SessionScope};
 use ral_core::protocol::RecordedGrants;
+use ral_core::sync::LockExt as _;
 use record::{AgentId, PostId, Resumed, recover};
+use runs::Resume;
 use std::{collections::BTreeMap, io, path::Path, sync::Arc};
 
 /// Engine definitions for local and `--engine` sessions.
@@ -210,15 +215,46 @@ fn launch(mut c: cli::Launch, mode: Frontend, prompt: Option<String>) -> Result<
             "--vm is unavailable: this exarch binary was built without the `vm` feature".into(),
         );
     }
-    if let Some(name) = c.at.take() {
-        #[cfg(unix)]
-        return run_at(c, mode, stage, &name);
-        #[cfg(not(unix))]
+    let at = c.at.take();
+    #[cfg(not(unix))]
+    if let Some(name) = at {
         return Err(format!(
             "--at {name} is unavailable: exarch reaches no place from Windows yet"
         ));
     }
-    run_local(c, mode, stage)
+    let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
+    // Before the accounts are looked for, and without making anything.
+    let resume = (c.resume.take())
+        .map(|target| {
+            policy::parse_profile(&c.profile).map_err(|e| e.plain())?;
+            let options = resume_options(mode, stage.as_ref());
+            runs::select(cwd.as_path(), target.as_deref(), options, at.as_deref())
+        })
+        .transpose()?;
+    let (_mode, terminal, _warn) = TerminalState::probe_from_env();
+    boot::face_process_signals(&terminal);
+    let holdings = holdings()?;
+    let host = |stage, resume| match at.as_deref() {
+        #[cfg(unix)]
+        Some(name) => run_at(&c, mode, &cwd, &holdings, stage, resume, name),
+        _ => run_local(&c, mode, &cwd, &holdings, terminal, stage, resume),
+    };
+    match host(stage, resume)? {
+        None => Ok(()),
+        Some(Taken::Resume(resume)) => host(None, Some(*resume)).map(drop),
+        #[cfg(unix)]
+        Some(Taken::Window(run, window)) => {
+            let vi = matches!(mode, Frontend::Terminal { vi: true });
+            watch(&window::attach::Machine::Here, &run, *window, vi, watching)
+        }
+    }
+}
+
+/// What he took up in the window instead of founding one.
+enum Taken {
+    Resume(Box<Resume>),
+    #[cfg(unix)]
+    Window(String, Box<window::Window>),
 }
 
 #[derive(Clone, Copy)]
@@ -246,23 +282,15 @@ impl Frontend {
     }
 }
 
-fn run_local(mut c: cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), String> {
-    let launch_cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
-    let resume = c
-        .resume
-        .take()
-        .map(|target| {
-            select_resume(
-                launch_cwd.as_path(),
-                target.as_deref(),
-                mode,
-                &c,
-                stage.as_ref(),
-                None,
-            )
-        })
-        .transpose()?;
-    // Before the provider is set up, and without making anything.
+fn run_local(
+    c: &cli::Launch,
+    mode: Frontend,
+    cwd: &CwdPath,
+    holdings: &Holdings,
+    terminal: TerminalState,
+    stage: Option<Stage>,
+    resume: Option<Resume>,
+) -> Result<Option<Taken>, String> {
     let bound = (resume.as_ref())
         .map(|Resume { app, run, .. }| {
             app::Scratch::check_resume(*app, run).map_err(|e| format!("scratch for {run}: {e}"))
@@ -270,12 +298,9 @@ fn run_local(mut c: cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result
         .transpose()?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
     let search = net_policy::load()?.search;
-    let state = app::EXARCH.existing_project(launch_cwd.as_path())?;
-    let (_mode, terminal, _warn) = ral_core::io::terminal::TerminalState::probe_from_env();
-    boot::face_process_signals(&terminal);
-    let opened = prepare_provider(&c, state.as_ref(), resume.is_some())?;
+    let opened = prepare_provider(c, cwd, holdings, resume.is_some())?;
     // Bound first, so that it goes last.
-    let (_unbegun, run, lock, resumed) = run_of(resume, launch_cwd.as_path())?;
+    let (_unbegun, run, lock, resumed) = run_of(resume, cwd.as_path())?;
     let scratch = match bound {
         Some(bound) => bound.open(lock),
         None => app::Scratch::found(app::EXARCH, &run, lock),
@@ -283,7 +308,7 @@ fn run_local(mut c: cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result
     .map_err(|e| format!("scratch for {run}: {e}"))?;
     let scratch = Arc::new(scratch);
     let invocation = policy::for_invocation(
-        &launch_cwd,
+        cwd,
         scratch.spelling(),
         &c.profile,
         c.extend.as_deref(),
@@ -301,21 +326,21 @@ fn run_local(mut c: cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result
             &c.system_files,
             &invocation.stack,
             boot_floor.baseline(),
-            &launch_cwd,
+            cwd,
             !mode.is_headless(),
             c.edit,
         )?
     };
     let engine = agent::LaunchEngine::home(
         Arc::clone(&scratch),
-        launch_cwd.clone(),
+        cwd.clone(),
         invocation.stack,
         terminal,
     )
     .map_err(|e| e.with_context("exarch cannot start").plain())?;
     let launching = Launching {
-        info: session_info(&c, &launch_cwd, None, &system, &invocation.restricts),
-        c: &c,
+        info: session_info(c, cwd, None, &system, &invocation.restricts),
+        c,
         mode,
         run: &run,
         opened,
@@ -336,25 +361,49 @@ fn run_name(run: &OwnDir) -> String {
 /// `exarch attach`: a window on a run, until he leaves it or the run is over.
 #[cfg(unix)]
 fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), String> {
-    use tui::Left;
     let machine = window::attach::Machine::named(at)?;
     let run = machine.chosen(wanted)?;
     let dial = || machine.dial(&run);
     let window =
         window::Window::open(&dial).map_err(|why| format!("could not attach to {run}: {why}"))?;
+    watch(&machine, &run, window, vi, || {
+        // From here a terminal that closes ends the window, and not the process before it has
+        // kept the draft.
+        let (_mode, terminal, _warn) = TerminalState::probe_from_env();
+        boot::face_process_signals(&terminal);
+        watching()
+    })
+}
+
+/// The screen of a window that has no folder of its own.
+#[cfg(unix)]
+fn watching() -> Result<tui::Screen, String> {
+    tui::enter(&app::EXARCH.own(ral_core::path::XdgKind::Cache)?)
+}
+
+/// Show `window`, on `run`, until he leaves it or the run is over.
+#[cfg(unix)]
+fn watch(
+    machine: &window::attach::Machine,
+    run: &str,
+    window: window::Window,
+    vi: bool,
+    screen: impl FnOnce() -> Result<tui::Screen, String>,
+) -> Result<(), String> {
+    use tui::Left;
+    let dial = || machine.dial(run);
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
     let ctx = tui::CommandCtx {
         bureau: None,
         cwd: &cwd,
         dial: &dial,
-    };
-    let screen = || {
-        let cache = app::EXARCH.own(ral_core::path::XdgKind::Cache)?;
-        // From here a terminal that closes ends the window, and not the process before it has
-        // kept the draft.
-        let (_mode, terminal, _warn) = ral_core::io::terminal::TerminalState::probe_from_env();
-        boot::face_process_signals(&terminal);
-        tui::enter(&cache)
+        runs: &|| {
+            Err(
+                "this window has an exarchate: /quit ends it and keeps it in the list, /detach \
+                 leaves it alive; then `exarch` and /resume"
+                    .into(),
+            )
+        },
     };
     let again = machine.typed(&format!("attach {run}"));
     match tui::run(screen, window, &ctx, vi, None) {
@@ -374,20 +423,43 @@ fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), Stri
     Ok(())
 }
 
+fn resume_options(mode: Frontend, stage: Option<&Stage>) -> recover::ResumeOptions {
+    recover::ResumeOptions {
+        now: app::now_unix_ms(),
+        headless: mode.is_headless(),
+        seed: stage.map(|s| {
+            let (kind, text) = s.seed();
+            (kind, text.to_owned())
+        }),
+        resume_on_reset: !mode.is_headless(),
+        shells: recover::Shells::Here,
+    }
+}
+
 /// A run's host, and the posts that were staged as it began.
 type Begun = (Host, Vec<(AgentId, PostId)>);
 
-type RunOf = (
-    Option<app::Unbegun>,
-    OwnDir,
-    app::RunLock,
-    Option<Resumption>,
+/// What a claimed run is resumed from.
+type ToResume = (
+    recover::ValidatedTree,
+    recover::Admitted,
+    recover::ResumeOptions,
 );
+
+type RunOf = (Option<app::Unbegun>, OwnDir, app::RunLock, Option<ToResume>);
 
 /// The run that `resume` opens again, or a new one of the project at `cwd`.
 fn run_of(resume: Option<Resume>, cwd: &Path) -> Result<RunOf, String> {
-    if let Some(resume) = resume {
-        return Ok((None, resume.run, resume.lock, Some(resume.resumption)));
+    if let Some(Resume {
+        app: _,
+        run,
+        lock,
+        tree,
+        admitted,
+        options,
+    }) = resume
+    {
+        return Ok((None, run, lock, Some((tree, admitted, options))));
     }
     let (run, lock) = app::EXARCH.new_run(cwd)?;
     Ok((app::Unbegun::of(cwd, &run), run, lock, None))
@@ -438,15 +510,16 @@ impl Launching<'_> {
     fn host(
         &self,
         stage: Option<Stage>,
-        resumed: Option<Resumption>,
+        resumed: Option<ToResume>,
         system: String,
         reach: impl Fn(&Scope) -> Result<agent::LaunchEngine, String> + Sync,
-    ) -> Result<(), String> {
-        let Some(resumption) = resumed else {
+    ) -> Result<Option<Taken>, String> {
+        let Some((tree, admitted, options)) = resumed else {
             let reaching =
                 (self.info.at).map(|name| format!("Reaching the place '{name}' for your message…"));
             let start = |provider, stage, stop: &Scope| {
                 let (grants, engine) = (RecordedGrants::default(), reach(stop)?);
+                unstopped(stop)?;
                 let system = system.clone();
                 Host::start(self.config(), system, engine, provider, grants, stage)
                     .map_err(|e| e.to_string())
@@ -455,11 +528,6 @@ impl Launching<'_> {
                 self.stay(entered, begun)
             });
         };
-        let Resumption {
-            tree,
-            admitted,
-            options,
-        } = resumption;
         let choice = self.opened.choice.as_ref().ok();
         let named = (choice.map(|choice| self.build(choice, &self.opened.tuning))).transpose()?;
         let (engine, entered) = (reach(&self.stop.0)?, self.enter(None)?);
@@ -476,7 +544,7 @@ impl Launching<'_> {
         if let Some(provider) = named {
             self.remember(&provider);
         }
-        self.stay(entered, resumed)
+        self.stay(entered, resumed).map(|()| None)
     }
 
     fn uninitialized(&self, why: impl std::fmt::Display) -> String {
@@ -498,16 +566,18 @@ impl Launching<'_> {
 
     /// `start` a new run with its model and its first words, and `stay` until it is over. A
     /// terminal has a window from the first: there he says what is lacking, has his words back
-    /// where the run does not begin, and may leave instead. `reaching` is said there of a wait.
+    /// where the run does not begin, and may leave instead or take up another. `reaching` is said
+    /// there of a wait.
     fn first<T: Send>(
         &self,
         stage: Option<Stage>,
         reaching: Option<&str>,
         start: impl Fn(Arc<Provider>, Option<Stage>, &Scope) -> Result<T, String> + Sync,
         stay: impl FnOnce(Entered, T) -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Taken>, String> {
         let begin = |choice: &Choice, tuning: &Tuning, stage, stop: &Scope| {
             let provider = self.build(choice, tuning)?;
+            unstopped(stop)?;
             let begun = start(Arc::clone(&provider), stage, stop)?;
             self.remember(&provider);
             Ok(begun)
@@ -517,10 +587,8 @@ impl Launching<'_> {
                 unchosen(why.as_deref().unwrap_or("no model is chosen"), self.mode)
             })?;
             let entered = self.enter(None)?;
-            return stay(
-                entered,
-                begin(choice, &self.opened.tuning, stage, &self.stop.0)?,
-            );
+            let begun = begin(choice, &self.opened.tuning, stage, &self.stop.0)?;
+            return stay(entered, begun).map(|()| None);
         };
         let window = window::Window::before(about(&self.info, BTreeMap::new()))
             .map_err(|why| format!("the window cannot open: {why}"))?;
@@ -528,6 +596,7 @@ impl Launching<'_> {
             bureau: Some(&self.opened.bureau),
             cwd: self.info.cwd,
             dial: &|| Err(io::Error::other("the run has not begun")),
+            runs: &|| self.others(),
         };
         // With a log there is a run, though it failed: its words are not to be sent again.
         let begin = |choice: &Choice, tuning: &Tuning, text, stop: &Scope| {
@@ -538,20 +607,61 @@ impl Launching<'_> {
             }
             Ok(begun)
         };
-        let begun = tui::before(
+        let went = tui::before(
             tui::enter(self.run)?,
             window,
             (&ctx, vi),
             tui::Before::new(self.opened.choice.clone(), self.opened.tuning.clone()),
             stage.map(|stage| stage.seed().1.to_owned()),
-            reaching,
-            begin,
+            (reaching, begin),
+            |name| self.take(name),
         )?;
-        let Some((screen, begun)) = begun else {
-            return Ok(());
+        match went {
+            tui::Went::Left => Ok(None),
+            tui::Went::Taken(another) => Ok(Some(another)),
+            tui::Went::Begun(screen, Ok(begun)) => {
+                stay(self.enter(Some(screen))?, begun).map(|()| None)
+            }
+            tui::Went::Begun(screen, Err(why)) => {
+                screen.keep();
+                Err(self.uninitialized(why))
+            }
+        }
+    }
+
+    /// What `/resume` lists: those of this folder that a terminal began.
+    fn others(&self) -> Result<Vec<runs::Entry>, String> {
+        if self.c.vm || self.c.chat {
+            return Err(
+                "this window is for a machine or a chat, and no earlier exarchate goes on there: \
+                 open a plain `exarch` for /resume"
+                    .into(),
+            );
+        }
+        let Some(project) = app::EXARCH.existing_project(self.info.cwd.as_path())? else {
+            return Ok(Vec::new());
         };
-        let entered = self.enter(Some(screen))?;
-        stay(entered, begun.map_err(|why| self.uninitialized(why))?)
+        let mut others = runs::list(&project, self.info.at)?;
+        others.retain(|entry| entry.folders.is_none());
+        Ok(others)
+    }
+
+    /// Take up the exarchate `name` of this folder: a window on it if it lives, or else its log.
+    fn take(&self, name: &str) -> Result<Taken, String> {
+        #[cfg(unix)]
+        if let Some(window) = window::attach::living(name)? {
+            return Ok(Taken::Window(name.into(), Box::new(window)));
+        }
+        let own = keeps_model(self.c)?;
+        let project = app::EXARCH
+            .existing_project(self.info.cwd.as_path())?
+            .ok_or("it is gone")?;
+        let options = resume_options(self.mode, None);
+        let resume = runs::claim(app::EXARCH, project.dir(name)?, options, self.info.at)?;
+        if own {
+            resume.runnable(&self.opened.bureau)?;
+        }
+        Ok(Taken::Resume(Box::new(resume)))
     }
 
     /// Ready the frontend, on `screen` where there is one already.
@@ -626,6 +736,13 @@ impl Launching<'_> {
                         bureau: Some(bureau),
                         cwd: info.cwd,
                         dial,
+                        runs: &|| {
+                            Err(
+                                "this window has an exarchate: /quit ends it and keeps it in the \
+                                 list; then `exarch` and /resume"
+                                    .into(),
+                            )
+                        },
                     };
                     let shown = || {
                         let window = window::Window::open(dial)
@@ -701,23 +818,14 @@ impl Launching<'_> {
 /// that is `resumed` keeps its own model unless `c` names one.
 fn prepare_provider(
     c: &cli::Launch,
-    state_dir: Option<&OwnDir>,
+    cwd: &CwdPath,
+    holdings: &Holdings,
     resumed: bool,
 ) -> Result<Opened, String> {
-    let own = resumed && c.model.is_none();
-    if own && (c.provider.is_some() || c.effort.is_some() || c.max_tokens.is_some()) {
-        return Err(
-            "a resumed run keeps its own model, with its account, effort and output limit: to \
-             change one of them, pass --model NAME too"
-                .into(),
-        );
-    }
-    let store = wallet::Wallet::of(app::EXARCH, config::CONFIG_FILE, config::LABEL)
-        .map_err(|error| error.to_string())?
-        .prepare()?;
-    let available = store.available();
-    let holdings = Holdings::new(store, app::EXARCH);
-    let saved = state_dir.and_then(provider::state::load);
+    let own = resumed && keeps_model(c)?;
+    let available = holdings.store.lock_ignore_poison().available();
+    let state = app::EXARCH.existing_project(cwd.as_path())?;
+    let saved = state.as_ref().and_then(provider::state::load);
     let tuning = Tuning::at(c.effort.as_deref())?;
     let admit = provider::unrecorded();
     let listing =
@@ -736,7 +844,7 @@ fn prepare_provider(
     };
     let roles =
         provider::roles::bindings(&c.role, &c.role_provider, &c.role_via, &available, listing)?;
-    let bureau = Arc::new(Bureau::Live(holdings));
+    let bureau = Arc::new(Bureau::Live(holdings.clone()));
     let roles = provider::roles::Roles::mint(roles, &bureau, &tuning, c.max_tokens)?;
     let choice = match opening {
         Opening::Named(choice) => {
@@ -753,6 +861,32 @@ fn prepare_provider(
         tuning,
         roles,
     })
+}
+
+/// Whether an exarchate that `c` resumes keeps its own model.
+fn keeps_model(c: &cli::Launch) -> Result<bool, String> {
+    let own = c.model.is_none();
+    if own && (c.provider.is_some() || c.effort.is_some() || c.max_tokens.is_some()) {
+        return Err(
+            "a resumed exarchate keeps its own model, with its account, effort and output limit: \
+             to change one of them, pass --model NAME too"
+                .into(),
+        );
+    }
+    Ok(own)
+}
+
+fn unstopped(stop: &Scope) -> Result<(), String> {
+    stop.poll().map_err(|_| "stopped".into())
+}
+
+/// The accounts there are. It takes the providers' keys out of the environment, so it comes once,
+/// and before any link is started.
+fn holdings() -> Result<Holdings, String> {
+    let store = wallet::Wallet::of(app::EXARCH, config::CONFIG_FILE, config::LABEL)
+        .map_err(|error| error.to_string())?
+        .prepare()?;
+    Ok(Holdings::new(store, app::EXARCH))
 }
 
 /// What a launch without a window to choose a model in is told.
@@ -807,32 +941,24 @@ fn hub(host: &Host, info: &SessionInfo<'_>, bureau: &Arc<Bureau>) -> Arc<window:
 /// Run with every engine at the place `name`. The run, its log and its keys stay here.
 #[cfg(unix)]
 fn run_at(
-    mut c: cli::Launch,
+    c: &cli::Launch,
     mode: Frontend,
+    cwd: &CwdPath,
+    holdings: &Holdings,
     stage: Option<Stage>,
+    resume: Option<Resume>,
     name: &str,
-) -> Result<(), String> {
+) -> Result<Option<Taken>, String> {
     let profile = policy::parse_profile(&c.profile).map_err(|e| e.plain())?;
     let ceiling = policy::profile_grant(profile).map_err(|e| e.plain())?;
     let search = net_policy::for_profile(profile)?.search;
     let place = config::place(name)?;
-    let launch_cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
-    let resume = (c.resume.take())
-        .map(|target| {
-            let (cwd, target) = (launch_cwd.as_path(), target.as_deref());
-            select_resume(cwd, target, mode, &c, stage.as_ref(), Some(name))
-        })
-        .transpose()?;
-    let state = app::EXARCH.existing_project(launch_cwd.as_path())?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
-    let (_mode, terminal, _warn) = ral_core::io::terminal::TerminalState::probe_from_env();
-    boot::face_process_signals(&terminal);
-    // Takes the providers' keys out of the environment, before any link is started.
-    let opened = prepare_provider(&c, state.as_ref(), resume.is_some())?;
+    let opened = prepare_provider(c, cwd, holdings, resume.is_some())?;
     let system = prompt::assemble_far(&c.system_files, !mode.is_headless(), c.edit)?;
-    let (_unbegun, run, _lock, mut resumed) = run_of(resume, launch_cwd.as_path())?;
+    let (_unbegun, run, _lock, mut resumed) = run_of(resume, cwd.as_path())?;
     let stop = signals::stop();
-    if let Some(Resumption { tree, options, .. }) = &mut resumed {
+    if let Some((tree, _, options)) = &mut resumed {
         let engines = tree.replay.engines();
         let unsaid = place::retire(name, place.clone(), run.clone(), engines, &stop.0)
             .map_err(|e| format!("cannot resume {run}, whose shells were at '{name}': {e}"))?;
@@ -852,8 +978,8 @@ fn run_at(
         }
     }
     let launching = Launching {
-        info: session_info(&c, &launch_cwd, Some(name), &system, &[]),
-        c: &c,
+        info: session_info(c, cwd, Some(name), &system, &[]),
+        c,
         mode,
         run: &run,
         opened,
@@ -883,13 +1009,12 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
     let folders = opening_shares(&c.folders, launch_cwd.as_path(), profile)?;
     let ceiling = policy::profile_grant(profile).map_err(|e| e.plain())?;
     let net_policy = net_policy::for_profile(profile)?;
-    let state = app::EXARCH.existing_project(launch_cwd.as_path())?;
-    let opened = prepare_provider(c, state.as_ref(), false)?;
+    let opened = prepare_provider(c, &launch_cwd, &holdings()?, false)?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
     // Last of the checks: detection may inflate and hash the boot media.
     let hypervisor = vm_manager::detect(vm::boot_media(app::EXARCH, flavor)?)
         .map_err(|e| e.worded(shown).to_string())?;
-    let (_mode, terminal, _warn) = ral_core::io::terminal::TerminalState::probe_from_env();
+    let (_mode, terminal, _warn) = TerminalState::probe_from_env();
     boot::face_process_signals(&terminal);
     // `--vm` conflicts with `--resume`, so the run is a new one.
     let (_unbegun, run, _lock, _) = run_of(None, launch_cwd.as_path())?;
@@ -915,7 +1040,7 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
     let start = |provider, stage, stop: &Scope| {
         let booted = vm::boot(app::EXARCH, &*hypervisor, net_policy.clone())?;
         // Nothing stops a boot, so it is asked once that is over.
-        stop.poll().map_err(|_| "the machine was stopped")?;
+        unstopped(stop)?;
         let (config, system, ceiling) = (launching.config(), system.clone(), ceiling.clone());
         vm::Guest::start(booted, config, system, ceiling, provider, &folders, stage)
     };
@@ -929,7 +1054,8 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
             let failures = guest.end().err();
             launching.report_and_combine(result, &port, failures.as_slice())
         },
-    )
+    )?;
+    Ok(())
 }
 
 /// The folders a `--vm` launch opens with: each of `chosen`, else the launch directory, as
@@ -972,170 +1098,6 @@ fn combine_failures(result: Result<(), String>, failures: &[String]) -> Result<(
     }
 }
 
-struct Resume {
-    app: app::App,
-    run: OwnDir,
-    lock: app::RunLock,
-    resumption: Resumption,
-}
-
-struct Resumption {
-    tree: recover::ValidatedTree,
-    admitted: recover::Admitted,
-    options: recover::ResumeOptions,
-}
-
-/// The run to resume whose shells were at the place `at`, or here.
-fn select_resume(
-    cwd: &Path,
-    target: Option<&Path>,
-    mode: Frontend,
-    c: &cli::Launch,
-    stage: Option<&Stage>,
-    at: Option<&str>,
-) -> Result<Resume, String> {
-    let admit = |app, run: OwnDir, (lock, mut tree)| {
-        policy::parse_profile(&c.profile).map_err(|e| e.plain())?;
-        let options = recover::ResumeOptions {
-            now: app::now_unix_ms(),
-            headless: mode.is_headless(),
-            seed: stage.map(|s| {
-                let (kind, text) = s.seed();
-                (kind, text.to_owned())
-            }),
-            resume_on_reset: !mode.is_headless(),
-            shells: recover::Shells::Here,
-        };
-        let admitted =
-            admit_resume(&mut tree, &options).map_err(|e| format!("cannot resume {run}: {e}"))?;
-        Ok(Resume {
-            app,
-            run,
-            lock,
-            resumption: Resumption {
-                tree,
-                admitted,
-                options,
-            },
-        })
-    };
-    if let Some(target) = target {
-        let managed = app::ManagedRun::named(target)?;
-        let scanned = resumable(&managed.run, at)?
-            .map_err(|why| format!("cannot resume {}: {why}", managed.run))?;
-        return admit(managed.app, managed.run, scanned);
-    }
-    let project = app::EXARCH
-        .existing_project(cwd)?
-        .ok_or("--resume found no state directory for this project")?;
-    for name in app::resume_candidates(&project)? {
-        let run = match project.dir(&name) {
-            Ok(run) => run,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        };
-        if let Ok(scanned) = resumable(&run, at)? {
-            return admit(app::EXARCH, run, scanned);
-        }
-    }
-    let there = at.map_or_else(String::new, |place| format!(" at the place '{place}'"));
-    Err(format!(
-        "--resume found no published, unlocked, resumable run with an open root{there} under {project}"
-    ))
-}
-
-/// Admit `tree` for a resume: every open root must be reopenable.
-fn admit_resume(
-    tree: &mut recover::ValidatedTree,
-    options: &recover::ResumeOptions,
-) -> io::Result<recover::Admitted> {
-    recover::admit(tree, options, |id, replay| {
-        agent::recover::reopenable(id, replay, options).map(drop)
-    })
-}
-
-#[derive(Debug)]
-enum RunDeclined {
-    Unpublished,
-    Held,
-    NonResumable,
-    /// Its shells were at the place given, or here.
-    Elsewhere(Option<String>),
-    NoOpenRoot,
-}
-
-impl std::fmt::Display for RunDeclined {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Elsewhere(None) => {
-                "its shells were on this machine, not at a place: resume it without --at"
-            }
-            Self::Elsewhere(Some(place)) => {
-                return write!(
-                    f,
-                    "its shells were at the place '{place}': resume it with --at '{place}'"
-                );
-            }
-            Self::Unpublished => "the run has not published a record",
-            Self::Held => "another exarch holds this run's lock",
-            Self::NonResumable => {
-                "this run was not founded as resumable (one in a virtual machine or without tools is not)"
-            }
-            Self::NoOpenRoot => "this run has no open human root",
-        })
-    }
-}
-
-type ScanSelection = Result<(app::RunLock, recover::ValidatedTree), RunDeclined>;
-
-fn resumable(run: &OwnDir, at: Option<&str>) -> Result<ScanSelection, String> {
-    let scanned = match locked_scan(run)? {
-        Ok(scanned) => scanned,
-        Err(why) => return Ok(Err(why)),
-    };
-    let tree = &scanned.1;
-    if !matches!(
-        tree.replay
-            .forest()
-            .get(AgentId::new(0))
-            .map(|node| node.lineage),
-        Some(record::Lineage::Found { resumable: true })
-    ) {
-        return Ok(Err(RunDeclined::NonResumable));
-    }
-    if tree.replay.place() != at {
-        let place = tree.replay.place().map(str::to_owned);
-        return Ok(Err(RunDeclined::Elsewhere(place)));
-    }
-    if !tree
-        .replay
-        .forest()
-        .iter()
-        .any(|(_, node)| node.is_open() && node.lineage.parent().is_none())
-    {
-        return Ok(Err(RunDeclined::NoOpenRoot));
-    }
-    Ok(Ok(scanned))
-}
-
-fn locked_scan(run: &OwnDir) -> Result<ScanSelection, String> {
-    // First, so that no scan takes the lock from a run being founded.
-    if run.try_stat(record::RECORD)?.is_none() {
-        return Ok(Err(RunDeclined::Unpublished));
-    }
-    let lock = match app::RunLock::try_existing(run) {
-        Ok(lock) => lock,
-        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-            return Ok(Err(RunDeclined::Held));
-        }
-        Err(error) => return Err(format!("could not lock {run}: {error}")),
-    };
-    let file = run.open_update(record::RECORD).map_err(|e| e.to_string())?;
-    let tree = recover::scan(file, run)
-        .map_err(|e| format!("could not validate {run}/{}: {e}", record::RECORD))?;
-    Ok(Ok((lock, tree)))
-}
-
 fn export(target: &Path, agent: Option<&str>, out: Option<&Path>) -> Result<(), String> {
     let managed = app::ManagedRun::named(target).map_err(|why| {
         format!(
@@ -1149,24 +1111,14 @@ fn export(target: &Path, agent: Option<&str>, out: Option<&Path>) -> Result<(), 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
-    use super::{
-        Frontend, Host, Launching, Opened, RunDeclined, Stage, locked_scan, recover, select_resume,
-        session_info,
-    };
+    use super::{Frontend, Host, Launching, Opened, session_info};
     use crate::agent::LaunchEngine;
     use crate::app::{self, Scratch};
     use crate::provider::roles::Roles;
     use crate::provider::scripted::Script;
     use crate::provider::{Bureau, Provider, Tuning};
-    use crate::record::{
-        AgentId, Decision, Line, LocalControl, LocalPost, LocalSender, NonEmpty, SeedKind,
-        Selected, Started, commit_line,
-    };
     use clap::Parser;
     use ral_core::own::OwnDir;
-    use ral_core::path::{Visibility, XdgKind};
-    use std::collections::BTreeMap;
-    use std::io::Write as _;
     use std::path::Path;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -1203,36 +1155,6 @@ mod tests {
         let killed = child.kill();
         let exited = child.wait();
         panic!("{test} exceeded its deadline; kill: {killed:?}; exit: {exited:?}");
-    }
-
-    fn append_line(run: &OwnDir, line: &Line) {
-        let mut bytes = commit_line(line);
-        bytes.push(b'\n');
-        run.append(app::RECORD).unwrap().write_all(&bytes).unwrap();
-    }
-
-    fn found(run: &OwnDir, resumable: bool) {
-        found_as(run, resumable, None, Selected::for_test("test-model"));
-    }
-
-    fn found_as(run: &OwnDir, resumable: bool, place: Option<&str>, selected: Selected) {
-        drop(app::RunLock::try_acquire(run).unwrap());
-        append_line(
-            run,
-            &Line::Decision(Decision::Found {
-                started: Started {
-                    name: "main".into(),
-                    selected,
-                    grants: ral_core::protocol::RecordedGrants::default(),
-                    began: None,
-                },
-                resumable,
-                place: place.map(str::to_owned),
-                returns: false,
-                machine: false,
-                system: "system".into(),
-            }),
-        );
     }
 
     #[test]
@@ -1323,300 +1245,5 @@ mod tests {
             .collect();
         let why = named(&many, tmp.path(), Profile::Reasonable).unwrap_err();
         assert!(why.starts_with("Nothing was shared"), "{why}");
-    }
-
-    #[test]
-    fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
-        with_xdg_home(
-            "tests::resume_selection_skips_only_ineligible_candidates_and_never_repairs",
-            |cwd| {
-                let project = app::EXARCH.project(cwd).unwrap();
-                let new = |second| {
-                    project
-                        .create_dir(&format!("2026-08-13-1200{second:02}-42"))
-                        .unwrap()
-                };
-                let older = new(0);
-                found(&older, true);
-                let scratch = Scratch::found(
-                    app::EXARCH,
-                    &older,
-                    app::RunLock::try_existing(&older).unwrap(),
-                )
-                .unwrap();
-                let scratch_path = scratch.path().to_owned();
-                drop(scratch);
-                let closed = new(1);
-                found(&closed, true);
-                append_line(
-                    &closed,
-                    &Line::Decision(Decision::Close {
-                        target: AgentId::new(0),
-                        closed: Vec::new(),
-                        taken: None,
-                        withdrawn: Vec::new(),
-                        report: None,
-                    }),
-                );
-                let placed = new(5);
-                found_as(&placed, true, Some("box"), Selected::for_test("test-model"));
-                let nonresumable = new(2);
-                found(&nonresumable, false);
-                let unpublished = new(3);
-                let held = new(4);
-                let lock = app::RunLock::try_acquire(&held).unwrap();
-                held.publish(app::RECORD, b"torn head", Visibility::Private)
-                    .unwrap();
-
-                let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
-                let select = |target: Option<&Path>, at| {
-                    select_resume(cwd, target, Frontend::of(&c), &c.launch, None, at)
-                };
-                for (run, message) in [
-                    (&closed, "no open human root"),
-                    (&nonresumable, "not founded as resumable"),
-                    (&unpublished, "not published"),
-                    (&held, "holds this run's lock"),
-                    (&placed, "resume it with --at 'box'"),
-                ] {
-                    let before = run
-                        .list()
-                        .unwrap()
-                        .into_iter()
-                        .map(|entry| entry.name)
-                        .collect::<Vec<_>>();
-                    let reason = select(Some(&run.path().join(app::RECORD)), None)
-                        .err()
-                        .unwrap();
-                    assert!(reason.contains(message), "{reason}");
-                    assert_eq!(
-                        run.list()
-                            .unwrap()
-                            .into_iter()
-                            .map(|entry| entry.name)
-                            .collect::<Vec<_>>(),
-                        before
-                    );
-                }
-                for (at, run) in [(None, &older), (Some("box"), &placed)] {
-                    let chosen = select(None, at).unwrap();
-                    assert!(chosen.run.same_directory(run));
-                }
-                assert!(!scratch_path.exists(), "selection must not make scratch");
-                for (at, message) in [
-                    (Some("jail"), "resume it with --at 'box'"),
-                    (Some("box"), ""),
-                ] {
-                    let reason = select(Some(placed.path()), at).err();
-                    assert_eq!(reason.is_none(), message.is_empty());
-                    assert!(reason.is_none_or(|reason| reason.contains(message)));
-                }
-                let reason = select(Some(older.path()), Some("box")).err().unwrap();
-                assert!(reason.contains("resume it without --at"), "{reason}");
-
-                drop(lock);
-                let reason = select(None, None)
-                    .err()
-                    .expect("damage must stop discovery");
-                assert!(
-                    reason.contains("could not validate") && reason.contains("120004-42"),
-                    "{reason}"
-                );
-                assert_eq!(held.read(app::RECORD).unwrap(), b"torn head");
-                assert!(app::RunLock::try_existing(&held).is_ok());
-            },
-        );
-    }
-
-    #[test]
-    fn headless_admission_refusals_leave_the_run_and_scratch_alone() {
-        with_xdg_home(
-            "tests::headless_admission_refusals_leave_the_run_and_scratch_alone",
-            |cwd| {
-                let project = app::EXARCH.project(cwd).unwrap();
-                let older = project.create_dir("2026-08-13-120000-42").unwrap();
-                found(&older, true);
-                append_line(
-                    &older,
-                    &Line::Local {
-                        agent: AgentId::new(0),
-                        rows: NonEmpty::one(
-                            LocalControl::Posted(LocalPost {
-                                sender: LocalSender::Human,
-                                text: "an older interrupted run".into(),
-                            })
-                            .into(),
-                        ),
-                    },
-                );
-                drop(
-                    Scratch::found(
-                        app::EXARCH,
-                        &older,
-                        app::RunLock::try_existing(&older).unwrap(),
-                    )
-                    .unwrap(),
-                );
-                let run = project.create_dir("2026-08-13-120001-42").unwrap();
-                found(&run, true);
-                let scratch =
-                    Scratch::found(app::EXARCH, &run, app::RunLock::try_existing(&run).unwrap())
-                        .unwrap();
-                let scratch_path = scratch.path().to_owned();
-                drop(scratch);
-                let cache = app::EXARCH
-                    .own(XdgKind::Cache)
-                    .unwrap()
-                    .dir("scratch")
-                    .unwrap();
-                let item = scratch_path.file_name().unwrap().to_str().unwrap();
-                let stale = cache.create_dir(item).unwrap();
-                stale
-                    .publish("proof", b"old scratch", Visibility::Private)
-                    .unwrap();
-                let binding = run.read("scratch").unwrap();
-
-                append_line(
-                    &run,
-                    &Line::Decision(Decision::Stage(NonEmpty::one((
-                        AgentId::new(0),
-                        SeedKind::Prompt,
-                        "pending prompt".into(),
-                    )))),
-                );
-                run.append(app::RECORD).unwrap().write_all(b"{").unwrap();
-                let c =
-                    crate::cli::Cli::try_parse_from(["exarch", "--headless", "--resume"]).unwrap();
-                let bytes = run.read(app::RECORD).unwrap();
-                for target in [None, Some(run.path())] {
-                    let reason =
-                        select_resume(cwd, target, Frontend::of(&c), &c.launch, None, None)
-                            .err()
-                            .unwrap();
-                    assert!(
-                        reason.contains(
-                            "headless resume requires --prompt, --file, or an eligible --continue"
-                        ) && reason.contains("120001-42"),
-                        "{reason}"
-                    );
-                    assert_eq!(run.read(app::RECORD).unwrap(), bytes);
-                    assert_eq!(run.read("scratch").unwrap(), binding);
-                    let current = cache.dir(item).unwrap();
-                    assert!(current.same_directory(&stale));
-                    assert_eq!(current.read("proof").unwrap(), b"old scratch");
-                    assert!(app::RunLock::try_existing(&run).is_ok());
-                }
-            },
-        );
-    }
-
-    /// Whether there is anything to continue is a fact of the fold, so
-    /// selection succeeds and the planner refuses.
-    #[test]
-    fn a_headless_continue_with_nothing_interrupted_is_refused_by_the_planner() {
-        with_xdg_home(
-            "tests::a_headless_continue_with_nothing_interrupted_is_refused_by_the_planner",
-            |cwd| {
-                let run = app::EXARCH
-                    .project(cwd)
-                    .unwrap()
-                    .create_dir("2026-08-13-120000-42")
-                    .unwrap();
-                found(&run, true);
-                drop(
-                    Scratch::found(app::EXARCH, &run, app::RunLock::try_existing(&run).unwrap())
-                        .unwrap(),
-                );
-                let bytes = run.read(app::RECORD).unwrap();
-                let c = crate::cli::Cli::try_parse_from([
-                    "exarch",
-                    "--headless",
-                    "--resume",
-                    "--continue",
-                ])
-                .unwrap();
-                let chosen = select_resume(
-                    cwd,
-                    None,
-                    Frontend::of(&c),
-                    &c.launch,
-                    Some(&Stage::Continue),
-                    None,
-                )
-                .unwrap()
-                .resumption;
-                let ready = recover::Outcome::Ready {
-                    selected: Box::new(Selected::for_test("test-model")),
-                    system: "system".into(),
-                    due: Vec::new(),
-                };
-                let reason = recover::plan(
-                    chosen.tree,
-                    chosen.admitted,
-                    &chosen.options,
-                    &BTreeMap::from([(AgentId::new(0), ready)]),
-                )
-                .err()
-                .unwrap()
-                .to_string();
-                assert!(
-                    reason.contains("agent \"main\" is not interrupted"),
-                    "{reason}"
-                );
-                assert_eq!(run.read(app::RECORD).unwrap(), bytes);
-            },
-        );
-    }
-
-    #[test]
-    fn a_root_that_cannot_reopen_leaves_the_file_unchanged() {
-        with_xdg_home(
-            "tests::a_root_that_cannot_reopen_leaves_the_file_unchanged",
-            |cwd| {
-                let project = app::EXARCH.project(cwd).unwrap();
-                let run = project.create_dir("2026-08-13-120000-42").unwrap();
-                found_as(&run, true, None, Selected::for_test(""));
-                run.append(app::RECORD).unwrap().write_all(b"{").unwrap();
-                let bytes = run.read(app::RECORD).unwrap();
-                let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
-                for target in [None, Some(run.path())] {
-                    let reason =
-                        select_resume(cwd, target, Frontend::of(&c), &c.launch, None, None)
-                            .err()
-                            .unwrap();
-                    assert!(
-                        reason.contains("without an account, service or model"),
-                        "{reason}"
-                    );
-                    assert_eq!(run.read(app::RECORD).unwrap(), bytes);
-                    assert!(run.try_stat("scratch").unwrap().is_none());
-                    assert!(app::RunLock::try_existing(&run).is_ok());
-                }
-            },
-        );
-    }
-
-    #[test]
-    fn selection_skips_unpublished_runs_but_does_not_read_a_locked_record() {
-        let run = OwnDir::for_test("lock-resumable").unwrap();
-        assert!(matches!(
-            locked_scan(&run),
-            Ok(Err(RunDeclined::Unpublished))
-        ));
-        assert!(run.list().unwrap().is_empty());
-        let lock = app::RunLock::try_acquire(&run).unwrap();
-        run.publish(
-            app::RECORD,
-            b"torn head",
-            ral_core::path::Visibility::Private,
-        )
-        .unwrap();
-        assert!(matches!(locked_scan(&run), Ok(Err(RunDeclined::Held))));
-        drop(lock);
-        app::RunLock::try_existing(&run).unwrap();
-        assert!(
-            locked_scan(&run).is_err(),
-            "a torn published head is damage"
-        );
     }
 }

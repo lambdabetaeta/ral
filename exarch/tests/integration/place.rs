@@ -22,6 +22,7 @@ const SECRET: &str = "00000000000000000000000000000000";
 pub(crate) struct Model {
     port: u16,
     heard: Arc<Mutex<Vec<String>>>,
+    asked: Arc<Mutex<Vec<String>>>,
 }
 
 impl Model {
@@ -29,18 +30,24 @@ impl Model {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let heard = Arc::<Mutex<Vec<String>>>::default();
-        let kept = Arc::clone(&heard);
+        let asked = Arc::<Mutex<Vec<String>>>::default();
+        let (kept, named) = (Arc::clone(&heard), Arc::clone(&asked));
         std::thread::spawn(move || {
             for stream in listener.incoming() {
-                let _ = answer(&stream.unwrap(), &answers, &kept);
+                let _ = answer(&stream.unwrap(), &answers, &kept, &named);
             }
         });
-        Self { port, heard }
+        Self { port, heard, asked }
     }
 
     /// Every request's last message, one after another.
     pub(crate) fn heard(&self) -> String {
         self.heard.lock().unwrap().join("\n")
+    }
+
+    /// The model that the latest turn asked for.
+    pub(crate) fn asked(&self) -> Option<String> {
+        self.asked.lock().unwrap().last().cloned()
     }
 }
 
@@ -48,6 +55,7 @@ fn answer(
     stream: &TcpStream,
     answers: &impl Fn(&str, usize) -> String,
     kept: &Mutex<Vec<String>>,
+    asked: &Mutex<Vec<String>>,
 ) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream);
     let (mut line, mut length) = (String::new(), 0);
@@ -64,10 +72,15 @@ fn answer(
     let mut body = vec![0; length];
     reader.read_exact(&mut body)?;
     let (kind, reply) = if body.is_empty() {
-        let models = json!({"object": "list", "data": [{"id": "scripted", "object": "model"}]});
+        let models = json!({"object": "list", "data": [
+            {"id": "scripted", "object": "model"},
+            {"id": "second", "object": "model"},
+        ]});
         ("application/json", models.to_string())
     } else {
         let request: Value = serde_json::from_slice(&body).unwrap();
+        let model = request["model"].as_str().unwrap().to_owned();
+        asked.lock().unwrap().push(model);
         let events = turn(&request, answers, &mut kept.lock().unwrap());
         ("text/event-stream", events)
     };

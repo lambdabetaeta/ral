@@ -7,19 +7,19 @@
 use super::context::Context;
 use super::decision::build::{opening_mail, opens};
 use super::inflight::evidence;
-use super::log::{read_lines, write_through};
+use super::log::{PhysicalLine, read_lines, write_through};
 use super::{
-    AgentId, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Head, Life, Line, Lineage,
-    LocalControl, LocalRow, LocalTranscript, Log, NonEmpty, Post, PostId, Presentation,
-    QuiesceReason, RECORD, Replay, ScheduleOrigin, SeedKind, Selected, Sender, Snapshot, Status,
-    Unavailable, notice, quiesce_rows, wakeup_text,
+    AgentId, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Life, Line, Lineage,
+    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Log, NonEmpty, Post, PostId,
+    Presentation, QuiesceReason, RECORD, Replay, ScheduleOrigin, SeedKind, Selected, Sender,
+    SharedFolder, Snapshot, Status, Unavailable, notice, quiesce_rows, wakeup_text,
 };
 use crate::failure::RecordingStage;
 use crate::provider::Usage;
 use ral_core::own::OwnDir;
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -64,6 +64,113 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
         usage,
         replay,
     })
+}
+
+/// What the beginning of a log tells.
+pub(crate) struct Head {
+    pub(crate) resumable: bool,
+    pub(crate) returns: bool,
+    pub(crate) machine: bool,
+    pub(crate) place: Option<String>,
+    /// What the latest brief before the words shared; `None` without a brief.
+    pub(crate) folders: Option<Vec<SharedFolder>>,
+    /// The first words said to an agent.
+    pub(crate) words: Option<String>,
+}
+
+/// Read the log in `run_dir` from its first line to the first words, writing nothing. A fault
+/// after the first line only ends the reading.
+pub(crate) fn head(run_dir: &OwnDir) -> io::Result<Head> {
+    let path = run_dir.path().join(RECORD);
+    let mut file = run_dir.open(RECORD)?;
+    let len = file.metadata()?.len();
+    let mut lines = read_lines(&mut file, &path, Cursor::start(), len)?;
+    let first = lines.next().transpose()?;
+    let Some(Line::Decision(Decision::Found {
+        resumable,
+        returns,
+        machine,
+        place,
+        ..
+    })) = first.as_ref().map(PhysicalLine::line)
+    else {
+        return Err(invalid(format!(
+            "{} does not begin with a founding line",
+            ral_core::path::shown(&path)
+        )));
+    };
+    let mut head = Head {
+        resumable: *resumable,
+        returns: *returns,
+        machine: *machine,
+        place: place.clone(),
+        folders: None,
+        words: None,
+    };
+    for line in lines.map_while(Result::ok) {
+        match line.line() {
+            Line::Decision(Decision::Stage(seeds)) => {
+                head.words = seeds
+                    .iter()
+                    .find(|(_, kind, _)| *kind == SeedKind::Prompt)
+                    .map(|(.., text)| text.clone());
+            }
+            Line::Local { rows, .. } => {
+                for row in rows {
+                    match row {
+                        LocalRow::Control(LocalControl::Briefed(brief)) => {
+                            head.folders = Some(brief.folders.clone());
+                        }
+                        LocalRow::Control(LocalControl::Posted(LocalPost {
+                            sender: LocalSender::Human,
+                            text,
+                        })) => {
+                            head.words = Some(text.clone());
+                            break;
+                        }
+                        LocalRow::Control(_) | LocalRow::Authored(_) => {}
+                    }
+                }
+            }
+            Line::Decision(_) => {}
+        }
+        if head.words.is_some() {
+            break;
+        }
+    }
+    Ok(head)
+}
+
+/// How many agents of the log in `run_dir` answer the human: the founder, and each born of `/new`
+/// or `/branch`. Only the lines of births are parsed.
+pub(crate) fn answering(run_dir: &OwnDir) -> io::Result<usize> {
+    // What follows the envelope's two commas, in a birth's line.
+    const BIRTH: &[u8] = br#""line":{"decision":{"birth":"#;
+    let path = run_dir.path().join(RECORD);
+    let file = run_dir.open(RECORD)?;
+    // One that lives may write on.
+    let len = file.metadata()?.len();
+    let mut file = BufReader::new(file.take(len));
+    let mut bytes = Vec::new();
+    let mut answering = 1;
+    loop {
+        bytes.clear();
+        if file.read_until(b'\n', &mut bytes)? == 0 {
+            return Ok(answering);
+        }
+        let line = bytes.splitn(3, |&byte| byte == b',').nth(2);
+        if !line.is_some_and(|line| line.starts_with(BIRTH)) {
+            continue;
+        }
+        let len = bytes.len() as u64;
+        let mut lines = read_lines(io::Cursor::new(&bytes), &path, Cursor::start(), len)?;
+        if let Some(Ok(line)) = lines.next()
+            && let Line::Decision(Decision::Birth(birth)) = line.line()
+            && birth.command().is_some()
+        {
+            answering += 1;
+        }
+    }
 }
 
 /// The torn tail of a file of `len` bytes whose whole lines end at `scanned`.
@@ -492,7 +599,7 @@ fn closing(draft: &Draft, id: AgentId, now: u64, why: &str) -> io::Result<Line> 
         .map_err(invalid)
 }
 
-fn restarted_notice(head: &Head, now: u64) -> String {
+fn restarted_notice(head: &super::Head, now: u64) -> String {
     notice(
         &head.started.name,
         &Status::<()>::Failed(Cause::Restarted),

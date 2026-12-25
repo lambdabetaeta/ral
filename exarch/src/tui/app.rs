@@ -14,6 +14,7 @@ use super::prompt::{Grip, PromptState};
 use super::providers::{self, ProvidersOverlay};
 use super::resources::{ScrollbackFigures, frontend_rows};
 use super::rewind::{self, RewindOverlay};
+use super::runs::{self, RunsOverlay};
 use super::scrollback::{RenderWindow, Scrollback, Update};
 use super::status::StateSpan;
 use super::tabs::{TabRow, Tabs};
@@ -43,6 +44,8 @@ pub(crate) struct CommandCtx<'a> {
     pub(crate) cwd: &'a CwdPath,
     /// A second stream to the run, for `/export`.
     pub(crate) dial: &'a Dial<'a>,
+    /// What `/resume` lists, or why this window has nothing to list.
+    pub(crate) runs: &'a dyn Fn() -> Result<Vec<crate::runs::Entry>, String>,
 }
 
 /// A copy of the transcript that waits for its line to be certified.
@@ -58,6 +61,8 @@ struct HeldCopy {
 pub(super) enum Handoff {
     /// Begin the run with this message.
     Begin(String),
+    /// Take up the earlier exarchate of this name.
+    Take(String),
     /// Compose the draft in `$EDITOR`.
     Compose,
     /// Leave, having asked the run to end.
@@ -147,6 +152,7 @@ pub(super) enum Overlay {
     Login(LoginOverlay),
     Rewind(RewindOverlay),
     Providers(ProvidersOverlay),
+    Runs(RunsOverlay),
 }
 
 /// Who a left press hands the gesture to, until release.
@@ -358,19 +364,26 @@ impl App {
     }
 
     /// Hand `input` to the open overlay; it stays open unless its handler closes it.
-    pub(super) fn overlay_input(&mut self, input: &Input, ctx: &CommandCtx<'_>) {
-        let Some(mut overlay) = self.overlay.take() else {
-            return;
-        };
+    pub(super) fn overlay_input(&mut self, input: &Input, ctx: &CommandCtx<'_>) -> Option<Handoff> {
+        let mut overlay = self.overlay.take()?;
+        let mut handoff = None;
         let keep = match &mut overlay {
             Overlay::Picker(s, tab) => model_picker::input(s, *tab, input, self, ctx),
             Overlay::Login(l) => login::input(l, input, self, ctx),
             Overlay::Rewind(r) => rewind::input(r, input, self),
             Overlay::Providers(p) => providers::input(p, input, self, ctx),
+            Overlay::Runs(r) => match runs::input(r, input) {
+                ControlFlow::Break(()) => false,
+                ControlFlow::Continue(asked) => {
+                    handoff = asked;
+                    true
+                }
+            },
         };
         if keep {
             self.overlay = Some(overlay);
         }
+        handoff
     }
 
     /// True while a time-driven visual must keep repainting with no event to
@@ -595,8 +608,7 @@ impl App {
         self.release_prompt_grip();
         let prefix = self.prefix.take();
         if self.overlay.is_some() {
-            self.overlay_input(&input_of(&k), ctx);
-            return None;
+            return self.overlay_input(&input_of(&k), ctx);
         }
         if copy_key(&k) && self.copy_prompt_selection() {
             return None;

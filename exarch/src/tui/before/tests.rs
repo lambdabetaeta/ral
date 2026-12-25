@@ -1,9 +1,10 @@
 use super::{Before, NO_RUN};
 use crate::provider::{Account, Choice, Pick, Tuning};
 use crate::record::AgentId;
-use crate::tui::app::App;
+use crate::runs::Entry;
 use crate::tui::app::Handoff;
 use crate::tui::app::tests::{ctx, text};
+use crate::tui::app::{App, CommandCtx, Overlay};
 use crate::tui::commands::route_submit;
 use crate::tui::prompt::{History, PromptState};
 use crate::tui::render::status_model;
@@ -13,7 +14,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ral_core::process::SessionScope;
 use std::collections::BTreeMap;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 const ROOT: AgentId = AgentId::new(0);
 
@@ -64,14 +65,14 @@ fn a_blank_line_does_nothing_and_a_message_begins_the_run() {
 fn a_choice_gives_back_what_waited_for_it_in_order_and_as_words() {
     let mut app = beginning(Some("/quit is"));
     assert_eq!(status_model(&app), "no model");
-    app.of_before(|before| before.waiting.push("second".into()));
+    app.before().waiting.push("second".into());
     assert_eq!(
-        app.of_before(|before| before.missing()).unwrap(),
+        app.before().missing().unwrap(),
         "No model is chosen, so your message waits: /model picks one, /login signs in to a \
          plan, /providers takes a key."
     );
     app.choose(scripted());
-    assert!(app.of_before(|before| before.missing()).is_none());
+    assert!(app.before().missing().is_none());
     assert_eq!(status_model(&app), "fake/scripted (auto)");
     let given = app.prompt_state.submit().unwrap();
     assert_eq!(given, "/quit is\n\nsecond");
@@ -88,7 +89,7 @@ fn a_run_that_is_being_begun_is_stopped_by_a_key_and_the_box_keeps_the_next_word
     ] {
         let mut app = beginning(None);
         let scope = SessionScope::default();
-        app.of_before(|before| before.starting = Some(scope.clone()));
+        app.before().starting = Some(scope.clone());
         app.prompt_state.set_prompt("more");
         let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
         assert_eq!(press(&mut app, enter), None);
@@ -97,4 +98,26 @@ fn a_run_that_is_being_begun_is_stopped_by_a_key_and_the_box_keeps_the_next_word
         let _ = press(&mut app, stop);
         assert!(scope.is_cancelled());
     }
+}
+
+#[test]
+fn enter_in_the_resume_menu_takes_the_highlighted_one_and_keeps_the_menu() {
+    let entry = Entry {
+        name: "earlier".into(),
+        words: None,
+        used: SystemTime::UNIX_EPOCH,
+        agents: 1,
+        folders: None,
+        lives: false,
+        unfit: None,
+    };
+    let ctx = CommandCtx {
+        runs: &|| Ok(vec![entry.clone()]),
+        ..ctx()
+    };
+    let mut app = beginning(None);
+    assert_eq!(route_submit("/resume".into(), &mut app, &ctx), None);
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(app.key(enter, &ctx), Some(Handoff::Take("earlier".into())));
+    assert!(matches!(app.overlay, Some(Overlay::Runs(_))));
 }

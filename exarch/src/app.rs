@@ -158,7 +158,7 @@ impl App {
     }
 }
 
-/// The folder of a new run, which goes again if no log was begun in it.
+/// The folder of a new run, which goes again if it has no log and nobody said why.
 pub(crate) struct Unbegun {
     cwd: PathBuf,
     run: String,
@@ -177,7 +177,9 @@ impl Drop for Unbegun {
     fn drop(&mut self) {
         if let Ok(Some(project)) = EXARCH.existing_project(&self.cwd)
             && let Ok(run) = project.dir(&self.run)
-            && matches!(run.try_stat(RECORD), Ok(None))
+            && [RECORD, "engine.log", "stderr.log"].iter().all(|name| {
+                (run.try_stat(name)).is_ok_and(|stat| stat.is_none_or(|stat| stat.len == 0))
+            })
         {
             // Windows removes no folder that is held.
             drop(run);

@@ -22,6 +22,7 @@ mod gesture;
 mod group;
 mod highlight;
 mod line;
+mod list;
 mod login;
 mod matrix;
 mod md;
@@ -38,6 +39,7 @@ mod render;
 mod resources;
 mod rewind;
 mod row;
+mod runs;
 mod scrollback;
 mod select;
 mod status;
@@ -51,7 +53,7 @@ use std::time::Duration;
 
 pub(super) use app::App;
 pub(crate) use app::CommandCtx;
-pub(crate) use before::{Before, before};
+pub(crate) use before::{Before, Went, before};
 pub(crate) use export::export_run;
 use terminal::TerminalGuard;
 #[cfg(unix)]
@@ -79,6 +81,16 @@ pub(crate) struct Screen {
     guard: TerminalGuard,
     /// Typed, and not sent.
     typed: String,
+}
+
+impl Screen {
+    /// Leave it, saying what was typed there.
+    pub(crate) fn keep(self) {
+        drop(self.guard);
+        if !self.typed.trim().is_empty() {
+            ral_core::errln!("Not sent: {}", self.typed);
+        }
+    }
 }
 
 /// How long a dead subagent's tab survives in the bar, so its last frame is

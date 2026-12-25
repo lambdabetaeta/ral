@@ -14,6 +14,7 @@ use super::model_picker::pick_model;
 use super::prompt::editor::completion::Candidate;
 use super::providers;
 use super::rewind;
+use super::runs;
 use crate::card::{Card, Field, FieldVal, Mark, Readout, Span};
 use crate::provider::Bureau;
 use crate::provider::allowance::{Allowance, Consumption, Reading, Scope};
@@ -161,6 +162,13 @@ const COMMANDS: &[Spec] = &[
         command: |_| Command::Resources,
     },
     Spec {
+        name: "/resume",
+        aliases: &[],
+        arg: Arg::No,
+        help: "Take up an earlier exarchate of this folder.",
+        command: |_| Command::Resume,
+    },
+    Spec {
         name: "/detach",
         aliases: &[],
         arg: Arg::No,
@@ -194,6 +202,7 @@ pub(super) enum Command {
     Context,
     Rewind,
     Resources,
+    Resume,
     Detach,
     Quit,
 }
@@ -546,7 +555,7 @@ pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) ->
 fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff> {
     let sessionless = matches!(
         command,
-        Command::Accounts(_) | Command::Help | Command::Legend | Command::Quit
+        Command::Accounts(_) | Command::Help | Command::Legend | Command::Resume | Command::Quit
     );
     if app.before.is_some() && !sessionless {
         app.push_error(app.tabs.focused(), before::NO_RUN);
@@ -576,6 +585,7 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
             return Some(Handoff::Quit);
         }
         Command::Rewind => rewind::rewind(app),
+        Command::Resume => runs::resume(app, ctx),
         Command::Hatch(memory, name) => app.post_read(Read::Hatch { memory, name }),
         Command::Context => app.post_read(Read::Context),
         Command::Resources => {

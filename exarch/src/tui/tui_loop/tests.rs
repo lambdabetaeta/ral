@@ -139,7 +139,7 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
     drop((app, served));
 
     drop(scratch);
-    let (lock, mut tree) = crate::locked_scan(&run).unwrap().unwrap();
+    let (lock, mut tree) = crate::runs::locked_scan(&run).unwrap().unwrap();
     let options = crate::record::recover::ResumeOptions {
         now: crate::app::now_unix_ms(),
         headless: false,
@@ -147,7 +147,7 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
         resume_on_reset: false,
         shells: crate::record::recover::Shells::Here,
     };
-    let admitted = crate::admit_resume(&mut tree, &options).unwrap();
+    let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     let scratch = Arc::new(crate::app::Scratch::resumed(crate::app::EXARCH, &run, lock).unwrap());
     let (mut host, staged) = Host::resume(
         config(),
