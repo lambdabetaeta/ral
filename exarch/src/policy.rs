@@ -611,4 +611,37 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_profile_that_confines_writes_runs_nothing_it_may_write() {
+        use crate::app::{EXARCH, Scratch};
+        use ral_core::authority::policy::FsOp;
+        use strum::VariantArray as _;
+
+        let scratch = Scratch::for_test(EXARCH, "confined-run").unwrap();
+        let ro = scratch.test_sibling("ro").unwrap();
+        let above = scratch.path().parent().unwrap().to_path_buf();
+        let runtime = ral_core::test_helper::core_runtime();
+
+        // No folder is also what withdrawing the last one leaves.
+        let shared = [
+            vec![],
+            vec![(ro.path().to_path_buf(), true)],
+            vec![(above, false)],
+        ];
+        let confining = Profile::VARIANTS.iter().filter(|p| p.confines_writes());
+        for (&profile, folders) in confining.flat_map(|p| shared.iter().map(move |f| (p, f))) {
+            let (stack, _) = for_workspace(profile, folders, &scratch).unwrap();
+            for dir in [scratch.path().to_path_buf(), scratch.path().join("tmp")] {
+                let prog = dir.join("prog");
+                let trace = ral_core::test_helper::trace(&prog);
+                assert!(stack.admits_fs(runtime.baseline(), FsOp::Write, &trace));
+                assert!(
+                    !ral_core::test_helper::admits_exec(&stack, runtime.baseline(), &prog),
+                    "{profile} with {folders:?} runs {}",
+                    prog.display()
+                );
+            }
+        }
+    }
 }

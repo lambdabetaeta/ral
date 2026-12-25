@@ -309,6 +309,18 @@ pub fn trace(path: impl AsRef<Path>) -> crate::path::Trace {
     crate::path::walk_lenient(&spelled, crate::path::LeafMode::Follow).expect("a test path walks")
 }
 
+/// Whether `stack` lets the program at `path` run.
+///
+/// # Panics
+/// As [`trace`].
+pub fn admits_exec(
+    stack: &crate::authority::policy::GrantStack,
+    baseline: &crate::authority::policy::Baseline,
+    path: impl AsRef<Path>,
+) -> bool {
+    stack.admit_name(baseline, &trace(path)).is_ok()
+}
+
 /// The test process's working directory, which a test shell is rooted at.
 ///
 /// # Panics

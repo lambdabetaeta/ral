@@ -89,11 +89,7 @@ return [
       `dir `absolute /usr/local/sbin,
       `dir `absolute /usr/sbin,
       `dir `absolute /sbin,
-      `dir `cwd .,   # read-only, so nothing can be dropped here to run
-      # No `dir `scratch .`: scratch is this profile's only writable
-      # directory, and a dir that is both writable and exec-admitted makes the
-      # denies below advisory — write a copy of `bash` into scratch under
-      # another name and the veto, a name veto, never sees it.
+      `dir `cwd .,   # read-only; scratch is excluded below even when the cwd holds it
 
       # Coreutils
       `name base64,
@@ -202,6 +198,10 @@ return [
       `name pgrep,
     ],
     deny: [
+      # Scratch is this profile's only writable directory, and a dir that is
+      # both writable and runnable makes the name denies below advisory: a
+      # copy of `bash` under another name escapes them.
+      `dir `scratch .,
       `name kill,  # signalling is not reading; a review job has nothing to signal
       `name apt-get,  # nor is installing; `apt search` and `dpkg -l` still run
 
