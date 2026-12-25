@@ -1,33 +1,51 @@
-//! macOS `RLIMIT_NPROC` counts all processes for the user's real UID.
-//! Set the child's limit to the launch-time count plus its budget, capped
-//! at the inherited hard limit and the kernel's per-user maximum.
+//! macOS `RLIMIT_NPROC` counts all processes of the user's real UID, so the
+//! limit leaves the user an eighth of what they may have, and each nested
+//! launch keeps a further reserve.
 
-use crate::fact::{BudgetCountFailure, BudgetProbeOperation, OsFailure};
-use std::io;
+use rustix::process::Rlimit;
+#[cfg(target_os = "macos")]
+use {
+    crate::fact::{BudgetFailure, OsFailure},
+    std::io,
+};
 
-use super::ACTIVE_PROCESS_CAP;
+/// Seven eighths of the least of the ceiling and the inherited limits, so
+/// never above either limit. `None` is unlimited.
+fn seven_eighths(ceiling: u64, inherited: Rlimit) -> u64 {
+    let least = [inherited.current, inherited.maximum]
+        .into_iter()
+        .flatten()
+        .fold(ceiling, u64::min);
+    least - least / 8
+}
 
-/// `PROC_RUID_ONLY` from `<libproc.h>` selects processes by real UID.
-const PROC_RUID_ONLY: u32 = 5;
+/// The child's `RLIMIT_NPROC`, soft and hard.
+#[cfg(target_os = "macos")]
+pub(super) fn limit() -> Result<u64, BudgetFailure> {
+    let (ceiling, inherited) = bounds()?;
+    Ok(seven_eighths(ceiling, inherited))
+}
 
-/// The child's `RLIMIT_NPROC`: the user's live processes now, plus the budget.
-pub(super) fn limit() -> Result<libc::rlim_t, BudgetCountFailure> {
-    let ceiling = per_user_ceiling()?;
-    let inherited = rustix::process::getrlimit(rustix::process::Resource::Nproc)
-        .maximum
-        .unwrap_or(ceiling);
-    Ok(budgeted(
-        live_processes(ceiling)?,
-        libc::rlim_t::from(ACTIVE_PROCESS_CAP),
-        ceiling.min(inherited),
+/// The limit and what it was drawn from, read again: a launch keeps nothing.
+#[cfg(target_os = "macos")]
+pub(super) fn hint() -> Option<String> {
+    let (ceiling, inherited) = bounds().ok()?;
+    let show = |n: Option<u64>| n.map_or_else(|| "unlimited".into(), |n| n.to_string());
+    Some(format!(
+        "this command ran with a process limit of {}: seven eighths of the least of \
+         kern.maxprocperuid ({ceiling}), the soft limit ({}) and the hard limit ({}). Exit \
+         status 128 can accompany a refused fork, but does not prove one. If the command \
+         reported that it could not fork, reduce concurrent processes and retry; widening fs \
+         or exec grants does not raise this limit.",
+        seven_eighths(ceiling, inherited),
+        show(inherited.current),
+        show(inherited.maximum),
     ))
 }
 
-fn budgeted(live: libc::rlim_t, budget: libc::rlim_t, ceiling: libc::rlim_t) -> libc::rlim_t {
-    live.saturating_add(budget).min(ceiling)
-}
-
-fn per_user_ceiling() -> Result<libc::rlim_t, BudgetCountFailure> {
+/// `kern.maxprocperuid` and this process's own `RLIMIT_NPROC`.
+#[cfg(target_os = "macos")]
+fn bounds() -> Result<(u64, Rlimit), BudgetFailure> {
     let mut ceiling: libc::c_int = 0;
     let mut len = size_of_val(&ceiling);
     let rc = unsafe {
@@ -40,42 +58,12 @@ fn per_user_ceiling() -> Result<libc::rlim_t, BudgetCountFailure> {
         )
     };
     if rc != 0 {
-        return Err(kernel(BudgetProbeOperation::PerUserCeiling));
+        let cause = OsFailure::from(&io::Error::last_os_error());
+        return Err(BudgetFailure::ReadCeiling(cause));
     }
-    libc::rlim_t::try_from(ceiling).map_err(|_| BudgetCountFailure::InvalidCeiling(ceiling))
-}
-
-/// Count the user's live processes from the filled list. A null buffer gives
-/// a system-wide estimate. `capacity` is the per-user kernel maximum.
-fn live_processes(capacity: libc::rlim_t) -> Result<libc::rlim_t, BudgetCountFailure> {
-    let capacity_usize = usize::try_from(capacity)
-        .map_err(|_| BudgetCountFailure::CapacityUnaddressable(capacity.into()))?;
-    let byte_count = capacity_usize
-        .checked_mul(size_of::<libc::pid_t>())
-        .ok_or_else(|| BudgetCountFailure::CapacityUnaddressable(capacity.into()))?;
-    let bytes = libc::c_int::try_from(byte_count)
-        .map_err(|_| BudgetCountFailure::BufferTooLarge(byte_count.into()))?;
-    let mut pids = vec![0; capacity_usize];
-    let filled = unsafe {
-        libc::proc_listpids(
-            PROC_RUID_ONLY,
-            libc::getuid(),
-            pids.as_mut_ptr().cast(),
-            bytes,
-        )
-    };
-    // Zero is its error return, and a live user has at least this process.
-    if filled <= 0 {
-        return Err(kernel(BudgetProbeOperation::LiveProcesses));
-    }
-    Ok(libc::rlim_t::from(filled.unsigned_abs()) / size_of::<libc::pid_t>() as libc::rlim_t)
-}
-
-fn kernel(operation: BudgetProbeOperation) -> BudgetCountFailure {
-    BudgetCountFailure::Kernel {
-        operation,
-        cause: OsFailure::from(&io::Error::last_os_error()),
-    }
+    let ceiling = u64::try_from(ceiling).map_err(|_| BudgetFailure::InvalidCeiling(ceiling))?;
+    let inherited = rustix::process::getrlimit(rustix::process::Resource::Nproc);
+    Ok((ceiling, inherited))
 }
 
 #[cfg(test)]
@@ -84,17 +72,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_limit_is_measured_from_the_users_own_processes() {
-        let ceiling = per_user_ceiling().unwrap();
-        let live = live_processes(ceiling).unwrap();
-        assert!(live >= 1, "this process is the user's");
-        let limit = limit().unwrap();
-        assert!(
-            limit <= ceiling && limit > libc::rlim_t::from(ACTIVE_PROCESS_CAP),
-            "limit {limit} outside (budget, ceiling {ceiling}]"
-        );
+    fn the_limit_is_seven_eighths_of_the_least_bound() {
+        let limit = |ceiling, current, maximum| seven_eighths(ceiling, Rlimit { current, maximum });
+        for (ceiling, expected) in [(2666, 2333), (8, 7), (7, 7), (0, 0)] {
+            assert_eq!(limit(ceiling, None, None), expected, "ceiling {ceiling}");
+        }
+        assert_eq!(limit(2666, Some(800), Some(1600)), 700);
+        assert_eq!(limit(2666, None, Some(1600)), 1400);
+        assert_eq!(limit(800, Some(1600), Some(3200)), 700);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_limited_child_holds_the_limit_as_soft_and_hard() {
         use crate::process::{Launch, Placement, StdioSpec};
@@ -117,14 +105,14 @@ mod tests {
             .read_to_string(&mut out)
             .unwrap();
         child.reap().unwrap();
-        let limits: Vec<libc::rlim_t> = out.lines().map(|l| l.parse().unwrap()).collect();
-        let ceiling = per_user_ceiling().unwrap();
-        assert!(
-            matches!(*limits, [soft, hard] if soft == hard && soft <= ceiling),
-            "soft and hard must agree within the ceiling {ceiling}: {limits:?}"
-        );
+        let limits: Vec<u64> = out.lines().map(|l| l.parse().unwrap()).collect();
+        let (ceiling, inherited) = bounds().unwrap();
+        let user = inherited.current.map_or(ceiling, |soft| soft.min(ceiling));
+        assert_eq!(limits, [limit().unwrap(); 2]);
+        assert!(limits[0] < user, "not below the user's {user}: {limits:?}");
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn an_exhausted_child_cannot_fork_but_the_parent_still_can() {
         use crate::process::Launch;

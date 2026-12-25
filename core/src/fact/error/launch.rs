@@ -627,9 +627,13 @@ pub enum SidFailure {
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum BudgetFailure {
     #[error(
-        "cannot count your processes: {0}; refusing to start the command without a process budget"
+        "cannot read kern.maxprocperuid: {0}; refusing to start the command without a process budget"
     )]
-    CountProcesses(BudgetCountFailure),
+    ReadCeiling(OsFailure),
+    #[error(
+        "kern.maxprocperuid returned invalid process ceiling {0}; refusing to start the command without a process budget"
+    )]
+    InvalidCeiling(i32),
     #[error(
         "cannot set the child's Windows Job Object budget to {limit}: {cause}; refusing to start the command without that budget"
     )]
@@ -637,29 +641,6 @@ pub enum BudgetFailure {
         limit: Count,
         cause: BudgetSetFailure,
     },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
-pub enum BudgetCountFailure {
-    #[error("cannot {operation}: {cause}")]
-    Kernel {
-        operation: BudgetProbeOperation,
-        cause: OsFailure,
-    },
-    #[error("kern.maxprocperuid returned invalid process ceiling {0}")]
-    InvalidCeiling(i32),
-    #[error("a process-list capacity of {0} cannot be addressed")]
-    CapacityUnaddressable(Count),
-    #[error("the process-list buffer requires {0} bytes, beyond proc_listpids' buffer-size range")]
-    BufferTooLarge(Count),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
-pub enum BudgetProbeOperation {
-    #[error("read kern.maxprocperuid")]
-    PerUserCeiling,
-    #[error("list the current user's processes")]
-    LiveProcesses,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]

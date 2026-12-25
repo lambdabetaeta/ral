@@ -1,7 +1,7 @@
 //! Apply session and grant resource limits before the child runs. A failed
 //! mandatory limit refuses the launch.
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 mod fork_brake;
 
 use super::Launch;
@@ -49,9 +49,8 @@ impl ChildLimit {
     ];
 }
 
-/// Process budget for a grant-confined child: a Job limit on Windows and
-/// headroom above the user's process count on macOS.
-#[cfg(any(windows, target_os = "macos"))]
+/// Process budget of a grant-confined child's Job Object.
+#[cfg(windows)]
 pub(super) const ACTIVE_PROCESS_CAP: u32 = 512;
 
 /// On macOS, explain that status 128 may indicate a refused fork.
@@ -62,13 +61,7 @@ pub(super) const ACTIVE_PROCESS_CAP: u32 = 512;
 pub(crate) fn failure_hint(code: i32) -> Option<String> {
     #[cfg(target_os = "macos")]
     if code == 128 {
-        return Some(format!(
-            "this command ran with a process limit: your process count at launch plus \
-         {ACTIVE_PROCESS_CAP}, capped by the system maximum. Exit status 128 can accompany \
-         a refused fork, but does not prove one. If the command reported that it could not \
-         fork, reduce concurrent processes and retry; widening fs or exec grants does not \
-         raise this limit."
-        ));
+        return fork_brake::hint();
     }
     None
 }
@@ -108,12 +101,12 @@ impl ChildLimits {
     }
 }
 
-/// Mandatory grant limits, with the process budget measured in the parent.
+/// Mandatory grant limits, with the process limit read in the parent.
 #[cfg(unix)]
 #[derive(Clone, Copy)]
 pub(super) struct GrantLimits {
     #[cfg(target_os = "macos")]
-    pub(super) forks: libc::rlim_t,
+    pub(super) forks: u64,
 }
 
 #[cfg(unix)]
@@ -132,10 +125,7 @@ impl GrantLimits {
     /// Mandatory ceilings follow session limits.
     #[cfg_attr(
         not(target_os = "macos"),
-        expect(
-            clippy::unused_self,
-            reason = "only macOS consumes the parent-measured fork budget"
-        )
+        expect(clippy::unused_self, reason = "only macOS consumes the process limit")
     )]
     pub(super) fn apply_checked(self, checks: &[super::launch::setup::Check; 2]) -> io::Result<()> {
         #[cfg(target_os = "macos")]
@@ -153,25 +143,22 @@ impl Launch {
 
     /// Prepare mandatory limits: no core dumps and, on macOS, a process cap.
     /// Darwin checks the forking process's `RLIMIT_NPROC` against the user's
-    /// process count. Measure that count before fork; set the limit in the child.
+    /// process count. Read the limit's bounds before fork; set it in the child.
     ///
     /// # Errors
-    /// macOS: the budget cannot be measured.
+    /// macOS: the per-user ceiling cannot be read.
     #[cfg_attr(
         not(target_os = "macos"),
         allow(
             clippy::unnecessary_wraps,
-            reason = "only macOS can fail: it measures the fork-brake budget"
+            reason = "only macOS can fail: it reads the per-user ceiling"
         )
     )]
     pub(crate) fn limit_resources(&mut self) -> Result<(), Error> {
         self.setup.grant_limits = Some(GrantLimits {
             #[cfg(target_os = "macos")]
-            forks: fork_brake::limit().map_err(|e| {
-                super::launch::refused(crate::fact::LaunchFailure::Budget(
-                    crate::fact::BudgetFailure::CountProcesses(e),
-                ))
-            })?,
+            forks: fork_brake::limit()
+                .map_err(|e| super::launch::refused(crate::fact::LaunchFailure::Budget(e)))?,
         });
         Ok(())
     }
