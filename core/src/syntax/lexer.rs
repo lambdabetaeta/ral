@@ -1130,13 +1130,7 @@ impl<'a> Lexer<'a> {
             Some('t') => '\t',
             Some('e') => '\x1b',
             Some(ch @ ('\\' | '"' | '$' | '!')) => ch,
-            Some('u') => {
-                if !self.eat('{') {
-                    return Err(Self::error(
-                        self.finish(escape),
-                        "\\u escape is written \\u{…}",
-                    ));
-                }
+            Some('u') if self.eat('{') => {
                 let digits = self.take_hex(6);
                 if digits.is_empty() || !self.eat('}') {
                     return Err(Self::error(
@@ -1154,7 +1148,7 @@ impl<'a> Lexer<'a> {
             }
             ch => {
                 let message = match ch {
-                    Some(ch @ ('0' | 'x')) => format!(
+                    Some(ch @ ('0' | 'x' | 'u')) => format!(
                         "`\\{ch}` is no escape in ral: the escape character is `\\e`, NUL is \
                          `\\u{{0}}`, and any character is `\\u{{…}}`, its number in hex"
                     ),
@@ -1162,12 +1156,9 @@ impl<'a> Lexer<'a> {
                          break inside double quotes is text. Write the text on one line, or \
                          bind its parts with `let` and write `\"$a$b\"`"
                         .into(),
-                    Some(ch @ ('\'' | '~')) => format!(
-                        "`{ch}` needs no escape inside a double-quoted string: write it directly"
-                    ),
                     Some(ch) => format!(
-                        "unknown escape `\\{ch}` in double-quoted string: a backslash is written \
-                         `\\\\`, or stands as it is in `'…'`"
+                        "`\\{ch}` is no escape in ral: inside double quotes `{ch}` is written as \
+                         it is, and a backslash before it as `\\\\{ch}`; `'…'` has no escapes"
                     ),
                 };
                 return Err(Self::error(self.finish(escape), message));
@@ -1758,11 +1749,12 @@ mod tests {
     fn escapes_decode_or_are_refused_at_the_escape() {
         lexes(&[(r#""\u{41}\u{0}\u{1F600}""#, "str(\"A\\0😀\")")]);
         refuses(&[
-            (r#""abc\q""#, r"\q", "escape"),
+            (r#""abc\q""#, r"\q", r"`\\q`"),
+            (r#""\u001b""#, r"\u", r"`\e`"),
             (r#""\033[31m""#, r"\0", r"`\e`"),
             (r#""\x41""#, r"\x", r"`\u{…}`"),
             ("\"a\\\nb\"", "\\\n", "joins no lines"),
-            (r#""\~/x""#, r"\~", "needs no escape"),
+            (r#""\~/x""#, r"\~", "`~` is written as it is"),
             (r#""5$""#, "$", r"`\$`"),
             (r#""^$|x""#, "$", r"`\$`"),
         ]);
