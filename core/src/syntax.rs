@@ -14,7 +14,9 @@ mod report;
 
 pub use op::{ArithOp, BinaryOp, CompareOp, EqOp};
 pub use pattern::{FieldPattern, Pattern};
-pub use quote::{heads_command, is_hidden, printable, quote_word, quoted};
+pub use quote::{
+    escape_for_interpolation, heads_command, is_hidden, printable, quote_word, quoted,
+};
 pub use redirect::{Redirect, Redirects, StderrTarget, StdinSource, WriteMode};
 
 use std::sync::Arc;
