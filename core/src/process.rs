@@ -76,6 +76,4 @@ pub(crate) use signal::reset_child_signals;
 pub use signal::{Disposition, install, install_handlers};
 
 #[cfg(windows)]
-pub use group::ReapStatus;
-#[cfg(windows)]
 pub use signal::{install_handlers, install_interrupt_handler};

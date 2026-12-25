@@ -6,8 +6,8 @@ use std::io;
 use std::os::windows::io::{
     AsHandle as _, AsRawHandle as _, BorrowedHandle, FromRawHandle as _, OwnedHandle,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     DUPLICATE_SAME_ACCESS, DuplicateHandle, FALSE, HANDLE, INVALID_HANDLE_VALUE,
@@ -18,12 +18,13 @@ use windows_sys::Win32::System::IO::{
 };
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOBOBJECTINFOCLASS,
-    JobObjectAssociateCompletionPortInformation, JobObjectExtendedLimitInformation,
-    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    JOBOBJECT_ASSOCIATE_COMPLETION_PORT, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOBOBJECTINFOCLASS,
+    JobObjectAssociateCompletionPortInformation, JobObjectBasicAccountingInformation,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    TerminateJobObject,
 };
-use windows_sys::Win32::System::SystemServices::JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO;
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetExitCodeProcess};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, INFINITE};
 
 use super::{GroupHandle, Pgid, Step};
 use crate::fact::{PrepareCause, PrepareFailure, PrepareStep};
@@ -33,18 +34,15 @@ use crate::sync::LockExt as _;
 /// Owned Job handle. `KILL_ON_JOB_CLOSE` terminates members on last close.
 pub(crate) struct JobGroup {
     job: OwnedHandle,
-    /// Posts `ACTIVE_PROCESS_ZERO` once the whole job, not merely the
-    /// leader, has drained.
+    /// Hears of each member's birth and exit.
     port: OwnedHandle,
     leader: Pgid,
-    /// Outlives the spawner's child, so the exit code stays readable. `None`
-    /// when duplicating it failed: the group's ending is then `Unknown`.
+    /// Keeps the leader's pid from naming another process, so Ctrl-Break
+    /// reaches only it. `None` when duplicating it failed: it is then sent none.
     leader_process: Option<OwnedHandle>,
     /// Joined members. A held handle keeps its pid from naming another
     /// process, so Ctrl-Break by pid reaches only members.
     members: Mutex<Vec<(u32, OwnedHandle)>>,
-    /// Latched on `ACTIVE_PROCESS_ZERO`.
-    drained: AtomicBool,
 }
 
 impl JobGroup {
@@ -72,61 +70,59 @@ impl JobGroup {
         }
     }
 
-    /// Non-blocking: the leader's exit code once every member has exited.
-    pub(crate) fn try_reap(&self) -> ReapStatus {
-        if !self.drain_port() {
-            return ReapStatus::Running;
-        }
-        let Some(leader) = &self.leader_process else {
-            return ReapStatus::Unknown;
-        };
-        let mut code: u32 = 0;
-        if unsafe { GetExitCodeProcess(leader.as_raw_handle(), &raw mut code) } == 0 {
-            return ReapStatus::Unknown;
-        }
-        // The leader is gone, so 259 (`STILL_ACTIVE`) is a genuine exit code.
-        ReapStatus::Exited(code.cast_signed())
-    }
-
     pub(crate) const fn label(&self) -> Pgid {
         self.leader
     }
 
-    /// Pump the port without waiting; `true` once `ACTIVE_PROCESS_ZERO` has
-    /// been seen.
-    fn drain_port(&self) -> bool {
-        while !self.drained.load(Ordering::Acquire) {
-            let mut message: u32 = 0;
-            let mut key: usize = 0;
-            let mut overlapped: *mut OVERLAPPED = std::ptr::null_mut();
-            let dequeued = unsafe {
-                GetQueuedCompletionStatus(
-                    self.port.as_raw_handle(),
-                    &raw mut message,
-                    &raw mut key,
-                    &raw mut overlapped,
-                    0,
-                )
-            };
-            if dequeued == 0 {
+    /// Whether every member, descendants included, has exited, waiting at most
+    /// `wait`. The job's own count decides: Windows does not promise every post
+    /// to the port, and posts there the end of any job nested in this one.
+    pub(crate) fn drained_within(&self, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        while !self.is_empty() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
                 return false;
             }
-            if message == JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO {
-                self.drained.store(true, Ordering::Release);
-            }
+            self.wait_for_post(left);
         }
         true
     }
+
+    fn is_empty(&self) -> bool {
+        // SAFETY: the class's own struct, all integers.
+        let accounts: io::Result<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION> = unsafe {
+            information(
+                self.job.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+            )
+        };
+        accounts.is_ok_and(|accounts| accounts.ActiveProcesses == 0)
+    }
+
+    /// Take the port's next post, whatever it says.
+    fn wait_for_post(&self, wait: Duration) {
+        let mut message: u32 = 0;
+        let mut key: usize = 0;
+        let mut overlapped: *mut OVERLAPPED = std::ptr::null_mut();
+        // SAFETY: `self` keeps the port open; the rest are outputs.
+        unsafe {
+            GetQueuedCompletionStatus(
+                self.port.as_raw_handle(),
+                &raw mut message,
+                &raw mut key,
+                &raw mut overlapped,
+                millis_up(wait),
+            );
+        }
+    }
 }
 
-/// Reap-poll outcome for a group.
-pub enum ReapStatus {
-    /// Every member has exited, but the leader's exit code is unreadable.
-    Unknown,
-    /// At least one member is still alive.
-    Running,
-    /// Every member has exited; the payload is the *leader's* exit code.
-    Exited(i32),
+/// `wait` in whole milliseconds, rounded up so that a short one is no spin;
+/// a long one is cut below `INFINITE`.
+fn millis_up(wait: Duration) -> u32 {
+    let millis = wait.as_nanos().div_ceil(1_000_000);
+    u32::try_from(millis).unwrap_or(INFINITE).min(INFINITE - 1)
 }
 
 /// A launch's group, prepared before its child exists.
@@ -184,7 +180,6 @@ pub(in crate::process) fn register_prepared_group(
             leader: Pgid::of_child(pid),
             leader_process: duplicate(process),
             members: Mutex::new(Vec::new()),
-            drained: AtomicBool::new(false),
         }))),
         PreparedGroup::Join(group) => {
             if let Some(member) = duplicate(process) {
@@ -250,13 +245,22 @@ fn completion_port(job: BorrowedHandle<'_>) -> io::Result<OwnedHandle> {
 }
 
 fn extended_limits(job: HANDLE) -> io::Result<JOBOBJECT_EXTENDED_LIMIT_INFORMATION> {
-    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the class's own struct, all integers.
+    unsafe { information(job, JobObjectExtendedLimitInformation) }
+}
+
+/// `QueryInformationJobObject`.
+///
+/// # Safety
+/// `T` is the struct of the information `class`, and valid for any bytes.
+unsafe fn information<T>(job: HANDLE, class: JOBOBJECTINFOCLASS) -> io::Result<T> {
+    let mut info: T = unsafe { std::mem::zeroed() };
     let queried = unsafe {
         QueryInformationJobObject(
             job,
-            JobObjectExtendedLimitInformation,
+            class,
             (&raw mut info).cast(),
-            cb::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>(),
+            cb::<T>(),
             std::ptr::null_mut(),
         )
     };

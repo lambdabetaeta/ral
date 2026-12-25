@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 82648dbdc
-verified_at_date: 2026-12-23
+verified_at_commit: 019b14962
+verified_at_date: 2026-12-25
 anchors: [Event, Effect, step, CollectState, CollectState::fold, CollectState::vacate, CollectState::settle_lone, CollectState::cancel_all, CollectState::kill_live, StageObservation, ExternalEnd::observe, drained]
 ---
 
@@ -71,7 +71,7 @@ The collector forgives thread stops by node identity and external deaths by the 
 
 - The anchor leads a Job Object that every stage joins. It consumes console events without reporting them.
 - The grace is Ctrl-Break to each member of an owned group (`GroupHandle::interrupt`); a pid address is killed at once.
-- `drain_job` waits, a slice at a time, for every member to leave the job, a leader's descendants included, and kills it once under a cause in force. A lone command's job is drained between `drive` and `settle_lone`.
+- `drain_job` waits for every member to leave the job, a leader's descendants included, and kills it once under a cause in force. It waits at the job's completion port, so the last exit ends the wait, and reads the scope between slices. The port only wakes it: the job's own count of members decides, since a post is not promised, and the end of a job nested in this one is posted here too. A lone command's job is drained between `drive` and `settle_lone`.
 - The last handle's drop closes the job, and `KILL_ON_JOB_CLOSE` kills any member left.
 
 See also [[decisions/260902_stages-are-threads|stages-are-threads]], [[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]], [[decisions/260905_one-delivery-path|one-delivery-path]], [[internals/cancellation|cancellation]], [[map/core/exec|exec]].

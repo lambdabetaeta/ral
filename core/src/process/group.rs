@@ -30,8 +30,6 @@ mod windows;
 #[cfg(windows)]
 pub(crate) use windows::JobGroup;
 #[cfg(windows)]
-pub use windows::ReapStatus;
-#[cfg(windows)]
 pub(super) use windows::{
     PreparedGroup, prepare_group, prepared_job, register_prepared_group, set_active_process_limit,
 };
@@ -164,9 +162,10 @@ impl GroupHandle {
         self.as_job().kill();
     }
 
+    /// Whether every member, descendants included, exits within `wait`.
     #[cfg(windows)]
-    pub(crate) fn try_reap(&self) -> ReapStatus {
-        self.as_job().try_reap()
+    pub(crate) fn drained_within(&self, wait: std::time::Duration) -> bool {
+        self.as_job().drained_within(wait)
     }
 
     #[cfg(windows)]

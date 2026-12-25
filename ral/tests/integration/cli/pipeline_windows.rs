@@ -170,7 +170,7 @@ fn a_firehose_into_a_non_reading_consumer_terminates() {
 
 /// Whole-job completion: the leader (first stage) exits early because
 /// it has nothing more to write, but later stages keep running.  The
-/// pipeline's reap waits for `JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO`, so
+/// pipeline's reap waits until the job has no member left, so
 /// the user-visible pipeline status is the *last* stage's, not the
 /// leader's premature exit.
 #[test]

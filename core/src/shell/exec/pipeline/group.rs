@@ -85,14 +85,12 @@ impl PipelineGroup {
 /// `scope` is cancelled.
 #[cfg(windows)]
 pub(super) fn drain_job(job: &GroupHandle, scope: &Scope) {
-    let mut kill = Some(|| job.kill());
-    while matches!(job.try_reap(), crate::process::ReapStatus::Running) {
-        if scope.is_cancelled()
-            && let Some(kill) = kill.take()
-        {
-            kill();
+    let mut killed = false;
+    while !job.drained_within(crate::process::POLL_SLICE) {
+        if !killed && scope.is_cancelled() {
+            job.kill();
+            killed = true;
         }
-        std::thread::sleep(crate::process::POLL_SLICE);
     }
 }
 
@@ -268,6 +266,56 @@ fn read_anchor_reports(mut report: os_pipe::PipeReader, tx: &Sender<Event>) {
         if tx.send(Event::Heard(signal)).is_err() {
             return;
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::drain_job;
+    use crate::process::{
+        CancelCause, ChildHandle, GroupHandle, Launch, POLL_SLICE, Placement, SessionScope,
+        StdioSpec,
+    };
+    use std::time::{Duration, Instant};
+
+    /// Far longer than any child here lives, but for one that is killed.
+    const LONG: Duration = Duration::from_secs(20);
+
+    fn job(command: &str) -> (ChildHandle, GroupHandle) {
+        let mut launch = Launch::new(r"C:\Windows\System32\cmd.exe");
+        launch.args(["/d", "/c", command]);
+        launch.stdin(StdioSpec::Null).stdout(StdioSpec::Null);
+        let spawned = launch.spawn(Placement::NewSession, &SessionScope::default().child());
+        let Ok(spawned) = spawned else {
+            panic!("cmd.exe starts");
+        };
+        let group = spawned.child.group().expect("a leader has its job");
+        (spawned.child, group)
+    }
+
+    #[test]
+    fn the_last_exit_ends_the_wait() {
+        crate::isolated!(the_last_exit_ends_the_wait, || {
+            let (_child, group) = job("exit /b 0");
+            let begun = Instant::now();
+            assert!(group.drained_within(LONG));
+            assert!(begun.elapsed() < LONG, "the wait ran its course");
+            assert!(group.drained_within(Duration::ZERO), "the end is kept");
+        });
+    }
+
+    #[test]
+    fn a_descendant_holds_the_drain_until_a_cause_kills_it() {
+        crate::isolated!(a_descendant_holds_the_drain_until_a_cause_kills_it, || {
+            let (mut leader, group) = job("start /b ping -n 60 127.0.0.1");
+            assert!(leader.reap().expect("the leader ends").success());
+            assert!(!group.drained_within(5 * POLL_SLICE), "ping still runs");
+            let scope = SessionScope::default().child();
+            scope.cancel(CancelCause::Interrupted);
+            let begun = Instant::now();
+            drain_job(&group, &scope);
+            assert!(begun.elapsed() < LONG, "the drain waited for ping's end");
+        });
     }
 }
 
