@@ -72,6 +72,7 @@ fn project_transcript(role: Role, transcript: &Transcript) -> Option<DesktopEven
         | Transcript::Steering { .. }
         | Transcript::System { .. }
         | Transcript::Notice { .. }
+        | Transcript::Briefed { .. }
         | Transcript::Resumed { .. }
         | Transcript::AssistantMessage { .. }
         | Transcript::ToolDispatched { .. }

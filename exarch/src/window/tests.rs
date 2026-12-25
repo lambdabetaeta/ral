@@ -1,25 +1,31 @@
 //! Windows on a live run, over the pipes.
 
+use super::present::Presents;
 use super::seen::tests::{WAIT, config, folded, held};
-use super::serve::Hub;
+use super::serve::{Hub, saving_in};
 use super::words::About;
-use super::{Dial, News, Window, transcript};
+use super::{Dial, News, Window, over as window_over, transcript};
 use crate::agent::LaunchEngine;
 use crate::agent::testkit::{self, scripted};
 use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
+use crate::bus::Emitter;
+use crate::bus::stream::Stream;
 use crate::host::Host;
 use crate::provider::roles::Roles;
 use crate::provider::scripted::{Reply, Script};
-use crate::provider::{Account, Bureau, Choice, Pick, Tuning, Via, scripted_service, state};
+use crate::provider::{
+    Account, Bureau, Choice, Delta, Pick, ProviderError, Tuning, Via, scripted_service, state,
+};
 use crate::record::recover::{self, Shells};
 use crate::record::{
-    AgentId, Commit, Control, Display, Forensic, Memory, RECORD, Record, SeedKind, Transient,
+    AgentId, Cause, Commit, Control, Display, Forensic, Memory, RECORD, Record, SeedKind, Transient,
 };
 use crate::window::{Read, Rewrite};
 use ral_core::own::OwnDir;
 use ral_core::protocol::RecordedGrants;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 /// [`Window::wait`], for no longer than a test may take.
 fn next(window: &mut Window) -> News {
@@ -85,7 +91,12 @@ fn scratch(run: &OwnDir) -> Arc<Scratch> {
 fn hub(host: &Host, project: Result<OwnDir, String>) -> Hub {
     let bureau = Arc::new(Bureau::scripted([]));
     let resumed = host.resumed().clone();
-    Hub::new(host.port(), bureau, About::for_test(resumed), project)
+    Hub::new(
+        host.port(),
+        bureau,
+        About::for_test(resumed),
+        saving_in(project),
+    )
 }
 
 fn start(run: &OwnDir, script: Script, bureau: Vec<Script>) -> Host {
@@ -130,15 +141,17 @@ fn a_window_that_does_not_read_holds_up_nobody_and_loses_nothing() {
         }
         let last = written.last().unwrap().1;
         let kept = hub.kept();
-        assert!(kept < line.len(), "the hub keeps {kept} bytes");
+        let most = agents.len() * line.len();
+        assert!(kept <= most, "the hub keeps {kept} bytes");
 
         let sees_all = |window: &mut Window| {
             let news = until(window, |window, _| {
                 window.seen().written().commit >= last
-                    && agents
-                        .iter()
-                        .zip(["one", "two"])
-                        .all(|(&id, tail)| window.present(id).is_some_and(|now| now.answer == tail))
+                    && agents.iter().zip(["one", "two"]).all(|(&id, tail)| {
+                        window
+                            .present(id)
+                            .is_some_and(|now| now.answer.text() == tail)
+                    })
             });
             let mut seen: Vec<_> = slices(&news)
                 .filter(|slice| {
@@ -191,7 +204,9 @@ fn a_window_types_stops_recalls_and_quits() {
         for (delta, whole) in [("par", "par"), ("tial", "partial")] {
             emit.transient(Transient::Token(delta.into()));
             let _ = until(&mut window, |window, _| {
-                window.present(main).is_some_and(|now| now.answer == whole)
+                window
+                    .present(main)
+                    .is_some_and(|now| now.answer.text() == whole)
             });
         }
 
@@ -309,7 +324,7 @@ fn a_late_window_sees_no_closed_session_and_where_the_run_was_resumed() {
         window.rewrite(shut, Rewrite::Close);
         let _ = until(
             &mut window,
-            |_, news| matches!(news, News::Gone(agent) if *agent == shut),
+            |_, news| matches!(news, News::Gone(agent, _) if *agent == shut),
         );
         let shown = late(dial);
         assert!(shown.keys().copied().eq(vec![main, kept]), "{shown:?}");
@@ -363,7 +378,7 @@ fn a_late_window_opens_no_tab_for_a_root_that_was_cut() {
         host.port().end(cut).unwrap();
         let _ = until(
             &mut window,
-            |_, news| matches!(news, News::Gone(agent) if *agent == cut),
+            |_, news| matches!(news, News::Gone(agent, _) if *agent == cut),
         );
         assert!(window.seen().is_open(cut));
         assert!(late(dial).keys().copied().eq([main]));
@@ -378,7 +393,8 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
     let port = crate::port::Port::new(agent.fleet.log.clone());
     let bureau = Arc::new(Bureau::scripted([]));
     let project = Err("no project".into());
-    let hub = Hub::new(port, bureau, About::for_test(BTreeMap::new()), project);
+    let about = About::for_test(BTreeMap::new());
+    let hub = Hub::new(port, bureau, about, saving_in(project));
     hub.host(feed.rx(), |dial| {
         let mut window = Window::open(dial).unwrap();
         assert_eq!(born(&mut window), id);
@@ -503,4 +519,189 @@ fn a_window_of_another_shape_is_greeted_and_then_left() {
     let other = br#"{"greeting":{"shape":0,"a_word_of_then":1}}"#;
     let refused = super::greeted(other.to_vec()).err().unwrap().to_string();
     assert!(refused.contains("the run shape 0"), "{refused}");
+}
+
+/// A delta as the agent streams it: told live, then recorded by the line.
+fn stream_delta(emit: &Emitter, stream: &mut Stream, delta: Delta<'_>) {
+    match delta {
+        Delta::Say(text) => emit.transient(Transient::Token(text.into())),
+        Delta::Think(text) => emit.transient(Transient::Thinking(text.into())),
+        Delta::Lost(_) | Delta::Retry(_) => {}
+    }
+    stream.push(emit, delta);
+    if matches!(delta, Delta::Retry(_)) {
+        emit.transient(Transient::Boundary);
+    }
+}
+
+#[test]
+fn a_line_and_the_end_of_its_unfinished_copy_are_one_event() {
+    let host = testkit::host(testkit::trunk(false));
+    let hub = hub(&host, Err("no project".into()));
+    hub.host(host.feed(), |dial| {
+        let mut window = Window::open(dial).unwrap();
+        let main = born(&mut window);
+        let emit = host.fleet().log.emitter(main);
+        let cause = ProviderError::stream_ended_without_end("fixture", "model");
+        let deltas = [
+            Delta::Think("hm\n"),
+            Delta::Think("then"),
+            Delta::Say("One.\n"),
+            Delta::Say("\n"),
+            Delta::Say("Two"),
+            Delta::Say(".\n"),
+            Delta::Say("\nfail"),
+            Delta::Retry(&cause),
+            Delta::Think("again"),
+            Delta::Say("Three.\n"),
+            Delta::Say("tail"),
+        ];
+        let mut said = [String::new(), String::new()];
+        for delta in deltas {
+            match delta {
+                Delta::Say(text) => said[0].push_str(text),
+                Delta::Think(text) => said[1].push_str(text),
+                Delta::Lost(_) | Delta::Retry(_) => {}
+            }
+        }
+
+        let mut lines = [String::new(), String::new()];
+        let mut shown = [0, 0];
+        let mut check = |window: &Window, news: &News| {
+            if let News::Slice(commit) = news {
+                for row in commit.records() {
+                    match row.value() {
+                        Record::Display(Display::Answer { text }) => lines[0].push_str(text),
+                        Record::Display(Display::Thinking { text }) => lines[1].push_str(text),
+                        _ => {}
+                    }
+                }
+            }
+            let now = window.present(main);
+            let open = now.map_or(["", ""], |now| [now.answer.text(), now.thought.text()]);
+            for lane in 0..2 {
+                let seen = format!("{}{}", lines[lane], open[lane]);
+                assert!(said[lane].starts_with(&seen), "twice: {seen:?}");
+                let length = seen.trim_end().len();
+                assert!(length >= shown[lane], "gone: {seen:?}");
+                shown[lane] = length;
+            }
+            lines == said
+        };
+        let mut stream = Stream::default();
+        let mut done = false;
+        for delta in deltas {
+            stream_delta(&emit, &mut stream, delta);
+            while let Some(news) = window.within(Duration::from_millis(1)) {
+                done = check(&window, &news);
+            }
+        }
+        stream.close(&emit);
+        while !done {
+            let news = next(&mut window);
+            done = check(&window, &news);
+        }
+    });
+}
+
+#[test]
+fn a_late_window_is_not_misled_by_an_old_line_like_the_unfinished_one() {
+    let host = testkit::host(testkit::trunk(false));
+    let hub = hub(&host, Err("no project".into()));
+    hub.host(host.feed(), |dial| {
+        let mut eager = Window::open(dial).unwrap();
+        let main = born(&mut eager);
+        let emit = host.fleet().log.emitter(main);
+        emit.transient(Transient::Token("same\n".into()));
+        let text = "same\n".into();
+        let row = emit.emit(Display::Answer { text }).unwrap();
+        let line = row.locus().seq().commit();
+        emit.transient(Transient::Token("same\n".into()));
+        let unfinished = |window: &Window| {
+            let now = window.present(main);
+            now.is_some_and(|now| now.answer.text() == "same\n")
+        };
+        let _ = until(&mut eager, |window, _| {
+            window.seen().written().commit >= line && unfinished(window)
+        });
+        let mut late = Window::open(dial).unwrap();
+        let _ = until(&mut late, |window, _| {
+            window.caught_up() && unfinished(window)
+        });
+    });
+}
+
+#[test]
+fn a_helpers_failed_teardown_is_news_and_its_panic_alone_is_not() {
+    let [root, quiet, failed] = [0, 1, 2].map(AgentId::new);
+    let mut presents = Presents::default();
+    presents.born(root, true, 0);
+    presents.born(quiet, false, 0);
+    presents.born(failed, false, 0);
+    let panic = || Cause::Panicked("boom".into());
+    let died = |failures| Transient::Died {
+        reason: panic(),
+        failures,
+    };
+    presents.hear(root, died(Vec::new()), 0);
+    presents.hear(quiet, died(Vec::new()), 0);
+    presents.hear(failed, died(vec!["not certified ended".into()]), 0);
+    let gone: Vec<_> = (presents.gone().into_iter())
+        .map(|present| (present.agent, present.vitals.gone.unwrap()))
+        .collect();
+    assert_eq!(
+        gone,
+        [
+            (root, vec![panic().explain()]),
+            (quiet, Vec::new()),
+            (failed, vec!["not certified ended".into()]),
+        ]
+    );
+}
+
+#[test]
+fn a_window_over_a_host_is_notified_of_all_it_hears_and_of_the_end() {
+    let host = testkit::host(testkit::trunk(false));
+    let (tell, told) = mpsc::channel();
+    let notify = move || {
+        let _ = tell.send(());
+    };
+    window_over(&host, notify, |mut window| {
+        loop {
+            told.recv_timeout(WAIT).expect("notified");
+            while let Some(news) = window.within(Duration::ZERO) {
+                match news {
+                    News::Born(_) => window.quit(),
+                    News::Over => return,
+                    News::Lost(why) => panic!("lost: {why}"),
+                    _ => {}
+                }
+            }
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn what_waits_and_a_rewind_are_told_from_the_moment_they_are_sent() {
+    let agent = testkit::trunk(false);
+    let id = agent.id();
+    let feed = testkit::observe(&agent);
+    let port = crate::port::Port::new(agent.fleet.log.clone());
+    let bureau = Arc::new(Bureau::scripted([]));
+    let about = About::for_test(BTreeMap::new());
+    let hub = Hub::new(port, bureau, about, saving_in(Err("no project".into())));
+    hub.host(feed.rx(), |dial| {
+        let mut window = Window::open(dial).unwrap();
+        assert_eq!(born(&mut window), id);
+        window.post(id, "go".into());
+        assert_eq!(window.waiting(id), ["go"]);
+        assert!(window.moving(id) && !window.rewinding(id));
+        let _ = until(&mut window, |window, _| !window.moving(id));
+        assert_eq!(window.waiting(id), ["go"]);
+        window.rewrite(id, Rewrite::Rewind(1));
+        assert!(window.moving(id) && window.rewinding(id));
+        let _ = until(&mut window, |window, _| !window.moving(id));
+        assert!(window.rewinding(id));
+    });
 }

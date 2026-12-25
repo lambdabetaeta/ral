@@ -121,6 +121,7 @@ impl Context {
             Transcript::UserPrompt { .. }
             | Transcript::Steering { .. }
             | Transcript::Notice { .. }
+            | Transcript::Briefed { .. }
             | Transcript::Resumed { .. }
             | Transcript::ToolDispatched { .. }
             | Transcript::ToolResult(_)

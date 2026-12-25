@@ -49,7 +49,7 @@ pub(crate) mod tui;
 #[cfg(feature = "vm")]
 pub mod vm;
 pub mod wallet;
-mod window;
+pub mod window;
 
 use clap::Parser;
 use host::{Host, Stage};
@@ -615,7 +615,8 @@ fn hub(host: &Host, info: &SessionInfo<'_>, bureau: &Arc<Bureau>) -> Arc<window:
         resumed: host.resumed().clone(),
     };
     let project = (app::EXARCH.project(info.cwd.as_path())).map_err(|error| error.to_string());
-    let hub = window::serve::Hub::new(host.port(), Arc::clone(bureau), about, project);
+    let save = window::serve::saving_in(project);
+    let hub = window::serve::Hub::new(host.port(), Arc::clone(bureau), about, save);
     Arc::new(hub)
 }
 

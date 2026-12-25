@@ -134,6 +134,9 @@ impl<'a> View<'a> {
     pub(crate) fn pins(&self) -> &'a Pins {
         self.control.pins()
     }
+    pub(crate) fn brief(&self) -> Option<&'a Arc<str>> {
+        self.control.brief()
+    }
     pub(crate) fn model(&self) -> &'a Model {
         self.control.model()
     }

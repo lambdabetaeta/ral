@@ -11,7 +11,7 @@
 
 ## Where
 
-- `Transcript::Notice`, the `preface` of a prompt or a steering line and the `note` of `Transcript::Resumed` hold exarch's words, and `chat_messages` (`exarch/src/record/context.rs`) alone renders them as system messages. `Voice::Relay` marks what is passed on.
+- `Transcript::Notice`, `Transcript::Briefed` (the host's brief), the `preface` of a prompt or a steering line and the `note` of `Transcript::Resumed` hold exarch's words, and `chat_messages` (`exarch/src/record/context.rs`) alone renders them as system messages. `Voice::Relay` marks what is passed on.
 - `Nudges::react` (`exarch/src/agent/nudge.rs`), `EngineLost::told_at_rest` (`exarch/src/agent/engine_lost.rs`) and `opening` (`exarch/src/record/recover.rs`) keep the two apart.
 - `manufacture` (`exarch/src/provider/wire.rs`) brackets.
 - Tests: `no_reply_finish_re_nudges_up_to_budget_then_fails` (`exarch/src/agent/nudge/tests.rs`), `the_engines_own_words_are_never_in_the_system_voice` (`exarch/src/agent/engine_lost/tests.rs`), `a_system_message_is_sent_in_place_as_a_bracketed_user_one` (`exarch/src/provider/wire.rs`).

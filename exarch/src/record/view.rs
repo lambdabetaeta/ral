@@ -659,6 +659,7 @@ impl<S: Default> Blocks<S> {
             | Transcript::Steering { .. }
             | Transcript::System { .. }
             | Transcript::Notice { .. }
+            | Transcript::Briefed { .. }
             | Transcript::Resumed { .. }
             | Transcript::AssistantMessage { .. }
             | Transcript::ToolDispatched { .. }

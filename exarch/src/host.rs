@@ -12,7 +12,7 @@ pub(crate) use crate::agent::{Dialled, Engine, Factory, Files, Reaper, undialled
 use crate::bus::{AgentAddress, BusReceiver, Ended, FleetBus, Run};
 pub use crate::bus::{Gate, Hold};
 use crate::port::Port;
-use crate::provider::Provider;
+use crate::provider::{Bureau, Provider};
 pub use crate::record::Stage;
 use crate::record::{
     AgentId, Decision, Draft, Line, NonEmpty, PostId, Resumed, SeedKind,
@@ -91,6 +91,10 @@ impl Host {
             .collect()
     }
 
+    pub(crate) fn bureau(&self) -> &Arc<Bureau> {
+        &self.fleet.launch.policy.bureau
+    }
+
     pub fn feed(&self) -> &BusReceiver {
         self.bus.rx()
     }
@@ -105,6 +109,15 @@ impl Host {
             .log
             .address(root)
             .is_ok_and(|handle| handle.release())
+    }
+
+    /// Have `agent` read `brief` before its next request to the provider, and again whenever
+    /// its context no longer shows it; it replaces any brief before it.
+    ///
+    /// # Errors
+    /// The agent has ended, or the run could not record it.
+    pub fn brief(&self, agent: AgentId, brief: String) -> Result<(), crate::record::Unavailable> {
+        self.fleet.log.address(agent)?.brief(brief)
     }
 
     /// Withdraw a gated root's unused release, unless an input that may open a

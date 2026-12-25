@@ -12,7 +12,7 @@ use std::fmt;
 use std::io::{self, Write};
 
 /// Of the log's lines and of these words.
-pub(crate) const SHAPE: u32 = 2;
+pub(crate) const SHAPE: u32 = 3;
 
 /// How every line of the log begins.
 pub(super) const LOG_LINE: &[u8] = b"{\"sum\":";
@@ -147,7 +147,7 @@ pub(crate) struct Present {
 }
 
 /// The unfinished line: keep so many bytes of it, then add these.
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Grown {
     pub(crate) keep: usize,
@@ -157,14 +157,15 @@ pub(crate) struct Grown {
 /// `since` and `silent` are stamps by the run's clock.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Vitals {
-    pub(crate) state: AgentState,
-    pub(crate) since: u64,
-    pub(crate) streamed: u64,
-    pub(crate) silent: Option<u64>,
+pub struct Vitals {
+    pub state: AgentState,
+    pub since: u64,
+    pub streamed: u64,
+    pub silent: Option<u64>,
     /// Why it could not record.
-    pub(crate) fault: Option<String>,
-    pub(crate) gone: bool,
+    pub fault: Option<String>,
+    /// Its life has ended, with what went wrong in that.
+    pub gone: Option<Vec<String>>,
 }
 
 /// Write `word` on a line of its own.

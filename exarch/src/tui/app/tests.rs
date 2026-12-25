@@ -13,7 +13,7 @@ use crate::tui::palette::READ_W;
 use crate::tui::row::Row;
 use crate::tui::status::rule_line;
 use crate::window::Ends;
-use crate::window::serve::Hub;
+use crate::window::serve::{Hub, saving_in};
 use crate::window::words::About;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -38,7 +38,7 @@ pub(in crate::tui) fn serve(
         let bureau = Arc::new(Bureau::scripted([]));
         let about = About::for_test(resumed);
         let project = Err("no project in this fixture".into());
-        let hub = Hub::new(port, bureau, about, project);
+        let hub = Hub::new(port, bureau, about, saving_in(project));
         hub.host(feed.rx(), |dial| {
             for answer in asked {
                 let _ = answer.send(dial());
@@ -205,7 +205,7 @@ fn faults_until(
                 assert!(text.contains(cause), "{text}");
                 faults.push(*agent);
             }
-            News::Gone(agent) => {
+            News::Gone(agent, _) => {
                 assert!(faults.contains(agent), "the fault precedes the death");
                 died.push(*agent);
             }
@@ -1002,7 +1002,7 @@ fn a_dying_tab_admits_no_straggler() {
         Commit::placeholder(helper, number, rows)
     };
     app.commit(&answer(1, "alive"));
-    let _ = app.hear(News::Gone(helper)).unwrap();
+    let _ = app.hear(News::Gone(helper, Vec::new())).unwrap();
     let frozen = text(&mut app, helper);
     app.commit(&answer(2, "straggler"));
     assert_eq!(text(&mut app, helper), frozen);

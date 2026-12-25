@@ -494,10 +494,11 @@ impl Scrollback {
     /// open fence, a list) is the block's own, and the record that completes
     /// the line changes the text without changing the picture.
     fn live_tail(&self, width: u16, (answer, thought): (&str, &str)) -> Tail {
-        let answering = !answer.is_empty();
+        // White space alone is what the stream holds back, and makes no line.
+        let answering = !answer.trim().is_empty();
         let open = if answering { answer } else { thought };
         let all = self.mirror.fold.blocks().len();
-        if open.is_empty() {
+        if open.trim().is_empty() {
             return Tail {
                 from: self.before(all).0,
                 ..Tail::default()

@@ -2,7 +2,8 @@
 
 use crate::provider::Usage;
 use crate::record::{
-    AgentId, Commit, Control, Cursor, JobId, Ledger, Pins, Record, Selected, Transcript, listed,
+    AgentId, Commit, Control, Cursor, JobId, Ledger, Pins, Record, Selected, Sender, Transcript,
+    Verb, listed,
 };
 use std::collections::BTreeMap;
 use std::io;
@@ -14,7 +15,7 @@ struct Head {
     worked: u64,
 }
 
-pub(crate) struct Seen {
+pub struct Seen {
     ledger: Ledger,
     heads: BTreeMap<AgentId, Head>,
     usage: Usage,
@@ -94,7 +95,8 @@ impl Seen {
         self.ledger.forest().get(agent)?.lineage.parent()
     }
 
-    pub(crate) fn job(&self, agent: AgentId) -> Option<JobId> {
+    #[must_use]
+    pub fn job(&self, agent: AgentId) -> Option<JobId> {
         self.ledger.control(agent)?.mail().job()
     }
 
@@ -118,12 +120,22 @@ impl Seen {
     }
 
     /// The human prompts that a recall would take back.
-    pub(crate) fn recallable(&self, agent: AgentId) -> Vec<String> {
+    #[must_use]
+    pub fn recallable(&self, agent: AgentId) -> Vec<String> {
         self.listed(agent, false)
     }
 
+    /// Whether a rewind of `agent` waits to be taken up.
+    pub(super) fn rewinding(&self, agent: AgentId) -> bool {
+        self.ledger.control(agent).is_some_and(|control| {
+            (control.mail().pending())
+                .any(|(_, post)| matches!(post.sender, Sender::Command(Verb::Rewind(_))))
+        })
+    }
+
     /// No open job, nothing pending, no reply awaited, and no helper's booking.
-    pub(crate) fn at_rest(&self, agent: AgentId) -> bool {
+    #[must_use]
+    pub fn at_rest(&self, agent: AgentId) -> bool {
         self.ledger.control(agent).is_some_and(|control| {
             let mail = control.mail();
             mail.job().is_none()

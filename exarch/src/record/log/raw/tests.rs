@@ -143,6 +143,7 @@ fn local_rows() -> Vec<LocalRow> {
             LocalTranscript::Gisted { gists },
             LocalTranscript::Folded,
             LocalTranscript::Notice { text: "n".into() },
+            LocalTranscript::Briefed { text: "b".into() },
             LocalTranscript::Looked(picture()),
             LocalTranscript::Rewound { anchor: 1 },
         ]
@@ -220,6 +221,7 @@ fn local_rows() -> Vec<LocalRow> {
                 key: "tasks".into(),
                 card: None,
             },
+            LocalControl::Briefed { brief: "b".into() },
             LocalControl::WindowNarrowed {
                 model: "m".into(),
                 context_window: u64::MAX,
@@ -750,11 +752,11 @@ fn a_refused_line_names_the_path_and_the_rule() {
         ),
         (
             control(r#"{"session_started":{}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "control": unknown tag "session_started"; expected "job_opened", "job_settled", "posted", "taken", "withdrawn", "scheduled", "unscheduled", "model_changed", "pinned", "window_narrowed", "engine_made", "asked""#,
+            r#"field "line": tag "local": field "rows": element 0: tag "control": unknown tag "session_started"; expected "job_opened", "job_settled", "posted", "taken", "withdrawn", "scheduled", "unscheduled", "model_changed", "pinned", "briefed", "window_narrowed", "engine_made", "asked""#,
         ),
         (
             transcript(r#"{"resumed":{}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "transcript": unknown tag "resumed"; expected "system", "user_prompt", "steering", "notice", "assistant_message", "tool_dispatched", "tool_result", "looked", "gisted", "folded", "rewound""#,
+            r#"field "line": tag "local": field "rows": element 0: tag "authored": tag "transcript": unknown tag "resumed"; expected "system", "user_prompt", "steering", "notice", "briefed", "assistant_message", "tool_dispatched", "tool_result", "looked", "gisted", "folded", "rewound""#,
         ),
         (
             control(r#"{"posted":{"sender":{"agent":{"from":1}},"text":""}}"#),

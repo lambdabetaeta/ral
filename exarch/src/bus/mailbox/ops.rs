@@ -281,6 +281,14 @@ impl AgentAddress {
         Ok(Some(texts))
     }
 
+    /// Record what the host has to tell the agent.
+    pub(crate) fn brief(&self, brief: String) -> Result<(), Unavailable> {
+        let mut guard = self.run().lock()?;
+        let _ = guard.desk(self.id())?;
+        let row = line(LocalControl::Briefed { brief }, Vec::new());
+        guard.local(self.id(), row, None, None).map(drop)
+    }
+
     /// Open a gated root's gate for one job; `false` once it has ended.
     pub(crate) fn release(&self) -> bool {
         let Ok(mut guard) = self.run().lock() else {

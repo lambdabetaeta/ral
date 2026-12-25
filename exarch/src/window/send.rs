@@ -3,6 +3,7 @@
 
 use super::News;
 use super::words::{Act, Asking, Up, say};
+use crate::port::Rewrite;
 use crate::record::{
     AgentId, Commit, Control, Ledger, NonEmpty, PostId, Record, Sender, Token, grouped, joined,
 };
@@ -22,8 +23,8 @@ pub(super) struct Acts {
     borne: Vec<(u64, u64)>,
     /// The posts this window sent, until after they have left their queue.
     posted: BTreeSet<(AgentId, PostId)>,
-    /// Words to give back once their line is certified.
-    held: Vec<(u64, News)>,
+    /// Words to give back once their line is certified, as (line, agent, texts, lost).
+    held: Vec<(u64, AgentId, Vec<String>, bool)>,
 }
 
 impl Acts {
@@ -80,11 +81,28 @@ impl Acts {
     /// Whether words of `agent` are on their way: a post not yet seen in its
     /// queue, or what a Stop or recall takes back.
     pub(super) fn moving(&self, agent: AgentId) -> bool {
+        self.taking_back(agent) || self.on_their_way(agent).next().is_some()
+    }
+
+    /// What `agent` was asked that no line seen bears yet, in order.
+    fn unborne(&self, agent: AgentId) -> impl Iterator<Item = &Asking> {
         let borne = |act| self.borne.iter().any(|&(_, borne)| borne == act);
-        self.taking_back(agent)
-            || self.unsettled.iter().any(|(&act, (of, sent))| {
-                *of == agent && matches!(sent, Asking::Post(_)) && !borne(act)
-            })
+        (self.unsettled.iter())
+            .filter(move |&(&act, &(of, _))| of == agent && !borne(act))
+            .map(|(_, (_, deed))| deed)
+    }
+
+    /// The posts for `agent` that no line seen bears yet, in order.
+    pub(super) fn on_their_way(&self, agent: AgentId) -> impl Iterator<Item = &str> {
+        self.unborne(agent).filter_map(|deed| match deed {
+            Asking::Post(text) => Some(text.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Whether a rewind of `agent` is on its way.
+    pub(super) fn rewinding(&self, agent: AgentId) -> bool {
+        (self.unborne(agent)).any(|deed| matches!(deed, Asking::Rewrite(Rewrite::Rewind(_))))
     }
 
     /// A refused post gives its words back; a refused Stop or recall wanted
@@ -147,7 +165,7 @@ impl Acts {
             .map(|run| joined(run.into_iter()))
             .collect();
         if !texts.is_empty() {
-            self.held.push((line, News::Back { agent, texts, lost }));
+            self.held.push((line, agent, texts, lost));
             let _ = self.say(&Up::Sync(line));
         }
     }
@@ -159,7 +177,14 @@ impl Acts {
             self.unsettled.retain(|&sent, _| sent > act);
         }
         self.held
-            .extract_if(.., move |(at, _)| *at <= line)
-            .map(|(_, news)| news)
+            .extract_if(.., move |(at, ..)| *at <= line)
+            .map(|(_, agent, texts, lost)| News::Back { agent, texts, lost })
+    }
+
+    /// The words whose line is not certified, which [`Self::certified`] will not give.
+    pub(super) fn uncertified(&mut self) -> Vec<String> {
+        (self.held.drain(..))
+            .flat_map(|(_, _, texts, _)| texts)
+            .collect()
     }
 }

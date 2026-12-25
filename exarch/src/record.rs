@@ -268,6 +268,10 @@ pub enum Control {
         key: String,
         card: Option<Card>,
     },
+    /// What the host has to tell the agent, in place of what it had before.
+    Briefed {
+        brief: String,
+    },
     /// `model` is the model in force.
     WindowNarrowed {
         model: String,
@@ -432,6 +436,10 @@ pub enum Transcript {
     /// exarch's own words, extending the newest turn as steering does; no view
     /// shows them.
     Notice {
+        text: String,
+    },
+    /// The host's brief, extending the newest turn as a notice does; no view shows it.
+    Briefed {
         text: String,
     },
     /// A resume, opening a turn of its own: exarch's note, then what it passes
@@ -749,6 +757,7 @@ pub enum LocalControl {
     Unscheduled { label: String },
     ModelChanged { selected: Selected },
     Pinned { key: String, card: Option<Card> },
+    Briefed { brief: String },
     WindowNarrowed { model: String, context_window: u64 },
     EngineMade(FarEngine),
     Asked { window: Token, act: u64 },
@@ -773,6 +782,9 @@ pub enum LocalTranscript {
         preface: Option<String>,
     },
     Notice {
+        text: String,
+    },
+    Briefed {
         text: String,
     },
     AssistantMessage {
@@ -863,6 +875,7 @@ impl From<LocalControl> for Control {
             LocalControl::Unscheduled { label } => Self::Unscheduled { label },
             LocalControl::ModelChanged { selected } => Self::ModelChanged { selected },
             LocalControl::Pinned { key, card } => Self::Pinned { key, card },
+            LocalControl::Briefed { brief } => Self::Briefed { brief },
             LocalControl::WindowNarrowed {
                 model,
                 context_window,
@@ -901,6 +914,7 @@ impl From<LocalTranscript> for Transcript {
                 preface,
             },
             LocalTranscript::Notice { text } => Self::Notice { text },
+            LocalTranscript::Briefed { text } => Self::Briefed { text },
             LocalTranscript::AssistantMessage {
                 turn,
                 message,

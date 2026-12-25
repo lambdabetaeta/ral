@@ -30,10 +30,10 @@ kinds! {
     }
     control: LocalControl {
         JobOpened, JobSettled, Posted, Taken, Withdrawn, Scheduled, Unscheduled, ModelChanged,
-        Pinned, WindowNarrowed, EngineMade, Asked,
+        Pinned, Briefed, WindowNarrowed, EngineMade, Asked,
     }
     transcript: LocalTranscript {
-        System, UserPrompt, Steering, Notice, AssistantMessage, ToolDispatched, ToolResult,
+        System, UserPrompt, Steering, Notice, Briefed, AssistantMessage, ToolDispatched, ToolResult,
         Looked, Gisted, Folded, Rewound,
     }
     display: Display {
@@ -171,7 +171,7 @@ fn downs() -> Vec<Down> {
                 streamed: 2,
                 silent: Some(3),
                 fault: Some("full".into()),
-                gone: true,
+                gone: Some(vec!["why".into()]),
             },
         }),
         Down::Certified(1),

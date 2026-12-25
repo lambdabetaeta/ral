@@ -78,6 +78,7 @@ impl Agent {
             } else if !retried {
                 self.mind_context()?;
             }
+            self.brief()?;
             match self.round_trip(exchange, retried)? {
                 Turn::Ends(outcome) => return Ok(outcome),
                 Turn::Retry => retried = true,
@@ -89,6 +90,19 @@ impl Agent {
                 }
             }
         }
+    }
+
+    /// Add the host's brief to the turn, unless the request would carry it already.
+    fn brief(&mut self) -> Result<(), Fault> {
+        let brief = self.address().inspect(|view| view.brief().cloned())?;
+        if let Some(brief) = brief
+            && self.body.log.context().briefed() != Some(&*brief)
+        {
+            let text = brief.to_string();
+            let row = LocalTranscript::Briefed { text };
+            self.body.log.extend_turn(NonEmpty::one(row))?;
+        }
+        Ok(())
     }
 
     /// One request to the provider, streamed onto the record as it arrives.

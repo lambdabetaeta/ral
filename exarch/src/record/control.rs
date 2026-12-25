@@ -13,6 +13,7 @@ pub(crate) struct ControlState {
     pub(super) mail: Mail,
     pub(super) schedules: Schedules,
     pub(super) pins: Pins,
+    brief: Option<Arc<str>>,
     model: Model,
 }
 
@@ -22,6 +23,7 @@ impl ControlState {
             mail: Mail::new(),
             schedules: Schedules::new(),
             pins: Pins::new(),
+            brief: None,
             model: Model::new(selected),
         }
     }
@@ -43,6 +45,9 @@ impl ControlState {
                 None => drop(self.pins.remove(key)),
             }
         }
+        if let LocalControl::Briefed { brief } = control {
+            self.brief = Some(brief.as_str().into());
+        }
         self.mail.step_local(line, parent, control)?;
         self.schedules.step_local(line, control)?;
         self.model.step_local(control)
@@ -58,6 +63,10 @@ impl ControlState {
 
     pub(crate) fn pins(&self) -> &Pins {
         &self.pins
+    }
+
+    pub(crate) fn brief(&self) -> Option<&Arc<str>> {
+        self.brief.as_ref()
     }
 
     pub(crate) fn model(&self) -> &Model {

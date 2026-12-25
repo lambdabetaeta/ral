@@ -270,8 +270,9 @@ impl App {
     /// Whether `id`'s answer or thought has a line that no record holds yet.
     fn streaming(&self, id: AgentId) -> bool {
         !self.tabs.lingering(id)
-            && (self.window.present(id))
-                .is_some_and(|now| !now.answer.is_empty() || !now.thought.is_empty())
+            && (self.window.present(id)).is_some_and(|now| {
+                !now.answer.text().trim().is_empty() || !now.thought.text().trim().is_empty()
+            })
     }
 
     /// `id`'s transcript as a frame `width` by `height` draws it, under its
@@ -286,7 +287,7 @@ impl App {
     ) -> Option<(RenderWindow, Option<usize>)> {
         let lingering = self.tabs.lingering(id);
         let open = (self.window.present(id).filter(|_| !lingering))
-            .map_or(("", ""), |now| (now.answer.as_str(), now.thought.as_str()));
+            .map_or(("", ""), |now| (now.answer.text(), now.thought.text()));
         let sb = self.tabs.scrollback_mut(id)?;
         Some(match cut {
             Some(anchor) => sb.render_cut_window(width, height, anchor, open),
@@ -403,7 +404,7 @@ impl App {
                     );
                 }
             }
-            News::Gone(id) => self.tabs.freeze(id),
+            News::Gone(id, _) => self.tabs.freeze(id),
             News::Back { agent, texts, lost } => {
                 self.prompt_state.restore_stopped_prompts(texts);
                 if lost {

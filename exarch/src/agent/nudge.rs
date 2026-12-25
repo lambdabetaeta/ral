@@ -294,15 +294,20 @@ pub(crate) fn ask_at_rest(
     } else {
         ""
     };
-    NonEmpty::one(LocalTranscript::UserPrompt {
+    let prompt = LocalTranscript::UserPrompt {
         turn: context.next_id(),
         text: table(outline, reading.aim()),
         voice: Voice::Relay,
-        preface: Some(format!(
-            "{}{WHAT_GISTS_ARE}\n\n{GIST_RULES}\n\n{stopped}{AT_REST}",
-            too_full(reading, "Bring")
-        )),
-    })
+        preface: None,
+    };
+    let rules = notice(format!(
+        "{}{WHAT_GISTS_ARE}\n\n{GIST_RULES}\n\n{stopped}{AT_REST}",
+        too_full(reading, "Bring")
+    ));
+    NonEmpty {
+        first: prompt,
+        rest: vec![rules],
+    }
 }
 
 fn too_full(reading: Reading, bring: &str) -> String {

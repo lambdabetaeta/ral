@@ -98,7 +98,10 @@ impl Context {
 
 pub(super) fn transition(state: &State, record: &Recorded<Transcript>) -> Option<State> {
     match record.value() {
-        Transcript::UserPrompt { .. } | Transcript::Steering { .. } | Transcript::Notice { .. } => {
+        Transcript::UserPrompt { .. }
+        | Transcript::Steering { .. }
+        | Transcript::Notice { .. }
+        | Transcript::Briefed { .. } => {
             admits_new_turn(state).then_some(State::AwaitingAssistantAfterUser)
         }
         Transcript::AssistantMessage { message, .. } => {

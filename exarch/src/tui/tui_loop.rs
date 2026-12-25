@@ -172,7 +172,7 @@ fn take_news(
             };
             // A slice can retire a subtree and a death can change the focused
             // owner; the live state alone must not split a concurrent paste.
-            if matches!(news, News::Slice(_) | News::Gone(_)) {
+            if matches!(news, News::Slice(_) | News::Gone(..)) {
                 deliver(tui, paste.flush_pending(), ctx)?;
             }
             Ok(Some(tui.app.hear(news)?))

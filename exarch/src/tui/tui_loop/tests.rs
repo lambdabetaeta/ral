@@ -31,7 +31,7 @@ fn hear_until(app: &mut App, mut done: impl FnMut(&App, &News) -> bool) {
 }
 
 fn died(news: &News, agent: AgentId) -> bool {
-    matches!(news, News::Gone(id) if *id == agent)
+    matches!(news, News::Gone(id, _) if *id == agent)
 }
 
 #[test]

@@ -1,3 +1,4 @@
+mod brief;
 mod look;
 mod scripted;
 mod unoffered;

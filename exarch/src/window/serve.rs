@@ -29,12 +29,22 @@ use std::{mem, thread};
 #[cfg(unix)]
 const PARTING: Duration = Duration::from_secs(5);
 
+/// What is done with a switched model.
+pub(crate) type Save = Box<dyn Fn(&state::State) -> Result<(), String> + Send + Sync>;
+
+/// Save it in `project`, or say why there is none to save in.
+pub(crate) fn saving_in(project: Result<OwnDir, String>) -> Save {
+    Box::new(move |switched| {
+        let project = project.as_ref().map_err(Clone::clone)?;
+        state::save(project, switched)
+    })
+}
+
 pub(crate) struct Hub {
     port: Port,
     bureau: Arc<Bureau>,
     about: About,
-    /// Where a switched model is saved.
-    project: Result<OwnDir, String>,
+    save: Save,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -68,12 +78,7 @@ impl<F: FnMut()> Drop for Finally<F> {
 }
 
 impl Hub {
-    pub(crate) fn new(
-        port: Port,
-        bureau: Arc<Bureau>,
-        about: About,
-        project: Result<OwnDir, String>,
-    ) -> Self {
+    pub(crate) fn new(port: Port, bureau: Arc<Bureau>, about: About, save: Save) -> Self {
         let state = State {
             reach: port.reach(),
             presents: Presents::default(),
@@ -86,7 +91,7 @@ impl Hub {
             port,
             bureau,
             about,
-            project,
+            save,
             state: Mutex::new(state),
             changed: Condvar::new(),
         }
@@ -199,7 +204,21 @@ impl Hub {
 
     fn hear(&self, signal: Signal) {
         match signal {
-            Signal::Commit(commits) => commits.iter().for_each(|commit| self.save_switch(commit)),
+            Signal::Commit(commits) => {
+                // A switched model is saved before its line can be seen.
+                commits.iter().for_each(|commit| self.save_switch(commit));
+                // One change, so that no window sees a line and its unfinished copy apart.
+                self.change(|state| {
+                    for commit in &commits {
+                        state.presents.record(commit);
+                        let line = Cursor {
+                            commit: commit.number(),
+                            end: commit.bytes().end,
+                        };
+                        state.reach.written = state.reach.written.max(line);
+                    }
+                });
+            }
             Signal::Born(id, parent) => {
                 self.change(|state| state.presents.born(id, parent.is_none(), now_unix_ms()));
             }
@@ -224,8 +243,7 @@ impl Hub {
                 .port
                 .certify(commit.number())
                 .map_err(|why| why.to_string())
-                .and_then(|()| self.project.as_ref().map_err(Clone::clone))
-                .and_then(|project| state::save(project, &switched));
+                .and_then(|()| (self.save)(&switched));
             if let Err(why) = saved {
                 let trouble = format!(
                     "the choice of {} is not saved, so the next launch opens on the one before: {why}",
@@ -384,8 +402,8 @@ impl Hub {
             }
         };
         // Before any birth: no line says that a root was cut.
-        let presents = self.state().presents.news(&mut told.presents);
-        for present in presents {
+        let gone = self.state().presents.gone();
+        for present in gone {
             say(&mut out, &Down::Present(present))?;
         }
         while let Some((due, words)) = self.round(number, &mut told) {
@@ -451,6 +469,42 @@ fn read_up(input: &mut impl BufRead) -> io::Result<Option<Up>> {
 mod tests {
     use super::*;
     use crate::agent::testkit;
+    use crate::record::{AgentId, Display, NonEmpty, Record, Transient};
+
+    /// How far a window that has read nothing is told.
+    fn untold() -> Told {
+        Told {
+            reach: Reach {
+                written: Cursor::start(),
+                certified: Cursor::start(),
+            },
+            presents: present::Told::default(),
+            troubles: 0,
+        }
+    }
+
+    #[test]
+    fn a_delta_and_its_line_in_one_round_leave_nothing_unfinished() {
+        let host = testkit::host(testkit::trunk(false));
+        let bureau = Arc::new(Bureau::scripted([]));
+        let about = About::for_test(BTreeMap::new());
+        let hub = Hub::new(host.port(), bureau, about, saving_in(Err("none".into())));
+        let _ = hub.change(|state| state.declined.insert(1, Vec::new()));
+        let id = AgentId::new(0);
+        let text = String::from("Hi\n");
+        hub.hear(Signal::Born(id, None));
+        hub.hear(Signal::Transient(id, Transient::Token("Hi\nmo".into())));
+        let rows = NonEmpty::one(Record::Display(Display::Answer { text }));
+        let commit = Commit::placeholder(id, 9, rows);
+        hub.hear(Signal::Commit(NonEmpty::one(commit)));
+        let (_, words) = hub.round(1, &mut untold()).expect("the window is there");
+        let present = words.iter().find_map(|word| match word {
+            Down::Present(present) => Some(present),
+            _ => None,
+        });
+        assert_eq!(present.expect("it is told").answer.add, "mo");
+        assert_eq!(hub.state().reach.written.commit, 9);
+    }
 
     #[test]
     fn a_refusal_goes_before_the_certification_that_settles_a_later_act() {
@@ -461,18 +515,11 @@ mod tests {
             host.port(),
             bureau,
             About::for_test(BTreeMap::new()),
-            project,
+            saving_in(project),
         );
         let declined = vec![(1, "no".into())];
         let _ = hub.change(|state| state.declined.insert(1, declined));
-        let mut told = Told {
-            reach: Reach {
-                written: Cursor::start(),
-                certified: Cursor::start(),
-            },
-            presents: present::Told::default(),
-            troubles: 0,
-        };
+        let mut told = untold();
         let (_, words) = hub.round(1, &mut told).expect("the window is there");
         let at = |wanted: fn(&Down) -> bool| words.iter().position(wanted).expect("it is told");
         let refused = at(|word| matches!(word, Down::Declined { .. }));

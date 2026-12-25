@@ -14,6 +14,7 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted
 
 - `UserPrompt`, `Resumed` and `AssistantMessage` each open a turn under the id they carry. A turn's `Kind` is fixed as it opens: `Person`, `Message` (another agent, a worker, a wakeup, a resume) or `Own`. `Resumed` asks for no reply.
 - `Steering`, `Notice` and each `ToolResult` extend the newest turn. A result contributes one tool response.
+- `Briefed` carries the host's word, extends the newest turn and renders as a notice does, and no view shows it. `Context::briefed` is the newest among the turns still sent, those under a shown gist or rewound away not counted; before each request the agent adds the host's brief unless that is it.
 - `Looked` extends the newest turn with a `Picture`. It renders as a user message, and `resident_messages` puts a turn's pictures after its last answer.
 - `Notice`, a preface and a resume's note are exarch's own words, and render as system messages ([[invariants/only-exarchs-own-words-take-the-system-voice|only-exarchs-own-words-take-the-system-voice]]).
 - `ToolDispatched` marks the front pending call by its locus without taking space in the turn, its byte count or the provider request.

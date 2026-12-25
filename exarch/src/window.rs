@@ -13,18 +13,22 @@ pub(crate) mod socket;
 pub(crate) mod start;
 pub(crate) mod words;
 
+use crate::card::Card;
 use crate::failure::one_line;
-pub(crate) use crate::port::{Read, Rewrite};
+use crate::host::Host;
+pub use crate::port::{Read, Rewrite};
 use crate::provider::{Named, Pick};
-use crate::record::{AgentId, Commit, Ledger, Resumed, Token};
-use seen::Seen;
+use crate::record::{AgentId, Commit, Display, Ledger, Record, Resumed, Token};
+pub use seen::Seen;
 use send::Acts;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use words::{About, Asking, Down, Greeting, LOG_LINE, Present, SHAPE, Up, Vitals, say, shape_of};
+pub use words::Vitals;
+use words::{About, Asking, Down, Greeting, LOG_LINE, Present, SHAPE, Up, say, shape_of};
 
 /// One stream to a run: what it says, and where to speak.
 pub(crate) type Ends = (Box<dyn io::Read + Send>, Box<dyn Write + Send>);
@@ -98,19 +102,55 @@ fn connect(dial: &Dial<'_>, window: Token) -> io::Result<(Input, Box<dyn Write +
     Ok((input, out, greeted(line)?))
 }
 
+/// An unfinished text as the run said it last, less what the log has had of it since.
+#[derive(Default)]
+pub struct Unfinished {
+    /// What the run sent, whole: `Grown::keep` counts into it.
+    said: String,
+    recorded: usize,
+}
+
+impl Unfinished {
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.said[self.recorded..]
+    }
+
+    fn record(&mut self, line: &str) {
+        let left = self.text();
+        if left.starts_with(line) {
+            self.recorded += line.len();
+        } else if line.starts_with(left) {
+            self.recorded = self.said.len();
+        }
+    }
+}
+
 /// What a window has of one agent beyond its slices.
-pub(crate) struct Now {
+pub struct Now {
     /// The unfinished lines.
-    pub(crate) answer: String,
-    pub(crate) thought: String,
-    pub(crate) vitals: Vitals,
+    pub answer: Unfinished,
+    pub thought: Unfinished,
+    pub vitals: Vitals,
+}
+
+impl Now {
+    fn record(&mut self, commit: &Commit) {
+        for row in commit.records() {
+            match row.value() {
+                Record::Display(Display::Answer { text }) => self.answer.record(text),
+                Record::Display(Display::Thinking { text }) => self.thought.record(text),
+                _ => {}
+            }
+        }
+    }
 }
 
 #[allow(
     clippy::large_enum_variant,
     reason = "a slice is handed on whole without an extra allocation"
 )]
-pub(crate) enum News {
+pub enum News {
     Born(AgentId),
     /// Between the slices from before the resume and those since.
     Resumed(AgentId, Resumed),
@@ -118,7 +158,8 @@ pub(crate) enum News {
     /// Some agent's present changed.
     Present,
     Fault(AgentId, String),
-    Gone(AgentId),
+    /// It has ended, with what went wrong in that.
+    Gone(AgentId, Vec<String>),
     /// Words that left the queue untaken; `lost` if nobody asked for them.
     Back {
         agent: AgentId,
@@ -136,7 +177,7 @@ pub(crate) enum News {
     Lost(String),
 }
 
-pub(crate) struct Window {
+pub struct Window {
     seen: Seen,
     acts: Acts,
     greeting: Greeting,
@@ -155,13 +196,17 @@ pub(crate) struct Window {
 }
 
 /// Read the stream no faster than the window takes it.
-fn read(mut input: Input, heard: &SyncSender<io::Result<Heard>>) {
+fn read(mut input: Input, heard: SyncSender<io::Result<Heard>>, notify: impl Fn()) {
     while let Some(next) = hear(&mut input).transpose() {
         let failed = next.is_err();
         if heard.send(next).is_err() || failed {
-            return;
+            break;
         }
+        notify();
     }
+    // The end is to be heard when it is told of.
+    drop(heard);
+    notify();
 }
 
 impl Window {
@@ -170,10 +215,15 @@ impl Window {
     /// # Errors
     /// The run cannot be reached, or is of another shape.
     pub(crate) fn open(dial: &Dial<'_>) -> io::Result<Self> {
+        Self::noting(dial, || {})
+    }
+
+    /// [`Self::open`], calling `notify` whenever there is more to hear.
+    fn noting(dial: &Dial<'_>, notify: impl Fn() + Send + 'static) -> io::Result<Self> {
         let window = Token::mint()?;
         let (input, out, greeting) = connect(dial, window.clone())?;
         let (sender, heard) = mpsc::sync_channel(16);
-        let reading = thread::Builder::new().spawn(move || read(input, &sender))?;
+        let reading = thread::Builder::new().spawn(move || read(input, sender, notify))?;
         Ok(Self {
             seen: Seen::new(),
             acts: Acts::new(window, out),
@@ -199,7 +249,7 @@ impl Window {
     }
 
     /// The next news, or `None` once nothing has come for `limit`.
-    pub(crate) fn within(&mut self, limit: Duration) -> Option<News> {
+    pub fn within(&mut self, limit: Duration) -> Option<News> {
         loop {
             if let Some(news) = self.news.pop_front() {
                 return Some(news);
@@ -232,18 +282,21 @@ impl Window {
                 .all(|slices| slices[0].number() > self.greeting.written.commit)
     }
 
-    pub(crate) fn seen(&self) -> &Seen {
+    pub fn seen(&self) -> &Seen {
         &self.seen
     }
 
     /// Open, and not gone.
-    pub(crate) fn lives(&self, agent: AgentId) -> bool {
+    pub fn lives(&self, agent: AgentId) -> bool {
         self.born.contains(&agent)
             && self.seen.is_open(agent)
-            && self.now.get(&agent).is_none_or(|now| !now.vitals.gone)
+            && self
+                .now
+                .get(&agent)
+                .is_none_or(|now| now.vitals.gone.is_none())
     }
 
-    pub(crate) fn present(&self, agent: AgentId) -> Option<&Now> {
+    pub fn present(&self, agent: AgentId) -> Option<&Now> {
         self.now.get(&agent)
     }
 
@@ -253,7 +306,7 @@ impl Window {
         self.greeting.now.saturating_add(since)
     }
 
-    pub(crate) fn post(&mut self, agent: AgentId, text: String) {
+    pub fn post(&mut self, agent: AgentId, text: String) {
         self.send(agent, Asking::Post(text));
     }
 
@@ -261,24 +314,44 @@ impl Window {
         self.send(agent, Asking::Read(read));
     }
 
-    pub(crate) fn rewrite(&mut self, agent: AgentId, rewrite: Rewrite) {
+    pub fn rewrite(&mut self, agent: AgentId, rewrite: Rewrite) {
         self.send(agent, Asking::Rewrite(rewrite));
     }
 
-    pub(crate) fn model(&mut self, agent: AgentId, pick: &Pick) {
+    pub fn model(&mut self, agent: AgentId, pick: &Pick) {
         self.send(agent, Asking::Model(Named::of(pick)));
     }
 
     /// Take back the queued prompts.
-    pub(crate) fn recall(&mut self, agent: AgentId) {
+    pub fn recall(&mut self, agent: AgentId) {
         self.send(agent, Asking::Recall);
     }
 
     /// Stop the job this window sees, if it sees one, and take the queued prompts back.
-    pub(crate) fn stop(&mut self, agent: AgentId) {
+    pub fn stop(&mut self, agent: AgentId) {
         if let Some(job) = self.seen.job(agent) {
             self.send(agent, Asking::Stop(job));
         }
+    }
+
+    /// The human prompts of `agent` that wait, those still on their way to it last.
+    #[must_use]
+    pub fn waiting(&self, agent: AgentId) -> Vec<String> {
+        let mut waiting = self.seen.recallable(agent);
+        waiting.extend(self.acts.on_their_way(agent).map(str::to_owned));
+        waiting
+    }
+
+    /// Whether a post, a rewind, a Stop or a recall of `agent` is not settled yet.
+    #[must_use]
+    pub fn moving(&self, agent: AgentId) -> bool {
+        self.acts.moving(agent) || self.acts.rewinding(agent)
+    }
+
+    /// Whether a rewind of `agent` is neither taken up nor refused yet.
+    #[must_use]
+    pub fn rewinding(&self, agent: AgentId) -> bool {
+        self.seen.rewinding(agent) || self.acts.rewinding(agent)
     }
 
     /// Whether a recall would take back a prompt of `agent`, though it be still
@@ -298,18 +371,24 @@ impl Window {
         self.acts.taking_back(agent)
     }
 
-    pub(crate) fn certified(&self, line: u64) -> bool {
+    pub fn certified(&self, line: u64) -> bool {
         line <= self.certified
     }
 
     /// Ask that the log be certified through `line`; [`News::Certified`] answers.
-    pub(crate) fn sync(&mut self, line: u64) {
+    pub fn sync(&mut self, line: u64) {
         if !self.certified(line) {
             let _ = self.acts.say(&Up::Sync(line));
         }
     }
 
-    pub(crate) fn quit(&mut self) {
+    /// Of a window whose run is over: words taken back by a line that was never certified.
+    #[must_use]
+    pub fn into_uncertified(mut self) -> Vec<String> {
+        self.acts.uncertified()
+    }
+
+    pub fn quit(&mut self) {
         let _ = self.acts.say(&Up::Quit {});
     }
 
@@ -346,6 +425,9 @@ impl Window {
             }
         })?;
         for commit in commits {
+            if let Some(now) = self.now.get_mut(&commit.agent()) {
+                now.record(&commit);
+            }
             if self.born.contains(&commit.agent()) {
                 self.news.push_back(News::Slice(commit));
             } else {
@@ -374,9 +456,12 @@ impl Window {
 
     /// Hand out `agent`'s birth and all that was held of it.
     fn announce_birth(&mut self, agent: AgentId, mut slices: Vec<Commit>) {
-        let gone = self.now.get(&agent).is_some_and(|now| now.vitals.gone);
+        let gone = self.now.get(&agent).and_then(|now| now.vitals.gone.clone());
         // A root cut in memory before the window came.
-        if gone && slices[0].number() <= self.greeting.written.commit && self.seen.is_open(agent) {
+        if gone.is_some()
+            && slices[0].number() <= self.greeting.written.commit
+            && self.seen.is_open(agent)
+        {
             return;
         }
         let _ = self.born.insert(agent);
@@ -397,11 +482,11 @@ impl Window {
         }
     }
 
-    fn announce(&mut self, agent: AgentId, fault: Option<String>, gone: bool) {
+    fn announce(&mut self, agent: AgentId, fault: Option<String>, gone: Option<Vec<String>>) {
         self.news.push_back(News::Present);
         self.news
             .extend(fault.map(|fault| News::Fault(agent, fault)));
-        self.news.extend(gone.then_some(News::Gone(agent)));
+        self.news.extend(gone.map(|why| News::Gone(agent, why)));
     }
 
     fn hear_present(&mut self, present: Present) -> io::Result<()> {
@@ -414,10 +499,10 @@ impl Window {
         let was = self.now.get(&agent).map(|now| &now.vitals);
         let fault = (vitals.fault.clone())
             .filter(|fault| was.is_none_or(|was| was.fault.as_ref() != Some(fault)));
-        let gone = vitals.gone && was.is_none_or(|was| !was.gone);
+        let gone = (vitals.gone.clone()).filter(|_| was.is_none_or(|was| was.gone.is_none()));
         let now = self.now.entry(agent).or_insert_with(|| Now {
-            answer: String::new(),
-            thought: String::new(),
+            answer: Unfinished::default(),
+            thought: Unfinished::default(),
             vitals: vitals.clone(),
         });
         answer.apply(&mut now.answer)?;
@@ -439,6 +524,29 @@ impl Drop for Window {
             drop(reading.join());
         }
     }
+}
+
+/// A window on the run of `host`, for as long as `body` runs.
+///
+/// `body` must drop it, or have it dropped, before it returns. `notify` is called by the window's
+/// reading thread whenever there is more to hear, and at the end; it must not
+/// wait for the thread that holds the window.
+///
+/// # Errors
+/// The window cannot open.
+pub fn over(
+    host: &Host,
+    notify: impl Fn() + Send + 'static,
+    body: impl FnOnce(Window),
+) -> io::Result<()> {
+    let about = About {
+        folder: String::new(),
+        card: Card(Vec::new()),
+        resumed: host.resumed().clone(),
+    };
+    let save = Box::new(|_: &_| Ok(()));
+    let hub = serve::Hub::new(host.port(), Arc::clone(host.bureau()), about, save);
+    hub.host(host.feed(), |dial| Window::noting(dial, notify).map(body))
 }
 
 /// `agent`'s slices up to line `line`, over a stream of their own; the line is
@@ -480,7 +588,9 @@ pub(crate) fn transcript(
 
 impl words::Grown {
     /// Make `text` what the run has.
-    fn apply(self, text: &mut String) -> io::Result<()> {
+    fn apply(self, unfinished: &mut Unfinished) -> io::Result<()> {
+        unfinished.recorded = 0;
+        let text = &mut unfinished.said;
         if !text.is_char_boundary(self.keep) {
             return Err(broken(
                 "the run's unfinished line does not continue the window's",

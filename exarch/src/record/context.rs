@@ -257,6 +257,20 @@ impl Context {
         self.last.saturating_add(1)
     }
 
+    /// The newest brief that the agent is still sent.
+    pub(crate) fn briefed(&self) -> Option<&str> {
+        let turns = self.tree.shown().filter_map(|node| match node {
+            Node::Turn(turn) => Some(turn.records()),
+            Node::Gist(..) => None,
+        });
+        turns.flatten().fold(None, |told, row| {
+            let Transcript::Briefed { text } = row.value() else {
+                return told;
+            };
+            Some(text.as_str())
+        })
+    }
+
     /// Whether a gist is yet to be shown.
     pub(crate) fn any_waiting(&self) -> bool {
         self.tree.any_waiting()
@@ -392,6 +406,7 @@ fn joins(protocol: &Transcript) -> Option<Joins> {
         }
         Transcript::Steering { .. }
         | Transcript::Notice { .. }
+        | Transcript::Briefed { .. }
         | Transcript::ToolResult(_)
         | Transcript::Looked(_) => Some(Joins::Newest),
         Transcript::System { .. }
@@ -411,7 +426,9 @@ fn chat_messages(protocol: &Transcript) -> Vec<ChatMessage> {
                 .chain(preface.clone().map(ChatMessage::system))
                 .collect()
         }
-        Transcript::Notice { text } => vec![ChatMessage::system(text.clone())],
+        Transcript::Notice { text } | Transcript::Briefed { text } => {
+            vec![ChatMessage::system(text.clone())]
+        }
         Transcript::Resumed { note, received, .. } => {
             vec![
                 ChatMessage::system(note.clone()),

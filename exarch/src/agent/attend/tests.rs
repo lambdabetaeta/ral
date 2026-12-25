@@ -735,6 +735,8 @@ fn the_question_after_a_stop_says_so() {
         let text = |message: &genai::chat::ChatMessage| {
             message.content.first_text().unwrap_or_default().to_string()
         };
+        assert_eq!(table.role, genai::chat::ChatRole::User);
+        assert_eq!(notice.role, genai::chat::ChatRole::System);
         let (table, notice) = (text(table), text(notice));
         assert_eq!(
             notice.contains("The last prompt was stopped."),
