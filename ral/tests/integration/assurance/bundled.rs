@@ -27,7 +27,12 @@ fn a_bundled_tool_words_its_messages() {
                 word.starts_with(&format!("{tool}{part}")) || word.starts_with("common-")
             })
         });
-        assert_eq!((out.status, key), (0, None), "{tool}: {out:?}");
+        assert_eq!(
+            (out.status, key),
+            (0, None),
+            "{tool}: {out:?}\nuucore's build.rs takes a tool's messages from the oldest uu_{tool} \
+             unpacked in the cargo registry; a registry without the older one mends this build"
+        );
     }
     // A tool names itself, confined or not.
     let named = |script: &str| {
