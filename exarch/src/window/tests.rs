@@ -666,7 +666,8 @@ fn a_window_over_a_host_is_notified_of_all_it_hears_and_of_the_end() {
     let notify = move || {
         let _ = tell.send(());
     };
-    window_over(&host, notify, |mut window| {
+    let project = OwnDir::for_test("window-over-project").unwrap();
+    window_over(&host, project.clone(), notify, |mut window| {
         loop {
             told.recv_timeout(WAIT).expect("notified");
             while let Some(news) = window.within(Duration::ZERO) {

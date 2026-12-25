@@ -142,7 +142,7 @@ impl From<&Selected> for Opening {
 }
 
 /// Absent effort keeps the thinking-on default; explicit "auto" sends no reasoning option.
-#[derive(serde::Deserialize, TS)]
+#[derive(serde::Deserialize, Serialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
 pub(crate) struct Choice {
     pub(crate) account: String,

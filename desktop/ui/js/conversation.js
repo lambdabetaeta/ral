@@ -13,6 +13,7 @@ import {
   chooseFolders,
   openUrl,
   onConversationEvent,
+  rememberedModel,
 } from "./ipc.js";
 import { setStatus } from "./status.js";
 import {
@@ -28,7 +29,7 @@ import {
 import { onDesktopEvent, onRewind } from "./projector.js";
 import { chips, kept, notice, settle } from "./folders.js";
 import { product, readOnly, runtimeNames } from "./product.js";
-import { getModelMenu, onModelMenu } from "./model-menu.js";
+import { getModelMenu, onModelMenu, rememberedOr } from "./model-menu.js";
 import { onPick, renderPickers, resolve } from "./pickers.js";
 import { showSplash } from "./splash.js";
 import { noModel } from "./welcome.js";
@@ -55,6 +56,13 @@ let choice = null;
 // `enterDraft` sets it before the conversation screen shows.
 /** @type {StartOptions} */
 let startOptions;
+/** The model remembered for the draft's first folder. */
+/** @type {Choice | null} */
+let remembered = null;
+/** A pick in this draft outranks what is remembered. */
+let choseModel = false;
+// Numbers the questions, so that only the latest one's answer is taken.
+let recalls = 0;
 /** @type {TenureDto[]} */
 let tenures = [];
 /** Changes sent and not answered; kept once the attempt ends, for Start again. */
@@ -104,7 +112,23 @@ function busy() {
 }
 
 /** What a draft would start with. */
-const draftChoice = () => resolve(getModelMenu(), choice);
+const draftChoice = () => resolve(getModelMenu(), rememberedOr(getModelMenu(), remembered, choice));
+
+/** Asks what was last chosen where the draft's session would run. */
+async function askRemembered() {
+  const asked = ++recalls;
+  remembered = null;
+  if (choseModel) return;
+  let found = null;
+  try {
+    found = await rememberedModel(draft[0]?.folder.path ?? null);
+  } catch (err) {
+    addSystemMessage(String(err));
+  }
+  if (asked !== recalls || !isDraft() || choseModel) return;
+  remembered = found;
+  refreshControls();
+}
 
 /** @param {StartOptions} options */
 function describeRuntime({ runtime, profile }) {
@@ -125,12 +149,14 @@ export function enterDraft(options, folders, picked) {
   $("add-writable").hidden = readOnly(options);
   become(DRAFT);
   show("conversation");
+  askRemembered();
 }
 
 /** Leaves the conversation for a draft; what its ending reports afterwards stays shown. */
 function clearConversation() {
   tenures = [];
   pending = [];
+  choseModel = false;
   setStatus("");
   showEnding(null);
   resetDocument();
@@ -243,6 +269,8 @@ function refreshBar() {
 async function pick(next) {
   if (isDraft()) {
     choice = next;
+    remembered = null;
+    choseModel = true;
     refreshControls();
     return;
   }
@@ -425,9 +453,11 @@ const removeDrafted = (path) => redraft(draft.filter((d) => d.folder.path !== pa
 
 /** @param {Drafted[]} folders */
 function redraft(folders) {
+  const moved = folders[0]?.folder.path !== draft[0]?.folder.path;
   draft = folders;
   refreshControls();
   renderFolders();
+  if (moved) askRemembered();
 }
 
 /** @param {Extract<FolderOutcome, { outcome: "ended" }> | null} ending */

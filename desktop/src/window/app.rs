@@ -41,6 +41,7 @@ pub(crate) fn run(product: &'static Product, context: tauri::Context<tauri::Wry>
             conversation::bootstrap,
             conversation::choose_folders,
             conversation::list_models,
+            conversation::remembered_model,
             conversation::start_conversation,
             conversation::switch_model,
             conversation::end_conversation,

@@ -42,6 +42,18 @@ export function onModelMenu(listener) {
   listeners.add(listener);
 }
 
+/** @typedef {import("./bindings/Choice.ts").Choice} Choice */
+
+/** A draft's choice: the remembered model once the menu lists it, at the effort `choice` stands
+ * on; else `choice`. An unlisted one is kept back, not adopted: a later listing may name it.
+ * @param {ModelMenu | null} menu @param {Choice | null} remembered @param {Choice | null} choice
+ * @returns {Choice | null} */
+export function rememberedOr(menu, remembered, choice) {
+  const listed = remembered !== null && flattenModelOptions(menu)
+    .some((o) => o.key === remembered.account && o.model === remembered.model);
+  return listed ? { ...remembered, effort: choice?.effort ?? null } : choice;
+}
+
 /** @param {string} provider @param {string} model */
 export const optionLabel = (provider, model) => `${provider} · ${model}`;
 

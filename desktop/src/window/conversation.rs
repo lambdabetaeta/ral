@@ -16,6 +16,7 @@ use crate::wire::{
 };
 use exarch::provider::{self, oauth};
 use ral_core::sync::LockExt;
+use std::path::PathBuf;
 use tauri::{AppHandle, Emitter as _, Manager, State};
 
 /// Publishes only while this generation owns the conversation slot, but for words given back.
@@ -153,6 +154,16 @@ pub(crate) fn list_models(
     let instant = crate::assistant::menu::menu(&holdings.store);
     super::accounts::refresh_menu_async(&app, holdings.clone());
     Ok(instant)
+}
+
+/// The model last chosen for a draft whose first folder is `folder`. Async: admitting it reads
+/// the disk.
+#[tauri::command(async)]
+pub(crate) fn remembered_model(
+    product: State<'_, &'static Product>,
+    folder: Option<PathBuf>,
+) -> Option<Choice> {
+    crate::assistant::conversation::remembered(*product, folder.as_deref())
 }
 
 /// Attempt correlates updates; it grants no authority.

@@ -20,6 +20,11 @@ export function listModels() {
   return invoke("list_models");
 }
 
+/** @param {string | null} folder @returns {Promise<import("./bindings/Choice.ts").Choice | null>} */
+export function rememberedModel(folder) {
+  return invoke("remembered_model", { folder });
+}
+
 /** @param {import("./bindings/ChosenFolder.ts").ChosenFolder[]} folders @param {import("./bindings/Choice.ts").Choice} choice @param {import("./bindings/StartOptions.ts").StartOptions} options @param {string} attempt @returns {Promise<void>} */
 export function startConversation(folders, choice, options, attempt) {
   return invoke("start_conversation", { folders, choice, options, attempt });

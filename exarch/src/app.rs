@@ -104,7 +104,10 @@ impl App {
     }
 
     /// Hold the existing project directory for `cwd` without making or syncing it.
-    pub(crate) fn existing_project(self, cwd: &Path) -> Result<Option<OwnDir>, OwnError> {
+    ///
+    /// # Errors
+    /// The walk's.
+    pub fn existing_project(self, cwd: &Path) -> Result<Option<OwnDir>, OwnError> {
         let Some(state) = OwnDir::xdg_existing(self.0, XdgKind::State)? else {
             return Ok(None);
         };

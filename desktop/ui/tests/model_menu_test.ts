@@ -1,6 +1,6 @@
 /// <reference lib="deno.ns" />
 
-import { flattenModelOptions } from "../js/model-menu.js";
+import { flattenModelOptions, rememberedOr } from "../js/model-menu.js";
 import type { ModelMenu } from "../js/bindings/ModelMenu.ts";
 
 function equal(actual: unknown, expected: unknown) {
@@ -37,4 +37,18 @@ Deno.test("flattenModelOptions builds switcher choices from listed accounts only
     ["acct-c", "llama", false],
   ]);
   equal(flattenModelOptions(null), []);
+});
+
+Deno.test("a draft takes the remembered model once it is listed, and not before", () => {
+  const menu = (models: ModelMenu["providers"][number]["models"]): ModelMenu => ({
+    providers: [{ account: "acct-a", label: "Anthropic", models }],
+    efforts: ["low", "high"],
+    default_effort: "low",
+  });
+  const listed = menu({ state: "listed", choices: [{ name: "kept", reasoning: true }] });
+  const remembered = { account: "acct-a", model: "kept", effort: null };
+  const standing = { account: "acct-b", model: "other", effort: "high" };
+  equal(rememberedOr(listed, remembered, standing), { ...remembered, effort: "high" });
+  equal(rememberedOr(menu({ state: "loading" }), remembered, standing), standing);
+  equal(rememberedOr(listed, { ...remembered, model: "gone" }, null), null);
 });

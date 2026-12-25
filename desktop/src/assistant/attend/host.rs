@@ -57,7 +57,11 @@ pub(super) fn serve(
 
 /// Holds the run open to a window while there are chores to come.
 fn attend(
-    Conversation { runtime, shares }: &mut Conversation,
+    Conversation {
+        runtime,
+        project,
+        shares,
+    }: &mut Conversation,
     opening: Opening,
     page: &Sender<Heard>,
     chores: &Receiver<Chore>,
@@ -65,7 +69,7 @@ fn attend(
     shares.tell(runtime)?;
     let news = page.clone();
     let notify = move || drop(news.send(Heard::News));
-    exarch::window::over(runtime.host(), notify, |window| {
+    exarch::window::over(runtime.host(), project.clone(), notify, |window| {
         let say = |done| drop(page.send(Heard::Done(done)));
         say(Done::Begun(Box::new(Begun {
             window,

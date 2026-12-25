@@ -12,7 +12,7 @@
 ## Where
 
 - `Run::{certify, with_admission}` (`exarch/src/bus/run.rs`); `Agent::round_trip` (`exarch/src/agent/deliberate.rs`); `AgentLog::begin_tool_call` (`exarch/src/bus/session.rs`); `Dispatch::agent_read` (`exarch/src/agent/enquiry/agents.rs`); `Port::certify` (`exarch/src/port.rs`); `AgentAddress::finish_close` (`exarch/src/bus/mailbox/decision.rs`).
-- Tests: `certification_ignores_appends_during_a_flush_and_covered_joins_add_no_boundary` (`exarch/src/bus/seam/tests.rs`), `a_cut_during_dispatch_certification_does_not_admit_the_shell_effect` (`exarch/src/agent/shell/tests.rs`), `post_sync_failure_is_queued_possibly_read_and_never_safe_to_resend` (`exarch/src/bus/mailbox/tests/sync.rs`), `a_headless_reply_is_not_printed_when_its_line_cannot_be_certified` (`exarch/src/headless/tests.rs`), `a_model_choice_is_saved_only_after_its_line_is_certified` (`exarch/src/tui/model_picker/tests.rs`), `a_job_whose_settlement_is_not_certified_is_not_done_and_says_so` (`desktop/src/assistant/attend/tests.rs`).
+- Tests: `certification_ignores_appends_during_a_flush_and_covered_joins_add_no_boundary` (`exarch/src/bus/seam/tests.rs`), `a_cut_during_dispatch_certification_does_not_admit_the_shell_effect` (`exarch/src/agent/shell/tests.rs`), `post_sync_failure_is_queued_possibly_read_and_never_safe_to_resend` (`exarch/src/bus/mailbox/tests/sync.rs`), `a_headless_reply_is_not_printed_when_its_line_cannot_be_certified` (`exarch/src/headless/tests.rs`), `the_run_saves_a_landed_switch_and_says_when_it_cannot` (`exarch/src/window/tests.rs`), `a_job_whose_settlement_is_not_certified_is_not_done_and_says_so` (`desktop/src/assistant/attend/tests.rs`).
 
 ## See also
 

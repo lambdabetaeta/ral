@@ -91,7 +91,12 @@ fn begin(
         model: "m".into(),
         effort: "auto".into(),
     };
-    Ok((Conversation { runtime, shares }, opening))
+    let conversation = Conversation {
+        runtime,
+        project: run.clone(),
+        shares,
+    };
+    Ok((conversation, opening))
 }
 
 struct Play {
@@ -107,6 +112,8 @@ struct Outcome {
     updates: Vec<Value>,
     log: String,
     end: End,
+    /// The model saved in the conversation's project.
+    saved: Option<String>,
 }
 
 fn play(script: Script) -> Play {
@@ -156,7 +163,13 @@ impl Play {
             updates.push(json!({"type": "back", "texts": late, "why": end.why_unsent()}));
         }
         let log = std::fs::read_to_string(run.path().join("record.jsonl")).unwrap_or_default();
-        Outcome { updates, log, end }
+        let saved = exarch::provider::state::load(&run).map(|state| state.model);
+        Outcome {
+            updates,
+            log,
+            end,
+            saved,
+        }
     }
 }
 
@@ -257,6 +270,21 @@ fn call(command: &str) -> Reply {
         fn_arguments: json!({"command": command, "description": "a call"}),
         thought_signatures: None,
     }])
+}
+
+#[test]
+fn a_landed_model_switch_is_saved_in_the_project() {
+    let mut play = play(Script::new());
+    play.spare.push(Script::new());
+    let out = play.run("attend-switch", |update, page| {
+        match update["type"].as_str().unwrap() {
+            // A switch asked before the run has begun is given back.
+            "opening" => ask(page, switch("other-model")),
+            "model_changed" => ask(page, Ask::End),
+            _ => {}
+        }
+    });
+    assert_eq!(out.saved.as_deref(), Some("other-model"), "{}", out.log);
 }
 
 #[test]
@@ -597,7 +625,12 @@ fn a_start_that_fails_says_why_and_one_that_was_stopped_says_nothing() {
             updates.push(serde_json::to_value(update).unwrap());
         });
         let log = String::new();
-        Outcome { updates, log, end }
+        Outcome {
+            updates,
+            log,
+            end,
+            saved: None,
+        }
     };
     let failed = failing(false);
     assert!(failed.says("no machine"));

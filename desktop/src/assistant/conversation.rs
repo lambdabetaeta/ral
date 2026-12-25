@@ -16,6 +16,7 @@ use exarch::host::{
 use exarch::provider::{self, Bureau, Holdings};
 use exarch::vm::{Folder, Guest};
 use ral_core::io::terminal::TerminalState;
+use ral_core::own::OwnDir;
 use ral_core::path::shown;
 use std::path::Path;
 use std::sync::Arc;
@@ -67,8 +68,30 @@ pub(crate) enum Step {
     },
 }
 
+/// Where a conversation whose first folder is `first` keeps its run and its model.
+fn project_of(first: Option<&Folder>) -> &Path {
+    first.map_or_else(|| NO_FOLDER.as_ref(), |folder| folder.root().as_path())
+}
+
+/// The model last chosen where a conversation sharing `first` first would run.
+pub(crate) fn remembered(product: &'static Product, first: Option<&Path>) -> Option<Choice> {
+    let first = first
+        .map(|path| grant::admit(path, product))
+        .transpose()
+        .ok()?;
+    let project = product.app.existing_project(project_of(first.as_ref()));
+    let state = provider::state::load(&project.ok()??)?;
+    Some(Choice {
+        account: state.provider,
+        model: state.model,
+        effort: None,
+    })
+}
+
 pub(crate) struct Conversation {
     pub(crate) runtime: Runtime,
+    /// Where the chosen model is saved.
+    pub(crate) project: OwnDir,
     pub(crate) shares: Shares,
 }
 
@@ -123,11 +146,10 @@ impl Conversation {
         } = select_account(&holdings.store, choice, product)?;
         let tuning = provider::Tuning::at(effort.as_deref())?;
 
-        let project: &Path = (judged.first()).map_or_else(
-            || NO_FOLDER.as_ref(),
-            |(_, folder, _)| folder.root().as_path(),
-        );
-        let (run_dir, run_lock) = product.app.new_run(project)?;
+        let cwd = project_of(judged.first().map(|(_, folder, _)| folder));
+        let (run_dir, run_lock) = product.app.new_run(cwd)?;
+        let project = (product.app.project(cwd))
+            .map_err(|e| format!("could not open this folder's settings: {e}"))?;
 
         let tenures: Vec<Tenure> = judged
             .into_iter()
@@ -151,6 +173,7 @@ impl Conversation {
             &provider::unrecorded(),
         )?;
         let opening = Opening::from(provider.selected());
+        let chosen = provider::state::State::of(provider.selected());
 
         let config = LaunchConfig {
             run_dir,
@@ -217,8 +240,15 @@ impl Conversation {
             )
         };
 
+        // Only of a run that started; as at a terminal launch, a failure is not fatal.
+        let _ = provider::state::save(&project, &chosen);
         let shares = Shares::new(product, options, tenures);
-        Ok((Self { runtime, shares }, opening))
+        let conversation = Self {
+            runtime,
+            project,
+            shares,
+        };
+        Ok((conversation, opening))
     }
 
     pub(crate) fn end(self) -> Result<(), String> {

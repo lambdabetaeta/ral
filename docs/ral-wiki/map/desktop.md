@@ -28,7 +28,7 @@ The layers depend downward only: folder < wire < assistant < seam < window. `sit
 - `assistant/attend.rs`: `converse`, both sides of one conversation to its joined end, each a thread. `attend/words.rs` is all that crosses between them: `Ask`, `Chore`, `Done`, `Heard`, `End`.
   - `attend/page.rs`, the page's side: `Page` holds the window on the run ([[design/window|window]]), the picture and what waits; it never blocks on work.
   - `attend/host.rs`, the host's side: one chore at a time, the start, a folder change, admitting the next job, noting one settled.
-- `assistant/conversation.rs`: `Conversation::begin` and `start_vm` open a fresh run ([[map/exarch|exarch]]); `Shares` and its `Tenure`s hold the shared folders and make the changes. A conversation may begin with no folder: the assistant then has its scratch alone (in a VM, an empty `/work`), and its run is filed under the relative name `NO_FOLDER`, which is no folder's project.
+- `assistant/conversation.rs`: `Conversation::begin` and `start_vm` open a fresh run ([[map/exarch|exarch]]); `Shares` and its `Tenure`s hold the shared folders and make the changes. A conversation may begin with no folder: the assistant then has its scratch alone (in a VM, an empty `/work`), and its run is filed under the relative name `NO_FOLDER`, which is no folder's project. `remembered` reads the model last chosen there, for a draft.
 - `assistant/runtime.rs`: `Runtime` and `HostRuntime` hold the guest with its `RunLock` or the host with its `Scratch`; `Runtime::end` orders shutdown. `Proof`, `Unmade` and `apply_rebind_outcome` project folder changes.
 - `assistant/prompt.rs`: `brief`, what the agent is told of the folders.
 - `assistant/stop.rs`: `Stop`, a conversation's stop switch.

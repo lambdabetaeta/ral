@@ -20,6 +20,7 @@ use crate::host::Host;
 pub use crate::port::{Read, Rewrite};
 use crate::provider::{Named, Pick};
 use crate::record::{AgentId, Commit, Cursor, Display, Ledger, Record, Resumed, Token};
+use ral_core::own::OwnDir;
 pub use seen::Seen;
 use send::Acts;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -557,7 +558,8 @@ impl Drop for Window {
     }
 }
 
-/// A window on the run of `host`, for as long as `body` runs.
+/// A window on the run of `host`, for as long as `body` runs. A model switch
+/// that lands is saved in `project`.
 ///
 /// `body` must drop it, or have it dropped, before it returns. `notify` is called by the window's
 /// reading thread whenever there is more to hear, and at the end; it must not
@@ -567,6 +569,7 @@ impl Drop for Window {
 /// The window cannot open.
 pub fn over(
     host: &Host,
+    project: OwnDir,
     notify: impl Fn() + Send + 'static,
     body: impl FnOnce(Window),
 ) -> io::Result<()> {
@@ -575,7 +578,7 @@ pub fn over(
         card: Card(Vec::new()),
         resumed: host.resumed().clone(),
     };
-    let save = Box::new(|_: &_| Ok(()));
+    let save = serve::saving_in(Ok(project));
     let hub = serve::Hub::new(host.port(), Arc::clone(host.bureau()), about, save);
     hub.host(host.feed(), |dial| Window::noting(dial, notify).map(body))
 }
