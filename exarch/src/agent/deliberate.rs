@@ -270,16 +270,14 @@ impl Agent {
         let tool_calls = admit_assistant(&mut assistant_message);
         self.body.log.append_assistant(
             assistant_message,
-            stop_reason.as_ref().map(|r| r.raw().to_string()),
+            Some(stop_reason.raw().to_string()),
             thinker,
         )?;
         let ends = match stop_reason {
             // The caller's `Forensic::ProviderError` is the cut's one record.
-            Some(StopReason::MaxTokens(stop_reason)) => {
-                Err(ProviderError::Truncated { stop_reason })
-            }
+            StopReason::MaxTokens(stop_reason) => Err(ProviderError::Truncated { stop_reason }),
             // Only an answer that came to its own end is known whole.
-            None | Some(StopReason::Completed(_) | StopReason::ToolCall(_)) => {
+            StopReason::Completed(_) | StopReason::ToolCall(_) => {
                 if !tool_calls.is_empty() {
                     return Ok(Turn::Calls(tool_calls));
                 }
@@ -289,7 +287,7 @@ impl Agent {
                     Outcome::Empty
                 })
             }
-            Some(reason) => Ok(Outcome::Stopped { reason }),
+            reason => Ok(Outcome::Stopped { reason }),
         };
         // A broken answer runs nothing, and each of its calls is owed a result.
         for call in tool_calls {

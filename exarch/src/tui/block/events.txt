@@ -48,8 +48,8 @@
   no header
 
 ▪ request failed, and is made again for up to 10 minutes: connection failed:
-  service "fixture" ended the stream for model "model-a" without a completion
-  event
+  service "fixture" ended the stream for model "model-a" before the end of the
+  answer
 
 ╳ error api error
   status   401

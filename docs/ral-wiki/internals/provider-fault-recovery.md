@@ -85,7 +85,7 @@ Liveness is judged by bytes on the wire, never by decoded model output, so a mod
 
 - The text shown so far is dropped at `Delta::Retry`, and the next attempt begins anew.
 - An answer that fails for good leaves no trace of its prose.
-- A stream that ends without an end frame is `Transient`, and so is one of Gemini's or of OpenAI's Responses without a stop reason, which genai ends like a whole one.
+- An answer has ended only when the service gives a reason for its end, so `StepOut::stop_reason` always is one. A stream that ends otherwise, with an end frame or without, is `Transient`; genai ends some of these like whole ones.
 - Generated work (any tool, signature, reasoning or text chunk) is counted: an attempt that generated and then failed, was refused or was cancelled emits `Delta::Lost` with one `Usage::unreported` as it fails, whether or not another attempt follows, so it is committed before any `Forensic::Retried` record. A completed `End` uses its own report, or one unreported fallback.
 
 ## A deferred refusal

@@ -11,7 +11,6 @@ use super::wire::{digest, manufacture, tool_defs};
 use super::{Admission, Backend, Billing, Provider, ProviderError, Submission, Thinker};
 use crate::failure::ServiceFailure;
 use futures_util::StreamExt;
-use genai::adapter::AdapterKind;
 use genai::chat::{
     CacheControl, ChatFrameSink, ChatMessage, ChatStreamEvent, FrameCtx, RawFrameRef, StopReason,
     StreamEnd,
@@ -29,7 +28,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub struct StepOut {
     pub assistant_message: ChatMessage,
     pub usage: Usage,
-    pub stop_reason: Option<StopReason>,
+    pub stop_reason: StopReason,
     pub served: Served,
     /// Whose thoughts are in it; `None` where it holds no signed one.
     pub thinker: Option<Thinker>,
@@ -218,7 +217,7 @@ impl Provider {
                     _ => why,
                 }
             };
-            let attempt_result: Result<StreamEnd, ProviderError> = async {
+            let attempt_result: Result<(StreamEnd, StopReason), ProviderError> = async {
                 admit(Submission::Model).map_err(ProviderError::Unavailable)?;
                 let (meter, admit) = (service.meter, Arc::clone(admit));
                 let pool = Arc::clone(engine);
@@ -253,14 +252,11 @@ impl Provider {
                             heard |= !chunk.content.is_empty();
                             on_delta(Delta::Say(&chunk.content));
                         }
-                        // genai ends these streams, broken off, like whole ones.
-                        ChatStreamEvent::End(StreamEnd {
-                            captured_stop_reason: None,
-                            ..
-                        }) if matches!(adapter, AdapterKind::Gemini | AdapterKind::OpenAIResp) => {
-                            break;
-                        }
-                        ChatStreamEvent::End(end) => return Ok(end),
+                        // genai ends a stream broken off like a whole one, but for the reason.
+                        ChatStreamEvent::End(mut end) => match end.captured_stop_reason.take() {
+                            Some(reason) => return Ok((end, reason)),
+                            None => break,
+                        },
                         ChatStreamEvent::ReasoningChunk(chunk) => {
                             heard |= !chunk.content.is_empty();
                             on_delta(Delta::Think(&chunk.content));
@@ -281,8 +277,8 @@ impl Provider {
 
             let served = frames.served();
             match attempt_result {
-                Ok(end) => {
-                    let mut step = step_out_from_end(model, end, served, billing, lasting);
+                Ok((end, reason)) => {
+                    let mut step = step_out_from_end(model, end, reason, served, billing, lasting);
                     step.usage.searched = frames.searched.load(Ordering::Relaxed);
                     step.thinker = Some(Thinker {
                         signer: credential.signer.clone(),
@@ -307,6 +303,7 @@ impl Provider {
 fn step_out_from_end(
     model: &str,
     end: StreamEnd,
+    stop_reason: StopReason,
     served: Served,
     billing: Billing,
     lasting: bool,
@@ -315,7 +312,6 @@ fn step_out_from_end(
         || Usage::unreported(billing.metered()),
         |raw| usage_from(model, raw, billing, lasting),
     );
-    let stop_reason = end.captured_stop_reason;
     let content = end.captured_content.unwrap_or_default();
     let reasoning = end
         .captured_reasoning_content
@@ -338,7 +334,9 @@ mod tests {
     use super::*;
     use crate::provider::fixture::{Peer, greet};
     use crate::provider::{Account, Pool};
+    use genai::adapter::AdapterKind;
     use genai::chat::{ContentPart, MessageContent, ToolCall};
+    use serde_json::json;
 
     fn frame(data: &str) -> RawFrameRef<'_> {
         RawFrameRef {
@@ -395,27 +393,51 @@ mod tests {
         }
     }
 
-    /// genai would hand on what came of it as an answer.
+    /// genai hands each on as an answer, with the call that is in it.
     #[test]
-    fn a_stream_that_breaks_off_is_no_answer() {
+    fn a_stream_that_gives_no_reason_for_its_end_is_no_answer() {
         let engine = Pool::direct_for_test();
-        let call = serde_json::json!({"candidates": [{"content": {"role": "model", "parts":
+        let gemini = json!({"candidates": [{"content": {"role": "model", "parts":
             [{"functionCall": {"name": "ral", "args": {"command": "pwd"}}}]}}]});
-        let item = serde_json::json!({"type": "response.output_item.added", "output_index": 0,
+        let responses = json!({"type": "response.output_item.added", "output_index": 0,
             "item": {"type": "function_call", "call_id": "c", "name": "ral", "arguments": "{}"}});
-        for (service, model, frame) in [("gemini", "gemini-3-pro", call), ("openai", "gpt-6", item)]
-        {
+        let completions = json!({"choices": [{"index": 0, "finish_reason": null, "delta":
+            {"tool_calls": [{"index": 0, "id": "c", "function": {"name": "ral", "arguments": "{}"}}]}}]});
+        let claude = [
+            (
+                "content_block_start",
+                json!({"content_block": {"type": "tool_use", "id": "c", "name": "ral"}}),
+            ),
+            ("content_block_stop", json!({})),
+            ("message_delta", json!({"delta": {"stop_reason": null}})),
+            ("message_stop", json!({})),
+        ];
+        let claude = claude.map(|(event, data)| format!("event: {event}\ndata: {data}\n\n"));
+        for (service, model, frames) in [
+            ("gemini", "gemini-3-pro", format!("data: {gemini}\n\n")),
+            ("openai", "gpt-6", format!("data: {responses}\n\n")),
+            (
+                "deepseek",
+                "deepseek-v4-pro",
+                format!("data: {completions}\n\ndata: [DONE]\n\n"),
+            ),
+            ("anthropic", "claude-opus-5-6", claude.concat()),
+        ] {
             let mut account = Account::built_in(service);
             let peer = engine.block_on(Peer::start());
             account.service.endpoint = format!("{}/v1/", peer.url);
             peer.say(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
             );
-            peer.say(&format!("data: {frame}\n\n"));
+            peer.say(&frames);
             peer.hang_up();
             peer.reply(400, "{}");
             let failed = greet(&engine.keyed_for_test(&account, "key", model), &|| {});
-            assert_eq!(failed.status(), Some(400), "asked again: {failed:?}");
+            assert_eq!(
+                failed.status(),
+                Some(400),
+                "{service} is asked again: {failed:?}"
+            );
         }
     }
 
@@ -459,8 +481,15 @@ mod tests {
         }
     }
 
-    fn step(end: StreamEnd) -> StepOut {
-        step_out_from_end("m", end, Served::default(), Billing::FlatRate, false)
+    fn step(end: StreamEnd, reason: StopReason) -> StepOut {
+        step_out_from_end(
+            "m",
+            end,
+            reason,
+            Served::default(),
+            Billing::FlatRate,
+            false,
+        )
     }
 
     /// The aggregate counts only where the parts carry no reasoning.
@@ -478,11 +507,14 @@ mod tests {
             (&[], None, &[]),
             (&["same", "same"], Some("other"), &["same", "same"]),
         ] {
-            let out = step(StreamEnd {
-                captured_content: Some(parts(structured)),
-                captured_reasoning_content: aggregate.map(str::to_owned),
-                ..Default::default()
-            });
+            let out = step(
+                StreamEnd {
+                    captured_content: Some(parts(structured)),
+                    captured_reasoning_content: aggregate.map(str::to_owned),
+                    ..Default::default()
+                },
+                StopReason::Completed("stop".into()),
+            );
             let content = &out.assistant_message.content;
             let reasoning: Vec<_> = (content.iter())
                 .filter_map(|part| match part {
@@ -499,17 +531,19 @@ mod tests {
     /// lands with tool calls already captured, and both reach the agent.
     #[test]
     fn an_output_cap_keeps_its_stop_reason_and_its_tool_calls() {
-        let out = step(StreamEnd {
-            captured_content: Some(MessageContent::from(vec![ToolCall {
-                call_id: "call-1".into(),
-                fn_name: "ral".into(),
-                fn_arguments: serde_json::json!({ "command": "echo hi" }),
-                thought_signatures: None,
-            }])),
-            captured_stop_reason: Some(StopReason::MaxTokens("length".into())),
-            ..Default::default()
-        });
-        assert!(matches!(out.stop_reason, Some(StopReason::MaxTokens(_))));
+        let out = step(
+            StreamEnd {
+                captured_content: Some(MessageContent::from(vec![ToolCall {
+                    call_id: "call-1".into(),
+                    fn_name: "ral".into(),
+                    fn_arguments: serde_json::json!({ "command": "echo hi" }),
+                    thought_signatures: None,
+                }])),
+                ..Default::default()
+            },
+            StopReason::MaxTokens("length".into()),
+        );
+        assert!(matches!(out.stop_reason, StopReason::MaxTokens(_)));
         let calls = out.assistant_message.content.tool_calls();
         assert!(matches!(calls.as_slice(), [call] if call.fn_name == "ral"));
     }

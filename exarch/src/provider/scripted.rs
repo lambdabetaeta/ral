@@ -18,7 +18,7 @@ pub struct Reply {
 }
 
 /// A whole turn answering `message`.
-fn step(message: ChatMessage, stop_reason: Option<StopReason>) -> StepOut {
+fn step(message: ChatMessage, stop_reason: StopReason) -> StepOut {
     StepOut {
         assistant_message: message,
         usage: Usage::default(),
@@ -30,7 +30,7 @@ fn step(message: ChatMessage, stop_reason: Option<StopReason>) -> StepOut {
 
 /// A turn that ended of itself.
 fn answered(message: ChatMessage) -> StepOut {
-    step(message, Some(StopReason::Completed("end_turn".into())))
+    step(message, StopReason::Completed("end_turn".into()))
 }
 
 impl Reply {
@@ -51,13 +51,13 @@ impl Reply {
 
     pub fn tool_calls(calls: Vec<ToolCall>) -> Self {
         let stop = StopReason::ToolCall("tool_use".into());
-        Self::of("", Ok(step(ChatMessage::assistant(calls), Some(stop))))
+        Self::of("", Ok(step(ChatMessage::assistant(calls), stop)))
     }
 
     /// An answer cut at the output limit, with the calls it had made.
     pub fn cut(calls: Vec<ToolCall>) -> Self {
         let stop = StopReason::MaxTokens("max_tokens".into());
-        Self::of("", Ok(step(ChatMessage::assistant(calls), Some(stop))))
+        Self::of("", Ok(step(ChatMessage::assistant(calls), stop)))
     }
 
     /// A reply with no content parts, unlike `text("")` and its one empty part.
@@ -100,7 +100,7 @@ impl Reply {
     #[must_use]
     pub(crate) fn stopping(mut self, reason: StopReason) -> Self {
         if let Ok(step) = &mut self.outcome {
-            step.stop_reason = Some(reason);
+            step.stop_reason = reason;
         }
         self
     }

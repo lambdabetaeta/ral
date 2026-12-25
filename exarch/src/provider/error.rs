@@ -135,7 +135,7 @@ impl ProviderError {
     pub fn stream_ended_without_end(service: &str, model: &str) -> Self {
         Self::Transient {
             cause: ServiceFailure::new(format!(
-                "service {service:?} ended the stream for model {model:?} without a completion event"
+                "service {service:?} ended the stream for model {model:?} before the end of the answer"
             )),
             attempts: 1,
         }
