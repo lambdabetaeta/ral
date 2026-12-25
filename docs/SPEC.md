@@ -1469,7 +1469,7 @@ The directory is used by ral's path operations, relative executable lookup, redi
 within [env: [:, PATH: 'tools:/usr/bin', DEBUG: 'true']] { build }
 ```
 
-An inner overlay shadows the same key in an outer one; other keys are inherited. The overlay is used by `env`, `user`, `home`, `~` and XDG resolution, `PATH` lookup, grant places (§12.2) and every program. `temp-dir`, `temp-file` and the `` `tempdir `` place follow its `TMPDIR`; on Windows, its `TMP` and then its `TEMP`. An overlay sets variables and never removes one. The previous overlay is restored exactly when the scope ends. There is no general `setenv`.
+An inner overlay shadows the same key in an outer one; other keys are inherited. The overlay is used by `env`, `user`, `home`, `~` and XDG resolution, `PATH` lookup, grant places (§12.2) and every program. `temp-dir`, `temp-file` and the `` `tempdir `` place follow its `TMPDIR`; on Windows, its `TMP` and then its `TEMP`. An overlay sets variables and never removes one. On Windows a program is not started under an overlay with a name that is empty or contains `=`. The previous overlay is restored exactly when the scope ends. There is no general `setenv`.
 
 ### 10.4 Handlers
 

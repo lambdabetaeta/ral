@@ -29,7 +29,7 @@ mod tests;
 /// Said by every frame, before its body; a mismatch refuses even development media.
 ///
 /// Packaging compares the recorded version in `vm-image/build-tools` (`check-media`).
-pub const PROTOCOL_VERSION: u32 = 92;
+pub const PROTOCOL_VERSION: u32 = 93;
 
 // ── Wire policies & identity ──────────────────────────────────────────
 

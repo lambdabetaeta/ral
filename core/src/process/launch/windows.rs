@@ -104,35 +104,6 @@ impl Launch {
         }
     }
 
-    /// Adopt the program, arguments, environment and cwd. Configure stdio
-    /// on the returned launch.
-    #[allow(
-        dead_code,
-        reason = "shape, not use: every caller of the pair (`authority::sandbox::reexec::launch`, `authority::sandbox::launch`) is `cfg(unix)` or Linux/macOS-only today, and both arms present one signature for the day one is not"
-    )]
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "the non-Windows arm moves the `Command` into the launch it returns; both arms take it by value so the shared callers see one cross-platform signature"
-    )]
-    pub fn from_command(cmd: std::process::Command) -> Self {
-        let mut launch = Self::new(cmd.get_program());
-        launch.args(cmd.get_args());
-        for (key, value) in cmd.get_envs() {
-            match value {
-                Some(value) => {
-                    launch.env(key, value);
-                }
-                None => {
-                    launch.env_remove(key);
-                }
-            }
-        }
-        if let Some(cwd) = cmd.get_current_dir() {
-            launch.current_dir(cwd);
-        }
-        launch
-    }
-
     pub(crate) fn arg(&mut self, arg: impl AsRef<OsStr>) -> &mut Self {
         self.args.push(arg.as_ref().to_os_string());
         self
@@ -390,7 +361,8 @@ fn spawn_inner(launch: Launch, step: &Step, suspended: bool) -> Result<Created, 
                 e,
             )
         })?;
-    let mut env = environment_block(launch.env).map_err(|e| refused(LaunchFailure::Prepare(e)))?;
+    let mut env = environment_block(crate::host::vars_os(), launch.env)
+        .map_err(|e| refused(LaunchFailure::Prepare(e)))?;
 
     // `launch.token` owns what the value points at and outlives CreateProcessW.
     let security_caps = launch.token.as_deref().map(ContainerToken::capabilities);
@@ -717,16 +689,26 @@ fn wide_null(s: &OsStr) -> Result<Vec<u16>, PrepareInvalid> {
     Ok(s.encode_wide().chain([0]).collect())
 }
 
+/// `host`'s variables under `edits`. Windows' own `=C:` entries, the current
+/// directory of each drive, pass through, but no edit may name one.
 fn environment_block(
+    host: impl IntoIterator<Item = (OsString, OsString)>,
     edits: std::collections::BTreeMap<EnvKey, EnvEdit>,
 ) -> Result<Vec<u16>, PrepareFailure> {
-    let mut env = std::collections::BTreeMap::<EnvKey, OsString>::new();
-    for (k, v) in crate::host::vars_os() {
-        env.insert(env_key(&k), v);
-    }
+    let host = host.into_iter().map(|(k, v)| (env_key(&k), v));
+    let mut env: std::collections::BTreeMap<EnvKey, OsString> = host.collect();
     for (k, edit) in edits {
+        let shown = || crate::text::quote_native(&k.original);
+        variable_name(&k.original).map_err(|cause| PrepareFailure {
+            step: PrepareStep::EnvironmentKey(shown()),
+            cause: PrepareCause::Invalid(cause),
+        })?;
         match edit {
             EnvEdit::Set(v) => {
+                windows_args::ensure_no_nuls(&v).map_err(|cause| PrepareFailure {
+                    step: PrepareStep::EnvironmentValue(shown()),
+                    cause: PrepareCause::Invalid(cause),
+                })?;
                 env.insert(k, v);
             }
             EnvEdit::Remove => {
@@ -736,21 +718,25 @@ fn environment_block(
     }
     let mut block = Vec::new();
     for (k, v) in env {
-        windows_args::ensure_no_nuls(&k.original).map_err(|cause| PrepareFailure {
-            step: PrepareStep::EnvironmentKey(crate::text::quote_native(&k.original)),
-            cause: PrepareCause::Invalid(cause),
-        })?;
-        windows_args::ensure_no_nuls(&v).map_err(|cause| PrepareFailure {
-            step: PrepareStep::EnvironmentValue(crate::text::quote_native(&k.original)),
-            cause: PrepareCause::Invalid(cause),
-        })?;
         block.extend(k.original.encode_wide());
         block.push(u16::from(b'='));
         block.extend(v.encode_wide());
         block.push(0);
     }
+    if block.is_empty() {
+        block.push(0);
+    }
     block.push(0);
     Ok(block)
+}
+
+/// In the block a name ends at its first `=`, and an entry at a NUL.
+fn variable_name(name: &OsStr) -> Result<(), PrepareInvalid> {
+    windows_args::ensure_no_nuls(name)?;
+    if name.is_empty() || name.as_encoded_bytes().contains(&b'=') {
+        return Err(PrepareInvalid::VariableName);
+    }
+    Ok(())
 }
 
 pub(crate) struct RawChild {

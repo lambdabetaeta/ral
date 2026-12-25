@@ -1,7 +1,7 @@
 ---
 status: fixed
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: 019b14962
+verified_at_date: 2026-12-25
 anchors: [lock_inheritance, Created::enter, AttributeList::update_handle_list, InheritableHandles, reject_batch, windows_args, ContainerToken, ProgramLaunch::spawn]
 ---
 
@@ -26,7 +26,8 @@ Launch every child with raw `CreateProcessW` and an extended startup attribute l
 - **The child is placed before it runs.** Where a Job Object must hold the child (its group's, or one made for it alone to carry a process budget) it is created `CREATE_SUSPENDED`, assigned with `AssignProcessToJobObject`, then resumed with `ResumeThread`; a failure at either step kills it ([[invariants/a-child-is-placed-before-it-runs|a-child-is-placed-before-it-runs]]).
 - **The creation call carries the confinement.** A confined launch adds the AppContainer's `SECURITY_CAPABILITIES` to the same attribute list, read from a `ContainerToken` the launch holds ([[internals/windows-appcontainer|windows-appcontainer]]). Only `CreateProcessW`'s own error is the program's; every other step is a typed refusal ([[invariants/ral-s-failure-is-never-the-programs|ral-s-failure-is-never-the-programs]]).
 - **Policy stays with the caller.** The shared layer owns command-line construction, inheritable-stdio setup, the attribute list's lifetime and the suspended-process cleanup. Callers choose which job and which capabilities: the sandbox mints the AppContainer token at `ProgramLaunch::spawn`, under its own lock and before the launch takes the spawn lock, and the launch only carries it.
-- **Command lines are built by a local module** derived from Rust std's Windows argument rules, not by a shell-lexing or third-party quoting crate. `.bat` and `.cmd` images are refused: `cmd.exe` re-parses the command line under its own rules on top of `CreateProcessW`'s, and no general quoting is safe.
+- **The environment block is built from checked names.** A name in the block ends at its first `=`, so an overlay's name that is empty or holds `=` is refused with the launch, by its name and never its value. Windows' own `=C:` entries, one drive's current directory each, pass through from the host.
+- **Command lines are built by a local module** derived from Rust std's Windows argument rules, not by a shell-lexing or third-party quoting crate. Argument zero is quoted whole and without escapes, as the C runtime reads it, so one that is empty or holds `"` is refused. `.bat` and `.cmd` images are refused: `cmd.exe` re-parses the command line under its own rules on top of `CreateProcessW`'s, and no general quoting is safe.
 
 ## Rejected
 

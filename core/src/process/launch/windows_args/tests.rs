@@ -35,3 +35,18 @@ fn a_nul_argument_preserves_its_argv_position() {
         crate::fact::PrepareCause::Invalid(crate::fact::PrepareInvalid::Nul)
     );
 }
+
+#[test]
+fn an_argument_zero_that_would_be_misread_is_refused() {
+    for zero in ["", "\"", "a\"b"] {
+        let error = make_command_line(OsStr::new(zero), &[]).unwrap_err();
+        assert_eq!(
+            error.step,
+            crate::fact::PrepareStep::Argument(0usize.into())
+        );
+        assert_eq!(
+            error.cause,
+            crate::fact::PrepareCause::Invalid(crate::fact::PrepareInvalid::ArgumentZero)
+        );
+    }
+}

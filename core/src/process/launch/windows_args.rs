@@ -6,7 +6,7 @@ pub(super) fn make_command_line(
     args: &[std::ffi::OsString],
 ) -> Result<Vec<u16>, crate::fact::PrepareFailure> {
     use crate::fact::{PrepareCause, PrepareFailure, PrepareStep};
-    ensure_no_nuls(program).map_err(|cause| PrepareFailure {
+    ensure_argument_zero(program).map_err(|cause| PrepareFailure {
         step: PrepareStep::Argument(0usize.into()),
         cause: PrepareCause::Invalid(cause),
     })?;
@@ -49,6 +49,15 @@ fn append_arg(cmd: &mut Vec<u16>, arg: &OsStr) -> Result<(), crate::fact::Prepar
     if quote {
         cmd.extend(std::iter::repeat_n(u16::from(b'\\'), backslashes));
         cmd.push(u16::from(b'"'));
+    }
+    Ok(())
+}
+
+/// The C runtime reads argument zero up to its closing quote, with no escapes.
+fn ensure_argument_zero(program: &OsStr) -> Result<(), crate::fact::PrepareInvalid> {
+    ensure_no_nuls(program)?;
+    if program.is_empty() || program.as_encoded_bytes().contains(&b'"') {
+        return Err(crate::fact::PrepareInvalid::ArgumentZero);
     }
     Ok(())
 }

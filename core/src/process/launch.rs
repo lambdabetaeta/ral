@@ -286,8 +286,7 @@ impl Launch {
     }
 
     /// Adopt an existing `Command`. Configure stdio, redirections and limits
-    /// on the returned `Launch`. On Windows the incoming stdio is not carried
-    /// over. On Unix existing hooks precede [`ChildSetup::install`].
+    /// on the returned `Launch`. Existing hooks precede [`ChildSetup::install`].
     pub fn from_command(cmd: std::process::Command) -> Self {
         Self {
             cmd,
