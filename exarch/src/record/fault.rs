@@ -4,7 +4,7 @@ use super::{Event, Sign};
 use crate::card::{Field, FieldVal, Mark, Span};
 use crate::clock;
 use crate::failure::response;
-use crate::provider::{self, CutShort, ProviderError, Recovery};
+use crate::provider::{self, CutShort, ProviderError};
 use serde_json::Value;
 use std::borrow::Cow;
 
@@ -57,8 +57,11 @@ fn remedy(e: &ProviderError) -> Option<Remedy> {
         },
         ProviderError::Api { .. } if matches!(e.status(), Some(401 | 403)) => Some(Remedy::SignIn),
         ProviderError::Credential(cause) if cause.requires_sign_in() => Some(Remedy::SignIn),
-        ProviderError::Transient { .. } | ProviderError::Refused(_) => Some(Remedy::AskAgain),
+        ProviderError::Transient { .. } => Some(Remedy::AskAgain),
+        // One whose reset is far off says when it is.
+        ProviderError::Refused(r) if r.deferred().is_none() => Some(Remedy::AskAgain),
         ProviderError::Cancelled
+        | ProviderError::Refused(_)
         | ProviderError::Api { .. }
         | ProviderError::TooLarge { .. }
         | ProviderError::Terminal(_)
@@ -71,20 +74,15 @@ fn remedy(e: &ProviderError) -> Option<Remedy> {
 fn error_fields(e: &ProviderError) -> Vec<Field> {
     match e {
         ProviderError::Cancelled => Vec::new(),
-        ProviderError::Refused(r) => match r.recovery() {
-            Recovery::InPlace(Some(wait)) => {
-                Some(field("retry-after", clock::hms(wait.get().as_secs())))
-            }
-            Recovery::InPlace(None) => None,
-            Recovery::Deferred(at) => Some(field("resets", clock::local(at))),
-        }
-        .into_iter()
-        .chain(body_or_cause(
-            e.body().as_deref(),
-            provider::reset::BODY_KEYS,
-            &r.cause.message,
-        ))
-        .collect(),
+        ProviderError::Refused(r) => (r.resets_at)
+            .map(|at| field("resets", clock::local(at)))
+            .into_iter()
+            .chain(body_or_cause(
+                e.body().as_deref(),
+                provider::reset::BODY_KEYS,
+                &r.cause.message,
+            ))
+            .collect(),
         ProviderError::Transient { cause, attempts } => {
             std::iter::once(field("attempts", attempts.to_string()))
                 .chain(e.status().map(status_field))

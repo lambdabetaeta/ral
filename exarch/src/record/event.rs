@@ -281,7 +281,8 @@ impl Event {
             Forensic::Cancelled => fault("turn", "cancelled"),
             Forensic::Retried { error } => {
                 let minutes = PATIENCE.as_secs() / 60;
-                let words = format!("failed, and is made again for up to {minutes} minutes: {error}");
+                let words =
+                    format!("failed, and is made again for up to {minutes} minutes: {error}");
                 Self::new(Sign::Note, "request", None, &words)
             }
             Forensic::SystemNote { text } => Self::note(text),

@@ -10,48 +10,22 @@ use tokio::time::Instant;
 /// How long after its first failure a request is given another try.
 ///
 /// A restart of the service or of a network passes in it, and a request that
-/// itself breaks the service is made some 25 times at most. The clock stands
-/// while the machine sleeps.
+/// itself breaks the service is made some 25 times at most.
 pub const PATIENCE: Duration = Duration::from_mins(10);
 const FIRST_WAIT: Duration = Duration::from_millis(500);
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
 
-/// A server-named wait that is sat out in place: only [`Wait::patient`] makes
-/// one, so no provider value can stall the loop.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Wait(Duration);
-
-impl Wait {
-    /// `None` past [`PATIENCE`].
-    pub(super) fn patient(wait: Duration) -> Option<Self> {
-        (wait <= PATIENCE).then_some(Self(wait))
-    }
-
-    pub fn get(self) -> Duration {
-        self.0
-    }
-}
-
-/// What the retry loop does with a refusal, read from its named wait alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Recovery {
-    /// Ask again, no sooner than after the server's own wait when it named one.
-    InPlace(Option<Wait>),
-    /// The reset lies past what the loop waits in place: surfaced at once.
-    Deferred(Timestamp),
-}
-
 impl Refusal {
-    /// The one reading of its wait, shared by the loop, the renderers, the
-    /// hold and the resume.
-    pub fn recovery(&self) -> Recovery {
-        let Some(at) = self.resets_at else {
-            return Recovery::InPlace(None);
-        };
-        match Wait::patient(clock::until(at, self.received)) {
-            Some(wait) => Recovery::InPlace(Some(wait)),
-            None => Recovery::Deferred(at),
-        }
+    /// From its receipt to the reset; nothing where the server named none.
+    fn wait(&self) -> Duration {
+        self.resets_at
+            .map_or(Duration::ZERO, |at| clock::until(at, self.received))
+    }
+
+    /// The reset, where it lies past what a request waits for in place: the one
+    /// verdict of the loop, the hold and the resume.
+    pub fn deferred(&self) -> Option<Timestamp> {
+        self.resets_at.filter(|_| self.wait() > PATIENCE)
     }
 }
 
@@ -66,10 +40,7 @@ impl ProviderError {
     /// wait mends it.
     fn mended_after(&self) -> Option<Duration> {
         match self {
-            Self::Refused(refusal) => match refusal.recovery() {
-                Recovery::InPlace(wait) => Some(wait.map_or(Duration::ZERO, Wait::get)),
-                Recovery::Deferred(_) => None,
-            },
+            Self::Refused(refusal) => refusal.deferred().is_none().then(|| refusal.wait()),
             Self::Transient { .. } => Some(Duration::ZERO),
             Self::Credential(why) if why.unsent() => Some(Duration::ZERO),
             _ => None,

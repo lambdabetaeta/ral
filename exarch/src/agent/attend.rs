@@ -13,7 +13,7 @@ use crate::bus::{
 };
 use crate::clock;
 use crate::failure::ScheduleFailure;
-use crate::provider::{Limit, ProviderError, Recovery};
+use crate::provider::{Limit, ProviderError};
 use crate::record::{
     AgentState, Cause, Forensic, LocalTranscript, Pins, QuiesceReason, ScheduleOrigin, Status,
     Transient, Unavailable,
@@ -351,7 +351,7 @@ impl Agent {
         if let ProviderError::Refused(refusal) = error
             && !self.body.nudges.asking()
             && self.resumes_at_reset()
-            && let Recovery::Deferred(at) = refusal.recovery()
+            && let Some(at) = refusal.deferred()
         {
             self.resume_at(at, refusal.limit)?;
         }

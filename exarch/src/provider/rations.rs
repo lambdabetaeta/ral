@@ -9,7 +9,6 @@
 use super::allowance::{Allowance, Scope};
 use super::credential::Credential;
 use super::models::CacheEntry;
-use super::retry::Recovery;
 use super::{Limit, Meter, ProviderError, Refusal};
 use crate::latch::Latch;
 use ral_core::sync::LockExt;
@@ -49,7 +48,7 @@ impl Standing {
         .filter_map(|(limit, until)| Some((limit, until?)))
         .max_by_key(|&(_, until)| until)?;
         let refusal = Refusal::held(limit, Some(until), now, service, model);
-        matches!(refusal.recovery(), Recovery::Deferred(_)).then_some(refusal)
+        refusal.deferred().is_some().then_some(refusal)
     }
 }
 

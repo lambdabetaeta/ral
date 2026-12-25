@@ -1,7 +1,7 @@
 ---
 verified_at_commit: e19066f20
 verified_at_date: 2026-12-25
-anchors: [Fault::of, ProviderError::from_genai, body_status, documented_status, reset::at, Refusal::recovery, Wait::patient, retry_with_backoff, PATIENCE, ProviderError::mended_after, stalled_step_out, STREAM_READ_TIMEOUT, Delta::Retry, Forensic::Retried]
+anchors: [Fault::of, ProviderError::from_genai, body_status, documented_status, reset::at, Refusal::deferred, retry_with_backoff, PATIENCE, ProviderError::mended_after, stalled_step_out, STREAM_READ_TIMEOUT, Delta::Retry, Forensic::Retried]
 ---
 
 # Provider fault recovery
@@ -33,7 +33,7 @@ The match is exhaustive, with no wildcard arm: a genai release that adds a varia
 | leaf | variant | retried |
 |---|---|---|
 | `Response` 429 naming a spent quota or credit | `Api` | no |
-| `Response` 429 otherwise | `Refused(Refusal)` | in place only when `Refusal::recovery` is `InPlace` |
+| `Response` 429 otherwise | `Refused(Refusal)` | unless `Refusal::deferred` |
 | `Response` 5xx | `Transient` | yes |
 | `Response` 413, or whose message says the payload size exceeds the limit | `TooLarge` | no |
 | `Response`, any other status or none, whose message matches a context-overflow phrasing or whose `type` or `code` is `context_length_exceeded` | `Overflow` | no |
@@ -53,11 +53,7 @@ Four more variants are never produced by `from_genai`: `Unavailable` (the record
 
 `reset::at` takes the **latest** instant any convention names, since asking before the last named clock runs out is refused again. It reads the `retry-after-ms`, `retry-after` (seconds or HTTP-date) and `x-ratelimit-reset` / `ratelimit-reset` headers, the body keys in `BODY_KEYS`, Gemini's `RetryInfo` detail and a gateway's relayed `x-ratelimit-reset`. `epoch_or_delta` tells epoch milliseconds, epoch seconds and a delta apart by magnitude. Only when nothing structural answers does `parse_retry_after` scrape the cause text.
 
-`Refusal::recovery` is the one reading of the wait, shared by the retry loop, the hold, the resume and the renderers:
-
-- `InPlace(Some(wait))`: the reset is within `PATIENCE`; only `Wait::patient` makes a `Wait`.
-- `InPlace(None)`: no reset is named; back off.
-- `Deferred(at)`: the reset lies past the ceiling.
+`Refusal::deferred` is the one verdict on the wait, shared by the retry loop, the hold and the resume: the reset, where it lies more than `PATIENCE` after the refusal. A nearer one is waited for in place, and one that names no reset is backed off from.
 
 ## Wording
 
@@ -69,7 +65,7 @@ Four more variants are never produced by `from_genai`: `Unavailable` (the record
 
 - `ProviderError::mended_after` is the one verdict, and gives the least wait: a server-named one for a `Refused` in place, none for a `Transient` and for a sign-in whose refresh was never sent (`CredentialFailure::unsent`), as when the network is gone. Any other failure surfaces at once.
 - The wait is that one or the backoff, whichever is longer: half a second, doubled each time up to 30 seconds. So a server that says *at once* is not hammered. A wait begun within the ten minutes is sat out, so a reset the server named is always tried.
-- Ten minutes are longer than a restart of a service or of a network. A longer outage may last hours, and then a person has to see it. The clock is monotonic, so a sleeping laptop spends nothing.
+- Ten minutes are longer than a restart of a service or of a network. A longer outage may last hours, and then a person has to see it. On Linux and macOS its clock stands while the machine sleeps, so a sleeping laptop spends nothing.
 - `Delta::Retry` tells of each failure as its wait begins. The agent is then `WaitingToRetry`, and `AwaitingModel` again when the next request goes out; only the first failure of a request is recorded (`Forensic::Retried`), which reads as a note in every window.
 - A stop ends the wait within 50 ms.
 - Out of patience the last failure surfaces, a `Transient` with the number of attempts, and the agent comes to rest. Nothing resumes it unasked: a message does, and the failure says so, to its reader (`Remedy::AskAgain`) and to the agent that started it (`ProviderError::advice`).
@@ -95,7 +91,7 @@ Only answer prose survives into the transcript, so streaming adds a rule to the 
 
 ## A deferred refusal
 
-A `Deferred` refusal ends the exchange and the transcript does not grow. The credential it was said to keeps the reset (`rations.rs`: every model for an `Allowance`, one model for a `Rate`). Each attempt checks the credential it is about to use, and is answered with the same `Refused`, unsent, only when the hold is `Deferred`; so a retry that waited in place is not sent if another agent has met a deferred refusal meanwhile, and a new key or sign-in starts unheld. A reading of the meter that a person asks for (`/limits`) lifts the hold on the allowance unless a window of it is full, since more may have been bought meanwhile; a service that publishes no meter answers an empty reading, which lifts it too. At worst one request is then refused and the hold is back. A model's rate, and the readings that requests start by themselves, are not part of this. The root agent of a launch that enables it arms a one-shot wakeup at the reset (`resume_at`); helpers do not, and their parent meets the same hold on its next request.
+A deferred refusal ends the exchange and the transcript does not grow. The credential it was said to keeps the reset (`rations.rs`: every model for an `Allowance`, one model for a `Rate`). Each attempt checks the credential it is about to use, and is answered with the same `Refused`, unsent, only when the hold is itself deferred; so a retry that waited in place is not sent if another agent has met a deferred refusal meanwhile, and a new key or sign-in starts unheld. A reading of the meter that a person asks for (`/limits`) lifts the hold on the allowance unless a window of it is full, since more may have been bought meanwhile; a service that publishes no meter answers an empty reading, which lifts it too. At worst one request is then refused and the hold is back. A model's rate, and the readings that requests start by themselves, are not part of this. The root agent of a launch that enables it arms a one-shot wakeup at the reset (`resume_at`); helpers do not, and their parent meets the same hold on its next request.
 
 ## Rendering
 

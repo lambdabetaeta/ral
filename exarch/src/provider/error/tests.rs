@@ -1,5 +1,4 @@
 use super::*;
-use crate::provider::retry::{Recovery, Wait};
 use genai::{ModelIden, adapter::AdapterKind};
 use reqwest::header::{HeaderMap, HeaderValue};
 use serde_json::json;
@@ -89,22 +88,15 @@ fn a_status_routes_the_same_through_every_wrapper() {
         ]
         .map(|error| classify(&error))
     };
-    for (after, waits) in [("7", Some(7)), ("601", None)] {
+    for (after, deferred) in [("7", false), ("601", true)] {
         for error in status_of(StatusCode::TOO_MANY_REQUESTS, after) {
             assert_eq!(error.status(), Some(429));
             let ProviderError::Refused(refusal) = &error else {
                 panic!("{error:?} is not a refusal")
             };
             assert_eq!(refusal.limit, Limit::Rate);
-            match (refusal.recovery(), waits) {
-                (Recovery::InPlace(wait), Some(secs)) => {
-                    assert_eq!(wait, Wait::patient(Duration::from_secs(secs)));
-                }
-                (Recovery::Deferred(_), None) => {
-                    assert!(error.summary().starts_with("rate limited until "));
-                }
-                (recovery, _) => panic!("{after}: {recovery:?}"),
-            }
+            assert_eq!(refusal.deferred().is_some(), deferred);
+            assert!(error.summary().starts_with("rate limited until "));
         }
     }
     for error in status_of(StatusCode::SERVICE_UNAVAILABLE, "7") {
@@ -156,7 +148,7 @@ fn from_genai_usage_limit_named_reset_and_unwaitable_quota_keep_policy() {
     };
     assert_eq!(refusal.limit, Limit::Allowance);
     assert_eq!(refusal.resets_at.map(Timestamp::as_second), Some(resets_at));
-    assert!(matches!(refusal.recovery(), Recovery::Deferred(_)));
+    assert_eq!(refusal.deferred(), refusal.resets_at);
     for body in [
         json!({"error": {"code": "subscription_sharing_usage_limit_exceeded", "message": "You have hit your usage limit."}}),
         json!({"error": {"type": "insufficient_quota", "message": "You exceeded your quota"}}),
