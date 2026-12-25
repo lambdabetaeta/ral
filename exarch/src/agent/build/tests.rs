@@ -219,6 +219,10 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
         shown(&b)
     );
     let mut child = marshalled_child(&parent, "child", &c);
+    let scratch = parent
+        .engine()
+        .read(None, |t| t.env_var(crate::app::SCRATCH_VAR));
+    let printed = PathBuf::from(scratch.unwrap().unwrap()).join("output");
     grants.push(ral_core::test_helper::layer(Grant {
         exec: Some(ExecTable {
             allow: vec![Target::File(a_path)],
@@ -226,6 +230,7 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
         }),
         fs: Some(FsTable {
             read: vec![here, b_path],
+            deny: vec![absolute(printed)],
             ..FsTable::default()
         }),
         ..Grant::default()

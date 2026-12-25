@@ -1,9 +1,17 @@
 use super::*;
 
 fn tr(stdout: &str, stderr: &str, value: Option<&str>, exit: u8) -> shell_eval::ToolResult {
+    let whole = |text: &str| Retained {
+        bytes: text.into(),
+        total: text.len() as u64,
+        file: None,
+    };
     shell_eval::ToolResult {
-        stdout: stdout.as_bytes().to_vec(),
-        stderr: stderr.as_bytes().to_vec(),
+        printed: ral_core::Streams {
+            stdout: whole(stdout),
+            stderr: whole(stderr),
+        },
+        said: String::new(),
         value: value.map(str::to_string),
         exit,
     }

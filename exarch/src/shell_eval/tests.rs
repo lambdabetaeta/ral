@@ -25,14 +25,14 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 fn enforcement_output(result: &ToolResult) -> Output {
     Output {
-        stdout: String::from_utf8_lossy(&result.stdout).into_owned(),
+        stdout: String::from_utf8_lossy(&result.printed.stdout.bytes).into_owned(),
         stderr: stderr(result),
         status: i32::from(result.exit),
     }
 }
 
 fn stderr(result: &ToolResult) -> String {
-    String::from_utf8_lossy(&result.stderr).into_owned()
+    String::from_utf8_lossy(&result.printed.stderr.bytes).into_owned() + &result.said
 }
 
 fn fresh() -> IdentityTransport {
@@ -169,7 +169,7 @@ fn explain_answers_every_agent_helper_with_its_doc() {
     for (name, doc) in crate::library::agent_library_docs() {
         let run = run_once(&engine, &format!("explain {name}"));
         // `explain` indents every line it prints; a family's doc spans lines.
-        let out = String::from_utf8_lossy(&run.stdout).replace("\n  ", "\n");
+        let out = String::from_utf8_lossy(&run.printed.stdout.bytes).replace("\n  ", "\n");
         let (usage, prose) = doc
             .split_once("  — ")
             .map_or((None, doc.as_str()), |(usage, prose)| (Some(usage), prose));
@@ -311,7 +311,7 @@ fn a_crlf_file_edits_as_lf_and_keeps_its_ending() {
 #[test]
 fn spawned_commands_inherit_color_suppression() {
     let cmd = "/bin/sh -c 'printf %s \"$NO_COLOR/$CLICOLOR_FORCE\"'";
-    assert_eq!(run_once(&fresh(), cmd).stdout, b"1/0");
+    assert_eq!(run_once(&fresh(), cmd).printed.stdout.bytes, b"1/0");
 }
 
 /// Forks a `sleep` which holds the stdout pipe open, tells its pid, and waits
@@ -352,7 +352,7 @@ fn timeout_kills_external_subprocess_tree() {
     let r = run_shell_direct(&fresh(), &guarded, 1, &emit);
     assert!(started.elapsed() < WAIT);
     assert_eq!(r.exit, 124);
-    assert_reaped(&String::from_utf8_lossy(&r.stdout));
+    assert_reaped(&String::from_utf8_lossy(&r.printed.stdout.bytes));
     assert_eq!(read(&path), "released\n");
     let why = stderr(&r);
     for part in ["timed out after 1s", "timeout_secs"] {
@@ -1035,6 +1035,51 @@ mod self_layer {
             refuses_exarch(&proof, &f, &child);
         }
     }
+}
+
+/// What an agent printed is not for one that reads less: neither by ral's own
+/// hand nor by a program's, in a block, or resumed over a scratch at another path.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_was_printed_is_not_for_one_that_reads_less() {
+    use ral_core::protocol::{Attach, EngineSpec, FreshSession, RecordedGrants};
+    ral_core::require_landlock!(1);
+    let _ = ral_core::require_confinement!();
+    let scratch = tempfile::tempdir().unwrap();
+    let engine = |recorded| {
+        let here = [(crate::app::SCRATCH_VAR, shown(scratch.path()))];
+        let session = FreshSession {
+            env: ral_core::environ::EnvVars::from_pairs(here).unwrap(),
+            recorded,
+            ..crate::boot::test_session()
+        };
+        let attach = Attach::fresh(EngineSpec::new(builtins::ENGINE_TAG), session);
+        IdentityTransport::boot(&crate::ENGINE_DEFINITIONS, attach).unwrap()
+    };
+    let owner = engine(RecordedGrants::default());
+    let kept = run_once(&owner, "seq 1 40000").printed.stdout.file.unwrap();
+    let ways = [
+        format!("view-text '{kept}' $[1] $[2]"),
+        format!("/bin/cat '{kept}'"),
+    ];
+    let everything = Grant {
+        fs: Some(FsTable {
+            read: vec![absolute("/")],
+            write: vec![absolute(scratch.path())],
+            ..FsTable::default()
+        }),
+        ..Grant::default()
+    };
+    let layer = ral_core::test_helper::layer(everything);
+    let less = engine(RecordedGrants::seal(ral_core::test_helper::stack([layer])));
+    for way in ways {
+        assert_eq!(run_once(&owner, &way).exit, 0);
+        assert_ne!(run_once(&less, &way).exit, 0, "resumed: {way}");
+        let block = format!("grant [fs: [read: [`absolute '/']]] {{ {way} }}");
+        assert_ne!(run_once(&owner, &block).exit, 0, "{block}");
+    }
+    let own = run_once(&less, "/bin/cat /bin/cat");
+    assert_eq!((own.exit, own.printed.stdout.file), (0, None));
 }
 
 /// The indented code block in prompt text `md` that opens with `first`,

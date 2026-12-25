@@ -1,7 +1,7 @@
 ---
 verified_at_commit: c6a023bd9
 verified_at_date: 2026-12-20
-anchors: [Connection, Drains::join_under, Drains::finish_cut, Drains::hand_off, pending_bytes, drained, install_terminal, arm_lifetime, spawn_child, Prepared::detach, Launch::spawn_detached, LaunchFailure::DetachInDomain]
+anchors: [Connection, Drains::join_under, Drains::finish_cut, Drains::hand_off, pending_bytes, drained, install_terminal, arm_lifetime, spawn_child, Prepared::detach, Launch::spawn_detached, LaunchFailure::DetachInDomain, Shell::keep, Shell::narrow]
 ---
 
 # Output capture and detachment
@@ -42,6 +42,8 @@ A server holds stdout open for its whole life, so its drain never sees EOF and t
 ## Buffers are capped
 
 - Capture and worker buffers keep an exact prefix up to `SINK_BUFFER_CAP` and count and drop the rest, and the write still succeeds. The drain therefore keeps reading, so a chatty server never fills its pipe and memory stays bounded. Audit tees have their own, smaller cap; the values are on [[map/core/io|the io map]].
+- A host that shows less than was captured asks for the rest to be kept (`Run::keep_over`; exarch, which shows a model 10 KB of a stream). Once the trail is closed, the engine writes each longer stream to a file in the folder `output` of the session's scratch and the stream names it (`Retained::file`), so the file lies where the agent's shell can read it, also in a guest or at a place. The engine writes as `temp-file` does, under the session's own grants and at a name it invents, and never through a link in place of the scratch or the folder. It removes none, so that a name the agent has read stays good: their user alone can read the files, and they go with the scratch, which the next exarch to start deletes once its exarchate is over.
+- What was printed may hold whatever its session could read, and an exarchate's agents share a scratch. So `Shell::narrow`, by which a `grant` block and a spawn lay their layer, denies the folder in every layer that says anything of files, and a resume does so again where its scratch is another. Whoever reads the folder therefore reads as much as those who write in it; an agent with narrower files has its long outputs cut and not kept. On Windows a deny leaves its parent folder without new entries ([[internals/windows-appcontainer|windows-appcontainer]]), so there a program under such a layer makes nothing directly in the scratch; what is there already, `tmp` among it, stays open to it.
 - A cut is reported by the reader of the buffer, never on the write path: capture refuses a cut prefix ([[design/capture|capture]]), a worker's replay writes the prefix and a note on stderr, and `poll` shows the prefix.
 
 ## `spawn` moves the work off the run

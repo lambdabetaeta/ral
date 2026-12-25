@@ -10,7 +10,7 @@ covers_paths: [exarch/src/shell_eval.rs, exarch/src/shell_eval/clip.rs, exarch/s
 
 ## `shell_eval.rs`
 
-- `run_shell` builds a captured `Run` and calls `dispatch_to_report` with the engine transport, `&mut dyn Host` and the exchange scope. It returns `Report` or `DispatchLoss` ([[map/core/engine-protocol|engine-protocol]]).
+- `run_shell` builds a captured `Run` and calls `dispatch_to_report` with the engine transport, `&mut dyn Host` and the exchange scope. It returns `Report` or `DispatchLoss` ([[map/core/engine-protocol|engine-protocol]]). `clip.rs` cuts what the model reads and names the file that keeps the rest ([[internals/output-capture-and-detachment|output-capture-and-detachment]]).
 - Run fields exarch sets: `wall` (`timeout_secs`), `cleanup_grace` (2 s), `worker_cap` (`LIVE_WORKER_CAP`, 64), `worker_title: TitlePolicy::Required`, and `trail: Some(CapturePolicy::Off)`; the surface already carries every observation. The run holds no terminal and reads an empty stdin.
 - Session grants are boot inputs, not `Run` fields ([[map/exarch/policy|policy]], [[design/engine-protocol|engine protocol]]). Core lays `FreshSession::env` on the shell before `boot::boot_engine`, which takes the scratch directory from it and resolves the root's ceiling in it.
 - `arm_session_ledgers` is the one site of ledger policy, called from `boot::boot_engine`: `BINDING_IDLE_CALLS` (256, [[internals/binding-leases|binding-leases]]), `LARGE_BINDING_BYTES` (1 MiB) and `SETTLED_WORKER_RETENTION` (256 ral calls, the figure `BINDING_IDLE_CALLS` shares). The worker lifecycle is [[internals/workers|workers]].

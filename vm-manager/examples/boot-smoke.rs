@@ -212,6 +212,7 @@ fn run(source: String) -> Run {
         worker_cap: None,
         worker_title: TitlePolicy::Optional,
         io: RunIo::Capture,
+        keep_over: None,
         terminal: TerminalAccess::Denied,
         stdin: RunStdin::Empty,
         trail: None,

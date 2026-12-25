@@ -29,7 +29,7 @@ mod tests;
 /// Said by every frame, before its body; a mismatch refuses even development media.
 ///
 /// Packaging compares the recorded version in `vm-image/build-tools` (`check-media`).
-pub const PROTOCOL_VERSION: u32 = 95;
+pub const PROTOCOL_VERSION: u32 = 96;
 
 // ── Wire policies & identity ──────────────────────────────────────────
 
@@ -267,6 +267,9 @@ pub struct Run {
     /// Whether a `spawn` must name its work, checked at the spawn step.
     pub worker_title: TitlePolicy,
     pub io: RunIo,
+    /// `Some(n)` also keeps a captured stream longer than `n` bytes as a file
+    /// in the session's scratch, for a host that shows no more of it.
+    pub keep_over: Option<u64>,
     pub terminal: TerminalAccess,
     pub stdin: RunStdin,
     /// `Some` delimits this dispatch's own trail, at the given capture
@@ -305,6 +308,7 @@ impl Run {
             worker_cap: None,
             worker_title: TitlePolicy::Optional,
             io: RunIo::Inherit,
+            keep_over: None,
             terminal: TerminalAccess::Leased,
             stdin: RunStdin::Inherit,
             trail: None,
@@ -460,7 +464,7 @@ pub struct Ran {
     /// Whether the program was one command: compact drawing and exit-tip wording.
     pub single_command: bool,
     /// `None` under [`RunIo::Inherit`].
-    pub captured: Option<Captured>,
+    pub captured: Option<Box<Captured>>,
     /// The dispatch's own trail, projected; empty unless [`Run::trail`]
     /// asked. Unbounded by declaration — the wire's frame fuse is the
     /// shared backstop, exactly as it is for `captured`.

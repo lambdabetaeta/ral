@@ -47,8 +47,7 @@ impl SpawnGrant {
         resolve_profile: ProfileResolver,
     ) -> Result<(), Error> {
         let layer = self.resolve(resolve_profile, &shell.grant_resolver())?;
-        shell.push_session_capabilities(layer);
-        Ok(())
+        shell.narrow(layer)
     }
 }
 

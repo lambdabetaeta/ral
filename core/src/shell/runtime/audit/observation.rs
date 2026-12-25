@@ -48,6 +48,7 @@ mod tests {
         let whole = |bytes: &[u8]| Retained {
             bytes: bytes.to_vec(),
             total: bytes.len() as u64,
+            file: None,
         };
         let io = AuditIo {
             stdout: whole(&[0, 128, 255]),

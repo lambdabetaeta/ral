@@ -770,8 +770,7 @@ impl<'m> Stack<'m> {
                 let body = target_val(&body.item, env, shell.sig())?;
                 let slot = self.reserve(shell)?;
                 let at = shell.dynamic_env.grants.len();
-                shell.dynamic_env.grants.push(caps);
-                shell.audit_deputy_prefixes();
+                shell.narrow(caps)?;
                 slot.push(Frame::Grant(at));
                 ControlFlow::Continue((body, Vec::new()))
             }

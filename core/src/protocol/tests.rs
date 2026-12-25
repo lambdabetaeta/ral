@@ -15,7 +15,7 @@ fn ran(ending: Ending) -> Ran {
         ending,
         rendered: "report text".into(),
         single_command: false,
-        captured: Some(Captured::default()),
+        captured: Some(Box::default()),
         trail: vec![FOValue::Bytes {
             value: vec![0, 255],
         }],
@@ -145,12 +145,13 @@ fn a_capture_keeping_more_than_its_total_is_refused() {
         let stdout = Retained {
             bytes: b"hi".to_vec(),
             total,
+            file: Some("output-1".into()),
         };
         let mut ran = ran(Ending::Ok(FOValue::Unit));
-        ran.captured = Some(Captured {
+        ran.captured = Some(Box::new(Captured {
             stdout,
             ..Captured::default()
-        });
+        }));
         Report::Ran(ran)
     };
     let cause = DecodeCause::CaptureOverrun {

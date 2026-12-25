@@ -43,6 +43,7 @@ impl CapturedBytes {
         Retained {
             bytes: std::mem::take(&mut g.bytes),
             total: g.total,
+            file: None,
         }
     }
 
@@ -76,6 +77,9 @@ impl CapturedBytes {
 pub struct Retained {
     pub bytes: Vec<u8>,
     pub total: u64,
+    /// The file on the engine's machine that holds the prefix, by
+    /// [`Run::keep_over`](crate::protocol::Run::keep_over).
+    pub file: Option<String>,
 }
 
 impl Datum for Retained {
@@ -83,11 +87,12 @@ impl Datum for Retained {
         record_map(vec![
             ("bytes".into(), FOValue::Bytes { value: self.bytes }),
             ("total".into(), Count::from(self.total).encode()),
+            ("file".into(), self.file.encode()),
         ])
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        exact_keys(v, &["bytes", "total"])?;
+        exact_keys(v, &["bytes", "total", "file"])?;
         let bytes: Bytes = field(v, "bytes")?;
         let total: Count = field(v, "total")?;
         if bytes.len() as u64 > total.to_u64() {
@@ -99,6 +104,7 @@ impl Datum for Retained {
         Ok(Self {
             bytes: bytes.into_vec(),
             total: total.to_u64(),
+            file: field(v, "file")?,
         })
     }
 }
@@ -471,7 +477,8 @@ mod tests {
             cut,
             Retained {
                 bytes: b"abcd".to_vec(),
-                total: 8
+                total: 8,
+                file: None,
             }
         );
         assert_eq!(cut.dropped(), 4);
@@ -491,6 +498,7 @@ mod tests {
         let cut = Retained {
             bytes: b"ab".to_vec(),
             total: 5,
+            file: None,
         };
         assert_eq!((over.take(), under.take()), (cut.clone(), cut));
     }

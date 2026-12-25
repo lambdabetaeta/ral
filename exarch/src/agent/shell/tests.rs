@@ -295,3 +295,19 @@ fn a_stop_over_a_silent_link_returns_and_the_shell_stays() {
     assert!(dir.stat("ended").is_none() && dir.stat("unsent").is_none());
     assert_eq!((factory.dialled(), factory.reaped()), (1, 0));
 }
+
+/// The middle that the result leaves out is read from the file it names, by the
+/// agent's own shell and without running the command again.
+#[test]
+fn what_a_result_leaves_out_is_in_the_file_it_names() {
+    let mut session = Agent::for_test("system").unwrap();
+    let text = run(&mut session, "seq 1 40000").text;
+    assert!(!text.contains("\n20000\n"), "{text}");
+    let (_, rest) = text.split_once("is kept in '").expect("a file is named");
+    let (file, _) = rest.split_once('\'').unwrap();
+    let read = run(
+        &mut session,
+        &format!("view-text '{file}' $[20000] $[20001]"),
+    );
+    assert!(read.text.contains("20000") && !read.failed, "{}", read.text);
+}

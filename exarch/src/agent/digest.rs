@@ -7,14 +7,16 @@
 //! result; the whole history is bounded by folds
 //! ([`gauge`](crate::agent::gauge)).
 
-use crate::shell_eval::{self, clip::clip};
+use crate::shell_eval::{
+    self,
+    clip::{STREAM_CAP, clip},
+};
+use ral_core::Retained;
 use std::fmt::Write;
 
-/// Head+tail caps, one per tool-result section.  Values get the most room:
-/// a structured return often carries the agent's working set.
+/// Values get more room than a stream: a structured return often carries the
+/// agent's working set.
 const VALUE_CAP: usize = 20_000;
-const STDOUT_CAP: usize = 10_000;
-const STDERR_CAP: usize = 10_000;
 
 /// Render `r` as the block the model receives on later turns.
 ///
@@ -23,25 +25,29 @@ const STDERR_CAP: usize = 10_000;
 /// of the log, not of the result.
 pub fn render(r: &shell_eval::ToolResult) -> String {
     let mut out = String::new();
-    if !r.stdout.is_empty() {
-        let s = String::from_utf8_lossy(&r.stdout);
+    let stream = |printed: &Retained| {
+        let text = String::from_utf8_lossy(&printed.bytes);
+        clip(&text, STREAM_CAP, printed.file.as_deref())
+    };
+    let stdout = stream(&r.printed.stdout);
+    if !stdout.is_empty() {
         out.push_str("STDOUT:\n");
-        out.push_str(&clip(&s, STDOUT_CAP));
+        out.push_str(&stdout);
     }
-    if !r.stderr.is_empty() {
+    let stderr = stream(&r.printed.stderr) + &clip(&r.said, STREAM_CAP, None);
+    if !stderr.is_empty() {
         if !out.is_empty() {
             out.push('\n');
         }
-        let s = String::from_utf8_lossy(&r.stderr);
         out.push_str("STDERR:\n");
-        out.push_str(&clip(&s, STDERR_CAP));
+        out.push_str(&stderr);
     }
     if let Some(v) = &r.value {
         if !out.is_empty() {
             out.push('\n');
         }
         out.push_str("VALUE:\n");
-        out.push_str(&clip(v, VALUE_CAP));
+        out.push_str(&clip(v, VALUE_CAP, None));
         out.push('\n');
     }
     let _ = write!(out, "\nEXIT: {}", r.exit);

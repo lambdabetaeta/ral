@@ -20,6 +20,7 @@ use crate::source::FileId;
 use crate::typecheck::Unit;
 use std::sync::Arc;
 
+mod kept;
 mod news;
 mod report;
 #[cfg(unix)]
@@ -144,6 +145,7 @@ impl Shell {
             self.dynamic_env.clone(),
             self.session.bindings.clone(),
         );
+        let keep_over = req.run.keep_over;
         let scope: Option<TrailScope> = req.run.trail.map(|policy| self.local.audit.open(policy));
 
         let outcome =
@@ -162,6 +164,19 @@ impl Shell {
                     | RunReport::Checked { trail: field }
                     | RunReport::Ran { trail: field, .. }) = &mut report;
                     *field = trail;
+                }
+                // Past the trail, which is of what the program did.
+                if let RunReport::Ran {
+                    captured: Some(Streams { stdout, stderr }),
+                    ..
+                } = &mut report
+                    && let Some(over) = keep_over
+                {
+                    for stream in [stdout, stderr] {
+                        if stream.bytes.len() as u64 > over {
+                            stream.file = self.keep(&stream.bytes);
+                        }
+                    }
                 }
                 return report;
             }

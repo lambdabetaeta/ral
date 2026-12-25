@@ -54,8 +54,9 @@ pub static PRELUDE: ral_core::shell::boot::BakedPrelude = ral_core::baked_prelud
 /// clip each section against its own cap and one oversized stream cannot crowd
 /// out the others.
 pub struct ToolResult {
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
+    pub printed: ral_core::Captured,
+    /// What ral says of the run, after its stderr.
+    pub said: String,
     pub value: Option<String>,
     pub exit: u8,
 }
@@ -91,6 +92,7 @@ pub(crate) fn run_shell(
         worker_title: TitlePolicy::Required,
         trail: Some(CapturePolicy::Off),
         aside,
+        keep_over: Some(clip::STREAM_CAP as u64),
         ..Run::captured(cmd, SourceOrigin::named(source))
     };
 

@@ -54,24 +54,22 @@ pub(crate) fn tool_result(
     workers: &[WorkerRow],
     timeout_secs: u64,
 ) -> ToolResult {
-    let captured = ran.captured.take().unwrap_or_default();
-    let notes: String = captured
+    let printed = *ran.captured.take().unwrap_or_default();
+    let mut said: String = printed
         .as_ref()
         .named()
         .into_iter()
         .filter_map(cut_note)
         .collect();
-    let ral_core::Streams { stdout, mut stderr } = captured.map(|retained| retained.bytes);
     let value = match &ran.ending {
         Ending::Ok(value) => ral_value_to_text(value),
         _ => None,
     };
     let (suffix, exit) = render(&ran, births, audit, workers, timeout_secs);
-    stderr.extend_from_slice(notes.as_bytes());
-    stderr.extend_from_slice(suffix.as_bytes());
+    said.push_str(&suffix);
     ToolResult {
-        stdout,
-        stderr,
+        printed,
+        said,
         value,
         exit,
     }
@@ -144,7 +142,7 @@ pub(crate) fn record_trail(trail: &[FOValue], host: &mut dyn Host) {
 /// A call refused before evaluation: the diagnostic, clipped, then
 /// [`REJECTION_TIP`], which is never clipped.
 pub(crate) fn rejection(rendered: &str) -> String {
-    format!("{}{REJECTION_TIP}", clip(rendered, OPAQUE_CAP))
+    format!("{}{REJECTION_TIP}", clip(rendered, OPAQUE_CAP, None))
 }
 
 /// A call the engine could not report: the one-liner, clipped, then
@@ -153,7 +151,7 @@ pub(crate) fn rejection(rendered: &str) -> String {
 pub(crate) fn fault(rendered: &str, audit: Option<&str>) -> String {
     format!(
         "{}{FAULT_TIP}{}",
-        clip(rendered, OPAQUE_CAP),
+        clip(rendered, OPAQUE_CAP, None),
         audit.unwrap_or_default()
     )
 }

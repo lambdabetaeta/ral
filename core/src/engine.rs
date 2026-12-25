@@ -142,7 +142,7 @@ impl Engine {
         if !session.recorded.is_empty() {
             let mut recorded = session.recorded.open()?;
             recorded.rehold();
-            shell.meet_session_capabilities(recorded);
+            shell.narrow_again(recorded)?;
         }
         Ok(Self::new(shell))
     }

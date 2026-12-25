@@ -53,7 +53,7 @@ impl RunReport {
                     ending,
                     rendered,
                     single_command: compact.is_some(),
-                    captured,
+                    captured: captured.map(Box::new),
                     trail: trail.into_iter().map(Datum::encode).collect(),
                 })
             }

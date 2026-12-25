@@ -1,16 +1,27 @@
 //! Head+tail clipping of text the model reads: one cut, shared by a result's
 //! sections and a refused or faulted call's diagnostic.
 
-/// The elided bytes are kept nowhere, so re-running the command reproduces
-/// the same cut; the model's only recourse is to ask for less.
+/// The most the model is shown of one stream: a longer one is kept in a file.
+pub(crate) const STREAM_CAP: usize = 10_000;
+
+/// What is elided and in no file is gone, so the model can only ask for less.
 const ELISION_NUDGE: &str = "; narrow the output by using within/filter/take/view-text/tail";
 
 /// Cap `text` at `cap` bytes, measured on what a terminal would show of it
 /// ([`ral_core::io::ansi::visible`]) rather than the raw bytes, eliding the
-/// middle when it does not fit.
-pub(crate) fn clip(text: &str, cap: usize) -> String {
+/// middle when it does not fit and naming the file that `kept` it, if any.
+pub(crate) fn clip(text: &str, cap: usize, kept: Option<&str>) -> String {
     let plain = ral_core::io::ansi::visible(text);
-    head_tail(&plain, cap, ELISION_NUDGE).unwrap_or(plain)
+    let extra = kept.map_or_else(
+        || ELISION_NUDGE.to_owned(),
+        |file| {
+            let file = ral_core::syntax::quoted(file, 0);
+            format!(
+                "; the output is kept in {file}: read a part of it with view-text, or search it"
+            )
+        },
+    );
+    head_tail(&plain, cap, &extra).unwrap_or(plain)
 }
 
 /// Head+tail digest with an `[elided N bytes{extra}]` marker, or `None` if
