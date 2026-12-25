@@ -1,6 +1,6 @@
 //! What exarch tells the model unasked.
 //!
-//! Two kinds of nudge: a **repair** (`Empty`, `Stopped`,
+//! Two kinds of nudge: a **repair** (`Empty`, `Unrun`, `Stopped`,
 //! `Truncated`, a returning agent's un-replied `Complete`) is event-shaped,
 //! exceptional, and spends the consecutive-repair [`BUDGET`]; a **standing
 //! condition** — the pin register here, the ladders of
@@ -21,8 +21,8 @@
 //! [`Nudges`] is per-session because the attend loop runs one
 //! `Agent::deliberate` per attempt within an exchange, so this state
 //! must outlive a single deliberation.  [`Nudges::reset`] clears the repair
-//! count at an exchange opening and after each completed tool round, never on a
-//! self-nudge; the edge fields survive it.  Every path that discards a
+//! count at an exchange opening and after each round in which a call ran, never
+//! on a self-nudge; the edge fields survive it.  Every path that discards a
 //! decided-but-uncommitted nudge (`/clear`, `/rewind`) is reborn whole
 //! ([`Nudges::reborn`]), since a decided edge cannot be un-consumed piecemeal.
 
@@ -134,7 +134,7 @@ impl Nudges {
     }
 
     /// Clear the repair budget: at every exchange-opening item and after every
-    /// completed tool round.  Edge state survives: a new exchange is not a new
+    /// round in which a call ran.  Edge state survives: a new exchange is not a new
     /// condition.
     pub fn reset(&mut self) {
         self.used = 0;
@@ -162,73 +162,60 @@ impl Nudges {
         facts: &Facts,
         log: &AgentLog,
     ) -> Option<NonEmpty<LocalTranscript>> {
-        if !self.steers || !facts.quiet {
+        if !self.steers {
             return None;
         }
-        match attempt {
-            Ok(Outcome::Complete) => self.on_complete(facts, log),
-            Ok(Outcome::Empty) => self.repair("empty turn".into(), EMPTY_MESSAGE, log),
-            Ok(Outcome::Stopped { reason }) => {
-                self.repair(format!("stop={}", reason.raw()), EARLY_STOP_MESSAGE, log)
-            }
+        let (cause, message) = match attempt {
+            // Broken off in its work, it waits for nothing.
+            Ok(Outcome::Unrun) => ("no call could run".into(), UNRUN_MESSAGE),
             Err(ProviderError::Truncated { cause }) => match cause.as_ref() {
                 CutShort::OutputCap { .. } => {
-                    self.repair("truncated".into(), TRUNCATED_MESSAGE, log)
+                    ("answer cut at the output limit".into(), CUT_MESSAGE)
                 }
-                CutShort::Stalled(_) => self.repair("stalled".into(), STALLED_MESSAGE, log),
+                CutShort::Stalled(_) => ("answer broken off".into(), STALLED_MESSAGE),
             },
+            Ok(Outcome::Stopped { reason }) => (
+                format!("stopped by the provider: {}", reason.raw()),
+                EARLY_STOP_MESSAGE,
+            ),
+            _ if !facts.quiet => return None,
+            Ok(Outcome::Complete) => return self.on_complete(facts, log),
+            Ok(Outcome::Empty) => ("empty answer".into(), EMPTY_MESSAGE),
             // A reply is final; a cancel was asked for; every other provider
             // error is the transport's own.
-            _ => None,
-        }
+            _ => return None,
+        };
+        self.repair(cause, message, log).map(NonEmpty::one)
     }
 
-    fn spent(&self) -> Spent {
-        Spent {
-            used: self.used,
-            max: BUDGET,
-        }
-    }
-
-    fn repair(
-        &mut self,
-        cause: String,
-        message: &str,
-        log: &AgentLog,
-    ) -> Option<NonEmpty<LocalTranscript>> {
+    /// The one bound on repairs, whatever their causes.
+    fn repair(&mut self, cause: String, message: &str, log: &AgentLog) -> Option<LocalTranscript> {
         if self.used >= BUDGET {
             log.seam().emit_or_end(Forensic::Error {
-                text: format!("nudge budget exhausted ({BUDGET} attempts; last cause: {cause})"),
+                text: format!(
+                    "the agent stopped: asked {BUDGET} times in a row to go on, it ran nothing \
+                     (the last time: {cause}). A message sets it to work again"
+                ),
             });
             return None;
         }
         self.used += 1;
         log.seam().emit_or_end(Forensic::Nudge {
             cause,
-            spent: Some(self.spent()),
+            spent: Some(Spent {
+                used: self.used,
+                max: BUDGET,
+            }),
         });
-        Some(NonEmpty::one(notice(message.into())))
+        Some(notice(message.into()))
     }
 
     fn on_complete(&mut self, facts: &Facts, log: &AgentLog) -> Option<NonEmpty<LocalTranscript>> {
         let mut rows = Vec::new();
         if facts.must_reply {
-            if self.used >= BUDGET {
-                // The un-replied finish is accepted; `agent_outcome` maps it
-                // to Failed.  Returning here leaves the edges below armed.
-                log.seam().emit_or_end(Forensic::Error {
-                    text: "agent finished without calling `reply` after the nudge budget; \
-                           returning a failure"
-                        .into(),
-                });
-                return None;
-            }
-            self.used += 1;
-            log.seam().emit_or_end(Forensic::Nudge {
-                cause: "no-reply finish (returning agent)".into(),
-                spent: Some(self.spent()),
-            });
-            rows.push(notice(REPLY_MESSAGE.into()));
+            // Past the budget the un-replied finish is accepted; `agent_outcome`
+            // maps it to Failed.  Returning here leaves the edges below armed.
+            rows.push(self.repair("it ended without a reply".into(), REPLY_MESSAGE, log)?);
         }
         // Edge-triggered: the edge is consumed in the same act as the row's
         // emission, so "told but not sent" and "sent but not told" are
@@ -428,8 +415,12 @@ const EMPTY_MESSAGE: &str = "Your previous turn produced no text and no tool cal
 const EARLY_STOP_MESSAGE: &str = "Your previous turn ended early on a provider-side stop. \
     Reformulate the previous reply or take a different approach.";
 
-const TRUNCATED_MESSAGE: &str = "Your previous reply was cut off before it completed. \
-    Continue concisely from where it stopped.";
+const CUT_MESSAGE: &str = "Your previous answer was cut off at the output limit, and none of its \
+    commands ran. Go on from where it stopped, with less in one answer: write a long file in \
+    parts, each in an answer of its own.";
+
+const UNRUN_MESSAGE: &str = "None of your calls could run; the results above say why. Mend them, \
+    or say what stands in the way.";
 
 const STALLED_MESSAGE: &str = "The connection to the model failed partway through your reply. \
     What you had written so far is kept above; continue from where it ends.";

@@ -57,15 +57,11 @@ fn what_a_nudge_cannot_mend_is_left_alone() {
         quiet: false,
         ..facts(true, Some("unfinished"))
     };
-    let stopped = Outcome::Stopped {
-        reason: genai::chat::StopReason::Other("early".into()),
-    };
     for (steers, outcome, facts) in [
         (true, Err(&transient), &due),
         (true, Ok(&Outcome::Cancelled), &due),
         (false, EMPTY, &due),
         (true, EMPTY, &busy),
-        (true, Ok(&stopped), &busy),
         (true, COMPLETE, &busy),
     ] {
         let mut nudges = Nudges::new(steers);
@@ -81,17 +77,35 @@ fn what_a_nudge_cannot_mend_is_left_alone() {
     }
 }
 
-/// A stall is not an output cap: the model is told the connection failed.
+/// Whatever else is running, since nothing of that is what broke it.
 #[test]
-fn a_stalled_truncation_gets_its_own_message_and_cause() {
-    let mut nudges = Nudges::new(true);
-    let stall = timed_out();
-    let error = ProviderError::Truncated {
-        cause: Box::new(CutShort::Stalled(stall)),
+fn an_agent_broken_off_in_its_work_is_told_why_and_goes_on() {
+    let broken = |cause| {
+        Err(ProviderError::Truncated {
+            cause: Box::new(cause),
+        })
     };
-    let nudge = nudges.react(Err(&error), &facts(false, None), &fresh_log());
-    assert_eq!(said(&nudge.unwrap()).1, STALLED_MESSAGE);
-    assert_eq!(nudges.used, 1);
+    let capped = CutShort::OutputCap {
+        stop_reason: "length".into(),
+    };
+    let stopped = Outcome::Stopped {
+        reason: genai::chat::StopReason::Other("early".into()),
+    };
+    let busy = Facts {
+        quiet: false,
+        ..facts(false, None)
+    };
+    for (ended, message) in [
+        (broken(CutShort::Stalled(timed_out())), STALLED_MESSAGE),
+        (broken(capped), CUT_MESSAGE),
+        (Ok(Outcome::Unrun), UNRUN_MESSAGE),
+        (Ok(stopped), EARLY_STOP_MESSAGE),
+    ] {
+        let mut nudges = Nudges::new(true);
+        let nudge = nudges.react(ended.as_ref(), &busy, &fresh_log());
+        assert_eq!(said(&nudge.unwrap()).1, message);
+        assert_eq!(nudges.used, 1);
+    }
 }
 
 /// Past the budget a finish without a reply is accepted, and the attend loop

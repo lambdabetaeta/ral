@@ -10,7 +10,7 @@ fn owe_call(session: &mut Agent, input: &Value) {
     open_tool_batch(session, vec![call]);
 }
 
-fn call(session: &mut Agent, input: &Value) -> Result<(), Uncommitted> {
+fn call(session: &mut Agent, input: &Value) -> Result<bool, Uncommitted> {
     dispatch(
         "paired".into(),
         input,

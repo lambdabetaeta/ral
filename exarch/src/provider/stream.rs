@@ -484,7 +484,7 @@ mod tests {
         }
     }
 
-    /// The case `scripted::Reply::truncated_with_tool_calls` imitates: the cap
+    /// The case `scripted::Reply::cut` imitates: the cap
     /// lands with tool calls already captured, and both reach the agent.
     #[test]
     fn an_output_cap_keeps_its_stop_reason_and_its_tool_calls() {

@@ -189,6 +189,34 @@ fn a_helper_without_a_reply_nudges_then_fails_at_rest() {
     close(&helper);
 }
 
+/// Whatever breaks it, four times in a row is the end; the script has no fifth
+/// answer. A call that ran begins the count anew.
+#[test]
+fn an_agent_that_runs_nothing_comes_to_rest_and_says_so() {
+    let cut = || Reply::cut(vec![ral_call("c", "1")]);
+    let unknown = || {
+        let mut call = ral_call("c", "1");
+        call.fn_name = "bash".into();
+        Reply::tool_calls(vec![call])
+    };
+    let mut agent = trunk(false);
+    let feed = observe(&agent);
+    let script = Script::new()
+        .then(cut())
+        .then(unknown())
+        .then(Reply::tool_calls(vec![ral_call("c", "1")]))
+        .then(cut())
+        .then(unknown())
+        .then(Reply::empty())
+        .then(cut());
+    set_provider(&mut agent, scripted("test-model", script));
+    let _ = human_exchange(&mut agent, "write it all");
+    let records = records_for(feed.rx(), agent.id());
+    assert_eq!(count(&records, is_nudge), 5);
+    let stopped = |r: &Record| matches!(r, Record::Forensic(Forensic::Error { text }) if text.starts_with("the agent stopped: "));
+    assert_eq!(count(&records, stopped), 1);
+}
+
 #[test]
 fn a_provider_panic_quiesces_and_does_not_prevent_a_later_reply() {
     let mut agent = Agent::for_test("system").unwrap();

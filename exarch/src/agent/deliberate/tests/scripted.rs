@@ -70,18 +70,32 @@ fn reasoning_commits_ahead_of_every_paragraph_of_the_answer() {
     assert!(said.all(|record| matches!(record, Record::Display(Display::Answer { .. }))));
 }
 
-/// A cut reply which carried calls runs them: returning would leave the
-/// session waiting for their results.
+/// Also the calls that came whole: what follows them is not known.
 #[test]
-fn truncated_with_tool_calls_runs_and_continues() {
-    let mut session = Agent::for_test("system").unwrap();
-    let feed = observe(&session);
-    let script = Script::new()
-        .then(Reply::truncated_with_tool_calls(vec![ral_call("c1", "1")]))
-        .then(Reply::text("resumed after truncation"));
-    let Drive { outcome, facts, .. } = drive(&mut session, &feed, "get cut off", script);
-    assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
-    assert_eq!(dispatched(&facts), ["c1"]);
+fn a_broken_answer_runs_none_of_its_calls_and_answers_each() {
+    let calls = || vec![ral_call("c1", "1"), ral_call("c2", "2")];
+    let stopping = |reason: &str| Reply::tool_calls(calls()).stopping(reason.to_owned().into());
+    for (reply, cut) in [
+        (Reply::cut(calls()), true),
+        (stopping("refusal"), false),
+        (stopping("error"), false),
+    ] {
+        let mut session = Agent::for_test("system").unwrap();
+        let feed = observe(&session);
+        let script = Script::new().then(reply);
+        let Drive { outcome, facts, .. } = drive(&mut session, &feed, "go", script);
+        assert!(match outcome {
+            Err(Fault::Provider(ProviderError::Truncated { .. })) => cut,
+            Ok(Outcome::Stopped { .. }) => !cut,
+            _ => false,
+        });
+        assert_eq!(dispatched(&facts), [""; 0]);
+        let told = |fact: &&Record| {
+            matches!(fact, Record::Transcript(Transcript::ToolResult(result))
+                if result.content == BROKEN_OFF)
+        };
+        assert_eq!(facts.iter().filter(told).count(), 2);
+    }
 }
 
 /// A stall keeps the text already streamed and is told once, whole, by the

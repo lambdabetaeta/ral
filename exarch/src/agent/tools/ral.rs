@@ -57,13 +57,13 @@ fn parse_args(input: &Value) -> Result<RalArgs, String> {
     })
 }
 
-/// Run only after the dispatch is recorded and synced.
+/// Run only after the dispatch is recorded and synced. Whether it ran.
 pub(super) fn dispatch(
     id: String,
     input: &Value,
     session: &mut Agent,
     exchange: &Scope,
-) -> Result<(), Uncommitted> {
+) -> Result<bool, Uncommitted> {
     let RalArgs {
         command,
         description,
@@ -71,7 +71,7 @@ pub(super) fn dispatch(
     } = match parse_args(input) {
         Ok(args) => args,
         Err(reason) => {
-            return session.body.log.answer_call(
+            let refused = session.body.log.answer_call(
                 Display::ToolCall {
                     tool: RAL_TOOL.into(),
                     cmd: INVALID_INPUT.into(),
@@ -83,6 +83,7 @@ pub(super) fn dispatch(
                     content: input_error(&reason),
                 },
             );
+            return refused.map(|()| false);
         }
     };
     session
@@ -93,7 +94,8 @@ pub(super) fn dispatch(
     session
         .body
         .log
-        .complete_tool_call(ToolResult { id, content: text }, failed)
+        .complete_tool_call(ToolResult { id, content: text }, failed)?;
+    Ok(true)
 }
 
 #[cfg(test)]

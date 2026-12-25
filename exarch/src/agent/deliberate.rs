@@ -18,7 +18,9 @@ use crate::agent::{Agent, EngineLost, EngineState, Loss, Successor};
 use crate::app::now_unix_ms;
 use crate::bus::{Unit, stream::Stream};
 use crate::failure::RecordingFailure;
-use crate::provider::{Admission, Delta, ProviderError, StepOut, StopReason, Submission, ToolCall};
+use crate::provider::{
+    Admission, Delta, ProviderError, StepOut, StopReason, Submission, ToolCall, broken_off,
+};
 use crate::record::{
     AgentState, Forensic, LocalTranscript, NonEmpty, QuiesceReason, Transient, Unavailable,
 };
@@ -254,33 +256,29 @@ impl Agent {
             stop_reason.as_ref().map(|r| r.raw().to_string()),
             thinker,
         )?;
-        match (cut_short, tool_calls.is_empty()) {
+        let ends = match (cut_short, stop_reason) {
             // The cut rides on whole, cause and all: the caller's own
             // `Forensic::ProviderError` is its one record, and the renderers
             // read the remedy off the cause itself.
-            (Some(cause), true) => Err(ProviderError::Truncated {
+            (Some(cause), _) => Err(ProviderError::Truncated {
                 cause: Box::new(cause),
+            }),
+            (None, Some(reason)) if broken_off(&reason) => Ok(Outcome::Stopped { reason }),
+            (None, _) if !tool_calls.is_empty() => return Ok(Turn::Calls(tool_calls)),
+            (None, None | Some(StopReason::Completed(_) | StopReason::ToolCall(_))) => {
+                Ok(if spoke {
+                    Outcome::Complete
+                } else {
+                    Outcome::Empty
+                })
             }
-            .into()),
-            // The session now awaits tool results, so returning would strand
-            // it there: the next round-trip resumes with them instead.
-            (cut, false) => {
-                if cut.is_some() {
-                    self.note("truncated mid-tool-call; continuing".into());
-                }
-                Ok(Turn::Calls(tool_calls))
-            }
-            (None, true) => Ok(Turn::Ends(match stop_reason {
-                None | Some(StopReason::Completed(_) | StopReason::ToolCall(_)) => {
-                    if spoke {
-                        Outcome::Complete
-                    } else {
-                        Outcome::Empty
-                    }
-                }
-                Some(reason) => Outcome::Stopped { reason },
-            })),
+            (None, Some(reason)) => Ok(Outcome::Stopped { reason }),
+        };
+        // A broken answer runs nothing, and each of its calls is owed a result.
+        for call in tool_calls {
+            tools::reject(self, call.call_id, BROKEN_OFF.into())?;
         }
+        Ok(Turn::Ends(ends?))
     }
 
     /// Answer the model's calls, then take in what arrived meanwhile and
@@ -290,8 +288,7 @@ impl Agent {
         exchange: &Scope,
         calls: Vec<ToolCall>,
     ) -> Result<ControlFlow<Outcome>, Fault> {
-        self.run_batch(exchange, calls)?;
-        self.body.nudges.reset();
+        let ran = self.run_batch(exchange, calls)?;
         let reply = self.body.reply.take();
         // A cancelled or lost batch admits nothing: a read run or a steer recorded
         // here would belong to the exchange being dropped.
@@ -302,6 +299,10 @@ impl Agent {
         if let Some(payload) = reply {
             return self.replied(payload).map(ControlFlow::Break);
         }
+        if !ran {
+            return Ok(ControlFlow::Break(Outcome::Unrun));
+        }
+        self.body.nudges.reset();
         self.fire_schedules()?;
         self.steer(exchange)?;
         if exchange.is_cancelled() {
@@ -462,13 +463,14 @@ impl Agent {
     }
 
     /// Answer each call before starting the next, on one engine generation.
-    fn run_batch(&mut self, exchange: &Scope, tool_calls: Vec<ToolCall>) -> Result<(), Fault> {
+    /// Whether any of them ran.
+    fn run_batch(&mut self, exchange: &Scope, tool_calls: Vec<ToolCall>) -> Result<bool, Fault> {
         #[expect(
             clippy::redundant_closure_for_method_calls,
             reason = "View::generation is not higher-ranked over the view lifetime"
         )]
         let generation = self.address().inspect(|view| view.generation())?;
-        let mut first = true;
+        let (mut first, mut ran) = (true, false);
         for call in tool_calls {
             let lost = match self.state.live(self.run_dir()) {
                 Err(ended) => Some(ended),
@@ -484,7 +486,7 @@ impl Agent {
             if exchange.is_cancelled() {
                 break;
             }
-            tools::dispatch(self, exchange, call)?;
+            ran |= tools::dispatch(self, exchange, call)?;
             if std::mem::take(&mut first) {
                 crate::crash::hit(crate::crash::Point::BatchResult1);
             }
@@ -493,7 +495,7 @@ impl Agent {
                 hook();
             }
         }
-        Ok(())
+        Ok(ran)
     }
 
     /// A reply ends this exchange, leaving helpers and queued input intact.
@@ -519,6 +521,9 @@ impl Agent {
 /// content.  Anthropic rejects an empty assistant turn once a later message
 /// makes it non-final, and the empty nudge appends a user prompt right after.
 const EMPTY_ASSISTANT_STUB: &str = "(no content)";
+
+/// What each call of an answer that broke off is answered with.
+const BROKEN_OFF: &str = "not run: this answer broke off, so none of its commands ran";
 
 /// Admit unique ids and object arguments to the transcript, retaining raw
 /// arguments for execution.

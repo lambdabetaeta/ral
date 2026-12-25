@@ -73,8 +73,8 @@ impl Reply {
         Self::of("", Ok(step(ChatMessage::assistant(calls), Some(stop))))
     }
 
-    /// An output-capped turn carrying tool calls, which the driver still runs.
-    pub fn truncated_with_tool_calls(calls: Vec<ToolCall>) -> Self {
+    /// An answer cut at the output limit, with the calls it had made.
+    pub fn cut(calls: Vec<ToolCall>) -> Self {
         let stop = StopReason::MaxTokens("max_tokens".into());
         Self::of(
             "",
@@ -121,6 +121,16 @@ impl Reply {
             reasoning: reasoning.to_string(),
             ..self
         }
+    }
+
+    /// The turn ends for `reason`.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn stopping(mut self, reason: StopReason) -> Self {
+        if let Ok(step) = &mut self.outcome {
+            step.stop_reason = Some(reason);
+        }
+        self
     }
 
     /// The turn's request measured at `tokens`.

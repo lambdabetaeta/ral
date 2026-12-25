@@ -30,7 +30,7 @@ fn writing(id: &str, effect: &std::path::Path) -> crate::provider::ToolCall {
     ral_call(id, &format!("to-string dispatched > {effect}"))
 }
 
-fn dispatch(session: &mut Agent, call: crate::provider::ToolCall) -> Result<(), Uncommitted> {
+fn dispatch(session: &mut Agent, call: crate::provider::ToolCall) -> Result<bool, Uncommitted> {
     crate::agent::tools::dispatch(session, &SessionScope::default().child(), call)
 }
 

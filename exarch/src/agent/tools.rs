@@ -16,12 +16,12 @@ use serde_json::Value;
 mod ral;
 mod thinking;
 
-/// Answer one call; an unoffered name is unknown.
+/// Answer one call; an unoffered name is unknown. Whether it ran.
 pub(super) fn dispatch(
     session: &mut Agent,
     exchange: &Scope,
     call: ToolCall,
-) -> Result<(), Uncommitted> {
+) -> Result<bool, Uncommitted> {
     let ToolCall {
         call_id,
         fn_name,
@@ -40,12 +40,12 @@ pub(super) fn dispatch(
     }
 }
 
-/// Answer a call with an error the model and the forensic lane both see.
-fn reject(session: &mut Agent, id: String, text: String) -> Result<(), Uncommitted> {
-    session.body.log.answer_call(
-        Forensic::Error { text: text.clone() }.into(),
-        ToolResult { id, content: text },
-    )
+/// Answer a call that does not run with an error the model and the forensic lane
+/// both see.
+pub(super) fn reject(session: &mut Agent, id: String, text: String) -> Result<bool, Uncommitted> {
+    let shown = Forensic::Error { text: text.clone() }.into();
+    let result = ToolResult { id, content: text };
+    (session.body.log.answer_call(shown, result)).map(|()| false)
 }
 
 /// A required string field of the model's input, or the reason it is not one.

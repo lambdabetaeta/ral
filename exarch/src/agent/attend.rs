@@ -427,7 +427,9 @@ fn unrecorded(failure: &Unavailable) -> Cause {
 fn agent_outcome(ended: Result<Outcome, Cause>) -> AgentOutcome {
     match ended {
         Ok(Outcome::Replied) => AgentOutcome::Replied,
-        Ok(Outcome::Complete | Outcome::Empty) => AgentOutcome::Failed(Cause::NoReply),
+        Ok(Outcome::Complete | Outcome::Empty | Outcome::Unrun) => {
+            AgentOutcome::Failed(Cause::NoReply)
+        }
         Ok(Outcome::Stopped { reason }) => AgentOutcome::Stopped(reason),
         Ok(Outcome::Cancelled) => AgentOutcome::Cancelled,
         Err(cause) => AgentOutcome::Failed(cause),
