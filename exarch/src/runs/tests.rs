@@ -500,25 +500,28 @@ fn a_new_folder_clears_those_whose_launch_died_before_its_log() {
         "runs::tests::a_new_folder_clears_those_whose_launch_died_before_its_log",
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
-            let [dead, held, more, logged] = [0, 1, 2, 3].map(|second| {
+            let begun = |second| {
                 let run = nth(&project, second);
                 drop(app::RunLock::try_acquire(&run).unwrap());
                 scratch(&run);
                 run.publish(app::STDERR_LOG, b"words", Visibility::Private)
                     .unwrap();
                 run
-            });
+            };
+            // A dead launch holds nothing, and Windows removes no folder that is held.
+            let dead = name(&begun(0));
+            let [held, more, logged] = [1, 2, 3].map(begun);
             let _lock = app::RunLock::try_existing(&held).unwrap();
             more.publish("notes", b"", Visibility::Private).unwrap();
             found(&logged, true);
-            let (young, _) = app::EXARCH.new_run(cwd).unwrap();
-            let (new, _) = app::EXARCH.new_run(cwd).unwrap();
+            let young = name(&app::EXARCH.new_run(cwd).unwrap().0);
+            let new = name(&app::EXARCH.new_run(cwd).unwrap().0);
             let left: Vec<_> = (project.list().unwrap().into_iter())
                 .map(|entry| entry.name)
                 .collect();
-            assert!(!left.contains(&name(&dead)));
-            for run in [&held, &more, &logged, &young, &new] {
-                assert!(left.contains(&name(run)), "{run}");
+            assert!(!left.contains(&dead));
+            for run in [name(&held), name(&more), name(&logged), young, new] {
+                assert!(left.contains(&run), "{run}");
             }
         },
     );
