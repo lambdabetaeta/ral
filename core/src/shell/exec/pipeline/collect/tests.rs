@@ -623,6 +623,7 @@ fn a_stronger_cause_mid_teardown_sends_its_own_signal_once() {
         state.owned = Some(GroupHandle::led_by(Arc::clone(&watch)));
         let external = StageKind::External(LiveExternal {
             watch,
+            payload: None,
             run_output: false,
             end: ExternalEnd::bare(),
         });
@@ -925,7 +926,7 @@ fn a_lone_wrapped_commands_payload_group_is_addressed_once() {
         addresses.len()
     );
     lone.drive();
-    assert_eq!(lone.addresses(true).count(), 1, "once filed");
+    assert_eq!(lone.addresses(true).count(), 0, "once filed");
     assert!(lone.settle_lone().is_ok());
 }
 
@@ -1148,6 +1149,7 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
             let slot = Slot { ix: 0, tx };
             let stage = LiveExternal {
                 watch: slot.watch(child),
+                payload: None,
                 run_output: false,
                 end: ExternalEnd {
                     drains,
@@ -1194,10 +1196,10 @@ fn what_a_wrapped_command_left_ends_with_it_unless_a_domain_holds_it() {
         let slot = Slot { ix: 0, tx };
         let stage = LiveExternal {
             watch: slot.watch(sh("exit 0")),
+            payload: Some(payload.clone()),
             run_output: false,
             end: ExternalEnd {
                 domain,
-                payload: Some(payload.clone()),
                 ..ExternalEnd::bare()
             },
         };

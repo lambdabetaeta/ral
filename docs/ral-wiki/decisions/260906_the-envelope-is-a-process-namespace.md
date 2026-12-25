@@ -41,7 +41,7 @@ anchors: [SandboxFeatures, bwrap_argv, Ownership, cgroup_tree, LINUX_LISTED, PID
 
 ## Consequences
 
-- A confined interactive command has no controlling terminal: Ctrl-C reaches ral and the payload gets a real `SIGINT`, but `open("/dev/tty")` fails and `SIGWINCH` never arrives.
+- A confined interactive command has no controlling terminal: Ctrl-C reaches its pipeline's anchor, or ral where no terminal is lent, and ral sends the payload's group a `SIGINT`, but `open("/dev/tty")` fails and `SIGWINCH` never arrives.
 - Rootless containers refuse the read-only rebind of their locked `/etc/hosts` and `/etc/resolv.conf`, so `Restricted` does not launch there.
 - Under `grant [net: false]` alone the filesystem is the host's, `/sys/class/net` included: `net` governs sockets, not the filesystem's description of the host.
 

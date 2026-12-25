@@ -14,7 +14,7 @@ Every external, in a pipeline or alone, is waited by one collector. A standalone
 
 Every lifecycle edge arrives as one `Event` on one channel. `Event` has five variants:
 
-- `Ended(ix, outcome)`: an external's raw exit, posted by the reaper's watch ([[decisions/260904_one-reaper-one-fold|one-reaper-one-fold]]). Filing it (`file_external_end`) kills what a wrapped stage left in its payload group, the moment at which a private pid namespace would have ended it and so before the terminal returns or a drain is joined; what a guest's domain holds is spared for the session to adopt.
+- `Ended(ix, outcome)`: an external's raw exit, posted by the reaper's watch ([[decisions/260904_one-reaper-one-fold|one-reaper-one-fold]]). Filing it (`file_external_end`) consumes a wrapped stage's payload group and kills what the stage left there, the moment at which a private pid namespace would have ended it and so before the terminal returns or a drain is joined; what a guest's domain holds is spared for the session to adopt.
 - `Returned(ix, observation)`: a thread stage's own report, sent as its last act or, if it unwinds, by its `SettleOnDrop` as an unreported panic. No stage index can go silent.
 - `Wrote(ix)`: the sentinel read a byte past its snapshot on an abandoned edge.
 - `Cancelled(cause)`: a cause on the run's scope stronger than the teardown so far. Only `recv` mints it, reading the scope before each wait of at most `POLL_SLICE`, so a stop is read cooperatively.
@@ -57,9 +57,9 @@ The collector forgives thread stops by node identity and external deaths by the 
 `CollectState::cancel_all(cause)` is a teardown, the order of [[invariants/a-teardown-cancels-before-it-joins|a-teardown-cancels-before-it-joins]]:
 
 1. `escalate` writes the cause on every live stage in one sweep, monotonically, so cleanups share one strike. An external is untouched: a process hears a cancellation only as a signal.
-2. The grace signal (`send_grace_signal`), once per address, where `signal_before_kill(cause)` has one (none for `ReaderGone` and `Aborted`), then a wait of at most `TEARDOWN_GRACE`, filing events as they arrive. If a stronger cause arrives during a teardown wait, `drain_while` escalates, and sends the new cause's grace signal where it differs from the one sent. A key the tty already delivered leaves out the pipeline's own addresses, while the terminal is lent: in the `cancel_all` that `join` runs after `vacate` the guard is gone, so what the stages left hears a Ctrl-C again, with `SIGKILL` right behind it.
+2. The grace signal (`send_grace_signal`), once per address of a live stage, where `signal_before_kill(cause)` has one (none for `ReaderGone` and `Aborted`), then a wait of at most `TEARDOWN_GRACE`, filing events as they arrive. If a stronger cause arrives during a teardown wait, `drain_while` escalates, and sends the new cause's grace signal where it differs from the one sent. A key the tty already delivered leaves out the pipeline's own addresses, while the terminal is lent: in the `cancel_all` that `join` runs after `vacate` the guard is gone, so what the stages left hears a Ctrl-C again, with `SIGKILL` right behind it.
 3. Unless the cause is `Aborted`, a wait for live thread stages, bounded by the run's cleanup grace, since one may be in a shielded cleanup whose children share the group.
-4. `kill_live`: `SIGKILL` through the owned group handle, else by pid; each wrapped stage's payload group through its handle, and its guest domain, live or filed.
+4. `kill_live`: `SIGKILL` through the owned group handle, else by pid; each live wrapped stage's payload group through its handle; and every guest domain, a filed stage's included.
 5. An unbounded drain of the remaining events.
 
 - Teardown arms sentinels without marking new dead edges and ignores their kill requests, so a shielded cleanup can still write on an edge abandoned during teardown.

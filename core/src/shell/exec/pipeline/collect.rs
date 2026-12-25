@@ -49,7 +49,6 @@ impl ExternalEnd {
             name,
             frame,
             denials,
-            ..
         } = self;
         let (cause, cleanup, delivery) = drained(domain, drains, sent, window);
         let ending = command::ending(
@@ -114,9 +113,10 @@ impl StageEnd {
         }
     }
 
-    fn external(&self) -> Option<&ExternalEnd> {
+    /// A filed external's domain, which a teardown still kills.
+    fn domain(&self) -> Option<&Domain> {
         match self {
-            Self::External { end, .. } => Some(end),
+            Self::External { end, .. } => end.domain.as_ref(),
             Self::Thread { .. } => None,
         }
     }
@@ -639,13 +639,11 @@ impl CollectState {
         self.drain_while(None, Self::live);
     }
 
-    /// Every external's, live or filed: what a filed one left in a guest's
-    /// domain is still a teardown's to kill.
-    fn externals(&self) -> impl Iterator<Item = &ExternalEnd> {
-        let live = self.stages.iter().flatten();
-        let filed = self.observed.iter().flatten();
-        live.filter_map(StageHandle::external)
-            .chain(filed.filter_map(StageEnd::external))
+    fn live_externals(&self) -> impl Iterator<Item = &LiveExternal> {
+        self.stages
+            .iter()
+            .flatten()
+            .filter_map(StageHandle::external)
     }
 
     /// Include payload groups in separate sessions regardless of `own`. With
@@ -654,15 +652,12 @@ impl CollectState {
         let group = self.owned.as_ref().filter(|_| own).map(Address::Group);
         let by_pid = matches!(self.group, Group::Joins(_) | Group::Shares);
         let pids = (own && by_pid).then(|| {
-            self.stages
-                .iter()
-                .flatten()
-                .filter_map(StageHandle::watch)
-                .map(Address::Pid)
+            self.live_externals()
+                .map(|external| Address::Pid(&external.watch))
         });
         let payload_groups = self
-            .externals()
-            .filter_map(|end| end.payload.as_ref())
+            .live_externals()
+            .filter_map(|external| external.payload.as_ref())
             .map(Address::Group);
         group
             .into_iter()
@@ -670,12 +665,16 @@ impl CollectState {
             .chain(payload_groups)
     }
 
-    /// Kill live stages, and every payload group and command domain.
+    /// Kill live stages and every command domain, a filed stage's included.
     fn kill_live(&self) {
         for address in self.addresses(true) {
             address.kill();
         }
-        for domain in self.externals().filter_map(|end| end.domain.as_ref()) {
+        let live = self
+            .live_externals()
+            .filter_map(|external| external.end.domain.as_ref());
+        let filed = self.observed.iter().flatten().filter_map(StageEnd::domain);
+        for domain in live.chain(filed) {
             // Settlement finishes domain cleanup and reports failures.
             let _ = domain.kill();
         }
@@ -836,6 +835,7 @@ impl Started {
         } = self;
         let stage = LiveExternal {
             watch: slot.watch(child),
+            payload: group.wrapped_payload().cloned(),
             run_output,
             end: ExternalEnd {
                 domain,
@@ -843,7 +843,6 @@ impl Started {
                 name: shown,
                 frame,
                 denials,
-                payload: group.wrapped_payload().cloned(),
             },
         };
         (stage, terminal)

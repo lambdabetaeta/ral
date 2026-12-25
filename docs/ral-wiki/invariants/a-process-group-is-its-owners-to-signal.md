@@ -12,7 +12,7 @@ A child's landing is one of four `Group`s: its own, a confining envelope's paylo
 
 ## Where
 
-- `CollectState::addresses` builds every address a collector signals (`core/src/shell/exec/pipeline/collect.rs`). An `Address` is a group handle or a watch, never a number. It yields the owned group if there is one, else each external by pid, and beside either every stage's own payload group.
+- `CollectState::addresses` builds every address a collector signals (`core/src/shell/exec/pipeline/collect.rs`). An `Address` is a group handle or a watch, never a number. It yields the owned group if there is one, else each external by pid, and beside either every live stage's own payload group.
 - `CollectState::lone` and `PipelineGroup::owned` mint the owned handle; `Group::must_signal` decides what a collector may deliver to a joined group.
 - Pinned by `a_members_waiter_signals_only_what_its_owner_does_not_deliver` (`core/src/shell/exec/pipeline/collect/tests.rs`) and `a_group_signal_reaches_a_stage_member_once` (`core/src/shell/exec/pipeline.rs`).
 

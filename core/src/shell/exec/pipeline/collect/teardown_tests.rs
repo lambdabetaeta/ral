@@ -345,6 +345,7 @@ mod disposition {
         state.push(StageHandle::new(
             StageKind::External(LiveExternal {
                 watch,
+                payload: None,
                 run_output: false,
                 end: ExternalEnd {
                     domain: Some(domain),
