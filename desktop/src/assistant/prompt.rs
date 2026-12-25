@@ -32,7 +32,10 @@ pub(crate) fn brief(
         let _ = writeln!(brief, "- `{path}`, {access}{other}");
     }
     if shared.is_empty() {
-        brief.push_str("- none: no folders are currently shared\n");
+        brief.push_str(
+            "- none: no folders are currently shared. If the job needs files, ask the user to add \
+             the folder that holds them.\n",
+        );
     }
     let left: BTreeSet<_> = (gone.iter())
         .filter(|(path, ..)| !shared.iter().any(|(now, ..)| now == path))

@@ -18,9 +18,13 @@ use exarch::provider::{self, Bureau, Holdings};
 use exarch::vm::{Folder, Guest};
 use ral_core::io::terminal::TerminalState;
 use ral_core::path::shown;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 use vm_manager::{FolderName, Share, StopEvidence, Withdrawn};
+
+/// Keys the runs begun with no folder: relative, so no folder's project is theirs.
+const NO_FOLDER: &str = "no-folder";
 
 /// One sharing of a folder, from its addition to its withdrawal.
 pub(crate) struct Tenure {
@@ -170,10 +174,6 @@ impl Conversation {
             |path| grant::admit(path, product),
             options.read_only(),
         )?;
-        let Some((_, first, _)) = judged.first() else {
-            return Err("Choose at least one folder for the assistant to work on.".into());
-        };
-
         let hypervisor = if options.runtime == RuntimeMode::Vm {
             Some(
                 vm_manager::detect(exarch::vm::boot_media(product.app, product.rootfs)?)
@@ -192,7 +192,11 @@ impl Conversation {
         } = select_account(&holdings.store, choice, product)?;
         let tuning = provider::Tuning::at(effort.as_deref())?;
 
-        let (run_dir, run_lock) = product.app.new_run(first.root().as_path())?;
+        let project: &Path = (judged.first()).map_or_else(
+            || NO_FOLDER.as_ref(),
+            |(_, folder, _)| folder.root().as_path(),
+        );
+        let (run_dir, run_lock) = product.app.new_run(project)?;
 
         let pending: Vec<PendingFolder> = judged
             .into_iter()

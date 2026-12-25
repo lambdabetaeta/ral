@@ -20,6 +20,14 @@ function emptyMenuNote(providers, loading) {
     : "Your accounts list no models to work with. Sign in with another account, or add an API key.";
 }
 
+/** Why no model can be used, and whether signing in may mend it.
+ * @param {ModelMenu | null} menu */
+export function noModel(menu) {
+  const providers = menu?.providers ?? [];
+  const loading = providers.some((p) => p.models.state === "loading");
+  return { why: emptyMenuNote(providers, loading), signIn: !loading };
+}
+
 /** Fills what no menu changes. A product that cannot run its VM says so on every draft, whatever the runtime shown. */
 export function initWelcome() {
   $("welcome-banner").setAttribute("aria-label", product.name);
@@ -33,13 +41,12 @@ export function initWelcome() {
 /** With models the welcome says what to do; without, why not and how to sign in.
  * @param {ModelMenu | null} menu */
 function renderWelcome(menu) {
-  const providers = menu?.providers ?? [];
   const nothing = flattenModelOptions(menu).length === 0;
-  const loading = providers.some((p) => p.models.state === "loading");
+  const { why, signIn } = noModel(menu);
   $("welcome-line").textContent = nothing
-    ? emptyMenuNote(providers, loading)
-    : "Add a folder, choose an AI model, and say what you'd like done.";
-  $("welcome-sign-in").hidden = !nothing || loading;
+    ? why
+    : "Choose an AI model, and say what you'd like done. Add a folder if it needs your files.";
+  $("welcome-sign-in").hidden = !nothing || !signIn;
 }
 
 onModelMenu(renderWelcome);

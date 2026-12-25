@@ -286,4 +286,23 @@ mod tests {
             assert_eq!(admits(FsOp::Write, &file), !share.read_only);
         }
     }
+
+    #[test]
+    fn with_no_folder_the_host_stack_writes_scratch_and_nothing_beside_it() {
+        let scratch = Scratch::for_test(exarch::app::SYNOD, "synod-no-folder").unwrap();
+        let beside = scratch.test_sibling("beside").unwrap();
+        let (stack, cwd) = host_stack(&Shared::new(), &scratch).unwrap();
+        assert_eq!(cwd.as_path(), scratch.path());
+
+        let runtime = ral_core::test_helper::core_runtime();
+        let home = ral_core::test_helper::process_cwd();
+        let admits = |op, path: &Path| {
+            stack.admits_fs(runtime.baseline(), op, &ral_core::test_helper::trace(path))
+        };
+        assert!(admits(FsOp::Write, &scratch.path().join("note.txt")));
+        for elsewhere in [beside.path(), home.as_path()] {
+            assert!(!admits(FsOp::Write, &elsewhere.join("note.txt")));
+        }
+        assert!(!admits(FsOp::Read, &beside.path().join("note.txt")));
+    }
 }

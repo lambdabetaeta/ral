@@ -32,6 +32,8 @@ import { product, readOnly, runtimeNames } from "./product.js";
 import { getModelMenu, onModelMenu } from "./model-menu.js";
 import { onPick, renderPickers, resolve } from "./pickers.js";
 import { showSplash } from "./splash.js";
+import { noModel } from "./welcome.js";
+import { openAccounts } from "./accounts.js";
 
 /** @typedef {import("./bindings/ChosenFolder.ts").ChosenFolder} ChosenFolder */
 /** @typedef {import("./bindings/Choice.ts").Choice} Choice */
@@ -105,9 +107,6 @@ function busy() {
 /** What a draft would start with. */
 const draftChoice = () => resolve(getModelMenu(), choice);
 
-// The shell refuses to start without a folder; the draft stays editable until one is added.
-const canSend = () => isDraft() ? draft.length > 0 && draftChoice() !== null : canCompose();
-
 /** @param {StartOptions} options */
 function describeRuntime({ runtime, profile }) {
   const label = product.profiles.find((p) => p.id === profile)?.label;
@@ -141,12 +140,10 @@ function clearConversation() {
   become(DRAFT);
 }
 
-/** Starts the session the draft describes; its attempt once accepted, null if nothing is chosen, the start
- * failed (the reason said), or the attempt was superseded meanwhile.
- * @returns {Promise<string | null>} */
-async function startDraft() {
-  const picked = draftChoice();
-  if (picked === null) return null;
+/** Starts the session the draft describes; its attempt once accepted, null if the start failed (the
+ * reason said) or the attempt was superseded meanwhile.
+ * @param {Choice} picked @returns {Promise<string | null>} */
+async function startDraft(picked) {
   const attempt = crypto.randomUUID();
   choice = picked;
   become({ attempt, phase: "starting" });
@@ -179,7 +176,7 @@ function refreshControls() {
   const field = /** @type {HTMLTextAreaElement} */ ($("message"));
   field.disabled = !canCompose();
   field.placeholder = busy() ? "Queue a follow-up…" : "What would you like done?";
-  /** @type {HTMLButtonElement} */ ($("send")).disabled = !canSend();
+  /** @type {HTMLButtonElement} */ ($("send")).disabled = !canCompose();
   $("stop").hidden = !busy();
   refreshRewind();
   renderPickers(getModelMenu(), choice, pickerMode());
@@ -523,9 +520,16 @@ document.addEventListener("click", (e) => {
 async function submit() {
   const field = /** @type {HTMLTextAreaElement} */ ($("message"));
   const text = field.value.trim();
-  if (!text || !canSend()) return;
+  if (!text || !canCompose()) return;
+  const picked = isDraft() ? draftChoice() : null;
+  if (isDraft() && picked === null) {
+    const { why, signIn } = noModel(getModelMenu());
+    addSystemMessage(why);
+    if (signIn) openAccounts();
+    return;
+  }
   field.value = "";
-  const attempt = isDraft() ? await startDraft() : assistant.attempt;
+  const attempt = picked ? await startDraft(picked) : assistant.attempt;
   if (attempt === null) {
     restoreToComposer([text]);
     return;
