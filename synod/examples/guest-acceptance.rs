@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use desktop::{Product, RuntimeMode, StartOptions};
 use exarch::policy::Profile;
-use exarch::vm::{Folder, boot, boot_media, root_engine};
+use exarch::vm::{Folder, boot_media, boot_with, root_engine};
 use guest_abi::init::Serial;
 use ral_core::carrier::{WireTransport, dispatch_to_report};
 use ral_core::egress::Host;
@@ -110,7 +110,7 @@ fn accept(
         audit,
         dialer: Arc::new(dialer),
     };
-    let (booted, gate) = boot(&*hypervisor, net).map_err(|why| {
+    let (booted, gate) = boot_with(&*hypervisor, net).map_err(|why| {
         format!(
             "could not boot {}: {}",
             product.name,

@@ -24,6 +24,7 @@ use netgate::Gate;
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::Ungoverned;
 use ral_core::carrier::Disconnect;
+use ral_core::egress::NetPolicy;
 use ral_core::own::OwnDir;
 use ral_core::path::{FarPath, RealPath, XdgKind, shown, spelled, walk_dir};
 use ral_core::process::Scope;
@@ -411,11 +412,37 @@ pub fn root_engine(ceiling: Grant) -> (EngineSpec, FreshSession) {
     )
 }
 
+/// Boots `app`'s machine, whose tunnels `policy` judges into `app`'s network audit ledger.
+///
+/// # Errors
+/// Why the ledger could not be opened, or why the backend refused to boot.
+pub fn boot(
+    app: App,
+    hypervisor: &dyn Hypervisor,
+    policy: NetPolicy,
+) -> Result<(Booted, Gate), String> {
+    let audit = app
+        .own(XdgKind::State)
+        .and_then(netgate::AuditLog::open)
+        .map_err(|e| format!("could not open the network audit ledger: {e}"))?;
+    let net = netgate::Config {
+        policy: Arc::new(policy),
+        audit,
+        dialer: Arc::new(netgate::System),
+    };
+    boot_with(hypervisor, net).map_err(|e| {
+        format!(
+            "could not start a machine: {}",
+            e.worded(|path| shown(path))
+        )
+    })
+}
+
 /// Boots a machine whose tunnels `net` judges, each on the gate returned.
 ///
 /// # Errors
 /// Returns the backend's boot refusal.
-pub fn boot(
+pub fn boot_with(
     hypervisor: &dyn Hypervisor,
     net: netgate::Config,
 ) -> Result<(Booted, Gate), vm_manager::Error> {
@@ -748,7 +775,6 @@ mod tests {
     #[test]
     fn ending_the_guest_recovers_and_shuts_down_the_machine() {
         use crate::app::{EXARCH, Scratch};
-        use crate::port::Ended;
         use ral_core::path::EnginePath;
 
         let run_dir = OwnDir::for_test("guest-end").expect("run directory");
@@ -782,10 +808,10 @@ mod tests {
         let net = Gate::new(net_config(&run_dir));
         let guest = Guest { factory, host, net };
         let (port, root) = (guest.host().port(), guest.root());
-        assert!(port.waiting_for_input(root).is_some() && !machine.shutdown.load(Ordering::SeqCst));
+        assert!(port.model(root).is_some() && !machine.shutdown.load(Ordering::SeqCst));
 
         guest.end().expect("joined host permits machine recovery");
-        assert_eq!(port.queued(root), Err(Ended(root)));
+        assert_eq!(port.model(root), None);
         assert_eq!(*machine.reap_requests.lock_ignore_poison(), [Serial(1)]);
         assert!(weak_factory.upgrade().is_none());
         assert!(machine.shutdown.load(Ordering::SeqCst));
@@ -811,7 +837,7 @@ mod tests {
     fn a_machine_that_ends_takes_its_tunnels_with_it() {
         let run_dir = OwnDir::for_test("guest-tunnels").expect("run directory");
         let hypervisor = FakeHypervisor::default();
-        let (_booted, gate) = boot(&hypervisor, net_config(&run_dir)).expect("a fake boots");
+        let (_booted, gate) = boot_with(&hypervisor, net_config(&run_dir)).expect("a fake boots");
         let tunnels = hypervisor.0.lock_ignore_poison().take().expect("booted");
         let (mut guest, host) = local_pair().expect("a tunnel");
         tunnels(host);

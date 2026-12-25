@@ -394,7 +394,6 @@ impl Sink for Headless<'_> {
             // The stream boundary retires a live edge nothing here holds, and
             // the turn it closes is counted off `Forensic::TurnStarted` instead.
             Transient::Boundary
-            | Transient::ExchangeEnded
             | Transient::Token(_)
             | Transient::Thinking(_)
             | Transient::State(_) => {}

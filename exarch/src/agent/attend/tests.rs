@@ -1,6 +1,7 @@
 use super::*;
 use crate::agent::TestLaunch;
 use crate::agent::testkit::*;
+use crate::bus::Deed;
 use crate::bus::{AgentAddress, Command, Read, Signal};
 use crate::provider::Provider;
 use crate::provider::scripted::{Reply, Script};
@@ -19,7 +20,7 @@ fn human_exchange(agent: &mut Agent, text: &str) -> AgentOutcome {
     if agent.address().parent().is_none() && agent.fleet.launch.policy.returns {
         agent.seed(text.into());
     } else {
-        agent.address().steer(text.into(), None).unwrap();
+        agent.address().say(text).unwrap();
     }
     let exchange = agent.take_exchange().expect("an input is taken up");
     agent.exchange(&exchange)
@@ -122,13 +123,10 @@ fn stop_after_a_mid_job_take_preserves_the_prompt_but_runs_no_turn() {
     let mut agent = Agent::for_test("system").unwrap();
     let feed = observe(&agent);
     let rx = feed.rx();
-    agent.address().steer("initial job".into(), None).unwrap();
+    agent.address().say("initial job").unwrap();
     let _prior = take_job(&mut agent.mailbox).unwrap();
-    agent
-        .address()
-        .steer("old".into(), Some("preface".into()))
-        .unwrap();
-    agent.address().steer("fragment".into(), None).unwrap();
+    agent.address().say("old").unwrap();
+    agent.address().say("fragment").unwrap();
     let posts = agent.address().queued_posts();
     drop(rx.drain_pending());
     let before = agent.seam().sync_count();
@@ -136,15 +134,15 @@ fn stop_after_a_mid_job_take_preserves_the_prompt_but_runs_no_turn() {
     assert_eq!(agent.seam().sync_count(), before);
     assert!(matches!(records_for(rx, agent.id()).as_slice(), [
         Record::Control(Control::Taken { posts: taken }),
-        Record::Transcript(Transcript::UserPrompt { text, voice: Voice::Human, preface: Some(preface), .. }),
-    ] if taken.iter().copied().eq(posts) && text == "old\nfragment" && preface == "preface"));
+        Record::Transcript(Transcript::UserPrompt { text, voice: Voice::Human, .. }),
+    ] if taken.iter().copied().eq(posts) && text == "old\nfragment"));
     let job = agent
         .address()
         .inspect(|view| view.mail().job())
         .unwrap()
         .unwrap();
     assert_eq!(agent.address().stop(job).unwrap(), Some(Vec::new()));
-    agent.address().steer("fresh".into(), None).unwrap();
+    agent.address().say("fresh").unwrap();
     assert!(matches!(agent.exchange(&exchange), AgentOutcome::Cancelled));
     assert_eq!(exchange.cause(), Some(CancelCause::Interrupted));
     assert_eq!(agent.address().queued(), ["fresh"]);
@@ -253,7 +251,7 @@ fn an_answer_over_a_silent_link_waits_for_no_shell_and_is_not_nudged() {
     set_provider(&mut agent, scripted("test-model", script));
     let feed = observe(&agent);
     frozen.store(true, Ordering::SeqCst);
-    agent.address().steer("go on".into(), None).unwrap();
+    agent.address().say("go on").unwrap();
     let exchange = agent.take_exchange().expect("an input is taken up");
     std::thread::scope(|threads| {
         let (over, ended) = std::sync::mpsc::channel();
@@ -497,7 +495,7 @@ fn an_agent_at_rest_reads_and_gives_lists_until_one_suffices() {
 #[test]
 fn a_stubborn_agent_at_rest_is_left_after_ten_requests() {
     let mut agent = full(|address| {
-        let command = move || drop(address.command(Command::Read(Read::Resources)));
+        let command = move || drop(address.act(Deed::Command(Command::Read(Read::Resources))));
         let first = Reply::tool_calls(vec![ral_call("c", "echo hi")]).meanwhile(command);
         echoes(Script::new().then(first), 10)
     });
@@ -523,7 +521,7 @@ fn a_person_who_comes_meanwhile_cuts_it_and_is_answered_with_every_power() {
     ];
     let mut agent = full(|address| {
         let cut = Reply::tool_calls(vec![ral_call("cut", LIST)])
-            .meanwhile(move || drop(address.steer("I am back".into(), None)));
+            .meanwhile(move || drop(address.say("I am back")));
         let script = Script::new()
             .then(cut)
             .then(Reply::tool_calls(theirs.into()));
@@ -623,7 +621,7 @@ fn nobody_is_asked_without_a_cache_a_tool_or_a_need() {
     assert!(edited.asks_at().is_none(), "another beginning, uncached");
 
     let mut met = full(|_| Script::new());
-    let _ = met.address().steer("I am back".into(), None).unwrap();
+    let _ = met.address().say("I am back").unwrap();
     assert!(met.ask_at_rest().unwrap().is_none(), "somebody has come");
 }
 
@@ -777,7 +775,7 @@ fn a_resting_agent_asks_once_and_then_answers_whoever_comes() {
     assert!(settled(1).is_some(), "the question");
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(asked(), 1, "one to a rest");
-    address.steer("I am back".into(), None).unwrap();
+    address.say("I am back").unwrap();
     assert!(settled(2).is_some(), "their prompt");
     drop(host);
 }

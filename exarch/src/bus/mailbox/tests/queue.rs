@@ -1,16 +1,19 @@
 use super::*;
 use crate::bus::AgentLog;
+use crate::bus::Deed;
 use crate::record::SeedKind;
 
 #[test]
 fn recall_preserves_peer_and_command_posts_in_order() {
     let (_dir, mut root) = mailbox(Admission::Free);
     let address = root.address().clone();
-    address.steer("one".into(), None).unwrap();
-    address.steer("two".into(), None).unwrap();
+    address.say("one").unwrap();
+    address.say("two").unwrap();
     let _peer = peer_message(&root, "peer");
-    address.steer("three".into(), None).unwrap();
-    address.command(Command::Read(Read::Resources)).unwrap();
+    address.say("three").unwrap();
+    address
+        .act(Deed::Command(Command::Read(Read::Resources)))
+        .unwrap();
     assert_eq!(address.queued(), ["one\ntwo", "three", "/resources"]);
     assert_eq!(address.recall().unwrap(), ["one\ntwo", "three"]);
     assert!(
@@ -44,7 +47,7 @@ fn a_seed_occupies_its_own_slot_and_is_not_recallable() {
     address
         .stage_for_test(SeedKind::Prompt, "initial".into())
         .unwrap();
-    address.steer("manual".into(), None).unwrap();
+    address.say("manual").unwrap();
     assert_eq!(depth(&root, Source::User), 2);
     assert_eq!(address.recall().unwrap(), ["manual"]);
     assert_eq!(depth(&root, Source::User), 1);
@@ -59,7 +62,7 @@ fn a_repair_fences_surface_delivery_without_withdrawing_human_input() {
     let address = root.address().clone();
     address.post_surface(0, None, Vec::new());
     assert_eq!(depth(&root, Source::Surface), 1);
-    let human = address.steer("keep".into(), None).unwrap();
+    let human = address.say("keep").unwrap();
     let (_, generation) = root.fence(rows("engine replacing")).unwrap().unwrap();
     assert_eq!(address.queued_posts(), [human]);
     address.post_surface(0, None, Vec::new());
@@ -67,7 +70,7 @@ fn a_repair_fences_surface_delivery_without_withdrawing_human_input() {
     address.post_surface(generation, None, Vec::new());
     assert_eq!(depth(&root, Source::Surface), 1);
     assert!(
-        matches!(take(&mut root).0, (Post { sender: Sender::Human { .. }, text }, _) if text == "keep")
+        matches!(take(&mut root).0, (Post { sender: Sender::Human, text }, _) if text == "keep")
     );
     assert!(matches!(
         take(&mut root).0,
@@ -95,9 +98,13 @@ fn a_clear_closes_descendants_and_preserves_human_input_and_later_commands() {
     let child = helper_of(&root, "never taken", WAIT);
     let child_address = child.address().clone();
     address.post_surface(0, None, Vec::new());
-    address.steer("human".into(), None).unwrap();
-    let clear = address.command(Command::Rewrite(Rewrite::Clear)).unwrap();
-    address.command(Command::Read(Read::Resources)).unwrap();
+    address.say("human").unwrap();
+    let clear = address
+        .act(Deed::Command(Command::Rewrite(Rewrite::Clear)))
+        .unwrap();
+    address
+        .act(Deed::Command(Command::Read(Read::Resources)))
+        .unwrap();
     let Next::Hand(mut hand) = root.next() else {
         panic!("expected clear")
     };

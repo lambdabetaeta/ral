@@ -71,12 +71,12 @@ impl Run {
                 self.log.answer_call(shown, result).unwrap();
             }
         } else if !self.log.context().is_awaiting_assistant() || self.rng.u8(..6) == 0 {
-            self.log.append_user(text, Voice::Human, None).unwrap();
+            self.log.append_user(text, Voice::Human).unwrap();
         } else if self.log.context().extensible()
             && self.log.context().unclosed_turn().is_some()
             && self.rng.u8(..6) == 0
         {
-            self.log.append_steering(text, Voice::Human, None).unwrap();
+            self.log.append_steering(text, Voice::Human).unwrap();
         } else if self.rng.bool() {
             let (message, thinker) = thought_reply(&text);
             self.log.append_assistant(message, None, thinker).unwrap();

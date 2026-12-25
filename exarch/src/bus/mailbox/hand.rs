@@ -15,7 +15,7 @@ use crate::record::{
 use std::collections::VecDeque;
 
 pub(crate) enum Unit {
-    /// A run of human posts under its head's preface, or one other post.
+    /// A run of human posts, or one other post.
     Input {
         posts: NonEmpty<(PostId, Post)>,
         extra: Option<Extra>,

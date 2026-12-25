@@ -1,6 +1,7 @@
 //! When the host's brief is said.
 
 use super::*;
+use crate::bus::Deed;
 use crate::bus::Rewrite;
 
 fn told(session: &Agent) -> Vec<String> {
@@ -64,9 +65,13 @@ fn it_is_said_again_after_a_clear() {
     let mut session = briefed();
     run_script(&mut session, Script::new().then(Reply::text("ok")));
     let address = session.address().clone();
-    address.command(Command::Rewrite(Rewrite::Clear)).unwrap();
-    address.steer("two".into(), None).unwrap();
-    address.command(Command::Rewrite(Rewrite::Close)).unwrap();
+    address
+        .act(Deed::Command(Command::Rewrite(Rewrite::Clear)))
+        .unwrap();
+    address.say("two").unwrap();
+    address
+        .act(Deed::Command(Command::Rewrite(Rewrite::Close)))
+        .unwrap();
     let feed = observe(&session);
     drop(feed.rx().drain_pending());
     let joined = crate::agent::spawn::attend_test(session).unwrap().join();

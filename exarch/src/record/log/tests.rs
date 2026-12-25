@@ -453,7 +453,7 @@ impl Seeded {
         let close = post(CHILD, LocalSender::Command(Verb::Close));
         let _ = post(CHILD, LocalSender::Surface);
         let surface = post(ROOT, LocalSender::Surface);
-        let human = post(ROOT, LocalSender::Human { preface: None });
+        let human = post(ROOT, LocalSender::Human);
         let clear = post(ROOT, LocalSender::Command(Verb::Clear));
         let requested = Some("requested".into());
         let new = post(ROOT, LocalSender::Command(Verb::New { name: requested }));
@@ -901,7 +901,7 @@ fn a_line_that_chose_otherwise_than_today_is_accepted_and_read_back() {
 fn what_an_opening_makes_of_each_pending_post_and_job() {
     let id = AgentId::new(1);
     let posts = [
-        (Sender::Human { preface: None }, true, true),
+        (Sender::Human, true, true),
         (Sender::Agent { from: id }, true, true),
         (Sender::Report { child: id }, true, true),
         (Sender::Seed(SeedKind::Prompt), true, true),
@@ -1068,7 +1068,6 @@ fn an_agent_was_last_active_at_its_latest_input_job_reply_or_dispatch() {
                 turn: 1,
                 text: "work".into(),
                 voice: crate::record::Voice::Human,
-                preface: None,
             }),
             4,
         ),
@@ -1241,7 +1240,6 @@ fn a_ledger_alone_folds_what_the_run_folded() {
                     turn,
                     text: "more".into(),
                     voice: crate::record::Voice::Human,
-                    preface: None,
                 }
                 .into(),
             ),

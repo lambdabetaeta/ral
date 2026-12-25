@@ -32,7 +32,7 @@ pub mod net_policy;
 pub(crate) mod picture;
 pub(crate) mod place;
 pub mod policy;
-pub mod port;
+pub(crate) mod port;
 pub mod prompt;
 pub mod provider;
 pub mod record;
@@ -57,8 +57,6 @@ use provider::models::Ask;
 use provider::state::{Opening, opening};
 use provider::{Bureau, Choice, Holdings};
 use ral_core::own::OwnDir;
-#[cfg(feature = "vm")]
-use ral_core::path::XdgKind;
 use record::{AgentId, PostId, recover};
 use std::{io, path::Path, sync::Arc};
 
@@ -398,7 +396,7 @@ fn run_of(
     if let Some(resume) = resume {
         return Ok((resume.run, resume.lock, Some(resume.resumption)));
     }
-    let (run, lock) = new_run(cwd)?;
+    let (run, lock) = app::EXARCH.new_run(cwd)?;
     Ok((run, lock, None))
 }
 
@@ -725,17 +723,13 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
     let state = app::EXARCH.existing_project(launch_cwd.as_path())?;
     let (mut opened, roles) = prepare_provider(c, mode, state.as_ref())?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
-    let audit = app::EXARCH
-        .own(XdgKind::State)
-        .and_then(netgate::AuditLog::open)
-        .map_err(|e| format!("network audit ledger: {e}"))?;
     // Last of the checks: detection may inflate and hash the boot media.
     let hypervisor = vm_manager::detect(vm::boot_media(app::EXARCH, flavor)?)
         .map_err(|e| e.worded(shown).to_string())?;
     let (_mode, terminal, _warn) = ral_core::io::terminal::TerminalState::probe_from_env();
     boot::face_process_signals(&terminal);
     // `--vm` conflicts with `--resume`, so the run is a new one.
-    let (run, run_lock) = new_run(launch_cwd.as_path())?;
+    let (run, run_lock) = app::EXARCH.new_run(launch_cwd.as_path())?;
     let host_folders: Vec<std::path::PathBuf> =
         folders.values().map(|share| share.folder.clone()).collect();
     let system = prompt::assemble_guest(
@@ -756,13 +750,7 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
         &opened.bureau,
         roles,
     );
-    let net = netgate::Config {
-        policy: Arc::new(net_policy),
-        audit,
-        dialer: Arc::new(netgate::System),
-    };
-    let booted = vm::boot(&*hypervisor, net)
-        .map_err(|e| format!("could not start a machine: {}", e.worded(shown)))?;
+    let booted = vm::boot(app::EXARCH, &*hypervisor, net_policy)?;
     let (guest, staged) = vm::Guest::start(
         booted,
         config,
@@ -858,15 +846,6 @@ fn combine_failures(result: Result<(), String>, failures: &[String]) -> Result<(
         (Ok(()), false) => Err(failures.join("\n")),
         (Err(error), false) => Err(format!("{error}\n{}", failures.join("\n"))),
     }
-}
-
-fn new_run(cwd: &Path) -> Result<(OwnDir, app::RunLock), String> {
-    let run = app::EXARCH
-        .new_run(cwd)
-        .map_err(|error| format!("could not make run: {error}"))?;
-    let lock = app::RunLock::try_acquire(&run)
-        .map_err(|error| format!("could not lock {run}: {error}"))?;
-    Ok((run, lock))
 }
 
 struct Resume {
@@ -1380,7 +1359,7 @@ mod tests {
                         agent: AgentId::new(0),
                         rows: NonEmpty::one(
                             LocalControl::Posted(LocalPost {
-                                sender: LocalSender::Human { preface: None },
+                                sender: LocalSender::Human,
                                 text: "an older interrupted run".into(),
                             })
                             .into(),

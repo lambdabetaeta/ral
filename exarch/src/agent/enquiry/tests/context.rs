@@ -34,7 +34,7 @@ fn drawn(rows: &[Entry]) -> Vec<(u64, u64, NodeKind)> {
 /// `n` closed exchanges: turns `1..=2n`.
 fn exchanges(log: &mut AgentLog, n: u64) {
     for k in 1..=n {
-        log.append_user(format!("prompt {k}"), Voice::Human, None)
+        log.append_user(format!("prompt {k}"), Voice::Human)
             .expect("a prompt");
         log.append_assistant(ChatMessage::assistant(format!("reply {k}")), None, None)
             .expect("a reply");
@@ -49,7 +49,7 @@ fn a_refused_list_changes_nothing_and_names_every_fault_with_its_cure() {
         enquiries
             .body
             .log
-            .append_user("work".into(), Voice::Human, None)
+            .append_user("work".into(), Voice::Human)
             .expect("the turn being written");
         let list = Request::Context(Context::List);
         let before = entries(enquiries.ask(list));

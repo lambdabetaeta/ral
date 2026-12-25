@@ -285,10 +285,7 @@ impl From<Unavailable> for Refused {
 impl Guard<'_> {
     /// Give a born agent its desk.
     fn seat(&mut self, identity: &Arc<AgentIdentity>) {
-        let waiting_for_input = self.log.control(identity.id).is_some_and(|control| {
-            control.mail().pending().next().is_none() && control.schedules().is_empty()
-        });
-        let desk = Desk::new(Arc::clone(identity), waiting_for_input);
+        let desk = Desk::new(Arc::clone(identity));
         let _ = self.desks.insert(identity.id, desk);
     }
 }
@@ -461,15 +458,6 @@ impl AgentAddress {
     pub(crate) fn inspect<T>(&self, f: impl FnOnce(&View<'_>) -> T) -> Result<T, Unavailable> {
         let guard = self.run().lock()?;
         Ok(f(&guard.view(&self.who)?))
-    }
-
-    pub(crate) fn queued(&self) -> Vec<String> {
-        self.listed(true)
-    }
-
-    /// The human prompts `recall` would take back, joined as it joins them.
-    pub(crate) fn recallable(&self) -> Vec<String> {
-        self.listed(false)
     }
 
     pub(crate) fn is_live(&self) -> bool {

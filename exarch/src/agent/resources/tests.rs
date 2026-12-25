@@ -2,6 +2,7 @@ use super::*;
 use crate::agent::Agent;
 use crate::agent::gauge::judge::Reading;
 use crate::agent::testkit::*;
+use crate::bus::Deed;
 use crate::bus::{Command, Read, Rewrite};
 use crate::record::NodeKind;
 use ral_core::process::SessionScope;
@@ -32,8 +33,12 @@ fn context_card_records_a_display_commit() {
     let mut session = Agent::for_test("system").unwrap();
     close_exchange(&mut session, "one", "answer");
     let handle = session.address();
-    let post = handle.command(Command::Read(Read::Context)).unwrap();
-    handle.command(Command::Rewrite(Rewrite::Close)).unwrap();
+    let post = handle
+        .act(Deed::Command(Command::Read(Read::Context)))
+        .unwrap();
+    handle
+        .act(Deed::Command(Command::Rewrite(Rewrite::Close)))
+        .unwrap();
     assert_eq!(session.run(), crate::record::Cause::Ended);
     assert_eq!(session.end(crate::record::Cause::Ended), [] as [String; 0]);
     let commits = crate::bus::commits(session.seam());
@@ -93,7 +98,7 @@ fn resource_rows_survey_the_agents_accumulators() {
     let idle = row(&alone, "agents.idle").current;
     assert_eq!(idle, crate::agent::fleet::HELPER_IDLE.as_secs());
     run(&mut session, "let probe_marker = 1");
-    session.address().steer("hold".into(), None).unwrap();
+    session.address().say("hold").unwrap();
     let peer = helper_of(&session.fleet, &session.mailbox, "peer");
     let note = |_| {
         let text = "fixture message".into();

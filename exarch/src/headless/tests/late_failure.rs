@@ -23,8 +23,8 @@ fn headless_recording_failure_ends_the_run_in_both_formats() {
             }
             OutputFormat::Text => assert_eq!(shown.out, "", "there is no reply to print"),
         }
-        assert!(host.port().waiting_for_input(root_id).is_none());
-        assert!(host.port().submit(root_id, "later".into(), None).is_err());
+        assert!(host.port().model(root_id).is_none());
+        assert!(host.fleet().log.address(root_id).is_err());
         assert_eq!(host.end(), [failure]);
     }
 }
@@ -66,7 +66,7 @@ fn a_late_recording_fault_keeps_the_already_published_report() {
     );
     let (_, failures) = headless.death.as_ref().expect("the root died");
     assert!(failures.contains(&failure.to_string()));
-    assert!(address.steer("no next job".into(), None).is_err());
+    assert!(address.say("no next job").is_err());
     assert_eq!(host.end(), [failure.to_string()]);
 }
 

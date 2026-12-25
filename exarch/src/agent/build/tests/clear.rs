@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent::nudge::Facts;
+use crate::bus::Deed;
 use crate::bus::{AgentAddress, Command, Next, Rewrite, Signal, Then, Unit};
 use crate::card::testkit::card_value;
 use crate::record::{
@@ -77,7 +78,7 @@ fn helper_task_taken(agent: &Agent) -> Agent {
 fn post_clear(agent: &Agent) -> PostId {
     agent
         .address()
-        .command(Command::Rewrite(Rewrite::Clear))
+        .act(Deed::Command(Command::Rewrite(Rewrite::Clear)))
         .unwrap()
 }
 
@@ -119,7 +120,7 @@ fn single_commit(event: Signal, id: AgentId) -> Commit {
 fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input() {
     let mut parent = Agent::for_test("system").unwrap();
     let peer = human_child(&mut parent, Memory::Amnemon, Some("peer".into())).unwrap();
-    let theirs = peer.address().steer("theirs".into(), None).unwrap();
+    let theirs = peer.address().say("theirs").unwrap();
     let child = helper_task_taken(&parent);
     let child_engine = identity(&child);
     for agent in [&parent, &child] {
@@ -129,7 +130,7 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
     post_clear(&parent);
     let generation = parent.generation();
     drive_clear(&mut parent, |address, _| {
-        address.steer("human before clear".into(), None).unwrap();
+        address.say("human before clear").unwrap();
         let note = |_| {
             let text = "peer message".into();
             NonEmpty::one(Forensic::SystemNote { text }.into())
@@ -172,7 +173,7 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
     let (ids, senders): (Vec<_>, Vec<_>) =
         mail.pending().map(|(id, post)| (id, &post.sender)).unzip();
     assert!(
-        matches!(senders.as_slice(), [Sender::Human { .. }, Sender::Agent { from }] if *from == peer.id())
+        matches!(senders.as_slice(), [Sender::Human, Sender::Agent { from }] if *from == peer.id())
     );
     assert_eq!(parent.address().queued_posts(), ids);
 }
@@ -247,7 +248,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         if matches!(fence, Fence::Clear) {
             post_clear(&agent);
         }
-        let human = address.steer("keep queued".into(), None).unwrap();
+        let human = address.say("keep queued").unwrap();
         let queued = address.queued_posts();
         let old = crate::agent::engine::deferred_sink(&address, agent.generation());
         let next = crate::agent::engine::deferred_sink(&address, agent.generation() + 1);
@@ -400,7 +401,7 @@ exarch-pins `set [key: "goal", body: `text [spans: [[text: "keep this pin"]]]]"#
     assert!(agent.body.gauges.disk(2, 1).is_some());
     assert!(nudged(&mut agent));
     let prompt = "keep history".into();
-    let recorded = agent.body.log.append_user(prompt, Voice::Human, None);
+    let recorded = agent.body.log.append_user(prompt, Voice::Human);
     recorded.unwrap();
     let mut seeded = Seeded {
         outgoing: identity(&agent),
@@ -453,7 +454,7 @@ impl Seeded {
     fn assert_refuses_clear(&mut self, says: &str) {
         post_clear(&self.agent);
         let clear = drive_clear(&mut self.agent, |address, _| {
-            address.steer("keep queued".into(), None).unwrap();
+            address.say("keep queued").unwrap();
         });
         assert!(clear.is_err());
         let told = |row: &Forensic| {
@@ -643,7 +644,7 @@ fn clear_preserves_human_input_during_preparation_and_outgoing_teardown() {
         let poster = scope.spawn(move || {
             preparation.recv_timeout(WAIT).unwrap();
             assert_eq!(outgoing.session_ended().unwrap(), None);
-            handle.steer("during boot".into(), None).unwrap();
+            handle.say("during boot").unwrap();
             release_boot.send(()).unwrap();
             teardown.recv_timeout(WAIT).unwrap();
             assert!(
@@ -651,7 +652,7 @@ fn clear_preserves_human_input_during_preparation_and_outgoing_teardown() {
                 "outgoing teardown must not end the new engine's life"
             );
             handle.post_surface(old_generation, None, Vec::new());
-            handle.steer("during teardown".into(), None).unwrap();
+            handle.say("during teardown").unwrap();
             release_old.send(()).unwrap();
         });
         session.clear().unwrap();

@@ -13,7 +13,6 @@ use ral_core::process::Scope;
 pub(crate) struct Prompt {
     pub(crate) text: String,
     pub(crate) voice: Voice,
-    pub(crate) preface: Option<String>,
 }
 
 #[cfg(test)]
@@ -22,7 +21,6 @@ impl Prompt {
         Self {
             text,
             voice: Voice::Human,
-            preface: None,
         }
     }
 }
@@ -53,27 +51,19 @@ pub(super) fn prepare(
     posts: &NonEmpty<(PostId, Post)>,
     extra: Option<&Extra>,
     within: Option<&Scope>,
-    into: impl FnOnce(String, Voice, Option<String>) -> LocalTranscript,
+    into: impl FnOnce(String, Voice) -> LocalTranscript,
 ) -> Vec<Authored> {
     if !vet(state, extra, within) {
         return Vec::new();
     }
     let text = joined(posts.iter().map(|(_, post)| post));
-    let Some((
-        display,
-        Prompt {
-            text,
-            voice,
-            preface,
-        },
-    )) = admit(&posts.first.1.sender, text, extra)
-    else {
+    let Some((display, Prompt { text, voice })) = admit(&posts.first.1.sender, text, extra) else {
         return Vec::new();
     };
     display
         .into_iter()
         .map(|display| Authored::Present(display.into()))
-        .chain([Authored::Transcript(into(text, voice, preface))])
+        .chain([Authored::Transcript(into(text, voice))])
         .collect()
 }
 
@@ -84,15 +74,11 @@ fn admit(
     extra: Option<&Extra>,
 ) -> Option<(Option<Display>, Prompt)> {
     let voice = match sender {
-        Sender::Human { .. } | Sender::Seed(SeedKind::Prompt) => Voice::Human,
+        Sender::Human | Sender::Seed(SeedKind::Prompt) => Voice::Human,
         Sender::Seed(SeedKind::Continue) | Sender::Report { .. } | Sender::Surface => Voice::Relay,
         Sender::Agent { .. } => Voice::Peer,
         Sender::Wakeup { .. } => Voice::Wakeup,
         Sender::Command(_) => return None,
-    };
-    let preface = match sender {
-        Sender::Human { preface } => preface.clone(),
-        _ => None,
     };
     let display = match extra {
         Some(Extra::Ended {
@@ -107,14 +93,7 @@ fn admit(
         Some(Extra::Done(done)) => Some(completion_display(done.clone())),
         Some(Extra::Command(_)) | None => None,
     };
-    Some((
-        display,
-        Prompt {
-            text,
-            voice,
-            preface,
-        },
-    ))
+    Some((display, Prompt { text, voice }))
 }
 
 #[cfg(test)]

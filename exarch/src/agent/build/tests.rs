@@ -2,6 +2,7 @@ use super::*;
 #[cfg(unix)]
 use crate::agent::Successor;
 use crate::agent::testkit::*;
+use crate::bus::Deed;
 use crate::provider::scripted::Script;
 use crate::record::{AgentId, Cause, Forensic, Lineage, Memory, RECORD, Record};
 #[cfg(unix)]
@@ -258,10 +259,10 @@ fn a_fork_inherits_from_memory_without_reading_the_record() {
     close_exchange(&mut parent, "ancestor", "answer");
     let post = parent
         .address()
-        .command(Command::Read(Read::Hatch {
+        .act(Deed::Command(Command::Read(Read::Hatch {
             memory: Memory::Mnemon,
             name: Some("branch".into()),
-        }))
+        })))
         .unwrap();
     let run = parent.run_dir().clone();
     let before = run.read(RECORD).unwrap();

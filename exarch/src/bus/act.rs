@@ -4,9 +4,13 @@
 
 use super::Command;
 use super::run::Run;
+#[cfg(test)]
+use super::{AgentAddress, mailbox::waiting};
 use crate::record::{
     AgentId, JobId, LocalControl, LocalPost, LocalRow, LocalSender, NonEmpty, Token, Unavailable,
 };
+#[cfg(test)]
+use crate::record::{PostId, listed};
 use std::fmt;
 
 /// Whose act this is, and which of theirs.
@@ -69,7 +73,7 @@ impl Run {
         let _ = guard.desk(agent).map_err(declined)?;
         let (does, extra) = match deed {
             Deed::Post(text) => {
-                let sender = LocalSender::Human { preface: None };
+                let sender = LocalSender::Human;
                 let post = LocalPost { sender, text };
                 (Some(LocalControl::Posted(post)), None)
             }
@@ -78,7 +82,7 @@ impl Run {
                 (Some(LocalControl::Posted(post)), Some(extra))
             }
             Deed::Recall => {
-                let withdrawn = guard.withdrawal(agent).1.ok_or(Declined::Nothing)?;
+                let withdrawn = guard.withdrawal(agent).ok_or(Declined::Nothing)?;
                 (Some(withdrawn), None)
             }
             Deed::Stop(job) => {
@@ -86,7 +90,7 @@ impl Run {
                     return Err(Declined::Over);
                 }
                 guard.interrupt(agent);
-                (guard.withdrawal(agent).1, None)
+                (guard.withdrawal(agent), None)
             }
         };
         let rows = NonEmpty {
@@ -97,7 +101,58 @@ impl Run {
             .local(agent, rows.map(LocalRow::Control), None, extra)
             .map_err(declined)?;
         drop(guard);
+        crate::crash::hit(crate::crash::Point::ActCommitted);
         Ok(Some(commit.number()))
+    }
+}
+
+/// A test's way to act: as a window that acts once.
+#[cfg(test)]
+impl AgentAddress {
+    pub(crate) fn act(&self, deed: Deed) -> Result<PostId, Declined> {
+        let window = Token::mint().expect("a token");
+        let asked = Asked { window, act: 1 };
+        let line = self.run().judge(asked, self.id(), deed)?;
+        let line = line.expect("a new window's first act");
+        self.run().certify(line).map_err(Declined::Failed)?;
+        Ok(PostId::at(line))
+    }
+
+    pub(crate) fn say(&self, text: &str) -> Result<PostId, Declined> {
+        self.act(Deed::Post(text.into()))
+    }
+
+    pub(crate) fn queued(&self) -> Vec<String> {
+        self.inspect(|view| match view.desk {
+            Some(desk) if view.is_live() => listed(waiting(view.mail(), desk), true),
+            _ => Vec::new(),
+        })
+        .unwrap_or_default()
+    }
+
+    fn recallable(&self) -> Vec<String> {
+        self.inspect(|view| listed(view.mail().pending(), false))
+            .unwrap_or_default()
+    }
+
+    /// The texts a window that recalls gets back.
+    pub(crate) fn recall(&self) -> Result<Vec<String>, Declined> {
+        let texts = self.recallable();
+        match self.act(Deed::Recall) {
+            Ok(_) => Ok(texts),
+            Err(Declined::Nothing) => Ok(Vec::new()),
+            Err(why) => Err(why),
+        }
+    }
+
+    /// The texts a window that stops `job` gets back; `None` if it is not open.
+    pub(crate) fn stop(&self, job: JobId) -> Result<Option<Vec<String>>, Declined> {
+        let texts = self.recallable();
+        match self.act(Deed::Stop(job)) {
+            Ok(_) => Ok(Some(texts)),
+            Err(Declined::Over) => Ok(None),
+            Err(why) => Err(why),
+        }
     }
 }
 

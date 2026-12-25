@@ -2,6 +2,7 @@ use super::{LATER, POST, ROOT, SEED};
 use crate::agent::testkit::{self, ral_call};
 use crate::agent::{Agent, LaunchConfig, LaunchEngine, TestLaunch};
 use crate::app::{EXARCH, RunLock, Scratch};
+use crate::bus::Deed;
 use crate::crash::{self, AT, POWER_LOSS, Point, RELEASE, WAIT};
 use crate::host::{Hold, Host, Launch, RebindMode, RebindOutcome, Stage};
 use crate::provider::scripted::{Reply, Script};
@@ -265,7 +266,7 @@ pub(super) fn scripted_child() {
             } else {
                 POST
             };
-            host.port().submit(ROOT, text.into(), None).unwrap();
+            host.fleet().log.address(ROOT).unwrap().say(text).unwrap();
         }
         Action::Batch | Action::DressedBatch | Action::Term | Action::Spawn => {
             if matches!(action, Action::Term) {
@@ -283,11 +284,13 @@ pub(super) fn scripted_child() {
             // The root takes the command only after its post is certified, so no
             // sync of the post can also certify the epoch.
             let hold = host.try_hold().expect("the root is resting without input");
-            host.port()
-                .command(
-                    ROOT,
-                    crate::port::Command::Rewrite(crate::port::Rewrite::Clear),
-                )
+            host.fleet()
+                .log
+                .address(ROOT)
+                .unwrap()
+                .act(Deed::Command(crate::port::Command::Rewrite(
+                    crate::port::Rewrite::Clear,
+                )))
                 .unwrap();
             drop(hold);
             await_control(&host, |control| matches!(control, Control::Cleared));
@@ -306,8 +309,8 @@ pub(super) fn scripted_child() {
             assert_eq!(rebind, RebindOutcome::Rebound);
         }
         Action::RootCut => {
-            host.port().submit(ROOT, POST.into(), None).unwrap();
-            host.port().end(ROOT).unwrap();
+            host.fleet().log.address(ROOT).unwrap().say(POST).unwrap();
+            host.fleet().log.exit_root(ROOT, Cause::Cancelled);
         }
         Action::Timer => await_control(&host, |control| {
             matches!(

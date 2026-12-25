@@ -375,7 +375,7 @@ fn a_late_window_opens_no_tab_for_a_root_that_was_cut() {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
         let cut = hatch(&mut window, main, "cut");
-        host.port().end(cut).unwrap();
+        host.fleet().log.exit_root(cut, Cause::Cancelled);
         let _ = until(
             &mut window,
             |_, news| matches!(news, News::Gone(agent, _) if *agent == cut),

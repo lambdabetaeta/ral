@@ -442,7 +442,7 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
         stop_grandchild(&mut enquiries, true, "agent 'grandchild' is at rest");
         assert!(enquiries.audit().is_none());
         let (_, exchange) = take_job(&mut grandchild.mailbox).expect("its task");
-        grandchild.steer("human follow-up".into(), None).unwrap();
+        grandchild.say("human follow-up").unwrap();
         stop_grandchild(
             &mut enquiries,
             false,

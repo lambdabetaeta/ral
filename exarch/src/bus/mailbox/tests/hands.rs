@@ -1,5 +1,6 @@
 use super::*;
 use crate::bus::AgentLog;
+use crate::bus::Deed;
 use crate::record::{LocalTranscript, Transcript, Voice};
 
 pub(super) fn owner_log(dir: &OwnDir, journal: &Recorder) -> AgentLog {
@@ -14,10 +15,10 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
     let mut log = owner_log(&dir, &journal);
     let address = mailbox.address().clone();
     let exchange = start(&mut mailbox);
-    log.append_user("start".into(), Voice::Human, None).unwrap();
-    address.steer("A".into(), None).unwrap();
+    log.append_user("start".into(), Voice::Human).unwrap();
+    address.say("A").unwrap();
     let _peer1 = peer_message(&mailbox, "B");
-    address.steer("C".into(), None).unwrap();
+    address.say("C").unwrap();
     let [a, b, c]: [_; 3] = address.queued_posts().try_into().unwrap();
     let before = commits(&journal).len();
     let syncs = journal.sync_count();
@@ -32,7 +33,7 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
             let (id, post) = &posts.first;
             prepared.push(*id);
             let voice = match post.sender {
-                Sender::Human { .. } => Voice::Human,
+                Sender::Human => Voice::Human,
                 Sender::Agent { .. } => Voice::Peer,
                 _ => panic!("expected human or peer steering"),
             };
@@ -44,7 +45,6 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
                 LocalTranscript::Steering {
                     text: post.text.clone(),
                     voice,
-                    preface: None,
                 }
                 .into(),
             ]
@@ -62,13 +62,13 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
         panic!("expected exactly the recall and steering lines");
     };
     assert!(
-        matches!(withdrawal.values().as_slice(), [Record::Control(Control::Withdrawn { posts })]
-        if posts.iter().copied().eq([a, c]))
+        matches!(withdrawal.values().as_slice(), [Record::Control(Control::Asked { .. }),
+        Record::Control(Control::Withdrawn { posts })] if posts.iter().copied().eq([a, c]))
     );
     assert_eq!(taken.number(), steering.number());
     assert!(
         matches!(taken.values().as_slice(), [Record::Control(Control::Taken { posts }),
-        Record::Transcript(Transcript::Steering { text, voice: Voice::Peer, preface: None })]
+        Record::Transcript(Transcript::Steering { text, voice: Voice::Peer })]
         if posts == &NonEmpty::one(b) && text.ends_with("]\nB\n[/EXARCH]"))
     );
     journal.assert_synced_through(withdrawal.number());
@@ -80,7 +80,7 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
     let mut log = owner_log(&dir, &journal);
     let address = mailbox.address().clone();
     let exchange = start(&mut mailbox);
-    log.append_user("start".into(), Voice::Human, None).unwrap();
+    log.append_user("start".into(), Voice::Human).unwrap();
     let job = address.inspect(|view| view.mail().job()).unwrap().unwrap();
     let peer = peer_message(&mailbox, "peer");
     let pending = address.queued_posts();
@@ -97,12 +97,11 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
                 panic!("expected peer steering");
             };
             assert_eq!(address.stop(job).unwrap(), Some(Vec::new()));
-            assert_eq!(journal.sync_count(), syncs, "an empty Stop does not sync");
+            assert_eq!(journal.sync_count(), syncs + 1, "a Stop certifies its act");
             vec![
                 LocalTranscript::Steering {
                     text: posts.first.1.text.clone(),
                     voice: Voice::Peer,
-                    preface: None,
                 }
                 .into(),
             ]
@@ -113,8 +112,15 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
     drop(hand);
     assert_eq!(exchange.cause(), Some(CancelCause::Interrupted));
     assert_eq!(address.queued_posts(), pending);
-    assert_eq!(commits(&journal).len(), before);
-    assert_eq!(journal.sync_count(), syncs);
+    let lines = commits(&journal).split_off(before);
+    let [stop] = lines.as_slice() else {
+        panic!("a Stop with nothing to take back writes its act alone");
+    };
+    assert!(matches!(
+        stop.values().as_slice(),
+        [Record::Control(Control::Asked { .. })]
+    ));
+    assert_eq!(journal.sync_count(), syncs + 1);
 
     let (input, resumed) = take(&mut mailbox);
     assert!(
@@ -132,13 +138,17 @@ fn dropping_or_unwinding_a_partial_hand_restores_only_pending_payloads_in_place(
         let (_dir, journal, mut mailbox) = journaled(Admission::Free, "partial-hand");
         let address = mailbox.address().clone();
         let _exchange = start(&mut mailbox);
-        address.steer("taken".into(), None).unwrap();
+        address.say("taken").unwrap();
         let join = AgentId::new(8);
         address.queue_join(join);
-        let command = address.command(Command::Read(Read::Context)).unwrap();
-        address.steer("withdrawn".into(), None).unwrap();
+        let command = address
+            .act(Deed::Command(Command::Read(Read::Context)))
+            .unwrap();
+        address.say("withdrawn").unwrap();
         let _peer3 = peer_message(&mailbox, "keep");
-        let rewrite = address.command(Command::Rewrite(Rewrite::Clear)).unwrap();
+        let rewrite = address
+            .act(Deed::Command(Command::Rewrite(Rewrite::Clear)))
+            .unwrap();
         let [taken, _, withdrawn, kept, _]: [_; 5] = address.queued_posts().try_into().unwrap();
         let before = commits(&journal).len();
         let syncs = journal.sync_count();
@@ -171,8 +181,8 @@ fn dropping_or_unwinding_a_partial_hand_restores_only_pending_payloads_in_place(
             if posts == &NonEmpty::one(taken))
         );
         assert!(
-            matches!(recall.values().as_slice(), [Record::Control(Control::Withdrawn { posts })]
-            if posts == &NonEmpty::one(withdrawn))
+            matches!(recall.values().as_slice(), [Record::Control(Control::Asked { .. }),
+            Record::Control(Control::Withdrawn { posts })] if posts == &NonEmpty::one(withdrawn))
         );
         assert!(matches!(drain(&mut mailbox).as_slice(),
             [Taken::Command(Command::Read(Read::Context)),

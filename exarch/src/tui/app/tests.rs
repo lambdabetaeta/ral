@@ -2,6 +2,7 @@ use super::*;
 use crate::agent::Agent;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{TestAgent, single_input, take_job, take_task, test_agent};
+use crate::bus::Deed;
 use crate::bus::Extra;
 use crate::bus::{FleetBus, Next, Then, Unit};
 use crate::host::Host;
@@ -152,7 +153,7 @@ fn job_of(agent: &TestAgent) -> Option<crate::record::JobId> {
 
 /// `agent` busy with a recorded job, whose lease the caller keeps alive.
 fn open_exchange(app: &mut App, agent: &mut TestAgent) -> crate::bus::Lease {
-    agent.steer("busy".into(), None).unwrap();
+    agent.say("busy").unwrap();
     let (_, exchange) = take_job(&mut agent.mailbox).unwrap();
     let id = agent.id();
     until(app, |app| app.window.seen().job(id).is_some());
@@ -225,14 +226,14 @@ fn recording_failure_with_independent_root(poison: bool) {
     let recorder = root.seam().clone();
     let mut host = host(root);
     let (mut app, _served) = app_for_host(&mut host);
-    host.port()
-        .command(
-            id,
-            crate::port::Command::Read(Read::Hatch {
-                memory: Memory::Amnemon,
-                name: Some("independent".into()),
-            }),
-        )
+    host.fleet()
+        .log
+        .address(id)
+        .unwrap()
+        .act(Deed::Command(crate::port::Command::Read(Read::Hatch {
+            memory: Memory::Amnemon,
+            name: Some("independent".into()),
+        })))
         .unwrap();
     until(&mut app, |app| {
         app.tabs
@@ -265,7 +266,7 @@ fn recording_failure_with_independent_root(poison: bool) {
         assert!(matches!(app.state(id).unwrap(), StateSpan::Ended));
         assert!(app.tabs.lingering(id));
         assert!(!app.window.lives(id));
-        assert!(host.port().waiting_for_input(id).is_none());
+        assert!(host.port().model(id).is_none());
     }
     loop {
         let news = app.window.within(WAIT).expect("the run is over");
@@ -362,11 +363,11 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             let id = focused.id();
             app.tabs.set_focus(id);
             let job = app.window.seen().job(id).expect("JobOpened addresses Stop");
-            focused.steer("one".into(), None).unwrap();
+            focused.say("one").unwrap();
             focused
-                .command(crate::port::Command::Read(Read::Resources))
+                .act(Deed::Command(crate::port::Command::Read(Read::Resources)))
                 .unwrap();
-            focused.steer("two\n界\n".into(), None).unwrap();
+            focused.say("two\n界\n").unwrap();
             until(&mut app, |app| app.window.seen().recallable(id).len() == 2);
             app.prompt_state.set_prompt("unfinished draft");
 
@@ -414,7 +415,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             assert!(!app.window.taking_back(id), "no job, so no Stop");
             assert_eq!(app.prompt_state.prompt_text(), recalled);
 
-            focused.steer("next".into(), None).unwrap();
+            focused.say("next").unwrap();
             let Next::Take {
                 mut hand,
                 exchange: next,
@@ -424,9 +425,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             };
             let prompt = single_input(hand.take(Then::Nothing, vec![], None).unwrap().unwrap().1);
             drop(hand);
-            assert!(
-                matches!(prompt, (Post { sender: Sender::Human { .. }, text }, _) if text == "next")
-            );
+            assert!(matches!(prompt, (Post { sender: Sender::Human, text }, _) if text == "next"));
             assert!(!next.is_cancelled());
             assert!(child_handle.is_live());
         }
@@ -482,7 +481,7 @@ fn escape_on_a_root_with_a_working_helper_keeps_the_helper_and_its_report_contin
 fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
     let (mut app, _served, mut root) = app();
     let id = root.id();
-    root.steer("waiting at rest".into(), None).unwrap();
+    root.say("waiting at rest").unwrap();
     until(&mut app, |app| !app.window.seen().recallable(id).is_empty());
     app.prompt_state.set_prompt("draft");
     press(&mut app, KeyCode::Esc);
@@ -505,7 +504,7 @@ fn escape_waits_for_job_opened_and_does_nothing_after_job_settled() {
         Next::Settled { stopped: true, .. }
     ));
     until(&mut app, |app| app.window.seen().job(id).is_none());
-    root.steer("future prompt".into(), None).unwrap();
+    root.say("future prompt").unwrap();
     until(&mut app, |app| !app.window.seen().recallable(id).is_empty());
     press(&mut app, KeyCode::Esc);
     assert!(!app.window.taking_back(id));
@@ -520,10 +519,10 @@ fn popup_and_overlay_own_escape_before_stop() {
     let mut root = Agent::for_test("system").unwrap();
     let (mut app, _served) = app_of(&root);
     let id = root.id();
-    root.address().steer("busy".into(), None).unwrap();
+    root.address().say("busy").unwrap();
     let (_, exchange) = take_job(&mut root.mailbox).unwrap();
     let handle = root.address();
-    handle.steer("queued".into(), None).unwrap();
+    handle.say("queued").unwrap();
     until(&mut app, |app| {
         app.window.seen().recallable(id) == ["queued"]
     });
@@ -546,7 +545,6 @@ fn popup_and_overlay_own_escape_before_stop() {
             turn: 1,
             text: "hello".into(),
             voice: Voice::Human,
-            preface: None,
         })),
     ));
     for cancel in STOPS {
@@ -962,7 +960,7 @@ fn the_matrix_moves_its_cursor_and_attaches_only_on_enter() {
     for finish in [KeyCode::Enter, KeyCode::Esc] {
         let (mut app, _served, mut root) = app();
         let exchange = open_exchange(&mut app, &mut root);
-        root.steer("queued".into(), None).unwrap();
+        root.say("queued").unwrap();
         app.prompt_state.set_prompt("draft");
         let child = watched(&mut app, &root);
 
@@ -1059,7 +1057,6 @@ fn rewind_acts_on_the_tab_it_was_opened_on() {
             turn: 1,
             text: "hello".into(),
             voice: Voice::Human,
-            preface: None,
         })),
     ));
 

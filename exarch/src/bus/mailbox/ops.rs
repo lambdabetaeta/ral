@@ -3,11 +3,11 @@
 use super::super::run::Guard;
 use super::super::seam::rows_of;
 use super::super::{ScheduleId, surface_notice};
-use super::{Admission, AgentAddress, AgentMailbox, Answers, Command, Extra, Gate, Refused};
+use super::{Admission, AgentAddress, AgentMailbox, Answers, Command, Extra, Gate};
 use crate::card::Card;
 use crate::record::{
     AgentId, Authored, FarEngine, Forensic, JobId, LocalControl, LocalPost, LocalRow, LocalSender,
-    NonEmpty, PostId, Presentation, Schedule, ScheduleOrigin, Sender, Unavailable, grouped, joined,
+    NonEmpty, PostId, Presentation, Schedule, ScheduleOrigin, Sender, Unavailable,
 };
 use ral_core::shell::runtime::{Done, DoneEvent};
 use std::collections::BTreeMap;
@@ -93,29 +93,14 @@ impl Guard<'_> {
         }
     }
 
-    /// The texts of the born `agent`'s pending human runs, lent ones too, and
-    /// the row that withdraws them.
-    pub(in crate::bus) fn withdrawal(&self, agent: AgentId) -> (Vec<String>, Option<LocalControl>) {
+    /// The row that withdraws the born `agent`'s pending human posts, lent ones too.
+    pub(in crate::bus) fn withdrawal(&self, agent: AgentId) -> Option<LocalControl> {
         let mail = self.log.control(agent).expect("a born agent").mail();
-        let runs: Vec<_> = grouped(mail.pending())
-            .filter(|run| matches!(run.first.1.sender, Sender::Human { .. }))
-            .collect();
-        let texts = runs
-            .iter()
-            .map(|run| joined(run.iter().map(|&(_, post)| post)))
-            .collect();
-        let posts = NonEmpty::collect(runs.iter().flatten().map(|(id, _)| *id));
-        (texts, posts.map(|posts| LocalControl::Withdrawn { posts }))
-    }
-
-    /// Withdraw the pending human runs: their texts and the line.
-    fn recall(&mut self, agent: AgentId) -> Result<(Vec<String>, Option<u64>), Unavailable> {
-        let (texts, withdrawn) = self.withdrawal(agent);
-        let written = withdrawn
-            .map(|row| self.local(agent, line(row, Vec::new()), None, None))
-            .transpose()?
-            .map(|commit| commit.number());
-        Ok((texts, written))
+        let human = mail
+            .pending()
+            .filter(|(_, post)| matches!(post.sender, Sender::Human));
+        let posts = NonEmpty::collect(human.map(|(id, _)| id));
+        posts.map(|posts| LocalControl::Withdrawn { posts })
     }
 
     /// Whether `job`, or whichever job is open when `None`, can be stopped.
@@ -145,31 +130,6 @@ impl Command {
 }
 
 impl AgentAddress {
-    /// Post `post`, with its `extra`, and return once it is durable.
-    fn queue_external(&self, post: LocalPost, extra: Option<Extra>) -> Result<PostId, Refused> {
-        let commit = {
-            let mut guard = self.run().lock()?;
-            let _ = guard.desk(self.id())?;
-            let posted = line(LocalControl::Posted(post), Vec::new());
-            guard.local(self.id(), posted, None, extra)?
-        };
-        crate::crash::hit(crate::crash::Point::PostCommitted);
-        self.run()
-            .certify(commit.number())
-            .map_err(Refused::Unsynced)?;
-        Ok(PostId::of(&commit))
-    }
-
-    pub(crate) fn command(&self, command: Command) -> Result<PostId, Refused> {
-        let (post, extra) = command.post();
-        self.queue_external(post, Some(extra))
-    }
-
-    pub(crate) fn steer(&self, text: String, preface: Option<String>) -> Result<PostId, Refused> {
-        let sender = LocalSender::Human { preface };
-        self.queue_external(LocalPost { sender, text }, None)
-    }
-
     /// Commits `[Posted] + tail` iff the agent is live and `generation` current. Past
     /// [`UNREAD_SURFACE`] a delivery keeps only the worker's ending it has, [`brief`].
     pub(crate) fn post_surface(
@@ -213,20 +173,6 @@ impl AgentAddress {
         guard.surface_post(self.id(), text, tail, done, Some(size));
     }
 
-    pub(crate) fn recall(&self) -> Result<Vec<String>, Unavailable> {
-        let (texts, written) = {
-            let mut guard = self.run().lock()?;
-            match guard.living(self.id())? {
-                Some(_) => guard.recall(self.id())?,
-                None => (Vec::new(), None),
-            }
-        };
-        if let Some(line) = written {
-            self.run().certify(line)?;
-        }
-        Ok(texts)
-    }
-
     /// Ring the label's timer for the owner to fire.
     pub(crate) fn ring(&self, label: String, id: ScheduleId) {
         let Ok(mut guard) = self.run().lock() else {
@@ -250,7 +196,6 @@ impl AgentAddress {
             return;
         };
         desk.joins.push_back(helper);
-        desk.waiting_for_input = false;
     }
 
     pub(crate) fn stop_current(&self) -> bool {
@@ -262,23 +207,6 @@ impl AgentAddress {
             guard.interrupt(self.id());
         }
         stopped
-    }
-
-    /// Stop `job` and take back what was queued for it; `None` if it is not open.
-    pub(crate) fn stop(&self, job: JobId) -> Result<Option<Vec<String>>, Unavailable> {
-        let (texts, written) = {
-            let mut guard = self.run().lock()?;
-            guard.health()?;
-            if !guard.stoppable(self.id(), Some(job)) {
-                return Ok(None);
-            }
-            guard.interrupt(self.id());
-            guard.recall(self.id())?
-        };
-        if let Some(line) = written {
-            self.run().certify(line)?;
-        }
-        Ok(Some(texts))
     }
 
     /// Record what the host has to tell the agent.

@@ -2,6 +2,7 @@ use super::{WORKER_PANIC_PREFIX, attend_test};
 use crate::agent::Agent;
 use crate::agent::attend::hooks::panic_on_run;
 use crate::agent::testkit::*;
+use crate::bus::Deed;
 use crate::bus::{Command, Extra, Next, Rewrite, Signal, Then, Unit, commits_after};
 use crate::failure::{RecordingFailure, RecordingStage};
 use crate::provider::scripted::{Reply, Script};
@@ -68,7 +69,7 @@ fn next_join(parent: &mut Agent) -> AgentId {
 }
 
 fn open_job(parent: &mut Agent) {
-    parent.address().steer("work".into(), None).unwrap();
+    parent.address().say("work").unwrap();
     assert!(take_job(&mut parent.mailbox).is_some());
 }
 
@@ -101,7 +102,9 @@ fn a_helper_disconnect_mid_work_replaces_its_engine_and_replies_to_its_parent() 
     });
     let (_, child, outcome) = next_report(&mut parent);
     assert_eq!((child, outcome), (helper.id(), recovered));
-    helper.command(Command::Rewrite(Rewrite::Close)).unwrap();
+    helper
+        .act(Deed::Command(Command::Rewrite(Rewrite::Close)))
+        .unwrap();
     assert_eq!(next_join(&mut parent), helper.id());
     assert_eq!(parent.body.nursery.join(helper.id()), [] as [String; 0]);
 }
@@ -210,7 +213,7 @@ fn a_closed_helpers_name_is_reusable_when_died_is_published() {
     let mut parent = trunk(false);
     let child = parent.fresh_child_named("helper").unwrap();
     let close = Command::Rewrite(Rewrite::Close);
-    child.address().command(close).unwrap();
+    child.address().act(Deed::Command(close)).unwrap();
     let feed = observe(&parent);
     let helper = launch_child(&mut parent, child, None);
     let (_, reason, _) = until_died(feed.rx(), helper.id());
@@ -266,7 +269,7 @@ fn failed_close_certification_certifies_nothing_new_and_reaches_died_and_join() 
     let id = agent.id();
     let post = agent
         .address()
-        .command(Command::Rewrite(Rewrite::Close))
+        .act(Deed::Command(Command::Rewrite(Rewrite::Close)))
         .unwrap();
     let before = recorder.certified();
     assert_eq!(before, post.get());

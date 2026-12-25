@@ -19,7 +19,6 @@ mod admission;
 mod hands;
 mod hold;
 mod jobs;
-mod preface;
 mod queue;
 mod reports;
 mod rest;
@@ -168,9 +167,9 @@ fn next_command(mailbox: &mut AgentMailbox) -> Command {
 }
 
 fn start(mailbox: &mut AgentMailbox) -> Lease {
-    mailbox.address().steer("start".into(), None).unwrap();
+    mailbox.address().say("start").unwrap();
     let ((post, _), exchange) = take_with(mailbox, Then::Job);
-    assert!(matches!(post.sender, Sender::Human { .. }) && post.text == "start");
+    assert!(matches!(post.sender, Sender::Human) && post.text == "start");
     exchange
 }
 

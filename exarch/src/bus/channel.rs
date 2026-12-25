@@ -19,8 +19,11 @@ use crate::record::Transient;
 use ral_core::sync::{CondvarExt, LockExt};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, SendError, TryRecvError};
+#[cfg(test)]
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::{SendError, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
 /// The coalescible class a signal belongs to; `None` is a reserved signal.
@@ -195,7 +198,7 @@ impl BusSender {
     ///
     /// # Errors
     /// Returns `Err(SendError(sig))` when the receiver has been dropped.
-    #[cfg(any(test, feature = "test-util"))]
+    #[cfg(test)]
     #[allow(
         clippy::result_large_err,
         reason = "the error returns the undelivered Signal"
@@ -313,7 +316,8 @@ impl BusReceiver {
     /// Returns `Err(RecvTimeoutError::Timeout)` when `timeout` elapses before
     /// an event arrives, or `Err(RecvTimeoutError::Disconnected)` when the
     /// queue is empty and every sender has dropped.
-    pub fn recv_timeout(&self, timeout: Duration) -> Result<Signal, RecvTimeoutError> {
+    #[cfg(test)]
+    pub(crate) fn recv_timeout(&self, timeout: Duration) -> Result<Signal, RecvTimeoutError> {
         let deadline = Instant::now() + timeout;
         let mut q = self.0.lock();
         loop {

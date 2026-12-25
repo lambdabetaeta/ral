@@ -92,12 +92,10 @@ fn a_rewind_cuts_from_the_anchors_first_block() {
             turn,
             text: text.into(),
             voice: Voice::Human,
-            preface: None,
         },
         None => Transcript::Steering {
             text: text.into(),
             voice: Voice::Human,
-            preface: None,
         },
     };
     let answer = |text: &str| Display::Answer { text: text.into() };
@@ -221,7 +219,6 @@ fn a_verdict_patches_the_call_it_names() {
             turn: 1,
             text: "on".into(),
             voice: Voice::Human,
-            preface: None,
         },
     );
     assert_eq!(delta(&mut memo, 3, verdict(id)), Delta::Patched(0));

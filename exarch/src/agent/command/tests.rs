@@ -1,6 +1,7 @@
 use crate::agent::spawn::attend_test;
 use crate::agent::testkit::{self, set_provider};
 use crate::agent::{Admission, Agent, TestLaunch};
+use crate::bus::Deed;
 use crate::bus::{Command, Next, Read, Rewrite, commits_after};
 use crate::port::Signal;
 use crate::provider::scripted::Script;
@@ -29,20 +30,24 @@ fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
     let handle = session.address();
     assert!(
         handle
-            .command(Command::Read(Read::Hatch {
+            .act(Deed::Command(Command::Read(Read::Hatch {
                 memory: crate::record::Memory::Amnemon,
                 name: Some("must-not-open".into()),
-            }))
+            })))
             .is_err()
     );
-    assert!(handle.command(Command::Rewrite(Rewrite::Clear)).is_err());
+    assert!(
+        handle
+            .act(Deed::Command(Command::Rewrite(Rewrite::Clear)))
+            .is_err()
+    );
     assert!(!handle.is_live());
     assert_eq!(dir.read(RECORD).unwrap(), before);
     assert!(rx.try_recv().is_err());
 }
 
 fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
-    let post = session.address().command(command).unwrap();
+    let post = session.address().act(Deed::Command(command)).unwrap();
     let recorder = session.seam();
     let posted = recorder.run().written().unwrap();
     assert_eq!(posted.commit, post.get());
@@ -71,8 +76,12 @@ fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
 fn clear_and_close_commit_each_take_with_its_effect() {
     let session = Agent::for_test("system").unwrap();
     let handle = session.address();
-    let clear = handle.command(Command::Rewrite(Rewrite::Clear)).unwrap();
-    let close = handle.command(Command::Rewrite(Rewrite::Close)).unwrap();
+    let clear = handle
+        .act(Deed::Command(Command::Rewrite(Rewrite::Clear)))
+        .unwrap();
+    let close = handle
+        .act(Deed::Command(Command::Rewrite(Rewrite::Close)))
+        .unwrap();
     let id = handle.id();
     let _fleet = session.fleet.clone();
     let recorder = session.seam().clone();
@@ -128,8 +137,12 @@ fn resources_command_runs_at_gated_rest_once_without_opening_a_job() {
     launch.policy.admission = Admission::Gated;
     let session = Agent::for_test_with(launch).unwrap();
     let handle = session.address();
-    let post = handle.command(Command::Read(Read::Resources)).unwrap();
-    handle.command(Command::Rewrite(Rewrite::Close)).unwrap();
+    let post = handle
+        .act(Deed::Command(Command::Read(Read::Resources)))
+        .unwrap();
+    handle
+        .act(Deed::Command(Command::Rewrite(Rewrite::Close)))
+        .unwrap();
     let recorder = session.seam().clone();
     let before = recorder.sync_count();
     let feed = testkit::observe(&session);
@@ -281,7 +294,7 @@ fn a_drained_hatch_leaves_the_hand_with_its_post() {
         let newborn = run.allocate().unwrap().get() + 1;
         let name = name.map(str::to_owned);
         let hatch = Command::Read(Read::Hatch { memory, name });
-        let _post = session.address().command(hatch).unwrap();
+        let _post = session.address().act(Deed::Command(hatch)).unwrap();
 
         let mut hand = session.mailbox.drain();
         let mut passes = 0;

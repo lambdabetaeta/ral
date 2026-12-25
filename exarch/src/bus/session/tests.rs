@@ -190,7 +190,7 @@ fn assistant_with_tool(id: &str) -> ChatMessage {
 }
 
 fn complete_round(s: &mut AgentLog, user: &str, answer: &str) {
-    s.append_user(user.into(), Voice::Human, None).unwrap();
+    s.append_user(user.into(), Voice::Human).unwrap();
     s.append_assistant(ChatMessage::assistant(answer), None, None)
         .unwrap();
 }
@@ -302,13 +302,11 @@ fn turn_partition_joins_steering_and_opens_one_turn_per_id() {
     });
     s.resume_note("inherited", "").unwrap();
     complete_round(&mut s, "prompt", "answer");
-    s.append_user("tool prompt".into(), Voice::Human, None)
-        .unwrap();
+    s.append_user("tool prompt".into(), Voice::Human).unwrap();
     s.append_assistant(assistant_with_tool("call"), None, None)
         .unwrap();
     complete_tool(&mut s, "call", "result");
-    s.append_steering("steer".into(), Voice::Human, None)
-        .unwrap();
+    s.append_steering("steer".into(), Voice::Human).unwrap();
     s.append_assistant(ChatMessage::assistant("finished"), None, None)
         .unwrap();
 
@@ -379,8 +377,7 @@ fn assert_same_context(live: &Context, scanned: &Context, when: &str) {
 #[test]
 fn a_transcript_read_answers_each_closed_turn_and_never_the_one_being_written() {
     let mut s = fresh_root();
-    s.append_user("first prompt".into(), Voice::Human, None)
-        .unwrap();
+    s.append_user("first prompt".into(), Voice::Human).unwrap();
     s.seam().emit_or_end(Forensic::TurnStarted {
         turn: s.context().next_id(),
         tuning: Tuning::default(),
@@ -409,7 +406,7 @@ fn a_transcript_read_answers_each_closed_turn_and_never_the_one_being_written() 
         ]
     );
 
-    s.append_user("work".into(), Voice::Human, None).unwrap();
+    s.append_user("work".into(), Voice::Human).unwrap();
     s.append_assistant(assistant_with_tool("call"), None, None)
         .unwrap();
     complete_tool(&mut s, "call", "an answer still open");
@@ -457,7 +454,7 @@ fn a_clear_withdraws_every_turn_in_the_same_file() {
     complete_round(&mut s, "fresh", "fresh");
     assert_eq!(s.context().current_prompt(), Some(5));
 
-    s.append_user("work".into(), Voice::Human, None).unwrap();
+    s.append_user("work".into(), Voice::Human).unwrap();
     s.append_assistant(assistant_with_tool("call"), None, None)
         .unwrap();
     assert!(matches!(
@@ -626,12 +623,10 @@ fn at(hit: Hit) -> (Span, NodeKind, Option<Span>, String) {
 #[test]
 fn abandoned_work_is_kept_whole_and_read_whole() {
     let mut s = fresh_root();
-    s.append_user("interrupted".into(), Voice::Human, None)
-        .unwrap();
+    s.append_user("interrupted".into(), Voice::Human).unwrap();
     s.quiesce(QuiesceReason::Cancelled).unwrap();
     assert!(s.context().is_ready());
-    s.append_user("run the tools".into(), Voice::Human, None)
-        .unwrap();
+    s.append_user("run the tools".into(), Voice::Human).unwrap();
     let calls = vec![tool_call("ran"), tool_call("never")];
     s.append_assistant(ChatMessage::assistant(calls), None, None)
         .unwrap();
@@ -673,8 +668,7 @@ fn abandoned_work_is_kept_whole_and_read_whole() {
 fn dispatch_leaves_no_material_and_rewind_restores_the_completed_batch_state() {
     let ids = ["a", "c", "b"];
     let mut log = fresh_root();
-    log.append_user("where?".into(), Voice::Human, None)
-        .unwrap();
+    log.append_user("where?".into(), Voice::Human).unwrap();
     let batch = ChatMessage::assistant(ids.map(tool_call).to_vec());
     log.append_assistant(batch, None, None).unwrap();
     let replays = |log: &AgentLog, when| {
@@ -727,7 +721,7 @@ fn dispatch_leaves_no_material_and_rewind_restores_the_completed_batch_state() {
 fn failed_required_repair_preserves_the_fold_until_resume_commits_it() {
     for bytes in [0, 17] {
         let mut log = fresh_root();
-        log.append_user("run".into(), Voice::Human, None).unwrap();
+        log.append_user("run".into(), Voice::Human).unwrap();
         log.append_assistant(assistant_with_tool("owed"), None, None)
             .unwrap();
         let before = serde_json::to_value(log.context().rendered()).unwrap();
@@ -751,10 +745,7 @@ fn failed_required_repair_preserves_the_fold_until_resume_commits_it() {
             before
         );
         assert_eq!(format!("{:?}", records(&log)), format!("{prefix:?}"));
-        assert!(
-            log.append_user("must refuse".into(), Voice::Human, None)
-                .is_err()
-        );
+        assert!(log.append_user("must refuse".into(), Voice::Human).is_err());
 
         let mut resumed = recover_root(&log);
         assert!(resumed.context().is_ready());
@@ -781,7 +772,7 @@ fn failed_required_repair_preserves_the_fold_until_resume_commits_it() {
 #[test]
 fn a_failed_capstone_keeps_the_committed_result() {
     let mut log = fresh_root();
-    log.append_user("run".into(), Voice::Human, None).unwrap();
+    log.append_user("run".into(), Voice::Human).unwrap();
     log.append_assistant(assistant_with_tool("reply"), None, None)
         .unwrap();
     complete_tool(&mut log, "reply", "done");
@@ -799,10 +790,7 @@ fn a_failed_capstone_keeps_the_committed_result() {
         serde_json::to_value(log.context().rendered()).unwrap(),
         before
     );
-    assert!(
-        log.append_user("must refuse".into(), Voice::Human, None)
-            .is_err()
-    );
+    assert!(log.append_user("must refuse".into(), Voice::Human).is_err());
     let resumed = recover_root(&log);
     assert!(resumed.seam().check_available().is_ok());
     assert_eq!(
@@ -818,8 +806,7 @@ fn a_failed_capstone_keeps_the_committed_result() {
 #[test]
 fn a_reply_keeps_its_capstone_and_stays_visible() {
     let mut s = fresh_root();
-    s.append_user("do the work".into(), Voice::Human, None)
-        .unwrap();
+    s.append_user("do the work".into(), Voice::Human).unwrap();
     s.append_assistant(assistant_with_tool("call"), None, None)
         .unwrap();
     complete_tool(&mut s, "call", "done");
@@ -846,8 +833,7 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
             state: ContextState::ReadyForUser,
         }
     );
-    log.append_user("question".into(), Voice::Human, None)
-        .unwrap();
+    log.append_user("question".into(), Voice::Human).unwrap();
     let bytes = log.context().run_dir().read(RECORD).unwrap();
     let syncs = log.seam().sync_count();
     assert!(matches!(

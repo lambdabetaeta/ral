@@ -49,10 +49,7 @@ enum Step {
     Rested,
     /// The owner's last line is to be certified before it parks.
     Certify(u64),
-    Park {
-        waiting_for_input: bool,
-        timeout: Option<Duration>,
-    },
+    Park(Option<Duration>),
 }
 
 /// Whether an open job, a command, or `me`'s admission lets `post` be taken up.
@@ -62,7 +59,7 @@ fn admits(me: &AgentIdentity, mail: &Mail, released: bool, post: &Post) -> bool 
     }
     match post.sender {
         Sender::Command(_) | Sender::Report { .. } | Sender::Seed(_) => true,
-        Sender::Human { .. } | Sender::Agent { .. } | Sender::Wakeup { .. } | Sender::Surface => {
+        Sender::Human | Sender::Agent { .. } | Sender::Wakeup { .. } | Sender::Surface => {
             match &me.answers {
                 Answers::Human {
                     admission: Admission::Free,
@@ -73,7 +70,7 @@ fn admits(me: &AgentIdentity, mail: &Mail, released: bool, post: &Post) -> bool 
                     ..
                 } => released,
                 Answers::Parent { parent, .. } => {
-                    matches!(post.sender, Sender::Human { .. } | Sender::Wakeup { .. })
+                    matches!(post.sender, Sender::Human | Sender::Wakeup { .. })
                         || Mail::by_parent(Some(parent.id), post)
                 }
             }
@@ -161,10 +158,7 @@ fn poll(state: &State, me: &AgentIdentity, desk: Option<&Desk>) -> Step {
     } else if rested {
         Step::Rested
     } else {
-        Step::Park {
-            waiting_for_input: idle && !scheduled,
-            timeout,
-        }
+        Step::Park(timeout)
     }
 }
 
@@ -243,7 +237,6 @@ impl AgentMailbox {
                     }
                     let desk = guard.desks.get_mut(&me.id).expect("polled");
                     desk.since = Instant::now();
-                    desk.waiting_for_input = false;
                     let owes = guard.view(me).map_or(true, |view| view.owes());
                     return Next::Settled { stopped, owes };
                 }
@@ -265,14 +258,7 @@ impl AgentMailbox {
                     };
                     guard = again;
                 }
-                Step::Park {
-                    waiting_for_input,
-                    timeout,
-                } => {
-                    if guard.desks[&me.id].waiting_for_input != waiting_for_input {
-                        let desk = guard.desks.get_mut(&me.id).expect("polled");
-                        desk.waiting_for_input = waiting_for_input;
-                    }
+                Step::Park(timeout) => {
                     let Ok(woken) = guard.wait(timeout) else {
                         return Next::Ended;
                     };

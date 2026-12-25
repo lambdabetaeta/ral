@@ -127,7 +127,7 @@ fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
     )
     .unwrap();
     let root = host.children()[0];
-    host.port().submit(root, "look".into(), None).unwrap();
+    host.fleet().log.address(root).unwrap().say("look").unwrap();
     assert!(host.release(root));
     let told = until_settled(&host);
     assert!(

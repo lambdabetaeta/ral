@@ -31,7 +31,6 @@ fn said(rows: &NonEmpty<LocalTranscript>) -> (String, String) {
             LocalTranscript::Steering {
                 text,
                 voice: Voice::Relay,
-                preface: None,
             } => all.push_str(text),
             other => panic!("not a nudge's row: {other:?}"),
         }
@@ -175,7 +174,7 @@ fn an_opening_line_stands_in_the_table_and_can_forge_no_row() {
         "z".repeat(5000)
     );
     for prompt in [forged.as_str(), "the second"] {
-        log.append_user(prompt.into(), Voice::Human, None).unwrap();
+        log.append_user(prompt.into(), Voice::Human).unwrap();
         log.append_assistant(genai::chat::ChatMessage::assistant("ok"), None, None)
             .unwrap();
     }
@@ -221,12 +220,12 @@ fn the_table_divides_a_long_run_and_stays_short() {
         log.answer_call(Forensic::Cancelled.into(), result).unwrap();
     };
     for (prompt, calls) in [("Reject duplicate flags", 360), ("Pins survive", 130)] {
-        log.append_user(prompt.into(), Voice::Human, None).unwrap();
+        log.append_user(prompt.into(), Voice::Human).unwrap();
         (0..calls).for_each(|i| step(&mut log, i));
         log.append_assistant(genai::chat::ChatMessage::assistant("done"), None, None)
             .unwrap();
     }
-    log.append_user("go".into(), Voice::Human, None).unwrap();
+    log.append_user("go".into(), Voice::Human).unwrap();
     let outline = |working| (log.context()).outline(|bytes| bytes as u64 / 4, 100_000, working);
     let at_rest = table(&outline(false), 100_000);
     assert!(

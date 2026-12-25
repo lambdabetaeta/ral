@@ -2,6 +2,7 @@ use super::*;
 use crate::agent::Admission;
 use crate::agent::nursery::Joined;
 use crate::agent::testkit::{torn_down, until_died};
+use crate::bus::Deed;
 use crate::bus::{Command, Rewrite, Signal, WORKER_PANIC_PREFIX};
 use crate::record::{AgentId, Control, PostId, Record, Unavailable};
 use ral_core::process::{CancelCause, RootCause};
@@ -120,7 +121,7 @@ fn a_launched_root_announces_birth_input_and_death_on_the_original_feed() {
     let recorder = fleet.log.emitter(id);
     recorder.assert_synced_through(cursor.commit);
     assert!(rx.drain_pending().is_empty(), "nothing follows the birth");
-    let post = handle.steer("first input".into(), None).unwrap();
+    let post = handle.say("first input").unwrap();
     let Signal::Commit(slices) = rx.try_recv().unwrap() else {
         panic!("the first input is posted after birth");
     };
@@ -129,11 +130,14 @@ fn a_launched_root_announces_birth_input_and_death_on_the_original_feed() {
     assert_eq!(posted.agent(), id);
     assert_eq!(PostId::of(posted), post);
     assert!(matches!(posted.values().as_slice(),
-        [Record::Control(Control::Posted(post))] if post.text == "first input"
+        [Record::Control(Control::Asked { .. }), Record::Control(Control::Posted(post))]
+            if post.text == "first input"
     ));
     recorder.assert_synced_through(posted.number());
     crate::agent::spawn::launch_test(root).unwrap();
-    handle.command(Command::Rewrite(Rewrite::Close)).unwrap();
+    handle
+        .act(Deed::Command(Command::Rewrite(Rewrite::Close)))
+        .unwrap();
     let (before, _, failures) = until_died(rx, id);
     assert!(
         !before

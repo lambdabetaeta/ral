@@ -101,7 +101,7 @@ impl Mail {
             LocalControl::Withdrawn { posts } => {
                 for &id in posts {
                     match self.pending.get(&id).map(|post| &post.sender) {
-                        Some(Sender::Human { .. } | Sender::Surface | Sender::Wakeup { .. }) => {}
+                        Some(Sender::Human | Sender::Surface | Sender::Wakeup { .. }) => {}
                         Some(_) => {
                             return Err(format!(
                                 "post {} is withdrawn only inside the decision of its sender; a line alone withdraws human, surface and wakeup posts",
@@ -223,17 +223,18 @@ impl Mail {
     }
 }
 
-/// The posts as items: a human run, which a preface opens, is one.
+/// The posts as items: a run of human posts is one.
 pub(crate) fn grouped<'a>(
     posts: impl Iterator<Item = (PostId, &'a Post)>,
 ) -> impl Iterator<Item = NonEmpty<(PostId, &'a Post)>> {
     let mut posts = posts.peekable();
     std::iter::from_fn(move || {
         let first = posts.next()?;
+        let human = |post: &Post| matches!(post.sender, Sender::Human);
         let mut rest = Vec::new();
-        if matches!(first.1.sender, Sender::Human { .. }) {
+        if human(first.1) {
             rest.extend(std::iter::from_fn(|| {
-                posts.next_if(|(_, post)| matches!(post.sender, Sender::Human { preface: None }))
+                posts.next_if(|(_, post)| human(post))
             }));
         }
         Some(NonEmpty { first, rest })
@@ -254,7 +255,7 @@ pub(crate) fn listed<'a>(
 ) -> Vec<String> {
     grouped(posts)
         .filter_map(|run| match run.first.1.sender {
-            Sender::Human { .. } => Some(joined(run.iter().map(|&(_, post)| post))),
+            Sender::Human => Some(joined(run.iter().map(|&(_, post)| post))),
             Sender::Command(_) if commands => Some(run.first.1.text.clone()),
             Sender::Command(_)
             | Sender::Agent { .. }

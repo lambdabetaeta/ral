@@ -17,7 +17,7 @@ use exarch::host::{Admission, Gate, HELPER_IDLE, Hold, Host, LaunchConfig, Launc
 use exarch::provider::{self, Bureau, Holdings};
 use exarch::vm::{Folder, Guest};
 use ral_core::io::terminal::TerminalState;
-use ral_core::path::{XdgKind, shown};
+use ral_core::path::shown;
 use std::sync::Arc;
 use std::time::SystemTime;
 use vm_manager::{FolderName, Share, StopEvidence, Withdrawn};
@@ -192,12 +192,7 @@ impl Conversation {
         } = select_account(&holdings.store, choice, product)?;
         let tuning = provider::Tuning::at(effort.as_deref())?;
 
-        let run_dir = product
-            .app
-            .new_run(first.root().as_path())
-            .map_err(|e| format!("could not make a log folder: {e}"))?;
-        let run_lock = exarch::app::RunLock::try_acquire(&run_dir)
-            .map_err(|e| format!("could not lock the log folder {run_dir}: {e}"))?;
+        let (run_dir, run_lock) = product.app.new_run(first.root().as_path())?;
 
         let pending: Vec<PendingFolder> = judged
             .into_iter()
@@ -250,23 +245,8 @@ impl Conversation {
 
         let (runtime, tenures) = if let Some(hypervisor) = hypervisor {
             standing(stop)?;
-            let audit = product
-                .app
-                .own(XdgKind::State)
-                .and_then(netgate::AuditLog::open)
-                .map_err(|e| format!("network audit ledger: {e}"))?;
-            let net = netgate::Config {
-                policy: Arc::new(policy),
-                audit,
-                dialer: Arc::new(netgate::System),
-            };
             // VM boot and opening walks run concurrently; settle before assembling prompt & mounting.
-            let booted = exarch::vm::boot(&*hypervisor, net).map_err(|e| {
-                format!(
-                    "could not start a machine: {}",
-                    e.worded(|path| shown(path))
-                )
-            })?;
+            let booted = exarch::vm::boot(product.app, &*hypervisor, policy)?;
             let settle = || settle_initial(product, pending, stop);
             let (guest, tenures) = start_vm(product, options, settle, booted, config, provider)?;
             (Runtime::Vm(guest, run_lock), tenures)

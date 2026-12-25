@@ -69,7 +69,6 @@ fn the_engines_own_words_are_never_in_the_system_voice() {
     let LocalTranscript::Steering {
         text: relayed,
         voice: Voice::Relay,
-        preface: None,
     } = relayed
     else {
         panic!("{relayed:?}");

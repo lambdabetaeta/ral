@@ -9,7 +9,7 @@
 
 ## Where
 
-- `encode_card` in `exarch/src/card/encode.rs`, the inverse of `value_to_card` (`exarch/src/card/decode.rs`) on the decoder's image; `Dispatch::pin_read` (`exarch/src/agent/enquiry/pins.rs`) answers only `encode_card` of the stored `Card`, and `Dispatch::apply_pin` writes only a decoded `Card`, which `ControlState::step_local` (`exarch/src/record/control.rs`) folds into the register. The TUI reads it through `Port::pins`.
+- `encode_card` in `exarch/src/card/encode.rs`, the inverse of `value_to_card` (`exarch/src/card/decode.rs`) on the decoder's image; `Dispatch::pin_read` (`exarch/src/agent/enquiry/pins.rs`) answers only `encode_card` of the stored `Card`, and `Dispatch::apply_pin` writes only a decoded `Card`, which `ControlState::step_local` (`exarch/src/record/control.rs`) folds into the register. A window folds the same lines (`Seen::pins`).
 - Tests in `exarch/src/card/encode/tests.rs`: `round_trips_every_mark_with_optionals` and `sugar_normalizes_through_a_round_trip`.
 
 ## See also

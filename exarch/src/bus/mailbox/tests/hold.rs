@@ -1,4 +1,5 @@
 use super::*;
+use crate::bus::Deed;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 #[test]
@@ -13,7 +14,7 @@ fn an_item_in_hand_bars_a_hold_and_a_hold_bars_the_next_item() {
     let hold = run.try_hold().expect("a resting owner holds no lease");
     assert!(run.is_held());
     assert!(run.try_hold().is_none(), "one hold at a time");
-    address.steer("second".into(), None).unwrap();
+    address.say("second").unwrap();
     // A parking owner syncs its last line, and nothing else here does.
     let _ = journal.emit(Forensic::Cancelled).unwrap();
     let woken = std::thread::spawn(move || {
@@ -25,14 +26,11 @@ fn an_item_in_hand_bars_a_hold_and_a_hold_bars_the_next_item() {
     });
     assert!(wait_until(|| journal.is_synced()));
     assert_eq!(address.queued(), ["second"], "a held item is not lent");
-    address
-        .inspect(|view| assert!(!view.waiting_for_input()))
-        .unwrap();
     drop(hold);
     assert!(!run.is_held());
     assert!(wait_until(|| woken.is_finished()));
     let (_mailbox, input) = woken.join().unwrap();
-    assert!(matches!(input, (Post { sender: Sender::Human { .. }, text }, _) if text == "second"));
+    assert!(matches!(input, (Post { sender: Sender::Human, text }, _) if text == "second"));
     assert!(run.try_hold().is_none(), "the next item is in hand");
 }
 
@@ -42,7 +40,7 @@ fn a_cut_during_held_park_certification_refuses_the_first_lend() {
     let address = root.address().clone();
     let run = address.run().clone();
     let hold = run.try_hold().unwrap();
-    let post = address.steer("not lent".into(), None).unwrap();
+    let post = address.say("not lent").unwrap();
     let dirty = journal.commit(rows("dirty before park")).unwrap().number();
     let cutting = address.clone();
     let held = run.clone();
@@ -77,7 +75,7 @@ fn revoking_a_release_reports_the_gate_as_it_stood() {
     assert!(address.release());
     assert_eq!(address.revoke(), Some(Gate::Revoked));
     assert_eq!(address.revoke(), Some(Gate::Shut));
-    address.steer("job".into(), None).unwrap();
+    address.say("job").unwrap();
     assert!(address.release());
     let Next::Take { hand, exchange } = root.next() else {
         panic!("expected input")
@@ -101,9 +99,11 @@ fn only_an_input_in_hand_or_an_open_job_makes_a_gate_busy() {
     let (_dir, mut root) = mailbox(Admission::Gated);
     let address = root.address().clone();
     assert!(address.release());
-    address.steer("declined".into(), None).unwrap();
+    address.say("declined").unwrap();
     address.queue_join(AgentId::new(8));
-    address.command(Command::Read(Read::Resources)).unwrap();
+    address
+        .act(Deed::Command(Command::Read(Read::Resources)))
+        .unwrap();
     let pending = address.queued_posts();
     let Next::Hand(mut hand) = root.next() else {
         panic!("expected a join")

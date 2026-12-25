@@ -6,6 +6,7 @@ mod unoffered;
 use super::*;
 use crate::agent::Prompt;
 use crate::agent::testkit::*;
+use crate::bus::Deed;
 use crate::bus::{AgentLog, Command, Lease, Read, Signal, commits};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::Voice;
@@ -79,7 +80,7 @@ fn deliberate(session: &mut Agent, prompt: &str) -> Result<Outcome, Fault> {
 
 /// The steered prompt `text`, taken up.
 fn exchange(session: &mut Agent, text: &str) -> Lease {
-    session.address().steer(text.into(), None).unwrap();
+    session.address().say(text).unwrap();
     session.take_exchange().expect("the prompt is taken")
 }
 
@@ -109,7 +110,7 @@ fn shown(session: &Agent) -> Vec<String> {
 fn turn_started_precedes_the_first_sync_and_a_sync_failure_ends_the_life() {
     let mut session = Agent::for_test("system").unwrap();
     run_script(&mut session, Script::new());
-    session.address().steer("request".into(), None).unwrap();
+    session.address().say("request").unwrap();
     let recorder = session.seam();
     let before = recorder.sync_count();
     let observed = recorder.clone();
@@ -200,12 +201,14 @@ fn stop_after_the_first_steering_recalls_the_remaining_human_input() {
     let stopper = handle.clone();
     super::AFTER_STEERING.set(Some(Box::new(move || {
         assert_eq!(stopper.stop(job).unwrap(), Some(vec!["second".into()]));
-        stopper.steer("fresh".into(), None).unwrap();
+        stopper.say("fresh").unwrap();
     })));
     on_call(move || {
-        handle.steer("first".into(), None).unwrap();
-        handle.command(Command::Read(Read::Resources)).unwrap();
-        handle.steer("second".into(), None).unwrap();
+        handle.say("first").unwrap();
+        handle
+            .act(Deed::Command(Command::Read(Read::Resources)))
+            .unwrap();
+        handle.say("second").unwrap();
     });
     run_script(&mut session, calling(&[&["one: test-hook"]]));
     let outcome = session.deliberate(&exchange).unwrap();
@@ -250,15 +253,17 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
     let exchange = exchange(&mut session, "start");
     let handle = session.address().clone();
     on_call(move || {
-        handle.steer("first".into(), None).unwrap();
-        handle.command(Command::Read(Read::Context)).unwrap();
-        handle.steer("second".into(), None).unwrap();
+        handle.say("first").unwrap();
+        handle
+            .act(Deed::Command(Command::Read(Read::Context)))
+            .unwrap();
+        handle.say("second").unwrap();
         let hatch = Read::Hatch {
             memory: Memory::Amnemon,
             name: Some("walk-child".into()),
         };
-        handle.command(Command::Read(hatch)).unwrap();
-        handle.steer("third".into(), None).unwrap();
+        handle.act(Deed::Command(Command::Read(hatch))).unwrap();
+        handle.say("third").unwrap();
     });
     let before = session.seam().sync_count();
     let feed = observe(&session);
@@ -278,12 +283,12 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
     let durable = commits(session.seam());
     let posts: Vec<_> = durable
         .iter()
-        .filter_map(|commit| match commit.records().first.value() {
-            Record::Control(Control::Posted(post)) if post.text != "start" => {
-                Some(PostId::of(commit))
-            }
-            _ => None,
+        .filter(|commit| {
+            commit.values().iter().any(
+                |row| matches!(row, Record::Control(Control::Posted(post)) if post.text != "start"),
+            )
         })
+        .map(PostId::of)
         .collect();
     let [first, read, second, hatch_post, third] = posts.as_slice() else {
         panic!("five posts arrived during the batch: {posts:?}");
@@ -494,12 +499,12 @@ fn stop_mid_batch_answers_untouched_calls_together_and_keeps_queued_prompts() {
     let handle = session.address().clone();
     let queue = handle.clone();
     on_call(move || {
-        queue.steer("queued prompt".into(), None).unwrap();
+        queue.say("queued prompt").unwrap();
     });
     on_call(move || {
         assert!(handle.stop_current());
         assert_eq!(handle.queued(), ["queued prompt"]);
-        handle.steer("fresh prompt".into(), None).unwrap();
+        handle.say("fresh prompt").unwrap();
     });
     run_script(
         &mut session,
@@ -540,7 +545,7 @@ fn a_mid_exchange_input_segment_commits_all_steering_on_one_line() {
         let retired = torn_down(&[]);
         session.body.nursery.adopt((*worker).clone(), retired);
         let address = session.mailbox.address();
-        address.steer("before".into(), None).unwrap();
+        address.say("before").unwrap();
         if surface {
             address.post_surface(session.generation(), None, vec![]);
         } else {
@@ -549,7 +554,7 @@ fn a_mid_exchange_input_segment_commits_all_steering_on_one_line() {
                 .deliver_report(Status::Failed(Cause::NoReply))
                 .unwrap();
         }
-        address.steer("after".into(), None).unwrap();
+        address.say("after").unwrap();
         let expected = address.queued_posts();
         let done = "r1: exarch-agents `reply 'done'";
         run_script(&mut session, calling(&[&["c1: 1"], &[done]]));
@@ -671,7 +676,7 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
                     .unwrap();
             }
             Source::Human => {
-                recipient.steer("boundary delivery".into(), None).unwrap();
+                recipient.say("boundary delivery").unwrap();
             }
             Source::Wakeup => {
                 let booked = recipient.inspect(|view| {
@@ -758,7 +763,7 @@ fn a_model_posted_during_a_tool_serves_the_next_request() {
         tuning: tuning.clone(),
     };
     on_call(move || {
-        handle.command(Command::Model(pick)).unwrap();
+        handle.act(Deed::Command(Command::Model(pick))).unwrap();
         assert_eq!(handle.queued(), ["/model switched-model"]);
         assert!(handle.inspect(|view| *view.selected() == old).unwrap());
     });

@@ -7,6 +7,7 @@ use crate::agent::fleet::Fleet;
 use crate::agent::nursery::Joined;
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Agent, LaunchConfig, LaunchEngine, Prompt, TestLaunch};
+use crate::bus::Deed;
 use crate::bus::{
     AgentAddress, AgentLog, AgentMailbox, Extra, FleetBus, Lease, Name, Next, Signal, Then, Unit,
 };
@@ -190,10 +191,12 @@ pub(crate) fn test_agent(
             .lock_ignore_poison();
         let command = fixture
             .address()
-            .command(crate::bus::Command::Read(crate::bus::Read::Hatch {
-                memory: Memory::Amnemon,
-                name: Some(name.into()),
-            }))
+            .act(Deed::Command(crate::bus::Command::Read(
+                crate::bus::Read::Hatch {
+                    memory: Memory::Amnemon,
+                    name: Some(name.into()),
+                },
+            )))
             .expect("fixture hatch posts");
         let mut hand = fixture.drain();
         assert!(matches!(hand.front(), Some(Unit::Command(id, _)) if *id == command));
@@ -354,7 +357,7 @@ pub(crate) fn is_began(message: &genai::chat::ChatMessage) -> bool {
 /// Seed one closed exchange for context and transcript tests.
 pub(crate) fn close_exchange(session: &mut Agent, prompt: &str, answer: &str) {
     let log = &mut session.body.log;
-    log.append_user(prompt.to_string(), Voice::Human, None)
+    log.append_user(prompt.to_string(), Voice::Human)
         .expect("a test prompt");
     log.append_assistant(genai::chat::ChatMessage::assistant(answer), None, None)
         .expect("a test answer");
@@ -363,7 +366,7 @@ pub(crate) fn close_exchange(session: &mut Agent, prompt: &str, answer: &str) {
 /// Leave the supplied calls pending for a dispatch test.
 pub(crate) fn open_tool_batch(session: &mut Agent, calls: Vec<ToolCall>) {
     let log = &mut session.body.log;
-    log.append_user("run the tools".into(), Voice::Human, None)
+    log.append_user("run the tools".into(), Voice::Human)
         .expect("a test prompt");
     log.append_assistant(genai::chat::ChatMessage::assistant(calls), None, None)
         .expect("a test tool batch");
@@ -543,10 +546,12 @@ pub(crate) fn human_child(
         .map_err(|why| failure(EngineStep::Starting, why).plain())?;
     let actor = session.address().clone();
     let post = actor
-        .command(crate::bus::Command::Read(crate::bus::Read::Hatch {
-            memory,
-            name: requested,
-        }))
+        .act(Deed::Command(crate::bus::Command::Read(
+            crate::bus::Read::Hatch {
+                memory,
+                name: requested,
+            },
+        )))
         .map_err(|why| why.to_string())?;
     let mut hand = session.mailbox.drain();
     assert!(matches!(hand.front(), Some(Unit::Command(id, _)) if *id == post));
@@ -739,7 +744,7 @@ impl Agent {
     pub(crate) fn clear(&mut self) -> Result<(), String> {
         let command = crate::bus::Command::Rewrite(crate::bus::Rewrite::Clear);
         self.address()
-            .command(command)
+            .act(Deed::Command(command))
             .map_err(|why| why.to_string())?;
         let decision = {
             let Next::Hand(mut hand) = self.mailbox.next() else {
@@ -762,12 +767,8 @@ impl Agent {
         exchange: &Scope,
         prompt: Prompt,
     ) -> Result<Outcome, Fault> {
-        let Prompt {
-            text,
-            voice,
-            preface,
-        } = prompt;
-        if let Err(refused) = self.body.log.append_user(text, voice, preface) {
+        let Prompt { text, voice } = prompt;
+        if let Err(refused) = self.body.log.append_user(text, voice) {
             self.body.reply = None;
             self.abort_unready()?;
             return Err(refused.into());
@@ -855,7 +856,7 @@ pub(crate) fn launch_child(
     );
     let address = child.address().clone();
     if let Some(text) = first {
-        address.steer(text, None).expect("test input posts");
+        address.say(&text).expect("test input posts");
     }
     let thread = super::spawn::attend_test(child).expect("test child launches");
     parent.body.nursery.adopt(address.clone(), thread);

@@ -1,5 +1,7 @@
 use super::*;
 use crate::bus::AgentLog;
+use crate::bus::Declined;
+use crate::bus::Deed;
 use crate::record::BirthKind;
 use ral_core::process::RootCause;
 use std::collections::VecDeque;
@@ -32,11 +34,11 @@ fn queue_restoration_matches_the_fold_after_takes_recalls_and_unwinds() {
     let address = root.address().clone();
     let _exchange = start(&mut root);
     for round in 0..4 {
+        address.say(&format!("first {round}")).unwrap();
         address
-            .steer(format!("first {round}"), Some("preface".into()))
+            .act(Deed::Command(Command::Read(Read::Resources)))
             .unwrap();
-        address.command(Command::Read(Read::Resources)).unwrap();
-        address.steer(format!("later {round}"), None).unwrap();
+        address.say(&format!("later {round}")).unwrap();
         assert_queue_is_mail(&address, &VecDeque::new());
         let mut hand = root.drain();
         assert_queue_is_mail(&address, &hand.units);
@@ -60,16 +62,16 @@ fn queue_restoration_matches_the_fold_after_takes_recalls_and_unwinds() {
 fn a_join_does_not_split_a_human_run() {
     let (_dir, mut root) = mailbox(Admission::Free);
     let address = root.address().clone();
-    address.steer("first".into(), None).unwrap();
+    address.say("first").unwrap();
     address.queue_join(AgentId::new(19));
-    address.steer("second".into(), None).unwrap();
+    address.say("second").unwrap();
     let Next::Hand(mut hand) = root.next() else {
         panic!("expected join")
     };
     assert_eq!(hand.join().unwrap(), Some(AgentId::new(19)));
     drop(hand);
     assert!(
-        matches!(take(&mut root).0, (Post { sender: Sender::Human { .. }, text }, _) if text == "first\nsecond")
+        matches!(take(&mut root).0, (Post { sender: Sender::Human, text }, _) if text == "first\nsecond")
     );
 }
 
@@ -97,10 +99,10 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
     );
     let actor = first.address().clone();
     let _ = actor
-        .command(Command::Read(Read::Hatch {
+        .act(Deed::Command(Command::Read(Read::Hatch {
             memory: Memory::Amnemon,
             name: None,
-        }))
+        })))
         .unwrap();
     let Next::Hand(mut hand) = first.next() else {
         panic!("expected a command")
@@ -133,10 +135,7 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
         assert!(!root.is_live());
         assert!(root.home().is_cancelled());
         assert!(matches!(root.inspect(|_| ()), Err(Unavailable::Failed(_))));
-        assert!(matches!(
-            root.steer("refused".into(), None),
-            Err(Refused::Failed(_))
-        ));
+        assert!(matches!(root.say("refused"), Err(Declined::Failed(_))));
     }
     assert!(matches!(
         journal_of(second).fault().unwrap().cause(),
@@ -289,7 +288,7 @@ fn a_newborn_is_closed_by_its_parents_close_clear_or_rebind() {
         }),
         ("clear", |root, log, _| {
             let rewrite = Command::Rewrite(Rewrite::Clear);
-            let _ = root.address().command(rewrite).unwrap();
+            let _ = root.address().act(Deed::Command(rewrite)).unwrap();
             let Next::Hand(mut hand) = root.next() else {
                 panic!("expected a command")
             };

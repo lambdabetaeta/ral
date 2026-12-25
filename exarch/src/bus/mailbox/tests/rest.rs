@@ -72,7 +72,6 @@ fn a_rest_ends_by_itself_only_where_a_job_may_open() {
             turn: log.context().next_id(),
             text: "table".into(),
             voice: Voice::Relay,
-            preface: None,
         });
         root.open_own(notice, log.context_mut()).unwrap().is_some()
     };

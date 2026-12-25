@@ -1,4 +1,5 @@
 use crate::agent::testkit::{self, scripted};
+use crate::bus::Deed;
 use crate::host::{Admission, HELPER_IDLE, Host, LaunchConfig, LaunchEngine};
 use crate::port::{Command, Read};
 use crate::provider::{Bureau, Toolset, roles::Roles, scripted::Script};
@@ -119,14 +120,14 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
         None,
     )
     .unwrap();
-    host.port()
-        .command(
-            host.children()[0],
-            Command::Read(Read::Hatch {
-                memory: Memory::Amnemon,
-                name: Some("second".into()),
-            }),
-        )
+    host.fleet()
+        .log
+        .address(host.children()[0])
+        .unwrap()
+        .act(Deed::Command(Command::Read(Read::Hatch {
+            memory: Memory::Amnemon,
+            name: Some("second".into()),
+        })))
         .unwrap();
     let (mut app, served) = app_for_host(&mut host);
     until(&mut app, |app| {

@@ -71,7 +71,7 @@ fn a_panic_while_dismissing_ends_the_run_without_appending() {
     }
     assert_eq!(seam.sync_count(), syncs);
     assert_eq!(dir.read(crate::record::RECORD).unwrap(), before);
-    assert!(other.steer("unrelated work".into(), None).is_err());
+    assert!(other.say("unrelated work").is_err());
 }
 
 #[test]

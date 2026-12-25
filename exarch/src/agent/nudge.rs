@@ -244,7 +244,6 @@ impl Nudges {
                 rows.push(LocalTranscript::Steering {
                     text: format!("[EXARCH // There is pinned state: {pinned}]"),
                     voice: Voice::Relay,
-                    preface: None,
                 });
             }
             Some(_) => {}
@@ -271,7 +270,6 @@ pub(crate) fn ask_for_gists(
     let table = outline.map(|outline| LocalTranscript::Steering {
         text: table(outline, reading.aim()),
         voice: Voice::Relay,
-        preface: None,
     });
     NonEmpty {
         first: notice(wanted(nudge, reading)),
@@ -298,7 +296,6 @@ pub(crate) fn ask_at_rest(
         turn: context.next_id(),
         text: table(outline, reading.aim()),
         voice: Voice::Relay,
-        preface: None,
     };
     let rules = notice(format!(
         "{}{WHAT_GISTS_ARE}\n\n{GIST_RULES}\n\n{stopped}{AT_REST}",

@@ -164,7 +164,7 @@ impl Acts {
         };
         let pending = (before.control(agent).into_iter()).flat_map(|of| of.mail().pending());
         let texts: Vec<_> = grouped(pending)
-            .filter(|run| matches!(run.first.1.sender, Sender::Human { .. }))
+            .filter(|run| matches!(run.first.1.sender, Sender::Human))
             .filter_map(|run| {
                 let back = run.iter().filter(|&&(id, _)| back(id));
                 NonEmpty::collect(back.map(|&(_, post)| post))

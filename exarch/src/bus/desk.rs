@@ -40,7 +40,6 @@ pub(super) struct Desk {
     pub(super) active: bool,
     pub(super) stopped: bool,
     pub(super) released: bool,
-    pub(super) waiting_for_input: bool,
     /// When a rest is to end by itself.
     pub(super) wake: Option<Instant>,
     pub(super) since: Instant,
@@ -48,7 +47,7 @@ pub(super) struct Desk {
 }
 
 impl Desk {
-    pub(super) fn new(who: Arc<AgentIdentity>, waiting_for_input: bool) -> Self {
+    pub(super) fn new(who: Arc<AgentIdentity>) -> Self {
         Self {
             lent: BTreeSet::new(),
             extras: BTreeMap::new(),
@@ -64,7 +63,6 @@ impl Desk {
             active: false,
             stopped: false,
             released: false,
-            waiting_for_input,
             wake: None,
             since: Instant::now(),
             started: Instant::now(),
@@ -82,7 +80,6 @@ impl Desk {
         self.exchange = exchange.map(Lease::node);
         self.yields = false;
         self.active = true;
-        self.waiting_for_input = false;
     }
 
     pub(super) fn interrupt(&mut self) {
@@ -93,8 +90,7 @@ impl Desk {
     }
 
     /// A post has come; all but a command open an exchange.
-    pub(super) fn arrived(&mut self, sender: &Sender) {
-        self.waiting_for_input = false;
+    pub(super) fn arrived(&self, sender: &Sender) {
         if self.yields
             && !matches!(sender, Sender::Command(_))
             && let Some(exchange) = &self.exchange
@@ -176,9 +172,6 @@ impl<'a> View<'a> {
     }
     pub(crate) fn reply_pending(&self) -> bool {
         self.owes() || (self.report().is_none() && self.mail().job().is_some())
-    }
-    pub(crate) fn waiting_for_input(&self) -> bool {
-        self.desk.is_some_and(|desk| desk.waiting_for_input)
     }
     /// Whether the owner has an item in hand.
     pub(crate) fn active(&self) -> bool {

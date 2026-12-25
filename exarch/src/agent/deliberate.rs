@@ -339,11 +339,7 @@ impl Agent {
                         posts,
                         extra.as_ref(),
                         Some(exchange),
-                        |text, voice, preface| LocalTranscript::Steering {
-                            text,
-                            voice,
-                            preface,
-                        },
+                        |text, voice| LocalTranscript::Steering { text, voice },
                     )
                 })?;
                 drop(taken.inspect(|_| {

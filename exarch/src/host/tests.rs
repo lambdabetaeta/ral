@@ -7,9 +7,11 @@ use super::*;
 use crate::agent::nursery::Joined;
 use crate::agent::testkit::{self, ral_call, scripted, set_provider, trunk};
 use crate::agent::{Admission, Agent, TestLaunch};
+use crate::bus::Deed;
 use crate::bus::{Command, Read, Rewrite, Signal};
+use crate::provider::Usage;
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{Control, Memory, Record, Sender, Transcript, Voice};
+use crate::record::{Control, Forensic, Memory, Record, Sender, Transcript, Voice};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -67,14 +69,14 @@ fn idle_hold(host: &Host) -> crate::bus::Hold {
 
 fn open_unnamed(host: &Host, expected_name: &str) -> AgentAddress {
     let main = host.children()[0];
-    host.port()
-        .command(
-            main,
-            Command::Read(Read::Hatch {
-                memory: Memory::Amnemon,
-                name: None,
-            }),
-        )
+    host.fleet()
+        .log
+        .address(main)
+        .unwrap()
+        .act(Deed::Command(Command::Read(Read::Hatch {
+            memory: Memory::Amnemon,
+            name: None,
+        })))
         .unwrap();
     let child = await_signal(host, |signal| match signal {
         Signal::Born(id, None) if id != main => Some(id),
@@ -97,8 +99,11 @@ fn unnamed_children_are_adopted_in_order_and_end_joins_all_three() {
     let children = [main.id(), first.id(), second.id()];
     assert_eq!(host.children(), children);
 
-    host.port()
-        .command(first.id(), Command::Rewrite(Rewrite::Close))
+    host.fleet()
+        .log
+        .address(first.id())
+        .unwrap()
+        .act(Deed::Command(Command::Rewrite(Rewrite::Close)))
         .unwrap();
     await_signal(&host, |signal| {
         matches!(signal, Signal::Transient(id, crate::record::Transient::Died { .. })
@@ -113,7 +118,7 @@ fn unnamed_children_are_adopted_in_order_and_end_joins_all_three() {
     assert!(failures.is_empty(), "{failures:?}");
     for root in [main, first, second] {
         assert!(!root.is_live());
-        assert!(root.steer("too late".into(), None).is_err());
+        assert!(root.say("too late").is_err());
     }
     assert!(
         !fleet.log.all_names_free(),
@@ -196,11 +201,60 @@ fn a_retained_port_does_not_retain_the_factory_after_end() {
     let root = host.children()[0];
 
     assert_eq!(host.end(), Vec::<String>::new());
-    assert_eq!(port.waiting_for_input(root), None);
-    assert_eq!(port.queued(root), Err(crate::port::Ended(root)));
+    assert_eq!(port.model(root), None);
     assert!(
         weak_factory.upgrade().is_none(),
         "the retained port does not hold the launch's factory"
+    );
+}
+
+#[test]
+fn a_port_retained_across_host_end_keeps_final_run_usage_but_no_live_rows() {
+    let mut root = trunk(false);
+    set_provider(
+        &mut root,
+        scripted(
+            "test-model",
+            Script::new()
+                .then(Reply::stalled("partial"))
+                .then(Reply::text("recovered")),
+        ),
+    );
+    let host = testkit::host(root);
+    let id = host.children()[0];
+    let port = host.port();
+    host.fleet().log.address(id).unwrap().say("go").unwrap();
+    let deadline = Instant::now() + WAIT;
+    let mut expected = Usage::default();
+    loop {
+        let signal = host
+            .feed()
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("the exchange settles after recovering from a stalled turn");
+        if let Signal::Commit(commits) = signal {
+            let mut settled = false;
+            for record in commits.iter().flat_map(crate::record::Commit::records) {
+                match record.value() {
+                    Record::Forensic(Forensic::UsageDelta { usage, .. }) => expected += *usage,
+                    Record::Control(Control::JobSettled { .. }) => settled = true,
+                    _ => {}
+                }
+            }
+            if settled {
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        expected.unreported, 1,
+        "the run's usage is not an empty total"
+    );
+    assert_eq!(host.end(), [] as [String; 0]);
+    assert_eq!(port.model(id), None);
+    let final_usage = port.usage();
+    assert_eq!(
+        serde_json::to_value(final_usage).unwrap(),
+        serde_json::to_value(expected).unwrap()
     );
 }
 
@@ -211,8 +265,11 @@ fn host_end_returns_a_latched_recording_failure_without_appending_on_teardown() 
     let host = testkit::host(root);
     recorder.fail_after(0);
     assert!(
-        host.port()
-            .submit(host.children()[0], "cannot record".into(), None)
+        host.fleet()
+            .log
+            .address(host.children()[0])
+            .unwrap()
+            .say("cannot record")
             .is_err()
     );
     let failures = host.end();
@@ -275,11 +332,9 @@ fn clear_through_the_host_ends_helpers_drops_reports_and_keeps_human_text() {
                 .then(Reply::text("reported")),
         ),
     );
+    root.address().say("human before clear").unwrap();
     root.address()
-        .steer("human before clear".into(), None)
-        .unwrap();
-    root.address()
-        .command(Command::Rewrite(Rewrite::Clear))
+        .act(Deed::Command(Command::Rewrite(Rewrite::Clear)))
         .unwrap();
     let helper = testkit::launch_child(&mut root, child, None);
     let deadline = Instant::now() + WAIT;
@@ -408,7 +463,12 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
     let root = host.children()[0];
     let log_file = host.run_dir().path().join(crate::record::RECORD);
 
-    host.port().submit(root, "turn one".into(), None).unwrap();
+    host.fleet()
+        .log
+        .address(root)
+        .unwrap()
+        .say("turn one")
+        .unwrap();
     let first = until_settled(&host);
     assert!(first.iter().any(|r| matches!(
         r,
@@ -435,7 +495,12 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
         "later engines boot under the new grants"
     );
 
-    host.port().submit(root, "turn two".into(), None).unwrap();
+    host.fleet()
+        .log
+        .address(root)
+        .unwrap()
+        .say("turn two")
+        .unwrap();
     let second = until_settled(&host);
     assert!(second.iter().any(|r| matches!(
         r,
@@ -507,8 +572,11 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
     );
     let host = testkit::host(root);
     let root_id = host.children()[0];
-    host.port()
-        .submit(root_id, "start worker".into(), None)
+    host.fleet()
+        .log
+        .address(root_id)
+        .unwrap()
+        .say("start worker")
         .unwrap();
     let _ = until_settled(&host);
 
@@ -539,8 +607,11 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
         );
     }
 
-    host.port()
-        .command(helper.id(), Command::Rewrite(Rewrite::Close))
+    host.fleet()
+        .log
+        .address(helper.id())
+        .unwrap()
+        .act(Deed::Command(Command::Rewrite(Rewrite::Close)))
         .unwrap();
     let deadline = Instant::now() + WAIT;
     loop {
@@ -563,8 +634,11 @@ fn rebind_engine_on_ended_root_returns_ended() {
     let host = testkit::host(trunk(false));
     let root_id = host.children()[0];
     let handle = host.fleet().log.address(root_id).unwrap();
-    host.port()
-        .command(root_id, Command::Rewrite(Rewrite::Close))
+    host.fleet()
+        .log
+        .address(root_id)
+        .unwrap()
+        .act(Deed::Command(Command::Rewrite(Rewrite::Close)))
         .unwrap();
     let deadline = Instant::now() + WAIT;
     let mut hold = loop {
@@ -648,7 +722,7 @@ fn rebind_engine_refuses_multi_root_fleet() {
         matches!(&outcome, RebindOutcome::Failed(why) if why.contains("2 roots share this fleet")),
         "expected multi-root refusal, got {outcome:?}"
     );
-    assert!(host.port().waiting_for_input(first).is_some());
+    assert!(host.port().model(first).is_some());
     assert_eq!(host.end(), Vec::<String>::new());
 }
 

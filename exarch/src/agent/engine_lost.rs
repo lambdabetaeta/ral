@@ -119,7 +119,6 @@ impl EngineLost {
             LocalTranscript::Steering {
                 text: format!("[EXARCH // The engine's failure: {cause}]"),
                 voice: Voice::Relay,
-                preface: None,
             },
         ]
     }

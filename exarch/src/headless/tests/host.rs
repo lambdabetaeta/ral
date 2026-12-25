@@ -38,9 +38,9 @@ fn blocking_root() -> Agent {
 }
 
 /// End `root` should the frontend hang.
-fn watch(port: Port, root: AgentId) -> impl Drop {
+fn watch(root: AgentAddress) -> impl Drop {
     ral_core::process::arm_callback(WAIT, move || {
-        let _ended = port.end(root);
+        root.run().exit_root(root.id(), Cause::Cancelled);
     })
 }
 
@@ -71,7 +71,7 @@ fn headless_attends_the_hosts_exact_staged_prompt_in_both_formats() {
         let [(root, seed)] = staged[..] else {
             panic!("the host stages a single root seed");
         };
-        let watchdog = watch(host.port(), root);
+        let watchdog = watch(host.fleet().log.address(root).unwrap());
         let shown = run_frontend(&host, seed, format);
         drop(watchdog);
         assert_eq!(shown.verdict, Ok(()));
@@ -179,7 +179,7 @@ fn a_staged_root_that_converses_is_refused_reply_and_settles_without_a_status() 
 /// `interfere` plays the outside world.
 fn verdict_after_fault(
     root: Agent,
-    interfere: impl FnOnce(AgentAddress, Port) + Send + 'static,
+    interfere: impl FnOnce(AgentAddress) + Send + 'static,
 ) -> Result<(), String> {
     let id = root.id();
     let seed = stage(&root, "please work");
@@ -190,9 +190,8 @@ fn verdict_after_fault(
         .publisher()
         .transient(id, Transient::Fault { text });
     let host = testkit::host(root);
-    let port = host.port();
-    let watchdog = watch(port.clone(), id);
-    let outside = std::thread::spawn(move || interfere(address, port));
+    let watchdog = watch(address.clone());
+    let outside = std::thread::spawn(move || interfere(address));
     let shown = run_frontend(&host, seed, OutputFormat::Text);
     outside.join().unwrap();
     drop(watchdog);
@@ -207,22 +206,22 @@ fn the_verdict_is_the_seeds_status_or_the_roots_end_and_never_an_earlier_fault()
         cause: testkit::service_response(400, "request refused"),
     };
     let replies = frontend_root(reply_script("42"), true);
-    assert_eq!(verdict_after_fault(replies, |_, _| {}), Ok(()));
+    assert_eq!(verdict_after_fault(replies, |_| {}), Ok(()));
     let refused = frontend_root(Script::new().then(Reply::error(refusal())), true);
     assert_eq!(
-        verdict_after_fault(refused, |_, _| {}),
+        verdict_after_fault(refused, |_| {}),
         Err(refusal().to_cause().describe())
     );
-    let stopped = verdict_after_fault(blocking_root(), |root, _| {
+    let stopped = verdict_after_fault(blocking_root(), |root| {
         until(|| job(&root).is_some());
         assert_eq!(root.stop(job(&root).unwrap()).unwrap(), Some(Vec::new()));
         until(|| job(&root).is_none());
         assert!(root.is_live(), "a stop does not end the root's life");
     });
     assert_eq!(stopped, Err("the agent was stopped".to_owned()));
-    let ended = verdict_after_fault(blocking_root(), |root, port| {
+    let ended = verdict_after_fault(blocking_root(), |root| {
         until(|| job(&root).is_some());
-        port.end(root.id()).unwrap();
+        root.run().exit_root(root.id(), Cause::Cancelled);
     });
     assert_eq!(ended, Err(Cause::Cancelled.to_string()));
 }
@@ -235,12 +234,12 @@ fn converse_carries_context_from_one_job_into_the_next() {
         .then(Reply::text("and again"));
     let host = frontend_host(script, false);
     let root = root_of(&host);
-    root.steer("first message".into(), None).unwrap();
+    root.say("first message").unwrap();
     let first = wait_settled(&host);
     assert!(!wrote(&first, &root, |record| {
         matches!(record, Record::Control(Control::Status { .. }))
     }));
-    root.steer("second message".into(), None).unwrap();
+    root.say("second message").unwrap();
     let second = wait_settled(&host);
     assert!(wrote(&second, &root, |record| matches!(record,
             Record::Transcript(Transcript::ToolResult(result))
@@ -262,7 +261,7 @@ fn waiting_on_helper(
     launch_child(&mut root, child, None);
     let host = testkit::host(root);
     let root = root_of(&host);
-    root.steer("please help".into(), None).unwrap();
+    root.say("please help").unwrap();
     let mut opened = false;
     let signals = receive_until(&host, |signal| {
         opened |= has_fact(signal, root.id(), |record| {
@@ -289,7 +288,7 @@ fn stop_keeps_helpers_working_and_their_report_in_the_same_job() {
     let stopped_job = job(&root).expect("the pending helper keeps the job open");
     assert_eq!(root.stop(stopped_job).unwrap(), Some(Vec::new()));
     assert!(helper.is_live(), "a stop cancels no helper life");
-    helper.steer("finish your task".into(), None).unwrap();
+    helper.say("finish your task").unwrap();
     signals.extend(wait_settled(&host));
     assert!(wrote(&signals, &root, |record| matches!(record,
         Record::Display(Display::SubagentDone { name, outcome: Status::Replied(()), .. })
@@ -315,7 +314,7 @@ fn a_stale_stop_leaves_the_next_jobs_queue_untouched() {
     set_provider(&mut root, scripted("test-model", script));
     let host = testkit::host(root);
     let root = root_of(&host);
-    root.steer("first".into(), None).unwrap();
+    root.say("first").unwrap();
     assert!(root.release());
     let first = wait_settled(&host);
     let settled = first
@@ -331,7 +330,7 @@ fn a_stale_stop_leaves_the_next_jobs_queue_untouched() {
             _ => None,
         })
         .expect("the first job settled");
-    root.steer("next".into(), None).unwrap();
+    root.say("next").unwrap();
     assert_eq!(root.stop(settled).unwrap(), None);
     assert_eq!(root.queued(), ["next"]);
     assert!(root.release());
@@ -352,10 +351,10 @@ fn a_reused_helper_keeps_its_thread_and_live_feed() {
         script = script.then(Reply::text("thanks for the second reply"));
     }
     let (host, root, helper, mut signals) = waiting_on_helper(script, replying(&["$[1]", "$[2]"]));
-    helper.steer("help".into(), None).unwrap();
+    helper.say("help").unwrap();
     signals.extend(wait_settled(&host));
     assert!(replied(&helper, 1));
-    root.steer("follow up".into(), None).unwrap();
+    root.say("follow up").unwrap();
     signals.extend(wait_settled(&host));
     assert!(replied(&helper, 2));
     signals.extend(host.feed().drain_pending());

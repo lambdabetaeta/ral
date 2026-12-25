@@ -47,21 +47,14 @@ pub(super) fn take_input(
     };
     let context = body.log.context();
     // No stop reaches it before its job is open.
-    let tail = prepare(
-        state,
-        posts,
-        extra.as_ref(),
-        None,
-        |text, voice, preface| {
-            assert!(context.is_ready(), "take-up requires a ready context");
-            LocalTranscript::UserPrompt {
-                turn: context.next_id(),
-                text,
-                voice,
-                preface,
-            }
-        },
-    );
+    let tail = prepare(state, posts, extra.as_ref(), None, |text, voice| {
+        assert!(context.is_ready(), "take-up requires a ready context");
+        LocalTranscript::UserPrompt {
+            turn: context.next_id(),
+            text,
+            voice,
+        }
+    });
     if tail.is_empty() {
         hand.take(Then::Nothing, vec![], None)?;
         return Ok(false);
@@ -124,7 +117,6 @@ impl Agent {
             match work {
                 Work::Exchange(exchange) => {
                     last = Some(self.exchange(&exchange));
-                    self.seam().transient(Transient::ExchangeEnded);
                 }
                 Work::Command(Decision::Clear { fresh, generation }) => {
                     if let Err(error) = self.apply_clear(fresh, generation) {
@@ -140,7 +132,6 @@ impl Agent {
                 Work::Ask => match self.ask_at_rest() {
                     Ok(Some(exchange)) => {
                         last = Some(self.exchange(&exchange));
-                        self.seam().transient(Transient::ExchangeEnded);
                     }
                     Ok(None) => {}
                     Err(_) => break,

@@ -79,8 +79,7 @@ fn replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file() 
         ),
     ] {
         let mut log = fresh_root();
-        log.append_user("where?".into(), Voice::Human, None)
-            .unwrap();
+        log.append_user("where?".into(), Voice::Human).unwrap();
         let dir = log.context().run_dir().clone();
         let (last, accepted) = rows.split_last().unwrap();
         for row in accepted {
@@ -169,7 +168,9 @@ fn an_empty_or_torn_published_head_and_an_old_sealed_body_refuse_read_only() {
             dir.publish(RECORD, bytes, ral_core::path::Visibility::Private)
                 .unwrap(),
         );
-        assert!(scan(dir.open_update(RECORD).unwrap(), &dir).is_err());
+        let refused = scan(dir.open_update(RECORD).unwrap(), &dir).err().unwrap();
+        let foreign = refused.to_string().contains("written by another version");
+        assert_eq!(foreign, bytes == sealed.as_bytes(), "{refused}");
         assert_eq!(dir.read(RECORD).unwrap(), bytes);
     }
 }
@@ -283,7 +284,7 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
     let root = fresh_root();
     let mut child = mnemon(&root, AgentId::new(1));
     child
-        .append_user("do something".into(), Voice::Peer, None)
+        .append_user("do something".into(), Voice::Peer)
         .unwrap();
     child
         .append_assistant(assistant_with_tool("in-flight"), None, None)
@@ -430,7 +431,7 @@ fn binary_reads_are_total_metadata_and_grep_never_reads_payloads() {
         "https://example.invalid/payload",
         Some("remote.png".into()),
     )));
-    log.append_user("parts".into(), Voice::Human, None).unwrap();
+    log.append_user("parts".into(), Voice::Human).unwrap();
     log.append_assistant(ChatMessage::assistant(parts), None, None)
         .unwrap();
     complete_round(&mut log, "next", "done");
@@ -693,13 +694,13 @@ fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
         [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(AgentId::new);
     let mut live = Live::found();
     live.log(root, |log| {
-        log.append_user("one".into(), Voice::Human, None).unwrap();
+        log.append_user("one".into(), Voice::Human).unwrap();
     });
     live.log(root, |log| {
         log.append_assistant(ChatMessage::assistant("answer"), None, None)
             .unwrap();
     });
-    live.local(root, posted(LocalSender::Human { preface: None }));
+    live.local(root, posted(LocalSender::Human));
     live.log(root, |log| {
         drop(log.seam().emit(usage_row()).unwrap());
     });

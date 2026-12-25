@@ -356,25 +356,19 @@ mod tests {
     }
 
     #[test]
-    fn only_the_trunks_human_messages_are_shown_without_their_preface() {
+    fn only_the_trunks_human_messages_are_shown() {
         let text = || "hello".to_owned();
-        let prompt = |preface: Option<&str>| Transcript::UserPrompt {
+        let prompt = Transcript::UserPrompt {
             turn: 1,
             text: text(),
             voice: Voice::Human,
-            preface: preface.map(str::to_owned),
         };
         let steering = Transcript::Steering {
             text: text(),
             voice: Voice::Human,
-            preface: None,
         };
         // Steering joins a turn, so it is no anchor for a rewind.
-        for (transcript, turn) in [
-            (prompt(None), Some(1)),
-            (prompt(Some("The folders shared with you")), Some(1)),
-            (steering, None),
-        ] {
+        for (transcript, turn) in [(prompt, Some(1)), (steering, None)] {
             let human = json!({"type": "human", "text": "hello", "turn": turn});
             assert_eq!(shown(transcript), [human, Value::Null]);
         }

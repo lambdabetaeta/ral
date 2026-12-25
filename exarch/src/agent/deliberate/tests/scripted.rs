@@ -426,7 +426,7 @@ fn an_overflow_by_old_thoughts_is_relieved() {
             ContentPart::Text("so".into()),
         ]);
         let log = &mut session.body.log;
-        log.append_user("think".into(), Voice::Human, None).unwrap();
+        log.append_user("think".into(), Voice::Human).unwrap();
         log.append_assistant(thought, None, Some(thinker)).unwrap();
         let before = session.body.log.context().bytes_now(&session.body.client);
         let outcome = deliberate(&mut session, "go");

@@ -59,7 +59,7 @@ fn an_engine_lost_during_provider_streaming_cancels_nothing() {
             Billing::Metered(Prices::Catalog),
         )),
     );
-    session.address().steer("go".into(), None).unwrap();
+    session.address().say("go").unwrap();
     let exchange = session.take_exchange().expect("the prompt is taken");
     let _outcome = session.exchange(&exchange);
     server.join().unwrap();

@@ -672,12 +672,7 @@ fn opening(
 /// How an opening tells the agent of a post it imported or withdrew.
 fn describe(post: &Post) -> String {
     match &post.sender {
-        Sender::Human { preface } => {
-            let preface = preface
-                .as_ref()
-                .map_or_else(String::new, |p| format!("{p}\n"));
-            format!("[human]\n{preface}{}", post.text)
-        }
+        Sender::Human => format!("[human]\n{}", post.text),
         Sender::Agent { from } => format!("[agent {from}]\n{}", post.text),
         Sender::Report { child } => format!("[report from agent {child}]\n{}", post.text),
         Sender::Seed(SeedKind::Prompt) => format!("[previous prompt]\n{}", post.text),

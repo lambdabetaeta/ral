@@ -27,7 +27,6 @@ fn prompt(context: &mut Context, text: &str) {
             turn,
             text: text.into(),
             voice: Voice::Human,
-            preface: None,
         },
     )
     .expect("a prompt at rest");
@@ -324,7 +323,6 @@ fn a_copied_text_leads_with_the_person_and_holds_no_output() {
                 turn,
                 text: "a worker reports".into(),
                 voice: Voice::Relay,
-                preface: None,
             },
         )
         .expect("a relay");
@@ -406,7 +404,6 @@ fn a_system_prompt_replaces_the_last_folds_and_leaves_an_open_batch_alone() {
             turn,
             text: "work".into(),
             voice: Voice::Human,
-            preface: None,
         },
     )
     .expect("a prompt at rest");
@@ -448,27 +445,6 @@ fn a_resume_must_be_fresh() {
     )
     .expect("a fresh resume");
     assert_eq!(context.current_turn(), Some(3));
-}
-
-#[test]
-fn a_preface_reaches_the_model_as_a_system_message_after_the_text_and_never_the_label() {
-    let mut context = Context::new(AgentId::new(0), fixture_dir());
-    let turn = context.next_id();
-    step(
-        &mut context,
-        Transcript::UserPrompt {
-            turn,
-            text: "hello".into(),
-            voice: Voice::Human,
-            preface: Some("the folders changed".into()),
-        },
-    )
-    .expect("a prompt at rest");
-    let roles: Vec<_> = context.rendered().into_iter().map(|m| m.role).collect();
-    assert_eq!(roles, [ChatRole::User, ChatRole::System]);
-    assert_eq!(texts(&context), ["hello", "the folders changed"]);
-    let labels: Vec<_> = context.rows().into_iter().map(|row| row.label).collect();
-    assert_eq!(labels, ["hello"]);
 }
 
 /// Copied gists filled under a wide stretch go into one row with the agent's

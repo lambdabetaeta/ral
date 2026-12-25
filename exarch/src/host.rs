@@ -9,8 +9,8 @@ pub use crate::agent::{
 };
 #[cfg(feature = "vm")]
 pub(crate) use crate::agent::{Dialled, Engine, Factory, Files, Reaper, undialled};
-use crate::bus::{AgentAddress, BusReceiver, Ended, FleetBus, Run};
-pub use crate::bus::{Gate, Hold};
+use crate::bus::{AgentAddress, BusReceiver, FleetBus, Run};
+pub use crate::bus::{Ended, Gate, Hold};
 use crate::port::Port;
 use crate::provider::{Bureau, Provider};
 pub use crate::record::Stage;
@@ -95,11 +95,11 @@ impl Host {
         &self.fleet.launch.policy.bureau
     }
 
-    pub fn feed(&self) -> &BusReceiver {
+    pub(crate) fn feed(&self) -> &BusReceiver {
         self.bus.rx()
     }
 
-    pub fn port(&self) -> Port {
+    pub(crate) fn port(&self) -> Port {
         Port::new(Arc::clone(&self.fleet.log))
     }
 

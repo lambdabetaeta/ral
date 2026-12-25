@@ -52,7 +52,6 @@ fn prompt(turn: u64, text: &str) -> LocalRow {
         turn,
         text: text.into(),
         voice: Voice::Human,
-        preface: None,
     })
     .into()
 }

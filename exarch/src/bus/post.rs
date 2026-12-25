@@ -107,7 +107,7 @@ impl Source {
     /// The source a pending post counts under.
     pub(crate) fn of(sender: &Sender) -> Self {
         match sender {
-            Sender::Human { .. } | Sender::Seed(_) => Self::User,
+            Sender::Human | Sender::Seed(_) => Self::User,
             Sender::Agent { .. } => Self::Message,
             Sender::Report { .. } => Self::Agent,
             Sender::Wakeup { .. } => Self::Schedule,

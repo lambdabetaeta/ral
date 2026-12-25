@@ -63,9 +63,10 @@ impl RecordLineFailure {
             Self::SealMismatch { sealed, actual } => format!(
                 "is corrupt: its commit hashes to {actual:?} but was sealed as {sealed:?}, so the file changed after it was written (edited by hand, or damaged on disk); {INTACT}"
             ),
-            Self::InvalidRecords(value) => {
-                format!("holds records this exarch does not read ({value}); {OLDER}")
-            }
+            // Its seal holds, so an exarch wrote it as it is.
+            Self::InvalidRecords(value) => format!(
+                "was written by another version of exarch, and only that version can resume or export this session. This one does not read its records: {value}"
+            ),
         }
     }
 }

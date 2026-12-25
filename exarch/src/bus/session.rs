@@ -187,18 +187,12 @@ impl AgentLog {
 
     // ── Transcript mutations ────────────────────────────────────────────────
 
-    /// Commit a top-level user prompt, opening a turn of its own. Only the
-    /// model reads `preface`.
+    /// Commit a top-level user prompt, opening a turn of its own.
     ///
     /// # Errors
     /// Refused as mid-turn (`Refused`), or the writer failed (`Unavailable`).
     #[cfg(test)]
-    pub(crate) fn append_user(
-        &mut self,
-        text: String,
-        voice: Voice,
-        preface: Option<String>,
-    ) -> Result<(), Uncommitted> {
+    pub(crate) fn append_user(&mut self, text: String, voice: Voice) -> Result<(), Uncommitted> {
         if !self.context.is_ready() {
             return Err(Uncommitted::Refused(
                 self.context.mutation_failure(ContextOperation::AcceptUser),
@@ -208,7 +202,6 @@ impl AgentLog {
             turn: self.context.next_id(),
             text,
             voice,
-            preface,
         })
         .map_err(Uncommitted::from)
     }
@@ -238,7 +231,7 @@ impl AgentLog {
     }
 
     /// Commit a steering line between a complete tool-result batch and the
-    /// next provider request. Only the model reads `preface`.
+    /// next provider request.
     ///
     /// # Errors
     /// Refused as incomplete or turnless (`Refused`), or the writer failed (`Unavailable`).
@@ -247,7 +240,6 @@ impl AgentLog {
         &mut self,
         text: String,
         voice: Voice,
-        preface: Option<String>,
     ) -> Result<(), Uncommitted> {
         if !self.context.is_awaiting_assistant() {
             return Err(Uncommitted::Refused(
@@ -258,12 +250,8 @@ impl AgentLog {
         if self.context.unclosed_turn().is_none() {
             return Err(Uncommitted::Refused(ContextFailure::SteeringWithoutTurn));
         }
-        self.record_transcript(LocalTranscript::Steering {
-            text,
-            voice,
-            preface,
-        })
-        .map_err(Uncommitted::from)
+        self.record_transcript(LocalTranscript::Steering { text, voice })
+            .map_err(Uncommitted::from)
     }
 
     /// Commit an assistant reply, moving the turn on to await tool results

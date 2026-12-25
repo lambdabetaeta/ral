@@ -310,7 +310,6 @@ fn prompt(text: &str) -> Transcript {
         turn: 1,
         text: text.into(),
         voice: Voice::Human,
-        preface: None,
     }
 }
 

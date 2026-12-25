@@ -1,12 +1,16 @@
 use super::*;
+use crate::bus::Declined;
+use crate::bus::Deed;
 use crate::record::SeedKind;
 
 #[test]
 fn a_gated_root_holds_text_but_runs_commands_before_release() {
     let (_dir, mut root) = mailbox(Admission::Gated);
     let address = root.address().clone();
-    address.steer("wait for release".into(), None).unwrap();
-    address.command(Command::Read(Read::Resources)).unwrap();
+    address.say("wait for release").unwrap();
+    address
+        .act(Deed::Command(Command::Read(Read::Resources)))
+        .unwrap();
     assert!(matches!(
         next_command(&mut root),
         Command::Read(Read::Resources)
@@ -14,7 +18,7 @@ fn a_gated_root_holds_text_but_runs_commands_before_release() {
     assert_eq!(address.queued(), ["wait for release"]);
     assert!(address.release());
     assert!(
-        matches!(take_with(&mut root, Then::Job).0, (Post { sender: Sender::Human { .. }, text }, _) if text == "wait for release")
+        matches!(take_with(&mut root, Then::Job).0, (Post { sender: Sender::Human, text }, _) if text == "wait for release")
     );
     settled(&mut root, false);
     assert_eq!(address.revoke(), Some(Gate::Shut));
@@ -85,10 +89,7 @@ fn idle_expiry_decides_after_settlement_and_refuses_later_input() {
     settled(&mut helper, false);
     assert!(matches!(helper.next(), Next::Ended));
     assert_eq!(address.home().cause(), Some(CancelCause::TimedOut));
-    assert!(matches!(
-        address.steer("too late".into(), None),
-        Err(Refused::Ended)
-    ));
+    assert!(matches!(address.say("too late"), Err(Declined::Ended(_))));
     let close = journal_of(&address).closed_at().unwrap();
     journal_of(&address).assert_synced_through(close);
 }

@@ -2,7 +2,7 @@
 
 use crate::product::{Product, RuntimeMode, Shared, StartOptions};
 use crate::wire::Survivors;
-use exarch::host::{Hold, Host, RebindMode, RebindOutcome};
+use exarch::host::{Ended, Hold, Host, RebindMode, RebindOutcome};
 use exarch::record::AgentId;
 use exarch::vm::Guest;
 use ral_core::authority::policy::{Baseline, FsOp, GrantStack};
@@ -162,7 +162,7 @@ fn rebind(
 }
 
 fn apply_rebind_outcome(
-    outcome: Result<RebindOutcome, exarch::port::Ended>,
+    outcome: Result<RebindOutcome, Ended>,
     stack: GrantStack,
 ) -> Result<GrantStack, Unmade> {
     // Only `host.end()` certifies a root's teardown, and it runs after this outcome is told.

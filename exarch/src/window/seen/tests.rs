@@ -4,6 +4,7 @@ use super::Seen;
 use crate::agent::testkit::{ral_call, scripted};
 use crate::agent::{Admission, LaunchConfig, LaunchEngine};
 use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
+use crate::bus::Deed;
 use crate::bus::{Command, Read, Rewrite, Said};
 use crate::host::Host;
 use crate::provider::roles::Roles;
@@ -114,8 +115,11 @@ pub(in crate::window) fn config(run: &OwnDir, roles: Roles, bureau: Vec<Script>)
 
 fn rewrite(host: &Host, agent: AgentId, rewrite: Rewrite) {
     let _ = host
-        .port()
-        .command(agent, Command::Rewrite(rewrite))
+        .fleet()
+        .log
+        .address(agent)
+        .unwrap()
+        .act(Deed::Command(Command::Rewrite(rewrite)))
         .unwrap();
 }
 
@@ -162,9 +166,9 @@ fn the_fold_says_what_the_live_run_says() {
     .unwrap();
     let live = Arc::clone(&host.fleet().log);
     live.listen();
-    let port = host.port();
+    let address = |agent| live.address(agent).unwrap();
     let submit = |agent, text: &str| {
-        let _ = port.submit(agent, text.into(), None).unwrap();
+        let _ = address(agent).say(text).unwrap();
     };
 
     // A helper, a pin and a booking; the helper owes while the job is open.
@@ -197,7 +201,7 @@ fn the_fold_says_what_the_live_run_says() {
     let (seen, _) = folded(&run);
     assert_eq!(seen.recallable(main_id), ["q1\nq2"]);
     assert_eq!(seen.queued(main_id), ["q1\nq2"]);
-    assert_eq!(port.recall(main_id).unwrap(), ["q1\nq2"]);
+    assert_eq!(address(main_id).recall().unwrap(), ["q1\nq2"]);
     submit(main_id, "q3");
     let pick = Pick {
         choice: Choice {
@@ -207,13 +211,15 @@ fn the_fold_says_what_the_live_run_says() {
         },
         tuning: Tuning::default(),
     };
-    let _ = port.command(main_id, Command::Model(pick)).unwrap();
+    let _ = address(main_id)
+        .act(Deed::Command(Command::Model(pick)))
+        .unwrap();
     let (seen, _) = folded(&run);
     assert_eq!(seen.recallable(main_id), ["q3"]);
     assert_eq!(seen.queued(main_id), ["q3", "/model switched-model"]);
     let job = seen.job(main_id).expect("a job is open");
     assert_eq!(
-        port.stop(main_id, job).unwrap(),
+        address(main_id).stop(job).unwrap(),
         Some(vec!["q3".to_string()])
     );
     let_stop.send(()).unwrap();
@@ -259,7 +265,7 @@ fn the_fold_says_what_the_live_run_says() {
         memory: Memory::Amnemon,
         name: Some("side".into()),
     });
-    let _ = port.command(main_id, hatch).unwrap();
+    let _ = address(main_id).act(Deed::Command(hatch)).unwrap();
     let mut side = None;
     let (seen, commits) = until(&host, |seen, commits| {
         side = commits
@@ -324,7 +330,13 @@ fn the_fold_says_what_the_live_run_says() {
     let live = Arc::clone(&host.fleet().log);
     live.listen();
     let before = answers(&folded(&run).1, main_id);
-    let _ = host.port().submit(main_id, "again".into(), None).unwrap();
+    let _ = host
+        .fleet()
+        .log
+        .address(main_id)
+        .unwrap()
+        .say("again")
+        .unwrap();
     let (seen, _) = until(&host, |seen, commits| {
         answers(commits, main_id) > before && seen.at_rest(main_id)
     });

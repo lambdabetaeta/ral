@@ -595,8 +595,8 @@ mod tests {
         crate::tests::with_xdg_home(
             "app::scratch::tests::resume_refuses_a_held_item_then_replaces_only_its_stale_scratch",
             |home| {
-                let run = EXARCH.new_run(home).unwrap();
-                let other = EXARCH.new_run(home).unwrap();
+                let run = EXARCH.new_run(home).unwrap().0;
+                let other = EXARCH.new_run(home).unwrap().0;
                 let found =
                     |run| Scratch::found(EXARCH, run, RunLock::try_acquire(run).unwrap()).unwrap();
                 let scratch = found(&run);

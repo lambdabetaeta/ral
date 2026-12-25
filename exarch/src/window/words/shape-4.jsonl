@@ -10,8 +10,8 @@
 {"sum":"74858e418c5ef8de","commit":{"at_unix_ms":0,"line":{"decision":{"open":{"agent":0,"turn":2,"interrupted":true,"imported":[1],"discarded":[],"reserved":7,"note":"resumed","received":"sent","rows":[{"forensic":"cancelled"}],"report":[0,"report"]}}}}}
 {"sum":"21fa505fcc617bfd","commit":{"at_unix_ms":0,"line":{"decision":{"pay":{"agent":1,"status":{"replied":[{"list":1},"unit"]},"report":[0,"report"]}}}}}
 {"sum":"7d8d9d3c0a4532d6","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"transcript":{"system":{"text":"s"}}}}]}}}}
-{"sum":"7b0f3bf8d40f54eb","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"transcript":{"user_prompt":{"turn":1,"text":"prompt","voice":"human","preface":null}}}}]}}}}
-{"sum":"42781ac540b2b776","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"transcript":{"steering":{"text":"steer","voice":"relay","preface":"changed"}}}}]}}}}
+{"sum":"c9175773479b7725","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"transcript":{"user_prompt":{"turn":1,"text":"prompt","voice":"human"}}}}]}}}}
+{"sum":"762fc2598fac4179","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"transcript":{"steering":{"text":"steer","voice":"relay"}}}}]}}}}
 {"sum":"443abc422d6e77cb","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"transcript":{"assistant_message":{"turn":18446744073709551615,"message":{"role":"Assistant","parts":[{"genai":{"Text":"text"}},{"genai":{"Binary":{"content_type":"image/png","source":{"Base64":"AA=="}}}},{"genai":{"Binary":{"content_type":"image/png","source":{"Url":"url"},"name":"name"}}},{"genai":{"ToolCall":{"call_id":"id","fn_name":"fn","fn_arguments":{"z":18446744073709551615,"a":null},"thought_signatures":["signature"]}}},{"genai":{"ToolResponse":{"call_id":"id","content":"result"}}},{"genai":{"ThoughtSignature":"thought"}},{"genai":{"ReasoningContent":"reasoning"}},{"custom":{"model":null,"data":{"x":[true,null,"text",18446744073709551615,1.5]}}}],"options":{}},"stop_reason":"stop"}}}}]}}}}
 {"sum":"4ba4f6bfd99a9f8e","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"transcript":{"tool_dispatched":{"id":"call"}}}}]}}}}
 {"sum":"afa0d68b6436be94","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"transcript":{"tool_result":{"id":"call","content":"result"}}}}]}}}}
@@ -21,7 +21,7 @@
 {"sum":"c7be38d2387e33ca","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"transcript":{"briefed":{"text":"b"}}}}]}}}}
 {"sum":"d5297560b5258252","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"transcript":{"looked":{"path":"p","format":"png","width":32,"height":32,"data":"AA=="}}}}]}}}}
 {"sum":"80cbc6232234aa12","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"transcript":{"rewound":{"anchor":1}}}}]}}}}
-{"sum":"ffc8ca1e42a48e84","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"control":{"posted":{"sender":{"human":{"preface":null}},"text":"text"}}}]}}}}
+{"sum":"2a566e2a9e97fb2f","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"control":{"posted":{"sender":"human","text":"text"}}}]}}}}
 {"sum":"b108ba3b4f1d5815","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"control":"job_opened"}]}}}}
 {"sum":"4345aad11382d110","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"control":{"job_settled":{"job":1,"stopped":true}}}]}}}}
 {"sum":"717e97a33a41cf5d","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"control":{"taken":{"posts":[1]}}}]}}}}
@@ -60,7 +60,7 @@
 {"sum":"910649b1acaf30c4","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"forensic":{"prune":{"names":["binding"],"idle_calls":[18446744073709551615]}}}}}]}}}}
 {"sum":"cb55c08864470ea9","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"forensic":{"retried":{"error":{"unavailable":[{"tag":"refused"},{"string":"refused"}]}}}}}}]}}}}
 {"sum":"135e4de3ccab07ef","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"forensic":{"provider_error":{"error":{"unavailable":[{"tag":"refused"},{"string":"refused"}]}}}}}}]}}}}
-{"hello":{"shape":3,"window":"cccccccccccccccccccccccccccccccc"}}
+{"hello":{"shape":4,"window":"cccccccccccccccccccccccccccccccc"}}
 {"sync":4}
 {"quit":{}}
 {"act":{"number":1,"agent":0,"deed":{"post":"hi"}}}
@@ -73,7 +73,7 @@
 {"act":{"number":1,"agent":0,"deed":{"read":"resources"}}}
 {"act":{"number":1,"agent":0,"deed":{"rewrite":"clear"}}}
 {"act":{"number":1,"agent":0,"deed":{"rewrite":"close"}}}
-{"greeting":{"shape":3,"now":2,"about":{"folder":"/w","card":[{"text":{"spans":[{"role":"strong","text":"card"}]}}],"resumed":{"0":{"turn":1,"bytes":2}}},"session":{"model":"m","state":"ready","since":1},"written":{"commit":1,"end":2}}}
+{"greeting":{"shape":4,"now":2,"about":{"folder":"/w","card":[{"text":{"spans":[{"role":"strong","text":"card"}]}}],"resumed":{"0":{"turn":1,"bytes":2}}},"session":{"model":"m","state":"ready","since":1},"written":{"commit":1,"end":2}}}
 {"present":{"agent":0,"answer":{"keep":1,"add":"a"},"thought":{"keep":0,"add":""},"vitals":{"state":"waiting_on_agents","since":1,"streamed":2,"silent":3,"fault":"full","gone":["why"]}}}
 {"certified":1}
 {"declined":{"act":1,"why":"over"}}

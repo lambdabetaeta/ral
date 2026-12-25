@@ -420,11 +420,8 @@ fn joins(protocol: &Transcript) -> Option<Joins> {
 
 fn chat_messages(protocol: &Transcript) -> Vec<ChatMessage> {
     match protocol {
-        Transcript::UserPrompt { text, preface, .. }
-        | Transcript::Steering { text, preface, .. } => {
-            std::iter::once(ChatMessage::user(text.clone()))
-                .chain(preface.clone().map(ChatMessage::system))
-                .collect()
+        Transcript::UserPrompt { text, .. } | Transcript::Steering { text, .. } => {
+            vec![ChatMessage::user(text.clone())]
         }
         Transcript::Notice { text } | Transcript::Briefed { text } => {
             vec![ChatMessage::system(text.clone())]

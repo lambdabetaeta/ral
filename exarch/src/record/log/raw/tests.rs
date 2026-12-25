@@ -127,12 +127,10 @@ fn local_rows() -> Vec<LocalRow> {
                 turn: 1,
                 text: "prompt".into(),
                 voice: Voice::Human,
-                preface: None,
             },
             LocalTranscript::Steering {
                 text: "steer".into(),
                 voice: Voice::Relay,
-                preface: Some("changed".into()),
             },
             assistant(says(parts)),
             LocalTranscript::ToolDispatched { id: "call".into() },
@@ -162,15 +160,9 @@ fn local_rows() -> Vec<LocalRow> {
         Verb::Close,
         Verb::Model,
     ];
-    let senders = [
-        LocalSender::Human { preface: None },
-        LocalSender::Human {
-            preface: Some("changed".into()),
-        },
-        LocalSender::Surface,
-    ]
-    .into_iter()
-    .chain(verbs.map(LocalSender::Command));
+    let senders = [LocalSender::Human, LocalSender::Surface]
+        .into_iter()
+        .chain(verbs.map(LocalSender::Command));
     add(
         &mut all,
         senders.map(|sender| {

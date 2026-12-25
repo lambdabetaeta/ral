@@ -139,13 +139,19 @@ impl App {
         ))
     }
 
-    /// Create a run with a vacant name, then sync the held project directory.
+    /// Create a run with a vacant name, sync the held project directory, and take the run's lock.
     /// Windows does not certify the directory entry across power loss.
     ///
     /// # Errors
-    /// The project walk's, an exclusive make's, or a directory sync's.
-    pub fn new_run(self, cwd: &Path) -> Result<OwnDir, OwnError> {
-        new_run_in(&self.project(cwd)?, now_secs(), std::process::id())
+    /// The project walk's, an exclusive make's, a directory sync's or the lock's.
+    pub fn new_run(self, cwd: &Path) -> Result<(OwnDir, RunLock), String> {
+        let run = self
+            .project(cwd)
+            .and_then(|project| new_run_in(&project, now_secs(), std::process::id()))
+            .map_err(|e| format!("could not make a log folder for this run: {e}"))?;
+        let lock = RunLock::try_acquire(&run)
+            .map_err(|e| format!("could not lock the log folder {run}: {e}"))?;
+        Ok((run, lock))
     }
 }
 

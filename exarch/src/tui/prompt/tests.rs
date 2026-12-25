@@ -61,8 +61,8 @@ fn queued_recall_preserves_coalesced_text() {
         let mut prompt = new(vi);
         let fleet = Fleet::for_test();
         let agent = test_agent(&fleet, "main", None).expect("a fresh root");
-        agent.steer("one".into(), None).unwrap();
-        agent.steer("two\n\n界\n".into(), None).unwrap();
+        agent.say("one").unwrap();
+        agent.say("two\n\n界\n").unwrap();
         let expected = "one\ntwo\n\n界\n";
         assert!(prompt.takes_recall());
         prompt.restore_stopped_prompts(agent.recall().unwrap());

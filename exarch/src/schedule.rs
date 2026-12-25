@@ -665,6 +665,7 @@ impl ScheduleRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bus::Deed;
 
     use crate::agent::testkit::{
         drain_one, host, ral_call, scripted, set_provider, take_job, take_task, trunk,
@@ -881,7 +882,7 @@ mod tests {
     const SYNC_TIMEOUT: Duration = Duration::from_secs(5);
 
     fn open_job(mailbox: &mut AgentMailbox) {
-        mailbox.address().steer("start".into(), None).unwrap();
+        mailbox.address().say("start").unwrap();
         assert!(take_job(mailbox).is_some());
     }
 
@@ -946,7 +947,9 @@ mod tests {
             let (mut registry, mut mailbox, mut log, now) = terminal(Terminal::After);
             let address = mailbox.address().clone();
             if clear {
-                let post = address.command(Command::Rewrite(Rewrite::Clear)).unwrap();
+                let post = address
+                    .act(Deed::Command(Command::Rewrite(Rewrite::Clear)))
+                    .unwrap();
                 let Next::Hand(mut hand) = mailbox.next() else {
                     panic!("expected the clear command")
                 };
@@ -1150,8 +1153,11 @@ mod tests {
             })
             .unwrap();
         // A due timer would race the rest; the human's post is the next input.
-        host.port()
-            .submit(host.children()[0], "reply now".into(), None)
+        host.fleet()
+            .log
+            .address(host.children()[0])
+            .unwrap()
+            .say("reply now")
             .unwrap();
         let records = job_records(&host);
         assert!(

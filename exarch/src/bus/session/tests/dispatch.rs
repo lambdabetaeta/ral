@@ -15,7 +15,7 @@ fn assistant_batch() -> ChatMessage {
 
 fn batch() -> AgentLog {
     let mut log = fresh_root();
-    log.append_user("run the batch".into(), Voice::Human, None)
+    log.append_user("run the batch".into(), Voice::Human)
         .unwrap();
     log.append_assistant(assistant_batch(), None, None).unwrap();
     log

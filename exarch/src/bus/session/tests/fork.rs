@@ -3,9 +3,7 @@ use super::*;
 #[test]
 fn a_fork_drops_partial_batches_and_keeps_complete_results_in_order() {
     let mut parent = fresh_root();
-    parent
-        .append_user("where?".into(), Voice::Human, None)
-        .unwrap();
+    parent.append_user("where?".into(), Voice::Human).unwrap();
     let shown = |log: &AgentLog| serde_json::to_vec(&log.context().rendered()).unwrap();
     let (prompt, prompt_rows) = (shown(&parent), parent.context().rows());
     let batch = ["a", "c", "b"].map(tool_call).to_vec();

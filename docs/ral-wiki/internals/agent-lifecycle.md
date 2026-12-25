@@ -1,7 +1,7 @@
 ---
 verified_at_commit: 5eeb5c91c
 verified_at_date: 2026-12-24
-anchors: [Fleet, Agent, AgentAddress, AgentMailbox::next, Run, AgentIdentity, Launch::helper, Dispatch, Agent::end, Agent::replace_engine, Host::try_hold, Run::exit_root, AgentMailbox::deliver_report]
+anchors: [Fleet, Agent, AgentAddress, AgentMailbox::next, Run, AgentIdentity, Launch::helper, Dispatch, Agent::end, Agent::replace_engine, Host::try_hold, Run::cut_open, AgentMailbox::deliver_report]
 ---
 
 # An agent's life

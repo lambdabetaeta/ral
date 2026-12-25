@@ -343,6 +343,11 @@ impl PostId {
     pub(crate) fn of(commit: &Commit) -> Self {
         Self(commit.number())
     }
+
+    #[cfg(test)]
+    pub(crate) fn at(line: u64) -> Self {
+        Self(line)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -353,9 +358,7 @@ pub struct Post {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Sender {
-    Human {
-        preface: Option<String>,
-    },
+    Human,
     Agent {
         from: AgentId,
     },
@@ -422,16 +425,12 @@ pub enum Transcript {
         turn: u64,
         text: String,
         voice: Voice,
-        /// exarch's, read by the model after `text`; no view shows it.
-        preface: Option<String>,
     },
     /// A user line extending the newest turn: a steering line, or what exarch
     /// passes on.
     Steering {
         text: String,
         voice: Voice,
-        /// As a prompt's.
-        preface: Option<String>,
     },
     /// exarch's own words, extending the newest turn as steering does; no view
     /// shows them.
@@ -732,7 +731,7 @@ pub enum Presentation {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum LocalSender {
-    Human { preface: Option<String> },
+    Human,
     Surface,
     Command(Verb),
 }
@@ -774,12 +773,10 @@ pub enum LocalTranscript {
         turn: u64,
         text: String,
         voice: Voice,
-        preface: Option<String>,
     },
     Steering {
         text: String,
         voice: Voice,
-        preface: Option<String>,
     },
     Notice {
         text: String,
@@ -847,7 +844,7 @@ from!(
 impl From<LocalSender> for Sender {
     fn from(sender: LocalSender) -> Self {
         match sender {
-            LocalSender::Human { preface } => Self::Human { preface },
+            LocalSender::Human => Self::Human,
             LocalSender::Surface => Self::Surface,
             LocalSender::Command(verb) => Self::Command(verb),
         }
@@ -893,26 +890,10 @@ impl From<LocalTranscript> for Transcript {
     fn from(transcript: LocalTranscript) -> Self {
         match transcript {
             LocalTranscript::System { text } => Self::System { text },
-            LocalTranscript::UserPrompt {
-                turn,
-                text,
-                voice,
-                preface,
-            } => Self::UserPrompt {
-                turn,
-                text,
-                voice,
-                preface,
-            },
-            LocalTranscript::Steering {
-                text,
-                voice,
-                preface,
-            } => Self::Steering {
-                text,
-                voice,
-                preface,
-            },
+            LocalTranscript::UserPrompt { turn, text, voice } => {
+                Self::UserPrompt { turn, text, voice }
+            }
+            LocalTranscript::Steering { text, voice } => Self::Steering { text, voice },
             LocalTranscript::Notice { text } => Self::Notice { text },
             LocalTranscript::Briefed { text } => Self::Briefed { text },
             LocalTranscript::AssistantMessage {
@@ -993,8 +974,6 @@ pub enum Transient {
     },
     /// The durable copy already rides [`Transcript::AssistantMessage`].
     StopReason(String),
-    /// The owner is done with the exchange an input opened, however it ended.
-    ExchangeEnded,
     /// The agent's shell has fallen silent, or is heard again.
     ShellSilent(bool),
     /// A session's terminal recording failure, announced by its owner.

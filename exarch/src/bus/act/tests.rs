@@ -3,7 +3,7 @@ use crate::agent::Agent;
 use crate::agent::testkit::take_job;
 use crate::bus::{Said, commits};
 use crate::port::Port;
-use crate::record::{Control, Record, Voice};
+use crate::record::{Cause, Control, Record, Voice};
 
 fn fixture() -> (Agent, Port) {
     let agent = Agent::for_test("system").unwrap();
@@ -52,7 +52,7 @@ fn a_post_or_a_command_is_done_once_per_window_and_number() {
     once(&agent, &port, "a", 3, || {
         Deed::Command(Command::Read(crate::bus::Read::Context))
     });
-    assert_eq!(port.queued(agent.id()).unwrap(), ["go", "/context"]);
+    assert_eq!(agent.address().queued(), ["go", "/context"]);
     let lower = port.act(asked("a", 1), agent.id(), post()).unwrap();
     assert_eq!(lower, None);
     once(&agent, &port, "b", 1, post);
@@ -61,22 +61,22 @@ fn a_post_or_a_command_is_done_once_per_window_and_number() {
 #[test]
 fn a_recall_repeated_leaves_what_was_queued_since() {
     let (agent, port) = fixture();
-    port.submit(agent.id(), "first".into(), None).unwrap();
+    agent.address().say("first").unwrap();
     agent.fleet.log.listen();
     once(&agent, &port, "a", 1, || Deed::Recall);
     let said: Vec<Said> = agent.fleet.log.said();
     assert_eq!(said.len(), 1);
     assert_eq!(said[0].agents[&agent.id()].recallable, [""; 0]);
-    port.submit(agent.id(), "second".into(), None).unwrap();
+    agent.address().say("second").unwrap();
     let again = port.act(asked("a", 1), agent.id(), Deed::Recall).unwrap();
     assert_eq!(again, None);
-    assert_eq!(port.recallable(agent.id()).unwrap(), ["second"]);
+    assert_eq!(agent.address().recallable(), ["second"]);
 }
 
 #[test]
 fn a_stop_repeated_spares_the_next_exchange_of_its_job() {
     let (mut agent, port) = fixture();
-    port.submit(agent.id(), "go".into(), None).unwrap();
+    agent.address().say("go").unwrap();
     let (_, exchange) = take_job(&mut agent.mailbox).expect("the prompt");
     let job = agent
         .mailbox
@@ -86,7 +86,7 @@ fn a_stop_repeated_spares_the_next_exchange_of_its_job() {
     let stop = || Deed::Stop(job);
     // A post that a stop does not take back.
     agent.mailbox.post_surface(0, None, Vec::new());
-    port.submit(agent.id(), "queued".into(), None).unwrap();
+    agent.address().say("queued").unwrap();
 
     once(&agent, &port, "a", 1, stop);
     assert!(exchange.is_cancelled());
@@ -126,8 +126,11 @@ fn a_refused_act_writes_nothing() {
     };
     assert!(matches!(refused(Deed::Stop(job)), Declined::Over));
     assert!(matches!(refused(Deed::Recall), Declined::Nothing));
-    port.end(id).unwrap();
-    assert!(matches!(refused(post()), Declined::Ended(ended) if ended == id));
+    agent.fleet.log.exit_root(id, Cause::Cancelled);
+    let command = Deed::Command(Command::Read(crate::bus::Read::Context));
+    for deed in [post(), command, Deed::Recall, Deed::Stop(job)] {
+        assert!(matches!(refused(deed), Declined::Ended(ended) if ended == id));
+    }
 }
 
 #[test]
@@ -138,11 +141,24 @@ fn a_number_outlives_a_rewind_and_a_clear() {
     agent
         .body
         .log
-        .append_user("turn".into(), Voice::Human, None)
+        .append_user("turn".into(), Voice::Human)
         .unwrap();
     agent.body.log.rewind(1).unwrap();
     agent.clear().unwrap();
     let again = port.act(asked("a", 6), agent.id(), post()).unwrap();
     assert_eq!(again, None);
     once(&agent, &port, "a", 7, post);
+}
+
+#[test]
+fn a_failed_run_answers_as_failed_after_its_owners_are_gone() {
+    let agent = Agent::for_test("system").unwrap();
+    let (address, seam) = (agent.address().clone(), agent.seam().clone());
+    drop(agent);
+    assert!(matches!(address.say("late"), Err(Declined::Ended(_))));
+    drop(seam.fail(std::io::Error::other("injected")));
+    let command = Deed::Command(Command::Rewrite(crate::bus::Rewrite::Clear));
+    for deed in [post(), command, Deed::Recall, Deed::Stop(1.into())] {
+        assert!(matches!(address.act(deed), Err(Declined::Failed(_))));
+    }
 }

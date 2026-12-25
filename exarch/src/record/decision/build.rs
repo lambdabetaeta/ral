@@ -167,7 +167,7 @@ impl Pre<'_> {
                 Sender::Report { .. } | Sender::Surface => true,
                 Sender::Wakeup { .. } => clearing,
                 Sender::Agent { from } => below(from),
-                Sender::Human { .. } | Sender::Command(_) | Sender::Seed(_) => false,
+                Sender::Human | Sender::Command(_) | Sender::Seed(_) => false,
             })
             .map(|(id, _)| id)
             .collect())
@@ -198,7 +198,7 @@ pub(in crate::record) fn opening_mail(
     let mut discarded = Vec::new();
     for (id, post) in mail.pending().filter(|(id, _)| Some(*id) != reserved) {
         match &post.sender {
-            Sender::Human { .. }
+            Sender::Human
             | Sender::Agent { .. }
             | Sender::Report { .. }
             | Sender::Seed(SeedKind::Prompt) => {

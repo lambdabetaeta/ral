@@ -146,7 +146,7 @@ fn kill_during_scratch_binding_leaves_an_unpublished_run() {
 fn power_loss_drops_or_tears_only_an_uncertified_post() {
     let fixture = Fixture::new();
     let run = fixture.make_run(FRESH);
-    cut(&fixture, FRESH, Action::Post, Point::PostCommitted, true);
+    cut(&fixture, FRESH, Action::Post, Point::ActCommitted, true);
     let full = scan(&run);
     let end = certified(&run);
     let bytes = run.read(RECORD).unwrap();
@@ -352,7 +352,7 @@ fn retries_at_truncation_and_after_the_sync_preserve_recovered_facts() {
         &fixture,
         FRESH,
         Action::RetrySource,
-        Point::PostCommitted,
+        Point::ActCommitted,
         true,
     );
     let offset = certified(&source).end;
@@ -414,7 +414,7 @@ fn retries_at_truncation_and_after_the_sync_preserve_recovered_facts() {
 fn scratch_rotation_retries_after_rename_and_make_without_reusing_the_old_directory() {
     let fixture = Fixture::new();
     let run = fixture.make_run(FRESH);
-    cut(&fixture, FRESH, Action::Post, Point::PostCommitted, false);
+    cut(&fixture, FRESH, Action::Post, Point::ActCommitted, false);
     let binding = run.read("scratch").unwrap();
     let cache = fixture.scratch_cache();
     let dirs: Vec<_> = cache

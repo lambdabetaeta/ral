@@ -25,8 +25,8 @@ mod sink;
 pub(crate) mod stream;
 
 pub use channel::BusReceiver;
-#[cfg(any(test, feature = "test-util"))]
-pub use channel::{BusSender, channel};
+#[cfg(test)]
+pub use channel::channel;
 pub use hold::Hold;
 pub use mailbox::{
     Admission, AgentAddress, Command, Ended, Gate, RebindMode, RebindOutcome, Refused,

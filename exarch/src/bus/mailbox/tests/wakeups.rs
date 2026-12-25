@@ -1,13 +1,14 @@
 use super::*;
+use crate::bus::Declined;
 use crate::record::{Schedule, ScheduleOrigin};
 use ral_core::process::RootCause;
 
 /// How long parked owners are watched for a wake-up that should not come.
 const QUIET: Duration = Duration::from_millis(50);
 
-/// Run `next()` on its own thread, and return once it has parked: the desk mark
-/// read here, which this park must change, is written in the critical section
-/// that goes on to wait. The owner's own lines must already be certified. The
+/// Run `next()` on its own thread, and return once it has parked: the count
+/// read here rises in the critical section that goes on to wait. Nobody else may
+/// wait on the run, and the owner's own lines must already be certified. The
 /// result hands back the mailbox and what `then` made of the wake.
 #[allow(clippy::redundant_closure_for_method_calls)]
 pub(super) fn park<T: Send + 'static>(
@@ -15,7 +16,7 @@ pub(super) fn park<T: Send + 'static>(
     then: impl FnOnce(Next<'_>) -> T + Send + 'static,
 ) -> impl FnOnce() -> (AgentMailbox, T) {
     let address = mailbox.address().clone();
-    let mark = move || address.inspect(|view| view.waiting_for_input()).unwrap();
+    let mark = move || address.run().waits();
     let before = mark();
     let (send, woken) = mpsc::channel();
     std::thread::spawn(move || {
@@ -43,10 +44,7 @@ fn a_cut_root_or_an_ended_run_wakes_a_parked_owner() {
         let woken = park(root, |next| matches!(next, Next::Ended));
         end(&address);
         assert!(woken().1);
-        assert!(matches!(
-            address.steer("too late".into(), None),
-            Err(Refused::Ended)
-        ));
+        assert!(matches!(address.say("too late"), Err(Declined::Ended(_))));
     }
 }
 

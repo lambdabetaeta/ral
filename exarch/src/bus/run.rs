@@ -45,6 +45,9 @@ pub(crate) struct Run {
     syncs: Mutex<Vec<u64>>,
     #[cfg(test)]
     notifications: AtomicU64,
+    /// How often a holder of the lock has gone to wait.
+    #[cfg(test)]
+    waits: AtomicU64,
 }
 
 pub(super) struct State {
@@ -137,6 +140,8 @@ impl Guard<'_> {
         if std::mem::take(&mut self.changed) {
             self.run.notify();
         }
+        #[cfg(test)]
+        let _ = self.run.waits.fetch_add(1, Ordering::Relaxed);
         let state = self.state.take().expect("a guard holds the state");
         let state = match timeout {
             Some(timeout) => {
@@ -329,7 +334,7 @@ impl Guard<'_> {
             let control = self.log.control(id).expect("a born agent");
             let live = self.desk(id).is_ok();
             let recallable = if live {
-                self.withdrawal(id).0
+                crate::record::listed(control.mail().pending(), false)
             } else {
                 Vec::new()
             };
@@ -491,6 +496,8 @@ impl Run {
             syncs: Mutex::default(),
             #[cfg(test)]
             notifications: AtomicU64::new(0),
+            #[cfg(test)]
+            waits: AtomicU64::default(),
         };
         run.failure.bind_root(scope);
         Arc::new(run)
@@ -667,6 +674,7 @@ impl Run {
     }
 
     /// Cut `root`, whatever its agents are doing.
+    #[cfg(test)]
     pub(crate) fn exit_root(&self, root: AgentId, cause: Cause) {
         if let Ok(mut guard) = self.lock() {
             guard.cut(root, stopped(cause));
@@ -878,6 +886,10 @@ impl Run {
 
     pub(super) fn subtree(&self, agent: AgentId) -> Vec<AgentId> {
         self.lock().expect("run lock intact").log.subtree(agent)
+    }
+
+    pub(super) fn waits(&self) -> u64 {
+        self.waits.load(Ordering::Relaxed)
     }
 
     pub(super) fn notifications(&self) -> u64 {

@@ -54,6 +54,7 @@ fn an_open_helper_answers_a_follow_up_after_its_first_reply() {
     let handle = launch_child(&mut parent, helper, None);
     let replied = |value| (handle.id(), Status::Replied(FOValue::Int { value }));
     assert_eq!(next_child(&mut parent), replied(1));
+    poll_until(|| handle.inspect(|view| !view.working()).unwrap());
     fixture_message(&parent.mailbox, &handle, "another question");
     assert_eq!(next_child(&mut parent), replied(2));
     poll_until(|| handle.inspect(|view| !view.working()).unwrap());
@@ -64,12 +65,14 @@ fn an_open_helper_answers_a_follow_up_after_its_first_reply() {
         Signal::Commit(commits) => {
             let mut rows = commits.iter().flat_map(|commit| commit.values());
             let prompt = |r| matches!(r, &Record::Transcript(Transcript::UserPrompt { .. }));
-            rows.any(prompt).then_some("prompt")
+            let settled = |r| matches!(r, &Record::Control(Control::JobSettled { .. }));
+            rows.find_map(|r| {
+                (prompt(r).then_some("prompt")).or_else(|| settled(r).then_some("settled"))
+            })
         }
-        Signal::Transient(id, Transient::ExchangeEnded) if *id == handle.id() => Some("ended"),
         _ => None,
     });
-    assert!(marks.eq(["prompt", "ended", "prompt", "ended"]));
+    assert!(marks.eq(["prompt", "settled", "prompt", "settled"]));
 }
 
 #[test]

@@ -1,5 +1,7 @@
 use super::wakeups::park;
 use super::*;
+use crate::bus::Declined;
+use crate::bus::Deed;
 
 fn last(journal: &Recorder) -> u64 {
     journal.run().written().unwrap().commit
@@ -17,10 +19,12 @@ fn external_posts_commands_and_nonempty_withdrawals_sync_outside_the_cell() {
         });
     };
     witness();
-    address.steer("first".into(), None).unwrap();
+    address.say("first").unwrap();
     journal.assert_synced_through(last(&journal));
     witness();
-    address.command(Command::Read(Read::Resources)).unwrap();
+    address
+        .act(Deed::Command(Command::Read(Read::Resources)))
+        .unwrap();
     journal.assert_synced_through(last(&journal));
     witness();
     assert_eq!(address.recall().unwrap(), ["first"]);
@@ -30,26 +34,26 @@ fn external_posts_commands_and_nonempty_withdrawals_sync_outside_the_cell() {
         Command::Read(Read::Resources)
     ));
     let exchange = start(&mut mailbox);
-    address.steer("withdraw".into(), None).unwrap();
+    address.say("withdraw").unwrap();
     let job = address.inspect(|view| view.mail().job()).unwrap().unwrap();
     witness();
     assert_eq!(address.stop(job).unwrap(), Some(vec!["withdraw".into()]));
     journal.assert_synced_through(last(&journal));
     assert!(exchange.is_cancelled());
-    let before = journal.sync_count();
     assert_eq!(address.stop(job).unwrap(), Some(Vec::new()));
+    let before = journal.sync_count();
     assert_eq!(address.recall().unwrap(), [] as [std::string::String; 0]);
     assert_eq!(journal.sync_count(), before);
 }
 
 #[test]
-fn post_sync_failure_is_queued_possibly_read_and_never_safe_to_resend() {
+fn a_post_that_cannot_be_certified_fails_and_stays_queued() {
     let (_dir, journal, mailbox) = journaled(Admission::Free, "post-unsynced");
     let address = mailbox.address();
     journal.before_sync(|| Err(std::io::Error::other("injected sync failure")));
-    let error = address.steer("accepted".into(), None).unwrap_err();
-    assert!(matches!(error, Refused::Unsynced(_)));
-    assert!(error.to_string().contains("do not automatically resend"));
+    let error = address.say("accepted").unwrap_err();
+    assert!(matches!(error, Declined::Failed(_)));
+    assert!(error.to_string().contains("inspect or resume the run"));
     assert!(!address.is_live());
     assert_eq!(address.queued_posts().len(), 1);
     assert!(address.recall().is_err());
@@ -62,7 +66,7 @@ fn recall_and_stop_do_not_swallow_failed_withdrawal_sync() {
         let (_dir, journal, mut mailbox) = journaled(Admission::Free, "withdraw-unsynced");
         let exchange = start(&mut mailbox);
         let address = mailbox.address();
-        address.steer("queued".into(), None).unwrap();
+        address.say("queued").unwrap();
         journal.before_sync(|| Err(std::io::Error::other("withdraw sync failed")));
         if stop {
             let job = address.inspect(|view| view.mail().job()).unwrap().unwrap();

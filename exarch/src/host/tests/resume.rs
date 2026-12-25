@@ -324,8 +324,11 @@ fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
         "{after:?}"
     );
 
-    host.port()
-        .submit(host.children()[0], "look".into(), None)
+    host.fleet()
+        .log
+        .address(host.children()[0])
+        .unwrap()
+        .say("look")
         .unwrap();
     let records = until_settled(&host);
     let result = |wanted: &str| {
@@ -362,14 +365,20 @@ fn resume_child() {
     )
     .unwrap();
     let root = host.children()[0];
-    host.port()
-        .submit(root, "before the kill".into(), None)
+    host.fleet()
+        .log
+        .address(root)
+        .unwrap()
+        .say("before the kill")
         .unwrap();
     assert!(host.release(root));
     let _ = until_settled(&host);
     super::open_unnamed(&host, "agent-1");
-    host.port()
-        .submit(root, "crash prompt".into(), None)
+    host.fleet()
+        .log
+        .address(root)
+        .unwrap()
+        .say("crash prompt")
         .unwrap();
     loop {
         std::thread::park();
