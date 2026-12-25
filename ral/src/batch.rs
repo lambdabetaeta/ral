@@ -16,11 +16,11 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use crate::cli::{BatchOpts, RunOpts};
+use crate::cli::{BatchOpts, CheckAgainst, RunOpts};
 use crate::engine::ENGINE_DEFINITIONS;
 use crate::own_failure;
 use crate::platform::{local_attach, probe_terminal};
-use crate::protocol::boot::{BATCH, BatchConfig, Boot, settle};
+use crate::protocol::boot::{BATCH, BatchConfig, Boot, REPL, settle};
 use crate::site::{Silent, site};
 
 /// Batch's session surface: a watched worker's lines on stdout.
@@ -99,9 +99,10 @@ fn emit_audit_report(outcome: FOValue, trail: Vec<FOValue>, pretty: bool) {
 /// Execute `source`, read from `origin`, non-interactively: a script file, or
 /// the virtual `<stdin>` or `-c`.
 ///
-/// Boots a `batch` engine, dispatches its boot builtin, then the script; when
-/// `--audit` is active, reports the script's run as one report envelope on
-/// stderr. `--check` boots identically, then checks without evaluating.
+/// Boots a `batch` engine, or under `-i --check` a `repl` one, dispatches its
+/// boot builtin, then the script; when `--audit` is active, reports the
+/// script's run as one report envelope on stderr. `--check` checks without
+/// evaluating.
 ///
 /// Every batch source passes through here, so line endings are normalised
 /// here too — one place, one rule.
@@ -144,7 +145,11 @@ pub(crate) fn run_source(
         }
     };
 
-    let attach = match local_attach(BATCH, terminal, BatchConfig { args: script_args }.encode()) {
+    let (definition, host_config) = match check {
+        Some(CheckAgainst::Interactive) => (REPL, FOValue::Unit),
+        Some(CheckAgainst::Batch) | None => (BATCH, BatchConfig { args: script_args }.encode()),
+    };
+    let attach = match local_attach(definition, terminal, host_config) {
         Ok(attach) => attach,
         Err(why) => {
             errln!("ral: {why}");
@@ -181,7 +186,7 @@ pub(crate) fn run_source(
     let script = Run {
         last: true,
         ..run(
-            if check {
+            if check.is_some() {
                 Program::Check(source)
             } else {
                 Program::Source(source)
@@ -190,7 +195,7 @@ pub(crate) fn run_source(
         )
     };
     let status = dispatch(&transport, script, audit.then_some(pretty));
-    tick(if check { "check" } else { "evaluate" });
+    tick(if check.is_some() { "check" } else { "evaluate" });
     ExitCode::from(status)
 }
 

@@ -23,6 +23,26 @@ fn an_editor_builtin_is_an_external_in_batch() {
 }
 
 #[test]
+fn dash_i_checks_against_the_interactive_shell() {
+    let misused = r"_ed-history $[1] $[1]";
+    let checked = ral(&["-i", "--check", "-c", misused]);
+    assert_eq!(checked.status, 125, "{checked:?}");
+    assert!(checked.stderr.contains("[T0010]"), "{checked:?}");
+
+    let plugins = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins");
+    for folder in [plugins.clone(), plugins.join("lib")] {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "ral") {
+                let path = ral_core::path::shown(path);
+                let checked = ral(&["-i", "--check", &path]);
+                assert_eq!(checked.status, 0, "{path}: {checked:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn check_links_modules_without_evaluating_them_or_the_importer() {
     let dir = Scratch::new("check_no_evaluation");
     std::fs::write(

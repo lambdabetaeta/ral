@@ -58,8 +58,16 @@ pub(crate) struct RunOpts {
 pub(crate) struct BatchOpts {
     pub audit: bool,
     pub pretty: bool,
-    pub check: bool,
+    pub check: Option<CheckAgainst>,
     pub run: RunOpts,
+}
+
+/// Whose builtins `--check` types the program against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CheckAgainst {
+    Batch,
+    /// `-i`
+    Interactive,
 }
 
 /// Flags valid only in the interactive REPL.
@@ -168,7 +176,8 @@ struct Cli {
     /// Ral boots the session, applies capability profiles, then parses,
     /// elaborates and type-checks the program without evaluating it. It returns
     /// status 0 when the check succeeds and 125 when it does not. You must give
-    /// ral a script file or use `-c`.
+    /// ral a script file or use `-c`. With `-i`, the check is against the
+    /// interactive shell, which has the `_ed-*` builtins that plugins use.
     #[arg(long)]
     check: bool,
 
@@ -206,7 +215,8 @@ struct Cli {
     /// Start the interactive REPL even when standard input is not a terminal.
     ///
     /// This is useful when another program supplies ral's input. `-s` takes
-    /// priority over this option. A script path or `-c` also takes priority.
+    /// priority over this option. A script path or `-c` also takes priority;
+    /// with `--check`, `-i` then selects the builtins to check against.
     #[arg(short = 'i', overrides_with = "force_interactive")]
     force_interactive: bool,
 
@@ -281,7 +291,11 @@ impl Cli {
         let batch = BatchOpts {
             audit: self.audit,
             pretty: self.pretty,
-            check: self.check,
+            check: self.check.then_some(if self.force_interactive {
+                CheckAgainst::Interactive
+            } else {
+                CheckAgainst::Batch
+            }),
             run: run.clone(),
         };
 
@@ -392,7 +406,8 @@ mod tests {
         let Ok(Mode::Command { batch, .. }) = parsed(&args.split(' ').collect::<Vec<_>>()) else {
             panic!("expected a command")
         };
-        assert!(batch.check && batch.audit);
+        assert_eq!(batch.check, Some(CheckAgainst::Batch));
+        assert!(batch.audit);
         assert_eq!(batch.run.recursion_limit, Some(2048));
         assert_eq!(batch.run.capabilities, [std::path::PathBuf::from("p.ral")]);
         let Ok(Mode::Interactive(o)) = parsed(&["--surface", "readline"]) else {

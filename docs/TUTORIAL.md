@@ -902,6 +902,9 @@ This boots the engine as for a run, including evaluating capability profiles
 and applying the recursion limit. Module reads use the same paths and
 permissions as a run; the script and module bodies do not execute.
 
+A plugin, or other code for the interactive shell, is checked with
+`ral -i --check`, which knows the `_ed-*` editor builtins.
+
 The checker catches a pipeline stage that is still waiting for an argument,
 non-scalar interpolation, wrong function arguments, incompatible `if` branches,
 missing `case` arms, and impossible record fields. Every type is inferred: the

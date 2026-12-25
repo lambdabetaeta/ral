@@ -3460,7 +3460,7 @@ Every invocation reads ral syntax, `-c` included: a caller that expects POSIX ne
 | `-i` | the interactive shell |
 | none of these | the interactive shell if standard input is a terminal, else standard input as a batch |
 
-A script path or `-c` takes precedence over `-s` and `-i`; `-s` takes precedence over `-i`.
+A script path or `-c` takes precedence over `-s` and `-i` (but see `-i --check`, §21.3); `-s` takes precedence over `-i`.
 
 A program read from standard input has consumed that stream to its end before it starts, so a later read of standard input finds nothing. A script and `-c` leave standard input to the program.
 
@@ -3478,7 +3478,7 @@ The arguments are what `args` returns (§14.1). One that is not UTF-8 is refused
 | `--surface minimal\|readline` | the line editor (§23.3) |
 | `--recursion-limit N` | the number of frames that may nest; `N` is positive; the default is 100000 |
 | `--capabilities FILE[,FILE…]` | restrict the session by capability profiles (§21.5); may be repeated |
-| `--check` | check the program and do not run it (§21.3) |
+| `--check` | check the program and do not run it; with `-i`, against the interactive shell (§21.3) |
 | `--audit` | print the run's report as JSON (§21.4) |
 | `--pretty` | indent that JSON; only with `--audit` |
 | `-e`, `-u` | accepted with no effect, for tools that pass shell flags blindly |
@@ -3491,6 +3491,8 @@ The arguments are what `args` returns (§14.1). One that is not UTF-8 is refused
 A batch run parses, elaborates and type-checks the whole program, and only then runs it; there is no way to run without the check.
 
 `--check` starts the engine as a run does: it applies the capability profiles and `--recursion-limit`, links modules under the same read authority, and offers the same builtins. It does not run the program or the bodies of its modules. It is therefore not an effect-free look at the source: the profiles are evaluated.
+
+The builtins offered are a batch run's. `-i --check` offers the interactive shell's instead, which adds the `_ed-*` editor builtins that plugins use; it reads no startup file. Without `-i`, such a name is an external command.
 
 A batch run's standard output and standard error are ordinary byte streams. Its final value is not printed, and is no pipe protocol (§9.1).
 

@@ -45,7 +45,7 @@ fn repl_surface() -> ral_core::HostSurface {
 }
 
 /// The batch surface: core plus `watch` and `surface` (their docs say why
-/// they are host-installed). `--check` types against the same value, so
+/// they are host-installed). `--check` boots the engine a run would, so
 /// the two agree by construction.
 fn batch_surface() -> ral_core::HostSurface {
     ral_core::HostSurface {

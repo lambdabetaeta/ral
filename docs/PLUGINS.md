@@ -41,7 +41,8 @@ does not take, is refused before anything runs.
 A plugin is ral source and nothing else. It registers nothing: it computes its
 list, and `ral` reads the list once, at startup. So its types are checked before
 anything runs, its manifest before anything is installed, and a plugin cannot
-add a hook later.
+add a hook later. To check a module yourself, use `ral -i --check FILE`: the
+editor builtins (`_ed-*`) exist only in the interactive shell.
 
 By convention a module exports one name, `plugin`, and begins every other
 top-level name, imports included, with `_` (SPEC §14.2).
