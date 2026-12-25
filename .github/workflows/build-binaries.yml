@@ -55,13 +55,13 @@ jobs:
             features: allutils
           - out: ral-macos-arm64
             artifact: release-ral-macos-arm64
-            os: macos-latest
+            os: xcode-27 # macOS 27, as in ci.yml
             pkg: ral
             bin: ral
             target: aarch64-apple-darwin
           - out: ral-macos-arm64-allutils
             artifact: release-ral-macos-arm64-allutils
-            os: macos-latest
+            os: xcode-27
             pkg: ral
             bin: ral
             target: aarch64-apple-darwin
@@ -91,7 +91,7 @@ jobs:
             target: aarch64-unknown-linux-musl
           - out: exarch-macos-arm64
             artifact: release-exarch-macos-arm64
-            os: macos-latest
+            os: xcode-27
             pkg: exarch
             bin: exarch
             target: aarch64-apple-darwin
@@ -310,7 +310,7 @@ jobs:
             arch: amd64
             bundle: msi
           - out: synod-macos-arm64.dmg
-            os: macos-latest
+            os: xcode-27
             arch: arm64
             bundle: dmg
     steps:
