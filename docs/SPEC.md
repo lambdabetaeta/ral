@@ -4127,7 +4127,9 @@ A child left the GPU may open Metal's device and IOSurfaces, reach its shader co
 
 A `deny` naming a path that does not exist is held by the kernel: spawned programs can neither create it nor read it, a file the host creates during the launch included. A granted directory that is replaced by a symbolic link reaches nothing.
 
-Processes, the terminal and signals are as §29.4 says for every Unix.
+Processes, the terminal and signals are as §29.4 says for every Unix. A confined command may use the terminal that ral lent it, set its modes and open `/dev/tty`, but it can neither ask nor change which process group holds the terminal: only ral lends it and takes it back. A confined shell therefore has no job control, as under bubblewrap. Under a restricted `fs` no terminal opens by its device name (`/dev/ttys001`), this window's or another's.
+
+What a confined command leaves running is not killed as the command ends. It cannot read the terminal from the background; a process that moved to another session can, if the command had the terminal.
 
 ## 32. Windows
 

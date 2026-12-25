@@ -76,6 +76,12 @@ impl PtySession {
         self.send(format!("{line}\r"));
     }
 
+    /// The terminal's device name.
+    pub fn name(&self) -> String {
+        let name = rustix::pty::ptsname(&self.master, Vec::new()).expect("the terminal's name");
+        name.into_string().unwrap()
+    }
+
     pub fn pid(&self) -> i32 {
         self.child.id().cast_signed()
     }

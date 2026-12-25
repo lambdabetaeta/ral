@@ -37,6 +37,7 @@
 - **A confined child reads every same-uid process's argv and exec-time environment** through `sysctl` `KERN_PROCARGS2`. Denying `sysctl-read` or `process-info*` does not block it, so no profile rule closes it; only another uid or a VM would. A process holding secrets erases them from its launch bytes.
 - **The walk opens a special file by name.** macOS cannot hold a FIFO, socket or device without opening it, so the walk states it and opens it under the held directory. A process that may rename there can put a FIFO at the name in between, and the event-only open is that FIFO's reader for the instant before the identity check refuses it.
 - **Where the GPU is not withheld, a confined child can write the per-user shader caches** unconfined programs read.
+- **What a confined command leaves running outlives it.** There is no namespace, cgroup or subreaper to end it by, and a group kill would miss what moved. It cannot read the terminal from the background, nor take it, but one that left the command's session keeps the descriptors it inherited, a lent terminal among them, as on Linux without a pid namespace. Closing that needs a private terminal for each confined command, whose bytes ral carries; or descriptors of `/dev/tty`, which a process loses with its session but which `poll` and `kqueue` refuse, and with them many full-screen programs.
 - **Seatbelt profiles do not stack.** A process already inside one gets `EPERM` entering a second, so a nested restricting launch is refused with attribution, never run under the wider profile.
 
 ## Windows

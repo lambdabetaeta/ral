@@ -64,6 +64,11 @@ pub(super) fn apply_profile(profile: &str) -> Result<(), SeatbeltFailure> {
 /// than `format!()` strings.
 const BASE_PROFILE: &str = include_str!("macos-base.sbpl");
 
+/// No terminal opens by its device name, another window's included: job control
+/// guards only a process's own.
+const TERMINALS: &str =
+    r#"(deny file-read-data file-write-data (regex "^/dev/tty[p-w][0-9a-f]+$"))"#;
+
 /// The online rules: IP sockets, the resolver's Unix socket, and the
 /// resolver and trust-evaluation Mach services that ride the same veto.
 const NET_PROFILE: &str = include_str!("macos-net.sbpl");
@@ -225,6 +230,7 @@ fn emit_fs_restricted(profile: &mut Profile, lists: &RenderedLists) {
         [] => "(deny process-exec)".to_string(),
         read => Clause::deny("process-exec", Filter::Outside(read)).to_string(),
     });
+    profile.fs_denies.push(TERMINALS.to_string());
     // `subpath` so a denied directory covers everything under it; `file-link`
     // (Seatbelt has no `file-link*`) blocks `link(2)` against the source,
     // closing the hole where a second name elsewhere would let writes bypass
@@ -518,7 +524,7 @@ unsafe extern "C" {
 mod tests {
     use super::{
         BASE_PROFILE, Clause, Filter, GPU_CACHES, GPU_NAMES, GPU_PROFILE, NET_PROFILE, Profile,
-        RESOLVER_SOCKET, WITHHELD_SERVICES, build_profile, gpu_caches,
+        RESOLVER_SOCKET, TERMINALS, WITHHELD_SERVICES, build_profile, gpu_caches,
     };
     use crate::authority::policy::{
         ExecAllow, ExecDeny, ExecRules, FsAllow, Gpu, GrantPath, Net, Rule,
@@ -1172,6 +1178,22 @@ mod tests {
         ] {
             assert!(at(&profile, allow) < at(&profile, deny));
         }
+    }
+
+    #[test]
+    fn mac_profile_leaves_the_terminals_holder_to_ral() {
+        let base = rules(BASE_PROFILE);
+        for request in [libc::TIOCSTI, libc::TIOCSPGRP, libc::TIOCGPGRP] {
+            let deny = format!("(deny file-ioctl (ioctl-command {request}))");
+            assert!(at(&base, "(allow file-ioctl)") < at(&base, &deny));
+        }
+        let policy = SandboxProjection {
+            fs: writing(&["/dev"]),
+            ..SandboxProjection::default()
+        };
+        let profile = build_profile(&policy).unwrap();
+        let last = profile.rfind("(allow file-write*").unwrap();
+        assert!(last < at(&profile, TERMINALS), "{profile}");
     }
 
     /// `net` is the internet, not every local socket: a Unix socket reaches a

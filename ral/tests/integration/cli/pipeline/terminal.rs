@@ -296,6 +296,42 @@ fn a_key_on_a_confined_commands_terminal_spares_the_shell_and_a_worker() {
     }
 }
 
+/// A confined command may use the terminal and set its modes, but only ral says
+/// who holds it, and no terminal opens by its device name.
+#[test]
+fn a_confined_command_cannot_say_who_holds_the_terminal() {
+    let _proof = ral_core::require_confinement!();
+    const PROBE: &str = r#"
+        use POSIX qw(tcgetpgrp tcsetpgrp);
+        my $modes = POSIX::Termios->new;
+        my @can = (
+            $modes->getattr(0) && $modes->setattr(0),
+            tcgetpgrp(0) > 0,
+            tcsetpgrp(0, getpgrp),
+            open(my $named, "<", $ARGV[0]),
+        );
+        print "can:", (map { $_ ? "y" : "n" } @can), "\n";
+        print "read:", scalar <STDIN>;
+    "#;
+    let dir = tempfile::tempdir().unwrap();
+    let probe = dir.path().join("probe.pl");
+    std::fs::write(&probe, PROBE).unwrap();
+    for (confined, can) in [(false, "can:yyyy"), (true, "can:ynnn")] {
+        let mut session = PtySession::spawn();
+        let job = format!("^perl '{}' '{}'", probe.display(), session.name());
+        session.send_line(&if confined {
+            format!("grant [fs: [read: [`absolute '/']]] {{ {job} }}")
+        } else {
+            job
+        });
+        session.wait_for_lent_terminal(WAIT);
+        let told = session.wait_until(WAIT, |t| printed(t, can));
+        session.send_line("typed");
+        let read = session.wait_until(WAIT, |t| printed(t, "read:typed"));
+        assert!(told && read, "{can}: {}", session.finish());
+    }
+}
+
 /// A command that catches the key and carries on has handled it, however soon
 /// after its first word the key comes.
 #[test]
