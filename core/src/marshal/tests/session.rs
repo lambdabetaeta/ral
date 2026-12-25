@@ -17,6 +17,12 @@ use crate::test_helper::{Tree, fresh_shell, process_cwd, steps, trace};
 use serde_json::json;
 use std::path::Path;
 
+const SCRATCH: &str = if cfg!(windows) {
+    r"C:\the\session\scratch"
+} else {
+    "/the/session/scratch"
+};
+
 fn runtime() -> Runtime {
     crate::shell::boot::boot_runtime(
         crate::io::terminal::TerminalState::default(),
@@ -54,7 +60,7 @@ fn full() -> Shell {
     shell.set_exit_hints(crate::shell::runtime::ExitHints::from_text(
         "false 1 hinted\n",
     ));
-    shell.set_scratch("/the/session/scratch");
+    shell.set_scratch(SCRATCH);
     shell.arm_binding_lease(BindingLease {
         idle_calls: 3,
         large_binding_bytes: 1 << 20,
@@ -127,7 +133,7 @@ fn a_child_inherits_terms_but_no_host_local_authority() {
     assert_eq!(session.workers.retention(), Some(5));
     assert_eq!(session.sources, sent.sources);
     assert!(session.exit_hints.lookup("false", 1).is_some());
-    assert_eq!(child.scratch(), Some("/the/session/scratch"));
+    assert_eq!(child.scratch(), Some(SCRATCH));
     assert_eq!(child.dynamic_env.args, ["first", ""]);
     let kinds: Vec<_> = (child.dynamic_env.handlers.iter())
         .map(|frame| (frame.kind, frame.entries.len(), frame.catch_all.is_some()))
@@ -152,7 +158,7 @@ fn a_profile_resolves_against_the_childs_cwd_and_scratch() {
     fn resolve(name: &str, resolver: &GrantResolver) -> Result<Grant<Resolved>, crate::Error> {
         assert_eq!(name, "confined");
         assert_eq!(resolver.cwd(), &process_cwd());
-        assert_eq!(resolver.scratch(), Some("/the/session/scratch"));
+        assert_eq!(resolver.scratch(), Some(SCRATCH));
         Ok(Grant {
             net: Some(Net::Offline),
             ..Grant::root()

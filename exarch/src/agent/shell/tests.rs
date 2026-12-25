@@ -301,13 +301,11 @@ fn a_stop_over_a_silent_link_returns_and_the_shell_stays() {
 #[test]
 fn what_a_result_leaves_out_is_in_the_file_it_names() {
     let mut session = Agent::for_test("system").unwrap();
-    let text = run(&mut session, "seq 1 40000").text;
-    assert!(!text.contains("\n20000\n"), "{text}");
+    let lines = "each { |n| echo $n } !{range $[1] $[3001]}";
+    let text = run(&mut session, lines).text;
+    assert!(!text.contains("\n1500\n"), "{text}");
     let (_, rest) = text.split_once("is kept in '").expect("a file is named");
     let (file, _) = rest.split_once('\'').unwrap();
-    let read = run(
-        &mut session,
-        &format!("view-text '{file}' $[20000] $[20001]"),
-    );
-    assert!(read.text.contains("20000") && !read.failed, "{}", read.text);
+    let read = run(&mut session, &format!("view-text '{file}' $[1500] $[1501]"));
+    assert!(read.text.contains("1500") && !read.failed, "{}", read.text);
 }

@@ -1056,8 +1056,10 @@ fn what_was_printed_is_not_for_one_that_reads_less() {
         let attach = Attach::fresh(EngineSpec::new(builtins::ENGINE_TAG), session);
         IdentityTransport::boot(&crate::ENGINE_DEFINITIONS, attach).unwrap()
     };
+    let (_dir, root) = tree(&[("long", &"line\n".repeat(4000))]);
+    let print = format!("/bin/cat '{}'", shown(root.join("long")));
     let owner = engine(RecordedGrants::default());
-    let kept = run_once(&owner, "seq 1 40000").printed.stdout.file.unwrap();
+    let kept = run_once(&owner, &print).printed.stdout.file.unwrap();
     let ways = [
         format!("view-text '{kept}' $[1] $[2]"),
         format!("/bin/cat '{kept}'"),
@@ -1078,7 +1080,7 @@ fn what_was_printed_is_not_for_one_that_reads_less() {
         let block = format!("grant [fs: [read: [`absolute '/']]] {{ {way} }}");
         assert_ne!(run_once(&owner, &block).exit, 0, "{block}");
     }
-    let own = run_once(&less, "/bin/cat /bin/cat");
+    let own = run_once(&less, &print);
     assert_eq!((own.exit, own.printed.stdout.file), (0, None));
 }
 
