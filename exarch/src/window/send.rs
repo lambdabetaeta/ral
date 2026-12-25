@@ -66,6 +66,11 @@ impl Acts {
         }
     }
 
+    pub(super) fn unsettled(&self) -> Vec<String> {
+        let sent = self.unsettled.values();
+        sent.map(|(_, deed)| deed.to_string()).collect()
+    }
+
     /// Whether a Stop or a recall of `agent` is unsettled.
     pub(super) fn taking_back(&self, agent: AgentId) -> bool {
         (self.unsettled.values())

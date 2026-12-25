@@ -1,13 +1,19 @@
 //! A window on a run: a fold of the run's log and a sender of acts, over a
 //! stream of bytes. It asks the run nothing and reads no transcript.
 
+#[cfg(unix)]
+pub(crate) mod attach;
 mod present;
 mod seen;
 mod send;
 pub(crate) mod serve;
+#[cfg(unix)]
+pub(crate) mod socket;
+#[cfg(unix)]
+pub(crate) mod start;
 pub(crate) mod words;
 
-use crate::card::Card;
+use crate::failure::one_line;
 pub(crate) use crate::port::{Read, Rewrite};
 use crate::provider::{Named, Pick};
 use crate::record::{AgentId, Commit, Ledger, Resumed, Token};
@@ -18,7 +24,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use words::{Asking, Down, Greeting, LOG_LINE, Present, SHAPE, Up, Vitals, say};
+use words::{About, Asking, Down, Greeting, LOG_LINE, Present, SHAPE, Up, Vitals, say, shape_of};
 
 /// One stream to a run: what it says, and where to speak.
 pub(crate) type Ends = (Box<dyn io::Read + Send>, Box<dyn Write + Send>);
@@ -36,48 +42,60 @@ fn broken(why: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why.into())
 }
 
-/// The next of the stream, or `None` at its end.
-fn hear(input: &mut impl BufRead) -> io::Result<Option<Heard>> {
+/// The next line of the stream, its end included, or `None` where there is none.
+fn next_line(input: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     let mut line = Vec::new();
-    if input.read_until(b'\n', &mut line)? == 0 {
-        return Ok(None);
-    }
+    Ok((input.read_until(b'\n', &mut line)? > 0).then_some(line))
+}
+
+fn heard(line: Vec<u8>) -> io::Result<Heard> {
     if line.starts_with(LOG_LINE) {
-        return Ok(Some(Heard::Line(line)));
+        return Ok(Heard::Line(line));
     }
     serde_json::from_slice(&line)
-        .map(|word| Some(Heard::Word(word)))
+        .map(Heard::Word)
         .map_err(|why| {
             broken(format!(
-                "the run sent what is neither a line of its log nor a word: {why}"
+                "the run sent what is neither a line of its log nor a word: {}",
+                one_line(&why.to_string())
             ))
         })
+}
+
+/// The next of the stream, or `None` at its end.
+fn hear(input: &mut impl BufRead) -> io::Result<Option<Heard>> {
+    next_line(input)?.map(heard).transpose()
+}
+
+/// The greeting in the first line that a run says.
+fn greeted(line: Vec<u8>) -> io::Result<Greeting> {
+    if let Some(shape) = shape_of(&line)
+        && shape != SHAPE
+    {
+        return Err(broken(format!(
+            "this window speaks shape {SHAPE} and the run shape {shape}: end the run and resume it \
+             with this exarch, or attach with the one that started it"
+        )));
+    }
+    match heard(line)? {
+        Heard::Word(Down::Greeting(greeting)) => Ok(greeting),
+        _ => Err(broken("the run did not begin with a greeting")),
+    }
 }
 
 /// A new stream, greeted.
 fn connect(dial: &Dial<'_>, window: Token) -> io::Result<(Input, Box<dyn Write + Send>, Greeting)> {
     let (input, mut out) = dial()?;
-    say(
-        &mut out,
-        &Up::Hello {
-            shape: SHAPE,
-            window,
-        },
-    )?;
-    out.flush()?;
+    let hello = Up::Hello {
+        shape: SHAPE,
+        window,
+    };
+    // A stream that is already gone says why when it is read.
+    let _ = say(&mut out, &hello).and_then(|()| out.flush());
     let mut input = BufReader::new(input);
-    match hear(&mut input)? {
-        Some(Heard::Word(Down::Greeting(greeting))) if greeting.shape == SHAPE => {
-            Ok((input, out, greeting))
-        }
-        Some(Heard::Word(Down::Greeting(greeting))) => Err(broken(format!(
-            "this window speaks shape {SHAPE} and the run shape {}: end the run and resume it \
-             with this exarch, or attach with the one that started it",
-            greeting.shape
-        ))),
-        Some(_) => Err(broken("the run did not begin with a greeting")),
-        None => Err(broken("the run ended the stream without a greeting")),
-    }
+    let line = next_line(&mut input)?
+        .ok_or_else(|| broken("the run ended the stream without a greeting"))?;
+    Ok((input, out, greeted(line)?))
 }
 
 /// What a window has of one agent beyond its slices.
@@ -171,8 +189,8 @@ impl Window {
         })
     }
 
-    pub(crate) fn card(&self) -> &Card {
-        &self.greeting.card
+    pub(crate) fn about(&self) -> &About {
+        &self.greeting.about
     }
 
     /// The next news, waiting for it. After the end it is the end again.
@@ -269,6 +287,11 @@ impl Window {
         !self.seen.recallable(agent).is_empty() || self.acts.moving(agent)
     }
 
+    /// What this window sent and has not seen settled.
+    pub(crate) fn unsettled(&self) -> Vec<String> {
+        self.acts.unsettled()
+    }
+
     /// Whether a Stop or a recall of `agent` is still unsettled.
     #[cfg(test)]
     pub(crate) fn taking_back(&self, agent: AgentId) -> bool {
@@ -358,7 +381,7 @@ impl Window {
         }
         let _ = self.born.insert(agent);
         self.news.push_back(News::Born(agent));
-        let resumed = self.greeting.resumed.get(&agent).copied();
+        let resumed = self.greeting.about.resumed.get(&agent).copied();
         let since = resumed.map_or_else(Vec::new, |resumed| {
             let before = slices.partition_point(|slice| slice.bytes().end <= resumed.bytes);
             slices.split_off(before)

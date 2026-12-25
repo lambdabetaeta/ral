@@ -48,6 +48,16 @@ pub(crate) enum Silent {
     /// to admit it before any grant exists.  It raises no card: no model named it.
     #[cfg(feature = "vm")]
     SharedFolder,
+    /// The mode of a run's own socket, in the folder that only its user enters.
+    #[cfg(unix)]
+    SocketMode,
+    /// This binary again, as the run that `exarch start` leaves behind.  It raises no card: the
+    /// user's own command, before any agent.
+    #[cfg(unix)]
+    Start,
+    /// logind's word on whether a user's processes outlive his login, for `exarch start`.
+    #[cfg(target_os = "linux")]
+    Logind,
     /// The program that reaches a place, as the user's own `config.ral` declares it, and its
     /// end.  It raises no card: the harness runs it, and no model names it.
     #[cfg(unix)]

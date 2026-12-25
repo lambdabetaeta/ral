@@ -48,10 +48,23 @@ impl Wallet {
     /// Must be called while the process is still single-threaded:
     /// the credential scrub mutates the environment.
     pub fn prepare(&self) -> Result<CredentialStore, String> {
-        let declared = config::load_declared(&self.declarations, self.label)?.services;
-        let store = CredentialStore::resolve_and_scrub(declared);
+        let store = self.swept()?;
         store.read_vault(&self.keychain);
         Ok(store)
+    }
+
+    /// Take the keys out of the environment, for a process that calls no provider.
+    ///
+    /// # Errors
+    /// As [`Self::prepare`], and called as early.
+    #[cfg(unix)]
+    pub(crate) fn scrub(&self) -> Result<(), String> {
+        self.swept().map(drop)
+    }
+
+    fn swept(&self) -> Result<CredentialStore, String> {
+        let declared = config::load_declared(&self.declarations, self.label)?.services;
+        Ok(CredentialStore::resolve_and_scrub(declared))
     }
 
     /// Save `key` for the account named `id`, in force at once unless the

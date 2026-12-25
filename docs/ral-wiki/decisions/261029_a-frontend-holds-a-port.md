@@ -1,8 +1,8 @@
 ---
 status: active
 amended_by: [decisions/261221_one-log-per-run]
-verified_at_commit: c99a55845
-verified_at_date: 2026-12-24
+verified_at_commit: 6601860dc
+verified_at_date: 2026-12-25
 anchors: [Port, Port::act, Port::certify, Run, Host::end, Selected, take_front, Window, Hub, tui_loop::run]
 ---
 
@@ -35,7 +35,7 @@ exarch's frontends, the TUI, headless and Synod, outlive individual agents. A fr
 - A switch takes effect at the next request. A helper launched with inheritance takes the current client. On resume, roots take the launch selection; a helper keeps its recorded one or is closed ([[internals/resume|resume]]).
 - The run persists a project selection only from a live model change, once certified; birth and reopen do not change it.
 - A port can cut a human-root tree without recording a close, or, for a window's `/quit`, end the run. It cannot end a helper independently or subscribe to its feed; it owns no joins.
-- `/quit` asks the run to end and returns at once, restoring the terminal. The CLI then joins the host before printing final usage.
+- `/quit` asks the run to end and gives the terminal back at once; the window waits a few seconds for the run to say that it is over. The CLI then joins the host before printing final usage.
 
 ## Where
 

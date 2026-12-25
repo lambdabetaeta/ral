@@ -13,19 +13,19 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
 
-const EXARCH: &str = env!("CARGO_BIN_EXE_exarch");
+pub(crate) const EXARCH: &str = env!("CARGO_BIN_EXE_exarch");
 const RUN: &str = "0123456789abcdef0123456789abcdef";
 const SECRET: &str = "00000000000000000000000000000000";
 
 /// The model: `answers` turns a request's last message, and the count of requests before it, into
 /// ral source for the agent to run, or into words where it begins with `SAY `.
-struct Model {
+pub(crate) struct Model {
     port: u16,
     heard: Arc<Mutex<Vec<String>>>,
 }
 
 impl Model {
-    fn new(answers: impl Fn(&str, usize) -> String + Send + 'static) -> Self {
+    pub(crate) fn new(answers: impl Fn(&str, usize) -> String + Send + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let heard = Arc::<Mutex<Vec<String>>>::default();
@@ -39,7 +39,7 @@ impl Model {
     }
 
     /// Every request's last message, one after another.
-    fn heard(&self) -> String {
+    pub(crate) fn heard(&self) -> String {
         self.heard.lock().unwrap().join("\n")
     }
 }
@@ -112,8 +112,22 @@ fn turn(
     format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n")
 }
 
+/// Have the `config.ral` of `home` declare the model, and `run` as the place `there`.
+pub(crate) fn declare(home: &Path, run: &[String], cwd: &str, model: &Model) {
+    let config = home.join(".config/exarch");
+    std::fs::create_dir_all(&config).unwrap();
+    let run: Vec<String> = run.iter().map(|word| format!("#'{word}'#")).collect();
+    let source = format!(
+        "return [\n  fake: [endpoint: 'http://127.0.0.1:{}/v1/', protocol: 'completions'],\n  \
+         places: [there: [run: [{}], cwd: '{cwd}']],\n]\n",
+        model.port,
+        run.join(", ")
+    );
+    std::fs::write(config.join("config.ral"), source).unwrap();
+}
+
 /// The agent's side: a home whose `config.ral` declares the model, and `run` as the place `there`.
-struct Home {
+pub(crate) struct Home {
     dir: TempDir,
     model: Model,
 }
@@ -121,18 +135,8 @@ struct Home {
 impl Home {
     fn new(run: &[String], cwd: &str, model: Model) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let config = dir.path().join(".config/exarch");
-        std::fs::create_dir_all(&config).unwrap();
         std::fs::create_dir(dir.path().join("work")).unwrap();
-        let run: Vec<String> = run.iter().map(|word| format!("#'{word}'#")).collect();
-        let config = config.join("config.ral");
-        let source = format!(
-            "return [\n  fake: [endpoint: 'http://127.0.0.1:{}/v1/', protocol: 'completions'],\n  \
-             places: [there: [run: [{}], cwd: '{cwd}']],\n]\n",
-            model.port,
-            run.join(", ")
-        );
-        std::fs::write(config, source).unwrap();
+        declare(dir.path(), run, cwd, &model);
         Self { dir, model }
     }
 
@@ -165,18 +169,7 @@ impl Home {
 
     /// The one run's log.
     fn log(&self) -> String {
-        fn find(dir: &Path) -> Option<PathBuf> {
-            std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
-                let path = entry.path();
-                if path.ends_with("record.jsonl") {
-                    Some(path)
-                } else {
-                    find(&path)
-                }
-            })
-        }
-        let log = find(&self.dir.path().join(".local/state")).expect("a run's log");
-        std::fs::read_to_string(log).unwrap()
+        log_in(self.dir.path())
     }
 
     /// Its lines, without their envelope.
@@ -206,8 +199,24 @@ impl Home {
     }
 }
 
+/// The log of the one run that the exarch of `home` has.
+pub(crate) fn log_in(home: &Path) -> String {
+    fn find(dir: &Path) -> Option<PathBuf> {
+        std::fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
+            let path = entry.path();
+            if path.ends_with("record.jsonl") {
+                Some(path)
+            } else {
+                find(&path)
+            }
+        })
+    }
+    let log = find(&home.join(".local/state")).expect("a run's log");
+    std::fs::read_to_string(log).unwrap()
+}
+
 /// What `line` holds under `kind` in its control and transcript rows.
-fn rows(line: &Value, kind: &str) -> Vec<Value> {
+pub(crate) fn rows(line: &Value, kind: &str) -> Vec<Value> {
     let rows = line["local"]["rows"].as_array();
     (rows.into_iter().flatten())
         .flat_map(|row| [&row["control"], &row["authored"]["transcript"]])
@@ -370,7 +379,7 @@ impl Drop for Podman {
 
 /// An `sshd` of the test's own, one for each connection and without a port, and a client that
 /// knows only it.
-struct Ssh {
+pub(crate) struct Ssh {
     dir: TempDir,
 }
 
@@ -378,7 +387,7 @@ impl Ssh {
     const SSHD: &str = "/usr/sbin/sshd";
 
     /// `None`, and a word on why, where there is no `sshd`.
-    fn new() -> Option<Self> {
+    pub(crate) fn new() -> Option<Self> {
         if !Path::new(Self::SSHD).exists() || !Path::new("/usr/bin/ssh").exists() {
             ral_core::errln!("skipped: no sshd, or no ssh, here");
             return None;
@@ -423,7 +432,7 @@ impl Ssh {
         }
     }
 
-    fn home(&self) -> PathBuf {
+    pub(crate) fn home(&self) -> PathBuf {
         self.dir.path().join("home")
     }
 
@@ -451,7 +460,7 @@ impl Ssh {
         link
     }
 
-    fn argv(&self, words: &[&str]) -> Vec<String> {
+    pub(crate) fn argv(&self, words: &[&str]) -> Vec<String> {
         let config = self.dir.path().join("ssh.conf");
         ["/usr/bin/ssh", "-F", config.to_str().unwrap(), "box"]
             .iter()
@@ -462,7 +471,7 @@ impl Ssh {
 }
 
 /// Every process whose command line has all of `words`.
-fn running(words: &[&str]) -> Vec<Pid> {
+pub(crate) fn running(words: &[&str]) -> Vec<Pid> {
     matching(|line| {
         let line: Vec<&str> = line.split('\0').collect();
         words.iter().all(|word| line.contains(word))
@@ -481,7 +490,7 @@ fn matching(wanted: impl Fn(&str) -> bool) -> Vec<Pid> {
         .collect()
 }
 
-fn soon<T>(what: &str, look: impl FnMut() -> Option<T>) -> T {
+pub(crate) fn soon<T>(what: &str, look: impl FnMut() -> Option<T>) -> T {
     eventually(Duration::from_secs(30), look).unwrap_or_else(|| panic!("no {what} in 30 s"))
 }
 
@@ -944,11 +953,13 @@ fn a_place_over_ssh_gets_no_key_and_keeps_its_own_ceiling() {
         shell.contains("keeps engines for an exarch elsewhere"),
         "{shell}"
     );
-    let engine = ssh.ssh(&[EXARCH, "place", "engine", "/tmp"]);
-    assert!(
-        engine.contains("keeps engines for an exarch elsewhere"),
-        "{engine}"
-    );
+    for words in [&["place", "engine", "/tmp"][..], &["window"], &["runs"]] {
+        let said = ssh.ssh(&[&[EXARCH], words].concat());
+        assert!(
+            said.contains("keeps engines for an exarch elsewhere"),
+            "{said}"
+        );
+    }
     let left = || running(&[EXARCH, "place"]).is_empty().then_some(());
     soon("end of every keeper", left);
 }

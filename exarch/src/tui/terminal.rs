@@ -28,7 +28,7 @@ use ratatui::{Terminal, backend::CrosstermBackend};
 use crate::app::EXARCH;
 use crate::site::{Silent, site};
 
-/// The TUI's debug log, in the run's directory: what fd 2 is redirected to.
+/// What fd 2 is redirected to: in the run's directory, or an attached window's cache.
 const STDERR_LOG: &str = "stderr.log";
 
 pub type Term = Terminal<CrosstermBackend<Stdout>>;
@@ -302,7 +302,7 @@ impl TerminalGuard {
     /// If saving stderr, opening the log, redirecting to it, or entering
     /// terminal modes fails; nothing is left half-done.
     pub fn enter(run: &OwnDir) -> io::Result<Self> {
-        Self::open(Some(stderr_to_run(run)?))
+        Self::open(Some(stderr_to(run)?))
     }
 
     /// Open for model selection without touching a run directory.
@@ -314,7 +314,7 @@ impl TerminalGuard {
         if self.stderr.is_some() {
             return Err(io::Error::other("the terminal already holds a stderr log"));
         }
-        self.stderr = Some(stderr_to_run(run)?);
+        self.stderr = Some(stderr_to(run)?);
         Ok(())
     }
 
@@ -356,10 +356,6 @@ impl TerminalGuard {
     }
 }
 
-fn stderr_to_run(run: &OwnDir) -> io::Result<StderrRedirect> {
-    redirect_stderr_to_file(|| run.append(STDERR_LOG).map_err(io::Error::from))
-}
-
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         restore_terminal_modes();
@@ -367,11 +363,16 @@ impl Drop for TerminalGuard {
     }
 }
 
+/// Send fd 2 to `stderr.log` in `dir`.
+pub(crate) fn stderr_to(dir: &OwnDir) -> io::Result<StderrRedirect> {
+    redirect_stderr_to_file(|| dir.append(STDERR_LOG).map_err(io::Error::from))
+}
+
 /// fd 2 aliased to a log until drop restores the saved original.  The saved
 /// original is cloexec so it never leaks into a child; the redirect itself is
 /// inherited on purpose, so a re-execed sandbox helper's traces join the log.
 #[cfg(unix)]
-struct StderrRedirect {
+pub(crate) struct StderrRedirect {
     saved: std::os::fd::OwnedFd,
 }
 
@@ -389,6 +390,13 @@ fn redirect_stderr_to_file(
 
 #[cfg(unix)]
 impl StderrRedirect {
+    /// Let the original go, so that whoever waits for its end is not held up:
+    /// from now on the log is what a drop restores.
+    pub(crate) fn keep(&mut self) -> io::Result<()> {
+        self.saved = rustix::io::fcntl_dupfd_cloexec(rustix::stdio::stderr(), 0)?;
+        Ok(())
+    }
+
     /// A fresh cloexec duplicate of the saved original, for one child.
     fn editor_stderr(&self) -> io::Result<Stdio> {
         rustix::io::fcntl_dupfd_cloexec(&self.saved, 0)
@@ -412,7 +420,7 @@ impl Drop for StderrRedirect {
 /// `SetStdHandle` stores `log` without owning it, so the redirect owns `log`
 /// until its drop has restored the slot.
 #[cfg(windows)]
-struct StderrRedirect {
+pub(crate) struct StderrRedirect {
     /// `None` when the original slot was absent or stale.
     saved_std: Option<std::os::windows::io::OwnedHandle>,
     saved_crt_fd: libc::c_int,

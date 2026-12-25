@@ -197,6 +197,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
         prompt_state,
         gesture,
         overlay,
+        attached,
         ..
     } = &mut *app;
 
@@ -267,7 +268,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
             }
         }
         let footer = prompt_status.map_or_else(
-            || footer_hint(navigating),
+            || footer_hint(navigating, *attached),
             |status| Line::from(Span::styled(status, Style::default().fg(SLATE))),
         );
         f.render_widget(Paragraph::new(footer), s.footer);
@@ -447,12 +448,14 @@ fn prompt_block(border: Style) -> Block<'static> {
         .padding(Padding::horizontal(PROMPT_PAD_H))
 }
 
-fn footer_hint(navigating: bool) -> Line<'static> {
+fn footer_hint(navigating: bool, attached: bool) -> Line<'static> {
     let st = Style::default()
         .fg(SLATE)
         .add_modifier(Modifier::DIM | Modifier::ITALIC);
     let hint = if navigating {
         " ↑↓ select | Enter attach | Esc leave "
+    } else if attached {
+        " Tab agents | drag copy (⇧ native) | Ctrl-G editor | Ctrl-C copy/cancel | /detach to leave | /quit to end "
     } else {
         " Tab agents | drag copy (⇧ native) | Ctrl-G editor | Ctrl-C copy/cancel | /quit to leave "
     };

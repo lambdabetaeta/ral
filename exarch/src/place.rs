@@ -13,13 +13,15 @@ mod link;
 mod words;
 
 #[cfg(unix)]
-pub(crate) use link::{launch, retire};
+pub(crate) use link::{Link, launch, retire};
 
 use crate::record::Token;
 use clap::Subcommand;
 use ral_core::data::datum::Datum;
 #[cfg(unix)]
 use ral_core::protocol::channel::Liveness;
+#[cfg(unix)]
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 #[cfg(unix)]
 use std::time::Duration;
@@ -38,6 +40,24 @@ pub(crate) const LIVENESS: Liveness = Liveness {
 pub struct Place {
     pub run: Vec<String>,
     pub cwd: String,
+}
+
+/// Copy until either side ends. `std::io::copy` may splice, which held frames back for seconds.
+#[cfg(unix)]
+pub(crate) fn carry(mut from: impl Read, mut to: impl Write) {
+    let mut buffer = vec![0; 1 << 16];
+    loop {
+        match from.read(&mut buffer) {
+            Ok(0) => return,
+            Ok(n) => {
+                if (to.write_all(&buffer[..n]).and_then(|()| to.flush())).is_err() {
+                    return;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return,
+        }
+    }
 }
 
 /// What `exarch place` is asked for.

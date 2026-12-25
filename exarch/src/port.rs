@@ -108,6 +108,13 @@ impl Port {
             .flatten()
     }
 
+    /// The model that `agent` runs on; `None` once it has ended.
+    pub(crate) fn model(&self, agent: AgentId) -> Option<String> {
+        let address = self.run.address(agent).ok()?;
+        let model = address.inspect(|view| view.selected().model.clone());
+        model.ok()
+    }
+
     /// Queue the human's `text` and return the post it became. Only the model reads `preface`.
     ///
     /// # Errors

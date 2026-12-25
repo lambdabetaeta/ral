@@ -236,6 +236,31 @@ The other machine may set a ceiling of its own. With this line in its
 restrict,command="exarch place --restrict laptop.ral" ssh-ed25519 AAAA...
 ```
 
+## A window elsewhere
+
+A run can go on without anybody looking, and be looked at from another machine:
+
+```
+box$     cd ~/w/ral; exarch start --model NAME   # prints "ral 2026-12-24-101502-4711"
+laptop$  exarch runs --at box                    # what lives there
+laptop$  exarch attach --at box                  # the window; with several runs it asks which
+laptop$  exarch attach --at box ral              # by its folder, or the beginning of its name
+```
+
+`box` is a place that the laptop's `config.ral` declares, as above; without `--at`
+all of these mean this machine. Both ends need exarch, whose versions must agree.
+`start` takes the flags of a launch (`--resume`, `--base`, `--at`), and needs
+`--model` where none is saved for the folder.
+
+`/detach`, a closed terminal or a lost connection leave the run alone; `/quit` ends
+it, from any window. Several windows may be open on one run. In an attached window
+`/model`, `/login`, `/providers` and `/limits` are missing for now. A run that plain
+`exarch` began can be attached to as well, and ends with its own terminal.
+
+Nothing listens on a network: a run has a socket under
+`$XDG_STATE_HOME/exarch/windows`, which only you may enter, and which no profile but
+`dangerous` lets an agent's commands reach. Windows has none of this yet.
+
 ## Prompt editing
 
 With `--vi`, drafts start in Insert mode. Slash-command completion

@@ -309,16 +309,16 @@ fn first_line(
 
 /// One process that reaches a place. It leads a session without a terminal, so that nothing in
 /// it can ask a question over the window.
-struct Link {
+pub(crate) struct Link {
     child: Child,
     said: Arc<Mutex<Vec<u8>>>,
     /// Closed once nobody can say more.
-    done: mpsc::Receiver<()>,
+    done: Mutex<mpsc::Receiver<()>>,
 }
 
 impl Link {
     /// Start `run` with `words` added, its stdin and stdout on `far`.
-    fn open(run: &[String], words: &[&str], far: UnixStream) -> io::Result<Self> {
+    pub(crate) fn open(run: &[String], words: &[&str], far: UnixStream) -> io::Result<Self> {
         let (program, args) = run.split_first().ok_or(io::ErrorKind::InvalidInput)?;
         let far = OwnedFd::from(far);
         let mut command = site!(Silent::PlaceLink, Command::new(program));
@@ -347,20 +347,29 @@ impl Link {
                 kept.drain(..excess);
             }
         });
-        Ok(Self { child, said, done })
+        Ok(Self {
+            child,
+            said,
+            done: Mutex::new(done),
+        })
     }
 
     /// The end of what it said on stderr. A helper that it left behind may hold stderr open, so
     /// this waits for no more than a moment.
-    fn last_words(&self) -> String {
-        let _ = self.done.recv_timeout(Duration::from_secs(1));
+    pub(crate) fn last_words(&self) -> String {
+        let _ = (self.done.lock_ignore_poison()).recv_timeout(Duration::from_secs(1));
         String::from_utf8_lossy(&self.said.lock_ignore_poison()).into_owned()
+    }
+
+    /// The child is waited for in the drop alone, so its group's number is still its own.
+    pub(crate) fn kill(&self) {
+        let _ = kill_process_group(Pid::from_child(&self.child), Signal::KILL);
     }
 }
 
 impl Drop for Link {
     fn drop(&mut self) {
-        let _ = kill_process_group(Pid::from_child(&self.child), Signal::KILL);
+        self.kill();
         let child = &mut self.child;
         let _ = site!(Silent::PlaceLink, child => wait());
     }

@@ -8,3 +8,26 @@
 - **Words wait for certification.** A prompt that a Stop, a recall or a close took out of the queue returns to the draft only once the line that took it is durable. Else a power cut could leave it both in the draft and with the agent.
 - **A Stop belongs to its moment:** it names the job, and its stream leads to one process of the run, so one that arrives late stops nothing.
 - **Nothing is concluded from silence.** The run says that it is over; a stream that merely ends is a lost link.
+
+## A run and its windows
+
+- **Each run is its own server.** The process that holds the run's lock and writes its log also listens, on a socket of the run's name; there is no daemon and no registry. The runs that live are those that answer, and what is said of each is its own greeting.
+- **What carries the stream is all that differs.** The window of the run's own process speaks over two pipes, one on the same machine over the socket, one elsewhere over a program that reaches the machine, as an engine's does ([[design/places|places]]), and ends in one that copies bytes and reads none.
+- **`start` begins a run that nobody need watch**, in a session of its own and without a terminal. A window leaves it by `/detach`, by closing or by dying; `/quit` from any window ends it. A run begun in a terminal can be attached to as well, and ends with that terminal.
+- **Each window has its own size, tab, scroll and draft**; all see every line. A draft that is left goes into the prompt history of the machine where it was typed.
+- **The first line of either end has the number of its shape**, which every shape can read, so that two exarchs whose lines differ refuse each other by both numbers. There is no promise between versions: a living run keeps the program it was started with.
+- **A lost link ends the window, not the run.** The window says what it has not seen settled, since it cannot know whether that was done.
+
+## Who may speak
+
+**Nothing listens on a network, and whoever reaches the socket is the user.** ssh proves who comes from afar; here the folder admits its user alone.
+
+- An agent's command is the same user, so the folder is denied like the keys, wherever a grant confines files ([[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]]). Without such a grant nothing tells the agent's shell from the user: [[design/sandbox-limits|sandbox-limits]].
+- No act of a window changes a grant.
+- An attached window has none of the run's accounts: keys are typed where they are kept.
+
+## Rejected
+
+- **A secret beside the socket.** What may read it is what may connect.
+- **Asking the kernel who connects.** That names a process, which may have passed the socket on.
+- **Drawing on the server and sending the screen.** Each key would wait for the network, and the draft would die with the link.

@@ -9,11 +9,11 @@ use std::{
 use crossterm::event::{Event as CtEvent, KeyEventKind};
 
 use crate::{
-    SessionInfo,
-    provider::{Bureau, Usage},
+    provider::Usage,
     record::{AgentId, RECORD},
-    window::{Dial, News, Window},
+    window::{News, Window},
 };
+use ral_core::process::escalation_pending;
 
 use std::ops::ControlFlow;
 
@@ -34,23 +34,32 @@ struct Tui {
     app: App,
 }
 
-/// Show the run's agents until the run is over or the user quits.
+/// How a window was left that did not lose its run.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Left {
+    /// The run is over.
+    Over,
+    /// The run was told to end, and has not said that it has.
+    Quit,
+    Detached,
+}
+
+/// Show the run's agents in `window` until the run is over or the user leaves.
+/// The terminal is taken from `screen` once there is a conversation to show.
 ///
 /// # Errors
-/// Returns `Err` if the run cannot be reached or is lost, or the terminal
-/// input/render loop fails.
+/// Returns `Err` if the run is lost, or the terminal input/render loop fails.
 pub(crate) fn run(
-    screen: TerminalGuard,
-    dial: &Dial<'_>,
-    info: &SessionInfo<'_>,
-    bureau: &Bureau,
+    screen: impl FnOnce() -> Result<TerminalGuard, String>,
+    mut window: Window,
+    ctx: &CommandCtx<'_>,
     vi: bool,
-) -> Result<(), String> {
-    let mut window = Window::open(dial).map_err(|e| format!("the window cannot open: {e}"))?;
+    warning: Option<String>,
+) -> Result<Left, String> {
     let first = loop {
         match window.wait() {
             News::Born(id) => break id,
-            News::Over => return Ok(()),
+            News::Over => return Ok(Left::Over),
             News::Lost(why) | News::Trouble(why) => return Err(why),
             _ => {}
         }
@@ -60,23 +69,71 @@ pub(crate) fn run(
         Ok(history) => (history, None),
         Err(e) => (History::default(), Some(e)),
     };
+    let prompt = PromptState::new(vi, history);
+    let mut app = App::new(window, ctx.bureau.is_none(), first, prompt, jobs);
+    let unshared = unshared.map(|e| format!("{e}; this session's prompts will not be saved"));
+    for warning in warning.into_iter().chain(unshared) {
+        app.push_error(first, &warning);
+    }
+    while !app.window.caught_up() {
+        let news = app.window.wait();
+        if app.hear(news).map_err(|e| e.to_string())?.is_break() {
+            return Ok(Left::Over);
+        }
+    }
     let mut tui = Tui {
-        guard: screen,
-        app: App::new(window, first, PromptState::new(vi, history), jobs),
+        guard: screen()?,
+        app,
     };
-    if let Some(e) = unshared {
-        tui.app.push_error(
-            first,
-            &format!("{e}; this session's prompts will not be saved"),
-        );
-    }
+    let mut paste = PasteBurst::default();
+    let ended = ui_loop(&mut tui, &mut paste, &inbox, ctx);
+    // What was typed last may still wait to be told from a paste.
+    let _ = deliver(&mut tui, paste.finish(), ctx);
+    drop(tui.guard);
+    leave(tui.app, ended)
+}
 
-    let ctx = CommandCtx { bureau, info, dial };
-    match ui_loop(&mut tui, &inbox, &ctx) {
-        Ok(()) | Err(Exit::Quit) => {}
-        Err(Exit::Io(e)) => return Err(e.to_string()),
+/// How long a window that is left waits for the run to settle what it asked.
+const PARTING: Duration = Duration::from_secs(5);
+
+/// Hear what becomes of what was asked, keep the draft, and say what is not known to be done.
+fn leave(mut app: App, ended: Result<(), Exit>) -> Result<Left, String> {
+    let deadline = Instant::now() + PARTING;
+    let mut left = match ended {
+        Ok(()) => Ok(Left::Over),
+        Err(Exit::Quit) => Ok(Left::Quit),
+        Err(Exit::Detach) => Ok(Left::Detached),
+        Err(Exit::Io(e)) => Err(e.to_string()),
+    };
+    while left != Ok(Left::Over)
+        && let Some(patience) = deadline.checked_duration_since(Instant::now())
+    {
+        // What is settled may still have words to give back.
+        let settled = left != Ok(Left::Quit) && app.window.unsettled().is_empty();
+        let limit = if settled { Duration::ZERO } else { patience };
+        let Some(news) = app.window.within(limit) else {
+            break;
+        };
+        // Nobody looks at a tab any more.
+        if let News::Declined { why, .. } | News::Fault(_, why) | News::Trouble(why) = &news {
+            ral_core::errln!("{why}");
+        }
+        match app.hear(news) {
+            Ok(ControlFlow::Continue(())) => {}
+            Ok(ControlFlow::Break(())) => left = Ok(Left::Over),
+            Err(e) => {
+                left = left.and_then(|_| Err(e.to_string()));
+                break;
+            }
+        }
     }
-    Ok(())
+    if let Err(e) = app.prompt_state.keep_draft() {
+        ral_core::errln!("{e}");
+    }
+    for asked in app.window.unsettled() {
+        ral_core::errln!("Not known to be done: {asked}");
+    }
+    left
 }
 
 /// Report the log and total spend after the join.
@@ -90,6 +147,7 @@ pub(crate) fn report(run_dir: &ral_core::own::OwnDir, spent: Usage) {
 #[derive(Debug)]
 enum Exit {
     Quit,
+    Detach,
     Io(io::Error),
 }
 
@@ -137,16 +195,14 @@ fn last_frame(tui: &mut Tui) -> io::Result<()> {
 
 /// The merged render + input loop, on the UI thread.  Returns once the run is
 /// over, after one last frame with all of its news.
-fn ui_loop(tui: &mut Tui, inbox: &Receiver<Job>, ctx: &CommandCtx<'_>) -> Result<(), Exit> {
+fn ui_loop(
+    tui: &mut Tui,
+    paste: &mut PasteBurst,
+    inbox: &Receiver<Job>,
+    ctx: &CommandCtx<'_>,
+) -> Result<(), Exit> {
     const BATCH: usize = 64;
     let frame = Duration::from_millis(16); // ~60 FPS max
-    // The first frame has the whole conversation.
-    while !tui.app.window.caught_up() {
-        let news = tui.app.window.wait();
-        if tui.app.hear(news)?.is_break() {
-            return Ok(last_frame(tui)?);
-        }
-    }
     // Seeded a frame in the past so the first iteration paints at once.  Gating
     // draws on it decouples the redraw rate from the drain rate: a token flood
     // coalesces into one frame per interval, not a rewrite per batch.
@@ -156,27 +212,30 @@ fn ui_loop(tui: &mut Tui, inbox: &Receiver<Job>, ctx: &CommandCtx<'_>) -> Result
     // A park or unpark repaints the tab title and prompt chrome with no news
     // of its own, so the transition has to be watched for here.
     let mut prev_waiting = tui.app.focused_waiting();
-    let mut paste = PasteBurst::default();
     loop {
-        dirty |= flush_due_input(tui, &mut paste, Instant::now(), ctx)?;
+        // The signal ends a run of this process, and an attached window's nothing but the window.
+        if escalation_pending() {
+            return Err(Exit::Detach);
+        }
+        dirty |= flush_due_input(tui, paste, Instant::now(), ctx)?;
         let prev_focus = tui.app.tabs.focused();
         // The cap keeps a flood of news from starving input.
-        let (taken, flow) = take_news(tui, &mut paste, ctx, BATCH)?;
+        let (taken, flow) = take_news(tui, paste, ctx, BATCH)?;
         if flow.is_break() {
             deliver(tui, paste.finish(), ctx)?;
             return Ok(last_frame(tui)?);
         }
         let more = taken == BATCH;
         for job in inbox.try_iter() {
-            guard_owner(tui, &mut paste, ctx, |tui, paste| {
+            guard_owner(tui, paste, ctx, |tui, paste| {
                 deliver(tui, paste.flush_pending(), ctx)?;
                 job(&mut tui.app, ctx);
                 Ok(())
             })?;
             dirty = true;
         }
-        if let Some(Overlay::Picker(s, _)) = &mut tui.app.overlay {
-            s.poll(ctx.bureau);
+        if let (Some(Overlay::Picker(s, _)), Some(bureau)) = (&mut tui.app.overlay, ctx.bureau) {
+            s.poll(bureau);
         }
         dirty |= taken > 0;
         let now_waiting = tui.app.focused_waiting();
@@ -185,7 +244,7 @@ fn ui_loop(tui: &mut Tui, inbox: &Receiver<Job>, ctx: &CommandCtx<'_>) -> Result
         // `tick` runs on every due frame, painted or not: it ages dying tabs
         // out on its own clock, independent of what gates the redraw.
         if last_draw.elapsed() >= frame {
-            let ticked = guard_owner(tui, &mut paste, ctx, |tui, paste| {
+            let ticked = guard_owner(tui, paste, ctx, |tui, paste| {
                 // Only a lingering (non-editable) focused tab can expire in tick.
                 if !tui.app.is_steerable() {
                     dirty |= deliver(tui, paste.flush_pending(), ctx)?;
@@ -220,9 +279,9 @@ fn ui_loop(tui: &mut Tui, inbox: &Receiver<Job>, ctx: &CommandCtx<'_>) -> Result
                     dirty = true;
                     let now = Instant::now();
                     // Deliver expired keys before retaining anything for the next owner.
-                    flush_due_input(tui, &mut paste, now, ctx)?;
+                    flush_due_input(tui, paste, now, ctx)?;
                     // A delivered key or paste may itself dismiss an overlay.
-                    guard_owner(tui, &mut paste, ctx, |tui, paste| {
+                    guard_owner(tui, paste, ctx, |tui, paste| {
                         let inputs = if tui.app.takes_text() {
                             paste.key(k, now)
                         } else {
@@ -321,6 +380,7 @@ fn deliver(tui: &mut Tui, inputs: Vec<Input>, ctx: &CommandCtx<'_>) -> Result<bo
             Input::Key(k) => match tui.app.key(k, ctx) {
                 Some(Handoff::Compose) => compose_in_editor(tui)?,
                 Some(Handoff::Quit) => return Err(Exit::Quit),
+                Some(Handoff::Detach) => return Err(Exit::Detach),
                 None => {}
             },
             Input::Paste(s) => tui.app.paste(&s, ctx),

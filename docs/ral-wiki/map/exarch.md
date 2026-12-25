@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 597bc9cf2
-generated_at_date: 2026-12-24
+generated_at_commit: 6601860dc
+generated_at_date: 2026-12-25
 covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/src/app.rs, exarch/src/app/, exarch/src/boot.rs, exarch/src/clock.rs, exarch/src/config.rs, exarch/src/crash.rs, exarch/src/crash/, exarch/src/failure.rs, exarch/src/failure/, exarch/src/file_lock.rs, exarch/src/latch.rs, exarch/src/signals.rs, exarch/src/site.rs, exarch/src/net_policy.rs, exarch/src/net_policy/, exarch/src/place.rs, exarch/src/place/, exarch/src/port.rs, exarch/src/port/, exarch/src/prompt.rs, exarch/src/prompt/, exarch/src/vm.rs, exarch/src/test_helper.rs, exarch/src/window.rs, exarch/src/window/, exarch/data/system.md, exarch/data/ral.md, exarch/data/context.md, exarch/data/tasks.md, exarch/data/surface.md, exarch/data/grant-legend.md, exarch/data/edit-hash.md, exarch/data/edit-replace.md, exarch/data/agents.md, exarch/data/spawned.md, exarch/data/reply.md, exarch/data/roles.md, exarch/data/place.ral, exarch/data/skills/, exarch-gui/]
 ---
 
@@ -11,15 +11,15 @@ covers_paths: [exarch/src/lib.rs, exarch/src/main.rs, exarch/src/cli.rs, exarch/
 ## Entry
 
 - `main.rs` calls `exit_if_re_exec_child`, then `lib.rs::run`, then `ral_core::authority::sandbox::teardown_session`. Which role a re-exec child serves is [[map/repl/startup|startup]]'s; `ENGINE_DEFINITIONS` registers exarch's engine definition and `pre_main_ctor!` the test form of the dispatch.
-- `lib.rs`: `run` selects `Frontend` and routes to `run_local`, `run_at` or `run_vm`. `select_resume`, `resumable` and `locked_scan` locate and validate a recorded run, and `admit_resume` refuses one that cannot go ahead; `prepare_provider`, `launch_config` and `attend` connect provider, policy and frontend ([[map/exarch/provider|provider]], [[map/exarch/policy|policy]], [[map/exarch/tui|tui]], [[map/exarch/frontend|frontend]]).
-- `cli.rs`: `Cli`, `Cli::is_headless`, `load_seed` and `Command`; `--resume` and `--continue` select recovery and explicit continuation ([[internals/resume|resume]]).
+- `lib.rs`: `run` selects `Frontend` (`Headless`, `Terminal`, or `Served`, which has no window of its own) and routes to `run_local`, `run_at` or `run_vm`; `attach` is a window on a run elsewhere. `select_resume`, `resumable` and `locked_scan` locate and validate a recorded run, and `admit_resume` refuses one that cannot go ahead; `prepare_provider`, `launch_config` and `attend` connect provider, policy and frontend ([[map/exarch/provider|provider]], [[map/exarch/policy|policy]], [[map/exarch/tui|tui]], [[map/exarch/frontend|frontend]]).
+- `cli.rs`: `Cli`, `Launch` (the flags of every run, which `start` takes too), `Cli::is_headless`, `load_seed` and `Command`; `--resume` and `--continue` select recovery and explicit continuation ([[internals/resume|resume]]).
 
 ## Boundary
 
 **Other crates reach agents through `host` and `port` only; the TUI reaches them through `window`.** The boundary is [[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]'s.
 
 - `host.rs`: `Host` and launch types on [[map/exarch/agent|agent]].
-- `port.rs`: `Port::{submit, command, recall, stop, act, reach, record, end, end_run, certify, waiting_for_input}` and the feed re-exports. `end` cuts a human root.
+- `port.rs`: `Port::{submit, command, recall, stop, act, reach, record, model, end, end_run, certify, waiting_for_input}` and the feed re-exports. `end` cuts a human root.
 - `vm.rs` (feature `vm`): the VM harness for the CLI and [[map/desktop|desktop]]: `boot_media`, `root_engine`, `Folder`, `room_for`, `opening_folders`, `Guest::{start, end}`, `MachineFactory` and `GuestReaper` ([[map/vm|vm]], [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
 - `exarch-gui/`: the companion desktop product over [[map/desktop|desktop]], using `policy::for_workspace` and `prompt::{assemble_guest, assemble_workspace}`.
 
@@ -30,7 +30,7 @@ The module order is in `LAYERED` (`lint/tests/arch/exarch_layering.rs`); see [[i
 - Layered, mapped elsewhere: `provider`, `wallet` ([[map/exarch/provider|provider]]); `record`, `bus`, `headless` ([[map/exarch/frontend|frontend]]); `agent`, `schedule`, `host` ([[map/exarch/agent|agent]]); `shell_eval` ([[map/exarch/shell-eval|shell-eval]], [[map/exarch/builtins|builtins]]); `tui` ([[map/exarch/tui|tui]]); `window`, above `port`, `record` and `provider` and below `tui`.
 - Not layered: `policy` ([[map/exarch/policy|policy]]); `card` ([[map/exarch/cards|cards]]); `enquiry`, `skill`, `library` ([[map/exarch/builtins|builtins]]).
 - `failure.rs` and `failure/`: `ExarchFailure` and `DecodeRefusal` (`ral_core::fact::HostCause`); `agent.rs` defines durable `Status<V>`, `Cause` and report `notice`; `record.rs` and `recording.rs` name record and writer failures; `engine.rs` defines `LocationError` and `ReapRefusal`.
-- `app.rs`: `App::{xdg_dir, own, project, new_run}`, `run_name`, `parse_run_name`, `resume_candidates`, `ManagedRun::named`, `RunLock` and `RECORD` (`record.jsonl`); `app/slug.rs` supplies `project_slug` ([[design/exarch-config-dir|exarch-config-dir]], [[decisions/261022_own-files|own-files]]).
+- `app.rs`: `App::{xdg_dir, own, project, windows, new_run}`, `run_name`, `parse_run_name`, `resume_candidates`, `ManagedRun::named`, `RunLock` and `RECORD` (`record.jsonl`); `app/slug.rs` supplies `project_slug` ([[design/exarch-config-dir|exarch-config-dir]], [[decisions/261022_own-files|own-files]]).
 - `place.rs`: `Place`, `LIVENESS`, and `serve` behind the hidden `exarch place`. `place/link.rs` is the agent's end (`launch`, through `dialler`; `retire` before a resume; `Route`, `Dialler` a `Factory`, `FarReaper` a `Reaper`, `Link` one process, `judge`), `place/keeper.rs` the far end on Linux (`run`, `end`, `engine`), `place/words.rs` the first line between them ([[design/places|places]]).
 - `file_lock.rs`: `FileLock`, the exclusive lock on a file under `RunLock`, the scratch locks, the OAuth store's lease and the prompt history. Its drop unlocks explicitly: a child forked anywhere in the process shares the open file until its `execve`, and a close alone would leave it the lock.
 - `app/scratch.rs`: `Scratch::{found, resumed}` hold the `RunLock` and manage the run's `EXARCH_SCRATCH` directory; `TOOL_HOMES`, `scratch_env` and `far_scratch_env` supply its environment. `Ground` is what a place keeps of one run: the scratch that its engines share, and their marks. `Scratch::spelling` anchors the grant's `scratch` place.
@@ -47,9 +47,10 @@ A window is a fold of the run's log and a sender of acts, over a stream of bytes
 
 - `window.rs`: `Window` (`open`, `wait`, `within`, the acts), its `News`, `Now`, `Dial` and `transcript`. An agent's slices wait until its birth is certified; a session closed before the greeting is not shown.
 - `window/seen.rs`: `Seen`, the ledger folded from the lines, and what it does not keep. `window/send.rs`: `Acts` numbers and settles acts, and gives words back once the line that took them is certified; it reads them off the ledger as it was before that line.
-- `window/words.rs`: `Up`, `Down` and `SHAPE`, the one number for the log's lines and these words; `window/words/shape-1.jsonl` holds one of each kind, and its test fails when a shape changes without the number.
+- `window/words.rs`: `Up`, `Down` and `SHAPE`, the one number for the log's lines and these words; `window/words/shape-2.jsonl` holds one of each kind, and its test fails when a shape changes without the number.
 - `window/present.rs`: `Presents`, what no line says of each agent, as a state: its unfinished lines, what it is doing, whether it is gone.
-- `window/serve.rs`: `Hub` follows the host's feed and serves each stream: the presents, then in rounds the lines read from the file, refusals, how far the log is certified, and what changed of the presents, `Over` last. The thread that follows the feed certifies the last line once every root is gone, and then the run is over. Its lock is never held across a read or a write, so a window that does not read holds up nobody. `Hub::host` serves over `std::io::pipe` while its body runs.
+- `window/serve.rs`: `Hub` follows the host's feed and serves each stream: the presents, then in rounds the lines read from the file, refusals, how far the log is certified, and what changed of the presents, `Over` last. The thread that follows the feed certifies the last line once every root is gone, and then the run is over. Its lock is never held across a read or a write, so a window that does not read holds up nobody. `Hub::host` serves over `std::io::pipe` while its body runs, and within it `Hub::open_to` whoever comes to the socket; it then ends the run and waits a moment for the windows to hear of it. The threads of a window from elsewhere are never joined, since it may never read.
+- `window/socket.rs` (Unix): `Socket`, bound under the run's lock, `reach`, `survey`, and `Half`, one direction of a stream, whose end is the end of both. `window/attach.rs` (Unix): `Machine`, here or a place, dials a run and lists those that live; `window` is the hidden `exarch window`, which carries a window's bytes to a socket, or lists the greetings. `window/start.rs` (Unix): `start` runs the hidden `exarch serve` in a session of its own and passes on the one line it says when it is `ready`.
 
 ## Prompt
 

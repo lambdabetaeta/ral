@@ -1,6 +1,6 @@
 ---
-generated_at_commit: c99a55845
-generated_at_date: 2026-12-24
+generated_at_commit: 6601860dc
+generated_at_date: 2026-12-25
 covers_paths: [exarch/src/tui.rs, exarch/src/tui/, vendor/edtui/]
 ---
 
@@ -9,8 +9,8 @@ covers_paths: [exarch/src/tui.rs, exarch/src/tui/, vendor/edtui/]
 **The TUI is a window on the run, drawn on one UI thread with one `Scrollback` per agent.** The window is on [[map/exarch|exarch]] and its idea on [[design/window|window]]; see [[internals/session-record|session-record]] for what it reads.
 
 - `tui.rs`: `enter` and re-exports `choose`, `run` and `report`; `LINGER` (90 s), `DEMOTE_IDLE` (5 min).
-- `tui/tui_loop.rs`: `run`, `ui_loop`, `take_news` and `report`; `tui/terminal.rs`: `TerminalGuard`, terminal modes, `next_event`, stderr capture and external-editor handoff ([[map/repl/frontend|repl frontend]]).
-- `tui/app.rs`: `App::hear` takes the window's `News`; `App::{copy_line, copy_certified}` hold a copy until its line is certified; `key`, `KeyAction` and `Handoff` route input. `tui/commands.rs`: slash-command registry and `route_submit`.
+- `tui/tui_loop.rs`: `run`, which says how the window was `Left`, `ui_loop`, `leave`, `take_news` and `report`; `tui/terminal.rs`: `TerminalGuard`, terminal modes, `next_event`, stderr capture and external-editor handoff ([[map/repl/frontend|repl frontend]]).
+- `tui/app.rs`: `App::hear` takes the window's `News`; `App::{copy_line, copy_certified}` hold a copy until its line is certified; `key`, `KeyAction` and `Handoff` route input. `tui/commands.rs`: slash-command registry and `route_submit`; `Accounts` are the commands that an attached window refuses.
 - `tui/tabs.rs`: `Tabs`, `Tab` and its `Life`; `tui/matrix.rs`: the multi-agent strip.
 - `tui/scrollback.rs`: `Scrollback::{commit, render_window}`, the per-agent view over its slices, drawn under the unfinished lines the window gives. `tui/mirror.rs`: `Mirror` steps `Blocks<Face>`. `tui/export.rs`: `export_to` renders the slices of a stream of its own; `export_run` validates a run's record, living or not, and renders the selected agent.
 - `tui/block.rs`: `Face`, the per-block slot holding gloss, dials and render memo; `Chrome`, the unrecorded rows. `tui/group.rs`, `tui/dial.rs`, `tui/diff.rs`: a burst's call group, the `Detail` dial and a patch block.

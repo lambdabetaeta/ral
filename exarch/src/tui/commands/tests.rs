@@ -1,6 +1,6 @@
-use super::{cmd_export, lookup_command, unrecognized_command};
+use super::{Handoff, cmd_export, lookup_command, route_submit, unrecognized_command};
 use crate::tui::app::CommandCtx;
-use crate::tui::app::tests::{app_of, ctx};
+use crate::tui::app::tests::{app_of, ctx, text};
 use ral_core::own::OwnDir;
 
 fn dispatch(input: &str) -> Option<(&'static str, String)> {
@@ -50,4 +50,24 @@ fn export_refuses_to_overwrite() {
     std::fs::write(&dest, "keep me").expect("a file to protect");
     cmd_export(&mut app, &ral_core::path::shown(&dest), &ctx);
     assert_eq!(std::fs::read_to_string(&dest).expect("it reads"), "keep me");
+}
+
+#[test]
+fn an_attached_window_leaves_the_run_to_itself_and_has_none_of_its_accounts() {
+    let agent = crate::agent::testkit::trunk(false);
+    let (mut app, _served) = app_of(&agent);
+    let own = ctx();
+    assert_eq!(route_submit("/detach".into(), &mut app, &own), None);
+    assert!(text(&mut app, agent.id()).contains("exarch start"));
+
+    app.attached = true;
+    let attached = CommandCtx {
+        bureau: None,
+        ..ctx()
+    };
+    assert_eq!(route_submit("/login".into(), &mut app, &attached), None);
+    assert!(app.overlay.is_none());
+    assert!(text(&mut app, agent.id()).contains("exarch login"));
+    let left = route_submit("/detach".into(), &mut app, &attached);
+    assert_eq!(left, Some(Handoff::Detach));
 }

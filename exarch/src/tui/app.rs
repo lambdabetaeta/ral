@@ -16,11 +16,11 @@ use super::rewind::{self, RewindOverlay};
 use super::scrollback::{RenderWindow, Scrollback, Update};
 use super::status::StateSpan;
 use super::tabs::{TabRow, Tabs};
-use crate::SessionInfo;
 use crate::provider::{Bureau, StopReason, Usage, notable_stop};
 use crate::record::{AgentId, Commit, Record, Resumed, Transcript};
 use crate::window::{Dial, News, Read, Rewrite, Window};
 use clipboard::Clipboard;
+use ral_core::path::CwdPath;
 
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -33,11 +33,14 @@ const SCROLL_STEP: isize = 3;
 
 /// The handles a submitted line is serviced against, bundled so the command
 /// path — `route_submit` into `pick_model` / `login` — threads one context.
-pub struct CommandCtx<'a> {
-    pub(super) bureau: &'a Bureau,
-    pub(super) info: &'a SessionInfo<'a>,
+pub(crate) struct CommandCtx<'a> {
+    /// The run's accounts, in the window of its own process; an attached window
+    /// has none.
+    pub(crate) bureau: Option<&'a Bureau>,
+    /// Where the window was opened.
+    pub(crate) cwd: &'a CwdPath,
     /// A second stream to the run, for `/export`.
-    pub(super) dial: &'a Dial<'a>,
+    pub(crate) dial: &'a Dial<'a>,
 }
 
 /// A copy of the transcript that waits for its line to be certified.
@@ -53,8 +56,10 @@ struct HeldCopy {
 pub(super) enum Handoff {
     /// Compose the draft in `$EDITOR`.
     Compose,
-    /// Leave the frontend; the host then ends the agents.
+    /// Leave, having asked the run to end.
     Quit,
+    /// Leave the run to itself.
+    Detach,
 }
 
 /// Work finished off the UI thread, applied on it.
@@ -158,6 +163,8 @@ enum Prefix {
 /// The frontend's whole state: every tab, the prompt, gestures and the open overlay.
 pub(crate) struct App {
     pub(super) window: Window,
+    /// The run is another process's, and goes on without this window.
+    pub(super) attached: bool,
     pub(super) tabs: Tabs,
     pub(super) prompt_state: PromptState,
     /// At most one, a later one taking its place.
@@ -191,20 +198,20 @@ impl App {
     /// under the session's card.
     pub(super) fn new(
         window: Window,
+        attached: bool,
         first: AgentId,
         prompt: PromptState,
         jobs: mpsc::Sender<Job>,
     ) -> Self {
-        // The launch directory's name for the tab title, read where no shell
-        // speaks for it.
-        let cwd_basename = ral_core::host::cwd()
-            .and_then(|p| ral_core::path::file_name(p.as_path()).map(ral_core::path::shown))
-            .unwrap_or_else(|| "?".into());
+        let folder = &window.about().folder;
+        let cwd_basename = ral_core::path::file_name(folder.as_ref())
+            .map_or_else(|| "?".into(), ral_core::path::shown);
         let name = window.seen().name(first).unwrap_or_default().to_owned();
         let parent = window.seen().parent(first);
         Self {
-            tabs: Tabs::new(first, name, parent, Some(window.card().clone())),
+            tabs: Tabs::new(first, name, parent, Some(window.about().card.clone())),
             window,
+            attached,
             prompt_state: prompt,
             held_copy: None,
             overlay: None,
@@ -441,7 +448,7 @@ impl App {
             seen.name(id).unwrap_or_default().to_owned(),
             seen.parent(id),
         );
-        let opening = parent.is_none().then(|| self.window.card().clone());
+        let opening = parent.is_none().then(|| self.window.about().card.clone());
         self.tabs.born(id, name, parent, opening);
     }
 
@@ -634,11 +641,8 @@ impl App {
                 // Every tab funnels through the one path, which parses
                 // before it forks on the focused tab — so no slash line can
                 // be mailed to the model.
-                if let Some(text) = self.prompt_state.submit()
-                    && commands::route_submit(text, self, ctx).is_break()
-                {
-                    return Some(Handoff::Quit);
-                }
+                let text = self.prompt_state.submit()?;
+                return commands::route_submit(text, self, ctx);
             }
             KeyAction::Edit => self.edit(k),
         }

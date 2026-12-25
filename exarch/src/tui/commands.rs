@@ -1,11 +1,10 @@
 //! Prompt-box slash commands — registry, routing, and handlers.
 
 use std::fmt::Write;
-use std::ops::ControlFlow;
 use std::path::PathBuf;
 
 use super::App;
-use super::app::CommandCtx;
+use super::app::{CommandCtx, Handoff};
 use super::block::Chrome;
 use super::export::export_to;
 use super::gesture::Toast;
@@ -15,6 +14,7 @@ use super::prompt::editor::completion::Candidate;
 use super::providers;
 use super::rewind;
 use crate::card::{Card, Field, FieldVal, Mark, Readout, Span};
+use crate::provider::Bureau;
 use crate::provider::allowance::{Allowance, Consumption, Reading, Scope};
 use crate::record::Memory;
 use crate::window::{Read, Rewrite};
@@ -87,28 +87,28 @@ const COMMANDS: &[Spec] = &[
         aliases: &[],
         arg: Arg::No,
         help: "Switch the model or provider.",
-        command: |_| Command::Model,
+        command: |_| Command::Accounts(Accounts::Model),
     },
     Spec {
         name: "/login",
         aliases: &[],
         arg: Arg::No,
         help: "Sign in to a plan: ChatGPT, Codex or Grok.",
-        command: |_| Command::Login,
+        command: |_| Command::Accounts(Accounts::Login),
     },
     Spec {
         name: "/providers",
         aliases: &[],
         arg: Arg::No,
         help: "Manage providers: API keys, custom endpoints, plan sign-ins.",
-        command: |_| Command::Providers,
+        command: |_| Command::Accounts(Accounts::Providers),
     },
     Spec {
         name: "/limits",
         aliases: &[],
         arg: Arg::No,
         help: "Show what is left of each subscription's ration.",
-        command: |_| Command::Limits,
+        command: |_| Command::Accounts(Accounts::Limits),
     },
     Spec {
         name: "/new",
@@ -160,6 +160,13 @@ const COMMANDS: &[Spec] = &[
         command: |_| Command::Resources,
     },
     Spec {
+        name: "/detach",
+        aliases: &[],
+        arg: Arg::No,
+        help: "Leave the run to go on; `exarch attach` comes back to it.",
+        command: |_| Command::Detach,
+    },
+    Spec {
         name: "/quit",
         aliases: &["/exit"],
         arg: Arg::No,
@@ -177,10 +184,7 @@ pub(super) enum Command {
     Clear,
     Copy,
     Export(String),
-    Model,
-    Login,
-    Providers,
-    Limits,
+    Accounts(Accounts),
     /// `/new` and `/branch`: the focused agent opens a root session of its
     /// fleet.
     Hatch(Memory, Option<String>),
@@ -189,7 +193,48 @@ pub(super) enum Command {
     Context,
     Rewind,
     Resources,
+    Detach,
     Quit,
+}
+
+/// The commands that need the run's accounts, which only the window of its own
+/// process has.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Accounts {
+    Model,
+    Login,
+    Providers,
+    Limits,
+}
+
+impl Accounts {
+    fn run(self, app: &mut App, bureau: &Bureau) {
+        match self {
+            Self::Model => pick_model(app, bureau),
+            Self::Login => login::login(app),
+            Self::Providers => providers::providers(app, bureau),
+            Self::Limits => cmd_limits(app, bureau),
+        }
+    }
+
+    /// What an attached window says instead.
+    fn refusal(self) -> &'static str {
+        match self {
+            Self::Model => {
+                "an attached window cannot switch the model yet: /quit, and `exarch start \
+                 --resume --model NAME` on the run's machine goes on with another"
+            }
+            Self::Login => "keys are kept on the run's machine: sign in there, with `exarch login`",
+            Self::Providers => {
+                "keys are kept on the run's machine: manage them there, with /providers in a \
+                 plain `exarch`"
+            }
+            Self::Limits => {
+                "an attached window cannot ask for the limits yet: /limits in a plain `exarch` \
+                 on the run's machine shows them"
+            }
+        }
+    }
 }
 
 /// The command a token names, by its own name or by one of its aliases.
@@ -338,7 +383,7 @@ pub(super) fn cmd_copy(app: &mut App) {
 /// Render the focused tab's transcript to `arg`, never over an existing file.
 pub(super) fn cmd_export(app: &mut App, arg: &str, ctx: &CommandCtx<'_>) {
     let id = app.tabs.focused();
-    let dest = resolve_export_path(arg, ctx.info.cwd);
+    let dest = resolve_export_path(arg, ctx.cwd);
     let exported = app
         .tabs
         .focused_scrollback()
@@ -365,9 +410,9 @@ pub(super) fn cmd_focus(app: &mut App, arg: &str) {
 
 /// Survey every account's ration on a background thread, so the card lands
 /// whole or not at all — a per-account failure is already a row on it.
-pub(super) fn cmd_limits(app: &mut App, ctx: &CommandCtx<'_>) {
+fn cmd_limits(app: &mut App, bureau: &Bureau) {
     let id = app.tabs.focused();
-    match ctx.bureau.survey_allowances() {
+    match bureau.survey_allowances() {
         None => app.push_error(
             id,
             "this session replays a scripted provider and surveys no accounts",
@@ -462,8 +507,8 @@ fn allowance_field(a: &Allowance, now: Timestamp) -> Field {
 
 /// The one submit path for every tab: parse once, then act on the parse and the
 /// focused tab.  A plain line is posted to the focused tab's agent.  Errors land
-/// on the focused tab, where the user typed.  `Break` leaves the frontend.
-pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) -> ControlFlow<()> {
+/// on the focused tab, where the user typed.
+pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff> {
     let trimmed = text.trim();
     let focused = app.tabs.focused();
     match lookup_command(trimmed) {
@@ -481,17 +526,17 @@ pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) ->
             None => app.window.post(focused, text),
         },
     }
-    ControlFlow::Continue(())
+    None
 }
 
 /// Act on a well-formed command.  A view command (`/help`, `/legend`, `/copy`,
-/// `/export`, `/model`, `/login`, `/limits`, `/thinking`) touches only the App,
-/// clipboard, file, or picker, so it runs here on the UI thread; `/quit`
-/// returns from the frontend, having asked the run to end. A session command
-/// becomes its [`Read`] or [`Rewrite`] and is sent to the run for the focused
-/// agent.  `/rewind` is both: its
-/// picker runs here, and the choice is sent to the run.
-fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> ControlFlow<()> {
+/// `/export`, `/thinking`) touches only the App, clipboard or file, so it runs
+/// here on the UI thread, and so do those of [`Accounts`], where the window has
+/// them; `/quit` and `/detach` leave the frontend, the first having asked the
+/// run to end. A session command becomes its [`Read`] or [`Rewrite`] and is
+/// sent to the run for the focused agent.  `/rewind` is both: its picker runs
+/// here, and the choice is sent to the run.
+fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff> {
     match command {
         Command::Focus(name) => cmd_focus(app, &name),
         Command::Thinking => cmd_thinking(app),
@@ -499,15 +544,21 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> ControlFlow<()>
         Command::Legend => cmd_legend(app),
         Command::Copy => cmd_copy(app),
         Command::Export(path) => cmd_export(app, &path, ctx),
-        Command::Model => pick_model(app, ctx),
-        Command::Login => login::login(app),
-        Command::Providers => providers::providers(app, ctx),
-        Command::Limits => cmd_limits(app, ctx),
+        Command::Accounts(command) => match ctx.bureau {
+            Some(bureau) => command.run(app, bureau),
+            None => app.push_error(app.tabs.focused(), command.refusal()),
+        },
         Command::Clear => app.post_rewrite(Rewrite::Clear),
         Command::Close => app.post_rewrite(Rewrite::Close),
+        Command::Detach if !app.attached => app.push_error(
+            app.tabs.focused(),
+            "this window is in the run's own process and ends it: leave with /quit, and begin \
+             with `exarch start` a run that goes on by itself",
+        ),
+        Command::Detach => return Some(Handoff::Detach),
         Command::Quit => {
             app.window.quit();
-            return ControlFlow::Break(());
+            return Some(Handoff::Quit);
         }
         Command::Rewind => rewind::rewind(app),
         Command::Hatch(memory, name) => app.post_read(Read::Hatch { memory, name }),
@@ -517,7 +568,7 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> ControlFlow<()>
             app.post_read(Read::Resources);
         }
     }
-    ControlFlow::Continue(())
+    None
 }
 
 #[cfg(test)]

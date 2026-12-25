@@ -7,7 +7,7 @@ use crate::place;
 use crate::prompt::EditScheme;
 use crate::provider::identity::Login;
 use crate::site::{Silent, site};
-use clap::{ArgGroup, Parser, Subcommand};
+use clap::{ArgGroup, Args, Parser, Subcommand};
 use std::{sync::LazyLock, time::Duration};
 
 static HELPER_IDLE_DEFAULT: LazyLock<String> =
@@ -23,13 +23,55 @@ fn parse_helper_idle(text: &str) -> Result<Duration, String> {
 #[command(
     about = "A coding agent based on the ral shell.",
     long_about = None,
-    group(ArgGroup::new("headless_mode").args(["headless", "prompt"]).multiple(true))
+    args_conflicts_with_subcommands = true,
+    group(
+        ArgGroup::new("headless_mode")
+            .args(["headless", "prompt"])
+            .multiple(true)
+            .conflicts_with("chat")
+    )
 )]
-// Each bool is its own switch, not a field of some bundle worth grouping.
-#[allow(clippy::struct_excessive_bools)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Command>,
+    #[command(flatten)]
+    pub launch: Launch,
+    /// Run one headless exchange with this prompt.
+    ///
+    /// This implies `--headless`. Exarch passes the text to the model exactly
+    /// as written. Empty text or text containing only spaces counts as no
+    /// prompt. You cannot give a prompt as an unnamed argument.
+    #[arg(long, conflicts_with_all = ["file", "carry_on"])]
+    pub prompt: Option<String>,
+    /// Run one prompted exchange without opening the terminal interface.
+    ///
+    /// Give a nonblank opening prompt with `--prompt` or `--file`, or use
+    /// `--resume --continue` on a run with one interrupted root. Exarch writes
+    /// the reply to standard output and progress to standard error.
+    #[arg(long)]
+    pub headless: bool,
+    /// Choose the format written to standard output in headless mode.
+    ///
+    /// `text`, the default, writes the agent's final reply as readable ral
+    /// text. `json` writes one result object containing the reply, stop reason,
+    /// step count, duration, token use and cost. This option requires
+    /// headless mode, selected by `--headless` or implied by `--prompt`.
+    #[arg(long = "output-format", value_enum, default_value_t = OutputFormat::Text, requires = "headless_mode")]
+    pub output_format: OutputFormat,
+
+    /// Use vi-style keys to edit prompts in the terminal interface.
+    ///
+    /// The editor starts in insert mode. Without this option, it uses
+    /// Emacs-style keys. This option is unavailable in headless mode.
+    #[arg(long = "vi", conflicts_with = "headless_mode")]
+    pub vi: bool,
+}
+
+/// The flags of every run, whether a window or none begins it.
+#[derive(Args, Debug)]
+// Each bool is its own switch, not a field of some bundle worth grouping.
+#[allow(clippy::struct_excessive_bools)]
+pub struct Launch {
     /// Choose the model that Exarch uses when it starts.
     ///
     /// The provider must list the model. If you do not also use `--provider`,
@@ -103,13 +145,6 @@ pub struct Cli {
         conflicts_with = "chat"
     )]
     pub role_via: Vec<(String, crate::provider::Via)>,
-    /// Run one headless exchange with this prompt.
-    ///
-    /// This implies `--headless`. Exarch passes the text to the model exactly
-    /// as written. Empty text or text containing only spaces counts as no
-    /// prompt. You cannot give a prompt as an unnamed argument.
-    #[arg(long, conflicts_with = "file")]
-    pub prompt: Option<String>,
     /// Read the opening prompt from a file.
     ///
     /// Exarch reads the whole file as text. An empty file or one containing
@@ -170,13 +205,6 @@ pub struct Cli {
     /// explicit setting, so the provider decides.
     #[arg(long = "effort", value_name = "RUNG")]
     pub effort: Option<String>,
-    /// Run one prompted exchange without opening the terminal interface.
-    ///
-    /// Give a nonblank opening prompt with `--prompt` or `--file`, or use
-    /// `--resume --continue` on a run with one interrupted root. Exarch writes
-    /// the reply to standard output and progress to standard error.
-    #[arg(long)]
-    pub headless: bool,
     /// Reopen a recorded run without automatically starting work.
     ///
     /// With no TARGET, Exarch chooses the newest eligible unlocked run for the
@@ -194,16 +222,8 @@ pub struct Cli {
     ///
     /// A headless resume must have exactly one open root, and with this option
     /// that root must be interrupted. This never retries shell calls.
-    #[arg(long = "continue", requires = "resume", conflicts_with_all = ["prompt", "file", "chat", "vm"])]
+    #[arg(long = "continue", requires = "resume", conflicts_with_all = ["file", "chat", "vm"])]
     pub carry_on: bool,
-    /// Choose the format written to standard output in headless mode.
-    ///
-    /// `text`, the default, writes the agent's final reply as readable ral
-    /// text. `json` writes one result object containing the reply, stop reason,
-    /// step count, duration, token use and cost. This option requires
-    /// headless mode, selected by `--headless` or implied by `--prompt`.
-    #[arg(long = "output-format", value_enum, default_value_t = OutputFormat::Text, requires = "headless_mode")]
-    pub output_format: OutputFormat,
     /// How long a helper agent rests, with nothing from its parent, before it ends.
     #[arg(
         long,
@@ -212,13 +232,6 @@ pub struct Cli {
         default_value = HELPER_IDLE_DEFAULT.as_str()
     )]
     pub helper_idle: Duration,
-
-    /// Use vi-style keys to edit prompts in the terminal interface.
-    ///
-    /// The editor starts in insert mode. Without this option, it uses
-    /// Emacs-style keys. This option is unavailable in headless mode.
-    #[arg(long = "vi", conflicts_with = "headless_mode")]
-    pub vi: bool,
 
     /// Choose the file-editing method that Exarch teaches the agent to use.
     ///
@@ -235,7 +248,7 @@ pub struct Cli {
     /// instructions. Exarch still records the conversation. You cannot combine
     /// chat mode with `--headless`, `--prompt`, `--system`, `--resume` or
     /// `--edit`.
-    #[arg(long = "chat", conflicts_with_all = ["headless_mode", "system_files"])]
+    #[arg(long = "chat", conflicts_with = "system_files")]
     pub chat: bool,
 
     /// Also offer the `thinking` relay — an experiment, so kept off `--help`.
@@ -339,6 +352,43 @@ pub enum Command {
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
+    /// Start a run that goes on by itself, and print its name.
+    ///
+    /// It takes the flags of a launch, but has no window of its own: come to it
+    /// with `exarch attach`, from this machine or another, and leave it with
+    /// `/detach`. It ends with `/quit`, or when its last session is closed.
+    /// With no model saved for the folder it needs `--model`.
+    Start(Box<Launch>),
+    /// Open a window on a run that lives.
+    ///
+    /// Everything is there that its own window shows, except `/model`,
+    /// `/login`, `/providers` and `/limits`. `/detach`, or closing the terminal,
+    /// leaves the run alone; `/quit` ends it.
+    Attach {
+        /// The name of the run's folder, or the beginning of the run's own name.
+        /// Not needed where only one lives.
+        run: Option<String>,
+        /// The machine that it lives on: a place that `config.ral` declares.
+        ///
+        /// It is not the place of the agent's shell, which the run itself knows.
+        #[arg(long, value_name = "NAME")]
+        at: Option<String>,
+        /// Use vi-style keys to edit prompts.
+        #[arg(long)]
+        vi: bool,
+    },
+    /// List the runs that live: name, folder, model, and whether each works.
+    Runs {
+        /// The machine to ask: a place that `config.ral` declares.
+        #[arg(long, value_name = "NAME")]
+        at: Option<String>,
+    },
+    /// Be the run that `start` starts.
+    #[command(hide = true)]
+    Serve(Box<Launch>),
+    /// Carry a window's bytes to a run here, for `attach --at` elsewhere.
+    #[command(hide = true)]
+    Window { run: Option<String> },
     /// Keep an engine for an exarch elsewhere, which `--at` runs.
     ///
     /// With `--restrict`, no engine kept here exceeds what the file allows,
@@ -409,7 +459,7 @@ mod tests {
     fn helper_idle_takes_a_positive_duration_with_a_unit() {
         for (text, seconds) in [("45s", 45), ("30m", 1800), ("1d", 86_400)] {
             let cli = parse(&["--helper-idle", text]).unwrap();
-            assert_eq!(cli.helper_idle.as_secs(), seconds);
+            assert_eq!(cli.launch.helper_idle.as_secs(), seconds);
         }
         for text in ["0s", "10", "2x", "", "18446744073709551615d"] {
             let error = parse(&["--helper-idle", text]).unwrap_err();
@@ -446,8 +496,34 @@ mod tests {
         assert!(!parse(&[]).unwrap().is_headless());
         assert!(parse(&["--prompt", "do it"]).unwrap().is_headless());
         let resumed = parse(&["--resume", "--continue", "--headless"]).unwrap();
-        assert!(resumed.carry_on && resumed.is_headless());
+        assert!(resumed.launch.carry_on && resumed.is_headless());
         assert!(parse(&["--at", "box", "--resume"]).is_ok());
+    }
+
+    #[test]
+    fn a_started_run_takes_the_flags_of_a_launch_and_none_of_a_window() {
+        let cli = parse(&["start", "--resume", "--at", "jail", "--model", "m"]);
+        let Some(Command::Start(launch)) = cli.unwrap().command else {
+            panic!("a start command")
+        };
+        assert_eq!(launch.at.as_deref(), Some("jail"));
+        assert!(launch.resume.is_some());
+        for args in [
+            &["start", "--prompt", "do it"][..],
+            &["start", "--headless"],
+            &["start", "--vi"],
+            &["start", "--at", "jail", "--vm"],
+            // Which `start` would not hand on.
+            &["--model", "m", "start"],
+            &["--at", "box", "attach"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+        let cli = parse(&["attach", "ral", "--at", "box"]).unwrap();
+        assert!(cli.launch.at.is_none());
+        assert!(matches!(cli.command, Some(Command::Attach {
+            run: Some(run), at: Some(at), vi: false,
+        }) if run == "ral" && at == "box"));
     }
 
     #[test]
@@ -498,6 +574,6 @@ mod tests {
         let args: Vec<_> = std::iter::once("--vm").chain(args).collect();
         let expected = [("/a", false), ("/b", true), (r"C:\work", true)];
         let expected = expected.map(|(path, read_only)| (path.into(), read_only));
-        assert_eq!(parse(&args).unwrap().folders, expected);
+        assert_eq!(parse(&args).unwrap().launch.folders, expected);
     }
 }

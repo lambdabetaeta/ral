@@ -10,6 +10,7 @@ use super::overlay::{self, Anchor};
 use super::palette::{CYAN, Col, RED, SLATE};
 use super::providers;
 use super::text;
+use crate::provider::Bureau;
 use crate::provider::identity::{self, Login};
 use crate::provider::oauth::{self, LoginPhase, Method, OAuthToken, SignIn};
 use ratatui::Frame;
@@ -505,8 +506,10 @@ pub(super) fn input(
                 // and the phase and result payloads ride the jobs.
                 flow.store(true, Ordering::Relaxed);
             }
-            if l.back {
-                providers::providers(app, ctx);
+            if l.back
+                && let Some(bureau) = ctx.bureau
+            {
+                providers::providers(app, bureau);
             }
             false
         }
@@ -537,13 +540,14 @@ pub(super) fn input(
                             if cancel.load(Ordering::Relaxed) {
                                 return;
                             }
+                            let Some(bureau) = ctx.bureau else { return };
                             match result {
                                 Ok((token, replaced)) => {
                                     let back =
                                         matches!(app.overlay.take(), Some(Overlay::Login(l)) if l.back);
-                                    apply_login(app, ctx, &token, replaced);
+                                    apply_login(app, bureau, &token, replaced);
                                     if back {
-                                        providers::providers(app, ctx);
+                                        providers::providers(app, bureau);
                                     }
                                 }
                                 Err(e) => {
@@ -572,13 +576,8 @@ pub(super) fn input(
 }
 
 /// Attach the committed owner; a delayed UI job cannot restore an old token.
-fn apply_login(
-    app: &mut App,
-    ctx: &CommandCtx<'_>,
-    login: &oauth::CredentialHandle,
-    replaced: bool,
-) {
-    let admitted = ctx.bureau.admit(login);
+fn apply_login(app: &mut App, bureau: &Bureau, login: &oauth::CredentialHandle, replaced: bool) {
+    let admitted = bureau.admit(login);
     let (id, label) = match admitted {
         Ok(admitted) => admitted,
         Err(e) => {

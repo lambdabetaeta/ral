@@ -128,6 +128,13 @@ impl Presents {
         self.touch(agent, now).root = root;
     }
 
+    /// The first root at work, or else the first: what it is doing, and since when.
+    pub(super) fn foremost(&self) -> Option<(AgentId, AgentState, u64)> {
+        let live = (self.0.iter()).filter(|(_, live)| live.root && !live.vitals.gone);
+        live.min_by_key(|(_, live)| !live.vitals.state.pending())
+            .map(|(&agent, live)| (agent, live.vitals.state, live.vitals.since))
+    }
+
     /// Whether there were roots, and all have gone.
     pub(super) fn over(&self) -> bool {
         let mut roots = self.0.values().filter(|live| live.root).peekable();

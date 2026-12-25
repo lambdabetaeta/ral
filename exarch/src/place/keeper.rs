@@ -1,8 +1,8 @@
 //! The far end of a place's link: one process beside each engine. It starts the engine, carries
 //! the link's bytes, unread, and leaves no descendant of the engine behind.
 
-use super::LIVENESS;
 use super::words::{Greeting, Mark, Verdict, spoken};
+use super::{LIVENESS, carry};
 use crate::app::Ground;
 use crate::record::{Here, Token};
 use crate::shell_eval::builtins::ENGINE_TAG;
@@ -200,23 +200,6 @@ fn relay(
         let _ = outward.send(Event::Ended);
     });
     Ok(sent)
-}
-
-/// Copy until either side ends. `std::io::copy` may splice, which held frames back for seconds.
-fn carry(mut from: impl Read, mut to: impl Write) {
-    let mut buffer = vec![0; 1 << 16];
-    loop {
-        match from.read(&mut buffer) {
-            Ok(0) => return,
-            Ok(n) => {
-                if to.write_all(&buffer[..n]).is_err() {
-                    return;
-                }
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => return,
-        }
-    }
 }
 
 /// Reap every child as it ends, for orphans under the engine are this process's. The engine's

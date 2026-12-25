@@ -10,10 +10,10 @@ use super::login::LoginOverlay;
 use super::overlay::{self, Anchor};
 use super::palette::{CYAN, Col, LIME, ORANGE, PURPLE, RED, SLATE};
 use super::text;
-use crate::provider::Holdings;
 use crate::provider::accounts::{Entry, Source, entries};
 use crate::provider::identity;
 use crate::provider::oauth;
+use crate::provider::{Bureau, Holdings};
 use crate::wallet::Wallet;
 use ral_core::sync::LockExt;
 use ratatui::Frame;
@@ -547,8 +547,8 @@ impl ProvidersOverlay {
     }
 }
 
-pub(super) fn providers(app: &mut App, ctx: &CommandCtx<'_>) {
-    let Some(holdings) = ctx.bureau.holdings() else {
+pub(super) fn providers(app: &mut App, bureau: &Bureau) {
+    let Some(holdings) = bureau.holdings() else {
         let focused = app.tabs.focused();
         app.push_error(
             focused,
@@ -578,7 +578,7 @@ pub(super) fn input(
     app: &mut App,
     ctx: &CommandCtx<'_>,
 ) -> bool {
-    let Some(holdings) = ctx.bureau.holdings() else {
+    let Some(holdings) = ctx.bureau.and_then(Bureau::holdings) else {
         return false;
     };
     if o.signing_out && !matches!(input, Input::Cancel) {

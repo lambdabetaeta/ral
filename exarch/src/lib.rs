@@ -170,12 +170,34 @@ pub fn run() -> Result<(), String> {
                 export(&run, agent.as_deref(), out.as_deref())
             }
             cli::Command::Place { restrict, task } => place::serve(&restrict, task),
+            #[cfg(unix)]
+            cli::Command::Start(_) => window::start::start(),
+            #[cfg(unix)]
+            cli::Command::Serve(flags) => launch(*flags, Frontend::Served, None),
+            #[cfg(unix)]
+            cli::Command::Attach { run, at, vi } => attach(at, run.as_deref(), vi),
+            #[cfg(unix)]
+            cli::Command::Runs { at } => window::attach::runs(at),
+            #[cfg(unix)]
+            cli::Command::Window { run } => window::attach::window(run.as_deref()),
+            #[cfg(not(unix))]
+            cli::Command::Start(_)
+            | cli::Command::Serve(_)
+            | cli::Command::Attach { .. }
+            | cli::Command::Runs { .. }
+            | cli::Command::Window { .. } => Err(
+                "on Windows a run has only its own window yet, and that window no other run".into(),
+            ),
         };
     }
+    launch(c.launch, mode, c.prompt)
+}
+
+fn launch(mut c: cli::Launch, mode: Frontend, prompt: Option<String>) -> Result<(), String> {
     let stage = if c.carry_on {
         Some(Stage::Continue)
     } else {
-        cli::load_seed(c.prompt.take(), c.file.take())?.map(Stage::Prompt)
+        cli::load_seed(prompt, c.file.take())?.map(Stage::Prompt)
     };
     if mode.is_headless() && stage.is_none() {
         return Err("headless mode needs a nonblank --prompt or --file, or --resume --continue on an interrupted root".into());
@@ -202,7 +224,12 @@ pub fn run() -> Result<(), String> {
 #[derive(Clone, Copy)]
 enum Frontend {
     Headless(headless::OutputFormat),
-    Terminal { vi: bool },
+    Terminal {
+        vi: bool,
+    },
+    /// No window of its own: they come to its socket, and go.
+    #[cfg(unix)]
+    Served,
 }
 
 impl Frontend {
@@ -219,7 +246,7 @@ impl Frontend {
     }
 }
 
-fn run_local(mut c: cli::Cli, mode: Frontend, stage: Option<Stage>) -> Result<(), String> {
+fn run_local(mut c: cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), String> {
     let launch_cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
     let resume = c
         .resume
@@ -317,6 +344,52 @@ fn run_local(mut c: cli::Cli, mode: Frontend, stage: Option<Stage>) -> Result<()
     report_and_combine(mode, &run, result, &port, &failures)
 }
 
+/// The name of `run`'s folder, which is the run's own.
+fn run_name(run: &OwnDir) -> String {
+    ral_core::path::file_name(run.path()).map_or_default(ral_core::path::shown)
+}
+
+/// `exarch attach`: a window on a run, until he leaves it or the run is over.
+#[cfg(unix)]
+fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), String> {
+    use tui::Left;
+    let machine = window::attach::Machine::named(at)?;
+    let run = machine.chosen(wanted)?;
+    let dial = || machine.dial(&run);
+    let window =
+        window::Window::open(&dial).map_err(|why| format!("could not attach to {run}: {why}"))?;
+    let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
+    let ctx = tui::CommandCtx {
+        bureau: None,
+        cwd: &cwd,
+        dial: &dial,
+    };
+    let screen = || {
+        let cache = app::EXARCH.own(ral_core::path::XdgKind::Cache)?;
+        // From here a terminal that closes ends the window, and not the process before it has
+        // kept the draft.
+        let (_mode, terminal, _warn) = ral_core::io::terminal::TerminalState::probe_from_env();
+        boot::face_process_signals(&terminal);
+        tui::enter(&cache)
+    };
+    let again = machine.typed(&format!("attach {run}"));
+    match tui::run(screen, window, &ctx, vi, None) {
+        Ok(Left::Over) => ral_core::outln!("{run} is over."),
+        Ok(Left::Quit) => ral_core::outln!(
+            "{run} was told to end and has not said that it has: `{}` says whether it lives.",
+            machine.typed("runs")
+        ),
+        Ok(Left::Detached) => ral_core::outln!("You have left {run}. To come back: {again}"),
+        Err(why) => {
+            return Err(format!(
+                "{why}\nWhether {run} lives, `{}` says. To come back: {again}",
+                machine.typed("runs")
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The run that `resume` opens again, or a new one of the project at `cwd`.
 fn run_of(
     resume: Option<Resume>,
@@ -368,16 +441,35 @@ struct OpenedProvider {
     provider: Arc<provider::Provider>,
     selection: provider::state::State,
     screen: Option<tui::TerminalGuard>,
+    #[cfg(unix)]
+    stderr: Option<tui::StderrRedirect>,
+    #[cfg(unix)]
+    socket: Option<window::socket::Socket>,
+    /// What the run's own window is to say first.
+    warning: Option<String>,
 }
 
 impl OpenedProvider {
     fn enter(&mut self, mode: Frontend, run: &OwnDir) -> Result<(), String> {
-        if let Frontend::Terminal { .. } = mode {
-            match &mut self.screen {
-                Some(screen) => screen
-                    .redirect(run)
-                    .map_err(|e| format!("could not redirect stderr for {run}: {e}"))?,
+        let redirected = |e| format!("could not redirect stderr for {run}: {e}");
+        match mode {
+            Frontend::Headless(_) => return Ok(()),
+            Frontend::Terminal { .. } => match &mut self.screen {
+                Some(screen) => screen.redirect(run).map_err(redirected)?,
                 None => self.screen = Some(tui::enter(run)?),
+            },
+            #[cfg(unix)]
+            Frontend::Served => self.stderr = Some(tui::stderr_to(run).map_err(redirected)?),
+        }
+        #[cfg(unix)]
+        match window::socket::Socket::bind(&run_name(run)) {
+            Ok(socket) => self.socket = Some(socket),
+            Err(why) => {
+                let why = format!("no window can attach to this run: {why}");
+                match mode {
+                    Frontend::Served => return Err(why),
+                    _ => self.warning = Some(why),
+                }
             }
         }
         Ok(())
@@ -390,7 +482,10 @@ impl OpenedProvider {
     }
 }
 
-fn prepare_provider(c: &cli::Cli, state_dir: Option<&OwnDir>) -> Result<PreparedProvider, String> {
+fn prepare_provider(
+    c: &cli::Launch,
+    state_dir: Option<&OwnDir>,
+) -> Result<PreparedProvider, String> {
     let store = wallet::Wallet::of(app::EXARCH, config::CONFIG_FILE, config::LABEL)
         .map_err(|error| error.to_string())?
         .prepare()?;
@@ -443,6 +538,11 @@ impl PreparedProvider {
                 provider,
                 selection,
                 screen,
+                #[cfg(unix)]
+                stderr: None,
+                #[cfg(unix)]
+                socket: None,
+                warning: None,
             },
             roles,
         ))
@@ -457,12 +557,6 @@ fn attend(
     opened: OpenedProvider,
     staged: &[(AgentId, PostId)],
 ) -> Result<(), String> {
-    let OpenedProvider {
-        bureau,
-        provider,
-        screen,
-        ..
-    } = opened;
     match mode {
         Frontend::Headless(format) => {
             let &[(root, seed)] = staged else {
@@ -473,28 +567,70 @@ fn attend(
                 &host.port(),
                 host.feed(),
                 info,
-                &provider,
+                &opened.provider,
                 run,
                 seed,
                 format,
             )
         }
         Frontend::Terminal { vi } => {
-            let screen = screen.ok_or("the terminal frontend was not opened")?;
-            let hub = window::serve::Hub::new(
-                host.port(),
-                Arc::clone(&bureau),
-                card::session::session_card(info),
-                host.resumed().clone(),
-                app::EXARCH
-                    .project(info.cwd.as_path())
-                    .map_err(|error| error.to_string()),
-            );
+            let screen = (opened.screen).ok_or("the terminal frontend was not opened")?;
+            let hub = hub(host, run, info, &opened.bureau);
             hub.host(host.feed(), |dial| {
-                tui::run(screen, dial, info, &bureau, vi)
+                let ctx = tui::CommandCtx {
+                    bureau: Some(&opened.bureau),
+                    cwd: info.cwd,
+                    dial,
+                };
+                let shown = || {
+                    let window = window::Window::open(dial)
+                        .map_err(|why| format!("the window cannot open: {why}"))?;
+                    tui::run(|| Ok(screen), window, &ctx, vi, opened.warning).map(drop)
+                };
+                #[cfg(unix)]
+                if let Some(socket) = &opened.socket {
+                    return hub.open_to(socket, shown);
+                }
+                shown()
+            })
+        }
+        #[cfg(unix)]
+        Frontend::Served => {
+            let (Some(socket), Some(mut stderr)) = (opened.socket, opened.stderr) else {
+                return Err("the run was not opened to windows".into());
+            };
+            let folder = ral_core::path::file_name(info.cwd.as_path());
+            let name = failure::one_line(&folder.map_or_default(ral_core::path::shown));
+            let hub = hub(host, run, info, &opened.bureau);
+            hub.host(host.feed(), |_| {
+                hub.open_to(&socket, || {
+                    (stderr.keep())
+                        .and_then(|()| window::start::ready(&format!("{name} {}", run_name(run))))
+                        .map_err(|why| format!("nobody heard that the run had started: {why}"))?;
+                    hub.wait_over();
+                    Ok(())
+                })
             })
         }
     }
+}
+
+/// What serves the windows of `run`.
+fn hub(
+    host: &Host,
+    run: &OwnDir,
+    info: &SessionInfo<'_>,
+    bureau: &Arc<Bureau>,
+) -> Arc<window::serve::Hub> {
+    let about = window::words::About {
+        run: run_name(run),
+        folder: ral_core::path::shown(info.cwd),
+        card: card::session::session_card(info),
+        resumed: host.resumed().clone(),
+    };
+    let project = (app::EXARCH.project(info.cwd.as_path())).map_err(|error| error.to_string());
+    let hub = window::serve::Hub::new(host.port(), Arc::clone(bureau), about, project);
+    Arc::new(hub)
 }
 
 fn report_and_combine(
@@ -512,7 +648,12 @@ fn report_and_combine(
 
 /// Run with every engine at the place `name`. The run, its log and its keys stay here.
 #[cfg(unix)]
-fn run_at(mut c: cli::Cli, mode: Frontend, stage: Option<Stage>, name: &str) -> Result<(), String> {
+fn run_at(
+    mut c: cli::Launch,
+    mode: Frontend,
+    stage: Option<Stage>,
+    name: &str,
+) -> Result<(), String> {
     let profile = policy::parse_profile(&c.profile).map_err(|e| e.plain())?;
     let ceiling = policy::profile_grant(profile).map_err(|e| e.plain())?;
     let search = net_policy::for_profile(profile)?.search;
@@ -584,7 +725,7 @@ fn run_at(mut c: cli::Cli, mode: Frontend, stage: Option<Stage>, name: &str) -> 
 }
 
 #[cfg(feature = "vm")]
-fn run_vm(c: &cli::Cli, mode: Frontend, stage: Option<Stage>) -> Result<(), String> {
+fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), String> {
     let shown: vm_manager::Spelling = |path| ral_core::path::shown(path);
     let profile = policy::parse_profile(&c.profile).map_err(|e| e.plain())?;
     let flavor = vm_manager::RootfsFlavor::Dev;
@@ -696,7 +837,7 @@ fn opening_shares(
 
 /// The launch's configuration under the parsed command line.
 fn launch_config(
-    c: &cli::Cli,
+    c: &cli::Launch,
     mode: Frontend,
     run_dir: OwnDir,
     disk_warn_bytes: Option<u64>,
@@ -759,7 +900,7 @@ fn select_resume(
     cwd: &Path,
     target: Option<&Path>,
     mode: Frontend,
-    c: &cli::Cli,
+    c: &cli::Launch,
     stage: Option<&Stage>,
     at: Option<&str>,
 ) -> Result<Resume, String> {
@@ -932,9 +1073,15 @@ fn open(
     let admit = provider::unrecorded();
     let build = |choice: &Choice| bureau.build(choice, tuning, max_tokens, &admit);
     let choose = |among, why: Option<String>| {
-        if mode.is_headless() {
+        let unpicked = match mode {
+            Frontend::Headless(_) => Some("for a headless run"),
+            #[cfg(unix)]
+            Frontend::Served => Some("to `exarch start`, which has no screen to pick one on"),
+            Frontend::Terminal { .. } => None,
+        };
+        if let Some(whom) = unpicked {
             return Err(format!(
-                "{}: pass --model NAME for a headless run",
+                "{}: pass --model NAME {whom}",
                 why.as_deref().unwrap_or("no model chosen")
             ));
         }
@@ -1056,7 +1203,7 @@ mod tests {
             )
             .unwrap();
             let cfg = launch_config(
-                &c,
+                &c.launch,
                 Frontend::of(&c),
                 scratch.test_sibling("run").unwrap(),
                 None,
@@ -1174,7 +1321,7 @@ mod tests {
 
                 let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
                 let select = |target: Option<&Path>, at| {
-                    select_resume(cwd, target, Frontend::of(&c), &c, None, at)
+                    select_resume(cwd, target, Frontend::of(&c), &c.launch, None, at)
                 };
                 for (run, message) in [
                     (&closed, "no open human root"),
@@ -1293,9 +1440,10 @@ mod tests {
                     crate::cli::Cli::try_parse_from(["exarch", "--headless", "--resume"]).unwrap();
                 let bytes = run.read(app::RECORD).unwrap();
                 for target in [None, Some(run.path())] {
-                    let reason = select_resume(cwd, target, Frontend::of(&c), &c, None, None)
-                        .err()
-                        .unwrap();
+                    let reason =
+                        select_resume(cwd, target, Frontend::of(&c), &c.launch, None, None)
+                            .err()
+                            .unwrap();
                     assert!(
                         reason.contains(
                             "headless resume requires --prompt, --file, or an eligible --continue"
@@ -1342,7 +1490,7 @@ mod tests {
                     cwd,
                     None,
                     Frontend::of(&c),
-                    &c,
+                    &c.launch,
                     Some(&Stage::Continue),
                     None,
                 )
@@ -1383,9 +1531,10 @@ mod tests {
                 let bytes = run.read(app::RECORD).unwrap();
                 let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
                 for target in [None, Some(run.path())] {
-                    let reason = select_resume(cwd, target, Frontend::of(&c), &c, None, None)
-                        .err()
-                        .unwrap();
+                    let reason =
+                        select_resume(cwd, target, Frontend::of(&c), &c.launch, None, None)
+                            .err()
+                            .unwrap();
                     assert!(
                         reason.contains("without an account, service or model"),
                         "{reason}"

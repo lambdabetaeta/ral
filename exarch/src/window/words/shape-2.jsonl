@@ -58,7 +58,7 @@
 {"sum":"910649b1acaf30c4","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"forensic":{"prune":{"names":["binding"],"idle_calls":[18446744073709551615]}}}}}]}}}}
 {"sum":"cb55c08864470ea9","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"forensic":{"retried":{"error":{"unavailable":[{"tag":"refused"},{"string":"refused"}]}}}}}}]}}}}
 {"sum":"135e4de3ccab07ef","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"forensic":{"provider_error":{"error":{"unavailable":[{"tag":"refused"},{"string":"refused"}]}}}}}}]}}}}
-{"hello":{"shape":1,"window":"cccccccccccccccccccccccccccccccc"}}
+{"hello":{"shape":2,"window":"cccccccccccccccccccccccccccccccc"}}
 {"sync":4}
 {"quit":{}}
 {"act":{"number":1,"agent":0,"deed":{"post":"hi"}}}
@@ -71,7 +71,7 @@
 {"act":{"number":1,"agent":0,"deed":{"read":"resources"}}}
 {"act":{"number":1,"agent":0,"deed":{"rewrite":"clear"}}}
 {"act":{"number":1,"agent":0,"deed":{"rewrite":"close"}}}
-{"greeting":{"shape":1,"now":2,"card":[{"text":{"spans":[{"role":"strong","text":"card"}]}}],"resumed":{"0":{"turn":1,"bytes":2}},"written":{"commit":1,"end":2}}}
+{"greeting":{"shape":2,"now":2,"about":{"run":"2026-12-24-101502-4711","folder":"/w","card":[{"text":{"spans":[{"role":"strong","text":"card"}]}}],"resumed":{"0":{"turn":1,"bytes":2}}},"session":{"model":"m","state":"ready","since":1},"written":{"commit":1,"end":2}}}
 {"present":{"agent":0,"answer":{"keep":1,"add":"a"},"thought":{"keep":0,"add":""},"vitals":{"state":"waiting_on_agents","since":1,"streamed":2,"silent":3,"fault":"full","gone":true}}}
 {"certified":1}
 {"declined":{"act":1,"why":"over"}}

@@ -8,10 +8,11 @@ use crate::provider::Named;
 use crate::record::{AgentId, AgentState, Cursor, JobId, Resumed, Token};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io::{self, Write};
 
 /// Of the log's lines and of these words.
-pub(crate) const SHAPE: u32 = 1;
+pub(crate) const SHAPE: u32 = 2;
 
 /// How every line of the log begins.
 pub(super) const LOG_LINE: &[u8] = b"{\"sum\":";
@@ -49,6 +50,19 @@ pub(crate) enum Asking {
     Stop(JobId),
 }
 
+impl fmt::Display for Asking {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Post(text) => write!(f, "the prompt: {text}"),
+            Self::Read(read) => read.fmt(f),
+            Self::Rewrite(rewrite) => rewrite.fmt(f),
+            Self::Model(named) => write!(f, "/model {}", named.model),
+            Self::Recall => f.write_str("taking queued prompts back"),
+            Self::Stop(_) => f.write_str("a Stop, which takes queued prompts back"),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Down {
@@ -71,9 +85,57 @@ pub(crate) struct Greeting {
     pub(crate) shape: u32,
     /// The run's clock.
     pub(crate) now: u64,
+    pub(crate) about: About,
+    /// Its first session at work, or else the first that is open.
+    pub(crate) session: Option<Session>,
+    pub(crate) written: Cursor,
+}
+
+/// What stays so of a run while it lives.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct About {
+    pub(crate) run: String,
+    /// The folder that it was begun in.
+    pub(crate) folder: String,
     pub(crate) card: Card,
     pub(crate) resumed: BTreeMap<AgentId, Resumed>,
-    pub(crate) written: Cursor,
+}
+
+#[cfg(test)]
+impl About {
+    pub(crate) fn for_test(resumed: BTreeMap<AgentId, Resumed>) -> Self {
+        Self {
+            run: "2026-12-24-101502-4711".into(),
+            folder: "/w/a-folder".into(),
+            card: Card(Vec::new()),
+            resumed,
+        }
+    }
+}
+
+/// `since` is a stamp by the run's clock.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Session {
+    pub(crate) model: String,
+    pub(crate) state: AgentState,
+    pub(crate) since: u64,
+}
+
+/// What opens a stream at either end, as far as every shape has it.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Opening {
+    Hello { shape: u32 },
+    Greeting { shape: u32 },
+}
+
+/// The shape of whoever opened a stream with `line`.
+pub(super) fn shape_of(line: &[u8]) -> Option<u32> {
+    match serde_json::from_slice(line).ok()? {
+        Opening::Hello { shape } | Opening::Greeting { shape } => Some(shape),
+    }
 }
 
 /// What no line says of one agent, as it is now.

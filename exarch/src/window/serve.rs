@@ -4,27 +4,35 @@
 //! costs its own marks alone.
 
 use super::present::{self, Presents};
-use super::words::{Act, Asking, Down, Greeting, SHAPE, Up, say};
-use super::{Dial, Ends, broken};
+#[cfg(unix)]
+use super::socket::{Half, Socket};
+use super::words::{About, Act, Asking, Down, Greeting, SHAPE, Session, Up, say, shape_of};
+use super::{Dial, Ends, broken, next_line};
 use crate::app::now_unix_ms;
-use crate::card::Card;
 use crate::port::{Asked, BusReceiver, Command, Deed, Port, Reach, Signal};
 use crate::provider::{Bureau, state};
-use crate::record::{AgentId, Commit, Cursor, Record, Resumed, Token};
+use crate::record::{Commit, Cursor, Record, Token};
 use ral_core::own::OwnDir;
 use ral_core::sync::{CondvarExt as _, LockExt as _};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+#[cfg(unix)]
+use std::os::unix::net::UnixListener;
 use std::panic::resume_unwind;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 use std::{mem, thread};
+
+/// How long a run that is over waits for its windows to hang up.
+#[cfg(unix)]
+const PARTING: Duration = Duration::from_secs(5);
 
 pub(crate) struct Hub {
     port: Port,
     bureau: Arc<Bureau>,
-    card: Card,
-    resumed: BTreeMap<AgentId, Resumed>,
+    about: About,
     /// Where a switched model is saved.
     project: Result<OwnDir, String>,
     state: Mutex<State>,
@@ -63,8 +71,7 @@ impl Hub {
     pub(crate) fn new(
         port: Port,
         bureau: Arc<Bureau>,
-        card: Card,
-        resumed: BTreeMap<AgentId, Resumed>,
+        about: About,
         project: Result<OwnDir, String>,
     ) -> Self {
         let state = State {
@@ -78,8 +85,7 @@ impl Hub {
         Self {
             port,
             bureau,
-            card,
-            resumed,
+            about,
             project,
             state: Mutex::new(state),
             changed: Condvar::new(),
@@ -101,6 +107,59 @@ impl Hub {
                 Ok((Box::new(from_run), Box::new(to_run)))
             })
         })
+    }
+
+    /// Serve whoever comes to `socket` too while `body` runs, and then end the
+    /// run and let every window hear of it.
+    ///
+    /// # Errors
+    /// The run cannot listen, or `body`'s.
+    #[cfg(unix)]
+    pub(crate) fn open_to(
+        self: &Arc<Self>,
+        socket: &Socket,
+        body: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        (socket.listener())
+            .and_then(|listener| {
+                let hub = Arc::clone(self);
+                thread::Builder::new().spawn(move || hub.listen(&listener))
+            })
+            .map_err(|why| format!("the run cannot listen for windows: {why}"))?;
+        let done = body();
+        self.port.end_run();
+        self.wait_over();
+        let deadline = Instant::now() + PARTING;
+        let mut state = self.state();
+        while !state.declined.is_empty()
+            && let Some(left) = deadline.checked_duration_since(Instant::now())
+        {
+            state = self.changed.wait_timeout_ignore_poison(state, left).0;
+        }
+        drop(state);
+        done
+    }
+
+    /// It ends with the process, as do the threads of a window that does not
+    /// read: nobody could join them.
+    #[cfg(unix)]
+    fn listen(self: &Arc<Self>, listener: &UnixListener) {
+        loop {
+            let served = listener.accept().and_then(|(stream, _)| {
+                let (hub, half) = (Arc::clone(self), Half::new(stream, None));
+                thread::Builder::new().spawn(move || drop(hub.serve(half.clone(), half)))
+            });
+            if served.is_err() {
+                // Too many files or threads: there may be room again.
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+
+    /// Wait until the run is over.
+    #[cfg(unix)]
+    pub(crate) fn wait_over(&self) {
+        drop((self.changed).wait_while_ignore_poison(self.state(), |state| !state.over));
     }
 
     /// The bytes of unfinished lines that the hub holds.
@@ -190,15 +249,21 @@ impl Hub {
     ) -> io::Result<()> {
         let mut input = BufReader::new(input);
         let mut output = BufWriter::new(output);
-        let Some(Up::Hello { shape, window }) = read_up(&mut input)? else {
-            return Err(broken("a window must say hello before anything else"));
+        let hello = next_line(&mut input)?.unwrap_or_default();
+        let window = match serde_json::from_slice(&hello) {
+            Ok(Up::Hello {
+                shape: SHAPE,
+                window,
+            }) => Some(window),
+            // The greeting bears this run's number, and the window says both.
+            _ if shape_of(&hello).is_some_and(|shape| shape != SHAPE) => None,
+            _ => return Err(broken("a window must say hello before anything else")),
         };
         say(&mut output, &Down::Greeting(self.greeting()))?;
         output.flush()?;
-        if shape != SHAPE {
-            // The greeting bears this run's number, and the window says both.
+        let Some(window) = window else {
             return Ok(());
-        }
+        };
         let mut state = self.state();
         state.served += 1;
         let number = state.served;
@@ -232,12 +297,24 @@ impl Hub {
     }
 
     fn greeting(&self) -> Greeting {
+        let (written, foremost) = {
+            let state = self.state();
+            (state.reach.written, state.presents.foremost())
+        };
+        let session = foremost.and_then(|(agent, state, since)| {
+            let model = self.port.model(agent)?;
+            Some(Session {
+                model,
+                state,
+                since,
+            })
+        });
         Greeting {
             shape: SHAPE,
             now: now_unix_ms(),
-            card: self.card.clone(),
-            resumed: self.resumed.clone(),
-            written: self.state().reach.written,
+            about: self.about.clone(),
+            session,
+            written,
         }
     }
 
@@ -363,12 +440,9 @@ impl Hub {
 
 /// The window's next word, or `None` once it has no more.
 fn read_up(input: &mut impl BufRead) -> io::Result<Option<Up>> {
-    let mut line = Vec::new();
-    if input.read_until(b'\n', &mut line)? == 0 {
-        return Ok(None);
-    }
-    serde_json::from_slice(&line)
-        .map(Some)
+    let line = next_line(input)?;
+    line.map(|line| serde_json::from_slice(&line))
+        .transpose()
         .map_err(|why| broken(format!("the window sent what is not a word: {why}")))
 }
 
@@ -386,8 +460,7 @@ mod tests {
         let hub = Hub::new(
             host.port(),
             bureau,
-            Card(Vec::new()),
-            BTreeMap::new(),
+            About::for_test(BTreeMap::new()),
             project,
         );
         let declined = vec![(1, "no".into())];

@@ -69,6 +69,18 @@ impl PromptState {
         Some(prompt)
     }
 
+    /// Put an unsent draft into the history, where Up finds it.
+    ///
+    /// # Errors
+    /// The history did not take it, with the draft itself.
+    pub(super) fn keep_draft(&mut self) -> Result<(), String> {
+        let draft = self.editor.text();
+        if draft.trim().is_empty() {
+            return Ok(());
+        }
+        (self.history.record(&draft)).map_err(|why| format!("{why}\nThe unsent draft:\n{draft}"))
+    }
+
     /// Whether Up may take the queued prompts back for revision: not over a draft
     /// or a history browse, so it never discards typed text.
     pub(super) fn takes_recall(&self) -> bool {

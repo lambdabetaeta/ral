@@ -49,18 +49,26 @@ use ral_core::own::OwnDir;
 use std::time::Duration;
 
 pub(super) use app::App;
+pub(crate) use app::CommandCtx;
 pub(crate) use export::export_run;
 pub use model_picker::choose;
 pub use terminal::TerminalGuard;
+#[cfg(unix)]
+pub(crate) use terminal::{StderrRedirect, stderr_to};
+#[cfg_attr(
+    not(unix),
+    allow(unused_imports, reason = "only Unix attaches a window")
+)]
+pub(crate) use tui_loop::Left;
 pub(crate) use tui_loop::{report, run};
 
 /// Take the terminal for the TUI — raw mode, the alternate screen, and fd 2
-/// redirected to `run`'s `stderr.log` — before the first thing it shows.
+/// redirected to `stderr.log` in `dir` — before the first thing it shows.
 ///
 /// # Errors
 /// If the terminal cannot be put into those modes, or the log not opened.
-pub fn enter(run: &OwnDir) -> Result<TerminalGuard, String> {
-    TerminalGuard::enter(run).map_err(|e| format!("ratatui init: {e}"))
+pub fn enter(dir: &OwnDir) -> Result<TerminalGuard, String> {
+    TerminalGuard::enter(dir).map_err(|e| format!("ratatui init: {e}"))
 }
 
 /// How long a dead subagent's tab survives in the bar, so its last frame is

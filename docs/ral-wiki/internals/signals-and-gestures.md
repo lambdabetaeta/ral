@@ -1,6 +1,6 @@
 ---
-verified_at_commit: c99a55845
-verified_at_date: 2026-12-24
+verified_at_commit: 6601860dc
+verified_at_date: 2026-12-25
 anchors: [Disposition, install, ESCALATION, forward_ambient, Ambient, request_interrupt, request_root_cancel, ControlSender::hear, interrupt_epoch, TERMINAL_CANCEL_SIGNALS, terminal_cancel_cause]
 ---
 
@@ -77,12 +77,13 @@ What each host does with an ambient cause:
 | gesture | situation | effect |
 |---|---|---|
 | Ctrl-C, Esc | TUI, the window has seen an open job of the focused agent | asks the run to stop that job and take back its queued human text, which returns to the draft; helpers survive ([[invariants/a-key-stops-a-job-never-an-agent|a-key-stops-a-job-never-an-agent]]) |
-| Ctrl-C | TUI, focused tab has no open job | nothing; only `/quit` ends exarch |
+| Ctrl-C | TUI, focused tab has no open job | nothing; `/quit` ends exarch, and `/detach` an attached window alone |
 | Esc | TUI, focused tab has no open job | an edit key for the prompt |
 | Ctrl-C, Ctrl-D, Esc | TUI overlay | closes the overlay; no job stop |
 | SIGINT | exarch process | `Interrupt`, forwarded by `signals::face` to every live root's current job |
 | SIGTERM, SIGHUP | exarch process | `Shutdown`, forwarded as the fleet's end with `Terminated`; ladder +1 |
 | none: the terminal closes | exarch TUI | the next wait for an event fails, so the TUI returns and the host ends the run as for `/quit`, but with exit 1; it needs no SIGHUP |
+| SIGTERM, SIGHUP, or the terminal closes | a window attached to another process's run | the window ends, its draft kept in the history; the run hears nothing |
 | Ctrl-C, Ctrl-Break | exarch on a Windows console | exarch's handler requests an interrupt and reports it handled, so ral's ladder never sees it; `face` forwards it |
 
 An agent's life, exchanges and the host's own endings (`/quit`, a writer failure, an idle timeout) are in [[internals/agent-lifecycle|agent-lifecycle]]; the lent terminal's return of the key is [[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]].

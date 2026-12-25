@@ -1,0 +1,214 @@
+//! Windows on runs that live in processes of their own: on this machine over their sockets, at a
+//! place over a link that ends in `exarch window` there.
+
+use super::socket::Half;
+use super::words::Greeting;
+use super::{Ends, greeted, socket};
+use crate::app::{EXARCH, parse_run_name};
+use crate::failure::one_line;
+use crate::place::{Link, Place, carry};
+use crate::wallet::Wallet;
+use crate::{clock, config};
+use std::io::{self, BufRead, BufReader};
+use std::net::Shutdown;
+use std::sync::Arc;
+use std::thread;
+
+/// What ends the list of runs that `exarch window` writes.
+const END: &str = ".";
+
+/// `exarch window`: carry a window's bytes to `run`'s socket and back, or list what runs here.
+pub(crate) fn window(run: Option<&str>) -> Result<(), String> {
+    let Some(run) = run else {
+        let runs = socket::survey().map_err(|why| why.to_string())?;
+        for (run, greeting) in runs {
+            ral_core::outln!("{run} {}", greeting.unwrap_or_default());
+        }
+        ral_core::outln!("{END}");
+        return Ok(());
+    };
+    let down = Arc::new(socket::reach(run).map_err(|why| why.to_string())?);
+    let up = Arc::clone(&down);
+    let _upward = thread::spawn(move || {
+        carry(io::stdin(), &*up);
+        let _ = up.shutdown(Shutdown::Write);
+    });
+    carry(&*down, io::stdout());
+    Ok(())
+}
+
+/// Where runs live.
+pub(crate) enum Machine {
+    Here,
+    At { name: String, place: Place },
+}
+
+/// A run that lives, and what it says of itself, or why that is not known.
+struct Living {
+    run: String,
+    greeting: Result<Greeting, String>,
+}
+
+/// `words` for the exarch at `place`, over a link of their own.
+fn linked(place: &Place, words: &[&str]) -> io::Result<Half> {
+    let (near, far) = ral_core::process::cloexec_socketpair()?;
+    let link = Link::open(&place.run, words, far)?;
+    Ok(Half::new(near, Some(link)))
+}
+
+impl Machine {
+    pub(crate) fn named(at: Option<String>) -> Result<Self, String> {
+        let Some(name) = at else {
+            return Ok(Self::Here);
+        };
+        let place = config::place(&name)?;
+        // An ssh client told to send them would send the providers' keys.
+        Wallet::of(EXARCH, config::CONFIG_FILE, config::LABEL)
+            .map_err(|why| why.to_string())?
+            .scrub()?;
+        Ok(Self::At { name, place })
+    }
+
+    pub(crate) fn dial(&self, run: &str) -> io::Result<Ends> {
+        let half = match self {
+            Self::Here => Half::new(socket::reach(run)?, None),
+            Self::At { place, .. } => linked(place, &["window", run])?,
+        };
+        Ok((Box::new(half.clone()), Box::new(half)))
+    }
+
+    fn runs(&self) -> Result<Vec<Living>, String> {
+        let runs = match self {
+            Self::Here => socket::survey().map_err(|why| why.to_string())?,
+            Self::At { name, place } => {
+                listed(place).map_err(|why| format!("the place '{name}': {why}"))?
+            }
+        };
+        let living = |(run, greeting): (String, Option<String>)| Living {
+            run,
+            greeting: greeting
+                .ok_or_else(|| "it does not answer".into())
+                .and_then(|line| greeted(line.into_bytes()).map_err(|why| why.to_string())),
+        };
+        Ok(runs.into_iter().map(living).collect())
+    }
+
+    /// The one run that `wanted` means, or the only one there is.
+    pub(crate) fn chosen(&self, wanted: Option<&str>) -> Result<String, String> {
+        if let Some(run) = wanted
+            && parse_run_name(run).is_some()
+        {
+            return Ok(run.to_owned());
+        }
+        let mut runs = self.runs()?;
+        let there = self.there();
+        if runs.is_empty() {
+            return Err(format!("no run lives {there}"));
+        }
+        let list = |runs: &[Living]| {
+            let lines: Vec<String> = runs.iter().map(Living::line).collect();
+            lines.join("\n")
+        };
+        if let Some(wanted) = wanted {
+            let all = list(&runs);
+            runs.retain(|run| run.answers_to(wanted));
+            if runs.is_empty() {
+                return Err(format!("no run {there} answers to {wanted:?}:\n{all}"));
+            }
+        }
+        if let [one] = &runs[..] {
+            return Ok(one.run.clone());
+        }
+        Err(format!(
+            "which of these? Give a folder's name, or the beginning of a run's: `{}`\n{}",
+            self.typed("attach RUN"),
+            list(&runs)
+        ))
+    }
+
+    /// `command`, as it is typed for this machine.
+    pub(crate) fn typed(&self, command: &str) -> String {
+        match self {
+            Self::Here => format!("exarch {command}"),
+            Self::At { name, .. } => format!("exarch {command} --at {name}"),
+        }
+    }
+
+    fn there(&self) -> String {
+        match self {
+            Self::Here => "here".into(),
+            Self::At { name, .. } => format!("at '{name}'"),
+        }
+    }
+}
+
+/// What `exarch window` lists at `place`.
+fn listed(place: &Place) -> io::Result<Vec<(String, Option<String>)>> {
+    let mut runs = Vec::new();
+    for line in BufReader::new(linked(place, &["window"])?).lines() {
+        let line = line?;
+        if line == END {
+            return Ok(runs);
+        }
+        let run = (line.split_once(' ')).filter(|(run, _)| parse_run_name(run).is_some());
+        let Some((run, greeting)) = run else {
+            let said = one_line(&line);
+            return Err(io::Error::other(format!("it answers with {said:?}")));
+        };
+        let greeting = (!greeting.is_empty()).then(|| greeting.to_owned());
+        runs.push((run.to_owned(), greeting));
+    }
+    Err(io::Error::other(
+        "the link ended before the list of its runs did",
+    ))
+}
+
+impl Living {
+    /// Whether `wanted` is its folder, that one's name, or the beginning of its own.
+    fn answers_to(&self, wanted: &str) -> bool {
+        self.run.starts_with(wanted)
+            || self.greeting.as_ref().is_ok_and(|greeting| {
+                let folder = greeting.about.folder.as_str();
+                folder == wanted || folder.rsplit('/').next() == Some(wanted)
+            })
+    }
+
+    /// Its line in a list: what another machine says may hold anything.
+    fn line(&self) -> String {
+        let said = match &self.greeting {
+            Err(why) => why.clone(),
+            Ok(Greeting {
+                now,
+                about,
+                session,
+                ..
+            }) => {
+                let doing = session.as_ref().map(|session| {
+                    let since = clock::hms(now.saturating_sub(session.since) / 1000);
+                    let state = if session.state.pending() {
+                        "working"
+                    } else {
+                        "at rest"
+                    };
+                    format!("{}  {state} for {since}", session.model)
+                });
+                let doing = doing.as_deref().unwrap_or("no session");
+                format!("{}  {doing}", about.folder)
+            }
+        };
+        one_line(&format!("{}  {said}", self.run))
+    }
+}
+
+/// `exarch runs`.
+pub(crate) fn runs(at: Option<String>) -> Result<(), String> {
+    let machine = Machine::named(at)?;
+    let runs = machine.runs()?;
+    if runs.is_empty() {
+        ral_core::errln!("no run lives {}", machine.there());
+    }
+    for run in &runs {
+        ral_core::outln!("{}", run.line());
+    }
+    Ok(())
+}

@@ -14,6 +14,7 @@ use crate::tui::row::Row;
 use crate::tui::status::rule_line;
 use crate::window::Ends;
 use crate::window::serve::Hub;
+use crate::window::words::About;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -35,9 +36,9 @@ pub(in crate::tui) fn serve(
     let (ask, asked) = mpsc::channel::<mpsc::Sender<io::Result<Ends>>>();
     std::thread::spawn(move || {
         let bureau = Arc::new(Bureau::scripted([]));
-        let card = crate::card::Card(Vec::new());
+        let about = About::for_test(resumed);
         let project = Err("no project in this fixture".into());
-        let hub = Hub::new(port, bureau, card, resumed, project);
+        let hub = Hub::new(port, bureau, about, project);
         hub.host(feed.rx(), |dial| {
             for answer in asked {
                 let _ = answer.send(dial());
@@ -62,7 +63,7 @@ fn open(served: &Served) -> App {
         }
     };
     let (notes, _) = mpsc::channel();
-    let mut app = App::new(window, first, prompt(false), notes);
+    let mut app = App::new(window, false, first, prompt(false), notes);
     while !app.window.caught_up() {
         let news = app.window.within(WAIT).expect("the log is told");
         let _ = app.hear(news).expect("the run is not lost");
@@ -164,19 +165,9 @@ pub(in crate::tui) fn ctx() -> CommandCtx<'static> {
         Bureau::Scripted(std::sync::Mutex::new(std::collections::VecDeque::new()));
     static CWD: std::sync::LazyLock<ral_core::path::CwdPath> =
         std::sync::LazyLock::new(|| ral_core::host::cwd().expect("test process has a cwd"));
-    static INFO: std::sync::LazyLock<SessionInfo<'static>> =
-        std::sync::LazyLock::new(|| SessionInfo {
-            system_size: 0,
-            system_files: &[],
-            profile: "",
-            extend: None,
-            restrict_files: &[],
-            cwd: &CWD,
-            at: None,
-        });
     CommandCtx {
-        bureau: &BUREAU,
-        info: &INFO,
+        bureau: Some(&BUREAU),
+        cwd: &CWD,
         dial: &|| Err(io::Error::other("this fixture dials nothing")),
     }
 }

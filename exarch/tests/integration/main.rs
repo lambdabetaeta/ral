@@ -7,6 +7,8 @@ mod model_cache;
 #[cfg(target_os = "linux")]
 mod place;
 mod policy;
+#[cfg(target_os = "linux")]
+mod window;
 mod wire;
 
 exarch::pre_main_ctor!();

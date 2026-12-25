@@ -84,14 +84,14 @@ fn open(bureau: &Bureau, accounts: Vec<Account>, tuning: &Tuning) -> Option<Pick
     })
 }
 
-pub(super) fn pick_model(app: &mut App, ctx: &CommandCtx<'_>) {
+pub(super) fn pick_model(app: &mut App, bureau: &Bureau) {
     // Open on the focused agent's live tuning; a settled one falls back to the
     // defaults.
     let tab = app.tabs.focused();
     let tuning = (app.window.seen().selected(tab))
         .filter(|_| app.window.lives(tab))
         .map_or_default(|selected| selected.tuning.clone());
-    let Some(session) = open(ctx.bureau, ctx.bureau.available(), &tuning) else {
+    let Some(session) = open(bureau, bureau.available(), &tuning) else {
         return;
     };
     app.open(Overlay::Picker(session, tab));

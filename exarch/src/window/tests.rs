@@ -2,11 +2,11 @@
 
 use super::seen::tests::{WAIT, config, folded, held};
 use super::serve::Hub;
+use super::words::About;
 use super::{Dial, News, Window, transcript};
 use crate::agent::LaunchEngine;
 use crate::agent::testkit::{self, scripted};
 use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
-use crate::card::Card;
 use crate::host::Host;
 use crate::provider::roles::Roles;
 use crate::provider::scripted::{Reply, Script};
@@ -85,7 +85,7 @@ fn scratch(run: &OwnDir) -> Arc<Scratch> {
 fn hub(host: &Host, project: Result<OwnDir, String>) -> Hub {
     let bureau = Arc::new(Bureau::scripted([]));
     let resumed = host.resumed().clone();
-    Hub::new(host.port(), bureau, Card(Vec::new()), resumed, project)
+    Hub::new(host.port(), bureau, About::for_test(resumed), project)
 }
 
 fn start(run: &OwnDir, script: Script, bureau: Vec<Script>) -> Host {
@@ -378,7 +378,7 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
     let port = crate::port::Port::new(agent.fleet.log.clone());
     let bureau = Arc::new(Bureau::scripted([]));
     let project = Err("no project".into());
-    let hub = Hub::new(port, bureau, Card(Vec::new()), BTreeMap::new(), project);
+    let hub = Hub::new(port, bureau, About::for_test(BTreeMap::new()), project);
     hub.host(feed.rx(), |dial| {
         let mut window = Window::open(dial).unwrap();
         assert_eq!(born(&mut window), id);
@@ -483,4 +483,24 @@ fn the_run_saves_nothing_of_a_failed_switch() {
         window.quit();
         let _ = over(&mut window);
     });
+}
+
+/// Whatever else it says, so that both numbers can be told.
+#[test]
+fn a_window_of_another_shape_is_greeted_and_then_left() {
+    let host = testkit::host(testkit::trunk(false));
+    let hub = hub(&host, Err("no project".into()));
+    let hello = |hello: &str| {
+        let mut said = Vec::new();
+        let served = hub.serve(format!("{hello}\n").as_bytes(), &mut said);
+        served.map(|()| said)
+    };
+    let said = hello(r#"{"hello":{"shape":0,"a_word_of_then":1}}"#).unwrap();
+    assert_eq!(said.split(|byte| *byte == b'\n').count(), 2);
+    super::greeted(said).unwrap();
+    hello("{\"quit\":{}}").unwrap_err();
+
+    let other = br#"{"greeting":{"shape":0,"a_word_of_then":1}}"#;
+    let refused = super::greeted(other.to_vec()).err().unwrap().to_string();
+    assert!(refused.contains("the run shape 0"), "{refused}");
 }

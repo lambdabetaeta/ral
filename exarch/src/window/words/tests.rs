@@ -1,7 +1,7 @@
 //! The stored shapes: one line of each kind of the log, and one word of each
 //! kind, held against what is written today.
 
-use super::{Act, Asking, Down, Greeting, Grown, Present, SHAPE, Up, Vitals, say};
+use super::{About, Act, Asking, Down, Greeting, Grown, Present, SHAPE, Session, Up, Vitals, say};
 use crate::card::{Card, Mark};
 use crate::port::{Read, Rewrite};
 use crate::provider::{Named, Tuning, Via};
@@ -143,8 +143,17 @@ fn downs() -> Vec<Down> {
         Down::Greeting(Greeting {
             shape: SHAPE,
             now: 2,
-            card: Card(vec![Mark::heading("card")]),
-            resumed: BTreeMap::from([(AgentId::new(0), Resumed { turn: 1, bytes: 2 })]),
+            about: About {
+                run: "2026-12-24-101502-4711".into(),
+                folder: "/w".into(),
+                card: Card(vec![Mark::heading("card")]),
+                resumed: BTreeMap::from([(AgentId::new(0), Resumed { turn: 1, bytes: 2 })]),
+            },
+            session: Some(Session {
+                model: "m".into(),
+                state: AgentState::Ready,
+                since: 1,
+            }),
             written: Cursor { commit: 1, end: 2 },
         }),
         Down::Present(Present {
