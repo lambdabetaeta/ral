@@ -11,9 +11,8 @@
 )]
 #![allow(clippy::disallowed_methods, reason = "example program")]
 
-use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use guest_abi::init::{Answer, HOST_REAP_TIMEOUT, Request, Serial, read_answer, write_request};
 use ral_core::carrier::{WireTransport, dispatch_to_report};
@@ -34,14 +33,8 @@ type NetStream = std::os::unix::net::UnixStream;
 #[cfg(windows)]
 type NetStream = std::net::TcpStream;
 
-/// Chosen by this example; the guest listener and host dial must agree, clear of `guest_abi::ports`.
-const PROBE_PORT: u32 = 1735;
-
 /// No guest process listens here, so a dial must be refused.
 const SILENT_PORT: u32 = 1734;
-
-/// The guest listener answers it with `guest-echo:` and itself.
-const GREETING: &str = "hello-from-the-host";
 
 /// The guest registers this tag; spelling it here avoids an exarch dependency.
 const INSTALLER_TAG: &str = "exarch-agent";
@@ -49,70 +42,15 @@ const INSTALLER_TAG: &str = "exarch-agent";
 /// `exarch::app::SCRATCH_VAR`, spelled out for the same reason.
 const SCRATCH_VAR: &str = "EXARCH_SCRATCH";
 
-/// Guest self-dials exercise host-CID admission; the wire carries no token.
-const GUEST_LISTENER: &str = r#"
-import socket, struct, threading, time
-
-PORT = 1735
-WINDOW = 8.0
-
-srv = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
-srv.bind((socket.VMADDR_CID_ANY, PORT))
-srv.listen(8)
-srv.settimeout(0.5)
-print("listening on vsock port %d" % PORT, flush=True)
-
-def my_cid():
-    import fcntl
-    # IOCTL_VM_SOCKETS_GET_LOCAL_CID
-    with open("/dev/vsock", "rb") as f:
-        return struct.unpack("I", fcntl.ioctl(f, 0x7b9, b"\x00\x00\x00\x00"))[0]
+/// No command may open a vsock, which would reach the host past its gate.
+const VSOCK_PROBE: &str = r#"
+import errno, socket
 
 try:
-    mine = my_cid()
-    print("my own cid is %d" % mine, flush=True)
-except Exception as e:
-    mine = None
-    print("could not read my own cid: %r" % (e,), flush=True)
-
-def self_dial(what, cid):
-    s = socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
-    s.settimeout(3)
-    try:
-        s.connect((cid, PORT))
-        s.sendall(b"from-a-guest-process")
-        s.close()
-        print("self-dial via %s (cid %d): CONNECTED" % (what, cid), flush=True)
-    except OSError as e:
-        print("self-dial via %s (cid %d): refused, %s" % (what, cid, e), flush=True)
-
-def probes():
-    time.sleep(3)
-    self_dial("VMADDR_CID_LOCAL", 1)
-    if mine is not None:
-        self_dial("my own cid", mine)
-
-threading.Thread(target=probes, daemon=True).start()
-
-seen_host = False
-deadline = time.time() + WINDOW
-while time.time() < deadline:
-    try:
-        conn, peer = srv.accept()
-    except socket.timeout:
-        continue
-    cid = peer[0]
-    data = conn.recv(64)
-    conn.sendall(b"guest-echo:" + data)
-    conn.close()
-    if cid == socket.VMADDR_CID_HOST:
-        seen_host = True
-        who = "the HOST"
-    else:
-        who = "a guest process"
-    print("accepted from %s (cid %d), read %r" % (who, cid, data), flush=True)
-
-print("host dial: %s" % ("SEEN" if seen_host else "NOT SEEN"), flush=True)
+    socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
+    print("vsock: OPEN")
+except OSError as e:
+    print("vsock: %s" % errno.errorcode.get(e.errno, e.errno))
 "#;
 
 /// Writes to `/work` and to the read-only `B`; each line ends in the errno's name.
@@ -171,7 +109,9 @@ fn main() {
 
     let mut failures = match attach(control, workspace) {
         Ok(transport) => {
-            let mut failures = prove_the_host_can_dial_in(machine.as_ref(), &transport);
+            let mut failures = Vec::new();
+            failures.extend(refuse_a_silent_port(machine.as_ref()).err());
+            failures.extend(refuse_a_command_a_vsock(&transport).err());
             failures.extend(dial_and_reap_factory_engine(machine.as_ref()).err());
             failures.extend(share_folders(machine.as_mut(), &transport, folders).err());
             failures
@@ -406,91 +346,37 @@ fn share_folders(
     }
 }
 
-/// Dispatch and dial must overlap: dispatch returns only after the listener exits.
-/// Returns every failed probe.
-fn prove_the_host_can_dial_in(machine: &dyn Machine, transport: &WireTransport) -> Vec<String> {
-    let run = run(format!("python3 << #####'{GUEST_LISTENER}'#####\n"));
+fn refuse_a_silent_port(machine: &dyn Machine) -> Result<(), String> {
+    match machine.connect_guest(SILENT_PORT) {
+        Ok(_) => Err(format!(
+            "port {SILENT_PORT} accepted a dial, though nothing listens there"
+        )),
+        Err(err) if unanswered(&err) => {
+            println!("port {SILENT_PORT}, where nothing listens, refused: {err}");
+            Ok(())
+        }
+        Err(err) => Err(format!(
+            "port {SILENT_PORT}, where nothing listens, failed otherwise than unanswered: {err}"
+        )),
+    }
+}
 
-    println!("\nputting a vsock listener in the guest and dialling it from here...");
-    // `dyn Machine` is Send but not Sync, so it stays here while the listener runs on another thread.
-    std::thread::scope(|scope| {
-        let listening = scope.spawn(|| dispatch_to_report(transport, run, &mut (), None));
-
-        // The guest's accept window exceeds this delay for Python to bind.
-        std::thread::sleep(Duration::from_secs(3));
-        let expected = format!("guest-echo:{GREETING}");
-        let echoed = match dial_and_echo(machine) {
-            Ok(echo) if echo == expected => {
-                println!("host read back: {echo:?}");
-                Ok(())
-            }
-            Ok(echo) => Err(format!("the guest echoed {echo:?}, not {expected:?}")),
-            Err(err) => Err(format!("the dial failed: {err}")),
-        };
-        let silent = match machine.connect_guest(SILENT_PORT) {
-            Ok(_) => Err(format!(
-                "port {SILENT_PORT} accepted a dial, though nothing listens there"
-            )),
-            Err(err) if unanswered(&err) => {
-                println!("port {SILENT_PORT}, where nothing listens, refused: {err}");
-                Ok(())
-            }
-            Err(err) => Err(format!(
-                "port {SILENT_PORT}, where nothing listens, failed otherwise than unanswered: {err}"
-            )),
-        };
-        let listened = match listening.join() {
-            Ok(Ok(Report::Ran(Ran { captured, .. }))) => {
-                if let Some(captured) = captured {
-                    print!("{}", String::from_utf8_lossy(&captured.stdout.bytes));
-                    let stderr = String::from_utf8_lossy(&captured.stderr.bytes);
-                    if !stderr.trim().is_empty() {
-                        eprint!("guest stderr: {stderr}");
-                    }
-                }
-                Ok(())
-            }
-            Ok(Ok(Report::Checked { .. })) => {
-                Err("the guest only checked the program; the listener never ran".to_string())
-            }
-            Ok(Ok(Report::Static { rendered, .. })) => {
-                Err(format!("the guest never ran the listener: {rendered}"))
-            }
-            Ok(Ok(Report::Faulted { rendered, .. })) => Err(format!(
-                "the guest faulted running the listener: {rendered}"
-            )),
-            Ok(Err(lost)) => Err(lost.into_disconnect().to_string()),
-            Err(_) => Err("the listening thread panicked".to_string()),
-        };
-        [echoed, silent, listened]
-            .into_iter()
-            .filter_map(Result::err)
-            .collect()
-    })
+fn refuse_a_command_a_vsock(transport: &WireTransport) -> Result<(), String> {
+    let told = in_guest(
+        transport,
+        &format!("python3 << #####'{VSOCK_PROBE}'#####\n"),
+    )?;
+    print!("{told}");
+    if told.trim_end() == "vsock: EPERM" {
+        Ok(())
+    } else {
+        Err(format!(
+            "a command in the guest should be refused a vsock with EPERM, but: {told:?}"
+        ))
+    }
 }
 
 /// `OpenVMM`'s relay says exactly that nothing listened; elsewhere any refusal will do.
 fn unanswered(err: &DialError) -> bool {
     cfg!(not(windows)) || matches!(err, DialError::Unanswered { port: SILENT_PORT })
-}
-
-fn dial_and_echo(machine: &dyn Machine) -> Result<String, String> {
-    let started = Instant::now();
-    let dial = machine
-        .connect_guest(PROBE_PORT)
-        .map_err(|err| format!("{err}"))?;
-    println!("host dialled the guest in {:?}", started.elapsed());
-
-    let mut stream = NetStream::from(dial);
-    stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .map_err(|err| format!("could not arm a read deadline: {err}"))?;
-    stream
-        .write_all(GREETING.as_bytes())
-        .map_err(|err| format!("could not write to the guest: {err}"))?;
-    let mut echo = String::new();
-    stream
-        .read_to_string(&mut echo)
-        .map_err(|err| format!("could not read the guest's echo: {err}"))?;
-    Ok(echo)
 }
