@@ -30,7 +30,7 @@ jobs:
           - name: linux-arm64
             os: ubuntu-24.04-arm
           - name: macos-arm64
-            os: macos-latest
+            os: xcode-27 # macOS 27; `macos-latest` is still 26
           - name: windows-x86_64
             os: windows-latest
     steps:
