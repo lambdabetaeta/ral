@@ -280,7 +280,7 @@ fn short_source_exhaustively_preserves_the_contract() {
 }
 
 #[test]
-fn redirects_have_exactly_the_nine_spellings() {
+fn redirects_have_exactly_the_eight_spellings() {
     use RedirectOp::{HereString, Read, Stderr, Stdout};
     use WriteMode::{Append, Stream, Write};
     for (source, expected) in [
@@ -289,9 +289,8 @@ fn redirects_have_exactly_the_nine_spellings() {
         ("> f", Token::Redirect(Stdout(Write))),
         (">> f", Token::Redirect(Stdout(Append))),
         (">~ f", Token::Redirect(Stdout(Stream))),
-        ("2> f", Token::Redirect(Stderr(Write))),
+        ("2> f", Token::Redirect(Stderr(Stream))),
         ("2>> f", Token::Redirect(Stderr(Append))),
-        ("2>~ f", Token::Redirect(Stderr(Stream))),
         ("2>&1", Token::StderrToStdout),
     ] {
         assert_eq!(lex(source).unwrap()[0].token, expected, "{source:?}");

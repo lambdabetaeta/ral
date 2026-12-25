@@ -230,20 +230,18 @@ pub enum RedirectOp {
 }
 
 /// Every redirect spelling ral accepts, and the token each lexes to.
-const REDIRECTS: [(&str, Token<'static>); 9] = [
+const REDIRECTS: [(&str, Token<'static>); 8] = [
     ("<", Token::Redirect(RedirectOp::Read)),
     ("<<", Token::Redirect(RedirectOp::HereString)),
     (">", Token::Redirect(RedirectOp::Stdout(WriteMode::Write))),
     (">>", Token::Redirect(RedirectOp::Stdout(WriteMode::Append))),
     (">~", Token::Redirect(RedirectOp::Stdout(WriteMode::Stream))),
-    ("2>", Token::Redirect(RedirectOp::Stderr(WriteMode::Write))),
+    // Standard error streams: staging diagnostics for an atomic commit would
+    // withhold them until the frame settles.
+    ("2>", Token::Redirect(RedirectOp::Stderr(WriteMode::Stream))),
     (
         "2>>",
         Token::Redirect(RedirectOp::Stderr(WriteMode::Append)),
-    ),
-    (
-        "2>~",
-        Token::Redirect(RedirectOp::Stderr(WriteMode::Stream)),
     ),
     ("2>&1", Token::StderrToStdout),
 ];
@@ -1616,6 +1614,9 @@ impl<'a> Lexer<'a> {
                     into its standard output?"
                 .into();
         }
+        if spelling == "2>~" {
+            return "standard error is always streamed: write `2>`".into();
+        }
         let spellings = REDIRECTS.map(|(spelling, _)| format!("`{spelling}`"));
         let (last, init) = spellings.split_last().expect("REDIRECTS is not empty");
         format!(
@@ -1997,7 +1998,7 @@ mod tests {
     // ── Redirects ────────────────────────────────────────────────────────
 
     /// No numbered descriptors: any other digit-prefixed spelling is refused
-    /// by one message that lists the nine, over the whole spelling.
+    /// by one message that lists them all, over the whole spelling.
     #[test]
     fn other_fd_prefixed_spellings_are_refused() {
         for spelling in [
@@ -2050,6 +2051,7 @@ mod tests {
             ("echo \"$?\"", "`try`"),
             ("echo $((1 + 2))", "`$[…]`"),
             ("cmd &> f", "`> file 2>&1`"),
+            ("cmd 2>~ f", "always streamed: write `2>`"),
             ("cmd >& f", "`> file 2>&1`"),
             ("cmd |& next", "`cmd 2>&1 | next`"),
             ("sleep 1 &", "spawn"),

@@ -99,7 +99,7 @@ static LANGUAGE_DOCS: &[(&str, &str)] = &[
 
 static LANGUAGE_GUIDES: &[(&str, &str)] = &[(
     "redirects",
-    "< file, << text, > file (atomic), >> file, >~ file (streamed), 2> file, 2>> file, 2>~ file, 2>&1  — bind a computation's standard streams.",
+    "< file, << text, > file (atomic), >> file, >~ file (streamed), 2> file, 2>> file, 2>&1  — bind a computation's standard streams.",
 )];
 
 /// A checked `let` installs its generalised scheme beside the value, so a

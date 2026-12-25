@@ -495,7 +495,6 @@ fn first_written<T>(redirects: &Redirects<T>) -> &'static str {
         (_, Some((WriteMode::Stream, _)), _) => ">~",
         (.., Some(StderrTarget::Stdout)) => "2>&1",
         (.., Some(StderrTarget::File(WriteMode::Append, _))) => "2>>",
-        (.., Some(StderrTarget::File(WriteMode::Stream, _))) => "2>~",
         _ => "2>",
     }
 }

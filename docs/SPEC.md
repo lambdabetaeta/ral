@@ -1343,7 +1343,6 @@ A redirect attaches the input or output of a computation to a file, or to a stri
 | `>> path` | append |
 | `2> path` | stream standard error into a truncated file |
 | `2>> path` | append standard error |
-| `2>~ path` | as `2>` |
 | `2>&1` | send standard error wherever standard output goes |
 | `< path` | read standard input from a file |
 | `<< value` | read standard input from a string (§9.7) |
@@ -1352,7 +1351,7 @@ Any stage takes trailing redirects, `if` and `case` included (`if $ok { a } else
 
 A redirected stage must be ready to run, not waiting for arguments: `to-json > f` is refused (T0011) and `to-json $value > f` is ready. An operand is any atom, so a path held in a record is read where it is used, `cmd > $paths[log]`. It names a path, or after `<<` the text fed in, and is rendered as an interpolation part is: a string, number or Bool. Bytes, a list, record, map, block or `()` is refused (T0074) before anything runs.
 
-Only the forms in the table are accepted. `1>`, `02>`, `2>&01` and bash's `&> file`, `>& file` and `|&` are parse errors (P0001) that name the ral spelling, as are `3>`, `4<`, `>&5` and every other numbered descriptor: ral has no descriptors beyond the three streams and no facility for managing a program's inherited handles. A number meant as an argument takes a space, `echo 1 > file`. `1>&2` and `>&2` are refused too; a diagnostic is what `warn` is for, and `2>&1` is the other direction. Each stream may be redirected once (`cmd > a > b` is refused), and where a stream goes does not depend on the order: `cmd 2>&1 > f` and `cmd > f 2>&1` both send both streams to `f`.
+Only the forms in the table are accepted. `1>`, `02>`, `2>&01` and bash's `&> file`, `>& file` and `|&` are parse errors (P0001) that name the ral spelling, as are `3>`, `4<`, `>&5` and every other numbered descriptor: ral has no descriptors beyond the three streams and no facility for managing a program's inherited handles. A number meant as an argument takes a space, `echo 1 > file`. `2>~` is refused: standard error always streams, and is written `2>`. `1>&2` and `>&2` are refused too; a diagnostic is what `warn` is for, and `2>&1` is the other direction. Each stream may be redirected once (`cmd > a > b` is refused), and where a stream goes does not depend on the order: `cmd 2>&1 > f` and `cmd > f 2>&1` both send both streams to `f`.
 
 A regular file takes one stream: `cmd > f 2> f` is refused before `f` is opened, whatever the modes and however the two operands spell the file, a link included; `cmd > f 2>&1` is how both streams reach it. A device or named pipe has no content for one stream to overwrite, and takes both.
 
@@ -2472,15 +2471,13 @@ argument    ::= atom | "..." atom
 
 redirect    ::= "2"? ">" atom
               | "2"? ">>" atom
-              | "2"? ">~" atom
+              | ">~" atom
               | "2>&1"
               | "<" atom
               | "<<" atom
 ```
 
 A stage that begins with the word of a form (`return`, `if`, `case` or a scope form) is that form and never a `call`. Every stage ends at a separator, `|`, `?`, a closing delimiter or the end of input; two statements on one line need a `;` between them.
-
-`2>` is `2>~` under another spelling: standard error is streamed into a truncated file.
 
 ### 16.3 Atoms
 
@@ -2592,7 +2589,7 @@ M, N ::= return V | force V | lambda x. M | M V1 ... Vn
 
 h ::= c | ^c | path            a head that is a word; a path as in §16.1
 a ::= V | ...V | V : W         a value, the elements of a list or entries of a map, or one entry
-R ::= (< V | << V)? (out V)? (err V | 2>&1)?      out ::= > | >> | >~     err ::= 2>> | 2>~
+R ::= (< V | << V)? (out V)? (err V | 2>&1)?      out ::= > | >> | >~     err ::= 2>> | 2>
 O ::= [l1: V1, ..., ln: Vn]    written options, no label twice
 P ::= · | let q = M ; P | M ; P
 ```

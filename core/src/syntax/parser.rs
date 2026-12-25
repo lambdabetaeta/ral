@@ -21,7 +21,6 @@ use crate::syntax::lexer::{
 use crate::syntax::numeral::{self, Shape};
 use crate::syntax::{
     ArithOp, BinaryOp, CONTROL_OPERATORS, FieldPattern, Pattern, Redirect, Redirects, StdinSource,
-    WriteMode,
 };
 use crate::text::{plural, which};
 use std::{borrow::Cow, fmt, mem::discriminant};
@@ -2248,15 +2247,7 @@ fn redirect_word<T>(op: RedirectOp, word: T) -> Redirect<T> {
         RedirectOp::Read => Redirect::Stdin(StdinSource::File(word)),
         RedirectOp::HereString => Redirect::Stdin(StdinSource::Here(word)),
         RedirectOp::Stdout(mode) => Redirect::Stdout(mode, word),
-        // Stderr streams: staging diagnostics for an atomic commit would
-        // withhold them until the frame settles.
-        RedirectOp::Stderr(mode) => Redirect::Stderr(
-            match mode {
-                WriteMode::Write => WriteMode::Stream,
-                other => other,
-            },
-            word,
-        ),
+        RedirectOp::Stderr(mode) => Redirect::Stderr(mode, word),
     }
 }
 

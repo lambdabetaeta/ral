@@ -28,8 +28,6 @@ assert_eq '> truncates' "third" !{cat "$d/out"}
 # Unlike `>`, a stderr redirect streams: a failing command's stderr stays
 attempt { sh -c 'echo oops >&2; exit 1' 2> "$d/err" }
 assert_eq '2> keeps stderr of a failing command' "oops" !{cat "$d/err"}
-attempt { sh -c 'echo oops2 >&2; exit 1' 2>~ "$d/err" }
-assert_eq '2>~ keeps stderr of a failing command' "oops2" !{cat "$d/err"}
 
 # Capture strips exactly one trailing newline
 let name = echo alice | from-string

@@ -319,7 +319,7 @@ fn a_hint_is_specific_to_the_clash() {
 
 #[test]
 fn a_redirects_operand_is_any_scalar() {
-    for redirect in ["<", "<<", ">", ">>", ">~", "2>", "2>>", "2>~"] {
+    for redirect in ["<", "<<", ">", ">>", ">~", "2>", "2>>"] {
         checked(&format!("let target = 42; echo hi {redirect} $target"));
         refused(
             &format!("let target = [1, 2]; echo hi {redirect} $target"),

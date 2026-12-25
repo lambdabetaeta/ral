@@ -13,7 +13,7 @@ covers_paths: [core/src/syntax.rs, core/src/syntax/ast.rs, core/src/syntax/highl
   - `LiteralRun` emits a borrowed slice for unchanged double-quoted text and switches to owned text on an escape or line continuation.
   - `DelimKind` (`Brace`, `Bracket`, `Expr`), the innermost open delimiter, is the lexer's only mode: it decides whether a newline separates, whether `,` punctuates, and whether `<` `>` `<=` `>=` `!=` `&&` `||` and the arithmetic characters are `Token::Op(Operator)` (only inside `$[…]`; [[decisions/260909_expression-block-is-a-lexical-mode|expression-block-is-a-lexical-mode]]).
   - `ends_unit` and `opens_comment` are its one other memory: a `#` where a unit just ended is refused.
-  - `REDIRECTS` is the table of the nine redirect spellings and their tokens; `Display` reads it too ([[invariants/redirects-are-the-three-standard-streams|redirects-are-the-three-standard-streams]]).
+  - `REDIRECTS` is the table of the eight redirect spellings and their tokens; `Display` reads it too ([[invariants/redirects-are-the-three-standard-streams|redirects-are-the-three-standard-streams]]).
   - `fence_level` is the fewest `#`s a `'…'` fence around a body needs, found in one pass.
   - `scan_splice` lexes a `"…"` interpolation as the tokens it would be outside the string; `bash_parameter` refuses `$0`, `$@`, `$?` and kin.
   - Bare words are shaped once, by `Word::{Abbrev, Path, Plain}`, under `PathRules`.
