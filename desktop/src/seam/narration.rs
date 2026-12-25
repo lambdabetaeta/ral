@@ -133,13 +133,14 @@ fn project(of_root: bool, record: &Record) -> [Option<DesktopEvent>; 2] {
     [told, ends.then_some(DesktopEvent::Boundary)]
 }
 
-/// Of a helper the page is told what it changed and what it cost. (That it works is of the
-/// present.)
+/// Of a helper the page is told what it changed, what it surfaced, which the user can read nowhere
+/// else, and what it cost. (That it works is of the present.)
 fn of_helper(record: &Record) -> Option<DesktopEvent> {
     match record {
         Record::Display(Display::Change { change, deferred }) => {
             Some(in_step(*deferred, change_card(change)))
         }
+        Record::Display(Display::Card { card }) => Some(process_card(card.clone())),
         Record::Forensic(Forensic::UsageDelta { usage, .. }) => spent(usage),
         Record::Transcript(_) | Record::Control(_) | Record::Display(_) | Record::Forensic(_) => {
             None
@@ -408,7 +409,7 @@ mod tests {
             (
                 card.into(),
                 json!([["card", "\u{fffd}\u{fffd}"]]),
-                json!([]),
+                json!([["process_card", "\u{fffd}\u{fffd}"]]),
             ),
             (
                 change(false).into(),

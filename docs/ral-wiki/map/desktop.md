@@ -37,7 +37,7 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 
 ## Seam
 
-- `seam/narration.rs`: `Picture` draws a window's news as batches of `DesktopEvent`s. **It alone decides what the page is silent about**: the root's records are told, of any other agent only what it changed and spent and that it works.
+- `seam/narration.rs`: `Picture` draws a window's news as batches of `DesktopEvent`s. **It alone decides what the page is silent about**: the root's records are told, of any other agent only what it changed, surfaced and spent and that it works.
 - `seam/ipc.rs`: the `desktop:*` event names (`CONVERSATION_EVENT`, `MODELS_REFRESHED`, `SIGN_IN_STEP`, `SIGN_IN_DONE`).
 
 ## Window
