@@ -14,7 +14,7 @@ pub(crate) const ORIGINATOR: &str = "codex_cli_rs";
 const ISSUER: &str = "https://auth.openai.com";
 const SCOPE: &str = "openid profile email offline_access api.connectors.read api.connectors.invoke";
 // Model visibility depends on minimal_client_version: never use exarch's version here.
-const DEFAULT_CODEX_CLIENT_VERSION: &str = "0.164.0";
+const DEFAULT_CODEX_CLIENT_VERSION: &str = "0.180.0";
 const MAX_WAIT: Duration = Duration::from_mins(15);
 
 pub(crate) fn codex_client_version() -> String {
