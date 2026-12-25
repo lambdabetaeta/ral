@@ -8,7 +8,7 @@ use vm_manager::RootfsFlavor;
 
 pub const PRODUCT: Product = Product {
     name: "Synod",
-    tagline: "Work together in your folders — with an honest report of what changed.",
+    tagline: "Work together in your folders.",
     app: exarch::app::SYNOD,
     config_file: "providers.ral",
     config_label: "provider settings",

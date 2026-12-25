@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "An office-work delegate over one granted folder — a plain-language job, and an honest report of what changed."
+description = "An office-work delegate over one granted folder, from a job in plain language."
 
 [lints]
 workspace = true

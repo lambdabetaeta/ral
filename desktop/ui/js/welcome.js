@@ -38,7 +38,7 @@ function renderWelcome(menu) {
   const loading = providers.some((p) => p.models.state === "loading");
   $("welcome-line").textContent = nothing
     ? emptyMenuNote(providers, loading)
-    : "Add a folder, choose a model, and say what you'd like done.";
+    : "Add a folder, choose an AI model, and say what you'd like done.";
   $("welcome-sign-in").hidden = !nothing || loading;
 }
 
