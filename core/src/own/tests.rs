@@ -82,6 +82,12 @@ fn try_stat_distinguishes_absence_from_an_invalid_name() {
         dir.try_stat("a/b").unwrap_err().kind(),
         io::ErrorKind::InvalidInput
     );
+    // The host's refusal too; no chmod is one on every Unix through a held handle.
+    #[cfg(unix)]
+    assert_eq!(
+        dir.try_stat(&"x".repeat(256)).unwrap_err().kind(),
+        io::ErrorKind::InvalidFilename
+    );
 }
 
 #[test]
@@ -575,17 +581,6 @@ mod unix {
         let published = gate.publish("file", b"contents", Visibility::Private);
         assert!(sync_refused_at(&published.unwrap_err(), at));
         assert_eq!(gate.read("file").unwrap(), b"contents");
-    }
-
-    #[test]
-    fn try_stat_does_not_hide_permission_failures() {
-        let dir = scratch("try-stat-unsearchable");
-        dir.append("file").unwrap();
-        let Some(_restricted) = Restricted::to(dir.path(), 0o600) else {
-            return;
-        };
-        let error = dir.try_stat("file").unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     }
 
     #[test]
