@@ -591,4 +591,24 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_run_working_in_scratch_gets_no_repository_above_it() {
+        use crate::app::{EXARCH, Scratch};
+        use ral_core::authority::policy::FsOp;
+
+        let scratch = Scratch::for_test(EXARCH, "above-scratch").unwrap();
+        let [above, ro] = [".git", "ro"].map(|name| scratch.test_sibling(name).unwrap());
+        let runtime = ral_core::test_helper::core_runtime();
+        let config = ral_core::test_helper::trace(above.path().join("config"));
+
+        let read_only = [(ro.path().to_path_buf(), true)];
+        for folders in [&[][..], &read_only] {
+            let (stack, cwd) = for_workspace(Profile::Reasonable, folders, &scratch).unwrap();
+            assert_eq!(cwd.as_path(), scratch.path());
+            for op in [FsOp::Read, FsOp::Write] {
+                assert!(!stack.admits_fs(runtime.baseline(), op, &config), "{op:?}");
+            }
+        }
+    }
 }

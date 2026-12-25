@@ -22,6 +22,7 @@ The freeze walks every spelling against one anchor (the shell's environment over
 
 - Places are `absolute`, `cwd`, `home`, `tempdir`, `scratch`, `gitdir` and one `xdg-*` per base directory, the last through [[invariants/an-xdg-directory-has-one-resolver|the one XDG resolver]].
 - `home`, `tempdir` and the XDG places read that environment, so a `within [env: …]` moves them for a grant written inside it, which can still only narrow. A session profile is frozen at entry and a host's own profile against the host's environment.
+- `gitdir` is the git directory of the repository the cwd is in, else the cwd. A run's scratch is nobody's working tree: from within it, only a git directory that itself lies within it counts.
 - A selector expands to directories the host chooses ([[design/grant|grant]] §Selectors).
 - An `absolute` payload is classified on the raw string, before any folding: live if absolute under the host's rules, a *dead grant* if absolute only under the other platform's, refused if under neither, so one profile loads on both. The root, the raw `/`, is tested first and is the root on every host.
 - A subpath is judged lexically, so a profile fails alike everywhere: `.` is the anchor, `..` folds and may leave it.

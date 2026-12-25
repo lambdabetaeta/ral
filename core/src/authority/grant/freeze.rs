@@ -44,7 +44,7 @@ use crate::path::{
 use crate::site::{Silent, site};
 use crate::text::code;
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use strum::VariantArray;
 
@@ -364,10 +364,9 @@ impl GrantResolver {
             }
             PathBase::Gitdir => {
                 let sub = sub()?;
-                let cwd = self.cwd.as_path();
-                let base = discover_git_dir(cwd, ungoverned)
-                    .map_err(bad_pointer)?
-                    .unwrap_or_else(|| cwd.to_path_buf());
+                let base = self
+                    .git_dir()?
+                    .unwrap_or_else(|| self.cwd.as_path().to_path_buf());
                 join_sub(base, sub)?
             }
             PathBase::Home => {
@@ -379,6 +378,26 @@ impl GrantResolver {
         GrantPath::<W>::walked(anchored(path.base, spelling)?)
             .map(Placed::Walked)
             .map(Some)
+    }
+
+    /// The git directory of the repository `cwd` is in. A run's scratch is
+    /// nobody's working tree: from within it, only a git directory that itself
+    /// lies within it is found.
+    fn git_dir(&self) -> Result<Option<PathBuf>, Error> {
+        let cwd = self.cwd.as_path();
+        let found = discover_git_dir(cwd, ungoverned).map_err(bad_pointer);
+        let Some(scratch) = self.scratch() else {
+            return found;
+        };
+        let scratch = position(scratch)?;
+        if !scratch.contains(&position(cwd)?) {
+            return found;
+        }
+        // A pointer that names no git directory finds none here, and refuses nothing.
+        let Ok(Some(dir)) = found else {
+            return Ok(None);
+        };
+        Ok(scratch.contains(&position(&dir)?).then_some(dir))
     }
 
     /// Resolve the directories named by a selector.
@@ -563,6 +582,14 @@ fn home_unknown() -> Error {
 
 fn scratch_unknown() -> Error {
     grant_error(GrantFailure::MissingBase(MissingGrantBase::Scratch))
+}
+
+/// Where `path` lies once its links are followed.
+fn position(path: impl AsRef<Path>) -> Result<RealPath, Error> {
+    let written = spelling(path)?;
+    walk_lenient(&written.lexical(), LeafMode::Follow)
+        .map(|trace| trace.real().clone())
+        .map_err(|e| unwalkable(&written, &e))
 }
 
 fn join_sub(base: impl AsRef<Path>, sub: &str) -> Result<GrantSpelling, Error> {
@@ -819,6 +846,31 @@ mod tests {
                     "{path:?} should be refused"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_cwd_in_scratch_finds_only_a_git_directory_within_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tmp.path().join("scratch");
+        let inner = scratch.join("repo");
+        std::fs::create_dir_all(tmp.path().join(".git")).unwrap();
+        std::fs::create_dir_all(inner.join(".git")).unwrap();
+        let gitdir = |cwd: &Path| {
+            let cwd = CwdPath::new(cwd.to_path_buf()).unwrap();
+            GrantResolver::at(EnvVars::new(), cwd)
+                .with_scratch(Some(scratch.to_str().unwrap()))
+                .resolve_path(&PathBase::Gitdir.path("."))
+                .unwrap()
+                .map(GrantSpelling::into_string)
+        };
+        let spelled = |path: &Path| Some(spelling(path).unwrap().into_string());
+        assert_eq!(gitdir(&scratch), spelled(&scratch));
+        assert_eq!(gitdir(&inner), spelled(&inner.join(".git")));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(tmp.path().join(".git"), scratch.join(".git")).unwrap();
+            assert_eq!(gitdir(&scratch), spelled(&scratch));
         }
     }
 

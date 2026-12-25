@@ -40,6 +40,7 @@ return [
   #     `core.worktree` in a `--separate-git-dir` config) — the file itself
   #     sits in the tree this grant makes writable, so on its own it would
   #     choose the grant.  A pointer nothing claims refuses the session.
+  #     A run working in its scratch finds only a git directory within it.
   #
   # `absolute P` names an absolute path; `.` as SUB is the anchor itself.
   #
