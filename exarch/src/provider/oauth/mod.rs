@@ -14,8 +14,8 @@ mod session;
 pub use session::CredentialHandle;
 pub(super) use session::PrepareError;
 
-use crate::failure::RefreshFailure;
 use crate::failure::response::error_object;
+use crate::failure::{RefreshFailure, RefreshTokenField};
 use crate::provider::credential::{Secret, redacted};
 use crate::provider::error::worded;
 use crate::provider::identity::{self, Account, AccountId, Login};
@@ -756,6 +756,24 @@ pub(super) struct RefreshResponse {
     pub refresh_token: Option<Secret>,
     pub id_token: Option<Secret>,
     pub expires_in: Option<u64>,
+}
+
+impl RefreshResponse {
+    /// The reply, if no token in it is empty: a saved account with an empty one
+    /// is dropped when it is next read.
+    fn usable(self) -> Result<Self, RefreshFailure> {
+        nonempty_token(Some(&self.access_token), RefreshTokenField::Access)?;
+        nonempty_token(self.refresh_token.as_ref(), RefreshTokenField::Refresh)?;
+        nonempty_token(self.id_token.as_ref(), RefreshTokenField::Id)?;
+        Ok(self)
+    }
+}
+
+fn nonempty_token(token: Option<&Secret>, field: RefreshTokenField) -> Result<(), RefreshFailure> {
+    match token {
+        Some(token) if token.expose().trim().is_empty() => Err(RefreshFailure::EmptyToken(field)),
+        _ => Ok(()),
+    }
 }
 
 /// How a refresh exchange failed, by whether the issuer may have rotated the

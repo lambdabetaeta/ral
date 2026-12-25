@@ -32,9 +32,8 @@ use super::{
     Grant, LoginPhase, OAuthToken, RefreshError, RefreshResponse, Revocation, SignIn,
     json_or_error, jwt_payload, revoke_at, submit_refresh, wait,
 };
+use crate::failure::RefreshFailure;
 use crate::failure::response;
-use crate::failure::{RefreshFailure, RefreshTokenField};
-use crate::provider::credential::Secret;
 use reqwest::{Client, StatusCode, Url};
 use serde::Deserialize;
 use std::sync::Arc;
@@ -345,14 +344,10 @@ pub(super) async fn refresh_at(
 }
 
 fn renewed(previous: &OAuthToken, raw: RefreshResponse) -> Result<OAuthToken, RefreshFailure> {
-    nonempty_token(&raw.access_token, RefreshTokenField::Access)?;
+    let raw = raw.usable()?;
     let refresh_token = raw
         .refresh_token
         .unwrap_or_else(|| previous.refresh_token.clone());
-    nonempty_token(&refresh_token, RefreshTokenField::Refresh)?;
-    if let Some(id_token) = &raw.id_token {
-        nonempty_token(id_token, RefreshTokenField::Id)?;
-    }
     let email = raw
         .id_token
         .as_ref()
@@ -367,14 +362,6 @@ fn renewed(previous: &OAuthToken, raw: RefreshResponse) -> Result<OAuthToken, Re
         issued: previous.issued.clone(),
         grant: Grant::Grok,
     })
-}
-
-fn nonempty_token(token: &Secret, field: RefreshTokenField) -> Result<(), RefreshFailure> {
-    if token.expose().is_empty() {
-        Err(RefreshFailure::EmptyToken(field))
-    } else {
-        Ok(())
-    }
 }
 
 pub(super) async fn revoke(token: &OAuthToken) -> Result<Revocation, String> {

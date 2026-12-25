@@ -1,5 +1,5 @@
 //! Codex CLI's browser and proprietary device authorization protocols.
-use super::{Grant, LoginPhase, OAuthToken, RefreshError, SignIn, submit_refresh};
+use super::{Grant, LoginPhase, OAuthToken, RefreshError, SignIn, nonempty_token, submit_refresh};
 use crate::failure::{RefreshFailure, RefreshTokenField};
 use crate::provider::credential::Secret;
 use base64::Engine;
@@ -363,16 +363,8 @@ fn renewed(
     let access_token = response
         .access_token
         .ok_or(RefreshFailure::MissingToken(RefreshTokenField::Access))?;
-    if access_token.expose().trim().is_empty() {
-        return Err(RefreshFailure::EmptyToken(RefreshTokenField::Access));
-    }
-    if response
-        .refresh_token
-        .as_ref()
-        .is_some_and(|token| token.expose().trim().is_empty())
-    {
-        return Err(RefreshFailure::EmptyToken(RefreshTokenField::Refresh));
-    }
+    nonempty_token(Some(&access_token), RefreshTokenField::Access)?;
+    nonempty_token(response.refresh_token.as_ref(), RefreshTokenField::Refresh)?;
     let id_token = response.id_token.as_ref().map(Secret::expose);
     let claims = id_token.and_then(decode_claims);
     let auth = claims.as_ref().and_then(|c| c.auth.as_ref());

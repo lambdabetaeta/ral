@@ -4,6 +4,7 @@ use super::{
     Grant, LoginPhase, OAuthToken, RefreshError, RefreshResponse, Revocation, SignIn,
     json_or_error, jwt_payload, loopback, revoke_at, submit_refresh,
 };
+use crate::failure::RefreshFailure;
 use crate::provider::credential::Secret;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -222,7 +223,7 @@ pub(super) async fn refresh(
         ("resource", RESOURCE),
     ]);
     let resp = submit_refresh(request, current).await?;
-    Ok(renewed(current, client_id, id_token, resp))
+    renewed(current, client_id, id_token, resp).map_err(RefreshError::Ambiguous)
 }
 
 fn renewed(
@@ -230,14 +231,15 @@ fn renewed(
     client_id: &str,
     id_token: &Secret,
     resp: RefreshResponse,
-) -> OAuthToken {
+) -> Result<OAuthToken, RefreshFailure> {
+    let resp = resp.usable()?;
     let email = resp
         .id_token
         .as_ref()
         .and_then(|jwt| jwt_payload::<IdClaims>(jwt.expose()).ok())
         .and_then(|claims| claims.email)
         .or_else(|| current.email.clone());
-    OAuthToken {
+    Ok(OAuthToken {
         access_token: resp.access_token,
         refresh_token: resp
             .refresh_token
@@ -249,7 +251,7 @@ fn renewed(
             id_token: resp.id_token.unwrap_or_else(|| id_token.clone()),
             client_id: client_id.to_string(),
         },
-    }
+    })
 }
 
 pub(super) async fn revoke(token: &OAuthToken, client_id: &str) -> Result<Revocation, String> {
@@ -269,7 +271,11 @@ mod tests {
         token(Login::Chatgpt, "subject", Some("old@work"))
     }
 
-    /// Unlike the other issuers', an empty token here is taken as sent.
+    fn renew(reply: serde_json::Value) -> Result<OAuthToken, RefreshFailure> {
+        let response = serde_json::from_value(reply).unwrap();
+        renewed(&current(), "client", &"id".into(), response)
+    }
+
     #[test]
     fn a_refresh_keeps_what_the_reply_omits() {
         let renamed = jwt(&json!({"sub": "other", "email": "new@work"}));
@@ -281,15 +287,8 @@ mod tests {
                 "new@work",
                 &*renamed,
             ),
-            (
-                json!({"access_token": "new", "refresh_token": "", "id_token": ""}),
-                "",
-                "old@work",
-                "",
-            ),
         ] {
-            let response = serde_json::from_value(reply).unwrap();
-            let fresh = renewed(&current(), "client", &"id".into(), response);
+            let fresh = renew(reply).unwrap();
             assert_eq!(fresh.issued, "subject");
             assert_eq!(fresh.access_token.expose(), "new");
             assert_eq!(fresh.refresh_token.expose(), refresh);
@@ -299,6 +298,14 @@ mod tests {
                 client_id: "client".into(),
             };
             assert_eq!(fresh.grant, grant);
+        }
+        for empty in ["access_token", "refresh_token", "id_token"] {
+            let mut reply = json!({"access_token": "new"});
+            reply[empty] = json!("");
+            assert!(
+                matches!(renew(reply), Err(RefreshFailure::EmptyToken(_))),
+                "{empty}"
+            );
         }
     }
 
