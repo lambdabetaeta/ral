@@ -57,26 +57,23 @@ impl Socket {
         let folder = EXARCH.windows()?;
         let (path, address) = address(&folder, run)?;
         let name = format!("{run}{SUFFIX}");
-        let listener = match UnixListener::bind_addr(&address) {
-            Err(taken) if taken.kind() == ErrorKind::AddrInUse => {
-                let stat = folder.try_stat(&name)?;
-                let dead = stat.is_none_or(|stat| stat.kind == Kind::Other)
-                    && UnixStream::connect_addr(&address)
-                        .is_err_and(|why| why.kind() == ErrorKind::ConnectionRefused);
-                if !dead {
-                    return Err(io::Error::new(
-                        taken.kind(),
-                        format!(
-                            "{} is taken, by a run that lives or by what is no socket",
-                            ral_core::path::shown(&path)
-                        ),
-                    ));
-                }
-                folder.remove(&name)?;
-                UnixListener::bind_addr(&address)
+        // Looked at first, since macOS binds through a link where Linux refuses.
+        if let Some(stat) = folder.try_stat(&name)? {
+            let dead = stat.kind == Kind::Other
+                && UnixStream::connect_addr(&address)
+                    .is_err_and(|why| why.kind() == ErrorKind::ConnectionRefused);
+            if !dead {
+                return Err(io::Error::new(
+                    ErrorKind::AddrInUse,
+                    format!(
+                        "{} is taken, by a run that lives or by what is no socket",
+                        ral_core::path::shown(&path)
+                    ),
+                ));
             }
-            bound => bound,
-        }?;
+            folder.remove(&name)?;
+        }
+        let listener = UnixListener::bind_addr(&address)?;
         let socket = Self {
             folder,
             name,
@@ -251,6 +248,7 @@ mod tests {
                 symlink("elsewhere", &at).unwrap();
                 let taken = Socket::bind(RUN).err().unwrap().to_string();
                 assert!(taken.contains("no socket"), "{taken}");
+                assert!(!folder.join("elsewhere").exists());
                 std::fs::remove_file(&at).unwrap();
                 std::fs::create_dir(&at).unwrap();
                 Socket::bind(RUN).err().unwrap();
