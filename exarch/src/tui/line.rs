@@ -197,6 +197,29 @@ pub(super) fn act_row(
     out
 }
 
+/// A look: the verb and the picture's shape, then the path on a row of its
+/// own, never cut.  A refused look has no shape, so its words follow the path.
+pub(super) fn look_row(path: &str, payload: &str, failed: bool, width: u16) -> Vec<Line<'static>> {
+    let slate = Style::default().fg(SLATE);
+    let mut head = vec![Span::styled("look", slate.add_modifier(Modifier::BOLD))];
+    let refusal = if failed {
+        let red = Style::default().fg(RED_HOT).add_modifier(Modifier::BOLD);
+        Some((payload.to_string(), red))
+    } else {
+        head.push(Span::styled(format!(" [{payload}]"), slate));
+        None
+    };
+    let beneath = std::iter::once((path.to_string(), slate)).chain(refusal);
+    [Line::default(), Line::from(head)]
+        .into_iter()
+        .chain(
+            fold_styled_lines(beneath.map(|(text, ink)| (text + "\n", ink)), false)
+                .iter()
+                .flat_map(|l| wrap_line(l, width.into())),
+        )
+        .collect()
+}
+
 /// An agent's name as it reads in the transcript: bracketed, because a name is
 /// an identity and not a word, and never cut, because a cut identity names
 /// nothing.

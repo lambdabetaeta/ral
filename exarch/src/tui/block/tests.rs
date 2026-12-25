@@ -97,6 +97,33 @@ fn a_long_payload_returns_whole_on_the_dial() {
     assert!(words.ends_with(&["argument", "for", "each"]), "{full:?}");
 }
 
+#[test]
+fn a_look_is_its_shape_then_the_whole_path_beneath() {
+    let path = "/home/someone/.cache/exarch/scratch/run-c5353fce9c939630964047275be3cac8/tmp/a.jpg";
+    let block = Shown::of(
+        vec![Display::HarnessCall {
+            verb: EnquiryAction::Look,
+            subject: Some(path.into()),
+            payload: "image/jpeg, 619×495".into(),
+            failed: false,
+        }],
+        Gloss::Bare,
+    );
+    let shape = Shape::of(block.kind(), &block.face().gloss);
+    let rows =
+        |width, at| -> Vec<String> { shape.body(width, at, "").iter().map(text::text).collect() };
+    let head = "look [image/jpeg, 619×495]";
+    for at in [Detail::Summary, Detail::Full] {
+        assert_eq!(rows(120, at), ["", head, path]);
+        let narrow = rows(40, at);
+        assert_eq!(
+            (narrow[1].as_str(), narrow[2..].concat()),
+            (head, path.into())
+        );
+        assert_eq!(narrow[2].chars().count(), 40);
+    }
+}
+
 /// An open line reads inside the part that will absorb it, and never
 /// touches the memo — the record that completes it changes the text and
 /// not the picture.

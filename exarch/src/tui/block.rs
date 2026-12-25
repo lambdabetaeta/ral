@@ -316,6 +316,12 @@ impl<'a> Shape<'a> {
             Self::Prose { src, fidelity, .. } => {
                 md::render_md(&format!("{src}{open}"), width, MD_INDENT, *fidelity)
             }
+            Self::Act {
+                verb: "look",
+                subject,
+                payload,
+                failed,
+            } => line::look_row(subject.unwrap_or_default(), payload, *failed, width),
             // The row *is* the act, so there are only two readings: the
             // payload cut to its column, or laid out whole.
             Self::Act {

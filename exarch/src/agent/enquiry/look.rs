@@ -25,7 +25,8 @@ impl Dispatch<'_> {
         };
         let picture = picture.map_err(|cause| {
             let error = failure(&ExarchFailure::Picture(cause));
-            refuse(&mut self.body.log, act, Some(&path), error)
+            // The act's row has the path already; the error's words need it.
+            refuse(&mut self.body.log, act, Some(&path), error).with_context(&path)
         })?;
         let shape = picture.shape();
         let row = LocalTranscript::Looked(picture).into();
