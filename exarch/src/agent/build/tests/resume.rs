@@ -57,7 +57,7 @@ pub(super) fn resume(dir: &OwnDir, tag: &str) -> crate::host::Host {
         resume_config(dir),
         "system".into(),
         identity_engine(tag),
-        &scripted("new-model", Script::new()),
+        Some(&scripted("new-model", Script::new())),
         tree,
         admitted,
         &options,
@@ -79,7 +79,7 @@ fn recover(
         cfg,
         "system".into(),
         identity_engine(tag),
-        &scripted("new-model", Script::new()),
+        Some(&scripted("new-model", Script::new())),
         &tree,
         &options,
     )
@@ -158,6 +158,36 @@ fn a_lost_helpers_descendants_are_closed_and_never_booted() {
     let open = |id| tree.replay.forest().get(id).unwrap().is_open();
     assert!(!lost.iter().any(|&id| open(id)));
     assert!(open(AgentId::new(0)) && open(kept_id));
+}
+
+#[test]
+fn a_root_keeps_its_recorded_model_unless_the_launch_names_one() {
+    let dir = tmp("root-model");
+    drop(founded(&dir, "root-model"));
+    let resumed = |named: Option<&Arc<Provider>>| {
+        let (tree, admitted, options) = planned(&dir);
+        let (host, _) = crate::host::Host::resume(
+            resume_config(&dir),
+            "system".into(),
+            identity_engine("root-model"),
+            named,
+            tree,
+            admitted,
+            &options,
+        )
+        .unwrap();
+        assert_eq!(host.end(), [] as [String; 0]);
+        let tree = scan_run(&dir);
+        let root = tree.replay.control(AgentId::new(0));
+        let record = String::from_utf8(dir.read(RECORD).unwrap()).unwrap();
+        (
+            root.model().selected().model.clone(),
+            record.contains("model_changed"),
+        )
+    };
+    assert_eq!(resumed(None), ("old-model".into(), false));
+    let named = scripted("new-model", Script::new());
+    assert_eq!(resumed(Some(&named)), ("new-model".into(), true));
 }
 
 #[test]
@@ -339,7 +369,7 @@ fn recovery_preflights_a_helper_under_its_recorded_narrowings() {
         resume_config(&dir),
         "system".into(),
         identity_engine("resume-helper-grants"),
-        &scripted("new-model", Script::new()),
+        Some(&scripted("new-model", Script::new())),
         &tree,
         &options(),
     )

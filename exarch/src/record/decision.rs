@@ -134,6 +134,12 @@ pub(crate) enum Decision {
         /// The place where the run's shells are, if not here.
         #[serde(skip_serializing_if = "Option::is_none")]
         place: Option<String>,
+        /// A headless run: one that returns a reply.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        returns: bool,
+        /// The run's shells were in a virtual machine.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        machine: bool,
         system: String,
     },
     Birth(Birth),
@@ -287,6 +293,8 @@ impl Decision {
                 started,
                 resumable,
                 place: _,
+                returns: _,
+                machine: _,
                 system,
             } => {
                 let lineage = Lineage::Found {

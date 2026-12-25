@@ -16,7 +16,7 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Padding, Paragraph},
 };
 
-use crate::provider::effort_label;
+use crate::provider::{Tuning, effort_label, identity};
 
 use super::App;
 use super::app::Overlay;
@@ -307,13 +307,23 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
 /// force is the picker's own ladder label, a model with no reasoning control
 /// reading `auto`.
 pub(super) fn status_model(app: &App) -> String {
+    let shown = |label: &str, model: &str, tuning: &Tuning| {
+        let effort = effort_label(&tuning.effort).unwrap_or("custom");
+        format!("{label}/{model} ({effort})")
+    };
+    if let Some(draft) = &app.draft {
+        return draft.choice().map_or_else(
+            || "no model".into(),
+            |choice| {
+                let label = identity::label(&choice.account, &[]);
+                shown(&label, &choice.model, draft.tuning())
+            },
+        );
+    }
     let focused = app.tabs.focused();
     (app.window.seen().selected(focused))
         .filter(|_| app.window.lives(focused))
-        .map_or_default(|selected| {
-            let effort = effort_label(&selected.tuning.effort).unwrap_or("custom");
-            format!("{}/{} ({effort})", selected.label, selected.model)
-        })
+        .map_or_default(|selected| shown(&selected.label, &selected.model, &selected.tuning))
 }
 
 fn prompt_height(app: &App, area: Rect) -> u16 {

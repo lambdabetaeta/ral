@@ -5,7 +5,7 @@
 use crate::SessionInfo;
 use crate::card::{self, Card, Landed, Mark, Tag, observation_card};
 use crate::port::{BusReceiver, Port, Signal, Sink, WORKER_PANIC_PREFIX};
-use crate::provider::{Provider, Usage};
+use crate::provider::{Selected, Usage};
 use crate::record::fault::Remedy;
 use crate::record::{
     self, AgentId, Blocks, Cause, Control, Delta, Member, PostId, Record, Recorded, Status,
@@ -97,7 +97,7 @@ impl<'a> Headless<'a> {
         port: &Port,
         feed: &BusReceiver,
         info: &SessionInfo<'_>,
-        p: &Provider,
+        selected: Option<&Selected>,
         run_dir: &OwnDir,
         seed: PostId,
         format: OutputFormat,
@@ -106,14 +106,14 @@ impl<'a> Headless<'a> {
         // The account id, not a label: a label is relative to a set this banner
         // does not have, and the id is what `--provider` takes to reproduce the run;
         // `via=` prints what `--via` takes.
-        let via = p.via().map_or_default(|via| format!(" via={via}"));
-        let _ = writeln!(
-            self.err,
-            "exarch: provider={} model={}{via} profile={}",
-            p.account().id,
-            p.model(),
-            info.profile
-        );
+        if let Some(selected) = selected {
+            let via = (selected.via.as_ref()).map_or_default(|via| format!(" via={via}"));
+            let _ = writeln!(
+                self.err,
+                "exarch: provider={} model={}{via} profile={}",
+                selected.account, selected.model, info.profile
+            );
+        }
         let mut r = self.attend(feed, port);
         self.usage = port.usage();
         let elapsed = self.started.elapsed();

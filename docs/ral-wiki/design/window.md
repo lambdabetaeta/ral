@@ -20,6 +20,16 @@
 - **The first line of either end has the number of its shape**, which every shape can read, so that two exarchs whose lines differ refuse each other by both numbers. There is no promise between versions: a living run keeps the program it was started with.
 - **A lost link ends the window, not the run.** The window says what it has not seen settled, since it cannot know whether that was done.
 
+## Before there is a run
+
+**An agent begins with its run, so there is never an agent without a model; a window can be there first.**
+
+- `exarch` opens its window with nobody in it, and the first message begins the run, on the model chosen by then. The run's folder is made before, and goes if nothing is said: only a run that has begun has a log, a socket or a place in a list.
+- The choice is the window's until then, and so are the accounts: `/model`, `/login` and `/providers` work as in a session. What is about a conversation has none yet to be about.
+- **A message that finds no model waits, and is given back once one is chosen**; it is never sent by itself. The provider is built when the message is sent, since the account may have gone meanwhile.
+- A place or a machine is reached for the first message, not for the window: an engine there does not wait for ever to be spoken to. If it cannot be reached, he has the message back.
+- Without a terminal there is nobody to ask, so such a launch names its model or is refused.
+
 ## Who may speak
 
 **Nothing listens on a network, and whoever reaches the socket is the user.** ssh proves who comes from afar; here the folder admits its user alone.

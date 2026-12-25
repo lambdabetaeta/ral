@@ -13,11 +13,11 @@ use crate::bus::{AgentAddress, BusReceiver, FleetBus, Run};
 pub use crate::bus::{Ended, Gate, Hold};
 use crate::port::Port;
 use crate::provider::{Bureau, Provider};
-pub use crate::record::Stage;
 use crate::record::{
     AgentId, Decision, Draft, Line, NonEmpty, PostId, Resumed, SeedKind,
     recover::{self, Recovered, Unwritten},
 };
+pub use crate::record::{Brief, SharedFolder, Stage};
 use ral_core::own::OwnDir;
 use ral_core::process::{AmbientForward, RootCause};
 use ral_core::protocol::RecordedGrants;
@@ -48,7 +48,8 @@ impl Host {
         Launch::founding(cfg, system, engine, provider, recorded, stage)?.activate()
     }
 
-    /// Reopen and launch the human's open children in a recorded run.
+    /// Reopen and launch the human's open children in a recorded run. `provider`
+    /// is the model that the launch names for them; without it each keeps its own.
     ///
     /// # Errors
     /// An agent could not be reopened or its thread could not be started.
@@ -56,7 +57,7 @@ impl Host {
         cfg: LaunchConfig,
         system: String,
         engine: LaunchEngine,
-        provider: &Arc<Provider>,
+        provider: Option<&Arc<Provider>>,
         tree: recover::ValidatedTree,
         admitted: recover::Admitted,
         options: &recover::ResumeOptions,
@@ -116,7 +117,7 @@ impl Host {
     ///
     /// # Errors
     /// The agent has ended, or the run could not record it.
-    pub fn brief(&self, agent: AgentId, brief: String) -> Result<(), crate::record::Unavailable> {
+    pub fn brief(&self, agent: AgentId, brief: Brief) -> Result<(), crate::record::Unavailable> {
         self.fleet.log.address(agent)?.brief(brief)
     }
 
@@ -248,7 +249,7 @@ impl Launch {
         cfg: LaunchConfig,
         system: String,
         engine: LaunchEngine,
-        provider: &Arc<Provider>,
+        provider: Option<&Arc<Provider>>,
         tree: recover::ValidatedTree,
         admitted: recover::Admitted,
         options: &recover::ResumeOptions,

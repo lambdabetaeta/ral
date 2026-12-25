@@ -177,8 +177,6 @@ pub struct Picker {
     top_p: Option<f64>,
     /// Injected so tests can stub the catalog.
     caps: fn(&str) -> ModelCaps,
-    /// Why the picker opened, when that is news.
-    note: Option<String>,
 }
 
 impl Picker {
@@ -209,16 +207,9 @@ impl Picker {
             temperature: initial.temperature,
             top_p: initial.top_p,
             caps,
-            note: None,
         };
         picker.refilter();
         picker
-    }
-
-    /// Open with `note` above the failures, saying why the picker is up.
-    #[must_use]
-    pub fn noting(self, note: Option<String>) -> Self {
-        Self { note, ..self }
     }
 
     fn label(&self, account: &Account) -> String {
@@ -444,22 +435,15 @@ impl Picker {
         self.selected = self.selected.min(self.rows.len().saturating_sub(1));
     }
 
-    /// Headline and reason: why the picker opened, then each failed listing.
-    fn notes(&self) -> impl Iterator<Item = (String, Option<String>)> {
-        let failures =
-            self.providers
-                .iter()
-                .filter_map(|account| match self.models.get(&account.id) {
-                    Some(ModelsState::Failed(reason)) => Some((
-                        format!("{} could not list its models", self.label(account)),
-                        Some(reason.clone()),
-                    )),
-                    _ => None,
-                });
-        self.note
-            .iter()
-            .map(|note| (note.clone(), None))
-            .chain(failures)
+    /// Headline and reason of each failed listing.
+    fn notes(&self) -> impl Iterator<Item = (String, String)> {
+        (self.providers.iter()).filter_map(|account| match self.models.get(&account.id) {
+            Some(ModelsState::Failed(reason)) => Some((
+                format!("{} could not list its models", self.label(account)),
+                reason.clone(),
+            )),
+            _ => None,
+        })
     }
 
     // --- rendering -----------------------------------------------------------
@@ -826,9 +810,7 @@ impl Picker {
                     vec![Span::styled(headline, bold)],
                     width,
                 );
-                let body = reason.into_iter().flat_map(|reason| {
-                    text::hang(&[Span::raw("  ")], vec![Span::styled(reason, plain)], width)
-                });
+                let body = text::hang(&[Span::raw("  ")], vec![Span::styled(reason, plain)], width);
                 std::iter::once(Line::default())
                     .chain(head)
                     .chain(body)

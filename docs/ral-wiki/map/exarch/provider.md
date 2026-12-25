@@ -1,6 +1,6 @@
 ---
 generated_at_commit: 7e3e0408c
-generated_at_date: 2026-12-24
+generated_at_date: 2026-12-25
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.rs]
 ---
 

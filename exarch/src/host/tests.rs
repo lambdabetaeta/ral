@@ -201,7 +201,7 @@ fn a_retained_port_does_not_retain_the_factory_after_end() {
     let root = host.children()[0];
 
     assert_eq!(host.end(), Vec::<String>::new());
-    assert_eq!(port.model(root), None);
+    assert_eq!(port.selected(root), None);
     assert!(
         weak_factory.upgrade().is_none(),
         "the retained port does not hold the launch's factory"
@@ -250,7 +250,7 @@ fn a_port_retained_across_host_end_keeps_final_run_usage_but_no_live_rows() {
         "the run's usage is not an empty total"
     );
     assert_eq!(host.end(), [] as [String; 0]);
-    assert_eq!(port.model(id), None);
+    assert_eq!(port.selected(id), None);
     let final_usage = port.usage();
     assert_eq!(
         serde_json::to_value(final_usage).unwrap(),
@@ -722,7 +722,7 @@ fn rebind_engine_refuses_multi_root_fleet() {
         matches!(&outcome, RebindOutcome::Failed(why) if why.contains("2 roots share this fleet")),
         "expected multi-root refusal, got {outcome:?}"
     );
-    assert!(host.port().model(first).is_some());
+    assert!(host.port().selected(first).is_some());
     assert_eq!(host.end(), Vec::<String>::new());
 }
 

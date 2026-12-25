@@ -1,6 +1,6 @@
 ---
-verified_at_commit: c99a55845
-verified_at_date: 2026-12-24
+verified_at_commit: 7e3e0408c
+verified_at_date: 2026-12-25
 anchors: [Run, Run::certify, Log::append, Line, Decision, Line::apply, Line::project, Forest, Emitter::attach, Emitter::with_admission, Port::act, Window, Hub]
 ---
 
@@ -20,6 +20,8 @@ Its *projection* is a function of the line alone: the rows each agent's readers 
 A local batch may carry `Asked`, the number of a window's act: each must be above the last that window wrote, on whichever agent it fell. The row moves no agent's state and no view shows it, so a line of it alone is legal.
 
 `Control` rows determine mail, schedules, pins, the host's brief (`Briefed`, the newest standing), model and lineage; `Transcript` rows determine model context, a picture's bytes included (`Looked`), so nothing the model is sent lies outside the file. `Display` supplies presentation and `Forensic` supplies observations such as errors, usage and engine events. Neither of the last two supplies authority for a decision.
+
+The founding line also says if the run is headless (`returns`) and if its shells were in a virtual machine (`machine`). A `Briefed` line of an app carries the `folders` shared at that moment, each with its name, path as shown and whether it is read-only. Readers see none of the three, and each is left out where it says nothing.
 
 ## The log and its lock
 

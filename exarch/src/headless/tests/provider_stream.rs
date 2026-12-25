@@ -432,7 +432,7 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
         config(&run_dir),
         "system, an hour later".into(),
         LaunchEngine::for_test(scratch),
-        &provider,
+        Some(&provider),
         tree,
         admitted,
         &options,

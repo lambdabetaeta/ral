@@ -59,6 +59,8 @@ fn founding(dir: &OwnDir, system: &str, grants: RecordedGrants) -> AgentLog {
             started: started.clone(),
             resumable: true,
             place: None,
+            returns: false,
+            machine: false,
             system: system.into(),
         },
     )

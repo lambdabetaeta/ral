@@ -155,6 +155,29 @@ impl App {
     }
 }
 
+/// The folder of a run that has not begun, which goes unless it does.
+pub(crate) struct Unbegun {
+    cwd: PathBuf,
+    run: String,
+}
+
+impl Unbegun {
+    /// The folder `run` of the project at `cwd`.
+    pub(crate) fn of(cwd: &Path, run: &OwnDir) -> Option<Self> {
+        let run = file_name(run.path()).map(shown)?;
+        let cwd = cwd.to_owned();
+        Some(Self { cwd, run })
+    }
+}
+
+impl Drop for Unbegun {
+    fn drop(&mut self) {
+        if let Ok(Some(project)) = EXARCH.existing_project(&self.cwd) {
+            let _ = project.remove(&self.run);
+        }
+    }
+}
+
 const STAMP_FORMAT: &str = "%Y-%m-%d-%H%M%S";
 const STAMP_LEN: usize = "YYYY-MM-DD-HHMMSS".len();
 

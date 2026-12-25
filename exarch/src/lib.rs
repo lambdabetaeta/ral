@@ -54,11 +54,11 @@ pub mod window;
 use clap::Parser;
 use host::{Host, Stage};
 use provider::models::Ask;
-use provider::state::{Opening, opening};
-use provider::{Bureau, Choice, Holdings};
+use provider::state::{Opening, State, opening};
+use provider::{Bureau, Choice, Holdings, Provider, Tuning};
 use ral_core::own::OwnDir;
-use record::{AgentId, PostId, recover};
-use std::{io, path::Path, sync::Arc};
+use record::{AgentId, PostId, Resumed, recover};
+use std::{collections::BTreeMap, io, path::Path, sync::Arc};
 
 /// Engine definitions for local and `--engine` sessions.
 pub static ENGINE_DEFINITIONS: [ral_core::engine::EngineDefinition; 1] =
@@ -271,8 +271,9 @@ fn run_local(mut c: cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result
     let state = app::EXARCH.existing_project(launch_cwd.as_path())?;
     let (_mode, terminal, _warn) = ral_core::io::terminal::TerminalState::probe_from_env();
     boot::face_process_signals(&terminal);
-    let (mut opened, roles) = prepare_provider(&c, mode, state.as_ref())?;
-    let (run, lock, resumed) = run_of(resume, launch_cwd.as_path())?;
+    let (opened, roles) = prepare_provider(&c, mode, state.as_ref(), resume.is_some())?;
+    // Bound first, so that it goes last.
+    let (unbegun, run, lock, resumed) = run_of(resume, launch_cwd.as_path())?;
     let scratch = match bound {
         Some(bound) => bound.open(lock),
         None => app::Scratch::found(app::EXARCH, &run, lock),
@@ -304,15 +305,6 @@ fn run_local(mut c: cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result
         )?
     };
     let system_size = system.len();
-    let config = launch_config(
-        &c,
-        mode,
-        run.clone(),
-        disk_warn_bytes,
-        search,
-        &opened.bureau,
-        roles,
-    );
     let engine = agent::LaunchEngine::home(
         Arc::clone(&scratch),
         launch_cwd.clone(),
@@ -320,11 +312,6 @@ fn run_local(mut c: cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result
         terminal,
     )
     .map_err(|e| e.with_context("exarch cannot start").plain())?;
-    let entered = opened.enter(mode, &run)?;
-    let (host, staged) = begin(config, system, engine, &opened.provider, resumed, stage)
-        .map_err(|e| format!("run initialization of {run}: {e}"))?;
-    opened.remember(launch_cwd.as_path());
-
     let info = SessionInfo {
         system_size,
         system_files: &c.system_files,
@@ -334,7 +321,25 @@ fn run_local(mut c: cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result
         cwd: &launch_cwd,
         at: None,
     };
-    let result = attend(entered, &host, &run, &info, &opened, &staged);
+    let Some((screen, begin, ())) =
+        opened.first(mode, &run, &info, (stage, resumed), None, || Ok(()))?
+    else {
+        return Ok(());
+    };
+    let entered = enter(mode, screen, &run)?;
+    let config = launch_config(
+        &c,
+        mode,
+        run.clone(),
+        disk_warn_bytes,
+        search,
+        &opened.bureau,
+        roles,
+    );
+    // From here on the folder is the run's.
+    std::mem::forget(unbegun);
+    let (host, staged) = begin.host(config, system, engine, launch_cwd.as_path())?;
+    let result = attend(entered, &host, &run, &info, &opened.bureau, &staged);
     let port = host.port();
     let failures = host.end();
     drop(scratch);
@@ -388,50 +393,79 @@ fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), Stri
     Ok(())
 }
 
+type RunOf = (
+    Option<app::Unbegun>,
+    OwnDir,
+    app::RunLock,
+    Option<Resumption>,
+);
+
 /// The run that `resume` opens again, or a new one of the project at `cwd`.
-fn run_of(
-    resume: Option<Resume>,
-    cwd: &Path,
-) -> Result<(OwnDir, app::RunLock, Option<Resumption>), String> {
+fn run_of(resume: Option<Resume>, cwd: &Path) -> Result<RunOf, String> {
     if let Some(resume) = resume {
-        return Ok((resume.run, resume.lock, Some(resume.resumption)));
+        return Ok((None, resume.run, resume.lock, Some(resume.resumption)));
     }
     let (run, lock) = app::EXARCH.new_run(cwd)?;
-    Ok((run, lock, None))
+    Ok((app::Unbegun::of(cwd, &run), run, lock, None))
 }
 
-fn begin(
-    config: agent::LaunchConfig,
-    system: String,
-    engine: agent::LaunchEngine,
-    provider: &Arc<provider::Provider>,
-    resumed: Option<Resumption>,
-    stage: Option<Stage>,
-) -> io::Result<(Host, Vec<(AgentId, PostId)>)> {
-    match resumed {
-        Some(Resumption {
-            tree,
-            admitted,
-            options,
-        }) => Host::resume(config, system, engine, provider, tree, admitted, &options),
-        None => Host::start(
-            config,
-            system,
-            engine,
-            Arc::clone(provider),
-            ral_core::protocol::RecordedGrants::default(),
-            stage,
-        ),
+/// What a run begins with.
+enum Begin {
+    New(Arc<Provider>, Option<Stage>),
+    /// On the model that the launch names, or else on its own.
+    Again(Box<Resumption>, Option<Arc<Provider>>),
+}
+
+impl Begin {
+    /// The run's host, once its log is begun; the model is saved for the next launch at `cwd`.
+    fn host(
+        self,
+        config: agent::LaunchConfig,
+        system: String,
+        engine: agent::LaunchEngine,
+        cwd: &Path,
+    ) -> Result<(Host, Vec<(AgentId, PostId)>), String> {
+        let run = config.run_dir.clone();
+        let (begun, provider) = match self {
+            Self::New(provider, stage) => {
+                let grants = ral_core::protocol::RecordedGrants::default();
+                let begun =
+                    Host::start(config, system, engine, Arc::clone(&provider), grants, stage);
+                (begun, Some(provider))
+            }
+            Self::Again(resumption, provider) => {
+                let Resumption {
+                    tree,
+                    admitted,
+                    options,
+                } = *resumption;
+                let named = provider.as_ref();
+                let begun = Host::resume(config, system, engine, named, tree, admitted, &options);
+                (begun, provider)
+            }
+        };
+        let begun = begun.map_err(|e| format!("run initialization of {run}: {e}"))?;
+        if let Some(provider) = provider {
+            remember(cwd, &provider);
+        }
+        Ok(begun)
     }
 }
 
-/// What a frontend drives the session with.
-struct OpenedProvider {
+/// Save the model that a run began on.
+fn remember(cwd: &Path, provider: &Provider) {
+    if let Ok(project) = app::EXARCH.project(cwd) {
+        let _ = provider::state::save(&project, &State::of(provider.selected()));
+    }
+}
+
+/// The accounts of a launch, and what it is to run on.
+struct Opened {
     bureau: Arc<Bureau>,
-    provider: Arc<provider::Provider>,
-    selection: provider::state::State,
-    /// What the model was picked on.
-    screen: Option<tui::TerminalGuard>,
+    /// Or why the launch names none, where that is news.
+    model: Result<Arc<Provider>, Option<String>>,
+    tuning: Tuning,
+    max_tokens: Option<u32>,
 }
 
 /// A frontend that is ready for the run's agents to begin.
@@ -451,87 +485,167 @@ enum Entered {
     },
 }
 
-impl OpenedProvider {
-    fn enter(&mut self, mode: Frontend, run: &OwnDir) -> Result<Entered, String> {
-        let redirected = |e| format!("could not redirect stderr for {run}: {e}");
-        #[cfg(unix)]
-        let socket = || {
-            window::socket::Socket::bind(&run_name(run))
-                .map_err(|why| format!("no window can attach to this run: {why}"))
-        };
-        Ok(match mode {
-            Frontend::Headless(format) => Entered::Headless(format),
-            Frontend::Terminal { vi } => Entered::Terminal {
-                vi,
-                screen: match self.screen.take() {
-                    Some(mut screen) => {
-                        screen.redirect(run).map_err(redirected)?;
-                        screen
-                    }
-                    None => tui::enter(run)?,
-                },
-                #[cfg(unix)]
-                socket: socket(),
-            },
+/// Ready `mode`, on `screen` where there is one already.
+fn enter(
+    mode: Frontend,
+    screen: Option<tui::TerminalGuard>,
+    run: &OwnDir,
+) -> Result<Entered, String> {
+    #[cfg(unix)]
+    let socket = || {
+        window::socket::Socket::bind(&run_name(run))
+            .map_err(|why| format!("no window can attach to this run: {why}"))
+    };
+    Ok(match mode {
+        Frontend::Headless(format) => Entered::Headless(format),
+        Frontend::Terminal { vi } => Entered::Terminal {
+            vi,
+            screen: screen.map_or_else(|| tui::enter(run), Ok)?,
             #[cfg(unix)]
-            Frontend::Served => Entered::Served {
-                stderr: tui::stderr_to(run).map_err(redirected)?,
-                socket: socket()?,
-            },
-        })
-    }
+            socket: socket(),
+        },
+        #[cfg(unix)]
+        Frontend::Served => Entered::Served {
+            stderr: tui::stderr_to(run)
+                .map_err(|e| format!("could not redirect stderr for {run}: {e}"))?,
+            socket: socket()?,
+        },
+    })
+}
 
-    fn remember(&self, cwd: &Path) {
-        if let Ok(project) = app::EXARCH.project(cwd) {
-            let _ = provider::state::save(&project, &self.selection);
-        }
+impl Opened {
+    /// What the run begins with, and what `reach` gets for it. A terminal that was given no words,
+    /// or no model for them, asks for them in a window, `reaching` said there of a wait; `None`
+    /// where he leaves it.
+    fn first<T>(
+        &self,
+        mode: Frontend,
+        run: &OwnDir,
+        info: &SessionInfo<'_>,
+        (stage, resumed): (Option<Stage>, Option<Resumption>),
+        reaching: Option<String>,
+        reach: impl Fn() -> Result<T, String>,
+    ) -> Result<Option<(Option<tui::TerminalGuard>, Begin, T)>, String> {
+        let vi = match (resumed, &self.model, mode) {
+            (Some(resumption), model, _) => {
+                let begin = Begin::Again(Box::new(resumption), model.clone().ok());
+                return Ok(Some((None, begin, reach()?)));
+            }
+            (None, model, Frontend::Terminal { vi }) if stage.is_none() || model.is_err() => vi,
+            (None, Ok(provider), _) => {
+                let begin = Begin::New(Arc::clone(provider), stage);
+                return Ok(Some((None, begin, reach()?)));
+            }
+            (None, Err(why), _) => return Err(unchosen(why.as_deref(), mode)),
+        };
+        let window = window::Window::before(about(info, BTreeMap::new()))
+            .map_err(|why| format!("the window cannot open: {why}"))?;
+        let ctx = tui::CommandCtx {
+            bureau: Some(&self.bureau),
+            cwd: info.cwd,
+            dial: &|| Err(io::Error::other("the run has not begun")),
+        };
+        let (choice, tuning) = match &self.model {
+            Ok(provider) => (Ok(provider.choice()), provider.tuning().clone()),
+            Err(why) => (Err(why.clone()), self.tuning.clone()),
+        };
+        let said = stage.map(|stage| stage.seed().1.to_owned());
+        let build = |choice: &Choice, tuning: &Tuning| {
+            (self.bureau).build(choice, tuning, self.max_tokens, &provider::unrecorded())
+        };
+        let drafted = tui::draft(
+            tui::enter(run)?,
+            window,
+            (&ctx, vi),
+            tui::Draft::new(choice, tuning, said),
+            build,
+            (reaching, reach),
+        )?;
+        Ok(match drafted {
+            tui::Drafted::Left => None,
+            tui::Drafted::Said(screen, text, provider, reached) => {
+                let begin = Begin::New(provider, Some(Stage::Prompt(text)));
+                Some((Some(screen), begin, reached))
+            }
+        })
     }
 }
 
-/// The provider that the launch opens on, and the roles minted on its bureau.
+/// The accounts and the model that the launch opens on, and the roles minted on its bureau. A run
+/// that is `resumed` keeps its own model unless `c` names one.
 fn prepare_provider(
     c: &cli::Launch,
     mode: Frontend,
     state_dir: Option<&OwnDir>,
-) -> Result<(OpenedProvider, provider::roles::Roles), String> {
+    resumed: bool,
+) -> Result<(Opened, provider::roles::Roles), String> {
+    let own = resumed && c.model.is_none();
+    if own && (c.provider.is_some() || c.effort.is_some() || c.max_tokens.is_some()) {
+        return Err(
+            "a resumed run keeps its own model, with its account, effort and output limit: to \
+             change one of them, pass --model NAME too"
+                .into(),
+        );
+    }
     let store = wallet::Wallet::of(app::EXARCH, config::CONFIG_FILE, config::LABEL)
         .map_err(|error| error.to_string())?
         .prepare()?;
     let available = store.available();
-    if available.is_empty() {
-        return Err(
-            "no provider available: set a provider API key (e.g. ANTHROPIC_API_KEY, \
-             OPENAI_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY), then store others with /providers"
-                .into(),
-        );
-    }
     let holdings = Holdings::new(store, app::EXARCH);
     let saved = state_dir.and_then(provider::state::load);
-    let tuning = provider::Tuning::at(c.effort.as_deref())?;
+    let tuning = Tuning::at(c.effort.as_deref())?;
     let admit = provider::unrecorded();
     let listing =
         |account: &provider::Account, ask: Ask<'_>| holdings.catalog.listing(account, ask, &admit);
-    let opening = opening(
-        c.provider.as_deref(),
-        c.model.as_deref(),
-        c.via.as_ref(),
-        saved.as_ref(),
-        &available,
-        listing,
-    )?;
+    let opening = if own {
+        Opening::Choose(None)
+    } else {
+        opening(
+            c.provider.as_deref(),
+            c.model.as_deref(),
+            c.via.as_ref(),
+            saved.as_ref(),
+            &available,
+            listing,
+        )?
+    };
     let roles =
         provider::roles::bindings(&c.role, &c.role_provider, &c.role_via, &available, listing)?;
     let bureau = Arc::new(Bureau::Live(holdings));
     let roles = provider::roles::Roles::mint(roles, &bureau, &tuning, c.max_tokens)?;
-    let (provider, screen) = open(opening, &tuning, mode, &bureau, c.max_tokens)?;
-    let selection = provider::state::State::of(provider.selected());
-    let opened = OpenedProvider {
+    let build = |choice: &Choice| bureau.build(choice, &tuning, c.max_tokens, &admit);
+    let model = match opening {
+        Opening::Named(choice) => Ok(build(&choice)?),
+        Opening::Restored(choice) => {
+            build(&choice).map_err(|why| Some(format!("could not restore the saved model: {why}")))
+        }
+        Opening::Choose(why) => Err(why),
+    };
+    if let (Err(why), false) = (&model, own || matches!(mode, Frontend::Terminal { .. })) {
+        return Err(unchosen(why.as_deref(), mode));
+    }
+    let opened = Opened {
         bureau,
-        provider,
-        selection,
-        screen,
+        model,
+        tuning,
+        max_tokens: c.max_tokens,
     };
     Ok((opened, roles))
+}
+
+/// What a launch without a window to choose a model in is told.
+fn unchosen(why: Option<&str>, mode: Frontend) -> String {
+    let whom = match mode {
+        Frontend::Headless(_) => "for a headless run",
+        #[cfg(unix)]
+        Frontend::Served => "to `exarch start`, which has no screen to pick one on",
+        Frontend::Terminal { .. } => "to the launch",
+    };
+    format!(
+        "{}: pass --model NAME {whom}. Its provider needs an API key in the environment (e.g. \
+         ANTHROPIC_API_KEY), one stored with /providers, or a plan signed in to with `exarch login`",
+        why.unwrap_or("no model is chosen")
+    )
 }
 
 fn attend(
@@ -539,7 +653,7 @@ fn attend(
     host: &Host,
     run: &OwnDir,
     info: &SessionInfo<'_>,
-    opened: &OpenedProvider,
+    bureau: &Arc<Bureau>,
     staged: &[(AgentId, PostId)],
 ) -> Result<(), String> {
     match entered {
@@ -548,11 +662,12 @@ fn attend(
                 return Err("headless launch did not stage exactly one root submission".into());
             };
             let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+            let selected = host.port().selected(root);
             headless::Headless::new(root, &mut out, &mut err).run(
                 &host.port(),
                 host.feed(),
                 info,
-                &opened.provider,
+                selected.as_ref(),
                 run,
                 seed,
                 format,
@@ -568,10 +683,10 @@ fn attend(
             let warning = socket.as_ref().err().cloned();
             #[cfg(not(unix))]
             let warning = None;
-            let hub = hub(host, info, &opened.bureau);
+            let hub = hub(host, info, bureau);
             hub.host(host.feed(), |dial| {
                 let ctx = tui::CommandCtx {
-                    bureau: Some(&opened.bureau),
+                    bureau: Some(bureau),
                     cwd: info.cwd,
                     dial,
                 };
@@ -591,7 +706,7 @@ fn attend(
         Entered::Served { mut stderr, socket } => {
             let folder = ral_core::path::file_name(info.cwd.as_path());
             let name = failure::one_line(&folder.map_or_default(ral_core::path::shown));
-            let hub = hub(host, info, &opened.bureau);
+            let hub = hub(host, info, bureau);
             hub.host(host.feed(), |_| {
                 hub.open_to(&socket, || {
                     (stderr.keep())
@@ -605,13 +720,17 @@ fn attend(
     }
 }
 
-/// What serves the windows of `host`'s run.
-fn hub(host: &Host, info: &SessionInfo<'_>, bureau: &Arc<Bureau>) -> Arc<window::serve::Hub> {
-    let about = window::words::About {
+fn about(info: &SessionInfo<'_>, resumed: BTreeMap<AgentId, Resumed>) -> window::words::About {
+    window::words::About {
         folder: ral_core::path::shown(info.cwd),
         card: card::session::session_card(info),
-        resumed: host.resumed().clone(),
-    };
+        resumed,
+    }
+}
+
+/// What serves the windows of `host`'s run.
+fn hub(host: &Host, info: &SessionInfo<'_>, bureau: &Arc<Bureau>) -> Arc<window::serve::Hub> {
+    let about = about(info, host.resumed().clone());
     let project = (app::EXARCH.project(info.cwd.as_path())).map_err(|error| error.to_string());
     let save = window::serve::saving_in(project);
     let hub = window::serve::Hub::new(host.port(), Arc::clone(bureau), about, save);
@@ -655,10 +774,10 @@ fn run_at(
     let (_mode, terminal, _warn) = ral_core::io::terminal::TerminalState::probe_from_env();
     boot::face_process_signals(&terminal);
     // Takes the providers' keys out of the environment, before any link is started.
-    let (mut opened, roles) = prepare_provider(&c, mode, state.as_ref())?;
+    let (opened, roles) = prepare_provider(&c, mode, state.as_ref(), resume.is_some())?;
     let system = prompt::assemble_far(&c.system_files, !mode.is_headless(), c.edit)?;
     let system_size = system.len();
-    let (run, run_lock, mut resumed) = run_of(resume, launch_cwd.as_path())?;
+    let (unbegun, run, run_lock, mut resumed) = run_of(resume, launch_cwd.as_path())?;
     if let Some(Resumption { tree, options, .. }) = &mut resumed {
         let engines = tree.replay.engines();
         let unsaid = place::retire(name, place.clone(), run.clone(), engines)
@@ -678,21 +797,6 @@ fn run_at(
             ral_core::errln!("exarch: {warning}");
         }
     }
-    let engine = place::launch(name, place, run.clone(), ceiling).map_err(|e| e.to_string())?;
-    let entered = opened.enter(mode, &run)?;
-    let config = launch_config(
-        &c,
-        mode,
-        run.clone(),
-        disk_warn_bytes,
-        search,
-        &opened.bureau,
-        roles,
-    );
-    let (host, staged) = begin(config, system, engine, &opened.provider, resumed, stage)
-        .map_err(|e| format!("run initialization of {run}: {e}"))?;
-    opened.remember(launch_cwd.as_path());
-
     let info = SessionInfo {
         system_size,
         system_files: &c.system_files,
@@ -702,7 +806,29 @@ fn run_at(
         cwd: &launch_cwd,
         at: Some(name),
     };
-    let result = attend(entered, &host, &run, &info, &opened, &staged);
+    let reach = || {
+        place::launch(name, place.clone(), run.clone(), ceiling.clone()).map_err(|e| e.to_string())
+    };
+    let reaching = Some(format!("Reaching the place '{name}' for your message…"));
+    let Some((screen, begin, engine)) =
+        opened.first(mode, &run, &info, (stage, resumed), reaching, reach)?
+    else {
+        return Ok(());
+    };
+    let entered = enter(mode, screen, &run)?;
+    let config = launch_config(
+        &c,
+        mode,
+        run.clone(),
+        disk_warn_bytes,
+        search,
+        &opened.bureau,
+        roles,
+    );
+    // From here on the folder is the run's.
+    std::mem::forget(unbegun);
+    let (host, staged) = begin.host(config, system, engine, launch_cwd.as_path())?;
+    let result = attend(entered, &host, &run, &info, &opened.bureau, &staged);
     let port = host.port();
     let failures = host.end();
     drop(run_lock);
@@ -719,9 +845,9 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
     let launch_cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
     let folders = opening_shares(&c.folders, launch_cwd.as_path(), profile)?;
     let ceiling = policy::profile_grant(profile).map_err(|e| e.plain())?;
-    let net_policy = net_policy::for_profile(profile)?;
+    let net_policy = Arc::new(net_policy::for_profile(profile)?);
     let state = app::EXARCH.existing_project(launch_cwd.as_path())?;
-    let (mut opened, roles) = prepare_provider(c, mode, state.as_ref())?;
+    let (opened, roles) = prepare_provider(c, mode, state.as_ref(), false)?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
     // Last of the checks: detection may inflate and hash the boot media.
     let hypervisor = vm_manager::detect(vm::boot_media(app::EXARCH, flavor)?)
@@ -729,7 +855,7 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
     let (_mode, terminal, _warn) = ral_core::io::terminal::TerminalState::probe_from_env();
     boot::face_process_signals(&terminal);
     // `--vm` conflicts with `--resume`, so the run is a new one.
-    let (run, run_lock) = app::EXARCH.new_run(launch_cwd.as_path())?;
+    let (unbegun, run, run_lock, _) = run_of(None, launch_cwd.as_path())?;
     let host_folders: Vec<std::path::PathBuf> =
         folders.values().map(|share| share.folder.clone()).collect();
     let system = prompt::assemble_guest(
@@ -740,28 +866,6 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
         profile,
     )?;
     let system_size = system.len();
-    let entered = opened.enter(mode, &run)?;
-    let config = launch_config(
-        c,
-        mode,
-        run.clone(),
-        disk_warn_bytes,
-        net_policy.search,
-        &opened.bureau,
-        roles,
-    );
-    let booted = vm::boot(app::EXARCH, &*hypervisor, net_policy)?;
-    let (guest, staged) = vm::Guest::start(
-        booted,
-        config,
-        system,
-        ceiling,
-        Arc::clone(&opened.provider),
-        &folders,
-        stage,
-    )?;
-    opened.remember(launch_cwd.as_path());
-
     let info = SessionInfo {
         system_size,
         system_files: &c.system_files,
@@ -771,7 +875,36 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
         cwd: &launch_cwd,
         at: None,
     };
-    let result = attend(entered, guest.host(), &run, &info, &opened, &staged);
+    let boot = || vm::boot(app::EXARCH, &*hypervisor, Arc::clone(&net_policy));
+    let booting = Some("Starting the machine for your message…".into());
+    let Some((screen, Begin::New(provider, stage), booted)) =
+        opened.first(mode, &run, &info, (stage, None), booting, boot)?
+    else {
+        return Ok(());
+    };
+    let entered = enter(mode, screen, &run)?;
+    let config = launch_config(
+        c,
+        mode,
+        run.clone(),
+        disk_warn_bytes,
+        net_policy.search,
+        &opened.bureau,
+        roles,
+    );
+    // From here on the folder is the run's.
+    std::mem::forget(unbegun);
+    let (guest, staged) = vm::Guest::start(
+        booted,
+        config,
+        system,
+        ceiling,
+        Arc::clone(&provider),
+        &folders,
+        stage,
+    )?;
+    remember(launch_cwd.as_path(), &provider);
+    let result = attend(entered, guest.host(), &run, &info, &opened.bureau, &staged);
     let port = guest.host().port();
     let failures = guest.end().err();
     drop(run_lock);
@@ -1022,58 +1155,6 @@ fn export(target: &Path, agent: Option<&str>, out: Option<&Path>) -> Result<(), 
     tui::export_run(&managed, agent, out)
 }
 
-/// The provider a launch opens with: `opening` built, or — when it names no
-/// choice, or a remembered one no longer stands — chosen by the terminal user.
-/// The picker takes no run directory; its terminal is handed back for attendance.
-///
-/// # Errors
-/// If a named choice does not build, if a choice is needed with no human to
-/// make it, or if the user backs out of the picker.
-fn open(
-    opening: Opening,
-    tuning: &provider::Tuning,
-    mode: Frontend,
-    bureau: &Bureau,
-    max_tokens: Option<u32>,
-) -> Result<(Arc<provider::Provider>, Option<tui::TerminalGuard>), String> {
-    let admit = provider::unrecorded();
-    let build = |choice: &Choice| bureau.build(choice, tuning, max_tokens, &admit);
-    let choose = |among, why: Option<String>| {
-        let unpicked = match mode {
-            Frontend::Headless(_) => Some("for a headless run"),
-            #[cfg(unix)]
-            Frontend::Served => Some("to `exarch start`, which has no screen to pick one on"),
-            Frontend::Terminal { .. } => None,
-        };
-        if let Some(whom) = unpicked {
-            return Err(format!(
-                "{}: pass --model NAME {whom}",
-                why.as_deref().unwrap_or("no model chosen")
-            ));
-        }
-        // The picker says what each model admits.
-        if let Some(holdings) = bureau.holdings() {
-            holdings.engine.await_pricing();
-        }
-        let mut screen = tui::TerminalGuard::picker()
-            .map_err(|e| format!("could not open model picker: {e}"))?;
-        let pick = tui::choose(&mut screen, bureau, among, tuning, why)?;
-        let provider = bureau.build(&pick.choice, &pick.tuning, max_tokens, &admit)?;
-        Ok((provider, Some(screen)))
-    };
-    match opening {
-        Opening::Named(choice) => Ok((build(&choice)?, None)),
-        Opening::Restored(choice, among) => match build(&choice) {
-            Ok(provider) => Ok((provider, None)),
-            Err(why) => choose(
-                among,
-                Some(format!("could not restore the saved model: {why}")),
-            ),
-        },
-        Opening::Choose(among, why) => choose(among, why),
-    }
-}
-
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
@@ -1155,6 +1236,8 @@ mod tests {
                 },
                 resumable,
                 place: place.map(str::to_owned),
+                returns: false,
+                machine: false,
                 system: "system".into(),
             }),
         );

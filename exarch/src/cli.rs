@@ -78,10 +78,11 @@ pub struct Launch {
     /// The provider must list the model. If you do not also use `--provider`,
     /// Exarch uses the one available provider that lists it, and asks you to
     /// name one if several do. If you omit this option, Exarch restores the
-    /// model saved for the current project; with nothing saved, it asks you to
-    /// pick one before the session starts. A headless run with nothing to
-    /// restore needs this option. The model a run starts with is saved for
-    /// the next run.
+    /// model saved for the current project; with nothing saved, your first
+    /// message waits until you have picked one with `/model`. A headless run
+    /// with nothing to restore needs this option, and a resumed run without it
+    /// keeps its own model. The model a run starts with is saved for the next
+    /// run.
     #[arg(long)]
     pub model: Option<String>,
     /// Choose the upstreams that serve `--model` on a routing service.
@@ -105,8 +106,7 @@ pub struct Launch {
     /// an account exactly as `exarch accounts` lists it. Exarch asks you to be more
     /// specific if the name matches several accounts. Without `--model`,
     /// Exarch restores the model saved for this account in the current
-    /// project, or else asks you to pick one of its models before the session
-    /// starts.
+    /// project, or else leaves you to pick one with `/model`.
     #[arg(long)]
     pub provider: Option<String>,
     /// Bind a role that a spawned agent may run on.
@@ -211,7 +211,8 @@ pub struct Launch {
     /// With no TARGET, Exarch chooses the newest eligible unlocked run for the
     /// current project. You can instead name a run directory or its
     /// `record.jsonl`. To start work immediately, use `--continue`, `--prompt`
-    /// or `--file`. A run whose shell was at a place needs its `--at` again. You
+    /// or `--file`. The run keeps its own model unless you name another with
+    /// `--model`. A run whose shell was at a place needs its `--at` again. You
     /// cannot resume in chat mode.
     #[arg(long, value_name = "TARGET", num_args = 0..=1, conflicts_with = "chat")]
     #[allow(

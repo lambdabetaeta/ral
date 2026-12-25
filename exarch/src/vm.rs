@@ -429,14 +429,14 @@ pub(crate) fn root_env() -> EnvVars {
 pub fn boot(
     app: App,
     hypervisor: &dyn Hypervisor,
-    policy: NetPolicy,
+    policy: impl Into<Arc<NetPolicy>>,
 ) -> Result<(Booted, Gate), String> {
     let audit = app
         .own(XdgKind::State)
         .and_then(netgate::AuditLog::open)
         .map_err(|e| format!("could not open the network audit ledger: {e}"))?;
     let net = netgate::Config {
-        policy: Arc::new(policy),
+        policy: policy.into(),
         audit,
         dialer: Arc::new(netgate::System),
     };
@@ -816,10 +816,10 @@ mod tests {
         let net = Gate::new(net_config(&run_dir));
         let guest = Guest { factory, host, net };
         let (port, root) = (guest.host().port(), guest.root());
-        assert!(port.model(root).is_some() && !machine.shutdown.load(Ordering::SeqCst));
+        assert!(port.selected(root).is_some() && !machine.shutdown.load(Ordering::SeqCst));
 
         guest.end().expect("joined host permits machine recovery");
-        assert_eq!(port.model(root), None);
+        assert_eq!(port.selected(root), None);
         assert_eq!(*machine.reap_requests.lock_ignore_poison(), [Serial(1)]);
         assert!(weak_factory.upgrade().is_none());
         assert!(machine.shutdown.load(Ordering::SeqCst));

@@ -120,7 +120,7 @@ fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
         config(),
         system(),
         engine(regrants, recwd),
-        &scripted("test-model", asks),
+        Some(&scripted("test-model", asks)),
         tree,
         admitted,
         &options,

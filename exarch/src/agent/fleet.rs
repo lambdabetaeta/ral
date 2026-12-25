@@ -197,6 +197,8 @@ impl Fleet {
                 },
                 resumable: false,
                 place: None,
+                returns: false,
+                machine: false,
                 system: String::new(),
             },
         )

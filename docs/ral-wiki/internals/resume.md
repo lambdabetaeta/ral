@@ -1,6 +1,6 @@
 ---
-verified_at_commit: b25c844d9
-verified_at_date: 2026-12-23
+verified_at_commit: 7e3e0408c
+verified_at_date: 2026-12-25
 anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, Bureau::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingOwner::activate, Headless::run]
 ---
 
@@ -25,7 +25,8 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 - *Preflight* visits open agents parents first and, under the current invocation's recipe and recorded narrowings, checks each, takes its name, rebuilds its provider, boots its engine and parks its thread. It writes nothing.
 - **Roots are strict**: if one cannot reopen, the resume fails and the file is unchanged.
 - **One failed helper never fails the resume.** Its failure is an outcome that the planner turns into a close. Its descendants are never booted, and an engine booted for a helper that then fails is ended.
-- A reopened helper keeps its identity, name, transcript, schedules, pins and **recorded model**: it never changes model silently. The provider is built from the recorded selection alone (account, model, upstreams, window, tuning and output cap), reading no catalogue and making no request, so a resume works offline. A withdrawn model fails at its first request, as in a live agent. Human roots take the launch provider.
+- A reopened helper keeps its identity, name, transcript, schedules, pins and **recorded model**: it never changes model silently. The provider is built from the recorded selection alone (account, model, upstreams, window, tuning and output cap), reading no catalogue and making no request, so a resume works offline. A withdrawn model fails at its first request, as in a live agent.
+- **A human root keeps its recorded model unless the launch names one**, which it then takes; only that change is recorded. A recorded selection equal to the named one shares its provider.
 - A helper that owes a reply pays `Failed(Restarted)`, reporting to its parent on the line that opens or closes it; a close's report also gives the reason. A reopened helper then waits, since a restart is not input; its bookings are armed, and it takes their wakeups.
 - **A parent is not told that a helper owing it nothing was closed.** It can still `read` that helper's last status: its nursery keeps the address of every direct helper closed in its current epoch. An opening note lists only the helpers that survive.
 

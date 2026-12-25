@@ -6,8 +6,8 @@ use super::super::{ScheduleId, surface_notice};
 use super::{Admission, AgentAddress, AgentMailbox, Answers, Command, Extra, Gate};
 use crate::card::Card;
 use crate::record::{
-    AgentId, Authored, FarEngine, Forensic, JobId, LocalControl, LocalPost, LocalRow, LocalSender,
-    NonEmpty, PostId, Presentation, Schedule, ScheduleOrigin, Sender, Unavailable,
+    AgentId, Authored, Brief, FarEngine, Forensic, JobId, LocalControl, LocalPost, LocalRow,
+    LocalSender, NonEmpty, PostId, Presentation, Schedule, ScheduleOrigin, Sender, Unavailable,
 };
 use ral_core::shell::runtime::{Done, DoneEvent};
 use std::collections::BTreeMap;
@@ -210,10 +210,10 @@ impl AgentAddress {
     }
 
     /// Record what the host has to tell the agent.
-    pub(crate) fn brief(&self, brief: String) -> Result<(), Unavailable> {
+    pub(crate) fn brief(&self, brief: Brief) -> Result<(), Unavailable> {
         let mut guard = self.run().lock()?;
         let _ = guard.desk(self.id())?;
-        let row = line(LocalControl::Briefed { brief }, Vec::new());
+        let row = line(LocalControl::Briefed(brief), Vec::new());
         guard.local(self.id(), row, None, None).map(drop)
     }
 

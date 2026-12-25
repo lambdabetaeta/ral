@@ -91,7 +91,8 @@ interrupted work. Use `--continue` to explicitly continue interrupted work,
 or `--prompt` or `--file` to give a new task. Headless resume requires one
 of these and waits for the staged task's certified reply. Programs left
 running by a crash are not stopped by resume; a process that reopens the
-scratch path may write into the fresh scratch directory.
+scratch path may write into the fresh scratch directory. A resumed run keeps
+its own model unless `--model` names another.
 
 ## Providers and models
 
@@ -160,7 +161,7 @@ distinguishes both human subject and backend account/workspace id. Each account
 has its own refresh, renewal, model catalog and selection; wrong-account renewal
 is refused. `/model` shows labels qualified with ids when needed; `--provider`
 pins the exact account id. Old `chatgpt:*` entries are rejected with warnings,
-not migrated; sign in again. Stale saved selections take the normal picker path.
+not migrated; sign in again. A stale saved selection leaves the model to be chosen.
 
 `/limits` shows Codex's server-defined windows as percentages used, and
 OpenRouter's effective spending budget with dollar amounts and remaining spend.
@@ -189,8 +190,9 @@ and most preferred first; a request none of them can serve fails rather than
 falling back elsewhere.
 A model its provider does not list is never run. No provider is given a model
 of its own: with no `--model` and nothing saved — or a saved model that no
-longer stands — exarch opens the picker before the session starts, and a
-headless run must pass `--model`.
+longer stands — your first message waits until `/model` has picked one, with
+`/login` and `/providers` at hand if there is no account yet, and a headless run
+must pass `--model`.
 
 Every path above goes through XDG with Linux-shaped defaults, even on
 Windows: config lives under `%USERPROFILE%\.config\exarch`, state (session

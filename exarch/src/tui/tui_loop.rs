@@ -29,9 +29,9 @@ use super::{
 /// Terminal and app, kept as two fields so the loop can borrow `guard.term()`
 /// and `&mut app` at once.  The guard goes first: the terminal is given back
 /// before the window's stream is closed.
-struct Tui {
-    guard: TerminalGuard,
-    app: App,
+pub(super) struct Tui {
+    pub(super) guard: TerminalGuard,
+    pub(super) app: App,
 }
 
 /// How a window was left that did not lose its run.
@@ -64,15 +64,8 @@ pub(crate) fn run(
             _ => {}
         }
     };
-    let (jobs, inbox) = mpsc::channel::<Job>();
-    let (history, unshared) = match History::open() {
-        Ok(history) => (history, None),
-        Err(e) => (History::default(), Some(e)),
-    };
-    let prompt = PromptState::new(vi, history);
-    let mut app = App::new(window, ctx.bureau.is_none(), first, prompt, jobs);
-    let unshared = unshared.map(|e| format!("{e}; this session's prompts will not be saved"));
-    for warning in warning.into_iter().chain(unshared) {
+    let (mut app, inbox) = open(window, ctx.bureau.is_none(), first, vi);
+    if let Some(warning) = warning {
         app.push_error(first, &warning);
     }
     while !app.window.caught_up() {
@@ -93,6 +86,26 @@ pub(crate) fn run(
     leave(tui.app, ended)
 }
 
+/// The app on `first`, and where the work that it sends off comes back.
+pub(super) fn open(
+    window: Window,
+    attached: bool,
+    first: AgentId,
+    vi: bool,
+) -> (App, Receiver<Job>) {
+    let (jobs, inbox) = mpsc::channel();
+    let (history, unshared) = match History::open() {
+        Ok(history) => (history, None),
+        Err(e) => (History::default(), Some(e)),
+    };
+    let mut app = App::new(window, attached, first, PromptState::new(vi, history), jobs);
+    if let Some(e) = unshared {
+        let unsaved = format!("{e}; this session's prompts will not be saved");
+        app.push_error(first, &unsaved);
+    }
+    (app, inbox)
+}
+
 /// How long a window that is left waits for the run to settle what it asked.
 const PARTING: Duration = Duration::from_secs(5);
 
@@ -104,6 +117,7 @@ fn leave(mut app: App, ended: Result<(), Exit>) -> Result<Left, String> {
         Err(Exit::Quit) => Ok(Left::Quit),
         Err(Exit::Detach) => Ok(Left::Detached),
         Err(Exit::Io(e)) => Err(e.to_string()),
+        Err(Exit::Begin(_)) => unreachable!("the run has begun"),
     };
     while left != Ok(Left::Over)
         && let Some(patience) = deadline.checked_duration_since(Instant::now())
@@ -145,7 +159,9 @@ pub(crate) fn report(run_dir: &ral_core::own::OwnDir, spent: Usage) {
 
 /// Why the loop returns early: `?` carries `/quit` out as it does a failure.
 #[derive(Debug)]
-enum Exit {
+pub(super) enum Exit {
+    /// Only a window before its run leaves so.
+    Begin(String),
     Quit,
     Detach,
     Io(io::Error),
@@ -187,7 +203,7 @@ fn take_news(
 }
 
 /// One last frame, with everything heard in it.
-fn last_frame(tui: &mut Tui) -> io::Result<()> {
+pub(super) fn last_frame(tui: &mut Tui) -> io::Result<()> {
     draw(&mut tui.app, tui.guard.term())?;
     emit_tab_title(&mut tui.app);
     Ok(())
@@ -195,7 +211,7 @@ fn last_frame(tui: &mut Tui) -> io::Result<()> {
 
 /// The merged render + input loop, on the UI thread.  Returns once the run is
 /// over, after one last frame with all of its news.
-fn ui_loop(
+pub(super) fn ui_loop(
     tui: &mut Tui,
     paste: &mut PasteBurst,
     inbox: &Receiver<Job>,
@@ -373,11 +389,16 @@ fn flush_due_input(
 }
 
 /// Apply detector output through the same paths as terminal input.
-fn deliver(tui: &mut Tui, inputs: Vec<Input>, ctx: &CommandCtx<'_>) -> Result<bool, Exit> {
+pub(super) fn deliver(
+    tui: &mut Tui,
+    inputs: Vec<Input>,
+    ctx: &CommandCtx<'_>,
+) -> Result<bool, Exit> {
     let changed = !inputs.is_empty();
     for input in inputs {
         match input {
             Input::Key(k) => match tui.app.key(k, ctx) {
+                Some(Handoff::Begin(text)) => return Err(Exit::Begin(text)),
                 Some(Handoff::Compose) => compose_in_editor(tui)?,
                 Some(Handoff::Quit) => return Err(Exit::Quit),
                 Some(Handoff::Detach) => return Err(Exit::Detach),

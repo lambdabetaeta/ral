@@ -328,7 +328,7 @@ fn a_resume_under_the_same_prompt_keeps_the_thoughts() {
         config(&run_dir),
         "system".into(),
         LaunchEngine::for_test(scratch),
-        &provider,
+        Some(&provider),
         tree,
         admitted,
         &options,

@@ -348,7 +348,7 @@ fn a_late_window_sees_no_closed_session_and_where_the_run_was_resumed() {
         config(&run, Roles::default(), vec![Script::new(), Script::new()]),
         "system".into(),
         LaunchEngine::for_test(scratch(&elsewhere)),
-        &scripted("test-model", Script::new()),
+        Some(&scripted("test-model", Script::new())),
         tree,
         admitted,
         &options,

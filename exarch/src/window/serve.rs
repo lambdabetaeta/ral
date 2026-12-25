@@ -320,7 +320,7 @@ impl Hub {
             (state.reach.written, state.presents.foremost())
         };
         let session = foremost.and_then(|(agent, state, since)| {
-            let model = self.port.model(agent)?;
+            let model = self.port.selected(agent)?.model;
             Some(Session {
                 model,
                 state,

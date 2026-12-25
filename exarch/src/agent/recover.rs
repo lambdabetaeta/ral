@@ -122,14 +122,15 @@ pub(crate) fn reopenable(id: AgentId, replay: &Replay, options: &ResumeOptions) 
     Ok(due)
 }
 
-/// Acquire what every open agent needs, writing nothing. A root that cannot
+/// Acquire what every open agent needs, writing nothing. A root takes `provider`
+/// where the launch names a model, else its recorded one. A root that cannot
 /// reopen fails the resume; a helper that cannot is `Lost`, and its descendants
 /// are never booted.
 pub(crate) fn preflight(
     cfg: LaunchConfig,
     system: String,
     engine: LaunchEngine,
-    provider: &Arc<Provider>,
+    provider: Option<&Arc<Provider>>,
     tree: &ValidatedTree,
     options: &ResumeOptions,
 ) -> io::Result<(PreparedRun, BTreeMap<AgentId, Outcome>)> {
@@ -168,10 +169,9 @@ pub(crate) fn preflight(
             .map_err(|why| why.to_string())
             .and_then(|due| {
                 let saved = replay.control(id).model().selected();
-                let chosen = if above.is_none() || saved == provider.selected() {
-                    provider.clone()
-                } else {
-                    fleet.launch.policy.bureau.reopen(saved)?
+                let chosen = match provider {
+                    Some(named) if above.is_none() || saved == named.selected() => named.clone(),
+                    _ => fleet.launch.policy.bureau.reopen(saved)?,
                 };
                 let grants = started.grants.clone();
                 let engine = match first_engine.take_if(|_| id == first_root) {
@@ -256,6 +256,8 @@ impl PreparedRun {
             started: root.started.clone(),
             resumable: files != Files::Gone && !launch.policy.tools.is_empty(),
             place: files.place().map(str::to_owned),
+            returns: launch.policy.returns,
+            machine: files == Files::Gone,
             system: root.system.clone(),
         }
     }

@@ -13,12 +13,13 @@ pub(crate) mod socket;
 pub(crate) mod start;
 pub(crate) mod words;
 
+use crate::app::now_unix_ms;
 use crate::card::Card;
 use crate::failure::one_line;
 use crate::host::Host;
 pub use crate::port::{Read, Rewrite};
 use crate::provider::{Named, Pick};
-use crate::record::{AgentId, Commit, Display, Ledger, Record, Resumed, Token};
+use crate::record::{AgentId, Commit, Cursor, Display, Ledger, Record, Resumed, Token};
 pub use seen::Seen;
 use send::Acts;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -190,9 +191,17 @@ pub struct Window {
     held: BTreeMap<AgentId, Vec<Commit>>,
     now: BTreeMap<AgentId, Now>,
     news: VecDeque<News>,
-    /// The stream; once it has ended, why it was lost, or `None` if the run is over.
-    heard: Result<Receiver<io::Result<Heard>>, Option<String>>,
+    stream: Stream,
     reading: Option<JoinHandle<()>>,
+}
+
+enum Stream {
+    /// There is no run yet.
+    None,
+    Open(Receiver<io::Result<Heard>>),
+    /// The run is over.
+    Over,
+    Lost(String),
 }
 
 /// Read the stream no faster than the window takes it.
@@ -224,9 +233,30 @@ impl Window {
         let (input, out, greeting) = connect(dial, window.clone())?;
         let (sender, heard) = mpsc::sync_channel(16);
         let reading = thread::Builder::new().spawn(move || read(input, sender, notify))?;
-        Ok(Self {
+        let acts = Acts::new(window, Some(out));
+        Ok(Self::on(greeting, acts, Stream::Open(heard), Some(reading)))
+    }
+
+    /// A window before there is a run: it has seen nothing and hears nothing.
+    ///
+    /// # Errors
+    /// The system gives no random name.
+    pub(crate) fn before(about: About) -> io::Result<Self> {
+        let greeting = Greeting {
+            shape: SHAPE,
+            now: now_unix_ms(),
+            about,
+            session: None,
+            written: Cursor::start(),
+        };
+        let acts = Acts::new(Token::mint()?, None);
+        Ok(Self::on(greeting, acts, Stream::None, None))
+    }
+
+    fn on(greeting: Greeting, acts: Acts, stream: Stream, reading: Option<JoinHandle<()>>) -> Self {
+        Self {
             seen: Seen::new(),
-            acts: Acts::new(window, out),
+            acts,
             greeting,
             greeted: Instant::now(),
             certified: 0,
@@ -234,9 +264,9 @@ impl Window {
             held: BTreeMap::new(),
             now: BTreeMap::new(),
             news: VecDeque::new(),
-            heard: Ok(heard),
-            reading: Some(reading),
-        })
+            stream,
+            reading,
+        }
     }
 
     pub(crate) fn about(&self) -> &About {
@@ -254,10 +284,11 @@ impl Window {
             if let Some(news) = self.news.pop_front() {
                 return Some(news);
             }
-            let next = match &self.heard {
-                Ok(heard) => heard.recv_timeout(limit),
-                Err(None) => return Some(News::Over),
-                Err(Some(why)) => return Some(News::Lost(why.clone())),
+            let next = match &self.stream {
+                Stream::None => return None,
+                Stream::Open(heard) => heard.recv_timeout(limit),
+                Stream::Over => return Some(News::Over),
+                Stream::Lost(why) => return Some(News::Lost(why.clone())),
             };
             let heard = match next {
                 Ok(heard) => heard,
@@ -267,7 +298,7 @@ impl Window {
                 }
             };
             if let Err(why) = heard.and_then(|heard| self.apply(heard)) {
-                self.end(Some(why.to_string()));
+                self.end(Stream::Lost(why.to_string()));
             }
         }
     }
@@ -396,9 +427,9 @@ impl Window {
         self.news.extend(self.acts.act(agent, deed));
     }
 
-    fn end(&mut self, lost: Option<String>) {
+    fn end(&mut self, stream: Stream) {
         self.acts.hang_up();
-        self.heard = Err(lost);
+        self.stream = stream;
     }
 
     fn apply(&mut self, heard: Heard) -> io::Result<()> {
@@ -411,7 +442,7 @@ impl Window {
             Down::Certified(line) => self.certify_to(line),
             Down::Declined { act, why } => self.news.extend(self.acts.declined(act, why)),
             Down::Trouble(trouble) => self.news.push_back(News::Trouble(trouble)),
-            Down::Over {} => self.end(None),
+            Down::Over {} => self.end(Stream::Over),
             Down::Greeting(_) => return Err(broken("the run greeted twice")),
         }
         Ok(())
@@ -518,7 +549,7 @@ impl Window {
 impl Drop for Window {
     fn drop(&mut self) {
         // Both ends go, so that the run and the reading thread each see it.
-        self.end(None);
+        self.end(Stream::Over);
         if let Some(reading) = self.reading.take() {
             // A panic there has already ended the news.
             drop(reading.join());

@@ -36,6 +36,8 @@ fn head() -> Line {
         started: started("main"),
         resumable: false,
         place: None,
+        returns: false,
+        machine: false,
         system: "system".into(),
     })
 }

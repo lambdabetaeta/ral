@@ -301,6 +301,8 @@ fn a_change_and_a_message_sent_during_a_job_wait_for_it_in_that_order() {
     let settled = out.line("job_settled", 0);
     let briefed = out.line(BRIEF, settled);
     assert!(briefed < out.line("\"text\":\"after\"", 0));
+    let told = out.log.lines().nth(briefed);
+    assert!(told.is_some_and(|line| line.contains("\"read_only\":true")));
     assert_eq!(out.told(), [true, true]);
     assert_eq!(out.end, End::Wished);
 }

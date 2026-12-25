@@ -188,6 +188,8 @@ impl Emitter {
             },
             resumable: false,
             place: None,
+            returns: false,
+            machine: false,
             system: String::new(),
         };
         let (run, _) = Run::found(

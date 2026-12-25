@@ -10,7 +10,9 @@ use crate::wire::{
     Choice, ChosenFolder, FolderChange, FolderOutcome, Opening, Preparation, RequestId, Survivors,
     TenureDto, TenureId, Withdrawal,
 };
-use exarch::host::{Admission, Gate, HELPER_IDLE, Hold, Host, LaunchConfig, LaunchEngine};
+use exarch::host::{
+    Admission, Brief, Gate, HELPER_IDLE, Hold, Host, LaunchConfig, LaunchEngine, SharedFolder,
+};
 use exarch::provider::{self, Bureau, Holdings};
 use exarch::vm::{Folder, Guest};
 use ral_core::io::terminal::TerminalState;
@@ -438,6 +440,14 @@ impl Shares {
         });
         let restarts = runtime.mode() == RuntimeMode::Host;
         let brief = prompt::brief(folders, self.changes, restarts);
+        let folders = (shared_of(&self.tenures).into_iter())
+            .map(|(name, share)| SharedFolder {
+                name: name.as_str().to_owned(),
+                folder: ral_core::path::shown(&share.folder),
+                read_only: share.read_only,
+            })
+            .collect();
+        let brief = Brief { brief, folders };
         (runtime.host().brief(runtime.root(), brief))
             .map_err(|why| format!("The assistant could not be told of its folders: {why}"))
     }

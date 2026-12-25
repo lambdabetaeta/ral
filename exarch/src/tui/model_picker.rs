@@ -1,26 +1,20 @@
-//! The model picker's orchestration, over a live session (`/model`) or alone
-//! on the screen before one exists (a launch with no model to restore).
+//! The model picker's orchestration (`/model`), in a session or before one.
 //!
 //! [`Picker`] is display and input only; this module, its one caller, reaches
 //! the [`Bureau`] holding the credentials, the model catalog, and the network
-//! seam, and sends a [`Pick`] to the run, which saves a switch that lands.
+//! seam, and sends a pick to the run, which saves a switch that lands.
 //! [`super::login`] mirrors the split.
 
-use std::io;
 use std::sync::Arc;
-use std::time::Duration;
-
-use crossterm::event::{Event as CtEvent, KeyEventKind};
 
 use crate::provider::identity::Account;
 use crate::provider::listing::{Fetches, Listing};
 use crate::provider::models::ProviderEndpoint;
-use crate::provider::{Bureau, Pick, Tuning, pricing, unrecorded};
+use crate::provider::{Bureau, Tuning, pricing, unrecorded};
 use crate::record::AgentId;
 
-use super::app::{App, CommandCtx, Input, Overlay, input_of};
+use super::app::{App, CommandCtx, Input, Overlay};
 use super::picker::{self, Picker};
-use super::terminal::{TerminalGuard, next_event};
 
 /// An open picker with the listing that fills it and the endpoint fetches in
 /// flight.
@@ -88,10 +82,19 @@ pub(super) fn pick_model(app: &mut App, bureau: &Bureau) {
     // Open on the focused agent's live tuning; a settled one falls back to the
     // defaults.
     let tab = app.tabs.focused();
-    let tuning = (app.window.seen().selected(tab))
-        .filter(|_| app.window.lives(tab))
-        .map_or_default(|selected| selected.tuning.clone());
-    let Some(session) = open(bureau, bureau.available(), &tuning) else {
+    let tuning = match &app.draft {
+        Some(draft) => draft.tuning().clone(),
+        None => (app.window.seen().selected(tab))
+            .filter(|_| app.window.lives(tab))
+            .map_or_default(|selected| selected.tuning.clone()),
+    };
+    let accounts = bureau.available();
+    if accounts.is_empty() {
+        let none =
+            "no account has a model to pick: /login signs in to a plan, /providers takes a key";
+        return app.push_error(tab, none);
+    }
+    let Some(session) = open(bureau, accounts, &tuning) else {
         return;
     };
     app.open(Overlay::Picker(session, tab));
@@ -109,56 +112,17 @@ pub(super) fn input(
         Input::Cancel => false,
         Input::Key(code) => match s.picker.key(*code) {
             Some(pick) => {
-                app.window.model(tab, &pick);
+                match &mut app.draft {
+                    Some(draft) => {
+                        let waited = draft.choose(pick);
+                        app.prompt_state.restore_stopped_prompts(waited);
+                    }
+                    None => app.window.model(tab, &pick),
+                }
                 false
             }
             None => true,
         },
         Input::Save | Input::Paste(_) => true,
-    }
-}
-
-/// Choose a model before any session exists: the picker alone on `screen`,
-/// over `accounts`, opened on `tuning`, and saying `why` when that is news.
-///
-/// # Errors
-/// If the bureau is scripted and so lists nothing, if the user backs out, or if
-/// the terminal fails.
-pub fn choose(
-    screen: &mut TerminalGuard,
-    bureau: &Bureau,
-    accounts: Vec<Account>,
-    tuning: &Tuning,
-    why: Option<String>,
-) -> Result<Pick, String> {
-    let mut session =
-        open(bureau, accounts, tuning).ok_or("a scripted session has no models to choose from")?;
-    session.picker = session.picker.noting(why);
-    let tty = |e: io::Error| e.to_string();
-    loop {
-        session.poll(bureau);
-        screen
-            .term()
-            .draw(|f| session.picker.render(f, f.area()))
-            .map_err(tty)?;
-        let event = next_event(Duration::from_millis(100)).map_err(tty)?;
-        if ral_core::process::escalation_pending() {
-            return Err("a shutdown signal stopped the launch".into());
-        }
-        let Some(CtEvent::Key(k)) = event else {
-            continue;
-        };
-        if k.kind != KeyEventKind::Press {
-            continue;
-        }
-        match input_of(&k) {
-            Input::Cancel => return Err("no model chosen".into()),
-            Input::Key(code) => {
-                if let Some(pick) = session.picker.key(code) {
-                    return Ok(pick);
-                }
-            }
-            Input::Save | Input::Paste(_) => {}
-        }
     }
 }

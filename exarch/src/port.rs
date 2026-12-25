@@ -6,7 +6,7 @@ pub use crate::bus::{BusReceiver, Command, Reach, Read, Rewrite, Signal, Sink};
 pub(crate) use crate::bus::{Emitter, channel, commits};
 
 use crate::bus::Run;
-use crate::provider::Usage;
+use crate::provider::{Selected, Usage};
 use crate::record::{AgentId, Unavailable};
 use ral_core::process::RootCause;
 use std::fs::File;
@@ -59,11 +59,10 @@ impl Port {
         self.run.exit_run(RootCause::Cancelled);
     }
 
-    /// The model that `agent` runs on; `None` once it has ended.
-    pub(crate) fn model(&self, agent: AgentId) -> Option<String> {
+    /// What `agent` runs on; `None` once it has ended.
+    pub(crate) fn selected(&self, agent: AgentId) -> Option<Selected> {
         let address = self.run.address(agent).ok()?;
-        let model = address.inspect(|view| view.selected().model.clone());
-        model.ok()
+        address.inspect(|view| view.selected().clone()).ok()
     }
 
     /// Return once record line `line` is durable, whether or not its agent lives. A front

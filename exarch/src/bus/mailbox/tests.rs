@@ -53,6 +53,8 @@ fn journaled(admission: Admission, label: &str) -> (TestDir, Recorder, AgentMail
             started: started("root"),
             resumable: false,
             place: None,
+            returns: false,
+            machine: false,
             system: "system".into(),
         },
     )

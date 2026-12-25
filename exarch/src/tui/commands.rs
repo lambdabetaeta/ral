@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use super::App;
 use super::app::{CommandCtx, Handoff};
 use super::block::Chrome;
+use super::draft;
 use super::export::export_to;
 use super::gesture::Toast;
 use super::login;
@@ -522,6 +523,9 @@ pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) ->
         // model as one.
         None => match unrecognized_command(trimmed) {
             Some(head) => app.push_error(focused, &format!("unknown command: {head} (see /help)")),
+            None if app.draft.is_some() => {
+                return (!trimmed.is_empty()).then_some(Handoff::Begin(text));
+            }
             // The run refuses a line whose agent has ended, and it comes back.
             None => app.window.post(focused, text),
         },
@@ -537,6 +541,14 @@ pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) ->
 /// sent to the run for the focused agent.  `/rewind` is both: its picker runs
 /// here, and the choice is sent to the run.
 fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff> {
+    let sessionless = matches!(
+        command,
+        Command::Accounts(_) | Command::Help | Command::Legend | Command::Quit
+    );
+    if app.draft.is_some() && !sessionless {
+        app.push_error(app.tabs.focused(), draft::NO_SESSION);
+        return None;
+    }
     match command {
         Command::Focus(name) => cmd_focus(app, &name),
         Command::Thinking => cmd_thinking(app),

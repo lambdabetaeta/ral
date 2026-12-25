@@ -92,7 +92,7 @@ impl Model {
             | LocalControl::Withdrawn { .. }
             | LocalControl::Scheduled { .. }
             | LocalControl::Pinned { .. }
-            | LocalControl::Briefed { .. }
+            | LocalControl::Briefed(_)
             | LocalControl::Unscheduled { .. }
             | LocalControl::EngineMade(_)
             | LocalControl::Asked { .. } => {}

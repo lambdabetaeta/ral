@@ -292,6 +292,8 @@ fn found_in(dir: &OwnDir) {
             system: String::new(),
             resumable: true,
             place: None,
+            returns: false,
+            machine: false,
         }))
         .unwrap();
     drop(draft.publish().unwrap());
@@ -438,6 +440,8 @@ impl Seeded {
             started: born(),
             resumable: true,
             place: None,
+            returns: false,
+            machine: false,
             system: "system".into(),
         }));
         for (child, parent) in [(CHILD, ROOT), (GRAND, CHILD)] {
@@ -618,6 +622,8 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
                 started: born(),
                 resumable: true,
                 place: None,
+                returns: false,
+                machine: false,
                 system: "system".into(),
             },
             "only line 1",
@@ -1055,6 +1061,8 @@ fn an_agent_was_last_active_at_its_latest_input_job_reply_or_dispatch() {
         started: born(),
         resumable: true,
         place: None,
+        returns: false,
+        machine: false,
         system: "system".into(),
     });
     let lines = [

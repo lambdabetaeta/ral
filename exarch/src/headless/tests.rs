@@ -2,6 +2,7 @@ use super::*;
 use crate::agent::Agent;
 use crate::agent::testkit::{self, ral_call, scripted, set_provider};
 use crate::host::Host;
+use crate::provider::Provider;
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{Commit, Display, Forensic, NonEmpty, Transcript, Unavailable};
 use ral_core::data::FOValue;
@@ -68,7 +69,7 @@ fn attend(host: &Host, feed: &BusReceiver, seed: PostId, format: OutputFormat) -
             cwd: &ral_core::host::cwd().unwrap(),
             at: None,
         },
-        &Provider::scripted("test-model", Script::new()),
+        Some(Provider::scripted("test-model", Script::new()).selected()),
         host.run_dir(),
         seed,
         format,

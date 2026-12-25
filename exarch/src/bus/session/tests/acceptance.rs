@@ -522,6 +522,8 @@ impl Live {
                 started: started.clone(),
                 resumable: true,
                 place: None,
+                returns: false,
+                machine: false,
                 system: "sys".into(),
             },
         )

@@ -28,7 +28,7 @@ fn chat_preflight_refuses_before_truncating_the_torn_tail() {
         cfg,
         "system".into(),
         identity_engine("resume-chat"),
-        &scripted("new-model", Script::new()),
+        Some(&scripted("new-model", Script::new())),
         tree,
         admitted,
         &options,
@@ -57,7 +57,7 @@ fn wire_preflight_refuses_before_attaching_and_leaves_the_prefix_alone() {
         launch_config(&dir, 0),
         "system".into(),
         launch,
-        &scripted("new-model", Script::new()),
+        Some(&scripted("new-model", Script::new())),
         &scan_run(&dir),
         &options(),
     )

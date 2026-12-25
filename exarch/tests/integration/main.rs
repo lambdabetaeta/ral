@@ -3,6 +3,8 @@
 #![allow(clippy::disallowed_methods, reason = "test code")]
 
 mod credentials;
+#[cfg(target_os = "linux")]
+mod draft;
 mod model_cache;
 #[cfg(target_os = "linux")]
 mod place;

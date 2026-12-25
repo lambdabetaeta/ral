@@ -47,7 +47,7 @@ impl Drop for Machines {
 }
 
 /// An environment of `home`'s alone.
-fn at_home(command: &mut Command, home: &Path) {
+pub(crate) fn at_home(command: &mut Command, home: &Path) {
     command
         .env_clear()
         .env("HOME", home)
@@ -56,7 +56,7 @@ fn at_home(command: &mut Command, home: &Path) {
         .env("FAKE_API_KEY", "a-key");
 }
 
-fn said(done: Output) -> String {
+pub(crate) fn said(done: Output) -> String {
     let said = String::from_utf8_lossy(&[done.stdout, done.stderr].concat()).into_owned();
     assert!(done.status.success(), "{said}");
     said
@@ -153,14 +153,14 @@ impl Machines {
 }
 
 /// A window on a terminal of its own.
-struct Pane {
-    child: Child,
-    keys: Option<File>,
+pub(crate) struct Pane {
+    pub(crate) child: Child,
+    pub(crate) keys: Option<File>,
     shown: Arc<Mutex<Vec<u8>>>,
 }
 
 impl Pane {
-    fn open(window: &mut Command) -> Self {
+    pub(crate) fn open(window: &mut Command) -> Self {
         let flags = pty::OpenptFlags::RDWR | pty::OpenptFlags::NOCTTY | pty::OpenptFlags::CLOEXEC;
         let master = pty::openpt(flags).unwrap();
         pty::grantpt(&master).unwrap();
@@ -213,34 +213,34 @@ impl Pane {
         }
     }
 
-    fn pid(&self) -> Pid {
+    pub(crate) fn pid(&self) -> Pid {
         Pid::from_child(&self.child)
     }
 
-    fn screen(&self) -> String {
+    pub(crate) fn screen(&self) -> String {
         String::from_utf8_lossy(&self.shown.lock().unwrap()).into_owned()
     }
 
     /// Wait until `word` has been drawn.
-    fn shows(&self, word: &str) {
+    pub(crate) fn shows(&self, word: &str) {
         soon(word, || self.screen().contains(word).then_some(()));
     }
 
     /// Press `keys`, slowly enough that they are no paste.
-    fn press(&self, keys: &str) {
+    pub(crate) fn press(&self, keys: &str) {
         std::thread::sleep(Duration::from_millis(300));
         let mut terminal = self.keys.as_ref().unwrap();
         terminal.write_all(keys.as_bytes()).unwrap();
         std::thread::sleep(Duration::from_millis(300));
     }
 
-    fn enter(&self, line: &str) {
+    pub(crate) fn enter(&self, line: &str) {
         self.press(line);
         self.press("\r");
     }
 
     /// The end of the window: whether it went well, and all that it has shown.
-    fn ended(&mut self) -> (bool, String) {
+    pub(crate) fn ended(&mut self) -> (bool, String) {
         let status = soon("end of the window", || self.child.try_wait().unwrap());
         // Its last words may still be on their way.
         std::thread::sleep(Duration::from_millis(200));

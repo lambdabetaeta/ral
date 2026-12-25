@@ -153,7 +153,7 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
         config(),
         "system".into(),
         LaunchEngine::for_test(scratch),
-        &provider,
+        Some(&provider),
         tree,
         admitted,
         &options,

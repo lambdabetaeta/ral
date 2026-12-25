@@ -88,6 +88,8 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
             started: started("root"),
             resumable: false,
             place: None,
+            returns: false,
+            machine: false,
             system: "system".into(),
         },
     )

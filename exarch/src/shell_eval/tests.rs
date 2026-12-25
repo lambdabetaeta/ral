@@ -624,6 +624,8 @@ fn with_surface_feed<T>(observe: impl FnOnce(Emitter, &FleetBus) -> T) -> T {
         started,
         resumable: false,
         place: None,
+        returns: false,
+        machine: false,
         system: String::new(),
     };
     let (run, _) = Run::found(&dir, &root, publisher, founding).unwrap();

@@ -90,6 +90,45 @@ fn every_local_row_reads_back() {
     }
 }
 
+/// A field that says nothing is left out, so a line written before it reads back.
+#[test]
+fn an_empty_field_is_not_written() {
+    let briefed = line_of(
+        LocalControl::Briefed(Brief {
+            brief: "b".into(),
+            folders: Vec::new(),
+        })
+        .into(),
+    );
+    let found = decisions().swap_remove(0);
+    let Decision::Found {
+        started,
+        resumable,
+        place,
+        system,
+        ..
+    } = found
+    else {
+        panic!("the first decision founds");
+    };
+    let found = Line::Decision(Decision::Found {
+        started,
+        resumable,
+        place,
+        returns: false,
+        machine: false,
+        system,
+    });
+    for line in [briefed, found] {
+        let (_, bytes) = seal(0, &line);
+        let text = String::from_utf8_lossy(&bytes);
+        for field in ["folders", "returns", "machine"] {
+            assert!(!text.contains(&format!("\"{field}\":")), "{text}");
+        }
+        reads_back(&line);
+    }
+}
+
 #[test]
 fn every_decision_reads_back() {
     for decision in decisions() {
@@ -213,7 +252,18 @@ fn local_rows() -> Vec<LocalRow> {
                 key: "tasks".into(),
                 card: None,
             },
-            LocalControl::Briefed { brief: "b".into() },
+            LocalControl::Briefed(Brief {
+                brief: "b".into(),
+                folders: vec![SharedFolder {
+                    name: "f".into(),
+                    folder: "/f".into(),
+                    read_only: true,
+                }],
+            }),
+            LocalControl::Briefed(Brief {
+                brief: "b".into(),
+                folders: Vec::new(),
+            }),
             LocalControl::WindowNarrowed {
                 model: "m".into(),
                 context_window: u64::MAX,
@@ -574,6 +624,8 @@ fn decisions() -> Vec<Decision> {
             started: started.clone(),
             resumable: true,
             place: None,
+            returns: true,
+            machine: true,
             system: "s".into(),
         },
         birth(BirthKind::Helper {

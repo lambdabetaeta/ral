@@ -288,11 +288,11 @@ fn editor_result(
     }
 }
 
-/// Restores terminal modes and, once redirected, the original stderr.
+/// Restores terminal modes and the original stderr.
 pub struct TerminalGuard {
     term: Term,
     // After `term`: field order restores stderr last.
-    stderr: Option<StderrRedirect>,
+    stderr: StderrRedirect,
 }
 
 impl TerminalGuard {
@@ -302,23 +302,7 @@ impl TerminalGuard {
     /// If saving stderr, opening the log, redirecting to it, or entering
     /// terminal modes fails; nothing is left half-done.
     pub fn enter(run: &OwnDir) -> io::Result<Self> {
-        Self::open(Some(stderr_to(run)?))
-    }
-
-    /// Open for model selection without touching a run directory.
-    pub(crate) fn picker() -> io::Result<Self> {
-        Self::open(None)
-    }
-
-    pub(crate) fn redirect(&mut self, run: &OwnDir) -> io::Result<()> {
-        if self.stderr.is_some() {
-            return Err(io::Error::other("the terminal already holds a stderr log"));
-        }
-        self.stderr = Some(stderr_to(run)?);
-        Ok(())
-    }
-
-    fn open(stderr: Option<StderrRedirect>) -> io::Result<Self> {
+        let stderr = stderr_to(run)?;
         install_panic_restore_hook();
         TUI_ACTIVE.store(true, Ordering::Release);
         let term = enter_terminal_modes().inspect_err(|_| {
@@ -342,10 +326,7 @@ impl TerminalGuard {
     fn prepare_edit(&self, text: &str) -> Result<(EditorCommand, Stdio, DraftFile), String> {
         let command = editor_command()?;
         let drafts = draft_dir()?;
-        let stderr = self
-            .stderr
-            .as_ref()
-            .map_or_else(|| Ok(Stdio::inherit()), StderrRedirect::editor_stderr)
+        let stderr = (self.stderr.editor_stderr())
             .map_err(|e| format!("could not prepare saved stderr for the external editor: {e}"))?;
         let draft = DraftFile::create(drafts, text)?;
         Ok((command, stderr, draft))

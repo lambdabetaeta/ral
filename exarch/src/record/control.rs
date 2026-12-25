@@ -45,8 +45,8 @@ impl ControlState {
                 None => drop(self.pins.remove(key)),
             }
         }
-        if let LocalControl::Briefed { brief } = control {
-            self.brief = Some(brief.as_str().into());
+        if let LocalControl::Briefed(told) = control {
+            self.brief = Some(told.brief.as_str().into());
         }
         self.mail.step_local(line, parent, control)?;
         self.schedules.step_local(line, control)?;

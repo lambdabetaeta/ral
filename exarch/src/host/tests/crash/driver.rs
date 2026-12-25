@@ -429,7 +429,7 @@ fn resume(run: &OwnDir, seed: bool) -> Launch {
         config(run),
         SYSTEM.into(),
         LaunchEngine::for_test(Arc::new(scratch)),
-        &testkit::scripted("test-model", Script::new()),
+        Some(&testkit::scripted("test-model", Script::new())),
         tree,
         admitted,
         &options,

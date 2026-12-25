@@ -321,7 +321,7 @@ fn the_fold_says_what_the_live_run_says() {
         config(&run, Roles::default(), Vec::new()),
         "system".into(),
         LaunchEngine::for_test(scratch),
-        &scripted("test-model", again),
+        Some(&scripted("test-model", again)),
         tree,
         admitted,
         &options,
@@ -363,6 +363,8 @@ fn a_booked_helper_is_not_at_rest() {
         started: started("main"),
         resumable: true,
         place: None,
+        returns: false,
+        machine: false,
         system: "system".into(),
     });
     let birth = Line::Decision(Decision::Birth(Birth {

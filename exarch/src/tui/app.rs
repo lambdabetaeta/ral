@@ -5,6 +5,7 @@
 use super::DEMOTE_IDLE;
 use super::block::Chrome;
 use super::commands;
+use super::draft::Draft;
 use super::gesture::{Effect, GestureState, Toast};
 use super::login::{self, LoginOverlay};
 use super::matrix::{self, Matrix, Nav};
@@ -52,8 +53,10 @@ struct HeldCopy {
 }
 
 /// What a key asks of the UI loop, which alone owns the terminal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Handoff {
+    /// Begin the run with this message.
+    Begin(String),
     /// Compose the draft in `$EDITOR`.
     Compose,
     /// Leave, having asked the run to end.
@@ -165,6 +168,8 @@ pub(crate) struct App {
     pub(super) window: Window,
     /// The run is another process's, and goes on without this window.
     pub(super) attached: bool,
+    /// What a window before its run has settled of it.
+    pub(super) draft: Option<Draft>,
     pub(super) tabs: Tabs,
     pub(super) prompt_state: PromptState,
     /// At most one, a later one taking its place.
@@ -212,6 +217,7 @@ impl App {
             tabs: Tabs::new(first, name, parent, Some(window.about().card.clone())),
             window,
             attached,
+            draft: None,
             prompt_state: prompt,
             held_copy: None,
             overlay: None,

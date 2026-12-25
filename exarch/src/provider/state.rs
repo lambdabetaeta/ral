@@ -62,12 +62,10 @@ impl State {
 pub(crate) enum Opening {
     /// The choice the flags named; its refusal ends the launch.
     Named(Choice),
-    /// The choice remembered for this project; its refusal opens the picker
-    /// over these accounts instead.
-    Restored(Choice, Vec<Account>),
-    /// No choice to try: the picker over these accounts, saying why when that
-    /// is news.
-    Choose(Vec<Account>, Option<String>),
+    /// The choice remembered for this project; its refusal leaves one to be made.
+    Restored(Choice),
+    /// No choice to try, and why when that is news.
+    Choose(Option<String>),
 }
 
 /// What the flags and `saved`, the choice remembered for this project, ask a
@@ -101,20 +99,17 @@ pub(crate) fn opening(
         .transpose()?;
     Ok(match pinned {
         Some(account) => match saved.filter(|s| s.provider == account.id.as_str()) {
-            Some(s) => Opening::Restored(restore(account.clone(), s), vec![account]),
-            None => Opening::Choose(vec![account], None),
+            Some(s) => Opening::Restored(restore(account, s)),
+            None => Opening::Choose(None),
         },
         None => match saved {
-            None => Opening::Choose(available.to_vec(), None),
+            None => Opening::Choose(None),
             Some(s) => match s.account(available) {
-                Some(account) => Opening::Restored(restore(account, s), available.to_vec()),
-                None => Opening::Choose(
-                    available.to_vec(),
-                    Some(format!(
-                        "could not restore the saved model: '{}' is no longer available",
-                        s.provider_name
-                    )),
-                ),
+                Some(account) => Opening::Restored(restore(account, s)),
+                None => Opening::Choose(Some(format!(
+                    "could not restore the saved model: '{}' is no longer available",
+                    s.provider_name
+                ))),
             },
         },
     })
@@ -243,11 +238,11 @@ mod tests {
             via: Some(via.clone()),
             ..choice(&anthropic, "model-a")
         };
-        for (provider, offered) in [(None, &available[..]), (Some("anthropic"), &available[..1])] {
-            let Some(Opening::Restored(choice, among)) = open(provider, None, None, &state) else {
+        for provider in [None, Some("anthropic")] {
+            let Some(Opening::Restored(choice)) = open(provider, None, None, &state) else {
                 panic!("the saved choice is restored")
             };
-            assert_eq!((&choice, &among[..]), (&restored, offered));
+            assert_eq!(choice, restored);
         }
 
         let Some(Opening::Named(named)) = open(None, Some("d"), Some(&via), &state) else {
@@ -259,10 +254,9 @@ mod tests {
         };
         assert_eq!(named, expected);
 
-        let Some(Opening::Choose(among, None)) = open(Some("deepseek"), None, None, &state) else {
+        let Some(Opening::Choose(None)) = open(Some("deepseek"), None, None, &state) else {
             panic!("nothing is saved for this account")
         };
-        assert_eq!(among, available[1..2]);
 
         // The second names a sign-in by its service's former name.
         for gone in ["gone", "chatgpt:subject"] {
@@ -271,10 +265,9 @@ mod tests {
                 provider_name: gone.into(),
                 ..state.clone()
             };
-            let Some(Opening::Choose(among, Some(why))) = open(None, None, None, &state) else {
+            let Some(Opening::Choose(Some(why))) = open(None, None, None, &state) else {
                 panic!("the saved account is no more")
             };
-            assert_eq!(among, available);
             assert!(why.contains(gone), "{why}");
         }
     }

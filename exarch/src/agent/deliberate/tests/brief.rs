@@ -15,7 +15,11 @@ fn told(session: &Agent) -> Vec<String> {
 }
 
 fn brief(session: &Agent, text: &str) {
-    session.address().brief(text.into()).unwrap();
+    let brief = crate::record::Brief {
+        brief: text.into(),
+        folders: Vec::new(),
+    };
+    session.address().brief(brief).unwrap();
 }
 
 /// One exchange, answered.

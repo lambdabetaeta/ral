@@ -69,6 +69,8 @@ fn found(name: &str) -> (TestDir, SessionScope, Capture, Arc<Run>, Commit) {
             started: head("root"),
             resumable: true,
             place: None,
+            returns: false,
+            machine: false,
             system: "system".into(),
         },
     )

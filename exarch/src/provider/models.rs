@@ -440,7 +440,9 @@ fn read_cache(cache: &OwnDir) -> Option<CacheFile> {
 }
 
 fn no_provider_error() -> String {
-    "no provider available: set a provider API key (e.g. ANTHROPIC_API_KEY)".into()
+    "no provider available: set a provider API key (e.g. ANTHROPIC_API_KEY), or sign in to a plan \
+     with `exarch login`"
+        .into()
 }
 
 /// Resolve a stored `AccountId` rendering against the accounts present.

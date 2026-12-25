@@ -1,8 +1,8 @@
 //! The full-screen TUI frontend.
 //!
 //! [`enter`] takes the terminal — raw mode, alternate screen, bracketed paste,
-//! mouse capture — [`choose`] picks a model on it when a launch has none to
-//! restore, and [`run`] holds it for the REPL loop the user types into.
+//! mouse capture — [`draft`] holds it until the first message begins a run,
+//! and [`run`] for the REPL loop the user types into.
 //!
 //! The frontend is a [`crate::window`] on the run: it takes the news on its
 //! render cadence, and owns its scrollback rather than the host terminal's,
@@ -14,6 +14,7 @@ mod block;
 mod commands;
 mod dial;
 mod diff;
+mod draft;
 mod export;
 mod fidelity;
 mod gauge;
@@ -50,8 +51,8 @@ use std::time::Duration;
 
 pub(super) use app::App;
 pub(crate) use app::CommandCtx;
+pub(crate) use draft::{Draft, Drafted, draft};
 pub(crate) use export::export_run;
-pub use model_picker::choose;
 pub use terminal::TerminalGuard;
 #[cfg(unix)]
 pub(crate) use terminal::{StderrRedirect, stderr_to};

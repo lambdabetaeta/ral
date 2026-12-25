@@ -15,7 +15,7 @@ const LOST: &str = "the window has lost the run; nothing was sent";
 pub(super) struct Acts {
     window: Token,
     last: u64,
-    /// `None` once the window has hung up.
+    /// `None` before there is a run, and once the window has hung up.
     out: Option<Box<dyn Write + Send>>,
     /// Sent and not yet settled.
     unsettled: BTreeMap<u64, (AgentId, Asking)>,
@@ -35,11 +35,11 @@ struct Held {
 }
 
 impl Acts {
-    pub(super) fn new(window: Token, out: Box<dyn Write + Send>) -> Self {
+    pub(super) fn new(window: Token, out: Option<Box<dyn Write + Send>>) -> Self {
         Self {
             window,
             last: 0,
-            out: Some(out),
+            out,
             unsettled: BTreeMap::new(),
             borne: Vec::new(),
             posted: BTreeSet::new(),

@@ -109,6 +109,8 @@ impl AgentLog {
                 started: started.clone(),
                 resumable: true,
                 place: None,
+                returns: false,
+                machine: false,
                 system: String::new(),
             },
         )?;

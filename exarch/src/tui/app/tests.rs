@@ -266,7 +266,7 @@ fn recording_failure_with_independent_root(poison: bool) {
         assert!(matches!(app.state(id).unwrap(), StateSpan::Ended));
         assert!(app.tabs.lingering(id));
         assert!(!app.window.lives(id));
-        assert!(host.port().model(id).is_none());
+        assert!(host.port().selected(id).is_none());
     }
     loop {
         let news = app.window.within(WAIT).expect("the run is over");

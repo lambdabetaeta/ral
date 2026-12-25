@@ -743,6 +743,25 @@ pub struct LocalPost {
     pub text: String,
 }
 
+/// A folder that an app shares with an agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedFolder {
+    pub name: String,
+    /// The path as shown: text, so that writing the line cannot fail.
+    pub folder: String,
+    pub read_only: bool,
+}
+
+/// What the host has to tell the agent, and the folders that it shares at that moment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Brief {
+    pub brief: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<SharedFolder>,
+}
+
 /// The control rows one agent writes alone; see [`Control`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -756,7 +775,7 @@ pub enum LocalControl {
     Unscheduled { label: String },
     ModelChanged { selected: Selected },
     Pinned { key: String, card: Option<Card> },
-    Briefed { brief: String },
+    Briefed(Brief),
     WindowNarrowed { model: String, context_window: u64 },
     EngineMade(FarEngine),
     Asked { window: Token, act: u64 },
@@ -872,7 +891,7 @@ impl From<LocalControl> for Control {
             LocalControl::Unscheduled { label } => Self::Unscheduled { label },
             LocalControl::ModelChanged { selected } => Self::ModelChanged { selected },
             LocalControl::Pinned { key, card } => Self::Pinned { key, card },
-            LocalControl::Briefed { brief } => Self::Briefed { brief },
+            LocalControl::Briefed(Brief { brief, folders: _ }) => Self::Briefed { brief },
             LocalControl::WindowNarrowed {
                 model,
                 context_window,

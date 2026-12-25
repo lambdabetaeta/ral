@@ -67,7 +67,7 @@ impl Schedules {
             | LocalControl::Withdrawn { .. }
             | LocalControl::ModelChanged { .. }
             | LocalControl::Pinned { .. }
-            | LocalControl::Briefed { .. }
+            | LocalControl::Briefed(_)
             | LocalControl::WindowNarrowed { .. }
             | LocalControl::EngineMade(_)
             | LocalControl::Asked { .. } => {}
