@@ -386,7 +386,9 @@ impl<'a> Shape<'a> {
             // A summary-less query is a tool call still, shut.
             Self::Tool(_) => Some(RailKind::ToolCall(false)),
             // The shape says when the act lands — `◷` on a clock, `↗` now —
-            // and holds across every rung: an act is one thing disclosed.
+            // or that it was refused, and holds across every rung: an act is
+            // one thing disclosed.
+            Self::Act { failed: true, .. } => Some(RailKind::Error),
             Self::Act { verb, .. } => Some(match *verb {
                 "schedule" | "unschedule" => RailKind::TimeAct,
                 _ => RailKind::FleetAct,

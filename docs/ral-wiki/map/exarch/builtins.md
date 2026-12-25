@@ -10,7 +10,7 @@ covers_paths: [exarch/src/shell_eval/builtins.rs, exarch/src/shell_eval/builtins
 
 - `shell_eval/builtins.rs`: `host_surface()` returns the `HostSurface` carrying `EXARCH_BUILTINS` and `HARNESS_BUILTINS`. `boot::engine_runtime` installs it on either carrier, `ENGINE_TAG` (`"exarch-agent"`) names its engine definition in `EngineSpec`, and the prompt's builtin index reads the same surface.
 - Atoms in `builtins.rs`, by family:
-  - read: `view-text`, `view-hash`, and `exarch-look`, which reads at most one byte past `picture::MOST_BYTES` and enquires `Request::Look`, so that a refusal is an error the script can catch; a file it cannot read reaches no enquiry, so the builtin surfaces a `look refused` card naming why; no worker or pipeline stage may call it.
+  - read: `view-text`, `view-hash`, and `exarch-look`, which reads at most one byte past `picture::MOST_BYTES` and enquires `Request::Look`, so that a refusal is an error the script can catch. A file it cannot read is enquired about too, with a few words of why, so the host draws the refused act; the script's error is then the read's own; no worker or pipeline stage may call it.
   - search: `grep-files`, `grep-hidden`, `explore-dir`, `find-files`. Every walk is core's (`Shell::admitted_walk` over `Walk::search`); exarch owns the matching and the ranking, and `next_read` reports an entry the walk could not read on stderr and skips it.
   - edit: `edit-hash`, `edit-replace`. A witness is `line_hash` refined by `window_hashes`; the algorithm is [[design/hash-addressed-editing|hash-addressed-editing]], the batch rule [[invariants/an-edit-batch-is-all-or-nothing|an-edit-batch-is-all-or-nothing]].
   - surface: `exarch-surface` is core's `builtin_surface` under exarch's name.

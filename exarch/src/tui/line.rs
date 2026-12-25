@@ -197,23 +197,26 @@ pub(super) fn act_row(
     out
 }
 
-/// A look: the verb and the picture's shape, then the path on a row of its
-/// own, never cut.  A refused look has no shape, so its words follow the path.
+/// A look: the verb and, in brackets, the picture's shape or why it was
+/// refused, then the path on a row of its own, never cut.
 pub(super) fn look_row(path: &str, payload: &str, failed: bool, width: u16) -> Vec<Line<'static>> {
     let slate = Style::default().fg(SLATE);
-    let mut head = vec![Span::styled("look", slate.add_modifier(Modifier::BOLD))];
-    let refusal = if failed {
-        let red = Style::default().fg(RED_HOT).add_modifier(Modifier::BOLD);
-        Some((payload.to_string(), red))
+    let ink = if failed {
+        Style::default().fg(RED_HOT).add_modifier(Modifier::BOLD)
     } else {
-        head.push(Span::styled(format!(" [{payload}]"), slate));
-        None
+        slate
     };
-    let beneath = std::iter::once((path.to_string(), slate)).chain(refusal);
-    [Line::default(), Line::from(head)]
-        .into_iter()
+    let spans = [
+        ("look", slate.add_modifier(Modifier::BOLD)),
+        (" [", slate),
+        (payload, ink),
+        ("]\n", slate),
+        (path, slate),
+    ];
+    let spans = spans.map(|(text, ink)| (text.to_string(), ink));
+    std::iter::once(Line::default())
         .chain(
-            fold_styled_lines(beneath.map(|(text, ink)| (text + "\n", ink)), false)
+            fold_styled_lines(spans.into_iter(), false)
                 .iter()
                 .flat_map(|l| wrap_line(l, width.into())),
         )

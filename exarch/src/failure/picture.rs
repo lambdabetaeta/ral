@@ -14,7 +14,7 @@ pub(crate) enum PictureFailure {
 }
 
 impl PictureFailure {
-    pub(super) fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
             Self::Kind => "the file's bytes are neither PNG nor JPEG".into(),
             Self::Broken(why) => format!("the file does not decode: {why}"),

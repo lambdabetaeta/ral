@@ -480,11 +480,11 @@ impl Datum for Gists {
     }
 }
 
-/// A file as `exarch-look` read it.
+/// A file as `exarch-look` read it, or in a few words why it could not.
 #[derive(Datum)]
 pub(crate) struct Look {
     pub(crate) path: String,
-    pub(crate) bytes: Bytes,
+    pub(crate) read: Result<Bytes, String>,
 }
 
 /// Which nodes a `` `grep `` covers.

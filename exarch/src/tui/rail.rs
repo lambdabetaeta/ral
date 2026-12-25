@@ -78,7 +78,7 @@ pub(super) const RAIL_SHAPES: &[(RailKind, &str)] = &[
     ),
     (RailKind::TimeAct, "scheduling"),
     (RailKind::Turn, "turn boundary"),
-    (RailKind::Error, "error/stop"),
+    (RailKind::Error, "error, refusal or stop"),
     (RailKind::Prompt, "user prompt"),
     (RailKind::Note, "system note"),
 ];

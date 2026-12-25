@@ -16,13 +16,13 @@ use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{
-    CodecFailure, Count, Grep, InvalidCause, InvalidFailure, IoOperation, IoSubject, Projection,
-    Read, Reason, RegexCause, RegexFailure, Utf8Subject,
+    CodecFailure, Count, Denial, Grep, InvalidCause, InvalidFailure, IoOperation, IoSubject,
+    Projection, Read, Reason, RegexCause, RegexFailure, Utf8Subject,
 };
 use ral_core::path::tree::{Filter, Walk, WalkEntry};
 use ral_core::path::{LexicalPath, Reading};
 use ral_core::shell::builtins::builtin_surface;
-use ral_core::shell::runtime::{AdmittedWalk, Mooring, Observed, Settled};
+use ral_core::shell::runtime::{AdmittedWalk, Break, Mooring, Observed, Settled};
 use ral_core::text::{quote_native, rank};
 use ral_core::ty::{Binders, Ty, Typed, closed_record};
 use ral_core::typecheck::builtins::{fun, pure, thunk};
@@ -741,20 +741,37 @@ fn read_file(shell: &mut Shell, path: &str, tool: &str, most: u64) -> Settled<Ve
 fn builtin_look(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     let path = args[0].as_str("exarch-look")?;
     let most = crate::picture::MOST_BYTES as u64 + 1;
-    // A file that cannot be read reaches no enquiry, so no act row says so.
-    let bytes = read_file(shell, path, "exarch-look", most)
-        .inspect_err(|refused| surface_unread_look(mooring, &refused.to_string()))?
-        .into();
-    let request = Request::Look(Look {
-        path: path.to_owned(),
-        bytes,
-    });
-    harness::ask("exarch-look", request, mooring, shell)
+    let read = read_file(shell, path, "exarch-look", most);
+    let enquire = |read| {
+        let path = path.to_owned();
+        let request = Request::Look(Look { path, read });
+        harness::ask("exarch-look", request, mooring, shell)
+    };
+    match read {
+        Ok(bytes) => enquire(Ok(bytes.into())),
+        Err(refused) => {
+            // The host only draws the act: the script's error is this one,
+            // whether or not the host could be asked.
+            if let Break::Error(error) = &refused {
+                drop(enquire(Err(unread(&error.reason))));
+            }
+            Err(refused)
+        }
+    }
 }
 
-fn surface_unread_look(mooring: &Mooring, why: &str) {
-    let spans = vec![Span::new(Role::Bad, "look refused: "), Span::plain(why)];
-    mooring.surface_data(encode_card(&Card(vec![Mark::Text { spans }])));
+/// Why a file was not read, without its name, which the act's row shows.
+fn unread(reason: &Reason) -> String {
+    match reason {
+        Reason::Denied(denial) => match denial.as_ref() {
+            Denial::Fs { op, .. } => {
+                format!("grant does not allow {} access", <&str>::from(*op))
+            }
+            _ => reason.to_string(),
+        },
+        Reason::Io(failure) => failure.cause.to_string(),
+        _ => reason.to_string(),
+    }
 }
 
 /// [`read_file`] of a whole text, decoded through its [`Eol`], which the writer

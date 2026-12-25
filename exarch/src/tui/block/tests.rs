@@ -99,29 +99,48 @@ fn a_long_payload_returns_whole_on_the_dial() {
 }
 
 #[test]
-fn a_look_is_its_shape_then_the_whole_path_beneath() {
+fn a_look_is_what_it_saw_then_the_whole_path_beneath() {
     let path = "/home/someone/.cache/exarch/scratch/run-c5353fce9c939630964047275be3cac8/tmp/a.jpg";
-    let block = Shown::of(
-        vec![Display::HarnessCall {
-            verb: EnquiryAction::Look,
-            subject: Some(path.into()),
-            payload: "image/jpeg, 619×495".into(),
-            failed: false,
-        }],
-        Gloss::Bare,
-    );
-    let shape = Shape::of(block.kind(), &block.face().gloss);
-    let rows =
-        |width, at| -> Vec<String> { shape.body(width, at, "").iter().map(text::text).collect() };
-    let head = "look [image/jpeg, 619×495]";
-    for at in [Detail::Summary, Detail::Full] {
-        assert_eq!(rows(120, at), ["", head, path]);
-        let narrow = rows(40, at);
-        assert_eq!(
-            (narrow[1].as_str(), narrow[2..].concat()),
-            (head, path.into())
+    for (failed, payload) in [
+        (false, "image/jpeg, 619×495"),
+        (true, "refused: grant does not allow read access"),
+    ] {
+        let block = Shown::of(
+            vec![Display::HarnessCall {
+                verb: EnquiryAction::Look,
+                subject: Some(path.into()),
+                payload: payload.into(),
+                failed,
+            }],
+            Gloss::Bare,
         );
-        assert_eq!(narrow[2].chars().count(), 40);
+        let shape = Shape::of(block.kind(), &block.face().gloss);
+        let rows = |width, at| -> Vec<String> {
+            shape.body(width, at, "").iter().map(text::text).collect()
+        };
+        let head = format!("look [{payload}]");
+        for at in [Detail::Summary, Detail::Full] {
+            assert_eq!(rows(120, at), ["", &head, path]);
+            let narrow = rows(60, at);
+            assert_eq!((&narrow[1], narrow[2..].concat()), (&head, path.into()));
+        }
+    }
+}
+
+#[test]
+fn a_refused_act_wears_the_error_mark() {
+    for (failed, mark) in [(false, "↗ "), (true, "╳ ")] {
+        let block = Shown::of(
+            vec![Display::HarnessCall {
+                verb: EnquiryAction::Stop,
+                subject: Some("hunter".into()),
+                payload: String::new(),
+                failed,
+            }],
+            Gloss::Bare,
+        );
+        let (rows, _) = (block.face()).live(block.kind(), READ_W, AgentSlot(0), "");
+        assert!(rows.iter().any(|row| row.gutter() == mark), "{rows:?}");
     }
 }
 
