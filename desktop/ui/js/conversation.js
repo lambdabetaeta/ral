@@ -22,6 +22,7 @@ import {
   clearOpenDial,
   closeStreamingProse,
   setThinking,
+  setPreparing,
   rewindTo,
 } from "./chat-document.js";
 import { showFolders, resetReport } from "./change-report.js";
@@ -167,6 +168,7 @@ function settleJob() {
   closeStreamingProse();
   clearOpenDial();
   setThinking(false);
+  setPreparing(null);
   setStatus("");
 }
 

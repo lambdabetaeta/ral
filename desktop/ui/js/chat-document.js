@@ -29,12 +29,27 @@ export function setThinking(value) {
   changed();
 }
 
+/** A wait that has words; folder walks have none.
+ * @typedef {Exclude<import("./bindings/Preparation.ts").Preparation, { kind: "reading_folder" }>} Stage */
+
+/** What is being waited for before the assistant has a state.
+ * @type {Stage | null} */
+export let preparing = null;
+
+/** @param {Stage | null} stage */
+export function setPreparing(stage) {
+  if (preparing === stage) return;
+  preparing = stage;
+  changed();
+}
+
 export function resetDocument() {
   blocks = [];
   streamingProse = null;
   openDial = null;
   unfinished = "";
   thinking = false;
+  preparing = null;
   changed();
 }
 

@@ -18,7 +18,6 @@ use crate::wire::{
 use exarch::provider::{self, oauth};
 use ral_core::sync::LockExt;
 use tauri::{AppHandle, Emitter as _, Manager, State};
-use vm_manager::FolderName;
 
 /// Publishes only while this generation owns the conversation slot, but for words given back.
 #[derive(Clone)]
@@ -367,16 +366,9 @@ fn run_conversation(
             emitter.preparing(Preparation::FinishingPrevious);
             let _ = old.stop().join();
         }
-        emitter.preparing(Preparation::Starting);
+        emitter.preparing(Preparation::Readying);
         let walks = emitter.clone();
-        let progress: Progress = Arc::new(move |name: &FolderName, files: u64| {
-            if files == 1 || files.is_multiple_of(500) {
-                walks.preparing(Preparation::ReadingFolder {
-                    name: name.as_str().to_owned(),
-                    files,
-                });
-            }
-        });
+        let progress: Progress = Arc::new(move |stage| walks.preparing(stage));
         begin(stop, &progress)
     };
     let end = attend::converse(begin, stop, page, heard, |update| emitter.emit(update));

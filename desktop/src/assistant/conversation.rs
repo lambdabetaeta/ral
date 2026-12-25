@@ -10,8 +10,8 @@ use crate::folder::grant;
 use crate::folder::manifest::{Manifest, Stop};
 use crate::product::{Product, RuntimeMode, Shared, StartOptions};
 use crate::wire::{
-    Choice, ChosenFolder, FolderAccount, FolderChange, FolderOutcome, Opening, RequestId,
-    Survivors, TenureDto, TenureId, Withdrawal,
+    Choice, ChosenFolder, FolderAccount, FolderChange, FolderOutcome, Opening, Preparation,
+    RequestId, Survivors, TenureDto, TenureId, Withdrawal,
 };
 use exarch::host::{Admission, Gate, HELPER_IDLE, Hold, Host, LaunchConfig, LaunchEngine};
 use exarch::provider::{self, Bureau, Holdings};
@@ -105,7 +105,7 @@ impl Tenure {
 }
 
 /// Reports the files walked so far in the named folder's opening walk.
-pub(crate) type Progress = Arc<dyn Fn(&FolderName, u64) + Send + Sync>;
+pub(crate) type Progress = Arc<dyn Fn(Preparation) + Send + Sync>;
 
 /// A human's change, judged and prepared before anything is exposed.
 pub(crate) enum Step {
@@ -199,7 +199,14 @@ impl Conversation {
             .map(|(name, folder, read_only)| {
                 let baseline = (!read_only).then(|| {
                     let (progress, walking) = (Arc::clone(progress), name.clone());
-                    let progress = Box::new(move |files| progress(&walking, files));
+                    let progress = Box::new(move |files: u64| {
+                        if files == 1 || files.is_multiple_of(500) {
+                            progress(Preparation::ReadingFolder {
+                                name: walking.as_str().to_owned(),
+                                files,
+                            });
+                        }
+                    });
                     Baseline::spawn(
                         folder.root().as_path().to_path_buf(),
                         product,
@@ -246,7 +253,9 @@ impl Conversation {
         let (runtime, tenures) = if let Some(hypervisor) = hypervisor {
             standing(stop)?;
             // VM boot and opening walks run concurrently; settle before assembling prompt & mounting.
+            progress(Preparation::Booting);
             let booted = exarch::vm::boot(product.app, &*hypervisor, policy)?;
+            progress(Preparation::Readying);
             let settle = || settle_initial(product, pending, stop);
             let (guest, tenures) = start_vm(product, options, settle, booted, config, provider)?;
             (Runtime::Vm(guest, run_lock), tenures)

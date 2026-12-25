@@ -34,6 +34,39 @@ export const armillaryEl = document.createElement("div");
 armillaryEl.className = "armillary";
 armillaryEl.setAttribute("aria-hidden", "true");
 
+// The mark, and beside it the words for a wait. The seconds stay out of the live region.
+const wordsEl = document.createElement("span");
+wordsEl.setAttribute("role", "status");
+const secondsEl = document.createElement("span");
+secondsEl.setAttribute("aria-hidden", "true");
+const lineEl = document.createElement("span");
+lineEl.append(wordsEl, secondsEl);
+export const waitingEl = document.createElement("div");
+waitingEl.className = "waiting";
+waitingEl.append(armillaryEl, lineEl);
+
+/** @type {number | undefined} */
+let clock;
+
+/** Shows `text` with the seconds since a line first appeared; null takes it away.
+ * @param {string | null} text */
+export function setWaitingLine(text) {
+  lineEl.hidden = text === null;
+  if (text === null) {
+    clearInterval(clock);
+    clock = undefined;
+    wordsEl.textContent = secondsEl.textContent = "";
+    return;
+  }
+  // Rewriting the same words would announce them again.
+  if (wordsEl.textContent !== text) wordsEl.textContent = text;
+  if (clock !== undefined) return;
+  const since = performance.now();
+  clock = setInterval(() => {
+    secondsEl.textContent = ` ${Math.floor((performance.now() - since) / 1000)} s`;
+  }, 1000);
+}
+
 function build() {
   const material = new MeshLambertMaterial({ color: 0xffffff });
   /** @param {number} radius @param {number} inclination */
@@ -92,7 +125,7 @@ export function startArmillary() {
   try {
     stage ??= build();
   } catch (err) {
-    // No WebGL: the status bar still says what is happening.
+    // No WebGL: the words still say what is happening.
     console.warn("armillary unavailable:", err);
     return;
   }

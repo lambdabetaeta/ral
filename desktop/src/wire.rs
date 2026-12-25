@@ -475,13 +475,16 @@ impl From<AgentState> for AgentStateDto {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Preparation {
     FinishingPrevious,
-    Starting,
+    /// The machine is booting; never said of a conversation on this computer.
+    Booting,
     /// One chosen folder's opening walk; walks of several folders interleave.
     ReadingFolder {
         name: String,
         #[ts(type = "number")]
         files: u64,
     },
+    /// The rest of a start.
+    Readying,
 }
 
 #[derive(Clone, Serialize, TS)]

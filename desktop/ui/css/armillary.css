@@ -1,6 +1,14 @@
     /* A small emblem of the model at work, centred at the foot of the transcript. */
-    .armillary {
+    .waiting {
       align-self: center;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex: none;
+      font-size: 13px;
+      color: var(--ink-faint);
+    }
+    .armillary {
       flex: none;
       color: var(--accent);
       user-select: none;

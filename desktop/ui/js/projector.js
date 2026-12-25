@@ -19,12 +19,14 @@ import {
   rotateRung,
   thinking,
   setThinking,
+  preparing,
+  setPreparing,
   dialAddProcessCard,
   dialAddHelpers,
   dialAddHelperDone,
 } from "./chat-document.js";
 import { renderMarkCard } from "./card-renderer.js";
-import { armillaryEl, startArmillary, stopArmillary } from "./armillary.js";
+import { waitingEl, setWaitingLine, startArmillary, stopArmillary } from "./armillary.js";
 import { transcriptEl, pinTranscript } from "./core.js";
 import { setStatus } from "./status.js";
 import { actionButton } from "./dom.js";
@@ -71,8 +73,9 @@ let armillaryShown = false;
 function renderNow() {
   renderScheduled = false;
   const desired = blocks.map(projectBlock);
-  const showArmillary = thinking && blocks.length > 0;
-  if (showArmillary) desired.push(armillaryEl);
+  const showArmillary = preparing !== null || (thinking && blocks.length > 0);
+  if (showArmillary) desired.push(waitingEl);
+  setWaitingLine(preparing && preparationText(preparing));
   const wanted = new Set(desired);
   desired.forEach((el, i) => {
     while (transcriptEl.children[i] && transcriptEl.children[i] !== el && !wanted.has(transcriptEl.children[i])) {
@@ -189,15 +192,15 @@ function stateText(state) {
   }
 }
 
-/** @param {import("./bindings/Preparation.ts").Preparation} stage */
+/** @param {import("./chat-document.js").Stage} stage */
 function preparationText(stage) {
   switch (stage.kind) {
     case "finishing_previous":
       return "Finishing the previous session…";
-    case "starting":
-      return "Starting…";
-    case "reading_folder":
-      return `Reading “${stage.name}”: ${stage.files} files seen so far…`;
+    case "booting":
+      return "Starting the machine…";
+    case "readying":
+      return "Getting the assistant ready…";
     default: {
       /** @type {never} */
       const unhandled = stage;
@@ -228,12 +231,12 @@ export function onDesktopEvent(p) {
       break;
     case "state":
       // The state is said again mid-answer, when the mark must stay out.
+      setPreparing(null);
       setThinking(p.state === "awaiting_model" && !streamingProse?.open);
       setStatus(stateText(p.state));
       break;
     case "preparing":
-      setThinking(false);
-      setStatus(preparationText(p.stage));
+      if (p.stage.kind !== "reading_folder") setPreparing(p.stage);
       break;
     case "tool_call":
       setThinking(false);
@@ -281,6 +284,7 @@ export function onDesktopEvent(p) {
       dialAddReadout(p);
       break;
     case "failure":
+      setPreparing(null);
       setThinking(false);
       addSystemMessage(p.message);
       break;
