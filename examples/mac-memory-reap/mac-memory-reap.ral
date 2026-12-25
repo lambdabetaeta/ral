@@ -12,7 +12,7 @@ if !{is-empty !{args}} {
 
 let census = {
     return !{map { |l|
-        let [pid, rss] = take 2 !{words $l}
+        let [pid, rss] = take $[2] !{words $l}
         return [
             pid:  !{int $pid},
             rss:  !{int $rss},

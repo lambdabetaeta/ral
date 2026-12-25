@@ -16,7 +16,6 @@ use crate::shell::runtime::ExitHints;
 use crate::shell::runtime::visible;
 use crate::shell::runtime::{ReapNotice, WorkerEntry};
 use crate::source::SourceDb;
-use crate::ty::Fixings;
 use std::sync::Arc;
 
 impl Shell {
@@ -39,11 +38,6 @@ impl Shell {
     /// The handle descends from the session anchor, so session teardown reaches it.
     pub(crate) fn run_cancel_handle(&self) -> ScopeNode {
         self.session.anchor.child()
-    }
-
-    /// What this session's `comparable` variables were fixed to.
-    pub fn fixings(&self) -> &Fixings {
-        &self.session.fixings
     }
 
     pub fn exit_hints(&self) -> &ExitHints {

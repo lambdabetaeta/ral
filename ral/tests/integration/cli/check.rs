@@ -11,7 +11,7 @@ fn report(out: &Output) -> Value {
 /// A batch session has no editor builtins: the name is a command's in both.
 #[test]
 fn an_editor_builtin_is_an_external_in_batch() {
-    let script = r#"_ed-history "hi" 1 | from-json"#;
+    let script = r#"_ed-history "hi" $[1] | from-json"#;
     let checked = ral(&["--check", "-c", script]);
     assert_eq!(checked.status, 0, "{checked:?}");
     let ran = ral(&["-c", script]);
@@ -32,7 +32,7 @@ fn check_links_modules_without_evaluating_them_or_the_importer() {
     .unwrap();
     std::fs::write(
         dir.join("importer.ral"),
-        "echo importer\nlet m = use './module.ral'\necho !{$m[id] 1} !{$m[id] 'a'}\n",
+        "echo importer\nlet m = use './module.ral'\necho !{$m[id] $[1]} !{$m[id] 'a'}\n",
     )
     .unwrap();
     let importer = ral_core::path::shown(dir.join("importer.ral"));
@@ -166,8 +166,8 @@ fn a_profile_is_evaluated_even_for_a_check_and_under_the_recursion_limit() {
     std::fs::write(
         &profile,
         "echo profile-boot\n\
-         let f = { |n| if $[$n <= 0] { return 0 } else { let prev = f $[$n - 1]; return $[$n + $prev] } }\n\
-         let total = f 100\n\
+         let f = { |n| if $[$n <= 0] { return $[0] } else { let prev = f $[$n - 1]; return $[$n + $prev] } }\n\
+         let total = f $[100]\n\
          return [net: `offline]\n",
     )
     .unwrap();

@@ -2,4 +2,4 @@
 # at: 5:39
 # contains: `v` is nothing (`()`), but `+` adds numbers
 let r = audit { echo hi }
-case $r[outcome] [`ok: { |v| return $[$v + 1] }, `err: { |_| return 0 }]
+case $r[outcome] [`ok: { |v| return $[$v + 1] }, `err: { |_| return $[0] }]

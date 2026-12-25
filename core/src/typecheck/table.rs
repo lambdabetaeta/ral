@@ -774,7 +774,6 @@ mod tests {
     fn contracts_reach_decoder_sites_before_freezing() {
         use crate::ir::{CompKind, Phrase};
         use crate::shell::runtime::Value;
-        use crate::ty::Fixings;
         for (unit, returned, accepted, (refused, pointer), use_text) in [
             (
                 rc_file(),
@@ -818,10 +817,10 @@ mod tests {
                 panic!("decoder")
             };
             let site = exec.site.as_ref().expect("decoder admission");
-            site.admit(&accepted, &Fixings::default())
+            site.admit(&accepted)
                 .unwrap_or_else(|error| panic!("{src}: {error}"));
             let mismatch = site
-                .admit(&refused, &Fixings::default())
+                .admit(&refused)
                 .expect_err("the contract must constrain the decoder before execution");
             assert_eq!(mismatch.failure().pointer, pointer, "{src}");
             let witness = mismatch
@@ -862,7 +861,7 @@ mod tests {
                     "{ return 'x' }",
                 ),
                 (&rc("startup", "`set 5"), "T0010", block.payload, "`set 5"),
-                (&rc("umask", "`set 22"), "T0010", umask, "`set 22"),
+                (&rc("umask", "`set $[22]"), "T0010", umask, "`set $[22]"),
             ],
         );
         let settings = [
@@ -923,10 +922,10 @@ mod tests {
         };
         let leaky = |allow: &str| within("z", format!("{}; return $[1 + $z]", grant(allow)));
         for (src, vocabulary, at) in [
-            (grant("`dir 42"), ExecTarget, "`dir 42"),
-            (grant("[[`dir 42]]"), ExecTarget, "[`dir 42]"),
+            (grant("`dir $[42]"), ExecTarget, "`dir $[42]"),
+            (grant("[[`dir $[42]]]"), ExecTarget, "[`dir $[42]]"),
             (grant("[`name git, 'x']"), ExecTarget, "'x'"),
-            (grant("[`dir 42]"), DirTarget, "`dir 42"),
+            (grant("[`dir $[42]]"), DirTarget, "`dir $[42]"),
             (cyclic("[$x]"), ExecTarget, "$y"),
             (cyclic("[`dir $x]"), DirTarget, "$y"),
             (leaky("[[`dir $z]]"), ExecTarget, "[`dir $z]"),
@@ -947,8 +946,13 @@ mod tests {
         refuses(
             SCRIPT,
             &[
-                (&grant("[`dir 42]"), "T0010", untagged, "`dir 42"),
-                (&grant("[`dir `cwd 42]"), "T0010", payload, "`dir `cwd 42"),
+                (&grant("[`dir $[42]]"), "T0010", untagged, "`dir $[42]"),
+                (
+                    &grant("[`dir `cwd $[42]]"),
+                    "T0010",
+                    payload,
+                    "`dir `cwd $[42]",
+                ),
             ],
         );
     }

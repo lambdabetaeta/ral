@@ -7,24 +7,13 @@ use super::{
 
 use crate::ir::{FieldsNode, Key, Prim};
 use crate::syntax::ast::{IndexKey, Options, Stmt};
-use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 impl<'s, E> Elaborator<'_, E> {
     fn elab_use(&mut self, path: &Spanned<Box<Ast<'s>>>) -> Comp {
-        let denoted;
         let written = match path.item.as_ref() {
-            Ast::Word(Word::Plain(word)) => {
-                let named = self.with_span(path.span, |this| this.word_val(word));
-                denoted = match named {
-                    Val::Int(n) => n.to_string().into(),
-                    Val::Float(x) => x.to_string().into(),
-                    _ => Cow::Borrowed(*word),
-                };
-                UsePath::Text(&denoted)
-            }
-            Ast::Word(Word::Path(path)) => UsePath::Text(path),
+            Ast::Word(Word::Plain(path) | Word::Path(path)) => UsePath::Text(path),
             Ast::Literal(path) => UsePath::Text(path.as_ref()),
             Ast::Word(Word::Abbrev(abbrev)) => UsePath::Abbrev(abbrev),
             _ => {
@@ -107,8 +96,11 @@ impl<'s, E> Elaborator<'_, E> {
     pub(super) fn elab_expr(&mut self, ast: &Ast<'s>, binds: &mut Vec<(Pattern, Comp)>) -> Comp {
         match ast {
             Ast::Word(Word::Plain(s) | Word::Path(s)) => {
-                comp!(self, CompKind::Return(self.word_val(s)))
+                comp!(self, CompKind::Return(Val::String((*s).into())))
             }
+            Ast::Bool(b) => comp!(self, CompKind::Return(Val::Bool(*b))),
+            Ast::Int(n) => comp!(self, CompKind::Return(Val::Int(*n))),
+            Ast::Float(x) => comp!(self, CompKind::Return(Val::Float(*x))),
             Ast::Literal(s) => comp!(self, CompKind::Return(Val::String(s.as_ref().into()))),
             Ast::Variable(s) => {
                 comp!(self, CompKind::Return(self.variable_val(s)))

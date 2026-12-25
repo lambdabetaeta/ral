@@ -74,7 +74,7 @@ pub(crate) fn builtin_from_json(
         .map_err(|e| codec("from-json", CodecFailure::Json(JsonValueFailure::Syntax(e))))?;
     let value = user::read(document.root())
         .map_err(|e| codec("from-json", CodecFailure::Json(JsonValueFailure::Number(e))))?;
-    site.admitted("from-json", Value::from(value), shell)
+    site.admitted("from-json", Value::from(value))
 }
 
 /// The member or element `token` names under `json`, an object member by exact
@@ -144,7 +144,7 @@ pub(crate) fn builtin_from_json_at(
     }
     let value = user::read(leaf)
         .map_err(|e| codec(NAME, CodecFailure::Json(JsonValueFailure::Number(e))))?;
-    site.admitted(NAME, Value::from(value), shell)
+    site.admitted(NAME, Value::from(value))
 }
 
 /// Parse each nonblank input line as a JSON document.
@@ -177,7 +177,7 @@ pub(crate) fn builtin_from_jsonl(
             .map_err(|error| failure(JsonValueFailure::Number(error)))?;
         records.push(Value::from(value));
     }
-    site.admitted("from-jsonl", Value::list(records), shell)
+    site.admitted("from-jsonl", Value::list(records))
 }
 
 fn codec(operation: &str, cause: CodecFailure) -> Error {
@@ -216,7 +216,7 @@ pub(super) fn builtin_from_csv(
             .zip(record.iter().map(Value::string));
         rows.push(Value::map(fields));
     }
-    site.admitted("from-csv", Value::list(rows), shell)
+    site.admitted("from-csv", Value::list(rows))
 }
 
 fn csv_position(position: &csv::Position) -> CsvPosition {
@@ -420,7 +420,7 @@ mod tests {
     fn unit_site() -> Site {
         let mut u = crate::typecheck::Unifier::new();
         let id = u.embed_ty(&Ty::unit());
-        u.snapshot_site(id, crate::ty::UnitId::fresh())
+        u.snapshot_site(id)
     }
 
     fn failure(result: Settled<Value>) -> InvalidFailure {

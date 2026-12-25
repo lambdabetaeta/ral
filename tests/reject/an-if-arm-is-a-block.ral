@@ -1,4 +1,4 @@
 # codes: T0010 T0010
 # at: 4:9
 # contains: an `if` arm is a block
-if true 3 else 4
+if true $[3] else $[4]

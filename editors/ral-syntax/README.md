@@ -25,6 +25,10 @@ for tools that require that format.
   text. A longer closing run leaves its excess hashes outside the string.
 - Bumped strings take priority over comments. `#"x"#` is a comment,
   not an interpolating string. Mid-word hashes remain bare-word text.
+- A bare word is text, digits included. A numeral is coloured only inside
+  `$[…]` (its parentheses, lists, records and tags too, up to the next `{`)
+  and as a written position (`$xs[0]`: an index of digits touching its
+  operand). Statuses stay plain.
 - Numerals have an optional sign and either digits or a decimal point
   with digits on at least one side. Only point-bearing numerals admit an
   exponent: `.5`, `2.`, `-2.e+3`, but not `1e6`, `0x10`, or `1_000`.

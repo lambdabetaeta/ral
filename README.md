@@ -11,6 +11,9 @@ typed commands, scoped authority, auditing, and a sandbox from one principle.
 And data stays data. Captured output is never re-lexed, word-split, or
 glob-expanded, so the whole class of quoting bugs is simply gone.
 
+A bare word is text, digits included, and a number is written in `$[…]`:
+`take $[5] $lines`. A program takes words, so `head -n 5` stays as it is.
+
 ## A taste
 
 ```

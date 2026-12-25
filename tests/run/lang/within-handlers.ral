@@ -62,7 +62,7 @@ within [handlers: [:, cat: { |args| echo mocked }]] {
 # A handler under a native's name installs, but the bare head still resolves
 # to the native: `length` keeps its Int result, not the arm's bytes
 within [handlers: [:, length: { |xs| echo hi }]] {
-    let r = !{length [1, 2, 3]}
+    let r = !{length $[[1, 2, 3]]}
     echo $[$r + 1]
 }
 
@@ -73,11 +73,11 @@ within [handlers: [:, echo: { |args| echo mocked }]] { echo hi }
 let three = { |xs| length $xs }
 echo !{three [a, b, c]}
 let inc = { |n| $[!{int $n} + 1] }
-echo !{inc 5}
+echo !{inc $[5]}
 
 # A local binding beats a handler of the same name
 within [handlers: [:, foo: { |args| echo handler }]] {
-    let foo = { return 41 }
+    let foo = { return $[41] }
     let r = !{foo}
     echo $[$r + 1]
 }
@@ -88,7 +88,7 @@ within [handlers: [:, mycmd2: { |args| echo ...$args }]] {
     mycmd2 hello 1 true
 }
 within [handlers: [:, spreader: { |args| echo ...$args }]] {
-    let xs = [1]
+    let xs = $[[1]]
     spreader ...$xs
 }
 within [handlers: [:, spreader2: { |a| echo ...$a }]] {

@@ -407,7 +407,7 @@ fn writing(to: &std::path::Path) -> String {
 }
 
 /// One gist over all that [`full`] holds.
-const LIST: &str = "exarch-context `gist [[from: 1, to: 2, text: 'the x']]";
+const LIST: &str = "exarch-context `gist $[[[from: 1, to: 2, text: 'the x']]]";
 
 #[test]
 fn an_agent_at_rest_gives_its_list_and_makes_no_request_after_it() {
@@ -430,10 +430,10 @@ fn an_agent_at_rest_can_only_enquire_of_its_context() {
     let write = writing(&file);
     let answered = [
         "exarch-context `list",
-        "exarch-context `read [from: 1, to: 1]",
+        "exarch-context `read $[[from: 1, to: 1]]",
         "exarch-context `grep [pattern: 'read', over: `all]",
         LIST,
-        "exarch-context `open [from: 1, to: 2]",
+        "exarch-context `open $[[from: 1, to: 2]]",
     ];
     let start = "exarch-agents `start [prompt: 'go', name: 'x', type: `amnemon, \
                  grant: `inherit, model: `inherit]";
@@ -478,9 +478,9 @@ fn an_agent_at_rest_can_only_enquire_of_its_context() {
 #[test]
 fn an_agent_at_rest_reads_and_gives_lists_until_one_suffices() {
     let turns = [
-        "exarch-context `read [from: 2, to: 2]",
-        "exarch-context `gist [[from: 2, to: 2, text: 'read it']]",
-        "exarch-context `read [from: 1, to: 2]",
+        "exarch-context `read $[[from: 2, to: 2]]",
+        "exarch-context `gist $[[[from: 2, to: 2, text: 'read it']]]",
+        "exarch-context `read $[[from: 1, to: 2]]",
         LIST,
         "echo more",
     ];

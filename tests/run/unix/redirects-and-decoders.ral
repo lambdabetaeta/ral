@@ -14,7 +14,7 @@ assert_eq 'decoded argument' "HELLO-WORLD\n" !{upper !{echo 'hello-world' | from
 
 # to-lines | from-lines round-trips a list across the byte boundary
 let fruits = ["cherry", "apple", "banana"]
-let back = !{to-lines !{sort-list $fruits} | from-lines}
+let back = !{to-lines !{sort-text $fruits} | from-lines}
 assert_eq 'to-lines | from-lines' [apple, banana, cherry] $back
 
 # `>` truncates, `>>` appends

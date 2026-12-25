@@ -1,7 +1,7 @@
 `view-text PATH START END` shows the half-open line range `[START, END)` as a list of `[line, text]` records; `view-text-around PATH LINE PEEK` shows `LINE` and up to `PEEK` lines on either side. The text is verbatim — what you read is what an edit must match. A `grep-files` hit carries its file and line, so a search and the text around its hits fit in one turn:
 
     let hits = grep-files #'fn parse_'# src
-    [total: !{length $hits}, around: !{map { |h| view-text-around $h[file] $h[line] 3 } !{take 5 $hits}}]
+    [total: !{length $hits}, around: !{map { |h| view-text-around $h[file] $h[line] $[3] } !{take $[5] $hits}}]
 
 `edit-replace PATH FROM TO` is the file-editing affordance: it reads PATH, replaces the one literal occurrence of FROM with TO, and writes the result back — failing on 0 or >1 matches, same contract as `string-replace`.
 

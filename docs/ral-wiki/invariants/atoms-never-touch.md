@@ -15,4 +15,4 @@ Contact between fragments would be an implicit conversion to text, and a missing
 
 ## See also
 
-[[design/words|words]], [[invariants/numerals-denote-numbers|numerals-denote-numbers]], [[decisions/260909_expression-block-is-a-lexical-mode|expression-block-is-a-lexical-mode]]
+[[design/words|words]], [[invariants/a-word-is-its-text|a-word-is-its-text]], [[decisions/260909_expression-block-is-a-lexical-mode|expression-block-is-a-lexical-mode]]

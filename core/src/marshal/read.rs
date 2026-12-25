@@ -93,7 +93,6 @@ pub(super) fn image(runtime: &Runtime, wire: Wire) -> Result<(Image, SpawnGrant)
             dynamic_env,
             sources: wire.sources,
             terms: wire.terms,
-            fixings: wire.fixings,
         },
         grant,
     ))

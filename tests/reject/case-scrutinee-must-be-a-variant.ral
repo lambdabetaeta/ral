@@ -2,4 +2,4 @@
 # at: 5:14
 # contains: `bad` takes, for `x`, a block that returns a tagged value, but this one returns an Int
 let bad = { |x| case !$x [`ok: { |v| return $v }] }
-bad { return 1 }
+bad { return $[1] }

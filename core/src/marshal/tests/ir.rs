@@ -11,8 +11,8 @@ use crate::shell::runtime::{Binding, Env, Value, View};
 use crate::source::{FileId, SourceFile, SourceOrigin, Span, Spanned};
 use crate::syntax::{NESTING_DEPTH_LIMIT, Pattern, Redirects};
 use crate::ty::{
-    CompIx, CompShape, Fields, GradeShape, Node, RawGraph, Scheme, Site, SiteCell, Tail, UnitId,
-    ValIx, ValShape,
+    CompIx, CompShape, Fields, GradeShape, Node, RawGraph, Scheme, Site, SiteCell, Tail, ValIx,
+    ValShape,
 };
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
@@ -169,10 +169,7 @@ fn node<S>(shape: S) -> Node<S> {
 /// A module that links another, whose definition's scheme, call's site and
 /// admitted site are all `scheme`.
 fn linked(scheme: &Arc<Scheme>) -> Arc<Comp> {
-    let site = SiteCell::from(Site {
-        graph: (**scheme).clone(),
-        unit: UnitId::fresh(),
-    });
+    let site = SiteCell::from(Site::clone(scheme));
     let phrase = |phrase| Spanned::new(SPAN, phrase);
     let define = Phrase::Define {
         pattern: Arc::new(Pattern::Name("x".into())),
@@ -246,8 +243,8 @@ fn a_malformed_scheme_is_refused_wherever_a_parent_carries_one() {
     for path in [
         "rows.0.`Env.0.1.scheme".to_owned(),
         inner("phrases.0.item.`Define.schemes.0.1"),
-        inner("phrases.1.item.`Run.item.`Exec.site.graph"),
-        inner("admits.0.1.graph"),
+        inner("phrases.1.item.`Run.item.`Exec.site"),
+        inner("admits.0.1"),
     ] {
         let path = crate::test_helper::steps(&path);
         for graph in [&dangling, &unguarded] {

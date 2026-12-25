@@ -1,8 +1,8 @@
 ---
 status: active
 amended_by: [decisions/261216_runtime-values-are-evaluated-data]
-verified_at_commit: 84fbac632924aa6cad300cc8c918a463920360e5
-verified_at_date: 2026-12-24
+verified_at_commit: f3451e433
+verified_at_date: 2026-12-25
 anchors: [Unifier, Generator, Rank, SchemeId, Graph, Scheme, Site, SiteCell, comp_in, generalizing, bind_rhs, snapshot_scheme, import_scheme, typecheck]
 ---
 
@@ -22,7 +22,7 @@ Inference must choose two things that change the checked program: whether a `let
 - **A call is split where its head returns.** `M v₁ … vₙ` takes its arguments left to right: an arrow takes one, a producer `F^ε B` with arguments left is bound and forced, `M v₁ … vᵢ to h. (force h) vᵢ₊₁ …`, with `B ≐ U C`, and a head of unknown type is equated with an arrow. Among the arguments checked together, literal blocks come last, so siblings guide a block's parameter types.
 - **One pass builds checked IR.** `Generator` owns `Unifier` and returns each node with its type; there is no inferring phase and no hole. Checking runs through tail positions (`comp_in`, `Expected`): a `let` or sequence hands its expected type to its rest, and each arm of a join meets the join target as soon as it is checked.
 - **The binding mode is chosen eagerly.** `bind_rhs` reads the right-hand side's resolved head when a `let` or a `guard`'s acquisition closes, and nothing later ([[design/capture|capture]]): a function-typed right-hand side has the tail of its written spine suspended as syntax and binds a thunk, `F^w Unit` is wrapped in capture and decode and binds a `String`, `F^p A` runs and binds `A`, a free grade is fixed to `p`, and an undescribed computation is unified with `F^p α` for fresh `α`.
-- **A unit seals at its end.** After the pass, `Generator::finish` checks the deferred argv gates and sorts diagnostics by span. For a module, `undecided_exports` refuses any public export that reaches a weak node. Only on success does `typecheck` snapshot each `Define` scheme, fill every boundary call's `SiteCell` with a snapshot under one fresh `UnitId`, and record the residual uses a later unit readmits.
+- **A unit seals at its end.** After the pass, `Generator::finish` checks the deferred argv gates and sorts diagnostics by span. For a module, `undecided_exports` refuses any public export that reaches a weak node. Only on success does `typecheck` snapshot each `Define` scheme, fill every boundary call's `SiteCell` with a snapshot, and record the residual uses a later unit readmits.
 
 ## Rejected
 
@@ -37,7 +37,7 @@ Inference must choose two things that change the checked program: whether a `let
 
 ## Where
 
-- `core/src/ty/site.rs`: `Graph` (`Graph::new`), `Site`, `SiteCell`, `UnitId`. `core/src/ty/scheme.rs`: `Scheme`. `core/src/ty/fmt.rs`: `show`, the one type renderer.
+- `core/src/ty/site.rs`: `Graph` (`Graph::new`), `Site`, `SiteCell`. `core/src/ty/scheme.rs`: `Scheme`. `core/src/ty/fmt.rs`: `show`, the one type renderer.
 - `core/src/typecheck/unify.rs`: `Unifier`, `SchemeId`, `generalize`, `instantiate`, `monomorphic`, `unify_producers`; `unify/store.rs`: `Rank`, the arena and its undo trail; `unify/graph.rs`: `import_scheme`, `snapshot_scheme`, `snapshot_site`.
 - `core/src/typecheck/generate.rs` and `generate/{call,control,data,scope}.rs`: `Generator`, `comp_in`, `generalizing`, `bind_rhs`, `finish`, `join_target`.
 - `core/src/typecheck.rs`: `typecheck`, `undecided_exports`.

@@ -23,7 +23,7 @@ let results = par $probe !{args} !{nproc}
 for $results { |r| echo "$r[code] $r[url]" }
 
 let classes = group-by { |r|
-    if $[$r[code] == '000'] { return 'unreachable' } else { return "$[!{slice $r[code] 0 1}]xx" }
+    if $[$r[code] == '000'] { return 'unreachable' } else { return "$[!{slice $r[code] $[0] $[1]}]xx" }
 } $results
 for !{keys $classes} { |c| echo "$c: $[!{length $classes[$c]}]" }
 

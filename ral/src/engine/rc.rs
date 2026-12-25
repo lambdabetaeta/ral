@@ -417,7 +417,7 @@ mod tests {
         let settings = apply(
             &mut shell,
             &rc_source(&[
-                ("recursion-limit", "`set 256"),
+                ("recursion-limit", "`set $[256]"),
                 ("prompt", "`set { return 'custom> ' }"),
                 ("startup", "`set { return () }"),
                 ("surface", "'Readline'"),
@@ -442,7 +442,7 @@ mod tests {
     #[test]
     fn a_value_out_of_range_refuses_the_rc_naming_its_key() {
         for (key, value, says) in [
-            ("recursion-limit", "`set 0", "not applied"),
+            ("recursion-limit", "`set $[0]", "not applied"),
             (
                 "theme",
                 "[value-prefix: `inherit, value-color: `set 'purple']",
@@ -458,7 +458,7 @@ mod tests {
             #[cfg(unix)]
             (
                 "limits",
-                "[open-files: `set -1, core-bytes: `inherit, stack-bytes: `inherit]",
+                "[open-files: `set $[-1], core-bytes: `inherit, stack-bytes: `inherit]",
                 "non-negative",
             ),
         ] {
@@ -477,7 +477,7 @@ mod tests {
             ("umask", "`set '022'"),
             (
                 "limits",
-                "[open-files: `set 64, core-bytes: `inherit, stack-bytes: `inherit]",
+                "[open-files: `set $[64], core-bytes: `inherit, stack-bytes: `inherit]",
             ),
         ] {
             let error = plan(&[(key, value)]).err().expect("must be refused");
@@ -507,7 +507,7 @@ mod tests {
             plan(&[(
                 "limits",
                 &format!(
-                    "[open-files: `set {open_files}, core-bytes: `set 1, stack-bytes: `set 2]"
+                    "[open-files: `set $[{open_files}], core-bytes: `set $[1], stack-bytes: `set $[2]]"
                 ),
             )])
             .map(|plan| plan.child_limits)

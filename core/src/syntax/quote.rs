@@ -9,16 +9,17 @@
 
 use std::borrow::Cow;
 
-use crate::syntax::ast::{Word, WordLiteral};
+use crate::syntax::ast::Word;
 use crate::syntax::lexer::{Lexeme, Token, fence_level, is_bidi_control, is_ident, lex};
+use crate::syntax::numeral;
 
 /// True when `s` lexes as one bare word *and* reads back as the string `s`.
 ///
 /// Token boundaries are checked by lexing. A comma forces quoting because
 /// it is punctuation inside `[…]` even when it lexes within a word at the
-/// top level. [`WordLiteral::classify`] rules out words that denote values.
-pub fn is_bare_word(s: &str) -> bool {
-    if s.is_empty() || s.contains(',') || WordLiteral::classify(s).is_some() {
+/// top level, and `true` and `false` are Booleans.
+fn is_bare_word(s: &str) -> bool {
+    if s.is_empty() || s.contains(',') || s.parse::<bool>().is_ok() {
         return false;
     }
     let Ok(tokens) = lex(s) else {
@@ -32,7 +33,13 @@ pub fn is_bare_word(s: &str) -> bool {
     )
 }
 
-/// Ral source for `s` as a word: bare (borrowed) where it can be, else
+/// Whether `s`, bare at the head of a statement, names a program: there a word
+/// shaped like a number is a value.
+pub fn heads_command(s: &str) -> bool {
+    is_bare_word(s) && numeral::shape(s).is_none()
+}
+
+/// Ral source for `s` as an argument: bare (borrowed) where it can be, else
 /// [`quoted`].
 pub fn quote_word(s: &str) -> Cow<'_, str> {
     if is_bare_word(s) {
@@ -55,7 +62,7 @@ pub(crate) fn quote_label(s: &str, floor: usize) -> Cow<'_, str> {
 /// `s` single-quoted behind the smallest fence of at least `floor` hashes
 /// that admits it, or (a body with a hidden character) double-quoted with
 /// escapes.
-pub(crate) fn quoted(s: &str, floor: usize) -> String {
+pub fn quoted(s: &str, floor: usize) -> String {
     if s.chars().any(is_hidden) {
         format!("\"{}\"", escape_head(s))
     } else {
@@ -204,7 +211,10 @@ mod tests {
             "a~b",
             "~bob",
             "unit",
-            "1e6",
+            "007",
+            "-0",
+            "3.10",
+            "1.0e300",
             "v1.50",
             "host:5432",
             "https://h/p?a=1&b=2",
@@ -214,9 +224,8 @@ mod tests {
             assert!(is_bare_word(s), "{s:?}");
         }
         for s in [
-            // Home, numerals and the other word literals.
-            "~", "~/foo", "007", "3.10", "1.0e300", "true", "false",
-            // Metacharacters, anywhere or at one end.
+            // Home and the Booleans.
+            "~", "~/foo", "true", "false", // Metacharacters, anywhere or at one end.
             "a b", "a|b", "a$b", "a!b", "a<b", "a>b", "a\"b", "a'b", "a`b", "a(b", "a)b", "a;b",
             "a^b", "a[b", "a]b", "a{b", "a}b", "a,b", "#foo", "foo:", "...", ":", "?x", "&x",
         ] {
@@ -282,8 +291,7 @@ mod tests {
             ":",       // a bare Colon
             "?x",      // `?` is its own token
             "&x",      // a leading `&` is refused
-            // Numeral- and literal-shaped: lexing alone would leave these
-            // bare, and they would come back as values rather than text.
+            // Shaped like numbers, and a Boolean.
             "007",
             "3.10",
             "1.0e300",

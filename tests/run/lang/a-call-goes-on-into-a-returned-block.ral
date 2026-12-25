@@ -1,19 +1,19 @@
 # `f a b` runs what `f a` returns on `b`: `f a to h. (force h) b`.
 let make = { |n| let k = $[$n * 10]; return { |m| return $[$k + $m] } }
-echo !{make 2 3}
-let h = make 2
-echo !{h 3} !{!{make 2} 3}
+echo !{make $[2] $[3]}
+let h = make $[2]
+echo !{h $[3]} !{!{make $[2]} $[3]}
 
 # Each part runs in turn, once the arguments have been evaluated.
 let steps = { |a| echo "a $a"; return { |b| echo "b $b"; return { |c| echo "c $c"; return $[$a + $b + $c] } } }
-let sum = steps !{echo one; return 1} !{echo two; return 2} !{echo three; return 3}
+let sum = steps !{echo one; return $[1]} !{echo two; return $[2]} !{echo three; return $[3]}
 echo $sum
 
 # Under-applied, what ran is bound and the rest is suspended.
-let waiting = steps 1 2
+let waiting = steps $[1] $[2]
 echo bound
-let _ = waiting 3
-let _ = waiting 4
+let _ = waiting $[3]
+let _ = waiting $[4]
 
 # The block returned is never captured; a call that is a command is, whole.
 let say = { |a| echo "to $a"; return { |b| echo $b } }
@@ -21,38 +21,38 @@ let said = say you hello
 echo [$said]
 
 # A redirect and a pipeline stage take both parts.
-steps 4 5 6 > steps.txt
+steps $[4] $[5] $[6] > steps.txt
 cat steps.txt
 say all hello | cat
-nth 0 [$say] both parts > nth.txt
+nth $[0] [$say] both parts > nth.txt
 cat nth.txt
 
 # The head may be any value, and what it returns may be told by its argument.
 let table = [make: $make, id: { |x| return $x }]
-echo !{$table[make] 1 2} !{$table[id] $make 1 2} !{$table[id] { |a b| $[$a - $b] } 5 3}
+echo !{$table[make] $[1] $[2]} !{$table[id] $make $[1] $[2]} !{$table[id] { |a b| $[$a - $b] } $[5] $[3]}
 let ready = { return { |x| $[$x + 1] } }
-echo !{ready 1} !{!$ready 2}
-echo !{nth 0 [$make] 1 2}
+echo !{ready $[1]} !{!$ready $[2]}
+echo !{nth $[0] [$make] $[1] $[2]}
 let worker = spawn { return { |x| $[$x * 2] } }
-echo !{await $worker 21}
+echo !{await $worker $[21]}
 
 # Arms that return blocks, and a recursion through what is returned, in constant stack.
 let pick = { |b| if $b { return { |x| "yes $x" } } else { return { |x| "no $x" } } }
-echo !{pick true 1} !{pick false 2}
+echo !{pick true $[1]} !{pick false $[2]}
 let count = { |n| if $[$n > 0] { return { |acc| count $[$n - 1] $[$acc + 1] } } else { return { |acc| return $acc } } }
-echo !{count 20000 0}
+echo !{count $[20000] $[0]}
 let even = { |n| return { |s| if $[$n == 0] { return "$s even" } else { odd $[$n - 1] $s } } }
 let odd = { |n| let m = $[$n - 1]; return { |s| if $[$n == 0] { return "$s odd" } else { even $m $s } } }
-echo !{even 7 is}
+echo !{even $[7] is}
 
 # A parameter that ran before its call is known to return.
-let twice = { |f| let g = !$f; return [!{g 1}, !{f 2}] }
+let twice = { |f| let g = !$f; return [!{g $[1]}, !{f $[2]}] }
 echo !{twice { return { |x| $[$x * $x] } }}
 
 # A failure in the second half.
 let refuse = { |a| return { |b| fail [status: 1, message: "bad $b"] } }
-try { refuse 1 2 } { |e| echo $e[message] }
+try { refuse $[1] $[2] } { |e| echo $e[message] }
 
 # Neither shape stands for the other as an argument, but each can be wrapped.
-echo !{fold { |a b| make $a $b } 0 [1, 2, 3]}
-echo !{map { |f| f 1 } !{map $make [1, 2]}}
+echo !{fold { |a b| make $a $b } $[0] $[[1, 2, 3]]}
+echo !{map { |f| f $[1] } !{map $make $[[1, 2]]}}

@@ -85,6 +85,9 @@ impl ParseError {
                 "`{e}` runs a command: write `!{{{e}}}`, or, {comma}",
                 e = text(entry)
             ),
+            EntryReading::Expression => {
+                format!("an operator computes in `$[…]`: write `$[{}]`", text(entry))
+            }
             EntryReading::Value => comma.into(),
         };
         let (at, also) = match reading {
@@ -92,7 +95,7 @@ impl ParseError {
                 label(Some(entry), "this entry is a statement, not a value"),
                 None,
             ),
-            EntryReading::Command | EntryReading::Value => (
+            EntryReading::Command | EntryReading::Expression | EntryReading::Value => (
                 label(Some(entry), "this entry holds more than one value"),
                 Some(label(Some(head), "its first value ends here")),
             ),

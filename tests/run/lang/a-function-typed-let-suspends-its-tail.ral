@@ -3,16 +3,16 @@ let add = { |a b| return $[$a + $b] }
 
 # Effects before the remaining parameters.
 let h = { |x| echo once; add $x }
-let g = h 1
-echo !{g 2}
-echo !{g 3}
+let g = h $[1]
+echo !{g $[2]}
+echo !{g $[3]}
 
 # A branching tail is suspended whole: the choice is made at the call.
-let b = if true { echo chose; add 1 } else { add 2 }
+let b = if true { echo chose; add $[1] } else { add $[2] }
 echo bound
-echo !{b 3}
+echo !{b $[3]}
 
 # So is a try: its body runs, and fails, under its handler at the call.
-let t = try { echo body-ran; fail [status: 1, message: boom]; add 1 } { |e| add 2 }
+let t = try { echo body-ran; fail [status: 1, message: boom]; add $[1] } { |e| add $[2] }
 echo bound
-echo !{t 3}
+echo !{t $[3]}

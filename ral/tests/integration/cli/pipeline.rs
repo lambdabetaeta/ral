@@ -125,7 +125,7 @@ fn a_stage_runs_on_until_it_writes_to_a_dead_edge() {
         ),
         // The edge of a stage the teardown killed is read, not dead.
         (
-            "let big = repeat 60 !{repeat 1000 x}; !{ guard { () } { |_| /bin/sleep 30 } { |_ _| echo $big; echo $big; echo $big; touch F } } \
+            "let big = repeat $[60] !{repeat $[1000] x}; !{ guard { () } { |_| /bin/sleep 30 } { |_ _| echo $big; echo $big; echo $big; touch F } } \
              | /bin/sleep 30 | !{ /bin/sleep 0.1; exit 3 }",
             3,
             true,
@@ -199,7 +199,7 @@ fn a_rolled_back_stages_cleanup_does_not_block_on_the_edge_its_reader_never_took
 #[test]
 fn a_killed_producer_blocked_in_a_full_edge_does_not_take_the_shell() {
     let o = run(
-        "let big = repeat 60 !{repeat 1000 x}; !{ let go = { |_| echo $big; go () }; go () } | sh -c 'head -c 200000 >/dev/null'",
+        "let big = repeat $[60] !{repeat $[1000] x}; !{ let go = { |_| echo $big; go () }; go () } | sh -c 'head -c 200000 >/dev/null'",
     );
     assert_eq!(o.status, 0, "{o:?}");
 }

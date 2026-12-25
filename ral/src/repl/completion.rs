@@ -15,7 +15,7 @@ use ral_core::protocol::probe::PathEntry;
 use ral_core::shell::runtime::Candidate;
 use ral_core::source::Spanned;
 use ral_core::syntax::lexer::{Lexeme, StringPart, Token, lex_open};
-use ral_core::syntax::{is_bare_word, quote_word};
+use ral_core::syntax::{heads_command, quote_word};
 use ral_core::text::rank;
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -61,8 +61,7 @@ impl PathScan {
         let names: Rc<[String]> = ral_core::path::path_dirs(&key.0, cwd.as_ref())
             .into_iter()
             .flat_map(|dir| entries(engine, &dir))
-            // A name that is no bare word heads no command.
-            .filter(|e| e.exec && is_bare_word(&e.name))
+            .filter(|e| e.exec && heads_command(&e.name))
             .map(|e| e.name)
             .collect();
         *scan = Some(Scanned {
@@ -135,6 +134,8 @@ pub(super) fn complete(
         innermost(seen, pos).map_or((None, seen), |(atom, before)| (Some(atom), before));
     let at_command = before.last().is_none_or(|l| separates(&l.token));
     let home = home();
+    let quoted =
+        atom.is_some_and(|l| matches!(l.token, Token::SingleQuoted(_) | Token::DoubleQuoted(_)));
     // Only a bare `~` is read here: in `'…'` it is itself, in `"…"` a splice.
     let (start, partial) = match atom.map(|l| (&l.token, l.span)) {
         None => (pos, PartialPath::of("", TildeReading::Literal)),
@@ -179,6 +180,7 @@ pub(super) fn complete(
         .iter()
         .filter(|e| partial.offers(&e.name) && (e.dir || !command))
         .map(|entry| Item::Path {
+            quoted,
             partial: &partial,
             entry,
         });
@@ -239,6 +241,8 @@ fn home() -> Option<String> {
 enum Item<'a> {
     Name(&'a str),
     Path {
+        /// The atom stands in quotes.
+        quoted: bool,
         partial: &'a PartialPath<'a>,
         entry: &'a PathEntry,
     },
@@ -256,14 +260,19 @@ impl AsRef<str> for Item<'_> {
 impl Item<'_> {
     /// A path replaces the whole atom, [`PartialPath::completed`], quoted
     /// unless a bare word; one that needs quoting has its `~` expanded first,
-    /// since a quoted `~` would not expand.
+    /// since a quoted `~` would not expand.  A word shaped like a number keeps
+    /// the quotes it was given: in `$[…]` or as an index it is text only so.
     fn candidate(self) -> Candidate {
         match self {
             Item::Name(n) => Candidate {
                 display: n.to_owned(),
                 replacement: n.to_owned(),
             },
-            Item::Path { partial, entry } => {
+            Item::Path {
+                quoted,
+                partial,
+                entry,
+            } => {
                 let display = spell_entry(&entry.name, entry.dir);
                 let full = partial.completed(&display);
                 let full = if matches!(quote_word(&full), Cow::Owned(_)) {
@@ -271,8 +280,13 @@ impl Item<'_> {
                 } else {
                     full
                 };
+                let replacement = if quoted && !heads_command(&full) {
+                    ral_core::syntax::quoted(&full, 0)
+                } else {
+                    quote_word(&full).into_owned()
+                };
                 Candidate {
-                    replacement: quote_word(&full).into_owned(),
+                    replacement,
                     display,
                 }
             }
@@ -546,6 +560,9 @@ mod tests {
             ("plain.txt", "ls ", "plain.txt"),
             ("sub/", "ls ", "sub/"),
             ("my dir/", "ls 'my di", "'my dir/'"),
+            ("plain.txt", "ls 'pl", "plain.txt"),
+            ("0077", "ls 00", "0077"),
+            ("0077", "$[['00", "'0077'"),
         ] {
             let (start, found) = Fixture::new(&[], &[file]).completed(line);
             assert_eq!((start, displays(&found)), (3, vec![file]), "{line:?}");

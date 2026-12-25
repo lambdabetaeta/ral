@@ -27,7 +27,7 @@ pub(super) fn builtin_length(args: &[Value]) -> Settled<Value> {
     Ok(Value::int(n as i64))
 }
 
-/// `sort_by` cannot fail, so retain the first incomparable pair's error.
+/// `sort_by` cannot fail, so retain the first pair's error.
 pub(super) fn builtin_sort_indices(args: &[Value]) -> Settled<Value> {
     let keys = args[0].as_list("sort-indices")?;
     let mut keyed: Vec<_> = keys.iter().zip(0..).collect();

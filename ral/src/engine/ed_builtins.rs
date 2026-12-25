@@ -154,14 +154,7 @@ pub fn builtin_ed_state(
     // Write is checked before the updater runs, not after it.
     shell.check(Flag::Editor(EditorVerb::Write), "_ed-state")?;
     let current = match answer::<Option<FOValue>>(shell, mooring, "_ed-state", Enquiry::State)? {
-        Some(stored) => {
-            let stored = Value::from(stored);
-            // The cell outlives each run, so what it holds was decided by
-            // whichever run last wrote it.
-            site.admit(&stored, shell.fixings())
-                .map_err(|mismatch| mismatch.refusal("_ed-state"))?;
-            stored
-        }
+        Some(stored) => site.admitted("_ed-state", Value::from(stored))?,
         None => args[0].clone(),
     };
     let new_val = ral_core::shell::evaluator::apply(&args[1], vec![current], mooring, shell)?;
@@ -225,7 +218,7 @@ static ED_BUILTINS_ARR: [BuiltinEntry; 6] = [
     BuiltinEntry::new(
         Cow::Borrowed("_ed-history"),
         scheme_history,
-        "_ed-history <prefix> <limit>  — prefix search over history; limit=0 for unbounded.",
+        "_ed-history <prefix> <limit>  — prefix search over history; a limit of $[0] is unbounded.",
         BuiltinBody::Static(builtin_ed_history),
     ),
     BuiltinEntry::new(
@@ -262,7 +255,7 @@ pub static ED_BUILTINS: &[BuiltinEntry] = &ED_BUILTINS_ARR;
 mod tests {
     use super::*;
     use crate::repl::line_run;
-    use ral_core::fact::{AdmissionCause, AdmissionFailure, Found};
+    use ral_core::fact::{AdmissionFailure, Found};
     use ral_core::process::Scope;
     use ral_core::shell::run::RunRequest;
     use ral_core::shell::runtime::{Break, EnquiryHandler};
@@ -335,7 +328,7 @@ mod tests {
         }
     }
 
-    const BUMP: &str = "_ed-state 0 { |n| return $[$n + 1] }";
+    const BUMP: &str = "_ed-state $[0] { |n| return $[$n + 1] }";
 
     /// The cell persists across sessions, so what it holds is admitted against
     /// the type this call uses it at before the updater runs, and the grant is
@@ -359,7 +352,7 @@ mod tests {
         assert!(
             matches!(&failure.detail.cause, InvalidCause::Admission(AdmissionFailure {
                 pointer,
-                cause: AdmissionCause::Decode(ral_core::fact::DecodeCause::Shape { found: Found::Text(text), .. }),
+                cause: ral_core::fact::DecodeCause::Shape { found: Found::Text(text), .. },
             }) if pointer.is_empty() && text.preview() == "stale"),
             "{error:?}"
         );
@@ -418,7 +411,7 @@ mod tests {
     #[test]
     fn a_malformed_answer_and_a_refusal_stay_distinct() {
         let malformed = FOValue::Int { value: 9 };
-        let history = || line_run("_ed-history '' 0");
+        let history = || line_run("_ed-history '' $[0]");
         let error = raised(run_before(Ok(malformed.clone()), history()).0);
         assert_eq!(
             error.reason,

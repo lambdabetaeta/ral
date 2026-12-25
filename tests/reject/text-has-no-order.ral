@@ -1,0 +1,7 @@
+# codes: T0074
+# at: 7:10
+# contains: `x` is text (String), but `<` compares numbers
+# contains: and make text of one with `str`; `sort-text` sorts a list of text
+let x = hello
+let y = world
+return $[$x < $y]

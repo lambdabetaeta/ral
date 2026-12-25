@@ -9,4 +9,4 @@ let [url] = args
 
 let fetch = { curl -fsS --max-time 10 -- $url }
 
-try { !$fetch } { |_| retry 4 { sleep 2 ; !$fetch } }
+try { !$fetch } { |_| retry $[4] { sleep 2 ; !$fetch } }

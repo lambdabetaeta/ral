@@ -13,7 +13,7 @@ const N: usize = 1_000;
 #[test]
 fn a_term_deeper_than_the_callers_stack_compiles() {
     let params = (1..=N).map(|i| format!("x{i}")).collect::<Vec<_>>();
-    let block = |tail: &str| format!("{{\n{}return {tail}\n}}", "let x = 1\n".repeat(N));
+    let block = |tail: &str| format!("{{\n{}return {tail}\n}}", "let x = $[1]\n".repeat(N));
     for (shape, src, codes) in [
         ("sum", format!("return $[1{}]", "+1".repeat(N)), None),
         (

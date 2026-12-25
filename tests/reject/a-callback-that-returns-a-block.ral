@@ -3,4 +3,4 @@
 # contains: `fold` takes a block of 2 parameters for `f`, but this one has 1 and returns a block for the second
 # contains: a block's type counts its own parameters, not those of the block it returns
 # `fold` hands its step two arguments; this one takes one and returns a block.
-fold { |acc| { |x| $[$acc + $x] } } 0 [1, 2]
+fold { |acc| { |x| $[$acc + $x] } } $[0] $[[1, 2]]

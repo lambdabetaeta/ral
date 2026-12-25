@@ -1,5 +1,5 @@
 # codes: T0057
-# at: 5:39
+# at: 5:42
 # contains: as an argument to `/bin/echo`
 # contains: await
-let h = spawn { return 1 }; /bin/echo $h
+let h = spawn { return $[1] }; /bin/echo $h

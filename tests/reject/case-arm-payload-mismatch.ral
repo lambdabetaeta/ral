@@ -1,6 +1,6 @@
 # codes: T0010
 # at: 5:37
 # contains: `upper` takes text (String) for `s`, but this is an Int
-let r = `ok 5
+let r = $[`ok 5]
 let x = case $r [`ok: { |s| !{upper $s} }, `err: { |_| !{upper hello} }]
 return $x

@@ -12,10 +12,10 @@ let failing = try {
     fail [status: 1, message: 'ran']
 } { |e| return $e }
 assert_eq 'module message' boom $failing[message]
-assert_eq 'module status' 1 $failing[status]
+assert_eq 'module status' $[1] $failing[status]
 assert_eq 'module operation' fail $failing[frame]
 assert_eq 'module source' true !{re-match '(^|/)lib/modules/failing\.ral$' $failing[site][script]}
-assert_eq 'module line' 1 $failing[site][line]
-assert_eq 'module column' 1 $failing[site][col]
+assert_eq 'module line' $[1] $failing[site][line]
+assert_eq 'module column' $[1] $failing[site][col]
 
 echo 'use error tests done'

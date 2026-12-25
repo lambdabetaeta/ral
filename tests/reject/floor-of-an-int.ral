@@ -1,4 +1,4 @@
 # codes: T0010
 # at: 4:16
 # An Int is already rounded, so `floor` takes a Float only.
-return !{floor 7}
+return !{floor $[7]}

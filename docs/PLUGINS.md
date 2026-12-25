@@ -150,10 +150,10 @@ cursor; `display` is what the list shows. So complete only at a word's end:
 
 ```ral
 `complete { |[at: [words: ws, current: i, prefix: p, word: [right: rest]]]|
-    if $[$rest == '' && $i == 2 && !{elem !{intercalate ' ' !{take 2 $ws}} ['git checkout', 'git switch']}] {
+    if $[$rest == '' && $i == 2 && !{elem !{intercalate ' ' !{take $[2] $ws}} ['git checkout', 'git switch']}] {
         let branches = try { lines !{git branch '--format=%(refname:short)'} } { |_| return [] }
         let n = length !{chars $p}
-        let hits = filter { |b| $[!{slice $b 0 $n} == $p] } $branches
+        let hits = filter { |b| $[!{slice $b $[0] $n} == $p] } $branches
         map { |b| [replacement: !{ral-quote $b}, display: $b] } $hits
     } else { [] }
 }
@@ -173,10 +173,10 @@ show the count, and list each folder entered:
 
 ```ral
 `post-exec { |e|
-    let _ = _ed-state 0 { |n| if $[$e[status] == 0] { return 0 } else { return $[$n + 1] } }
+    let _ = _ed-state $[0] { |n| if $[$e[status] == 0] { return $[0] } else { return $[$n + 1] } }
 },
 `prompt { |base|
-    let n = _ed-state 0 { |n| return $n }
+    let n = _ed-state $[0] { |n| return $n }
     if $[$n == 0] { return $base } else { return "[$n failed] $base" }
 },
 `chpwd { |_| ls }
@@ -248,7 +248,7 @@ line. Its other effects stay: its state, a `cd`, a file, the clipboard.
 |---|---|---|
 | `_ed-parse line` | the command at the cursor: `[words, current, prefix, before, word]` | anywhere |
 | `_ed-hyperlink uri text` | an OSC 8 link, or `text` alone | anywhere |
-| `_ed-history prefix limit` | entries that start with `prefix`, latest first, once each; `0` is no limit | anywhere |
+| `_ed-history prefix limit` | entries that start with `prefix`, latest first, once each; a limit of `$[0]` is none | anywhere |
 | `_ed-clipboard text` | copy; whether all of it landed | anywhere |
 | `_ed-state default f` | apply `f` to the plugin's cell, keep and return the result | in a plugin's hook |
 | `_ed-tui { … }` | suspend the editor, run the block and return what it wrote | where the terminal is free |

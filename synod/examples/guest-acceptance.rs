@@ -794,7 +794,7 @@ let refused = { |name act|
     if $[not !{re-match #'permission denied|is not writable'# $why}] { fail [status: 1, message: "$name: $why"] }
 }
 refused 'read' { let text = from-string < /etc/shadow; return () }
-refused 'view-text' { let rows = view-text /etc/shadow 1 2; return () }
+refused 'view-text' { let rows = view-text /etc/shadow $[1] $[2]; return () }
 refused 'lend to a command' { cat < /etc/shadow }
 refused 'replace' { to-string x > /etc/passwd }
 refused 'append' { to-string x >> /etc/passwd }
@@ -820,7 +820,7 @@ with open(path) as file:
 assert found == text, (path, found)
 '#
 python3 -c 'open("/tmp/acceptance-mine", "w").write("old"); __import__("os").chmod("/tmp/acceptance-mine", 0o600)'
-let [row] = view-text /tmp/acceptance-mine 1 2
+let [row] = view-text /tmp/acceptance-mine $[1] $[2]
 to-string $row[text] > /tmp/acceptance-mine
 python3 -c $check /tmp/acceptance-mine old 600
 to-string new > /tmp/acceptance-mine
@@ -905,7 +905,7 @@ python3 /tmp/acceptance-ids.py staged | cat
 grant [exec: [allow: [`name python3]]] { python3 /tmp/acceptance-ids.py granted }
 grant [net: `offline] { python3 /tmp/acceptance-ids.py offline }
 let survivor = detach 'acceptance' python3 [/tmp/acceptance-ids.py, detached]
-retry 100 { sleep 0.1; rm /tmp/acceptance-detached }
+retry $[100] { sleep 0.1; rm /tmp/acceptance-detached }
 rm /tmp/acceptance-direct /tmp/acceptance-staged /tmp/acceptance-granted /tmp/acceptance-offline
 echo 'no root'
 "#,

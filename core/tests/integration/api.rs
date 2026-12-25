@@ -14,3 +14,4 @@ mod session;
 mod syntax;
 mod transport;
 mod typecheck;
+mod words;

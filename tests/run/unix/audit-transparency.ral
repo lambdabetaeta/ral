@@ -2,7 +2,7 @@
 
 # A builtin application is not an observation: the pure fragment performs no
 # effect, so `echo` and `length` leave the trail empty
-let quiet = audit { echo 'quiet'; length [1, 2] }
+let quiet = audit { echo 'quiet'; length $[[1, 2]] }
 echo !{succeeded $quiet}
 echo !{length $quiet[trail]}
 

@@ -29,7 +29,7 @@ let _split = { |dir q|
 let _walk = { |flags walker opts render tail word|
     let [prefix: p, literal: literal] = $word
     let dir = if $[not $literal && !{re-match '^~(/|$)' $p}] {
-        "!{home}!{slice $p 1 $[!{length !{chars $p}} - 1]}"
+        "!{home}!{slice $p $[1] $[!{length !{chars $p}} - 1]}"
     } else { $p }
     let [root, q] = _split $dir ''
     _complete '--reverse --scheme=path' `walk '' [...$flags, -q, $q, --walker, $walker, "--walker-root=!{if $[$root == ''] { '.' } else { re-replace-all '(.)/+$' '$1' $root }}", ...!{posix-split !{_var $opts ''}}] $render $tail $word
@@ -47,7 +47,7 @@ let _hosts = {
     keys !{fold { |m h| [...$m, $h: ()] } [:] [
         ...!{flat-map { |l| filter { |w| $[not !{re-match '[*?%]' $w}] } !{words !{re-replace-all '#.*' '' !{re-replace-all $host '' $l}}} } !{filter { |l| re-match $host $l } !{flat-map $read [~/.ssh/config, ...!{glob ~/.ssh/config.d/* ? []}, /etc/ssh/ssh_config]}}},
         ...!{flat-map { |m| re-split ',' !{re-replace-all '[\[\]]|:[^,]*' '' $m} } !{flat-map { |l| re-find-matches '^[\[\]a-zA-Z0-9.,:-]+' $l } !{read ~/.ssh/known_hosts}}},
-        ...!{flat-map { |l| filter { |h| $[$h != '0.0.0.0'] } !{drop 1 !{words !{re-replace-all '#.*' '' $l}}} } !{read /etc/hosts}},
+        ...!{flat-map { |l| filter { |h| $[$h != '0.0.0.0'] } !{drop $[1] !{words !{re-replace-all '#.*' '' $l}}} } !{read /etc/hosts}},
     ]}
 }
 

@@ -15,7 +15,7 @@ if $[not !{has $rows[0] $field}] { fail [status: 1, message: "$path has no field
 let nums = map { |r| return !{float $r[$field]} } $rows
 let sorted = sort-list $nums
 
-let total = fold { |acc x| return $[$acc + $x] } 0.0 $nums
+let total = fold { |acc x| return $[$acc + $x] } $[0.0] $nums
 
 echo "mean\t$[$total / !{float !{length $nums}}]"
 echo "median\t!{median $nums}"

@@ -63,9 +63,6 @@ pub struct Argument {
     /// The whole types of the parameter and of the argument, which the clash
     /// may lie deep inside.
     pub(super) types: Graph<[ValIx; 2]>,
-    /// What is wrong with a bare numeral that its kind cannot hold, which a
-    /// command line reads as text.
-    pub(super) too_large: Option<String>,
     /// What made the parameter what it is was an argument too, in a call that
     /// the function makes to itself.
     pub(super) recursive: bool,
@@ -167,7 +164,7 @@ pub enum Reason {
     },
     /// A `try` handler against the one-argument function shape it must have.
     TryHandler,
-    /// The statuses `exits` lists, against `[Int]`.
+    /// The statuses `exits` lists, against a list of numbers or their text.
     ExitCodes,
     /// An `exits` handler against the function of a status it must be.
     ExitsHandler,

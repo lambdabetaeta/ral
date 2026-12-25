@@ -49,7 +49,7 @@ fn next_child(parent: &mut Agent) -> (crate::record::AgentId, Status<FOValue>) {
 fn an_open_helper_answers_a_follow_up_after_its_first_reply() {
     let mut parent = trunk(false);
     let mut helper = parent.fresh_child_named("helper").unwrap();
-    set_provider(&mut helper, replying(&["1", "2"]));
+    set_provider(&mut helper, replying(&["$[1]", "$[2]"]));
     let feed = observe(&parent);
     let handle = launch_child(&mut parent, helper, None);
     let replied = |value| (handle.id(), Status::Replied(FOValue::Int { value }));
@@ -78,7 +78,7 @@ fn idle_expiry_follows_a_report_without_repeating_it() {
     launch.policy.helper_idle = Duration::from_millis(20);
     let mut parent = Agent::for_test_with(launch).unwrap();
     let mut helper = parent.fresh_child_named("helper").unwrap();
-    set_provider(&mut helper, replying(&["42"]));
+    set_provider(&mut helper, replying(&["$[42]"]));
     let handle = launch_child(&mut parent, helper, None);
     let reply = Status::Replied(FOValue::Int { value: 42 });
     assert_eq!(next_child(&mut parent), (handle.id(), reply));

@@ -2,14 +2,17 @@
 //! `ral-core` before any user or model source compiles — the resident agent
 //! surface core itself should not own.
 
-use crate::card::{Diff, encode_edit};
+use crate::card::{Diff, encode_edit, text_for_number};
 use crate::enquiry::{Look, Request};
-use crate::failure::{EditFailure, ExarchFailure, LiteralMiss, SkillFailure};
+use crate::failure::{
+    CardFailure, DecodeRefusal, EditFailure, ExarchFailure, LiteralMiss, SkillFailure,
+};
 use crate::skill::{self, Judge as _};
 use grep::matcher::LineTerminator;
 use grep::regex::RegexMatcherBuilder;
 use grep::searcher::{BinaryDetection, SearcherBuilder, sinks::Lossy};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
+use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
 use ral_core::fact::{
@@ -18,6 +21,7 @@ use ral_core::fact::{
 };
 use ral_core::path::tree::{Filter, Walk, WalkEntry};
 use ral_core::path::{LexicalPath, Reading};
+use ral_core::shell::builtins::builtin_surface;
 use ral_core::shell::runtime::{AdmittedWalk, Mooring, Observed, Settled};
 use ral_core::text::{quote_native, rank};
 use ral_core::ty::{Binders, Ty, Typed, closed_record};
@@ -51,14 +55,12 @@ pub fn host_surface() -> HostSurface {
     }
 }
 
-/// A line's content hash, trailing whitespace ignored: `h` plus six hex of a
-/// Blake3 digest.  The `h` keeps a witness un-lexable as a number — an all-digit
-/// token in `edit-hash`'s hash position would elaborate to `Val::Int` and never
-/// compare equal to the recomputed `String`.
+/// A line's content hash, trailing whitespace ignored: six hex of a Blake3
+/// digest.
 fn line_hash(line: &str) -> String {
     let stripped = line.trim_end();
     let hex = blake3::hash(stripped.as_bytes()).to_hex();
-    format!("h{}", &hex[..6])
+    hex[..6].to_owned()
 }
 
 /// The freshness floor: every witness folds in at least ±`MIN_RADIUS` lines of
@@ -1035,6 +1037,17 @@ fn builtin_skill_list(_args: &[Value], mooring: &Mooring, shell: &mut Shell) -> 
     Settled::Ok(Value::string(sections.join("\n\n")))
 }
 
+/// `exarch-surface EVENT`: the core's surface, after refusing here, where the
+/// script can be told, a card that puts text where a number is wanted.
+fn builtin_exarch_surface(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
+    let event = FOValue::try_from(&args[0]).ok();
+    if let Some(field) = event.as_ref().and_then(text_for_number) {
+        let why = DecodeRefusal::Card(CardFailure::TextForNumber(field));
+        return Err(Error::new(Reason::host(&why)).into());
+    }
+    builtin_surface(args, mooring, shell)
+}
+
 // A named array, not a promoted temporary: rustc refuses promotion once an
 // entry carries `BuiltinEntry`'s interior-mutable arity cache.
 static EXARCH_BUILTINS_ARR: [BuiltinEntry; 12] = [
@@ -1042,7 +1055,7 @@ static EXARCH_BUILTINS_ARR: [BuiltinEntry; 12] = [
         Cow::Borrowed("exarch-surface"),
         ral_core::typecheck::builtins::scheme::surface_op,
         "exarch-surface <event>  — surface a card or event onto the rail: `card renders a card there. Register writes use only exarch-pins `set / `clear, not surface tags. Unrecognised values are dropped unrendered with a forensic diagnostic, not a model-facing runtime error.",
-        BuiltinBody::Static(ral_core::shell::builtins::builtin_surface),
+        BuiltinBody::Static(builtin_exarch_surface),
     ),
     BuiltinEntry::new(
         Cow::Borrowed("view-text"),

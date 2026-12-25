@@ -1,5 +1,5 @@
 # codes: T0010
 # at: 5:9
 # contains: !{!$t}[field]
-let f = { return [a: 1] }
+let f = { return $[[a: 1]] }
 echo !$f[a]

@@ -59,7 +59,7 @@ fn sigint_ends_a_pipeline_whatever_its_stages_are_blocked_in() {
         // A ral stage reading a live upstream that never writes ...
         "sleep 60 | !{ touch READY; from-line; return () }",
         // ... and one writing more than an edge holds.
-        "let big = repeat 60 !{repeat 1000 x}; !{ touch READY; echo $big; echo $big } | sleep 60",
+        "let big = repeat $[60] !{repeat $[1000] x}; !{ touch READY; echo $big; echo $big } | sleep 60",
     ] {
         let out = strike(libc::SIGINT, script, || ());
         assert_eq!(out.status, SIGINT_STATUS, "{script}: {out:?}");

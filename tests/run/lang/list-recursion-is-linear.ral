@@ -6,9 +6,9 @@ let sum = { |xs acc|
         sum $rest $[$acc + $x]
     }
 }
-echo !{sum !{range 0 100000} 0}
+echo !{sum !{range $[0] $[100000]} $[0]}
 
 let build = { |i n acc|
     if $[$i == $n] { return $acc } else { build $[$i + 1] $n [...$acc, $i] }
 }
-echo !{length !{build 0 100000 []}}
+echo !{length !{build $[0] $[100000] []}}

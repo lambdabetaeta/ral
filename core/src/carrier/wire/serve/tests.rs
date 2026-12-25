@@ -558,7 +558,7 @@ fn both_carriers_run_aside_without_powers_names_or_workers() {
     let exercise = |transport: &dyn Transport| {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name).display().to_string();
-        std::fs::write(at("m.ral"), "let a = 2\n").unwrap();
+        std::fs::write(at("m.ral"), "let a = $[2]\n").unwrap();
         let (module, out) = (at("m.ral"), at("out"));
         let run = |aside, src: &str| {
             let run = Run {
@@ -570,14 +570,14 @@ fn both_carriers_run_aside_without_powers_names_or_workers() {
         };
         let reads = format!("let m = use '{module}'; return $m[a]");
         let writes = format!("echo hi > '{out}'");
-        let born = format!("let mine = 2; let w = spawn {{ {SLEEP} 60 }}; return $mine");
+        let born = format!("let mine = $[2]; let w = spawn {{ {SLEEP} 60 }}; return $mine");
         let made = || std::fs::exists(&out).unwrap();
         assert!(is_two(&run(false, &born)));
 
         for src in [
             "return $[1 + 1]",
             "ask-host",
-            "let theirs = 2; return $theirs",
+            "let theirs = $[2]; return $theirs",
         ] {
             assert!(is_two(&run(true, src)), "{src}");
         }
@@ -594,8 +594,8 @@ fn both_carriers_run_aside_without_powers_names_or_workers() {
                 &format!("detach 'x' '{SLEEP}' ['0']"),
                 "an active grant withholds it",
             ),
-            ("spawn { return 1 }", "this run may start no worker"),
-            ("watch 'x' { return 1 }", "this run may start no worker"),
+            ("spawn { return $[1] }", "this run may start no worker"),
+            ("watch 'x' { return $[1] }", "this run may start no worker"),
         ] {
             let Report::Ran(Ran {
                 ending: Ending::Err(fact),

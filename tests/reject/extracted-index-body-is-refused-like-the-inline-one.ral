@@ -1,5 +1,5 @@
 # codes: T0010
 # at: 4:17
-# contains: couldn't match type Map α with type String
+# contains: couldn't match type String with type Map α
 let f = { |x| $x[$x] }
-map $f [1]
+map $f $[[1]]

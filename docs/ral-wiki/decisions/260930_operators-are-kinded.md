@@ -1,20 +1,20 @@
 ---
 status: active
-amended_by: [decisions/261102_a-written-key-is-a-name]
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+amended_by: [decisions/261102_a-written-key-is-a-name, decisions/261225_a-bare-word-is-text]
+verified_at_commit: f3451e433
+verified_at_date: 2026-12-25
 anchors: [Kind, Unifier::admit, meet_kind, KindMismatch]
 ---
 
 # Operators are kinded
 
-**A type variable carries a kind on the chain `number ⊂ comparable ⊂ scalar ⊂ nonunit ⊂ data ⊂ any`, and each operator states the kind it takes; there are no dictionaries.**
+**A type variable carries a kind on the chain `number ⊂ numeric ⊂ scalar ⊂ nonunit ⊂ data ⊂ any`, and each operator states the kind it takes; there are no dictionaries.**
 
 ## Context
 
 - `+`, `<`, `==` and interpolation accept several types, and a helper such as `let log = { |n| echo "n: $n" }` must stay generic.
 - Without a stated requirement, `$["a" + "b"]` and `$[$f == $f]` are accepted and fail at run time.
-- The set of predicates is closed and fixed, as Elm's `number` and `comparable` and SML's equality types are: nothing needs dictionaries passed at run time or instances resolved.
+- The set of predicates is closed and fixed, as Elm's `number` and SML's equality types are: nothing needs dictionaries passed at run time or instances resolved.
 
 ## Decision
 
@@ -22,13 +22,14 @@ anchors: [Kind, Unifier::admit, meet_kind, KindMismatch]
 
   | kind | admits | demanded by |
   |---|---|---|
-  | `number` | Int, Float | `+ - * /`, unary `-` |
-  | `comparable` | the above and String | `< > <= >=` (hence the prelude's `lt`, `gt`, `sort-list`), `sort-list-by`'s key, `int`, `float` |
+  | `number` | Int, Float | `+ - * /`, unary `-`, `< > <= >=` (hence the prelude's `lt`, `gt`, `sort-list`), `sort-list-by`'s key |
+  | `numeric` | the above, and a String that spells a number | `int`, `float`, a status (`exit`, `fail`, `raise`, `exits`, `tolerate`) |
   | `scalar` | the above and Bool | each interpolation part |
   | `nonunit` (deep) | the above, bytes, lists, maps, records and tags | a boundary's result ([[invariants/no-use-takes-decoded-data-as-unit|no-use-takes-decoded-data-as-unit]]) |
   | `data` (deep) | everything but a block and a handle | `==`, `!=`, `str`, the encoders, host builtins that serialise their argument |
   | `any` | every head | what nothing constrains |
 
+  **Text has no order**: it is sorted by `sort-text`, as a map sorts its keys. **Only what ends a run reads text**, `exit 1` and `[status: 2]`, by the one reading `int` has; what comes back is an `Int`.
   `%` is `Int → Int → Int`. `Unit` is in no kind below `data`, so it is neither a word nor an interpolant.
 - **Two variables unite at the smaller kind.** Because the kinds form a chain, the meet is the lesser, and no meet binds a variable to a head.
 - **Binding checks the head.** `nonunit` and `data` are deep: each imposes `data` on every component of a list, map, record or variant, and on the tail row's deep bit, so each field added later through the tail is data too.

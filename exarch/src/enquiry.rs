@@ -1,6 +1,6 @@
 //! Request codecs and answer validation for the exarch harness.
 
-use crate::card::{Card, encode_card, value_to_card};
+use crate::card::{Card, encode_card, text_for_number, value_to_card};
 use crate::failure::{CardFailure, DecodeRefusal, check_name};
 use crate::record::{Entry, Found as Hits, Hit, Memory, NonEmpty, Span, Stretch, TranscriptTurn};
 use crate::schedule::{Asked, CronSchedule, ScheduleInfo, fmt_duration, parse_duration};
@@ -365,15 +365,13 @@ impl Datum for Card {
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let card = value_to_card(v).ok_or_else(|| {
-            DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Card(
-                CardFailure::NotCard(Found::of(v)),
-            )))
-        })?;
+        let refused = |why| DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Card(why)));
+        if let Some(field) = text_for_number(v) {
+            return Err(refused(CardFailure::TextForNumber(field)));
+        }
+        let card = value_to_card(v).ok_or_else(|| refused(CardFailure::NotCard(Found::of(v))))?;
         if card.marks().is_empty() {
-            return Err(DecodeFailure::new(DecodeCause::host(&DecodeRefusal::Card(
-                CardFailure::Empty,
-            ))));
+            return Err(refused(CardFailure::Empty));
         }
         Ok(card)
     }

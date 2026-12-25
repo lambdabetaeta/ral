@@ -1,5 +1,5 @@
 # codes: T0010
 # at: 5:13
 # contains: only records, lists and maps are read with `[…]`
-let r = [a: 1]
+let r = $[[a: 1]]
 return $r[a][b]

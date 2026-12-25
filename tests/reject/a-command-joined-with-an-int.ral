@@ -3,4 +3,4 @@
 # contains: an `if` returns one type, but one branch is a command and the other returns an Int
 # contains: the command's output is not captured: decode it, `return !{… | from-json}`, or write the value out with `echo`
 # A command/Int join blames the later arm (SPEC §19.7).
-let f = { |c| if $c { hostname } else { return 5 } }
+let f = { |c| if $c { hostname } else { return $[5] } }

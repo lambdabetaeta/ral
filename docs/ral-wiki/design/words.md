@@ -7,7 +7,7 @@ An atom is a bare word, a literal `'…'`, an interpolation `"…"`, or a splice
 ## The rule
 
 - Passing a value and constructing text are different operations, and the source shows which one happens: `$x` passes a value of any type, `"$x"` renders it as text, and only text, numbers and booleans may be rendered (SPEC §4.4).
-- Interpolation is ral's one conversion, with one syntax. Contact between fragments would be a second, implicit one, with its own three-way typing: a bare numeral is a number, a lone splice is its value, anything compound is text.
+- Interpolation is ral's one conversion, with one syntax. Contact between fragments would be a second, implicit one, with its own typing: a lone splice is its value, anything compound is text.
 - ral never splits a word after substitution, so gluing would be harmless to evaluate, but it would make a missing space between two arguments valid concatenation that no command's typing can tell from the intended one: `printf '%s\n'"$x"` would be one format argument and no data.
 - Where gluing is legal, quoting the part that needs it becomes idiomatic, and there is no principled line between `--prefix='/opt/my dir'` and `'a'"b"'c'`. Keeping a quoted string a whole word keeps the discipline: separate arguments; constructed text inside an interpolation.
 - Without the rule the failure is silent: `$dir/file` would pass two arguments, `[/tmp] [/x]`, and run. With it, the error comes before anything runs and carries the correct spelling.
@@ -29,11 +29,11 @@ An atom is a bare word, a literal `'…'`, an interpolation `"…"`, or a splice
 - **A bash spelling is refused by name, never reread:** `${…}`, `$(cmd …)`, `$((…))`, `$1`, `$@`, `&>` and a line-ending `\` each fail with ral's spelling in the message. `$(cmd)` is a dereference, so it fails only when `cmd` is unbound, and its T0071 help says `!{cmd}`.
 - **A mismatched closer is a definite error, not incomplete input,** so the REPL never waits for a line that cannot repair it.
 
-Literal shape is lexical as well: a bare word the numeral grammar accepts denotes that number wherever it stands ([[invariants/numerals-denote-numbers|numerals-denote-numbers]]), and the redirect spellings are a closed table ([[invariants/redirects-are-the-three-standard-streams|redirects-are-the-three-standard-streams]]). Where these live in the code: [[map/core/syntax|syntax]].
+Literal shape is lexical as well: a bare word is its text, and a numeral denotes a number only in `$[…]` ([[invariants/a-word-is-its-text|a-word-is-its-text]]), and the redirect spellings are a closed table ([[invariants/redirects-are-the-three-standard-streams|redirects-are-the-three-standard-streams]]). Where these live in the code: [[map/core/syntax|syntax]].
 
 ## Rejected
 
-- **Touching fragments form one word, meaning their interpolation.** Reuses interpolation's semantics, but its slogan, *a word is an interpolation and quotes only admit whitespace*, is false: a bare fragment processes no escapes, `'…'` suppresses interpolation, and a lone bare fragment is a literal (`1` is an Int) while `"1"` is text.
+- **Touching fragments form one word, meaning their interpolation.** Reuses interpolation's semantics, but its slogan, *a word is an interpolation and quotes only admit whitespace*, is false: a bare fragment processes no escapes, `'…'` suppresses interpolation, and a lone bare fragment `true` is a Bool while `"true"` is text.
 - **A bare word is a double-quoted string without the quotes; a quote is a boundary.** Admits `$dir/file` but not `--prefix="$dir"`, so whole-word quoting must still be learned, and its justifying analogy is false: `echo hi` runs a command and `"echo" hi` is a type error.
 - **Quotes and `$` ordinary inside a word.** `--prefix=$d` becomes the literal word `--prefix=$d`: it fails silently in the same situations, with nothing for a diagnostic to hook on.
 - **A string-only concatenation operator.** Redundant: interpolation is that operation.

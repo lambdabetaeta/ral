@@ -22,7 +22,7 @@ assert_eq 'session binding' true !{headed double session}
 assert_eq 'session type' true !{re-match 'type +Int → Returns Int' !{explain double}}
 
 # A rebinding shadows the prelude's function: explain describes what applies
-let sum = { |xs| return 0 }
+let sum = { |xs| return $[0] }
 assert_eq 'shadowing binding' true !{headed sum session}
 
 echo 'explain kinds tests done'

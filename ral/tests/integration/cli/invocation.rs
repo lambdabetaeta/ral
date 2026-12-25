@@ -49,7 +49,7 @@ fn code_options_preserve_code_and_its_arguments() {
 fn piped_stdin_runs_as_one_script() {
     let (_dir, env) = rc_home(&rc_source(&[("startup", "`set { echo repl-started }")]));
     for args in [&[][..], &["-s"], &["-i", "-s"]] {
-        let out = repl(args, &env, "let x = 2\n$x\necho $[$x + 1]\n");
+        let out = repl(args, &env, "let x = $[2]\n$x\necho $[$x + 1]\n");
         assert_eq!(
             (out.status, out.stdout.as_str()),
             (0, "3\n"),
@@ -131,7 +131,7 @@ fn bytes_that_are_not_text_are_left_out_passed_on_or_refused() {
 /// Written here and not in the corpus, where git may change line endings.
 #[test]
 fn crlf_source_lexes_and_runs() {
-    let source = "# comment\nlet peek = 2\n\necho $[$peek + 1]\necho #'raw\nline'#\n";
+    let source = "# comment\nlet peek = $[2]\n\necho $[$peek + 1]\necho #'raw\nline'#\n";
     let out = crate::common::run("ral_crlf", &source.replace('\n', "\r\n"));
     assert_eq!(
         (out.status, out.stdout.as_str()),

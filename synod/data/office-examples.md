@@ -3,7 +3,7 @@
 Inspect a table before choosing a transformation:
 
     let rows = from-csv < recipients.csv
-    [rows: !{length $rows}, sample: !{take 3 $rows}]
+    [rows: !{length $rows}, sample: !{take $[3] $rows}]
 
 The binding keeps the whole table; the turn returns only its size and a
 sample. CSV fields are strings, including numbers. `to-csv` writes columns
@@ -17,7 +17,7 @@ the result:
       if !{exists $output} { fail [status: 1, message: #'`letter.docx` already exists; choose another output name.'#] }
       pandoc draft.md -o $output
       let text = pandoc -t plain $output | from-lines
-      [file: $output, lines: !{length $text}, preview: !{take 10 $text}]
+      [file: $output, lines: !{length $text}, preview: !{take $[10] $text}]
     }
     $conversion[outcome]
 

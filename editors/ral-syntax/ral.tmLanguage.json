@@ -22,7 +22,7 @@
     { "include": "#redirection" },
     { "include": "#pipe-operator" },
     { "include": "#chain-operator" },
-    { "include": "#number" },
+    { "include": "#position" },
     { "include": "#boolean" },
     { "include": "#unit" },
     { "include": "#control-name" },
@@ -106,12 +106,23 @@
     },
 
     "interp-deref-index": {
-      "match": "(\\$)([a-zA-Z_](?:[a-zA-Z0-9_-]*[a-zA-Z0-9_])?)(\\[[^\\]]*\\])*",
-      "captures": {
+      "begin": "(\\$)([a-zA-Z_](?:[a-zA-Z0-9_-]*[a-zA-Z0-9_])?)",
+      "end": "(?!\\[)",
+      "beginCaptures": {
         "1": { "name": "punctuation.definition.variable.ral" },
-        "2": { "name": "variable.other.ral" },
-        "3": { "name": "punctuation.section.index.ral" }
-      }
+        "2": { "name": "variable.other.ral" }
+      },
+      "patterns": [
+        { "include": "#position" },
+        { "name": "punctuation.section.index.ral", "match": "\\[[^\\]]*\\]" }
+      ]
+    },
+
+    "position": {
+      "comment": "A written position, as in $xs[0]: digits in an index touching its operand.",
+      "name": "punctuation.section.index.ral",
+      "match": "(?<=[^\\s\\[({,;|:=.])\\[([0-9]+)\\]",
+      "captures": { "1": { "name": "constant.numeric.ral" } }
     },
 
     "interp-force-plain": {
@@ -177,7 +188,7 @@
       "comment": "After an atom, retain binary-operator expectation through whitespace and comments.",
       "begin": "([+-])(?=(?:(?:[0-9]+\\.[0-9]*|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[0-9]+)(?=$|[\\s|{}\\[\\]$^!<>\"'`();,+*/%=&\\-]|:(?=[\\s,\\]})]|$)))|(?=(?:#+)'|!\\{|[^\\s#!\\])},;`+*/%=&|<>\\-])",
       "beginCaptures": { "1": { "name": "constant.numeric.ral" } },
-      "end": "(?=[\\])])",
+      "end": "(?=[\\])},]|:(?=[\\s,\\]})]|$))",
       "patterns": [
         { "include": "#arith-binary" },
         { "include": "#arith-atoms" }
@@ -200,7 +211,7 @@
           "match": "(?:(?:[0-9]+\\.[0-9]*|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[0-9]+)(?=$|[\\s|{}\\[\\]$^!<>\"'`();,+*/%=&\\-]|:(?=[\\s,\\]})]|$))"
         },
         { "include": "#block" },
-        { "include": "#collection" },
+        { "include": "#arith-collection" },
         {
           "begin": "\\(",
           "end": "\\)",
@@ -212,6 +223,22 @@
           "comment": "Keep exponent signs inside malformed numeral words.",
           "match": "(?:(?:[0-9]+\\.[0-9]*|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[0-9]+|[^\\s|{}\\[\\]$^!<>\"'`();,:#?&+*/%=\\-]|:(?![\\s,\\]})]|$))(?:[^\\s|{}\\[\\]$^!<>\"'`();,:+*/%=&\\-]|:(?![\\s,\\]})]|$))*"
         }
+      ]
+    },
+
+    "arith-collection": {
+      "comment": "A list or record inside $[...] is still arithmetic, up to the next block.",
+      "begin": "\\[",
+      "end": "\\]",
+      "beginCaptures": { "0": { "name": "punctuation.section.bracket.ral" } },
+      "endCaptures": { "0": { "name": "punctuation.section.bracket.ral" } },
+      "patterns": [
+        { "name": "punctuation.separator.comma.ral", "match": "," },
+        { "name": "punctuation.separator.colon.ral", "match": ":(?=[\\s,\\]})]|$)" },
+        { "include": "#spread" },
+        { "include": "#boolean" },
+        { "include": "#unit" },
+        { "include": "#arith-inner" }
       ]
     },
 
@@ -236,6 +263,7 @@
         { "include": "#comment" },
         { "include": "#string-single" },
         { "include": "#string-double" },
+        { "name": "constant.numeric.ral", "match": "(?<=\\[)[0-9]+(?=\\])" },
         {
           "begin": "\\[",
           "end": "\\]",
@@ -355,11 +383,6 @@
     "chain-operator": {
       "match": "\\?",
       "name": "keyword.operator.chain.ral"
-    },
-
-    "number": {
-      "name": "constant.numeric.ral",
-      "match": "[+-]?(?:(?:[0-9]+\\.[0-9]*|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?|[0-9]+)(?=$|[\\s|{}\\[\\]$^!<>\"'`();,]|:(?=[\\s,\\]})]|$))"
     },
 
     "boolean": {

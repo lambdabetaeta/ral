@@ -1,9 +1,9 @@
 # ral prelude — standard library
 
 # Comparison and size — the `$[…]` operators and `length` under names.
-## Whether `a` < `b`: numbers numerically, strings lexicographically.
+## Whether the number `a` < `b`.
 let lt = { |a b| return $[$a < $b] }
-## Whether `a` > `b`: numbers numerically, strings lexicographically.
+## Whether the number `a` > `b`.
 let gt = { |a b| return $[$a > $b] }
 ## Whether a list is empty.
 let is-empty = { |xs| return $[!{length $xs} == 0] }
@@ -32,13 +32,15 @@ let fold = { |f acc xs|
 let map = { |f xs| fold { |ys x| return [...$ys, !{$f $x}] } [] $xs }
 ## filter <fn> <list>  — the elements on which fn returns true, in order.
 let filter = { |keep xs| fold { |ys x| if !{$keep $x} { return [...$ys, $x] } else { return $ys } } [] $xs }
-## sort-list-by <fn> <list>  — the list stably sorted by fn's key of each element.
+## sort-list-by <fn> <list>  — the list stably sorted by fn's key of each element, a number.
 let sort-list-by = { |key xs|
     let keys = map $key $xs
     map { |i| nth $i $xs } !{sort-indices $keys}
 }
-## Sort a list ascending: numbers numerically (Int and Float exactly), strings lexicographically.
+## Sort a list of numbers ascending, comparing Int and Float exactly.
 let sort-list = { |xs| map { |i| nth $i $xs } !{sort-indices $xs} }
+## Sort a list of strings, in the order of a map's keys.
+let sort-text = { |xs| concat !{values !{group-by $identity $xs}} }
 
 # Strings — direct builtins: upper, lower, re-split, re-match,
 # re-replace, re-replace-all, string-replace, intercalate, slice,
@@ -143,7 +145,7 @@ let drop = { |n items|
     }
 }
 ## `s` repeated `n` times; empty when `n <= 0`.
-let repeat = { |n s| intercalate '' !{map { |_| return $s } !{range 0 $n}} }
+let repeat = { |n s| intercalate '' !{map { |_| return $s } !{range $[0] $n}} }
 ## Pad `s` on the left with `c` to width `w`; never truncates.
 let pad-left = { |w c s| return "!{repeat $[$w - !{length !{chars $s}}] $c}$s" }
 ## Pad `s` on the right with `c` to width `w`; never truncates.
@@ -214,7 +216,7 @@ let par = { |f items jobs|
                 _schedule [...!{take $k $running}, ...$younger] $pending $i $born
             }
         }
-        map { |h| await $h } !{_schedule [] $items 0 []}
+        map { |h| await $h } !{_schedule [] $items $[0] []}
     }
 }
 
@@ -261,7 +263,7 @@ let with-temp-file = { |body| guard { temp-file } $body { |f _| rm -f $f } }
 # argument against the within-scoped cwd, which the bundled `test`
 # wrappers they replaced did not.
 ## Count a file's lines by `from-lines`' rule, in bounded memory.
-let line-count  = { |p| fold-lines { |n _| return $[$n + 1] } 0 < $p }
+let line-count  = { |p| fold-lines { |n _| return $[$n + 1] } $[0] < $p }
 ## true if a file has zero bytes or a directory has no entries.
 let file-empty  = { |p|
     if !{is-dir $p} {
@@ -285,7 +287,7 @@ let difference = { |a b| fold { |m k| if !{has $b $k} { return $m } else { retur
 
 # Standard library
 ## Sum a list of numbers.
-let sum = { |items| fold { |acc x| return $[$acc + $x] } 0 $items }
+let sum = { |items| fold { |acc x| return $[$acc + $x] } $[0] $items }
 
 ## The larger of two numbers.
 let max = { |a b| if $[$a >= $b] { return $a } else { return $b } }
@@ -304,7 +306,7 @@ let minimum = { |xs|
 ## record in `f` to mix element types — lists are homogeneous — and to chain
 ## into higher dimensions; this is the meshgrid of a benchmark matrix:
 ##   let grid = cross $progs $strats { |p s| [prog: $p, strat: $s] }
-##   cross $grid !{range 1 4} { |row r| [row: $row, rep: $r] }
+##   cross $grid !{range $[1] $[4]} { |row r| [row: $row, rep: $r] }
 let cross = { |a b f| flat-map { |x| map { |y| $f $x $y } $b } $a }
 
 ## Partition `xs` into a map from string key to the list of elements that
@@ -373,7 +375,7 @@ let option-or = { |default opt|
 ## Zip items with their indices: enumerate $xs → [[index: 0, item: x0], ...].
 let enumerate = { |items|
     let count = !{length $items}
-    map { |i| return [index: $i, item: !{nth $i $items}] } !{range 0 $count}
+    map { |i| return [index: $i, item: !{nth $i $items}] } !{range $[0] $count}
 }
 
 ## Flatten a list of lists one level (tail-recursive).

@@ -1,4 +1,4 @@
 # codes: T0010
 # at: 4:19
 # contains: `within`, `grant`, `try`, `exits`, `audit`, `spawn` and `gather` run a body block
-within [dir: "x"] 5
+within [dir: "x"] $[5]

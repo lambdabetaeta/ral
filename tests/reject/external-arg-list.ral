@@ -1,5 +1,5 @@
 # codes: T0057
-# at: 5:28
+# at: 5:31
 # contains: as an argument to `/bin/echo`
 # contains: ...$xs
-let xs = [1, 2]; /bin/echo $xs
+let xs = $[[1, 2]]; /bin/echo $xs

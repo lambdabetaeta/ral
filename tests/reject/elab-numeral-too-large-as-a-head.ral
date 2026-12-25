@@ -1,5 +1,0 @@
-# codes: E0010
-# at: 5:9
-# contains: `9223372036854775808` is too large for an Int, which runs from -9223372036854775808 to 9223372036854775807
-# contains: quote it if you mean the text: `'9223372036854775808'`
-let a = 9223372036854775808

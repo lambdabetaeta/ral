@@ -63,7 +63,7 @@ fn headless_attends_the_hosts_exact_staged_prompt_in_both_formats() {
             launch.policy,
             launch.system,
             engine,
-            replying(&["[answer: 42]"]),
+            replying(&["$[[answer: 42]]"]),
             ral_core::protocol::RecordedGrants::default(),
             Some(Stage::Prompt(prompt.into())),
         )
@@ -285,7 +285,7 @@ fn stop_keeps_helpers_working_and_their_report_in_the_same_job() {
     let script = Script::new()
         .then(Reply::text("waiting for help"))
         .then(Reply::text("thanks for the update"));
-    let (host, root, helper, mut signals) = waiting_on_helper(script, replying(&["42"]));
+    let (host, root, helper, mut signals) = waiting_on_helper(script, replying(&["$[42]"]));
     let stopped_job = job(&root).expect("the pending helper keeps the job open");
     assert_eq!(root.stop(stopped_job).unwrap(), Some(Vec::new()));
     assert!(helper.is_live(), "a stop cancels no helper life");
@@ -351,7 +351,7 @@ fn a_reused_helper_keeps_its_thread_and_live_feed() {
     for _ in 0..3 {
         script = script.then(Reply::text("thanks for the second reply"));
     }
-    let (host, root, helper, mut signals) = waiting_on_helper(script, replying(&["1", "2"]));
+    let (host, root, helper, mut signals) = waiting_on_helper(script, replying(&["$[1]", "$[2]"]));
     helper.steer("help".into(), None).unwrap();
     signals.extend(wait_settled(&host));
     assert!(replied(&helper, 1));

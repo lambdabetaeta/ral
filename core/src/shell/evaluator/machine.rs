@@ -5,8 +5,8 @@
 //! state holds a returned value or a function awaiting arguments.
 
 use crate::fact::{
-    CountRule, DepthKind, Expected, FailureCode as _, InvalidCause, InvariantFailure, Reason,
-    StateFailure, ValueShape,
+    CountRule, DepthKind, Expected, FailureCode as _, InvalidCause, InvariantFailure, Projection,
+    Reason, StateFailure, ValueShape,
 };
 use either::Either;
 use std::num::NonZeroU8;
@@ -71,6 +71,17 @@ fn target_val(val: &Val, env: Env, sig: &Signature) -> Result<Target, Error> {
         Val::Thunk(node) => Ok(Either::Left((Arc::clone(node.shape()), env))),
         _ => target(&Value::close(val, &env, sig)?),
     }
+}
+
+/// The statuses that `exits` lists.
+fn statuses(codes: &Value) -> Result<Vec<NonZeroU8>, Error> {
+    let codes = codes.as_list("exits")?;
+    (codes.iter().enumerate())
+        .map(|(i, code)| {
+            let status = code.status("exits").and_then(|status| status.read("exits"));
+            status.map_err(|error| error.at(Projection::Index(i.into())))
+        })
+        .collect()
 }
 
 /// A rule's result as the `Step` it stands for: `Break` is an outcome still
@@ -772,7 +783,7 @@ impl<'m> Stack<'m> {
             } => {
                 let codes = codes
                     .as_ref()
-                    .map(|codes| Value::close(&codes.item, &env, shell.sig())?.read("exits"))
+                    .map(|codes| statuses(&Value::close(&codes.item, &env, shell.sig())?))
                     .transpose()?;
                 let handler = Value::close(&handler.item, &env, shell.sig())?;
                 let body = target_val(&body.item, env, shell.sig())?;
@@ -1438,10 +1449,10 @@ mod tests {
     #[test]
     fn a_natives_refusal_is_located_at_the_command_that_saturates_it() {
         for source in [
-            "nth 5 [1]",
-            "let held = nth 5\nheld [1]",
-            "let at = { |i| try { nth $i } { |_| nth 0 } }\nat 5 [1]",
-            "let at = { try $nth { |_| nth } }\nat 5 [1]",
+            "nth $[5] $[[1]]",
+            "let held = nth $[5]\nheld $[[1]]",
+            "let at = { |i| try { nth $i } { |_| nth $[0] } }\nat $[5] $[[1]]",
+            "let at = { try $nth { |_| nth } }\nat $[5] $[[1]]",
         ] {
             let mut shell = core_shell();
             let before = shell.local.audit.call_site().clone();
@@ -1504,13 +1515,13 @@ mod tests {
     fn a_closure_captures_only_the_names_it_mentions() {
         let mut shell = core_shell();
         let source = "let big = 'payload'\n\
-                      let k = 1\n\
-                      let none = { 1 }\n\
+                      let k = $[1]\n\
+                      let none = { $[1] }\n\
                       let some = { echo $big }\n\
                       let decode = from-json-at\n\
                       let even = { |n| if $[$n == 0] { return true } else { odd $[$n - 1] } }\n\
                       let odd = { |n| if $[$n == 0] { return false } else { even $[$n - $k] } }\n\
-                      even 10";
+                      even $[10]";
         assert_eq!(run_source(source, &mut shell).unwrap(), Value::bool(true));
         for (name, holds_big, holds_k) in [
             ("none", false, false),
@@ -1536,7 +1547,7 @@ mod tests {
     fn a_definition_made_after_a_closure_is_invisible_to_it() {
         let mut shell = core_shell();
         run_source("let h = { zqx-cmd }", &mut shell).expect("define h");
-        let out = run_source("let zqx-cmd = { 1 }\n!$h", &mut shell);
+        let out = run_source("let zqx-cmd = { $[1] }\n!$h", &mut shell);
         assert!(out.is_err(), "{out:?}");
     }
 
@@ -1726,8 +1737,8 @@ mod tests {
     fn stack_cap_refuses_and_leaves_stdout_untouched() {
         let mut shell = core_shell();
         shell.session.stack_limit = 4;
-        let source = "let f = { |n| if $[$n <= 0] { return 0 } else { \
-                      let prev = !{ f $[$n - 1] }; return $[$n + $prev] } }\nf 100";
+        let source = "let f = { |n| if $[$n <= 0] { return $[0] } else { \
+                      let prev = !{ f $[$n - 1] }; return $[$n + $prev] } }\nf $[100]";
         let refused = error(run_source(source, &mut shell));
         assert_eq!(refused.reason, depth(DepthKind::EvalStack, 4));
         assert!(matches!(shell.io.stdout, Sink::Stdout));
@@ -1739,10 +1750,10 @@ mod tests {
             const LIMIT: usize = 10_000;
             let mut shell = fresh_shell();
             shell.set_stack_limit(LIMIT);
-            let source = "let f = { |n| if $[$n == 0] { return 0 } else { \
-                          let r = map { |k| f $k } [$[$n - 1]]; return $[$r[0] + 1] } }\nf 1000";
+            let source = "let f = { |n| if $[$n == 0] { return $[0] } else { \
+                          let r = map { |k| f $k } [$[$n - 1]]; return $[$r[0] + 1] } }\nf $[1000]";
             assert_eq!(run_source(source, &mut shell).unwrap(), Value::int(1000));
-            let refused = error(run_source("f 100000", &mut shell));
+            let refused = error(run_source("f $[100000]", &mut shell));
             assert_eq!(refused.reason, depth(DepthKind::EvalStack, LIMIT));
         });
     }
@@ -1760,8 +1771,8 @@ mod tests {
             }),
         )];
         on_a_small_stack(|| {
-            let source = "let f = { |n| if $[$n <= 0] { return 0 } else { \
-                          re-enter { f $[$n - 1] } } }\nf 100000";
+            let source = "let f = { |n| if $[$n <= 0] { return $[0] } else { \
+                          re-enter { f $[$n - 1] } } }\nf $[100000]";
             let refused = error(run_source(source, &mut shell_with(&REENTER)));
             assert_eq!(
                 refused.reason,
@@ -1803,7 +1814,10 @@ mod tests {
     /// A loop of forces stops, as a block does, located where it met the stop.
     #[test]
     fn a_cancelled_run_stops_located() {
-        for source in ["let f = { !$f }\n!$f", "if true { let x = 1; return $x }"] {
+        for source in [
+            "let f = { !$f }\n!$f",
+            "if true { let x = $[1]; return $x }",
+        ] {
             let mut shell = core_shell();
             let mooring = Mooring::adrift();
             shell.scope = Scope::clone(&mooring.home);

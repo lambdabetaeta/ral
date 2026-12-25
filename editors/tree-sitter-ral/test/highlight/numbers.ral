@@ -1,0 +1,15 @@
+echo 007
+#    ^ !number
+
+return $[5]
+#        ^ number
+
+return $[[1, 2]]
+#         ^ number
+
+return $[[port: 80]]
+#               ^ number
+
+echo $xs[0] 5
+#        ^ number
+#           ^ !number

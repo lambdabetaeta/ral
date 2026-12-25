@@ -55,6 +55,7 @@ pub(crate) enum DecodeRefusal {
 pub(crate) enum CardFailure {
     NotCard(Found),
     Empty,
+    TextForNumber(&'static str),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +119,15 @@ impl HostCause for DecodeRefusal {
             Self::Card(c) => c.describe(),
         }
     }
+
+    fn advice(&self) -> Vec<String> {
+        match self {
+            Self::Card(CardFailure::TextForNumber(_)) => {
+                vec![ral_core::syntax::BARE_WORD_IS_TEXT.into()]
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 
 impl CardFailure {
@@ -125,6 +135,9 @@ impl CardFailure {
         match self {
             Self::NotCard(found) => format!("expected a card, got {found}"),
             Self::Empty => "card cannot be empty".into(),
+            Self::TextForNumber(field) => {
+                format!("a card's `{field}` takes an Int, but this is text (String)")
+            }
         }
     }
 }

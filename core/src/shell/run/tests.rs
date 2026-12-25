@@ -384,7 +384,7 @@ fn hook_run(name: &HookName) -> Run {
 fn a_hook_run_registers_no_source() {
     let mut shell = core_shell();
     let name = HookName::session("test_hook");
-    register(&mut shell, &name, "{ 1 }", DefaultPolicy::denied());
+    register(&mut shell, &name, "{ $[1] }", DefaultPolicy::denied());
     let before = shell.sources().next_id();
     shell.run(hook_run(&name)).expect_ran();
     assert_eq!(shell.sources().next_id(), before);
@@ -544,7 +544,7 @@ fn an_aside_cannot_absorb_its_callers_interrupt() {
     });
     let mut shell = shell_on(runtime);
     *aside.lock().unwrap() = Some(shell.join_session());
-    let (verdict, _) = played(&mut shell, captured("interrupt-then-aside\nreturn 42"));
+    let (verdict, _) = played(&mut shell, captured("interrupt-then-aside\nreturn $[42]"));
     assert_eq!(verdict, "Interrupted");
     assert_eq!(*beside.lock().unwrap(), "1");
 }
@@ -553,7 +553,7 @@ fn an_aside_cannot_absorb_its_callers_interrupt() {
 fn an_aside_is_stopped_by_its_own_interrupt_and_by_its_sessions_cancel() {
     let shell = shell_on(striking_runtime());
     let mut aside = shell.join_session();
-    let (own, _) = played(&mut aside, captured("strike\nreturn 1"));
+    let (own, _) = played(&mut aside, captured("strike\nreturn $[1]"));
     assert_eq!(own, "Interrupted");
     shell.cancel_handle().cancel(RootCause::Cancelled);
     let (sessions, _) = played(&mut aside, captured("let y = 1\nreturn $y"));
@@ -569,7 +569,7 @@ fn a_session_is_deaf_to_the_ambient_causes() {
         crate::process::request_interrupt();
         crate::process::request_root_cancel(RootCause::Aborted);
     });
-    let (verdict, _) = ran(runtime, captured("raise-ambient-causes\nreturn 42"));
+    let (verdict, _) = ran(runtime, captured("raise-ambient-causes\nreturn $[42]"));
     crate::process::cancel::clear_root_request();
     assert_eq!(verdict, "42");
 }
@@ -664,7 +664,7 @@ fn a_stage_panic_stops_its_siblings_and_is_reraised() {
     crate::shell::boot::BakedPrelude::runtime().seat(&mut runtime);
     install_act(&mut runtime, "boom", |_, _| panic!("stage panic"));
     let started = Instant::now();
-    let src = "!{ each { |i| echo $i } !{range 1 1000000} } | !{ boom }";
+    let src = "!{ each { |i| echo $i } !{range $[1] $[1000000]} } | !{ boom }";
     assert_eq!(ran(runtime, captured(src)).0, "panic: stage panic");
     assert!(started.elapsed() < Duration::from_secs(3));
 }
@@ -740,14 +740,14 @@ fn a_caught_error_names_and_sites_its_innermost_visible_call() {
             (1, 19),
         ),
         (
-            "let xs = [1]",
+            "let xs = $[[1]]",
             "let _ = return $xs[3]; fail [status: 1, message: no]",
             "index",
             (2, 22),
         ),
         (
             "let f = { |xs| return $xs[3] }",
-            "let _ = f [1]; fail [status: 1, message: no]",
+            "let _ = f $[[1]]; fail [status: 1, message: no]",
             "index",
             (1, 23),
         ),
@@ -790,8 +790,9 @@ fn recurse(limit: usize, body: &str, n: u32) -> String {
     let mut shell = core_shell();
     shell.set_stack_limit(limit);
     let before = shell.local.audit.call_site().clone();
-    let src =
-        format!("let loop = {{ |n| if $[$n == 0] {{ return 0 }} else {{ {body} }} }}\nloop {n}");
+    let src = format!(
+        "let loop = {{ |n| if $[$n == 0] {{ return $[0] }} else {{ {body} }} }}\nloop $[{n}]"
+    );
     let (verdict, _) = played(&mut shell, captured(src));
     assert_eq!(shell.local.audit.call_site(), &before, "{body}");
     verdict
@@ -828,7 +829,7 @@ fn retry_exhaustion_preserves_non_raised_reason_and_live_provenance() {
         });
         let mut shell = shell_on(runtime);
         let file = shell.sources().next_id();
-        let src = format!("retry {attempts} {{\n    tick\n    return $[1 / 0]\n}}");
+        let src = format!("retry $[{attempts}] {{\n    tick\n    return $[1 / 0]\n}}");
         let End::Err(error) = shell.run(captured(src)).expect_ran() else {
             panic!("retry {attempts} must fail")
         };
@@ -1107,8 +1108,8 @@ fn an_acquire_struck_within_grace_installs_release_before_the_body_polls() {
             assert_eq!(shell.scope.poll(), Ok(()));
         });
         let src = format!(
-            "let first = nth 0\n\
-             guard {{ strike; finish-acquire; return [1] }} {body} {{ |_ end|\n\
+            "let first = nth $[0]\n\
+             guard {{ strike; finish-acquire; return $[[1]] }} {body} {{ |_ end|\n\
              case $end [`stopped: {{ |_| mark }}, `ok: {{ |_| fail [status: 1, message: unexpected] }},\n\
              `err: {{ |_| fail [status: 1, message: unexpected] }}, `exited: {{ |_| fail [status: 1, message: unexpected] }}] }}"
         );

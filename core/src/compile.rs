@@ -265,7 +265,7 @@ mod tests {
             ("echo \"on $(date)\"", "write `!{date}`"),
             ("echo !$(date)", "write `!{date}`"),
             (
-                "let data = 1; echo $(date)",
+                "let data = $[1]; echo $(date)",
                 "`!{date}`; did you mean `$data`?",
             ),
             ("echo $(git-log)", "write `!{git-log}`"),
@@ -294,10 +294,10 @@ mod tests {
 
     #[test]
     fn every_elaboration_error_of_a_unit_is_reported_in_source_order() {
-        let text = "let SCRIPT = 1\n\
-                    let f = { |x| return $x }; f ...[1]\n\
+        let text = "let SCRIPT = $[1]\n\
+                    let f = { |x| return $x }; f ...[$[1]]\n\
                     if true !{mk} else { () }\n\
-                    return [x: 1, x: 2]";
+                    return $[[x: 1, x: 2]]";
         let rejection = refused(text).reject(source(text));
         let codes: Vec<_> = rejection.reports.iter().filter_map(|r| r.code).collect();
         assert_eq!(codes, ["E0003", "E0006", "E0005", "E0007"]);
@@ -406,7 +406,7 @@ mod tests {
 
     #[test]
     fn module_exports_instantiate_polymorphically_and_hide_private_names() {
-        let library = "let id = { |x| return $x }; let _private = 1";
+        let library = "let id = { |x| return $x }; let _private = $[1]";
         let module = Arc::new(Module {
             top: compile(library, Unit::Module, &mut no_modules).unwrap(),
             origin: SourceOrigin::named("library.ral"),
@@ -415,7 +415,7 @@ mod tests {
             let text = format!("let m = use 'library.ral'; {text}");
             compile(&text, Unit::Script, &mut |_, _, _| Ok(Arc::clone(&module)))
         };
-        using("let n = $m[id] 1; let s = $m[id] 'a'").expect("each use has its own instance");
+        using("let n = $m[id] $[1]; let s = $m[id] 'a'").expect("each use has its own instance");
         let private = using("return $m[_private]").unwrap_err();
         assert!(matches!(private, CompileError::Types(_)));
     }

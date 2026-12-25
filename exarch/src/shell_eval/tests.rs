@@ -194,7 +194,7 @@ fn tool_call_partial_effects_persist_on_error() {
     let root = shown(&root);
     refused(
         &engine,
-        &format!("let pre = 41\ncd '{root}'\ncat /nonexistent\nlet post = 2"),
+        &format!("let pre = $[41]\ncd '{root}'\ncat /nonexistent\nlet post = 2"),
     );
     assert!(bound(&engine, "pre") && !bound(&engine, "post"));
     assert_eq!(ok(&engine, "return $[$pre + 1]"), "42");
@@ -209,12 +209,13 @@ fn edit_batch_is_atomic_and_non_interfering() {
     let engine = fresh();
     let (_dir, path, spelt) = file(BODY);
     let edit = |edits: &str| {
-        let source = format!("let rows = view-hash '{spelt}' 1 6\nedit-hash '{spelt}' [{edits}]");
+        let source =
+            format!("let rows = view-hash '{spelt}' $[1] $[6]\nedit-hash '{spelt}' [{edits}]");
         run_once(&engine, &source)
     };
 
-    // `hzzzzzz` is not `h` and six hex digits, so it matches no witness.
-    let stale = edit("[hash: $rows[1][hash], line: 'X'], [hash: 'hzzzzzz', line: 'Y']");
+    // `zzzzzz` is not hex, so it matches no witness.
+    let stale = edit("[hash: $rows[1][hash], line: 'X'], [hash: 'zzzzzz', line: 'Y']");
     assert_ne!(stale.exit, 0);
     assert_eq!(read(&path), BODY);
 
@@ -229,17 +230,16 @@ fn edit_batch_is_atomic_and_non_interfering() {
     assert_eq!(read(&path), "dup\nONE\nX\nY\ndup\n");
 }
 
-/// The model copies a witness bare. Its leading `h` keeps an all-digit one a
-/// string, and a backslash in the replacement is meant.
+/// The model copies a witness bare, and a backslash in the replacement is
+/// meant.
 #[test]
 fn a_bare_witness_edits_one_line_verbatim() {
     let engine = fresh();
     let (_dir, path, spelt) = file("body\n");
     let witness = ok(
         &engine,
-        &format!("let rows = view-hash '{spelt}' 1 2; $rows[0][hash]"),
+        &format!("let rows = view-hash '{spelt}' $[1] $[2]; $rows[0][hash]"),
     );
-    assert!(witness.starts_with('h'), "{witness}");
     let source = format!(r"edit-hash '{spelt}' [[hash: {witness}, line: 'A\n']]");
     let edited = run_once(&engine, &source);
     assert_eq!(
@@ -430,7 +430,7 @@ fn root_cancel_unwinds_inflight_run_shell() {
 fn byte_fields_render_as_lossy_text_not_decimal() {
     let value = ok(
         &fresh(),
-        "return [stderr: !{ints-to-bytes [107, 105, 108, 108, 101, 100, 255] | from-bytes}]",
+        "return [stderr: !{ints-to-bytes $[[107, 105, 108, 108, 101, 100, 255]] | from-bytes}]",
     );
     assert!(
         value.contains("stderr: #'killed") && !value.contains("107") && !value.contains("255"),
@@ -499,7 +499,7 @@ fn explore_dir_lists_the_tree_to_the_depth_asked() {
         (2, "a.txt,sub,sub/b.txt,sub/deep"),
         (3, "a.txt,sub,sub/b.txt,sub/deep,sub/deep/c.txt"),
     ] {
-        let walk = format!("intercalate ',' !{{explore-dir {depth} .}}");
+        let walk = format!("intercalate ',' !{{explore-dir $[{depth}] .}}");
         assert_eq!(ok(&engine, &walk), listing);
     }
 }
@@ -539,7 +539,7 @@ fn a_denied_walk_root_is_refused_as_denied_even_when_absent() {
     let (_dir, root) = tree(&[("present/secret.txt", "")]);
     for (name, exists) in [("present", true), ("absent", false)] {
         let path = root.join(name);
-        for walk in ["explore-dir 2", "find-files q"] {
+        for walk in ["explore-dir $[2]", "find-files q"] {
             let walk = format!("{walk} '{}'", shown(&path));
             let why = refused(&under(reading_all_but(&path)), &walk);
             assert!(!why.contains("does not exist"), "{walk}: {why}");
@@ -760,7 +760,7 @@ fn a_run_shows_its_reads_and_execs_in_order() {
     let read = || Observed::Read(Read { path: path.clone() });
     for (cmd, expected) in [
         (format!("from-string < '{path}'"), vec![read()]),
-        (format!("view-text '{path}' 1 2"), vec![read()]),
+        (format!("view-text '{path}' $[1] $[2]"), vec![read()]),
         (format!("use '{path}'"), vec![]),
         #[cfg(unix)]
         (
@@ -1034,7 +1034,7 @@ fn the_prompt_grep_idioms_run() {
         let idiom = prompt_snippet(md, "let hits = grep-files #'fn parse_'# src");
         let value = ok(&engine, &idiom);
         assert!(
-            value.contains("total: 1") && value.contains("fn parse_a() {}"),
+            value.contains("total: $[1]") && value.contains("fn parse_a() {}"),
             "{value}"
         );
         assert_eq!(value.contains("hash: "), witnessed, "{value}");

@@ -347,7 +347,7 @@ fn text_tools_hint_at_a_missing_file_and_at_one_that_is_not_text() {
         (
             "edit-hash",
             builtin_edit_hash,
-            vec![Value::list(vec![edit("h000000", "x")])],
+            vec![Value::list(vec![edit("000000", "x")])],
         ),
         (
             "edit-replace",

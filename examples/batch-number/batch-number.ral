@@ -13,12 +13,12 @@ let ext = { |name|
     ]
 }
 
-let files = sort-list !{filter { |p| is-file $p } !{glob "$root/*"}}
+let files = sort-text !{filter { |p| is-file $p } !{glob "$root/*"}}
 
 for !{enumerate $files} { |e|
     let src  = $e[item]
     let name = !{file-info $src}[name]
-    let num  = !{pad-left 4 '0' !{str $[$e[index] + 1]}}
+    let num  = !{pad-left $[4] '0' !{str $[$e[index] + 1]}}
     let dst  = "$root/$(prefix)-$num!{ext $name}"
     mv $src $dst
     echo "$src -> $dst"

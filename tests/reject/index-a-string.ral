@@ -1,6 +1,6 @@
 # codes: T0010 T0010 T0010
 # at: 6:8
-# contains: text is not read with `[…]`; use `slice $s 0 80` or `lines $s`
+# contains: text is not read with `[…]`; use `slice $s $[0] $[80]` or `lines $s`
 let x = 'hello'
 let k = 'name'
 echo $x[$k] $x[name] $x[0]

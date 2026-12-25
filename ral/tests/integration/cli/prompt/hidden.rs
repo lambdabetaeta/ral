@@ -64,7 +64,7 @@ fn without_colour_no_colour_is_sent_and_hidden_characters_stay_out() {
     let dir = TempDir::new().unwrap();
     remember(&dir, "echo r\x1bQs\u{9b}t\u{202e}u");
     let plugin = "[[name: p, adds: [`buffer-change { |_| \
-                  [`ghost 'GHOST', `paint [start: 0, end: 4, style: `comment]] }]]]";
+                  [`ghost 'GHOST', `paint [start: $[0], end: $[4], style: `comment]] }]]]";
     plugins_ral(dir.path(), &plugins_source(plugin));
     let rc = rc_source(&[("prompt", "`set { \"\\e[31mP> \" }")]);
     let mut session = session_with(&dir, 80, &rc, &[("NO_COLOR", "1")]);

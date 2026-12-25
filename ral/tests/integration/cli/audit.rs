@@ -118,7 +118,7 @@ fn a_withheld_verb_is_a_check_in_the_trail() {
 /// Workers end when they end; the trail holds them in birth order.
 #[test]
 fn a_gathers_workers_stand_in_birth_order() {
-    let script = "par { |d| /bin/sleep $d; return () } ['0.6', '0.3', '0'] 3";
+    let script = "par { |d| /bin/sleep $d; return () } ['0.6', '0.3', '0'] $[3]";
     let out = ral(&["--audit", "-c", script]);
     let trail = report(&out)["trail"].as_array().unwrap().clone();
     let slept: Vec<_> = trail

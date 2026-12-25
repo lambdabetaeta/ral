@@ -21,12 +21,12 @@ let f = { |x| echo "v: $x" }
 f { echo 1 }
 ### T0074
 let f = { |x| echo "v: $x" }
-f [1, 2]
+f $[[1, 2]]
 ### runs
 let f = { |x| echo $x }
 f { echo 1 }
 ### T0074
-let h = spawn "t" { return 1 }
+let h = spawn "t" { return $[1] }
 let g = { |a b| return $[$a == $b] }
 echo !{g $h $h}
 ### T0074
@@ -51,24 +51,24 @@ let m = use $p
 echo $[$m[val] + 1]
 ### T0010
 let m = use MODULE
-$m[load] 3
+$m[load] $[3]
 ### T0010
-within [handlers: [foo: { |args| return 3 }]] { let x = foo a; echo $x[b] }
+within [handlers: [foo: { |args| return $[3] }]] { let x = foo a; echo $x[b] }
 ### T0010
 within [handlers: [foo: { |args| return { echo hi } }]] { let x = foo a; echo $[$x == $x] }
 ### T0010
-within [handlers: [foo: { |args| return 3 }]] { echo $[!{foo a} + 1] }
+within [handlers: [foo: { |args| return $[3] }]] { echo $[!{foo a} + 1] }
 ### T0010
-let g = { |c| within [handlers: [foo: { |args| return 3 }]] { !$c } }
+let g = { |c| within [handlers: [foo: { |args| return $[3] }]] { !$c } }
 g { let y = foo a; echo "got $y" }
 ### T0010
-let g = { |c| within [handlers: [foo: { |args| return [1, 2] }]] { !$c } }
+let g = { |c| within [handlers: [foo: { |args| return $[[1, 2]] }]] { !$c } }
 g { let y = foo a; upper $y }
 ### T0011
-let g = { |c| within [handler: { |n args| return [1, 2] }] { !$c } }
+let g = { |c| within [handler: { |n args| return $[[1, 2]] }] { !$c } }
 g { let y = foo a; upper $y }
 ### T0021
-try { raise [message: 3] } { |e| echo $e[message] }
+try { raise $[[message: 3]] } { |e| echo $e[message] }
 ### T0020
 try { fail [status: 1, message: 'x'] } { |e| echo $e[nope] }
 ### T0011
@@ -78,21 +78,21 @@ let h = spawn "t" { from-json }
 let r = await $h
 echo $r
 ### T0010
-let r = [a: 1]
+let r = $[[a: 1]]
 let k = 'b'
 echo $r[$k]
 ### T0021
 let f = { |r| return $r[a] }
-echo !{f [b: 1]}
+echo !{f $[[b: 1]]}
 ### T0030
-let v = `a 1
+let v = $[`a 1]
 case $v [`b: { |x| echo $x }]
 ### fails
 let v = !{echo '{"tag":"a"}' | from-json}
 case $v [`b: { |x| echo $x }]
 ### T0074
 let v = !{echo '3' | from-json}
-$v 1
+$v $[1]
 ### T0074
 let v = !{echo '3' | from-json}
 !$v
@@ -136,7 +136,7 @@ let get = { |s| echo $s | from-json }
 let a = !{get 'true'}
 let b = !{get '3'}
 echo $[$a < $b]
-### fails
+### T0074
 let a = !{echo '{"k":3}' | from-json}
 let b = [k: 'x']
 echo $[$a[k] < $b[k]]
@@ -175,11 +175,11 @@ let e = !{echo '{"frame":3,"reason":{"x":1}}' | from-json}
 raise $e
 ### T0010
 let n = !{echo '"x"' | from-json}
-let xs = [1, 2]
+let xs = $[[1, 2]]
 echo $xs[$n]
 ### fails
 let m = !{echo '["b"]' | from-json}
-echo [1, ...$m]
+echo $[[1, ...$m]]
 ### fails
 let m = !{echo '3' | from-json}
 echo ...$m
@@ -209,7 +209,7 @@ let x = !{echo '3' | from-json}
 for $x { |y| echo $y }
 ### fails
 let x = !{echo '3' | from-json}
-let y = [...$x, 4]
+let y = $[[...$x, 4]]
 ### fails
 echo "!{echo '[1]' | from-json}"
 ### T0010
@@ -224,7 +224,7 @@ let a = await $h1
 let b = await $h2
 echo $[$a < $b]
 ### T0010
-let xs = !{ to-lines [1, 2] | map-lines { |l| if $[$l == '1'] { echo '"x"' | from-json } else { echo '3' | from-json } } }
+let xs = !{ to-lines $[[1, 2]] | map-lines { |l| if $[$l == '1'] { echo '"x"' | from-json } else { echo '3' | from-json } } }
 sort-list $xs
 ### fails
 let n = !{echo '["x"]' | from-json}
@@ -252,33 +252,33 @@ grant [exec: [git: [`dir 'x']]] { echo hi }
 ### T0079
 grant [exec: [:]] { echo hi }
 ### T0010
-grant [net: [`host 3]] { echo hi }
+grant [net: $[[`host 3]]] { echo hi }
 ### T0076
-within [shell: [a: 1]] { echo hi }
+within [shell: $[[a: 1]]] { echo hi }
 ### T0079
 let f = { |o| grant [fs: $o] { echo hi } }
-f [read: ['/'], extra: 3]
+f $[[read: ['/'], extra: 3]]
 ### T0079
 let f = { |o| grant [fs: [...$o, read: ['/']]] { echo hi } }
-f [write: ['/'], extra: 3]
+f $[[write: ['/'], extra: 3]]
 ### T0079
 let o = !{echo '{"write":["/"],"extra":3}' | from-json}
 grant [fs: [...$o, read: ['/']]] { echo hi }
 ### T0011
-let f = { |g| $g 1 2 }
+let f = { |g| $g $[1] $[2] }
 f { |x| return $x }
 ### T0011
-let f = { |g| $g 1 2 }
+let f = { |g| $g $[1] $[2] }
 f { |x| return { |y| echo "$x $y" } }
 ### T0011
 let f = { |x| return { |y| echo "$x $y" } }
-f 1 2 3
+f $[1] $[2] $[3]
 ### runs
-let f = { |g| $g 1 2 }
+let f = { |g| $g $[1] $[2] }
 let make = { |x| return { |y| echo "$x $y" } }
 f { |x y| make $x $y }
 ### T0011
-let t = try { return 1 } { |e| return 'a' }
+let t = try { return $[1] } { |e| return 'a' }
 echo $t
 ### fails
 let args2 = args
@@ -291,18 +291,18 @@ let b = !{to-string 'ab' | from-bytes}
 echo $[$b < $b]
 ### T0010
 let m = [:]
-let m2 = [:, 'a': 1, ...$m]
+let m2 = $[[:, 'a': 1, ...$m]]
 echo $m2['a'] 
 ### fails
 let k = !{echo '3' | from-json}
-let m = [:, $k: 1]
+let m = $[[:, $k: 1]]
 echo $m
 ### T0074
-let k = [1]
-let m = [:, "$k": 1]
+let k = $[[1]]
+let m = $[[:, "$k": 1]]
 echo $m
 ### T0074
-let l = !{to-lines [1, 2, 3] | from-lines}
+let l = !{to-lines $[[1, 2, 3]] | from-lines}
 for $l { |x| echo $[$x + 1] }
 ### fails
 let l = !{echo 'a,b
@@ -313,18 +313,18 @@ let h = spawn "x" { return { echo 3 } }
 let r = await $h
 !$r
 ### T0057
-detach 'x' 3 []
+detach 'x' $[3] []
 ### fails
 let c = !{echo '{"a":{"b":[1,"2",null]}}' | from-json-at ['a', 'b']}
 for $c { |x| echo "$x" }
 ### T0074
-let r = [a: 1]
+let r = $[[a: 1]]
 let r2 = [...$r, a: 'x']
 echo $[$r2[a] + 1]
 ### T0010
 let fs = [{ |x| return $[$x + 1] }, $upper]
 ### T0074
-echo !{int [1]} 
+echo !{int $[[1]]} 
 ### fails
 echo !{int !{echo '[1]' | from-json}} 
 ### fails
@@ -334,13 +334,13 @@ let s = !{to-string '"a\\u0000b"' | from-json}
 echo $s
 ### T0010
 let f = { |x| return $[$x % 2] }
-echo !{f 3.5}
+echo !{f $[3.5]}
 ### fails
 let j = !{echo '3.5' | from-json}
 echo $[$j % 2]
 ### fails
 let n = !{echo '2.5' | from-json}
-echo !{round 3.14159 $n}
+echo !{round $[3.14159] $n}
 ### fails
 let xs = !{echo '["a", 1.5]' | from-json}
 ints-to-bytes $xs
@@ -358,7 +358,7 @@ let h = !{echo '3' | from-json}
 await $h
 ### runs
 let k = !{echo '"a"' | from-json}
-let m = [:, a: 1]
+let m = $[[:, a: 1]]
 echo $m[$k]
 ### fails
 let c = !{echo '[1,"a"]' | from-json}
@@ -366,7 +366,7 @@ let [x, ...r] = $c
 echo $[$r[0] + 1]
 ### T0074
 let step = { |acc l| return $[$acc + $l] }
-to-lines [1, 2, 3] | fold-lines $step 0
+to-lines $[[1, 2, 3]] | fold-lines $step $[0]
 ### T0011
 let v = !{echo 'true' | from-json}
 echo $[$v && 1]
@@ -396,19 +396,19 @@ echo $[- 'a']
 ### T0074
 echo $[() == { echo 1 }]
 ### T0010
-round 3 1
+round $[3] $[1]
 ### T0010
-round 3.14 'x'
+round $[3.14] 'x'
 ### T0010
-floor 3
+floor $[3]
 ### T0074
 int { echo 1 }
 ### T0010
-await 3
-### T0010
+await $[3]
+### fails
 exit abc
 ### T0010
-fail [status: 1, message: 3]
+fail $[[status: 1, message: 3]]
 ### T0011
 fail
 ### T0011
@@ -416,23 +416,23 @@ fail [status: 1, message: a] b
 ### T0011
 raise
 ### T0010
-raise 3
+raise $[3]
 ### T0011
 ask
 ### T0010
-range 'a' 3
+range 'a' $[3]
 ### T0010
-nth 'x' [1]
+nth 'x' $[[1]]
 ### T0010
-nth 0 'x'
+nth $[0] 'x'
 ### T0010
-length 3
+length $[3]
 ### T0010
-keys [1]
+keys $[[1]]
 ### T0010
-has [a: 1] 3
+has $[[a: 1]] $[3]
 ### T0010
-upper 3
+upper $[3]
 ### T0010
 bytes-to-string 'x'
 ### T0010
@@ -440,16 +440,16 @@ ints-to-bytes ['x']
 ### T0010
 to-bytes 'x'
 ### fails
-to-csv [1]
+to-csv $[[1]]
 ### T0010
-intercalate 1 [1]
+intercalate $[1] $[[1]]
 ### T0010
-cd 3
+cd $[3]
 ### T0020
-let [k: v] = [z: 1]
+let [k: v] = $[[z: 1]]
 echo $v
 ### T0010
-let [a, b] = 3
+let [a, b] = $[3]
 echo $a
 ### T0056
 let xs = ['x']
@@ -458,19 +458,19 @@ echo hi | from-string ...$xs
 let xs = ['x']
 echo hi | from-json ...$xs
 ### T0054
-echo hi | from-lines 3
+echo hi | from-lines $[3]
 ### T0010
-if 3 { echo a }
+if $[3] { echo a }
 ### T0011
-3 1
+$[3] $[1]
 ### T0010
-!3
+$[!3]
 ### T0010
-spawn 't' 3
+spawn 't' $[3]
 ### T0010
-within [dir: 3] { echo hi }
+within [dir: $[3]] { echo hi }
 ### T0010
-within [handler: 3] { echo hi }
+within [handler: $[3]] { echo hi }
 ### T0010
 within [handlers: [foo: $upper]] { foo a }
 ### T0020
@@ -480,10 +480,10 @@ grant [fs: [read: ['/']]] { echo hi }
 ### T0010
 grant [exec: [allow: ['git']]] { echo hi }
 ### T0010
-let m = [:, ...[1]]
+let m = $[[:, ...[1]]]
 echo $m
 ### T0010
-let r = [...3, a: 1]
+let r = $[[...3, a: 1]]
 echo $r
 ### T0071
 echo $nope
@@ -491,19 +491,19 @@ echo $nope
 let f = { echo $nope }
 f
 ### T0010
-let go = { |n| if $[$n == 0] { return 0 } else { go $[$n - 1] } }
+let go = { |n| if $[$n == 0] { return $[0] } else { go $[$n - 1] } }
 echo !{go 'x'}
 ### T0032
-case 3 [`a: { |x| echo $x }]
+case $[3] [`a: { |x| echo $x }]
 ### T0030
 let v = `c
-case $v [`a: { |x| return 1 }, `b: { |x| return 2 }]
+case $v [`a: { |x| return $[1] }, `b: { |x| return $[2] }]
 ### T0010
 let id = { |x| return $x }
-let pair = [!{id 1}, !{id 'a'}]
+let pair = [!{id $[1]}, !{id 'a'}]
 sort-list $pair
 ### runs runs runs runs T0074
-let x = 1
+let x = $[1]
 >>>
 let y = $[$x + 1]
 >>>
@@ -527,7 +527,7 @@ upper $j
 ### runs fails runs
 let j = !{echo '[]' | from-json}
 >>>
-echo $[!{nth 0 $j} + 1]
+echo $[!{nth $[0] $j} + 1]
 >>>
 map $upper $j
 ### runs runs fails
@@ -562,18 +562,18 @@ upper $e[status]
 ### T0074
 map { |x| return $[$x + 1] } ['a']
 ### T0011
-filter { |x| return 3 } [1]
+filter { |x| return $[3] } $[[1]]
 ### T0074
-fold { |a x| return $[$a + $x] } 'a' [1]
+fold { |a x| return $[$a + $x] } 'a' $[[1]]
 ### T0010
-reduce { |a b| return $[$a + $b] } [1, 'a']
+reduce { |a b| return $[$a + $b] } $[[1, 'a']]
 ### T0010
-each [1] { |x| upper $x }
+each $[[1]] { |x| upper $x }
 ### T0074
-let xs = [`a 1, `b 'x']
+let xs = $[[`a 1, `b 'x']]
 for $xs { |x| case $x [`a: { |n| echo $[$n + 1] }, `b: { |s| echo $[$s + 1] }] }
 ### T0011
-let xs = [`a 1, `b 'x']
+let xs = $[[`a 1, `b 'x']]
 for $xs { |x| case $x [`a: { |n| echo $[$n + 1] }, `b: { |s| upper $s }] }
 ### runs runs fails
 let a = !{echo '3' | from-json}
@@ -608,4 +608,4 @@ upper $r[a]
 ### runs T0074
 let f = { |r| let n = $r[a]; return $[$r == $r] }
 >>>
-f [a: 1, g: { echo x }]
+f $[[a: 1, g: { echo x }]]

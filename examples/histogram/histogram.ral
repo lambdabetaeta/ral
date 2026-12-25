@@ -12,7 +12,7 @@ let rows = map { |l|
     return [cat: $parts[0], n: !{int $parts[1]}]
 } !{from-lines < $path}
 
-let peak = maximum [1, ...!{map { |r| return $r[n] } $rows}]
+let peak = maximum $[[1, ...!{map { |r| return $r[n] } $rows}]]
 
 for $rows { |r|
     let bar = repeat $[$r[n] * 40 / $peak] '#'

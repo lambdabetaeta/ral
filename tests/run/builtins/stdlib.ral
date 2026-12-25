@@ -1,9 +1,9 @@
 # Standard library functions (prelude wrappers)
 
 # sum
-echo !{sum [1, 2, 3, 4, 5]}
+echo !{sum $[[1, 2, 3, 4, 5]]}
 
-echo !{sum [10, 20, 30]}
+echo !{sum $[[10, 20, 30]]}
 
 # lines
 let parts = lines "hello\nworld\nfoo"
@@ -24,36 +24,36 @@ echo $content
 rm -rf $tmpdir
 
 # data-last fold
-echo !{fold { |acc x| return $[$acc + $x] } 0 [1, 2, 3]}
+echo !{fold { |acc x| return $[$acc + $x] } $[0] $[[1, 2, 3]]}
 
 # data-last reduce
-echo !{reduce { |a b| return $[$a * $b] } [2, 3, 4]}
+echo !{reduce { |a b| return $[$a * $b] } $[[2, 3, 4]]}
 
 try { reduce { |a b| return $[$a + $b] } []; return () } { |_| echo 'empty reduce refused' }
 
 # A native applied to a prefix of its arguments is a function of the rest
-let part = $round 1.4
-echo !{map $part [0, 2]}
+let part = $round $[1.4]
+echo !{map $part $[[0, 2]]}
 
 # Composition via substitution
-let doubled = map { |x| return $[$x * 2] } [1, 2, 3, 4, 5]
+let doubled = map { |x| return $[$x * 2] } $[[1, 2, 3, 4, 5]]
 let result = sum $doubled
 echo $result
 
 # range — builtin integer sequence, start (inclusive) to end (exclusive)
-echo !{range 0 5}
+echo !{range $[0] $[5]}
 
-echo !{range 3 7}
+echo !{range $[3] $[7]}
 
-echo !{range 5 5}
+echo !{range $[5] $[5]}
 
-echo !{range -2 1}
+echo !{range $[-2] $[1]}
 
 # first-where is a non-failing search
 echo !{first-where { |_| return true } []}
-echo !{first-where { |x| $[$x > 2] } [1, 2, 3, 4]}
+echo !{first-where { |x| $[$x > 2] } $[[1, 2, 3, 4]]}
 
-echo !{flat-map { |x| return [$x, $x] } [1, 2]}
+echo !{flat-map { |x| return [$x, $x] } $[[1, 2]]}
 
 # extension — what follows the last component's last dot, when a non-dot precedes it
 let show-ext = { |path|

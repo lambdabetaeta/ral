@@ -1,5 +1,5 @@
 # codes: T0010
 # at: 5:11
 # contains: a list is read by position: `$xs[0]`, or `nth $i $xs` for a computed one
-let xs = [1, 2, 3]
+let xs = $[[1, 2, 3]]
 return $xs[0..2]

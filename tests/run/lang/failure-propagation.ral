@@ -28,8 +28,8 @@ echo !{try { !{ echo a | fail [status: 1, message: 'boom'] } } { |e| return $e[m
 
 # A non-final `?` arm's failure stays catchable inside a function
 let broken = { |x| fail [status: 1, message: 'boom'] }
-let fallback = { |y| broken $y ? return 7 }
-echo !{fallback 1}
+let fallback = { |y| broken $y ? return $[7] }
+echo !{fallback $[1]}
 
 # A block is not run as an alternative, named or written out
 let held = { echo 'forced' }
@@ -40,7 +40,7 @@ echo 'neither ran'
 !$written
 
 # A failing `guard` release fails the computation with its own message.
-echo !{try { let _ = guard { () } { |_| return 7 } { |_ _| fail [status: 1, message: 'release failed'] }; return 'cleanup unexpectedly succeeded' } { |e| return $e[message] }}
+echo !{try { let _ = guard { () } { |_| return $[7] } { |_ _| fail [status: 1, message: 'release failed'] }; return 'cleanup unexpectedly succeeded' } { |e| return $e[message] }}
 
 rm -rf $d
 echo 'failure propagation tests done'

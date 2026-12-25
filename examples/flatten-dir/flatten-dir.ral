@@ -12,13 +12,13 @@ let files = filter { |p| is-file $p } !{glob "$root/**/*"}
 
 let tally = fold { |acc p|
     let name = !{file-info $p}[name]
-    let n    = get $acc[seen] $name 0
+    let n    = get $acc[seen] $name $[0]
     let dest = if $[$n == 0] { return "$dst/$name" } else { return "$dst/$(n)-$name" }
     cp $p $dest
     return [
         seen:    [...$acc[seen], $name: $[$n + 1]],
-        renamed: $[$acc[renamed] + !{if $[$n == 0] { return 0 } else { return 1 }}],
+        renamed: $[$acc[renamed] + !{if $[$n == 0] { return $[0] } else { return $[1] }}],
     ]
-} [seen: [:], renamed: 0] $files
+} $[[seen: [:], renamed: 0]] $files
 
 echo "flattened" !{length $files} "files into $dst ($tally[renamed] renamed)"

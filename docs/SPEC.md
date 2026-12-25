@@ -63,7 +63,7 @@ The program prints `heard: HELLO, WORLD`.
 4. The fourth forces the block. `let` runs its right-hand side and binds the value. The value of a command is its output, so `let` captures what `tr` writes, less one final line end.
 5. The last line reads two bindings into one string and writes it.
 
-Without the `$`, a word is text: `echo greeting` prints `greeting`. A bare word at the start of a statement is looked up: it names a binding, a handler, a base command or a program (§6.3).
+Without the `$`, a word is text: `echo greeting` prints `greeting`. So is a word of digits: `head -n 5` passes `5` as typed, and `let n = 5` binds text, while the number is written `$[5]`, as in `nth $[2] $xs` (§4.3). A bare word at the start of a statement is looked up: it names a binding, a handler, a base command or a program (§6.3).
 
 ral checks a whole program before it runs any of it. It infers every type, and there is no syntax for writing one. A list that is used as a string, or a branch that yields a number where another yields text, is refused before anything runs.
 
@@ -154,10 +154,10 @@ A block's parameters open on the line of its `{`. A newline after `return` ends 
 `[ … ]` holds a list, a record, a map, a pattern, an index or an arithmetic expression `$[…]`. Newlines are whitespace while a bracket is the innermost open delimiter, but they do not replace the commas between entries.
 
 ```ral
-let ports = [
+let ports = $[[
   8080,
   8081,
-]
+]]
 
 let prompt = [render: {
   let mark = '>'
@@ -193,7 +193,7 @@ Some characters depend on where they stand.
 | `?` `&` | punctuation where a new word can start, part of a word otherwise; `?` is the fallback chain, and a lone `&` is refused, as are `&&` and `\|\|`, whose jobs belong to `;` and `?` |
 | `...` | the spread marker where a new word can start |
 
-Inside `$[…]`, and only there, `<`, `>`, `<=`, `>=`, `!=`, `&&` and `||` are operators rather than redirects and punctuation, and `+`, `-`, `*`, `/`, `%` and `=` end a word, so `$[1+1]` is a sum that needs no spaces. A numeral is still read whole, with the sign of its exponent and, where a value is expected, its own sign: `$[1.5e+3]` and `$[-9223372036854775808]` are numbers. Outside `$[…]` all of these are word characters or shell punctuation: `1+1` is a word, and `a >= b` writes to a file named `=`.
+Inside `$[…]`, and only there, `<`, `>`, `<=`, `>=`, `!=`, `&&` and `||` are operators rather than redirects and punctuation, and `+`, `-`, `*`, `/`, `%` and `=` end a word, so `$[1+1]` is a sum that needs no spaces. A numeral (§4.3) is a number there and nowhere else, and is read whole, with the sign of its exponent and, where a value is expected, its own sign: `$[1.5e+3]` and `$[-9223372036854775808]` are numbers. Outside `$[…]` all of these are word characters or shell punctuation: `1+1` is a word, and `a >= b` writes to a file named `=`.
 
 `~` and `xdg:` abbreviate only in a written word, where it stands. A string that a program reads or computes, such as a file name, a line of JSON or a quoted `'~/x'`, is a path taken as it is: it names a file under a folder called `~`.
 
@@ -283,8 +283,8 @@ A quantified variable may carry a **kind**, the set of types it admits:
 
 | Kind | Admits | Where it arises |
 | --- | --- | --- |
-| `number` | `Int`, `Float` | `+ - * /` and negation |
-| `comparable` | `Int`, `Float`, `String` | `< > <= >=`, `lt`, `gt`, sorting, `int`, `float` |
+| `number` | `Int`, `Float` | `+ - * /`, negation, `< > <= >=`, `lt`, `gt`, `sort-list` |
+| `numeric` | a number, or a `String` that spells one | `int`, `float`, statuses (§7.2) |
 | `scalar` | `Bool`, `Int`, `Float`, `String` | interpolation and redirect targets |
 | `nonunit` | data other than `Unit` | what enters through a checked boundary (§9.4) |
 | `data` | everything but blocks and handles | `==`, `!=`, `str`, the encoders |
@@ -293,7 +293,9 @@ Each kind is within the next, and one without a kind admits every type. `nonunit
 
 ### 4.3 Scalar literals
 
-`true` and `false` are the Booleans. `()` is the unit literal; it is punctuation, like `[]` and `[:]`, and the bare word `unit` is text. A word shaped like a numeral is a number:
+**A plain word is its own text.** `W` is `'W'`: `echo 007 3.10 -0` writes `007 3.10 -0`, and so does `let v = 3.10; echo 007 $v -0`. The exceptions are `true` and `false`, which are the Booleans, and a word headed by `~` or `xdg:NAME`, which is a path (§3.6). `()` is the unit literal; it is punctuation, like `[]` and `[:]`, and the bare word `unit` is text.
+
+**A number is written in `$[…]`**, where a word shaped like a numeral is that number:
 
 ```text
 numeral   ::= integer | float
@@ -304,29 +306,26 @@ sign      ::= "+" | "-"
 digit     ::= "0" … "9"
 ```
 
-An integer is an `Int` and a float is a `Float`. A float has a decimal point with digits on at least one side, so `.5` and `2.` are floats. An exponent alone is not enough: `1e6` is a word. There are no digit separators and no other base, so `1_000` and `0x10` are words. Leading zeros and a leading `+` mean nothing.
+One `$[…]` serves a whole list, record or tag: its words are read so at any depth, down to the next `{`, where program text begins again.
 
-An `Int` must fit in 64 bits and every `Float` is finite. A numeral that does not fit, such as `9223372036854775808` or `1.8e308`, is text where it is written as an argument or a redirect target, since IDs and hashes can be all digits, and is refused everywhere else (E0010). A numeral too small for a `Float` is `0.0`. The `float` conversion rejects NaN and the infinities, and floating-point arithmetic fails if its result would not be finite.
+```ral
+let n = $[5]
+let sizes = $[[1, 2, 3]]
+let server = $[[host: 'db', port: 5432]]
+echo $[!{nth $[0] $sizes} + 1]
+```
 
-Every other unquoted word is a `String`: `return hello` returns the text `hello`.
+In `$[…]` the text 5 is written `'5'`. A word that is no numeral is its own text there too, `true` and `false` apart.
 
-**A numeral means its number wherever it stands**: as an argument, a bound value or a redirect target, `$[…]` included, where a sign that touches a numeral is its sign wherever a value is expected. Each number has exactly one printed spelling, the shortest decimal that reads back as the same number. A `Float` keeps its point, and takes an exponent where plain digits would run long, so ten to the three hundredth prints as `1.0e300`.
+An integer is an `Int` and a float is a `Float`. A float has a decimal point with digits on at least one side, so `.5` and `2.` are floats. An exponent alone is not enough: `1e6` is no numeral. There are no digit separators and no other base, so neither is `1_000` or `0x10`. Leading zeros and a leading `+` mean nothing.
 
-| Written | Printed |
-| --- | --- |
-| `007` | `7` |
-| `+5` | `5` |
-| `-0` | `0` |
-| `.5` | `0.5` |
-| `1.50` | `1.5` |
-| `3.0` | `3.0` |
-| `1.50e300` | `1.5e300` |
+An `Int` must fit in 64 bits and every `Float` is finite: a numeral that does not fit, such as `$[9223372036854775808]` or `$[1.8e308]`, is refused (P0001). One too small for a `Float` is `0.0`. The `float` conversion rejects NaN and the infinities, and floating-point arithmetic fails if its result would not be finite.
 
-Printing then reading gives the same number, and a printed float never becomes a word.
+Outside `$[…]` a word shaped like a numeral differs from other text in two places only. As an index it is a list position, `$xs[0]` (§4.9), and so it is no unquoted key: `[1: a]` is refused, and `['1': a]` is meant. At the head of a statement it is a value and names no program, so `let version = 3.10` binds the text; `^7` runs a program called `7`.
 
-Quote a word to keep its bytes: `3.10` is the number 3.1 and prints as `3.1`, so write `'3.10'` for a version.
+Each number has exactly one printed spelling, the shortest decimal that reads back as the same number. A `Float` keeps its point, and takes an exponent where plain digits would run long: `$[1.50]` prints as `1.5`, `$[3.0]` as `3.0`, and ten to the three hundredth as `1.0e300`. To read a number from text, use `int` or `float` (§15.4).
 
-Where ral writes a `String` as source, as the value printer and `ral-quote` do, it writes a raw-quoted string, or in `ral-quote` a bare word where one reads back as that `String`. A `String` holding a control character other than newline and tab, or a bidirectional control, is double-quoted, with each such character escaped, as `\r` or `\u{1B}`, so that no terminal acts on it.
+Where ral writes a `String` as source, as the value printer and `ral-quote` do, it writes a raw-quoted string, or in `ral-quote` a bare word where one, outside `$[…]`, reads back as that `String`. A `String` holding a control character other than newline and tab, or a bidirectional control, is double-quoted, with each such character escaped, as `\r` or `\u{1B}`, so that no terminal acts on it.
 
 ### 4.4 Strings
 
@@ -373,7 +372,7 @@ Interpolation accepts a `Bool`, `Int`, `Float` or `String`, each in its usual te
 `Bytes` may contain any byte, including NUL and invalid UTF-8. There is no byte literal. Codecs and input operations make byte values (§9.3). `to-bytes` is a command that writes a `Bytes` value unchanged, and `ints-to-bytes` is a command that writes the bytes named by a list of integers from 0 to 255. To hold what such a command writes as a value, pipe it into `from-bytes`:
 
 ```ral
-let b = ints-to-bytes [104, 255] | from-bytes
+let b = ints-to-bytes $[[104, 255]] | from-bytes
 ```
 
 A `let` of the command alone would capture its output as text, and fail here since 255 is not UTF-8.
@@ -394,8 +393,8 @@ let one_flag = ['-Wl,--as-needed']
 `...` puts the elements of another list at its place, making a new list:
 
 ```ral
-let middle = [2, 3]
-return [1, ...$middle, 4]
+let middle = $[[2, 3]]
+return $[[1, ...$middle, 4]]
 ```
 
 Spreading what is not a list is an error.
@@ -405,21 +404,21 @@ Spreading what is not a list is an error.
 A record and a map are the same value at run time, a collection keyed by strings. They differ in what the checker knows. A **record** has known fields, which may hold different types. A **map**'s keys are data, and its values have one type.
 
 ```ral
-let server = [host: 'db.example', port: 5432]
+let server = $[[host: 'db.example', port: 5432]]
 let key = 'primary'
-let ports = [$key: 5432]
+let ports = $[[$key: 5432]]
 let empty_map = [:]
 ```
 
-A key is a label or data, and its form says which. A **label** is a bare name, a `'single-quoted'` word or a `"double-quoted"` string with no splice; `true` and `false` are labels too. A computed key, such as `$key`, `$r[name]`, `"k$i"`, `!{f}` or `$[…]`, is data and has type `String`. Quotes never decide the kind of a collection.
+A key is a label or data, and its form says which. A **label** is a bare name, a `'single-quoted'` word or a `"double-quoted"` string with no splice; `true` and `false` are labels too, and a word shaped like a numeral is quoted. A computed key, such as `$key`, `$r[name]`, `"k$i"`, `!{f}` or `$[…]`, is data and has type `String`. Quotes never decide the kind of a collection.
 
 A literal's keys decide it: all labels give a record, any computed key gives a map, and no key gives a list. One computed key makes every label in that literal data. `[:]` is the empty map. `[:, a: 1, b: 2]` builds a map on written keys and permits spreads, as in `[:, ...$m, a: 1]`; every other entry then needs a key, and `[:,]` is refused. There is no literal for the empty record, since `[]` is the empty list.
 
 Keys are unique, and a collection iterates in sorted key order. The written entries of one literal never repeat a key, apart from those a spread brings: a repeat among labels and constant strings is refused (E0007 in a record, E0008 in a map), and any other fails at run time. A tag is not a key (§4.8).
 
-A map literal lays its entries down from left to right, and a later one replaces an earlier one. So `[:, ...$a, ...$b]` is `union $a $b`, `[:, ...$defaults, port: 9090]` overrides a default, and `[:, port: 9090, ...$given]` supplies one.
+A map literal lays its entries down from left to right, and a later one replaces an earlier one. So `[:, ...$a, ...$b]` is `union $a $b`, `[:, ...$defaults, editor: vi]` overrides a default, and `[:, editor: vi, ...$given]` supplies one.
 
-A record literal with a spread is an update of that one record: `[...$r, k: v]`. The `...` comes first and there is only one; a spread after a field, or a second one, does not parse. The fields after it replace fields that the base already has, each at whatever type is written, and the rest of the base stays in the result. A spread never adds a field: naming one that the base lacks is refused (T0020). To carry a new field, declare it from the start, nest the record, as in `[cfg: $cfg, total: 3]`, or use a map.
+A record literal with a spread is an update of that one record: `[...$r, k: v]`. The `...` comes first and there is only one; a spread after a field, or a second one, does not parse. The fields after it replace fields that the base already has, each at whatever type is written, and the rest of the base stays in the result. A spread never adds a field: naming one that the base lacks is refused (T0020). To carry a new field, declare it from the start, nest the record, as in `[cfg: $cfg, total: $n]`, or use a map.
 
 Spreading what is not a record or map is an error. A spread does not change its source.
 
@@ -429,7 +428,7 @@ A variant records one named outcome. A bare tag carries `()`: `` `t `` and `` `t
 
 ```ral
 let absent = `none
-let answer = `ok 42
+let answer = `ok $[42]
 let problem = `error [message: 'not found']
 ```
 
@@ -469,7 +468,7 @@ A missing field or key, or a position out of range, is an error: a program that 
 
 Comparing a block or a handle is refused (T0074), also inside a collection, and so is comparing two different types: `$[42 == hello]`, and `$[3 == 3.0]` too, since `Int` and `Float` are kept apart.
 
-`<`, `>`, `<=`, `>=`, `lt` and `gt` are defined for numbers and strings, with both sides of one type: they refuse a list, a record, a `Bool` and a number against text. Integers compare at full precision and strings lexicographically. A bare word in an ordering is refused, since it may be a forgotten `$name`: quote it, `$['a' < 'b']`.
+`<`, `>`, `<=`, `>=`, `lt` and `gt` compare two numbers of one type, integers at full precision, and refuse everything else. Text has no order of its own: `sort-text` sorts a list of it as a map sorts its keys (§15.3).
 
 `+ - * /` take two numbers of one type and `%` two `Int`s. `"a" + "b"` is refused; join text by interpolation. On `Int`s, `/` rounds toward zero and `%` gives the remainder with the sign of the left operand: `$[-7 / 2]` is -3 and `$[-7 % 2]` is -1. An operation fails if it divides by zero or its result is out of range, negation included, and so does `%` of the least `Int` by -1. A `Float` too small to hold becomes zero.
 
@@ -549,7 +548,7 @@ A block with parameters is a function. Its patterns stand between two `|`, with 
 ```ral
 let add = { |x y| return $[$x + $y] }
 let describe = { |[name: name, port: port]| echo "$name:$port" }
-add 2 3                       # returns 5
+add $[2] $[3]                 # returns 5
 ```
 
 `{ || … }` is invalid: write a plain block. Each parameter is a pattern of its own, so a later one may reuse an earlier name and hides it.
@@ -560,21 +559,21 @@ A function is applied one argument at a time, left to right, at the arity its de
 
 ```ral
 let add = { |x y| return $[$x + $y] }
-let add-five = add 5
-add-five 3                    # returns 8
+let add-five = add $[5]
+add-five $[3]                 # returns 8
 ```
 
-A call that is too short in a place where its value would be discarded is refused (T0011): `add 1` as a statement.
+A call that is too short in a place where its value would be discarded is refused (T0011): `add $[1]` as a statement.
 
 **Too many.** Arguments left over after the function returns are applied to the value it returned, which must be a function:
 
 ```ral
 let make = { |x| let y = $[$x * 10]; return { |z| $[$y + $z] } }
-make 2 3                      # returns 23
-let h = make 2; h 3           # the same
+make $[2] $[3]                # returns 23
+let h = make $[2]; h $[3]     # the same
 ```
 
-This call is the two-step form written out: `make 2` runs once, on its own argument, and the block it returns runs on the rest. Where the rest is still too few, `let g = f 1 2` runs `f 1` at the binding and only what it returned waits. All arguments are evaluated first. A redirect on the call covers both parts, and so does a capture: where the returned block is a command, `let x = make 2 3` binds what both parts write. What is returned must be a block: `identity 1 2` is refused, since `identity 1` returns an `Int`, and so is a surplus argument to a function that never returns, as in `fail [status: 1, message: 'no'] 'no'`.
+This call is the two-step form written out: `make $[2]` runs once, on its own argument, and the block it returns runs on the rest. Where the rest is still too few, `let g = f a b` runs `f a` at the binding and only what it returned waits. All arguments are evaluated first. A redirect on the call covers both parts, and so does a capture: where the returned block is a command, `let x = make $[2] $[3]` binds what both parts write. What is returned must be a block: `identity a b` is refused, since `identity a` returns a `String`, and so is a surplus argument to a function that never returns, as in `fail [status: 1, message: 'no'] 'no'`.
 
 `{ |a b| M }` and `{ |a| return { |b| M } }` can both be called as `f 1 2`, but they are different functions with different types, `{α → β → Returns[ν] γ}` and `{α → Returns {β → Returns[ν] γ}}`, and neither stands for the other as an argument: `fold { |acc| { |x| … } }` is refused, where `fold { |acc x| … }` is meant. To pass a function you cannot change, wrap it: `{ |a b| f $a $b }`. A function received as a parameter and applied to several arguments is taken to be of the first kind: `{ |f| f 2 3 }` takes a function of two parameters.
 
@@ -650,10 +649,10 @@ echo $colour                  # green
 Scope is lexical: a block uses what was visible where it was written.
 
 ```ral
-let rate = 10
+let rate = $[10]
 let add-rate = { |n| return $[$n + $rate] }
-let rate = 20
-add-rate 5                    # returns 15
+let rate = $[20]
+add-rate $[5]                 # returns 15
 ```
 
 Every name is known before the program runs. Reading a `$name` with no binding or builtin of that name is refused (T0071), and ral suggests near names. Bash writes `$(date)` to run `date`, so an unbound name in that form is answered with ral's spelling, `!{date}`. Environment variables are not names: read them as `!{env}[NAME]`.
@@ -788,7 +787,7 @@ What a head is, and what its arguments may be, depend on the host's builtins and
 
 ### 6.4 Arguments
 
-Arguments are values: ordinary and quoted words are strings, numeric and Boolean literals keep their types, `$name` supplies a binding and `!{…}` a forced block's value. What happens to them depends on the head.
+Arguments are values: ordinary and quoted words are strings, `true` and `false` are Booleans, `$[…]` supplies a number or what else it computes, `$name` supplies a binding and `!{…}` a forced block's value. What happens to them depends on the head.
 
 A function **applies** them one at a time, as §5.2 says. A handler, a base command and a program instead receive an **argument list**, a `[String]`, and have no arity.
 
@@ -875,6 +874,8 @@ An external program that fails and a runtime operation that cannot go on make or
 fail [status: 64, message: 'bad command line']
 ```
 
+**A status is a number, or text that spells one,** and is read as `int` reads it (§15.4): a script writes it as a word, and a program has it as an `Int` from an error record. This holds of `exit`, `fail`, `raise`, `exits` and `tolerate`, and of no other function but `int` and `float`; what comes back, `$e[status]` or the argument of an `exits` handler, is always an `Int`. Text that spells no whole number fails when the call runs.
+
 There is no default status. Unhandled, the failure ends the run with it. By the custom of `grep`, `test` and `diff`, 1 is the answer "no" and 2 is trouble.
 
 `raise` takes an error record and raises it:
@@ -888,8 +889,8 @@ A record is plain data, whatever its origin: handed over by `try`, changed (`[..
 `fail` and `raise` refuse a status of 0, for which `return` serves, and one above 255. A record read from data must match the closed type, with no extra fields.
 
 ```text
-fail  : ∀α ν. [message: String, status: Int] → Returns[ν] α
-raise : ∀α ν. [frame: String, message: String, site: [col: Int, line: Int, script: String], status: Int] → Returns[ν] α
+fail  : ∀α:numeric β ν. [message: String, status: α] → Returns[ν] β
+raise : ∀α:numeric β ν. [frame: String, message: String, site: [col: Int, line: Int, script: String], status: α] → Returns[ν] β
 ```
 
 Neither returns, which is why each may stand where any value or command is wanted.
@@ -1097,7 +1098,7 @@ The handler takes one argument, the record of §7.1. A body that returns gives t
 
 The body and the handler have one type, without capture or coercion. In the example, the body returns the captured text explicitly, so the handler returns text.
 
-`try` covers what runs inside it. A block that leaves it unrun, returned or left by a call that ran out of arguments, runs outside it: in `let g = try { add 1 } { |e| add 2 }` a failure inside `g 3` is not this `try`'s. Likewise where the body is a function: a `try` is dropped as the function takes its argument, so it catches nothing that happens afterwards.
+`try` covers what runs inside it. A block that leaves it unrun, returned or left by a call that ran out of arguments, runs outside it: in `let g = try { add $[1] } { |e| add $[2] }` a failure inside `g $[3]` is not this `try`'s. Likewise where the body is a function: a `try` is dropped as the function takes its argument, so it catches nothing that happens afterwards.
 
 ```ral
 let t = try { |x| fail [status: 9, message: 'late'] } { |e x| echo caught }
@@ -1114,7 +1115,7 @@ try { t 5 } { |e| echo outer $e[status] }      # outer 9
 exits [1] { diff old new } { |status| echo 'they differ' }
 ```
 
-The first operand is a list of statuses, each from 1 to 255, read before the body starts; any other number is refused. If the body fails with a listed status, the handler receives it, an `Int`, and its result is the form's. Every other ending passes on untouched: an unlisted status, with its cause, place and advice, an `exit`, a stop, and a success, whose value is the form's. The body and the handler join as those of `try` do. Where the list is valid and the result is no function, `exits N B H` is to a program
+The first operand is a list of statuses, each from 1 to 255, a number or its text (§7.2), read before the body starts; anything else is refused, so `tolerate [nope] { rm f }` removes nothing. A list is of one type: beside an `Int` a status is written `$[[1, $n]]`. If the body fails with a listed status, the handler receives it, an `Int`, and its result is the form's. Every other ending passes on untouched: an unlisted status, with its cause, place and advice, an `exit`, a stop, and a success, whose value is the form's. The body and the handler join as those of `try` do. Where the list is valid, `N` holds its integers and the result is no function, `exits` is to a program
 
 ```text
 try B { |e| if !{contains N $e[status]} { H $e[status] } else { raise $e } }
@@ -1123,7 +1124,7 @@ try B { |e| if !{contains N $e[status]} { H $e[status] } else { raise $e } }
 Two prelude functions stand on it:
 
 ```text
-tolerate : ∀ν. [Int] → {Returns[ν] Unit} → Returns[ν] Unit
+tolerate : ∀α:numeric ν. [α] → {Returns[ν] Unit} → Returns[ν] Unit
 passes   : ∀ν. {Returns[ν] Unit} → Returns Bool
 ```
 
@@ -1254,7 +1255,7 @@ Codecs make every conversion between values and bytes visible in the source. A d
 | `from-json-at` | `∀α:nonunit. [String] → Returns α` | the value at a pointer, checked |
 | `from-csv` | `∀α:nonunit. Returns [α]` | rows, checked; the header names each row's keys |
 
-**JSON.** `null` becomes `()`. A number's spelling decides its kind: without `.`, `e` or `E` it is an `Int`, otherwise a `Float`, so `1` is an `Int` and `1.0` and `1e0` are `Float`s. Nesting has no limit; an integer outside 64 bits, or a number beyond a 64-bit float's range, is an error naming it.
+**JSON keeps text and numbers apart, and so do the encoders:** `to-json [port: 80]` writes `{"port":"80"}`, and `to-json $[[port: 80]]` writes `{"port":80}`. `null` becomes `()`. A number's spelling decides its kind: without `.`, `e` or `E` it is an `Int`, otherwise a `Float`, so `1` is an `Int` and `1.0` and `1e0` are `Float`s. Nesting has no limit; an integer outside 64 bits, or a number beyond a 64-bit float's range, is an error naming it.
 
 `from-jsonl` decodes each line as `from-json` does. A blank line (only spaces, tabs and carriage returns) holds no value; a line that is not JSON is an error naming it, and a value of the wrong type is named by its position in the list, as `/1`. `from-json-at tokens` parses the whole document and decodes only the value at the RFC 6901 reference tokens `tokens`: an object member by exact key, an array element by canonical decimal index. A token that does not resolve is an error naming the pointer prefix and the object's keys or the array's length.
 
@@ -1274,7 +1275,7 @@ An encoder takes its value as an ordinary argument and writes bytes:
 | Encoder | Type | Accepts, and writes |
 | --- | --- | --- |
 | `to-bytes` | `Bytes → Command` | those bytes |
-| `ints-to-bytes` | `[Int] → Command` | integers 0 to 255, as the bytes they number |
+| `ints-to-bytes` | `[Int] → Command` | integers 0 to 255, as the bytes they number: `$[[104, 105]]` |
 | `to-string` | `∀α:data. α → Command` | any data (no block or handle at any depth), as its ral text |
 | `to-line` | `∀α:data. α → Command` | the same, then a newline |
 | `to-lines` | `∀α:data. [α] → Command` | each element's text, then a newline |
@@ -1303,7 +1304,7 @@ let n = $[$doc[size] + 1]             # fails at the decode
 from-json: the value at `/size` is the string "12kB", but this script uses it as an integer, line 2
 ```
 
-A mismatch names an RFC 6901 pointer into the value, what was found, what the program uses it as and the line of that use. An open record (the fields the program reads) admits extra fields; a closed record literal refuses them. Two decodes that the program compares with `<` must agree on numbers or text, and the second is refused otherwise. A JSON number keeps its kind, so a position used as a `Float` refuses `3`, and `float` at the use accepts both. A decoder never converts a value to fit its type.
+A mismatch names an RFC 6901 pointer into the value, what was found, what the program uses it as and the line of that use. An open record (the fields the program reads) admits extra fields; a closed record literal refuses them. A JSON number keeps its kind, so a position used as a `Float` refuses `3`, and `float` at the use accepts both. A decoder never converts a value to fit its type.
 
 The checked boundaries are `from-json`, `from-jsonl`, `from-json-at`, `from-csv` and `env`, and the hosts' `exarch-agents`, `exarch-pins`, `exarch-context` and `_ed-state`. Each call admits its own result; `from-csv` checks rows against their use, `env` checks the environment as a record or a map, and neither converts text to numbers. A boundary returns first-order data only, so using decoded data as a block or a handle is refused before the program runs (§18.7).
 
@@ -1403,7 +1404,7 @@ A closure keeps its defining environment, while the calls it makes use the calle
 ```ral
 within [
     dir: 'project',
-    env: [:, MODE: 'test', RETRIES: '3'],
+    env: [:, MODE: 'test', RETRIES: 3],
     handlers: [:, deploy: { |args| to-json [mock: true, args: $args] }],
     handler: { |name args| fail [status: 1, message: "unexpected: $name"] },
 ] {
@@ -1462,7 +1463,7 @@ The directory is used by ral's path operations, relative executable lookup, redi
 
 ### 10.3 The environment
 
-`env` is a `Map String`: write `[:, NAME: 'value']`, or `[$name: …]` for a computed name. Nothing is converted: quote a number or convert it with `str`; any other value is a type error. `[:]` overrides nothing.
+`env` is a `Map String`: write `[:, NAME: 'value']`, or `[$name: …]` for a computed name. Nothing is converted: a bare `8080` is text, and a number held in a variable is converted with `str`; any other value is a type error. `[:]` overrides nothing.
 
 ```ral
 within [env: [:, PATH: 'tools:/usr/bin', DEBUG: 'true']] { build }
@@ -1492,7 +1493,7 @@ within [handler: { |name args| echo "unknown: $name" ...$args }] {
 
 Every handler is checked statically, never at installation: `within`'s entries and catch-all and the rc's `handlers:` where they are written (§24.2), and a manifest's handlers at the `plugins:` element that receives it (§25.2). A map written in `within` is checked entry by entry, so a diagnostic names the name and points at its handler; any other map, bound or with a spread or a computed key, is checked as a whole. A written key also informs diagnostics in the body; a computed one contributes no name.
 
-**The arguments** are rendered as text (§6.4), so an arm can stand in for an external program even when it handles `echo`: `$args[0]` may be `'1'`, not `1`; use `int` or `float` where the arm wants a number.
+**The arguments** are rendered as text (§6.4), so an arm can stand in for an external program even when it handles `echo`: `$args[0]` is text even where the call wrote `$[1]`; use `int` or `float` where the arm wants a number.
 
 `detach` cannot be handled (§11.7). Handlers are not names: they are used only at a call head, and `$name` does not fetch one.
 
@@ -1685,7 +1686,7 @@ cancel $server
 **The prelude** writes three forms of fan-out over `gather`:
 
 ```ral
-let replies = par { |u| return !{curl $u} } $urls 4
+let replies = par { |u| return !{curl $u} } $urls $[4]
 let checks = both { return !{cargo build -q} } { return !{cargo clippy -q} }
 let data = first-of [{ curl 'https://a.example' }, { curl 'https://b.example' }]
 ```
@@ -1743,7 +1744,7 @@ let receipt = detach 'local docs server' python3 ['-m', 'http.server', '8000']
 echo $receipt[pid]
 ```
 
-`program` is resolved as `^program` resolves one, past every binding and handler, `echo` included, and `^detach` names an external program, not this builtin. `detach` itself cannot be handled; to stub it, bind its name: `let detach = { |desc program args| return [pid: 0, desc: $desc] }`. It takes one list of arguments, all `String` (`detach 'nap' sleep [...$xs]`, not `...$xs`), and supports `$detach` and partial application. The description must be a non-empty single line and the program name non-empty. The record is a receipt, not a handle: no handle operation applies, and a pid may be recycled. The survivor's standard streams are the null device, it has no result and its status is unrecoverable; a successful return says it was launched, not that it lives. It must write its own logs, and the caller must probe what it was to provide. It keeps the working directory, environment and sandbox in force at birth; later grants cannot widen it. A grant may refuse the birth by leaving `` `detach `` out of `shell` (§12.6). It leads a session of its own, so the terminal's signals miss it. `detach` is Unix-only, with no budget (§27.1, §29.4, §30.2).
+`program` is resolved as `^program` resolves one, past every binding and handler, `echo` included, and `^detach` names an external program, not this builtin. `detach` itself cannot be handled; to stub it, bind its name: `let detach = { |desc program args| return [pid: $[0], desc: $desc] }`. It takes one list of arguments, all `String` (`detach 'nap' sleep [...$xs]`, not `...$xs`), and supports `$detach` and partial application. The description must be a non-empty single line and the program name non-empty. The record is a receipt, not a handle: no handle operation applies, and a pid may be recycled. The survivor's standard streams are the null device, it has no result and its status is unrecoverable; a successful return says it was launched, not that it lives. It must write its own logs, and the caller must probe what it was to provide. It keeps the working directory, environment and sandbox in force at birth; later grants cannot widen it. A grant may refuse the birth by leaving `` `detach `` out of `shell` (§12.6). It leads a session of its own, so the terminal's signals miss it. `detach` is Unix-only, with no budget (§27.1, §29.4, §30.2).
 
 ## 12. Grants
 
@@ -2082,13 +2083,13 @@ It does not include the ral executable, the script path or the `-c` text, and is
 
 ```ral
 # lib/math.ral
-let _sum = { |xs| fold { |s x| return $[$s + $x] } 0 $xs }
+let _sum = { |xs| fold { |s x| return $[$s + $x] } $[0] $xs }
 let mean = { |xs| return $[!{_sum $xs} / !{length $xs}] }
 ```
 
 ```ral
 let math = use 'lib/math.ral'
-echo !{$math[mean] [1, 2, 3]}
+echo !{$math[mean] $[[1, 2, 3]]}
 ```
 
 A module is checked against the host's names and the prelude, and runs under them. It sees neither session bindings, rc helpers nor the importer's `let`s; shared helpers belong in another module. Bindings do not leak into the caller, and names beginning with `_` are private and left out of the record. The module's final expression runs, but `use` returns the public bindings, not that value.
@@ -2161,14 +2162,15 @@ Each is a computation: a `let` binds what it returns and `!{…}` splices it. Ea
 
 ### 15.3 Values and collections
 
-`length`, `nth`, `range start end` (end exclusive), `keys`, `has` and `sort-indices` are builtins. `sort-indices` returns the zero-based positions in stable ascending order (`sort-indices [3, 1, 1]` is `[1, 2, 0]`): numbers numerically, strings lexicographically. `range` builds at most 10 000 000 integers; a longer span fails before any of the list is built, and `try` catches it. To count further, let a block call itself last (§5.6): it holds one number at a time.
+`length`, `nth`, `range start end` (end exclusive), `keys`, `has` and `sort-indices` are builtins. `sort-indices` returns the zero-based positions in stable ascending order of a list of numbers: `sort-indices $[[3, 1, 1]]` is `[1, 2, 0]`. `range` builds at most 10 000 000 integers; a longer span fails before any of the list is built, and `try` catches it. To count further, let a block call itself last (§5.6): it holds one number at a time.
 
 The prelude's list combinators:
 
 - `each f xs` runs `f` on each element in order, passes its output through, drops its value and returns `()`; `for xs f` reverses the arguments;
 - `map f xs` collects what `f` returns; `filter f xs` keeps the elements for which it returns `true`;
 - `fold f init xs` reduces left to right, `f` taking the accumulator and an element; on `[]` it returns `init`. `reduce` needs a non-empty list;
-- `sort-list` reads the elements with `nth` in `sort-indices` order; `sort-list-by f xs` sorts by the keys `f` returns, keeping input order among equal keys.
+- `sort-list` reads the elements with `nth` in `sort-indices` order; `sort-list-by f xs` sorts by the numbers `f` returns, keeping input order among equal keys;
+- `sort-text` sorts strings in the order of a map's keys, keeping repeats. To sort records by a text field, group by it: `concat !{values !{group-by { |r| return $r[name] } $rs}}`.
 
 A failing callback stops the operation with its error. Lists are homogeneous, and a callback or accumulator of the wrong type is a static error. `each` and `for` accept either kind of block; `map`, `fold`, `reduce`, `cross` and `par` require a value-returning one, so `map { |f| echo $f } [1, 2]` is refused. Say what to do with the output:
 
@@ -2178,7 +2180,7 @@ map { |f| return !{echo $f} } [1, 2]    # returns ["1", "2"]
 map { |f| echo $f; return () } [1, 2]   # writes 1 and 2, returns [(), ()]
 ```
 
-`lt` and `gt` compare two numbers or two strings of one type. `length` and `is-empty` take a list, and `sort-list` a list of numbers or of text: measure text as `length !{chars $s}` and a map as `length !{keys $m}`. The predicates return `Bool`, and `false` is a successful result. `union a b`, `intersection a b` and `difference a b` combine maps by key: `b` wins in a union, and the other two keep `a`'s values. `values m` and `entries m` give a map's values and `[key, value]` pairs in key order; `entries` needs a map of text, a pair being a list. `median` and `median-by` take the lower middle of an even length.
+`lt`, `gt`, `max` and `min` compare two numbers of one type. `length` and `is-empty` take a list: measure text as `length !{chars $s}` and a map as `length !{keys $m}`. The predicates return `Bool`, and `false` is a successful result. `union a b`, `intersection a b` and `difference a b` combine maps by key: `b` wins in a union, and the other two keep `a`'s values. `values m` and `entries m` give a map's values and `[key, value]` pairs in key order; `entries` needs a map of text, a pair being a list. `median` and `median-by` take the lower middle of an even length.
 
 ```text
 concat       : ∀α. [[α]] → Returns [α]
@@ -2198,7 +2200,7 @@ fold         : ∀α β ν. {α → β → Returns α} → α → [β] → Retur
 for          : ∀α β ν ξ. [α] → {α → Returns[ν] β} → Returns[ξ] Unit
 get          : ∀α ν. Map α → String → α → Returns[ν] α
 group-by     : ∀α. {α → Returns String} → [α] → Returns Map [α]
-gt           : ∀α:comparable. α → α → Returns Bool
+gt           : ∀α:number. α → α → Returns Bool
 has          : ∀α. Map α → String → Returns Bool
 identity     : ∀α ν. α → Returns[ν] α
 intersection : ∀α β. Map α → Map β → Returns Map α
@@ -2206,23 +2208,24 @@ is-empty     : ∀α. [α] → Returns Bool
 keys         : ∀α. Map α → Returns [String]
 last         : ∀α ν. [α] → Returns[ν] α
 length       : ∀α. [α] → Returns Int
-lt           : ∀α:comparable. α → α → Returns Bool
+lt           : ∀α:number. α → α → Returns Bool
 map          : ∀α β. {α → Returns β} → [α] → Returns [β]
-max          : ∀α:comparable. α → α → Returns α
-maximum      : ∀α:comparable. [α] → Returns α
-median       : ∀α:comparable. [α] → Returns α
-median-by    : ∀α β:comparable ν. {α → Returns β} → [α] → Returns[ν] α
-min          : ∀α:comparable. α → α → Returns α
-minimum      : ∀α:comparable. [α] → Returns α
+max          : ∀α:number. α → α → Returns α
+maximum      : ∀α:number. [α] → Returns α
+median       : ∀α:number. [α] → Returns α
+median-by    : ∀α β:number ν. {α → Returns β} → [α] → Returns[ν] α
+min          : ∀α:number. α → α → Returns α
+minimum      : ∀α:number. [α] → Returns α
 nth          : ∀α ν. Int → [α] → Returns[ν] α
 nub          : ∀α:data. [α] → Returns [α]
 option-or    : ∀α β ν. α → [`none: β | `some: α] → Returns[ν] α
 range        : Int → Int → Returns [Int]
 reduce       : ∀α ν. {α → α → Returns α} → [α] → Returns[ν] α
 reverse      : ∀α. [α] → Returns [α]
-sort-indices : ∀α:comparable. [α] → Returns [Int]
-sort-list    : ∀α:comparable. [α] → Returns [α]
-sort-list-by : ∀α β:comparable. {α → Returns β} → [α] → Returns [α]
+sort-indices : ∀α:number. [α] → Returns [Int]
+sort-list    : ∀α:number. [α] → Returns [α]
+sort-list-by : ∀α β:number. {α → Returns β} → [α] → Returns [α]
+sort-text    : [String] → Returns [String]
 sum          : [Int] → Returns Int
 take         : ∀α. Int → [α] → Returns [α]
 take-while   : ∀α. {α → Returns Bool} → [α] → Returns [α]
@@ -2235,20 +2238,20 @@ zip          : ∀α. [α] → [α] → Returns [[α]]
 
 `upper`, `lower`, `dedent`, `slice` and `intercalate` work on text. `string-replace` performs one literal replacement and fails unless there is exactly one match. Regular expressions use the `re-` prefix; where regex support is not built in, the names still resolve and calling one fails with a feature error. `lines` splits by the line rule (§9.5) and `chars` into Unicode scalar values; the prelude adds `words`, `from-words`, `indent`, `repeat`, `pad-left` and `pad-right`.
 
-`int` and `float` read a number or its text, ignoring surrounding whitespace; `str` writes any data as a `String`. `round x places` returns a `Float`, halves away from zero, for 0 to 308 places, and has an answer for every `Float`. `floor` takes a finite, in-range `Float` and returns an `Int`; an `Int` is refused statically.
+`int` and `float` read a number or its text, ignoring surrounding whitespace. `int` takes a `Float` that is whole, but no text with a point: `int 3.0` fails. `str` writes any data as a `String`. `round x places` returns a `Float`, halves away from zero, for 0 to 308 places, and has an answer for every `Float`. `floor` takes a finite, in-range `Float` and returns an `Int`; an `Int` is refused statically.
 
-`ral-quote` renders a string as one ral word that reads back as that string, quoted only where a bare word would read differently (`'007'` stays text). `posix-quote` and `posix-split` are the same pair for POSIX shell words, for `sh` and for tools such as fzf.
+`ral-quote` renders a string as one ral word that reads back as that string, quoted only where a bare word would read differently: `007` stays bare. It is a word for an argument, not for `$[…]`. `posix-quote` and `posix-split` are the same pair for POSIX shell words, for `sh` and for tools such as fzf.
 
 `styled style text` is ral's whole public ANSI surface: `style` is `reset`, `bold`, `dim` or one of `red green yellow blue magenta cyan` (no black, white, underline, reverse or bold colour), and it resets after. It returns `text` unchanged unless standard output, where it is called, is ral's own (no redirect, pipe, capture or worker buffer; a prompt hook's counts, since its result is shown) and takes colour: not under `NO_COLOR` or the minimal interactive mode, nor off a colour terminal except in full mode. `help` and `explain` colour by the same rule. A string keeps the codes it was made with, wherever it is later written.
 
 ```text
 chars           : String → Returns [String]
 dedent          : String → Returns String
-float           : ∀α:comparable. α → Returns Float
+float           : ∀α:numeric. α → Returns Float
 floor           : Float → Returns Int
 from-words      : Returns [String]
 indent          : Int → String → Returns String
-int             : ∀α:comparable. α → Returns Int
+int             : ∀α:numeric. α → Returns Int
 intercalate     : ∀α. String → [α] → Returns String
 lines           : String → Returns [String]
 lower           : String → Returns String
@@ -2347,9 +2350,9 @@ cd            : ∀ν. String → Returns[ν] Unit
 clear         : Command
 commands      : ∀α ρ σ τ. [trail: [[what: [`command: α | `...ρ], ...σ]], ...τ] → Returns [α]
 echo          : [String] → Command
-exit          : ∀α ν. Int → Returns[ν] α
+exit          : ∀α:numeric β ν. α → Returns[ν] β
 explain       : String → Command
-fail          : ∀α ν. [message: String, status: Int] → Returns[ν] α
+fail          : ∀α:numeric β ν. [message: String, status: α] → Returns[ν] β
 first-of      : ∀α ν. [{Returns[ν] α}] → Returns[ν] α
 first-settled : ∀α ν. [Handle (Returns[ν] α)] → Returns Int
 help          : Command
@@ -2357,14 +2360,14 @@ is-done       : ∀α ν. Handle (Returns[ν] α) → Returns Bool
 par           : ∀α β. {α → Returns β} → [α] → Int → Returns [β]
 passes        : ∀ν. {Returns[ν] Unit} → Returns Bool
 poll          : ∀α ν. Handle (Returns[ν] α) → Returns [`consumed: [elapsed: Float] | `ready: [elapsed: Float, outcome: [`err: [frame: String, message: String, site: [col: Int, line: Int, script: String], status: Int] | `exited: Int | `ok: α | `stopped: [`aborted: Unit | `cancelled: Unit | `interrupted: Unit | `reader-gone: Unit | `terminated: Unit | `timed-out: Unit]], stderr: Bytes, stdout: Bytes] | `running: [elapsed: Float, stderr: Bytes, stdout: Bytes] | `stopping: [elapsed: Float]]
-quit          : ∀α ν. Int → Returns[ν] α
+quit          : ∀α:numeric β ν. α → Returns[ν] β
 race          : ∀α ν. [Handle (Returns[ν] α)] → Returns[ν] α
-raise         : ∀α ν. [frame: String, message: String, site: [col: Int, line: Int, script: String], status: Int] → Returns[ν] α
+raise         : ∀α:numeric β ν. [frame: String, message: String, site: [col: Int, line: Int, script: String], status: α] → Returns[ν] β
 reset         : Command
 retry         : ∀ϕ. Int → {ϕ} → ϕ
 succeeded     : ∀α β ρ. [outcome: [`err: α | `ok: β], ...ρ] → Returns Bool
 surface       : ∀ν ρ. [`...ρ] → Returns[ν] Unit
-tolerate      : ∀ν. [Int] → {Returns[ν] Unit} → Returns[ν] Unit
+tolerate      : ∀α:numeric ν. [α] → {Returns[ν] Unit} → Returns[ν] Unit
 warn          : ∀ν. String → Returns[ν] Unit
 watch         : ∀α ν. String → {Returns[ν] α} → Returns Handle (Returns α)
 workers       : Returns [[elapsed: Float, id: Int, owner: [`gather: Unit | `session: Unit | `worker: Int], settled: [`none: Unit | `some: Int], started: Int, state: [`ready: [`err: [frame: String, message: String, site: [col: Int, line: Int, script: String], status: Int] | `exited: Int | `ok: Unit | `panic: String | `stopped: [`aborted: Unit | `cancelled: Unit | `interrupted: Unit | `reader-gone: Unit | `terminated: Unit | `timed-out: Unit]] | `running: Unit | `stopping: Unit], title: String]]
@@ -2428,7 +2431,7 @@ The lexer supplies words, quoted strings, the segments of an interpolated string
 
 Everywhere a word ends at blank space, a control character, or one of `|` `{` `}` `[` `]` `$` `^` `!` `<` `>` `"` `'` `` ` `` `(` `)` `;`. It also ends at a `:` that is followed by blank space, the end of input, or one of `]` `}` `)` `,`. Inside `$[…]` the operator spellings `==` `!=` `<=` `>=` `&&` `||` `<` `>` `+` `-` `*` `/` `%` are tokens of their own; a numeral is read whole; a lone `=` or `&` is refused.
 
-A word is a *numeral* if it has the shape that §4.3 gives. Numerals, `true` and `false` are literals; every other plain word is text. A word with a path separator, or headed by `~` or `xdg:NAME`, is a path (§3.6).
+A word is a *numeral* if it has the shape that §4.3 gives. `true` and `false` are literals, and so is a numeral in *number mode*, which `$[` begins, `{` leaves until its `}`, and `[`, `(` and a tag keep. Every other plain word is text. A word with a path separator, or headed by `~` or `xdg:NAME`, is a path (§3.6).
 
 ### 16.2 Programs and stages
 
@@ -2497,8 +2500,9 @@ static-key  ::= identifier | quoted-string | constant-string
 ```
 
 - An `index` touches its target: no space stands before its `[`. No index follows `$(name)` or `!$(name)`.
-- A `word` as an `index-key` is a *position* if it is a non-negative integer and a label otherwise. A quoted or constant string is a label. A negative or fractional numeral, a path, a `~` or `xdg:` word and a tag are no key.
+- A `word` as an `index-key` is a *position* if it is a non-negative integer and a label otherwise. A quoted or constant string is a label. A negative or fractional numeral, one too large for a position, a path, a `~` or `xdg:` word and a tag are no key.
 - A tag takes the atom after it as its payload, unless a separator or a `...` comes first; the atom doesn't touch the tag.
+- As a `head`, a numeral is a value, never a name; after `^` it is a name.
 - A `!` touches what it forces, and takes every index that follows its variable (the first form of `force`).
 - The `{` of a block with parameters and the first `|` are on one line. A block with parameters has at least one; they are separated by blanks.
 
@@ -2551,7 +2555,7 @@ unary - and not
 
 A `+` or `-` that touches a numeral where a value is expected is the numeral's sign: `$[2*-3]` is -6. After a complete operand, `+` and `-` are binary however they are spaced: `$[5 -1]` is 4. A `-` inside a name is part of it: `$x-1` names `x-1`. A tag takes a following signed numeral as payload, `` $[`a -1] ``, and leaves a spaced `-` binary, `` $[`a - 1] ``. There is no unary `+`.
 
-`&&` and `||` short-circuit. Under `-`, arithmetic or ordering, an operand that is a bare word other than a numeral, `true` or `false` is refused. The words `and` and `or` and test(1)'s `-eq`, `-lt` and the like are refused.
+`&&` and `||` short-circuit. Under `-`, arithmetic or ordering, an operand that is a bare word other than a numeral, `true` or `false` is refused. A numeral too large for its type is refused. The words `and` and `or` and test(1)'s `-eq`, `-lt` and the like are refused.
 
 ### 16.6 Side conditions on the tree
 
@@ -2604,7 +2608,9 @@ Elaboration turns the tree into core terms. A non-value operand is *hoisted*: bo
 
 | Written | Core |
 | --- | --- |
-| a numeral, `true`, `false`, other word, quoted string | the literal |
+| a numeral in number mode | the number |
+| `true`, `false` | the Boolean |
+| any other plain word, a quoted string | the text |
 | `()`, `return` with no operand | `return ()` |
 | `return V` | `return V` |
 | `$x` | `return x`; `$SCRIPT` is the script's path, a string literal |
@@ -2631,12 +2637,12 @@ Elaboration turns the tree into core terms. A non-value operand is *hoisted*: bo
 | an arm `$f` | `force f` |
 | a value `V` alone, as a statement, a stage or a right-hand side | `return V` |
 | a call whose head is a bound name, or a value with arguments | `force` of it, applied; redirects are a `redirect` around it |
-| any other call | `exec`, carrying its own spreads and redirects; bare `exit` and `quit` get the argument `0` |
+| any other call | `exec`, carrying its own spreads and redirects; bare `exit` and `quit` get the `Int` 0 |
 | redirects on any other stage | `redirect M R`, `M` any computation |
 | `M \| N` | `M \| N` |
 | in `$[…]`, `V + W`, `not V` and the other operators | `prim op` |
 
-A bound name is one that an enclosing pattern, an earlier `let`, the session or the prelude binds. A numeral too large for its type is its own text as an argument or a redirect target, and is refused elsewhere. `use` reads, checks and links its module here, and the term holds it (§14.2).
+A bound name is one that an enclosing pattern, an earlier `let`, the session or the prelude binds. `use` reads, checks and links its module here, and the term holds it (§14.2).
 
 ### 17.3 Recursion
 
@@ -2650,7 +2656,7 @@ where `thunk Mj` is the written right-hand side of `xj`. Every other definition 
 
 ### 17.4 No redirect or pipe on a value
 
-A redirect or a `|` acts on a computation. A *value* stage is a numeral, `true` or `false`, a quoted or interpolated string, `~`, `$x`, `$x[…]`, `$[…]`, a written block, a list, record, map or tag, `()`, or `return …`. A `$[…]` that is nothing but a force is that computation, not a value.
+A redirect or a `|` acts on a computation. A *value* stage is a word shaped like a numeral, `true` or `false`, a quoted or interpolated string, `~`, `$x`, `$x[…]`, `$[…]`, a written block, a list, record, map or tag, `()`, or `return …`. A `$[…]` that is nothing but a force is that computation, not a value.
 
 A redirect on a value is refused, whatever it forces: forces run before the value they make, so the redirect would cover nothing. A value stage of a pipeline is refused only if it forces nothing, since a stage's forces read and write its pipes.
 
@@ -2676,7 +2682,6 @@ cat f | return !{from-lines}         # runs: the force is the stage's
 | `E0007` | a field written twice in a record literal |
 | `E0008` | a key written twice in a map literal |
 | `E0009` | a redirect or a `\|` on a value (§17.4) |
-| `E0010` | a numeral too large for its type |
 
 ## 18. Types
 
@@ -2712,13 +2717,13 @@ A row is a list of labelled types, open (`r`) or closed (`·`). Two rows are equ
 A value-type variable carries a kind, `α : K`. The kinds form a chain under inclusion of the heads they admit:
 
 ```text
-number ⊂ comparable ⊂ scalar ⊂ nonunit ⊂ data ⊂ any
+number ⊂ numeric ⊂ scalar ⊂ nonunit ⊂ data ⊂ any
 ```
 
 | Kind | Admits | Asked by |
 | --- | --- | --- |
-| `number` | `Int`, `Float` | `+ - * /`, unary `-` |
-| `comparable` | and `String` | `< > <= >=`, `lt`, `gt`, `sort-list`, `sort-indices`, `int`, `float` |
+| `number` | `Int`, `Float` | `+ - * /`, unary `-`, `< > <= >=`, `sort-indices`, and so `sort-list` and its kin |
+| `numeric` | and `String` | `int`, `float`, `exit`, the status of `fail` and `raise`, the list of `exits` |
 | `scalar` | and `Bool` | interpolation parts, redirect operands |
 | `nonunit` (deep) | and bytes, lists, maps, records, variants | the results of boundaries (§18.7) |
 | `data` (deep) | and `Unit` | `== !=`, `str`, the encoders |
@@ -2730,7 +2735,7 @@ Two variables unite at the smaller of their kinds. Every kind admits at least tw
 
 ### 18.4 Grades
 
-The grade says how a result is produced, not whether anything is written: `{ echo pre; return 5 }` prints `pre` and returns an integer. The invariant of §18.1 is kept by unification. When two returners or two handles meet, and one grade is `w`, the other value type must be unit or a variable whose kind admits unit; otherwise unification fails, and neither grade is bound.
+The grade says how a result is produced, not whether anything is written: `{ echo pre; return $[5] }` prints `pre` and returns an integer. The invariant of §18.1 is kept by unification. When two returners or two handles meet, and one grade is `w`, the other value type must be unit or a variable whose kind admits unit; otherwise unification fails, and neither grade is bound.
 
 Only commands, boundaries and value demands fix a grade:
 
@@ -2765,7 +2770,7 @@ A *boundary* is a place where a value of a shape that the program didn't decide 
 let d = from-json < f ; let n = $[$d + 1] ; upper $d        # refused
 ```
 
-When a unit checks cleanly, each boundary's type is sealed on its call, and the value is admitted against it when it arrives: each position's head and each variable's kind. A `comparable` variable still open is a number or text, as the first value admitted says, and stays that for the whole session.
+When a unit checks cleanly, each boundary's type is sealed on its call, and the value is admitted against it when it arrives: each position's head and each variable's kind.
 
 A session binding that holds a weak variable is admitted once per unit, before the unit's first phrase, at the type that unit solved, and every use in the unit shares it. A refusal runs no phrase. A module or host file that is loaded is a unit too, and is checked against the environment given to it.
 
@@ -2840,7 +2845,7 @@ op : ∀α⃗ : K⃗. ∀r⃗. A1 -> ... -> An -> B    (A⃗', B') an instance  
 | --- | --- |
 | `+` `-` `*` `/`; unary `-` | `∀α:number. α -> α -> α`; `α -> α` |
 | `%` | `Int -> Int -> Int` |
-| `<` `>` `<=` `>=` | `∀α:comparable. α -> α -> Bool` |
+| `<` `>` `<=` `>=` | `∀α:number. α -> α -> Bool` |
 | `==` `!=` | `∀α:data. α -> α -> Bool` |
 | `not` | `Bool -> Bool` |
 | `render` | `∀α:scalar. α -> String` |
@@ -2905,9 +2910,9 @@ Among the arguments that one function takes, those that are not written blocks a
 A parameter applied to an argument is a function unless something before said that it returns a block:
 
 ```ral
-{ |f| let b = f 1; return $b }               # f : U (Int -> F_p α)
-{ |f| let h = !$f; let b = h 1; return $b }  # f : U (F_p (U (Int -> F_p α)))
-{ |f| let h = !$f; let b = f 1; return $b }  # the same f: `!$f` told what it is
+{ |f| let b = f $[1]; return $b }               # f : U (Int -> F_p α)
+{ |f| let h = !$f; let b = h $[1]; return $b }  # f : U (F_p (U (Int -> F_p α)))
+{ |f| let h = !$f; let b = f $[1]; return $b }  # the same f: `!$f` told what it is
 ```
 
 ### 19.6 Binding, sequencing and recursion
@@ -2960,10 +2965,10 @@ A function tail is thus suspended where the binding is, while the prefix of the 
 
 ```ral
 let add = { |a b| return $[$a + $b] }
-let f = !{ echo hi; add 1 }                  # prints hi here; f is { add 1 }
-let g = !{ fail [status: 1, message: boom]; add 1 }   # fails here
-let t = try { echo ran; fail [status: 1, message: boom]; add 1 } { |e| add 2 }
-                                             # prints nothing; `t 3` prints ran and returns 5
+let f = !{ echo hi; add $[1] }               # prints hi here; f is { add $[1] }
+let g = !{ fail [status: 1, message: boom]; add $[1] }   # fails here
+let t = try { echo ran; fail [status: 1, message: boom]; add $[1] } { |e| add $[2] }
+                                             # prints nothing; `t $[3]` prints ran and returns 5
 ```
 
 ```text
@@ -2988,8 +2993,8 @@ A written arm is its body; a named arm is `force f`. `J` is the *join*: the expe
 ---------------------------------------------------------------- Case     ρ = · without N
 Γ ⊢c case V [`li: Mi (, _: N)?] : J
 
-(Γ ⊢v V0 : List Int)?    Γ ⊢v V : U J    Γ ⊢v W : U (A -> J)
------------------------------------------------------------- Try      A = Int with V0, else Error
+(Γ ⊢v V0 : List B)?    Γ ⊢v V : U J    Γ ⊢v W : U (A -> J)
+----------------------------------------------------------- Try      B : numeric; A = Int with V0, else Error
 Γ ⊢c try V0? V W : J
 ```
 
@@ -3324,12 +3329,14 @@ With a trail open, a program that the grant didn't refuse is recorded with its e
 
 ```text
 ⟨try V0? V W, γ | κ ; S⟩ ⟶ ⟨⟦V⟧γ | (try v? ⟦W⟧γ) :: κ ; S⟩                                       (Try)
-     where v = ⟦V0⟧γ if there is a V0, a list of Int each from 1 to 255
-⟨try V0 V W, γ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ error e             ⟦V0⟧γ holds another Int                  (Try-refuse)
+     where v = ints(⟦V0⟧γ) if there is a V0, each from 1 to 255
+⟨try V0 V W, γ | κ ; S⟩ ⟶ ⟨κ ; S⟩ ⊳ error e             ints(⟦V0⟧γ) is no such list              (Try-refuse)
 ⟨(try v? u) :: κ ; S⟩ ⊳ error e ⟶ ⟨u | (□ · u') :: κ ; S⟩                                           (Catch)
      where u' = e with no v, and u' = Int(status(e)) if v holds it
 ⟨(try v? u) :: κ ; S⟩ ⊳ o ⟶ ⟨κ ; S⟩ ⊳ o                (Catch) does not apply                    (Try-pass)
 ```
+
+`ints(v)` is the list of integers that the elements of `v` are or, being text, spell (§7.2); it is undefined if one spells none.
 
 The handler runs over `κ`, so its own failure isn't caught by its `try`. Standard output and error stay live in a `try`; neither captures. A handler is applied to `u'` by the same rules as any block; with no `v`, `u'` is the error record, and with an empty `v` nothing is caught.
 
@@ -3642,7 +3649,7 @@ A read, parse, type or runtime failure in a startup file, a refused setting or a
 
 ### 23.2 Display
 
-After a line that returns, `()` prints nothing, `Bytes` are written as they are, and any other value is printed after the value prefix, `=> ` by default, in yellow where colour is supported. A `String` prints as its text. Every other value prints in ral's own syntax, laid out to the available width, with long lists and deeply nested collections cut short and marked. A string inside another value is quoted as source (§4.3), so where nothing is cut, a list, record or tag of numbers, `Bool`s and strings pastes back as itself; a non-empty map prints, and so pastes back, as a record. Only a result itself is printed whole: a `String` or `Bytes` inside a list, map or tag loses its middle past 72 characters, to a mark that counts what was left out, unless the mark would be longer. A list of two or more records with one field sequence prints one record a line, each field padded to its column, unless a field holds a newline, so a `workers` result reads as a table and still pastes back.
+After a line that returns, `()` prints nothing, `Bytes` are written as they are, and any other value is printed after the value prefix, `=> ` by default, in yellow where colour is supported. A `String` alone prints as its text, and a number alone as its digits. Every other value prints in ral's own syntax, laid out to the available width, with long lists and deeply nested collections cut short and marked. Inside another value a string is quoted as source (§4.3) and each number stands in its own `$[…]`: `` [name: 'web', ports: [$[80], $[443]], state: `up $[3]] ``. So where nothing is cut, a list, record, map or tag made of numbers, `Bool`s, `()`, strings and more of the same prints as one word of ral that evaluates to that value, every `Float` bit for bit. A non-empty map prints, and so pastes back, as a record. So two values do not paste back: a list of maps with different keys, and decoded data that mixes types in one list or map. Only a result itself is printed whole: a `String` or `Bytes` inside a list, map or tag loses its middle past 72 characters, to a mark that counts what was left out, unless the mark would be longer. A list of two or more records with one field sequence prints one record a line, each field padded to its column, unless a field holds a newline, so a `workers` result reads as a table and still pastes back.
 
 The session also binds `TERMINAL`, a record of `Bool`s that say what the terminal can do (`stdin-tty`, `ui-ansi-ok`, `ui-hyperlinks-ok`, `ui-clipboard-write-ok`, and so on). A script has no such binding.
 
@@ -3691,7 +3698,7 @@ return [
     edit-mode: vi,
     bell: false,
     surface: readline,
-    recursion-limit: `set 1024,
+    recursion-limit: `set $[1024],
     startup: `set { echo 'ready' },
     theme: [value-prefix: `set '⇒ ', value-color: `set cyan],
 ]
@@ -3703,9 +3710,9 @@ The rc's type is the closed record of the eleven keys below, and there are no hi
 
 | Key | Type | Empty value | Meaning |
 |---|---|---|---|
-| `umask` | setting of `String` | `` `inherit `` | the process umask, 1 to 4 octal digits at most `0777`, e.g. `` `set '0022' ``; applies to ral's own creations and to every child |
+| `umask` | setting of `String` | `` `inherit `` | the process umask, 1 to 4 octal digits at most `0777`, e.g. `` `set 0022 ``; applies to ral's own creations and to every child |
 | `limits` | table of settings of `Int` | each `` `inherit `` | `open-files`, `core-bytes`, `stack-bytes`: a soft limit for children, non-negative and no greater than ral's hard limit; ral's own limits do not change, and a grant's limits win |
-| `env` | `Map String` | `[:]` | variables to export; nothing is converted, so a number is quoted; `PWD` and `OLDPWD` are refused, which refuses the rc |
+| `env` | `Map String` | `[:]` | variables to export; nothing is converted, so a number held in a variable goes through `str`; `PWD` and `OLDPWD` are refused, which refuses the rc |
 | `prompt` | setting of `{Returns String}` | `` `inherit `` | a block that returns the prompt; `` `inherit `` keeps ral's |
 | `handlers` | `Map {[String] → Command}` | `[:]` | command handlers (§10.4); `let`s above the `return` hold their lexical values |
 | `edit-mode` | `String` | `emacs` | `emacs` or `vi` |

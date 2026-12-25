@@ -6,7 +6,7 @@
 # counts 6000.  `par` distributes and collects values: no stream to tear.
 
 let [root, ...rest] = args
-let workers = if !{is-empty $rest} { return 8 } else { return !{int $rest[0]} }
+let workers = if !{is-empty $rest} { return $[8] } else { return !{int $rest[0]} }
 
 let walk = { |dir|
     let entries = list-dir $dir
@@ -17,6 +17,6 @@ let walk = { |dir|
 
 let manifest = par { |p|
     return [hash: !{sha256sum -- $p | from-words}[0], path: $p]
-} !{sort-list !{walk $root}} $workers
+} !{sort-text !{walk $root}} $workers
 
 for $manifest { |r| echo "$r[hash]  $r[path]" }

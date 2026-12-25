@@ -3,10 +3,10 @@ use crate::shell::runtime::{Env, block_over};
 use crate::source::FileId;
 use crate::test_helper::deep::{DEPTH, on_a_small_stack};
 use crate::ty::{Label, Ty, closed_record, closed_variant};
-use crate::typecheck::{RowId, TyId, Unifier, WeakSource};
+use crate::typecheck::{RowId, TyId, Unifier};
 
 fn site(u: &Unifier, ty: TyId) -> Site {
-    u.snapshot_site(ty, UnitId::fresh())
+    u.snapshot_site(ty)
 }
 
 fn ground(ty: &Ty) -> Site {
@@ -19,12 +19,6 @@ fn kinded(kind: Kind) -> Site {
     let mut u = Unifier::new();
     let var = u.fresh_kinded(kind);
     site(&u, var)
-}
-
-fn weak_comparable(u: &mut Unifier) -> TyId {
-    let v = u.fresh_kinded(Kind::Comparable);
-    u.mark_weak(v, &WeakSource::Residual);
-    v
 }
 
 fn row(u: &mut Unifier, fields: &[(Label, TyId)], tail: RowId) -> RowId {
@@ -56,17 +50,16 @@ fn tags(label: &str, n: usize, value: Value) -> Value {
 }
 
 fn admits(site: &Site, value: &Value) -> bool {
-    site.admit(value, &Fixings::default()).is_ok()
+    site.admit(value).is_ok()
 }
 
 fn refused(site: &Site, value: &Value) -> Mismatch {
-    site.admit(value, &Fixings::default())
-        .expect_err("the value is refused")
+    site.admit(value).expect_err("the value is refused")
 }
 
-fn shape(found: Found, expected: impl Into<Expected>) -> AdmissionCause {
+fn shape(found: Found, expected: impl Into<Expected>) -> DecodeCause {
     let expected = expected.into();
-    AdmissionCause::Decode(DecodeCause::Shape { expected, found })
+    DecodeCause::Shape { expected, found }
 }
 
 /// A site, a value it admits, one it refuses, and where and why.
@@ -104,17 +97,17 @@ fn a_site_refuses_where_a_value_departs_from_its_type() {
             map([("a", Value::int(1))]),
             map([]),
             "",
-            AdmissionCause::Decode(DecodeCause::MissingField("a".into())),
+            DecodeCause::MissingField("a".into()),
         ),
         (
             ground(&a_int()),
             map([("a", Value::int(1))]),
             map([("a", Value::int(1)), ("b", Value::int(1))]),
             "",
-            AdmissionCause::Decode(DecodeCause::UnknownField {
+            DecodeCause::UnknownField {
                 field: "b".into(),
                 offered: vec!["a".into()],
-            }),
+            },
         ),
         (
             ground(&Ty::float()),
@@ -226,53 +219,6 @@ fn an_open_row_admits_what_its_tail_could_hold() {
     }
 }
 
-/// A comparable variable is fixed to numbers or to text by the first value
-/// it meets: across a value, every site of its unit, and sites read back
-/// from the wire; not across two stores.
-#[test]
-fn a_comparable_variable_is_fixed_once_per_unit_and_store() {
-    let mut u = Unifier::new();
-    let v = weak_comparable(&mut u);
-    let record = {
-        let empty = u.empty_row();
-        let fields = ["a", "c"].map(|name| (Label::Field(name.into()), v));
-        let row = row(&mut u, &fields, empty);
-        u.record(row)
-    };
-    let record = site(&u, record);
-    assert!(admits(
-        &record,
-        &map([("a", Value::int(1)), ("c", float(2.5))])
-    ));
-    let mixed = refused(
-        &record,
-        &map([("a", Value::int(1)), ("c", Value::string("x"))]),
-    );
-    let shares = AdmissionCause::Shares {
-        other: "/a".into(),
-        other_side: Side::Number,
-        side: Side::Text,
-    };
-    assert_eq!(
-        (&*mixed.failure.pointer, mixed.failure.cause),
-        ("/c", shares)
-    );
-
-    let unit = UnitId::fresh();
-    let [one, other] = [(); 2].map(|()| {
-        let wire = postcard::to_allocvec(&u.snapshot_site(v, unit)).unwrap();
-        postcard::from_bytes::<Site>(&wire).unwrap()
-    });
-    let fixings = Fixings::default();
-    assert!(one.admit(&Value::int(1), &fixings).is_ok());
-    assert!(other.admit(&Value::string("x"), &fixings).is_err());
-    assert!(
-        other
-            .admit(&Value::string("x"), &Fixings::default())
-            .is_ok()
-    );
-}
-
 #[test]
 fn a_recursive_type_admits_a_nested_document_and_refuses_a_scalar_leaf() {
     let mut u = Unifier::new();
@@ -318,6 +264,12 @@ fn the_witness_is_the_use_that_fixed_the_structure() {
     }
 }
 
+#[test]
+fn text_where_a_number_is_wanted_is_told_how_to_read_one() {
+    let text = refused(&kinded(Kind::Number), &Value::string("b"));
+    assert!(text.hint().is_some_and(|hint| hint.contains("`sort-text`")));
+}
+
 /// Tags are peeled and data walked in loops, each keeping its pointer.
 #[test]
 fn admission_of_deep_values_takes_constant_stack() {
@@ -334,9 +286,9 @@ fn admission_of_deep_values_takes_constant_stack() {
 
         let mut u = Unifier::new();
         let recursive = u.fresh_ty();
-        let comparable = weak_comparable(&mut u);
+        let number = u.fresh_kinded(Kind::Number);
         let empty = u.empty_row();
-        let cases = [("more", recursive), ("stop", comparable)];
+        let cases = [("more", recursive), ("stop", number)];
         let cases = cases.map(|(name, ty)| (Label::Case(name.into()), ty));
         let cases = row(&mut u, &cases, empty);
         let variant = u.variant(cases);
@@ -372,7 +324,7 @@ fn admission_of_deep_values_takes_constant_stack() {
             );
             assert!(matches!(
                 failure.cause,
-                AdmissionCause::Decode(DecodeCause::Shape { found: at, .. }) if at == found
+                DecodeCause::Shape { found: at, .. } if at == found
             ));
         }
     });

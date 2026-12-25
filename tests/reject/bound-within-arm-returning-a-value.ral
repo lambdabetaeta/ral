@@ -1,4 +1,4 @@
 # codes: T0011
-# at: 4:57
+# at: 4:60
 # contains: couldn't match type Command with type Returns Int
-let h = { |args| return 3 }; within [handlers: [:, foo: $h]] { foo }
+let h = { |args| return $[3] }; within [handlers: [:, foo: $h]] { foo }

@@ -2,5 +2,5 @@
 # at: 5:14
 # contains: `pick` takes a map for `m`, but this is a list
 let pick = { |m k| $m[$k] }
-let a = pick [1, 2] 0
-let b = pick [:, y: 2] 'y'
+let a = pick $[[1, 2]] $[0]
+let b = pick $[[:, y: 2]] 'y'

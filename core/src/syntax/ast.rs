@@ -7,13 +7,14 @@
 use crate::data::Finite;
 use crate::path::Abbrev;
 use crate::source::Spanned;
-use crate::syntax::numeral::{self, Shape};
 use crate::syntax::{BinaryOp, Pattern, Redirect};
 use std::borrow::Cow;
 
-/// Unquoted word, shaped once by the lexer. A separator under the host's
-/// path rules (`/`, and `\` under Windows), or a `~` standing for home, marks
-/// it as a path; a path head skips name lookup entirely.
+/// Unquoted word, which is its own text.
+///
+/// The lexer shapes it once: a separator under the host's path rules (`/`,
+/// and `\` under Windows), or a `~` standing for home, marks it as a path; a
+/// path head skips name lookup entirely.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Word<'a> {
     Plain(&'a str),
@@ -47,6 +48,11 @@ pub enum IndexKey<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ast<'a> {
     Word(Word<'a>),
+    /// `true`, `false`
+    Bool(bool),
+    /// A numeral in `$[…]`, down to the next `{`.
+    Int(i64),
+    Float(Finite),
     Literal(Cow<'a, str>),
     /// `$name`
     Variable(&'a str),
@@ -138,6 +144,9 @@ impl Ast<'_> {
     pub(crate) fn is_value(&self) -> bool {
         match self {
             Self::Word(_)
+            | Self::Bool(_)
+            | Self::Int(_)
+            | Self::Float(_)
             | Self::Literal(_)
             | Self::Variable(_)
             | Self::Return(_)
@@ -208,8 +217,8 @@ pub enum Head<'a> {
     Path(&'a str),
     /// `~/x`; a lone `~` or `xdg:NAME` is a value head.
     Abbrev(Abbrev),
-    /// A value head: `$f`, `!$f`, a block literal, `$[…]`, a literal word,
-    /// a lone `~`.
+    /// A value head: `$f`, `!$f`, a block literal, `$[…]`, `true`, a word
+    /// shaped like a number, a lone `~`.
     Value(Box<Ast<'a>>),
 }
 
@@ -299,35 +308,3 @@ pub enum ScopeAst<'a> {
 
 /// A form's written options: each label is syntax, each value a term.
 pub type Options<'a> = Vec<(Cow<'a, str>, Spanned<Ast<'a>>)>;
-
-// ── Utilities ────────────────────────────────────────────────────────────
-
-/// Literal classification shared by parsing and elaboration. The numeral
-/// grammar requires a decimal point for floats: `1e5` stays text, but `007`
-/// and `1.50` denote numbers and print as `7` and `1.5`.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum WordLiteral {
-    Bool(bool),
-    Int(i64),
-    Float(Finite),
-    /// A numeral its kind cannot hold: text as a word of a command line,
-    /// refused everywhere else.
-    TooLarge(Shape),
-}
-
-impl WordLiteral {
-    pub(crate) fn classify(s: &str) -> Option<Self> {
-        match s {
-            "true" => Some(Self::Bool(true)),
-            "false" => Some(Self::Bool(false)),
-            _ => {
-                let shape = numeral::shape(s)?;
-                let held = match shape {
-                    Shape::Int => s.parse().ok().map(Self::Int),
-                    Shape::Float => s.parse().ok().and_then(Finite::new).map(Self::Float),
-                };
-                Some(held.unwrap_or(Self::TooLarge(shape)))
-            }
-        }
-    }
-}

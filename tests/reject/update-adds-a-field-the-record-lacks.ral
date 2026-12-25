@@ -1,6 +1,6 @@
 # codes: T0020
-# at: 6:12
+# at: 6:14
 # contains: `$cfg` has no field `total` to update
 # contains: nest it (`[cfg: $cfg, total: …]`), or make `$cfg` a map (`[:, ...$cfg, total: …]`)
 let cfg = [host: 'h']
-return [...$cfg, total: 3]
+return $[[...$cfg, total: 3]]

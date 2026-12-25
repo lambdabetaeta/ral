@@ -771,7 +771,7 @@ fn a_frozen_link_loses_nothing() {
     let model = Model::new(|_, count| {
         match count {
             0 => {
-                r"let kept = 41; echo now > begun
+                r"let kept = $[41]; echo now > begun
                   sh -c 'until [ -e go ]; do sleep 0.05; done'
                   echo now > ended; echo of the frozen"
             }

@@ -233,7 +233,7 @@ pub fn cancel_worker_for_cleanup(handle: &HandleInner) {
 pub fn site_of(ty: &Ty) -> Arc<crate::ty::Site> {
     let mut u = Unifier::new();
     let id = u.embed_ty(ty);
-    Arc::new(u.snapshot_site(id, crate::ty::UnitId::fresh()))
+    Arc::new(u.snapshot_site(id))
 }
 
 /// Whether a scheme quantifies a variable only its result mentions: what the

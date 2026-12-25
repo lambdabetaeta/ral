@@ -1,7 +1,6 @@
 use super::*;
 use crate::path::{Abbrev, Base};
 use crate::syntax::{ArithOp, BinaryOp, Redirects, StderrTarget, StdinSource, WriteMode};
-use crate::ty::Site;
 
 #[test]
 fn synthetic_names_are_outside_the_identifier_alphabet() {
@@ -296,13 +295,13 @@ fn try_map_visits_operands_in_opening_order_and_stops_at_the_first_error() {
     assert_eq!(seen, [1, 2, 3, 1, 2]);
 }
 
-/// Every site in `part`; a cell the checker left unfilled panics.
-pub(crate) fn sites(part: Part<'_>, found: &mut Vec<Site>) {
+/// Read every site in `part`: a cell the checker left unfilled panics.
+pub(crate) fn sites(part: Part<'_>) {
     if let Part::Site(site) = part {
-        found.push(Site::clone(site));
+        let _ = site.root();
     }
     let Ok(()) = part.each(&mut |_way, part| {
-        sites(part, found);
+        sites(part);
         Ok::<_, Infallible>(())
     });
 }

@@ -35,7 +35,7 @@ fn prelude_schemes_carry_their_grades() {
         ("attempt", "∀α ν ξ. {Returns[ν] α} → Returns[ξ] Unit"),
         (
             "tolerate",
-            "∀ν. [Int] → {Returns[ν] Unit} → Returns[ν] Unit",
+            "∀α:numeric ν. [α] → {Returns[ν] Unit} → Returns[ν] Unit",
         ),
         ("passes", "∀ν. {Returns[ν] Unit} → Returns Bool"),
         ("is-empty", "∀α. [α] → Returns Bool"),
@@ -55,7 +55,7 @@ fn prelude_schemes_carry_their_grades() {
         ("filter", "∀α. {α → Returns Bool} → [α] → Returns [α]"),
         (
             "sort-list-by",
-            "∀α β:comparable. {α → Returns β} → [α] → Returns [α]",
+            "∀α β:number. {α → Returns β} → [α] → Returns [α]",
         ),
         ("map-lines", "∀α ν. {String → Returns α} → Returns[ν] Unit"),
         (
@@ -95,7 +95,7 @@ fn builtin_schemes_carry_their_grades() {
         ),
         (
             "fail",
-            "∀α ν. [message: String, status: Int] → Returns[ν] α",
+            "∀α:numeric β ν. [message: String, status: α] → Returns[ν] β",
         ),
         ("cd", "∀ν. String → Returns[ν] Unit"),
         ("length", "∀α. [α] → Returns Int"),

@@ -279,7 +279,7 @@ mod tests {
         );
         top_level(&mut shell, &source).unwrap();
         // Rebinding a seeded name starts no lease.
-        top_level(&mut shell, "let seeded = 2\nlet map = 1").unwrap();
+        top_level(&mut shell, "let seeded = 2\nlet map = $[1]").unwrap();
         seed(&mut shell, "host");
         for name in ["first", "rest", "even", "odd", "imported"] {
             assert!(last_used(&shell, name).is_some(), "{name}");
@@ -297,8 +297,8 @@ mod tests {
         let mut shell = armed_shell();
         let dir = tempfile::tempdir().unwrap();
         let module = dir.path().join("module.ral");
-        std::fs::write(&module, "let x = 7\nlet y = $x\n").unwrap();
-        top_level(&mut shell, "let x = 1\nlet body = { $x }").unwrap();
+        std::fs::write(&module, "let x = $[7]\nlet y = $x\n").unwrap();
+        top_level(&mut shell, "let x = $[1]\nlet body = { $x }").unwrap();
         let hook = shell.scope_lookup("body").cloned().unwrap();
         let name = HookName::session("prompt");
         shell
@@ -312,7 +312,7 @@ mod tests {
         let hooked = Program::Hook { name, args: vec![] };
         for (program, ticks, renews) in [
             ("return $[$x + 1]".into(), 1, true),
-            ("return 1".into(), 1, false),
+            ("return $[1]".into(), 1, false),
             ("return \"interpolated $x\"".into(), 1, true),
             ("return $[$x + true]".into(), 1, false),
             (hooked, 0, false),
@@ -339,9 +339,9 @@ mod tests {
         let mut shell = armed_shell();
         seed(&mut shell, "host");
         let before = shell.env.clone();
-        top_level(&mut shell, "let gone = 1").unwrap();
+        top_level(&mut shell, "let gone = $[1]").unwrap();
         shell.env = before;
-        top_level(&mut shell, "let idle = 1").unwrap();
+        top_level(&mut shell, "let idle = $[1]").unwrap();
         for _ in 0..2 {
             assert_eq!(pruned(&mut shell), []);
             top_level(&mut shell, "return ()").unwrap();

@@ -17,7 +17,7 @@ for $empties { |p|
     rm $p
 }
 
-let folders = sort-list !{nub !{map { |p| re-replace '/[^/]+$' '' $p } $empties}}
+let folders = sort-text !{nub !{map { |p| re-replace '/[^/]+$' '' $p } $empties}}
 
 echo "removed !{length $empties} empty files in !{length $folders} folders"
 for $folders { |d| echo "  $d" }

@@ -1,5 +1,5 @@
 # codes: T0010
-# at: 5:8
+# at: 5:11
 # contains: the block takes text (String) for `y`, but this is an Int
 let make = { |x| { |y| upper $y } }
-make 0 1
+make $[0] $[1]

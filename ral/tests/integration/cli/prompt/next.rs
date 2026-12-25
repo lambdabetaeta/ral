@@ -54,8 +54,8 @@ fn what_no_shipped_plugin_does_is_done_by_what_a_hook_returns() {
     let dir = TempDir::new().unwrap();
     let adds = [
         "`buffer-change { |[line: l]| echo NOISE; if $[$l[left] == 'paint'] \
-         { [`paint [start: -3, end: 99, style: `error]] } elsif $[$l[right] == 't'] \
-         { [`paint [start: 0, end: 5, style: `command]] } else { [] } }"
+         { [`paint [start: $[-3], end: $[99], style: `error]] } elsif $[$l[right] == 't'] \
+         { [`paint [start: $[0], end: $[5], style: `command]] } else { [] } }"
             .into(),
         "`complete { |c| echo NOISE; if $[$c[at][prefix] == 'zz'] \
          { [[replacement: 'zebra', display: 'zebra']] } else { [] } }"

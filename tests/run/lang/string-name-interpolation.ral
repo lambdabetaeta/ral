@@ -10,9 +10,9 @@ let assert_eq = { |name expected actual|
 
 let today = '2026-01-02'
 let first-name = 'ann'
-let n = 5
+let n = $[5]
 let t = true
-let f = 1.5
+let f = $[1.5]
 
 # Adjacent text that would continue a name
 assert_eq 'dash' '2026-01-02-checkout' "$(today)-checkout"

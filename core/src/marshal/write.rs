@@ -14,7 +14,6 @@ pub(super) fn wire(image: Image, grant: &SpawnGrant) -> Wire {
         dynamic_env,
         sources,
         terms,
-        fixings,
     } = image;
     let mut writer = Writer::default();
     writer.visit(Node::Env(&env));
@@ -50,7 +49,6 @@ pub(super) fn wire(image: Image, grant: &SpawnGrant) -> Wire {
         handlers,
         sources,
         terms,
-        fixings,
         grant: RawDatum::from_datum(grant.clone()),
     }
 }

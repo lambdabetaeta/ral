@@ -3,7 +3,7 @@
 # at: 7:17
 let h = { |f k|
   let l1 = [$f, { |a b| !$k }]
-  let v = f 1
+  let v = f $[1]
   let l2 = [$v, $f]
   return ()
 }

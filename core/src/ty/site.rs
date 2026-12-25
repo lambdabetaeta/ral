@@ -5,18 +5,15 @@
 //! use [`on_graph_stack`].
 
 use super::{CompTyVar, GradeVar, Head, RowVar, TyVar, Var};
-use crate::data::datum::Datum;
 use crate::fact::{DecodeCause, DecodeFailure, NodeSort, VarSort};
 use crate::source::Span;
-use crate::sync::LockExt as _;
 use crate::syntax::Name;
 use crate::ty::Kind;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, Index};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 /// The nesting ceiling on individual unifier bindings. A graph can exceed it
 /// by composing bindings.
@@ -638,92 +635,9 @@ impl Serialize for Graph {
     }
 }
 
-/// The kind of value fixed for a `comparable` variable at admission. Ordering
-/// requires both operands to be numbers or both to be text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Datum, thiserror::Error)]
-pub enum Side {
-    #[error("a number")]
-    Number,
-    #[error("text")]
-    Text,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Fixed {
-    pub(crate) side: Side,
-    pub(crate) pointer: String,
-}
-
-/// A compiled unit's name: unique in every process that meets it.  A baked
-/// unit's id is minted in the build script and travels with its IR; a
-/// marshalled parent's travels with its closures.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub(crate) struct UnitId {
-    process: u64,
-    seq: u64,
-}
-
-impl UnitId {
-    pub(crate) fn fresh() -> Self {
-        static PROCESS: OnceLock<u64> = OnceLock::new();
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let process = *PROCESS.get_or_init(|| {
-            let mut nonce = [0; 8];
-            getrandom::fill(&mut nonce).expect("OS randomness");
-            u64::from_le_bytes(nonce)
-        });
-        Self {
-            process,
-            seq: NEXT.fetch_add(1, Ordering::Relaxed),
-        }
-    }
-}
-
-/// What a session's `comparable` variables were fixed to, per unit: shared
-/// by the session's threads, snapshotted into a new session.
-#[derive(Debug, Default)]
-pub struct Fixings(pub(crate) Mutex<HashMap<(UnitId, u32), Fixed>>);
-
-impl Fixings {
-    pub(crate) fn snapshot(&self) -> Self {
-        Self(Mutex::new(self.0.lock_ignore_poison().clone()))
-    }
-}
-
-impl Serialize for Fixings {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let table = self.0.lock_ignore_poison();
-        serializer.collect_seq(table.iter().map(|(&(unit, var), fixed)| (unit, var, fixed)))
-    }
-}
-
-impl<'de> Deserialize<'de> for Fixings {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let triples = Vec::<(UnitId, u32, Fixed)>::deserialize(deserializer)?;
-        Ok(Self(Mutex::new(
-            triples
-                .into_iter()
-                .map(|(unit, var, fixed)| ((unit, var), fixed))
-                .collect(),
-        )))
-    }
-}
-
-/// The type a boundary's result was solved at, and the unit whose fixings
-/// admission against it shares.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Site {
-    pub(crate) graph: Graph,
-    pub(crate) unit: UnitId,
-}
-
-impl Deref for Site {
-    type Target = Graph;
-
-    fn deref(&self) -> &Graph {
-        &self.graph
-    }
-}
+/// The type a boundary's result was solved at, which it admits the result
+/// against.
+pub type Site = Graph;
 
 /// A boundary call's site, which the checker fills once its unit is solved.
 /// Clones of a call share the cell.
@@ -767,14 +681,6 @@ impl Serialize for SiteCell {
 impl<'de> Deserialize<'de> for SiteCell {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Site::deserialize(deserializer).map(Self::from)
-    }
-}
-
-impl Site {
-    /// Whether both sites belong to one unit.
-    #[cfg(test)]
-    pub(crate) fn same_unit(&self, other: &Self) -> bool {
-        self.unit == other.unit
     }
 }
 

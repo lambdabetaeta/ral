@@ -429,7 +429,7 @@ mod tests {
             (Kind::Data, true),
             (Kind::Scalar, true),
             (Kind::Number, true),
-            (Kind::Comparable, true),
+            (Kind::Numeric, true),
             (Kind::Any, false),
         ] {
             for weak in [false, true] {

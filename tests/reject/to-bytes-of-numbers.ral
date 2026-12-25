@@ -2,4 +2,4 @@
 # at: 5:10
 # contains: `to-bytes` takes Bytes for `bytes`, but this is a list
 # contains: ints-to-bytes
-to-bytes [104, 105]
+to-bytes $[[104, 105]]

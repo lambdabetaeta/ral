@@ -224,7 +224,7 @@ fn sent(session: &Agent) -> Vec<String> {
 
 fn gives_in_passing(session: &mut Agent) {
     let before = sent(session);
-    let call = "exarch-context `gist [[from: 1, to: 2, text: 'passing']]";
+    let call = "exarch-context `gist $[[[from: 1, to: 2, text: 'passing']]]";
     exchange(session, "carry on", &[call]);
     assert_eq!(sent(session)[..before.len()], before[..]);
     let [waiting] = &exchange(session, "look", &["exarch-context `list"])[..] else {
@@ -258,7 +258,7 @@ fn the_answer_to_gist_tells_the_tokens_and_what_is_still_whole() {
         let mut session = Agent::for_test("system").unwrap();
         close_exchange(&mut session, &"x".repeat(40_000), "read");
         close_exchange(&mut session, &"y".repeat(60_000), "read");
-        let call = "exarch-context `gist [[from: 1, to: 2, text: 'the x']]";
+        let call = "exarch-context `gist $[[[from: 1, to: 2, text: 'the x']]]";
         let [answer] = &exchange_in(&mut session, Some(window), "gist it", &[call])[..] else {
             panic!("one call")
         };

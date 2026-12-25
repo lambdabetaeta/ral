@@ -256,7 +256,7 @@ fn a_stop_over_a_silent_link_returns_and_the_shell_stays() {
         let path = ral_core::path::shown(dir.path().join(name));
         ral_core::syntax::quote_word(&path).into_owned()
     };
-    assert!(!run(&mut session, "let kept = 41").failed);
+    assert!(!run(&mut session, "let kept = $[41]").failed);
 
     let stop = SessionScope::default().child();
     let stopped = std::thread::scope(|threads| {

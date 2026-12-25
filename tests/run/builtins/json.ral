@@ -15,7 +15,7 @@ echo !{length $n[a][b]}
 
 # Write and re-read
 let tmpdir = temp-dir
-let data = [host: localhost, port: 8080]
+let data = $[[host: localhost, port: 8080]]
 to-json $data > "$tmpdir/test.json"
 let back = !{cat "$tmpdir/test.json" | from-json}
 echo $back[host]
@@ -28,10 +28,10 @@ let m2 = !{to-string '{"ok": true, "val": null}' | from-json}
 echo $m2[ok]
 
 # JSON Lines: `to-jsonl` writes one compact record per line
-to-jsonl [[a: 1, b: [2, 3]], [a: 2, b: []]]
+to-jsonl $[[[a: 1, b: [2, 3]], [a: 2, b: []]]]
 
 # and `from-jsonl` reads it back as a list
-let records = !{to-jsonl [[a: 1], [a: 2]] | from-jsonl}
+let records = !{to-jsonl $[[[a: 1], [a: 2]]] | from-jsonl}
 echo !{length $records}
 echo $records[1][a]
 
@@ -48,19 +48,19 @@ rm -rf $jdir
 
 # A decoder takes no argument: it is a first-class nullary thunk
 let decode = $from-json
-let decoded = !{to-json [1, 2] | !$decode}
+let decoded = !{to-json $[[1, 2]] | !$decode}
 echo $decoded[1]
 
 # Every encoder takes its value as its one argument
-echo !{ints-to-bytes [104, 105]}
+echo !{ints-to-bytes $[[104, 105]]}
 let raw = !{echo hi | from-bytes}
 echo !{to-bytes $raw} !{str $raw}
 echo !{to-string 'hi'}
-echo !{to-line 1}
+echo !{to-line $[1]}
 echo !{to-lines ['a', 'b']}
-echo !{to-json [a: 1]}
-echo !{to-jsonl [[a: 1]]}
+echo !{to-json $[[a: 1]]}
+echo !{to-jsonl $[[[a: 1]]]}
 echo !{to-csv [[:, a: '1']]}
-to-lines [1, 2] | grep .
+to-lines $[[1, 2]] | grep .
 
 echo 'json tests done'

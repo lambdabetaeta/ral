@@ -9,7 +9,7 @@
 let _suggest = { |[line: [left: typed, right: after]]|
     if $[$typed == '' || $after != ''] { [] } else {
         let n = !{length !{chars $typed}}
-        map { |hit| `ghost !{slice $hit $n $[!{length !{chars $hit}} - $n]} } !{_ed-history $typed 1}
+        map { |hit| `ghost !{slice $hit $n $[!{length !{chars $hit}} - $n]} } !{_ed-history $typed $[1]}
     }
 }
 

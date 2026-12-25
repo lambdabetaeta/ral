@@ -3,7 +3,6 @@
 use crate::data::print::{Printable, Shape};
 use crate::shell::runtime::{Value, View};
 
-/// A leaf that is not data prints as its `Display`, a handle as `<handle>`.
 impl Printable for Value {
     type Child<'a> = &'a Self;
 
@@ -16,6 +15,10 @@ impl Printable for Value {
             };
         }
         match self.view() {
+            View::Unit => Shape::Atom("()"),
+            View::Bool(b) => Shape::Atom(if b { "true" } else { "false" }),
+            View::Int(n) => Shape::Number(n.to_string()),
+            View::Float(x) => Shape::Number(x.to_string()),
             View::String(s) => Shape::String(s.as_str()),
             View::Bytes(b) => Shape::Bytes(b),
             View::List(items) => Shape::List {
@@ -27,8 +30,8 @@ impl Printable for Value {
                 entries: Box::new(pairs.iter()),
             },
             View::Variant { .. } => unreachable!("consecutive tags were peeled above"),
-            View::Handle(_) => Shape::Atom("<handle>".into()),
-            _ => Shape::Atom(self.to_string().into()),
+            View::Thunk { .. } | View::Builtin(_) => Shape::Atom("<block>"),
+            View::Handle(_) => Shape::Atom("<handle>"),
         }
     }
 }
@@ -63,15 +66,15 @@ mod tests {
             |id, title: &str| record(&[("id", Value::int(id)), ("title", Value::string(title))]);
         assert_eq!(
             print(vec![row(7, "build"), row(12, "lint the tree")]),
-            "[\n  [id: 7,  title: 'build'],\n  [id: 12, title: 'lint the tree']\n]"
+            "[\n  [id: $[7],  title: 'build'],\n  [id: $[12], title: 'lint the tree']\n]"
         );
         let one = |key, value| record(&[(key, value)]);
         let a = one("a", Value::int(1));
         assert_eq!(
             print(vec![a.clone(), one("b", Value::int(2))]),
-            "[[a: 1], [b: 2]]"
+            "[[a: $[1]], [b: $[2]]]"
         );
-        assert_eq!(print(vec![a]), "[[a: 1]]");
+        assert_eq!(print(vec![a]), "[[a: $[1]]]");
         let s = |text: &str| one("s", Value::string(text));
         assert_eq!(
             print(vec![s("a\nb"), s("c")]),
@@ -79,12 +82,12 @@ mod tests {
         );
         let tagged = || Value::variant("row", Some(row(7, "x")));
         let narrow = PrintParams {
-            max_width: 21,
+            max_width: 24,
             ..PARAMS
         };
         assert_eq!(
             pretty_print(&Value::list(vec![tagged(), tagged()]), &narrow),
-            "[\n  `row [id: 7, title: 'x'],\n  `row [id: 7, title: 'x']\n]"
+            "[\n  `row [id: $[7], title: 'x'],\n  `row [id: $[7], title: 'x']\n]"
         );
     }
 
@@ -95,13 +98,13 @@ mod tests {
         for (payload, full, shallow) in [
             (None, "`some", "`some"),
             (Some(Value::UNIT), "`some", "`some"),
-            (Some(Value::int(7)), "`some 7", "`some 7"),
+            (Some(Value::int(7)), "`some $[7]", "`some $[7]"),
             (
                 Some(Value::string("a#'b")),
                 "`some ##'a#'b'##",
                 "`some ##'a#'b'##",
             ),
-            (Some(seven()), "`some [7]", "`some [...1 item]"),
+            (Some(seven()), "`some [$[7]]", "`some [...1 item]"),
         ] {
             const TAGS: usize = 1_000;
             let some = Value::variant("some", payload);

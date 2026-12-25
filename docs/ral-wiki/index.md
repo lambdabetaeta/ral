@@ -160,7 +160,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/atoms-never-touch|atoms-never-touch]] — Two atoms with no whitespace between them are a parse error unless the grammar attaches them: an index, spread, `^`, `!` or redirect target.
 - [[invariants/exec-argv-is-words|exec-argv-is-words]] — Only words cross into `execve(2)`: the shapes that are not words are declared once, and both the checker and the spawn read that declaration.
 - [[invariants/marshalled-ir-is-admitted-before-it-runs|marshalled-ir-is-admitted-before-it-runs]] — Decoded IR is `Unadmitted`, and leaves it only by a check of every part; the evaluator never sees a term that was not checked.
-- [[invariants/numerals-denote-numbers|numerals-denote-numbers]] — A bare word the numeral grammar accepts, and its kind can hold, denotes that number in every position, and every number has exactly one printed spelling inside that grammar.
+- [[invariants/a-word-is-its-text|a-word-is-its-text]] — A plain word is its own text in every position, `true`, `false` and paths apart; a number is written in `$[…]`.
 - [[invariants/only-a-binding-captures|only-a-binding-captures]] — A command's output becomes a value only at a binding, a `let` or a `guard`'s acquisition; arguments, joins and handler arms unify and never coerce.
 - [[invariants/only-a-boundary-decides-a-type|only-a-boundary-decides-a-type]] — A builtin whose scheme quantifies a variable only its result mentions is a registered boundary or diverges.
 - [[invariants/output-grade-pairs-only-with-unit|output-grade-pairs-only-with-unit]] — Inference never produces an output-graded returner or handle of a non-unit type: written output pairs only with `Unit`.
@@ -349,14 +349,13 @@ Chronological within a topic.
 - [[decisions/260811_case-is-syntax-try-is-not|case-is-syntax-try-is-not]] — The arms of a `case` are syntax, so every alternative is visible to the checker and exhaustiveness is static; `try` keeps a first-class handler.
 - [[decisions/260812_exec-boundary-gated-statically|exec-boundary-gated-statically]] — The checker refuses a non-word argv argument whose type is resolved when the unit closes, from the declaration the spawn reads; type variables and spreads wait for the run.
 - [[decisions/260819_diagnostics-are-a-builtin|diagnostics-are-a-builtin]] — A message to the human is its own act, `warn`, not standard output pointed elsewhere, so `1>&2` is refused in the lexer.
-- [[decisions/260824_a-numeral-denotes-its-number|a-numeral-denotes-its-number]] — A numeral is decided by a lexical grammar over the token alone, never by the checker, so a bare word means its number in every position.
 - [[decisions/260909_expression-block-is-a-lexical-mode|expression-block-is-a-lexical-mode]] — `$[…]` is a lexical mode in which operator spellings are tokens; its operands are ordinary atoms, its operators plain `Ast` variants, and the block leaves no node.
 - [[decisions/260925_within-dir-is-local-state|within-dir-is-local-state]] — `within [dir:]` is the local-state handler for the one working-directory cell; `cd` is its set.
 - [[decisions/260926_a-closure-keeps-only-what-it-mentions|a-closure-keeps-only-what-it-mentions]] — A thunk value is its term paired with the environment restricted to the names the term mentions, restricted at formation; computation closures stay unrestricted.
 - [[decisions/260930_a-binding-shadows-a-command|a-binding-shadows-a-command]] — `let dd = …` shadows the command `dd` lexically at every scope, `^dd` reaches the binary, and resolving a bare head reads no host state.
 - [[decisions/260930_a-boundary-is-checked-against-its-type|a-boundary-is-checked-against-its-type]] — A boundary admits a decoded value against the type the checker solved at its call; it never converts, and its result is data.
 - [[decisions/260930_a-let-generalises-what-is-not-weak|a-let-generalises-what-is-not-weak]] — A `let` generalises every variable of its result type neither free in the environment nor weak; there is no value restriction, as ral has no reference cells.
-- [[decisions/260930_operators-are-kinded|operators-are-kinded]] — A type variable carries a kind on the chain `number ⊂ comparable ⊂ scalar ⊂ nonunit ⊂ data ⊂ any`, and each operator states its kind; there are no dictionaries.
+- [[decisions/260930_operators-are-kinded|operators-are-kinded]] — A type variable carries a kind on the chain `number ⊂ numeric ⊂ scalar ⊂ nonunit ⊂ data ⊂ any`, and each operator states its kind; there are no dictionaries.
 - [[decisions/260930_recursion-is-guarded-by-data|recursion-is-guarded-by-data]] — A recursive type must pass through a list, map, record or variant: binding a variable to a structure that reaches it through `U`, `→`, `F` and `Handle` alone is refused.
 - [[decisions/260930_redirects-are-bindings|redirects-are-bindings]] — A redirect list binds each of stdin, stdout and stderr at most once, position-free, and one interpreter, `RedirectState`, serves every shape that carries one.
 - [[decisions/261005_ambient-reads-are-builtins|ambient-reads-are-builtins]] — Ambient state is read by builtins (`cwd`, `env`, `args`, `user`, `home`, `nproc`), `$NAME` is always a lexical variable, and `~` at a word's start abbreviates `home`.
@@ -435,6 +434,7 @@ Chronological within a topic.
 - [[decisions/261029_an-agent-is-a-thread|an-agent-is-a-thread]] — An agent owns its conversation and shell on one joined thread; everything else is its state or a message to it.
 - [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]] — An agent's engine lives at a location that makes and reaps engines; a lost engine is replaced in place under the current ceiling and recorded narrowings once certified stopped.
 - [[decisions/261224_a-guest-install-is-the-engines|a-guest-install-is-the-engines]] — In the guest `apt install NAME…` is the engine's: root in the jail, by package name alone, writing only where packages do; the office machine keeps no list of programs.
+- [[decisions/261225_a-bare-word-is-text|a-bare-word-is-text]] — A plain word is its own text, and a number is written in `$[…]`.
 - [[decisions/261221_one-log-per-run|one-log-per-run]] — One log and judge preserve cross-agent decisions at every surviving prefix and permit recovery without replaying work.
 
 ## map/ — where things live

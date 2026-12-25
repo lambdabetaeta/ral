@@ -139,7 +139,7 @@ mod tests {
         match compile_and_typecheck(src, schemes, FileId::DUMMY, None, unit, &mut no_modules) {
             Ok(top) => {
                 // Every site is filled.
-                test_sites(Part::Unit(&top), &mut Vec::new());
+                test_sites(Part::Unit(&top));
                 Ok(top)
             }
             Err(CompileError::Types(errors)) => Err(errors),
@@ -152,7 +152,8 @@ mod tests {
     pub(super) fn accepts(unit: Unit, sources: &[&str]) {
         for src in sources {
             if let Err(errors) = check(unit, core_schemes(), src) {
-                panic!("{src}: {errors:?}");
+                let said: Vec<_> = errors.iter().map(TypeError::message).collect();
+                panic!("{src}: {said:#?}");
             }
         }
     }
@@ -166,14 +167,51 @@ mod tests {
         for (src, code, says, at) in cases {
             let errors = check(unit, core_schemes(), src).expect_err(src);
             let [error] = &errors[..] else {
-                panic!("{src}: one error expected: {errors:?}");
+                let said: Vec<_> = errors.iter().map(TypeError::message).collect();
+                panic!("{src}: one error expected: {said:#?}");
             };
-            assert_eq!(error.kind.code(), *code, "{src}: {error:?}");
+            assert_eq!(error.kind.code(), *code, "{src}: {}", error.message());
             let blamed = &src[error.pos.expect("a located error").range()];
-            assert_eq!(blamed, *at, "{src}: {error:?}");
+            assert_eq!(blamed, *at, "{src}: {}", error.message());
             let said = format!("{}\n{}", error.message(), error.hint().unwrap_or_default());
             assert!(said.contains(says), "{src}: {said}");
         }
+    }
+
+    /// Text where a number is wanted is told how to write one, and where the
+    /// number is wanted for an order, also how text is sorted.
+    #[test]
+    fn text_for_a_number_is_told_how_a_number_is_written() {
+        let (number, order) = (
+            crate::syntax::BARE_WORD_IS_TEXT,
+            "`sort-text` sorts a list of text",
+        );
+        refuses(
+            Unit::Script,
+            &[
+                ("nth 2 [a]", "T0010", number, "2"),
+                ("let n = 5; $[$n + 1]", "T0074", number, "$n"),
+                ("let n = 5; $[$n == 5]", "T0010", number, "5"),
+                ("let n = 5; $[$n % 2]", "T0010", number, "$n"),
+                ("[$[1], 2]", "T0010", number, "2"),
+                (
+                    "[:, a: 1, b: $[2]]",
+                    "T0010",
+                    "a map's values share one type",
+                    "$[2]",
+                ),
+                ("upper $[5]", "T0010", number, "$[5]"),
+                (
+                    "let f = { |x| let _ = !{f $[1]}; let _ = !{f s}; return $x }",
+                    "T0010",
+                    "`f` is not generic",
+                    "s",
+                ),
+                ("sort-indices [2, 10]", "T0074", order, "[2, 10]"),
+                ("let n = 5; $[$n < 10]", "T0074", order, "$n"),
+                ("[$[1]: a]", "T0010", "map keys must be Strings", "$[1]"),
+            ],
+        );
     }
 
     /// Each rule of the type system, by a program it admits and the nearest one
@@ -183,8 +221,8 @@ mod tests {
         for (rule, admitted, refused, code, at) in [
             (
                 "a let generalises, a parameter does not",
-                "let id = { |x| $x }; let n = $[!{id 1} + 1]; upper !{id a}",
-                "{ |id| let n = $[!{id 1} + 1]; upper !{id a} }",
+                "let id = { |x| $x }; let n = $[!{id $[1]} + 1]; upper !{id a}",
+                "{ |id| let n = $[!{id $[1]} + 1]; upper !{id a} }",
                 "T0010",
                 "a",
             ),
@@ -232,8 +270,8 @@ mod tests {
             ),
             (
                 "recursion is monomorphic",
-                "let f = { |x| let _ = !{f 1}; $[$x + 1] }",
-                "let f = { |x| let _ = !{f 1}; let _ = !{f a}; $x }",
+                "let f = { |x| let _ = !{f $[1]}; $[$x + 1] }",
+                "let f = { |x| let _ = !{f $[1]}; let _ = !{f a}; $x }",
                 "T0010",
                 "a",
             ),
@@ -246,78 +284,78 @@ mod tests {
             ),
             (
                 "a number is added",
-                "let sum = { |a b| $[$a + $b] }; let i = sum 1 2; sum 1.5 2.5",
+                "let sum = { |a b| $[$a + $b] }; let i = sum $[1] $[2]; sum $[1.5] $[2.5]",
                 "let sum = { |a b| $[$a + $b] }; sum a b",
                 "T0074",
                 "a",
             ),
             (
                 "a remainder is of integers",
-                "let odd = { |n| $[$n % 2 == 1] }; odd 3",
+                "let odd = { |n| $[$n % 2 == 1] }; odd $[3]",
                 "$[5.0 % 2.0]",
                 "T0010",
                 "5.0",
             ),
             (
                 "a list is spread",
-                "echo ...[a] ...[1]",
-                "let n = 1; echo ...$n",
+                "echo ...[a] ...[$[1]]",
+                "let n = $[1]; echo ...$n",
                 "T0010",
                 "...$n",
             ),
             (
-                "a number or text is ordered",
-                "let less = { |a b| $[$a < $b] }; let i = less 1 2; less a b",
-                "let less = { |a b| $[$a < $b] }; less true false",
+                "a number is ordered",
+                "let less = { |a b| $[$a < $b] }; let i = less $[1] $[2]; less $[1.5] $[2.5]",
+                "let less = { |a b| $[$a < $b] }; less a b",
                 "T0074",
-                "true",
+                "a",
             ),
             (
                 "a scalar is interpolated",
-                "let show = { |x| \"$x\" }; let b = show true; show 1.5",
+                "let show = { |x| \"$x\" }; let b = show true; show $[1.5]",
                 "let show = { |x| \"$x\" }; show [1]",
                 "T0074",
                 "[1]",
             ),
             (
                 "data is compared, however deep",
-                "let same = { |a| $[$a == $a] }; let l = same [1]; same [a: `t 1]",
+                "let same = { |a| $[$a == $a] }; let l = same $[[1]]; same $[[a: `t 1]]",
                 "let same = { |a| $[$a == $a] }; same [a: [{ 1 }]]",
                 "T0074",
                 "[a: [{ 1 }]]",
             ),
             (
                 "a read leaves a record open, a literal closes it",
-                "let get = { |r| $r[a] }; let n = get [a: 1]; get [a: 1, b: 2]",
+                "let get = { |r| $r[a] }; let n = get $[[a: 1]]; get $[[a: 1, b: 2]]",
                 "let get = { |r| $r[a] }; get [b: 2]",
                 "T0021",
                 "[b: 2]",
             ),
             (
                 "a tag leaves a variant open, its arms close it",
-                "let f = { |v| case $v [`a: { |_| 1 }, `b: { |_| 2 }] }; let x = f `a; f `b",
-                "let f = { |v| case $v [`a: { |_| 1 }, `b: { |_| 2 }] }; f `c",
+                "let f = { |v| case $v [`a: { |_| $[1] }, `b: { |_| $[2] }] }; let x = f `a; f `b",
+                "let f = { |v| case $v [`a: { |_| $[1] }, `b: { |_| $[2] }] }; f `c",
                 "T0020",
                 "`c",
             ),
             (
                 "a scoped label is read outermost first",
-                "let r = [...[a: 1], a: 'x']; upper $r[a]",
-                "let r = [...[a: 1], a: 'x']; $[$r[a] + 1]",
+                "let r = $[[...[a: 1], a: 'x']]; upper $r[a]",
+                "let r = $[[...[a: 1], a: 'x']]; $[$r[a] + 1]",
                 "T0074",
                 "$r[a]",
             ),
             (
                 "the output grade carries unit alone",
                 "{ |f| if true { !$f } else { echo a }; if true { !$f } else { () } }",
-                "{ |f| if true { !$f } else { echo a }; if true { !$f } else { 1 } }",
+                "{ |f| if true { !$f } else { echo a }; if true { !$f } else { $[1] } }",
                 "T0011",
-                "1",
+                "$[1]",
             ),
             (
                 "a function is not a computation that is ready",
-                "let f = { |x| $x }; let g = $f; g 1",
-                "if true { upper } else { 1 }",
+                "let f = { |x| $x }; let g = $f; g $[1]",
+                "if true { upper } else { $[1] }",
                 "T0011",
                 "upper",
             ),
@@ -421,7 +459,7 @@ mod tests {
                 "let config = echo 3 | from-json; let _n = return $[$config + 1]",
                 "let _config = echo 3 | from-json",
                 "let id = { |x| return $x }",
-                "let config = echo 3 | from-json; let config = 42",
+                "let config = echo 3 | from-json; let config = $[42]",
                 "let decode = { |s| to-string $s | from-json }; let decode = { |x| return $x }",
             ],
         );
@@ -460,22 +498,5 @@ mod tests {
         let errors = check(Unit::Script, lists, &used.replace("$ys", "$xs")).unwrap_err();
         let hint = errors[0].hint().unwrap();
         assert!(hint.contains("another use fixed it"), "{hint}");
-    }
-
-    #[test]
-    fn admits_and_boundary_sites_share_the_units_id() {
-        let schemes = seeded(&["config"], &stored(|_, weak| weak));
-        let src = "let a = echo 1 | from-json; return $config";
-        let checked = check(Unit::Script, schemes, src).unwrap();
-        let [(name, _)] = checked.admits.as_slice() else {
-            panic!("one readmission: {:?}", checked.admits)
-        };
-        assert_eq!(name.as_ref(), "config");
-        let mut sites = Vec::new();
-        test_sites(Part::Unit(&checked), &mut sites);
-        let [boundary, readmitted] = &sites[..] else {
-            panic!("`from-json` and `config`: {sites:?}")
-        };
-        assert!(boundary.same_unit(readmitted));
     }
 }

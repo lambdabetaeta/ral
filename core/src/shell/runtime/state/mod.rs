@@ -73,8 +73,6 @@ pub struct SessionState {
     /// The host-provided base for grant `scratch` paths, inherited by children
     /// and carried in the session image. `None` refuses `scratch` paths.
     pub(crate) scratch: Option<String>,
-    /// What the session's `comparable` variables were fixed to, per unit.
-    pub(crate) fixings: Arc<crate::ty::Fixings>,
     /// Process-local runtime shared by the engine's sessions. A receiver
     /// installs its own runtime when decoding a session image.
     pub(crate) runtime: Arc<Runtime>,

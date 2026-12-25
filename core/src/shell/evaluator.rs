@@ -141,7 +141,7 @@ pub fn apply(
 fn readmit(top: &Toplevel, env: &Env, shell: &Shell) -> Settled<()> {
     for (name, site) in &top.admits {
         if let Some(value) = env.get(name) {
-            site.admit(value, shell.fixings()).map_err(|mismatch| {
+            site.admit(value).map_err(|mismatch| {
                 let operation = format!("${name}");
                 mismatch
                     .refusal(&operation)
@@ -194,7 +194,7 @@ mod tests {
     #[test]
     fn run_phrases_halts_but_keeps_defines_made_before_the_halt() {
         let mut shell = crate::test_helper::core_shell();
-        let source = "let before = 1\nexit 7\nlet after = 2";
+        let source = "let before = $[1]\nexit 7\nlet after = $[2]";
         let ran = run(source, shell.env.clone(), Mode::Session, &mut shell);
         assert!(ran.outcome.is_err());
         for env in [&ran.env, &shell.env] {

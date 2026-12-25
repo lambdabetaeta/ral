@@ -1,0 +1,6 @@
+# codes: T0010
+# at: 6:16
+# contains: `==` compares values of one type, but its sides are text (String) and an Int
+# contains: a bare word is text: write a number as `$[5]`, read one from text with `int` or `float`, and make text of one with `str`
+let x = 'five'
+return $[$x == 5]

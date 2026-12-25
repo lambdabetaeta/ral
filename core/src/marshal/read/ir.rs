@@ -86,7 +86,7 @@ fn check(part: Part<'_>) -> Result<(), DecodeFailure> {
                 members: members.into(),
             }))
         }
-        Part::Site(site) => site.graph.check().map_err(|error| error.field("graph")),
+        Part::Site(site) => site.check(),
         Part::Scheme(scheme) => scheme.check(),
         Part::Definition(pattern, schemes) => bind_exactly(pattern, schemes),
         Part::Comp(_)

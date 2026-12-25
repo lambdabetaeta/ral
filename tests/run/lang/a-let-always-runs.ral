@@ -2,27 +2,27 @@ let add = { |a b| return $[$a + $b] }
 
 # A function-typed let runs its written prefix once, at the binding: a hoisted
 # operand, and a block forced in place.
-let pick = { echo picked; return 1 }
+let pick = { echo picked; return $[1] }
 let inc = add !{pick}
 echo 'bound inc'
-echo !{inc 2}
-echo !{inc 3}
-let f = !{ echo prefix-ran; add 1 }
+echo !{inc $[2]}
+echo !{inc $[3]}
+let f = !{ echo prefix-ran; add $[1] }
 echo 'bound f'
-echo !{f 2}
+echo !{f $[2]}
 
 # A value head runs before its arguments' hoists.
-echo !{ !{ echo a; add 1 } !{ echo b; return 2 } }
+echo !{ !{ echo a; add $[1] } !{ echo b; return $[2] } }
 
 # A partial application is bound as a block suspending the call.
 let add3 = { |x y z| return $[$x + $y + $z] }
-let add12 = add3 1 2
+let add12 = add3 $[1] $[2]
 echo $add12
 
 # A tail call consumes its caller's remaining arguments, including in fold.
 let blk = { |a| add $a }
-echo !{blk 1 2}
-echo !{fold { |acc| add $acc } 0 [1, 2]}
+echo !{blk $[1] $[2]}
+echo !{fold { |acc| add $acc } $[0] $[[1, 2]]}
 
 # A function in a try body takes its caller's arguments across the try.
-echo !{{ |a| try { add $a } { |e| add 0 } } 1 2}
+echo !{{ |a| try { add $a } { |e| add $[0] } } $[1] $[2]}

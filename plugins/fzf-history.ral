@@ -8,7 +8,7 @@ let plugin = { |options|
     let key = fold { |_ o| case $o [`key: { |k| $k }] } ctrl-r $options
     [name: fzf-history, adds: [`key [
         key: $key, guard: `always, handler: { |[line: l]|
-            let entries = _pick '' "--scheme=history --bind=ctrl-r:toggle-sort,alt-r:toggle-raw --wrap-sign '\\t↳ ' --highlight-line --multi !{_var FZF_CTRL_R_OPTS ''}" `items !{_ed-history '' 0} [--query, $l[left]]
+            let entries = _pick '' "--scheme=history --bind=ctrl-r:toggle-sort,alt-r:toggle-raw --wrap-sign '\\t↳ ' --highlight-line --multi !{_var FZF_CTRL_R_OPTS ''}" `items !{_ed-history '' $[0]} [--query, $l[left]]
             if !{is-empty $entries} { [] } else {
                 [`edit [left: !{intercalate "\n" !{map { |e| re-replace-all '\n+$' '' $e } $entries}}, right: '']]
             }

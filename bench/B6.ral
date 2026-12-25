@@ -204,4 +204,4 @@ let f = { |x0|
     return $x200
 }
 
-for !{range 1 1001} { |_| f 0 }
+for !{range $[1] $[1001]} { |_| f $[0] }

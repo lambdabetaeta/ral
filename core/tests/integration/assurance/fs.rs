@@ -306,7 +306,7 @@ fn external_write_outside_grant_denied_in_par_task() {
     let proof = ral_core::require_confinement!();
     writes(
         &proof,
-        |body| format!("!{{par {{ |x| {body}; return $x }} [1] 1}}"),
+        |body| format!("!{{par {{ |x| {body}; return $x }} $[[1]] $[1]}}"),
         false,
     );
 }

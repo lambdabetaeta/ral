@@ -1,4 +1,4 @@
 # codes: T0011
-# at: 4:12
+# at: 4:15
 # contains: `?` returns one type, but one side is a command and the other returns an Int
-return 1 ? echo x
+return $[1] ? echo x

@@ -12,9 +12,9 @@ let chunks = group-by { |e| return !{str $[$e[index] / $per-chunk]} } !{enumerat
 let count = length !{keys $chunks}
 
 let digits = length !{chars !{str $[$count - 1]}}
-let width = max 2 $digits
+let width = max $[2] $digits
 
-for !{range 0 $count} { |i|
+for !{range $[0] $count} { |i|
     let part = "$input.part!{pad-left $width '0' !{str $i}}"
     let body = intercalate "\n" !{map { |e| return $e[item] } $chunks[!{str $i}]}
     to-string "$body\n" > $part

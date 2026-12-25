@@ -15,7 +15,7 @@ use crate::path::{
 };
 use crate::syntax::quote::quote_word;
 use crate::text::{code, indefinite, near_names, plural};
-use crate::ty::{RefusedArg, Side, TAG_PREFIX};
+use crate::ty::{Head, RefusedArg, TAG_PREFIX};
 use std::fmt;
 use strum::VariantArray;
 use thiserror::Error;
@@ -97,18 +97,7 @@ impl From<DecodeCause> for InvalidCause {
 #[error("{}", unadmitted(.pointer, .cause))]
 pub struct AdmissionFailure {
     pub pointer: String,
-    pub cause: AdmissionCause,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Datum)]
-pub enum AdmissionCause {
-    /// A shape, missing-field or unknown-field refusal of the script's use.
-    Decode(DecodeCause),
-    Shares {
-        other: String,
-        other_side: Side,
-        side: Side,
-    },
+    pub cause: DecodeCause,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
@@ -456,20 +445,20 @@ fn unreadable_number(text: &str, target: IntOrFloat, why: NumberFault) -> String
     }
 }
 
-fn unadmitted(pointer: &str, cause: &AdmissionCause) -> String {
+fn unadmitted(pointer: &str, cause: &DecodeCause) -> String {
     let place = if pointer.is_empty() {
         "the value".to_owned()
     } else {
         format!("the value at `{pointer}`")
     };
     match cause {
-        AdmissionCause::Decode(DecodeCause::Shape { expected, found }) => {
+        DecodeCause::Shape { expected, found } => {
             format!("{place} is {found}, but this script uses it as {expected}")
         }
-        AdmissionCause::Decode(DecodeCause::MissingField(name)) => {
+        DecodeCause::MissingField(name) => {
             format!("{place} has no field {name:?}, which this script reads")
         }
-        AdmissionCause::Decode(DecodeCause::UnknownField { field, offered }) => {
+        DecodeCause::UnknownField { field, offered } => {
             let fields = if offered.is_empty() {
                 "no fields".into()
             } else {
@@ -479,25 +468,7 @@ fn unadmitted(pointer: &str, cause: &AdmissionCause) -> String {
                 "{place} has a field {field:?}, but this script uses it as a record with {fields}"
             )
         }
-        AdmissionCause::Decode(cause) => format!("{place}: {cause}"),
-        AdmissionCause::Shares {
-            other,
-            other_side,
-            side,
-        } => {
-            let at = |pointer: &str| {
-                if pointer.is_empty() {
-                    "the whole value".to_owned()
-                } else {
-                    code(pointer)
-                }
-            };
-            format!(
-                "{} is {other_side} and {} is {side}, and this script compares them",
-                at(other),
-                at(pointer)
-            )
-        }
+        cause => format!("{place}: {cause}"),
     }
 }
 
@@ -750,7 +721,7 @@ fn opens_a_group(name: &str) -> bool {
 
 impl AdmissionFailure {
     pub(crate) fn advice(&self) -> Option<&'static str> {
-        let AdmissionCause::Decode(DecodeCause::Shape { expected, found }) = &self.cause else {
+        let DecodeCause::Shape { expected, found } = &self.cause else {
             return None;
         };
         match (expected, found) {
@@ -758,6 +729,13 @@ impl AdmissionFailure {
             | (Expected::Shape(ValueShape::Float), Found::Int(_)) => Some(
                 "JSON has one number type, and ral reads a whole number as an Int and a number with a fraction as a Float; `float` or `int` at the use accepts the other",
             ),
+            (Expected::Shape(ValueShape::String), Found::Int(_) | Found::Float(_))
+            | (Expected::Shape(ValueShape::Int | ValueShape::Float), Found::Text(_)) => {
+                Some(crate::syntax::BARE_WORD_IS_TEXT)
+            }
+            (Expected::Kind { heads, .. }, Found::Text(_)) if !heads.contains(&Head::String) => {
+                Some("read a number from text with `int` or `float`, or sort text with `sort-text`")
+            }
             (Expected::Shape(ValueShape::Variant) | Expected::Tags(_), found)
                 if !matches!(found, Found::Variant(_)) =>
             {

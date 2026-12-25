@@ -1,4 +1,4 @@
 # codes: T0011
 # at: 4:7
 # contains: `map` takes a block of 1 parameter for `f`, but `round` has 2
-!{map $round [1.4, 2.6]}
+!{map $round $[[1.4, 2.6]]}

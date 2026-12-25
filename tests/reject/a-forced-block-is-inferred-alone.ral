@@ -1,4 +1,4 @@
 # codes: T0011
-# at: 4:36
+# at: 4:39
 # contains: couldn't match type Int → ϕ with type Returns α: one takes an argument, the other is ready to run
-let g = if true { |f| f 1 } else { !{ |f| let _ = !$f; 1 } }
+let g = if true { |f| f $[1] } else { !{ |f| let _ = !$f; $[1] } }

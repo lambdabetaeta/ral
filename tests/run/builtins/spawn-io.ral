@@ -38,11 +38,11 @@ rm -rf $d
 # rule decodes it; a value block's value is returned
 let h4 = spawn { echo hi }
 echo "[!{await $h4}]"
-let h5 = spawn { return 5 }
+let h5 = spawn { return $[5] }
 echo "$[!{await $h5} + 1]"
 
 # A pipeline stage can close over a handle from outside and await it in place
-let h6 = spawn { return 7 }
+let h6 = spawn { return $[7] }
 let r6 = echo x | !{ await $h6 }
 echo $r6
 
@@ -50,7 +50,7 @@ echo $r6
 within [handlers: [:, mycmd: { |args| echo "handled" }]] {
     let h7 = spawn { mycmd }
     await $h7
-    let res = par { |x| let r = mycmd $x; return $r } [a, b] 0
+    let res = par { |x| let r = mycmd $x; return $r } [a, b] $[0]
     echo ...$res
 }
 

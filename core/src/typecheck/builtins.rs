@@ -420,8 +420,9 @@ pub(crate) fn poll_variant(value_ty: Ty) -> Ty {
 pub mod scheme {
     use super::{
         Binders, Claim, CompTy, DirEntry, ErrorRecord, FileInfo, Grade, Kind, Receipt, Row, Ty,
-        WorkerRow, command, fun, poll_variant, pure, thunk,
+        WorkerRow, closed_record, command, fun, poll_variant, pure, thunk,
     };
+    use crate::ty::TyNode;
     use crate::ty::Typed as _;
 
     // ── List operations ──────────────────────────────────────────────────
@@ -446,7 +447,7 @@ pub mod scheme {
     // has :: ∀α. Map<α> → Str → F Bool
     scheme!(has<av: Kind::Any>: [Ty::map(Ty::var(av)), Ty::string()] -> Ty::bool());
 
-    scheme!(sort_indices<kv: Kind::Comparable>: [Ty::list(Ty::var(kv))] -> Ty::list(Ty::int()));
+    scheme!(sort_indices<kv: Kind::Number>: [Ty::list(Ty::var(kv))] -> Ty::list(Ty::int()));
 
     // ── Strings & paths ──────────────────────────────────────────────────
 
@@ -602,8 +603,8 @@ pub mod scheme {
     scheme!(range: [Ty::int(), Ty::int()] -> Ty::list(Ty::int()));
     scheme!(chdir: [Ty::string()] -> Ty::unit());
     scheme!(path_bool: [Ty::string()] -> Ty::bool());
-    scheme!(int_parse<av: Kind::Comparable>: [Ty::var(av)] -> Ty::int());
-    scheme!(float_parse<av: Kind::Comparable>: [Ty::var(av)] -> Ty::float());
+    scheme!(int_parse<av: Kind::Numeric>: [Ty::var(av)] -> Ty::int());
+    scheme!(float_parse<av: Kind::Numeric>: [Ty::var(av)] -> Ty::float());
     scheme!(str_parse<av: Kind::Data>: [Ty::var(av)] -> Ty::string());
     scheme!(round: [Ty::float(), Ty::int()] -> Ty::float());
     scheme!(float_to_int: [Ty::float()] -> Ty::int());
@@ -619,18 +620,38 @@ pub mod scheme {
         CompTy::ret(Grade::Var(binders.grade()), a)
     }
 
+    /// A failure as a script writes it: `record`, its status a number or text
+    /// that spells one.
+    fn written(record: &Ty, binders: &mut Binders) -> Ty {
+        let status = Ty::var(binders.ty(Kind::Numeric));
+        let TyNode::Record(row) = record.node() else {
+            unreachable!("a failure is a record")
+        };
+        let fields: Vec<_> = (row.fields())
+            .map(|(label, ty)| match label.name() {
+                "status" => ("status", status.clone()),
+                name => (name, ty.clone()),
+            })
+            .collect();
+        closed_record(&fields)
+    }
+
     pub(crate) fn fail(binders: &mut Binders) -> Ty {
-        thunk(fun(Claim::ty(), divergent(binders)))
+        thunk(fun(written(&Claim::ty(), binders), divergent(binders)))
     }
 
     pub(crate) fn raise(binders: &mut Binders) -> Ty {
-        thunk(fun(ErrorRecord::ty(), divergent(binders)))
+        thunk(fun(
+            written(&ErrorRecord::ty(), binders),
+            divergent(binders),
+        ))
     }
 
-    /// `exit`/`quit` :: ∀ε α. Int → F^ε α — a status, and no return.
-    /// The elaborator sugars bare `exit` to `exit 0`.
+    /// `exit`/`quit` :: ∀α:numeric. ∀ε β. α → F^ε β — a status, and no return.
+    /// The elaborator sugars bare `exit` to `exit $[0]`.
     pub(crate) fn exit(binders: &mut Binders) -> Ty {
-        thunk(fun(Ty::int(), divergent(binders)))
+        let status = Ty::var(binders.ty(Kind::Numeric));
+        thunk(fun(status, divergent(binders)))
     }
 
     /// `∀ε α. F^ε α` — nullary; for a host builtin that never returns (a

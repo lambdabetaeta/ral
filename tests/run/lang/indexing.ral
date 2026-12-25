@@ -1,12 +1,12 @@
 # Bracket indexing, context-sensitive : =, and command arg spreading
 
 # Bracket indexing on maps
-let config = [host: prod1, port: 8080]
+let config = $[[host: prod1, port: 8080]]
 echo $config[host]
 echo $config[port]
 
 # Nested bracket indexing
-let app = [db: [host: localhost, port: 5432], cache: [host: redis, port: 6379]]
+let app = $[[db: [host: localhost, port: 5432], cache: [host: redis, port: 6379]]]
 echo $app[db][host]
 echo $app[cache][port]
 
@@ -22,7 +22,7 @@ echo http://example.com
 echo -DFOO=bar
 
 # : splits for map entries
-let opts = [host: local, port: 3000]
+let opts = $[[host: local, port: 3000]]
 echo $opts[host]
 
 # Command arg spreading
@@ -39,7 +39,7 @@ let words = [hello, world]
 echo ...$words
 
 # Spread with map function
-let nums = [1, 2, 3]
+let nums = $[[1, 2, 3]]
 let doubled = map { |x| $[$x * 2] } $nums
 echo ...$doubled
 

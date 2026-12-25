@@ -10,7 +10,7 @@ use crate::source::Span;
 use crate::ty::{
     CompIx, CompShape, CompTy, CompTyNode, CompTyVar, Fields, Grade, GradeShape, GradeVar, Graph,
     Label, Node, Nodes, RawGraph, Roots, Row, RowNode, RowVar, Scheme, Site, Tail, Ty, TyNode,
-    TyVar, UnitId, ValIx, ValShape, on_graph_stack,
+    TyVar, ValIx, ValShape, on_graph_stack,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -373,11 +373,8 @@ impl Unifier {
         Arc::new(self.snapshot(false, |build| build.ty(scheme.0)))
     }
 
-    pub(crate) fn snapshot_site(&self, root: TyId, unit: UnitId) -> Site {
-        Site {
-            graph: self.snapshot(true, |build| build.ty(root)),
-            unit,
-        }
+    pub(crate) fn snapshot_site(&self, root: TyId) -> Site {
+        self.snapshot(true, |build| build.ty(root))
     }
 }
 
@@ -532,8 +529,8 @@ mod tests {
         for (ty, integers) in [(function, 601), (record, 600)] {
             let bound = u.fresh_ty();
             u.unify_ty(bound, ty).expect("the unifier binds it");
-            let site = u.snapshot_site(bound, UnitId::fresh());
-            let scheme = u.import_scheme(&site.graph);
+            let site = u.snapshot_site(bound);
+            let scheme = u.import_scheme(&site);
             let copy = u.instantiate(scheme);
             assert_eq!(u.shown_ty(copy).matches("Int").count(), integers);
         }

@@ -55,6 +55,8 @@ This is an editor parser, not the runtime validator:
   not a second context-sensitive scanner.
 - Numeral nodes recognize complete lexical shapes, including signs, partial
   decimal points and point-bearing exponents, not runtime numeric ranges.
+  Highlighting colours them only in `$[…]` and in an index; in `$[…]` a list,
+  record or tag is followed one level down, and deeper numerals stay plain.
 - Brackets with spreads alone are lists. A keyed entry or the [: marker
   selects map_literal, which covers both records and maps. Classification-
   dependent record rules (one spread, first), a spliced pattern key,

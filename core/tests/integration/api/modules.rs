@@ -74,7 +74,7 @@ fn refused(shell: &mut Shell, program: impl Into<Program>) -> Rejection {
 #[test]
 fn every_chain_of_uses_that_checks_also_runs() {
     let (_tmp, root) = scratch();
-    let mut next = module(&root, "m0.ral", "let answer = 0\n");
+    let mut next = module(&root, "m0.ral", "let answer = $[0]\n");
     for n in 1..23 {
         let source = format!("let m = {}\nlet answer = 0\n", use_module(&next));
         next = module(&root, &format!("m{n}.ral"), &source);
@@ -92,7 +92,7 @@ fn every_chain_of_uses_that_checks_also_runs() {
 #[test]
 fn a_shadowed_undecided_definition_is_not_a_public_export() {
     let (_tmp, root) = scratch();
-    let source = "let answer = echo 3 | from-json\nlet answer = 42\n";
+    let source = "let answer = echo 3 | from-json\nlet answer = $[42]\n";
     let load = use_module(&module(&root, "shadowed.ral", source));
     let source = format!("let m = {load}; return $[$m[answer] + 1]");
     assert_eq!(
@@ -140,8 +140,8 @@ fn modules_see_neither_session_bindings_nor_the_importers_lets() {
     let (_tmp, root) = scratch();
     let path = module(&root, "reads-caller.ral", "let answer = $caller\n");
     let mut shell = fresh_shell();
-    top_level(&mut shell, "let caller = 41").expect("seed a checked session binding");
-    for prefix in ["", "let caller = 42;"] {
+    top_level(&mut shell, "let caller = $[41]").expect("seed a checked session binding");
+    for prefix in ["", "let caller = $[42];"] {
         let rejection = refused(&mut shell, format!("{prefix} {}", use_module(&path)));
         let nested = rejection.nested.expect("the module cannot resolve caller");
         assert_eq!(nested.source.origin().file(), Some(path.as_path()));
@@ -152,9 +152,9 @@ fn modules_see_neither_session_bindings_nor_the_importers_lets() {
 #[test]
 fn module_evaluation_uses_sigma_not_the_callers_shadow_of_the_prelude() {
     let (_tmp, root) = scratch();
-    let path = module(&root, "m.ral", "let answer = identity 42\n");
+    let path = module(&root, "m.ral", "let answer = identity $[42]\n");
     let mut shell = fresh_shell();
-    top_level(&mut shell, "let identity = { |value| return 7 }")
+    top_level(&mut shell, "let identity = { |value| return $[7] }")
         .expect("the session can shadow a prelude function");
     let loaded = top_level(&mut shell, &use_module(&path))
         .expect("the module runs under the same sigma it checked against");
@@ -166,8 +166,8 @@ fn fileless_written_paths_use_the_check_time_cwd() {
     let (_tmp, root) = scratch();
     let elsewhere = root.join("elsewhere");
     std::fs::create_dir(&elsewhere).unwrap();
-    module(&root, "m.ral", "let answer = 42\n");
-    module(&elsewhere, "m.ral", "let answer = 7\n");
+    module(&root, "m.ral", "let answer = $[42]\n");
+    module(&elsewhere, "m.ral", "let answer = $[7]\n");
     let mut shell = fresh_shell();
     shell.seed_cwd(CwdPath::new(root).unwrap());
     let elsewhere = quote_word(&shown(&elsewhere)).into_owned();
@@ -211,7 +211,7 @@ fn check_links_modules_without_evaluating_either_unit_or_installing_bindings() {
     let path = module(
         &root,
         "m.ral",
-        "let answer = 42\nfail [status: 1, message: 'module must not run']\n",
+        "let answer = $[42]\nfail [status: 1, message: 'module must not run']\n",
     );
     let load = use_module(&path);
     let mut shell = fresh_shell();
@@ -231,7 +231,7 @@ fn check_links_modules_without_evaluating_either_unit_or_installing_bindings() {
 #[test]
 fn separate_checks_reload_modules_but_a_checked_thunk_keeps_its_linked_ir() {
     let (_tmp, root) = scratch();
-    let load = use_module(&module(&root, "m.ral", "let answer = 1\n"));
+    let load = use_module(&module(&root, "m.ral", "let answer = $[1]\n"));
     let mut shell = fresh_shell();
     top_level(&mut shell, &format!("let load = {{ {load} }}")).expect("link the thunk's module");
 
@@ -251,7 +251,7 @@ fn separate_checks_reload_modules_but_a_checked_thunk_keeps_its_linked_ir() {
 #[test]
 fn the_session_grant_judges_module_reads_before_lexical_grants_run() {
     let (_tmp, root) = scratch();
-    let load = use_module(&module(&root, "m.ral", "let answer = 42\n"));
+    let load = use_module(&module(&root, "m.ral", "let answer = $[42]\n"));
     let mut shell = fresh_shell();
     let allowed = layer(reading(&[&root], &[]));
     let loaded = shell.with_layer(allowed, |shell| {
@@ -291,7 +291,7 @@ fn a_session_read_refusal_does_not_reveal_whether_the_module_exists() {
 #[test]
 fn check_time_read_refusals_survive_in_the_trail_at_the_responsible_use() {
     let (_tmp, root) = scratch();
-    let inner = module(&root, "inner.ral", "let answer = 42\n");
+    let inner = module(&root, "inner.ral", "let answer = $[42]\n");
     let outer = module(
         &root,
         "outer.ral",
@@ -359,7 +359,7 @@ fn cycles_and_depth_limits_are_compile_errors_with_the_load_chain() {
         let source = format!("let next = use '{}.ral'\n", index + 1);
         module(&root, &format!("{index}.ral"), &source);
     }
-    let last = module(&root, "23.ral", "let answer = 42\n");
+    let last = module(&root, "23.ral", "let answer = $[42]\n");
     for (first, says, chained) in [(&a, "cycle", &b), (&root.join("0.ral"), "depth", &last)] {
         let rendered = refused(&mut fresh_shell(), Program::Check(use_module(first))).render();
         for part in [says, &shown(first), &shown(chained)] {
@@ -389,7 +389,7 @@ fn an_imported_handler_is_judged_by_its_exported_type() {
             "handlers: $m[bundle][arm]",
             Some("handled"),
         ),
-        ("{ |args| return 7 }", named, None),
+        ("{ |args| return $[7] }", named, None),
         ("{ echo handled }", named, None),
         ("{ |args| echo handled }", catch_all, None),
         (

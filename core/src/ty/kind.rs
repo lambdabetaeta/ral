@@ -1,6 +1,6 @@
 //! Kinds: the chain of predicates a type variable may carry.
 //!
-//! number ⊂ comparable ⊂ scalar ⊂ nonunit ⊂ data ⊂ any. Each head has a least kind and
+//! number ⊂ numeric ⊂ scalar ⊂ nonunit ⊂ data ⊂ any. Each head has a least kind and
 //! a kind admits the heads at or below it, so the admitted sets nest and two
 //! kinds meet at the smaller. Binding a kinded variable checks the head, and
 //! `nonunit` and `data` impose `data` on every component (see
@@ -44,7 +44,7 @@ impl Head {
     const fn least(self) -> Kind {
         match self {
             Self::Int | Self::Float => Kind::Number,
-            Self::String => Kind::Comparable,
+            Self::String => Kind::Numeric,
             Self::Bool => Kind::Scalar,
             Self::Bytes | Self::List | Self::Map | Self::Record | Self::Variant => Kind::Nonunit,
             Self::Unit => Kind::Data,
@@ -71,10 +71,10 @@ impl Head {
 #[serde(rename_all = "kebab-case")]
 #[strum(serialize_all = "kebab-case")]
 pub enum Kind {
-    /// `+ - * /`, unary `-`.
+    /// `+ - * /`, unary `-`, `< > <= >=`, `sort-list`.
     Number,
-    /// `< > <= >=`, `lt`, `gt`, `sort-list`, `int`, `float`.
-    Comparable,
+    /// A number, or text that spells one: `int`, `float`, a status.
+    Numeric,
     /// Each interpolation part and redirect operand; a program's argument has
     /// one of its heads (`RefusedArg`).
     Scalar,
@@ -142,7 +142,7 @@ mod tests {
         use Head::*;
         for (kind, heads) in [
             (Kind::Number, vec![Int, Float]),
-            (Kind::Comparable, vec![Int, Float, String]),
+            (Kind::Numeric, vec![Int, Float, String]),
             (Kind::Scalar, vec![Bool, Int, Float, String]),
             (
                 Kind::Nonunit,

@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 9b6e395c94b5a4647afd54301ec610e4e0b54eb5
-verified_at_date: 2026-12-24
+verified_at_commit: f3451e433
+verified_at_date: 2026-12-25
 anchors: [Machine, Stack, Stack::step, Stack::resume, Stack::next_arg, Stack::enter, Frame, Frame::abandon, Value::close, Env::restrict, run_phrases, NESTED_MACHINE_LIMIT]
 ---
 
@@ -151,7 +151,7 @@ returned(Arg(w), v, K; σ) → deliver(Err(not-a-function), K; σ)
 - A returned thunk is data, which no rule forces: where a call's arguments go on
   into one, the checker has written `M to h. (force h) V`. `M to x. N`
   requires `M : F A`: the checker suspends a function-typed right-hand side as
-  syntax, so `let inc = add 1` binds a thunk of `add 1`
+  syntax, so `let inc = add $[1]` binds a thunk of `add $[1]`
   ([[internals/type-inference|type-inference]]).
 
 ## Sequencing, choice and recursion

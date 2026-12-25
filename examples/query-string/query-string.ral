@@ -10,11 +10,11 @@ let digits = re-find-matches '.' '0123456789abcdef'
 
 let nybble = { |c|
     let hit = first-where { |d| $[$d[item] == !{lower $c}] } !{enumerate $digits}
-    return !{option-or [index: 0, item: ''] $hit}[index]
+    return !{option-or $[[index: 0, item: '']] $hit}[index]
 }
 
 let byte = { |pair|
-    fold { |acc c| return $[$acc * 16 + !{nybble $c}] } 0 !{re-find-matches '.' $pair}
+    fold { |acc c| return $[$acc * 16 + !{nybble $c}] } $[0] !{re-find-matches '.' $pair}
 }
 
 let decode = { |s|

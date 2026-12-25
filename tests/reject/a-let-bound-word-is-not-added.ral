@@ -1,0 +1,6 @@
+# codes: T0074
+# at: 6:10
+# contains: `n` is text (String), but `+` adds numbers
+# contains: a bare word is text: write a number as `$[5]`, read one from text with `int` or `float`, and make text of one with `str`
+let n = 5
+return $[$n + 1]

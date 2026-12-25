@@ -8,7 +8,7 @@ A *grade* says how a computation produces its result, not whether it writes.
 
 - `F^p A` produces a value; `F^w Unit` is a command and produces output. Unit is written `()` in programs.
 - **`F^w A ⇒ A = Unit`.** Each grade is paired with one value type, and `w` is introduced only at `Unit` ([[invariants/output-grade-pairs-only-with-unit|output-grade-pairs-only-with-unit]]).
-- A sequence takes its tail's type, not a combination of its effects: `{ echo pre; return 5 }` returns an integer while writing `pre`.
+- A sequence takes its tail's type, not a combination of its effects: `{ echo pre; return $[5] }` returns an integer while writing `pre`.
 - There is no grade multiplication and no order on grades: they are producer kinds, not an effect monoid ([[related/call-by-push-value|call-by-push-value]]).
 
 ## Where grades come from
@@ -52,7 +52,7 @@ One rule governs local `let`s, top-level definitions, hoisted `!{…}` and a `gu
 - `map`, `cross` and `par` collect returned values. `fold` and `fold-lines` require the step to return the next accumulator; only the result grade of the fold itself is free. None captures a callback's output.
 - `{ |f| echo $f; return () }` lets the command's output through and returns `()`. To collect text, return a capture: `map { |f| return !{echo $f} } [1, 2]`.
 - `each` runs either grade, streams its output and **discards the callback's value**; it returns `()`. `audit` accepts either grade and wraps the body's value in its report.
-- `filter` requires a returned `Bool` and `sort-list-by` a returned comparable key; a command callback is refused with an argument hint.
+- `filter` requires a returned `Bool` and `sort-list-by` a returned numeric key; a command callback is refused with an argument hint.
 - `spawn` keeps the body's grade in the handle and `await` restores it, so `let out = await $h` captures a command worker's output. `watch` has written its lines already, so its handle is pure: `await` gives the block's value, `()` for a command.
 
 ## Reading types

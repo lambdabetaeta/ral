@@ -1,5 +1,5 @@
 # codes: T0020
 # at: 5:10
 # contains: no field named 'nope'
-let r = [...[flag: 1], flag: 2]
+let r = $[[...[flag: 1], flag: 2]]
 return $r[nope]

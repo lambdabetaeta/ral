@@ -49,7 +49,7 @@ fn excludes_unit(nodes: &Nodes, id: ValIx) -> bool {
 struct Met {
     var: Var,
     weak: bool,
-    /// A kind (`:comparable`) or depth (`^d`), as the prefix writes it.
+    /// A kind (`:numeric`) or depth (`^d`), as the prefix writes it.
     annotation: String,
 }
 
@@ -458,8 +458,8 @@ mod tests {
 
     #[test]
     fn fmt_scheme_orders_quantifiers_hides_excluded_grades_and_prints_variants() {
-        // ∀α:comparable β ν ρ^d. [`tag: α | `...ρ] → Returns[ν] β
-        // plus a hidden grade on Returns α (comparable excludes Unit).
+        // ∀α:numeric β ν ρ^d. [`tag: α | `...ρ] → Returns[ν] β
+        // plus a hidden grade on Returns α (numeric excludes Unit).
         let s = scheme(
             vec![
                 ValShape::Thunk(CompIx(0)),
@@ -471,7 +471,7 @@ mod tests {
                         weak: false,
                     },
                 }),
-                free(1, Kind::Comparable, false),
+                free(1, Kind::Numeric, false),
                 ValShape::Handle(GradeShape::Free(0), ValIx(2)),
                 free(2, Kind::Any, false),
             ],
@@ -483,7 +483,7 @@ mod tests {
         );
         assert_eq!(
             s.to_string(),
-            "∀α:comparable β ν ρ^d. [`tag: α | `...ρ] → Handle (Returns α) → Returns[ν] β"
+            "∀α:numeric β ν ρ^d. [`tag: α | `...ρ] → Handle (Returns α) → Returns[ν] β"
         );
     }
 

@@ -8,15 +8,15 @@
 ## which `edit-replace` does not need.  The two helpers below re-centre each range.
 
 ## Around a file, show `peek` lines on each side of `line` (`2*peek + 1` total),
-## clamped at the top of the file: `view-text-around foo.rs 120 3`.
+## clamped at the top of the file: `view-text-around foo.rs $[120] $[3]`.
 let view-text-around = { |path line peek|
-    let lo = if $[$line > $peek] { return $[$line - $peek] } else { return 1 }
+    let lo = if $[$line > $peek] { return $[$line - $peek] } else { return $[1] }
     view-text $path $lo $[$line + $peek + 1]
 }
 
 ## The same window with each line's witness, for an `edit-hash` that follows.
 let view-hash-around = { |path line peek|
-    let lo = if $[$line > $peek] { return $[$line - $peek] } else { return 1 }
+    let lo = if $[$line > $peek] { return $[$line - $peek] } else { return $[1] }
     view-hash $path $lo $[$line + $peek + 1]
 }
 
@@ -57,8 +57,8 @@ let check-tag = { |where g|
 
 let tasks-next-id = { |ts|
   let ids = map { |t| $t[id] } $ts
-  if !{is-empty $ids} { 1 }
-    else { $[!{fold { |acc x| if $[$x > $acc] { $x } else { $acc } } 0 $ids} + 1] }
+  if !{is-empty $ids} { $[1] }
+    else { $[!{fold { |acc x| if $[$x > $acc] { $x } else { $acc } } $[0] $ids} + 1] }
 }
 
 # --- the tasks card, and its inverse ------------------------------------------
@@ -132,9 +132,9 @@ let tasks-decode = { |v|
                     else  { fail [status: 1, message: "not task-shaped"] }
                   let tags =
                     if $[$tagtext == ""] { [] }
-                    else { re-split "," !{slice $tagtext 2 $[!{length !{chars $tagtext}} - 3]} }
-                  let notes = if $[$notetext == ""] { "" } else { slice $notetext 4 $[!{length !{chars $notetext}} - 4] }
-                  [ id: !{int !{slice $lbl 1 $[!{length !{chars $lbl}} - 1]}}, desc: !{slice $dtext 2 $[!{length !{chars $dtext}} - 2]},
+                    else { re-split "," !{slice $tagtext $[2] $[!{length !{chars $tagtext}} - 3]} }
+                  let notes = if $[$notetext == ""] { "" } else { slice $notetext $[4] $[!{length !{chars $notetext}} - 4] }
+                  [ id: !{int !{slice $lbl $[1] $[!{length !{chars $lbl}} - 1]}}, desc: !{slice $dtext $[2] $[!{length !{chars $dtext}} - 2]},
                     status: $status, tags: $tags, notes: $notes ]
                 },
               ]

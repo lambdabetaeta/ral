@@ -14,7 +14,7 @@ mod report;
 
 pub use op::{ArithOp, BinaryOp, CompareOp, EqOp};
 pub use pattern::{FieldPattern, Pattern};
-pub use quote::{is_bare_word, is_hidden, printable, quote_word};
+pub use quote::{heads_command, is_hidden, printable, quote_word, quoted};
 pub use redirect::{Redirect, Redirects, StderrTarget, StdinSource, WriteMode};
 
 use std::sync::Arc;
@@ -36,8 +36,6 @@ pub fn is_control_operator(word: &str) -> bool {
 }
 
 /// True when `word` is a ral keyword: control flow, or a control operator.
-///
-/// Value literals such as `true` and `false` classify through [`ast::WordLiteral`].
 pub fn is_keyword(word: &str) -> bool {
     is_control_operator(word) || FLOW_KEYWORDS.contains(&word)
 }
@@ -58,6 +56,10 @@ pub(crate) fn nesting_too_deep_message() -> String {
 /// The diagnostic for heredoc-style payloads glued to `<<` or written bare.
 pub(crate) const NO_HEREDOCS: &str = "ral has no heredocs: `<<` feeds a string to stdin. \
      Use a raw string: `cmd << #\' ... \'#`, which may use newlines";
+
+/// The help where a number met text, whichever was wanted.
+pub const BARE_WORD_IS_TEXT: &str = "a bare word is text: write a number as `$[5]`, read one from \
+     text with `int` or `float`, and make text of one with `str`";
 
 /// Shared refusal: the parser rejects `Token::Expr` before `parse_atom`
 /// erases `$[...]` provenance; the elaborator validates all other operands.

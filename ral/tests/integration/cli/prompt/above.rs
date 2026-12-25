@@ -40,7 +40,7 @@ fn enter(session: &mut PtySession, line: &str, count: usize) {
 /// `name` talks every hundredth of a second, `lines` times.
 fn talker(name: &str, lines: usize) -> String {
     format!(
-        "let {name} = watch '{name}' {{ for !{{range 1 {lines}}} {{ |i| echo $i; sleep 0.01 }} }}"
+        "let {name} = watch '{name}' {{ for !{{range $[1] $[{lines}]}} {{ |i| echo $i; sleep 0.01 }} }}"
     )
 }
 
@@ -119,7 +119,7 @@ fn typed(session: &mut PtySession, keys: &str) {
 
 #[test]
 fn a_printing_buffer_change_hook_loses_no_key() {
-    let many = "let h = watch 'k' { for !{range 1 300} { |i| echo $i } }; await $h";
+    let many = "let h = watch 'k' { for !{range $[1] $[300]} { |i| echo $i } }; await $h";
     for body in [THREE, many] {
         let dir = TempDir::new().unwrap();
         let mut session = editing(&dir, &[], &hook("buffer-change", &format!("{body}; []")));
@@ -164,7 +164,7 @@ fn a_shared_start_that_is_no_word_is_not_inserted() {
 fn a_worker_that_prints_while_a_handler_runs_loses_no_line() {
     let dir = TempDir::new().unwrap();
     let plugin = "[[name: p, adds: [`key [key: 'ctrl-t', guard: `always, handler: { |_| \
-                  let h = watch 'k' { for !{range 1 21} { |i| echo $i; sleep 0.01 } }; \
+                  let h = watch 'k' { for !{range $[1] $[21]} { |i| echo $i; sleep 0.01 } }; \
                   let _ = await $h; \
                   [`edit [left: 'echo new', right: '']] }]]]]";
     let mut session = editing(&dir, &[], plugin);

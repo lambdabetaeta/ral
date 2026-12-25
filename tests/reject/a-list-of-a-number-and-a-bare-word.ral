@@ -1,0 +1,5 @@
+# codes: T0010
+# at: 5:15
+# contains: couldn't match type String with type Int
+# contains: a bare word is text: write a number as `$[5]`, read one from text with `int` or `float`, and make text of one with `str`
+return [$[1], 2]

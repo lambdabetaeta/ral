@@ -116,7 +116,7 @@ builtin_registry! {
         doc: "reset  — emit ESC c (RIS) to reset the terminal. Does not touch stty modes; use `^reset` for the full ncurses terminfo reset.",
         call: |args, _mooring, shell| misc::builtin_reset(args, shell), },
     SortIndices { names: ["sort-indices"], ty: scheme::sort_indices,
-        doc: "sort-indices <list>  — the positions of the list's elements in stable ascending order (numbers numerically, strings lexicographically): `nth` them in turn to sort the list.",
+        doc: "sort-indices <list>  — the positions of the list's elements in stable ascending order (Int and Float compared exactly): `nth` them in turn to sort the list.",
         call: |args, _, _| collections::builtin_sort_indices(args), },
     Range { names: ["range"], ty: scheme::range,
         doc: "range <start> <end>  — generate a list of integers from start (inclusive) to end (exclusive), at most 10 000 000 of them.",
@@ -172,7 +172,7 @@ builtin_registry! {
         doc: "string-replace <from> <to> <s>  — replace the unique literal occurrence of <from> in <s> with <to>; error on 0 or >1 matches. No regex.",
         call: |args, _mooring, _shell| strings::builtin_string_replace(args), },
     RalQuote { names: ["ral-quote"], ty: scheme::str_to_str,
-        doc: "ral-quote <s>  — ral source that reads back as <s>, one word: bare where it can be, else '…', else #'…'#. A numeral-shaped string is quoted, so '007' stays text.",
+        doc: "ral-quote <s>  — ral source that reads back as <s>, one word: bare where it can be, else '…', else #'…'#. It is a word for an argument, not for `$[…]`, where 007 is a number.",
         call: |args, _mooring, _shell| strings::builtin_ral_quote(args), },
     PosixQuote { names: ["posix-quote"], ty: scheme::str_to_str,
         doc: "posix-quote <s>  — quote a string as one POSIX shell word, which posix-split reads back. For sh, not for ral: ral source is ral-quote's.",
@@ -236,7 +236,7 @@ builtin_registry! {
         doc: "to-bytes <bytes>  — pass a Bytes value through to the byte channel; the inverse of from-bytes.",
         call: |args, _mooring, shell| codecs::builtin_to_bytes(args, shell), },
     IntsToBytes { names: ["ints-to-bytes"], ty: scheme::ints_to_bytes,
-        doc: "ints-to-bytes <ints>  — write a list of Ints, each 0 through 255, to the byte channel as those bytes. ral has no byte literal, so this is how bytes are written by number: `ints-to-bytes [104, 105] | from-bytes` is the Bytes value \"hi\".",
+        doc: "ints-to-bytes <ints>  — write a list of Ints, each 0 through 255, to the byte channel as those bytes. ral has no byte literal, so this is how bytes are written by number: `ints-to-bytes $[[104, 105]] | from-bytes` is the Bytes value \"hi\".",
         call: |args, _mooring, shell| codecs::builtin_ints_to_bytes(args, shell), },
     ToString { names: ["to-string"], ty: scheme::to_any_bytes,
         doc: "to-string <value>  — encode a value's String form to the byte channel.",
@@ -308,7 +308,7 @@ builtin_registry! {
         doc: "float <val>  — parse a value as a float.",
         call: |args, _mooring, _shell| strings::builtin_to_float(args), },
     Round { names: ["round"], ty: scheme::round,
-        doc: "round <x> <places>  — round a Float to <places> decimal places, halves away from zero; always returns a Float (round 3.7 0 is 4.0). Use int for a whole number.",
+        doc: "round <x> <places>  — round a Float to <places> decimal places, halves away from zero; always returns a Float (`round $[3.7] $[0]` is 4.0). Use int for a whole number.",
         call: |args, _mooring, _shell| math::builtin_round(args), },
     Floor { names: ["floor"], ty: scheme::float_to_int,
         doc: "floor <x>  — the greatest Int not exceeding a Float.",
@@ -400,7 +400,7 @@ static BOUNDARY_BUILTINS_ARR: [BuiltinEntry; 5] = [
     BuiltinEntry::boundary(
         Cow::Borrowed("from-json-at"),
         scheme::from_json_at,
-        "from-json-at <tokens>  — decode JSON bytes from the channel and read the value at a path, given as a list of RFC 6901 reference tokens: an object member by exact key, an array element by decimal index. `from-json-at ['items', '3', 'size']` reads `/items/3/size`. Checked against how the script uses the value.",
+        "from-json-at <tokens>  — decode JSON bytes from the channel and read the value at a path, given as a list of RFC 6901 reference tokens: an object member by exact key, an array element by decimal index. `from-json-at [items, 3, size]` reads `/items/3/size`. Checked against how the script uses the value.",
         codecs::builtin_from_json_at,
     )
     .with_diagnostic(BuiltinDiagnostic::Decoder),
@@ -453,7 +453,7 @@ pub static SURFACE_BUILTIN: &[BuiltinEntry] = &SURFACE_BUILTIN_ARR;
 static DETACH_BUILTIN_ARR: [BuiltinEntry; 1] = [BuiltinEntry::new(
     Cow::Borrowed("detach"),
     scheme::detach,
-    "detach <desc> <program> <args>  — start <program> with the argument list <args> as a process that keeps running after this session is over, as in `detach 'docs server' python3 ['-m', 'http.server', '8000']`, and return its receipt [pid: Int, desc: String]. The receipt is data, not a handle: await, poll, race and cancel do not apply, and nothing in ral can stop the process once it is born. It is also mute. Its stdin, stdout and stderr are all /dev/null, and its exit status is unrecoverable, since init reaps it and nothing here can ever wait for it: if it dies at startup (port already in use, bad flag, a missing import) nothing observes that, and a returned pid says only that the program was exec'd, never that it is alive or that it worked. The one way to learn whether it is running is to probe whatever it serves: connect to the port, fetch the URL, read the file it writes. Give it its own logging if you want a record of what it did. The pid is the name it had at birth, not a capability over it; pids are recycled, so that number may later name something else entirely. <program> is looked up like `^program`, bypassing bindings, handlers and argv builtins. Only cwd and env cross into it, from the enclosing `within`; bindings and the audit tree do not. `detach` is an ordinary function: to stub it, bind the name, `let detach = { |desc program args| return [pid: 0, desc: $desc] }`. A grant you birth it inside confines it for the rest of its life: it keeps the fs, net and exec limits in force at that moment, and nothing later can widen them, since nothing later can name it. Each grant's children live in their own process namespace, so a later grant cannot `ps` or `kill` a survivor an earlier one detached; control from inside a later grant must use whatever the survivor serves. A grant may also withhold the verb outright by leaving `` `detach `` out of its `shell` list, in which case the call is refused and no process is born. <desc> is required, single-line and non-empty: once this session is gone it is all that says what the pid was for.",
+    "detach <desc> <program> <args>  — start <program> with the argument list <args> as a process that keeps running after this session is over, as in `detach 'docs server' python3 [-m, http.server, 8000]`, and return its receipt [pid: Int, desc: String]. The receipt is data, not a handle: await, poll, race and cancel do not apply, and nothing in ral can stop the process once it is born. It is also mute. Its stdin, stdout and stderr are all /dev/null, and its exit status is unrecoverable, since init reaps it and nothing here can ever wait for it: if it dies at startup (port already in use, bad flag, a missing import) nothing observes that, and a returned pid says only that the program was exec'd, never that it is alive or that it worked. The one way to learn whether it is running is to probe whatever it serves: connect to the port, fetch the URL, read the file it writes. Give it its own logging if you want a record of what it did. The pid is the name it had at birth, not a capability over it; pids are recycled, so that number may later name something else entirely. <program> is looked up like `^program`, bypassing bindings, handlers and argv builtins. Only cwd and env cross into it, from the enclosing `within`; bindings and the audit tree do not. `detach` is an ordinary function: to stub it, bind the name, `let detach = { |desc program args| return [pid: $[0], desc: $desc] }`. A grant you birth it inside confines it for the rest of its life: it keeps the fs, net and exec limits in force at that moment, and nothing later can widen them, since nothing later can name it. Each grant's children live in their own process namespace, so a later grant cannot `ps` or `kill` a survivor an earlier one detached; control from inside a later grant must use whatever the survivor serves. A grant may also withhold the verb outright by leaving `` `detach `` out of its `shell` list, in which case the call is refused and no process is born. <desc> is required, single-line and non-empty: once this session is gone it is all that says what the pid was for.",
     BuiltinBody::Static(concurrency::builtin_detach),
 )];
 #[cfg(unix)]

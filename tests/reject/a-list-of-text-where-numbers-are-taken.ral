@@ -2,5 +2,5 @@
 # at: 6:7
 # contains: `total` takes [Int] for `xs`, but this is [String]
 # contains: this makes the elements of `xs` each an Int
-let total = { |xs| fold { |a x| return $[$a + $x] } 0 $xs }
+let total = { |xs| fold { |a x| return $[$a + $x] } $[0] $xs }
 total ["1", "2"]

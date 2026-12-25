@@ -1839,7 +1839,7 @@ struct DataWalk {
 mod tests {
     use super::*;
     use crate::source::FileId;
-    use crate::ty::{TyVar, UnitId, ValShape, Var};
+    use crate::ty::{TyVar, ValShape, Var};
 
     fn field(name: &str) -> Label {
         Label::Field(name.into())
@@ -2026,7 +2026,7 @@ mod tests {
         u.unify_ty(r, x).unwrap();
         let bool_ty = u.bool();
         u.unify_ty(y, bool_ty).unwrap();
-        let site = u.snapshot_site(r, UnitId::fresh());
+        let site = u.snapshot_site(r);
         let ValShape::Record(fields) = &site[site.root()].shape else {
             panic!("expected record");
         };
@@ -2219,7 +2219,7 @@ mod tests {
             &mut u,
             &[("k1", kinded), ("k2", kinded), ("b1", b1), ("b2", b2)],
         );
-        let site = u.snapshot_site(rec, UnitId::fresh());
+        let site = u.snapshot_site(rec);
         let ValShape::Record(fields) = &site[site.root()].shape else {
             panic!("record");
         };
@@ -2230,9 +2230,9 @@ mod tests {
         assert_eq!(site[id_of("b2")].witness, Some(fixed2));
 
         // 40-level shared DAG snapshots in linear node count.
-        let base = u.fresh_kinded(Kind::Comparable);
+        let base = u.fresh_kinded(Kind::Numeric);
         let dag = (0..40).fold(base, |t, _| closed_record_id(&mut u, &[("a", t), ("b", t)]));
-        let dag_site = u.snapshot_site(dag, UnitId::fresh());
+        let dag_site = u.snapshot_site(dag);
         assert_eq!(dag_site.vals().len(), 41);
     }
 

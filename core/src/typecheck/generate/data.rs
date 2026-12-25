@@ -115,7 +115,7 @@ impl Generator {
                         self.with_span(key.span, |this| this.val(&key.item, key.span));
                     self.with_span(key.span, |this| {
                         let string = this.u.string();
-                        this.equate(key_ty, string, &Reason::MapKey);
+                        this.equate(string, key_ty, &Reason::MapKey);
                     });
                     let (value_ty, value_node) =
                         self.with_span(value.span, |this| this.val(&value.item, value.span));
@@ -355,7 +355,7 @@ impl Generator {
                 let map = self.u.map(elem);
                 self.equate(current_ty, map, &Reason::MapKeyRead);
                 let string = self.u.string();
-                self.equate(key_ty, string, &Reason::MapIndexKey);
+                self.equate(string, key_ty, &Reason::MapIndexKey);
                 Key::Data(value)
             }
         };
@@ -457,8 +457,9 @@ impl Generator {
     ) -> bool {
         let wanted = match op {
             Some(BinaryOp::Arith(ArithOp::Mod)) => self.u.int(),
-            Some(BinaryOp::Arith(_)) | None => self.u.fresh_kinded(Kind::Number),
-            Some(BinaryOp::Compare(_)) => self.u.fresh_kinded(Kind::Comparable),
+            Some(BinaryOp::Arith(_) | BinaryOp::Compare(_)) | None => {
+                self.u.fresh_kinded(Kind::Number)
+            }
             Some(BinaryOp::Eq(_)) => self.u.fresh_kinded(Kind::Data),
         };
         let Err(err) = self.u.unify_ty(wanted, ty) else {
@@ -588,8 +589,18 @@ mod tests {
         refuses(
             Unit::Script,
             &[
-                ("let xs = [1]; [...$xs, 'a']", "T0010", "one type", "'a'"),
-                ("let m = [:, b: true]; [:, a: 1, ...$m]", "T0010", "", "$m"),
+                (
+                    "let xs = $[[1]]; [...$xs, true]",
+                    "T0010",
+                    "one type",
+                    "true",
+                ),
+                (
+                    "let m = [:, b: true]; $[[:, a: 1, ...$m]]",
+                    "T0010",
+                    "",
+                    "$m",
+                ),
             ],
         );
     }

@@ -21,7 +21,7 @@
 - `to-string`, `to-json` and `to-line` are `∀α:data. α → Command`; `to-lines`, `to-jsonl` and `to-csv` are `∀α:data. [α] → Command`. Only `to-bytes` (a `Bytes`, written unchanged) and `ints-to-bytes` (a list of `Int`, 0 to 255) are monomorphic.
 - An encoder writes to stdout: in a pipeline the write feeds the wire, and at a bind it is captured like any command, so `let e = to-json $x` binds the encoded text ([[design/capture|capture]]).
 - Every element encodes before a byte is written, so a refused element names its index and leaves the channel empty.
-- `to-json` encodes structurally: records and maps as objects, lists as arrays, `Unit` as `null`, a variant as `{"tag": …, "payload": …}`, `Bytes` as an integer array. A function, block or handle has no JSON image and is refused.
+- `to-json` encodes structurally: records and maps as objects, lists as arrays, `Unit` as `null`, a variant as `{"tag": …, "payload": …}`, `Bytes` as an integer array. A `String` stays a string, digits or not: `[port: 5432]` is `{"port":"5432"}` and `$[[port: 5432]]` is `{"port":5432}`. A function, block or handle has no JSON image and is refused.
 - **JSON has no depth limit in either direction.** `to-json` writes data of any nesting and `from-json` reads it back. A number beyond a 64-bit float's range is a number error naming it, not a syntax error.
 - `to-csv` takes record or map rows; every row has the first row's keys, and cells are `String`, `Int`, `Float` or `Bool`.
 

@@ -96,17 +96,17 @@ fn a_binding_closes_at_its_principal_type() {
             &[("h", "Handle Command"), ("c", "Command"), ("x", "String")][..],
         ),
         (
-            "let h = spawn \"t\" { 1 }; let n = await $h",
+            "let h = spawn \"t\" { $[1] }; let n = await $h",
             &[("h", "Handle (Returns Int)"), ("n", "Int")],
         ),
         (
-            "let c = { gather { echo hi } }; let n = { gather { 1 } }",
+            "let c = { gather { echo hi } }; let n = { gather { $[1] } }",
             &[("c", "Command"), ("n", "Returns Int")],
         ),
         // A scope produces what its body does; a guard's release is discarded.
         (
-            "let a = { within [] { echo hi } }; let b = { grant [] { 1 } }\n\
-             let c = { guard { () } { |_| echo hi } { |_ _| 7 } }",
+            "let a = { within [] { echo hi } }; let b = { grant [] { $[1] } }\n\
+             let c = { guard { () } { |_| echo hi } { |_ _| $[7] } }",
             &[("a", "Command"), ("b", "Returns Int"), ("c", "Command")],
         ),
         // A redirected stdout leaves unit at any grade, a fed stdin a command.
@@ -116,12 +116,12 @@ fn a_binding_closes_at_its_principal_type() {
         ),
         (
             "let f = { |x| let _ = $[$x + 1]; let _ = !{g \"s\"}; return true }\n\
-             let g = { |y| let _ = !{upper $y}; let _ = !{f 1}; return 1 }",
+             let g = { |y| let _ = !{upper $y}; let _ = !{f $[1]}; return $[1] }",
             &[("f", "Int → Returns Bool"), ("g", "String → Returns Int")],
         ),
         (
             "let id = { |x| return $x }; let [f, g] = [$id, $id]\n\
-             let a = f 1; let b = f 's'; let c = g 2; let d = g 't'",
+             let a = f $[1]; let b = f 's'; let c = g $[2]; let d = g 't'",
             &[("a", "Int"), ("b", "String"), ("c", "Int"), ("d", "String")],
         ),
         // Rows print sorted by label, whatever order the body read them in.
@@ -158,7 +158,7 @@ fn a_binding_closes_at_its_principal_type() {
             &[("sum", "∀α:number. α → α → Returns α")],
         ),
         (
-            "let f = { |t| !$t > out }; let x = f { echo hi }; let n = f { return 42 }",
+            "let f = { |t| !$t > out }; let x = f { echo hi }; let n = f { return $[42] }",
             &[
                 ("f", "∀α ν ξ. {Returns[ν] α} → Returns[ξ] α"),
                 ("x", "Unit"),
@@ -166,8 +166,8 @@ fn a_binding_closes_at_its_principal_type() {
             ],
         ),
         (
-            "let direct = { |f| let a = $f; let b = f 1; return $b }\n\
-             let returned = { |f| let h = !$f; let b = h 1; return $b }",
+            "let direct = { |f| let a = $f; let b = f $[1]; return $b }\n\
+             let returned = { |f| let h = !$f; let b = h $[1]; return $b }",
             &[
                 ("direct", "∀α ν. {Int → Returns α} → Returns[ν] α"),
                 (
@@ -178,8 +178,8 @@ fn a_binding_closes_at_its_principal_type() {
         ),
         // A block returned is a type of its own, and a call goes on into it.
         (
-            "let make = { |x| let _ = 0; return { |y| return [$x, $y] } }; let pair = make 1 2\n\
-             let given = { |x| let p = make $x 2; return $p }; let ask = { |f| f 2 3 }",
+            "let make = { |x| let _ = $[0]; return { |y| return [$x, $y] } }; let pair = make $[1] $[2]\n\
+             let given = { |x| let p = make $x $[2]; return $p }; let ask = { |f| f $[2] $[3] }",
             &[
                 ("make", "∀α. α → Returns {α → Returns [α]}"),
                 ("pair", "[Int]"),
@@ -209,11 +209,11 @@ fn well_typed_programs_check() {
          let t = string-replace 'x' 'y' $w[0][title]; let e = $[$w[0][elapsed] + 1.0]\n\
          case $w[0][state] [`running: { |_| () }, `stopping: { |_| () }, `ready: { |_| () }]",
         // `poll` has four outcomes.
-        "let h = spawn { return 1 }; case !{poll $h} [\n\
+        "let h = spawn { return $[1] }; case !{poll $h} [\n\
              `running: { |r| let _ = $[$r[elapsed] + 1.0]; length !{lines !{bytes-to-string $r[stdout]}} },\n\
-             `stopping: { |s| let _ = $[$s[elapsed] + 1.0]; -1 },\n\
-             `ready: { |d| case $d[outcome] [`ok: { |v| $v }, `err: { |_| -2 }, `exited: { |n| $n }, `stopped: { |_| -4 }] },\n\
-             `consumed: { |c| let _ = $[$c[elapsed] + 1.0]; -3 }]",
+             `stopping: { |s| let _ = $[$s[elapsed] + 1.0]; $[-1] },\n\
+             `ready: { |d| case $d[outcome] [`ok: { |v| $v }, `err: { |_| $[-2] }, `exited: { |n| $n }, `stopped: { |_| $[-4] }] },\n\
+             `consumed: { |c| let _ = $[$c[elapsed] + 1.0]; $[-3] }]",
         // The record's fields are checked as written: `z` leaves `f` free for `a`.
         "let probe = { |f| return [\n\
             z: { if true { !{$f} } else { echo hi } },\n\
@@ -222,17 +222,17 @@ fn well_typed_programs_check() {
         "let test = { |k f| k { let s = !$f; return $s } [$f, { echo hi }] }",
         // An argument tells what the call does with the one after it.
         "let app = { |f x| f $x }\n\
-         app { |p q| echo \"$p $q\" } 1 2; app { |p| return { |q| echo $q } } 1 2",
+         app { |p q| echo \"$p $q\" } $[1] $[2]; app { |p| return { |q| echo $q } } $[1] $[2]",
         // A group's texts tell of the blocks they return, and of the last arm.
         "let go = { |n| return { |a| return { |b|\n\
-            if $[$n == 0] { return $b } else { go 0 $a $b } } } }; let x = go 1 2 3",
-        "let step = { |v| case $v [`go: { |_| let _ = step `done () 1; step `done },\n\
+            if $[$n == 0] { return $b } else { go $[0] $a $b } } } }; let x = go $[1] $[2] $[3]",
+        "let step = { |v| case $v [`go: { |_| let _ = step `done () $[1]; step `done },\n\
              _: { |_| return { |x| return $x } }] }",
         // A type of 2^32 leaves is a graph of 32 nodes.
         "let d0 = { |x| return [a: $x, b: $x] }; let d1 = { |x| d0 !{d0 $x} }\n\
          let d2 = { |x| d1 !{d1 $x} }; let d3 = { |x| d2 !{d2 $x} }\n\
          let d4 = { |x| d3 !{d3 $x} }; let d5 = { |x| d4 !{d4 $x} }\n\
-         let out = d5 1; return $[$out == $out]",
+         let out = d5 $[1]; return $[$out == $out]",
     ] {
         checked(src);
     }
@@ -243,22 +243,22 @@ fn well_typed_programs_check() {
 fn a_type_error_blames_the_narrowest_text() {
     for (src, want) in [
         ("let f = { |x| return $[$x + 1] }\n!{f hello}", "hello"),
-        ("let n = 42\nupper $n", "$n"),
-        ("if true { return 1 } else { return hello }", "hello"),
-        ("if 99 { return 1 } else { return 2 }", "99"),
+        ("let n = $[42]\nupper $n", "$n"),
+        ("if true { return $[1] } else { return hello }", "hello"),
+        ("if 99 { return $[1] } else { return $[2] }", "99"),
         ("if $nope { echo a }", "$nope"),
         ("if false { echo a } elsif $l[0] { echo b }", "$l[0]"),
-        ("let r = [a: 1]\nreturn $r[a][b]", "[b]"),
+        ("let r = $[[a: 1]]\nreturn $r[a][b]", "[b]"),
         ("'foo' bar baz", "'foo'"),
-        ("let t = 42\nlet x = !$t", "!$t"),
+        ("let t = $[42]\nlet x = !$t", "!$t"),
         ("let x = $try", "$try"),
-        ("case `ok 5 [`ok: { |s| !{upper $s} }]", "$s"),
-        ("let x = 1\ncase $x [`ok: { |i| return $i }]", "$x"),
-        ("return [1, hello]", "hello"),
-        ("let n = 42\nreturn [...$n]", "$n"),
-        ("let n = 42\nlet m = [...$n, a: 1]", "$n"),
-        ("let _ = [:, z: 1, a: 'two']", "'two'"),
-        ("let k = \"x\"\nlet m = [$k: 1, $k: \"two\"]", "\"two\""),
+        ("case $[`ok 5] [`ok: { |s| !{upper $s} }]", "$s"),
+        ("let x = $[1]\ncase $x [`ok: { |i| return $i }]", "$x"),
+        ("return $[[1, hello]]", "hello"),
+        ("let n = $[42]\nreturn [...$n]", "$n"),
+        ("let n = $[42]\nlet m = $[[...$n, a: 1]]", "$n"),
+        ("let _ = $[[:, z: 1, a: 'two']]", "'two'"),
+        ("let k = \"x\"\nlet m = $[[$k: 1, $k: \"two\"]]", "\"two\""),
         (
             "return `card [`text [spans: [\"plain\", [role: \"ok\", text: \"y\"]]]]",
             "[role: \"ok\", text: \"y\"]",
@@ -267,7 +267,7 @@ fn a_type_error_blames_the_narrowest_text() {
             "return `card [`text [spans: [[role: \"code\", text: \"x\"], [text: \"y\"]]]]",
             "[text: \"y\"]",
         ),
-        ("within [dir: 7] { echo hi }", "7"),
+        ("within [dir: $[7]] { echo hi }", "$[7]"),
         ("within [zzz: 17, aaa: 23] { return () }", "17"),
         ("echo hi | !{ |x| echo $x } | upper", "!{ |x| echo $x }"),
     ] {
@@ -279,7 +279,11 @@ fn a_type_error_blames_the_narrowest_text() {
 #[test]
 fn a_hint_is_specific_to_the_clash() {
     for (src, code, hint) in [
-        ("spawn 1 { 1 }", "T0010", "a spawn's title is a String"),
+        (
+            "spawn $[1] { $[1] }",
+            "T0010",
+            "a spawn's title is a String",
+        ),
         (
             "try { echo ok } { |e extra| echo $extra }",
             "T0011",
@@ -346,7 +350,7 @@ fn recursion_is_blamed_only_for_a_definitions_own_calls() {
     const ADVICE: &str = "inside its own definition, `f` is not generic";
     for (src, advised) in [
         (
-            "let f = { |x| let _ = !{f 1}; let _ = !{f \"s\"}; return $x }",
+            "let f = { |x| let _ = !{f $[1]}; let _ = !{f \"s\"}; return $x }",
             true,
         ),
         (
@@ -358,7 +362,7 @@ fn recursion_is_blamed_only_for_a_definitions_own_calls() {
             false,
         ),
         (
-            "let f = { |n| if $[$n == 0] { return 0 } else { f $[$n - 1] } }; f \"s\"",
+            "let f = { |n| if $[$n == 0] { return $[0] } else { f $[$n - 1] } }; f \"s\"",
             false,
         ),
     ] {
@@ -429,9 +433,9 @@ fn a_missing_keys_hint_pastes_cleanly() {
         "{whole}"
     );
 
-    let partial = "[open-files: `set 128]";
+    let partial = "[open-files: `set $[128]]";
     let nested = pasted(&rc_source(&[("limits", partial)]), partial);
-    let repaired = rc_source(&[("limits", &format!("[open-files: `set 128, {nested}]"))]);
+    let repaired = rc_source(&[("limits", &format!("[open-files: `set $[128], {nested}]"))]);
     assert_eq!(
         codes_of(&errors_in(rc, &repaired)),
         Vec::<&str>::new(),
@@ -448,26 +452,26 @@ fn a_grants_clash_is_worded_in_its_vocabulary() {
     for (unit, src, code, message) in [
         (
             Unit::Script,
-            "let t = [`cwdd .]\ngrant [fs: [read: $t]] { return 1 }",
+            "let t = [`cwdd .]\ngrant [fs: [read: $t]] { return $[1] }",
             "T0020",
             place,
         ),
         (profile, "return [fs: [read: [`cwdd .]]]", "T0020", place),
         (
             Unit::Script,
-            "grant [gpu: true] { return 1 }",
+            "grant [gpu: true] { return $[1] }",
             "T0010",
             "expected a GPU mode, got a Bool",
         ),
         (
             Unit::Script,
-            "grant [editor: [`wirte]] { return 1 }",
+            "grant [editor: [`wirte]] { return $[1] }",
             "T0020",
             "`` `wirte `` is not a verb",
         ),
         (
             Unit::Script,
-            "let t = [`cwd 1]\ngrant [fs: [read: $t]] { return 1 }",
+            "let t = $[[`cwd 1]]\ngrant [fs: [read: $t]] { return $[1] }",
             "T0010",
             "",
         ),
@@ -491,7 +495,7 @@ fn a_grants_clash_is_worded_in_its_vocabulary() {
         ),
         (
             Unit::Script,
-            "grant [exec: ()] { return 1 }",
+            "grant [exec: ()] { return $[1] }",
             "T0079",
             "`exec` is a table",
         ),
@@ -516,7 +520,7 @@ fn a_grants_clash_is_worded_in_its_vocabulary() {
 /// The equation that meets the closed row refuses `cwdd`, in either order.
 #[test]
 fn a_grants_list_is_checked_in_either_statement_order() {
-    let form = "grant [exec: [allow: $t]] { return 1 }";
+    let form = "grant [exec: [allow: $t]] { return $[1] }";
     let fix = "let _ = [$t, [`cwdd .]]";
     for (first, second, code, at) in [
         (form, fix, "T0021", "[`cwdd .]"),
@@ -555,14 +559,14 @@ fn detach_is_a_value_taking_its_argv_as_one_list() {
     assert_eq!(scheme(&top, "bg"), format!("String → [String] → {receipt}"));
     for (src, code, hint) in [
         ("detach 'nap' sleep 300", "T0010", ""),
-        ("detach 'nap' sleep [300]", "T0010", ""),
+        ("detach 'nap' sleep $[[300]]", "T0010", ""),
         (
             "detach 'docs' python3 -m http.server",
             "T0011",
             "from the third on as one list",
         ),
         (
-            "within [handlers: [:, detach: { |a| return 1 }]] { () }",
+            "within [handlers: [:, detach: { |a| return $[1] }]] { () }",
             "T0011",
             "stands in for a command",
         ),
@@ -623,13 +627,13 @@ fn checked_mutual_recursion_projections_share_one_group_arc() {
 #[test]
 fn a_function_typed_let_suspends_its_tail_alone() {
     let top = checked(
-        "let add = { |a b| return $[$a + $b] }\nlet c = { return 0 }\n\
+        "let add = { |a b| return $[$a + $b] }\nlet c = { return $[0] }\n\
          let three = { |a b c| return $[$a + $b + $c] }\n\
          let hoisted = three !{c} !{c}\n\
-         let branch = if true { add 1 } else { add 2 }\n\
-         let forced = !{ echo hi; add 1 }\n\
-         let inner = { |n| let k = add 2; k $n }\n\
-         let n = 3",
+         let branch = if true { add $[1] } else { add $[2] }\n\
+         let forced = !{ echo hi; add $[1] }\n\
+         let inner = { |n| let k = add $[2]; k $n }\n\
+         let n = $[3]",
     );
     let of = |name: &str| define(&top, name).0;
 
@@ -677,7 +681,7 @@ fn a_rejected_equation_does_not_poison_what_follows() {
     for join in ["if true $g else $f", "if true $f else $g"] {
         programs.push(format!(
             "let broken = {{ |f g| \
-             if true $f else {{ return 1 }}; \
+             if true $f else {{ return $[1] }}; \
              if true $g else {{ return () }}; \
              {join}; \
              if true $g else {{ echo hi }}; \
@@ -687,7 +691,7 @@ fn a_rejected_equation_does_not_poison_what_follows() {
     for (a, b) in [("$g", "$f"), ("$f", "$g")] {
         programs.push(format!(
             "let broken = {{ |f g| \
-             if true {{ return $f }} else {{ spawn {{ return 1 }} }}; \
+             if true {{ return $f }} else {{ spawn {{ return $[1] }} }}; \
              if true {{ return $g }} else {{ spawn {{ return () }} }}; \
              if true {{ return {a} }} else {{ return {b} }}; \
              if true {{ return $g }} else {{ spawn {{ echo hi }} }}; \

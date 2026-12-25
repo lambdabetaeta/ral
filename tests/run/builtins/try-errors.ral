@@ -5,7 +5,7 @@
 # and returns the handler's value instead.
 
 # Success: the body's value comes back and the handler is not called.
-echo !{try { return 0 } { |_| return -1 }}
+echo !{try { return $[0] } { |_| return $[-1] }}
 
 # Command failure: its message and status flow into the handler.  `cat`'s complaint lands in
 # a file, so the failure is `cat`'s own.
@@ -42,7 +42,7 @@ try {
 
 # retry.
 try {
-    retry 3 { echo 'trying...'; fail [status: 1, message: 'retry test'] }
+    retry $[3] { echo 'trying...'; fail [status: 1, message: 'retry test'] }
 } { |_err| echo 'retry exhausted' }
 
 # The record carries the failure's message and status, its operation, and a total site.

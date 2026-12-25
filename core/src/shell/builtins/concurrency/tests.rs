@@ -851,19 +851,19 @@ fn an_owner_ends_with_its_children() {
     let panicked: Ended = |end| matches!(end, End::Panic(text) if text == "boom");
     let cases: [(String, Ended, &str); 7] = [
         (
-            "spawn \"c\" { echo child; return 2 }; echo parent; return 1".into(),
+            "spawn \"c\" { echo child; return $[2] }; echo parent; return $[1]".into(),
             |end| matches!(end, End::Ok(v) if v.as_int() == Some(1)),
             "parent\nchild\n",
         ),
         (
-            "spawn \"c\" { fail [status: 1, message: 'c'] }; return 1".into(),
+            "spawn \"c\" { fail [status: 1, message: 'c'] }; return $[1]".into(),
             failed,
             "",
         ),
         (
             // Polling a failed child claims nothing, so it is still joined.
             "let c = spawn \"c\" { fail [status: 1, message: 'c'] }; let _ = first-settled [$c]; \
-             let _ = poll $c; return 1"
+             let _ = poll $c; return $[1]"
                 .into(),
             failed,
             "",
@@ -880,7 +880,7 @@ fn an_owner_ends_with_its_children() {
         ),
         (format!("{nap}; boom"), panicked, ""),
         (
-            format!("spawn \"c\" {{ boom }}; {nap}; return 1"),
+            format!("spawn \"c\" {{ boom }}; {nap}; return $[1]"),
             panicked,
             "",
         ),

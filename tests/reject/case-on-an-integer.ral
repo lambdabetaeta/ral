@@ -2,6 +2,6 @@
 # at: 6:14
 # contains: `case` needs a variant value
 # contains: Help:
-let x = 1
+let x = $[1]
 let r = case $x [`ok: { |i| return $i }]
 return $r

@@ -4,7 +4,7 @@
 let cat = { echo mine }
 cat
 
-let [dd, other] = [1, 2]
+let [dd, other] = $[[1, 2]]
 echo $[$dd + $other]
 
 let shown = ^cat < /dev/null

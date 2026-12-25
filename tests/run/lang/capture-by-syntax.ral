@@ -24,9 +24,9 @@ assert_eq 'inner let' b $y
 # A function that runs a command is a command function: a call binds its
 # output, and `| from-line` reads the same text at a pipe
 let f = { |n| echo $n; echo done }
-let z = f 1
+let z = f $[1]
 assert_eq 'function called' "1\ndone" $z
-let w = f 2 | from-line
+let w = f $[2] | from-line
 assert_eq 'function piped' "2\ndone" $w
 
 # A let-binding wrapper's argument captures explicitly (SPEC §19.6).
@@ -59,10 +59,10 @@ let mapped = echo x | map-lines { |l| return "$l!" } | from-line
 assert_eq 'wrapper piped' "x!" $mapped
 
 # An encoder is a command, written out or held
-let j = to-json [a: 1]
+let j = to-json $[[a: 1]]
 assert_eq 'encoder called' '{"a":1}' $j
 let enc = to-json
-let ej = enc 7
+let ej = enc $[7]
 assert_eq 'encoder held' '7' $ej
 
 # Return captured output beside a String arm (SPEC §19.7).
@@ -74,7 +74,7 @@ let recovered = try { ^false } { |e| echo failed }
 assert_eq 'try handler' failed $recovered
 let okay = try { echo fine } { |e| echo failed }
 assert_eq 'try body' fine $okay
-let cased = case `a 1 [`a: { |n| echo arm }, `b: { |n| echo other }]
+let cased = case $[`a 1] [`a: { |n| echo arm }, `b: { |n| echo other }]
 assert_eq 'case arm' arm $cased
 let d = temp-dir
 echo file > "$d/entry"
@@ -99,10 +99,10 @@ assert_eq 'fused stdin' FILE $upper
 
 # An encoder's bytes are Bytes when a decoder asks for them
 let raw = echo hi | from-bytes
-assert_eq 'bytes' !{ints-to-bytes [104, 105, 10] | from-bytes} $raw
+assert_eq 'bytes' !{ints-to-bytes $[[104, 105, 10]] | from-bytes} $raw
 
 # An interpolated `!{…}` is a hoisted `let`, so it captures too
-let n = { return 5 }
+let n = { return $[5] }
 assert_eq 'interpolated value' "n: 5" "n: !{n}"
 assert_eq 'interpolated command' "e: entry" "e: !{within [dir: $d] { ls entry }}"
 
@@ -132,7 +132,7 @@ within [handlers: [:, curl: { |a| echo note; echo body }]] {
 }
 within [handlers: [:, curl: { |a| echo '{"ok":1}' }]] {
     let direct = curl | from-json
-    assert_eq 'stand-in as a stage' 1 $direct[ok]
+    assert_eq 'stand-in as a stage' $[1] $direct[ok]
 }
 within [handlers: [:, curl: { |a| return () }]] {
     let stub = curl foo
@@ -141,13 +141,13 @@ within [handlers: [:, curl: { |a| return () }]] {
 
 # Bound `map` and `map $g` collect output only with explicit capture.
 let mapped_each = map { |e| return !{echo $e} } [a, b]
-assert_eq 'map of captured commands' 2 !{length $mapped_each}
+assert_eq 'map of captured commands' $[2] !{length $mapped_each}
 assert_eq 'first captured result' a $mapped_each[0]
 let shout = { |e| echo $e }
 let mapped_held = map { |e| return !{!$shout $e} } [c, d]
 assert_eq 'map of captured output from a command in hand' d $mapped_held[1]
 each { |e| echo $e } [e, f]
-let folded = fold { |acc e| echo $e; return $[$acc + 1] } 0 [g, h]
-assert_eq 'fold streams' 2 $folded
+let folded = fold { |acc e| echo $e; return $[$acc + 1] } $[0] [g, h]
+assert_eq 'fold streams' $[2] $folded
 
 echo 'capture by syntax done'

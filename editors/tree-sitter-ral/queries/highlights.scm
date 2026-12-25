@@ -65,8 +65,18 @@
 
 ; ── Numbers ──────────────────────────────────────────────────────────────────
 
-(integer)   @number
-(float)     @number.float
+; A numeral is a number only in `$[…]` and as a written position. A query cannot
+; say "anywhere inside, up to the next block", so a list, record or tag is
+; followed one level down; deeper numerals stay plain.
+(arith_expr [(integer) (float)] @number)
+(interp_arith [(integer) (float)] @number)
+(arith_binary [(integer) (float)] @number)
+(arith_negate [(integer) (float)] @number)
+(arith_group [(integer) (float)] @number)
+(arith_expr (list_literal [(integer) (float)] @number))
+(arith_expr (map_literal (map_entry value: [(integer) (float)] @number)))
+(arith_expr (tag [(integer) (float)] @number))
+(index [(integer) (float)] @number)
 (fd_target) @number
 
 ; ── Booleans & unit ──────────────────────────────────────────────────────────

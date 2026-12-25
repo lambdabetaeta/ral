@@ -35,7 +35,7 @@ fn a_polymorphic_argument_is_left_to_the_spawn() {
         assert!(advice[0].contains(idiom), "{advice:?}");
         assert!(e.plain().contains(&advice[0]));
     }
-    let empty = "let none = filter { |xs| return $[false] } [[1], [2]]; echo ...$none";
+    let empty = "let none = filter { |xs| return $[false] } $[[[1], [2]]]; echo ...$none";
     let run = Run::captured(empty, SourceOrigin::named("<argv-convention>"));
     let ended = fresh_shell().run(run).expect_ran().into_settled();
     assert!(ended.is_ok(), "{ended:?}");
@@ -65,7 +65,7 @@ fn a_handler_takes_no_argument_the_program_would_refuse() {
             failure(&src);
         }
     }
-    let base = "within [handlers: [:, echo: { |a| return () }]] { let f = { |v| echo $v }; f [1, 2]; f `ok }";
+    let base = "within [handlers: [:, echo: { |a| return () }]] { let f = { |v| echo $v }; f $[[1, 2]]; f `ok }";
     let run = Run::captured(base, SourceOrigin::named("<argv-convention>"));
     let ended = fresh_shell().run(run).expect_ran().into_settled();
     assert!(ended.is_ok(), "{ended:?}");

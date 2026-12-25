@@ -1,13 +1,13 @@
 # record types and row polymorphism
 
 # Heterogeneous map literal: each field has its own type
-let rec = [host: prod1, port: 8080, debug: false]
+let rec = $[[host: prod1, port: 8080, debug: false]]
 echo $rec[host]
 echo $rec[port]
 echo $[$rec[debug] == false]
 
 # Nested records: inner fields retain their types
-let config = [db: [host: localhost, port: 5432], workers: 4]
+let config = $[[db: [host: localhost, port: 5432], workers: 4]]
 echo $config[db][host]
 echo $config[db][port]
 echo $config[workers]
@@ -19,7 +19,7 @@ greet [name: alice]
 greet [name: bob, dept: eng]
 
 # try returns the body's value on success.
-let ok = try { return 42 } { |_| return -1 }
+let ok = try { return $[42] } { |_| return $[-1] }
 echo $[$ok == 42]
 
 # try calls the handler on failure with a typed error record.
@@ -32,24 +32,24 @@ try { fail [status: 1, message: 'inline dispatch test'] } { |err|
 }
 
 # A spread updates the fields of a record
-let base = [x: 1, y: 2, z: 0]
-let extended = [...$base, z: 3]
+let base = $[[x: 1, y: 2, z: 0]]
+let extended = $[[...$base, z: 3]]
 echo $extended[x]
 echo $extended[z]
 
 # Record used as argument to row-polymorphic function
 let get_x = { |r| return $r[x] }
-echo !{get_x [x: 99, y: 0]}
-echo !{get_x [label: a, x: 42]}
+echo !{get_x $[[x: 99, y: 0]]}
+echo !{get_x $[[label: a, x: 42]]}
 
 # An update over a base whose fields are unknown keeps them: the written entry wins
-let with-x = { |base| return [...$base, x: 0] }
+let with-x = { |base| return $[[...$base, x: 0]] }
 let shadowed = with-x [x: 'shadowed']
-let extended = with-x [x: 5, y: 1]
+let extended = with-x $[[x: 5, y: 1]]
 echo [$shadowed[x], $extended[x], $extended[y]]
 
 # An update keeps the base's other fields, and the written one wins at its own type
-let base = [host: localhost, port: 80]
+let base = $[[host: localhost, port: 80]]
 let nine = [...$base, port: 'nine']
 echo [$nine[host], $nine[port]]
 

@@ -84,7 +84,7 @@ fn a_mistyped_manifest_installs_no_plugin_and_keeps_the_rc() {
     let dir = tempfile::tempdir().unwrap();
     let module = |name, handlers| module(dir.path(), name, RAN, handlers);
     let whole = module("whole", "[:, hail: { |args| echo from-whole }]");
-    let mistyped = module("mistyped", "[:, greet: 3]");
+    let mistyped = module("mistyped", "[:, greet: $[3]]");
     let keyed = module("keyed", "[:, k: { |args| echo !{get $o key none} }]");
     let partial = dir.path().join("partial.ral");
     std::fs::write(&partial, "let plugin = { |_| [name: partial] }").unwrap();

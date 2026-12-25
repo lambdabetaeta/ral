@@ -14,7 +14,7 @@ let totals = fold { |acc p|
         `none: { |_| return '(none)' }
     ]
     let bytes = !{file-info $p}[size]
-    let prev  = !{get $acc $key 0}
+    let prev  = !{get $acc $key $[0]}
     return [...$acc, $key: $[$prev + $bytes]]
 } [:] $files
 

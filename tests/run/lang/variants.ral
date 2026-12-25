@@ -2,15 +2,15 @@
 
 # A variant displays as its tag and payload; a payload may be a record,
 # whose keys print sorted
-let xv = `ok 42
+let xv = $[`ok 42]
 echo $xv
 echo `none
-echo [`ok 1, `err hello]
-echo `more [head: 1, foo: 2]
+echo $[[`ok 1, `err hello]]
+echo $[`more [head: 1, foo: 2]]
 
 # case dispatches on the tag, nullary or not
-let res = `ok 5
-echo !{case $res [`ok: { |x| return $x }, `err: { |_| return -1 }]}
+let res = $[`ok 5]
+echo !{case $res [`ok: { |x| return $x }, `err: { |_| return $[-1] }]}
 let none = `none
 echo !{case $none [`none: { |_| return absent }, `some: { |_| return present }]}
 
@@ -43,27 +43,27 @@ let to-list = { |s|
 }
 let nats = { |n| cons $n { !{nats $[$n + 1]} } }
 let repeated = { |c| cons $c { !{repeated $c} } }
-echo !{to-list !{take-lazy 5 !{nats 0}}}
-echo !{to-list !{take-lazy 3 !{repeated 'x'}}}
+echo !{to-list !{take-lazy $[5] !{nats $[0]}}}
+echo !{to-list !{take-lazy $[3] !{repeated 'x'}}}
 
 # A `_:` arm takes the tags no arm names, and receives the variant as it came,
 # so a closed variant may hold the tags that are matched
 let bump = { |v| case $v [`ok: { |n| return `ok $[$n + 1] }, _: { |r| return $r }] }
-echo !{bump `ok 1}
+echo !{bump $[`ok 1]}
 echo !{bump `err 'no'}
-let report = audit { return 1 }
+let report = audit { return $[1] }
 echo !{bump $report[outcome]}
 let closed-elsewhere = { |v|
     case $v [`ok: { |_| return () }, `err: { |_| return () }]
     return !{bump $v}
 }
-echo !{closed-elsewhere `ok 2}
+echo !{closed-elsewhere $[`ok 2]}
 # the scrutinee and what the arm receives are one value
 let pass = { |v| case $v [`err: { |_| return $v }, _: { |r| return $r }] }
-echo !{pass `ok 3}
+echo !{pass $[`ok 3]}
 echo !{pass `err 'no'}
 let keep = { |r| return $r }
-echo !{case `other 4 [`ok: { |n| return `ok $n }, _: $keep]}
+echo !{case $[`other 4] [`ok: { |n| return `ok $n }, _: $keep]}
 # a boundary call keeps its checked site inside the arm
 echo !{case `other () [`ok: { |n| return $n }, _: { |_| let n = from-json << '41'; return $[$n + 1] }]}
 

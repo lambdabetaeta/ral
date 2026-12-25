@@ -1,31 +1,9 @@
-//! Numeral grammar for lexing, signed operands, and
-//! [`WordLiteral::classify`](super::ast::WordLiteral::classify).
-
-use crate::data::Finite;
+//! The grammar of a numeral: the words that `$[…]` reads as numbers.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
     Int,
     Float,
-}
-
-impl Shape {
-    /// What is wrong with `numeral`, of this shape, when its kind cannot hold it.
-    pub(crate) fn too_large(self, numeral: &str) -> String {
-        let (kind, low, high) = match self {
-            Self::Int => ("an Int", i64::MIN.to_string(), i64::MAX.to_string()),
-            Self::Float => {
-                let end = |x| Finite::new(x).expect("finite").to_string();
-                ("a Float", end(f64::MIN), end(f64::MAX))
-            }
-        };
-        format!("`{numeral}` is too large for {kind}, which runs from {low} to {high}")
-    }
-}
-
-/// The cure for [`Shape::too_large`].
-pub(crate) fn quote_hint(numeral: &str) -> String {
-    format!("quote it if you mean the text: `'{numeral}'`")
 }
 
 fn digits(b: &[u8]) -> usize {
@@ -67,7 +45,6 @@ pub(crate) fn shape(s: &str) -> Option<Shape> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::syntax::ast::WordLiteral;
 
     #[test]
     fn prefix_reads_the_longest_numeral() {
@@ -110,40 +87,7 @@ mod tests {
             ("3.10.1", false),
             ("007a", false),
         ] {
-            assert_eq!(WordLiteral::classify(s).is_some(), numeral, "{s:?}");
-        }
-        for (s, shape) in [
-            ("9223372036854775808", Shape::Int),
-            ("-9223372036854775809", Shape::Int),
-            ("1.0e999", Shape::Float),
-        ] {
-            assert_eq!(
-                WordLiteral::classify(s),
-                Some(WordLiteral::TooLarge(shape)),
-                "{s:?}"
-            );
-        }
-    }
-
-    /// Bits and sign included, at every magnitude a float prints at.
-    #[test]
-    fn a_printed_float_reads_back_as_itself() {
-        for f in [
-            -0.0,
-            3.0,
-            0.1,
-            1e-7,
-            1e16,
-            -1e300,
-            f64::MIN_POSITIVE,
-            f64::MAX,
-            1.0 / 3.0,
-        ] {
-            let spelling = Finite::new(f).expect("finite").to_string();
-            let Some(WordLiteral::Float(back)) = WordLiteral::classify(&spelling) else {
-                panic!("{spelling:?} must read back as a float");
-            };
-            assert_eq!(back.get().to_bits(), f.to_bits(), "{spelling:?}");
+            assert_eq!(shape(s).is_some(), numeral, "{s:?}");
         }
     }
 }

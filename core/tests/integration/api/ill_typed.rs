@@ -37,7 +37,7 @@ fn verdict(shell: &mut Shell, source: &str) -> String {
 fn no_wrong_program_reaches_the_evaluator_s_own_refusal() {
     let tmp = tempfile::tempdir().unwrap();
     let module = tmp.path().join("m.ral");
-    std::fs::write(&module, "let val = 3\nlet load = { |s| upper $s }\n").unwrap();
+    std::fs::write(&module, "let val = $[3]\nlet load = { |s| upper $s }\n").unwrap();
     let module = quote_word(&ral_core::path::shown(&module)).into_owned();
     let mut wrong = Vec::new();
     for program in PROGRAMS.split("### ").skip(1) {

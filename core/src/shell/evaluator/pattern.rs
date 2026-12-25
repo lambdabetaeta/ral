@@ -43,10 +43,6 @@ fn stage(pattern: &Pattern, value: &Value, staged: &mut Vec<(Name, Value)>) -> S
     match pattern {
         Pattern::Wildcard => Ok(()),
         Pattern::Name(name) => {
-            debug_assert!(
-                crate::syntax::ast::WordLiteral::classify(name).is_none(),
-                "parser guarantees a binding name is never a word literal",
-            );
             staged.push((name.clone(), value.clone()));
             Ok(())
         }

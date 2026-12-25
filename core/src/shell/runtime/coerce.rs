@@ -4,10 +4,12 @@ use super::{Break, Error, ListRef, MapRef, Value, View};
 use crate::data::{FOValue, datum::Datum};
 use crate::environ::EnvVars;
 use crate::fact::{
-    CodecFailure, Expected, InvalidCause, InvalidFailure, InvariantFailure, Number, Projection,
-    Reason, Utf8Subject, ValueShape,
+    CodecFailure, Expected, IntOrFloat, InvalidCause, InvalidFailure, InvariantFailure, Number,
+    NumberFault, Projection, Reason, Utf8Subject, ValueShape,
 };
 use crate::shell::concurrency::HandleInner;
+use crate::ty::Kind;
+use std::num::IntErrorKind;
 
 impl Value {
     /// The refusal of a value that no typed program brings here.
@@ -37,6 +39,46 @@ impl Value {
             View::Int(n) => Ok(n),
             _ => Err(self.expected(ctx, ValueShape::Int)),
         }
+    }
+
+    /// The integer that a number is, or that text spells: what `int` reads.
+    ///
+    /// # Errors
+    /// `self` is no integer and spells none.
+    pub(crate) fn read_int(&self, ctx: &str) -> Result<i64, Error> {
+        let cause = match self.view() {
+            View::Int(n) => return Ok(n),
+            View::Float(f) if f.get().fract() == 0.0 => match f.to_i64() {
+                Some(n) => return Ok(n),
+                None => InvalidCause::IntegerRange(f),
+            },
+            View::Float(f) => InvalidCause::NonIntegral(f),
+            View::String(s) => match s.trim().parse::<i64>() {
+                Ok(n) => return Ok(n),
+                Err(error) => InvalidCause::Number {
+                    text: s.to_string(),
+                    target: IntOrFloat::Int,
+                    why: match error.kind() {
+                        IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => {
+                            NumberFault::OutOfRange
+                        }
+                        _ => NumberFault::Syntax,
+                    },
+                },
+            },
+            _ => return Err(self.expected(ctx, Kind::Numeric)),
+        };
+        Err(Error::invalid(ctx, cause))
+    }
+
+    /// The `Int` that `self`, a status that a script gives, stands for.
+    ///
+    /// # Errors
+    /// As [`Self::read_int`].
+    pub(crate) fn status(&self, ctx: &str) -> Result<Self, Error> {
+        self.read_int(ctx)
+            .map(Self::int)
+            .map_err(|error| error.with_hint("a status is a whole number, as in `exit 1`"))
     }
 
     /// The `Int` that `self` is, from `minimum` to `maximum`, as a `T`.

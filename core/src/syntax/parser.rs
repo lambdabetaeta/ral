@@ -10,10 +10,11 @@
 //! Each [`Stmt`] carries its token span for elaboration. `$[…]` uses a Pratt
 //! sub-parser over the lexed tokens, with ordinary value atoms as operands.
 
+use crate::data::Finite;
 use crate::source::{Span, Spanned};
 use crate::syntax::ast::{
     Ast, CaseArm, Head, IfBranch, IndexKey, ListElem, MapEntry, Operand, Options, RecordEntry,
-    ScopeAst, Stmt, Word, WordLiteral,
+    ScopeAst, Stmt, Word,
 };
 use crate::syntax::lexer::{
     self, LexError, LexErrorKind, Lexeme, Operator, RedirectOp, StringPart, Token,
@@ -21,6 +22,7 @@ use crate::syntax::lexer::{
 use crate::syntax::numeral::{self, Shape};
 use crate::syntax::{
     ArithOp, BinaryOp, CONTROL_OPERATORS, FieldPattern, Pattern, Redirect, Redirects, StdinSource,
+    WriteMode,
 };
 use crate::text::{plural, which};
 use std::{borrow::Cow, fmt, mem::discriminant};
@@ -65,7 +67,7 @@ pub(crate) enum ParseErrorKind {
 }
 
 /// What an entry that runs on was most likely meant as, read off its first
-/// token.
+/// token and the one after its value.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum EntryReading {
     /// `if`, `case`, a control operator: no `,` can rescue it.
@@ -74,17 +76,20 @@ pub(crate) enum EntryReading {
     Binding,
     /// A bare word, `$f`, `!…` or a block: a command, or a missing `,`.
     Command,
+    /// A value and then an operator: a missing `$[…]`.
+    Expression,
     /// A number, string or collection: a missing `,`.
     Value,
 }
 
 impl EntryReading {
-    fn of(tok: &Token<'_>) -> Self {
-        match tok {
+    fn of(first: &Token<'_>, next: &Token<'_>) -> Self {
+        match first {
             Token::Word(Word::Plain("let")) => Self::Binding,
             Token::Word(Word::Plain(w)) if begins_statement(w) => Self::Statement((*w).to_owned()),
-            Token::Word(Word::Plain(w)) if WordLiteral::classify(w).is_some() => Self::Value,
-            Token::Word(_) | Token::Variable { .. } | Token::Bang | Token::LBrace => Self::Command,
+            Token::Word(w) if !w.as_plain().is_some_and(is_value) => Self::Command,
+            _ if is_operator(next) => Self::Expression,
+            Token::Variable { .. } | Token::Bang | Token::LBrace => Self::Command,
             _ => Self::Value,
         }
     }
@@ -281,6 +286,8 @@ struct Parser<'s, 't> {
     /// Shared descent depth for values, expressions, and patterns, tracked
     /// by [`Parser::nested`].
     depth: usize,
+    /// A word shaped like a number is one: in `$[…]`, down to the next `{`.
+    numbers: bool,
 }
 
 impl<'s, 't> Parser<'s, 't> {
@@ -293,11 +300,12 @@ impl<'s, 't> Parser<'s, 't> {
         leftover: fn(&Token<'s>) -> String,
         body: impl FnOnce(&mut Self) -> Result<T, ParseError>,
     ) -> Result<T, ParseError> {
-        Self::run_complete_at(0, source, tokens, at, leftover, body)
+        Self::run_complete_at(0, false, source, tokens, at, leftover, body)
     }
 
     fn run_complete_at<T>(
         depth: usize,
+        numbers: bool,
         source: &'s str,
         tokens: &'t [Lexeme<'s>],
         at: Span,
@@ -310,6 +318,7 @@ impl<'s, 't> Parser<'s, 't> {
             pos: 0,
             at,
             depth,
+            numbers,
         };
         let value = body(&mut parser)?;
         if parser.peek() != &Token::Eof {
@@ -1402,9 +1411,9 @@ impl<'s, 't> Parser<'s, 't> {
         if let Token::Word(Word::Plain(k)) = self.peek()
             && !lexer::is_ident(k)
         {
-            return Err(if WordLiteral::classify(k).is_some() {
+            return Err(if numeral::shape(k).is_some() {
                 self.error(format!(
-                    "`{k}` is a number, and a key is a name or a string"
+                    "`{k}` is shaped like a number, and a key is a name or a string"
                 ))
                 .with_hint(format!("quote it: `'{k}': value`"))
             } else {
@@ -1423,7 +1432,12 @@ impl<'s, 't> Parser<'s, 't> {
     /// [`Self::parse_pattern`]; the lexer caps its delimiter nesting likewise.
     fn parse_primary(&mut self) -> Result<Ast<'s>, ParseError> {
         self.nested(|p| match p.peek() {
-            Token::LBrace => p.parse_block(),
+            Token::LBrace => {
+                let numbers = std::mem::take(&mut p.numbers);
+                let block = p.parse_block();
+                p.numbers = numbers;
+                block
+            }
             Token::LBracket => p.parse_collection(),
             Token::LParen => p.parse_unit(),
             _ => p.parse_word(),
@@ -1491,18 +1505,10 @@ impl<'s, 't> Parser<'s, 't> {
         }
         match self.peek() {
             Token::Word(Word::Plain(word)) => {
-                if let Some(WordLiteral::TooLarge(shape)) = WordLiteral::classify(word) {
-                    return Err(self
-                        .error(shape.too_large(word))
-                        .with_hint(numeral::quote_hint(word)));
-                }
-                let key = match numeral::shape(word) {
-                    Some(Shape::Int) => IndexKey::Position(
-                        word.parse::<usize>()
-                            .map_err(|_| self.invalid_position(word))?,
-                    ),
-                    Some(Shape::Float) => return Err(self.invalid_position(word)),
-                    None => IndexKey::Label(Cow::Borrowed(word)),
+                let key = if numeral::shape(word).is_some() {
+                    IndexKey::Position(word.parse().map_err(|_| self.invalid_position(word))?)
+                } else {
+                    IndexKey::Label(Cow::Borrowed(word))
                 };
                 self.advance();
                 Ok(key)
@@ -1640,13 +1646,13 @@ impl<'s, 't> Parser<'s, 't> {
                 let bare = matches!(self.peek(), Token::Word(_));
                 let (target_span, target) = self.capture_span(Self::parse_atom)?;
                 let redirect = redirect_word(op, target);
-                if bare && let Redirect::Stdin(StdinSource::Here(Ast::Word(w))) = &redirect {
-                    let message = match w {
-                        Word::Plain(_) => crate::syntax::NO_HEREDOCS,
-                        Word::Path(_) | Word::Abbrev(_) => {
+                if bare && let Redirect::Stdin(StdinSource::Here(here)) = &redirect {
+                    let message = match here {
+                        Ast::Word(Word::Path(_) | Word::Abbrev(_)) => {
                             "`<<` feeds a string to stdin, not a file: \
                              to read a file into stdin, use `< path`"
                         }
+                        _ => crate::syntax::NO_HEREDOCS,
                     };
                     return Err(ParseError::new(Some(target_span), message));
                 }
@@ -1726,10 +1732,10 @@ impl<'s, 't> Parser<'s, 't> {
         if let Some(error) = self.shell_assignment() {
             return Err(error);
         }
-        // A literal word (`42`, `true`) and a lone `~` are values too.
+        // `true`, a word shaped like a number and a lone `~` are values too.
         Ok(match self.parse_atom()? {
             Ast::Word(Word::Path(s)) => Head::Path(s),
-            Ast::Word(Word::Plain(s)) if WordLiteral::classify(s).is_none() => Head::Bare(s),
+            Ast::Word(Word::Plain(s)) if numeral::shape(s).is_none() => Head::Bare(s),
             Ast::Word(Word::Abbrev(path)) if path.suffix.is_some() => Head::Abbrev(path),
             other => Head::Value(Box::new(other)),
         })
@@ -1803,13 +1809,22 @@ impl<'s, 't> Parser<'s, 't> {
         self.at_stmt_end() || self.peek() == &Token::Question || self.peek() == &Token::Pipe
     }
 
-    /// word = WORD | sign WORD | QUOTED | INTERP | deref | force | expr-block
+    /// word = WORD | NUMERAL | QUOTED | INTERP | deref | force | expr-block
     fn parse_word(&mut self) -> Result<Ast<'s>, ParseError> {
         match self.peek() {
             _ if let Some(numeral) = self.signed_numeral() => {
+                let at = self.span();
                 self.advance();
                 self.advance();
-                Ok(Ast::Word(Word::Plain(numeral)))
+                number(numeral, at.join(self.prev_byte_span()))
+            }
+            Token::Word(Word::Plain(w)) if self.numbers && numeral::shape(w).is_some() => {
+                self.advance();
+                number(w, self.prev_byte_span())
+            }
+            Token::Word(Word::Plain(w)) if let Ok(b) = w.parse() => {
+                self.advance();
+                Ok(Ast::Bool(b))
             }
             Token::Word(w) => {
                 self.advance();
@@ -2045,7 +2060,7 @@ impl<'s, 't> Parser<'s, 't> {
             kind: ParseErrorKind::EntryRuns {
                 entry,
                 head,
-                reading: EntryReading::of(&self.tokens[first].token),
+                reading: EntryReading::of(&self.tokens[first].token, self.peek()),
             },
             ..ParseError::new(
                 Some(entry),
@@ -2104,6 +2119,7 @@ impl<'s, 't> Parser<'s, 't> {
                 StringPart::Literal(s) => Ast::Literal(s.clone()),
                 StringPart::Splice(tokens) => Self::run_complete_at(
                     self.depth,
+                    false,
                     self.source,
                     tokens,
                     part.span.unwrap_or(at),
@@ -2130,6 +2146,7 @@ impl<'s, 't> Parser<'s, 't> {
         }
         Self::run_complete_at(
             self.depth,
+            true,
             self.source,
             tokens,
             at,
@@ -2261,7 +2278,30 @@ fn redirect_needs_a_target(op: RedirectOp) -> String {
     format!("`{op}` needs {wants}")
 }
 
-/// A bare non-numeral word is a string in `$[…]` as everywhere, so under an
+/// The number that `numeral` spells, at `at`.
+fn number<'s>(numeral: &str, at: Span) -> Result<Ast<'s>, ParseError> {
+    let int = numeral::shape(numeral) == Some(Shape::Int);
+    let held = if int {
+        numeral.parse().ok().map(Ast::Int)
+    } else {
+        numeral.parse().ok().and_then(Finite::new).map(Ast::Float)
+    };
+    held.ok_or_else(|| {
+        let (kind, low, high) = if int {
+            ("an Int", i64::MIN.to_string(), i64::MAX.to_string())
+        } else {
+            let end = |x| Finite::new(x).expect("finite").to_string();
+            ("a Float", end(f64::MIN), end(f64::MAX))
+        };
+        ParseError::new(
+            Some(at),
+            format!("`{numeral}` is too large for {kind}, which runs from {low} to {high}"),
+        )
+        .with_hint(format!("quote it if you mean the text: `'{numeral}'`"))
+    })
+}
+
+/// A word that is no number is a string in `$[…]` as everywhere, so under an
 /// operator that wants numbers it is a certain type error — and almost always
 /// a dropped `$`.  Refused here so the error can say so; `==` and `!=` accept
 /// strings and are exempt.  Right of a binary `-`, the words of test(1)'s
@@ -2271,7 +2311,7 @@ fn numeric_operand(
     right_of_minus: bool,
 ) -> Result<(), ParseError> {
     match &*operand.item {
-        Ast::Word(Word::Plain(w)) if WordLiteral::classify(w).is_none() => Err(ParseError::new(
+        Ast::Word(Word::Plain(w)) => Err(ParseError::new(
             operand.span,
             if right_of_minus && let Some(ral) = test_comparison(w) {
                 format!("`-{w}` is test(1)'s comparison: `$[…]` writes it `{ral}`")
@@ -2504,6 +2544,20 @@ fn continues_command(tok: &Token<'_>) -> bool {
         )
 }
 
+/// The plain words that are values at the head of a statement.
+fn is_value(word: &str) -> bool {
+    numeral::shape(word).is_some() || word.parse::<bool>().is_ok()
+}
+
+/// The words and redirects that `$[…]` reads as operators.
+fn is_operator(tok: &Token<'_>) -> bool {
+    matches!(
+        tok,
+        Token::Word(Word::Plain("+" | "-" | "*" | "%" | "==") | Word::Path("/"))
+            | Token::Redirect(RedirectOp::Read | RedirectOp::Stdout(WriteMode::Write))
+    )
+}
+
 /// The tokens an atom may begin with.
 fn is_atom_start(tok: &Token<'_>) -> bool {
     matches!(
@@ -2534,10 +2588,10 @@ fn begins_statement(word: &str) -> bool {
 }
 
 /// Names no binding may take: a keyword by [`crate::syntax::is_keyword`], or a
-/// value literal.  A `^name` head never reaches a pattern, so `^try` still
+/// Boolean.  A `^name` head never reaches a pattern, so `^try` still
 /// resolves through PATH.
 fn is_reserved(s: &str) -> bool {
-    crate::syntax::is_keyword(s) || matches!(s, "true" | "false")
+    crate::syntax::is_keyword(s) || s.parse::<bool>().is_ok()
 }
 
 /// A literal's key before its entry is built: a static label or computed data.

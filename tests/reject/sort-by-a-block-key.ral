@@ -1,4 +1,4 @@
 # codes: T0074
 # at: 4:34
-# contains: `sort-list-by` takes, for `key`, a block that returns a number or text, but this one returns a block
-echo !{sort-list-by { |_| return { return 1 } } [1, 2]}
+# contains: `sort-list-by` takes, for `key`, a block that returns a number, but this one returns a block
+echo !{sort-list-by { |_| return { return $[1] } } $[[1, 2]]}

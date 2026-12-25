@@ -333,7 +333,7 @@ pub(crate) fn view_text(session: &mut Agent, path: &std::path::Path) -> Result<S
     let viewed = session.ral(
         &ral_core::process::SessionScope::default().child(),
         &format!(
-            "view-text {} 1 5",
+            "view-text {} $[1] $[5]",
             ral_core::syntax::quote_word(&ral_core::path::shown(path))
         ),
         5,

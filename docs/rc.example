@@ -6,6 +6,7 @@
 # theirs (SPEC §24.2). The record may be computed; written, it is checked key by key.
 # Unknown or missing keys and statically wrong types refuse the file before it runs.
 # `inherit keeps ral's or the system's existing setting; `set VALUE overrides it.
+# A bare word is text; a number is written $[5].
 # An empty env or handlers is [:]; edit-mode, bell, and surface take plain values.
 # Plugins are listed in $XDG_CONFIG_HOME/ral/plugins.ral, wherever this file is
 # (docs/plugins.example.ral).
@@ -32,7 +33,7 @@ return [
     surface: readline,
 
     # `inherit keeps --recursion-limit, else ral's built-in limit (100000).
-    recursion-limit: `set 50000,
+    recursion-limit: `set $[50000],
 
     # `inherit keeps the process's umask; `set takes 1-4 octal digits, at most 0777
     # (Unix only).
@@ -40,13 +41,13 @@ return [
 
     # Child soft limits: `inherit keeps ral's limit; `set takes bytes/count (Unix only).
     limits: [
-        open-files: `set 1024,
-        core-bytes: `set 0,
+        open-files: `set $[1024],
+        core-bytes: `set $[0],
         stack-bytes: `inherit,
     ],
 
     # Environment variables set in every child process: a map from name to
-    # string, so quote numbers. PWD and OLDPWD are the shell's and refused.
+    # string. PWD and OLDPWD are the shell's and refused.
     env: [:,
         EDITOR: vim,
         PAGER:  less,

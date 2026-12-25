@@ -14,7 +14,7 @@ fn only_a_let_of_a_command_captures() {
         ("let f = { let x = echo hi; $x }", 1),
         ("let f = { echo hi }; let x = f", 1),
         ("let t = { echo hi }; let x = !$t", 1),
-        ("let g = { |n| echo $n }; let x = g 5", 1),
+        ("let g = { |n| echo $n }; let x = g $[5]", 1),
         ("let x = echo hi | cat", 1),
         ("let x = if true { echo a } else { warn b }", 1),
         ("let x = try { echo a } { |e| echo b }", 1),
@@ -30,21 +30,21 @@ fn only_a_let_of_a_command_captures() {
             "within [handlers: [:, curl: { |_| let x = echo hi; echo $x }]] { curl }",
             1,
         ),
-        ("let xs = map { |f| return !{echo $f} } [1, 2]", 1),
-        ("map { |f| let y = f 1; return $y } [{ |n| echo $n }]", 1),
+        ("let xs = map { |f| return !{echo $f} } $[[1, 2]]", 1),
+        ("map { |f| let y = f $[1]; return $y } [{ |n| echo $n }]", 1),
         (
             "let g = { |f| if true { !$f } else { echo a }; let y = !$f; return $y }",
             1,
         ),
         ("echo hi", 0),
         ("let f = { echo hi; echo there }", 0),
-        ("let x = to-json 1 > f", 0),
+        ("let x = to-json $[1] > f", 0),
         ("let f = { |t| !$t > out }; let x = f { echo hi }", 0),
-        ("let xs = par { |x| echo $x; return () } [1, 2] 2", 0),
+        ("let xs = par { |x| echo $x; return () } $[[1, 2]] $[2]", 0),
         ("try { curl url > out } { |e| echo failed }", 0),
         ("each { |b| !$b } [{ echo hi }, { return () }]", 0),
         (
-            "let g = { |f| !{!$f} 1; if true { !$f } else { return { |n| echo $n } } }",
+            "let g = { |f| !{!$f} $[1]; if true { !$f } else { return { |n| echo $n } } }",
             0,
         ),
     ] {
@@ -128,13 +128,13 @@ fn a_command_and_a_value_join_only_by_an_explicit_capture() {
         ),
         // An integer is offered a decoder.
         (
-            "let x = if true { hostname } else { return 1 }",
+            "let x = if true { hostname } else { return $[1] }",
             DECODED,
-            "1",
+            "$[1]",
             "",
         ),
         (
-            "let x = if true { return 1 } else { hostname }",
+            "let x = if true { return $[1] } else { hostname }",
             DECODED,
             "hostname",
             "",
@@ -177,7 +177,7 @@ fn number_kind_joins_keep_the_value_grade_in_both_orders() {
             err.message(),
             "an `if` returns one type, but one branch is a command and the other returns a number"
         );
-        checked(&src.replace("echo done", "return 0"));
+        checked(&src.replace("echo done", "return $[0]"));
     }
 }
 
@@ -197,7 +197,7 @@ fn numeric_spawn_handle_lists_keep_grade_type_pairing_in_both_orders() {
                 "{message}"
             );
             assert!(err.hint().unwrap().contains("a list holds one type"));
-            checked(&src.replace("echo done", "return 0"));
+            checked(&src.replace("echo done", "return $[0]"));
         }
     }
 }
@@ -210,12 +210,17 @@ fn a_command_callback_is_refused_where_a_value_is_wanted() {
     const UNIT: &str = "end it with `return ()`";
     for (src, hint, unit_ok, count) in [
         (
-            "let g = { |n| echo $n }; let xs = map $g [1, 2]",
+            "let g = { |n| echo $n }; let xs = map $g $[[1, 2]]",
             VALUE,
             true,
             1,
         ),
-        ("let xs = par { |x| echo $x } [1, 2] 2", VALUE, true, 1),
+        (
+            "let xs = par { |x| echo $x } $[[1, 2]] $[2]",
+            VALUE,
+            true,
+            1,
+        ),
         ("both { echo a } { echo b }", VALUE, true, 2),
         (
             "let g = { |f| let y = !$f; return $y }; g { echo hi }",
@@ -223,10 +228,15 @@ fn a_command_callback_is_refused_where_a_value_is_wanted() {
             true,
             1,
         ),
-        ("group-by { |x| echo $x } [1, 2]", VALUE, false, 1),
-        ("sort-list-by { |x| echo $x } [1, 2]", VALUE, false, 1),
+        ("group-by { |x| echo $x } $[[1, 2]]", VALUE, false, 1),
         (
-            "let p = { |x| echo $x }; filter $p [1, 2]",
+            "sort-list-by { |x| echo $x } $[[1, 2]]",
+            "`return` a number",
+            false,
+            1,
+        ),
+        (
+            "let p = { |x| echo $x }; filter $p $[[1, 2]]",
             "`passes { … }`",
             false,
             1,
@@ -279,10 +289,10 @@ fn a_let_commits_what_it_ran_to_return() {
             "{src}: the binding precedes the use"
         );
     }
-    let top = checked("let g = { |f| let b = f 1; let a = !$f; return $b }");
+    let top = checked("let g = { |f| let b = f $[1]; let a = !$f; return $b }");
     assert!(scheme(&top, "g").contains("{Int → Returns"));
     // Run first, `f` returns what the call applies.
-    let top = checked("let g = { |f| let a = !$f; let b = f 1; return $b }");
+    let top = checked("let g = { |f| let a = !$f; let b = f $[1]; return $b }");
     assert!(scheme(&top, "g").contains("{Returns {Int → Returns"));
     for (src, code) in [
         (
@@ -290,11 +300,11 @@ fn a_let_commits_what_it_ran_to_return() {
             "T0011",
         ),
         (
-            "let g = { |f| f 1; if true { !$f } else { return { |n| echo $n } } }",
+            "let g = { |f| f $[1]; if true { !$f } else { return { |n| echo $n } } }",
             "T0011",
         ),
         (
-            "let g = { |f| let y = !$f; if true { !$f } else { return () }; y 1 }",
+            "let g = { |f| let y = !$f; if true { !$f } else { return () }; y $[1] }",
             "T0072",
         ),
         (
@@ -318,7 +328,7 @@ fn a_weak_payload_does_not_hold_its_producers_grade() {
         ("let f = { return !{env}[MARK] }", "f"),
         (
             "let f = { |n| if $[$n <= 0] { return !{env}[MARK] } else { f $[$n - 1] } }",
-            "f 0",
+            "f $[0]",
         ),
     ] {
         let before = checked(definition);

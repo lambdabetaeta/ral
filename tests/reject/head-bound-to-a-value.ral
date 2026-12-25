@@ -2,6 +2,6 @@
 # at: 6:1
 # contains: `date` is bound to an Int
 # contains: if you meant a command named `date`, `^date` runs it
-let date = 5
+let date = $[5]
 date +%s
 $date +%s

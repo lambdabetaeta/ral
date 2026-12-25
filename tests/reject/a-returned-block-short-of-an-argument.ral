@@ -3,4 +3,4 @@
 # contains: the block takes 2 arguments, `a` and `b`, but this call gives it 1
 # contains: `b` is missing
 let make = { |x| { |y| { |a b| $b } } }
-make 0 1 2
+make $[0] $[1] $[2]

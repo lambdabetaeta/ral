@@ -2,5 +2,5 @@
 # at: 6:1
 # contains: `length` returns an Int instead
 # contains: Did you mean `echo !{length …} | cat`
-let xs = [1, 2]
+let xs = $[[1, 2]]
 length $xs | cat

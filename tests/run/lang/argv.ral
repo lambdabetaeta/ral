@@ -4,7 +4,7 @@
 # An arm is handed its argv as text, and may index it as the list it is
 within [handlers: [:, mycmd: { |args| echo 'got' ...$args }]] { mycmd 1 true }
 within [handlers: [:, handled: { |args| echo 'got' ...$args }]] {
-    handled 3.5 !{to-json [a: 1]}
+    handled 3.5 !{to-json $[[a: 1]]}
 }
 within [handlers: [:, second: { |args| echo $args[1] }]] { second first second }
 # Expected: got 1 true / got 3.5 {"a":1} / second
@@ -12,17 +12,17 @@ within [handlers: [:, second: { |args| echo $args[1] }]] { second first second }
 # Rendering inside the shell is total: every value has a text form
 let f = { |x| return $x }
 let blk = { echo hi }
-echo [a: 1] $f $blk 3.5 [1, 2]
+echo $[[a: 1]] $f $blk 3.5 $[[1, 2]]
 
 # Heading for execve, the same shapes are refused; a parameter hides the
 # shape from the checker, so the run itself refuses
 let show = { |v| cat $v }
-try { show [a: 1]; return () } { |e| echo $e[message] }
+try { show $[[a: 1]]; return () } { |e| echo $e[message] }
 try { show $f; return () } { |e| echo $e[message] }
 try { show [a, b]; return () } { |e| echo $e[message] }
 
 # A spread contributes as many arguments as its list holds: none is fine
-let none = filter { |xs| return $[false] } [[1], [2]]
+let none = filter { |xs| return $[false] } $[[[1], [2]]]
 cat ...$none << #'
 reads its stdin
 '#

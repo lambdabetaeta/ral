@@ -1,5 +1,5 @@
 # codes: T0030
 # at: 5:1
 # contains: arm for `` `okay `` but the value never produces it
-let report = audit { return 1 }
-case $report[outcome] [`okay: { |n| return $n }, _: { |_| return 0 }]
+let report = audit { return $[1] }
+case $report[outcome] [`okay: { |n| return $n }, _: { |_| return $[0] }]

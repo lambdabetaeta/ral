@@ -201,7 +201,7 @@ fn a_statement_elaborates_to_its_computation() {
         ),
         ("$map $upper ['a']", "(!$map)($upper, [\"a\"])"),
         // The prelude's names are bound only where the caller binds them.
-        ("retry 3 { echo a }", "retry 3 {echo \"a\"}"),
+        ("retry $[3] { echo a }", "retry 3 {echo \"a\"}"),
         // A trailing redirect sits on the command, where a stage finds it.
         ("^cat < in", "^cat with 1 redirects"),
         ("cmd < in > out 2> err", "cmd with 3 redirects"),
@@ -218,9 +218,9 @@ fn a_statement_elaborates_to_its_computation() {
         ),
         ("echo ~/x", "home(~/x) to %var1. echo $%var1"),
         // A literal with a spread is a computation; without one, a value.
-        ("return [1, $x]", "return [1, $x]"),
+        ("return $[[1, $x]]", "return [1, $x]"),
         (
-            "return [1, ...$xs]",
+            "return $[[1, ...$xs]]",
             "list(1, ...$xs) to %var1. return $%var1",
         ),
         // A chain's hoist is guarded by the chain.
@@ -233,7 +233,10 @@ fn a_statement_elaborates_to_its_computation() {
             "if true { echo hi }",
             "if true (echo \"hi\"; return ()) (return ())",
         ),
-        ("if true $h else { return 2 }", "if true (!$h) (return 2)"),
+        (
+            "if true $h else { return $[2] }",
+            "if true (!$h) (return 2)",
+        ),
         (
             "case `a () [`a: { |p| return $p }]",
             "case `a () [`a: λp. return $p]",
@@ -308,7 +311,7 @@ fn definitions_are_ordered_by_what_they_name() {
             &["let f = return {rec[f].0}", "let g = return {!$f}"],
         ),
         (
-            "let a = { b; c; d }\nlet b = { 1 }\nlet c = { 2 }\nlet d = { 3 }\na",
+            "let a = { b; c; d }\nlet b = { $[1] }\nlet c = { $[2] }\nlet d = { $[3] }\na",
             &[
                 "let b = return {return 1}",
                 "let c = return {return 2}",
@@ -318,15 +321,15 @@ fn definitions_are_ordered_by_what_they_name() {
             ],
         ),
         // A use before the stretch that defines a name is a command.
-        ("f\nlet f = { 1 }", &["f", "let f = return {return 1}"]),
-        ("date\nlet date = 5", &["date", "let date = return 5"]),
+        ("f\nlet f = { $[1] }", &["f", "let f = return {return 1}"]),
+        ("date\nlet date = $[5]", &["date", "let date = return 5"]),
         (
             "g 3\nlet g = { |n| g $n }",
-            &["g 3", "let g = return {rec[g].0}"],
+            &["g \"3\"", "let g = return {rec[g].0}"],
         ),
         // A value binding joins no group, and nothing moves across it.
         (
-            "let f = { 0 }\nlet x = f\nlet f = { 1 }\nlet h = { f }",
+            "let f = { $[0] }\nlet x = f\nlet f = { $[1] }\nlet h = { f }",
             &[
                 "let f = return {return 0}",
                 "let x = !$f",
@@ -336,7 +339,7 @@ fn definitions_are_ordered_by_what_they_name() {
         ),
         // A stretch shadows a value bound above it.
         (
-            "let x = 1\nlet f = { x }\nlet x = { 2 }",
+            "let x = $[1]\nlet f = { x }\nlet x = { $[2] }",
             &[
                 "let x = return 1",
                 "let x = return {return 2}",
@@ -345,7 +348,7 @@ fn definitions_are_ordered_by_what_they_name() {
         ),
         // A name bound again begins the next stretch.
         (
-            "let f = { 1 }\nlet g = { f }\nlet f = { 2 }\nlet h = { f }",
+            "let f = { $[1] }\nlet g = { f }\nlet f = { $[2] }\nlet h = { f }",
             &[
                 "let f = return {return 1}",
                 "let g = return {!$f}",
@@ -355,11 +358,11 @@ fn definitions_are_ordered_by_what_they_name() {
         ),
         // A parameter hides a member; a use before an inner rebinding does not.
         (
-            "let a = { |b| b }\nlet b = { a 1 }",
+            "let a = { |b| b }\nlet b = { a $[1] }",
             &["let a = return {λb. !$b}", "let b = return {(!$a)(1)}"],
         ),
         (
-            "let a = { let r = !{ b }; let b = 1; $r }\nlet b = { 2 }",
+            "let a = { let r = !{ b }; let b = $[1]; $r }\nlet b = { $[2] }",
             &[
                 "let b = return {return 2}",
                 "let a = return {!{!$b} to r. return 1 to b. return $r}",
@@ -367,7 +370,7 @@ fn definitions_are_ordered_by_what_they_name() {
         ),
         // An inner definition is no reference to the stretch.
         (
-            "let id = { |x| let g = { 1 }; $x }\nlet g = { id 1 }",
+            "let id = { |x| let g = { $[1] }; $x }\nlet g = { id $[1] }",
             &[
                 "let id = return {λx. return {return 1} to g. return $x}",
                 "let g = return {(!$id)(1)}",
@@ -376,7 +379,7 @@ fn definitions_are_ordered_by_what_they_name() {
     ] {
         assert_eq!(phrases(src), want, "{src:?}");
     }
-    let nested = "{ let x = 1 }";
+    let nested = "{ let x = $[1] }";
     assert_eq!(
         phrases(nested),
         ["return {return 1 to x. return ()}"],
@@ -391,24 +394,24 @@ fn definitions_are_ordered_by_what_they_name() {
 fn a_block_naming_a_block_past_its_stretch_is_refused() {
     for (src, at) in [
         (
-            "let main = { helper }\necho x\nlet helper = { 1 }",
+            "let main = { helper }\necho x\nlet helper = { $[1] }",
             "helper",
         ),
         (
-            "let main = { return $helper }\necho x\nlet helper = { 1 }",
+            "let main = { return $helper }\necho x\nlet helper = { $[1] }",
             "$helper",
         ),
-        ("{ let a = { f }\necho x\nlet f = { 2 } }", "f"),
+        ("{ let a = { f }\necho x\nlet f = { $[2] } }", "f"),
     ] {
         assert_eq!(refused(src, None).0, at, "{src:?}");
     }
-    let src = "let main = { helper }\necho x\nlet helper = { 1 }";
+    let src = "let main = { helper }\necho x\nlet helper = { $[1] }";
     let session = [Name::from("helper")];
     assert!(elaborate(&parse(src).unwrap(), session, None, &mut no_modules).is_err());
     for src in [
-        "let limit = 10\nlet check = { return $limit }\necho x\nlet limit = { 20 }",
-        "let f = { |g| let main = { g }; echo x; let g = { 1 }; main }",
-        "echo $b\nlet b = { 1 }",
+        "let limit = $[10]\nlet check = { return $limit }\necho x\nlet limit = { $[20] }",
+        "let f = { |g| let main = { g }; echo x; let g = { $[1] }; main }",
+        "echo $b\nlet b = { $[1] }",
     ] {
         phrases(src);
     }
@@ -417,7 +420,7 @@ fn a_block_naming_a_block_past_its_stretch_is_refused() {
 /// A stretch shadows the session's `f` across the whole stretch.
 #[test]
 fn a_stretch_shadows_a_session_binding() {
-    let ast = parse("let g = { f }\nlet f = { 1 }").unwrap();
+    let ast = parse("let g = { f }\nlet f = { $[1] }").unwrap();
     let top = elaborate(&ast, [Name::from("f")], None, &mut no_modules).unwrap();
     let Phrase::Define { pattern, .. } = &top[0].item else {
         panic!("expected a definition");
@@ -434,14 +437,14 @@ fn script_names_the_compiled_file_and_binds_nothing() {
     assert!(matches!(&top[0].item, Phrase::Run(c) if comp(c) == "return \"main.ral\""));
     assert_eq!(refused("return $SCRIPT", None).0, "$SCRIPT");
     for src in [
-        "let SCRIPT = { return 1 }",
+        "let SCRIPT = { return $[1] }",
         "let f = { SCRIPT }\nlet SCRIPT = { f }",
-        "let [a, ...SCRIPT] = [1, 2]",
+        "let [a, ...SCRIPT] = $[[1, 2]]",
     ] {
         assert!(refused(src, script).0.contains("SCRIPT"), "{src:?}");
     }
     // Its use says nothing more, though no script has a name here.
-    let (_, error) = refused("let SCRIPT = 1; return $SCRIPT", None);
+    let (_, error) = refused("let SCRIPT = $[1]; return $SCRIPT", None);
     assert_eq!(error, ElaborateErrorKind::ScriptBound);
     // A binding of the caller's does not stand in for it.
     let ast = parse("return $SCRIPT").unwrap();
@@ -469,11 +472,11 @@ fn an_arm_that_would_hoist_is_refused() {
 #[test]
 fn a_repeated_key_is_refused_at_each_repeat() {
     for (src, code, repeats) in [
-        ("return [x: 1, x: 'two', x: 3]", "E0007", &["x", "x"][..]),
-        ("return [b: 1, a: 1, b: 2, a: 3]", "E0007", &["b", "a"]),
-        ("return [...$m, x: 1, x: 2]", "E0007", &["x"]),
-        ("return [:, x: 1, x: 2]", "E0008", &["x"]),
-        ("return [:, a: 1, $k: 2, a: 3]", "E0008", &["a"]),
+        ("return $[[x: 1, x: 'two', x: 3]]", "E0007", &["x", "x"][..]),
+        ("return $[[b: 1, a: 1, b: 2, a: 3]]", "E0007", &["b", "a"]),
+        ("return $[[...$m, x: 1, x: 2]]", "E0007", &["x"]),
+        ("return $[[:, x: 1, x: 2]]", "E0008", &["x"]),
+        ("return $[[:, a: 1, $k: 2, a: 3]]", "E0008", &["a"]),
     ] {
         let found: Vec<_> = errors(src, None)
             .into_iter()
@@ -595,8 +598,8 @@ fn use_links_written_paths_at_their_own_spans() {
     let script: &Path = "/repo/main.ral".as_ref();
     for (written, expected) in [
         ("lib.ral", "lib.ral"),
-        ("007", "7"),
-        ("1.50", "1.5"),
+        ("007", "007"),
+        ("1.50", "1.50"),
         ("'lib with spaces.ral'", "lib with spaces.ral"),
         ("\"lib.ral\"", "lib.ral"),
         ("~/lib.ral", "abbreviated ~/lib.ral"),
@@ -671,12 +674,12 @@ fn no_load_follows_a_refusal() {
     let (calls, refusal) = load("use 'first.ral'; use 'second.ral'");
     assert_eq!(calls, 1);
     assert!(matches!(refusal, Refusal::Use { at, refusal: 42 } if at.range() == (4..15)));
-    let (calls, refusal) = load("use 'first.ral'; use 'second.ral'; let SCRIPT = 1");
+    let (calls, refusal) = load("use 'first.ral'; use 'second.ral'; let SCRIPT = $[1]");
     assert_eq!(calls, 1);
     assert!(matches!(refusal, Refusal::Static(errors)
         if errors.iter().map(|e| e.item.code()).eq(["E0003"])));
     assert_eq!(
-        errors("let SCRIPT = 1; use $p", None)
+        errors("let SCRIPT = $[1]; use $p", None)
             .iter()
             .map(|(_, error)| error.code())
             .collect::<Vec<_>>(),

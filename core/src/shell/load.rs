@@ -433,7 +433,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let path = root.join("module.ral");
-        std::fs::write(&path, "\u{feff}let exported = 7\r\nlet _hidden = 8\r\n").unwrap();
+        std::fs::write(
+            &path,
+            "\u{feff}let exported = $[7]\r\nlet _hidden = $[8]\r\n",
+        )
+        .unwrap();
         let mut shell = crate::test_helper::core_shell();
         let at = import_site(&mut shell);
         let previous = shell.local.audit.call_site().clone();
@@ -452,7 +456,7 @@ mod tests {
             .sources
             .get(module.top.phrases[0].span.unwrap().file)
             .expect("module source registered");
-        assert_eq!(source.as_str(), "let exported = 7\nlet _hidden = 8\n");
+        assert_eq!(source.as_str(), "let exported = $[7]\nlet _hidden = $[8]\n");
         std::fs::write(
             &path,
             "fail [status: 1, message: 'must not read this source']",
@@ -631,7 +635,7 @@ mod tests {
         let value = evaluate_closed(
             &Mooring::adrift(),
             &mut shell,
-            "let private = 7; return $private",
+            "let private = $[7]; return $private",
             &SourceOrigin::named("<closed>"),
             None,
         )
@@ -646,7 +650,7 @@ mod tests {
         let outcome = extend_session(
             &Mooring::adrift(),
             &mut shell,
-            "let installed = 7; fail [status: 1, message: 'stop']",
+            "let installed = $[7]; fail [status: 1, message: 'stop']",
             &SourceOrigin::named("<session-extension>"),
             None,
         );
@@ -665,12 +669,12 @@ mod tests {
         assert!(
             stage(
                 &mut shell,
-                "let lost = 7; fail [status: 1, message: 'stop']"
+                "let lost = $[7]; fail [status: 1, message: 'stop']"
             )
             .is_err()
         );
         assert!(shell.env.get("lost").is_none());
-        let (staged, value) = stage(&mut shell, "let held = 7; return $held").expect("staged");
+        let (staged, value) = stage(&mut shell, "let held = $[7]; return $held").expect("staged");
         assert_eq!(value, Value::int(7));
         assert!(shell.env.get("held").is_none());
         staged.publish(&mut shell);

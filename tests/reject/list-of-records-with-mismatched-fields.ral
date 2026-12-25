@@ -1,4 +1,4 @@
 # codes: T0010
-# at: 4:17
+# at: 4:19
 # contains: couldn't match
-return [[a: 1], [a: hello]]
+return $[[[a: 1], [a: hello]]]

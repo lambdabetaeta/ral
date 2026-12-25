@@ -23,7 +23,7 @@ let open = !{to-string '{"name": "x", "extra": true}' | from-json}
 echo $open[name]
 refusal {
     let d = !{to-string '{"a": 1, "extra": 2}' | from-json}
-    let r = if true { return $d } else { return [a: 1] }
+    let r = if true { return $d } else { return $[[a: 1]] }
     return ()
 }
 
@@ -34,7 +34,7 @@ refusal {
     return ()
 }
 
-# Two decodes the script compares agree on numbers, or on text
+# What the script puts in order is a number, from any decode
 let mixed = !{to-string '{"a": 1, "c": 2.5}' | from-json}
 echo $[$mixed[a] < $mixed[c]]
 refusal {

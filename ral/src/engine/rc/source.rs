@@ -159,7 +159,7 @@ mod tests {
         let purple = "[value-prefix: `inherit, value-color: `set 'purple']";
         for (src, as_expected) in [
             (
-                rc_with("", &[("edit-mode", "42")]),
+                rc_with("", &[("edit-mode", "$[42]")]),
                 (|stop| {
                     matches!(stop, Stop::Refused(e)
                         if matches!(**e, LoadError::Compile { .. }))

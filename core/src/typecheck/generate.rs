@@ -19,7 +19,7 @@ use crate::ir::{
 };
 use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::{Name, Pattern, Redirects};
-use crate::ty::{Head, Label, RefusedArg, Scheme, SiteCell, UnitId};
+use crate::ty::{Head, Label, RefusedArg, Scheme, SiteCell};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -482,9 +482,8 @@ impl Generator {
             sort_errors(&mut errors);
             return Err(errors);
         }
-        let unit_id = UnitId::fresh();
         for (site, ty) in pending_sites {
-            site.fill(u.snapshot_site(ty, unit_id));
+            site.fill(u.snapshot_site(ty));
         }
         let phrases = pending
             .into_iter()
@@ -508,7 +507,7 @@ impl Generator {
             .collect();
         let admits = residual_uses
             .into_iter()
-            .map(|(name, ty)| (name, u.snapshot_site(ty, unit_id).into()))
+            .map(|(name, ty)| (name, u.snapshot_site(ty).into()))
             .collect();
         Ok(Toplevel { phrases, admits })
     }

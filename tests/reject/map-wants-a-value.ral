@@ -1,4 +1,4 @@
 # codes: T0011
 # at: 4:11
 # contains: `return ()`
-map { |f| echo $f } [1, 2]
+map { |f| echo $f } $[[1, 2]]

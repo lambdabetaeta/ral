@@ -68,7 +68,7 @@ fn surface_forwards_the_event_to_the_sink() {
             .run(RunRequest {
                 surface,
                 ..RunRequest::from(Run::foreground(
-                    "surface `meter [done: 1, label: \"tasks\"]",
+                    "surface $[`meter [done: 1, label: \"tasks\"]]",
                     SourceOrigin::named("<test>"),
                 ))
             })

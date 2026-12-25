@@ -98,8 +98,29 @@
     }
   },
   {
+    "name": "a bare numeral is text",
+    "source": "echo 007 3.10 -0 +2; let n = 5; take 5 [1, 2] [port: 80]\n",
+    "scopes": {
+      "constant.numeric.ral": []
+    }
+  },
+  {
+    "name": "numerals in arithmetic lists, records and tags, but not in its blocks",
+    "source": "$[[1, -2, ...[3]]] $[[port: 80, dx: -1]] $[`ok [n: 4]] $[!{f 5} + { g 6 } + (7)] 8\n$[[\n a: 9,\n b: [+10]]]\n",
+    "scopes": {
+      "constant.numeric.ral": ["1", "-2", "3", "80", "-1", "4", "7", "9", "+10"]
+    }
+  },
+  {
+    "name": "written positions are numbers",
+    "source": "echo $xs[0] $(ys)[1][2] \"$zs[3]\" $r['4'] [5] ...[6] a: [7]\n",
+    "scopes": {
+      "constant.numeric.ral": ["0", "1", "2", "3"]
+    }
+  },
+  {
     "name": "current whole-token numerals",
-    "source": "0 007 +2 -2 .5 +.5 -.5 2. +2. -2. 2.0e2 .5E-2 -2.e+3 999999999999999999999999999999 1.0e999\n",
+    "source": "$[[0, 007, +2, -2, .5, +.5, -.5, 2., +2., -2., 2.0e2, .5E-2, -2.e+3, 999999999999999999999999999999, 1.0e999]]\n",
     "scopes": {
       "constant.numeric.ral": ["0", "007", "+2", "-2", ".5", "+.5", "-.5", "2.", "+2.", "-2.", "2.0e2", ".5E-2", "-2.e+3", "999999999999999999999999999999", "1.0e999"]
     }
@@ -114,7 +135,7 @@
   },
   {
     "name": "numerals next to real delimiters",
-    "source": "[1, -2, .5, 2.] {return +3}; 4|cat; 5: x\n",
+    "source": "$[[1, -2, .5, 2.]] $[(+3)]; $[4]|cat; $[[5: x]]\n",
     "scopes": {
       "constant.numeric.ral": ["1", "-2", ".5", "2.", "+3", "4", "5"]
     }
@@ -200,7 +221,7 @@
       "constant.character.escape.ral": ["\\\n", "\\\r\n", "\\\r"],
       "string.quoted.double.ral": ["\"a\\\nb\\\r\nc\\\rd\""],
       "punctuation.definition.string.end.ral": ["\""],
-      "constant.numeric.ral": ["42"]
+      "constant.numeric.ral": []
     }
   },
   {
@@ -208,7 +229,7 @@
     "source": "...42 ...'x' ...\"$name\" ...$xs ...$(items-) ...[1] ...{return 2} ...!$xs ...foo ...true ...() tail...42 foo...$xs\n",
     "scopes": {
       "keyword.operator.spread.ral": ["...", "...", "...", "...", "...", "...", "...", "...", "...", "...", "..."],
-      "constant.numeric.ral": ["42", "1", "2"],
+      "constant.numeric.ral": [],
       "variable.other.ral": ["name", "xs", "items-", "xs", "xs"],
       "constant.language.boolean.ral": ["true"],
       "constant.language.unit.ral": ["()"],
@@ -226,7 +247,7 @@
       "punctuation.definition.variable.begin.ral": ["$("],
       "punctuation.section.interpolation.begin.ral": ["$["],
       "punctuation.section.index.ral": ["[0]"],
-      "constant.numeric.ral": ["1", "2"],
+      "constant.numeric.ral": ["1", "2", "0"],
       "keyword.operator.arithmetic.ral": ["+"]
     }
   },
@@ -326,7 +347,7 @@
     "name": "interpolated arithmetic retains operand expectation across trivia",
     "source": "\"$[\n# operand\n-1\n# binary\n+2 *\n# operand again\n+3]\" 4\n",
     "scopes": {
-      "constant.numeric.ral": ["-1", "2", "+3", "4"],
+      "constant.numeric.ral": ["-1", "2", "+3"],
       "keyword.operator.arithmetic.ral": ["+", "*"],
       "punctuation.section.interpolation.end.ral": ["]"],
       "punctuation.definition.string.end.ral": ["\""]
@@ -336,7 +357,7 @@
     "name": "arithmetic dereferences and indices complete operands before trivia",
     "source": "$[$x\n# bare\n-1 + $(x-)\n# delimited\n+2 + $xs[0]\n# indexed\n-3]\n",
     "scopes": {
-      "constant.numeric.ral": ["1", "2", "3"],
+      "constant.numeric.ral": ["1", "2", "0", "3"],
       "keyword.operator.arithmetic.ral": ["-", "+", "+", "+", "-"],
       "variable.other.ral": ["x", "x-", "xs"],
       "variable.other.index-key.ral": ["0"]
@@ -346,7 +367,7 @@
     "name": "arithmetic forced blocks and collections restore binary expectation",
     "source": "$[!{ return -1 }\n# forced\n-2 + [-3]\n# list\n+4 + { return +5 }\n-6 + !$x\n+7 + $[-8]\n-9]\n",
     "scopes": {
-      "constant.numeric.ral": ["-1", "2", "-3", "4", "+5", "6", "7", "-8", "9"],
+      "constant.numeric.ral": ["2", "-3", "4", "6", "7", "-8", "9"],
       "keyword.operator.arithmetic.ral": ["-", "+", "+", "+", "-", "+", "+", "+", "-"],
       "keyword.operator.force.begin.ral": ["!{"],
       "keyword.operator.force.end.ral": ["}"],
@@ -394,7 +415,7 @@
     "name": "arithmetic EOF and CRLF retain sign state without leaking outside",
     "source": "$[\r\n# initial\r\n-1\r\n# tail\r\n+2] -3\r\n$[+4\n-5",
     "scopes": {
-      "constant.numeric.ral": ["-1", "2", "-3", "+4", "5"],
+      "constant.numeric.ral": ["-1", "2", "+4", "5"],
       "keyword.operator.arithmetic.ral": ["+", "-"]
     }
   },

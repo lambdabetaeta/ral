@@ -1,16 +1,10 @@
-# Lt, gt, is-empty, and filesystem predicates
-
-# lt / gt (lexicographic)
-echo !{lt abc def}
-echo !{lt def abc}
-echo !{gt xyz abc}
-echo !{gt abc xyz}
+# Is-empty and filesystem predicates
 
 # is-empty on collections
 echo !{is-empty []}
-echo !{is-empty [1, 2]}
+echo !{is-empty $[[1, 2]]}
 echo !{is-empty !{keys [:]}}
-echo !{is-empty !{keys [:, a: 1]}}
+echo !{is-empty !{keys $[[:, a: 1]]}}
 
 # Empty text is == ''
 echo $['' == '']

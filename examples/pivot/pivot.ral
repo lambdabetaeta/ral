@@ -19,7 +19,7 @@ let body = map { |rk|
     let by-col = group-by { |r| return $r[$colkey] } $by-row[$rk]
     let cells = map { |c|
         if !{has $by-col $c} {
-            return !{str !{fold { |acc r| return $[$acc + !{float $r[$valcol]}] } 0.0 $by-col[$c]}}
+            return !{str !{fold { |acc r| return $[$acc + !{float $r[$valcol]}] } $[0.0] $by-col[$c]}}
         } else {
             return ''
         }

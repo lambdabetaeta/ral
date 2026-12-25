@@ -1,4 +1,4 @@
 # codes: T0010
-# at: 4:55
+# at: 4:58
 # contains: `rec` takes an Int for `n`, but this is text (String)
-let rec = { |n| if $[$n == 0] { return 0 } else { rec "s" } }
+let rec = { |n| if $[$n == 0] { return $[0] } else { rec "s" } }

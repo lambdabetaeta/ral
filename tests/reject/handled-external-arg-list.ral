@@ -3,4 +3,4 @@
 # contains: as an argument to `ls`
 # contains: `ls` has a handler here, but a handler stands in for the command `ls`, which takes only text
 # contains: spread a list with `...$xs`, or bind `ls` as a function
-within [handlers: [:, ls: { |a| echo ...$a }]] { ls [1, 2] }
+within [handlers: [:, ls: { |a| echo ...$a }]] { ls $[[1, 2]] }

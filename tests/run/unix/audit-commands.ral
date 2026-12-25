@@ -28,8 +28,8 @@ echo !{argv0s !{audit { /bin/echo hi }}}
 echo !{argv0s !{audit { /bin/echo one; spawn { sleep 0.02 }; /bin/echo two }}}
 
 # A guard's release runs on the normal path, and its body's value survives
-echo !{argv0s !{audit { guard { () } { |_| return 7 } { |_ _| /bin/echo cleaned } }}}
-echo !{guard { () } { |_| return 7 } { |_ _| echo cleaned }}
+echo !{argv0s !{audit { guard { () } { |_| return $[7] } { |_ _| /bin/echo cleaned } }}}
+echo !{guard { () } { |_| return $[7] } { |_ _| echo cleaned }}
 
 # A command inside a function body is recorded into the enclosing audit
 let emit = { |_| /bin/echo audited-from-fn }

@@ -7,7 +7,7 @@ await $h
 
 # Its bytes, then its value; the result is claimed once, so a second await
 # replays nothing and fails
-let v = spawn { echo out; return 4 }
+let v = spawn { echo out; return $[4] }
 let n = await $v
 echo $n
 try { let _ = await $v } { |e| echo $e[message] }
@@ -26,7 +26,7 @@ echo "[$s]"
 
 # A ready poll claims nothing: the handle stays awaitable, and the one
 # await replays its bytes once
-let p = spawn { echo polled; return 3 }
+let p = spawn { echo polled; return $[3] }
 let settle = { |h|
     case !{poll $h} [
         `ready: { |_| return () },
@@ -53,7 +53,7 @@ try { await $z } { |e| echo $e[message] }
 # Expected: await: already claimed
 
 # A value block's await is its value
-let k = spawn { 1 }
+let k = spawn { $[1] }
 let i = await $k
 echo $[$i + 1]
 # Expected: 2

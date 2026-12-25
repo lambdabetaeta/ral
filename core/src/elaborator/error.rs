@@ -2,7 +2,7 @@
 
 use crate::diagnostic::{Label, Report};
 use crate::source::{Span, Spanned};
-use crate::syntax::{self, Name, ast::Ast, numeral};
+use crate::syntax::{self, Name, ast::Ast};
 
 pub type ElaborateError = Spanned<ElaborateErrorKind>;
 
@@ -27,11 +27,6 @@ pub enum ElaborateErrorKind {
     DuplicateKey { key: Name, first: Option<Span> },
     /// A redirect or a `|` on a value.
     IdleValue(Idle),
-    /// A numeral its kind cannot hold, where its number is wanted.
-    NumeralTooLarge {
-        numeral: Name,
-        shape: numeral::Shape,
-    },
 }
 
 /// What an [`ElaborateErrorKind::IdleValue`] was written as, which decides the
@@ -79,7 +74,6 @@ impl ElaborateErrorKind {
             Self::DuplicateField { .. } => "E0007",
             Self::DuplicateKey { .. } => "E0008",
             Self::IdleValue(_) => "E0009",
-            Self::NumeralTooLarge { .. } => "E0010",
         }
     }
 
@@ -114,7 +108,6 @@ impl ElaborateErrorKind {
             Self::IdleValue(_) => {
                 "a value reads and writes nothing, so a redirect or a `|` cannot act on it".into()
             }
-            Self::NumeralTooLarge { numeral, shape } => shape.too_large(numeral),
         }
     }
 
@@ -131,7 +124,6 @@ impl ElaborateErrorKind {
             }
             Self::IdleValue(Idle::Block) => "not run".into(),
             Self::IdleValue(_) => "a value".into(),
-            Self::NumeralTooLarge { .. } => "too large".into(),
         }
     }
 
@@ -178,7 +170,6 @@ impl ElaborateErrorKind {
                 Idle::Data => "`echo`, or an encoder such as `to-json`, writes it",
             }
             .into(),
-            Self::NumeralTooLarge { numeral, .. } => numeral::quote_hint(numeral),
         };
         Some(hint)
     }

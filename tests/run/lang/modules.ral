@@ -12,14 +12,14 @@ echo $entry[via_use]
 
 # Each export is instantiated in the importer, then generalised by this let.
 let poly = use '../../lib/modules/functions.ral'
-echo !{$poly[id] 1}
+echo !{$poly[id] $[1]}
 echo !{$poly[id] 'a'}
-echo !{$poly[inc] 4}
+echo !{$poly[inc] $[4]}
 echo $poly[label]
 
 # The importer cannot shadow the module's own bindings or its prelude.
 let version = 99
-let length = { |_| return 99 }
+let length = { |_| return $[99] }
 let closed = use '../../lib/modules/values.ral'
 echo "$closed[version] $closed[count]"
 

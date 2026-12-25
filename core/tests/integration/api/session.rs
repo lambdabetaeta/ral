@@ -47,7 +47,7 @@ fn top_level_partial_effects_persist_on_error() {
     let dir = shown(ral_core::test_helper::real(tmp.path()).as_path());
     for mut shell in shells {
         let source = format!(
-            "let before = 41\ncd {}\nfail [status: 1, message: x]\nlet after = 2",
+            "let before = $[41]\ncd {}\nfail [status: 1, message: x]\nlet after = $[2]",
             quote_word(&dir)
         );
         top_level(&mut shell, &source).expect_err("the run fails");
@@ -62,7 +62,7 @@ fn top_level_partial_effects_persist_on_error() {
         assert!(shell.scope_lookup("after").is_none());
 
         // A pattern that fails to match binds none of its names.
-        let pattern = "let [[matched], [a, b]] = [[1], [2]]";
+        let pattern = "let [[matched], [a, b]] = $[[[1], [2]]]";
         top_level(&mut shell, pattern).expect_err("the inner pattern must fail to match");
         assert!(shell.scope_lookup("matched").is_none());
     }
@@ -92,12 +92,12 @@ fn within_dir_restores_the_cell_on_exit() {
 #[test]
 fn session_scope_let_shadows_a_path_command() {
     for (src, want) in [
-        ("let cat = 1\nreturn $cat", 1),
+        ("let cat = $[1]\nreturn $cat", 1),
         (
-            "let cat = { |x| if $[$x <= 0] { return 0 } else { cat $[$x - 1] } }\ncat 3",
+            "let cat = { |x| if $[$x <= 0] { return $[0] } else { cat $[$x - 1] } }\ncat $[3]",
             0,
         ),
-        ("let [cat, other] = [1, 2]\nreturn $[$cat + $other]", 3),
+        ("let [cat, other] = $[[1, 2]]\nreturn $[$cat + $other]", 3),
     ] {
         let mut shell = fresh_shell();
         shell.set_env_var("PATH", "/bin:/usr/bin").unwrap();
@@ -163,35 +163,35 @@ fn check_codes(shell: &Shell, src: &str) -> Vec<&'static str> {
 fn a_later_run_is_checked_against_the_schemes_it_inherits() {
     for (runs, later, codes) in [
         (
-            &["let f = { return 3 }"][..],
+            &["let f = { return $[3] }"][..],
             "f | from-json",
             &["T0011"][..],
         ),
         (&["let f = { echo hi }"], "f | wc -l", &[]),
         (&["let x = 'hello'"], "return $[$x + 1]", &["T0074"]),
-        (&["let x = 3", "let x = 'hello'"], "upper $x", &[]),
+        (&["let x = $[3]", "let x = 'hello'"], "upper $x", &[]),
         // A run that fails before a rebinding leaves the old scheme in place.
         (
             &[
-                "let x = 1",
+                "let x = $[1]",
                 "fail [status: 1, message: stop]\nlet x = hello",
             ],
             "return $[$x + 1]",
             &[],
         ),
         (
-            &["let [x: a, y: b] = [x: 1, y: hello]"],
+            &["let [x: a, y: b] = $[[x: 1, y: hello]]"],
             "return $[$a + 1]",
             &[],
         ),
         (
-            &["let [x: a, y: b] = [x: 1, y: hello]"],
+            &["let [x: a, y: b] = $[[x: 1, y: hello]]"],
             "return $[$b + 1]",
             &["T0074"],
         ),
         (
             &["let id = { |x| return $x }"],
-            "let n = id 1; let s = id hello; return $[$n + 1]",
+            "let n = id $[1]; let s = id hello; return $[$n + 1]",
             &[],
         ),
         (
@@ -200,8 +200,8 @@ fn a_later_run_is_checked_against_the_schemes_it_inherits() {
             &["T0074"],
         ),
         (
-            &["let down = { |n| if $[$n == 0] { return 0 } else { down $[$n - 1] } }"],
-            "return $[!{down 3} + 1]",
+            &["let down = { |n| if $[$n == 0] { return $[0] } else { down $[$n - 1] } }"],
+            "return $[!{down $[3]} + 1]",
             &[],
         ),
         (
@@ -338,11 +338,11 @@ fn an_undecided_result_beneath_a_thunk_stays_in_its_unit() {
             spawned,
             "h",
             "case !{poll $h} [\
-                `running: { |_| return 0 }, `stopping: { |_| return 0 }, \
-                `consumed: { |_| return 0 }, \
+                `running: { |_| return $[0] }, `stopping: { |_| return $[0] }, \
+                `consumed: { |_| return $[0] }, \
                 `ready: { |d| case $d[outcome] [\
-                    `ok: { |n| return $[$n + 1] }, `err: { |_| return 0 }, \
-                    `exited: { |n| return $n }, `stopped: { |_| return 0 }\
+                    `ok: { |n| return $[$n + 1] }, `err: { |_| return $[0] }, \
+                    `exited: { |n| return $n }, `stopped: { |_| return $[0] }\
                 ] }\
             ]",
         ),
@@ -388,17 +388,17 @@ fn a_decided_binding_crosses_units_with_its_polymorphism() {
     for (setup, later, value) in [
         (
             "let f = { |x| let d = !{to-string '1' | from-json}; return [item: $x, data: $[$d + 1]] }",
-            "let a = f true; let b = f 1; let _ = $[not $a[item]]; return $[$b[item] + $b[data]]",
+            "let a = f true; let b = f $[1]; let _ = $[not $a[item]]; return $[$b[item] + $b[data]]",
             3,
         ),
         (
             "let f = { |x| let d = !{to-string '1' | from-json}; return [less: $[$x < $x], data: $[$d + 1]] }",
-            "let g = { |x| f $x }; let a = g 1; let b = g hello; return $[$a[data] + $b[data]]",
+            "let g = { |x| f $x }; let a = g $[1]; let b = g $[1.5]; return $[$a[data] + $b[data]]",
             4,
         ),
         (
             "let h = spawn { return [f: { |x| return $x }] }; let _ = first-settled [$h]",
-            "let box = await $h; let _ = $[not !{$box[f] true}]; return $[!{$box[f] 1} + 1]",
+            "let box = await $h; let _ = $[not !{$box[f] true}]; return $[!{$box[f] $[1]} + 1]",
             2,
         ),
         (
@@ -428,7 +428,7 @@ fn handle_aliases_share_claims_and_poll_does_not_claim() {
     let mut sh = fresh_shell();
     top_level(
         &mut sh,
-        "let h = spawn { return 2 }; let _ = first-settled [$h]",
+        "let h = spawn { return $[2] }; let _ = first-settled [$h]",
     )
     .unwrap();
     top_level(&mut sh, "let alias = $h; let _ = poll $alias").unwrap();
@@ -448,9 +448,9 @@ fn weak_data_beside_a_decided_function_is_legal_and_readmitted_before_use() {
          let bundle = [data: $d, inc: { |x| return $[$x + 1] }]",
     )
     .unwrap();
-    let used = top_level(&mut sh, "let _ = $bundle[inc] 1; upper $bundle[data][a]").unwrap();
+    let used = top_level(&mut sh, "let _ = $bundle[inc] $[1]; upper $bundle[data][a]").unwrap();
     assert_eq!(used, Value::string("X"));
-    let later = "let marker = 1; return $[$d[a] + 1]";
+    let later = "let marker = $[1]; return $[$d[a] + 1]";
     assert_eq!(check_codes(&sh, later), Vec::<&str>::new());
     let message = refusal(top_level(&mut sh, later));
     assert!(
@@ -496,23 +496,6 @@ fn a_later_line_cannot_use_decoded_data_at_a_type_its_unit_did_not() {
     assert_eq!(check_codes(&sh, "let s = upper $m[a]"), ["T0010"]);
 }
 
-/// A decoder's comparable residual has one shape throughout its defining unit.
-#[test]
-fn a_decoder_function_checks_comparison_consistency_within_its_unit() {
-    let mut sh = fresh_shell();
-    let source = r#"
-        let f = { |s| let d = !{to-string $s | from-json}; let _ = $[$d[a] < $d[c]]; return $d }
-        let x = f '{"a": 1, "c": 2}'
-        let y = f '{"a": "p", "c": "q"}'
-    "#;
-    let message = refusal(top_level(&mut sh, source));
-    assert!(
-        message.contains("is text, and this script compares them"),
-        "{message}"
-    );
-    assert!(sh.scope_lookup("x").is_some() && sh.scope_lookup("y").is_none());
-}
-
 #[test]
 fn extend_session_readmits_session_data_before_its_first_phrase() {
     let tmp = tempfile::tempdir().unwrap();
@@ -538,7 +521,7 @@ fn extend_session_readmits_session_data_before_its_first_phrase() {
     assert_eq!((site.script.as_ref(), site.line), ("lib.ral", 2));
     assert!(!marker.exists(), "the source's first phrase must not run");
 
-    top_level(&mut sh, "let d = 1").unwrap();
+    top_level(&mut sh, "let d = $[1]").unwrap();
     extend(&mut sh).expect("the source runs with integer session data");
     assert!(marker.exists());
     assert_eq!(sh.scope_lookup("y"), Some(&Value::int(2)));

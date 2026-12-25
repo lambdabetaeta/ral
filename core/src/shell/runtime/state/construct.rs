@@ -16,7 +16,6 @@ use crate::shell::runtime::handler::{HandlerFrame, HandlerStack};
 use crate::shell::runtime::visible;
 use crate::shell::runtime::{Audit, Convention, Env, Error, ExitHints, Signature, Value};
 use crate::source::SourceDb;
-use crate::ty::Fixings;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -225,7 +224,6 @@ pub(crate) struct Image {
     pub(crate) dynamic_env: DynamicEnv<Vec<HandlerFrame>>,
     pub(crate) sources: SourceDb,
     pub(crate) terms: Terms,
-    pub(crate) fixings: Fixings,
 }
 
 impl Image {
@@ -241,7 +239,6 @@ impl Image {
             },
             sources: SourceDb::default(),
             terms: Terms::fresh(),
-            fixings: Fixings::default(),
         }
     }
 }
@@ -255,7 +252,6 @@ impl Shell {
             dynamic_env,
             sources,
             terms,
-            fixings,
         } = image;
         let Terms {
             stack_limit,
@@ -292,7 +288,6 @@ impl Shell {
                 sources,
                 exit_hints: Arc::new(exit_hints),
                 scratch,
-                fixings: Arc::new(fixings),
                 runtime,
                 terminal_lease,
                 console_stdin: console,
@@ -326,7 +321,6 @@ impl Shell {
             ),
             sources: self.session.sources.clone(),
             terms: Terms::of(self),
-            fixings: self.session.fixings.snapshot(),
         };
         crate::marshal::write(image, grant)
     }

@@ -1,5 +1,6 @@
 use super::super::encode::encode_edit;
 use super::super::testkit::{card_value, int, list, map_value, s, variant};
+use super::super::value::text_for_number;
 use super::*;
 
 fn mark(label: &str, fields: Vec<(&str, FOValue)>) -> FOValue {
@@ -102,6 +103,28 @@ fn a_nested_measure_is_a_readout_only_with_its_value() {
     assert_eq!((readout.value, readout.max), (3, Some(5)));
     let bare = nested(vec![("max", int(5))]);
     assert!(matches!(bare, FieldVal::Inline(spans) if spans.is_empty()));
+}
+
+/// Only a number field refuses text; a row's plain-string `value` is a span.
+#[test]
+fn text_is_refused_only_where_a_number_is_wanted() {
+    let measure = mark("measure", vec![("value", s("7"))]);
+    assert_eq!(text_for_number(&measure), Some("value"));
+    let readout = variant("measure", map_value(vec![("max", s("2"))]));
+    let row = |value| {
+        mark(
+            "fields",
+            vec![("rows", list(vec![map_value(vec![("value", value)])]))],
+        )
+    };
+    assert_eq!(
+        text_for_number(&card_value(vec![row(readout)])),
+        Some("max")
+    );
+    assert_eq!(text_for_number(&row(s("7"))), None);
+    let hunk = map_value(vec![("old", s("1"))]);
+    let edit = mark("edit", vec![("hunks", list(vec![hunk]))]);
+    assert_eq!(text_for_number(&edit), Some("old"));
 }
 
 #[test]

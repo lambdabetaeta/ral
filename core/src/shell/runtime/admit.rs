@@ -4,60 +4,12 @@
 //! Admission validates the original value without coercion.
 
 use crate::error::Error;
-use crate::fact::{
-    AdmissionCause, AdmissionFailure, DecodeCause, Expected, Found, InvalidCause, ValueShape,
-};
-use crate::shell::runtime::{Break, MapRef, Settled, Shell, Value, View};
+use crate::fact::{AdmissionFailure, DecodeCause, Expected, Found, InvalidCause, ValueShape};
+use crate::shell::runtime::{Break, MapRef, Settled, Value, View};
 use crate::source::Span;
-use crate::sync::LockExt as _;
-use crate::ty::{
-    Fields, Fixed, Fixings, Head, Kind, Side, Site, Tail, UnitId, ValIx, ValShape, on_graph_stack,
-};
+use crate::ty::{Fields, Head, Kind, Site, Tail, ValIx, ValShape, on_graph_stack};
 use std::collections::HashSet;
 use std::fmt::{self, Write as _};
-
-// ── Fixings ─────────────────────────────────────────────────────────────
-
-/// Which side of the number/text line `value` is on, if it is on one.
-fn side(value: &Value) -> Option<Side> {
-    match value.view() {
-        View::Int(_) | View::Float(_) => Some(Side::Number),
-        View::String(_) => Some(Side::Text),
-        _ => None,
-    }
-}
-
-impl Fixings {
-    /// Fix `var` to `side` if it is not fixed yet; otherwise, what it was
-    /// fixed to when that is the other side.
-    #[allow(
-        clippy::significant_drop_tightening,
-        reason = "the read and the insert are one step under the lock"
-    )]
-    pub(crate) fn fix(
-        &self,
-        unit: UnitId,
-        var: u32,
-        side: Side,
-        pointer: &str,
-    ) -> Result<(), Fixed> {
-        let mut table = self.0.lock_ignore_poison();
-        match table.get(&(unit, var)) {
-            Some(first) if first.side != side => Err(first.clone()),
-            Some(_) => Ok(()),
-            None => {
-                table.insert(
-                    (unit, var),
-                    Fixed {
-                        side,
-                        pointer: pointer.to_owned(),
-                    },
-                );
-                Ok(())
-            }
-        }
-    }
-}
 
 // ── Mismatch ────────────────────────────────────────────────────────────
 
@@ -126,10 +78,9 @@ impl Site {
     ///
     /// # Errors
     /// The first place the value and the type disagree.
-    pub fn admit(&self, value: &Value, fixings: &Fixings) -> Result<(), Mismatch> {
+    pub fn admit(&self, value: &Value) -> Result<(), Mismatch> {
         Walk {
             site: self,
-            fixings,
             path: Vec::new(),
         }
         .run(self.root(), value, None)
@@ -139,8 +90,8 @@ impl Site {
     ///
     /// # Errors
     /// As [`Self::admit`], as [`Mismatch::refusal`] words it.
-    pub fn admitted(&self, operation: &str, value: Value, shell: &Shell) -> Settled<Value> {
-        self.admit(&value, shell.fixings())
+    pub fn admitted(&self, operation: &str, value: Value) -> Settled<Value> {
+        self.admit(&value)
             .map_err(|mismatch| mismatch.refusal(operation))?;
         Ok(value)
     }
@@ -157,7 +108,6 @@ enum Step<'a> {
 
 struct Walk<'a> {
     site: &'a Site,
-    fixings: &'a Fixings,
     path: Vec<Step<'a>>,
 }
 
@@ -169,7 +119,7 @@ impl<'a> Walk<'a> {
         out
     }
 
-    fn mismatch(&self, witness: Option<Span>, why: AdmissionCause) -> Mismatch {
+    fn mismatch(&self, witness: Option<Span>, why: DecodeCause) -> Mismatch {
         Mismatch {
             failure: AdmissionFailure {
                 pointer: pointer_of(&self.path),
@@ -184,10 +134,7 @@ impl<'a> Walk<'a> {
     }
 
     fn uses_found(&self, found: Found, expected: Expected, witness: Option<Span>) -> Mismatch {
-        self.mismatch(
-            witness,
-            AdmissionCause::Decode(DecodeCause::Shape { expected, found }),
-        )
+        self.mismatch(witness, DecodeCause::Shape { expected, found })
     }
 
     fn run(
@@ -275,9 +222,7 @@ impl<'a> Walk<'a> {
                     Ok(())
                 }
                 (ValShape::Record(fields), View::Map(entries)) => self.record(fields, entries, at),
-                (ValShape::Free { var, kind, weak }, _) => {
-                    self.free(*var, *kind, *weak, terminal, at)
-                }
+                (ValShape::Free { kind, .. }, _) => self.free(*kind, terminal, at),
                 (shape, _) => Err(self.uses(terminal, expected(shape), at)),
             }
         });
@@ -297,10 +242,7 @@ impl<'a> Walk<'a> {
                 continue;
             }
             let Some(item) = entries.get(name) else {
-                return Err(self.mismatch(
-                    at,
-                    AdmissionCause::Decode(DecodeCause::MissingField(name.clone())),
-                ));
+                return Err(self.mismatch(at, DecodeCause::MissingField(name.clone())));
             };
             self.below(Step::Key(name), |w| w.run(*id, item, at))?;
         }
@@ -312,10 +254,10 @@ impl<'a> Walk<'a> {
                 Tail::Closed => {
                     return Err(self.mismatch(
                         at,
-                        AdmissionCause::Decode(DecodeCause::UnknownField {
+                        DecodeCause::UnknownField {
                             field: key.to_string(),
                             offered: owned_names(fields),
-                        }),
+                        },
                     ));
                 }
                 Tail::Open { deep: true, .. } => {
@@ -327,14 +269,7 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    fn free(
-        &mut self,
-        var: u32,
-        kind: Kind,
-        weak: bool,
-        value: &'a Value,
-        at: Option<Span>,
-    ) -> Result<(), Mismatch> {
+    fn free(&mut self, kind: Kind, value: &'a Value, at: Option<Span>) -> Result<(), Mismatch> {
         // `nonunit` bounds the type a use may give, not a value that no use judged.
         let kind = if kind == Kind::Nonunit {
             Kind::Data
@@ -346,24 +281,6 @@ impl<'a> Walk<'a> {
         }
         if kind.is_deep() {
             self.data(value, at)?;
-        }
-        if weak
-            && kind == Kind::Comparable
-            && let Some(side) = side(value)
-        {
-            let pointer = pointer_of(&self.path);
-            self.fixings
-                .fix(self.site.unit, var, side, &pointer)
-                .map_err(|first| {
-                    self.mismatch(
-                        at,
-                        AdmissionCause::Shares {
-                            other: first.pointer,
-                            other_side: first.side,
-                            side,
-                        },
-                    )
-                })?;
         }
         Ok(())
     }

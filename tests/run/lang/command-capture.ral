@@ -16,7 +16,7 @@ let x = !$f
 to-json $x
 echo
 let g = { |n| echo $n }
-let x = g 5
+let x = g $[5]
 to-json $x
 echo
 
@@ -28,7 +28,7 @@ to-json $x
 echo
 
 # A wrapper that runs a block produces what the block does
-let x = retry 1 { echo hi }
+let x = retry $[1] { echo hi }
 to-json $x
 echo
 let x = attempt { echo hi }
@@ -36,37 +36,37 @@ to-json $x
 echo
 
 # `return ()` lets the output through, whether or not `map` is bound
-map { |f| echo $f; return () } [1, 2]
-let x = map { |f| echo $f; return () } [1, 2]
+map { |f| echo $f; return () } $[[1, 2]]
+let x = map { |f| echo $f; return () } $[[1, 2]]
 to-json $x
 echo
 
 # A callback that returns a capture collects the lines instead
 let g = { |f| return !{echo $f} }
-let x = map $g [1, 2]
+let x = map $g $[[1, 2]]
 to-json $x
 echo
 
 # `par` replays command output in input order and returns Units
-let x = par { |u| echo $u; return () } [1, 2] 2
+let x = par { |u| echo $u; return () } $[[1, 2]] $[2]
 to-json $x
 echo
 
 # `cross`, a wrapper over `map`, writes command output in input order
-cross [1, 3] [2] { |x y| echo "$x$y"; return () }
+cross $[[1, 3]] $[[2]] { |x y| echo "$x$y"; return () }
 
 # Heterogeneous `each` joins a command and a free Unit producer
 each { |b| !$b } [{ echo hi }, { return () }]
 
 # A value-demanding wrapper accepts an explicit capture
-let x = { |f| let y = f 5; return $y }
+let x = { |f| let y = f $[5]; return $y }
 let r = x { |n| return !{echo $n} }
 to-json $r
 echo
 
 # A stdout redirect leaves a value
 let d = temp-dir
-let x = to-json 1 > "$d/f"
+let x = to-json $[1] > "$d/f"
 to-json $x
 echo
 
@@ -89,7 +89,7 @@ to-json $x
 echo
 
 # A block runner streams a command at any grade into a pipe
-each { |x| echo $x } [1, 2] | cat
+each { |x| echo $x } $[[1, 2]] | cat
 
 # A unit stub stands in for a command and captures nothing
 within [handlers: [:, curl: { |a| return () }]] { let x = curl foo; to-json $x }

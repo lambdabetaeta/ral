@@ -17,7 +17,7 @@ let caught = { |body|
 # A caught record re-raises equal
 let failed = caught { fail [status: 1, message: 'boom'] }
 assert_eq 're-raised fail' $failed !{caught { raise $failed }}
-let refused = caught { let _ = slice 'abc' -1 2 }
+let refused = caught { let _ = slice 'abc' $[-1] $[2] }
 assert_eq 're-raised refusal' $refused !{caught { raise $refused }}
 
 let ended = caught { ^false }
@@ -44,7 +44,7 @@ each { |e|
 } [$failed, $refused, $ended, $missing]
 
 # A hand-built record is raised exactly
-let claimed = [frame: tool, message: 'tool gave up', status: 3, site: [script: 'manual', line: 2, col: 3]]
+let claimed = $[[frame: tool, message: 'tool gave up', status: 3, site: [script: 'manual', line: 2, col: 3]]]
 assert_eq 'claimed' $claimed !{caught { raise $claimed }}
 
 # A modified caught record is hand-built: the edit is what is raised
@@ -52,14 +52,14 @@ let reworded = caught { raise [...$failed, message: 'edited'] }
 assert_eq 'reworded message' edited $reworded[message]
 assert_eq 'reworded frame' $failed[frame] $reworded[frame]
 assert_eq 'reworded site' $failed[site] $reworded[site]
-let restated = [...$refused, status: 7]
+let restated = $[[...$refused, status: 7]]
 assert_eq 'restated' $restated !{caught { raise $restated }}
 
 # Success is no failure: status 0 is refused
 let zero = caught { raise [...$claimed, status: 0] }
 assert_eq 'zero refusal operation' raise $zero[frame]
 assert_eq 'zero refusal message' "raise: field \"status\": 0 is not a failure status (1..=255; 0 is success)" $zero[message]
-assert_eq 'zero refusal status' 125 $zero[status]
+assert_eq 'zero refusal status' $[125] $zero[status]
 
 let zero = caught { fail [status: 0, message: x] }
 assert_eq 'zero claim' "fail: field \"status\": 0 is not a failure status (1..=255; 0 is success)" $zero[message]
@@ -68,6 +68,6 @@ assert_eq 'zero claim' "fail: field \"status\": 0 is not a failure status (1..=2
 let wide = caught { raise [...$claimed, status: 256] }
 assert_eq 'wide refusal operation' raise $wide[frame]
 assert_eq 'wide refusal names the status' true !{re-match 'status' $wide[message]}
-assert_eq 'wide refusal status' 125 $wide[status]
+assert_eq 'wide refusal status' $[125] $wide[status]
 
 echo 'raise keeps its record tests done'

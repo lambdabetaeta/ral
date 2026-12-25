@@ -10,7 +10,7 @@ use crate::diagnostic::{self, Report};
 use crate::fact::ErrorRecord;
 use crate::source::Span;
 use crate::syntax::quote::quote_label;
-use crate::syntax::{ArithOp, BinaryOp, Name};
+use crate::syntax::{ArithOp, BARE_WORD_IS_TEXT, BinaryOp, Name};
 use crate::text::{code, indefinite, named, ordinal, plural, which};
 use crate::ty::{
     CompIx, CompShape, Fields, GradeShape, Graph, Head, Ix, Kind, Label, Nodes, RefusedArg,
@@ -330,7 +330,7 @@ fn describe(head: &ValShape) -> &'static str {
 fn needs(kind: Kind) -> &'static str {
     match kind {
         Kind::Number => "a number",
-        Kind::Comparable => "a number or text",
+        Kind::Numeric => "a number or its text",
         Kind::Scalar => "text, a number or a Bool",
         Kind::Nonunit | Kind::Data => "data",
         Kind::Any => "a value",
@@ -340,6 +340,32 @@ fn needs(kind: Kind) -> &'static str {
 const REDIRECT_OPERAND: &str = "a redirect's operand is the path of a file, or after `<<` the \
      text fed to standard input: text, a number or a Bool";
 
+/// The help where a number met text, unless `reason` has a truer one.
+fn numeral_hint(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<&'static str> {
+    let reason = reason?;
+    let (nodes, wanted, found) = value_sides(kind)?;
+    let told = match (&nodes[wanted].shape, &nodes[found].shape) {
+        (ValShape::Int | ValShape::Float, ValShape::String) => !matches!(reason, Reason::MapElem),
+        (ValShape::String, ValShape::Int | ValShape::Float) => matches!(
+            reason,
+            Reason::ListElem
+                | Reason::Operands(_)
+                | Reason::Join { .. }
+                | Reason::OptionField { .. }
+                | Reason::Argument(_)
+        ),
+        _ => false,
+    };
+    let recursive = matches!(reason, Reason::Argument(argument) if argument.recursive);
+    (told && !recursive).then_some(BARE_WORD_IS_TEXT)
+}
+
+/// Whether a list was wanted for the parameter.
+fn wants_a_list(argument: &Argument) -> bool {
+    let [wanted, _] = argument.types.root();
+    matches!(argument.types[wanted].shape, ValShape::List(_))
+}
+
 /// The help for a kind refusal: what the operator asks of its operands, then
 /// the rewrite, both read off the reason and the type that was found.
 fn kind_hint(found: &ValShape, required: Kind, reason: Option<&Reason>) -> Option<String> {
@@ -348,6 +374,7 @@ fn kind_hint(found: &ValShape, required: Kind, reason: Option<&Reason>) -> Optio
             Some("only text, numbers and `true`/`false` go into a string")
         }
         Some(Reason::RedirectOperand) => Some(REDIRECT_OPERAND),
+        _ if required == Kind::Number && *found == ValShape::String => Some(BARE_WORD_IS_TEXT),
         _ => None,
     };
     let way = match (reason, found) {
@@ -359,10 +386,26 @@ fn kind_hint(found: &ValShape, required: Kind, reason: Option<&Reason>) -> Optio
             }),
             _,
         ) => Some("to join text, interpolate: `\"$a$b\"`"),
-        (_, ValShape::List(_) | ValShape::Record(_) | ValShape::Map(_))
-            if required == Kind::Comparable =>
+        (
+            Some(Reason::Operand {
+                op: Some(BinaryOp::Compare(_)),
+                ..
+            }),
+            ValShape::String,
+        ) => Some("`sort-text` sorts a list of text"),
+        (Some(Reason::Argument(argument)), _)
+            if required == Kind::Number && wants_a_list(argument) =>
         {
-            Some("sort with `sort-list-by` and a key")
+            match found {
+                ValShape::String => Some("`sort-text` sorts a list of text"),
+                ValShape::List(_) | ValShape::Record(_) | ValShape::Map(_) => {
+                    Some("to sort a list of these, give `sort-list-by` a key")
+                }
+                _ => None,
+            }
+        }
+        (Some(Reason::Block { .. }), ValShape::String) if required == Kind::Number => {
+            Some("to sort by a text key, `concat !{values !{group-by $key $xs}}`")
         }
         (Some(Reason::Interpolation), ValShape::List(_)) => {
             Some("join a list with `!{intercalate ', ' $xs}`")
@@ -624,8 +667,8 @@ impl Collection {
                 }
                 _ => HANDLER_PARAM_HINT.into(),
             },
-            Self::Env => "an environment variable's value is a string: quote it (`'3'`), or \
-                          convert it with `str`"
+            Self::Env => "an environment variable's value is a string: write it bare, `8080`, \
+                          or convert it with `str`"
                 .into(),
         }
     }
@@ -999,6 +1042,9 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
                 .into(),
         );
     }
+    if let Some(hint) = numeral_hint(kind, reason) {
+        return Some(hint.into());
+    }
     // Before the grade and shape hints, which say nothing of `!`.
     if let Some(Reason::Join {
         form: Join::Try | Join::Exits | Join::Chain,
@@ -1313,9 +1359,9 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
                 .to_string(),
         ),
         Reason::MapElem => Some(
-            "a map's values share one type, and these differ: make them agree (`'3'` is \
-             the string, `str $n` converts); where a record is accepted instead and the \
-             keys are names, write them as labels (`[a: 1, b: \"two\"]`): a record's \
+            "a map's values share one type, and these differ: make them agree (a \
+             bare `5` is text, `$[5]` a number, and `str $n` makes text of one); where a record is accepted instead and the \
+             keys are names, write them as labels (`[a: $[1], b: two]`): a record's \
              fields each keep their own type"
                 .to_string(),
         ),
@@ -1466,7 +1512,7 @@ fn argument_hint(kind: &TypeErrorKind) -> Option<String> {
             |(wanted, found)| match (&nodes[wanted].shape, &nodes[found].shape) {
                 (ValShape::List(_), ValShape::String) => Some(
                     "a String is not a list: `chars $s` is the list of its characters, so \
-                 `length !{chars $s}` counts them; `slice $s 0 n` cuts text, `lines $s` \
+                 `length !{chars $s}` counts them; `slice $s $[0] $[80]` cuts text, `lines $s` \
                  splits it into a list, and `$s == ''` tests for empty text; a list is cut \
                  with `take`/`drop`, and strings join by interpolation, `\"$a$b\"`, or \
                  `intercalate '' $xs`"
@@ -1649,7 +1695,7 @@ fn read_hint(kind: &TypeErrorKind, reason: &Reason) -> Option<String> {
                     ValShape::Bytes => "decode bytes first: `bytes-to-string $b`",
                     ValShape::Handle(..) => "await the handle first: `await $h`",
                     ValShape::String => {
-                        "text is not read with `[…]`; use `slice $s 0 80` or `lines $s`"
+                        "text is not read with `[…]`; use `slice $s $[0] $[80]` or `lines $s`"
                     }
                     ValShape::Unit | ValShape::Bool | ValShape::Int | ValShape::Float => {
                         "only records, lists and maps are read with `[…]`"
@@ -2375,13 +2421,6 @@ impl Argument {
             return clash.blame(types, slot, &this, false);
         }
         let also = decider(slot, types);
-        if let Some(headline) = &self.too_large {
-            return Blame {
-                headline: headline.clone(),
-                label: "so it is passed as text (String)".into(),
-                also,
-            };
-        }
         let [takes, given] = contrasted(types, types.root());
         slot.takes(&takes, given, also)
     }
@@ -2396,7 +2435,7 @@ const fn operates(op: Option<BinaryOp>) -> &'static str {
         Some(BinaryOp::Arith(ArithOp::Mul)) => "multiplies numbers",
         Some(BinaryOp::Arith(ArithOp::Div)) => "divides numbers",
         Some(BinaryOp::Arith(ArithOp::Mod)) => "gives the remainder of Ints",
-        Some(BinaryOp::Compare(_)) => "compares numbers or text",
+        Some(BinaryOp::Compare(_)) => "compares numbers",
         Some(BinaryOp::Eq(_)) => "compares data",
     }
 }
@@ -2411,12 +2450,8 @@ fn sent_hint(argument: &Argument) -> Option<String> {
              must give `{param}` the same type"
         ));
     }
-    if ParamsClash::of(types, types.root()).is_some_and(|clash| clash.is_curried()) {
-        return Some(BLOCK_TYPE.into());
-    }
-    let sides = types.root().map(|side| &types[side].shape);
-    (argument.name.is_some() && matches!(sides, [ValShape::Int, ValShape::String]))
-        .then(|| "`int` reads an Int from text".into())
+    (ParamsClash::of(types, types.root()).is_some_and(|clash| clash.is_curried()))
+        .then(|| BLOCK_TYPE.into())
 }
 
 impl Reason {
@@ -2787,7 +2822,6 @@ mod tests {
             slot,
             name: None,
             types,
-            too_large: None,
             recursive: false,
         }))
     }

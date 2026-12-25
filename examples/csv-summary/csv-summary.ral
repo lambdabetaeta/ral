@@ -11,7 +11,7 @@ let rows = from-csv < $path
 let buckets = fold { |acc r|
     let k = $r[$group_col]
     let v = float $r[$value_col]
-    let prev = !{get $acc $k [count: 0, total: 0.0]}
+    let prev = !{get $acc $k $[[count: 0, total: 0.0]]}
     return [...$acc, $k: [count: $[$prev[count] + 1], total: $[$prev[total] + $v]]]
 } [:] $rows
 

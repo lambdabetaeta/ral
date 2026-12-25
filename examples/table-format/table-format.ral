@@ -14,7 +14,7 @@ let widths = map { |c|
 } $cols
 
 let render = { |cells|
-    let padded = map { |i| pad-right !{nth $i $widths} ' ' !{nth $i $cells} } !{range 0 !{length $cols}}
+    let padded = map { |i| pad-right !{nth $i $widths} ' ' !{nth $i $cells} } !{range $[0] !{length $cols}}
     echo !{re-replace-all ' +$' '' !{intercalate '  ' $padded}}
 }
 

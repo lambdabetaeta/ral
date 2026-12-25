@@ -44,6 +44,7 @@ pub(crate) use observation::{Effect, Landed, observation_card, observation_spans
 /// The listings a run's effects lay out as; `pub(crate)` because only the
 /// mirror groups, and it groups at render time.
 pub(crate) use observation::{Listing, exec_listing, greps_listing, reads_listing};
+pub(crate) use value::text_for_number;
 
 /// A settlement is a line on the rail, so `done` exports spans and their
 /// flattening rather than a [`Card`] nothing would draw.

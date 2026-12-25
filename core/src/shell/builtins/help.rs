@@ -550,7 +550,7 @@ mod tests {
         };
         let bare = explained("explain redirects");
         assert!(bare.contains("language syntax"), "{bare}");
-        let bound = explained("let redirects = 5; explain redirects");
+        let bound = explained("let redirects = $[5]; explain redirects");
         assert!(
             !bound.contains("language syntax") && bound.contains("Int"),
             "{bound}"

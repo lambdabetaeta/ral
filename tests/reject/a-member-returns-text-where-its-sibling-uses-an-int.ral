@@ -2,7 +2,7 @@
 # at: 6:36
 # contains: `h` returns text (String), but its result must be an Int
 # contains: `h`'s result is used as an Int here
-let g = { |n| if $[$n == 0] { return 0 } else { h $n } }
+let g = { |n| if $[$n == 0] { return $[0] } else { h $n } }
 let h = { |n| let r = g $n; return "x" }
 let k = { |n| let r = $[!{g $n} + 1]; return $r }
-g 1
+g $[1]

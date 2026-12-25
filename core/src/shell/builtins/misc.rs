@@ -2,11 +2,14 @@
 //! `exit`, `surface`, `warn`, and `ask`.
 
 use super::util::read_failure;
+use crate::data::datum::Datum;
 use crate::error::{Error, Provenance};
-use crate::fact::{Claim, ErrorFact, ErrorRecord};
-use crate::fact::{IoOperation, IoSubject, Reason, StateFailure};
+use crate::fact::{
+    Claim, ErrorFact, ErrorRecord, IoOperation, IoSubject, Projection, Reason, StateFailure,
+};
 use crate::io::SourceReader;
 use crate::process::{Scope, TerminalPermit};
+use crate::shell::evaluator::expr::field;
 use crate::shell::runtime::{Break, Escape, Mooring, Settled, Shell, Value};
 use std::fs::File;
 use std::io::{self, BufRead as _, BufReader, Write as _};
@@ -25,18 +28,29 @@ pub(super) fn builtin_reset(_args: &[Value], shell: &mut Shell) -> Settled<Value
     Ok(Value::UNIT)
 }
 
+/// The failure that `record` writes, its status read by [`Value::status`].
+fn written<T: Datum>(record: &Value, operation: &str) -> Result<T, Error> {
+    let status = field(record, "status")?
+        .status(operation)
+        .map_err(|error| error.at(Projection::Field("status".into())))?;
+    let fields = record.as_map(operation)?;
+    fields
+        .insert_many([("status".into(), status)])
+        .read(operation)
+}
+
 fn raise(args: &[Value]) -> Result<Break, Error> {
     let ErrorFact {
         frame,
         reason,
         site,
         witness: _,
-    } = args[0].read::<ErrorRecord>("raise")?.claim();
+    } = written::<ErrorRecord>(&args[0], "raise")?.claim();
     Ok(Break::from(Error::new(reason)).claimed_by(|| Provenance::resolved(frame, site)))
 }
 
 fn fail(args: &[Value]) -> Result<Break, Error> {
-    let Claim { message, status } = args[0].read("fail")?;
+    let Claim { message, status } = written(&args[0], "fail")?;
     Ok(Error::new(Reason::raised(status, message)).into())
 }
 
@@ -49,7 +63,7 @@ pub(super) fn builtin_raise(args: &[Value]) -> Break {
 }
 
 pub(super) fn builtin_exit(args: &[Value], _env: &mut Shell) -> Settled<Value> {
-    let status = args[0].expect_in("exit", 0, 255)?;
+    let status = args[0].status("exit")?.expect_in("exit", 0, 255)?;
     Err(Break::Escape(Escape::Exit(status)))
 }
 
@@ -117,7 +131,6 @@ fn read_answer(tty: File, scope: &Scope) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::datum::Datum as _;
     use crate::fact::{Failure, InvalidCause};
     use std::num::NonZeroU8;
 
@@ -125,12 +138,12 @@ mod tests {
         NonZeroU8::new(n).unwrap()
     }
 
-    fn with_status(record: ErrorRecord, status: i64) -> Value {
-        let record = record.encode();
+    fn with_status(record: ErrorRecord, status: impl Datum) -> Value {
+        let status = status.encode();
         Value::from(crate::test_helper::with_field(
-            record,
+            record.encode(),
             "status",
-            status.encode(),
+            status,
         ))
     }
 
@@ -162,7 +175,6 @@ mod tests {
     /// No failure exits zero, and a status is one byte.
     #[test]
     fn raise_refuses_what_is_no_failure() {
-        use crate::shell::runtime::{Env, block_over};
         let refusal = |value| match builtin_raise(&[value]) {
             Break::Error(Error {
                 reason: Reason::Invalid(failure),
@@ -176,17 +188,16 @@ mod tests {
             status: status(1),
             site: crate::test_helper::site(),
         };
-        for value in [
-            with_status(record(), 0),
-            with_status(record(), 256),
-            Value::UNIT,
-        ] {
-            assert!(matches!(refusal(value), InvalidCause::Decode(_)));
+        for status in [0, 256] {
+            for value in [
+                with_status(record(), status),
+                with_status(record(), status.to_string()),
+            ] {
+                assert!(matches!(refusal(value), InvalidCause::Decode(_)));
+            }
         }
-        assert!(matches!(
-            refusal(block_over(&Env::EMPTY)),
-            InvalidCause::NonData(_)
-        ));
+        let unread = refusal(with_status(record(), "nope".to_owned()));
+        assert!(matches!(unread, InvalidCause::Number { .. }));
     }
 
     #[cfg(unix)]

@@ -72,13 +72,19 @@ fn decode_hint(operation: &str, kind: ProtocolData, cause: &DecodeFailure) -> Op
 }
 
 fn decode_error(operation: &str, kind: ProtocolData, cause: DecodeFailure) -> Error {
-    let hint = decode_hint(operation, kind, &cause);
+    let mut hints: Vec<String> = decode_hint(operation, kind, &cause)
+        .map(str::to_owned)
+        .into_iter()
+        .collect();
+    if let DecodeCause::Host(host) = cause.cause.as_ref() {
+        hints.extend_from_slice(host.advice());
+    }
     Error::new(Reason::Protocol(Box::new(ProtocolFailure::Decode {
         kind,
         operation: operation.into(),
         cause,
     })))
-    .with_hints(hint)
+    .with_hints(hints)
 }
 
 /// Enquire `request`, admitting the host's answer only in the shape owed.
@@ -114,7 +120,7 @@ fn boundary_family<F: Family>(
     shell: &mut Shell,
 ) -> Settled<Value> {
     let answer = builtin_family::<F>(args, mooring, shell)?;
-    site.admitted(&format!("exarch-{}", F::CLASS), answer, shell)
+    site.admitted(&format!("exarch-{}", F::CLASS), answer)
 }
 
 /// `exarch-agents <tag>`: `` `start `` marshals before it enquires, every other
@@ -126,7 +132,7 @@ fn builtin_agents(
     shell: &mut Shell,
 ) -> Settled<Value> {
     let answer = agents(args, mooring, shell)?;
-    site.admitted(AGENTS, answer, shell)
+    site.admitted(AGENTS, answer)
 }
 
 fn agents(args: &[Value], mooring: &Mooring, shell: &Shell) -> Settled<Value> {
@@ -454,11 +460,11 @@ last turn, both inclusive.
 
 Gist
 
-    exarch-context `gist [
+    exarch-context `gist $[[
       [from: 31, to: 70, text: #'Duplicate flags refused in src/cli/parse.rs; test parse_dup.'#],
       [from: 31, to: 50, text: #'Read the option parser; the lexer is not at fault.'#],
       [from: 51, to: 70, text: #'Wrote the check in parse_options; its test passes.'#],
-    ]
+    ]]
 
 Takes a list, all of it or nothing, in any order. A gist opens into 1 to 20 turns
 and gists: over a longer stretch, give gists for its parts in the same list. An
@@ -478,7 +484,7 @@ and the one you are writing.
 Look underneath
 
     exarch-context `list
-    exarch-context `open [from: 31, to: 70]
+    exarch-context `open $[[from: 31, to: 70]]
 
 Both answer rows, oldest first:
 
@@ -490,7 +496,7 @@ context; `person, a prompt that a person wrote; `message, what another agent, a
 worker or exarch sent; or `own, a turn of yours. text is the gist, or the first 50
 characters of the turn's first line. tokens is an estimate.
 
-    exarch-context `read [from: 51, to: 54]
+    exarch-context `read $[[from: 51, to: 54]]
 
 Reads the turns of a stretch as they were, at most 20. It does not truncate:
 bind a large answer before you inspect it.
@@ -510,7 +516,7 @@ A program holds the ral script in source; for another tool, its name and the
 names of its arguments. A `system message is exarch's own.
 
     exarch-context `grep [pattern: #'parse_dup'#, over: `all]
-    exarch-context `grep [pattern: #'parse_dup'#, over: `only [from: 31, to: 70]]
+    exarch-context `grep [pattern: #'parse_dup'#, over: `only $[[from: 31, to: 70]]]
 
 Searches turns and gists, but not the turn you are writing, for a Rust regex,
 line by line, the newest first:

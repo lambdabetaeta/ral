@@ -296,7 +296,7 @@ mod tests {
             (
                 "p",
                 HookEvent::Complete,
-                "{ |c| let at = $c[at]; if $[!{nth 0 $at[words]} == git] { \
+                "{ |c| let at = $c[at]; if $[!{nth $[0] $at[words]} == git] { \
                  record $at[current] $at[before] $at[prefix] $at[word][left] $at[word][right] \
                  $c[line][left] $c[keymap] ...$at[words]; \
                  return [[replacement: 'main', display: 'main (current)']] } else { return [] } }",
@@ -453,8 +453,8 @@ mod tests {
     /// three in a row turn it off.
     #[test]
     fn three_failures_in_a_row_turn_a_hook_off() {
-        const HOOK: &str = "`complete { |c| let what = !{nth 0 $c[at][words]}; \
-            if $[$what == fault] { fail [status: 1, message: 'boom'] } elsif $[$what == overrun] { spin 0 } \
+        const HOOK: &str = "`complete { |c| let what = !{nth $[0] $c[at][words]}; \
+            if $[$what == fault] { fail [status: 1, message: 'boom'] } elsif $[$what == overrun] { spin $[0] } \
             else { return [[replacement: ok, display: ok]] } }";
         let file = format!(
             "let spin = {{ |n| spin $[$n + 1] }}\n{}",

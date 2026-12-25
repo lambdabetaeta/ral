@@ -1,5 +1,5 @@
 # codes: T0020
 # at: 5:10
 # contains: no field named 'missing'
-let r = [a: 1, b: 2]
+let r = $[[a: 1, b: 2]]
 return $r[missing]

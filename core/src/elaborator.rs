@@ -17,7 +17,6 @@ use crate::source::Spanned;
 use crate::source::WithSpan;
 use crate::syntax::ast::{
     self, Ast, Head, IfBranch, ListElem, MapEntry, Operand, RecordEntry, ScopeAst, Stmt, Word,
-    WordLiteral,
 };
 use crate::syntax::{Name, Pattern, Redirect, Redirects};
 pub use error::{ElaborateError, ElaborateErrorKind, Idle};
@@ -214,29 +213,6 @@ impl<'a, 's, E> Elaborator<'a, E> {
             let name = self.gensym();
             binds.push((Pattern::Name(name.clone()), comp));
             Val::Variable(name)
-        }
-    }
-
-    /// The value a bare word denotes, by the shape rules of
-    /// [`WordLiteral::classify`].
-    ///
-    /// Eager and type-blind: a numeric-looking word meant as argv data is read
-    /// as a number, and stringifies back unchanged only where its source was
-    /// already canonical (`007` ⇒ `7`, `1.50` ⇒ `1.5`).
-    fn word_val(&mut self, s: &str) -> Val {
-        match WordLiteral::classify(s) {
-            Some(WordLiteral::Bool(b)) => Val::Bool(b),
-            Some(WordLiteral::Int(n)) => Val::Int(n),
-            Some(WordLiteral::Float(f)) => Val::Float(f),
-            Some(WordLiteral::TooLarge(shape)) => {
-                let numeral = s.into();
-                self.refuse(
-                    self.current_span,
-                    ElaborateErrorKind::NumeralTooLarge { numeral, shape },
-                );
-                Val::Unit
-            }
-            None => Val::String(s.into()),
         }
     }
 

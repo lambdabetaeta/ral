@@ -13,7 +13,7 @@ let hog = { |row|
     return [
         pmem:   $cols[1],
         rss-mb: $[!{int $cols[2]} / 1024],
-        name:   !{intercalate ' ' !{drop 3 $cols}},
+        name:   !{intercalate ' ' !{drop $[3] $cols}},
     ]
 }
 
@@ -22,7 +22,7 @@ let vitals = [
     load:     [m1: $m1, m5: $m5, m15: $m15],
     swap-mb:  [used: $swap-used, total: $swap-total],
     free-pct: !{int !{re-find-match '[0-9]+' !{last !{lines !{memory_pressure}}}}},
-    hogs:     !{map $hog !{take 6 !{drop 1 !{lines !{ps -Aco pid,pmem,rss,comm -m}}}}},
+    hogs:     !{map $hog !{take $[6] !{drop $[1] !{lines !{ps -Aco pid,pmem,rss,comm -m}}}}},
 ]
 
 echo "ram-gb $vitals[ram-gb]"

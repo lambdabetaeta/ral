@@ -1,4 +1,5 @@
-//! A value as bracketed, quote-fenced ral surface syntax.
+//! A value as ral surface syntax: bracketed, text quote-fenced, a number
+//! inside another value in its own `$[…]`.
 //!
 //! At the depth limit, children render shallowly; beneath them containers
 //! render as counts. Long text retains both ends, and a spent byte
@@ -11,7 +12,6 @@ use super::FOValue;
 use crate::syntax::quote::{quote_label, quoted};
 use crate::text::plural;
 use crate::ty::TAG_PREFIX;
-use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::Deref;
 
@@ -64,8 +64,9 @@ pub enum Shape<'a, V: Printable + ?Sized + 'a> {
         labels: Vec<&'a str>,
         payload: Option<V::Child<'a>>,
     },
-    /// A scalar, or a leaf that is not data, as its text.
-    Atom(Cow<'a, str>),
+    Number(String),
+    /// `()`, a Boolean, or a leaf that is not data.
+    Atom(&'static str),
 }
 
 impl Printable for FOValue {
@@ -73,10 +74,10 @@ impl Printable for FOValue {
 
     fn shape(&self) -> Shape<'_, Self> {
         match self {
-            Self::Unit => Shape::Atom("()".into()),
-            Self::Bool { value } => Shape::Atom(value.to_string().into()),
-            Self::Int { value } => Shape::Atom(value.to_string().into()),
-            Self::Float { value } => Shape::Atom(value.to_string().into()),
+            Self::Unit => Shape::Atom("()"),
+            Self::Bool { value } => Shape::Atom(if *value { "true" } else { "false" }),
+            Self::Int { value } => Shape::Number(value.to_string()),
+            Self::Float { value } => Shape::Number(value.to_string()),
             Self::String { value } => Shape::String(value),
             Self::Bytes { value } => Shape::Bytes(value),
             Self::List { items } => Shape::List {
@@ -116,8 +117,12 @@ pub(crate) fn tag_run(labels: impl IntoIterator<Item = impl std::fmt::Display>) 
         .join(" ")
 }
 
+/// A number that stands alone is printed without its `$[…]`.
 pub fn pretty_print<V: Printable + ?Sized>(val: &V, params: &PrintParams) -> String {
-    full(val, 0, params, &Cell::new(params.max_bytes))
+    match val.shape() {
+        Shape::Number(text) => text,
+        _ => full(val, 0, params, &Cell::new(params.max_bytes)),
+    }
 }
 
 /// Expands containers. Other leaves use [`shallow`].
@@ -256,7 +261,7 @@ fn child<V: Printable + ?Sized>(
     }
 }
 
-/// The floor: scalars verbatim, a string cut to its head and tail, a container
+/// The floor: scalars whole, a string cut to its head and tail, a container
 /// to its cardinality. Grouped tags render their nonvariant terminal once.
 fn shallow<V: Printable + ?Sized>(val: &V, params: &PrintParams) -> String {
     match val.shape() {
@@ -271,7 +276,8 @@ fn shallow<V: Printable + ?Sized>(val: &V, params: &PrintParams) -> String {
         Shape::Map { len: 0, .. } => "[:]".into(),
         Shape::Map { len, .. } => format!("[:...{}]", plural(len, "pair")),
         Shape::Variant { labels, payload } => variant(&labels, payload, |p| shallow(p, params)),
-        Shape::Atom(text) => text.into_owned(),
+        Shape::Number(text) => format!("$[{text}]"),
+        Shape::Atom(text) => text.into(),
     }
 }
 
@@ -413,7 +419,7 @@ mod tests {
             (None, "`tag", "`tag"),
             (Some(FOValue::Unit), "`tag", "`tag"),
             (Some(string("a#'b")), "`tag ##'a#'b'##", "`tag ##'a#'b'##"),
-            (Some(list(vec![int(7)])), "`tag [7]", "`tag [...1 item]"),
+            (Some(list(vec![int(7)])), "`tag [$[7]]", "`tag [...1 item]"),
         ] {
             for depth in [0, 10_000] {
                 let value = tag("tag", payload.clone());
@@ -460,12 +466,15 @@ mod tests {
     fn labels_are_quoted_not_elided_and_keep_the_layouts() {
         let long = "x y".repeat(20);
         let printed = pretty_print(&map(vec![(&long, int(1))]), &params());
-        assert_eq!(printed, format!("['{long}': 1]"));
+        assert_eq!(printed, format!("['{long}': $[1]]"));
         let row = |n| map(vec![("x: 1, y", int(n)), ("z", int(2))]);
-        assert_eq!(pretty_print(&row(1), &params()), "['x: 1, y': 1, z: 2]");
+        assert_eq!(
+            pretty_print(&row(1), &params()),
+            "['x: 1, y': $[1], z: $[2]]"
+        );
         assert_eq!(
             pretty_print(&list(vec![row(1), row(12)]), &params()),
-            "[\n  ['x: 1, y': 1,  z: 2],\n  ['x: 1, y': 12, z: 2]\n]"
+            "[\n  ['x: 1, y': $[1],  z: $[2]],\n  ['x: 1, y': $[12], z: $[2]]\n]"
         );
         let floored = PrintParams {
             min_quote_hashes: 2,
@@ -473,7 +482,7 @@ mod tests {
         };
         assert_eq!(
             pretty_print(&map(vec![("a.b", int(1))]), &floored),
-            "[##'a.b'##: 1]"
+            "[##'a.b'##: $[1]]"
         );
     }
 
@@ -489,7 +498,7 @@ mod tests {
 
         fn shape(&self) -> Shape<'_, Self> {
             if self.cells == 0 {
-                return Shape::Atom("1".into());
+                return Shape::Atom("1");
             }
             let entries = ["a", "b", "c", "d"].into_iter().map(|key| {
                 let child = Self {

@@ -1,5 +1,5 @@
 # codes: T0010
 # at: 5:12
 # contains: a `...x` spread copies the elements of a list
-let n = 42
+let n = $[42]
 return [...$n]

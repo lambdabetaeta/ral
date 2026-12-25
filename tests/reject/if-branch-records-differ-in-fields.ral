@@ -1,5 +1,5 @@
 # codes: T0011
-# at: 5:41
+# at: 5:44
 # contains: an `if` returns one type, but its branches return [a: Int] and [b: Int]
 # Value-only joins require matching result types (SPEC §19.7).
-if true { return [a: 1] } else { return [b: 2] }
+if true { return $[[a: 1]] } else { return $[[b: 2]] }

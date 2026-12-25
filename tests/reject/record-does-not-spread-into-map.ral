@@ -1,6 +1,6 @@
 # codes: T0010
-# at: 5:16
+# at: 5:18
 # contains: a `...x` spread inside a map literal
-let r = [a: 1]
-let m = [:, ...$r, b: 2]
+let r = $[[a: 1]]
+let m = $[[:, ...$r, b: 2]]
 return $m

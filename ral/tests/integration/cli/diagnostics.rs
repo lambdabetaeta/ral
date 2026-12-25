@@ -60,7 +60,7 @@ fn a_function_faults_at_its_definition_not_at_its_call() {
 fn a_failure_in_a_module_names_the_module_wherever_it_ran() {
     let dir = Scratch::new("ral_use_fault");
     let module = dir.join("mod.ral");
-    std::fs::write(&module, "let z = 0\nreturn $[1 / $z]\n").unwrap();
+    std::fs::write(&module, "let z = $[0]\nreturn $[1 / $z]\n").unwrap();
     for script in [
         "use 'MOD'",
         "await !{spawn { use 'MOD'; return 1 }}",

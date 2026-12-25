@@ -4,7 +4,7 @@
 # The `/bin/echo` commands of a report as `word@line:principal`, sorted since
 # workers end in any order
 let echoed = { |report|
-    sort-list !{fold { |acc o|
+    sort-text !{fold { |acc o|
         case $o[what] [
             `command: { |c|
                 if $[$c[argv][0] == '/bin/echo'] {
@@ -29,7 +29,7 @@ within [env: [:, USER: 'ada']] {
             await $h
         }
     }}}
-    echo !{echoed !{audit { par { |x| /bin/echo $x; return () } [one, two] 2 }}}
+    echo !{echoed !{audit { par { |x| /bin/echo $x; return () } [one, two] $[2] }}}
     echo !{echoed !{audit {
         both { /bin/echo left; return () } { within [env: [:, USER: 'bo']] { /bin/echo right; return () } }
     }}}

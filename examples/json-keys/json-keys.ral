@@ -6,7 +6,7 @@
 # and each key stays one value all the way through the comparison.
 
 let docs = map { |p| return [file: $p, keys: !{keys !{from-json < $p}}] } !{args}
-let every-key = sort-list !{nub !{flat-map { |d| return $d[keys] } $docs}}
+let every-key = sort-text !{nub !{flat-map { |d| return $d[keys] } $docs}}
 
 for $docs { |d|
     echo $d[file]

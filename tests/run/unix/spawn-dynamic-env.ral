@@ -33,7 +33,7 @@ await $h5
 
 # A handle made and awaited inside a grant with an fs policy just works
 grant [fs: [read: [`absolute /], write: [`absolute /]]] {
-    let hg = !{spawn { return 1 }}
+    let hg = !{spawn { return $[1] }}
     echo !{await $hg}
 }
 
@@ -49,7 +49,7 @@ echo !{is-done $hp}
 cancel $hp
 # A ready poll claims nothing: the handle is still awaited after it, while a
 # handle cancel claimed polls as `stopping or `consumed without failing
-let hs = !{spawn { return 7 }}
+let hs = !{spawn { return $[7] }}
 let settled = { |h| case !{poll $h} [
     `ready: { |s| return $s },
     `running: { |_| sleep 0.01; settled $h },
@@ -57,7 +57,7 @@ let settled = { |h| case !{poll $h} [
     `consumed: { |_| fail [status: 1, message: "unexpected consumed"] }
 ] }
 let sampled = settled $hs
-echo !{case $sampled[outcome] [`ok: { |v| return $v }, `err: { |_| return -2 }, `exited: { |_| return -3 }, `stopped: { |_| return -4 }]}
+echo !{case $sampled[outcome] [`ok: { |v| return $v }, `err: { |_| return $[-2] }, `exited: { |_| return $[-3] }, `stopped: { |_| return $[-4] }]}
 echo !{is-done $hs}
 echo !{await $hs}
 let hc = !{spawn { sleep 30 }}

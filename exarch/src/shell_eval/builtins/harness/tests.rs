@@ -53,7 +53,7 @@ fn report_of(session: &mut Agent, name: &str, command: &str) -> Status<FOValue> 
             "exarch-agents `start [prompt: 'go', name: '{name}', type: `amnemon, grant: `inherit, model: `inherit]"
         ),
     );
-    assert_shows(&started, &["live: 1"]);
+    assert_shows(&started, &["live: $[1]"]);
     let input = eventually(WAIT, || take_input(session)).expect("the helper reports");
     let (
         Post {
@@ -119,7 +119,7 @@ fn the_contexts_numbers_are_integers() {
         &mut session,
         r#"let row = !{exarch-context `list}[0]
          let found = !{exarch-context `grep [pattern: 'prompt', over: `all]}
-         let turn = !{exarch-context `read [from: 1, to: 1]}[0]
+         let turn = !{exarch-context `read $[[from: 1, to: 1]]}[0]
          let sum = $[$row[tokens] * 0 + $found[total] + $found[hits][0][line] + $turn[turn]]
          echo "the sum is $sum""#,
     );
@@ -137,21 +137,29 @@ fn a_malformed_request_is_refused_where_it_is_written() {
             "no field named 'grnat'",
         ),
         (
-            "exarch-schedules `add [trigger: `after '1s', label: 'nightly', prompt: 'wake', extra: 1]",
+            "exarch-schedules `add $[[trigger: `after '1s', label: 'nightly', prompt: 'wake', extra: 1]]",
             "no field named 'extra'",
         ),
-        ("exarch-context `read [from: 1]", "to"),
-        ("exarch-context `gist [[from: 1, to: 2]]", "text"),
+        ("exarch-context `read $[[from: 1]]", "to"),
+        ("exarch-context `gist $[[[from: 1, to: 2]]]", "text"),
         ("exarch-context `gist []", "the list of gists is empty"),
         (
-            "exarch-context `gist [[from: 2, to: 1, text: 'x']]",
+            "exarch-context `gist $[[[from: 2, to: 1, text: 'x']]]",
             "turn span starts at 2 after its end 1",
         ),
         (
-            "exarch-context `gist [[from: 1, to: 1, text: !{repeat 2001 'x'}]]",
+            "exarch-context `gist $[[[from: 1, to: 1, text: !{repeat $[2001] 'x'}]]]",
             "a gist's text has 2001 bytes; limit is 2000",
         ),
         ("exarch-agents `reply { echo hi }", "T0074"),
+        (
+            "exarch-surface `card [`measure [value: 7]]",
+            "write a number as `$[5]`",
+        ),
+        (
+            "exarch-pins `set [key: 'k', body: `measure [value: 7]]",
+            "write a number as `$[5]`",
+        ),
     ] {
         let result = eval(&mut session, source);
         assert!(
@@ -239,10 +247,10 @@ fn the_task_kit_keeps_every_field_until_it_is_cleared() {
     for source in [
         r#"let f = { exarch-tasks `add "fix the parser" }; !{f}"#,
         r#"exarch-tasks `add "write docs""#,
-        "exarch-tasks `status [id: 1, status: `doing]",
-        r#"exarch-tasks `tag [id: 1, tag: "urgent"]"#,
-        r#"exarch-tasks `note [id: 1, note: "blocked on review"]"#,
-        "exarch-tasks `status [id: 2, status: `done]",
+        "exarch-tasks `status $[[id: 1, status: `doing]]",
+        r#"exarch-tasks `tag $[[id: 1, tag: "urgent"]]"#,
+        r#"exarch-tasks `note $[[id: 1, note: "blocked on review"]]"#,
+        "exarch-tasks `status $[[id: 2, status: `done]]",
     ] {
         ok(&mut session, source);
     }
@@ -261,7 +269,7 @@ fn the_task_kit_keeps_every_field_until_it_is_cleared() {
     assert!(read.contains("`none") && !read.contains("`some"), "{read}");
     ok(&mut session, r#"exarch-tasks `add "fresh""#);
     let listed = ok(&mut session, "exarch-tasks `list");
-    assert_shows(&listed, &["id: 1", "fresh", "`open"]);
+    assert_shows(&listed, &["id: $[1]", "fresh", "`open"]);
 }
 
 #[test]

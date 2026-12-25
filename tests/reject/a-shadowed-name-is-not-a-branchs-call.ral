@@ -3,4 +3,4 @@
 # contains: `f` takes 1 argument, `inner`, but this call gives it none
 # contains: `inner` is missing
 let f = { |outer| $outer }
-let g = if true { let f = { |inner| $inner }; f } else { 1 }
+let g = if true { let f = { |inner| $inner }; f } else { $[1] }

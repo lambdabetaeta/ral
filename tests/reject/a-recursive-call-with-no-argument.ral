@@ -1,4 +1,4 @@
 # codes: T0011
-# at: 4:49
+# at: 4:52
 # contains: `f` takes 1 argument, `n`, but this call gives it none
-let f = { |n| if $[$n == 0] { return 0 } else { f } }
+let f = { |n| if $[$n == 0] { return $[0] } else { f } }

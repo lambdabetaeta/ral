@@ -5,4 +5,4 @@
 # Scaled to 10 (200x) so `just bench`'s whole suite finishes in well under
 # 120s; the per-launch cost this benchmark measures is unaffected by count.
 
-for !{range 1 11} { |_| echo a | cat > /dev/null }
+for !{range $[1] $[11]} { |_| echo a | cat > /dev/null }

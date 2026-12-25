@@ -70,7 +70,7 @@ fn is_blank(ch: char) -> bool {
 /// before `>`/`<`, `:` and `,` all begin something else when they open a
 /// token and are ordinary mid-word.  Position matters beyond that too:
 /// `scan_bare_fragment` splits a `:` before whitespace, `,`, or a closer (`]`, `}`, `)`), and
-/// punctuates a `,` inside `[…]`. See [`crate::syntax::quote::is_bare_word`] for
+/// punctuates a `,` inside `[…]`. See `is_bare_word` in [`crate::syntax::quote`] for
 /// whole-string classification.
 fn continues_bare_word(ch: char) -> bool {
     !(ch.is_control()

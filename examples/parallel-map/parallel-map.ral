@@ -7,7 +7,7 @@
 
 let outcome = par { |f|
     return [path: $f, ok: !{try { gzip -kf -- $f; return true } { |_| return false }}]
-} !{args} 4
+} !{args} $[4]
 
 let by = group-by { |r|
     if $r[ok] { return 'gzipped' } else { return 'failed' }

@@ -1,9 +1,9 @@
 # An under-applied builtin is a block of the remaining parameters.
-let n = nth 0
+let n = nth $[0]
 echo $n
-echo !{n [7, 8]}
+echo !{n $[[7, 8]]}
 
 # A native that meets the rest of its arguments across an inner try
 # answers to the outer handler.
-let at = { |i| try { nth $i } { |_| nth 0 } }
-echo !{try { at 1 [42] } { |_| return 77 }}
+let at = { |i| try { nth $i } { |_| nth $[0] } }
+echo !{try { at $[1] $[[42]] } { |_| return $[77] }}

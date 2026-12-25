@@ -141,7 +141,7 @@ mod tests {
             (hosts("'example.com:443'"), "example.com:443"),
             (hosts("''"), ""),
             // One entry alone: beside a string it would be a type error.
-            (hosts("1"), ""),
+            (hosts("$[1]"), ""),
             ("return [hosts: ['a.example']]".into(), "search"),
             (
                 "return [hosts: [], search: { echo }]".into(),

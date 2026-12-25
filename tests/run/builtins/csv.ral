@@ -26,9 +26,9 @@ try { to-csv [[:, a: '1'], [:, a: '2', b: '3']] } { |e| echo $e[message] }
 try { to-csv [[:, a: '1', b: '2'], [:, b: '3', c: '4']] } { |e| echo $e[message] }
 try { to-csv [[:]] } { |e| echo $e[message] }
 
-let encoded = !{to-csv [[a: 1]] | from-string}
+let encoded = !{to-csv $[[[a: 1]]] | from-string}
 if $[$encoded != "a\n1\n"] { fail [status: 1, message: 'to-csv must encode a record with a numeric cell'] }
 
-try { to-csv [[a: [k: 1]]] } { |e| echo $e[message] }
+try { to-csv $[[[a: [k: 1]]]] } { |e| echo $e[message] }
 
 echo 'csv tests done'

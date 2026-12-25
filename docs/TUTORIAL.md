@@ -72,6 +72,10 @@ The first important rule is:
 
 > A bare word in command position runs a command. A quoted word is data.
 
+The second is that **a bare word is text, digits included, and a number is
+written in `$[…]`**, as in `nth $[2] $hosts`. A program takes words, so its
+arguments need none: `head -n 5`.
+
 These definitions do different things:
 
     let greeting = 'hello'   # bind the String "hello"
@@ -103,7 +107,7 @@ argument, or `return`, it is a string:
 Bindings are immutable. A later `let` shadows an earlier binding; it does not
 change it:
 
-    let n = 1
+    let n = $[1]
     let n = $[$n + 1]
 
 ral never word-splits a value:
@@ -217,13 +221,13 @@ and their local bindings disappear at the closing brace:
 Multi-parameter blocks are curried:
 
     let add      = { |x y| return $[$x + $y] }
-    let add-five = add 5
-    add-five 3                              # 8
+    let add-five = add $[5]
+    add-five $[3]                           # 8
 
 A block may also return a block, and arguments left over go to it:
 
     let scale = { |k| let twice = $[$k * 2]; return { |x| $[$x * $twice] } }
-    scale 5 3                               # 30
+    scale $[5] $[3]                         # 30
 
 A function in ral is a parameterised, stored command.
 
@@ -237,7 +241,8 @@ Arithmetic, comparison, and Boolean logic live in `$[…]`:
     $[$x >= 0 && $x < 10]
     $[not $done]
 
-Arithmetic requires numbers. `&&`, `||`, and `not` require booleans; there is no
+Arithmetic and ordering require numbers, and text is read as one with `int` or
+`float`. `&&`, `||`, and `not` require booleans; there is no
 truthiness conversion. `/` on two integers is integer division.
 
 `if` takes a `Bool` and block branches:
@@ -258,7 +263,8 @@ A two-armed `if` returns a value:
         if $[$n < 0] { return negative }
         else         { return nonnegative }
 
-`==` inside `$[…]` compares data structurally. `lt` and `gt` compare strings lexicographically.
+`==` inside `$[…]` compares data structurally, both sides of one type. `<`, `>`,
+`max` and `sort-list` take numbers only; `sort-text` sorts text.
 
 Failure and falsehood are different:
 
@@ -313,16 +319,17 @@ Patterns take values apart:
     let [name: name, address: [city: city]] = $person
 
 A field that isn't there is a type error, found before the run; a list of
-another length fails when it is matched, and `try` can catch it. `range 1 5`
-returns `[1, 2, 3, 4]`.
+another length fails when it is matched, and `try` can catch it. One `$[…]`
+serves a whole list or record, so `range $[1] $[5]` returns `$[[1, 2, 3, 4]]`.
 
 ### Collection functions
 
 Blocks are values, so functions can take them:
 
-    map    { |x| return $[$x * 2] } [1, 2, 3]   # [2, 4, 6]
-    filter { |x| return $[$x > 2] } [1, 2, 3]   # [3]
-    fold   { |s x| return $[$s + $x] } 0 [1, 2, 3]   # 6
+    let ns = $[[1, 2, 3]]
+    map    { |x| return $[$x * 2] } $ns          # $[[2, 4, 6]]
+    filter { |x| return $[$x > 2] } $ns          # $[[3]]
+    fold   { |s x| return $[$s + $x] } $[0] $ns  # 6
 
 `map` collects the values your block returns; `fold` needs the next
 accumulator back at every step. A command alone won't do. Use `each` to run
@@ -394,8 +401,8 @@ command, and the pipeline's value is the final stage's.
 Each stage must be a command ready to run. A function still waiting for an
 argument is a type error, because there is nothing there to start:
 
-    cat notes.txt | fold-lines { |n line| return $[$n + 1] }     # error
-    cat notes.txt | fold-lines { |n line| return $[$n + 1] } 0   # runs
+    cat notes.txt | fold-lines { |n line| return $[$n + 1] }        # error
+    cat notes.txt | fold-lines { |n line| return $[$n + 1] } $[0]   # runs
 
 Apply such a stage to its argument rather than piping into it. The second line
 runs and returns the number of lines.
@@ -416,7 +423,7 @@ The encoders are `to-line`, `to-string`, `to-lines`, `to-json`, `to-jsonl`,
 `to-csv`, and `to-bytes` — each takes one value and writes its encoded bytes. `to-bytes` is
 `from-bytes`'s inverse and takes a `Bytes` value; ral has no byte literal, so
 `ints-to-bytes` writes bytes given as numbers, and
-`ints-to-bytes [104, 105] | from-bytes` is how a `Bytes` value is minted.
+`ints-to-bytes $[[104, 105]] | from-bytes` is how a `Bytes` value is minted.
 
 Decode while bytes are flowing, and let the decoder be the last stage. Its
 returned value is the pipeline's, and `let` binds it:
@@ -424,6 +431,9 @@ returned value is the pipeline's, and `let` binds it:
     let branch = git branch --show-current | from-line
     let config = curl -fsS $url | from-json
     let rows   = curl -fsS $csv-url | from-csv
+
+JSON keeps text and numbers apart, and nothing warns you: `to-json [port: 80]`
+writes `"80"`, and `to-json $[[port: 80]]` writes `80`.
 
 `from-csv`, like `from-json`, checks data against the shape your script uses.
 A written key reads a row as a record; a computed key reads it as a map:
@@ -459,7 +469,7 @@ its final stage's. The type checker checks every stage before a process starts.
 
 Values compose by application, not by `|`:
 
-    let evens   = filter { |n| return $[$n % 2 == 0] } !{range 1 10}
+    let evens   = filter { |n| return $[$n % 2 == 0] } !{range $[1] $[10]}
     let doubled = map { |n| return $[$n * 2] } $evens
 
 File I/O is a redirect plus a codec:
@@ -495,7 +505,7 @@ for a command whose output should pass through.
 pipeline like any other decoder:
 
     let commits = git log --oneline | from-lines
-    take 5 $commits
+    take $[5] $commits
 
 Every line reader splits the same way: a line ends at `\n` or `\r\n`, and the
 last line need not end at all. `to-lines` ends every line with `\n`.
@@ -522,12 +532,11 @@ Use `within` for a scoped directory or environment:
         make -j !{nproc}
     }
 
-    within [env: [:, RUST_LOG: debug, PORT: '8080']] {
+    within [env: [:, RUST_LOG: debug, PORT: 8080]] {
         cargo run
     }
 
-`env:` is a map from variable name to string, so a number is quoted: nothing
-is converted for you. At the closing brace the environment is as it was, and
+`env:` is a map from variable name to text, which `8080` already is. At the closing brace the environment is as it was, and
 with `dir:` so is the directory. Without `dir:`, a `cd` inside stays. Functions
 called inside the block see the active overrides, even if defined elsewhere.
 
@@ -626,7 +635,7 @@ ral's cooperative stops, not terminal signals to external children.
 
 The prelude contains common policies:
 
-    retry 3 { curl -fsS $url }
+    retry $[3] { curl -fsS $url }
     attempt { rm stale.lock }
     passes { grep -q ERROR log.txt }        # Bool
     tolerate [1] { diff old new }           # 1 counts as success
@@ -957,6 +966,7 @@ that turn data back into source text.
 | bash | ral |
 |---|---|
 | `x=foo` | `let x = 'foo'` |
+| `n=5` | `let n = $[5]` |
 | `x=$(command)` | `let x = command` |
 | `$(command)` inline | `!{command}` |
 | `"$value"` to prevent splitting | `$value` — values never split |

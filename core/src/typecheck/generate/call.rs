@@ -5,9 +5,8 @@ use crate::ir::{
     CommandName, CommandWord, Comp, CompKind, Exec, ThunkNode, Val, ValListElem, argv_positional,
 };
 use crate::source::{Span, Spanned, WithSpan};
-use crate::syntax::ast::WordLiteral;
 use crate::syntax::{Name, Pattern, Redirects};
-use crate::ty::{Graph, Head, Kind, Scheme, SiteCell, ValIx, ValShape};
+use crate::ty::{Graph, Head, Scheme, SiteCell, ValIx};
 use crate::typecheck::builtins::{Arm, BuiltinDiagnostic, Convention, Decl, Manifest, Takes};
 use crate::typecheck::error::{
     Argument, Callee, Reason, Slot, Spent, SpreadHead, TypeError, TypeErrorKind,
@@ -67,29 +66,6 @@ struct Passed<'v> {
 fn forced_variable(head: &Comp) -> Option<&str> {
     match &head.item {
         CompKind::Force(value) => written(value),
-        _ => None,
-    }
-}
-
-/// What is wrong with a numeral that `arg` writes bare and no number can hold,
-/// which a command line passes as text, where `wanted` is a number's type.
-fn too_large(arg: &Spanned<Val>, wanted: &ValShape) -> Option<String> {
-    use ValShape::{Float, Free, Int};
-    let (
-        Val::String(text),
-        Int
-        | Float
-        | Free {
-            kind: Kind::Number, ..
-        },
-    ) = (&arg.item, wanted)
-    else {
-        return None;
-    };
-    // A quoted word is longer than its text.
-    let bare = arg.span?.range().len() == text.len();
-    match WordLiteral::classify(text) {
-        Some(WordLiteral::TooLarge(shape)) if bare => Some(shape.too_large(text)),
         _ => None,
     }
 }
@@ -359,7 +335,6 @@ impl Generator {
                 Reason::Argument(Box::new(Argument {
                     slot: slot.clone(),
                     name: written(&arg.item).map(Into::into),
-                    too_large: too_large(arg, &types[types.root()[0]].shape),
                     recursive: this.is_decided_by_recursion(slot, &types),
                     types,
                 }))
@@ -817,17 +792,17 @@ mod tests {
                 ("upper 1 2", "T0011", "`upper` takes 1 argument", "2"),
                 // What never returns, however it is named, returns no block.
                 (
-                    "$fail [status: 1, message: 'a'] 'b'",
+                    "$fail $[[status: 1, message: 'a']] 'b'",
                     "T0011",
                     "`fail` never returns",
                     "'b'",
                 ),
                 // The surplus went to the function returned.
                 (
-                    "nth 0 [{ |x y| return $y }] 1",
+                    "nth $[0] [{ |x y| return $y }] $[1]",
                     "T0011",
                     "the block takes 2 arguments, `x` and `y`, but this call gives it 1",
-                    "nth 0 [{ |x y| return $y }] 1",
+                    "nth $[0] [{ |x y| return $y }] $[1]",
                 ),
                 // A handler leaves a command's output text.
                 (
@@ -847,8 +822,8 @@ mod tests {
         accepts(
             Unit::Script,
             &[
-                "let upper = { |x| return 41 }; let n = upper 'x'; $[$n + 1]",
-                "let echo = { |x| return 41 }; let n = echo 'x'; $[$n + 1]",
+                "let upper = { |x| return $[41] }; let n = upper 'x'; $[$n + 1]",
+                "let echo = { |x| return $[41] }; let n = echo 'x'; $[$n + 1]",
             ],
         );
     }

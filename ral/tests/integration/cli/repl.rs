@@ -150,7 +150,7 @@ fn rc_umask_and_limits_reach_children() {
         ("umask", "`set '077'"),
         (
             "limits",
-            "[open-files: `set 64, core-bytes: `set 1048576, stack-bytes: `inherit]",
+            "[open-files: `set $[64], core-bytes: `set $[1048576], stack-bytes: `inherit]",
         ),
     ]));
     let file = env[1].1.join("created");

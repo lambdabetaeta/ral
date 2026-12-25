@@ -8,7 +8,7 @@ use crate::ir::Comp;
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{DynamicEnv, FrameKind, Terms};
 use crate::source::SourceDb;
-use crate::ty::{Fixings, Scheme};
+use crate::ty::Scheme;
 use serde::{Deserialize, Serialize};
 
 pub(super) type RowId = u32;
@@ -21,7 +21,6 @@ pub(super) struct Wire {
     pub handlers: Vec<Frame>,
     pub sources: SourceDb,
     pub terms: Terms,
-    pub fixings: Fixings,
     pub grant: RawDatum<SpawnGrant>,
 }
 

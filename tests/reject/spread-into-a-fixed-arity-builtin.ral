@@ -1,4 +1,4 @@
 # codes: T0056
-# at: 4:23
+# at: 4:26
 # contains: to-json $xs[0]
-let xs = [1]; to-json ...$xs ...$xs
+let xs = $[[1]]; to-json ...$xs ...$xs

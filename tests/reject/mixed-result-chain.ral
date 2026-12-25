@@ -2,5 +2,5 @@
 # at: 5:33
 # contains: `?` returns one type, but its sides return text (String) and an Int
 # A mismatched join retains the downstream numeric-use error.
-let zzv = return hello ? return 1
+let zzv = return hello ? return $[1]
 return $[$zzv + 1]

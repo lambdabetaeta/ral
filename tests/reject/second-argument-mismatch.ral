@@ -1,5 +1,5 @@
 # codes: T0010
-# at: 5:7
+# at: 5:10
 # contains: the block takes an Int for `y`, but this is text (String)
 let f = { |x| { |y| return $[$x + $y] } }
-!{f 1 hello}
+!{f $[1] hello}

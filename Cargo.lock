@@ -5505,7 +5505,6 @@ dependencies = [
  "dunce",
  "either",
  "fastrand",
- "getrandom 0.4.4",
  "globset",
  "guest-abi",
  "icu_casemap",

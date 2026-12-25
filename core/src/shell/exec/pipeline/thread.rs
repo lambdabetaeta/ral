@@ -347,7 +347,7 @@ mod tests {
         let (stdout, _reader) = downstream(Edge::new());
         let (_, end) = returned(
             &mut crate::test_helper::core_shell(),
-            "!{ let go = { |n| go $[$n + 1] }; go 0 }",
+            "!{ let go = { |n| go $[$n + 1] }; go $[0] }",
             stdout,
             crate::shell::evaluator::machine::evaluate,
             |stage| stage.cancel(CancelCause::ReaderGone),

@@ -1,6 +1,0 @@
-# codes: T0010
-# at: 6:15
-# contains: `<` compares values of one type, but its sides are an Int and text (String)
-let a = 1
-let h = hello
-return $[$a < $h]

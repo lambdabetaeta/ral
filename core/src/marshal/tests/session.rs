@@ -13,9 +13,7 @@ use crate::shell::runtime::{
     Value,
 };
 use crate::source::SourceOrigin;
-use crate::sync::LockExt as _;
 use crate::test_helper::{Tree, fresh_shell, process_cwd, steps, trace};
-use crate::ty::{Side, UnitId};
 use serde_json::json;
 use std::path::Path;
 
@@ -62,9 +60,6 @@ fn full() -> Shell {
         large_binding_bytes: 1 << 20,
     });
     shell.arm_worker_retention(5);
-    (shell.fixings())
-        .fix(UnitId::fresh(), 0, Side::Number, "/n")
-        .unwrap();
     let block = shell.env.get("blk").unwrap().clone();
     let entry = |name: &str| HandlerEntry::ral_per_name(name.into(), block.clone());
     let handlers = &mut shell.dynamic_env.handlers;
@@ -149,19 +144,6 @@ fn a_child_inherits_terms_but_no_host_local_authority() {
         let exempt = session.bindings.exempts(&name);
         assert!(exempt, "inherited {name} is baseline");
     }
-
-    // A fixing is inherited, and one made in the child stays there.
-    let fixed = |shell: &Shell| -> Vec<_> {
-        let fixings = &shell.fixings().0;
-        fixings.lock_ignore_poison().keys().copied().collect()
-    };
-    let [(unit, var)] = fixed(&parent)[..] else {
-        panic!("the parent made one fixing")
-    };
-    assert!(child.fixings().fix(unit, var, Side::Text, "/t").is_err());
-    let fresh = UnitId::fresh();
-    child.fixings().fix(fresh, 0, Side::Text, "/t").unwrap();
-    assert_eq!(fixed(&parent), [(unit, var)]);
 }
 
 #[test]
@@ -203,7 +185,7 @@ fn a_restriction_resolves_against_the_childs_inherited_cwd() {
 fn a_linked_module_runs_in_the_child_without_loading_again() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("linked.ral");
-    std::fs::write(&file, "let n = 7").unwrap();
+    std::fs::write(&file, "let n = $[7]").unwrap();
     let mut parent = fresh_shell();
     let path = crate::syntax::quote_word(file.to_str().unwrap());
     run(&mut parent, format!("let linked = {{ use {path} }}"));

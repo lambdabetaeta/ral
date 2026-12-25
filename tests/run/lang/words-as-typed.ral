@@ -1,0 +1,12 @@
+# A bare word is text and arrives as typed; a number is written in `$[…]`
+echo 007 +5 -0 3.10 1.50e300 99999999999999999999
+let v = 007
+let xs = [3.10, 1.0E5]
+echo $v ...$xs
+to-json [port: 5432]; echo
+to-json $[[port: 5432]]; echo
+let d = temp-dir
+within [dir: $d] { echo hi > 007 }
+echo !{exists "$d/007"} !{exists "$d/7"}
+rm -rf $d
+echo $[+5] $[-007] $[1.50]

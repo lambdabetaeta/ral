@@ -292,7 +292,7 @@ fn one_gist_over_everything_is_enough_at_the_brink() {
     for _ in 0..50 {
         close_exchange(&mut session, "ask", "answer");
     }
-    let call = "exarch-context `gist [[from: 1, to: 100, text: 'everything']]";
+    let call = "exarch-context `gist $[[[from: 1, to: 100, text: 'everything']]]";
     let script = Script::new()
         .then(Reply::tool_calls(vec![ral_call("c0", call)]).input(120_000))
         .then(Reply::text("done"));

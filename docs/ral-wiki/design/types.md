@@ -22,8 +22,8 @@
 
 ## Kinds
 
-- A type variable carries a kind on the chain **number ⊂ comparable ⊂ scalar ⊂ nonunit ⊂ data ⊂ any**. A kind admits the heads whose least kind lies at or below it; two variables unite at the smaller kind.
-- Each operator states the kind it takes: arithmetic `number`, ordering `comparable`, interpolation and redirects `scalar` (a program's argument is one too, judged by its head without kinding its variable: [[invariants/exec-argv-is-words|exec-argv-is-words]]), `==` and the encoders `data`. A boundary's result has the kind `nonunit`. A helper over them keeps its generality: `let log = { |n| echo "n: $n" }` is `∀α:scalar`.
+- A type variable carries a kind on the chain **number ⊂ numeric ⊂ scalar ⊂ nonunit ⊂ data ⊂ any**. A kind admits the heads whose least kind lies at or below it; two variables unite at the smaller kind.
+- Each operator states the kind it takes: arithmetic and ordering `number`, `int`, `float` and a status `numeric` (a number, or text that spells one), interpolation and redirects `scalar` (a program's argument is one too, judged by its head without kinding its variable: [[invariants/exec-argv-is-words|exec-argv-is-words]]), `==` and the encoders `data`. A boundary's result has the kind `nonunit`. A helper over them keeps its generality: `let log = { |n| echo "n: $n" }` is `∀α:scalar`.
 - `data` is deep: no function or handle occurs at any depth.
 - There are no dictionaries ([[decisions/260930_operators-are-kinded|operators-are-kinded]]).
 
@@ -31,7 +31,7 @@
 
 - Records are row-polymorphic; the row algebra, the update rule and what is rejected are in [[design/row-types|row-types]].
 - Records type labels and maps type data; a total option table is a closed record type ([[design/records-and-maps|records-and-maps]]).
-- A leaf's value type is fixed by the grammar that classifies the word, never by the hole it lands in, so no defaulting rule touches a leaf ([[invariants/numerals-denote-numbers|numerals-denote-numbers]]).
+- A leaf's value type is fixed by where it is written, a bare word being text and a numeral in `$[…]` a number, never by the hole it lands in, so no defaulting rule touches a leaf ([[invariants/a-word-is-its-text|a-word-is-its-text]]).
 
 ## Where the other rules live
 
@@ -49,7 +49,7 @@ Inference needs no annotations. Generalisation happens at a `let` and rests on t
 - **No value restriction is needed.** Bindings are immutable, so there are no polymorphic references. CBPV's `Bind` runs a computation before binding its result, so what is generalised is a value whose effect has already happened. Whatever an effectful right-hand side can still emit is typed independently of the variables the bind generalises: values pass through the scheme, bytes are untyped, and a failure carries an error of a closed data type. The last is required, because a failure raised inside a generalised right-hand side escapes the bind and preservation holds only because its payload mentions no generalised variable.
 - **Boundary variables are weak.** A boundary admits data against the type the checker solved at its call, so its result carries *weak* variables that a `let` never quantifies: one type per unit ([[decisions/260930_a-let-generalises-what-is-not-weak|a-let-generalises-what-is-not-weak]], [[invariants/a-boundary-returns-data|a-boundary-returns-data]], [[decisions/260930_a-boundary-is-checked-against-its-type|a-boundary-is-checked-against-its-type]]).
 
-The evaluator relies on this: a value of a shape that the types rule out, or a name that nothing binds, is `InvariantFailure::IllTyped` or `Unbound`, which says that ral and not the program is at fault. What types do not say (bounds, missing keys, lengths, overflow, numerals, UTF-8, argument words) is refused in the program's own terms, and so is a row of `to-csv` that is no record, since that builtin's scheme leaves its rows open. Decoded data is admitted against the checker's type before it is used, so it upholds the same ([[invariants/a-boundary-returns-data|a-boundary-returns-data]]). Tested by `no_wrong_program_reaches_the_evaluator_s_own_refusal` (`core/tests/integration/api/ill_typed.rs`).
+The evaluator relies on this: a value of a shape that the types rule out, or a name that nothing binds, is `InvariantFailure::IllTyped` or `Unbound`, which says that ral and not the program is at fault. What types do not say (bounds, missing keys, lengths, overflow, text that spells no number, UTF-8, argument words) is refused in the program's own terms, and so is a row of `to-csv` that is no record, since that builtin's scheme leaves its rows open. Decoded data is admitted against the checker's type before it is used, so it upholds the same ([[invariants/a-boundary-returns-data|a-boundary-returns-data]]). Tested by `no_wrong_program_reaches_the_evaluator_s_own_refusal` (`core/tests/integration/api/ill_typed.rs`).
 
 ## See also
 

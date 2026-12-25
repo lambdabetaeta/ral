@@ -286,7 +286,7 @@ type is what substitutability demands rather than a simplification: a handler
 exists to stand in for a command, and a command is sent text, so an arm which
 expected typed arguments could not be put in that command's place. Every
 argument is therefore rendered on the way in, and an arm reads `'1'` where the
-call site wrote `1`.
+call site wrote `$[1]`.
 
 Ordinary functions still have the parameter list declared by their lambda.
 There is no variadic exception in the value calculus: command dispatch packs

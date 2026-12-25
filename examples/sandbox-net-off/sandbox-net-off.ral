@@ -18,7 +18,7 @@ let resolved = grant [net: `offline] {
     }}
 }
 
-for !{sort-list-by { |d| return $d[name] } $resolved} { |d|
+for !{concat !{values !{group-by { |d| return $d[name] } $resolved}}} { |d|
     echo "  $d[name] $d[version]"
 }
 echo "!{length $resolved} deps pinned"

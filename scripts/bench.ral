@@ -25,8 +25,8 @@ let run_one = { |b|
     hyperfine --warmup 3 --runs 15 --export-json $out "$bin $b[file]" > /dev/null
     let report  = from-json < $out
     let result  = $report[results][0]
-    let median  = round $[$result[median] * 1000.0] 2
-    let stddev  = round $[$result[stddev] * 1000.0] 2
+    let median  = round $[$result[median] * 1000.0] $[2]
+    let stddev  = round $[$result[stddev] * 1000.0] $[2]
     return [id: $b[id], median: $median, stddev: $stddev]
 }
 

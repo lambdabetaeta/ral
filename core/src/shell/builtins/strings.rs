@@ -281,36 +281,8 @@ fn match_count(operation: &str, kind: LiteralOrRegex, pattern: &str, matches: us
     )
 }
 
-fn number_failure(operation: &str, text: &str, target: IntOrFloat, why: NumberFault) -> Error {
-    Error::invalid(
-        operation,
-        InvalidCause::Number {
-            text: text.into(),
-            target,
-            why,
-        },
-    )
-}
-
 pub(super) fn builtin_to_int(args: &[Value]) -> Settled<Value> {
-    match args[0].view() {
-        View::Int(n) => Ok(Value::int(n)),
-        View::Float(f) if f.get().fract() == 0.0 => f
-            .to_i64()
-            .map(Value::int)
-            .ok_or_else(|| Error::invalid("int", InvalidCause::IntegerRange(f)).into()),
-        View::Float(f) => Err(Error::invalid("int", InvalidCause::NonIntegral(f)).into()),
-        View::String(s) => s.trim().parse::<i64>().map(Value::int).map_err(|error| {
-            let why = match error.kind() {
-                std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => {
-                    NumberFault::OutOfRange
-                }
-                _ => NumberFault::Syntax,
-            };
-            number_failure("int", s, IntOrFloat::Int, why).into()
-        }),
-        _ => Err(args[0].expected("int", Kind::Comparable).into()),
-    }
+    Ok(Value::int(args[0].read_int("int")?))
 }
 
 pub(super) fn builtin_to_float(args: &[Value]) -> Settled<Value> {
@@ -323,9 +295,14 @@ pub(super) fn builtin_to_float(args: &[Value]) -> Settled<Value> {
                 Ok(None) => NumberFault::NonFinite,
                 Err(_) => NumberFault::Syntax,
             };
-            Err(number_failure("float", s, IntOrFloat::Float, why).into())
+            let cause = InvalidCause::Number {
+                text: s.to_string(),
+                target: IntOrFloat::Float,
+                why,
+            };
+            Err(Error::invalid("float", cause).into())
         }
-        _ => Err(args[0].expected("float", Kind::Comparable).into()),
+        _ => Err(args[0].expected("float", Kind::Numeric).into()),
     }
 }
 

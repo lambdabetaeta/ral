@@ -1,4 +1,4 @@
 # codes: T0010
-# at: 4:24
+# at: 4:26
 # contains: couldn't match
-return [`ok 1, `err 2, `ok hello]
+return $[[`ok 1, `err 2, `ok hello]]

@@ -258,7 +258,7 @@ mod tests {
         let (t, host, sink) = dressed(&[(
             "p",
             HookEvent::Chpwd,
-            "{ |_| record !{_ed-state 0 { |n| return $[$n + 1] }} }",
+            "{ |_| record !{_ed-state $[0] { |n| return $[$n + 1] }} }",
         )]);
         let dir = tempfile::tempdir().unwrap();
         let there = ral_core::path::shown(dir.path());
@@ -272,7 +272,7 @@ mod tests {
     /// plugins of one name count apart, one plugin's two hooks together.
     #[test]
     fn plugins_of_one_name_keep_cells_of_their_own() {
-        let count = "`chpwd { |_| record !{_ed-state 0 { |n| return $[$n + 1] }} }";
+        let count = "`chpwd { |_| record !{_ed-state $[0] { |n| return $[$n + 1] }} }";
         let plugins = format!("[[name: p, adds: [{count}, {count}]], [name: p, adds: [{count}]]]");
         let (t, host, sink) = crate::testkit::booted(
             &ral_core::test_helper::rc_source(&[]),

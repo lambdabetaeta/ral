@@ -6,10 +6,10 @@ let say = { |_ end| case $end [
     `stopped: { |_| echo stopped },
 ] }
 
-let value = guard { return 7 } { |r| return $r } { |r end|
+let value = guard { return $[7] } { |r| return $r } { |r end|
     echo "release $r"
     say $r $end
-    return 99
+    return $[99]
 }
 echo $value
 
@@ -18,7 +18,7 @@ try { guard { fail [status: 1, message: a] } { |_| echo BODYRAN } $say } { |e| e
 try { guard { () } { |_| fail [status: 1, message: x] } { |_ _| fail [status: 1, message: y] } } { |e| echo "caught $e[message]" }
 
 # Only the body's grade determines capture; a release's value is discarded.
-let x = guard { () } { |_| echo hi } { |_ _| return 99 }
+let x = guard { () } { |_| echo hi } { |_ _| return $[99] }
 echo "captured [$x]"
 
 let rethrow = { |_ end| case $end [

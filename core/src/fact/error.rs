@@ -18,8 +18,8 @@ pub use decode::{DecodeCause, DecodeFailure, JsonInputFailure, JsonShape};
 pub use denial::Denial;
 pub use host::{HostCause, HostFailure};
 pub use invalid::{
-    AdmissionCause, AdmissionFailure, CodecFailure, GrantFailure, InvalidCause, InvalidFailure,
-    PathFailure, Utf8Subject,
+    AdmissionFailure, CodecFailure, GrantFailure, InvalidCause, InvalidFailure, PathFailure,
+    Utf8Subject,
 };
 pub use invariant::InvariantFailure;
 pub use io::{

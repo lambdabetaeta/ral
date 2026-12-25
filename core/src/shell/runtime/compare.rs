@@ -82,15 +82,16 @@ impl Value {
         Ok(true)
     }
     /// # Errors
-    /// Anything but numbers or two strings.
+    /// Either side is no number.
     pub(crate) fn compare(&self, other: &Self, op: &str) -> Settled<Ordering> {
-        if let Some(order) = self.number_order(other) {
-            return Ok(order);
-        }
-        match (self.view(), other.view()) {
-            (View::String(a), View::String(b)) => Ok(a.cmp(b)),
-            _ => Err(other.expected(op, self.shape()).into()),
-        }
+        self.number_order(other).ok_or_else(|| {
+            let odd = if self.as_float().is_some() {
+                other
+            } else {
+                self
+            };
+            odd.expected(op, Kind::Number).into()
+        })
     }
 }
 #[cfg(test)]

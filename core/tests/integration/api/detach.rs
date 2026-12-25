@@ -270,7 +270,7 @@ fn a_detached_process_outlives_its_host_and_leaves_its_streams_alone() {
 /// A binding replaces `detach` without crossing the launch boundary.
 #[test]
 fn a_bound_stub_stands_in_for_detach() {
-    let source = "let detach = { |d p a| return [pid: 0, desc: $d] }; \
+    let source = "let detach = { |d p a| return $[[pid: 0, desc: $d]] }; \
                   detach 'x' /bin/sleep ['300']";
     let (result, events) = crate::common::run_recorded(&mut with_detach(), source, true);
     let receipt = result.expect("a bound stub returns its receipt");

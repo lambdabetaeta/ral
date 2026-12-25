@@ -21,14 +21,14 @@ echo $[1 < 2 && 3 >= 3]
 echo $[not true && false]
 
 # Expressions interpolated inside a double-quoted string
-let n = 4
+let n = $[4]
 echo "n+1 = $[$n + 1] half = $[$n / 2]"
 
 # A negative literal is an Int; unary minus takes its operand's type
-let neg = -3
+let neg = $[-3]
 echo $neg
 echo $[-5]
-let half = 1.5
+let half = $[1.5]
 echo $[-$half]
 
 # After a value `-` is binary however spaced; before one, a sign touching a
@@ -39,10 +39,10 @@ echo $[5 -1] $[5 - 1] $[5-1] $[2*-3] $[1 - -1]
 let div = { |a b| return $[$a / $b] }
 let rem = { |a b| return $[$a % $b] }
 let min = $[-9223372036854775808]
-try { let _ = div 1 0 } { |_| echo 'div refused' }
-try { let _ = rem 1 0 } { |_| echo 'mod refused' }
-try { let _ = div $min -1 } { |_| echo 'min / -1 refused' }
-try { let _ = rem $min -1 } { |_| echo 'min % -1 refused' }
+try { let _ = div $[1] $[0] } { |_| echo 'div refused' }
+try { let _ = rem $[1] $[0] } { |_| echo 'mod refused' }
+try { let _ = div $min $[-1] } { |_| echo 'min / -1 refused' }
+try { let _ = rem $min $[-1] } { |_| echo 'min % -1 refused' }
 
 # `&&` and `||` are lazy: the right side of a decided operator is never forced
 let boom = { fail [status: 1, message: 'forced'] }

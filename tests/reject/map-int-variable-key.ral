@@ -1,6 +1,6 @@
 # codes: T0010
 # at: 6:10
-# contains: Int with type String
+# contains: String with type Int
 # contains: map keys must be Strings
 let k = $[1]
 let m = [$k: foo]

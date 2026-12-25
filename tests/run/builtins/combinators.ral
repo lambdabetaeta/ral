@@ -3,24 +3,24 @@
 # keeps the written order.
 
 # par keeps input order, in its output and its value, whatever finishes first.
-let xs = par { |x| sleep $x; echo "item $x"; return $x } [0.2, 0.01] 2
+let xs = par { |x| sleep $x; echo "item $x"; return $x } $[[0.2, 0.01]] $[2]
 echo ...$xs
 # Expected: item 0.2 / item 0.01 / 0.2 0.01
 
 # A limit of 0 is none, and an empty list starts nothing.
-echo ...!{par { |x| return $[$x * 10] } [3, 1, 2] 0} !{length !{par { |x| return $x } [] 0}}
+echo ...!{par { |x| return $[$x * 10] } $[[3, 1, 2]] $[0]} !{length !{par { |x| return $x } [] $[0]}}
 # Expected: 30 10 20 0
 
 # The first failure is raised; its sibling is cancelled, not waited for.
 try {
-    par { |x| if $[$x == 1] { fail [status: 1, message: boom] } else { sleep 30; return () } } [1, 2] 2
+    par { |x| if $[$x == 1] { fail [status: 1, message: boom] } else { sleep 30; return () } } $[[1, 2]] $[2]
 } { |e| echo 'par failed message=' $e[message]; return [] }
 # Expected: par failed message= boom
 
 # gather owns the workers spawned inside it; a command's value is its output.
 let r = gather {
     let g = spawn "greeting" { echo hi }
-    let a = spawn "answer" { return 42 }
+    let a = spawn "answer" { return $[42] }
     return [greeting: !{await $g}, answer: !{await $a}]
 }
 echo $r[greeting] $r[answer]
@@ -45,14 +45,14 @@ let step = { |x|
     if $[$x == 2] { echo up > "$d/flag" }
     return $x
 }
-let ys = par $step [0, 1, 2] 2
+let ys = par $step $[[0, 1, 2]] $[2]
 echo ...$ys
 cat "$d/log"
 rm -rf $d
 # Expected: 0 1 2 / 1 / 2 / 0
 
 # `both` needs explicit capture to return output as `fst`.
-let p = both { return !{echo hi} } { return 42 }
+let p = both { return !{echo hi} } { return $[42] }
 echo $p[fst] $p[snd]
 # Expected: hi 42
 

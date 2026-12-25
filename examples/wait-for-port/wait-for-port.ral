@@ -12,7 +12,7 @@ let probe = { |interval|
     else { sleep $interval ; probe $interval }
 }
 
-let waiter = spawn { probe 1 }
+let waiter = spawn { probe $[1] }
 let alarm = spawn { sleep !{int $secs} ; return `late }
 
 case !{race [$waiter, $alarm]} [

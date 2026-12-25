@@ -1,5 +1,5 @@
 # codes: T0010
-# at: 5:38
+# at: 5:41
 # contains: `keys` takes a map for `map`, but this is a record
 # contains: `[:, a: 1, b: 2]`
-let r = [a: 1, b: 2]; let _ = !{keys $r}; return ()
+let r = $[[a: 1, b: 2]]; let _ = !{keys $r}; return ()

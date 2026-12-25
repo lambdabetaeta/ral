@@ -1,5 +1,5 @@
 # codes: E0007
-# at: 4:16
+# at: 4:18
 # contains: writes the field 'x' twice
-let m = [x: 1, x: "two"]
+let m = $[[x: 1, x: "two"]]
 return $m

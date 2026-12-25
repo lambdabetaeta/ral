@@ -8,13 +8,13 @@
 let [pct] = args
 let threshold = int $pct
 
-let rows = drop 1 !{df -P | from-lines}
+let rows = drop $[1] !{df -P | from-lines}
 
 let stats = map { |line|
     let cols = words $line
     return [
         use:   !{int !{string-replace '%' '' $cols[4]}},
-        mount: !{intercalate ' ' !{drop 5 $cols}},
+        mount: !{intercalate ' ' !{drop $[5] $cols}},
     ]
 } $rows
 

@@ -16,13 +16,13 @@ let assert_eq = { |name expected actual|
 
 let tmpdir = temp-dir
 let path = "$tmpdir/redirect.json"
-to-json [host: localhost, port: 8080] > $path
+to-json $[[host: localhost, port: 8080]] > $path
 
 # `from-json` is a primitive; `<file` flows directly through the Exec arm,
 # exercising the with_redirects → install_stdin_redirect path.
 let obj = from-json < $path
 assert_eq 'from-json host' localhost $obj[host]
-assert_eq 'from-json port' 8080 $obj[port]
+assert_eq 'from-json port' $[8080] $obj[port]
 
 # fold-lines also takes `<file` through the same channel.
 let lines_path = "$tmpdir/lines.txt"

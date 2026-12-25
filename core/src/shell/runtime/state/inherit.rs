@@ -53,7 +53,6 @@ impl Shell {
                 sources: self.session.sources.fork(),
                 exit_hints: Arc::clone(&self.session.exit_hints),
                 scratch: self.session.scratch.clone(),
-                fixings: Arc::clone(&self.session.fixings),
                 runtime: Arc::clone(&self.session.runtime),
                 terminal_lease: None,
                 console_stdin,

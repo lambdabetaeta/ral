@@ -1,0 +1,6 @@
+# codes: T0074
+# at: 6:20
+# contains: `sort-list` takes [α] for `xs`, but this is [String]
+# contains: this makes the elements of `xs` each a number
+# contains: and make text of one with `str`; `sort-text` sorts a list of text
+return !{sort-list [2, 10]}

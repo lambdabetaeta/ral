@@ -95,7 +95,7 @@ fn a_halt_a_cancel_and_a_gathers_exit_reap_a_workers_external_tree() {
 fn par_raises_the_first_failure_at_once_with_its_siblings_reaped() {
     let stdout = nothing_survives(
         SLEEPING,
-        "try { par { |x| if $[$x == 1] { cat GATE; fail [status: 1, message: x] } else { TREE; return () } } [0, 1] 2 } \
+        "try { par { |x| if $[$x == 1] { cat GATE; fail [status: 1, message: x] } else { TREE; return () } } $[[0, 1]] $[2] } \
          { |_| echo caught; return [] }",
     );
     assert_eq!(stdout, "caught\n");

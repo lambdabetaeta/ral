@@ -8,4 +8,4 @@ let fib = { |n|
     }
 }
 
-fib 22
+fib $[22]

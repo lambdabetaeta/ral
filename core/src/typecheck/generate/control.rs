@@ -300,7 +300,8 @@ impl Generator {
         let codes = codes.map(|codes| {
             self.with_span(codes.span, |this| {
                 let (found, node) = this.val(&codes.item, codes.span);
-                let statuses = this.u.embed_ty(&Ty::list(Ty::int()));
+                let status = this.u.fresh_kinded(Kind::Numeric);
+                let statuses = this.u.list(status);
                 this.equate(statuses, found, &Reason::ExitCodes);
                 Spanned::with_span(codes.span, node)
             })
@@ -669,15 +670,15 @@ mod tests {
         refuses(
             Unit::Script,
             &[
-                ("if true { 1 } else { 's' }", "T0011", BRANCH, "'s'"),
+                ("if true { $[1] } else { 's' }", "T0011", BRANCH, "'s'"),
                 (
-                    "if true { 1 } else { case `a () [`a: { |_| 2 }, `b: { |_| 's' }] }",
+                    "if true { $[1] } else { case `a () [`a: { |_| $[2] }, `b: { |_| 's' }] }",
                     "T0011",
                     BRANCH,
                     "'s'",
                 ),
                 (
-                    "case `a () [`a: { |_| 1 }, `b: { |_| 's' }]",
+                    "case `a () [`a: { |_| $[1] }, `b: { |_| 's' }]",
                     "T0011",
                     "its arms return an Int and text (String)",
                     "'s'",
@@ -704,7 +705,7 @@ mod tests {
     /// `{ !$f }` in an arm is `$f` in an arm: checking leaves no thunk between.
     #[test]
     fn an_arm_forcing_a_name_is_that_force() {
-        let src = "let f = { 1 }; if true { !$f } else { 2 }; case `a () [`a: { |_| () }]";
+        let src = "let f = { $[1] }; if true { !$f } else { $[2] }; case `a () [`a: { |_| () }]";
         let top = check(Unit::Script, core_schemes(), src).unwrap();
         let crate::ir::Phrase::Run(comp) = &top.phrases[1].item else {
             panic!("expected the `if`")
@@ -734,7 +735,7 @@ mod tests {
             Unit::Script,
             &[
                 (
-                    "let v = `ok 1; case $v [`ok: { |_| () }, _: $upper]",
+                    "let v = $[`ok 1]; case $v [`ok: { |_| () }, _: $upper]",
                     "T0010",
                     "on the variant itself",
                     "$upper",

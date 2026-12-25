@@ -10,7 +10,7 @@ echo $[$got == abc]
 
 # A payload far past the pipe buffer must not deadlock the writer
 let block = "xxxxxxxxxxxxxxxx"
-let big = !{fold { |acc _| return "$acc$acc" } $block [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]}
+let big = !{fold { |acc _| return "$acc$acc" } $block $[[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]]}
 let echoed = from-string << $big
 echo $[$echoed == $big] !{length !{chars $big}}
 

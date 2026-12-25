@@ -122,7 +122,7 @@ fn a_denied_file_is_refused_as_view_text_refuses_it() {
     let answers = batch(
         &mut session,
         &[
-            &denied(format!("view-text {} 1 2", drawn.path)),
+            &denied(format!("view-text {} $[1] $[2]", drawn.path)),
             &denied(drawn.look),
         ],
     );

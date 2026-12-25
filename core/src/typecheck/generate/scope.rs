@@ -320,7 +320,7 @@ impl Generator {
             self.with_span(title.span, |this| {
                 let (ty, node) = this.val(&title.item, title.span);
                 let string = this.u.string();
-                this.equate(ty, string, &Reason::SpawnTitle);
+                this.equate(string, ty, &Reason::SpawnTitle);
                 Spanned::with_span(title.span, node)
             })
         });
@@ -410,7 +410,7 @@ mod tests {
             Unit::Host(&OPTIONAL),
             &[
                 "[flag: true]",
-                "let value = 7; echo preparing; let value = true; return [flag: $value]",
+                "let value = $[7]; echo preparing; let value = true; return [flag: $value]",
                 "return [flag: !{ return true }]",
                 "()",
                 "return",
@@ -434,7 +434,7 @@ mod tests {
                     "$cfg",
                 ),
                 (
-                    "echo hi; let cfg = 1; return $cfg",
+                    "echo hi; let cfg = $[1]; return $cfg",
                     "T0077",
                     "`$cfg` cannot stand",
                     "$cfg",
@@ -477,7 +477,7 @@ mod tests {
                     "not a block",
                     "{ [flag: true] }",
                 ),
-                ("let value = 1", "T0077", LET, "let value = 1"),
+                ("let value = $[1]", "T0077", LET, "let value = $[1]"),
                 ("return 7", "T0077", LET, "7"),
                 ("", "T0077", "`custom`'s options", ""),
                 ("# nothing yet\n", "T0077", "`return ()` to restrict", ""),
@@ -533,13 +533,13 @@ mod tests {
                 ("", "T0081", MISSING, ""),
                 ("return ()", "T0081", MISSING, "()"),
                 (
-                    "if true { let v = 1; return [flag: $v] } else { return [flag: false] }",
+                    "if true { let v = $[1]; return [flag: $v] } else { return [flag: false] }",
                     "T0010",
                     "",
                     "$v",
                 ),
                 (
-                    "case `on () [`on: { |_| let v = 1; [flag: $v] }]",
+                    "case `on () [`on: { |_| let v = $[1]; [flag: $v] }]",
                     "T0010",
                     "",
                     "$v",
@@ -547,7 +547,7 @@ mod tests {
             ],
         );
         // `()` cannot stand for a total table.
-        let error = &check(Unit::Host(&TOTAL), core_schemes(), "let v = 1").unwrap_err()[0];
+        let error = &check(Unit::Host(&TOTAL), core_schemes(), "let v = $[1]").unwrap_err()[0];
         assert_eq!(
             error.hint().as_deref(),
             Some("end the file in `return [flag: …]`")
@@ -623,8 +623,8 @@ mod tests {
     fn a_literal_rc_is_accepted_exactly_when_the_same_rc_bound_is() {
         let startup =
             |result: &str| rc_record(&[("startup", &format!("`set {{ return {result} }}"))]);
-        for (second, accepted) in [("2", true), ("'x'", false)] {
-            let (a, b) = (startup("1"), startup(second));
+        for (second, accepted) in [("$[2]", true), ("'x'", false)] {
+            let (a, b) = (startup("$[1]"), startup(second));
             for source in [
                 format!("if true {{ return {a} }} else {{ return {b} }}"),
                 format!("let b = {b}\nif true {{ return {a} }} else {{ return $b }}"),

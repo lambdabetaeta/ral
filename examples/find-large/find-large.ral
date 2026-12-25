@@ -11,7 +11,7 @@ let stats = map { |p|
     return [path: $p, size: !{file-info $p}[size]]
 } !{filter { |p| is-file $p } !{glob "$root/**/*"}}
 
-let biggest = take 10 !{reverse !{sort-list-by { |s| return $s[size] } $stats}}
+let biggest = take $[10] !{reverse !{sort-list-by { |s| return $s[size] } $stats}}
 
 for $biggest { |s|
     echo "$s[size]\t$s[path]"

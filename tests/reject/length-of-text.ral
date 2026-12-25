@@ -1,4 +1,4 @@
 # codes: T0010
 # at: 4:15
-# contains: `length !{chars $s}` counts them; `slice $s 0 n` cuts text
+# contains: `length !{chars $s}` counts them; `slice $s $[0] $[80]` cuts text
 echo !{length hello}

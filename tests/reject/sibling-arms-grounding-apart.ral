@@ -2,7 +2,7 @@
 # at: 7:33
 # contains: `g` returns an Int, but it must be a command
 # A free Unit arm can join a command (SPEC §19.7).
-let h = { |v| case $v [ `a: { |_| return () }, `b: { |_| !{f 0} }, `c: { |_| !{g 0} } ] }
+let h = { |v| case $v [ `a: { |_| return () }, `b: { |_| !{f $[0]} }, `c: { |_| !{g $[0]} } ] }
 let f = { |n| return $h; echo done }
-let g = { |n| return $h; return 5 }
+let g = { |n| return $h; return $[5] }
 return ()

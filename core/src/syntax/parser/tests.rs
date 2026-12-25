@@ -49,6 +49,9 @@ fn redirect(redirect: &Redirect<Ast<'_>>) -> String {
 fn shape(ast: &Ast<'_>) -> String {
     match ast {
         Ast::Word(w) => word(w),
+        Ast::Bool(b) => b.to_string(),
+        Ast::Int(n) => n.to_string(),
+        Ast::Float(x) => x.to_string(),
         Ast::Literal(s) => format!("{s:?}"),
         Ast::Variable(name) => format!("${name}"),
         Ast::Unit => "()".into(),
@@ -327,7 +330,7 @@ fn continuation_is_asked_only_where_a_suffix_completes_the_input() {
     }
     // A trailing `=` outside a binder is a word.
     for src in [
-        "let f = { return 1 } # done",
+        "let f = { return $[1] } # done",
         "echo done # done",
         "x =",
         "echo a =",
@@ -501,14 +504,13 @@ fn expressions_group_by_precedence_over_any_atom() {
 fn a_sign_is_the_numerals_where_a_value_is_due() {
     parses(&[
         ("$[-9223372036854775808]", "-9223372036854775808"),
-        ("$[-9223372036854775809]", "-9223372036854775809"),
-        ("$[+5]", "+5"),
-        ("$[-.5]", "-.5"),
-        ("$[-1.5e+3]", "-1.5e+3"),
+        ("$[+5]", "5"),
+        ("$[-.5]", "-0.5"),
+        ("$[-1.5e+3]", "-1500.0"),
         ("$[(-1)]", "-1"),
         ("$[2*-3]", "(2 * -3)"),
         ("$[--5]", "(neg -5)"),
-        ("$[-+5]", "(neg +5)"),
+        ("$[-+5]", "(neg 5)"),
         ("$[- 5]", "(neg 5)"),
         ("$[`a -1]", "(`a -1)"),
         ("$[5 -1]", "(5 - 1)"),
@@ -519,6 +521,11 @@ fn a_sign_is_the_numerals_where_a_value_is_due() {
         ("$[`a - 1]", "(`a - 1)"),
     ]);
     refuses(&[
+        (
+            "$[-9223372036854775809]",
+            "`-9223372036854775809` is too large for an Int",
+        ),
+        ("$[[a, 1.0e999]]", "`1.0e999` is too large for a Float"),
         (
             "$[+ 5]",
             "`+` is an operator and needs an operand on each side",
@@ -531,16 +538,42 @@ fn a_sign_is_the_numerals_where_a_value_is_due() {
     ]);
 }
 
+/// A word shaped like a number is one in `$[…]`, down to the next `{`, and text
+/// everywhere else.
+#[test]
+fn a_numeral_is_a_number_in_an_expression_alone() {
+    for (src, number) in [
+        ("echo 5", false),
+        ("let n = 5", false),
+        ("5", false),
+        ("[5, a]", false),
+        ("a > 5", false),
+        ("$[5]", true),
+        ("$[(5)]", true),
+        ("$[[a: [`t 5]]]", true),
+        ("$[$r['5']]", false),
+        ("$[!{echo 5}]", false),
+        ("$[[{ 5 }]]", false),
+        ("$[!{echo $[5]}]", true),
+        ("$[[{ a }, 5]]", true),
+        ("\"$[5]\"", true),
+        ("\"$[!{echo 5}]\"", false),
+    ] {
+        let ast = format!("{:?}", parse(src).expect(src));
+        assert_eq!(ast.contains("Int(5)"), number, "{src}: {ast}");
+    }
+}
+
 // ── Strings, splices, force and keys ────────────────────────────────
 
 #[test]
-fn text_and_signed_words_borrow_the_source_unless_decoded() {
-    let source = "\"é$[-1.5e+3*+2]\\t\"";
+fn text_borrows_the_source_unless_decoded() {
+    let source = "\"é$x\\t\"";
     let ast = parse(source).unwrap();
     let Ast::Interpolation(parts) = &ast[0].item else {
         panic!("expected an interpolation");
     };
-    let [prefix, splice, suffix] = parts.as_slice() else {
+    let [prefix, _, suffix] = parts.as_slice() else {
         panic!("unexpected parts: {parts:?}");
     };
     assert!(
@@ -548,17 +581,6 @@ fn text_and_signed_words_borrow_the_source_unless_decoded() {
     );
     assert!(matches!(&suffix.item, Ast::Literal(Cow::Owned(s)) if s == "\t"));
     assert_eq!(text(source, suffix.span), "\\t");
-    let Ast::Binary(left, _, right) = &splice.item else {
-        panic!("expected a multiplication");
-    };
-    for (operand, spelling) in [(left, "-1.5e+3"), (right, "+2")] {
-        let Ast::Word(Word::Plain(word)) = operand.item.as_ref() else {
-            panic!("expected a signed word");
-        };
-        let written = text(source, operand.span);
-        assert_eq!(written, spelling);
-        assert!(std::ptr::eq(*word, written));
-    }
 }
 
 /// `!` reaches over a dereference's keys but not over a block's, in a string
@@ -649,7 +671,10 @@ fn a_key_is_written_as_a_name_text_or_a_value() {
         ("[(): 1]", "expected `,` or `]` after the entry"),
         ("[a[0]: 1]", "expected `,` or `]` after the entry"),
         ("[\"a\"[0]: 1]", "expected `,` or `]` after the entry"),
-        ("[123: 1]", "is a number, and a key is a name or a string"),
+        (
+            "[123: 1]",
+            "is shaped like a number, and a key is a name or a string",
+        ),
         ("[@: 1]", "expected a key"),
         ("[$r[k]: ]", "this key has no value after its `:`"),
         ("[$r [k]: 1]", "an entry is one value"),
@@ -669,7 +694,7 @@ fn a_key_is_written_as_a_name_text_or_a_value() {
 
 #[test]
 fn an_entry_that_runs_a_command_says_how() {
-    use EntryReading::{Binding, Command, Statement, Value};
+    use EntryReading::{Binding, Command, Expression, Statement, Value};
     for (src, want) in [
         ("[k: map { |x| $x } $y]", Command),
         ("[str $x]", Command),
@@ -683,6 +708,10 @@ fn an_entry_that_runs_a_command_says_how() {
         ("[a ? b]", Command),
         ("[a > f]", Command),
         ("[1 | 2]", Value),
+        ("$[[n: $n + 1]]", Expression),
+        ("[n: !{f} > 1]", Expression),
+        ("[n: 1 + $n]", Expression),
+        ("[n: expr + 1]", Command),
     ] {
         let err = parse(src).expect_err(src);
         let ParseErrorKind::EntryRuns { reading, .. } = err.kind else {

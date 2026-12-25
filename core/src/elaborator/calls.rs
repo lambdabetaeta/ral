@@ -1,8 +1,7 @@
 use super::{
     Arc, Ast, CommandName, CommandWord, Comp, CompKind, ElaborateErrorKind, Elaborator, Exec, Head,
-    Operand, Pattern, Redirect, Redirects, Spanned, Val, ValListElem, WithSpan, Word,
+    Operand, Pattern, Redirect, Redirects, Spanned, Val, ValListElem, WithSpan,
 };
-use crate::syntax::ast::WordLiteral;
 use either::Either;
 
 impl<'s, E> Elaborator<'_, E> {
@@ -70,10 +69,9 @@ impl<'s, E> Elaborator<'_, E> {
         let mut redirects = Redirects::default();
         for operand in operands {
             match operand {
-                Operand::Arg(arg) => argv.push(ValListElem::Single(Spanned::with_span(
-                    arg.span,
-                    self.with_span(arg.span, |this| this.command_word(&arg.item, binds)),
-                ))),
+                Operand::Arg(arg) => {
+                    argv.push(ValListElem::Single(self.spanned_val(arg, binds)));
+                }
                 Operand::Spread(list) => {
                     argv.push(ValListElem::Spread(self.spanned_val(list, binds)));
                 }
@@ -143,20 +141,7 @@ impl<'s, E> Elaborator<'_, E> {
         binds: &mut Vec<(Pattern, Comp)>,
     ) {
         redirects
-            .bind(redirect.map(|operand| self.command_word(operand, binds)))
+            .bind(redirect.map(|operand| self.to_val(operand, binds)))
             .expect("the parser refuses a stream redirected twice");
-    }
-
-    /// An argument or a redirect's operand: a numeral too large for its kind
-    /// is there the text written, since IDs and hashes can be all digits.
-    fn command_word(&mut self, ast: &Ast<'s>, binds: &mut Vec<(Pattern, Comp)>) -> Val {
-        match ast {
-            Ast::Word(Word::Plain(s))
-                if matches!(WordLiteral::classify(s), Some(WordLiteral::TooLarge(_))) =>
-            {
-                Val::String((*s).into())
-            }
-            _ => self.to_val(ast, binds),
-        }
     }
 }

@@ -491,7 +491,7 @@ mod tests {
         let mut u = crate::typecheck::Unifier::new();
         let scheme = u.import_scheme(&TerminalState::scheme());
         let id = u.instantiate(scheme);
-        let site = u.snapshot_site(id, crate::ty::UnitId::fresh());
+        let site = u.snapshot_site(id);
         for mode in [
             InteractiveMode::Auto,
             InteractiveMode::Minimal,
@@ -500,8 +500,7 @@ mod tests {
             let terminal = make_state(mode, true, false, true);
             let record = terminal.record();
             let value = crate::shell::runtime::Value::from(record.clone());
-            let fixings = crate::ty::Fixings::default();
-            assert!(site.admit(&value, &fixings).is_ok(), "{mode:?}");
+            assert!(site.admit(&value).is_ok(), "{mode:?}");
             let says = |field: &str| record.field(field).and_then(FOValue::as_bool);
             assert_eq!(says("stdin-tty"), Some(true));
             assert_eq!(says("ui-ansi-ok"), Some(terminal.ui_ansi_ok()));

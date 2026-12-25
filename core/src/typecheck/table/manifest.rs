@@ -159,11 +159,11 @@ mod tests {
                 ),
                 (
                     &listing(
-                        "[`buffer-change { |_| [`paint [start: 0, end: 1, style: `coment]] }]",
+                        "[`buffer-change { |_| [`paint $[[start: 0, end: 1, style: `coment]]] }]",
                     ),
                     "T0020",
                     "comment",
-                    "`buffer-change { |_| [`paint [start: 0, end: 1, style: `coment]] }",
+                    "`buffer-change { |_| [`paint $[[start: 0, end: 1, style: `coment]]] }",
                 ),
             ],
         );

@@ -12,15 +12,15 @@ A string argument stays one argument: its contents are never implicitly split, g
 
 ## Values and computations
 
-`ral` separates values from computations. `let x = …` runs its right-hand side: it binds the value returned, or captures an output command's stdout. A right-hand side that runs out of arguments binds a block that makes the call: with `let add = { |a b| return $[$a + $b] }`, `let inc = add 1` binds a block of one parameter, and the call runs each time it is applied. This holds for builtins too: their bodies run only when all arguments arrive. An argument or record field needs a value. The forms to remember are:
+`ral` separates values from computations. `let x = …` runs its right-hand side: it binds the value returned, or captures an output command's stdout. A right-hand side that runs out of arguments binds a block that makes the call: with `let add = { |a b| return $[$a + $b] }`, `let inc = add $[1]` binds a block of one parameter, and the call runs each time it is applied. This holds for builtins too: their bodies run only when all arguments arrive. An argument or record field needs a value. The forms to remember are:
 
 - `$x` retrieves a bound value.
 - `{ … }` packages a computation as a block, without running it.
 - `!{ … }` forces an anonymous block where a value is needed; `!$f` forces a bound block.
 - `$[ … ]` evaluates arithmetic or Boolean expressions. Boolean negation is `not`: `$[not !{is-file $path}]`. `!` always means forcing.
-- `( … )` groups only inside `$[…]`: pass a call's result as `!{…}`, e.g. `for !{take 30 $xs} { |x| … }`, or `let` it first.
+- `( … )` groups only inside `$[…]`: pass a call's result as `!{…}`, e.g. `for !{take $[30] $xs} { |x| … }`, or `let` it first.
 
-A computation can return a value and can write bytes to stdout. `let` follows its right-hand side's type, not whether it happens to print: `echo pre; return 5` returns an integer while writing `pre`. `let` binds the returned value of a computation such as `length` or `from-json`. For an output command such as `date` or `echo`, it instead captures stdout as a `String`, removing one trailing line terminator if present:
+A computation can return a value and can write bytes to stdout. `let` follows its right-hand side's type, not whether it happens to print: `echo pre; return $[5]` returns an integer while writing `pre`. `let` binds the returned value of a computation such as `length` or `from-json`. For an output command such as `date` or `echo`, it instead captures stdout as a `String`, removing one trailing line terminator if present:
 
     let today = date +%F                 # captured stdout: String
     let body  = from-string < notes.txt  # returned value: String
@@ -29,7 +29,7 @@ A computation can return a value and can write bytes to stdout. `let` follows it
 
 This also works through blocks and functions: `let f = { hostname }; let host = f` captures the host name. A final decoder such as `| from-lines` or `| from-json` returns another value instead. A captured `let` that fails discards what it wrote to stdout; `audit` keeps a command's output.
 
-Only `let` captures; `!{…}` in a value position is hoisted into a `let`. `if`, `case` and `try` arms are all commands or all return values; an arm ending in `return ()` can join either. Run commands with `each { |f| echo $f } [1, 2]`. `map`, `cross` and `par` collect returned values; `fold` and `fold-lines` need the next accumulator returned. To collect text, write `map { |f| return !{echo $f} } [1, 2]`; to let output through where a value is required, end the block with `return ()`.
+Only `let` captures; `!{…}` in a value position is hoisted into a `let`. `if`, `case` and `try` arms are all commands or all return values; an arm ending in `return ()` can join either. Run commands with `each { |f| echo $f } [a, b]`. `map`, `cross` and `par` collect returned values; `fold` and `fold-lines` need the next accumulator returned. To collect text, write `map { |f| return !{echo $f} } [a, b]`; to let output through where a value is required, end the block with `return ()`.
 
 In `explain`, `Returns a` returns a value, `Command` produces output, and `Returns[ν] a` is either, as `ν` is chosen.
 
@@ -38,7 +38,7 @@ A `let` decides from what comes before it, never from later uses. If nothing ear
 Arguments left over when a function returns go to the block it returned:
 
     let make = { |x| let y = $[$x * 10]; return { |z| $[$y + $z] } }
-    make 2 3                # 23, as `let h = make 2; h 3`
+    make $[2] $[3]          # 23, as `let h = make $[2]; h $[3]`
 
 As an argument, `{ |a| return { |b| … } }` is no `{ |a b| … }`: write `fold { |acc x| … }`, and wrap a function you can't change, `{ |a b| f $a $b }`.
 
@@ -75,7 +75,7 @@ The search tools skip dotfiles and `.gitignore`d files, unless stated otherwise;
 Look at a directory with `ls`. To compute over its entries, `list-dir $path` returns a record per entry; `file-info`, `line-count` and `is-file`/`is-dir`/`exists` answer structured questions about a single path. To survey or search the tree:
 
 - `glob #'**/*.txt'#` returns matching paths as a list. `.gitignore`d files match; a wildcard never matches a dotfile, so name one literally. Spread into a command: `mv ...!{glob …} out/`.
-- `explore-dir 2 src` lists the entries beneath a directory to depth 2 as a list.
+- `explore-dir $[2] src` lists the entries beneath a directory to depth 2 as a list.
 - `grep-files #'TODO'# src` searches a file, or a directory recursively.
 - `grep-hidden #'API_KEY'# .` also searches hidden and `.gitignore`d files, but skips `.git`.
 - `find-files #'query'# src` returns the files under a file or directory as `[String]`, fuzzy-ranked by path, best first and truncated. Use it to find files by name without a glob pattern.
@@ -84,7 +84,7 @@ Scope any of these with `within [dir: …]`. A walk skips only what it finds: a 
 
 `view-text` and `view-text-around` return their lines as values. Only the final expression becomes `VALUE`, so collect several reads into one result:
 
-    [source: !{view-text src/main.rs 1 20}, config: !{view-text Cargo.toml 1 20}]
+    [source: !{view-text src/main.rs $[1] $[20]}, config: !{view-text Cargo.toml $[1] $[20]}]
 
 To see a plot or a screenshot, draw it to a PNG or JPEG file and then `exarch-look chart.png`: your next request shows it to you. A picture costs up to 5K tokens and stays until a gist covers its turn, and a helper must look for itself.
 
@@ -107,7 +107,7 @@ Pass blocks to higher-order functions:
 
     map { |f| line-count $f } !{glob #'**/*.txt'#}
     filter { |h| re-match #'^src/'# $h[file] } $hits
-    fold { |acc x| $[$acc + $x[size]] } 0 !{list-dir #'.'#}
+    fold { |acc x| $[$acc + $x[size]] } $[0] !{list-dir #'.'#}
     for $hits { |h| echo "$h[file]:$h[line]" }
     let in-src = { |h| re-match #'^src/'# $h[file] }
     filter $in-src $hits
@@ -130,7 +130,6 @@ Bindings are immutable but shadowable. Blocks capture lexically, and adjacent bl
 - `dedent` strips the common leading indentation from a multiline string. A text of a single line keeps its indentation.
 - There are no heredocs. `cmd << $body` or `python3 << #'…'#` feeds a string to stdin; the raw string is the whole body, with no `EOF` label. One newline at the very start of the string is dropped, so the body can start on the line under the command.
 - Split captured text explicitly with `lines $text`.
-- Parse numeric text with `int $text` or `float $text`.
 
 Search and replacement are regex builtins (Rust regex syntax — #'a|b'#, DO NOT USE ESCAPES `\|`):
 
@@ -140,11 +139,21 @@ Search and replacement are regex builtins (Rust regex syntax — #'a|b'#, DO NOT
 
 ## Numbers and booleans
 
-A bare word that looks like a number IS that number: `echo 007` prints `7`, `echo 1.50` prints `1.5`, and `echo #'3.100'#` prints `3.100`:
+A bare word is text, digits included: `echo 007` prints `007`, `uv python install 3.10` installs 3.10, and `[:, PORT: 8080]` is a map of text. A number is written in `$[…]`, and one `$[…]` serves a whole list or record:
 
-    let ver = #'3.10'#                 # a version is text; bare, it would be 3.1
+    let n = $[5]                         # an Int; `let n = 5` would bind text
+    let sizes = $[[1, 2, 3]]
+    let r = $[[host: #'h'#, port: 80]]
+    take $[2] $sizes
+    fold { |acc x| $[$acc + $x] } $[0] $sizes
 
-Arithmetic and Boolean expressions must be in `$[…]` blocks: `$[$x == 0]`, `$[$a + $b]`, `$[$x > 0 && $x < 10]`, `$[not !{re-match #'x'# $s}]` are computed to values. An operand may be any value — `$[$s == #'quit'#]` compares strings, and `==` is structural on all data, not blocks or handles — but arithmetic wants numbers, and `<`/`>` numbers or strings (quote them). One layer of `$[…]` suffices: group inside it with `( … )`. Force calls inside: `$[!{length $xs} == 3]`.
+What a command prints, an argument of the script and a CSV cell are text: read a number from it with `int $text` or `float $text`.
+
+**JSON keeps the difference, and nothing warns you:** `to-json [port: 80]` writes `"80"`, and `to-json $[[port: 80]]` writes `80`.
+
+Every function that wants a number wants it so, the tools of this harness included: `view-text f $[1] $[20]`, `explore-dir $[2] src`. Bare digits are read as a number only in an exit status (`exit 1`, `fail [status: 2, …]`, `tolerate [1] { … }`) and in a written position (`$xs[0]`).
+
+Arithmetic, comparisons and Boolean expressions are computed in `$[…]`: `$[$a + $b]`, `$[$x > 0 && $x < 10]`, `$[not !{re-match #'x'# $s}]`. `==` compares any data, both sides of one type: `$[$s == #'quit'#]`, `$[$n == 3]`. `<`, `>`, `max` and `sort-list` take numbers only; `sort-text` sorts text. One layer of `$[…]` suffices: group inside it with `( … )`, and force calls inside: `$[!{length $xs} == 3]`. Inside the braces of `!{…}` a bare word is text again.
 
 `if` takes a Boolean value and blocks, written out or in hand:
 
@@ -161,22 +170,22 @@ Every element of a written list shares one type; use a record for fields of diff
 
     let xs = [a, b, c]                   # list; a space follows each comma
     $xs[0]                               # #'a'#
-    let r = [host: #'h'#, port: 80]        # record — fixed, heterogeneous fields
+    let r = $[[host: #'h'#, port: 80]]     # record — fixed, heterogeneous fields
     $r[host]                             # bare-key indexing
     let [first, ...rest] = $xs           # destructuring
     let at_end = [...$xs, d, e]          # appending by spreading
     let at_start = [d, e, ...$xs]        # prepending by spreading
     ls ...$flags ...$dirs                # …and to splice arguments
 
-Collection literals contain values, so force calls inside them: `[!{length $xs}, 2]`. The same rule applies to record fields: `[count: !{length $xs}]`. A pipeline is one computation, so it is forced whole: `[mode: !{stat -c #'%a'# $f | from-line}]`.
+Collection literals contain values, so force calls inside them: `[!{length $xs}, $[2]]`. The same rule applies to record fields: `[count: !{length $xs}]`. A pipeline is one computation, so it is forced whole: `[mode: !{stat -c #'%a'# $f | from-line}]`.
 
-Indexing `$h[key]` works in any context (pipelines, blocks, double quoted): e.g. `view-text-around $h[file] $h[line] 3`. It reads a list by a whole-number position, a record by a written label and a map by a computed key, nothing else: not text, bytes or a handle, and no slices. Use `take 5 !{drop 2 $xs}`, `slice $s 0 80`, `!{commands $r}[0][stdout]`.
+Indexing `$h[key]` works in any context (pipelines, blocks, double quoted): e.g. `view-text-around $h[file] $h[line] $[3]`. It reads a list by a whole-number position, a record by a written label and a map by a computed key, nothing else: not text, bytes or a handle, and no slices. Use `take $[5] !{drop $[2] $xs}`, `slice $s $[0] $[80]`, `!{commands $r}[0][stdout]`.
 
-The key says what you read: a word or a quoted string reads a record field, a whole number a list element, and a computed key (`$k`, `"k$i"`) a map's value; build a map on written keys as `[:, a: 1]`. Data from `from-json`, `from-csv` and `env` takes the shape your script uses, checked when it is read in.
+The key says what you read: a word or a quoted string reads a record field, a whole number a list element, and a computed key (`$k`, `"k$i"`) a map's value; build a map on written keys as `$[[:, a: 1]]`. Data from `from-json`, `from-csv` and `env` takes the shape your script uses, checked when it is read in.
 
-Written keys alone make a record, including `["user name": #'Ada'#, active: true]`; any computed key makes a map, as in `[$k: 1]`. In a map literal a later entry replaces an earlier one, so `[:, k: 1, ...$m]` lets `$m` override. A map's values share one type; `[:]` is the empty map. Only maps support `keys`, `values`, `has`, `get` (with default), `union` and `entries`. For a list position computed at runtime, use `nth $i $xs`. `length` counts a list's elements: count a map as `length !{keys $m}` and text as `length !{chars $s}`, and test for empty text with `$[$s == '']`.
+Written keys alone make a record, including `["user name": #'Ada'#, active: true]`; any computed key makes a map, as in `$[[$k: 1]]`. In a map literal a later entry replaces an earlier one, so `$[[:, k: 1, ...$m]]` lets `$m` override. A map's values share one type; `[:]` is the empty map. Only maps support `keys`, `values`, `has`, `get` (with default), `union` and `entries`. For a list position computed at runtime, use `nth $i $xs`. `length` counts a list's elements: count a map as `length !{keys $m}` and text as `length !{chars $s}`, and test for empty text with `$[$s == '']`.
 
-A variant is a value tagged by a `` `tag ``, recording one of several outcomes along with some data, e.g. `` `file [bytes: 4096] ``:
+A variant is a value tagged by a `` `tag ``, recording one of several outcomes along with some data, e.g. `` $[`file [bytes: 4096]] ``:
 
     let probe = { |p|
       if    $[not !{exists $p}] { `absent }
@@ -194,7 +203,7 @@ A variant is a value tagged by a `` `tag ``, recording one of several outcomes a
 
 A nullary tag passes `()` — ignore it with `_`. An arm may also name a function: `` `dir: $describe `` applies it to the payload. A last arm `_: { |v| … }` takes every tag not named above it, and binds the whole variant, not a payload. All arms return one type.
 
-`range 1 11` returns the list `[1, …, 10]` (`seq` is the external coreutil, and prints bytes).
+`range $[1] $[11]` returns the list `[1, …, 10]` (`seq` is the external coreutil, and prints bytes).
 
 
 ## Pipelines
@@ -211,9 +220,9 @@ Most decoders have an encoder, `to-…`, that takes values back to bytes (not `f
 
 Decoders read from the byte channel. To decode bytes already stored in a value, use `bytes-to-string $r[stdout]`.
 
-`from-json` and `from-jsonl` results are checked against how the script uses the value: a read of a field the file lacks, or a number used as text, fails at the decode, naming the JSON pointer (`/items/3/size`) and the line of the use. To read one value out of a document, `from-json-at [#'items'#, #'3'#, #'size'#] < $file` takes the path as a list of keys and indexes, never as a spliced string.
+`from-json` and `from-jsonl` results are checked against how the script uses the value: a read of a field the file lacks, or a number used as text, fails at the decode, naming the JSON pointer (`/items/3/size`) and the line of the use. To read one value out of a document, `from-json-at [items, 3, size] < $file` takes the path as a list of keys and indexes, never as a spliced string.
 
-Only a pipeline's last stage may return a value; every earlier stage must write bytes. So `git log | from-lines | head -n5` and `lines $t | take 5` are refused, and value functions such as `bytes-to-string`, `lines`, `take`, `map` and `filter` never read stdin. Pipes carry bytes; a value function receives values, as arguments with its input last, so nest instead: `take 5 !{lines $t}`, `map { |c| $c[status] } !{commands $r}`.
+Only a pipeline's last stage may return a value; every earlier stage must write bytes. So `git log | from-lines | head -n5` and `lines $t | take $[5]` are refused, and value functions such as `bytes-to-string`, `lines`, `take`, `map` and `filter` never read stdin. Pipes carry bytes; a value function receives values, as arguments with its input last, so nest instead: `take $[5] !{lines $t}`, `map { |c| $c[status] } !{commands $r}`.
 
 ## I/O
 
@@ -257,7 +266,7 @@ Call `explain within` for command handlers and the full option syntax. A handler
 
 Call `explain grant` for the capability fields, tagged paths, and examples.
 
-Use `within` instead of `cd`. Paths in results are relative to the `within` directory, unless you asked with an absolute one, so consume them under the same `within`. `env:` is a map from variable name to string: quote a number (`[:, PORT: '8080']`).
+Use `within` instead of `cd`. Paths in results are relative to the `within` directory, unless you asked with an absolute one, so consume them under the same `within`. `env:` is a map from variable name to string.
 
 ## Failure
 
@@ -282,7 +291,7 @@ Prelude functions cover common cases:
     let hits = tolerate [1] { grep ERROR log.txt }     # empty when nothing matched
     exits [1] { diff old new } { |status| echo #'they differ'# }
     attempt { rm stale.lock }          # suppress any failure
-    retry 3 { curl -s $url }           # up to 3 attempts
+    retry $[3] { curl -s $url }           # up to 3 attempts
 
 `passes` is `true` when the test exits with 0, `false` when it exits with 1, and fails when the test breaks: an exit with 2, a missing program, a denied or failed read. `tolerate` and `exits` take the statuses they list. The whole body counts, so keep other commands out of it: write `cat f | tolerate [1] { grep p }`, and `> out` after the body, since a file keeps its old text when the command inside fails. A function that returns a `Bool`, such as `is-dir`, needs no `passes`.
 
@@ -360,7 +369,7 @@ Fan-out that must leave nothing behind is a `gather`, not a set of loose spawns:
         return [build: !{await $b}, lint: !{await $l}]
     }
 
-Every worker spawned inside a `gather` is its own: when the block returns, each one not yet awaited is awaited in birth order, and on a failure or a stop they are all cancelled. The prelude builds on it: `par f items jobs` maps in parallel, keeping values and output in input order (`par { |u| curl $u; return () } $urls 4` replays the output); `both { return !{curl $a} } { return !{curl $b} }` runs two value-returning blocks at once and returns `[fst: …, snd: …]`, awaiting `fst` then `snd`, so a failure in either is raised only in its turn and the other is then cancelled; `first-of [{ … }, { … }]` behaves as the first block to finish and cancels the rest; `race [$a, $b]` does the same for handles you already hold, taking the first in the list if several are ready. In `par`, `first-of` and `race`, the first failure cancels the others and is raised. A `gather` is synchronous, so it finishes within this call: work that should outlive the turn is a loose `spawn` outside any `gather`.
+Every worker spawned inside a `gather` is its own: when the block returns, each one not yet awaited is awaited in birth order, and on a failure or a stop they are all cancelled. The prelude builds on it: `par f items jobs` maps in parallel, keeping values and output in input order (`par { |u| curl $u; return () } $urls $[4]` replays the output); `both { return !{curl $a} } { return !{curl $b} }` runs two value-returning blocks at once and returns `[fst: …, snd: …]`, awaiting `fst` then `snd`, so a failure in either is raised only in its turn and the other is then cancelled; `first-of [{ … }, { … }]` behaves as the first block to finish and cancels the rest; `race [$a, $b]` does the same for handles you already hold, taking the first in the list if several are ready. In `par`, `first-of` and `race`, the first failure cancels the others and is raised. A `gather` is synchronous, so it finishes within this call: work that should outlive the turn is a loose `spawn` outside any `gather`.
 
 <CRITICAL>A loose `spawn`, outside any `gather`, lives as long as this session: nothing but its own completion, `cancel`, or the session's end stops it. One inside a `gather` ends with it.</CRITICAL>
 
@@ -368,4 +377,4 @@ Should you wish for a process that runs *after* the session is over, use `detach
 
     let d = within [dir: #'/data'#] { detach #'background export job'# python3 ['export.py'] }
 
-`detach` takes a task description, a program name and a list of its arguments (not a block!). It is an ordinary first-class function. Its program is resolved as `^program` would resolve one, bypassing bindings, handlers and base frames. Handlers cannot intercept `detach` itself; to stub it, bind the name: `let detach = { |desc program args| return [pid: 0, desc: $desc] }`. It returns a receipt; `await`, `poll`, and `cancel` do not apply. Stdin, stdout and stderr are `/dev/null`, so you will not receive updates. Call `explain detach` for monitoring and grant restrictions. In a VM, everything you detach shares one command's memory and process allowance.
+`detach` takes a task description, a program name and a list of its arguments (not a block!). It is an ordinary first-class function. Its program is resolved as `^program` would resolve one, bypassing bindings, handlers and base frames. Handlers cannot intercept `detach` itself; to stub it, bind the name: `let detach = { |desc program args| return [pid: $[0], desc: $desc] }`. It returns a receipt; `await`, `poll`, and `cancel` do not apply. Stdin, stdout and stderr are `/dev/null`, so you will not receive updates. Call `explain detach` for monitoring and grant restrictions. In a VM, everything you detach shares one command's memory and process allowance.

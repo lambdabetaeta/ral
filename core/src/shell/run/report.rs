@@ -137,7 +137,7 @@ mod tests {
             "{note}"
         );
 
-        let (value, note) = succeeded("[b: { return 1 }, h: !{spawn \"w\" { return 1 }}, n: 1]");
+        let (value, note) = succeeded("[b: { return 1 }, h: !{spawn \"w\" { return 1 }}, n: $[1]]");
         for (field, want) in [
             ("b", &block),
             ("h", &handle),

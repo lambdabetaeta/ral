@@ -21,7 +21,7 @@ let fetch = { |url|
     }
 }
 
-let results = par $fetch $urls 8
+let results = par $fetch $urls $[8]
 
 to-json $results > "$out_dir/manifest.json"
 

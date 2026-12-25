@@ -1,5 +1,5 @@
 # codes: T0010
-# at: 4:43
+# at: 4:46
 # contains: `f` takes an Int for `x`, but this is text (String)
-let f = { |x| let _ = !{f 1}; let _ = !{f "s"}; return $x }
+let f = { |x| let _ = !{f $[1]}; let _ = !{f "s"}; return $x }
 return ()

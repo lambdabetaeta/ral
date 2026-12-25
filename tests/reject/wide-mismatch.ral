@@ -1,4 +1,4 @@
 # codes: T0010 T0010 T0010 T0010 T0010 T0010
-# at: 4:12
+# at: 4:14
 # contains: write a record, as in `[name: $n, status: $s]`
-return [1, [a: 1], hello, true, [b: 2], (), [1, 2]]
+return $[[1, [a: 1], hello, true, [b: 2], (), [1, 2]]]

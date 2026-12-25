@@ -1,5 +1,4 @@
 # codes: T0074
-# at: 5:16
-# contains: this is a list, but `<` compares numbers or text
-# contains: sort-list-by
+# at: 4:16
+# contains: this is a list, but `<` compares numbers
 let before = $[[1] < [2]]

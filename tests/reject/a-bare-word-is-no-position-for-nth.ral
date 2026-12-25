@@ -1,0 +1,5 @@
+# codes: T0010
+# at: 5:14
+# contains: `nth` takes an Int for `i`, but this is text (String)
+# contains: a bare word is text: write a number as `$[5]`, read one from text with `int` or `float`, and make text of one with `str`
+return !{nth 2 [a, b, c]}

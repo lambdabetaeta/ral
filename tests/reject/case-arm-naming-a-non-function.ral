@@ -1,4 +1,4 @@
 # codes: T0010
 # at: 4:17
 # contains: write the arm out
-case `a () [`a: 7]
+case `a () [`a: $[7]]
