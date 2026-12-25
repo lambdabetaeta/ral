@@ -52,7 +52,12 @@ fn nothing_survives(body: &str, script: &str) -> String {
     for &pid in pids.iter().filter(|&&pid| alive(pid)) {
         unsafe { libc::kill(pid, libc::SIGKILL) };
     }
-    let out = out.unwrap_or_else(|| panic!("ral hung: {script}"));
+    let out = out.unwrap_or_else(|| {
+        panic!(
+            "ral hung, tree {pids:?}, all gone {}: {script}",
+            gone.is_some()
+        )
+    });
     assert!(!pids.is_empty(), "the tree never came up: {out:?}");
     assert!(
         gone.is_some(),
