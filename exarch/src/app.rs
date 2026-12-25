@@ -18,6 +18,9 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const RUN_LOCK: &str = "run.lock";
+/// The folder of the runs' sockets, in the state directory.
+#[cfg(unix)]
+const WINDOWS: &str = "windows";
 
 /// The one published record of a run.
 pub const RECORD: &str = "record.jsonl";
@@ -112,6 +115,30 @@ impl App {
         }
     }
 
+    /// Where the sockets are that windows reach this application's runs by.
+    #[cfg(unix)]
+    pub(crate) fn windows_dir(self) -> Option<PathBuf> {
+        self.xdg_dir(XdgKind::State)
+            .map(|state| state.join(WINDOWS))
+    }
+
+    /// Hold the folder of the sockets, which this user alone may enter, creating it if absent.
+    ///
+    /// # Errors
+    /// The walk's or the make's; a link in its place; or one that others may enter.
+    #[cfg(unix)]
+    pub(crate) fn windows(self) -> io::Result<OwnDir> {
+        let state = self.own(XdgKind::State)?;
+        let windows = state.make_dir(WINDOWS)?;
+        if (state.try_stat(WINDOWS)?).is_some_and(|stat| stat.mode & 0o777 == stat.mode & 0o700) {
+            return Ok(windows);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("other users may enter {windows}, where the runs listen: chmod it to 700"),
+        ))
+    }
+
     /// Create a run with a vacant name, then sync the held project directory.
     /// Windows does not certify the directory entry across power loss.
     ///
@@ -150,7 +177,7 @@ fn run_name(seconds: u64, pid: u32, suffix: u64) -> String {
     }
 }
 
-fn parse_run_name(name: &str) -> Option<(u64, u32, u64)> {
+pub(crate) fn parse_run_name(name: &str) -> Option<(u64, u32, u64)> {
     let civil = name
         .split_at_checked(STAMP_LEN)
         .and_then(|(stamp, rest)| Some((civil_stamp(stamp)?, rest.strip_prefix('-')?)));

@@ -5,8 +5,17 @@ use ral_core::process::CancelCause;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PolicyFailure {
     OwnBinaryUnpinned,
-    UnknownProfile { name: String, offered: Vec<String> },
-    EscapedLoad { flag: String, cause: EscapedLoad },
+    /// Why there is no folder of the runs' sockets to exclude.
+    #[cfg(unix)]
+    WindowsUnmade(String),
+    UnknownProfile {
+        name: String,
+        offered: Vec<String>,
+    },
+    EscapedLoad {
+        flag: String,
+        cause: EscapedLoad,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +28,11 @@ impl PolicyFailure {
     pub(super) fn describe(&self) -> String {
         match self {
             Self::OwnBinaryUnpinned => "could not pin exarch's own binary at startup (is it missing or unreadable?), so cannot exclude it from exec".into(),
+            #[cfg(unix)]
+            Self::WindowsUnmade(why) => format!(
+                "could not exclude the folder that runs listen in, through which a command could \
+                 speak as you to an agent: {why}"
+            ),
             Self::UnknownProfile { name, offered } => {
                 let name = name.escape_debug();
                 if offered.is_empty() {

@@ -130,10 +130,10 @@ pub(crate) fn notable_stop(reason: &StopReason) -> bool {
     ) && reason.raw() != "replied"
 }
 
-/// Every file on this computer holding one of our own credentials, as
-/// spellings: each product's keychain fallback ([`keychain`]) and the
-/// sign-in tokens ([`oauth`]), all in a state directory; none where the
-/// host names no state base.
+/// Every path on this computer that lets its reader act as the user, as
+/// spellings: each product's keychain fallback ([`keychain`]), the
+/// sign-in tokens ([`oauth`]) and the folder of the runs' sockets, all in a
+/// state directory; none where the host names no state base.
 ///
 /// [`crate::policy::for_invocation`] denies these to every session whose grant
 /// attenuates the filesystem at all.  They need saying because the profiles
@@ -142,11 +142,12 @@ pub(crate) fn notable_stop(reason: &StopReason) -> bool {
 /// a thing the agent may read back.  Environment-borne keys need no entry:
 /// [`credential`] sweeps them out of the process before any session runs.
 pub(crate) fn credential_files() -> Vec<std::path::PathBuf> {
-    crate::app::APPS
-        .iter()
+    let files = (crate::app::APPS.iter())
         .filter_map(|app| keychain::Keychain::for_app(*app).fallback_path())
-        .chain(oauth::token_path())
-        .collect()
+        .chain(oauth::token_path());
+    #[cfg(unix)]
+    let files = files.chain(crate::app::EXARCH.windows_dir());
+    files.collect()
 }
 
 /// A model as chosen, recorded: what requests go out under.

@@ -165,17 +165,25 @@ fn secure_host_stack_with(
     credentials: &[PathBuf],
     own: Option<&Path>,
 ) -> Result<GrantStack, Error> {
-    // Our own credentials and the restrict files are the authority a grant is
-    // *made of*, never something it hands out, so they are carved out in their
-    // own layer, where no profile can forget them and no `--extend` can widen
-    // them back.  Only where some layer's fs restricts: an unrestricted
-    // session asked not to be confined, and a layer holding these exclusions
-    // would confine its fs (on Windows, to "every path less some", which
-    // refuses every launch).  An fs-silent restrict file is thus editable by
-    // the agent, as an `--extend` file is.
+    // Our own credentials, the sockets that take the user's word and the
+    // restrict files are the authority a grant is *made of*, never something it
+    // hands out, so they are carved out in their own layer, where no profile can
+    // forget them and no `--extend` can widen them back.  Only where some
+    // layer's fs restricts: an unrestricted session asked not to be confined,
+    // and a layer holding these exclusions would confine its fs (on Windows, to
+    // "every path less some", which refuses every launch).  An fs-silent
+    // restrict file is thus editable by the agent, as an `--extend` file is.
     if !stack.fs_is_top() {
         if !restricts.is_empty() {
             stack.push(deny_layer(restricts, resolver)?);
+        }
+        // On Linux a mask covers only what is there when a command starts.
+        #[cfg(unix)]
+        if crate::app::EXARCH.windows_dir().is_some() {
+            crate::app::EXARCH.windows().map_err(|why| {
+                let unmade = PolicyFailure::WindowsUnmade(why.to_string());
+                Error::new(Reason::host(&ExarchFailure::Policy(unmade)))
+            })?;
         }
         stack.push(deny_layer(credentials, resolver)?);
     }

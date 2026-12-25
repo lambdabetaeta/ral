@@ -1,19 +1,20 @@
 # The agent cannot reach what shapes its authority
 
-**Wherever a session's filesystem access is restricted, every restrict file and every provider credential file is denied in a layer of its own, and wherever exec is restricted a further layer excludes exarch's own binary.**
+**Wherever a session's filesystem access is restricted, every restrict file, every provider credential file and the folder of the runs' sockets are denied in a layer of their own, and wherever exec is restricted a further layer excludes exarch's own binary.**
 
 ## Why
 
-- A restrict file the agent can edit is a grant the agent can rewrite; a credential file under a readable state home is a key one `cat` away; exarch's own binary, run in the sandbox, starts an unconfined agent.
+- A restrict file the agent can edit is a grant the agent can rewrite; a credential file under a readable state home is a key one `cat` away; a run's socket takes whoever connects for the user ([[design/window|window]]); exarch's own binary, run in the sandbox, starts an unconfined agent.
 - The host pushes these exclusions after composition, in layers of their own, so no profile can omit them, no `--extend` can widen past them, and a child's layer only narrows beneath them ([[decisions/260922_a-spawn-is-one-layer|a-spawn-is-one-layer]], [[invariants/an-exclusion-beats-every-allowance|an-exclusion-beats-every-allowance]]).
-- The deny names files, not directories, so the config home's `AGENTS.md` and skills stay readable ([[design/exarch-config-dir|exarch-config-dir]]).
+- Only one directory is denied, that of the sockets, so the config home's `AGENTS.md` and skills stay readable ([[design/exarch-config-dir|exarch-config-dir]]).
+- All runs listen in the one folder, so no agent reaches another's run. The composition of a confined stack makes the folder, before any command: on Linux a deny covers only what is there when the command starts ([[internals/holding-a-deny|holding-a-deny]]).
 - Exceptions follow from leaving an unrestricted axis unconfined: an `--extend` file is not denied, and a restrict file is editable when the stack's fs is unrestricted. Other limits: [[design/sandbox-limits|sandbox-limits]].
 
 ## Where
 
-- `secure_host_stack_with` in `exarch/src/policy.rs` pushes `deny_layer(restricts)` and `deny_layer(credentials)` unless the stack's fs is unrestricted, then `self_layer(own)` unless its exec is unrestricted. `provider::credential_files` names the credential files of every product.
+- `secure_host_stack_with` in `exarch/src/policy.rs` pushes `deny_layer(restricts)` and `deny_layer(credentials)` unless the stack's fs is unrestricted, then `self_layer(own)` unless its exec is unrestricted. `provider::credential_files` names the credential files of every product and the folder of the sockets, which `App::windows` makes. An engine at a place does the same for its own machine (`boot_at_place`).
 - `PolicyFailure::OwnBinaryUnpinned` refuses to compose when exec is restricted and the binary is not pinned at boot.
-- Pinned in `exarch/src/policy.rs` by `the_self_layer_excludes_only_the_supplied_binary` and `an_unpinned_reasonable_session_refuses_to_compose`; in `exarch/tests/integration/policy.rs` by `dangerous_stays_ambient_until_something_restricts_it`, `no_attenuated_profile_can_read_a_credential_file` and `only_a_restriction_of_fs_puts_its_own_file_out_of_reach`.
+- Pinned in `exarch/src/policy.rs` by `the_self_layer_excludes_only_the_supplied_binary` and `an_unpinned_reasonable_session_refuses_to_compose`; in `exarch/tests/integration/policy.rs` by `dangerous_stays_ambient_until_something_restricts_it`, `no_attenuated_profile_can_read_a_credential_file` and `only_a_restriction_of_fs_puts_its_own_file_out_of_reach`; for real commands under each confining profile, in `exarch/tests/integration/window.rs` by `no_confined_command_connects_to_the_socket_of_a_run_here` and `no_confined_command_at_a_place_connects_to_the_socket_of_a_run_there`.
 
 ## See also
 
