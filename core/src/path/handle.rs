@@ -8,7 +8,7 @@ mod names;
 mod object;
 mod trace;
 
-pub(crate) use error::{dangling, failure_trace, io_failure, is_loop, unsynced};
+pub(crate) use error::{DirFailureTrace, dangling, failure_trace, io_failure, is_loop, unsynced};
 pub use exclusion::{Excluded, ExclusionEvidence, Walked};
 pub use names::{EntryName, NotAnEntryName, RootName};
 #[cfg(any(target_os = "linux", windows))]

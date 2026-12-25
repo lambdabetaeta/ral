@@ -9,7 +9,7 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::super::error::{dangling_error, loop_at, loop_error, unsynced_error};
+use super::super::error::{dangling_error, loop_at, loop_error, loop_trace, unsynced_error};
 use super::super::exclusion::{Excluded, ExclusionEvidence};
 use super::super::names::{EntryName, Name, Origin, RootName, rooted, split};
 use super::super::trace::{Kind, ObjectId, RealPath, Step, Trace};
@@ -177,6 +177,52 @@ impl RealPath {
     }
 }
 
+impl Dir {
+    /// [`walk`] of the entry `name`, begun where the walk that opened this
+    /// directory ended, and as unjudged as either. It may pass [`MAX_HOPS`]
+    /// links of its own.
+    ///
+    /// # Errors
+    /// The walk's.
+    pub(in crate::path) fn walk_on(&self, name: &EntryName, mode: LeafMode) -> io::Result<Located> {
+        beneath(self, name, mode, OnMissing::Fail)
+    }
+
+    /// [`failure_trace`](super::super::error::failure_trace) of a
+    /// [`walk_on`](Self::walk_on) that followed links and failed with `error`.
+    ///
+    /// # Errors
+    /// The failure walk's.
+    pub(in crate::path) fn failure_on(
+        &self,
+        name: &EntryName,
+        error: &io::Error,
+    ) -> io::Result<Trace> {
+        let again = || beneath(self, name, LeafMode::Follow, OnMissing::Pin);
+        loop_trace(error)
+            .cloned()
+            .map_or_else(|| again().map(|located| located.trace), Ok)
+    }
+}
+
+/// [`walk`], from `dir` through its entry `name`.
+fn beneath<A: Authority>(
+    dir: &Dir<A>,
+    name: &EntryName,
+    mode: LeafMode,
+    missing: OnMissing,
+) -> io::Result<Located> {
+    Walker::new(
+        Cursor::beneath(dir),
+        VecDeque::from([Name::Entry(name.clone(), Origin::Spelled)]),
+        mode.into(),
+        missing,
+        Links::Splice,
+        |_| true,
+    )
+    .run()
+}
+
 impl<A: Vouched> Dir<A> {
     /// The entry `name` as the object it is or, where nothing is there, the
     /// create target it would be: under [`LeafMode::Follow`], through a link
@@ -188,17 +234,7 @@ impl<A: Vouched> Dir<A> {
     /// directory that is not there, `NotFound`, which
     /// [`dangling`](super::super::error::dangling) reads.
     pub(crate) fn target(&self, name: &EntryName, mode: LeafMode) -> io::Result<Located<A::Child>> {
-        let names = VecDeque::from([Name::Entry(name.clone(), Origin::Spelled)]);
-        let walker = Walker::new(
-            Cursor::beneath(self),
-            names,
-            mode.into(),
-            OnMissing::Fail,
-            Links::Splice,
-            |_| true,
-        );
-        walker
-            .run()
+        beneath(self, name, mode, OnMissing::Fail)
             .map(|located| located.restamp(Stamp::child(&self.stamp)))
     }
 
@@ -626,7 +662,10 @@ impl<V: FnMut(&Vetted<'_>) -> bool> Walker<V> {
                         Name::Parent if missing == OnMissing::Stop => {
                             return Ok(ControlFlow::Continue(()));
                         }
-                        Name::Parent => break,
+                        Name::Parent => {
+                            self.names.push_front(name);
+                            break;
+                        }
                     }
                 }
                 tail
@@ -793,6 +832,15 @@ pub(in crate::path::handle) fn walk_failed(rp: &LexicalPath, mode: LeafMode) -> 
         |_| true,
     )
     .map(|located| located.trace)
+}
+
+/// [`walk_failed`] of the directory `rp`, and whether a `..` cut it short.
+pub(in crate::path::handle) fn walk_dir_failed(rp: &LexicalPath) -> io::Result<(Trace, bool)> {
+    let (path, pin) = (rp.as_path(), OnMissing::Pin);
+    let mut walker = start(path, Mode::Enter, pin, Links::Splice, |_| true)?;
+    let ended = walker.advance()?;
+    let cut = !walker.names.is_empty();
+    Ok((walker.conclude(ended)?.trace, cut))
 }
 
 /// A grant exclusion: the spelling walked leniently without following its

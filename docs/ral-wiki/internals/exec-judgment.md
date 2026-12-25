@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 9d8a10b1e
-verified_at_date: 2026-12-19
+verified_at_commit: 019b14962
+verified_at_date: 2026-12-25
 anchors: [Command::from_name, Command::lookup, Command::admit, holds_program, ExecRules, KernelRules, ExecDenial, GrantStack::admit, check_exec, ExecProjection::meet_read, Walk::whole, deputy_prefixes]
 ---
 
@@ -13,7 +13,7 @@ anchors: [Command::from_name, Command::lookup, Command::admit, holds_program, Ex
 **`Command::from_name` names candidates without I/O; `Command::lookup` walks and judges each before asking its kind.** Resolution freezes the shown spelling and a request: a bundled tool, a path, or a bare name with the effective `PATH` and cwd.
 
 - **A bundled name is its tool**, found with no walk, so the in-binary implementation wins over a host twin. A grant decides whether that tool may run, never which program its name means: a refused tool is refused, not looked for on `PATH`, and `/bin/ls` is asked for by its path. The exec table and what running reads judge it through `GrantStack::admit`, which mints the launcher's `Admitted`.
-- **A bare name folds its `PATH` candidates in order**, running the first admitted candidate that holds a program and passing over refusals. `which::search` walks each candidate once, remembers none, and hands the walk, a `Candidate`, to the judgment, so what is judged is what runs.
+- **A bare name folds its `PATH` candidates in order**, running the first admitted candidate that holds a program and passing over refusals. `which::search` walks each directory once and each candidate from there, remembers none, and hands the walk, a `Candidate`, to the judgment, so what is judged is what runs. A directory that cannot be walked still puts each of its candidates to the judgment, by the name it would have there.
 - **Each candidate's walk supplies what is judged**: the object or absent leaf it reached, or, where it failed, the name at `failure_trace`. `check_exec` judges a `Program`; `check_exec_name` judges a failed walk's name by the same exec and read tests before its error is disclosed.
 - **Failing every candidate, the first failure other than absence says why**, in candidate order: a refusal or 126. With only absence, the verdict is 127. No `PATH`, or `~` with no `HOME`, names no candidate and yields 127.
 - **A path head's admitted walk decides its diagnostic**: absence is 127; a directory or any other present non-program is 126. For a `PATH` candidate only a regular file lacking `+x` is 126; every other present non-program is absence.

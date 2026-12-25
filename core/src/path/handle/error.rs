@@ -1,5 +1,5 @@
-use super::object::resolve::walk_failed;
-use super::{LeafMode, RealPath, Trace};
+use super::object::resolve::{walk_dir_failed, walk_failed};
+use super::{EntryName, LeafMode, RealPath, Trace};
 use crate::path::LexicalPath;
 use std::fmt;
 use std::io;
@@ -46,6 +46,34 @@ pub(crate) fn failure_trace(path: &LexicalPath, error: &io::Error) -> io::Result
     loop_trace(error)
         .cloned()
         .map_or_else(|| walk_failed(path, LeafMode::Follow), Ok)
+}
+
+/// [`failure_trace`] of every name in a directory whose own walk failed.
+pub(crate) struct DirFailureTrace {
+    trace: Trace,
+    /// Whether the walk stopped before the end of the directory's spelling, at
+    /// a loop or a `..`, so that no entry is past it.
+    cut: bool,
+}
+
+impl DirFailureTrace {
+    /// # Errors
+    /// [`failure_trace`]'s.
+    pub(crate) fn of(dir: &LexicalPath, error: &io::Error) -> io::Result<Self> {
+        let (trace, cut) = match loop_trace(error) {
+            Some(trace) => (trace.clone(), true),
+            None => walk_dir_failed(dir)?,
+        };
+        Ok(Self { trace, cut })
+    }
+
+    pub(crate) fn entry(&self, name: &EntryName) -> Trace {
+        if self.cut {
+            self.trace.clone()
+        } else {
+            self.trace.past(name)
+        }
+    }
 }
 
 /// Whether `e` is the walk's `ELOOP`: a link met where none is allowed, or a

@@ -5,6 +5,7 @@ mod lookup {
     use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
     use crate::authority::policy::{Admitted, Baseline, GrantStack, Resolved};
     use crate::fact::{Check, FailureCode as _, Observed, Resource};
+    use crate::path::LexicalPath;
     use crate::shell::runtime::CapturePolicy;
     use crate::test_helper::{absolute, core_shell, layer, real};
     use std::path::Path;
@@ -225,26 +226,29 @@ mod lookup {
         assert_eq!(error.failure_code().get(), 127);
     }
 
-    /// Each `PATH` candidate is walked once, one that the grant refuses too.
-    /// On Windows a directory has one for the name as written and one per suffix.
+    /// Each `PATH` directory is walked once, one that the grant refuses too, and
+    /// each candidate is one step more. On Windows a directory has one for the
+    /// name as written and one per suffix. A directory that is not there takes a
+    /// second walk, for the grants to judge, whatever the spellings.
     #[test]
-    fn a_search_passes_refused_candidates_walking_each_once() {
+    fn a_search_passes_refused_candidates_walking_each_directory_once() {
         let suffixes = ".COM;.EXE;.BAT;.CMD";
         let spellings = if cfg!(windows) { 5 } else { 1 };
         crate::host::test_support::with_var("PATHEXT", Some(suffixes), || {
-            let (_tmp, dirs) = dirs(["absent", "refused", "admitted"]);
-            let name = plant(&dirs[1], "zzonce");
-            plant(&dirs[2], "zzonce");
-            let mut dynamic_env = under(exec(vec![dir_key(&dirs[2])], vec![]));
-            set_path(&mut dynamic_env, &dirs);
+            let (tmp, [empty, refused, admitted]) = dirs(["empty", "refused", "admitted"]);
+            let name = plant(&refused, "zzonce");
+            plant(&admitted, "zzonce");
+            let absent = tmp.path().join("absent");
+            let mut dynamic_env = under(exec(vec![dir_key(&admitted)], vec![]));
+            set_path(&mut dynamic_env, &[&absent, &empty, &refused, &admitted]);
             let steps = crate::test_access::walk_steps;
             let before = steps();
-            drop(Candidate::walk(&dirs[2].join(&name)));
-            let each = steps() - before;
+            drop(path::walk_dir(&LexicalPath::absolute(&admitted).unwrap()));
+            let dir = steps() - before;
             let before = steps();
             let found = look_up(&bare(&name), &dynamic_env);
-            assert_eq!(steps() - before, (2 * spellings + 1) * each);
-            assert_eq!(file_of(&found).0, dirs[2].join(&name));
+            assert_eq!(steps() - before, 5 * dir + 2 * spellings + 1);
+            assert_eq!(file_of(&found).0, admitted.join(&name));
         });
     }
 

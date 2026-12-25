@@ -9,7 +9,7 @@ use crate::fact::{Failure, NotRunnable, PrepareStep, Reason, Unrunnable};
 use crate::io::Source;
 use crate::io::child::{Connection, Drains};
 use crate::ir::{CommandName, Exec};
-use crate::path::{self, Candidate, CwdPath, Kind, failure_trace};
+use crate::path::{self, Candidate, CwdPath, Kind, Unreached};
 #[cfg(seccomp)]
 use crate::process::jail::Identity;
 use crate::process::launch::nul_free;
@@ -296,8 +296,8 @@ fn try_file(
     let at = path::shown(spelled.as_path());
     let located = match walked {
         Ok(located) => located,
-        Err(error) => {
-            if let Ok(trace) = failure_trace(&spelled, &error) {
+        Err(Unreached { error, trace }) => {
+            if let Some(trace) = trace {
                 check_exec_name(grants, baseline, shown, &trace).map_err(|denial| {
                     LookupFailure::Refused {
                         at,

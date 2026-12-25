@@ -359,6 +359,12 @@ impl Trace {
         )
     }
 
+    /// This trace with `name` past its tail.
+    pub(super) fn past(&self, name: &EntryName) -> Self {
+        let tail = self.tail.iter().chain([name]).cloned().collect();
+        self.extended([], tail)
+    }
+
     pub fn real(&self) -> &RealPath {
         &self.real
     }

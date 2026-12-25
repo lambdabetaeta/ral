@@ -1,19 +1,24 @@
-//! `PATH` search: a bare command name's candidates, each walked.
+//! `PATH` search: a bare command name's candidates, in directories each walked
+//! once.
 //!
-//! `$PATH` is a list of directories tried in turn, so a candidate is a
-//! directory joined with the name (on Windows, with each `%PATHEXT%` suffix),
-//! reached by [`walk()`](crate::path::walk()) as any other spelling is.
+//! `$PATH` is a list of directories tried in turn, so a candidate is an entry
+//! of one: the name (on Windows, with each `%PATHEXT%` suffix), reached from
+//! the directory as [`walk()`](crate::path::walk()) reaches any other spelling.
 //! Dispatch arrives via `shell::exec::command`.
 
 use std::ffi::OsStr;
 use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use super::lex::{anchor_on, fold_dots};
 #[cfg(windows)]
 use super::site::Silent;
-use super::{CwdPath, LeafMode, LexicalPath, Located, walk};
+use super::{
+    CwdPath, DirFailureTrace, EntryName, LeafMode, LexicalPath, Located, Trace, failure_trace,
+    walk, walk_dir,
+};
 #[cfg(windows)]
 use crate::site::site;
 
@@ -22,75 +27,102 @@ pub(crate) struct Candidate {
     /// What the program sees as `argv[0]`.
     pub(crate) spelled: LexicalPath,
     /// Links followed, as `execve` follows them.
-    pub(crate) walked: io::Result<Located>,
+    pub(crate) walked: Result<Located, Unreached>,
+}
+
+/// A failed walk's error, and what it leaves to judge before that is told:
+/// its [`failure_trace`], `None` where nothing was walked.
+pub(crate) struct Unreached {
+    pub(crate) error: Rc<io::Error>,
+    pub(crate) trace: Option<Trace>,
 }
 
 impl Candidate {
     /// `file` walked; `None` where it is not absolute, so names nothing.
     pub(crate) fn walk(file: &Path) -> Option<Self> {
         let spelled = LexicalPath::absolute(file)?;
-        let walked = walk(&spelled, LeafMode::Follow);
+        let walked = walk(&spelled, LeafMode::Follow).map_err(|error| Unreached {
+            trace: failure_trace(&spelled, &error).ok(),
+            error: Rc::new(error),
+        });
         Some(Self { spelled, walked })
-    }
-
-    /// For ordering alone: no judgment has read it.
-    fn holds_program(&self) -> bool {
-        self.walked.as_ref().is_ok_and(Located::holds_program)
     }
 }
 
 /// The first program on `path_value` for the bare `name`: what a launch
 /// under no grant runs. Relative entries are read against `cwd`.
 pub fn locate(name: &str, path_value: Option<&str>, cwd: Option<&CwdPath>) -> Option<PathBuf> {
-    first_program(&candidate_paths(name, path_value?, cwd))
+    locate_in(name, path_dirs(path_value?, cwd))
 }
 
-/// The first of bare `name`'s `PATH` candidates `judge` takes, each walked
-/// once; else what `judge` made of each candidate, in `PATH` order.
+/// The first of bare `name`'s `PATH` candidates `judge` takes; else what
+/// `judge` made of each candidate, in `PATH` order. Each directory is walked
+/// once, and each candidate from there.
 pub(crate) fn search<T, C>(
     name: &str,
     path_value: Option<&str>,
     cwd: Option<&CwdPath>,
     mut judge: impl FnMut(Candidate) -> ControlFlow<T, C>,
 ) -> Result<T, Vec<C>> {
-    let paths = path_value.map(|path| candidate_paths(name, path, cwd));
+    let Some(path) = path_value else {
+        return Err(Vec::new());
+    };
+    let names = spellings(name);
     let mut passed = Vec::new();
-    for path in paths.unwrap_or_default() {
-        match Candidate::walk(&path).map(&mut judge) {
-            Some(ControlFlow::Break(taken)) => return Ok(taken),
-            Some(ControlFlow::Continue(verdict)) => passed.push(verdict),
-            None => {}
+    for dir in path_dirs(path, cwd) {
+        let Some(dir) = LexicalPath::absolute(&dir) else {
+            continue;
+        };
+        let held = walk_dir(&dir).map_err(|error| {
+            let trace = DirFailureTrace::of(&dir, &error).ok();
+            (Rc::new(error), trace)
+        });
+        for name in &names {
+            let spelled = LexicalPath::from_lexed(dir.as_path().join(name.as_os_str()));
+            let walked = match &held {
+                Ok(held) => (held.walk_on(name, LeafMode::Follow)).map_err(|error| Unreached {
+                    trace: held.failure_on(name, &error).ok(),
+                    error: Rc::new(error),
+                }),
+                Err((error, trace)) => Err(Unreached {
+                    error: Rc::clone(error),
+                    trace: trace.as_ref().map(|trace| trace.entry(name)),
+                }),
+            };
+            match judge(Candidate { spelled, walked }) {
+                ControlFlow::Break(taken) => return Ok(taken),
+                ControlFlow::Continue(verdict) => passed.push(verdict),
+            }
         }
     }
     Err(passed)
 }
 
-/// The first program named `name` in `dirs`.
-#[cfg(target_os = "linux")]
+/// The first program named `name` in `dirs`. For ordering alone: no judgment
+/// has read what this finds.
 pub(crate) fn locate_in(name: &str, dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
-    first_program(
-        &dirs
-            .into_iter()
-            .map(|dir| dir.join(name))
-            .collect::<Vec<_>>(),
-    )
+    let names = spellings(name);
+    dirs.into_iter().find_map(|dir| {
+        let held = walk_dir(&LexicalPath::absolute(&dir)?).ok()?;
+        let program = |name: &&EntryName| {
+            (held.walk_on(name, LeafMode::Follow)).is_ok_and(|found| found.holds_program())
+        };
+        let name = names.iter().find(program)?;
+        Some(dir.join(name.as_os_str()))
+    })
 }
 
-fn first_program(paths: &[PathBuf]) -> Option<PathBuf> {
-    let program = |path: &&PathBuf| Candidate::walk(path).is_some_and(|it| it.holds_program());
-    paths.iter().find(program).cloned()
-}
-
-fn candidate_paths(name: &str, path_value: &str, cwd: Option<&CwdPath>) -> Vec<PathBuf> {
-    let files = path_dirs(path_value, cwd)
-        .into_iter()
-        .map(|dir| dir.join(name));
+/// The entries that the bare `name` may be in a directory, in order; none for
+/// what names no entry, as `..` does.
+fn spellings(name: &str) -> Vec<EntryName> {
+    #[cfg(unix)]
+    let spelled = [name];
     #[cfg(windows)]
-    let files = {
-        let suffixes = windows_pathext_suffixes();
-        files.flat_map(move |file| windows_command_candidates(&file, &suffixes))
-    };
-    files.collect()
+    let spelled = windows_spellings(name, &windows_pathext_suffixes());
+    spelled
+        .iter()
+        .filter_map(|name| EntryName::parse(OsStr::new(name)).ok())
+        .collect()
 }
 
 /// `PATH` directories anchored to `cwd`; relative entries are dropped when
@@ -142,17 +174,10 @@ fn windows_pathext_suffixes() -> Vec<String> {
 /// is what `cmd.exe` itself does, and is pinned by
 /// `windows_tests::pathext_appends_never_replaces`.
 #[cfg(windows)]
-fn windows_command_candidates(base: &Path, suffixes: &[String]) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if base.extension().is_some() {
-        out.push(base.to_path_buf());
-    }
-    out.extend(
-        suffixes
-            .iter()
-            .map(|ext| super::lex::with_appended_suffix(base, ext.as_str())),
-    );
-    out
+fn windows_spellings(name: &str, suffixes: &[String]) -> Vec<String> {
+    let as_written = super::extension(name).map(|_| name.to_owned());
+    let suffixed = suffixes.iter().map(|ext| format!("{name}.{ext}"));
+    as_written.into_iter().chain(suffixed).collect()
 }
 
 /// `file` with each executable extension added, walked. Used to suggest the
@@ -190,18 +215,10 @@ mod windows_tests {
     #[test]
     fn pathext_appends_never_replaces() {
         let suffixes = ["EXE".to_owned(), "BAT".to_owned()];
-        let got = windows_command_candidates(Path::new("build.ps1"), &suffixes);
         assert_eq!(
-            got,
-            vec![
-                PathBuf::from("build.ps1"),
-                PathBuf::from("build.ps1.EXE"),
-                PathBuf::from("build.ps1.BAT"),
-            ],
-        );
-        assert!(
-            !got.contains(&PathBuf::from("build.exe")),
-            "a suffixed name must never become a sibling extension: {got:?}",
+            windows_spellings("build.ps1", &suffixes),
+            ["build.ps1", "build.ps1.EXE", "build.ps1.BAT"],
+            "a suffixed name must never become a sibling extension",
         );
     }
 
@@ -308,6 +325,76 @@ mod tests {
         let (_tmp, dirs) = shadowed_tool();
         assert_eq!(locate_in("tool", dirs.clone()), Some(dirs[2].join("tool")));
         assert_eq!(locate_in("tool", dirs[..2].to_vec()), None);
+    }
+
+    /// From its directory, held or not, a candidate is what a walk of its whole
+    /// spelling finds. A failed walk's steps are left out: a loop is met more
+    /// often where the directory's links count apart.
+    #[test]
+    fn a_candidate_is_what_its_own_walk_finds() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |name: &str| tmp.path().join(name);
+        for dir in ["bin", "bin/tool-dir", "locked"] {
+            std::fs::create_dir(at(dir)).unwrap();
+        }
+        touch(&at("file"), 0o755);
+        touch(&at("bin/tool"), 0o755);
+        for (target, link) in [
+            ("bin", "link"),
+            ("gone", "dangling"),
+            ("gone/deeper", "far"),
+            ("gone/../bin", "cut"),
+            ("loop", "loop"),
+            ("../file", "bin/up"),
+            ("../gone", "bin/lost"),
+            ("round", "bin/round"),
+        ] {
+            symlink(target, at(link)).unwrap();
+        }
+        let mode = |mode| std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(at("locked"), mode(0o000)).unwrap();
+
+        let found = |Candidate { spelled, walked }: Candidate| {
+            let walked = walked.map(|located| (located.trace().clone(), located.holds_program()));
+            let real = |trace: Trace| (trace.real().clone(), trace.kind());
+            let failed = |e: Unreached| (e.error.to_string(), e.trace.map(real));
+            (spelled, walked.map_err(failed))
+        };
+        let names = ["tool", "tool-dir", "up", "lost", "round", "none"];
+        let dirs = [
+            "bin", "link", "file", "absent", "dangling", "far", "cut", "loop", "locked",
+        ];
+        for (dir, name) in dirs
+            .iter()
+            .flat_map(|dir| names.map(|name| (at(dir), name)))
+        {
+            let searched = search(name, dir.to_str(), None, |candidate| {
+                ControlFlow::<(), _>::Continue(found(candidate))
+            });
+            let alone = Candidate::walk(&dir.join(name)).map(found);
+            assert_eq!(searched, Err(Vec::from_iter(alone)), "{name} in {dir:?}");
+        }
+        std::fs::set_permissions(at("locked"), mode(0o755)).unwrap();
+    }
+
+    /// The links to the directory leave none for a walk of the whole spelling,
+    /// which would lose the name that the grants must judge.
+    #[test]
+    fn a_candidate_that_fails_behind_forty_links_is_still_judged() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir(real.join("0")).unwrap();
+        symlink(real.join("gone/tool"), real.join("0/tool")).unwrap();
+        for hop in 1..=40 {
+            symlink((hop - 1).to_string(), real.join(hop.to_string())).unwrap();
+        }
+        let judged = search("tool", real.join("40").to_str(), None, |candidate| {
+            let trace = candidate.walked.err().and_then(|failed| failed.trace);
+            ControlFlow::<(), _>::Continue(trace.map(|trace| trace.real().as_path().to_path_buf()))
+        });
+        assert_eq!(judged, Err(vec![Some(real.join("gone/tool"))]));
     }
 
     /// A search hands its judge a file `locate` passes over as no program.

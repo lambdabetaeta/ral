@@ -45,8 +45,9 @@ pub(crate) use handle::mutable_by;
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) use handle::steps_taken;
 pub(crate) use handle::{
-    Access, ObjectStat, StagedWrite, Streamed, Streaming, dangling, failure_trace, io_failure,
-    is_loop, open_discard, sync_dir, sync_dir_chain, unsynced, walk_dir_made, walk_dir_made_synced,
+    Access, DirFailureTrace, ObjectStat, StagedWrite, Streamed, Streaming, dangling, failure_trace,
+    io_failure, is_loop, open_discard, sync_dir, sync_dir_chain, unsynced, walk_dir_made,
+    walk_dir_made_synced,
 };
 pub use handle::{
     Authority, Dir, DirEntry, EntryName, Excluded, ExclusionEvidence, Handle, Kind, LeafMode,
@@ -88,5 +89,5 @@ pub use show::{shown, to_text};
 pub(crate) use which::locate_in;
 #[cfg(windows)]
 pub(crate) use which::with_exec_extensions;
-pub(crate) use which::{Candidate, search};
+pub(crate) use which::{Candidate, Unreached, search};
 pub use which::{locate, path_dirs, path_entries};
