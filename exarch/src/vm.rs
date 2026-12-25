@@ -467,8 +467,7 @@ impl Guest {
         let (control, first_serial) = match read_prologue(WireStream::from(control)) {
             Ok(pair) => pair,
             Err(why) => {
-                net.stop();
-                return Err(amid(not_staged(why, stage.as_ref()), halt(machine).err()));
+                return Err(amid(not_staged(why, stage.as_ref()), finish(machine, &net)));
             }
         };
         let factory = MachineFactory::new(machine);
@@ -536,16 +535,16 @@ impl Guest {
             .unmount(name, survivors)
     }
 
-    /// Shut down the host fleet, network proxy, and hypervisor in order.
+    /// Shut down the host fleet, hypervisor, and network proxy in order.
     ///
     /// # Errors
-    /// Returns every host, network, and machine shutdown failure, one per line.
+    /// Returns every host, machine, and network shutdown failure, one per line.
     ///
     /// # Panics
     /// Panics if internal teardown failed to release every factory reference.
     pub fn end(self) -> Result<(), String> {
         let Self { factory, host, net } = self;
-        // Agent joins precede machine recovery, net join, and shutdown.
+        // Agent joins precede machine recovery, shutdown, and net join.
         let mut failures = host.end();
         failures.extend(finish_guest(factory, &net));
         if failures.is_empty() {
@@ -567,11 +566,16 @@ fn not_staged(why: impl std::fmt::Display, stage: Option<&Stage>) -> String {
 fn finish_guest(factory: Arc<MachineFactory>, net: &Gate) -> Vec<String> {
     let machine =
         recover(factory).expect("agent teardown must release every guest factory and reaper");
+    finish(machine, net)
+}
+
+/// The machine goes first: a program still in it may read the stop of a download as its end.
+fn finish(machine: Box<dyn Machine>, net: &Gate) -> Vec<String> {
+    let halted = halt(machine);
     net.stop();
-    net.join()
-        .err()
+    [halted, net.join()]
         .into_iter()
-        .chain(halt(machine).err())
+        .filter_map(Result::err)
         .collect()
 }
 
@@ -676,6 +680,8 @@ mod tests {
         dials: Arc<AtomicU64>,
         guest_ends: Arc<Mutex<Vec<GuestEnd>>>,
         reap_requests: Arc<Mutex<Vec<Serial>>>,
+        /// The guest's end of a tunnel, if any, which must outlast the machine.
+        tunnel: Arc<Mutex<Option<GuestEnd>>>,
         shutdown: Arc<AtomicBool>,
     }
 
@@ -712,6 +718,12 @@ mod tests {
         }
         fn shutdown(self: Box<Self>) -> Result<(), vm_manager::Error> {
             assert!(!self.shutdown.swap(true, Ordering::SeqCst));
+            if let Some(tunnel) = &mut *self.tunnel.lock_ignore_poison() {
+                tunnel.set_nonblocking(true).expect("a socket");
+                let ended = tunnel.read(&mut [0]).map_err(|why| why.kind());
+                assert_eq!(ended, Err(std::io::ErrorKind::WouldBlock));
+                tunnel.set_nonblocking(false).expect("a socket");
+            }
             Ok(())
         }
     }
@@ -806,6 +818,19 @@ mod tests {
         drop(tunnels);
         assert_eq!(guest.read(&mut [0]).expect("the tunnel is closed"), 0);
         gate.join().expect("no tunnel is left");
+    }
+
+    #[test]
+    fn a_machine_ends_before_its_tunnels() {
+        let run_dir = OwnDir::for_test("guest-tunnels-last").expect("run directory");
+        let gate = Gate::new(net_config(&run_dir));
+        let (guest, host) = local_pair().expect("a tunnel");
+        gate.admit(host.into());
+        let machine = FakeMachine::default();
+        *machine.tunnel.lock_ignore_poison() = Some(guest);
+        assert_eq!(finish(Box::new(machine.clone()), &gate), [""; 0]);
+        let mut guest = machine.tunnel.lock_ignore_poison().take().expect("kept");
+        assert_eq!(guest.read(&mut [0]).expect("the tunnel is closed"), 0);
     }
 
     /// A start whose control wire closes after its prologue releases the factory

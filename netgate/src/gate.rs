@@ -1,6 +1,6 @@
 //! A machine's tunnels: at most [`CAP`] at once, and none once stopped.
 
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,7 @@ pub struct Gate(Arc<Shared>);
 struct Shared {
     config: Config,
     table: Mutex<Table>,
-    /// Signalled when a tunnel leaves the table.
+    /// Signalled when a tunnel has closed and left the table.
     left: Condvar,
 }
 
@@ -39,29 +39,35 @@ struct Tunnel {
     origin: Origin,
 }
 
-impl Tunnel {
-    /// The client goes first, or the origin's shutdown would pass for its end.
-    fn close(&self) {
-        judge::close(|half| self.client.shutdown(half));
-        self.origin.close();
+impl Drop for Tunnel {
+    fn drop(&mut self) {
+        judge::lose(&self.client);
     }
 }
 
 /// A tunnel's place in the table, left when dropped, also by a panic.
 struct Seat {
     gate: Gate,
-    tunnel: Arc<Tunnel>,
+    tunnel: Weak<Tunnel>,
+}
+
+impl Seat {
+    fn serve(&self, deadline: Instant) {
+        if let Some(tunnel) = self.tunnel.upgrade() {
+            let Tunnel { client, origin } = &*tunnel;
+            judge::serve(client, deadline, &self.gate.0.config, origin);
+        }
+    }
 }
 
 impl Drop for Seat {
     fn drop(&mut self) {
-        // `OpenVMM`'s relay on Windows sees a shutdown, but no close alone.
-        self.tunnel.close();
         let mut table = self.gate.0.table.lock_ignore_poison();
         table.panicked |= thread::panicking();
+        // The last handle, so the tunnel closes before `join` can miss it.
         table
             .tunnels
-            .retain(|tunnel| !Arc::ptr_eq(tunnel, &self.tunnel));
+            .retain(|tunnel| Arc::as_ptr(tunnel) != self.tunnel.as_ptr());
         drop(table);
         self.gate.0.left.notify_all();
     }
@@ -86,30 +92,30 @@ impl Gate {
         });
         let mut table = self.0.table.lock_ignore_poison();
         if table.stopped || table.tunnels.len() >= CAP {
-            return tunnel.close();
+            return;
         }
-        table.tunnels.push(Arc::clone(&tunnel));
-        drop(table);
         let seat = Seat {
             gate: self.clone(),
-            tunnel,
+            tunnel: Arc::downgrade(&tunnel),
         };
+        table.tunnels.push(tunnel);
+        drop(table);
         let deadline = Instant::now() + HANDSHAKE_DEADLINE;
         // A failed spawn drops the closure, and with it the seat.
         let _ = thread::Builder::new()
             .name("netgate-tunnel".to_owned())
-            .spawn(move || {
-                let Tunnel { client, origin } = &*seat.tunnel;
-                judge::serve(client, deadline, &seat.gate.0.config, origin);
-            });
+            .spawn(move || seat.serve(deadline));
     }
 
-    /// Close every tunnel and admit no more.
+    /// Shut every tunnel and admit no more. The machine should have ended: a guest may read the
+    /// loss of a download as its end.
     pub fn stop(&self) {
         let mut table = self.0.table.lock_ignore_poison();
         table.stopped = true;
         for tunnel in &table.tunnels {
-            tunnel.close();
+            // Its writes too, or one that waits on the guest would wait on.
+            judge::close(|half| tunnel.client.shutdown(half));
+            tunnel.origin.close();
         }
     }
 

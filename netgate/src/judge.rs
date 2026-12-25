@@ -41,12 +41,23 @@ const HANDSHAKE_TIMEOUT: Refusal = Refusal {
     reason: Cow::Borrowed("CONNECT head deadline exceeded"),
 };
 
-/// Shut both halves, each by a call of its own: macOS refuses to shut both once one is. Reads
-/// go first, so that a peer that meets the end finds the rest gone.
+/// Shut both halves, each by a call of its own: macOS refuses to shut both once one is. Writes
+/// go first, so that a thread woken from a read answers nothing.
 pub fn close(shutdown: impl Fn(Shutdown) -> io::Result<()>) {
-    for half in [Shutdown::Read, Shutdown::Write] {
+    for half in [Shutdown::Write, Shutdown::Read] {
         let _ = shutdown(half);
     }
+}
+
+/// Wake what reads a lost `client`, and leave its end to the last handle's close: on macOS a
+/// peer meets the end of a shut write while its own writes still pass. `OpenVMM`'s relay on
+/// Windows sees no close alone, and tells no loss from an end.
+pub fn lose(client: &WireStream) {
+    let _ = client.shutdown(if cfg!(windows) {
+        Shutdown::Both
+    } else {
+        Shutdown::Read
+    });
 }
 
 /// A connection's origin, which closing the connection shuts.
@@ -216,7 +227,8 @@ impl<W: Write> Write for Counted<W> {
 }
 
 /// Both directions until each ends, giving the bytes up and down. An end is
-/// passed on as an end; a loss closes the client whole.
+/// passed on as an end; a loss is for the close of `client` to tell, which may
+/// wait for the guest to read what came before it.
 fn copy(client: &WireStream, origin: &TcpStream) -> (u64, u64) {
     let mut to_client = Counted {
         to: client,
@@ -226,34 +238,35 @@ fn copy(client: &WireStream, origin: &TcpStream) -> (u64, u64) {
         to: origin,
         bytes: 0,
     };
-    // Locked across the upload's end, which may take the origin's peer with it.
-    let uploaded = Mutex::new(false);
-    // The client first, or the origin's shutdown would pass for its end.
-    let lose = || {
-        close(|half| client.shutdown(half));
+    // Whether the upload ended or was lost, once it is over. Locked across its shutdown of the
+    // origin, whose socket then no longer tells an end.
+    let uploaded = Mutex::new(None);
+    let cut = || {
+        lose(client);
         close(|half| origin.shutdown(half));
     };
     thread::scope(|scope| {
         let upload = thread::Builder::new().spawn_scoped(scope, || {
-            if io::copy(&mut &*client, &mut to_origin).is_ok() {
-                let mut uploaded = uploaded.lock_ignore_poison();
-                *uploaded = true;
+            let ended = io::copy(&mut &*client, &mut to_origin).is_ok();
+            let mut uploaded = uploaded.lock_ignore_poison();
+            *uploaded = Some(ended);
+            if ended {
                 let _ = origin.shutdown(Shutdown::Write);
-                drop(uploaded);
             } else {
-                lose();
+                cut();
             }
+            drop(uploaded);
         });
         // A reset fails one call alone, perhaps the upload's; the next read finds an
         // end, but a socket with no peer.
         let ended = upload.is_ok() && io::copy(&mut &*origin, &mut to_client).is_ok() && {
             let uploaded = uploaded.lock_ignore_poison();
-            *uploaded || origin.peer_addr().is_ok()
+            uploaded.unwrap_or_else(|| origin.peer_addr().is_ok())
         };
         if ended {
             let _ = client.shutdown(Shutdown::Write);
         } else {
-            lose();
+            cut();
         }
     });
     (to_origin.bytes, to_client.bytes)
@@ -287,17 +300,20 @@ mod tests {
         }
     }
 
-    type Copied = thread::JoinHandle<(u64, u64)>;
+    type Copied = thread::JoinHandle<((u64, u64), WireStream)>;
 
     /// A tunnel over `copy`: the guest's side, the origin's, the proxy's hold
-    /// on the origin, and the counts.
+    /// on the origin, and the counts with the client.
     fn tunnel() -> (UnixStream, TcpStream, TcpStream, Copied) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let upstream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (origin, _) = listener.accept().unwrap();
         let watch = upstream.try_clone().unwrap();
         let (guest, client) = UnixStream::pair().unwrap();
-        let copied = thread::spawn(move || copy(&client.into(), &upstream));
+        let copied = thread::spawn(move || {
+            let client = client.into();
+            (copy(&client, &upstream), client)
+        });
         (guest, origin, watch, copied)
     }
 
@@ -309,9 +325,17 @@ mod tests {
         guest.read_exact(&mut [0; 1024]).unwrap();
     }
 
-    /// Whether the host takes no more bytes: a loss, unless the guest has ended.
-    fn lost(guest: &UnixStream) -> bool {
-        (&*guest).write_all(&[0]).is_err()
+    /// A guest tells a loss from an end by a send, once it has read the end. So it must read none
+    /// before the close, which refuses the send on every system.
+    fn assert_lost(mut guest: &UnixStream, client: WireStream) {
+        guest.set_nonblocking(true).unwrap();
+        let early = guest.read(&mut [0]).map_err(|e| e.kind());
+        assert_eq!(early, Err(io::ErrorKind::WouldBlock));
+        drop(client);
+        match guest.read(&mut [0]) {
+            Ok(n) => assert!(n == 0 && guest.write(&[0]).is_err()),
+            Err(e) => assert_eq!(e.kind(), io::ErrorKind::ConnectionReset),
+        }
     }
 
     #[test]
@@ -320,7 +344,7 @@ mod tests {
         exchange(&mut guest, &mut origin);
         drop(guest);
         origin.write_all(&[2]).unwrap();
-        assert_eq!(copied.join().unwrap(), (1024, 1024));
+        assert_eq!(copied.join().unwrap().0, (1024, 1024));
     }
 
     #[test]
@@ -329,8 +353,9 @@ mod tests {
         exchange(&mut guest, &mut origin);
         watch.shutdown(Shutdown::Write).unwrap();
         guest.write_all(&[1]).unwrap();
-        assert_eq!(copied.join().unwrap(), (1024, 1024));
-        assert!(lost(&guest));
+        let (bytes, client) = copied.join().unwrap();
+        assert_eq!(bytes, (1024, 1024));
+        assert_lost(&guest, client);
     }
 
     #[test]
@@ -338,28 +363,27 @@ mod tests {
         let (mut guest, origin, _watch, _copied) = tunnel();
         origin.shutdown(Shutdown::Write).unwrap();
         assert_eq!(guest.read(&mut [0]).unwrap(), 0);
-        assert!(!lost(&guest));
+        guest.write_all(&[0]).unwrap();
 
-        let (mut guest, mut origin, _watch, _copied) = tunnel();
+        let (mut guest, mut origin, _watch, copied) = tunnel();
         exchange(&mut guest, &mut origin);
         guest.write_all(b"unread, so the close is a reset").unwrap();
         origin.peek(&mut [0]).unwrap();
         drop(origin);
-        assert_eq!(guest.read(&mut [0]).unwrap(), 0);
-        assert!(lost(&guest));
+        assert_lost(&guest, copied.join().unwrap().1);
     }
 
     /// Whichever direction learns of the reset, the guest reads no end.
     #[test]
     fn a_reset_that_the_upload_meets_is_a_loss() {
         for _ in 0..200 {
-            let (mut guest, origin, _watch, _copied) = tunnel();
+            let (guest, origin, _watch, copied) = tunnel();
             let mut sending = guest.try_clone().unwrap();
             let upload = thread::spawn(move || while sending.write_all(&[1; 512]).is_ok() {});
             origin.peek(&mut [0]).unwrap();
             drop(origin);
             // Bytes that the host never read make its close a reset here.
-            assert!(guest.read(&mut [0]).is_err() || lost(&guest));
+            assert_lost(&guest, copied.join().unwrap().1);
             upload.join().unwrap();
         }
     }

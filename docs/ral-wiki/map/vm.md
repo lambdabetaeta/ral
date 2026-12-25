@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 16cc56982
+generated_at_commit: e63696055
 generated_at_date: 2026-12-25
 covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, vm-image/]
 ---
@@ -38,8 +38,8 @@ Binary-only Linux PID 1 over `guest-abi`.
 The host's `CONNECT` gate, given one stream for each of a guest's connections, over `ral-core` (`NetPolicy`, `WireStream`) and `guest-abi` (`TUNNELS`).
 
 - `lib.rs` — re-exports `Gate`, `Config`, `Dialer`, `System`, `AuditLog`, `LEDGER`.
-- `judge.rs` — `serve`, one connection from its `CONNECT` to its close; `copy`, which tells an end from a loss; `Origin`, which a close shuts and lets nothing fill again; `refusal`, what a guest reads of an unlisted host.
-- `gate.rs` — `Gate`: `admit` judges a stream on a thread of its own, or closes it where `CAP` (twice `TUNNELS`) tunnels are open or the gate has stopped; `stop` closes every tunnel for good, `join` waits for the last. A machine stops its gate when it ends, however that comes about (`Hold`, `exarch/src/vm.rs`). Every way out of a tunnel shuts its stream, since OpenVMM's relay on Windows does not see a close alone.
+- `judge.rs` — `serve`, one connection from its `CONNECT` to its close; `copy`, which tells an end from a loss; `lose`, which gives a stream up and leaves its end to the close; `Origin`, which a close shuts and lets nothing fill again; `refusal`, what a guest reads of an unlisted host.
+- `gate.rs` — `Gate`: `admit` judges a stream on a thread of its own, or closes it where `CAP` (twice `TUNNELS`) tunnels are open or the gate has stopped; `stop` closes every tunnel for good, `join` waits until the last has closed. A gate stops after its machine has ended, however that comes about (`Hold`, `finish`, `exarch/src/vm.rs`). On Windows every way out of a tunnel shuts its stream, since OpenVMM's relay does not see a close alone.
 - `connect.rs` — `decode`, the bounded `CONNECT`-head parser; `refusal.rs` — `Refusal` text.
 - `vet.rs` — `is_public`, `open`: one resolution, public-address filter, ordered dial, and no dial once the connection is closed.
 - `ledger.rs` — `AuditLog`, append-only JSON lines in `LEDGER` (`net-audit.jsonl`); one mutex per process and a file lock across processes serialise append and rotation ([[invariants/no-tunnel-opens-without-its-record|no-tunnel-opens-without-its-record]]).

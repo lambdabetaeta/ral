@@ -431,6 +431,7 @@ fn an_unauditable_proxy_does_not_proxy() {
     let mut said = Vec::new();
     guest.read_to_end(&mut said).unwrap();
     assert_eq!(said, b"", "no 200 without an audit record");
+    assert!(closed(&guest));
     assert_eq!(host.calls(), (1, 1));
 }
 
@@ -506,6 +507,7 @@ fn a_panic_closes_its_tunnel_and_is_reported() {
     let mut guest = host.connect();
     guest.write_all(&connect_request("a.example")).unwrap();
     assert_eq!(guest.read(&mut [0]).unwrap(), 0);
+    assert!(closed(&guest));
     let failure = host.stop().unwrap_err();
     assert!(failure.contains("panicked"), "{failure}");
 }

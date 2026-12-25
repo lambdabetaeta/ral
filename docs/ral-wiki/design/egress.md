@@ -23,11 +23,14 @@ The rule is [[invariants/the-guest-reaches-only-vetted-public-addresses|the-gues
 
 ## An end and a loss
 
-**A direction of a tunnel that ends is passed on as an end; a tunnel that is lost is closed whole.** A download cut short must not look complete.
+**A direction of a tunnel that ends is passed on as an end; a tunnel that is lost is closed whole, in one act.** A download cut short must not look complete.
 
-- An origin's end reaches the guest's program as an end while its upload still flows, and the other way about. The gate shuts one half of its stream for an end and both for a loss: a reset by the origin, a failed copy, a panic. A refusal is an end, so the gate waits for the guest to end too before it closes.
+- An origin's end reaches the guest's program as an end while its upload still flows, and the other way about: the gate shuts one half of its stream. A refusal is an end, so the gate waits for the guest to end too before it closes.
+- A loss is a reset by the origin, a failed copy or a panic. The gate then stops reading its stream, which the guest cannot take for an end, and closes it once both directions are over; it never shuts its writes. On macOS a Unix stream refuses a sender only once its peer has closed, so after a shut write the guest would read an end and find its own writes still taken.
+- The guest may read the stop of a gate as an end, so the machine ends first and its gate after it.
 - Linux gives a reset's error to one call on a socket, and later reads find an end. So at the end of a download the gate also asks whether the origin's socket still has a peer.
-- The guest's vsock reads a reset, or a whole close, as an end. It does refuse to send, so PID 1 asks that before it passes an end on, and resets the program's connection for a loss. Once the program has ended its own upload, the two cannot be told apart.
+- The guest's vsock reads a reset, or a whole close, as an end. It does refuse to send, so PID 1 asks that before it passes an end on, and resets the program's connection for a loss. Once the program has ended its own upload, the two cannot be told apart. The gate does not ask this of the guest: a program's reset ends its upload at the origin.
+- On macOS a relay inside Virtualization.framework, whose source is closed, stands between the two. Whether it carries the gate's close as one act only a booted machine shows (`a cut download`, `synod/examples/guest-acceptance.rs`).
 - The guest's kernel must give the end of a vsock as an end. Ubuntu's `hv_sock` before 7.0.0-28.28 gave an error where the end came with the last bytes, which PID 1 would tell as a loss, so the image takes its kernel from the updates pocket.
 - OpenVMM's relay passes the host's whole close on as an end, so on Windows a loss still reads as an end, though the relay does carry each half's end apart. Telling them apart there would need a frame around the bytes.
 
