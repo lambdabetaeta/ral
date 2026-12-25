@@ -6,6 +6,7 @@ use super::super::resolve::{LeafMode, walk_excluded, walk_lenient};
 use super::super::{Leaf, Located, OpenDirectory, Sharing, Streaming, Visibility, Writing, host};
 use super::unix::{id, located_with, name, root, root_user, spelled};
 use super::{LOOKED, named};
+use crate::test_helper::eventually;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 fn open_directory(path: &Path) -> OpenDirectory {
     OpenDirectory {
@@ -29,7 +31,11 @@ fn read_all(path: &Path) -> String {
 }
 
 /// A volume mounted from a disk image, detached when it drops.
-struct Volume(PathBuf);
+struct Volume {
+    /// Names the disk still when it is unmounted but busy.
+    device: String,
+    mount: PathBuf,
+}
 
 impl Volume {
     fn attach(dir: &Path, fs: &str) -> Self {
@@ -46,31 +52,41 @@ impl Volume {
             "ral-hold".as_ref(),
             image.as_os_str(),
         ]);
-        hdiutil(&[
+        let attached = hdiutil(&[
             "attach".as_ref(),
-            "-quiet".as_ref(),
             "-nobrowse".as_ref(),
             "-mountpoint".as_ref(),
             mount.as_os_str(),
             image.as_os_str(),
         ]);
-        Self(mount)
+        // The whole disk comes first, its partitions after it.
+        let device = attached.split_whitespace().next().unwrap().to_owned();
+        assert!(device.starts_with("/dev/disk"), "{attached}");
+        Self { device, mount }
     }
 
     fn path(&self) -> &Path {
-        &self.0
+        &self.mount
     }
 }
 
 impl Drop for Volume {
+    /// The system may hold a fresh volume for a while, so a busy disk is asked again.
     fn drop(&mut self) {
-        hdiutil(&["detach".as_ref(), "-force".as_ref(), self.0.as_os_str()]);
+        let detached = eventually(Duration::from_secs(30), || {
+            let mut detach = Command::new("hdiutil");
+            detach.args(["detach", "-force", &self.device]);
+            let done = detach.status().unwrap().success();
+            (done || !Path::new(&self.device).exists()).then_some(())
+        });
+        assert!(detached.is_some(), "{} stays attached", self.device);
     }
 }
 
-fn hdiutil(args: &[&OsStr]) {
-    let status = Command::new("hdiutil").args(args).status().unwrap();
-    assert!(status.success(), "hdiutil {args:?}: {status}");
+fn hdiutil(args: &[&OsStr]) -> String {
+    let out = Command::new("hdiutil").args(args).output().unwrap();
+    assert!(out.status.success(), "hdiutil {args:?}: {out:?}");
+    String::from_utf8(out.stdout).unwrap()
 }
 
 /// A spelling of the name asked, under every fold a filesystem applies, is

@@ -428,6 +428,8 @@ mod tests {
             "shell::exec::pipeline::group::tests::a_loans_anchor_hears_every_key_and_no_other_signal",
             terminal::Mode::Controlling,
             |pty| {
+                // macOS restores the modes only once the keys' echo has been read.
+                pty.mute();
                 let home = SessionScope::default().child();
                 let lease = TerminalLease::over(pty.slave().try_clone().unwrap());
                 let permit = TerminalAccess::Leased
