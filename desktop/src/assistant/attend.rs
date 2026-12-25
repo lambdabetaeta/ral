@@ -30,7 +30,7 @@ pub(crate) fn converse(
         let run = panic::catch_unwind(panic::AssertUnwindSafe(|| side.run(heard)));
         let end = run.unwrap_or_else(|_| {
             side.fail(PAGE_PANICKED.into());
-            side.quit_lost();
+            side.leave(false);
             side.run(heard)
         });
         // Its last word has told of a panic.

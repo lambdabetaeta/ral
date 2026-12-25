@@ -57,7 +57,8 @@ impl Emitter {
         let mut held = self.slot.lock_ignore_poison();
         let texts = attend::words_in(heard);
         if !texts.is_empty() {
-            let back = ConversationUpdate::Back { texts, why: None };
+            let why = end.why_unsent().map(str::to_owned);
+            let back = ConversationUpdate::Back { texts, why };
             publish(&self.app, &self.attempt, back);
         }
         if held.owned_by(self.generation).is_some() {

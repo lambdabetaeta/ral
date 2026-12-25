@@ -11,7 +11,7 @@ use exarch::app::{EXARCH, RunLock, Scratch};
 use exarch::host::{Hold, Host, LaunchConfig, LaunchEngine};
 use exarch::policy::Profile;
 use exarch::provider::scripted::{Reply, Script};
-use exarch::provider::{Provider, ToolCall, Toolset};
+use exarch::provider::{Bureau, Pick, Provider, ToolCall, Toolset};
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
 use serde_json::{Value, json};
@@ -39,6 +39,8 @@ static BROKEN: Product = Product {
     ..PRODUCT
 };
 
+mod random;
+
 type Asker = Sender<Heard>;
 
 /// What a test does with the host before the conversation has it.
@@ -50,6 +52,7 @@ fn begin(
     run: &OwnDir,
     dir: &Path,
     script: Script,
+    spare: Vec<Script>,
     before: Before,
 ) -> Result<(Conversation, Opening), String> {
     let lock = RunLock::try_acquire(run).unwrap();
@@ -62,6 +65,7 @@ fn begin(
     let (grants, cwd) = (product.host_workspace)(&options, &[].into(), &scratch)?;
     let config = LaunchConfig {
         tools: Toolset::offered(false),
+        bureau: Arc::new(Bureau::scripted(spare)),
         ..LaunchConfig::for_test(run)
     };
     let engine = LaunchEngine::home(Arc::clone(&scratch), cwd, grants, TerminalState::default())
@@ -93,6 +97,8 @@ fn begin(
 struct Play {
     product: &'static Product,
     script: Script,
+    /// Those of the models switched to.
+    spare: Vec<Script>,
     first: Vec<Ask>,
     before: Before,
 }
@@ -107,6 +113,7 @@ fn play(script: Script) -> Play {
     Play {
         product: &SOUND,
         script,
+        spare: Vec::new(),
         first: Vec::new(),
         before: Box::new(|_| {}),
     }
@@ -129,7 +136,16 @@ impl Play {
         }
         let mut updates = Vec::new();
         let (dir, own) = (shop.path().to_path_buf(), run.clone());
-        let start = move || begin(self.product, &own, &dir, self.script, self.before);
+        let start = move || {
+            begin(
+                self.product,
+                &own,
+                &dir,
+                self.script,
+                self.spare,
+                self.before,
+            )
+        };
         let end = converse(start, &Stop::default(), &page, &heard, |update| {
             let update = serde_json::to_value(update).unwrap();
             on(&update, &page);
@@ -137,7 +153,7 @@ impl Play {
         });
         let late = words_in(&heard);
         if !late.is_empty() {
-            updates.push(json!({"type": "back", "texts": late}));
+            updates.push(json!({"type": "back", "texts": late, "why": end.why_unsent()}));
         }
         let log = std::fs::read_to_string(run.path().join("record.jsonl")).unwrap_or_default();
         Outcome { updates, log, end }
@@ -215,6 +231,10 @@ fn add(number: u64, dir: &TempDir) -> Ask {
     let change: FolderChange = serde_json::from_value(folder).unwrap();
     let request: RequestId = serde_json::from_value(json!(number)).unwrap();
     Ask::Change(request, change)
+}
+
+fn switch(model: &str) -> Ask {
+    Ask::Model(Pick::of(&Provider::scripted(model, Script::new())))
 }
 
 fn job(update: &Value) -> JobId {
@@ -653,7 +673,13 @@ fn a_job_whose_settlement_is_not_certified_is_not_walked_and_says_so() {
     let reply = Reply::text("one").meanwhile(move || breaker.recv().unwrap()());
     let mut play = play(Script::new().then(reply)).asking([say("go")]);
     play.before = Box::new(move |host| to.send(Box::new(host.sync_breaker())).unwrap());
-    let out = play.run("attend-unsynced", |_, _| {});
+    let out = play.run("attend-unsynced", |update, page| {
+        if update.to_string().contains("not reviewed") {
+            ask(page, say("late"));
+        }
+    });
+    assert_eq!(out.backs(), [json!(["late"])]);
+    assert!(out.whys()[0].contains("not sent"));
     assert!(out.says("not reviewed"), "{:?}", out.updates);
     assert_eq!(out.of("job_done"), Vec::<&Value>::new());
     let folders = out.of("folders");

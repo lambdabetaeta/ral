@@ -34,8 +34,10 @@ pub(crate) enum Done {
     Walked(Vec<TenureDto>),
     Changed(RequestId, FolderOutcome, Vec<TenureDto>),
     Failed(String),
-    /// The last word: the host has ended, with its folders as they then stand.
-    Over(Result<(), String>, Vec<TenureDto>),
+    /// No more chores: no account of what is still shared stands.
+    Voided(Vec<TenureDto>),
+    /// The last word: the host has ended.
+    Over(Result<(), String>),
 }
 
 pub(crate) struct Begun {
@@ -74,4 +76,13 @@ pub(crate) enum End {
     Failed,
     /// The assistant stopped, and nothing says why.
     Unexplained,
+}
+
+pub(super) const FINISHED: &str = "The assistant has finished; this message was not sent.";
+
+impl End {
+    /// Why a message sent after it comes back, unless the user knows.
+    pub(crate) fn why_unsent(self) -> Option<&'static str> {
+        (self != Self::Wished).then_some(FINISHED)
+    }
 }

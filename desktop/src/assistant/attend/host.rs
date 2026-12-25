@@ -1,12 +1,12 @@
 //! The host's side: owns the machine, the folders and the `Host`, and reads no log.
 //! Hears each `Chore` of the page's side; says one `Done` for the start and for each chore,
-//! and `Over` last, however it ends.
+//! and at the end `Voided` and `Over`, however it ends.
 
 use super::super::conversation::{Conversation, Shares};
 use super::super::runtime::Runtime;
 use super::words::{Begun, Chore, Done, Heard};
 use crate::folder::manifest::Stop;
-use crate::wire::{Opening, TenureDto};
+use crate::wire::Opening;
 use std::panic;
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -16,14 +16,12 @@ const PANICKED: &str = "The assistant's host stopped unexpectedly.";
 struct LastWord<'a> {
     page: &'a Sender<Heard>,
     ended: Result<(), String>,
-    folders: Vec<TenureDto>,
 }
 
 impl Drop for LastWord<'_> {
     fn drop(&mut self) {
         let ended = std::mem::replace(&mut self.ended, Ok(()));
-        let over = Done::Over(ended, std::mem::take(&mut self.folders));
-        let _ = self.page.send(Heard::Done(over));
+        let _ = self.page.send(Heard::Done(Done::Over(ended)));
     }
 }
 
@@ -36,7 +34,6 @@ pub(super) fn serve(
     let mut last = LastWord {
         page,
         ended: Err(PANICKED.into()),
-        folders: Vec::new(),
     };
     let (mut conversation, opening) = match begin() {
         Ok(begun) => begun,
@@ -52,7 +49,9 @@ pub(super) fn serve(
     }))
     .unwrap_or_else(|_| Err(PANICKED.into()));
     conversation.shares.invalidate();
-    last.folders = conversation.shares.folders();
+    // Before the machine stops, which may take a while.
+    let voided = Done::Voided(conversation.shares.folders());
+    let _ = page.send(Heard::Done(voided));
     let ended = conversation.end();
     last.ended = served.and(ended);
 }
