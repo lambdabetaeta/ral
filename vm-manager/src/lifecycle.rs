@@ -11,8 +11,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use guest_abi::mounts::Mark;
 
-use crate::error::{Act, Error, GuestConsole, HostFile, Wire};
-use crate::machine::{Socket, Wires};
+use crate::error::{Act, Error, GuestConsole, HostFile};
+use crate::machine::Socket;
 use crate::site::{Silent, site};
 
 pub(crate) const BOOT_TIMEOUT: Duration = Duration::from_mins(1);
@@ -54,36 +54,28 @@ pub(crate) enum Missed {
     Failed(Error),
 }
 
-pub(crate) fn await_dials(
+/// The guest's control wire, which `accept` waits for as long as it is told.
+pub(crate) fn await_control(
     hypervisor: &'static str,
-    mut accept: impl FnMut(Wire, Duration) -> Result<Socket, Missed>,
+    accept: impl FnOnce(Duration) -> Result<Socket, Missed>,
     console: impl FnOnce() -> Option<GuestConsole>,
     hypervisor_log: Option<&Path>,
-) -> Result<Wires, Error> {
-    let deadline = Instant::now() + BOOT_TIMEOUT;
-    let mut dial = |wire| {
-        accept(wire, deadline.saturating_duration_since(Instant::now()))
-            .map_err(|missed| Box::new((wire, missed)))
-    };
-    let outcome =
-        dial(Wire::Control).and_then(|control| dial(Wire::Net).map(|net| Wires { control, net }));
-    outcome.map_err(|failure| match *failure {
-        (wire, Missed::Timeout) => Error::Undialled {
+) -> Result<Socket, Error> {
+    accept(BOOT_TIMEOUT).map_err(|missed| match missed {
+        Missed::Timeout => Error::Undialled {
             hypervisor,
-            wire,
             within_secs: BOOT_TIMEOUT.as_secs(),
             console: console(),
             hypervisor_log: hypervisor_log.map(Path::to_path_buf),
         },
         #[cfg(any(windows, test))]
-        (wire, Missed::Ended(how)) => Error::EndedBeforeDial {
+        Missed::Ended(how) => Error::EndedBeforeDial {
             hypervisor,
-            wire,
             how,
             console: console(),
             hypervisor_log: hypervisor_log.map(Path::to_path_buf),
         },
-        (_, Missed::Failed(error)) => error,
+        Missed::Failed(error) => error,
     })
 }
 
@@ -667,12 +659,11 @@ mod tests {
     }
 
     #[test]
-    fn a_timeout_carries_the_wire_and_console() {
-        let result = await_dials(
+    fn a_timeout_carries_its_length_and_the_console() {
+        let result = await_control(
             "test",
-            |wire, patience| {
-                assert!(matches!(wire, Wire::Control));
-                assert!(patience <= BOOT_TIMEOUT);
+            |patience| {
+                assert_eq!(patience, BOOT_TIMEOUT);
                 Err(Missed::Timeout)
             },
             || Some(GuestConsole::Unkept),
@@ -681,7 +672,6 @@ mod tests {
         assert!(matches!(
             result,
             Err(Error::Undialled {
-                wire: Wire::Control,
                 within_secs: 60,
                 console: Some(GuestConsole::Unkept),
                 ..
@@ -691,41 +681,13 @@ mod tests {
 
     #[test]
     fn a_failed_dial_preserves_its_error() {
-        let result = await_dials(
+        let result = await_control(
             "test",
-            |_, _| Err(Missed::Failed(Error::NoBackend)),
+            |_| Err(Missed::Failed(Error::NoBackend)),
             || panic!("no console for a backend error"),
             None,
         );
         assert!(matches!(result, Err(Error::NoBackend)));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn both_dials_share_one_deadline_and_the_net_timeout_names_net() {
-        let mut first_patience = None;
-        let result = await_dials(
-            "test",
-            |wire, patience| match wire {
-                Wire::Control => {
-                    first_patience = Some(patience);
-                    Ok(std::os::unix::net::UnixStream::pair().unwrap().0.into())
-                }
-                Wire::Net => {
-                    assert!(patience <= first_patience.unwrap());
-                    Err(Missed::Timeout)
-                }
-            },
-            || None,
-            None,
-        );
-        assert!(matches!(
-            result,
-            Err(Error::Undialled {
-                wire: Wire::Net,
-                ..
-            })
-        ));
     }
 
     #[test]
@@ -800,16 +762,15 @@ mod tests {
 
     #[test]
     fn a_machine_that_ends_first_is_not_reported_as_a_timeout() {
-        let result = await_dials(
+        let result = await_control(
             "test",
-            |_, _| Err(Missed::Ended(PowerEvent::Reset)),
+            |_| Err(Missed::Ended(PowerEvent::Reset)),
             || None,
             Some(Path::new("vmm.log")),
         );
         assert!(matches!(
             result,
             Err(Error::EndedBeforeDial {
-                wire: Wire::Control,
                 how: PowerEvent::Reset,
                 hypervisor_log: Some(log),
                 ..

@@ -1,6 +1,6 @@
 //! Only real machines are constructed; unavailable backends or media yield refusals.
 //! Machines boot with no folder; every folder arrives through `Machine::mount`, and all product
-//! policy stays above this crate. Boot returns the machine and both accepted wires together.
+//! policy stays above this crate. Boot returns the machine and its accepted control wire together.
 
 #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
 use crate::site::{Silent, site};
@@ -21,13 +21,11 @@ mod spec;
 pub mod vz;
 
 pub use dial::{DialBackend, DialError};
-pub use error::{
-    Act, Error, GuestConsole, HostFile, MachineFiles, PowerEvent, Spelling, Wire, Worded,
-};
+pub use error::{Act, Error, GuestConsole, HostFile, MachineFiles, PowerEvent, Spelling, Worded};
 pub use guest_abi::mounts::{FolderName, Survivors};
 pub use machine::{
-    Booted, Hypervisor, MAX_FOLDERS, Machine, MountError, Socket, StopEvidence, UnmountError,
-    Wires, Withdrawn,
+    Booted, Hypervisor, MAX_FOLDERS, Machine, MountError, Socket, StopEvidence, Tunnels,
+    UnmountError, Withdrawn,
 };
 pub use media::RootfsFlavor;
 pub use spec::{BootArtifact, Resources, SIZE, Share};

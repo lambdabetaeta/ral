@@ -1,4 +1,4 @@
-//! The guest dials control and net streams; only the engine factory listens.
+//! The guest dials the control stream and one stream for each tunnel.
 //! Factory peers must have the host CID; PID 1 shares the ABI without linking the engine runtime.
 
 use std::io;

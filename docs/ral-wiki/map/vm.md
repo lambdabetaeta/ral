@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 5eeb5c91c
-generated_at_date: 2026-12-24
+generated_at_commit: 16cc56982
+generated_at_date: 2026-12-25
 covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, vm-image/]
 ---
 
@@ -12,11 +12,10 @@ covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, vm-image/]
 
 The std-only leaf every party links; `lib.rs` lists what bumps `boot::CONTRACT` ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
 
-- `boot.rs` — `CONTRACT`, `Boot`, `Net`; `command_line` writes and `Boot::read` reads the `ral.` kernel words.
-- `ports.rs` — vsock ports `CONTROL`, `NET`, `FACTORY`, `MOUNTS`, `INIT` (`1732`).
+- `boot.rs` — `CONTRACT`, `Boot`; `command_line` writes and `Boot::read` reads the `ral.` kernel words.
+- `ports.rs` — vsock ports `CONTROL`, `NET`, `FACTORY`, `MOUNTS`, `INIT` (`1732`); `PROXY` (`127.0.0.1:3128`), where a guest's programs find the proxy; `TUNNELS` (32), the most PID 1 carries at once.
 - `layout.rs` — guest paths and ids: `WORK`, `SCRATCH`, `HOME`, `GUEST_ID`, `EXEC_CGROUP`, `DETACHED_CGROUP`, `session_cgroup`, `ENGINE_FD`.
-- `link.rs` — `LINK` (guest `10.0.2.15/24`, gateway `10.0.2.2`), `PROXY_PORT` (3128), `MTU`.
-- `packet.rs` — length-prefixed frames. `codec.rs` — `bounded`, text cut to `MAX_TEXT` (1024 bytes) at a character boundary, and the frame cursor `mounts` and `init` share.
+- `packet.rs` — length-prefixed frames of at most `LIMIT` (1500 bytes), for `mounts` and `init`. `codec.rs` — `bounded`, text cut to `MAX_TEXT` (1024 bytes) at a character boundary, and the frame cursor `mounts` and `init` share.
 - `mounts.rs` — the folder-request wire: `Request`, `Reply`, `Tag`, `FolderName`, `Mark`, `Survivors`.
 - `init.rs` — the engine-serial prologue and PID 1 control wire on `ports::INIT`: `Serial` (`write_prologue`, `read_prologue`), `Request::{Reap, Halt}`, `Answer::{Reaped, NotReaped}`, `NotReaped`, `SESSION_GRACE` (2 s), `REAP_PATIENCE` (5 s), `HOST_REAP_TIMEOUT` (8 s).
 
@@ -32,20 +31,19 @@ Binary-only Linux PID 1 over `guest-abi`.
 - `cgroup.rs` — `Cgroup`: `make`, `delegate`, `kill`, `finish`.
 - `folders.rs` — staging, mount, certified unmount, holder scan, `Vacated`; `maintenance.rs` — freeze, thaw, survivors, `FROZEN_BUDGET`.
 - `sysctl.rs` — boot-time kernel settings and `landlock_scopes` (requires Landlock ABI 6 or newer); `reap.rs` — signal blocking and reaping.
-- `net.rs`, `pump.rs`, `vsock.rs` — tun setup, the two packet-pump threads, vsock dial and listen.
+- `tunnel.rs` — loopback, the listener on `PROXY` and the threads that carry each connection to the host; `vsock.rs` — vsock dial and listen.
 
 ## netgate/
 
-The host's `CONNECT` gate, and the user-mode TCP/IP stack that brings it a guest's connections, over `ral-core` (`NetPolicy`) and `guest-abi` (framing).
+The host's `CONNECT` gate, given one stream for each of a guest's connections, over `ral-core` (`NetPolicy`, `WireStream`) and `guest-abi` (`TUNNELS`).
 
-- `lib.rs` — `run`; re-exports `Config`, `Session`, `Dialer`, `System`, `AuditLog`, `LEDGER`.
-- `judge.rs` — `serve`, one connection from its `CONNECT` to its close, over any `Client` stream; `Origin`, which a close shuts and lets nothing fill again; `refusal`, what a guest reads of an unlisted host.
-- `stack.rs` — the smoltcp poll loop, and a worker per connection that judges it. `TUNNEL_CAP` (32) bounds opening and open tunnels; a stop is for good, closing every one and admitting no more; a finished worker's socket is reaped once closed, or `FIN_GRACE` (30 s) after its output drained.
+- `lib.rs` — re-exports `Gate`, `Config`, `Dialer`, `System`, `AuditLog`, `LEDGER`.
+- `judge.rs` — `serve`, one connection from its `CONNECT` to its close; `copy`, which tells an end from a loss; `Origin`, which a close shuts and lets nothing fill again; `refusal`, what a guest reads of an unlisted host.
+- `gate.rs` — `Gate`: `admit` judges a stream on a thread of its own, or closes it where `CAP` (twice `TUNNELS`) tunnels are open or the gate has stopped; `stop` closes every tunnel for good, `join` waits for the last. A machine stops its gate when it ends, however that comes about (`Hold`, `exarch/src/vm.rs`). Every way out of a tunnel shuts its stream, since OpenVMM's relay on Windows does not see a close alone.
 - `connect.rs` — `decode`, the bounded `CONNECT`-head parser; `refusal.rs` — `Refusal` text.
 - `vet.rs` — `is_public`, `open`: one resolution, public-address filter, ordered dial, and no dial once the connection is closed.
 - `ledger.rs` — `AuditLog`, append-only JSON lines in `LEDGER` (`net-audit.jsonl`); one mutex per process and a file lock across processes serialise append and rotation ([[invariants/no-tunnel-opens-without-its-record|no-tunnel-opens-without-its-record]]).
-- `device.rs`, `pipe.rs` — the tun device over the net wire; bounded rings and wakeups.
-- `tests/loopback.rs` — the gate end to end over a loopback stack.
+- `tests/loopback.rs` — the gate end to end, each tunnel a socket pair.
 
 ## vm-manager/
 
@@ -53,13 +51,13 @@ Machines and media; the crate root is the public facade.
 
 - `lib.rs` — `available`, `direct`, `detect`; `Backend::here` picks the backend.
 - `spec.rs` — `Share`, `Resources`, `SIZE`, `BootArtifact`, `boot_line`.
-- `machine.rs` — `Hypervisor`, `Machine`, `Booted`, `Wires`, `MAX_FOLDERS`, `MountError`, `UnmountError`, `StopEvidence`, `Withdrawn`, `HALT_DIAL_PATIENCE` (1 s), `send_halt` (best-effort one-way `Request::Halt` on `ports::INIT`).
+- `machine.rs` — `Hypervisor`, `Machine`, `Booted`, `Tunnels` (takes each stream to `ports::NET` for the machine's life), `MAX_FOLDERS`, `MountError`, `UnmountError`, `StopEvidence`, `Withdrawn`, `HALT_DIAL_PATIENCE` (1 s), `send_halt` (best-effort one-way `Request::Halt` on `ports::INIT`).
 - `shares.rs` — `Shares`, `Exposure`, `Outcome`, `numbered`: the backend-independent order of every sharing change; `REQUEST_PATIENCE`, `PLUG_PATIENCE`.
 - `media.rs` — `locate`, `Layout::ready`, `RootfsFlavor` ([[invariants/a-boot-image-is-published-only-verified|a-boot-image-is-published-only-verified]]).
-- `lifecycle.rs` — `await_dials`, `stop_within`, `SessionDisk`, `sweep`.
+- `lifecycle.rs` — `await_control`, `stop_within`, `SessionDisk`, `sweep`.
 - `dial.rs` — `DialBackend`, `DialError`; `error.rs` — the data-only `Error`, worded at the boundary by `Error::worded`, and `GuestConsole`.
 - `vz/{mod,config,queue}.rs` — macOS arm64 over Virtualization.framework.
-- `openvmm/` — Windows x86_64 ([[decisions/261124_windows-runs-openvmm|windows-runs-openvmm]]): `hypervisor.rs` (`OpenVmm`, `Devices`), `proto.rs` and `ttrpc.rs` (hand-encoded RPC), `relay.rs` (`CONNECT`/`OK`), `process.rs` (job and spawn), `afunix.rs`, `console.rs`, `win.rs`.
+- `openvmm/` — Windows x86_64 ([[decisions/261124_windows-runs-openvmm|windows-runs-openvmm]]): `hypervisor.rs` (`OpenVmm`, `Accepting`, `Live`, `Devices`), `proto.rs` and `ttrpc.rs` (hand-encoded RPC), `relay.rs` (`CONNECT`/`OK`), `process.rs` (job and spawn), `afunix.rs`, `console.rs`, `win.rs`.
 - `examples/boot-smoke.rs` — boots an empty guest, reads the `Serial` prologue and starts an engine session with `Attach::fresh` and dispatches through a mute host; exercises sharing, `Reap` and `Halt`.
 
 ## vm-image/
@@ -68,6 +66,6 @@ Guest media and the packaging gate; `README.md` records the pipeline.
 
 - `common.sh` — shared by `build-rootfs.sh` and `build-boot.sh`.
 - `build-rootfs.sh [office|dev]`, `packages-{office,dev}.txt` — a flavour's raw ext4 rootfs in `out/rootfs-<flavor>/`. It carries apt, the release pocket's lists (`main` and `universe`, with English descriptions) and a `policy-rc.d` that starts no service; the build fails unless apt can install from them and search them. In a guest, installing is the engine's ([[decisions/261224_a-guest-install-is-the-engines|a-guest-install-is-the-engines]]).
-- `build-boot.sh` — static `ral-guest` as `/init`, the engine, kernel, initramfs and `boot-manifest.txt`; checks the kernel configuration, including that Yama and Landlock are enabled.
+- `build-boot.sh` — static `ral-guest` as `/init`, the engine, the updates pocket's kernel, initramfs and `boot-manifest.txt`; checks the kernel configuration, including that Yama and Landlock are enabled.
 - `build-tools/src/manifest.rs`, `build-tools/src/bin/{media-manifest,check-media}.rs` — `lines`, `read`, `check` record and verify `boot::CONTRACT` and the engine's `PROTOCOL_VERSION` separately; `check-media` runs before GUI packaging.
 - `mod.just` — the `just vm::` recipes.

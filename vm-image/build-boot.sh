@@ -73,18 +73,17 @@ case "$ARCH" in
     CHECK_SYMS=(CONFIG_VIRTIO CONFIG_VIRTIO_MMIO CONFIG_VIRTIO_PCI
                 CONFIG_VIRTIO_BLK CONFIG_VIRTIO_CONSOLE CONFIG_VIRTIO_FS CONFIG_VSOCKETS
                 CONFIG_VIRTIO_VSOCKETS CONFIG_HYPERV_VSOCKETS CONFIG_OVERLAY_FS
-                CONFIG_EXT4_FS CONFIG_DEVTMPFS CONFIG_DEVTMPFS_MOUNT CONFIG_TUN
+                CONFIG_EXT4_FS CONFIG_DEVTMPFS CONFIG_DEVTMPFS_MOUNT
                 CONFIG_SECCOMP_FILTER CONFIG_NET_NS CONFIG_SECURITY_YAMA CONFIG_SECURITY_LANDLOCK)
     # The virtio vsock transport is `vmw_vsock_virtio_transport` (not
-    # `virtio_vsock`); modules.dep pulls `vsock` in. CONFIG_TUN backs no
-    # device: the guest's only NIC is a tun to a host-side user-mode stack (§6).
+    # `virtio_vsock`); modules.dep pulls `vsock` in.
     declare -A MODNAME=(
       [CONFIG_VIRTIO]=virtio
       [CONFIG_VIRTIO_MMIO]=virtio_mmio [CONFIG_VIRTIO_PCI]=virtio_pci
       [CONFIG_VIRTIO_BLK]=virtio_blk [CONFIG_VIRTIO_CONSOLE]=virtio_console
       [CONFIG_VSOCKETS]=vsock [CONFIG_VIRTIO_VSOCKETS]=vmw_vsock_virtio_transport
       [CONFIG_VIRTIO_FS]=virtiofs [CONFIG_OVERLAY_FS]=overlay
-      [CONFIG_EXT4_FS]=ext4 [CONFIG_TUN]=tun
+      [CONFIG_EXT4_FS]=ext4
     )
     BIN_FORMAT="ARM aarch64"
     ;;
@@ -107,7 +106,7 @@ case "$ARCH" in
                 CONFIG_VIRTIO CONFIG_VIRTIO_PCI CONFIG_VIRTIO_FS CONFIG_FUSE_FS
                 CONFIG_SCSI CONFIG_BLK_DEV_SD
                 CONFIG_OVERLAY_FS CONFIG_EXT4_FS CONFIG_DEVTMPFS
-                CONFIG_DEVTMPFS_MOUNT CONFIG_SERIAL_8250 CONFIG_TUN
+                CONFIG_DEVTMPFS_MOUNT CONFIG_SERIAL_8250
                 CONFIG_SECCOMP_FILTER CONFIG_NET_NS CONFIG_SECURITY_YAMA CONFIG_SECURITY_LANDLOCK)
     # Real basenames as linux-modules ships them (`hv_storvsc`, `pci-hyperv`).
     declare -A MODNAME=(
@@ -118,7 +117,7 @@ case "$ARCH" in
       [CONFIG_VIRTIO_PCI]=virtio_pci [CONFIG_VIRTIO_FS]=virtiofs
       [CONFIG_FUSE_FS]=fuse
       [CONFIG_SCSI]=scsi_mod [CONFIG_BLK_DEV_SD]=sd_mod
-      [CONFIG_OVERLAY_FS]=overlay [CONFIG_EXT4_FS]=ext4 [CONFIG_TUN]=tun
+      [CONFIG_OVERLAY_FS]=overlay [CONFIG_EXT4_FS]=ext4
     )
     BIN_FORMAT="x86-64"
     ;;
@@ -177,10 +176,13 @@ echo ">> [container] building the media manifest writer"
 # dry-run solve names the two real packages and `apt-get download` fetches
 # only those.
 echo ">> [container] resolving $SUITE/$ARCH linux-image-generic's real packages"
-echo "deb [arch=$ARCH] $MIRROR $SUITE main restricted universe multiverse" \
-    > /etc/apt/sources.list.d/pinned-suite.list
+# The kernel is the updates pocket's: before 7.0.0-28.28, hv_sock gives a stream's
+# end as an error where the last bytes and the end arrive together.
+for pocket in "$SUITE" "$SUITE-updates"; do
+  echo "deb [arch=$ARCH] $MIRROR $pocket main restricted universe multiverse"
+done > /etc/apt/sources.list.d/pinned-suite.list
 apt-get update -qq
-SIM=$(apt-get install -s --no-install-recommends -t "$SUITE" linux-image-generic)
+SIM=$(apt-get install -s --no-install-recommends -t "$SUITE-updates" linux-image-generic)
 # `sed -n 1p`, never `head -1`: head's SIGPIPE fails the pipeline under pipefail.
 IMAGE_PKG=$(echo "$SIM" | grep -oE 'linux-image-[0-9][^ ]*-generic' | sed -n 1p)
 MODULES_PKG=$(echo "$SIM" | grep -oE 'linux-modules-[0-9][^ ]*-generic' | sed -n 1p)

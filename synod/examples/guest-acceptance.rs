@@ -3,13 +3,20 @@
 //! On Apple Silicon, sign and entitle the executable; on Windows, enable WHP and stage
 //! `openvmm.exe`. See `vm-image/README.md`.
 
+#![allow(
+    clippy::disallowed_methods,
+    reason = "an example that serves its own gate on loopback"
+)]
+
+use std::io::{self, Read as _, Write as _};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use desktop::{Product, RuntimeMode, StartOptions};
 use exarch::policy::Profile;
-use exarch::vm::{Folder, boot_media, root_engine};
+use exarch::vm::{Folder, boot, boot_media, root_engine};
 use guest_abi::init::Serial;
 use ral_core::carrier::{WireTransport, dispatch_to_report};
 use ral_core::egress::Host;
@@ -19,6 +26,7 @@ use ral_core::path::shown;
 use ral_core::protocol::channel::{Liveness, WireStream};
 use ral_core::protocol::{Attach, Ran, Report, Run};
 use ral_core::source::SourceOrigin;
+use ral_core::sync::LockExt as _;
 use ral_core::{errln, outln};
 use vm_manager::{Booted, FolderName, MountError, Share};
 
@@ -54,7 +62,11 @@ fn accept(
         profile,
     })?;
     let (spec, session) = root_engine((product.vm_ceiling)(&options)?);
-    let policy = (product.net_policy)(&options)?;
+    let mut policy = (product.net_policy)(&options)?;
+    // These cases try the way out, not the product's list.
+    for host in [ORIGIN, "github.com"] {
+        policy.hosts.insert(Host::parse(host)?);
+    }
     let refused = [
         Host::parse("pypi.org")?,
         Host::parse("files.pythonhosted.org")?,
@@ -92,21 +104,23 @@ fn accept(
                 why.worded(|path| shown(path))
             )
         })?;
-    let Booted { mut machine, wires } = hypervisor.boot().map_err(|why| {
+    let dialer = Origin::start().map_err(|why| format!("could not start the origin: {why}"))?;
+    let net = netgate::Config {
+        policy: Arc::new(policy),
+        audit,
+        dialer: Arc::new(dialer),
+    };
+    let (booted, gate) = boot(&*hypervisor, net).map_err(|why| {
         format!(
             "could not boot {}: {}",
             product.name,
             why.worded(|path| shown(path))
         )
     })?;
-    let net = netgate::run(
-        wires.net.into(),
-        netgate::Config {
-            policy: Arc::new(policy),
-            audit,
-            dialer: Arc::new(netgate::System),
-        },
-    );
+    let Booted {
+        mut machine,
+        control,
+    } = booted;
     let run = |mut control: WireStream| -> Result<Vec<String>, String> {
         machine.mount(&name, &share).map_err(|why| {
             let detail = match why {
@@ -134,6 +148,7 @@ fn accept(
 
         let mut failures = cases
             .iter()
+            .chain(TUNNELS)
             .filter_map(|&(name, source, expected)| {
                 let refused = Refused {
                     pypi: refused.as_ref(),
@@ -156,25 +171,82 @@ fn accept(
         );
         Ok(failures)
     };
-    let mut failures = match &net {
-        Ok(_) => run(wires.control.into()).unwrap_or_else(|why| vec![why]),
-        Err(why) => {
-            drop(wires.control);
-            vec![format!("could not start netgate: {why}")]
-        }
-    };
-    // The guest treats a closed network wire as fatal; let shutdown request Halt first.
+    let mut failures = run(control.into()).unwrap_or_else(|why| vec![why]);
+    gate.stop();
+    failures.extend(gate.join().err());
     failures.extend(
         machine
             .shutdown()
             .err()
             .map(|why| format!("shutdown failed: {}", why.worded(|path| shown(path)))),
     );
-    if let Ok(net) = net {
-        net.stop();
-        failures.extend(net.join().err().map(|why| format!("end netgate: {why}")));
-    }
     Ok(failures)
+}
+
+/// A name that this program's own server answers for.
+const ORIGIN: &str = "origin.acceptance";
+
+/// The address it is given: a public one, which the gate would otherwise dial.
+const ORIGIN_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 0, 0, 1)), 443);
+
+/// The real network, and a server on this computer in place of [`ORIGIN`].
+struct Origin(SocketAddr);
+
+impl Origin {
+    fn start() -> io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let at = listener.local_addr()?;
+        std::thread::spawn(move || {
+            let late = Arc::new(Mutex::new(Vec::new()));
+            for stream in listener.incoming().flatten() {
+                let late = Arc::clone(&late);
+                std::thread::spawn(move || answer(&stream, &late));
+            }
+        });
+        Ok(Self(at))
+    }
+}
+
+/// Four bytes say what a tunnel asks for.
+fn answer(mut stream: &TcpStream, late: &Mutex<Vec<u8>>) -> io::Result<()> {
+    let mut asked = [0; 4];
+    stream.read_exact(&mut asked)?;
+    match &asked {
+        b"echo" => {
+            io::copy(&mut &*stream, &mut &*stream)?;
+        }
+        // End first, and keep what comes after.
+        b"ends" => {
+            stream.write_all(b"response")?;
+            stream.shutdown(Shutdown::Write)?;
+            let mut upload = Vec::new();
+            stream.read_to_end(&mut upload)?;
+            *late.lock_ignore_poison() = upload;
+        }
+        b"late" => stream.write_all(&late.lock_ignore_poison())?,
+        // The byte left unread makes the close a reset.
+        _ => {
+            stream.write_all(b"half")?;
+            std::thread::sleep(Duration::from_secs(1));
+            return Ok(());
+        }
+    }
+    stream.shutdown(Shutdown::Write)
+}
+
+impl netgate::Dialer for Origin {
+    fn resolve(&self, host: &Host) -> io::Result<Vec<SocketAddr>> {
+        if host.as_str() == ORIGIN {
+            Ok(vec![ORIGIN_AT])
+        } else {
+            netgate::System.resolve(host)
+        }
+    }
+
+    fn dial(&self, addr: SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
+        let addr = if addr == ORIGIN_AT { self.0 } else { addr };
+        netgate::System.dial(addr, timeout)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -671,6 +743,14 @@ git -C A/repo log -1 '--format=%s'
         Expect::Line("guest acceptance"),
     ),
     (
+        "git clones over HTTPS",
+        "
+git clone --depth 1 https://github.com/octocat/Hello-World.git A/cloned
+git -C A/cloned rev-parse --is-shallow-repository
+",
+        Expect::Line("true"),
+    ),
+    (
         "Node starts ls",
         r#"node -e #'process.stdout.write(require("node:child_process").execFileSync("ls", ["-d", "A"]))'#"#,
         Expect::Line("A"),
@@ -830,5 +910,169 @@ rm /tmp/acceptance-direct /tmp/acceptance-staged /tmp/acceptance-granted /tmp/ac
 echo 'no root'
 "#,
         Expect::Line("no root"),
+    ),
+];
+
+/// `source`, after the Python that opens a tunnel to [`ORIGIN`].
+macro_rules! tunnelled {
+    ($source:literal) => {
+        concat!(
+            r#"
+python3 << #'
+import errno, socket, threading
+
+def proxy(host):
+    s = socket.create_connection(("127.0.0.1", 3128), timeout=60)
+    s.sendall(f"CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n".encode())
+    return s
+
+def tunnel(ask, s=None):
+    s = s or proxy("origin.acceptance")
+    head = b""
+    while not head.endswith(b"\r\n\r\n"):
+        byte = s.recv(1)
+        assert byte, head
+        head += byte
+    assert head.startswith(b"HTTP/1.1 200"), head
+    s.sendall(ask)
+    return s
+
+def rest(s):
+    return b"".join(iter(lambda: s.recv(65536), b""))
+"#,
+            $source,
+            "'#\n"
+        )
+    };
+}
+
+/// What `OpenVMM`'s relay cannot tell: it passes a host's whole close on as its end.
+const CUT: &str = if cfg!(windows) { "ended" } else { "reset" };
+
+/// The network, in every product.
+const TUNNELS: &[Case] = &[
+    (
+        "each direction of a tunnel ends alone",
+        tunnelled!(
+            r#"
+s = tunnel(b"echo" + b"x" * 1000)
+s.shutdown(socket.SHUT_WR)
+assert rest(s) == b"x" * 1000
+
+s = tunnel(b"ends")
+assert rest(s) == b"response"
+s.sendall(b"after the end")
+s.shutdown(socket.SHUT_WR)
+for _ in range(50):
+    late = rest(tunnel(b"late"))
+    if late:
+        break
+    threading.Event().wait(0.1)
+assert late == b"after the end", late
+print("apart")
+"#
+        ),
+        Expect::Line("apart"),
+    ),
+    (
+        "a cut download",
+        tunnelled!(
+            r#"
+s = tunnel(b"cut!?")
+half = b""
+while len(half) < 4:
+    half += s.recv(4 - len(half))
+assert half == b"half", half
+try:
+    assert s.recv(1) == b""
+    print("ended")
+except ConnectionResetError:
+    print("reset")
+"#
+        ),
+        Expect::Line(CUT),
+    ),
+    (
+        "more tunnels at once than PID 1 carries",
+        tunnelled!(
+            r#"
+done = []
+
+def echo(n, asked):
+    sent = bytes((n + i) % 251 for i in range(1 << 20))
+    s = tunnel(b"echo", asked)
+    def send():
+        s.sendall(sent)
+        s.shutdown(socket.SHUT_WR)
+    sender = threading.Thread(target=send)
+    sender.start()
+    got = rest(s)
+    sender.join()
+    s.close()
+    if got == sent:
+        done.append(n)
+
+# Every one has asked before any is served.
+asked = [proxy("origin.acceptance") for _ in range(80)]
+threads = [threading.Thread(target=echo, args=[n, s]) for n, s in enumerate(asked)]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+print(len(done))
+"#
+        ),
+        Expect::Line("80"),
+    ),
+    (
+        "an unlisted host is refused by name",
+        tunnelled!(
+            r#"
+said = rest(proxy("unlisted.acceptance")).decode()
+assert said.startswith("HTTP/1.1 403 "), said
+assert "'unlisted.acceptance' is not on the list" in said, said
+print("refused")
+"#
+        ),
+        Expect::Line("refused"),
+    ),
+    (
+        "the proxy is the only way out, and its port is taken",
+        tunnelled!(
+            r#"
+def refusal(act):
+    try:
+        act()
+    except OSError as error:
+        return errno.errorcode[error.errno]
+    return "allowed"
+
+print(
+    refusal(lambda: socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)),
+    refusal(lambda: socket.create_connection(("1.1.1.1", 443), timeout=10)),
+    refusal(lambda: socket.create_server(("127.0.0.1", 3128), reuse_port=True)),
+)
+"#
+        ),
+        Expect::Line("EPERM ENETUNREACH EADDRINUSE"),
+    ),
+    (
+        "an offline command finds no proxy",
+        r#"
+grant [net: `offline] {
+    python3 << #'
+import errno, socket
+
+for address in [("127.0.0.1", 3128), ("1.1.1.1", 443)]:
+    try:
+        socket.create_connection(address, timeout=10)
+        print("reached", end=" ")
+    except OSError as error:
+        print(errno.errorcode[error.errno], end=" ")
+print("offline")
+'#
+}
+"#,
+        Expect::Line("ECONNREFUSED ENETUNREACH offline"),
     ),
 ];

@@ -15,10 +15,6 @@ test-util = ["ral-core/test-util"]
 guest-abi = { path = "../guest-abi" }
 ral-core = { path = "../core" }
 serde_json = { workspace = true }
-
-smoltcp = { version = "0.14", default-features = false, features = [
-    "std", "medium-ip", "proto-ipv4", "socket-tcp",
-] }
 httparse = "1"
 http = "1"
 

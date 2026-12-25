@@ -315,7 +315,7 @@ impl Reply {
 mod tests {
     use super::*;
     use crate::codec::MAX_TEXT;
-    use crate::link::MTU;
+    use crate::packet::LIMIT;
 
     fn tag(text: &str) -> Tag {
         Tag::new(text.to_owned()).unwrap()
@@ -390,7 +390,7 @@ mod tests {
         };
         let reply = Reply::InDoubt("x".repeat(10 * MAX_TEXT));
         for frame in [mount.encode(), reply.encode()] {
-            assert!(frame.len() <= MTU, "{} bytes", frame.len());
+            assert!(frame.len() <= LIMIT, "{} bytes", frame.len());
         }
     }
 

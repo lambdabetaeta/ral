@@ -1,7 +1,6 @@
 use std::os::fd::{BorrowedFd, OwnedFd};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use block2::{DynBlock, RcBlock};
@@ -18,14 +17,13 @@ use objc2_virtualization::{
 
 use super::config::ns_error;
 use crate::dial::{DialBackend, DialError};
-use crate::error::{Error, Wire};
+use crate::error::Error;
 use crate::lifecycle::{GUEST_DIAL_PATIENCE, STOP_GRACE};
 use crate::machine::StopEvidence;
-use crate::site::{Silent, site};
 
 pub(super) enum Ready {
     Started(Result<(), Error>),
-    Connected(Wire, OwnedFd),
+    Connected(OwnedFd),
 }
 
 pub(super) fn dial(
@@ -250,9 +248,11 @@ pub(super) fn new_listener(
     }
 }
 
+/// Takes a guest's stream, or refuses it.
+type Accept = Box<dyn Fn(OwnedFd) -> bool + Send + Sync>;
+
 pub(super) struct SocketReadinessIvars {
-    wire: Wire,
-    announce: Mutex<Option<Sender<Ready>>>,
+    accept: Accept,
 }
 
 define_class!(
@@ -272,31 +272,22 @@ define_class!(
             connection: &VZVirtioSocketConnection,
             _device: &VZVirtioSocketDevice,
         ) -> bool {
-            // SAFETY: duplicate the live borrowed descriptor before VZ can close its connection object.
-            let dup = (unsafe { BorrowedFd::borrow_raw(connection.fileDescriptor()) })
-                .try_clone_to_owned();
-
-            // Only on a successful dup is the one-shot announce spent, and
-            // only then is the connection accepted.
-            if let Ok(control_socket) = dup
-                && let Ok(mut slot) = site!(Silent::AnnounceLock, &self.ivars().announce => lock())
-                && let Some(announce) = slot.take()
-            {
-                let _ = announce.send(Ready::Connected(self.ivars().wire, control_socket));
-                true
-            } else {
-                false
-            }
+            // SAFETY: the connection's descriptor is live until its `close`, which the duplicate
+            // outlives.
+            let socket = unsafe {
+                let socket =
+                    BorrowedFd::borrow_raw(connection.fileDescriptor()).try_clone_to_owned();
+                connection.close();
+                socket
+            };
+            socket.is_ok_and(|socket| (self.ivars().accept)(socket))
         }
     }
 );
 
 impl SocketReadiness {
-    pub(super) fn new(wire: Wire, announce: Sender<Ready>) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(SocketReadinessIvars {
-            wire,
-            announce: Mutex::new(Some(announce)),
-        });
+    pub(super) fn new(accept: Accept) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(SocketReadinessIvars { accept });
         // SAFETY: `super(this), init` is `NSObject`'s designated initializer
         // on a freshly allocated instance whose ivars are set.
         unsafe { msg_send![super(this), init] }

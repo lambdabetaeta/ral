@@ -24,13 +24,11 @@ mod maintenance;
 #[cfg(target_os = "linux")]
 mod mount;
 #[cfg(target_os = "linux")]
-mod net;
-#[cfg(target_os = "linux")]
-mod pump;
-#[cfg(target_os = "linux")]
 mod reap;
 #[cfg(target_os = "linux")]
 mod sysctl;
+#[cfg(target_os = "linux")]
+mod tunnel;
 #[cfg(target_os = "linux")]
 mod vsock;
 

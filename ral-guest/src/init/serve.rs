@@ -2,16 +2,18 @@
 
 use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
-use guest_abi::boot::{Boot, Net};
+use guest_abi::boot::Boot;
 use guest_abi::layout;
+use guest_abi::ports::{PROXY, TUNNELS};
 use rustix::system::{RebootCommand, reboot};
 use rustix::time::{ClockId, Timespec, clock_settime};
 
 use super::fleet::{admit, make_engines, new_engines};
 use super::halt::{attend, halt};
 use super::{mounts, requests};
-use crate::{engine, mount, net, pump, reap, sysctl, vsock};
+use crate::{engine, mount, reap, sysctl, tunnel, vsock};
 
 pub(crate) fn serve() -> Result<Infallible, String> {
     // Before any thread exists, so every thread inherits the block.
@@ -69,9 +71,7 @@ pub(crate) fn serve() -> Result<Infallible, String> {
     // Control dials first; the engine starts only once its network is ready.
     let control = engine::control_plane(boot.port)?;
 
-    if let Some(net_config) = &boot.net {
-        bring_up_network(net_config)?;
-    }
+    bring_up_network()?;
 
     let listener = vsock::listen(guest_abi::ports::FACTORY).map_err(|err| {
         format!(
@@ -131,25 +131,17 @@ fn server(name: &str, what: &str, serve: impl FnOnce() + Send + 'static) -> Resu
         .map_err(|err| format!("could not start the {what} thread: {err}"))
 }
 
-/// Clear resolver state and bring networking up before any engine starts.
-fn bring_up_network(net_config: &Net) -> Result<(), String> {
-    let socket = vsock::dial_host(net_config.port()).map_err(|err| {
-        format!(
-            "could not reach the host's net wire on vsock port {}: {err}. The host must be \
-             listening there before the guest boots, exactly as it must for the control plane.",
-            net_config.port()
-        )
-    })?;
+/// The host resolves every name. A program finds its proxy on loopback, whose port PID 1 holds
+/// until power-off, so that no other process can take it.
+fn bring_up_network() -> Result<(), String> {
     std::fs::write("/etc/resolv.conf", b"")
         .map_err(|err| format!("could not clear /etc/resolv.conf: {err}"))?;
-    let tun = net::plan(net_config).apply()?;
-    eprintln!(
-        "ral-guest: the network is up on vsock port {} as {}",
-        net_config.port(),
-        net_config.link().address
-    );
-    pump::start(tun, socket)?;
-    eprintln!("ral-guest: net pump running as threads ral-net-out and ral-net-in");
+    let listener = Arc::new(tunnel::listen()?);
+    for _ in 0..TUNNELS {
+        let listener = Arc::clone(&listener);
+        server("ral-tunnel", "tunnel", move || tunnel::serve(&listener))?;
+    }
+    eprintln!("ral-guest: the host's proxy is at {PROXY}");
     Ok(())
 }
 

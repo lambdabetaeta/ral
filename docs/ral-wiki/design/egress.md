@@ -3,7 +3,8 @@
 **Guest egress is a destination policy: a TLS-opaque `CONNECT` tunnel to port 443 of the public addresses of exact allowed hostnames, resolved once on the host — and never an information-flow policy.**
 
 - An allowed host receives whatever the guest sends it inside its own TLS connection; nothing reads, filters or bounds that content, and the gate never claims to prevent exfiltration.
-- The guest's only network endpoint is one explicit proxy at its gateway, `10.0.2.2:3128`, which answers `CONNECT` and nothing else. It answers no DNS and listens on no other port, so a direct connection to any other address finds no listener.
+- The guest's only way out is one explicit proxy, found on its own loopback at `127.0.0.1:3128`, which answers `CONNECT` and nothing else. PID 1 listens there and carries each connection to the host on a vsock stream of its own. The guest has no other interface and no route, so a connection to any other address fails at once, and nothing answers DNS.
+- No command can open a vsock (seccomp refuses the family), and PID 1 dials no port but the gate's for a connection, so a command reaches the judge or nothing.
 - The guest is pointed at the proxy by `HTTPS_PROXY`, with `NO_PROXY` for loopback; plain `http://`, HTTP/3, QUIC, other ports and UDP have no path out.
 - Provider-side web search never crosses the gate; it is a separate policy bit.
 
@@ -20,6 +21,16 @@ A tunnel opens only if every step holds; the first failure is a refusal with an 
 
 The rule is [[invariants/the-guest-reaches-only-vetted-public-addresses|the-guest-reaches-only-vetted-public-addresses]].
 
+## An end and a loss
+
+**A direction of a tunnel that ends is passed on as an end; a tunnel that is lost is closed whole.** A download cut short must not look complete.
+
+- An origin's end reaches the guest's program as an end while its upload still flows, and the other way about. The gate shuts one half of its stream for an end and both for a loss: a reset by the origin, a failed copy, a panic. A refusal is an end, so the gate waits for the guest to end too before it closes.
+- Linux gives a reset's error to one call on a socket, and later reads find an end. So at the end of a download the gate also asks whether the origin's socket still has a peer.
+- The guest's vsock reads a reset, or a whole close, as an end. It does refuse to send, so PID 1 asks that before it passes an end on, and resets the program's connection for a loss. Once the program has ended its own upload, the two cannot be told apart.
+- The guest's kernel must give the end of a vsock as an end. Ubuntu's `hv_sock` before 7.0.0-28.28 gave an error where the end came with the last bytes, which PID 1 would tell as a loss, so the image takes its kernel from the updates pocket.
+- OpenVMM's relay passes the host's whole close on as an end, so on Windows a loss still reads as an end, though the relay does carry each half's end apart. Telling them apart there would need a frame around the bytes.
+
 ## Residual
 
 These limits are properties of the design, not defects.
@@ -32,7 +43,7 @@ These limits are properties of the design, not defects.
 
 ## Authority
 
-`net` in a grant is a veto and names no endpoint; the destination vocabulary lives only in the host-side policy. A command under ``net: `offline`` gets a fresh network namespace, and the gate still judges anything that reaches the wire ([[design/two-enforcers|two-enforcers]]).
+`net` in a grant is a veto and names no endpoint; the destination vocabulary lives only in the host-side policy. A command under ``net: `offline`` gets a fresh network namespace, whose loopback has no proxy, and the gate still judges anything that reaches it ([[design/two-enforcers|two-enforcers]]).
 
 A grant names no hosts, because the kernel sees addresses and never names: "only these hosts" is no fact about a process that ral can hold to. It would take a proxy beside each command, which a shell should not run, and would hold only on Linux, for port 443, and for programs that heed a proxy setting. Moving it from ral to exarch would change little, since exarch launches its commands through ral. In ral the network is on or off; which hosts may be reached is the machine's business, and a guest has one way out, where names are judged.
 
@@ -43,7 +54,8 @@ A grant names no hosts, because the kernel sees addresses and never names: "only
 - **Per-domain consent cards.** A user trained to click "always allow" holds a control that only looks like one; a refused tunnel instead fails once, in plain language, naming the host.
 - **Normalising wildcard or Unicode hostnames.** Each is a feature with its own question of what it authorises; refusing keeps the policy enumerable.
 - **A private-network exception in the classifier.** It fails closed on every non-public range; reaching an internal host needs a new policy form naming an address range.
-- **A hypervisor-native network device per platform** (a frame tap, a device model over guest memory). The design would differ per host, and a device model puts a parser of guest-authored memory in the host; instead the guest's frames cross one byte stream into one user-mode stack, the same on every host.
+- **A hypervisor-native network device per platform** (a frame tap, a device model over guest memory). The design would differ per host, and a device model puts a parser of guest-authored memory in the host; instead the guest opens one stream for each connection, the same on every host.
+- **A tun in the guest and a TCP/IP stack on the host** (`smoltcp`), its packets framed over one vsock stream. The guest writes the packets, so the host parses what an adversary wrote, only to recover the streams that the guest's kernel began with; and a broken packet stream could end nothing smaller than the machine.
 
 ## See also
 

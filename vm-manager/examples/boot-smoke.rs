@@ -153,7 +153,14 @@ fn main() {
     };
 
     println!("booting the machine, with no folder...");
-    let Booted { mut machine, wires } = match hypervisor.boot() {
+    // No gate: a tunnel is closed at once.
+    let refuse = |stream| {
+        let _ = NetStream::from(stream).shutdown(std::net::Shutdown::Both);
+    };
+    let Booted {
+        mut machine,
+        control,
+    } = match hypervisor.boot(Box::new(refuse)) {
         Ok(booted) => booted,
         Err(err) => {
             eprintln!("boot failed: {}", err.worded(|path| shown(path)));
@@ -161,10 +168,8 @@ fn main() {
         }
     };
     let workspace = FarPath::from_static("/work");
-    // Kept open across `machine.shutdown()` so `Request::Halt` (not net-wire EOF) stops the guest.
-    let net = NetStream::from(wires.net);
 
-    let mut failures = match attach(wires.control, workspace) {
+    let mut failures = match attach(control, workspace) {
         Ok(transport) => {
             let mut failures = prove_the_host_can_dial_in(machine.as_ref(), &transport);
             failures.extend(dial_and_reap_factory_engine(machine.as_ref()).err());
@@ -186,7 +191,6 @@ fn main() {
             err.worded(|path| shown(path))
         )),
     }
-    drop(net);
     if !failures.is_empty() {
         for failure in &failures {
             eprintln!("FAILED: {failure}");

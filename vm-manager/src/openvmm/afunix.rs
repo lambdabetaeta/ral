@@ -1,10 +1,11 @@
 //! Windows `AF_UNIX` stream sockets, only at paths that fit `sun_path`.
 
 use std::io;
+use std::net::{TcpListener, TcpStream};
 use std::os::windows::io::{AsRawSocket, FromRawSocket, OwnedSocket, RawSocket};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use windows_sys::Win32::Networking::WinSock::{
     AF_UNIX, INVALID_SOCKET, POLLRDNORM, SOCK_STREAM, SOCKADDR, SOCKADDR_UN, SOCKET, SOCKET_ERROR,
@@ -57,7 +58,12 @@ impl Address {
     }
 }
 
-pub(super) struct Listener(OwnedSocket);
+/// The most tunnels a guest may open before one is accepted.
+const BACKLOG: i32 = 128;
+
+/// Nonblocking: a connection may go between the poll that saw it and its `accept`. The type is
+/// `std`'s for its `set_nonblocking` alone.
+pub(super) struct Listener(TcpListener);
 
 impl Listener {
     pub(super) fn bind(at: &Address) -> io::Result<Self> {
@@ -66,47 +72,44 @@ impl Listener {
         if unsafe { bind(raw(&socket), at.sockaddr(), ADDRESS_LEN) } == SOCKET_ERROR {
             return Err(io::Error::last_os_error());
         }
-        // One dial is admitted per wire.
         // SAFETY: a live bound socket.
-        if unsafe { listen(raw(&socket), 1) } == SOCKET_ERROR {
+        if unsafe { listen(raw(&socket), BACKLOG) } == SOCKET_ERROR {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self(socket))
+        let listener = TcpListener::from(socket);
+        listener.set_nonblocking(true)?;
+        Ok(Self(listener))
     }
 
+    /// The next connection, or `None` if none came within `patience`.
+    ///
     /// # Errors
-    /// Returns `TimedOut` when `patience` passes with no connection, or the socket error.
-    pub(super) fn accept_within(&self, patience: Duration) -> io::Result<OwnedSocket> {
-        let deadline = Instant::now() + patience;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "nothing connected before the deadline",
-                ));
-            }
-            let mut poll = WSAPOLLFD {
-                fd: raw(&self.0),
-                events: POLLRDNORM,
-                revents: 0,
-            };
-            let millis = i32::try_from(left.as_millis()).unwrap_or(i32::MAX);
-            // SAFETY: one initialised descriptor, of which only `revents` is written.
-            match unsafe { WSAPoll(&raw mut poll, 1, millis) } {
-                SOCKET_ERROR => return Err(io::Error::last_os_error()),
-                0 => continue,
-                _ => {}
-            }
-            // SAFETY: a readable listener; null address outputs are permitted.
-            let accepted =
-                unsafe { accept(raw(&self.0), std::ptr::null_mut(), std::ptr::null_mut()) };
-            if accepted == INVALID_SOCKET {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: a fresh connected socket, owned from here on.
-            return Ok(unsafe { adopt(accepted) });
+    /// Returns the socket error.
+    pub(super) fn accept_within(&self, patience: Duration) -> io::Result<Option<OwnedSocket>> {
+        let mut poll = WSAPOLLFD {
+            fd: raw(&self.0),
+            events: POLLRDNORM,
+            revents: 0,
+        };
+        let millis = i32::try_from(patience.as_millis()).unwrap_or(i32::MAX);
+        // SAFETY: one initialised descriptor, of which only `revents` is written.
+        match unsafe { WSAPoll(&raw mut poll, 1, millis) } {
+            SOCKET_ERROR => return Err(io::Error::last_os_error()),
+            0 => return Ok(None),
+            _ => {}
         }
+        // SAFETY: a live listener; null address outputs are permitted.
+        let accepted = unsafe { accept(raw(&self.0), std::ptr::null_mut(), std::ptr::null_mut()) };
+        if accepted == INVALID_SOCKET {
+            return match io::Error::last_os_error() {
+                gone if gone.kind() == io::ErrorKind::WouldBlock => Ok(None),
+                cause => Err(cause),
+            };
+        }
+        // SAFETY: a fresh connected socket, owned from here on.
+        let stream = TcpStream::from(unsafe { adopt(accepted) });
+        stream.set_nonblocking(false)?;
+        Ok(Some(stream.into()))
     }
 }
 
@@ -147,7 +150,7 @@ unsafe fn adopt(socket: SOCKET) -> OwnedSocket {
     unsafe { OwnedSocket::from_raw_socket(socket) }
 }
 
-fn raw(socket: &OwnedSocket) -> SOCKET {
+fn raw(socket: &impl AsRawSocket) -> SOCKET {
     SOCKET::try_from(socket.as_raw_socket()).expect("a SOCKET is pointer-sized")
 }
 
@@ -186,14 +189,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let at = Address::new(&dir.path().join("v.sock_1729")).unwrap();
         let listener = Listener::bind(&at).unwrap();
-        assert_eq!(
-            listener
-                .accept_within(Duration::from_millis(50))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::TimedOut
-        );
+        let idle = listener.accept_within(Duration::from_millis(50)).unwrap();
+        assert!(idle.is_none());
         let _client = connect_to(&at).unwrap();
-        listener.accept_within(Duration::from_secs(5)).unwrap();
+        let client = listener.accept_within(Duration::from_secs(5)).unwrap();
+        assert!(client.is_some());
     }
 }

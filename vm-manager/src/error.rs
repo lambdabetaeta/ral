@@ -140,13 +140,12 @@ pub enum Error {
     /// `None` means no console could be opened; an empty retained console is distinct.
     Undialled {
         hypervisor: &'static str,
-        wire: Wire,
         within_secs: u64,
         console: Option<GuestConsole>,
         /// The hypervisor's own log, where it keeps one.
         hypervisor_log: Option<PathBuf>,
     },
-    /// The guest dialled both wires, but the host could not connect to `ports::MOUNTS`, where the
+    /// The guest dialled its control wire, but the host could not connect to `ports::MOUNTS`, where the
     /// guest listens before it dials.
     MountsUndialled {
         hypervisor: &'static str,
@@ -155,10 +154,9 @@ pub enum Error {
         console: Option<Box<GuestConsole>>,
         hypervisor_log: Option<PathBuf>,
     },
-    /// The guest ended its machine before it dialled `wire`.
+    /// The guest ended its machine before it dialled its control wire.
     EndedBeforeDial {
         hypervisor: &'static str,
-        wire: Wire,
         how: PowerEvent,
         console: Option<GuestConsole>,
         hypervisor_log: Option<PathBuf>,
@@ -277,28 +275,8 @@ impl PowerEvent {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Wire {
-    Control,
-    Net,
-}
-
-impl Wire {
-    pub(crate) const fn noun(self) -> &'static str {
-        match self {
-            Self::Control => "the control plane",
-            Self::Net => "the net wire",
-        }
-    }
-
-    /// What a guest that never dialled this wire was last seen doing.
-    const fn stall(self) -> &'static str {
-        match self {
-            Self::Control => "the kernel may have panicked before its init could run",
-            Self::Net => "its init ran, since it dialled the control plane, but went no further",
-        }
-    }
-}
+/// The wire a guest dials first, in a sentence.
+pub(crate) const CONTROL: &str = "the control plane";
 
 impl Error {
     pub fn backend(hypervisor: &'static str, why: impl Into<String>) -> Self {
@@ -473,19 +451,16 @@ impl fmt::Display for Worded<'_> {
             ),
             Error::Undialled {
                 hypervisor,
-                wire,
                 within_secs,
                 console,
                 hypervisor_log,
             } => {
                 write!(
                     f,
-                    "the guest did not dial {} within {within_secs}s of {hypervisor} starting it: \
-                     {}. ",
-                    wire.noun(),
-                    wire.stall()
+                    "the guest did not dial {CONTROL} within {within_secs}s of {hypervisor} \
+                     starting it: the kernel may have panicked before its init could run. ",
                 )?;
-                stale_image(f, *wire)?;
+                stale_image(f)?;
                 console_says(f, console.as_ref(), spell)?;
                 log_named(f, hypervisor, hypervisor_log.as_deref(), spell)
             }
@@ -508,18 +483,16 @@ impl fmt::Display for Worded<'_> {
             }
             Error::EndedBeforeDial {
                 hypervisor,
-                wire,
                 how,
                 console,
                 hypervisor_log,
             } => {
                 write!(
                     f,
-                    "{} before {} was dialled, and {hypervisor} ended the machine. ",
+                    "{} before {CONTROL} was dialled, and {hypervisor} ended the machine. ",
                     how.clause(),
-                    wire.noun()
                 )?;
-                stale_image(f, *wire)?;
+                stale_image(f)?;
                 console_says(f, console.as_ref(), spell)?;
                 log_named(f, hypervisor, hypervisor_log.as_deref(), spell)
             }
@@ -589,17 +562,14 @@ fn console_says(
 }
 
 /// A guest that refuses the boot line never dials the control plane.
-fn stale_image(f: &mut fmt::Formatter<'_>, wire: Wire) -> fmt::Result {
-    match wire {
-        Wire::Control => write!(
-            f,
-            "If its console shows ral-guest refusing the boot line, the guest image predates boot \
-             contract {}; a checkout rebuilds it with `just vm::boot`, and an installation is \
-             fixed by reinstalling the app. ",
-            boot::CONTRACT
-        ),
-        Wire::Net => Ok(()),
-    }
+fn stale_image(f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(
+        f,
+        "If its console shows ral-guest refusing the boot line, the guest image predates boot \
+         contract {}; a checkout rebuilds it with `just vm::boot`, and an installation is fixed \
+         by reinstalling the app. ",
+        boot::CONTRACT
+    )
 }
 
 fn log_named(

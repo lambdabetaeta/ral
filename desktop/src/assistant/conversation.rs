@@ -242,16 +242,25 @@ impl Conversation {
 
         let (runtime, tenures) = if let Some(hypervisor) = hypervisor {
             standing(stop)?;
+            let audit = product
+                .app
+                .own(XdgKind::State)
+                .and_then(netgate::AuditLog::open)
+                .map_err(|e| format!("network audit ledger: {e}"))?;
+            let net = netgate::Config {
+                policy: Arc::new(policy),
+                audit,
+                dialer: Arc::new(netgate::System),
+            };
             // VM boot and opening walks run concurrently; settle before assembling prompt & mounting.
-            let booted = hypervisor.boot().map_err(|e| {
+            let booted = exarch::vm::boot(&*hypervisor, net).map_err(|e| {
                 format!(
                     "could not start a machine: {}",
                     e.worded(|path| shown(path))
                 )
             })?;
             let settle = || settle_initial(product, pending, stop);
-            let (guest, tenures) =
-                start_vm(product, options, settle, policy, booted, config, provider)?;
+            let (guest, tenures) = start_vm(product, options, settle, booted, config, provider)?;
             (Runtime::Vm(guest, run_lock), tenures)
         } else {
             let tenures = settle_initial(product, pending, stop)?;
@@ -464,8 +473,7 @@ fn start_vm(
     product: &'static Product,
     options: StartOptions,
     settle: impl FnOnce() -> Result<Vec<Tenure>, String>,
-    policy: ral_core::egress::NetPolicy,
-    booted: vm_manager::Booted,
+    booted: (vm_manager::Booted, netgate::Gate),
     config: LaunchConfig,
     provider: Arc<provider::Provider>,
 ) -> Result<(Guest, Vec<Tenure>), String> {
@@ -473,16 +481,13 @@ fn start_vm(
         let tenures = settle()?;
         let system = (product.vm_prompt)(&options, &shared_of(&tenures))?;
         let ceiling = (product.vm_ceiling)(&options)?;
-        let audit = product
-            .app
-            .own(XdgKind::State)
-            .and_then(netgate::AuditLog::open)
-            .map_err(|e| format!("network audit ledger: {e}"))?;
-        Ok::<_, String>((tenures, system, ceiling, audit))
+        Ok::<_, String>((tenures, system, ceiling))
     };
-    let (tenures, system, ceiling, audit) = match setup() {
+    let (tenures, system, ceiling) = match setup() {
         Ok(parts) => parts,
         Err(why) => {
+            let (booted, gate) = booted;
+            gate.stop();
             return Err(match booted.machine.shutdown() {
                 Ok(()) => why,
                 Err(e) => format!(
@@ -493,20 +498,7 @@ fn start_vm(
         }
     };
     let shared = shared_of(&tenures);
-    let (guest, _) = Guest::start(
-        booted,
-        config,
-        system,
-        ceiling,
-        provider,
-        netgate::Config {
-            policy: Arc::new(policy),
-            audit,
-            dialer: Arc::new(netgate::System),
-        },
-        &shared,
-        None,
-    )?;
+    let (guest, _) = Guest::start(booted, config, system, ceiling, provider, &shared, None)?;
     Ok((guest, tenures))
 }
 

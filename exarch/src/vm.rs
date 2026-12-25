@@ -20,6 +20,7 @@ use crate::site::{Silent, site};
 use guest_abi::init::{
     Answer, HOST_REAP_TIMEOUT, NotReaped, ReadError, Request, Serial, read_answer, write_request,
 };
+use netgate::Gate;
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::Ungoverned;
 use ral_core::carrier::Disconnect;
@@ -30,8 +31,8 @@ use ral_core::protocol::channel::{Liveness, WireStream};
 use ral_core::protocol::{EngineSpec, FreshSession, Origin};
 use ral_core::sync::LockExt;
 use vm_manager::{
-    BootMedia, Booted, DialBackend, DialError, FolderName, GuestConsole, MAX_FOLDERS, Machine,
-    MountError, RootfsFlavor, Share, Survivors, UnmountError, Withdrawn, media,
+    BootMedia, Booted, DialBackend, DialError, FolderName, GuestConsole, Hypervisor, MAX_FOLDERS,
+    Machine, MountError, RootfsFlavor, Share, Survivors, UnmountError, Withdrawn, media,
 };
 
 /// The media `app` boots a `flavor` guest from, found beside this executable and unpacked into
@@ -410,48 +411,64 @@ pub fn root_engine(ceiling: Grant) -> (EngineSpec, FreshSession) {
     )
 }
 
+/// Boots a machine whose tunnels `net` judges, each on the gate returned.
+///
+/// # Errors
+/// Returns the backend's boot refusal.
+pub fn boot(
+    hypervisor: &dyn Hypervisor,
+    net: netgate::Config,
+) -> Result<(Booted, Gate), vm_manager::Error> {
+    let gate = Gate::new(net);
+    let hold = Hold(gate.clone());
+    // A backend may give up on a machine whose thread still holds the gate.
+    let booted = hypervisor
+        .boot(Box::new(move |stream| hold.0.admit(stream.into())))
+        .inspect_err(|_| gate.stop())?;
+    Ok((booted, gate))
+}
+
+/// A machine's hold on its gate, which stops with the machine, however that ends.
+struct Hold(Gate);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
 pub struct Guest {
     factory: Arc<MachineFactory>,
     host: Host,
-    net: netgate::Session,
+    net: Gate,
 }
 
 impl Guest {
-    /// Make the guest ready, then launch its root and stage any opening prompt.
+    /// Make the machine and gate of [`boot`] ready, then launch the root and stage any opening
+    /// prompt.
     ///
     /// # Errors
-    /// Fails if the control prologue, network proxy, shares or root cannot be
+    /// Fails if the control prologue, shares or root cannot be
     /// set up. Also reports any failures while shutting the machine down.
     #[allow(
         clippy::too_many_arguments,
         reason = "guest boot and host launch supply distinct resources"
     )]
     pub fn start<'a>(
-        booted: Booted,
+        (booted, net): (Booted, Gate),
         config: LaunchConfig,
         system: String,
         ceiling: Grant,
         provider: Arc<Provider>,
-        net: netgate::Config,
         folders: impl IntoIterator<Item = (&'a FolderName, &'a Share)>,
         stage: Option<Stage>,
     ) -> Result<(Self, Vec<(AgentId, PostId)>), String> {
-        let Booted { machine, wires } = booted;
-        let (control, first_serial) = match read_prologue(WireStream::from(wires.control)) {
+        let Booted { machine, control } = booted;
+        let (control, first_serial) = match read_prologue(WireStream::from(control)) {
             Ok(pair) => pair,
-            Err(why) => return Err(amid(not_staged(why, stage.as_ref()), halt(machine).err())),
-        };
-        let net = match netgate::run(wires.net.into(), net) {
-            Ok(net) => net,
             Err(why) => {
-                drop(control);
-                return Err(amid(
-                    not_staged(
-                        format!("could not start guest networking: {why}"),
-                        stage.as_ref(),
-                    ),
-                    halt(machine).err(),
-                ));
+                net.stop();
+                return Err(amid(not_staged(why, stage.as_ref()), halt(machine).err()));
             }
         };
         let factory = MachineFactory::new(machine);
@@ -460,7 +477,7 @@ impl Guest {
             if let Err(error) = mounted {
                 drop(control);
                 let why = not_staged(unshared(name, share, error), stage.as_ref());
-                return Err(amid(why, finish_guest(factory, net)));
+                return Err(amid(why, finish_guest(factory, &net)));
             }
         }
         *factory.first.lock_ignore_poison() = Some((control, first_serial));
@@ -481,7 +498,7 @@ impl Guest {
             Ok((host, staged)) => Ok((Self { factory, host, net }, staged)),
             Err(why) => {
                 let why = start_failed(&factory, &why);
-                Err(amid(why, finish_guest(factory, net)))
+                Err(amid(why, finish_guest(factory, &net)))
             }
         }
     }
@@ -530,7 +547,7 @@ impl Guest {
         let Self { factory, host, net } = self;
         // Agent joins precede machine recovery, net join, and shutdown.
         let mut failures = host.end();
-        failures.extend(finish_guest(factory, net));
+        failures.extend(finish_guest(factory, &net));
         if failures.is_empty() {
             Ok(())
         } else {
@@ -547,7 +564,7 @@ fn not_staged(why: impl std::fmt::Display, stage: Option<&Stage>) -> String {
     }
 }
 
-fn finish_guest(factory: Arc<MachineFactory>, net: netgate::Session) -> Vec<String> {
+fn finish_guest(factory: Arc<MachineFactory>, net: &Gate) -> Vec<String> {
     let machine =
         recover(factory).expect("agent teardown must release every guest factory and reaper");
     net.stop();
@@ -750,8 +767,7 @@ mod tests {
             None,
         )
         .expect("host launches its root");
-        let (_net_peer, net_wire) = local_pair().expect("network wire");
-        let net = netgate::run(net_wire.into(), net_config(&run_dir)).expect("network session");
+        let net = Gate::new(net_config(&run_dir));
         let guest = Guest { factory, host, net };
         let (port, root) = (guest.host().port(), guest.root());
         assert!(port.waiting_for_input(root).is_some() && !machine.shutdown.load(Ordering::SeqCst));
@@ -765,6 +781,33 @@ mod tests {
         let _ = child.wait();
     }
 
+    /// A backend whose machine holds its `Tunnels` for as long as the test does.
+    #[derive(Default)]
+    struct FakeHypervisor(Mutex<Option<vm_manager::Tunnels>>);
+
+    impl Hypervisor for FakeHypervisor {
+        fn boot(&self, tunnels: vm_manager::Tunnels) -> Result<Booted, vm_manager::Error> {
+            *self.0.lock_ignore_poison() = Some(tunnels);
+            Ok(Booted {
+                machine: Box::new(FakeMachine::default()),
+                control: local_pair().expect("control wire").1,
+            })
+        }
+    }
+
+    #[test]
+    fn a_machine_that_ends_takes_its_tunnels_with_it() {
+        let run_dir = OwnDir::for_test("guest-tunnels").expect("run directory");
+        let hypervisor = FakeHypervisor::default();
+        let (_booted, gate) = boot(&hypervisor, net_config(&run_dir)).expect("a fake boots");
+        let tunnels = hypervisor.0.lock_ignore_poison().take().expect("booted");
+        let (mut guest, host) = local_pair().expect("a tunnel");
+        tunnels(host);
+        drop(tunnels);
+        assert_eq!(guest.read(&mut [0]).expect("the tunnel is closed"), 0);
+        gate.join().expect("no tunnel is left");
+    }
+
     /// A start whose control wire closes after its prologue releases the factory
     /// and ends the machine.
     #[test]
@@ -776,18 +819,16 @@ mod tests {
             .write_prologue(&mut control_peer)
             .expect("control prologue");
         drop(control_peer);
-        let (_net_peer, net) = local_pair().expect("network wire");
         let booted = Booted {
             machine: Box::new(machine.clone()),
-            wires: vm_manager::Wires { control, net },
+            control,
         };
         let started = Guest::start(
-            booted,
+            (booted, Gate::new(net_config(&run_dir))),
             LaunchConfig::for_test(&run_dir),
             "system".into(),
             Grant::default(),
             provider(),
-            net_config(&run_dir),
             [],
             None,
         );

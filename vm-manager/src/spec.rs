@@ -2,7 +2,7 @@ use std::io;
 use std::path::PathBuf;
 
 #[cfg(any(target_os = "macos", windows))]
-use guest_abi::boot::{Boot, DEFAULT_ENGINE, Net, command_line};
+use guest_abi::boot::{Boot, DEFAULT_ENGINE, command_line};
 #[cfg(any(target_os = "macos", windows))]
 use guest_abi::ports;
 
@@ -85,7 +85,6 @@ pub(crate) fn boot_line(console: &str, epoch: u64) -> String {
             port: ports::CONTROL,
             epoch: i64::try_from(epoch).unwrap_or(i64::MAX),
             engine: DEFAULT_ENGINE.into(),
-            net: Some(Net::STANDARD),
         },
         console,
     )

@@ -1,10 +1,10 @@
-//! Net vsock frames are `<u32 LE length> <IPv4 packet>`, with no prologue.
-//! Lengths outside `1..=MTU` are refused before payload allocation or I/O.
-
-use crate::link::MTU;
+//! The frames of the `mounts` and `init` wires: `<u32 LE length> <packet>`, with no prologue.
+//! Lengths outside `1..=LIMIT` are refused before payload allocation or I/O.
 
 use std::fmt;
 use std::io::{self, Read, Write};
+
+pub const LIMIT: usize = 1500;
 
 /// Any framing or I/O error terminates the link; recovery cannot guess a frame boundary.
 #[derive(Debug)]
@@ -24,7 +24,7 @@ impl fmt::Display for Error {
                     "the peer claimed {len} bytes, over the {limit}-byte limit"
                 )
             }
-            Self::Io(err) => write!(f, "the net link failed: {err}"),
+            Self::Io(err) => write!(f, "the wire failed: {err}"),
         }
     }
 }
@@ -45,12 +45,15 @@ fn read_u32(r: &mut impl Read) -> Result<u32, Error> {
 
 /// No `BufReader`: read-ahead bytes would be lost when the descriptor changes owners.
 /// # Errors
-/// Refuses lengths outside `1..=MTU`, short reads or other I/O failures.
+/// Refuses lengths outside `1..=LIMIT`, short reads or other I/O failures.
 pub fn read_frame(r: &mut impl Read) -> Result<Vec<u8>, Error> {
     let len = read_u32(r)?;
     match len {
         0 => Err(Error::Empty),
-        n if n as usize > MTU => Err(Error::Oversize { len: n, limit: MTU }),
+        n if n as usize > LIMIT => Err(Error::Oversize {
+            len: n,
+            limit: LIMIT,
+        }),
         n => {
             let mut packet = vec![0u8; n as usize];
             r.read_exact(&mut packet)?;
@@ -60,18 +63,18 @@ pub fn read_frame(r: &mut impl Read) -> Result<Vec<u8>, Error> {
 }
 
 /// # Errors
-/// Refuses lengths outside `1..=MTU` or I/O failures.
+/// Refuses lengths outside `1..=LIMIT` or I/O failures.
 /// # Panics
 /// Panics if an admitted packet length does not fit in a `u32`.
 pub fn write_frame(w: &mut impl Write, packet: &[u8]) -> Result<(), Error> {
     match packet.len() {
         0 => Err(Error::Empty),
-        n if n > MTU => Err(Error::Oversize {
+        n if n > LIMIT => Err(Error::Oversize {
             len: u32::try_from(n).unwrap_or(u32::MAX),
-            limit: MTU,
+            limit: LIMIT,
         }),
         n => {
-            let len = u32::try_from(n).expect("n <= MTU, which fits in a u32");
+            let len = u32::try_from(n).expect("n <= LIMIT, which fits in a u32");
             w.write_all(&len.to_le_bytes())?;
             w.write_all(packet)?;
             Ok(())
@@ -88,7 +91,7 @@ mod tests {
         let mut wire = Vec::new();
         write_frame(&mut wire, &[0xAA, 0xBB, 0xCC]).unwrap();
         assert_eq!(wire, [3, 0, 0, 0, 0xAA, 0xBB, 0xCC]);
-        let largest = vec![7u8; MTU];
+        let largest = vec![7u8; LIMIT];
         let mut wire = Vec::new();
         write_frame(&mut wire, &largest).unwrap();
         assert_eq!(read_frame(&mut wire.as_slice()).unwrap(), largest);
@@ -98,7 +101,7 @@ mod tests {
     fn an_empty_oversize_or_short_frame_is_refused() {
         let wire = &mut Vec::new();
         assert!(matches!(write_frame(wire, &[]), Err(Error::Empty)));
-        let oversize = write_frame(wire, &vec![0; MTU + 1]);
+        let oversize = write_frame(wire, &vec![0; LIMIT + 1]);
         assert!(matches!(oversize, Err(Error::Oversize { .. })));
 
         let read = |length: usize, packet: &[u8]| {
@@ -107,7 +110,7 @@ mod tests {
         };
         assert!(matches!(read(0, &[]), Err(Error::Empty)));
         // Nothing follows the length, so it is refused by that alone.
-        assert!(matches!(read(MTU + 1, &[]), Err(Error::Oversize { .. })));
+        assert!(matches!(read(LIMIT + 1, &[]), Err(Error::Oversize { .. })));
         assert!(matches!(read(10, &[1, 2, 3]), Err(Error::Io(_))));
     }
 }

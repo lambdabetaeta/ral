@@ -11,6 +11,9 @@ use std::io::{self, Read as _, Write as _};
 use std::net::TcpStream;
 use std::os::windows::io::OwnedSocket;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use guest_abi::mounts::{FolderName, Mark, Survivors, Tag};
@@ -23,13 +26,13 @@ use super::proto::{self, Exit};
 use super::win::{self, HYPERVISOR};
 use super::{relay, ttrpc};
 use crate::dial::DialError;
-use crate::error::{Act, Error, GuestConsole, HostFile, MachineFiles, PowerEvent, Wire};
+use crate::error::{Act, CONTROL, Error, GuestConsole, HostFile, MachineFiles, PowerEvent};
 use crate::lifecycle::{
     BOOT_TIMEOUT, GUEST_DIAL_PATIENCE, Missed, PULSE, RPC_SOCKET, SESSION_BYTES, STOP_GRACE,
-    SessionDisk, VSOCK, aside_spelling, await_dials, stop_within, sweep, unix_seconds,
+    SessionDisk, VSOCK, aside_spelling, await_control, stop_within, sweep, unix_seconds,
 };
 use crate::machine::{
-    Booted, HALT_DIAL_PATIENCE, Hypervisor, Machine, MountError, Socket, StopEvidence,
+    Booted, HALT_DIAL_PATIENCE, Hypervisor, Machine, MountError, Socket, StopEvidence, Tunnels,
     UnmountError, Withdrawn, send_halt,
 };
 use crate::media;
@@ -153,7 +156,7 @@ impl OpenVmm {
 impl Hypervisor for OpenVmm {
     /// # Errors
     /// Returns the media, path, session-disk, `OpenVMM`, guest-dial or mounts-dial refusal.
-    fn boot(&self) -> Result<Booted, Error> {
+    fn boot(&self, tunnels: Tunnels) -> Result<Booted, Error> {
         let artifact = self.artifact.resolve()?;
         // Every session path is a fresh plain name under this one, so only it can be misread.
         let sessions = win::plain(&self.sessions).map_err(|error| match error {
@@ -234,18 +237,13 @@ impl Hypervisor for OpenVmm {
         let bind = |at: &Address| {
             Listener::bind(at).map_err(Error::host_file(HostFile::Socket, Act::Bind, at.path()))
         };
-        let (control, net) = (bind(&control_at)?, bind(&net_at)?);
+        let control = bind(&control_at)?;
+        let accepting = Accepting::start(bind(&net_at)?, tunnels)?;
         rpcs.call(ttrpc::Method::ResumeVm, &[], deadline)
             .map_err(|failure| refused("ResumeVM", failure))?;
-        let wires = await_dials(
+        let control = await_control(
             HYPERVISOR,
-            |wire, patience| {
-                let listener = match wire {
-                    Wire::Control => &control,
-                    Wire::Net => &net,
-                };
-                accept(&vmm, listener, wire, patience)
-            },
+            |patience| accept(&vmm, &control, patience),
             || console.as_ref().map(kept),
             vmm.log(),
         )?;
@@ -257,7 +255,11 @@ impl Hypervisor for OpenVmm {
         })?;
         let devices = Devices {
             rpcs,
-            live: Some((vmm, session)),
+            live: Some(Live {
+                vmm,
+                accepting,
+                session,
+            }),
             next: 0,
         };
         Ok(Booted {
@@ -266,7 +268,7 @@ impl Hypervisor for OpenVmm {
                 vsock,
                 console,
             }),
-            wires,
+            control,
         })
     }
 }
@@ -276,12 +278,7 @@ fn aside(what: &str, why: &Error) {
 }
 
 /// Accepts in short slices, so a guest that ends before dialling is reported at once.
-fn accept(
-    vmm: &Vmm,
-    listener: &Listener,
-    wire: Wire,
-    patience: Duration,
-) -> Result<Socket, Missed> {
+fn accept(vmm: &Vmm, listener: &Listener, patience: Duration) -> Result<Socket, Missed> {
     let deadline = Instant::now() + patience;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -289,12 +286,12 @@ fn accept(
             return Err(Missed::Timeout);
         }
         match listener.accept_within(left.min(PULSE)) {
-            Ok(socket) => return Ok(socket),
-            Err(cause) if cause.kind() == io::ErrorKind::TimedOut => {}
+            Ok(Some(socket)) => return Ok(socket),
+            Ok(None) => {}
             Err(cause) => {
                 return Err(Missed::Failed(Error::backend(
                     HYPERVISOR,
-                    format!("{} could not be accepted during boot: {cause}", wire.noun()),
+                    format!("{CONTROL} could not be accepted during boot: {cause}"),
                 )));
             }
         }
@@ -322,12 +319,67 @@ fn kept(console: &Console) -> GuestConsole {
     }
 }
 
+/// The thread that hands each stream of the guest's to its `Tunnels`, until dropped.
+struct Accepting {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Accepting {
+    /// # Errors
+    /// Returns the refusal of the thread.
+    fn start(listener: Listener, tunnels: Tunnels) -> Result<Self, Error> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let thread = thread::Builder::new()
+            .name("ral-openvmm-net".into())
+            .spawn(move || {
+                while !stopped.load(Ordering::Relaxed) {
+                    match listener.accept_within(PULSE) {
+                        Ok(Some(socket)) => tunnels(socket),
+                        Ok(None) => {}
+                        // The guest's connection failed, and the listener stands.
+                        Err(_) => thread::sleep(PULSE),
+                    }
+                }
+            })
+            .map_err(|cause| {
+                Error::backend(
+                    HYPERVISOR,
+                    format!("could not start the thread for the guest's network: {cause}"),
+                )
+            })?;
+        Ok(Self {
+            stop,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Accepting {
+    /// The listener is closed once this returns, so its socket file can go.
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// What a running machine holds, dropped in this order: the process, its listener, its disk.
+struct Live {
+    vmm: Vmm,
+    #[expect(dead_code, reason = "held for its drop")]
+    accepting: Accepting,
+    #[expect(dead_code, reason = "held for its drop")]
+    session: SessionDisk,
+}
+
 /// `OpenVMM`'s half of sharing: each exposure a fresh VPCI virtio-fs device, removed on withdrawal.
 struct Devices {
     rpcs: ttrpc::Client<TcpStream>,
-    /// The process and its session disk, taken by the first stop: `Guest::stop` or `Devices::end`.
-    /// The process is gone before its disk.
-    live: Option<(Vmm, SessionDisk)>,
+    /// Taken by the first stop: `Guest::stop` or `Devices::end`.
+    live: Option<Live>,
     /// The next device's index; never reused within a machine.
     next: u32,
 }
@@ -407,27 +459,24 @@ impl Exposure for Devices {
 
     /// A checked kill: the job ended and the process seen to exit.
     fn end(&mut self) -> StopEvidence {
-        let Some((vmm, session)) = self.live.take() else {
+        let Some(live) = self.live.take() else {
             return StopEvidence::Unconfirmed {
                 why: "the machine had already been stopped, so its stop was not seen here"
                     .to_owned(),
             };
         };
-        let evidence = match vmm.kill() {
+        match live.vmm.kill() {
             Ok(()) => StopEvidence::Confirmed,
             // A process that had already exited is stopped all the same.
-            Err(_) if matches!(vmm.exited(), Ok(Some(_))) => StopEvidence::Confirmed,
+            Err(_) if matches!(live.vmm.exited(), Ok(Some(_))) => StopEvidence::Confirmed,
             Err(cause) => StopEvidence::Unconfirmed {
                 why: format!("OpenVMM could not be stopped: {cause}"),
             },
-        };
-        drop(vmm);
-        drop(session);
-        evidence
+        }
     }
 }
 
-/// Exists only once both wires and the mounts wire are connected, so a clean stop may discard its
+/// Exists only once the control and mounts wires are connected, so a clean stop may discard its
 /// logs.
 struct Guest {
     shares: Shares<TcpStream, Devices>,
@@ -439,9 +488,10 @@ impl Guest {
     /// # Errors
     /// Returns the guest's own power event, `OpenVMM`'s failure, or `ForcedStop` past the grace.
     fn stop(&mut self) -> Result<(), Error> {
-        let Some((vmm, session)) = self.shares.exposure().live.take() else {
+        let Some(live) = self.shares.exposure().live.take() else {
             return Ok(());
         };
+        let vmm = &live.vmm;
         let vsock = self.vsock.clone();
         let outcome = stop_within(
             STOP_GRACE,
@@ -482,8 +532,6 @@ impl Guest {
             console::discard(self.console.as_ref().and_then(Console::log));
             console::discard(vmm.log());
         }
-        drop(vmm);
-        drop(session);
         outcome
     }
 }

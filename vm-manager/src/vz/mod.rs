@@ -1,6 +1,6 @@
 //! Every !Send VZ object lives on one worker; machine operations use its serial queue.
 //!
-//! Listeners and weak delegates outlive the running machine; boot waits for both guest dials,
+//! Listeners and weak delegates outlive the running machine; boot waits for the control dial,
 //! then dials the guest's mounts port. Folders occupy `MAX_FOLDERS` fixed slots, each idle until
 //! it serves one. Validation and boot require the process virtualization entitlement.
 
@@ -9,6 +9,7 @@ use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -25,16 +26,17 @@ use objc2_virtualization::{
 };
 
 use crate::dial::DialError;
-use crate::error::{Error, GuestConsole, Wire};
+use crate::error::{Error, GuestConsole};
 use crate::lifecycle::{
-    BOOT_TIMEOUT, GUEST_DIAL_PATIENCE, Missed, SESSION_BYTES, STOP_GRACE, SessionDisk, await_dials,
-    stop_within, sweep, unix_seconds,
+    BOOT_TIMEOUT, GUEST_DIAL_PATIENCE, Missed, SESSION_BYTES, STOP_GRACE, SessionDisk,
+    await_control, stop_within, sweep, unix_seconds,
 };
 use crate::machine::{
-    self, Booted, HALT_DIAL_PATIENCE, Hypervisor, MAX_FOLDERS, Machine, MountError, Socket,
-    StopEvidence, UnmountError, Withdrawn, send_halt,
+    Booted, HALT_DIAL_PATIENCE, Hypervisor, MAX_FOLDERS, Machine, MountError, Socket, StopEvidence,
+    Tunnels, UnmountError, Withdrawn, send_halt,
 };
 use crate::shares::{Exposure, Outcome, PLUG_PATIENCE, Shares, numbered};
+use crate::site::{Silent, site};
 use crate::spec::{BootArtifact, SIZE, Share};
 
 mod config;
@@ -118,7 +120,7 @@ fn fresh_mark() -> Result<Mark, Error> {
 impl Hypervisor for Vz {
     /// # Errors
     /// Returns the session-disk, configuration, guest-boot or mounts-dial refusal.
-    fn boot(&self) -> Result<Booted, Error> {
+    fn boot(&self, tunnels: Tunnels) -> Result<Booted, Error> {
         let session = SessionDisk::create(&self.session_dir, |disk| disk.set_len(SESSION_BYTES))?;
         let mark = fresh_mark()?;
         let idle = session.idle(&mark)?;
@@ -134,12 +136,11 @@ impl Hypervisor for Vz {
             epoch: unix_seconds(),
         };
 
-        let (ready_tx, ready_rx) =
-            mpsc::sync_channel::<Result<(machine::Wires, OwnedFd), Error>>(1);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<Wires, Error>>(1);
         let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();
         let thread = thread::Builder::new()
             .name("ral-vz-machine".to_string())
-            .spawn(move || run(&plan, &ready_tx, &cmd_rx))
+            .spawn(move || run(&plan, tunnels, &ready_tx, &cmd_rx))
             .map_err(|cause| {
                 Error::backend(
                     HYPERVISOR,
@@ -167,7 +168,7 @@ impl Hypervisor for Vz {
             )),
         };
         match outcome {
-            Ok((wires, mounts)) => Ok(Booted {
+            Ok(Wires { control, mounts }) => Ok(Booted {
                 machine: Box::new(Guest {
                     shares: Shares::new(
                         UnixStream::from(mounts),
@@ -179,7 +180,7 @@ impl Hypervisor for Vz {
                     ),
                     control: Some(Control { cmd_tx, thread }),
                 }),
-                wires,
+                control,
             }),
             Err(error) => {
                 let _ = thread.join();
@@ -221,9 +222,16 @@ enum Command {
     Force(SyncSender<StopEvidence>),
 }
 
+/// The wires a booted machine starts with.
+struct Wires {
+    control: OwnedFd,
+    mounts: OwnedFd,
+}
+
 fn run(
     plan: &Plan,
-    ready: &SyncSender<Result<(machine::Wires, OwnedFd), Error>>,
+    tunnels: Tunnels,
+    ready: &SyncSender<Result<Wires, Error>>,
     commands: &Receiver<Command>,
 ) {
     let config = match build_configuration(plan).and_then(|config| {
@@ -246,9 +254,19 @@ fn run(
 
     // Both listeners and their weakly held delegates outlive the running machine.
     let (events_tx, events_rx) = mpsc::channel::<Ready>();
-    let control_delegate = SocketReadiness::new(Wire::Control, events_tx.clone());
+    let announce = Mutex::new(Some(events_tx.clone()));
+    let control_delegate = SocketReadiness::new(Box::new(move |socket| {
+        // One dial is admitted.
+        let announce = site!(Silent::AnnounceLock, &announce => lock())
+            .ok()
+            .and_then(|mut slot| slot.take());
+        announce.is_some_and(|announce| announce.send(Ready::Connected(socket)).is_ok())
+    }));
     let control_listener = new_listener(&control_delegate);
-    let net_delegate = SocketReadiness::new(Wire::Net, events_tx.clone());
+    let net_delegate = SocketReadiness::new(Box::new(move |socket| {
+        tunnels(socket);
+        true
+    }));
     let net_listener = new_listener(&net_delegate);
 
     let outcome = boot_machine(
@@ -259,9 +277,9 @@ fn run(
         &events_tx,
         &events_rx,
     )
-    .and_then(|wires| {
+    .and_then(|control| {
         dial(&queue, &machine, ports::MOUNTS)
-            .map(|mounts| (wires, mounts))
+            .map(|mounts| Wires { control, mounts })
             .map_err(|why| Error::MountsUndialled {
                 hypervisor: HYPERVISOR,
                 why: why.to_string(),
@@ -291,7 +309,7 @@ fn boot_machine(
     net_listener: &VZVirtioSocketListener,
     events_tx: &Sender<Ready>,
     events_rx: &Receiver<Ready>,
-) -> Result<machine::Wires, Error> {
+) -> Result<OwnedFd, Error> {
     let machine_ptr = core::ptr::from_ref(machine);
     let control_listener_ptr = core::ptr::from_ref(control_listener);
     let net_listener_ptr = core::ptr::from_ref(net_listener);
@@ -318,39 +336,20 @@ fn boot_machine(
             if let Some(device) = devices.firstObject()
                 && let Ok(socket) = device.downcast::<VZVirtioSocketDevice>()
             {
-                for (wire, listener) in
-                    [(Wire::Control, control_listener), (Wire::Net, net_listener)]
-                {
-                    let port = match wire {
-                        Wire::Control => ports::CONTROL,
-                        Wire::Net => ports::NET,
-                    };
-                    socket.setSocketListener_forPort(listener, port);
-                }
+                socket.setSocketListener_forPort(control_listener, ports::CONTROL);
+                socket.setSocketListener_forPort(net_listener, ports::NET);
             }
             machine.startWithCompletionHandler(&completion);
         }
     });
 
-    let mut control = None;
-    let mut net = None;
-    await_dials(
+    await_control(
         HYPERVISOR,
-        |wire, patience| {
+        |patience| {
             let deadline = Instant::now() + patience;
             loop {
-                let slot = match wire {
-                    Wire::Control => &mut control,
-                    Wire::Net => &mut net,
-                };
-                if let Some(socket) = slot.take() {
-                    return Ok(socket);
-                }
                 match events_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                    Ok(Ready::Connected(wire, socket)) => match wire {
-                        Wire::Control => control = Some(socket),
-                        Wire::Net => net = Some(socket),
-                    },
+                    Ok(Ready::Connected(socket)) => return Ok(socket),
                     Ok(Ready::Started(Ok(()))) => {}
                     Ok(Ready::Started(Err(error))) => return Err(Missed::Failed(error)),
                     Err(RecvTimeoutError::Timeout) => return Err(Missed::Timeout),

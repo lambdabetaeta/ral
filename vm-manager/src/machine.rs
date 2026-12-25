@@ -7,10 +7,13 @@ use crate::spec::Share;
 /// The most folders a machine shares at once; VZ boots one slot device for each.
 pub const MAX_FOLDERS: usize = 8;
 
+/// Takes each stream that a guest opens to `ports::NET`, from its boot to its end. It must not block.
+pub type Tunnels = Box<dyn Fn(Socket) + Send + Sync>;
+
 pub trait Hypervisor {
     /// # Errors
     /// Returns the backend's boot refusal.
-    fn boot(&self) -> Result<Booted, Error>;
+    fn boot(&self, tunnels: Tunnels) -> Result<Booted, Error>;
 }
 
 #[cfg(unix)]
@@ -19,16 +22,10 @@ pub type Socket = std::os::fd::OwnedFd;
 #[cfg(windows)]
 pub type Socket = std::os::windows::io::OwnedSocket;
 
-/// The host ends of the control-plane and network wires, transferred together.
-#[derive(Debug)]
-pub struct Wires {
-    pub control: Socket,
-    pub net: Socket,
-}
-
 pub struct Booted {
     pub machine: Box<dyn Machine>,
-    pub wires: Wires,
+    /// The host end of the wire that the guest's first engine speaks on.
+    pub control: Socket,
 }
 
 /// How an ended machine was seen to stop; only affirmative evidence is `Confirmed`.

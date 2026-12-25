@@ -628,8 +628,12 @@ fn run_vm(c: &cli::Cli, mode: Frontend, stage: Option<Stage>) -> Result<(), Stri
         &opened.bureau,
         roles,
     );
-    let booted = hypervisor
-        .boot()
+    let net = netgate::Config {
+        policy: Arc::new(net_policy),
+        audit,
+        dialer: Arc::new(netgate::System),
+    };
+    let booted = vm::boot(&*hypervisor, net)
         .map_err(|e| format!("could not start a machine: {}", e.worded(shown)))?;
     let (guest, staged) = vm::Guest::start(
         booted,
@@ -637,11 +641,6 @@ fn run_vm(c: &cli::Cli, mode: Frontend, stage: Option<Stage>) -> Result<(), Stri
         system,
         ceiling,
         Arc::clone(&opened.provider),
-        netgate::Config {
-            policy: Arc::new(net_policy),
-            audit,
-            dialer: Arc::new(netgate::System),
-        },
         &folders,
         stage,
     )?;

@@ -11,10 +11,10 @@
 ## The boot contract
 
 - **Media.** A kernel, an initramfs whose `/init` is `ral-guest`, and a read-only ext4 rootfs of one flavour: office for synod, dev for the exarch products. Media is located without being read: in a macOS bundle, beside the installed executable, then in the checkout that built the running binary. An installed rootfs ships compressed with its checksum and is inflated once into a cache ([[invariants/a-boot-image-is-published-only-verified|a-boot-image-is-published-only-verified]]).
-- **The kernel command line is the whole session configuration.** Its `ral.` words carry the control port, the host's clock (the guest has none it can trust), the engine path and the network link; never a folder. One function writes the words and one reads them, and the guest refuses an unknown or valueless `ral.` key: a setting the guest cannot interpret is authority nobody granted.
+- **The kernel command line is the whole session configuration.** Its `ral.` words carry the control port, the host's clock (the guest has none it can trust) and the engine path; never a folder. One function writes the words and one reads them, and the guest refuses an unknown or valueless `ral.` key: a setting the guest cannot interpret is authority nobody granted.
 - **Skew is caught when packaging, never at boot** ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
 - **One size.** `SIZE` is 4 vCPUs (clamped to the host's) and 6144 MiB. The rootfs is attached read-only; the session disk, a sparse raw file of `SESSION_BYTES` (8 GiB), is formatted by the guest on every boot as the upper layer of an overlay root. Nothing the guest writes outlives the machine except inside a shared folder.
-- **Wires.** The guest dials the host's control and net ports; the host dials the guest's factory port for each further engine, its mounts port for folder requests, and its init port to reap an engine or halt the machine ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]). A boot yields a machine only once both guest-dialled wires are accepted within `BOOT_TIMEOUT` (60 s); otherwise it refuses, quoting the guest's console.
+- **Wires.** The guest dials the host's control port, and its net port once for each tunnel; the host dials the guest's factory port for each further engine, its mounts port for folder requests, and its init port to reap an engine or halt the machine ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]). A boot yields a machine only once the control wire is accepted within `BOOT_TIMEOUT` (60 s); otherwise it refuses, quoting the guest's console.
 - **Guest paths follow POSIX on every host** ([[invariants/a-far-path-is-spelled-by-its-machine|a-far-path-is-spelled-by-its-machine]]).
 
 ## Folders
@@ -24,7 +24,7 @@
 
 ## Network
 
-- The machine has no network adapter. The guest's one link is a tun whose only peer is a user-mode TCP/IP stack on the host, which answers one proxy endpoint and tunnels only a vetted `CONNECT` ([[design/egress|egress]], [[invariants/the-guest-reaches-only-vetted-public-addresses|the-guest-reaches-only-vetted-public-addresses]]).
+- The machine has no network adapter. The guest's one interface is loopback, where PID 1 carries each connection to the proxy's port over a vsock stream to the host, which tunnels only a vetted `CONNECT` ([[design/egress|egress]], [[invariants/the-guest-reaches-only-vetted-public-addresses|the-guest-reaches-only-vetted-public-addresses]]).
 
 ## What the host leaves behind
 

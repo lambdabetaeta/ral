@@ -80,10 +80,10 @@ Outputs: `out/rootfs-<flavor>/` (`rootfs.img`, `rootfs.img.zst`, checksums,
 
 The guest reaches the network only through the host's `CONNECT`-only proxy
 (§6), and no hypervisor here configures a network adapter: its only
-interface is a `tun` whose single peer is `netgate`, a user-mode TCP/IP
-stack in a host process that admits TCP connections to port 443 of the
-public addresses an exact list of DNS names resolves to, once, on the host
-— and nothing else. So installs at runtime are
+interface is loopback, where PID 1 carries each connection to the proxy's
+port over vsock to `netgate`, in a host process, which admits TCP connections
+to port 443 of the public addresses an exact list of DNS names resolves to,
+once, on the host — and nothing else. So installs at runtime are
 possible: an agent types `apt install NAME`, and the engine, which is root,
 does it. What it installs is **forgotten at the next boot**, because the root
 overlay is per-session (§7). That is what makes the rootfs load-bearing: not
@@ -398,7 +398,10 @@ forever.
 `build-boot.sh` extracts `vmlinuz` and the needed `.ko` set straight from the
 pinned suite's own `linux-image-generic` package for that architecture, inside
 the same container that builds `rootfs.img`, so kernel and userland share one
-pinned suite and mirror.
+suite and mirror. The kernel is that of the suite's updates pocket, unlike the
+rootfs: the release's `hv_sock` (7.0.0-14) gives the end of a stream as an error
+where it arrives with the last bytes, and the guest's tunnels end by it; Ubuntu
+mended it in 7.0.0-28.28.
 
 **What the two loaders want differs, and the script is asymmetric on purpose:**
 
@@ -488,8 +491,8 @@ The amd64 column earns its differences one at a time:
   `hv_utils` the KVP/shutdown/timesync services the host expects a well-behaved
   guest to answer, `hv_balloon` its dynamic-memory client.
 - **There is deliberately no `hv_netvsc`.** Ubuntu builds it, and no hypervisor
-  here gives the guest a paravirtualised NIC (§6) — its network arrives over
-  `tun`, not the VMBus — so shipping its driver would load code for hardware
+  here gives the guest a paravirtualised NIC (§6) — its network is a
+  proxy reached over vsock — so shipping its driver would load code for hardware
   that is not there. `CONFIG_HYPERV_NET` is still *recorded* in
   `kernel-config-check.txt`, so the artifact shows a decision rather than an
   omission.
@@ -552,7 +555,8 @@ unelevated; the media itself is verified without booting either way
   both are shipped if both are modules, so whichever it is, is already
   loaded.
 - **The amd64 table's provenance**: every module name in it was checked against
-  Ubuntu's own `linux-modules-7.0.0-14-generic` (amd64, resolute): its config
+  Ubuntu's own `linux-modules-7.0.0-14-generic` (amd64, resolute), and against
+  7.0.0-56 of the updates pocket, which has them all: its config
   (from `linux-buildinfo`) for `=m` versus `=y`, and a `depmod` over its files
   run through `build-boot.sh`'s own selection and ordering. Resolute has no
   `linux-modules-extra` for `generic`, so nothing else is fetched. No full

@@ -114,6 +114,23 @@ impl WireStream {
 
 impl Read for WireStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (&*self).read(buf)
+    }
+}
+
+impl Write for WireStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        (&*self).write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        (&*self).flush()
+    }
+}
+
+/// As the socket's own: one thread may read while another writes.
+impl Read for &WireStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         // On macOS a `read` that begins to wait can miss a shutdown landing just
         // then, and wait on; `poll` cannot.
         #[cfg(unix)]
@@ -124,17 +141,17 @@ impl Read for WireStream {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
         }
-        self.0.read(buf)
+        (&self.0).read(buf)
     }
 }
 
-impl Write for WireStream {
+impl Write for &WireStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.write(buf)
+        (&self.0).write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
+        (&self.0).flush()
     }
 }
 

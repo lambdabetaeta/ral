@@ -2,7 +2,6 @@
 
 use std::fs::File;
 use std::io;
-use std::net::Ipv4Addr;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -13,12 +12,12 @@ use crate::reap;
 use crate::vsock;
 use guest_abi::boot::Boot;
 use guest_abi::layout::{ENGINE_FD, ENGINE_FLAG, HOME, SCRATCH, WORK};
-use guest_abi::link::PROXY_PORT;
+use guest_abi::ports::PROXY;
 
 /// Engines live here, beside `ral-exec`, so maintenance can freeze them and nothing else.
 pub(crate) const ENGINE_CGROUP: &str = "/sys/fs/cgroup/ral-engine";
 
-/// The entire unnetworked environment; nothing is inherited from PID 1.
+/// The entire environment but the proxy; nothing is inherited from PID 1.
 const BASE: &[(&str, &str)] = &[
     ("HOME", HOME),
     (
@@ -34,21 +33,18 @@ const BASE: &[(&str, &str)] = &[
 const NO_PROXY: &str = "localhost,127.0.0.1,::1";
 
 /// `HTTP_PROXY` stays unset: absolute-form HTTP requests would require a second parser.
-pub(crate) fn environment(gateway: Option<Ipv4Addr>) -> Vec<(&'static str, String)> {
-    let mut env: Vec<(&'static str, String)> = BASE
-        .iter()
-        .map(|(name, value)| (*name, (*value).to_string()))
-        .collect();
-    if let Some(gateway) = gateway {
-        let proxy = format!("http://{gateway}:{PROXY_PORT}");
-        for name in ["HTTPS_PROXY", "https_proxy"] {
-            env.push((name, proxy.clone()));
-        }
-        for name in ["NO_PROXY", "no_proxy"] {
-            env.push((name, NO_PROXY.to_string()));
-        }
-    }
-    env
+fn environment() -> Vec<(&'static str, String)> {
+    let proxy = format!("http://{PROXY}");
+    BASE.iter()
+        .copied()
+        .chain([
+            ("HTTPS_PROXY", &*proxy),
+            ("https_proxy", &*proxy),
+            ("NO_PROXY", NO_PROXY),
+            ("no_proxy", NO_PROXY),
+        ])
+        .map(|(name, value)| (name, value.to_owned()))
+        .collect()
 }
 
 /// The host listens before boot; retries cover the listener race.
@@ -60,7 +56,7 @@ fn command(boot: &Boot, session: &str) -> Command {
     let mut cmd = Command::new(&boot.engine);
     cmd.args([ENGINE_FLAG, session]);
     cmd.env_clear();
-    cmd.envs(environment(boot.net.as_ref().map(|net| net.link().gateway)));
+    cmd.envs(environment());
     cmd.current_dir(WORK);
     cmd
 }
@@ -141,26 +137,19 @@ pub(crate) fn spawn(boot: &Boot, connection: &OwnedFd, session: &str) -> Result<
 mod tests {
     use super::*;
 
-    const GATEWAY: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 2);
-
     #[test]
-    fn an_environment_sets_each_variable_once_and_a_proxy_only_with_a_network() {
-        for (gateway, proxy) in [(None, None), (Some(GATEWAY), Some("http://10.0.2.2:3128"))] {
-            let env = environment(gateway);
-            let named: std::collections::BTreeMap<_, _> =
-                env.iter().map(|(name, value)| (*name, &**value)).collect();
-            assert_eq!(named.len(), env.len(), "a variable is set twice");
-            assert!(named.values().all(|value| !value.is_empty()));
-            assert!(named["PATH"].split(':').all(|dir| dir.starts_with('/')));
-            for name in ["HTTPS_PROXY", "https_proxy"] {
-                assert_eq!(named.get(name).copied(), proxy);
-            }
-            for name in ["NO_PROXY", "no_proxy"] {
-                assert_eq!(named.contains_key(name), gateway.is_some());
-            }
-            for name in ["HTTP_PROXY", "http_proxy"] {
-                assert!(!named.contains_key(name), "plain HTTP is never proxied");
-            }
+    fn an_environment_sets_each_variable_once_and_a_proxy_for_https_alone() {
+        let env = environment();
+        let named: std::collections::BTreeMap<_, _> =
+            env.iter().map(|(name, value)| (*name, &**value)).collect();
+        assert_eq!(named.len(), env.len(), "a variable is set twice");
+        assert!(named.values().all(|value| !value.is_empty()));
+        assert!(named["PATH"].split(':').all(|dir| dir.starts_with('/')));
+        for name in ["HTTPS_PROXY", "https_proxy"] {
+            assert_eq!(named[name], "http://127.0.0.1:3128");
+        }
+        for name in ["HTTP_PROXY", "http_proxy"] {
+            assert!(!named.contains_key(name), "plain HTTP is never proxied");
         }
     }
 }

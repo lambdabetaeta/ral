@@ -50,7 +50,7 @@ No test pins this table; `cargo tree -e normal` checks it by hand.
 
 ## Where
 
-- `guest-abi/src/lib.rs` declares `boot`, `ports`, `link`, `layout`, `packet`, `mounts`, and lists what bumps `boot::CONTRACT` ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]); `layout.rs` has `session_cgroup`.
+- `guest-abi/src/lib.rs` declares `boot`, `ports`, `layout`, `packet`, `codec`, `mounts`, `init`, and lists what bumps `boot::CONTRACT` ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]); `layout.rs` has `session_cgroup`.
 - `ral-guest/src/main.rs`: `assemble::assemble` then `init::serve` ([[internals/the-guest|the-guest]]).
 - `vm-manager/src/spec.rs`: `SIZE`, and `boot_line`, the one caller of `guest_abi::boot::command_line`; `machine.rs`: `Hypervisor`, `Machine`; `openvmm/hypervisor.rs`: `OpenVmm`.
 - `netgate/src/ledger.rs`: `AuditLog`, `LEDGER`.

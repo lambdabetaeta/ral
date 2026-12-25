@@ -3,13 +3,13 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use crate::link::MTU;
+use crate::packet::LIMIT;
 
 /// Local truncation is UTF-8-safe; received excess is refused.
 pub const MAX_TEXT: usize = 1024;
 
 const _: () = assert!(MAX_TEXT <= u16::MAX as usize);
-const _: () = assert!(MAX_TEXT < MTU);
+const _: () = assert!(MAX_TEXT < LIMIT);
 
 /// `text` as a frame carries it: over `MAX_TEXT` bytes, cut at a character boundary and marked
 /// with `…`.
