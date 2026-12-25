@@ -3,22 +3,22 @@
 
 use super::app::{App, CommandCtx, Handoff, Input, Overlay};
 use super::list::List;
-use super::overlay::{self, Anchor};
+use super::overlay::Anchor;
 use super::palette::{CYAN, SLATE};
-use super::rewind::BODY_W;
 use super::text::{span_run_width, truncate_spans};
 use crate::runs::Entry;
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
 use std::ops::ControlFlow;
 
 const VISIBLE_ROWS: usize = 12;
 /// Columns of the age, with the gap after it.
 const WHEN_W: usize = 11;
+/// Columns kept free after the words.
+const GAP: usize = 2;
 
 pub(super) struct RunsOverlay {
     entries: Vec<Entry>,
@@ -30,7 +30,7 @@ pub(super) struct RunsOverlay {
 impl RunsOverlay {
     /// Over `entries`, the first highlighted; `None` of none.
     fn new(entries: Vec<Entry>) -> Option<Self> {
-        let list = List::new(entries.len(), 0)?;
+        let list = List::new(entries.len(), 0, VISIBLE_ROWS)?;
         Some(Self {
             entries,
             list,
@@ -47,102 +47,66 @@ impl RunsOverlay {
         if code == KeyCode::Enter {
             return Some(self.entries[self.list.selected()].name.clone());
         }
-        if self.list.key(code, VISIBLE_ROWS) {
+        if self.list.key(code) {
             self.refusal = None;
         }
         None
     }
 
     pub(super) fn render(&self, f: &mut Frame, frame: Rect) {
-        let rows = self.entries.len().min(VISIBLE_ROWS);
-        let list_h = u16::try_from(rows).unwrap_or(u16::MAX);
-        let heights = [list_h, 1, 2];
-        let body = overlay::draw(
-            f,
-            frame,
-            Anchor::Centre,
-            (BODY_W, usize::from(heights.iter().sum::<u16>())),
-            &format!(
-                " RESUME {}/{} ",
-                self.list.selected() + 1,
-                self.entries.len()
-            ),
-            " ↑↓ choose · pgup/pgdn page · home/end · enter open · esc keep ",
-        );
-        let [list, _, note] = Layout::vertical(heights.map(Constraint::Length)).areas(body);
-        let width = usize::from(list.width);
-        let lines: Vec<_> = self
-            .list
-            .visible(usize::from(list.height))
-            .map(|i| row(&self.entries[i], i == self.list.selected(), width))
-            .collect();
-        f.render_widget(Paragraph::new(lines), list);
-        if let Some(why) = &self.refusal {
-            f.render_widget(
-                Paragraph::new(crate::failure::one_line(why))
-                    .wrap(Wrap { trim: true })
-                    .style(Style::default().fg(SLATE)),
-                note,
-            );
-        }
+        let row = |i: usize, width| row(&self.entries[i], |style| self.list.lit(i, style), width);
+        let note = crate::failure::one_line(self.refusal.as_deref().unwrap_or_default());
+        let whose = ("RESUME", "open");
+        (self.list).draw(f, (frame, Anchor::Centre), whose, row, &note);
     }
 }
 
-/// Mark, age and first words, then at the right what else there is to know.
-fn row(entry: &Entry, chosen: bool, width: usize) -> Line<'static> {
-    let lit = |style: Style| {
-        if chosen {
-            style.add_modifier(Modifier::REVERSED)
-        } else {
-            style
-        }
-    };
-    let slate = lit(Style::default().fg(SLATE));
+/// Age and first words, then at the right why it cannot be resumed.
+fn row(entry: &Entry, lit: impl Fn(Style) -> Style, width: usize) -> Line<'static> {
+    let (cyan, slate) = (
+        lit(Style::default().fg(CYAN)),
+        lit(Style::default().fg(SLATE)),
+    );
     let when = if entry.lives {
         "open".to_owned()
     } else {
         crate::clock::hms(entry.used.elapsed().unwrap_or_default().as_secs())
     };
-    let words = entry
-        .words
-        .as_deref()
-        .map(crate::failure::one_line)
-        .filter(|words| !words.is_empty())
-        .unwrap_or_else(|| "nothing said yet".to_owned());
-    let agents = (entry.agents > 1).then(|| format!("{} agents", entry.agents));
-    let unfit = (entry.unfit.as_deref())
-        .filter(|_| !entry.lives)
-        .map(crate::failure::one_line);
-    let notes = [agents, unfit].into_iter().flatten().collect::<Vec<_>>();
-    let right = truncate_spans(&[Span::styled(notes.join("  "), slate)], width / 2);
-
-    let mark = Span::styled(if chosen { "▌ " } else { "  " }, Style::default().fg(CYAN));
-    let when = Span::styled(format!("{when:<WHEN_W$}"), lit(Style::default().fg(CYAN)));
-    let right_w = span_run_width(&right);
-    let gap = if right_w == 0 { 0 } else { 2 };
-    let lead = mark.width() + when.width();
-    let room = width.saturating_sub(lead + gap + right_w);
-    let words = truncate_spans(&[Span::styled(words, slate)], room);
-    let pad = width.saturating_sub(lead + span_run_width(&words) + right_w);
-
-    let mut spans = vec![mark, when];
+    let words = match &entry.words {
+        Some(words) => crate::failure::one_line(words),
+        None if entry.lives => "nothing said yet".to_owned(),
+        None => String::new(),
+    };
+    let unfit = (entry.unfit.clone()).filter(|_| !entry.lives);
+    let room = width.saturating_sub(WHEN_W);
+    let unfit = truncate_spans(&[Span::styled(unfit.unwrap_or_default(), slate)], room / 2);
+    let room = room.saturating_sub(span_run_width(&unfit));
+    let words = truncate_spans(&[Span::styled(words, slate)], room.saturating_sub(GAP));
+    let gap = " ".repeat(room.saturating_sub(span_run_width(&words)));
+    let mut spans = vec![Span::styled(format!("{when:<WHEN_W$}"), cyan)];
     spans.extend(words);
-    if right_w > 0 {
-        spans.push(Span::styled(" ".repeat(pad), slate));
-        spans.extend(right);
-    }
-    Line::from(truncate_spans(&spans, width))
+    spans.push(Span::styled(gap, slate));
+    spans.extend(unfit);
+    Line::from(spans)
 }
 
 /// `/resume`: open the menu on what this window can list.
 pub(super) fn resume(app: &mut App, ctx: &CommandCtx<'_>) {
     let focused = app.tabs.focused();
-    match (ctx.runs)() {
-        Err(why) => app.push_error(focused, &why),
-        Ok(entries) => match RunsOverlay::new(entries) {
-            Some(overlay) => app.open(Overlay::Runs(overlay)),
-            None => app.push_note(focused, "no earlier exarchate of this folder"),
+    let listed = ctx.runs.map_or_else(
+        || {
+            Err(
+                "this window has its exarchate: leave it (/quit ends it and keeps it in the list), \
+                 then `exarch` and /resume"
+                    .into(),
+            )
         },
+        |list| list(),
+    );
+    match listed.map(RunsOverlay::new) {
+        Err(why) => app.push_error(focused, &why),
+        Ok(None) => app.push_note(focused, "no earlier exarchate of this folder"),
+        Ok(Some(overlay)) => app.open(Overlay::Runs(overlay)),
     }
 }
 

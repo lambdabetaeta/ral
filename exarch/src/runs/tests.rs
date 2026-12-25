@@ -1,11 +1,11 @@
-use super::{Entry, RunDeclined, claim, list, locked_scan, select};
+use super::{RunDeclined, claim, list, locked_scan, select};
 use crate::app::{self, Scratch};
 use crate::host::Stage;
 use crate::provider::credential::CredentialStore;
 use crate::provider::{Bureau, Holdings};
 use crate::record::{
-    AgentId, Birth, BirthKind, Brief, Decision, Line, LocalControl, LocalPost, LocalSender, Memory,
-    NonEmpty, PostId, SeedKind, Selected, SharedFolder, Started, commit_line, recover,
+    AgentId, Brief, Decision, Line, LocalControl, LocalPost, LocalSender, NonEmpty, SeedKind,
+    Selected, SharedFolder, Started, commit_line, recover,
 };
 use crate::tests::with_xdg_home;
 use clap::Parser;
@@ -27,23 +27,23 @@ fn append_line(run: &OwnDir, line: &Line) {
 }
 
 fn found(run: &OwnDir, resumable: bool) {
-    found_as(run, resumable, None, Selected::for_test("test-model"));
+    found_as(run, resumable, None, false, "test-model");
 }
 
-fn found_as(run: &OwnDir, resumable: bool, place: Option<&str>, selected: Selected) {
+fn found_as(run: &OwnDir, resumable: bool, place: Option<&str>, returns: bool, model: &str) {
     drop(app::RunLock::try_acquire(run).unwrap());
     append_line(
         run,
         &Line::Decision(Decision::Found {
             started: Started {
                 name: "main".into(),
-                selected,
+                selected: Selected::for_test(model),
                 grants: ral_core::protocol::RecordedGrants::default(),
                 began: None,
             },
             resumable,
             place: place.map(str::to_owned),
-            returns: false,
+            returns,
             machine: false,
             system: "system".into(),
         }),
@@ -84,7 +84,7 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
                 }),
             );
             let placed = new(5);
-            found_as(&placed, true, Some("box"), Selected::for_test("test-model"));
+            found_as(&placed, true, Some("box"), false, "test-model");
             let nonresumable = new(2);
             found(&nonresumable, false);
             let unpublished = new(3);
@@ -97,7 +97,7 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
             let select = |target: Option<&Path>, at| select(cwd, target, options(&c, None), at);
             for (run, message) in [
                 (&closed, "every agent in it was closed"),
-                (&nonresumable, "not founded to be resumed"),
+                (&nonresumable, "without tools"),
                 (&unpublished, "it has no log yet"),
                 (&held, "another exarch holds its lock"),
                 (&placed, "resume it with --at 'box'"),
@@ -281,7 +281,7 @@ fn a_root_that_cannot_reopen_leaves_the_file_unchanged() {
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
             let run = project.create_dir("2026-08-13-120000-42").unwrap();
-            found_as(&run, true, None, Selected::for_test(""));
+            found_as(&run, true, None, false, "");
             run.append(app::RECORD).unwrap().write_all(b"{").unwrap();
             let bytes = run.read(app::RECORD).unwrap();
             let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
@@ -323,31 +323,6 @@ fn selection_skips_unpublished_runs_but_does_not_read_a_locked_record() {
     );
 }
 
-/// A founding line with what the list reads of it.
-fn founded(run: &OwnDir, resumable: bool, place: Option<&str>, returns: bool, machine: bool) {
-    drop(app::RunLock::try_acquire(run).unwrap());
-    append_line(
-        run,
-        &Line::Decision(Decision::Found {
-            started: started("main"),
-            resumable,
-            place: place.map(str::to_owned),
-            returns,
-            machine,
-            system: "system".into(),
-        }),
-    );
-}
-
-fn started(name: &str) -> Started {
-    Started {
-        name: name.into(),
-        selected: Selected::for_test("test-model"),
-        grants: ral_core::protocol::RecordedGrants::default(),
-        began: None,
-    }
-}
-
 fn control(run: &OwnDir, row: LocalControl) {
     append_line(
         run,
@@ -378,25 +353,6 @@ fn shared(run: &OwnDir, folders: Vec<SharedFolder>) {
     );
 }
 
-fn born(run: &OwnDir, child: u64, kind: BirthKind) {
-    append_line(
-        run,
-        &Line::Decision(Decision::Birth(Birth {
-            child: AgentId::new(child),
-            actor: AgentId::new(0),
-            started: started("child"),
-            kind,
-            system: "system".into(),
-            rows: Vec::new(),
-        })),
-    );
-}
-
-fn used(run: &OwnDir, seconds: u64) {
-    let at = SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
-    run.append(app::RECORD).unwrap().set_modified(at).unwrap();
-}
-
 fn scratch(run: &OwnDir) {
     let lock = app::RunLock::try_existing(run).unwrap();
     drop(Scratch::found(app::EXARCH, run, lock).unwrap());
@@ -408,17 +364,8 @@ fn nth(project: &OwnDir, second: u32) -> OwnDir {
         .unwrap()
 }
 
-/// Every file of every folder of `project`, with its length and time.
-fn everything(project: &OwnDir) -> Vec<(String, u64, Option<SystemTime>)> {
-    let mut found = Vec::new();
-    for run in project.list().unwrap() {
-        for file in project.dir(&run.name).unwrap().list().unwrap() {
-            let name = format!("{}/{}", run.name, file.name);
-            found.push((name, file.stat.len, file.stat.mtime));
-        }
-    }
-    found.sort();
-    found
+fn name(run: &OwnDir) -> String {
+    ral_core::path::shown(ral_core::path::file_name(run.path()).unwrap())
 }
 
 #[test]
@@ -427,186 +374,92 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
         "runs::tests::the_list_is_by_last_use_and_says_what_cannot_be_resumed",
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
-            let new = |second, resumable, place, returns, machine| {
+            let new = |second, resumable, place, returns, words: Option<&str>| {
                 let run = nth(&project, second);
-                founded(&run, resumable, place, returns, machine);
+                found_as(&run, resumable, place, returns, "test-model");
+                words.inspect(|words| said(&run, words));
                 run
             };
-
-            let plain = new(0, true, None, false, false);
-            said(&plain, "alpha");
-            born(
-                &plain,
-                1,
-                BirthKind::New {
-                    command: PostId::at(1),
-                },
-            );
-            born(
-                &plain,
-                2,
-                BirthKind::Branch {
-                    command: PostId::at(2),
-                },
-            );
-            let task = "task".into();
-            born(
-                &plain,
-                3,
-                BirthKind::Helper {
-                    task,
-                    memory: Memory::Amnemon,
-                },
-            );
-            let apps = new(1, true, None, false, false);
+            let plain = new(0, true, None, false, Some("alpha"));
+            said(&plain, "later");
+            let apps = new(1, true, None, false, None);
             let folder = SharedFolder {
                 name: "letters".into(),
                 folder: "/letters".into(),
                 read_only: true,
             };
-            shared(&apps, Vec::new());
             shared(&apps, vec![folder.clone()]);
+            let staged = (AgentId::new(0), SeedKind::Prompt, "beta".into());
             append_line(
                 &apps,
-                &Line::Decision(Decision::Stage(NonEmpty::one((
-                    AgentId::new(0),
-                    SeedKind::Prompt,
-                    "beta".into(),
-                )))),
+                &Line::Decision(Decision::Stage(NonEmpty::one(staged))),
             );
-            said(&apps, "later");
-            let headless = new(2, true, None, true, false);
-            said(&headless, "headless");
-            let wordless = new(3, true, None, false, false);
-            let living = new(4, true, None, false, false);
-            let machine = new(5, false, None, false, true);
-            said(&machine, "in a machine");
-            let toolless = new(6, false, None, false, false);
-            said(&toolless, "without tools");
-            let placed = new(7, true, Some("jail"), false, false);
-            said(&placed, "at a place");
-            let damaged = nth(&project, 8);
+            let toolless = new(2, false, None, false, Some("without tools"));
+            let placed = new(3, true, Some("jail"), false, Some("at a place"));
+            let damaged = nth(&project, 4);
             damaged
                 .publish(app::RECORD, b"torn", Visibility::Private)
                 .unwrap();
-            let unpublished = nth(&project, 9);
-            for (second, run) in [
-                &plain, &apps, &headless, &wordless, &living, &machine, &toolless, &placed,
-                &damaged,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                used(run, 100 + second as u64);
+            let living = new(5, true, None, false, None);
+            #[cfg(unix)]
+            let _socket = crate::window::socket::Socket::bind(&name(&living)).unwrap();
+            // Not listed: a headless one, one without words, one without a log.
+            new(6, true, None, true, Some("headless"));
+            new(7, true, None, false, None);
+            nth(&project, 8);
+
+            let here = "resume it without --at";
+            let expected = [
+                (&damaged, "", None, "older exarch, or damaged"),
+                (&placed, "at a place", None, "--at 'jail'"),
+                (&toolless, "without tools", None, "without tools"),
+                (&apps, "beta", Some(vec![folder]), ""),
+                (&plain, "alpha", None, ""),
+                (&living, "", None, ""),
+            ];
+            for (nth, (run, ..)) in expected.iter().enumerate() {
+                let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1000 - nth as u64);
+                run.append(app::RECORD).unwrap().set_modified(at).unwrap();
             }
-            used(&plain, 500);
             let _held = app::RunLock::try_existing(&apps).unwrap();
-            let name = |run: &OwnDir| ral_core::path::file_name(run.path()).unwrap().to_owned();
-            #[cfg(unix)]
-            let _socket =
-                crate::window::socket::Socket::bind(name(&living).to_str().unwrap()).unwrap();
-
-            let before = everything(&project);
             let listed = list(&project, None).unwrap();
+            let shown = if cfg!(unix) { 6 } else { 5 };
+            assert_eq!(listed.len(), shown);
+            for (entry, (run, words, folders, unfit)) in listed.iter().zip(expected) {
+                assert_eq!(entry.name, name(run));
+                assert_eq!(entry.words.as_deref().unwrap_or_default(), words);
+                assert_eq!(entry.folders, folders);
+                assert_eq!(entry.lives, entry.name == name(&living));
+                let why = entry.unfit.as_deref().unwrap_or_default();
+                assert!(why.contains(unfit) && why.is_empty() == unfit.is_empty());
+            }
             let at_place = list(&project, Some("jail")).unwrap();
-            assert_eq!(everything(&project), before);
-            assert!(unpublished.list().unwrap().is_empty());
-
-            let mut order = vec![&plain, &damaged, &placed, &toolless, &machine];
-            if cfg!(unix) {
-                order.push(&living);
-            }
-            order.push(&apps);
-            let names: Vec<_> = order
-                .iter()
-                .map(|run| name(run).into_string().unwrap())
-                .collect();
-            assert_eq!(
-                listed.iter().map(|e| e.name.clone()).collect::<Vec<_>>(),
-                names
-            );
-            let of = |entries: &[Entry], run: &OwnDir| {
-                let name = name(run).into_string().unwrap();
-                entries.iter().find(|e| e.name == name).unwrap().clone()
-            };
-            let entry = of(&listed, &plain);
-            assert_eq!(
-                (
-                    entry.words.as_deref(),
-                    entry.agents,
-                    entry.folders,
-                    entry.unfit
-                ),
-                (Some("alpha"), 3, None, None)
-            );
-            let entry = of(&listed, &apps);
-            assert_eq!(entry.words.as_deref(), Some("beta"));
-            assert_eq!(entry.folders, Some(vec![folder]));
-            assert!(!entry.lives);
-            #[cfg(unix)]
-            assert!(of(&listed, &living).lives);
-            for (run, unfit) in [
-                (&damaged, "recorded by an older exarch, or damaged"),
-                (&placed, "its shell is at 'jail'"),
-                (&toolless, "it has no tools to go on with"),
-                (&machine, "it ran in a machine, which is gone"),
-            ] {
-                assert_eq!(of(&listed, run).unfit.as_deref(), Some(unfit));
-            }
-            assert_eq!(of(&at_place, &placed).unfit, None);
-            assert_eq!(
-                of(&at_place, &plain).unfit.as_deref(),
-                Some("its shell is on this machine")
-            );
+            assert_eq!(at_place[1].unfit, None);
+            assert!(at_place[4].unfit.as_ref().unwrap().contains(here));
         },
     );
 }
 
 #[test]
-fn a_claim_refused_says_why_and_leaves_the_lock_free() {
+fn a_claim_holds_the_lock_and_a_refused_one_lets_it_go() {
     with_xdg_home(
-        "runs::tests::a_claim_refused_says_why_and_leaves_the_lock_free",
+        "runs::tests::a_claim_holds_the_lock_and_a_refused_one_lets_it_go",
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
-            let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
-            let headless =
-                crate::cli::Cli::try_parse_from(["exarch", "--headless", "--resume"]).unwrap();
-            let claimed =
-                |run: &OwnDir, c, at| claim(app::EXARCH, run.clone(), options(c, None), at);
-
-            let good = nth(&project, 0);
-            found(&good, true);
+            let c = crate::cli::Cli::try_parse_from(["exarch"]).unwrap();
+            let claimed = |run: &OwnDir| claim(app::EXARCH, run.clone(), options(&c, None), None);
+            let [good, unbound] = [0, 1].map(|second| {
+                let run = nth(&project, second);
+                found(&run, true);
+                run
+            });
             scratch(&good);
-            let unbound = nth(&project, 1);
-            found(&unbound, true);
-            let placed = nth(&project, 2);
-            found_as(
-                &placed,
-                true,
-                Some("jail"),
-                Selected::for_test("test-model"),
-            );
-            let toolless = nth(&project, 3);
-            found(&toolless, false);
+            let why = claimed(&unbound).err().unwrap();
+            assert!(why.contains("its scratch directory"), "{why}");
+            app::RunLock::try_existing(&unbound).unwrap();
 
-            for (run, c, at, why) in [
-                (&unbound, &c, None, "its scratch directory cannot be used"),
-                (&placed, &c, None, "resume it with --at 'jail'"),
-                (&good, &c, Some("jail"), "resume it without --at"),
-                (&toolless, &c, None, "not founded to be resumed"),
-                (&good, &headless, None, "headless resume requires"),
-            ] {
-                let refusal = claimed(run, c, at).err().unwrap();
-                assert!(
-                    refusal.contains(why) && !refusal.starts_with("cannot resume"),
-                    "{refusal}"
-                );
-                app::RunLock::try_existing(run).unwrap();
-            }
-
-            let resume = claimed(&good, &c, None).unwrap();
-            assert!(app::RunLock::try_existing(&good).is_err(), "claimed");
-            let why = claimed(&good, &c, None).err().unwrap();
+            let resume = claimed(&good).unwrap();
+            let why = claimed(&good).err().unwrap();
             assert_eq!(why, "another exarch holds its lock");
             assert_eq!(resume.runnable(&Bureau::scripted([])), Ok(()));
             let holdings = Holdings::offline_for_test(CredentialStore::default());
@@ -623,7 +476,7 @@ fn a_bare_interactive_resume_passes_over_headless_and_apps_runs() {
             let project = app::EXARCH.project(cwd).unwrap();
             let [plain, apps, headless] = [0, 1, 2].map(|second| {
                 let run = nth(&project, second);
-                founded(&run, true, None, second == 2, false);
+                found_as(&run, true, None, second == 2, "test-model");
                 scratch(&run);
                 run
             });

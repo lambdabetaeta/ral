@@ -5,7 +5,6 @@ use crate::record::{self, AgentId, SharedFolder, recover};
 use crate::{agent, app};
 use ral_core::own::OwnDir;
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 use std::time::SystemTime;
@@ -19,8 +18,6 @@ pub struct Entry {
     pub words: Option<String>,
     /// When its log was last written.
     pub used: SystemTime,
-    /// How many of its agents answer the human.
-    pub agents: usize,
     /// What an app shared before the first message; `None` of one that no app began.
     pub folders: Option<Vec<SharedFolder>>,
     /// It lives here, and listens.
@@ -31,87 +28,64 @@ pub struct Entry {
 
 /// A run claimed to be resumed: locked, scanned and admitted.
 pub(crate) struct Resume {
-    pub(crate) app: app::App,
     pub(crate) run: OwnDir,
     pub(crate) lock: app::RunLock,
+    /// `None` of one at a place, whose scratch is there.
+    pub(crate) scratch: Option<app::CheckedScratch>,
     pub(crate) tree: recover::ValidatedTree,
     pub(crate) admitted: recover::Admitted,
     pub(crate) options: recover::ResumeOptions,
 }
 
 /// Every one of `project`'s that the human may take up, the last used first, `at` being the
-/// place that the launch names. It takes no lock and writes nothing.
+/// place that the launch names. It takes no lock and writes nothing there.
 ///
 /// # Errors
 /// The project cannot be listed.
 pub fn list(project: &OwnDir, at: Option<&str>) -> Result<Vec<Entry>, String> {
-    let living = living();
-    let mut entries = Vec::new();
-    for name in app::resume_candidates(project)? {
-        let Some(run) = held(project, &name)? else {
-            continue;
-        };
-        let Some(stat) = run.try_stat(record::RECORD)? else {
-            continue;
-        };
-        let lives = living.contains(&name);
-        let read = recover::head(&run).and_then(|head| Ok((head, recover::answering(&run)?)));
-        let (words, agents, folders, unfit) = match read {
-            Ok((head, _)) if head.returns || (head.words.is_none() && !lives) => continue,
-            Ok((head, agents)) => {
-                let unfit = unfit(&head, at);
-                (head.words, agents, head.folders, unfit)
+    let entry = |name: String| {
+        let run = project.dir(&name).ok()?;
+        let used = run.stat(record::RECORD)?.mtime;
+        let lives = lives(&name);
+        let (words, folders, unfit) = match recover::head(&run) {
+            Ok(head) if head.returns || (head.words.is_none() && !lives) => return None,
+            Ok(head) => {
+                let declined = declined(head.resumable, head.place.as_deref(), at);
+                (
+                    head.words,
+                    head.folders,
+                    declined.map(|why| why.to_string()),
+                )
             }
-            Err(_) => (
-                None,
-                1,
-                None,
-                Some("recorded by an older exarch, or damaged".into()),
-            ),
+            Err(_) => {
+                let why = "recorded by an older exarch, or damaged";
+                (None, None, Some(why.into()))
+            }
         };
-        entries.push(Entry {
+        Some(Entry {
             name,
             words,
-            used: stat.mtime.unwrap_or(SystemTime::UNIX_EPOCH),
-            agents,
+            used: used.unwrap_or(SystemTime::UNIX_EPOCH),
             folders,
             lives,
             unfit,
-        });
-    }
+        })
+    };
+    let mut entries: Vec<_> = (app::resume_candidates(project)?.into_iter())
+        .filter_map(entry)
+        .collect();
     entries.sort_by_key(|entry| Reverse(entry.used));
     Ok(entries)
 }
 
-/// The folder `name` of `project`, unless it has gone since it was listed.
-fn held(project: &OwnDir, name: &str) -> Result<Option<OwnDir>, String> {
-    match project.dir(name) {
-        Ok(run) => Ok(Some(run)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+#[cfg(unix)]
+fn lives(run: &str) -> bool {
+    crate::window::socket::reach(run).is_ok()
 }
 
-fn living() -> BTreeSet<String> {
-    #[cfg(unix)]
-    return crate::window::socket::living();
-    #[cfg(not(unix))]
-    BTreeSet::new()
-}
-
-fn unfit(head: &recover::Head, at: Option<&str>) -> Option<String> {
-    let why = if head.machine {
-        "it ran in a machine, which is gone"
-    } else if !head.resumable {
-        "it has no tools to go on with"
-    } else if head.place.as_deref() == at {
-        return None;
-    } else if let Some(place) = &head.place {
-        return Some(format!("its shell is at '{place}'"));
-    } else {
-        "its shell is on this machine"
-    };
-    Some(why.into())
+#[cfg(not(unix))]
+fn lives(_: &str) -> bool {
+    false
 }
 
 /// Lock, scan and admit `run`, whose shells are to be at the place `at`, or here. Nothing is
@@ -134,15 +108,13 @@ fn admit(
     at: Option<&str>,
 ) -> Result<Resume, String> {
     let admitted = admit_resume(&mut tree, &options).map_err(|e| e.to_string())?;
-    // A place's scratch is made anew there.
-    if at.is_none() {
-        app::Scratch::check_resume(app, &run)
-            .map_err(|e| format!("its scratch directory cannot be used: {e}"))?;
-    }
+    let scratch = (at.is_none().then(|| app::Scratch::check_resume(app, &run)))
+        .transpose()
+        .map_err(|e| format!("its scratch directory cannot be used: {e}"))?;
     Ok(Resume {
-        app,
         run,
         lock,
+        scratch,
         tree,
         admitted,
         options,
@@ -180,8 +152,10 @@ pub(crate) fn select(
         .existing_project(cwd)?
         .ok_or("--resume found no state directory for this project")?;
     for name in app::resume_candidates(&project)? {
-        let Some(run) = held(&project, &name)? else {
-            continue;
+        let run = match project.dir(&name) {
+            Ok(run) => run,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
         };
         // An unreadable head is left to the scan, which says what is wrong.
         if !options.headless
@@ -236,10 +210,21 @@ impl std::fmt::Display for RunDeclined {
             Self::Unpublished => "it has no log yet",
             Self::Held => "another exarch holds its lock",
             Self::NonResumable => {
-                "it was not founded to be resumed (one in a virtual machine or without tools is not)"
+                "it ran in a virtual machine or without tools, so it cannot be resumed"
             }
             Self::NoOpenRoot => "every agent in it was closed",
         })
+    }
+}
+
+/// Why one that was founded so, at the place `place` or here, is not to be resumed at `at`.
+fn declined(resumable: bool, place: Option<&str>, at: Option<&str>) -> Option<RunDeclined> {
+    if !resumable {
+        Some(RunDeclined::NonResumable)
+    } else if place != at {
+        Some(RunDeclined::Elsewhere(place.map(str::to_owned)))
+    } else {
+        None
     }
 }
 
@@ -250,22 +235,13 @@ fn resumable(run: &OwnDir, at: Option<&str>) -> Result<ScanSelection, String> {
         Ok(scanned) => scanned,
         Err(why) => return Ok(Err(why)),
     };
-    let tree = &scanned.1;
-    if !matches!(
-        tree.replay
-            .forest()
-            .get(AgentId::new(0))
-            .map(|node| node.lineage),
-        Some(record::Lineage::Found { resumable: true })
-    ) {
-        return Ok(Err(RunDeclined::NonResumable));
+    let replay = &scanned.1.replay;
+    let founder = (replay.forest().get(AgentId::new(0))).map(|node| node.lineage);
+    let founded = matches!(founder, Some(record::Lineage::Found { resumable: true }));
+    if let Some(why) = declined(founded, replay.place(), at) {
+        return Ok(Err(why));
     }
-    if tree.replay.place() != at {
-        let place = tree.replay.place().map(str::to_owned);
-        return Ok(Err(RunDeclined::Elsewhere(place)));
-    }
-    if !tree
-        .replay
+    if !replay
         .forest()
         .iter()
         .any(|(_, node)| node.is_open() && node.lineage.parent().is_none())

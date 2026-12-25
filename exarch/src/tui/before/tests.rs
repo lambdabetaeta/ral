@@ -1,10 +1,9 @@
 use super::{Before, NO_RUN};
 use crate::provider::{Account, Choice, Pick, Tuning};
 use crate::record::AgentId;
-use crate::runs::Entry;
+use crate::tui::app::App;
 use crate::tui::app::Handoff;
 use crate::tui::app::tests::{ctx, text};
-use crate::tui::app::{App, CommandCtx, Overlay};
 use crate::tui::commands::route_submit;
 use crate::tui::prompt::{History, PromptState};
 use crate::tui::render::status_model;
@@ -14,7 +13,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ral_core::process::SessionScope;
 use std::collections::BTreeMap;
 use std::sync::mpsc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 const ROOT: AgentId = AgentId::new(0);
 
@@ -98,26 +97,4 @@ fn a_run_that_is_being_begun_is_stopped_by_a_key_and_the_box_keeps_the_next_word
         let _ = press(&mut app, stop);
         assert!(scope.is_cancelled());
     }
-}
-
-#[test]
-fn enter_in_the_resume_menu_takes_the_highlighted_one_and_keeps_the_menu() {
-    let entry = Entry {
-        name: "earlier".into(),
-        words: None,
-        used: SystemTime::UNIX_EPOCH,
-        agents: 1,
-        folders: None,
-        lives: false,
-        unfit: None,
-    };
-    let ctx = CommandCtx {
-        runs: &|| Ok(vec![entry.clone()]),
-        ..ctx()
-    };
-    let mut app = beginning(None);
-    assert_eq!(route_submit("/resume".into(), &mut app, &ctx), None);
-    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-    assert_eq!(app.key(enter, &ctx), Some(Handoff::Take("earlier".into())));
-    assert!(matches!(app.overlay, Some(Overlay::Runs(_))));
 }

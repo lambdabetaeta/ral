@@ -7,7 +7,7 @@
 
 use super::app::{App, Input, Overlay};
 use super::list::List;
-use super::overlay::{self, Anchor};
+use super::overlay::Anchor;
 use super::palette::{CYAN, Col, SLATE};
 use super::scrollback::Viewport;
 use super::text::truncate_spans;
@@ -15,12 +15,10 @@ use crate::record::AgentId;
 use crate::window::Rewrite;
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
 
-pub(super) const BODY_W: u16 = 96;
 const VISIBLE_ROWS: usize = 8;
 
 pub(super) struct RewindOverlay {
@@ -35,7 +33,7 @@ pub(super) struct RewindOverlay {
 impl RewindOverlay {
     /// Over `prompts`, the latest highlighted; `None` with nothing to rewind.
     fn new(prompts: Vec<(u64, String)>, tab: AgentId, viewport: Viewport) -> Option<Self> {
-        let list = List::new(prompts.len(), usize::MAX)?;
+        let list = List::new(prompts.len(), usize::MAX, VISIBLE_ROWS)?;
         Some(Self {
             prompts,
             list,
@@ -54,71 +52,30 @@ impl RewindOverlay {
         if code == KeyCode::Enter {
             return Some(self.anchor());
         }
-        self.list.key(code, VISIBLE_ROWS);
+        self.list.key(code);
         None
     }
 
     pub(super) fn render(&self, f: &mut Frame, frame: Rect) {
-        let rows = self.prompts.len().min(VISIBLE_ROWS);
-        let list_h = u16::try_from(rows).unwrap_or(u16::MAX);
-        let heights = [list_h, 1, 2];
-        let body = overlay::draw(
-            f,
-            frame,
-            Anchor::Corner,
-            (BODY_W, usize::from(heights.iter().sum::<u16>())),
-            &format!(
-                " REWIND {}/{} ",
-                self.list.selected() + 1,
-                self.prompts.len()
-            ),
-            " ↑↓ choose · pgup/pgdn page · home/end · enter rewind · esc keep ",
-        );
-        let [list, _, note] = Layout::vertical(heights.map(Constraint::Length)).areas(body);
-        f.render_widget(
-            Paragraph::new(self.list_lines(usize::from(list.height), list.width)),
-            list,
-        );
-        f.render_widget(
-            Paragraph::new(format!(
-                "⚠ This will remove the conversation from turn {} onwards from the context.\nThe state of the shell or the code will not be changed.",
-                self.anchor()
-            ))
-            .style(Style::default().fg(SLATE).add_modifier(Modifier::DIM)),
-            note,
-        );
-    }
-
-    /// `window` rows of `turn N  opening line`, the highlight kept in view,
-    /// turn figures ending level.
-    fn list_lines(&self, window: usize, width: u16) -> Vec<Line<'static>> {
-        let turns: Vec<String> = self
-            .prompts
-            .iter()
+        let turns: Vec<String> = (self.prompts.iter())
             .map(|(turn, _)| turn.to_string())
             .collect();
         let figures = Col::of(turns.iter().map(String::as_str));
-        self.list
-            .visible(window)
-            .map(|i| {
-                let lit = |style: Style| {
-                    if i == self.list.selected() {
-                        style.add_modifier(Modifier::REVERSED)
-                    } else {
-                        style
-                    }
-                };
-                let opening = self.prompts[i].1.lines().next().unwrap_or_default();
-                let spans = [
-                    Span::styled(
-                        format!("turn {}  ", figures.right(&turns[i])),
-                        lit(Style::default().fg(CYAN)),
-                    ),
-                    Span::styled(opening.to_owned(), lit(Style::default().fg(SLATE))),
-                ];
-                Line::from(truncate_spans(&spans, usize::from(width)))
-            })
-            .collect()
+        let row = |i: usize, width| {
+            let style = |colour| self.list.lit(i, Style::default().fg(colour));
+            let opening = self.prompts[i].1.lines().next().unwrap_or_default();
+            let spans = [
+                Span::styled(format!("turn {}  ", figures.right(&turns[i])), style(CYAN)),
+                Span::styled(opening.to_owned(), style(SLATE)),
+            ];
+            Line::from(truncate_spans(&spans, width))
+        };
+        let note = format!(
+            "⚠ This will remove the conversation from turn {} onwards from the context.\nThe state of the shell or the code will not be changed.",
+            self.anchor()
+        );
+        let whose = ("REWIND", "rewind");
+        (self.list).draw(f, (frame, Anchor::Corner), whose, row, &note);
     }
 }
 

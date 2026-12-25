@@ -19,7 +19,7 @@ covers_paths: [exarch/src/tui.rs, exarch/src/tui/, vendor/edtui/]
 - `tui/rail.rs`: `RailKind`, the margin mark. `tui/palette.rs`: colour and width constants, `AgentSlot`, `AGENT_HUES`. `tui/gauge.rs`, `tui/fidelity.rs`, `tui/status.rs`: magnitude glyphs, context-pressure and echo grading, the status rule. The visual rules are [[design/transcript-graphic|transcript-graphic]].
 - `tui/prompt.rs`, `tui/prompt/`: `PromptState` over `editor.rs` (the `edtui` wrapper), `history.rs` (`History`, persisted per user) and `search.rs`; `editor/` holds its completion popup, editing, geometry and navigation. `tui/paste_burst.rs`: `PasteBurst`, the unbracketed-paste heuristic. `vendor/edtui/` is the patched editor; its `PATCHES.md` lists the patches.
 - `tui/gesture.rs`, `tui/select.rs`: mouse gestures as `Effect`s over immutable views, and selection geometry.
-- `tui/overlay.rs`: the shared bezel. Overlays: `model_picker.rs` and `picker.rs` (`/model`), `login.rs`, `providers.rs` ([[map/exarch/provider|provider]]), `rewind.rs` (`/rewind`), `runs.rs` (`/resume`, the earlier exarchates of the folder; Enter hands over a name and the menu stays for a refusal). `tui/list.rs`: `List`, the highlight and scrolling that the last two share.
+- `tui/overlay.rs`: the shared bezel. Overlays: `model_picker.rs` and `picker.rs` (`/model`), `login.rs`, `providers.rs` ([[map/exarch/provider|provider]]), `rewind.rs` (`/rewind`), `runs.rs` (`/resume`, the earlier exarchates of the folder; Enter hands over a name and the menu stays for a refusal). `tui/list.rs`: `List`, the highlight, the scrolling and the drawing that the last two share.
 - `tui/banner.rs`: the opening art and the legend. `tui/resources.rs`: the TUI's own `/resources` rows.
 
 ## See also

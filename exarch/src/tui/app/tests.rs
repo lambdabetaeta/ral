@@ -170,7 +170,7 @@ pub(in crate::tui) fn ctx() -> CommandCtx<'static> {
         bureau: Some(&BUREAU),
         cwd: &CWD,
         dial: &|| Err(io::Error::other("this fixture dials nothing")),
-        runs: &|| Ok(Vec::new()),
+        runs: Some(&|| Ok(Vec::new())),
     }
 }
 

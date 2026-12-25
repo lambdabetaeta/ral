@@ -226,7 +226,6 @@ fn launch(mut c: cli::Launch, mode: Frontend, prompt: Option<String>) -> Result<
     // Before the accounts are looked for, and without making anything.
     let resume = (c.resume.take())
         .map(|target| {
-            policy::parse_profile(&c.profile).map_err(|e| e.plain())?;
             let options = resume_options(mode, stage.as_ref());
             runs::select(cwd.as_path(), target.as_deref(), options, at.as_deref())
         })
@@ -289,13 +288,9 @@ fn run_local(
     holdings: &Holdings,
     terminal: TerminalState,
     stage: Option<Stage>,
-    resume: Option<Resume>,
+    mut resume: Option<Resume>,
 ) -> Result<Option<Taken>, String> {
-    let bound = (resume.as_ref())
-        .map(|Resume { app, run, .. }| {
-            app::Scratch::check_resume(*app, run).map_err(|e| format!("scratch for {run}: {e}"))
-        })
-        .transpose()?;
+    let bound = resume.as_mut().and_then(|resume| resume.scratch.take());
     let disk_warn_bytes = config::disk_warn_bytes()?;
     let search = net_policy::load()?.search;
     let opened = prepare_provider(c, cwd, holdings, resume.is_some())?;
@@ -397,13 +392,7 @@ fn watch(
         bureau: None,
         cwd: &cwd,
         dial: &dial,
-        runs: &|| {
-            Err(
-                "this window has an exarchate: /quit ends it and keeps it in the list, /detach \
-                 leaves it alive; then `exarch` and /resume"
-                    .into(),
-            )
-        },
+        runs: None,
     };
     let again = machine.typed(&format!("attach {run}"));
     match tui::run(screen, window, &ctx, vi, None) {
@@ -450,16 +439,9 @@ type RunOf = (Option<app::Unbegun>, OwnDir, app::RunLock, Option<ToResume>);
 
 /// The run that `resume` opens again, or a new one of the project at `cwd`.
 fn run_of(resume: Option<Resume>, cwd: &Path) -> Result<RunOf, String> {
-    if let Some(Resume {
-        app: _,
-        run,
-        lock,
-        tree,
-        admitted,
-        options,
-    }) = resume
-    {
-        return Ok((None, run, lock, Some((tree, admitted, options))));
+    if let Some(resume) = resume {
+        let from = (resume.tree, resume.admitted, resume.options);
+        return Ok((None, resume.run, resume.lock, Some(from)));
     }
     let (run, lock) = app::EXARCH.new_run(cwd)?;
     Ok((app::Unbegun::of(cwd, &run), run, lock, None))
@@ -594,7 +576,7 @@ impl Launching<'_> {
             bureau: Some(&self.opened.bureau),
             cwd: self.info.cwd,
             dial: &|| Err(io::Error::other("the run has not begun")),
-            runs: &|| self.others(),
+            runs: Some(&|| self.others()),
         };
         // With a log there is a run, though it failed: its words are not to be sent again.
         let begin = |choice: &Choice, tuning: &Tuning, text, stop: &Scope| {
@@ -734,13 +716,7 @@ impl Launching<'_> {
                         bureau: Some(bureau),
                         cwd: info.cwd,
                         dial,
-                        runs: &|| {
-                            Err(
-                                "this window has an exarchate: /quit ends it and keeps it in the \
-                                 list; then `exarch` and /resume"
-                                    .into(),
-                            )
-                        },
+                        runs: None,
                     };
                     let shown = || {
                         let window = window::Window::open(dial)

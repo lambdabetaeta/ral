@@ -8,8 +8,7 @@ use crate::place::Link;
 use crate::record::Token;
 use crate::site::{Silent, site};
 use ral_core::own::OwnDir;
-use ral_core::path::{Kind, XdgKind};
-use std::collections::BTreeSet;
+use ral_core::path::Kind;
 use std::fs::Permissions;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::Shutdown;
@@ -103,7 +102,7 @@ impl Drop for Socket {
 ///
 /// # Errors
 /// It is no run's name, or no such run lives.
-pub(super) fn reach(run: &str) -> io::Result<UnixStream> {
+pub(crate) fn reach(run: &str) -> io::Result<UnixStream> {
     let (_, address) = address(&EXARCH.windows()?, run)?;
     UnixStream::connect_addr(&address).map_err(|why| match why.kind() {
         ErrorKind::NotFound | ErrorKind::ConnectionRefused => io::Error::new(
@@ -112,26 +111,6 @@ pub(super) fn reach(run: &str) -> io::Result<UnixStream> {
         ),
         _ => why,
     })
-}
-
-/// The names of the runs that listen on this machine: somebody answers a connect. Nothing is
-/// greeted, waited for or written.
-pub(crate) fn living() -> BTreeSet<String> {
-    let folder = || {
-        let state = OwnDir::xdg_existing(EXARCH.name(), XdgKind::State).ok()??;
-        state.within(&EXARCH.windows_dir()?).ok()
-    };
-    let Some(folder) = folder() else {
-        return BTreeSet::new();
-    };
-    (folder.list().into_iter().flatten())
-        .filter_map(|entry| {
-            let run = entry.name.strip_suffix(SUFFIX)?;
-            let (_, address) = address(&folder, run).ok()?;
-            UnixStream::connect_addr(&address).ok()?;
-            Some(run.to_owned())
-        })
-        .collect()
 }
 
 /// Every run on this machine that is not known to be dead, with the line of its greeting, if it gave
@@ -208,18 +187,7 @@ impl Write for Half {
     }
 }
 
-/// Whether the run of that name is to be reached.
-///
-/// # Errors
-/// It is, and does not greet in time.
-pub(super) fn answers(run: &str) -> io::Result<bool> {
-    let Ok(stream) = reach(run) else {
-        return Ok(false);
-    };
-    greeting(stream).map(|_| true)
-}
-
-fn greeting(mut stream: UnixStream) -> io::Result<String> {
+pub(super) fn greeting(mut stream: UnixStream) -> io::Result<String> {
     stream.set_read_timeout(Some(PATIENCE))?;
     let hello = Up::Hello {
         shape: SHAPE,
@@ -227,7 +195,14 @@ fn greeting(mut stream: UnixStream) -> io::Result<String> {
     };
     say(&mut stream, &hello)?;
     let mut line = String::new();
-    let _ = BufReader::new(stream).read_line(&mut line)?;
+    let read = BufReader::new(stream).read_line(&mut line);
+    read.map_err(|why| match why.kind() {
+        ErrorKind::WouldBlock => {
+            let why = format!("no greeting in {} s", PATIENCE.as_secs());
+            io::Error::new(ErrorKind::TimedOut, why)
+        }
+        _ => why,
+    })?;
     match line.pop() {
         Some('\n') => Ok(line),
         _ => Err(ErrorKind::UnexpectedEof.into()),

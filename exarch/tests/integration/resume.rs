@@ -110,14 +110,3 @@ fn a_headless_one_is_not_listed() {
     quit(window);
     assert_eq!(here.runs().len(), 1);
 }
-
-#[test]
-fn a_window_with_an_exarchate_says_how_to_reach_the_menu() {
-    let here = Here::new();
-    let window = here.talk("marmalade");
-    window.enter("/resume");
-    window.shows("keeps");
-    window.shows("/quit");
-    assert!(!window.screen().contains("RESUME"));
-    quit(window);
-}

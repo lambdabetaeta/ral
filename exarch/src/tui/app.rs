@@ -44,8 +44,8 @@ pub(crate) struct CommandCtx<'a> {
     pub(crate) cwd: &'a CwdPath,
     /// A second stream to the run, for `/export`.
     pub(crate) dial: &'a Dial<'a>,
-    /// What `/resume` lists, or why this window has nothing to list.
-    pub(crate) runs: &'a dyn Fn() -> Result<Vec<crate::runs::Entry>, String>,
+    /// What `/resume` lists; `None` in a window that has its exarchate.
+    pub(crate) runs: Option<&'a dyn Fn() -> Result<Vec<crate::runs::Entry>, String>>,
 }
 
 /// A copy of the transcript that waits for its line to be certified.

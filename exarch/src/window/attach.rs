@@ -144,9 +144,14 @@ impl Machine {
 
 /// A window on `run`, if it is to be reached here.
 pub(crate) fn living(run: &str) -> Result<Option<Window>, String> {
-    let open = || Window::open(&|| Machine::Here.dial(run)).map(Some);
-    let window = socket::answers(run).and_then(|there| if there { open() } else { Ok(None) });
-    window.map_err(|why| format!("it lives, and does not answer: {why}"))
+    let Ok(stream) = socket::reach(run) else {
+        return Ok(None);
+    };
+    // Its greeting has a limit in time, and a window's has none.
+    (socket::greeting(stream))
+        .and_then(|_| Window::open(&|| Machine::Here.dial(run)))
+        .map(Some)
+        .map_err(|why| format!("it lives, but no window opens on it: {why}"))
 }
 
 /// What `exarch window` lists at `place`.

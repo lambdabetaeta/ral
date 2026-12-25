@@ -5,8 +5,7 @@ mod slug;
 
 #[cfg(target_os = "linux")]
 pub(crate) use scratch::Ground;
-pub(crate) use scratch::random_stem;
-pub(crate) use scratch::valid_stem;
+pub(crate) use scratch::{CheckedScratch, random_stem, valid_stem};
 pub use scratch::{SCRATCH_VAR, Scratch};
 
 use crate::file_lock::FileLock;
