@@ -32,16 +32,27 @@ use vm_manager::{Booted, FolderName, MountError, Share};
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
-    let (product, profile, cases) = match (args.next().as_deref(), args.next()) {
-        (Some("office"), None) => (&synod::PRODUCT, None, OFFICE),
-        (Some("dev"), None) => (&exarch_gui::PRODUCT, None, DEV),
-        (Some("open"), None) => (&exarch_gui::PRODUCT, Some(Profile::Dangerous), OPEN),
+    let (product, profile, cases) = match args.next().as_deref() {
+        Some("office") => (&synod::PRODUCT, None, OFFICE),
+        Some("dev") => (&exarch_gui::PRODUCT, None, DEV),
+        Some("open") => (&exarch_gui::PRODUCT, Some(Profile::Dangerous), OPEN),
         _ => {
-            errln!("usage: guest-acceptance <office|dev|open>");
+            errln!(
+                "usage: guest-acceptance <office|dev|open> [WORDS]\n\
+                 With WORDS, only the cases that have them in their name."
+            );
             return ExitCode::from(2);
         }
     };
-    let failures = accept(product, profile, cases).unwrap_or_else(|why| vec![why]);
+    let words = args.next().unwrap_or_default();
+    let cases: Vec<_> = (cases.iter().chain(TUNNELS))
+        .filter(|(name, ..)| name.contains(&words))
+        .collect();
+    if cases.is_empty() {
+        errln!("no case has '{words}' in its name");
+        return ExitCode::from(2);
+    }
+    let failures = accept(product, profile, &cases).unwrap_or_else(|why| vec![why]);
     for failure in &failures {
         errln!("FAILED: {failure}");
     }
@@ -55,7 +66,7 @@ fn main() -> ExitCode {
 fn accept(
     product: &Product,
     profile: Option<Profile>,
-    cases: &[Case],
+    cases: &[&Case],
 ) -> Result<Vec<String>, String> {
     let options = product.normalize_options(StartOptions {
         runtime: RuntimeMode::Vm,
@@ -148,8 +159,7 @@ fn accept(
 
         let mut failures = cases
             .iter()
-            .chain(TUNNELS)
-            .filter_map(|&(name, source, expected)| {
+            .filter_map(|&&(name, source, expected)| {
                 let refused = Refused {
                     pypi: refused.as_ref(),
                     mirror: mirror_refused.as_ref(),
@@ -939,6 +949,30 @@ def tunnel(ask, s=None):
 
 def rest(s):
     return b"".join(iter(lambda: s.recv(65536), b""))
+
+def echoed(tunnels, size):
+    done = []
+    def echo(n, asked):
+        sent = bytes((n + i) % 251 for i in range(size))
+        s = tunnel(b"echo", asked)
+        def send():
+            s.sendall(sent)
+            s.shutdown(socket.SHUT_WR)
+        sender = threading.Thread(target=send)
+        sender.start()
+        got = rest(s)
+        sender.join()
+        s.close()
+        if got == sent:
+            done.append(n)
+    # Every one has asked before any is served.
+    asked = [proxy("origin.acceptance") for _ in range(tunnels)]
+    threads = [threading.Thread(target=echo, args=[n, s]) for n, s in enumerate(asked)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return len(done)
 "#,
             $source,
             "'#\n"
@@ -993,35 +1027,18 @@ except ConnectionResetError:
         Expect::Line(CUT),
     ),
     (
-        "more tunnels at once than PID 1 carries",
-        tunnelled!(
-            r#"
-done = []
-
-def echo(n, asked):
-    sent = bytes((n + i) % 251 for i in range(1 << 20))
-    s = tunnel(b"echo", asked)
-    def send():
-        s.sendall(sent)
-        s.shutdown(socket.SHUT_WR)
-    sender = threading.Thread(target=send)
-    sender.start()
-    got = rest(s)
-    sender.join()
-    s.close()
-    if got == sent:
-        done.append(n)
-
-# Every one has asked before any is served.
-asked = [proxy("origin.acceptance") for _ in range(80)]
-threads = [threading.Thread(target=echo, args=[n, s]) for n, s in enumerate(asked)]
-for thread in threads:
-    thread.start()
-for thread in threads:
-    thread.join()
-print(len(done))
-"#
-        ),
+        "one tunnel, a mebibyte each way",
+        tunnelled!("print(echoed(1, 1 << 20))\n"),
+        Expect::Line("1"),
+    ),
+    (
+        "more short tunnels at once than PID 1 carries",
+        tunnelled!("print(echoed(80, 1000))\n"),
+        Expect::Line("80"),
+    ),
+    (
+        "more tunnels at once than PID 1 carries, a mebibyte each way",
+        tunnelled!("print(echoed(80, 1 << 20))\n"),
         Expect::Line("80"),
     ),
     (
