@@ -2,7 +2,7 @@
 //! `ral-core` before any user or model source compiles — the resident agent
 //! surface core itself should not own.
 
-use crate::card::{Diff, encode_edit, text_for_number};
+use crate::card::{Card, Diff, Mark, Role, Span, encode_card, encode_edit, text_for_number};
 use crate::enquiry::{Look, Request};
 use crate::failure::{
     CardFailure, DecodeRefusal, EditFailure, ExarchFailure, LiteralMiss, SkillFailure,
@@ -741,12 +741,22 @@ fn read_file(shell: &mut Shell, path: &str, tool: &str, most: u64) -> Settled<Ve
 fn builtin_look(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     let path = args[0].as_str("exarch-look")?;
     let most = crate::picture::MOST_BYTES as u64 + 1;
-    let bytes = read_file(shell, path, "exarch-look", most)?.into();
+    // A file that cannot be read reaches no enquiry, so no act row says so.
+    let bytes = read_file(shell, path, "exarch-look", most)
+        .inspect_err(|refused| surface_unread_look(mooring, &refused.to_string()))?
+        .into();
     let request = Request::Look(Look {
         path: path.to_owned(),
         bytes,
     });
     harness::ask("exarch-look", request, mooring, shell)
+}
+
+/// Two marks: a lone one would be lifted into the frame's title and cut.
+fn surface_unread_look(mooring: &Mooring, why: &str) {
+    let marks = [Span::new(Role::Bad, "look refused"), Span::plain(why)]
+        .map(|span| Mark::Text { spans: vec![span] });
+    mooring.surface_data(encode_card(&Card(marks.into())));
 }
 
 /// [`read_file`] of a whole text, decoded through its [`Eol`], which the writer
@@ -991,11 +1001,13 @@ fn builtin_skill(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settle
     let body = skill::read_skill_body(&found)?;
     // Only once the body is in hand, so the card never claims a load that did
     // not happen.
-    mooring.surface(&Value::map(vec![
-        ("io".into(), Value::string("skill")),
-        ("name".into(), Value::string(name)),
-        ("dir".into(), Value::string(place.clone())),
-    ]));
+    let line = Mark::Text {
+        spans: vec![
+            Span::new(Role::Code, format!("[{name}]")),
+            Span::plain(" skill loaded"),
+        ],
+    };
+    mooring.surface_data(encode_card(&Card(vec![line])));
     Ok(Value::string(format!("// skill root: {place}\n\n{body}")))
 }
 
@@ -1009,7 +1021,7 @@ fn scheme_skill_list(_: &mut Binders) -> Ty {
     clippy::unnecessary_wraps,
     reason = "registered as a `BuiltinBody::Static` fn pointer; the `Settled<Value>` return is the shape the builtin table dispatches through, not a choice of this body."
 )]
-fn builtin_skill_list(_args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
+fn builtin_skill_list(_args: &[Value], _mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     let (mut entries, mut errors) = (Vec::new(), Vec::new());
     for found in skill::discover_all(&skill::roots(shell.cwd()), shell) {
         match skill::parse_skill(&found) {
@@ -1022,13 +1034,6 @@ fn builtin_skill_list(_args: &[Value], mooring: &Mooring, shell: &mut Shell) -> 
             )),
         }
     }
-    mooring.surface(&Value::map(vec![
-        ("io".into(), Value::string("skill-list")),
-        (
-            "count".into(),
-            Value::int(i64::try_from(entries.len()).unwrap_or(i64::MAX)),
-        ),
-    ]));
     let sections: Vec<_> = [entries, errors]
         .iter()
         .filter(|v| !v.is_empty())
@@ -1054,7 +1059,7 @@ static EXARCH_BUILTINS_ARR: [BuiltinEntry; 12] = [
     BuiltinEntry::new(
         Cow::Borrowed("exarch-surface"),
         ral_core::typecheck::builtins::scheme::surface_op,
-        "exarch-surface <event>  — surface a card or event onto the rail: `card renders a card there. Register writes use only exarch-pins `set / `clear, not surface tags. Unrecognised values are dropped unrendered with a forensic diagnostic, not a model-facing runtime error.",
+        "exarch-surface <event>  — surface a card or event onto the rail: `card renders a card there. Register writes use only exarch-pins `set / `clear, not surface tags. A value of no known class is shown as its printing.",
         BuiltinBody::Static(builtin_exarch_surface),
     ),
     BuiltinEntry::new(

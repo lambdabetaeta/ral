@@ -137,6 +137,19 @@ fn a_denied_file_is_refused_as_view_text_refuses_it() {
         answers[0]
     );
     assert_eq!(refusal(&answers[1]), refusal(&answers[0]));
+    let card = |record| match record {
+        Record::Display(Display::Card { card }) => Some(crate::card::summary_line(&card)),
+        _ => None,
+    };
+    let told: Vec<_> = records(&session).into_iter().filter_map(card).collect();
+    let [told] = &told[..] else {
+        panic!("one card, for the look: {told:?}");
+    };
+    let named = drawn.path.trim_matches(|c| c == '#' || c == '\'');
+    assert!(
+        told.starts_with("look refused ") && told.contains(named),
+        "{told}"
+    );
     assert_eq!(pictures(&sent_to(&session, &session.body.client)), 0);
 }
 

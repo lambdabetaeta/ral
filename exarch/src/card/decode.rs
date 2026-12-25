@@ -34,6 +34,11 @@ pub(crate) fn value_to_card(v: &FOValue) -> Option<Card> {
     }
 }
 
+/// The card of a value no surface class knows: its printing.
+pub(crate) fn printed_card(v: &FOValue) -> Card {
+    Card(vec![plain_text(&shown(v))])
+}
+
 /// Read back what [`encode_edit`](super::encode::encode_edit) surfaced: an
 /// edit is a change that committed, with the diff it took.
 pub(crate) fn value_to_edit(v: &FOValue) -> Option<Change> {

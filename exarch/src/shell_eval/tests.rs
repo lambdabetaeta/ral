@@ -644,6 +644,31 @@ fn surfaced(engine: &IdentityTransport, cmd: &str) -> Vec<Record> {
     })
 }
 
+/// Each record as its card's one line.
+fn card_lines(records: &[Record]) -> Vec<String> {
+    records
+        .iter()
+        .map(|record| match record {
+            Record::Display(Display::Card { card }) => crate::card::summary_line(card),
+            other => panic!("a card: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_loaded_skill_is_one_line_on_the_rail_and_a_listing_none() {
+    let engine = fresh();
+    let loaded = surfaced(&engine, "skill exarch-sandbox");
+    assert_eq!(card_lines(&loaded), ["[exarch-sandbox] skill loaded"]);
+    assert_eq!(card_lines(&surfaced(&engine, "skill-list")), [""; 0]);
+}
+
+#[test]
+fn a_value_of_no_known_class_is_shown_as_its_printing() {
+    let records = surfaced(&fresh(), "exarch-surface `tally [count: 3]");
+    assert_eq!(card_lines(&records), ["`tally [count: 3]"]);
+}
+
 fn observations(records: &[Record]) -> Vec<Observed> {
     records
         .iter()

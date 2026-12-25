@@ -157,7 +157,7 @@ fn live_surfaces_record_their_seam_twins() {
                 Record::Display(Display::Done { id: Some(7), outcome: Done::Ok(()), .. }),
                 Record::Forensic(Forensic::Reap { cause, .. }),
                 Record::Forensic(Forensic::Prune { names, idle_calls }),
-                Record::Forensic(Forensic::SystemNote { text }),
+                Record::Display(Display::Card { card: printed }),
                 Record::Control(Control::Pinned { key: pinned, card: Some(_) }),
                 Record::Display(Display::HarnessCall { .. }),
                 Record::Forensic(Forensic::HarnessResult { .. }),
@@ -165,7 +165,8 @@ fn live_surfaces_record_their_seam_twins() {
                 Record::Display(Display::HarnessCall { .. }),
                 Record::Forensic(Forensic::HarnessResult { .. }),
             ] if cause == "retention" && names == &["x"] && idle_calls == &[256]
-                && text.contains("no rendering") && pinned == "tasks" && unpinned == "tasks"),
+                && crate::card::summary_line(printed) == "nope"
+                && pinned == "tasks" && unpinned == "tasks"),
             "{facts:?}"
         );
     });

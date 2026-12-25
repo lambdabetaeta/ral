@@ -2,7 +2,7 @@
 //! live or a worker delivers a deferred batch.
 
 use crate::bus::Emitter;
-use crate::card::{Change, Landed, value_to_card, value_to_edit};
+use crate::card::{Change, Landed, printed_card, value_to_card, value_to_edit};
 use crate::record::{Display, Forensic, Presentation};
 use ral_core::carrier::Host;
 use ral_core::data::FOValue;
@@ -22,15 +22,11 @@ pub enum Surface {
     Done(DoneEvent),
 }
 
-/// A known but hidden observation is not an unknown surface class.
 pub enum Decoded {
-    /// A recognised surface class, ready to apply.
+    /// A surface class, ready to apply.
     Surface(Surface),
-    /// An observation `Landed::of` declines to render: a known shape this host
-    /// chooses to keep off the rail, not a decode failure.
+    /// An observation `Landed::of` keeps off the rail.
     Landed,
-    /// No surface class recognises this value's shape at all.
-    Unknown { shape: String },
 }
 
 /// Decode one surfaced `Value` into the [`Surface`] it names — the single
@@ -38,8 +34,8 @@ pub enum Decoded {
 /// deferred sink's later `deliver` cannot drift.
 ///
 /// Every class riding the one `exarch-surface` channel is a variant with a
-/// distinct label, so the arm order below carries no meaning.  Anything else
-/// is [`Decoded::Unknown`].
+/// distinct label, so only the last arm's place matters: anything else is a
+/// card of its printing, so nothing surfaced is lost.
 ///
 /// The register is not among them: a pin is *state*, keyed to a slot and
 /// overwritten in place, and `exarch-pins` is the only way to set it.
@@ -49,8 +45,7 @@ pub fn decode_surface(ev: &FOValue) -> Decoded {
         // `Landed::of` is where this host says which it wants, and a write is
         // wanted as the change it made.  One core dispatch is one
         // observation, so a rejected one is dropped outright rather than
-        // offered to the decoders below — deliberately, so it is `Landed`,
-        // not `Unknown`.
+        // offered to the decoders below, so never shown as its printing.
         if let Some(change) = Change::of(&event.what) {
             Decoded::Surface(Surface::Change(change))
         } else if Landed::of(&event.what).is_some() {
@@ -67,7 +62,7 @@ pub fn decode_surface(ev: &FOValue) -> Decoded {
     } else if let Some(done) = DoneEvent::from_surface(ev) {
         Decoded::Surface(Surface::Done(done))
     } else {
-        Decoded::Unknown { shape: ev.shape() }
+        Decoded::Surface(Surface::Card(printed_card(ev)))
     }
 }
 
@@ -75,10 +70,6 @@ impl Decoded {
     fn into_row(self, deferred: bool) -> Option<Presentation> {
         Some(match self {
             Self::Landed => return None,
-            Self::Unknown { shape } => Forensic::SystemNote {
-                text: format!("surface: no rendering for a {shape} value; it was dropped"),
-            }
-            .into(),
             Self::Surface(Surface::Observation(event)) => Display::Observation {
                 value: event.encode(),
                 deferred,
