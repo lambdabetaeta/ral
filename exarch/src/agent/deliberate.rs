@@ -224,7 +224,7 @@ impl Agent {
             return Err(error.into());
         }
         self.note(format!(
-            "[{}; folded the older turns and retrying]",
+            "{}; folded the older turns and retrying",
             error.summary()
         ));
         Ok(Turn::Retry)
@@ -266,7 +266,7 @@ impl Agent {
             // it there: the next round-trip resumes with them instead.
             (cut, false) => {
                 if cut.is_some() {
-                    self.note("[Truncated mid-tool-call; continuing]".into());
+                    self.note("truncated mid-tool-call; continuing".into());
                 }
                 Ok(Turn::Calls(tool_calls))
             }

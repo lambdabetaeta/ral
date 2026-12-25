@@ -418,6 +418,12 @@ fn an_overflow_narrows_the_window_folds_and_retries_once() {
         let copied = |r: &&Record| matches!(r, Record::Transcript(Transcript::Gisted { .. }));
         assert_eq!(records(&session).iter().filter(copied).count(), 1);
         assert!(!shown(&session).contains(&"OLDEST".to_string()));
+        // An event's brackets hold a name, so a note opens on none.
+        let noted = |r: &&Record| {
+            matches!(r, Record::Forensic(Forensic::SystemNote { text })
+                if text.ends_with("; folded the older turns and retrying") && !text.starts_with('['))
+        };
+        assert_eq!(records(&session).iter().filter(noted).count(), 1);
     }
 }
 
