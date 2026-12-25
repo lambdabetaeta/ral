@@ -173,7 +173,39 @@ fn from_genai_usage_limit_named_reset_and_unwaitable_quota_keep_policy() {
 
 #[test]
 fn a_json_reply_is_judged_by_the_status_its_body_names() {
+    let anthropic = |name| json!({"type": "error", "error": {"type": name, "message": "m"}});
+    let openai = |code| json!({"code": code, "message": "m"});
     for (body, status, kind) in [
+        (anthropic("overloaded_error"), Some(529), "server error"),
+        (anthropic("api_error"), Some(500), "server error"),
+        (anthropic("rate_limit_error"), Some(429), "rate limited"),
+        (anthropic("authentication_error"), Some(401), "api error"),
+        (
+            anthropic("request_too_large"),
+            Some(413),
+            "request too large",
+        ),
+        (openai("server_error"), Some(500), "server error"),
+        (openai("rate_limit_exceeded"), Some(429), "rate limited"),
+        (openai("insufficient_quota"), Some(429), "api error"),
+        (
+            openai("context_length_exceeded"),
+            Some(400),
+            "context too long",
+        ),
+        (openai("invalid_prompt"), Some(400), "api error"),
+        (openai("of_no_document"), None, "api error"),
+        (
+            json!({"type": "tokens", "code": "rate_limit_exceeded"}),
+            Some(429),
+            "rate limited",
+        ),
+        (
+            json!({"type": "server_error", "code": null}),
+            Some(500),
+            "server error",
+        ),
+        (json!({"error": {"code": "503"}}), Some(503), "server error"),
         (json!({"error": {"code": 429}}), Some(429), "rate limited"),
         (json!({"code": 503}), Some(503), "server error"),
         (json!({"error": {"code": 400}}), Some(400), "api error"),
@@ -204,7 +236,7 @@ fn a_json_reply_is_judged_by_the_status_its_body_names() {
     assert!(matches!(error, ProviderError::Api { .. }));
     assert_eq!(
         error.summary(),
-        r#"api error for model "m": try after the limit resets"#
+        r#"api error 400 for model "m": try after the limit resets"#
     );
 }
 
@@ -251,6 +283,10 @@ fn an_overflow_is_read_from_every_providers_wording() {
         (
             r#"{"error":{"type":"context_length_exceeded"}}"#,
             Some((None, None)),
+        ),
+        (
+            r#"{"code":"invalid","error":"This model's maximum prompt length is 50 but the request contains 51 tokens."}"#,
+            Some((Some(51), Some(50))),
         ),
         (
             r#"{"message":"input token count (31) exceeds the maximum number of tokens allowed (30)"}"#,

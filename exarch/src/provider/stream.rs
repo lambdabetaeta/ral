@@ -23,7 +23,7 @@ use ral_core::sync::LockExt;
 use serde::Deserialize;
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// One streamed assistant response.
 pub struct StepOut {
@@ -46,12 +46,13 @@ pub struct Served {
 }
 
 /// Reads off the wire frames what genai's normalised events drop: [`Served`],
-/// whether the service searched, and for a model that binds its thoughts their
-/// [`Order`].
+/// whether the service searched, why a response failed, and for a model that
+/// binds its thoughts their [`Order`].
 #[derive(Default)]
 struct Frames {
     served: Mutex<Served>,
     searched: AtomicBool,
+    failed: OnceLock<Value>,
     order: Option<Mutex<Order>>,
 }
 
@@ -62,7 +63,8 @@ impl ChatFrameSink for Frames {
         }
         let mut served = self.served.lock_ignore_poison();
         let named = served.generation.is_some() && served.provider.is_some();
-        if named && self.searched.load(Ordering::Relaxed) {
+        let failed = frame.data.contains("response.failed");
+        if named && self.searched.load(Ordering::Relaxed) && !failed {
             return;
         }
         let Ok(data) = serde_json::from_str::<Value>(frame.data) else {
@@ -70,6 +72,11 @@ impl ChatFrameSink for Frames {
         };
         if shows_search(&data) {
             self.searched.store(true, Ordering::Relaxed);
+        }
+        if data.get("type").and_then(Value::as_str) == Some("response.failed")
+            && let Some(error) = data.pointer("/response/error")
+        {
+            let _ = self.failed.set(error.clone());
         }
         if !named && let Ok(head) = Served::deserialize(&data) {
             served.generation = served.generation.take().or(head.generation);
@@ -220,6 +227,14 @@ impl Provider {
             let mut streamed = String::new();
             let mut streamed_reasoning = String::new();
             let failed = |error: genai::Error| {
+                // Of a failed response genai keeps only the message.
+                let error = match frames.failed.get() {
+                    Some(body) => genai::Error::ChatResponse {
+                        model_iden: ModelIden::new(adapter, model),
+                        body: body.clone(),
+                    },
+                    None => error,
+                };
                 let why = ProviderError::from_genai(&error, &selected.service, model, &secret);
                 match (&credential.kind, &service.auth) {
                     (Kind::Keyless, Auth::Key(var)) => why.unkeyed(&selected.service, var),
@@ -376,6 +391,8 @@ fn stalled_step_out(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provider::fixture::{Peer, greet};
+    use crate::provider::{Account, Pool};
     use genai::adapter::AdapterKind;
     use genai::chat::{ContentPart, MessageContent, ToolCall};
 
@@ -406,6 +423,32 @@ mod tests {
         let served = frames.served();
         assert_eq!(served.generation.as_deref(), Some("gen-1"));
         assert_eq!(served.provider.as_deref(), Some("DeepInfra"));
+    }
+
+    /// genai's error for it is a sentence without a code.
+    #[test]
+    fn a_failed_response_is_judged_by_its_own_error() {
+        let engine = Pool::direct_for_test();
+        let mut account = Account::built_in("openai");
+        for (code, kind) in [
+            ("context_length_exceeded", "context too long"),
+            ("invalid_prompt", "api error"),
+        ] {
+            let peer = engine.block_on(Peer::start());
+            account.service.endpoint = format!("{}/v1/", peer.url);
+            let response = serde_json::json!({
+                "id": "r", "model": "m", "status": "failed", "output": [],
+                "error": {"code": code, "message": "it failed"},
+            });
+            let frame = serde_json::json!({"type": "response.failed", "response": response});
+            peer.say(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            );
+            peer.say(&format!("event: response.failed\ndata: {frame}\n\n"));
+            peer.hang_up();
+            let failed = greet(&engine.keyed_for_test(&account, "key", "m"), &|| {});
+            assert_eq!(failed.kind(), kind, "{failed:?}");
+        }
     }
 
     /// Each protocol that offers a search, and a reply that only calls a tool.

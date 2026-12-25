@@ -34,7 +34,6 @@ OpenAI publishes a token-sharing route for open-source apps and states that reus
 - Each account has independent selection, refresh, renewal and logout.
 - Codex logout is local only (`Revocation::LocalOnly`): the removed refresh credential may remain usable at the issuer. Chatgpt and Grok attempt issuer revocation (`Revocation::AtIssuer` on acceptance), which need not invalidate access tokens at once.
 - Grok's ID-token subject and bearer compatibility with the Xai adapter's inference and model listing are unverified against the live issuer, so a Grok failure may need a different adapter, endpoint or listing path.
-- genai's Responses adapter collapses a mid-stream `response.failed` to `Error::StreamParse(message)`, losing `error.code`; such a failure surfaces as `ProviderError::Terminal` with the message. The fix is upstream: surface it as `Error::ChatResponse { body }`, as the `error` event already is.
 - Synod's window offers only the ChatGPT sign-in; other accounts are added through exarch.
 
 ## Where

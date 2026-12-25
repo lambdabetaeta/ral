@@ -109,8 +109,7 @@ fn genai_error(error: &genai::Error, secrets: &[&Secret]) -> ServiceFailure {
             secrets,
         ),
         E::ChatResponse { model_iden, body } => {
-            let status =
-                super::json_status_code(body).filter(|code| StatusCode::from_u16(*code).is_ok());
+            let status = super::body_status(body).map(|status| status.as_u16());
             let body = redacted(&body.to_string(), secrets);
             ServiceFailure {
                 message: format!(

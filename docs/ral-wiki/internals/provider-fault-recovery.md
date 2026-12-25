@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 52a96475a
+verified_at_commit: e19066f20
 verified_at_date: 2026-12-25
-anchors: [Fault::of, ProviderError::from_genai, json_status_code, reset::at, Refusal::recovery, Wait::patient, retry_with_backoff, budget, stalled_step_out, STREAM_READ_TIMEOUT, Delta::Retry, Forensic::Retried]
+anchors: [Fault::of, ProviderError::from_genai, body_status, documented_status, reset::at, Refusal::recovery, Wait::patient, retry_with_backoff, budget, stalled_step_out, STREAM_READ_TIMEOUT, Delta::Retry, Forensic::Retried]
 ---
 
 # Provider fault recovery
@@ -21,7 +21,8 @@ The match is exhaustive, with no wildcard arm: a genai release that adds a varia
 - `HttpError` is a `Response`.
 - `WebModelCall` and `WebAdapterCall` descend into the webc error: a failed status is a `Response` with its headers; a reqwest error goes to the reqwest rule; a 2xx whose body is not the JSON genai required is `Terminal`.
 - `WebStream` boxes its cause. A boxed `genai::Error` recurses into `Fault::of`, genai's `StreamTimeout` is `Transport`, a reqwest error goes to the reqwest rule, and anything else is `Terminal`.
-- `ChatResponse` (a mid-stream error frame) is a `Response` whose body is kept whole. Its status is the numeric `code` of the body's error object, nested or flat, when that is a valid HTTP status (100 to 999). A string code or a missing code leaves the status absent.
+- `ChatResponse` (a mid-stream error frame) is a `Response` whose body is kept whole. Its status is what `body_status` reads off the body's error object, nested or flat: a `code` that is a valid HTTP status (100 to 999), or the status that `documented_status`, the one table of names, gives its `code` or else its `type`. A name in no table leaves the status absent.
+- A `response.failed` of OpenAI's Responses reaches genai as a bare sentence, so `Frames` keeps the error object off the raw frame, and it is judged as a `ChatResponse`.
 - The reqwest rule: `Transport` exactly for connect, timeout, request, body and decode errors; a builder or redirect fault is `Terminal`.
 - Every request-building, auth, mapping and stream-parse variant is named in the `Terminal` arm. So is `StreamResponseNotSse`, a 2xx whose body is no event stream (a web page, say), as a 2xx that is not JSON is; a stream that is merely empty is not one.
 
@@ -42,7 +43,7 @@ The match is exhaustive, with no wildcard arm: a genai release that adds a varia
 
 Four more variants are never produced by `from_genai`: `Unavailable` (the record could not be written before an attempt), `Cancelled` (which ends the exchange and is never recorded), `Truncated` (a reply cut short, carrying `CutShort::OutputCap` or `CutShort::Stalled`) and `Credential` (an account could not be prepared). None is retried.
 
-- A JSON-body status classifies a mid-stream frame exactly as an HTTP status does: `{"error":{"code":429}}` is a rate refusal, `{"code":503}` a server error, `{"error":{"code":400}}` an `Api` error.
+- A status named in a body classifies a mid-stream frame exactly as an HTTP status does: `overloaded_error` (529) and `{"code":503}` are server errors, `rate_limit_exceeded` a refusal, `authentication_error` an `Api` error.
 - `Overflow` carries the `sent` and `limit` token counts when the text states them. The agent narrows the model's window, folds, and retries once.
 - `TooLarge` is a request of too many bytes, which names no window. The agent folds, copying lines too, and retries once ([[internals/context-fold|context fold]]).
 - A body naming a spent quota (`insufficient_quota`, `usage_not_included`, the spend-limit codes, `subscription_sharing_usage_limit_exceeded`) is `Api`: no wait refills it. Codex's `usage_limit_reached` is a `Refusal` with `Limit::Allowance`; every other 429 is `Limit::Rate`.

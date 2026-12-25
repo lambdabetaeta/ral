@@ -657,6 +657,43 @@ fn retried_generated_streams_record_one_unknown_attempt_and_meter_it_once() {
     }
 }
 
+/// Before any prose the request is made again; after it the prose stands and the
+/// agent goes on from it. A call that had begun is in neither.
+#[test]
+fn a_service_overloaded_in_its_stream_is_asked_again() {
+    let overloaded = event(
+        "error",
+        &json!({"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}),
+    );
+    let prose = [
+        event(
+            "content_block_start",
+            &json!({"index":0,"content_block":{"type":"text","text":""}}),
+        ),
+        event(
+            "content_block_delta",
+            &json!({"index":0,"delta":{"type":"text_delta","text":"the first half"}}),
+        ),
+    ]
+    .concat();
+    for (said, again) in [("", 1), (prose.as_str(), 0)] {
+        let call = [
+            tool_start(1, "abandoned"),
+            tool_delta(1, r#"{"command":"let"#),
+        ]
+        .concat();
+        let broken = [start(false), said.into(), call, overloaded.clone()].concat();
+        let ran = run_over(vec![broken, reply(true)], Billing::FlatRate);
+        assert_eq!(count(&ran.records, retried), again);
+        let [_, second] = ran.requests.as_slice() else {
+            panic!("one request more");
+        };
+        let sent = second["messages"].to_string();
+        assert_eq!(sent.contains("the first half"), !said.is_empty());
+        assert!(!sent.contains("abandoned"));
+    }
+}
+
 /// No attempt follows to say so, but the output was generated and is billed.
 #[test]
 fn a_generated_attempt_that_ends_the_call_is_accounted() {

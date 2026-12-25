@@ -385,7 +385,7 @@ impl<'a> Fault<'a> {
             | genai::Error::WebAdapterCall { webc_error, .. } => Self::of_webc(webc_error),
             genai::Error::WebStream { error, .. } => Self::of_boxed(error.as_ref()),
             genai::Error::ChatResponse { body, .. } => Self::Response {
-                status: json_status_code(body).and_then(|code| StatusCode::from_u16(code).ok()),
+                status: body_status(body),
                 headers: None,
                 body: Some(Box::new(response::unwrap_relay(body.clone()))),
             },
@@ -474,10 +474,11 @@ impl<'a> Fault<'a> {
     }
 }
 /// Each provider's phrasing of a context overflow, naming `sent` and `limit`.
-static OVERFLOW_PHRASINGS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
+static OVERFLOW_PHRASINGS: LazyLock<[Regex; 5]> = LazyLock::new(|| {
     [
         r"input \((?<sent>\d+) tokens\) is longer than the model's context length \((?<limit>\d+) tokens\)",
         r"maximum context length is (?<limit>\d+) tokens.*?(?:resulted in|requested(?: about)?) (?<sent>\d+) tokens",
+        r"maximum prompt length is (?<limit>\d+) but the request contains (?<sent>\d+) tokens",
         r"prompt is too long: (?<sent>\d+) tokens > (?<limit>\d+) maximum",
         r"input token count \((?<sent>\d+)\) exceeds the maximum number of tokens allowed \((?<limit>\d+)\)",
     ]
@@ -510,12 +511,41 @@ fn overflow(body: Option<&serde_json::Value>, msg: &str) -> Option<(Option<u64>,
         })
 }
 
-/// The status code in a provider JSON error body, nested or flat.
-fn json_status_code(body: &serde_json::Value) -> Option<u16> {
-    response::error_object(body)?
-        .get("code")
-        .and_then(serde_json::Value::as_u64)
-        .and_then(|c| u16::try_from(c).ok())
+/// The status an error body names, nested or flat: an error that comes within a
+/// stream has no other.
+fn body_status(body: &serde_json::Value) -> Option<StatusCode> {
+    let object = response::error_object(body)?;
+    ["code", "type"].iter().find_map(|key| {
+        let code = match object.get(*key)? {
+            serde_json::Value::Number(code) => u16::try_from(code.as_u64()?).ok()?,
+            serde_json::Value::String(name) => {
+                name.parse().ok().or_else(|| documented_status(name))?
+            }
+            _ => return None,
+        };
+        StatusCode::from_u16(code).ok()
+    })
+}
+
+/// The status that Anthropic's and `OpenAI`'s documents give an error's name.
+fn documented_status(name: &str) -> Option<u16> {
+    Some(match name {
+        "invalid_request_error" | "invalid_prompt" | "context_length_exceeded" => 400,
+        "authentication_error" | "invalid_api_key" => 401,
+        "billing_error" => 402,
+        "permission_error" => 403,
+        "not_found_error" | "model_not_found" => 404,
+        "request_too_large" => 413,
+        "rate_limit_error"
+        | "rate_limit_exceeded"
+        | "usage_limit_reached"
+        | "insufficient_quota" => 429,
+        "api_error" | "server_error" => 500,
+        "server_is_overloaded" | "slow_down" => 503,
+        "timeout_error" => 504,
+        "overloaded_error" => 529,
+        _ => return None,
+    })
 }
 
 /// `Transient`'s kind label, shared with the TUI's structured renderer: a 5xx
