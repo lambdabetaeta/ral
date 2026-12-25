@@ -30,7 +30,7 @@ use crate::agent::gauge::Reminder;
 use crate::agent::gauge::judge::{Nudge, Reading, Told, thousands};
 use crate::agent::outcome::Outcome;
 use crate::bus::AgentLog;
-use crate::provider::{CutShort, ProviderError};
+use crate::provider::ProviderError;
 use crate::record::context::Context;
 use crate::record::{Forensic, LocalTranscript, NonEmpty, Outline, OutlineRow, Spent, Voice};
 use std::fmt::Write as _;
@@ -167,12 +167,9 @@ impl Nudges {
         }
         let (cause, message) = match attempt {
             // Broken off in its work, it waits for nothing.
-            Err(ProviderError::Truncated { cause }) => match cause.as_ref() {
-                CutShort::OutputCap { .. } => {
-                    ("answer cut at the output limit".into(), CUT_MESSAGE)
-                }
-                CutShort::Stalled(_) => ("answer broken off".into(), STALLED_MESSAGE),
-            },
+            Err(ProviderError::Truncated { .. }) => {
+                ("answer cut at the output limit".into(), CUT_MESSAGE)
+            }
             Ok(Outcome::Stopped { reason }) => (
                 format!("stopped by the provider: {}", reason.raw()),
                 EARLY_STOP_MESSAGE,
@@ -427,9 +424,6 @@ const EARLY_STOP_MESSAGE: &str = "Your previous turn ended early on a provider-s
 const CUT_MESSAGE: &str = "Your previous answer was cut off at the output limit, and none of its \
     commands ran. Go on from where it stopped, with less in one answer: write a long file in \
     parts, each in an answer of its own.";
-
-const STALLED_MESSAGE: &str = "The connection to the model failed partway through your reply. \
-    What you had written so far is kept above; continue from where it ends.";
 
 #[cfg(test)]
 mod tests;

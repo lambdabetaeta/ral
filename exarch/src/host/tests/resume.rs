@@ -133,11 +133,15 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
     let live = until_settled(&host);
     assert!(live.iter().any(|row| matches!(row, Record::Control(Control::Taken { posts }) if posts.first == seed && posts.rest.is_empty())));
     assert!(live.iter().any(|row| matches!(row, Record::Transcript(Transcript::UserPrompt { voice: record::Voice::Relay, text, .. }) if text == "Carry on where you left off.")));
-    assert!(live.iter().any(|row| matches!(row, Record::Display(record::Display::Answer { text }) if text == "continued")));
+    assert!(live.iter().any(|row| testkit::answers(row, "continued")));
     assert_eq!(host.end(), [] as [std::string::String; 0]);
 
     let records = record::read_records(&run.path().join(RECORD)).unwrap();
-    assert!(records.iter().any(|row| matches!(row, Record::Display(record::Display::Answer { text }) if text == "before kill")));
+    assert!(
+        records
+            .iter()
+            .any(|row| testkit::answers(row, "before kill"))
+    );
     assert!(
         records
             .iter()

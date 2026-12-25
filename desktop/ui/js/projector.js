@@ -5,12 +5,11 @@ import {
   streamingProse,
   renderDialBlock,
   clearOpenDial,
-  addToken,
+  addAnswer,
   setUnfinished,
-  endStep,
   addSystemMessage,
   addUserMessage,
-  closeStreamingProse,
+  dropUnfinished,
   dialAddNote,
   dialAddCall,
   dialAddEvent,
@@ -105,7 +104,7 @@ function renderBlock(block) {
     case "assistant": {
       const { msg, bubble } = messageShell("msg assistant");
       growProse(bubble, block);
-      msg.appendChild(messageActions(() => block.raw + block.tail, null));
+      msg.appendChild(messageActions(() => block.text, null));
       return msg;
     }
     case "system": {
@@ -214,25 +213,22 @@ function preparationText(stage) {
 export function onDesktopEvent(p) {
   switch (p.type) {
     case "human":
-      closeStreamingProse();
+      dropUnfinished();
       clearOpenDial();
       addUserMessage(p.text, p.turn);
       break;
-    case "token":
-      addToken(p.text);
-      if (streamingProse) setThinking(false);
+    case "answer":
+      addAnswer(p.text);
+      setThinking(false);
       break;
     case "open":
       setUnfinished(p.keep, p.text);
-      if (streamingProse?.open) setThinking(false);
-      break;
-    case "boundary":
-      endStep();
+      if (streamingProse) setThinking(false);
       break;
     case "state":
       // The state is said again mid-answer, when the mark must stay out.
       setPreparing(null);
-      setThinking(p.state === "awaiting_model" && !streamingProse?.open);
+      setThinking(p.state === "awaiting_model" && !streamingProse);
       setStatus(stateText(p.state));
       break;
     case "preparing":

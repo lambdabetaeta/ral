@@ -52,10 +52,7 @@ pub(super) enum Chrome {
 pub(super) enum Gloss {
     #[default]
     Bare,
-    /// `continues` is true when the previous rendering block is prose too:
-    /// this paragraph then keeps the margin and drops the `·`, so one response
-    /// wears one rail mark.
-    Prose { fidelity: Fidelity, continues: bool },
+    Prose(Fidelity),
     /// The mass of the prose the deliberation became — the grain's
     /// denominator, recorded after the burst it weighs — and each call's
     /// context floor as it was made.
@@ -72,7 +69,6 @@ enum Shape<'a> {
     Prose {
         src: &'a str,
         fidelity: Fidelity,
-        continues: bool,
     },
     Burst {
         burst: &'a Burst,
@@ -119,20 +115,13 @@ impl<'a> Shape<'a> {
                     floors,
                 }
             }
-            K::Answer { text } => {
-                let (fidelity, continues) = match gloss {
-                    Gloss::Prose {
-                        fidelity,
-                        continues,
-                    } => (*fidelity, *continues),
-                    _ => (Fidelity::default(), false),
-                };
-                Self::Prose {
-                    src: text,
-                    fidelity,
-                    continues,
-                }
-            }
+            K::Answer { text } => Self::Prose {
+                src: text,
+                fidelity: match gloss {
+                    Gloss::Prose(fidelity) => *fidelity,
+                    _ => Fidelity::default(),
+                },
+            },
             K::Prompt {
                 arrival: Some(event),
                 ..
@@ -167,18 +156,6 @@ impl<'a> Shape<'a> {
         }
     }
 
-    /// Whether this block leads its own rail mark.  A continuing paragraph
-    /// keeps the margin and drops the glyph, so one response wears one `·`.
-    fn leads(&self) -> bool {
-        !matches!(
-            self,
-            Self::Prose {
-                continues: true,
-                ..
-            }
-        )
-    }
-
     /// How this block sits against the one above it.
     fn stance(&self) -> Stance {
         match self {
@@ -202,11 +179,9 @@ impl<'a> Shape<'a> {
     }
 
     /// The rail-less body of a one-part block at `width`, graded by `at`.
-    fn body(&self, width: u16, at: Detail, open: &str) -> Vec<Line<'static>> {
+    fn body(&self, width: u16, at: Detail) -> Vec<Line<'static>> {
         match self {
-            Self::Prose { src, fidelity, .. } => {
-                md::render_md(&format!("{src}{open}"), width, MD_INDENT, *fidelity)
-            }
+            Self::Prose { src, fidelity } => md::render_md(src, width, MD_INDENT, *fidelity),
             Self::Event(event) => line::event(event, width, at),
             // Opens on the one blank an unframed card opens on.
             Self::Changes(changes) => std::iter::once(Line::default())
@@ -267,9 +242,8 @@ impl<'a> Shape<'a> {
 }
 
 /// A burst's `∴` part: the grain and bulk of the whole, and — past the
-/// header rung — each stretch in turn.  `open` is the line no record covers
-/// yet, drawn where its record will land: onto the last stretch when the fold
-/// would grow it, else as a stretch of its own.
+/// header rung — each stretch in turn.  `open` is the thought no record holds
+/// yet, or empty: a last stretch, where its record will put it.
 fn deliberation(
     burst: &Burst,
     answer_chars: u32,
@@ -285,19 +259,11 @@ fn deliberation(
         // One deliberation, one document: the stretches are joined as
         // paragraphs, so the seam between two of them reads as a break and
         // not as a wrap.
-        let mut text = burst
-            .thinking()
+        let text = stretches()
+            .filter(|t| !t.is_empty())
             .map(str::trim_end)
             .collect::<Vec<_>>()
             .join("\n\n");
-        if !open.is_empty() {
-            // Continuing, the newline the stretch was trimmed of is the one
-            // that separates them.
-            if !text.is_empty() {
-                text.push_str(if burst.grows_thinking() { "\n" } else { "\n\n" });
-            }
-            text.push_str(open);
-        }
         ls.push(Line::default());
         ls.extend(md::render_thinking(&text, width, MD_INDENT));
     }
@@ -315,6 +281,9 @@ fn thinking_lines(burst: &Burst, open: &str) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+/// Nothing unfinished: see [`Face::live`].
+const UNSAID: (&str, u32) = ("", 0);
+
 /// Rows for what the human has typed and is still waiting on — prompts and the
 /// commands queued among them — in the very chrome a committed prompt wears,
 /// washed to read as pending and capped to `max_rows`.
@@ -331,7 +300,8 @@ pub(super) fn queued_prompt_rows(messages: &[String], width: u16, max_rows: usiz
     let mut out = Vec::new();
     for message in messages {
         let prompt = Face::aside(Chrome::Prompt(message.clone()));
-        let (railed, _) = prompt.railed(&BlockKind::Aside, width, AgentSlot::default(), None, "");
+        let (railed, _) =
+            prompt.railed(&BlockKind::Aside, width, AgentSlot::default(), None, UNSAID);
         let rows = trim_blanks(railed, Row::is_blank);
         let _ = lay_rows(&mut out, rows, width, true, Some(QUEUED_PROMPT_BG));
     }
@@ -479,27 +449,6 @@ impl Face {
         }
     }
 
-    /// The epistemic signal prose was stamped with — what a live tail
-    /// re-renders under, so growing prose keeps the ink it commits in.  Sound
-    /// (`0/0`) off the prose lane: only prose degrades its medium.
-    pub(super) fn fidelity(&self) -> Fidelity {
-        match &self.gloss {
-            Gloss::Prose { fidelity, .. } => *fidelity,
-            _ => Fidelity::default(),
-        }
-    }
-
-    /// Restamp prose's epistemic signal, which its growing text and the
-    /// turn's own pressure both move.
-    pub(super) fn set_fidelity(&mut self, ink: Fidelity) {
-        if let Gloss::Prose { fidelity, .. } = &mut self.gloss
-            && *fidelity != ink
-        {
-            *fidelity = ink;
-            self.memo = None;
-        }
-    }
-
     /// Weigh a burst's deliberation against the prose it became, reporting
     /// whether that moved it.
     pub(super) fn set_answer_chars(&mut self, chars: u32) -> bool {
@@ -565,7 +514,7 @@ impl Face {
         {
             return;
         }
-        self.memo = Some(self.wrapped(kind, rev, width, agent, None, ""));
+        self.memo = Some(self.wrapped(kind, rev, width, agent, None, UNSAID));
     }
 
     /// The rows the last [`Self::fill`] left behind — empty for a block no
@@ -580,19 +529,18 @@ impl Face {
         self.memo.as_ref().map_or_default(|m| m.stance)
     }
 
-    /// This block's rows with `open` — the lane's still-uncommitted line —
-    /// spliced onto the text it will join, how many of them its `∴` part
-    /// holds, and its stance.  Never memoised: the line moves with every delta, and the
-    /// record that completes it must change the text without changing the
-    /// picture.
+    /// This block's rows while an answer streams, how many of them its `∴`
+    /// part holds, and its stance.  `unfinished` is the thought no record
+    /// holds yet and the length of the prose beside it (0 for none), which
+    /// only a burst draws.  Never memoised.
     pub(super) fn live(
         &self,
         kind: &BlockKind,
         width: u16,
         agent: AgentSlot,
-        open: &str,
+        unfinished: (&str, u32),
     ) -> (Vec<Row>, usize, Stance) {
-        let memo = self.wrapped(kind, 0, width, agent, None, open);
+        let memo = self.wrapped(kind, 0, width, agent, None, unfinished);
         (memo.rows, memo.thinking, memo.stance)
     }
 
@@ -600,7 +548,7 @@ impl Face {
     /// forced whole, so the script, diff or prose is on the record even while
     /// reduced on screen.
     pub(super) fn log_rows(&self, kind: &BlockKind, agent: AgentSlot) -> (Vec<Row>, Stance) {
-        let memo = self.wrapped(kind, 0, READ_W, agent, Some(Detail::Full), "");
+        let memo = self.wrapped(kind, 0, READ_W, agent, Some(Detail::Full), UNSAID);
         (memo.rows, memo.stance)
     }
 
@@ -627,9 +575,9 @@ impl Face {
         width: u16,
         agent: AgentSlot,
         at: Option<Detail>,
-        open: &str,
+        unfinished: (&str, u32),
     ) -> Memo {
-        let (mut head, split) = self.railed(kind, width, agent, at, open);
+        let (mut head, split) = self.railed(kind, width, agent, at, unfinished);
         let tail = head.split_off(split);
         let mut rows = Vec::new();
         let thinking = lay_rows(&mut rows, head, width, false, None);
@@ -648,15 +596,15 @@ impl Face {
 
     /// Build each part's body in content space with its rail glyph on the
     /// part's first content row, returning the rows and where the `∴` part
-    /// ends.  `at` overrides every part's own rung; `open` is the lane's
-    /// still-uncommitted line.
+    /// ends.  `at` overrides every part's own rung; `unfinished` is as for
+    /// [`Self::live`].
     fn railed(
         &self,
         kind: &BlockKind,
         width: u16,
         agent: AgentSlot,
         at: Option<Detail>,
-        open: &str,
+        (open, said): (&str, u32),
     ) -> (Vec<Row>, usize) {
         let content = content_w(width);
         let shape = Shape::of(kind, &self.gloss);
@@ -669,6 +617,7 @@ impl Face {
             let rung = |part: Part| {
                 at.unwrap_or_else(|| self.dials[part as usize].map_or(Detail::Summary, |d| d.at))
             };
+            let answer_chars = if said > 0 { said } else { answer_chars };
             let mut rows = Vec::new();
             if burst.thinking().next().is_some() || !open.is_empty() {
                 let body = deliberation(burst, answer_chars, rung(Part::Thinking), content, open);
@@ -698,28 +647,18 @@ impl Face {
             return (rows, split);
         }
         let rung = self.dial(kind, Part::Run).map_or(Detail::Full, |d| d.at);
-        let mut lines = shape.body(content, at.unwrap_or(rung), open);
+        let mut lines = shape.body(content, at.unwrap_or(rung));
         // Prose is the one body that opens flush, so a lead answer would abut
         // the work above it; the screen folds this blank against any trailing
         // one, so the gap never doubles.
-        if shape.leads()
-            && matches!(shape, Shape::Prose { .. })
-            && !lines.first().is_some_and(is_blank)
-        {
+        if matches!(shape, Shape::Prose { .. }) && !lines.first().is_some_and(is_blank) {
             lines.insert(0, Line::default());
         }
         let glyph = shape
             .rail_kind()
-            .filter(|_| shape.leads())
             .map(|kind| rail::span(kind, agent, shape.magnitude()));
         (Row::rail(lines, glyph), 0)
     }
-}
-
-/// Whether a block breaks a run of prose.  A call whose input did not parse
-/// does not.
-pub(super) fn renders(kind: &BlockKind) -> bool {
-    !matches!(kind, BlockKind::Tool { cmd, .. } if cmd == INVALID_INPUT)
 }
 
 /// The session's *code* footprint — a card's changed lines and nothing

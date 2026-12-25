@@ -15,16 +15,22 @@
 //! Gemini ran itself, which are signed and which no one else can read.
 
 use super::identity::is_claude;
-use super::{Provider, Thinker};
-use genai::chat::{ChatMessage, ContentPart, CustomPart};
+use super::{ModelProtocol, Provider, Thinker};
+use genai::adapter::AdapterKind;
+use genai::chat::{ChatMessage, ChatRole, ContentPart, CustomPart, MessageContent};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
 impl Provider {
     /// Leave in `message`, written by `thinker`, only what this model takes:
-    /// a line for each picture it cannot see, and the thoughts it takes back.
+    /// a line for each picture it cannot see, and the thoughts it takes back; and
+    /// stand a stub in for an assistant's message with nothing substantive.
     /// `moved` says that what came before the message has changed.
     pub(crate) fn screen(&self, message: &mut ChatMessage, thinker: Option<&Thinker>, moved: bool) {
+        // Whoever reads them: the others are signed over less than was sent.
+        if let Some(kept) = thinker.and_then(|thinker| thinker.sendable) {
+            keep_thoughts(message, kept);
+        }
         if !self.selected.sees {
             for part in &mut message.content {
                 if matches!(part, ContentPart::Binary(_)) {
@@ -42,12 +48,42 @@ impl Provider {
         } else if !thinker.is_some_and(|by| self.is(by)) {
             unsign(message);
         }
+        if message.role != ChatRole::Assistant {
+            return;
+        }
+        if !substantive(message) {
+            message.content = MessageContent::from_text(EMPTY_ASSISTANT_STUB);
+        }
+        // It wants the field on every turn, and a stopped answer has no thoughts.
+        if self.account.service.model_protocol == ModelProtocol::Fixed(AdapterKind::DeepSeek)
+            && !message.content.contains_reasoning_content()
+        {
+            let empty = ContentPart::ReasoningContent(String::new());
+            message.content.push(empty);
+        }
     }
 
     fn is(&self, thinker: &Thinker) -> bool {
         let held = self.account.credential();
         thinker.model == self.model() && held.is_some_and(|held| held.signer == thinker.signer)
     }
+}
+
+/// Stands in for an assistant message that would serialise to no substantive
+/// content.  Anthropic rejects an empty assistant turn once a later message
+/// makes it non-final, and the empty nudge appends a user prompt right after.
+pub(crate) const EMPTY_ASSISTANT_STUB: &str = "(no content)";
+
+fn substantive(message: &ChatMessage) -> bool {
+    message.content.iter().any(|p| match p {
+        ContentPart::Text(t) => !t.trim().is_empty(),
+        ContentPart::ToolCall(_) | ContentPart::Binary(_) | ContentPart::ToolResponse(_) => true,
+        // Reasoning and thought signatures ride alongside real content,
+        // never as it: alone they are not a renderable turn.
+        ContentPart::ThoughtSignature(_)
+        | ContentPart::ReasoningContent(_)
+        | ContentPart::Custom(_) => false,
+    })
 }
 
 /// Take the signed thoughts out, and leave the plain text of the reasoning:
@@ -192,7 +228,8 @@ impl Order {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use genai::chat::{MessageContent, ToolCall};
+    use crate::provider::{Account, Pool};
+    use genai::chat::ToolCall;
     use serde_json::json;
 
     fn custom(data: serde_json::Value) -> ContentPart {
@@ -252,6 +289,17 @@ mod tests {
                 order.frame(&frame.to_string());
             }
             assert_eq!(order.sendable(), sendable, "{frames:?}");
+        }
+    }
+
+    #[test]
+    fn deepseek_alone_is_sent_an_empty_thought_where_there_is_none() {
+        let engine = Pool::direct_for_test();
+        for (service, sent) in [("deepseek", &[""][..]), ("openrouter", &[])] {
+            let mut stopped = ChatMessage::assistant("half an answer");
+            let provider = engine.keyed_for_test(&Account::built_in(service), "key", "m");
+            provider.screen(&mut stopped, None, false);
+            assert_eq!(stopped.content.reasoning_contents(), sent, "{service}");
         }
     }
 

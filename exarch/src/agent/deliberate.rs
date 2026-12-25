@@ -16,13 +16,13 @@ use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::tools;
 use crate::agent::{Agent, EngineLost, EngineState, Loss, Successor};
 use crate::app::now_unix_ms;
-use crate::bus::{Unit, stream::Stream};
+use crate::bus::Unit;
 use crate::failure::RecordingFailure;
 use crate::provider::{Admission, Delta, ProviderError, StepOut, StopReason, Submission, ToolCall};
 use crate::record::{
     AgentState, Forensic, LocalTranscript, NonEmpty, QuiesceReason, Transient, Unavailable,
 };
-use genai::chat::{ChatMessage, ContentPart, MessageContent};
+use genai::chat::{ChatMessage, ContentPart};
 use ral_core::data::FOValue;
 use ral_core::process::Scope;
 use std::collections::HashSet;
@@ -54,7 +54,7 @@ impl Agent {
 
     fn deliberation(&mut self, exchange: &Scope) -> Result<Outcome, Fault> {
         if self.live_engine().is_none() {
-            return self.halted();
+            return self.halted(String::new());
         }
         if let Some(rows) = NonEmpty::collect(self.replace_disconnected_engine(exchange)?) {
             self.body.log.extend_turn(rows)?;
@@ -64,7 +64,7 @@ impl Agent {
             // Every turn boundary is weighed, this one included: copied lines
             // never cover the turn in hand. A retry goes out as the fold left it.
             if exchange.is_cancelled() {
-                return self.halted();
+                return self.halted(String::new());
             }
             if self.body.nudges.rest == Rest::Asking(0) {
                 return Ok(Outcome::Complete);
@@ -103,7 +103,7 @@ impl Agent {
         Ok(())
     }
 
-    /// One request to the provider, streamed onto the record as it arrives.
+    /// One request to the provider, its answer streamed to the frontends and logged when it ends.
     /// `retried` is whether this round-trip already follows an overflow's
     /// fold, which is never made twice running.
     fn round_trip(&mut self, exchange: &Scope, retried: bool) -> Result<Turn, Fault> {
@@ -112,7 +112,7 @@ impl Agent {
             let selected = view.selected();
             (selected.tuning.clone(), selected.via.clone())
         })?;
-        let recorder = self.seam();
+        let recorder = self.seam().clone();
         let turn = self.body.log.context().next_id();
         recorder
             .emit(Forensic::TurnStarted { turn, tuning, via })
@@ -122,7 +122,6 @@ impl Agent {
             .map_err(Fault::Refused)?;
         let sent = self.body.log.context().request_bytes(&messages);
         recorder.transient(Transient::State(AgentState::AwaitingModel));
-        let mut stream = Stream::default();
         let admit: Admission = Arc::new({
             let recorder = recorder.clone();
             let exchange = exchange.clone();
@@ -144,6 +143,7 @@ impl Agent {
             }
         });
         let (sent_at, mut heard, mut failed) = (now_unix_ms(), false, false);
+        let mut said = String::new();
         let taken = provider.complete(
             crate::provider::Request {
                 system: self.body.log.context().system(),
@@ -153,22 +153,22 @@ impl Agent {
                 lasting: self.lasting(),
                 cache_key: &self.cache_key(),
             },
-            &mut |delta: Delta<'_>| {
-                match delta {
-                    Delta::Say(t) => recorder.transient(Transient::Token(t.to_string())),
-                    Delta::Think(r) => recorder.transient(Transient::Thinking(r.to_string())),
-                    Delta::Lost(usage) => {
-                        heard = true;
-                        recorder.emit_or_end(Forensic::UsageDelta {
-                            usage,
-                            generation: None,
-                            provider: None,
-                        });
-                    }
-                    Delta::Retry(_) => {}
+            &mut |delta: Delta<'_>| match delta {
+                Delta::Say(t) => {
+                    said.push_str(t);
+                    recorder.transient(Transient::Token(t.to_string()));
                 }
-                stream.push(recorder, delta);
-                if let Delta::Retry(cause) = delta {
+                Delta::Think(r) => recorder.transient(Transient::Thinking(r.to_string())),
+                Delta::Lost(usage) => {
+                    heard = true;
+                    recorder.emit_or_end(Forensic::UsageDelta {
+                        usage,
+                        generation: None,
+                        provider: None,
+                    });
+                }
+                Delta::Retry(cause) => {
+                    said.clear();
                     recorder.transient(Transient::Boundary);
                     recorder.transient(Transient::State(AgentState::WaitingToRetry));
                     if !std::mem::replace(&mut failed, true) {
@@ -181,18 +181,32 @@ impl Agent {
             &admit,
             exchange,
         );
-        recorder.check_available()?;
-        let cancelled = exchange.is_cancelled() || matches!(taken, Err(ProviderError::Cancelled));
-        stream.close(recorder);
         if heard || taken.is_ok() {
             self.body.gauges.heard(provider.selected(), sent_at);
         }
+        let turn = self.conclude(exchange, taken, said, sent, retried);
+        // After the line, so that no window misses the text between the two.
+        recorder.transient(Transient::Boundary);
+        turn
+    }
+
+    /// Read off what the request came to; `said` is the prose of the attempt in hand.
+    fn conclude(
+        &mut self,
+        exchange: &Scope,
+        taken: Result<StepOut, ProviderError>,
+        said: String,
+        sent: usize,
+        retried: bool,
+    ) -> Result<Turn, Fault> {
+        self.seam().check_available()?;
+        let cancelled = exchange.is_cancelled() || matches!(taken, Err(ProviderError::Cancelled));
         match taken {
             Ok(step) if cancelled => {
                 self.measure(step.usage, step.served, sent)?;
-                self.halted().map(Turn::Ends)
+                self.halted(said).map(Turn::Ends)
             }
-            _ if cancelled => self.halted().map(Turn::Ends),
+            _ if cancelled => self.halted(said).map(Turn::Ends),
             Err(ProviderError::Unavailable(RecordingFailure::Ended)) => {
                 Err(Unavailable::Ended.into())
             }
@@ -243,13 +257,11 @@ impl Agent {
             mut assistant_message,
             usage,
             stop_reason,
-            cut_short,
             served,
             thinker,
         } = step;
-        // The committed message, not the streaming accumulator, is the
-        // outcome's source of truth: a provider may return final text with no
-        // `Say` deltas.  Read before `admit_assistant` can stub empty content.
+        // The committed message, not the streamed prose, is the outcome's source of
+        // truth: a provider may return final text with no `Say` deltas.
         let spoke = assistant_message
             .content
             .first_text()
@@ -261,15 +273,13 @@ impl Agent {
             stop_reason.as_ref().map(|r| r.raw().to_string()),
             thinker,
         )?;
-        let ends = match (cut_short, stop_reason) {
-            // The cut rides on whole, cause and all: the caller's own
-            // `Forensic::ProviderError` is its one record, and the renderers
-            // read the remedy off the cause itself.
-            (Some(cause), _) => Err(ProviderError::Truncated {
-                cause: Box::new(cause),
-            }),
+        let ends = match stop_reason {
+            // The caller's `Forensic::ProviderError` is the cut's one record.
+            Some(StopReason::MaxTokens(stop_reason)) => {
+                Err(ProviderError::Truncated { stop_reason })
+            }
             // Only an answer that came to its own end is known whole.
-            (None, None | Some(StopReason::Completed(_) | StopReason::ToolCall(_))) => {
+            None | Some(StopReason::Completed(_) | StopReason::ToolCall(_)) => {
                 if !tool_calls.is_empty() {
                     return Ok(Turn::Calls(tool_calls));
                 }
@@ -279,7 +289,7 @@ impl Agent {
                     Outcome::Empty
                 })
             }
-            (None, Some(reason)) => Ok(Outcome::Stopped { reason }),
+            Some(reason) => Ok(Outcome::Stopped { reason }),
         };
         // A broken answer runs nothing, and each of its calls is owed a result.
         for call in tool_calls {
@@ -300,7 +310,7 @@ impl Agent {
         // A cancelled or lost batch admits nothing: a read run or a steer recorded
         // here would belong to the exchange being dropped.
         if exchange.is_cancelled() || self.live_engine().is_none() {
-            return self.halted().map(ControlFlow::Break);
+            return self.halted(String::new()).map(ControlFlow::Break);
         }
         // A reply leaves arrivals queued for the next exchange.
         if let Some(payload) = reply {
@@ -315,7 +325,7 @@ impl Agent {
         self.fire_schedules()?;
         self.steer(exchange)?;
         if exchange.is_cancelled() {
-            return self.halted().map(ControlFlow::Break);
+            return self.halted(String::new()).map(ControlFlow::Break);
         }
         let climbed = self.climbed(exchange);
         // After the gauges, whose probes may meet the loss.
@@ -521,21 +531,15 @@ impl Agent {
     }
 
     /// The exchange halted: its engine was terminally lost, or it was cancelled.
-    /// A cancellation's `Forensic::Cancelled` comes from `quiesce` itself; the
-    /// view fold draws it.
-    fn halted(&mut self) -> Result<Outcome, Fault> {
+    /// `quiesce` writes `said`, the prose of a stopped answer, and the cancellation.
+    fn halted(&mut self, said: String) -> Result<Outcome, Fault> {
         if let EngineState::Lost(Loss::Disconnected(lost)) = &self.state {
             return Err(lost.clone().into());
         }
-        self.body.log.quiesce(QuiesceReason::Cancelled)?;
+        self.body.log.quiesce(QuiesceReason::Cancelled { said })?;
         Ok(Outcome::Cancelled)
     }
 }
-
-/// Stands in for an assistant message that would serialise to no substantive
-/// content.  Anthropic rejects an empty assistant turn once a later message
-/// makes it non-final, and the empty nudge appends a user prompt right after.
-const EMPTY_ASSISTANT_STUB: &str = "(no content)";
 
 /// What each call of an answer that broke off is answered with.
 const BROKEN_OFF: &str = "not run: this answer broke off, so none of its commands ran";
@@ -575,18 +579,6 @@ fn admit_assistant(msg: &mut ChatMessage) -> Vec<ToolCall> {
         if !call.fn_arguments.is_object() {
             call.fn_arguments = serde_json::json!({});
         }
-    }
-    let substantive = msg.content.iter().any(|p| match p {
-        ContentPart::Text(t) => !t.trim().is_empty(),
-        ContentPart::ToolCall(_) | ContentPart::Binary(_) | ContentPart::ToolResponse(_) => true,
-        // Reasoning and thought signatures ride alongside real content,
-        // never as it: alone they are not a renderable turn.
-        ContentPart::ThoughtSignature(_)
-        | ContentPart::ReasoningContent(_)
-        | ContentPart::Custom(_) => false,
-    });
-    if !substantive {
-        msg.content = MessageContent::from_text(EMPTY_ASSISTANT_STUB);
     }
     calls
 }

@@ -25,12 +25,10 @@ pub(super) fn dispatch(
     session: &mut Agent,
 ) -> Result<bool, Uncommitted> {
     match thought(input) {
-        // The fold extends one thinking block with each following thinking
-        // record, so a thought without a newline would be continued mid-line.
         Ok(text) => (session.body.log)
             .answer_call(
                 Display::Thinking {
-                    text: format!("{}\n", text.trim_end()),
+                    text: text.trim_end().into(),
                 }
                 .into(),
                 ToolResult {

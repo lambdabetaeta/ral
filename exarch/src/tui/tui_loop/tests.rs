@@ -304,7 +304,7 @@ fn parent_prose_is_copyable_while_its_helper_still_owes_a_report() {
     let (mut app, _served) = app_for_host(&mut host);
     let root = app.tabs.focused();
     submit(&mut app, "please help");
-    // The answer is recorded and its open line retired.
+    // The answer is recorded and its unfinished text retired.
     until(&mut app, |app| {
         app.latest_reply() == "waiting for help" && app.copy_line().is_ok()
     });

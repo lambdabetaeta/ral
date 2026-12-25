@@ -29,12 +29,6 @@ impl Refusal {
     }
 }
 
-pub(super) enum Attempt<T> {
-    /// A completed attempt, including a committed partial stream.
-    Done(T),
-    Failed(ProviderError),
-}
-
 impl ProviderError {
     /// The least wait after which asking again may succeed; `None` where no
     /// wait mends it.
@@ -54,7 +48,7 @@ impl ProviderError {
 pub(super) async fn retry_with_backoff<T, D: FnMut(Delta<'_>)>(
     cancel: &Scope,
     on_delta: &mut D,
-    mut one: impl AsyncFnMut(&mut D) -> Attempt<T>,
+    mut one: impl AsyncFnMut(&mut D) -> Result<T, ProviderError>,
 ) -> Result<T, ProviderError> {
     let mut first_failure = None;
     let mut failures = 0;
@@ -64,8 +58,8 @@ pub(super) async fn retry_with_backoff<T, D: FnMut(Delta<'_>)>(
             return Err(ProviderError::Cancelled);
         }
         let mut error = match one(on_delta).await {
-            Attempt::Done(value) => return Ok(value),
-            Attempt::Failed(error) => error,
+            Ok(value) => return Ok(value),
+            Err(error) => error,
         };
         failures += 1;
         let began: Instant = *first_failure.get_or_insert_with(Instant::now);
@@ -116,9 +110,9 @@ mod tests {
         let ended = retry_with_backoff(&scope, &mut |_| told += 1, async |_| {
             made.push(start.elapsed());
             if start.elapsed() < well {
-                Attempt::Failed(failure.clone())
+                Err(failure.clone())
             } else {
-                Attempt::Done(())
+                Ok(())
             }
         })
         .await;
@@ -170,7 +164,7 @@ mod tests {
         let cancel = SessionScope::default().child();
         let start = Instant::now();
         let mut ignore = |_: Delta<'_>| {};
-        let failing = async |_: &mut _| Attempt::<()>::Failed(down());
+        let failing = async |_: &mut _| Err::<(), _>(down());
         let (ended, ()) = tokio::join!(retry_with_backoff(&cancel, &mut ignore, failing), async {
             tokio::time::sleep(Duration::from_secs(100)).await;
             cancel.cancel(CancelCause::Interrupted);

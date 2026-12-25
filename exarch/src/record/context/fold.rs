@@ -9,7 +9,7 @@ use crate::record::{
     Authored, BlockId, Display, Forensic, LocalTranscript, Locus, NonEmpty, QuiesceReason, Record,
     Recorded, Refusal, Seq, ToolResult, Transcript, Verdict,
 };
-use genai::chat::ChatMessage;
+use genai::chat::{ChatMessage, MessageContent};
 
 impl Context {
     /// Whether `/rewind anchor` may be recorded now: the anchor is a turn that
@@ -251,6 +251,9 @@ pub(crate) fn completion(dispatch: &Locus, result: ToolResult, failed: bool) -> 
     }
 }
 
+/// What a stopped answer is followed by.
+const STOPPED: &str = "Your answer was stopped here, before its end.";
+
 /// The rows `context` owes when its work ends for `reason`; `answer` is what a
 /// dispatched call is told.
 pub(crate) fn quiesce_rows(
@@ -267,24 +270,36 @@ pub(crate) fn quiesce_rows(
         let content = answer.expect("a dispatched call has an evidence answer");
         completion(dispatch, ToolResult { id, content }, true)
     });
+    let answered = |message| {
+        Authored::from(LocalTranscript::AssistantMessage {
+            turn: context.next_id(),
+            message,
+            stop_reason: None,
+            thinker: None,
+        })
+    };
     let (unrun, marker) = match reason {
-        QuiesceReason::Cancelled => (None, Some(Authored::Present(Forensic::Cancelled.into()))),
-        QuiesceReason::Replied if context.is_mid_turn() => (
-            None,
-            Some(
-                LocalTranscript::AssistantMessage {
-                    turn: context.next_id(),
-                    message: ChatMessage::assistant(
-                        "[EXARCH // Deliberation ended: replied to parent.]",
-                    ),
-                    stop_reason: Some("replied".into()),
-                    thinker: None,
-                }
-                .into(),
-            ),
-        ),
-        QuiesceReason::Engine(text) => (Some(text), None),
-        QuiesceReason::Aborted | QuiesceReason::Replied | QuiesceReason::Restarted => (None, None),
+        QuiesceReason::Cancelled { said } => {
+            let stopped = (!said.trim().is_empty()).then(|| {
+                let notice = LocalTranscript::Notice {
+                    text: STOPPED.into(),
+                };
+                [answered(ChatMessage::assistant(said)), notice.into()]
+            });
+            let cancelled = Authored::Present(Forensic::Cancelled.into());
+            (
+                None,
+                stopped.into_iter().flatten().chain([cancelled]).collect(),
+            )
+        }
+        QuiesceReason::Replied if context.is_mid_turn() => {
+            let empty = ChatMessage::assistant(MessageContent::default());
+            (None, vec![answered(empty)])
+        }
+        QuiesceReason::Engine(text) => (Some(text), Vec::new()),
+        QuiesceReason::Aborted | QuiesceReason::Replied | QuiesceReason::Restarted => {
+            (None, Vec::new())
+        }
     };
     let unrun = unrun.as_deref().unwrap_or(UNRUN_TOOL_CALL);
     NonEmpty::collect(

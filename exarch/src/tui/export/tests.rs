@@ -2,7 +2,7 @@ use super::*;
 use crate::app::RunLock;
 use crate::record::{
     Authored, Decision, Display, Line, LocalControl, LocalPost, LocalRow, LocalSender,
-    LocalTranscript, NonEmpty, PostId, Presentation, Selected, Started, Verb, Voice, commit_line,
+    LocalTranscript, NonEmpty, PostId, Selected, Started, Verb, Voice, commit_line,
 };
 use crate::tui::app::tests::app_of;
 use ral_core::own::{OwnDir, TestDir};
@@ -66,15 +66,15 @@ fn append(out: &mut impl Write, line: &Line) {
 fn conversation(run: &OwnDir) {
     let mut file = run.open_write(RECORD).unwrap();
     append(&mut file, &head());
-    let answer = Presentation::Display(Display::Answer {
-        text: "the answer\n".into(),
+    let answer = Authored::Transcript(LocalTranscript::AssistantMessage {
+        turn: 2,
+        message: genai::chat::ChatMessage::assistant("the answer\n"),
+        stop_reason: None,
+        thinker: None,
     });
     append(
         &mut file,
-        &local(
-            prompt(1, "first prompt"),
-            vec![Authored::Present(answer).into()],
-        ),
+        &local(prompt(1, "first prompt"), vec![answer.into()]),
     );
     append(
         &mut file,
@@ -97,7 +97,7 @@ fn conversation(run: &OwnDir) {
             withdrawn: Vec::new(),
         }),
     );
-    append(&mut file, &local(prompt(2, "second prompt"), Vec::new()));
+    append(&mut file, &local(prompt(3, "second prompt"), Vec::new()));
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn a_live_export_certifies_what_it_reads_and_excludes_later_rows() {
     let line = crate::bus::commits(recorder).last().unwrap().number();
     assert!(!recorder.is_synced());
     let _later = recorder
-        .emit(Display::Answer {
+        .emit(Display::Thinking {
             text: "not in the export\n".into(),
         })
         .unwrap();

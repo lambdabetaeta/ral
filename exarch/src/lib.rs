@@ -65,7 +65,12 @@ use ral_core::protocol::RecordedGrants;
 use ral_core::sync::LockExt as _;
 use record::{AgentId, PostId, Resumed, recover};
 use runs::Resume;
-use std::{collections::BTreeMap, io, path::Path, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    io::{self, IsTerminal},
+    path::Path,
+    sync::Arc,
+};
 
 /// Engine definitions for local and `--engine` sessions.
 pub static ENGINE_DEFINITIONS: [ral_core::engine::EngineDefinition; 1] =
@@ -689,8 +694,9 @@ impl Launching<'_> {
                     return Err("headless launch did not stage exactly one root submission".into());
                 };
                 let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+                let terminal = err.is_terminal();
                 let selected = host.port().selected(root);
-                headless::Headless::new(root, &mut out, &mut err).run(
+                headless::Headless::new(root, &mut out, &mut err, terminal).run(
                     &host.port(),
                     host.feed(),
                     info,

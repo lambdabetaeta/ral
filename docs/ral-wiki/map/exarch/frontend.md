@@ -1,7 +1,7 @@
 ---
-generated_at_commit: 52a96475a
+generated_at_commit: 1077f1371
 generated_at_date: 2026-12-25
-covers_paths: [exarch/src/bus.rs, exarch/src/bus/act.rs, exarch/src/bus/act/, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/post.rs, exarch/src/bus/run.rs, exarch/src/bus/seam.rs, exarch/src/bus/seam/, exarch/src/bus/session.rs, exarch/src/bus/session/, exarch/src/bus/stream.rs, exarch/src/bus/stream/, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
+covers_paths: [exarch/src/bus.rs, exarch/src/bus/act.rs, exarch/src/bus/act/, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/post.rs, exarch/src/bus/run.rs, exarch/src/bus/seam.rs, exarch/src/bus/seam/, exarch/src/bus/session.rs, exarch/src/bus/session/, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
 
 # Map: exarch / frontend
@@ -17,7 +17,6 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 - `bus/act.rs`: the judge of a window's acts, `Asked`, `Deed` and `Declined`, reached through `Port::act`.
 - `bus/seam.rs`: `Emitter`, the handle on the `Run` fixed to one agent, `Emitter::{emit, commit, transcribe, attach, certify, with_admission}`.
 - `bus/session.rs`: `AgentLog`, one agent's authoring handle and owner-local transcript fold: `born`, `begin_tool_call`, `complete_tool_call`, `quiesce`; `Uncommitted`.
-- `bus/stream.rs`: `Stream`, the prose and reasoning deltas cut into records.
 - `bus/signal.rs`: `Signal::{Commit, Born, Transient, Log}`; a commit carries one line's attached agent slices, `Log` a `Reach`.
 - `bus/sink.rs`: `Sink::accept` routes the feed to `commit` (one agent slice, by default stepping `fact`), `born` and `transient`.
 - `bus/channel.rs`: `BusSender`, `BusReceiver`, `WeakSender`, and `MERGE_TEXT_CAP` (256 KiB).
@@ -42,7 +41,7 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 
 ## Headless
 
-- `headless.rs`: `Headless::run`, which releases a reply only once `Port::certify` passes its line, the staged-post `Seed` tracker, `Sink` projection and `OutputFormat` for ral text or JSON.
+- `headless.rs`: `Headless::run`, which releases a reply only once `Port::certify` passes its line, the staged-post `Seed` tracker, `Sink` projection and `OutputFormat` for ral text or JSON. An answer's prose goes to stderr, as it comes if stderr is a terminal and else when it ends; stdout is the reply alone.
 
 ## See also
 

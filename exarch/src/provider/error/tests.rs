@@ -347,21 +347,6 @@ fn a_held_request_is_a_refusal_with_no_response() {
 }
 
 #[test]
-fn a_stall_nested_256_deep_is_still_summarised() {
-    let mut error = ProviderError::stream_ended_without_end("service", "model");
-    for _ in 0..256 {
-        error = ProviderError::Truncated {
-            cause: Box::new(CutShort::Stalled(error)),
-        };
-    }
-    assert!(error.stall_cause().is_some());
-    assert_eq!(error.advice().len(), 1);
-    let summary = error.summary();
-    assert_eq!(summary.matches("stream stalled").count(), 256);
-    assert!(summary.contains("without a completion event"), "{summary}");
-}
-
-#[test]
 fn body_detail_preserves_ui_only_snippet_behavior() {
     for (body, expected) in [
         (

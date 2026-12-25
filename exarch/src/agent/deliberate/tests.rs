@@ -97,9 +97,15 @@ fn requests(records: &[Record]) -> usize {
     records.iter().filter(started).count()
 }
 
+/// What the model in force would be sent of the agent's turns.
+fn sent(session: &Agent) -> Vec<ChatMessage> {
+    let context = session.body.log.context();
+    context.rendered_for(&session.body.client)
+}
+
 /// The texts of the turns the model is shown, in order.
 fn shown(session: &Agent) -> Vec<String> {
-    let messages = session.rendered_messages().into_iter();
+    let messages = sent(session).into_iter();
     messages
         .filter(|m| !is_began(m))
         .filter_map(|m| m.content.first_text().map(str::to_string))

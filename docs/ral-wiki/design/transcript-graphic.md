@@ -26,6 +26,7 @@ Variables differ in what they can say.
 - **The rail is the keystone.** The left two columns of every block carry shape, hue and lightness at once, so the session's shape reads as a thumbnail. The human's prompt is the one block not tinted by an agent's hue.
 - **Position separates events from state.** The rail on the left is what happened; the pin register on the right edge is what is ([[design/pins|pins]]). The agents-by-turns matrix re-projects the same blocks: row hue is the agent, brightness is token spend relative to the heaviest spender.
 - **Detail is dialled, not toggled.** A dialable part reads at `Tally` (the numbers), `Summary` (the representative slice) or `Full`, and opens at `Summary`. A run's effects and a diff dial down to `Tally`; a deliberation and an event with a text beneath floor at `Summary`. No block reduces to its glyph, and prose, being the answer rather than process, is never reduced.
+- **An answer is read as thought and then prose.** However the model interleaved them, its thoughts join the deliberation before them as one stretch, and its prose is one block after it.
 - **A run of observations is one block.** Reads, greps and execs are recoverable context and coalesce under the call that made them; a run of file changes and an event are barriers that end the run.
 
 ## Cards: open documents over closed marks

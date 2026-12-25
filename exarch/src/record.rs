@@ -61,6 +61,7 @@ pub use log::{Failure, Unavailable};
 pub(crate) use log::{commit_line, parse_line, sample_lines};
 pub use mail::Mail;
 pub(crate) use mail::{grouped, joined, listed, message_text, wakeup_text};
+pub use message::prose;
 pub use model::Model;
 pub use non_empty::NonEmpty;
 pub use schedules::Schedules;
@@ -538,9 +539,7 @@ impl EnquiryAction {
     }
 }
 
-/// The records the view fold needs — cut, coalesced, and reduced *before*
-/// they reach the seam, so a resumed scrollback matches what the user
-/// actually saw.
+/// What the view fold draws and the transcript does not say.
 ///
 /// Field shapes here are this parcel's own choice: they carry each fact's
 /// "data half" in a form the log can round-trip, never the mark
@@ -552,17 +551,8 @@ impl EnquiryAction {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Display {
-    /// One line of a reasoning run, or the run's tail where the prose after
-    /// it begins.  Consecutive ones grow one block, and the run's own deltas
-    /// are superseded line by line as they land.
+    /// The `thinking` tool's thought.
     Thinking {
-        text: String,
-    },
-    /// One line of the assistant's own prose, cut at the newline that
-    /// completed it — so one `AssistantMessage` yields many of these, and a
-    /// reader sees the answer as it is spoken.  Consecutive ones grow one
-    /// block, which is why the cut needs no meaning of its own.
-    Answer {
         text: String,
     },
     ToolCall {
@@ -984,13 +974,11 @@ pub struct Resumed {
 #[derive(Debug, Clone)]
 pub enum Transient {
     Token(String),
-    /// A live reasoning token, superseded line by line by [`Display::Thinking`]
-    /// as the worker records each line it completes.
+    /// A live reasoning token.
     Thinking(String),
     State(AgentState),
-    /// The producer's flush signal ending a streaming step, emitted once the
-    /// step's last record has landed: a printer may take it as leave to drop
-    /// whatever line each lane still has open, since no record will cover it.
+    /// Ends a request, after what it logs, and a failed attempt: a printer drops
+    /// the unfinished texts it still holds, since no record will cover them.
     Boundary,
     Died {
         reason: Cause,
@@ -1022,7 +1010,10 @@ pub struct ToolResult {
 /// breadcrumb.
 #[derive(Clone)]
 pub enum QuiesceReason {
-    Cancelled,
+    /// `said` is the prose of an answer stopped as it came, blank for none.
+    Cancelled {
+        said: String,
+    },
     Aborted,
     /// A sub-agent replied without a closing assistant message.
     Replied,
@@ -1190,6 +1181,15 @@ impl Commit {
     }
     pub fn records(&self) -> &NonEmpty<Recorded<Record>> {
         &self.0
+    }
+    /// Whether it logs an answer, whose unfinished texts are no more.
+    pub(crate) fn answers(&self) -> bool {
+        (self.0.iter()).any(|record| {
+            matches!(
+                record.value(),
+                Record::Transcript(Transcript::AssistantMessage { .. })
+            )
+        })
     }
     /// What the slice's rows spent.
     pub(crate) fn usage(&self) -> Usage {

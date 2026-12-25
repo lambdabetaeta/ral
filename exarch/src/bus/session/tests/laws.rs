@@ -32,6 +32,7 @@ fn thought_reply(text: &str) -> (ChatMessage, Option<Thinker>) {
     let thinker = Thinker {
         signer: "key".into(),
         model: "claude-opus-5-6".into(),
+        sendable: None,
         tools: "tools".into(),
     };
     (

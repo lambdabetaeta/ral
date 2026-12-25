@@ -1,6 +1,7 @@
 //! Headless frontend: wait for the staged seed's certified reply.
 //!
-//! The reply goes to stdout; progress, failures, and the run summary go to stderr.
+//! The reply goes to stdout; the answers, progress, failures, and the run
+//! summary go to stderr.
 
 use crate::SessionInfo;
 use crate::card::{self, Mark, Tag, observation_card};
@@ -32,6 +33,11 @@ pub enum OutputFormat {
 pub struct Headless<'a> {
     out: &'a mut (dyn Write + Send),
     err: &'a mut (dyn Write + Send),
+    /// What `err` has been shown of the answer in hand; `None` where it is no
+    /// terminal, and an answer is printed only whole.
+    printed: Option<String>,
+    /// Whether `err` stands inside a line.
+    mid_line: bool,
     /// Fleet usage is read once from the port, never added by the sink.
     usage: Usage,
     root_id: AgentId,
@@ -45,7 +51,6 @@ pub struct Headless<'a> {
     reply: Option<ral_core::data::FOValue>,
     panicked: bool,
     shell_silent: bool,
-    ended_with_newline: bool,
     fold: Blocks,
     seed: Option<Seed>,
     death: Option<(Cause, Vec<String>)>,
@@ -65,10 +70,13 @@ impl<'a> Headless<'a> {
         root_id: AgentId,
         out: &'a mut (dyn Write + Send),
         err: &'a mut (dyn Write + Send),
+        terminal: bool,
     ) -> Self {
         Self {
             out,
             err,
+            printed: terminal.then(String::new),
+            mid_line: false,
             usage: Usage::default(),
             root_id,
             started: Instant::now(),
@@ -77,7 +85,6 @@ impl<'a> Headless<'a> {
             reply: None,
             panicked: false,
             shell_silent: false,
-            ended_with_newline: false,
             fold: Blocks::default(),
             seed: None,
             death: None,
@@ -108,15 +115,16 @@ impl<'a> Headless<'a> {
         // `via=` prints what `--via` takes.
         if let Some(selected) = selected {
             let via = (selected.via.as_ref()).map_or_default(|via| format!(" via={via}"));
-            let _ = writeln!(
-                self.err,
+            self.note(format_args!(
                 "exarch: provider={} model={}{via} profile={}",
                 selected.account, selected.model, info.profile
-            );
+            ));
         }
         let mut r = self.attend(feed, port);
         self.usage = port.usage();
         let elapsed = self.started.elapsed();
+        // stderr and stdout may be one screen.
+        self.end_line();
         // A write failure here (e.g. a closed pipe) must not report as the clean
         // success `r` would otherwise carry — text and JSON both project the same
         // reply the run produced, whether or not the run itself succeeded.
@@ -126,7 +134,7 @@ impl<'a> Headless<'a> {
                 writeln!(self.out, "{result}").err()
             }
             OutputFormat::Text => match self.write_reply() {
-                Ok(true) if !self.ended_with_newline => {
+                Ok(true) => {
                     // So the next shell prompt lands at column 1.
                     writeln!(self.out).err()
                 }
@@ -139,14 +147,13 @@ impl<'a> Headless<'a> {
         {
             r = Err(format!("writing reply: {e}"));
         }
-        let _ = writeln!(self.err, "Run log: {run_dir}/{}", record::RECORD);
-        let _ = writeln!(
-            self.err,
+        self.note(format_args!("Run log: {run_dir}/{}", record::RECORD));
+        self.note(format!(
             "[done] {} turns · {:.1}s · {}",
             self.turns,
             elapsed.as_secs_f64(),
             self.usage
-        );
+        ));
         r
     }
 
@@ -207,8 +214,9 @@ impl<'a> Headless<'a> {
         }
     }
 
-    /// Write the deliberate reply as ral's existing `VALUE` projection. A
-    /// unit reply has no textual projection and therefore writes nothing.
+    /// Write the deliberate reply as ral's existing `VALUE` projection, and
+    /// report whether it still owes a newline.  A unit reply has no textual
+    /// projection and therefore writes nothing.
     fn write_reply(&mut self) -> io::Result<bool> {
         let Some(reply) = &self.reply else {
             return Ok(false);
@@ -218,8 +226,7 @@ impl<'a> Headless<'a> {
         };
         self.out.write_all(text.as_bytes())?;
         self.out.flush()?;
-        self.ended_with_newline = text.as_bytes().last() == Some(&b'\n');
-        Ok(true)
+        Ok(!text.ends_with('\n'))
     }
 }
 
@@ -380,7 +387,7 @@ impl Sink for Headless<'_> {
         }
         match t {
             Transient::Fault { text } | Transient::Elided { text } => {
-                let _ = writeln!(self.err, "{text}");
+                self.note(text);
             }
             Transient::Died { reason, failures } => {
                 if id == self.root_id {
@@ -390,38 +397,47 @@ impl Sink for Headless<'_> {
             }
             Transient::ShellSilent(silent) => {
                 if std::mem::replace(&mut self.shell_silent, *silent) != *silent {
-                    let _ = writeln!(
-                        self.err,
-                        "[{}]",
-                        if *silent {
-                            "the agent's shell is silent; waiting for it"
-                        } else {
-                            "the agent's shell is heard again"
-                        }
-                    );
+                    self.note(if *silent {
+                        "[the agent's shell is silent; waiting for it]"
+                    } else {
+                        "[the agent's shell is heard again]"
+                    });
                 }
             }
-            // The stream boundary retires a live edge nothing here holds, and
-            // the turn it closes is counted off `Forensic::TurnStarted` instead.
-            Transient::Boundary
-            | Transient::Token(_)
-            | Transient::Thinking(_)
-            | Transient::State(_) => {}
+            Transient::Token(text) => {
+                if let Some(printed) = &mut self.printed {
+                    printed.push_str(text);
+                    self.put(text);
+                }
+            }
+            // Text still in hand is of an attempt that broke.
+            Transient::Boundary => {
+                self.end_line();
+                if let Some(printed) = &mut self.printed {
+                    printed.clear();
+                }
+            }
+            Transient::Thinking(_) | Transient::State(_) => {}
         }
     }
 }
 
 impl Headless<'_> {
-    /// Step the root's fold and print what the step added: a block opened, a
-    /// member joined to the tail, an effect joined to its call.  A block
-    /// *grown* is prose or reasoning, the two lanes this projection draws
-    /// nothing for at all, and a patched call's line count reaches stderr
-    /// through no line either.
+    /// Step the root's fold and print what the step added: blocks opened, a
+    /// member joined to the tail, an effect joined to its call.  Reasoning is
+    /// not drawn, and a patched call's line count reaches stderr
+    /// through no line.
     fn step(&mut self, rec: &Recorded<Record>) {
         let mut fold = std::mem::take(&mut self.fold);
         match fold.step(rec).0 {
+            Delta::Opened(n) => {
+                let first = fold.blocks().len().saturating_sub(n);
+                for block in fold.blocks().range(first..) {
+                    self.print_block(block.kind());
+                }
+            }
             // A rewind cuts first and opens its event after.
-            Delta::Opened | Delta::Joined | Delta::Cleared | Delta::Rewound => {
+            Delta::Joined | Delta::Cleared | Delta::Rewound => {
                 if let Some(block) = fold.blocks().back() {
                     self.print_block(block.kind());
                 }
@@ -431,7 +447,7 @@ impl Headless<'_> {
                     self.print_marks(observation_card(effect).marks());
                 }
             }
-            Delta::Grew | Delta::Patched(_) | Delta::Quiet => {}
+            Delta::Patched(_) | Delta::Quiet => {}
         }
         self.fold = fold;
     }
@@ -464,33 +480,63 @@ impl Headless<'_> {
             K::Card { card } => self.print_marks(card.marks()),
             K::Context { rows } => self.print_marks(record::context_rows_card(rows).marks()),
             K::Turn { id } => self.print_turn(*id),
-            K::Prompt { .. } | K::Answer { .. } | K::Aside => {}
+            K::Answer { text } => self.print_answer(text),
+            K::Prompt { .. } | K::Aside => {}
         }
+    }
+
+    /// The prose whole, unless it is what was already shown.
+    fn print_answer(&mut self, text: &str) {
+        let shown = self.printed.as_mut().map(std::mem::take);
+        if shown.as_deref() != Some(text) {
+            self.end_line();
+            self.put(text);
+        }
+        self.end_line();
+    }
+
+    fn put(&mut self, text: &str) {
+        let _ = write!(self.err, "{text}");
+        if !text.is_empty() {
+            self.mid_line = !text.ends_with('\n');
+        }
+    }
+
+    fn end_line(&mut self) {
+        if std::mem::take(&mut self.mid_line) {
+            let _ = writeln!(self.err);
+        }
+    }
+
+    /// A line of its own.
+    fn note(&mut self, line: impl std::fmt::Display) {
+        self.end_line();
+        let _ = writeln!(self.err, "{line}");
     }
 
     fn print_call(&mut self, intent: Option<&str>, cmd: &str) {
         let mut mark = "▸";
         for line in intent.into_iter().flat_map(str::lines).chain(cmd.lines()) {
-            let _ = writeln!(self.err, "{mark} {line}");
+            self.note(format_args!("{mark} {line}"));
             mark = " ";
         }
     }
 
     fn print_turn(&mut self, turn: u64) {
         self.turns += 1;
-        let _ = writeln!(self.err, "[turn {turn}]");
+        self.note(format_args!("[turn {turn}]"));
     }
 
     fn print_marks(&mut self, marks: &[Mark]) {
         for line in card_stderr(marks) {
-            let _ = writeln!(self.err, "{line}");
+            self.note(line);
         }
     }
 
     /// An event's mark and head, what is beneath it, and its remedy.
     fn print_event(&mut self, event: &Event) {
         let head: String = event.head.iter().map(|span| span.text.as_str()).collect();
-        let _ = writeln!(self.err, "{} {head}", event.sign.glyph());
+        self.note(format_args!("{} {head}", event.sign.glyph()));
         self.print_marks(&event.beneath);
         if let Some(remedy) = event.remedy {
             let hint = match remedy {
@@ -505,7 +551,7 @@ impl Headless<'_> {
                     "once the service answers, resume this exarchate with --resume and a prompt"
                 }
             };
-            let _ = writeln!(self.err, "  hint: {hint}");
+            self.note(format_args!("  hint: {hint}"));
         }
     }
 }

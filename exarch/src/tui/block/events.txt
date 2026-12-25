@@ -57,10 +57,6 @@
   message  HTTP 401
     ↳ /providers to replace the key, or /login to sign in again?
 
-╳ error stream stalled
-  cause  a silent stream
-  kept   partial reply
-
 ╳ error unknown command
 
 ╳ error still running

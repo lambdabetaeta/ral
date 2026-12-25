@@ -47,7 +47,7 @@ fn act(verb: EnquiryAction, subject: &str, outcome: Result<&str, &str>) -> Recor
 }
 
 fn answer(text: &str) -> Record {
-    Display::Answer { text: text.into() }.into()
+    crate::agent::testkit::answer_row(text).into()
 }
 
 fn card(text: &str) -> Record {
@@ -138,11 +138,10 @@ fn what_an_event_leaves_standing() {
     assert_eq!(sb.prompts().first().map(|(turn, _)| *turn), Some(4));
 }
 
-/// An open line reads inside the part that will absorb it, and never
-/// touches the memo — the record that completes it changes the text and
-/// not the picture.
+/// An unfinished thought reads inside the burst that will take it, and never
+/// touches the memo.
 #[test]
-fn an_open_line_reads_inside_the_part_it_joins() {
+fn an_unfinished_thought_reads_inside_the_burst_it_joins() {
     let thinking = Display::Thinking {
         text: "first thought\n".into(),
     };
@@ -156,7 +155,7 @@ fn an_open_line_reads_inside_the_part_it_joins() {
     }
     let (kind, face) = (group.blocks()[0].kind(), group.blocks()[0].slot());
     let committed = face.rendered().len();
-    let (live, ..) = face.live(kind, READ_W, AgentSlot(0), "and a second");
+    let (live, ..) = face.live(kind, READ_W, AgentSlot(0), ("and a second", 0));
     assert_eq!(face.rendered().len(), committed);
     assert!(live.iter().any(|row| row.plain().contains("and a second")));
 }

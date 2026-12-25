@@ -70,8 +70,7 @@ fn an_engine_lost_during_provider_streaming_cancels_nothing() {
         "the post-exchange probe does not replace at rest"
     );
     assert_eq!(session.disconnect_cause(), Some(dropped()));
-    assert!(crate::bus::drain_records(rx).iter().any(|r| matches!(
-        r,
-        Record::Display(crate::record::Display::Answer { text, .. }) if text == "done"
-    )));
+    assert!(
+        (crate::bus::drain_records(rx).iter()).any(|r| crate::agent::testkit::answers(r, "done"))
+    );
 }

@@ -1,6 +1,6 @@
 //! Canned replies for the `Backend::Scripted` arm, so tests never dial out.
 
-use super::{CutShort, Delta, ProviderError, Served, StepOut, Usage};
+use super::{Delta, ProviderError, Served, StepOut, Usage};
 use genai::chat::{ChatMessage, StopReason, ToolCall};
 use ral_core::sync::LockExt;
 use std::collections::VecDeque;
@@ -23,7 +23,6 @@ fn step(message: ChatMessage, stop_reason: Option<StopReason>) -> StepOut {
         assistant_message: message,
         usage: Usage::default(),
         stop_reason,
-        cut_short: None,
         served: Served::default(),
         thinker: None,
     }
@@ -50,24 +49,6 @@ impl Reply {
         Self::of(text, Ok(answered(message)))
     }
 
-    /// A turn whose stream broke after `text` reached the caller, on a cause
-    /// the driver would retry: production stalls only on those, and reports
-    /// no usage for the cut turn.
-    pub fn stalled(text: &str) -> Self {
-        let message = ChatMessage::assistant(text.to_string());
-        Self::of(
-            text,
-            Ok(StepOut {
-                usage: Usage::unreported(true),
-                cut_short: Some(CutShort::Stalled(ProviderError::Transient {
-                    cause: crate::failure::ServiceFailure::new("the stream stalled"),
-                    attempts: 1,
-                })),
-                ..step(message, None)
-            }),
-        )
-    }
-
     pub fn tool_calls(calls: Vec<ToolCall>) -> Self {
         let stop = StopReason::ToolCall("tool_use".into());
         Self::of("", Ok(step(ChatMessage::assistant(calls), Some(stop))))
@@ -76,19 +57,10 @@ impl Reply {
     /// An answer cut at the output limit, with the calls it had made.
     pub fn cut(calls: Vec<ToolCall>) -> Self {
         let stop = StopReason::MaxTokens("max_tokens".into());
-        Self::of(
-            "",
-            Ok(StepOut {
-                cut_short: Some(CutShort::OutputCap {
-                    stop_reason: "max_tokens".into(),
-                }),
-                ..step(ChatMessage::assistant(calls), Some(stop))
-            }),
-        )
+        Self::of("", Ok(step(ChatMessage::assistant(calls), Some(stop))))
     }
 
-    /// A reply with no content parts, unlike `text("")` and its one empty part:
-    /// the turn `admit_assistant` in `agent/deliberate.rs` must fill with a stub.
+    /// A reply with no content parts, unlike `text("")` and its one empty part.
     pub fn empty() -> Self {
         let message = ChatMessage::assistant(genai::chat::MessageContent::default());
         Self::of("", Ok(answered(message)))

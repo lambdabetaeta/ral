@@ -626,7 +626,10 @@ fn at(hit: Hit) -> (Span, NodeKind, Option<Span>, String) {
 fn abandoned_work_is_kept_whole_and_read_whole() {
     let mut s = fresh_root();
     s.append_user("interrupted".into(), Voice::Human).unwrap();
-    s.quiesce(QuiesceReason::Cancelled).unwrap();
+    s.quiesce(QuiesceReason::Cancelled {
+        said: String::new(),
+    })
+    .unwrap();
     assert!(s.context().is_ready());
     s.append_user("run the tools".into(), Voice::Human).unwrap();
     let calls = vec![tool_call("ran"), tool_call("never")];
@@ -634,7 +637,10 @@ fn abandoned_work_is_kept_whole_and_read_whole() {
         .unwrap();
     complete_tool(&mut s, "ran", "result");
     assert!(!s.context().is_ready(), "an outstanding call holds the log");
-    s.quiesce(QuiesceReason::Cancelled).unwrap();
+    s.quiesce(QuiesceReason::Cancelled {
+        said: String::new(),
+    })
+    .unwrap();
     assert!(s.context().is_ready());
     complete_round(&mut s, "next", "answer");
     let rendered = s.context().rendered();
@@ -806,7 +812,7 @@ fn a_failed_capstone_keeps_the_committed_result() {
 /// and without one the fold could not tell it from an interruption, and
 /// would read the whole of that work as its note.
 #[test]
-fn a_reply_keeps_its_capstone_and_stays_visible() {
+fn a_reply_closes_its_turn_with_an_answer_that_says_nothing() {
     let mut s = fresh_root();
     s.append_user("do the work".into(), Voice::Human).unwrap();
     s.append_assistant(assistant_with_tool("call"), None, None)
@@ -814,11 +820,12 @@ fn a_reply_keeps_its_capstone_and_stays_visible() {
     complete_tool(&mut s, "call", "done");
     s.quiesce(QuiesceReason::Replied).unwrap();
     complete_round(&mut s, "follow-up", "answer");
+    let sent = s
+        .context()
+        .rendered_for(&Provider::scripted("m", Script::new()));
     assert!(
-        s.context().rendered().iter().any(|message| {
-            message.content.first_text()
-                == Some("[EXARCH // Deliberation ended: replied to parent.]")
-        }),
+        sent.iter()
+            .any(|message| message.content.first_text() == Some("(no content)")),
         "a replied turn stays whole in the child's own context"
     );
 }

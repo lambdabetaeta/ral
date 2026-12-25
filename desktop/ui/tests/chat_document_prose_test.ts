@@ -1,10 +1,9 @@
 /// <reference lib="deno.ns" />
 
 import {
+  addAnswer,
   addCardBlock,
-  addToken,
   blocks,
-  endStep,
   resetDocument,
   setUnfinished,
 } from "../js/chat-document.js";
@@ -15,42 +14,37 @@ function equal(actual: unknown, expected: unknown) {
   }
 }
 
-/** Each block's recorded and unfinished prose; a card has neither. */
-const prose = () => blocks.map((b) => b.kind === "assistant" ? [b.raw, b.tail] : b.kind);
+/** Each block's prose, and whether it may still grow; a card has none. */
+const prose = () => blocks.map((b) => b.kind === "assistant" ? [b.text, b.open] : b.kind);
 
 Deno.test("unfinished text grows and is replaced, counting UTF-16 units", () => {
   resetDocument();
   setUnfinished(0, "a \u{1F600}");
   setUnfinished(4, " b");
-  equal(prose(), [["", "a \u{1F600} b"]]);
+  equal(prose(), [["a \u{1F600} b", true]]);
   setUnfinished(1, "nother");
-  equal(prose(), [["", "another"]]);
+  equal(prose(), [["another", true]]);
 });
 
-Deno.test("a token takes over the unfinished text, which is not seen twice", () => {
+Deno.test("an answer takes the place of the unfinished one, and the next has a bubble of its own", () => {
   resetDocument();
   setUnfinished(0, "one\ntw");
-  addToken("one\n");
-  equal(prose(), [["one\n", ""]]);
-  setUnfinished(0, "two");
-  equal(prose(), [["one\n", "two"]]);
+  addAnswer("one\ntwo");
+  equal(prose(), [["one\ntwo", false]]);
+  setUnfinished(0, "");
+  setUnfinished(0, "three");
+  equal(prose(), [["one\ntwo", false], ["three", true]]);
 });
 
-Deno.test("unfinished text is never settled: a boundary or a card leaves none behind", () => {
-  resetDocument();
-  addToken("done\n");
-  setUnfinished(0, "half");
-  endStep();
-  equal(prose(), [["done\n", ""]]);
-
+Deno.test("a card leaves no unfinished text behind, which is then said again", () => {
   resetDocument();
   setUnfinished(0, "half");
   addCardBlock(["mark"]);
   equal(prose(), ["card"]);
   setUnfinished(4, "");
-  equal(prose(), ["card", ["", "half"]]);
+  equal(prose(), ["card", ["half", true]]);
   setUnfinished(4, " a line");
-  equal(prose(), ["card", ["", "half a line"]]);
+  equal(prose(), ["card", ["half a line", true]]);
 });
 
 Deno.test("unfinished whitespace opens no bubble, and a cleared bubble goes", () => {
@@ -58,9 +52,9 @@ Deno.test("unfinished whitespace opens no bubble, and a cleared bubble goes", ()
   setUnfinished(0, "  ");
   equal(prose(), []);
   setUnfinished(2, "x");
-  equal(prose(), [["", "  x"]]);
+  equal(prose(), [["  x", true]]);
   setUnfinished(0, "");
   equal(prose(), []);
-  addToken("    y");
-  equal(prose(), [["    y", ""]]);
+  addAnswer("    y");
+  equal(prose(), [["    y", false]]);
 });

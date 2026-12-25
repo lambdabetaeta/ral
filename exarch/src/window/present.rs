@@ -2,7 +2,7 @@
 //! history, so that a window that fell behind is told what is, and no more.
 
 use super::words::{Grown, Present, Vitals};
-use crate::record::{AgentId, AgentState, Cause, Commit, Display, Record, Transient};
+use crate::record::{AgentId, AgentState, Cause, Commit, Transient};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -29,7 +29,7 @@ impl Live {
     }
 }
 
-/// What of a stream is in no line of the log, and how often it has been cut.
+/// A stream that is in no line of the log yet, and how often it has been cut.
 #[derive(Default)]
 struct Lane {
     text: String,
@@ -40,16 +40,6 @@ impl Lane {
     fn clear(&mut self) {
         if !self.text.is_empty() {
             self.text.clear();
-            self.cuts += 1;
-        }
-    }
-
-    /// The log has `line`.
-    fn record(&mut self, line: &str) {
-        if !self.text.is_empty() {
-            // A lane that does not begin so has lost text, and goes whole.
-            let had = self.text.starts_with(line).then_some(line.len());
-            drop(self.text.drain(..had.unwrap_or(self.text.len())));
             self.cuts += 1;
         }
     }
@@ -131,18 +121,12 @@ impl Presents {
         }
     }
 
-    /// The log has `commit`: its prose is unfinished no more.
+    /// The log has `commit`: an answer in it is unfinished no more.
     pub(super) fn record(&mut self, commit: &Commit) {
-        let Some(live) = self.0.get_mut(&commit.agent()) else {
-            return;
-        };
-        for row in commit.records() {
-            let (lane, line) = match row.value() {
-                Record::Display(Display::Answer { text }) => (&mut live.answer, text),
-                Record::Display(Display::Thinking { text }) => (&mut live.thought, text),
-                _ => continue,
-            };
-            lane.record(line);
+        if commit.answers()
+            && let Some(live) = self.0.get_mut(&commit.agent())
+        {
+            live.cut();
             live.rev += 1;
         }
     }
@@ -197,7 +181,7 @@ impl Presents {
         news
     }
 
-    /// The bytes of unfinished lines held.
+    /// The bytes of unfinished text held.
     #[cfg(test)]
     pub(super) fn kept(&self) -> usize {
         self.0

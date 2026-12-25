@@ -1,7 +1,9 @@
 use super::BlockId;
 use super::*;
+use crate::agent::testkit::answer_row;
 use crate::provider::Tuning;
 use crate::record::{AgentId, Locus};
+use genai::chat::{ChatMessage, ContentPart};
 use ral_core::fact::{Observed, Read};
 
 /// Fold `record` in as the log's `seq`th, as a live printer would.
@@ -105,16 +107,15 @@ fn a_rewind_cuts_from_the_anchors_first_block() {
             voice: Voice::Human,
         },
     };
-    let answer = |text: &str| Display::Answer { text: text.into() };
     let mut memo = Blocks::default();
     let _ = step(&mut memo, 1, prompt("one", Some(1)));
     let _ = step(&mut memo, 2, started(2));
-    let _ = step(&mut memo, 3, answer("two"));
+    let _ = step(&mut memo, 3, answer_row("two"));
     let _ = step(&mut memo, 4, prompt("three", Some(3)));
     let _ = step(&mut memo, 5, started(4));
     let _ = step(&mut memo, 6, prompt("steer", None));
     let _ = step(&mut memo, 7, started(5));
-    let _ = step(&mut memo, 8, answer("four"));
+    let _ = step(&mut memo, 8, answer_row("four"));
     let _ = step(&mut memo, 9, prompt("five", Some(6)));
     assert_eq!(
         memo.prompts().collect::<Vec<_>>(),
@@ -180,13 +181,7 @@ fn a_rewind_cuts_inside_a_burst() {
 #[test]
 fn a_clear_hands_back_what_it_dropped() {
     let mut memo = Blocks::default();
-    let _ = step(
-        &mut memo,
-        1,
-        Display::Answer {
-            text: "old\n".into(),
-        },
-    );
+    let _ = step(&mut memo, 1, answer_row("old"));
     let _ = step(
         &mut memo,
         2,
@@ -289,7 +284,7 @@ fn an_effect_joins_its_call_across_a_run_of_changes() {
     let mut memo = Blocks::default();
     let _ = step(&mut memo, 1, call("edit"));
     assert_eq!(delta(&mut memo, 2, read("a")), Delta::Observed(0));
-    assert_eq!(delta(&mut memo, 3, change("b")), Delta::Opened);
+    assert_eq!(delta(&mut memo, 3, change("b")), Delta::Opened(1));
     assert_eq!(delta(&mut memo, 4, read("c")), Delta::Observed(0));
     assert_eq!(delta(&mut memo, 5, change("d")), Delta::Joined);
     let [work, changes] = &memo.blocks().iter().collect::<Vec<_>>()[..] else {
@@ -322,7 +317,7 @@ fn an_effect_after_the_last_calls_verdict_stands_alone() {
     let mut memo = Blocks::default();
     let _ = step(&mut memo, 1, call("spawn"));
     let _ = step(&mut memo, 2, verdict(BlockId::new(Seq::new(1, 0))));
-    assert_eq!(delta(&mut memo, 3, read("a")), Delta::Opened);
+    assert_eq!(delta(&mut memo, 3, read("a")), Delta::Opened(1));
     assert!(
         burst(&memo.blocks()[0])
             .calls()
@@ -370,7 +365,7 @@ fn an_effect_after_a_bare_call_stands_alone() {
             summary: None,
         },
     );
-    assert_eq!(delta(&mut memo, 3, read("a")), Delta::Opened);
+    assert_eq!(delta(&mut memo, 3, read("a")), Delta::Opened(1));
     assert_eq!(
         reads(burst(&memo.blocks()[0]).calls().next().unwrap()),
         Vec::<&str>::new()
@@ -394,4 +389,35 @@ fn a_failure_stands_until_a_record_grows_the_view_again() {
     let _ = step(&mut memo, 5, Forensic::Error { text: "e".into() });
     let _ = step(&mut memo, 6, Forensic::Cancelled);
     assert!(!memo.failing(), "nor is a cancelled turn");
+}
+
+/// Its thoughts join the burst in hand; its prose and a notable stop open blocks.
+#[test]
+fn a_message_gives_its_thoughts_its_prose_and_its_stop() {
+    let message = |parts: Vec<ContentPart>, reason: Option<&str>| Transcript::AssistantMessage {
+        turn: 1,
+        message: ChatMessage::assistant(parts),
+        stop_reason: reason.map(Into::into),
+        thinker: None,
+    };
+    let thought = |text: &str| ContentPart::ReasoningContent(text.into());
+    let prose = |text: &str| ContentPart::Text(text.into());
+    let mut memo = Blocks::default();
+    let _ = step(&mut memo, 1, call("look"));
+    let said = message(
+        vec![thought("one"), thought(" "), thought("two"), prose("so")],
+        Some("refusal"),
+    );
+    assert_eq!(delta(&mut memo, 2, said), Delta::Opened(2));
+    assert_eq!(
+        burst(&memo.blocks()[0]).thinking().collect::<Vec<_>>(),
+        ["one\n\ntwo"]
+    );
+    assert!(matches!(memo.blocks()[1].kind(), BlockKind::Answer { text } if text == "so"));
+    assert_eq!(head(&memo.blocks()[2]), "turn stopped: refusal");
+    let next = message(vec![thought("hm")], None);
+    assert_eq!(delta(&mut memo, 3, next), Delta::Opened(1));
+    let again = message(vec![thought("hm"), prose(" ")], None);
+    assert_eq!(delta(&mut memo, 4, again), Delta::Joined);
+    assert_eq!(delta(&mut memo, 5, message(Vec::new(), None)), Delta::Quiet);
 }

@@ -58,7 +58,7 @@ struct Shown {
 /// Attend `seed` through `feed` until the frontend is done.
 fn attend(host: &Host, feed: &BusReceiver, seed: PostId, format: OutputFormat) -> Shown {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let verdict = Headless::new(host.children()[0], &mut out, &mut err).run(
+    let verdict = Headless::new(host.children()[0], &mut out, &mut err, false).run(
         &host.port(),
         feed,
         &SessionInfo {
@@ -165,7 +165,7 @@ fn result_after(
     verdict: &Result<(), String>,
 ) -> serde_json::Value {
     let (mut out, mut err) = (io::sink(), io::sink());
-    let mut h = Headless::new(ROOT, &mut out, &mut err);
+    let mut h = Headless::new(ROOT, &mut out, &mut err, false);
     for signal in signals {
         h.accept(signal);
     }
@@ -217,7 +217,7 @@ fn what_stderr_shows_of_each_record() {
         call("echo hi", None),
     ]);
     let (mut out, mut err) = (io::sink(), Vec::new());
-    let mut h = Headless::new(ROOT, &mut out, &mut err);
+    let mut h = Headless::new(ROOT, &mut out, &mut err, false);
     for (line, record) in (1..).zip(records) {
         h.accept(fact_signal(ROOT, line, record));
     }
@@ -226,9 +226,39 @@ fn what_stderr_shows_of_each_record() {
 }
 
 #[test]
+fn an_answer_is_shown_once_on_a_terminal_or_off_it() {
+    let said = |text: &str| Signal::Transient(ROOT, Transient::Token(text.into()));
+    let ending = || Signal::Transient(ROOT, Transient::Boundary);
+    let fault = || Signal::Transient(ROOT, Transient::Fault { text: "!".into() });
+    let answer =
+        |line, text| fact_signal(ROOT, line, crate::agent::testkit::answer_row(text).into());
+    for (terminal, shown) in [
+        (false, "!\none two\nwhole\n"),
+        (true, "lost\none \n!\ntwo\nwho\nwhole\n"),
+    ] {
+        let (mut out, mut err) = (io::sink(), Vec::new());
+        let mut h = Headless::new(ROOT, &mut out, &mut err, terminal);
+        for signal in [
+            said("lost"),
+            ending(),
+            said("one "),
+            fault(),
+            said("two"),
+            answer(1, "one two"),
+            ending(),
+            said("who"),
+            answer(2, "whole"),
+        ] {
+            h.accept(signal);
+        }
+        assert_eq!(String::from_utf8(err).unwrap(), shown);
+    }
+}
+
+#[test]
 fn cards_faults_and_elisions_reach_stderr_and_fail_nothing() {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let mut h = Headless::new(ROOT, &mut out, &mut err);
+    let mut h = Headless::new(ROOT, &mut out, &mut err, false);
     let card = Card(vec![Mark::Raw {
         bytes: b"a rendered surface".to_vec(),
     }]);
@@ -258,7 +288,7 @@ fn cards_faults_and_elisions_reach_stderr_and_fail_nothing() {
 fn a_structured_reply_is_embedded_verbatim_in_the_lines_key_order() {
     let mut sink_out = Vec::new();
     let mut sink_err = Vec::new();
-    let mut h = Headless::new(ROOT, &mut sink_out, &mut sink_err);
+    let mut h = Headless::new(ROOT, &mut sink_out, &mut sink_err, false);
     h.reply = Some(FOValue::Map {
         entries: vec![
             ("z".into(), FOValue::Int { value: 1 }),
@@ -290,7 +320,7 @@ fn only_the_first_root_status_after_the_exact_take_can_finish_the_frontend() {
     let root = AgentId::new(1);
     let helper = AgentId::new(2);
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let mut h = Headless::new(root, &mut out, &mut err);
+    let mut h = Headless::new(root, &mut out, &mut err, false);
     let seed = track_seed(&mut h);
     h.accept(status_signal(root, 3, Status::Failed(Cause::Restarted)));
     assert!(!h.finished());
@@ -336,7 +366,7 @@ fn only_the_first_root_status_after_the_exact_take_can_finish_the_frontend() {
 #[test]
 fn withdrawal_of_the_staged_seed_ends_the_wait() {
     let (mut out, mut err) = (io::sink(), io::sink());
-    let mut h = Headless::new(ROOT, &mut out, &mut err);
+    let mut h = Headless::new(ROOT, &mut out, &mut err, false);
     let seed = track_seed(&mut h);
     h.accept(fact_signal(
         h.root_id,
@@ -354,7 +384,7 @@ fn an_uncertified_status_is_refused_and_death_never_promotes_it() {
     let root = AgentId::new(1);
     for died in [false, true] {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let mut headless = Headless::new(root, &mut out, &mut err);
+        let mut headless = Headless::new(root, &mut out, &mut err, false);
         let seed = track_seed(&mut headless);
         take_seed(&mut headless, seed);
         headless.accept(status_signal(
@@ -391,7 +421,7 @@ fn a_headless_reply_is_not_printed_when_its_line_cannot_be_certified() {
     let root_id = root.id();
     let recorder = root.seam().clone();
     let text = "settled".into();
-    let settled = recorder.emit(Display::Answer { text }).unwrap();
+    let settled = recorder.emit(Display::Thinking { text }).unwrap();
     let line = settled.locus().seq().commit();
     recorder.before_sync(|| Err(io::Error::other("injected sync failure")));
     // The host may sync at once, so all is set before it starts.
@@ -423,7 +453,7 @@ fn a_headless_reply_is_not_printed_when_its_line_cannot_be_certified() {
 #[test]
 fn a_dead_root_is_the_verdict_and_a_panic_the_json_stop_reason() {
     let (mut out, mut err) = (io::sink(), io::sink());
-    let mut h = Headless::new(ROOT, &mut out, &mut err);
+    let mut h = Headless::new(ROOT, &mut out, &mut err, false);
     let reason = Cause::Panicked("whole owner".into());
     let failure = reason.to_string();
     let failures = vec![];

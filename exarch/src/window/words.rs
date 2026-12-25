@@ -12,7 +12,7 @@ use std::fmt;
 use std::io::{self, Write};
 
 /// Of the log's lines and of these words.
-pub(crate) const SHAPE: u32 = 6;
+pub(crate) const SHAPE: u32 = 7;
 
 /// How every line of the log begins.
 pub(super) const LOG_LINE: &[u8] = b"{\"sum\":";
@@ -146,7 +146,7 @@ pub(crate) struct Present {
     pub(crate) vitals: Vitals,
 }
 
-/// The unfinished line: keep so many bytes of it, then add these.
+/// The unfinished text: keep so many bytes of it, then add these.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Grown {

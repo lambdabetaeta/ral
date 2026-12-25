@@ -2,11 +2,10 @@
 
 use super::allowance;
 use super::credential::Kind;
-use super::error::CutShort;
 use super::identity::Auth;
 use super::request::{Request, complete_options};
-use super::retry::{Attempt, retry_with_backoff, wait_for_cancel};
-use super::thinking::{Order, keep_thoughts};
+use super::retry::{retry_with_backoff, wait_for_cancel};
+use super::thinking::Order;
 use super::usage::{Usage, usage_from};
 use super::wire::{digest, manufacture, tool_defs};
 use super::{Admission, Backend, Billing, Provider, ProviderError, Submission, Thinker};
@@ -31,7 +30,6 @@ pub struct StepOut {
     pub assistant_message: ChatMessage,
     pub usage: Usage,
     pub stop_reason: Option<StopReason>,
-    pub cut_short: Option<CutShort>,
     pub served: Served,
     /// Whose thoughts are in it; `None` where it holds no signed one.
     pub thinker: Option<Thinker>,
@@ -113,22 +111,13 @@ impl Frames {
         self.served.lock_ignore_poison().clone()
     }
 
-    /// Leave in `message` only the thoughts that can be sent back.
-    fn settle(&self, message: &mut ChatMessage) {
-        let sendable =
-            (self.order.as_ref()).and_then(|order| order.lock_ignore_poison().sendable());
-        if let Some(kept) = sendable {
-            keep_thoughts(message, kept);
-        }
+    /// How many of the reply's thoughts can be sent back; `None` for all.
+    fn sendable(&self) -> Option<usize> {
+        (self.order.as_ref()).and_then(|order| order.lock_ignore_poison().sendable())
     }
 }
 
 /// One streamed event of an assistant turn.
-///
-/// Prose and reasoning arrive interleaved on a single stream and their order
-/// carries meaning — a reasoning run ends exactly where the prose after it
-/// begins — so they reach the caller through one callback, which cannot lose
-/// that order, rather than through two independent ones, which can.
 #[derive(Clone, Copy)]
 pub enum Delta<'a> {
     Say(&'a str),
@@ -192,19 +181,12 @@ impl Provider {
                      model",
                     selected.label
                 );
-                return Attempt::Failed(ProviderError::Terminal(ServiceFailure::new(unsent)));
+                return Err(ProviderError::Terminal(ServiceFailure::new(unsent)));
             };
-            if let Err(refused) = credential.check(service.name.as_str(), model) {
-                return Attempt::Failed(refused);
-            }
-            if let Err(error) = credential.prepare(cancel, admit).await {
-                return Attempt::Failed(error);
-            }
+            credential.check(service.name.as_str(), model)?;
+            credential.prepare(cancel, admit).await?;
             // A whole target: genai resolves no key, address or adapter of its own.
-            let (auth, secret) = match credential.auth_data(&service.endpoint) {
-                Ok(authenticated) => authenticated,
-                Err(error) => return Attempt::Failed(error),
-            };
+            let (auth, secret) = credential.auth_data(&service.endpoint)?;
             let target = ServiceTarget {
                 endpoint: Endpoint::from_owned(&*service.endpoint),
                 auth,
@@ -221,9 +203,6 @@ impl Provider {
             let frames = Arc::new(Frames::of(self.binds_thinking()));
             let options = options.clone().with_raw_frame_sink_arc(frames.clone());
             let mut heard = false;
-            let mut spoke = false;
-            let mut streamed = String::new();
-            let mut streamed_reasoning = String::new();
             let failed = |error: genai::Error| {
                 // Of a failed response genai keeps only the message.
                 let error = match frames.failed.get() {
@@ -271,9 +250,7 @@ impl Provider {
                     };
                     match event {
                         ChatStreamEvent::Chunk(chunk) => {
-                            spoke |= !chunk.content.trim().is_empty();
                             heard |= !chunk.content.is_empty();
-                            streamed.push_str(&chunk.content);
                             on_delta(Delta::Say(&chunk.content));
                         }
                         // genai ends these streams, broken off, like whole ones.
@@ -286,7 +263,6 @@ impl Provider {
                         ChatStreamEvent::End(end) => return Ok(end),
                         ChatStreamEvent::ReasoningChunk(chunk) => {
                             heard |= !chunk.content.is_empty();
-                            streamed_reasoning.push_str(&chunk.content);
                             on_delta(Delta::Think(&chunk.content));
                         }
                         ChatStreamEvent::ToolCallChunk(_) => heard = true,
@@ -303,37 +279,25 @@ impl Provider {
             }
             .await;
 
-            // Prose already streamed live cannot be unsent, so a stream that
-            // breaks once it has spoken commits as `Stalled`; any other
-            // failure, or one before prose, goes to the driver.
             let served = frames.served();
             match attempt_result {
                 Ok(end) => {
                     let mut step = step_out_from_end(model, end, served, billing, lasting);
                     step.usage.searched = frames.searched.load(Ordering::Relaxed);
-                    frames.settle(&mut step.assistant_message);
                     step.thinker = Some(Thinker {
                         signer: credential.signer.clone(),
                         model: model.to_owned(),
                         tools: offered.clone(),
+                        sendable: frames.sendable(),
                     });
-                    Attempt::Done(step)
-                }
-                Err(error @ ProviderError::Transient { .. }) if spoke => {
-                    Attempt::Done(stalled_step_out(
-                        &streamed,
-                        &streamed_reasoning,
-                        &error,
-                        served,
-                        billing.metered(),
-                    ))
+                    Ok(step)
                 }
                 Err(error) => {
                     credential.settle(model, &error);
                     if heard {
                         on_delta(Delta::Lost(Usage::unreported(billing.metered())));
                     }
-                    Attempt::Failed(error)
+                    Err(error)
                 }
             }
         }))
@@ -357,40 +321,14 @@ fn step_out_from_end(
         .captured_reasoning_content
         .filter(|_| !content.contains_reasoning_content());
     let response_id = end.captured_response_id;
-    let cut_short = match &stop_reason {
-        Some(StopReason::MaxTokens(raw)) => Some(CutShort::OutputCap {
-            stop_reason: raw.clone(),
-        }),
-        _ => None,
-    };
     StepOut {
         assistant_message: ChatMessage::assistant(content).with_reasoning_content(reasoning),
         usage,
         stop_reason,
-        cut_short,
         served: Served {
             generation: response_id.or(served.generation),
             ..served
         },
-        thinker: None,
-    }
-}
-
-fn stalled_step_out(
-    streamed: &str,
-    streamed_reasoning: &str,
-    cause: &ProviderError,
-    served: Served,
-    metered: bool,
-) -> StepOut {
-    let reasoning = (!streamed_reasoning.is_empty()).then(|| streamed_reasoning.to_string());
-    StepOut {
-        assistant_message: ChatMessage::assistant(streamed.to_string())
-            .with_reasoning_content(reasoning),
-        usage: Usage::unreported(metered),
-        stop_reason: None,
-        cut_short: Some(CutShort::Stalled(cause.clone())),
-        served,
         thinker: None,
     }
 }
@@ -571,25 +509,8 @@ mod tests {
             captured_stop_reason: Some(StopReason::MaxTokens("length".into())),
             ..Default::default()
         });
-        let Some(CutShort::OutputCap { stop_reason }) = &out.cut_short else {
-            panic!("{:?} is no output cap", out.cut_short)
-        };
-        assert_eq!(stop_reason, "length");
         assert!(matches!(out.stop_reason, Some(StopReason::MaxTokens(_))));
         let calls = out.assistant_message.content.tool_calls();
         assert!(matches!(calls.as_slice(), [call] if call.fn_name == "ral"));
-    }
-
-    #[test]
-    fn a_stall_keeps_its_cause_and_the_streamed_prefix() {
-        let cause = ProviderError::stream_ended_without_end("fixture", "m");
-        let step = stalled_step_out("partial", "", &cause, Served::default(), false);
-        let Some(CutShort::Stalled(stalled)) = &step.cut_short else {
-            panic!("{:?} is no stall", step.cut_short)
-        };
-        assert_eq!(stalled.summary(), cause.summary());
-        assert!(step.stop_reason.is_none());
-        let content: Vec<_> = step.assistant_message.content.iter().collect();
-        assert!(matches!(&content[..], [ContentPart::Text(text)] if text == "partial"));
     }
 }

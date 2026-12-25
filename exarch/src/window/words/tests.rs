@@ -37,7 +37,7 @@ kinds! {
         Looked, Gisted, Folded, Rewound,
     }
     display: Display {
-        Thinking, Answer, ToolCall, HarnessCall, Skill, Verdict, SubagentDone, Observation, Change,
+        Thinking, ToolCall, HarnessCall, Skill, Verdict, SubagentDone, Observation, Change,
         Card, Done, Context, Resources,
     }
     forensic: Forensic {

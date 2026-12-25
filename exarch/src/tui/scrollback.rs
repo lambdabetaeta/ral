@@ -8,8 +8,8 @@
 //!
 //! [`Scrollback::commit`] is the sole producer of the mirror: it steps it with
 //! each slice the window hands out, in order.  [`Scrollback::push_chrome`] adds
-//! what is the view's own, and the unfinished lines, which no record holds yet,
-//! are given to [`Scrollback::render_window`].
+//! what is the view's own, and the unfinished answer, which no record holds yet,
+//! is given to [`Scrollback::render_window`].
 
 use super::block::{Above, Chrome};
 use super::dial::{Detail, Part};
@@ -20,7 +20,8 @@ use super::select::{Cell, plain_slice};
 use crate::card::Card;
 use crate::provider::Usage;
 use crate::record::{
-    self, Block, BlockKind, Commit, Control, Delta, Event, Member, Record, Recorded,
+    self, Block, BlockKind, Burst, Commit, Control, Delta, Event, INVALID_INPUT, Member, Record,
+    Recorded,
 };
 use std::collections::VecDeque;
 
@@ -56,8 +57,8 @@ pub(super) struct Scrollback {
     /// it: what retired blocks leave behind.
     head_rows: usize,
     head_above: Above,
-    /// The open line's rows as the last render drew them, which every row
-    /// lookup reads ahead of the laid block they redraw.
+    /// The unfinished answer's rows as the last render drew them, which every
+    /// row lookup reads ahead of the laid block they redraw.
     tail: Tail,
     /// Follow the tail.  Cleared by a scroll either way, re-armed at the bottom.
     sticky: bool,
@@ -78,15 +79,15 @@ pub(super) struct RenderWindow {
     pub(super) scroll_pct: Option<u16>,
 }
 
-/// The open line's rows, from absolute row `from`, beneath the blocks drawn
-/// whole.  `redraws` names the resident block they redraw with the line
-/// spliced in, counted from the mirror's origin, and how many of them its `∴`
-/// part holds; a line whose block is yet to open redraws none.
+/// The rows from absolute row `from` on that are drawn afresh, not laid: the
+/// unfinished thought and prose.  `redraws` is the resident block they begin
+/// by redrawing, counted from the mirror's origin, with the rows of its `∴`
+/// part and of the whole.
 #[derive(Default)]
 struct Tail {
     from: usize,
     live: Vec<Row>,
-    redraws: Option<(usize, usize)>,
+    redraws: Option<(usize, usize, usize)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -233,8 +234,8 @@ impl Scrollback {
     /// most recent [`Self::render_window`].
     pub(super) fn block_at(&self, row: usize) -> Option<Hit> {
         if let Some(at) = self.live_at(row) {
-            let (block, thinking) = self.tail.redraws?;
-            return Some(Hit {
+            let (block, thinking, rows) = self.tail.redraws?;
+            return (at < rows).then(|| Hit {
                 block,
                 part: Part::at(at, thinking),
             });
@@ -250,11 +251,11 @@ impl Scrollback {
 
     /// The first absolute row of `hit`'s part — the one carrying its rail glyph.
     pub(super) fn block_head(&self, hit: Hit) -> Option<usize> {
-        if let Some((block, thinking)) = self.tail.redraws
+        if let Some((block, thinking, rows)) = self.tail.redraws
             && block == hit.block
         {
             let start = hit.part.start(thinking);
-            return (start < self.tail.live.len()).then_some(self.tail.from + start);
+            return (start < rows).then_some(self.tail.from + start);
         }
         let block = hit.block.checked_sub(self.head)?;
         if block >= self.laid.len() {
@@ -379,23 +380,17 @@ impl Scrollback {
     }
 
     /// The assistant's latest reply as raw markdown — what `/copy` copies.
-    /// The fold joins consecutive answer records, so a trailing run of answer
-    /// blocks exists only across chrome set aside or an unparsed call, which
-    /// draws nothing; a call, card, or prompt bounds it, and ending the turn
-    /// on one leaves the reply empty.
+    /// Events and unparsed calls, which draw nothing, are read past; anything
+    /// else after the answer leaves the reply empty.
     pub(super) fn latest_reply_md(&self) -> String {
-        let mut tail: Vec<&str> = self
-            .recorded()
-            .rev()
-            .filter(|kind| super::block::renders(kind))
-            .skip_while(|kind| matches!(kind, BlockKind::Event(_)))
-            .map_while(|kind| match kind {
-                BlockKind::Answer { text } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        tail.reverse();
-        tail.concat().trim().to_owned()
+        let last = self.recorded().rev().find(|kind| {
+            !matches!(kind, BlockKind::Event(_))
+                && !matches!(kind, BlockKind::Tool { cmd } if cmd == INVALID_INPUT)
+        });
+        match last {
+            Some(BlockKind::Answer { text }) => text.trim().to_owned(),
+            _ => String::new(),
+        }
     }
 
     // ── rendering ────────────────────────────────────────────────────────
@@ -449,12 +444,12 @@ impl Scrollback {
     }
 
     /// [`Self::find`] among the rows the last render drew from memos: those
-    /// above the open line's.
+    /// above the tail's.
     fn drawn(&self, row: usize) -> Option<(usize, usize)> {
         (row < self.tail.from).then(|| self.find(row)).flatten()
     }
 
-    /// Absolute row `row`'s place among the open line's rows as last drawn.
+    /// Absolute row `row`'s place among the tail's rows as last drawn.
     fn live_at(&self, row: usize) -> Option<usize> {
         row.checked_sub(self.tail.from)
             .filter(|&at| at < self.tail.live.len())
@@ -478,53 +473,49 @@ impl Scrollback {
             .skip(skip)
     }
 
-    /// The tail as it reads right now: the lane's open line rendered *inside*
-    /// the block that will absorb it, beneath the rows standing above it.
-    ///
-    /// One rendering path serves the live text and the committed text, because
-    /// they are the same block — the open line is simply the part of it no
-    /// record covers yet.  So the markdown context the line sits inside (an
-    /// open fence, a list) is the block's own, and the record that completes
-    /// the line changes the text without changing the picture.
+    /// The tail while an answer streams: its thought where the record will put
+    /// it, in the burst at the tail or a fresh one, then its prose as a block of
+    /// its own.  The landing record changes only what it alone can tell.
     fn live_tail(&self, width: u16, (answer, thought): (&str, &str)) -> Tail {
-        // White space alone is what the stream holds back, and makes no line.
-        let answering = !answer.trim().is_empty();
-        let open = if answering { answer } else { thought };
+        let (said, thought) = (unless_blank(answer), unless_blank(thought));
         let all = self.mirror.fold.blocks().len();
-        if open.trim().is_empty() {
+        if said.is_empty() && thought.is_empty() {
             return Tail {
                 from: self.before(all).0,
                 ..Tail::default()
             };
         }
-        // The block the line continues: the one at the tail, when the line's
-        // record would grow it.  The fold's own rule decides, so the record
-        // never moves the picture.
-        let joins = if answering {
-            self.mirror.fold.takes_answer()
-        } else {
-            self.mirror.fold.takes_thinking()
-        };
+        // Prose alone redraws a burst at the tail too, for its grain.
+        let joins = self.mirror.fold.takes_thinking();
         let blocks = all - usize::from(joins);
-        let (from, above) = self.before(blocks);
-        let fresh = (!joins).then(|| self.mirror.fresh(answering));
-        let (kind, face) = fresh.as_ref().map_or_else(
-            || {
-                let tail = &self.mirror.fold.blocks()[blocks];
-                (tail.kind(), tail.slot())
-            },
-            |(kind, face)| (kind, face),
-        );
-        // Rendered with the newline the line is about to gain, since markdown
-        // reads an unterminated last line differently from a whole one.
-        let (rows, thinking, stance) =
-            face.live(kind, width, self.mirror.agent, &format!("{open}\n"));
-        let live = above.seam(stance, &rows).to_vec();
-        let trimmed = rows.len() - live.len();
+        let (from, mut above) = self.before(blocks);
+        let opened = (!joins && !thought.is_empty())
+            .then(|| self.mirror.fresh(BlockKind::Burst(Burst::default())));
+        let prose =
+            (!said.is_empty()).then(|| self.mirror.fresh(BlockKind::Answer { text: said.into() }));
+        let resident = joins.then(|| {
+            let tail = &self.mirror.fold.blocks()[blocks];
+            (tail.kind(), tail.slot())
+        });
+        let fresh = opened.iter().chain(&prose).map(|(kind, face)| (kind, face));
+        let said = u32::try_from(said.chars().count()).unwrap_or(u32::MAX);
+        let (mut live, mut redraws) = (Vec::new(), None);
+        for (kind, face) in resident.into_iter().chain(fresh) {
+            let (rows, thinking, stance) =
+                face.live(kind, width, self.mirror.agent, (thought, said));
+            let seen = above.seam(stance, &rows);
+            above = above.after(stance, seen);
+            if joins && redraws.is_none() {
+                let trimmed = rows.len() - seen.len();
+                let thinking = thinking.saturating_sub(trimmed);
+                redraws = Some((self.head + blocks, thinking, seen.len()));
+            }
+            live.extend_from_slice(seen);
+        }
         Tail {
             from,
             live,
-            redraws: joins.then(|| (self.head + blocks, thinking.saturating_sub(trimmed))),
+            redraws,
         }
     }
 
@@ -547,8 +538,8 @@ impl Scrollback {
 
     /// The visible slice at `width` × `height`.  While `sticky`, `offset` is
     /// pinned to the tail; otherwise it is clamped to `max_off` and `sticky`
-    /// re-arms once it reaches the bottom.  `open` is the unfinished lines of the
-    /// answer and of the thought, at most one of them non-empty.
+    /// re-arms once it reaches the bottom.  `open` is the unfinished prose and
+    /// thought of the answer in hand.
     pub(super) fn render_window(
         &mut self,
         width: u16,
@@ -587,6 +578,11 @@ impl Scrollback {
             scroll_pct,
         }
     }
+}
+
+/// White space alone makes no block.
+fn unless_blank(text: &str) -> &str {
+    if text.trim().is_empty() { "" } else { text }
 }
 
 // ── the sole producer ───────────────────────────────────────────────────────

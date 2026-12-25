@@ -65,3 +65,30 @@ pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<ChatMessage
         options: message.options,
     })
 }
+
+/// A message's thoughts, joined; `None` where they are blank.
+pub(super) fn thoughts(message: &ChatMessage) -> Option<String> {
+    let thoughts: Vec<_> = (message.content.iter())
+        .filter_map(|part| {
+            let ContentPart::ReasoningContent(text) = part else {
+                return None;
+            };
+            (!text.trim().is_empty()).then_some(text.as_str())
+        })
+        .collect();
+    (!thoughts.is_empty()).then(|| thoughts.join("\n\n"))
+}
+
+/// A message's prose, its text parts joined; `None` where it is blank.
+#[must_use]
+pub fn prose(message: &ChatMessage) -> Option<String> {
+    let text: String = (message.content.iter())
+        .filter_map(|part| {
+            let ContentPart::Text(text) = part else {
+                return None;
+            };
+            Some(text.as_str())
+        })
+        .collect();
+    (!text.trim().is_empty()).then_some(text)
+}

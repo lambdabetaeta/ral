@@ -36,7 +36,7 @@ mod wire;
 
 pub(crate) use bureau::Named;
 pub use bureau::{Bureau, Choice, Holdings, Pick};
-pub use error::{CutShort, Limit, ProviderError, Refusal};
+pub use error::{Limit, ProviderError, Refusal};
 pub use identity::{
     Account, AccountId, Auth, Billing, HostedSearch, Login, Meter, ModelProtocol, Prices, Service,
     ServiceName,
@@ -46,6 +46,8 @@ pub(crate) use request::Request;
 pub use request::{EFFORT_LADDER, Tuning, default_effort_label, effort_by_label, effort_label};
 pub use retry::PATIENCE;
 pub use stream::{Delta, Served, StepOut};
+#[cfg(test)]
+pub(crate) use thinking::EMPTY_ASSISTANT_STUB;
 pub(crate) use thinking::keep_thoughts;
 pub use tools::Toolset;
 pub use transport::Pool;
@@ -122,12 +124,12 @@ async fn json_body<T: DeserializeOwned>(
 }
 
 /// Whether a reply that stopped for `reason` owes the human a word: a routine
-/// end does not, nor does exarch's own `replied`.
+/// end does not.
 pub fn notable_stop(reason: &StopReason) -> bool {
     !matches!(
         reason,
         StopReason::Completed(_) | StopReason::ToolCall(_) | StopReason::MaxTokens(_)
-    ) && reason.raw() != "replied"
+    )
 }
 
 /// Every path on this computer that lets its reader act as the user, as
@@ -200,6 +202,9 @@ pub struct Thinker {
     pub model: String,
     /// [`wire::digest`] of the request's tools.
     pub tools: String,
+    /// How many of the thoughts may be sent back; `None` for all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sendable: Option<usize>,
 }
 
 /// An immutable client minted from a choice.

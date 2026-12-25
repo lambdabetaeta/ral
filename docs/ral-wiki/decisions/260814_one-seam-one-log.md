@@ -1,9 +1,9 @@
 ---
 status: active
 amended_by: [decisions/261221_one-log-per-run]
-verified_at_commit: c4651e40e
-verified_at_date: 2026-12-22
-anchors: [AgentLog::seam, Log::append, Emitter::transcribe, ControlState::step_local, fold_transcripts, Blocks::try_step, Stream, Transient]
+verified_at_commit: 1077f1371
+verified_at_date: 2026-12-25
+anchors: [AgentLog::seam, Log::append, Emitter::transcribe, ControlState::step_local, fold_transcripts, Blocks::try_step, Transient]
 ---
 
 # One seam, one log
@@ -21,7 +21,7 @@ A conversation with two writers has two authorities. If the model history and th
 - **Append orders publication.** The feed carries observations in log order; readers catch up from the log. Each agent's folds receive its projection, whether the source is the live feed or a disk scan.
 - **Context edits are themselves facts.** A rewind names its target and a gist its stretch. The log retains withdrawn material and the fold decides what remains in view; no edit mutates a second copy of the context.
 - **Operational evidence is a projection, not a second write.** A commit's time, lifecycle decisions and recorded stop reasons belong to the log. A resource-pressure reading is a live observation, not a persisted history.
-- **Display rows are authored by the producer.** Prose and reasoning are cut at newlines before the seam, and cards and observations are recorded as data. The view need not reconstruct the producer's segmentation from the transcript.
+- **Display rows are authored by the producer.** Cards and observations are recorded as data. An answer is recorded once, whole, as the model's message, and the view draws it from that.
 
 ## Rejected
 
@@ -30,11 +30,7 @@ A conversation with two writers has two authorities. If the model history and th
 - **Editing a context mirror.** A description of an edit without its target cannot reconstruct the view; a mirror is a second state to keep in step.
 - **Saving state from the screen.** The frontend would become a second author of durable facts.
 
-## Consequences
-
-- Some text is stored twice, once for the model and once for display. This keeps reconstruction independent of the model representation.
-
 ## Where
 
 - `exarch/src/bus/{session,seam}.rs`: `AgentLog::seam`, `Emitter::transcribe`; `exarch/src/record/log.rs`: `Log::append`; `exarch/src/record/context/fold.rs`: `fold_transcripts`.
-- `exarch/src/record/{control,view}.rs`: `ControlState::step_local`, `Blocks::try_step`; `exarch/src/bus/stream.rs`: `Stream`; `exarch/src/record.rs`: `Transient`.
+- `exarch/src/record/{control,view}.rs`: `ControlState::step_local`, `Blocks::try_step`; `exarch/src/record.rs`: `Transient`.

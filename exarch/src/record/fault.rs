@@ -4,7 +4,7 @@ use super::{Event, Sign};
 use crate::card::{Field, FieldVal, Mark, Span};
 use crate::clock;
 use crate::failure::response;
-use crate::provider::{self, CutShort, ProviderError};
+use crate::provider::{self, ProviderError};
 use serde_json::Value;
 use std::borrow::Cow;
 
@@ -18,25 +18,15 @@ pub enum Remedy {
     AskAgain,
 }
 
-/// A failure that ended its exchange reads `error <kind>`.
-///
-/// A stall, which kept its partial reply, `error stream stalled` under the fields of its cause.
-/// Without a parsed `body` the free-text `cause`/`message` is shown honestly
-/// rather than dressed as structure.
+/// A failure that ended its exchange reads `error <kind>`. Without a parsed `body` the free-text
+/// `cause`/`message` is shown honestly rather than dressed as structure.
 pub fn event(error: &ProviderError) -> Event {
-    let (kind, fields, remedy) = match error.stall_cause() {
-        Some(cause) => {
-            let mut fields = error_fields(cause);
-            fields.push(field("kept", "partial reply"));
-            ("stream stalled".to_string(), fields, None)
-        }
-        None => (error.kind().to_string(), error_fields(error), remedy(error)),
-    };
-    let mut event = Event::new(Sign::Fault, "error", None, &kind);
+    let fields = error_fields(error);
+    let mut event = Event::new(Sign::Fault, "error", None, error.kind());
     if !fields.is_empty() {
         event.beneath.push(Mark::Fields { rows: fields });
     }
-    event.remedy = remedy;
+    event.remedy = remedy(error);
     event
 }
 
@@ -51,10 +41,7 @@ fn field(label: impl Into<String>, value: impl Into<String>) -> Field {
 fn remedy(e: &ProviderError) -> Option<Remedy> {
     match e {
         ProviderError::Overflow { .. } => Some(Remedy::Reroute),
-        ProviderError::Truncated { cause } => match **cause {
-            CutShort::OutputCap { .. } => Some(Remedy::RaiseMaxTokens),
-            CutShort::Stalled(_) => None,
-        },
+        ProviderError::Truncated { .. } => Some(Remedy::RaiseMaxTokens),
         ProviderError::Api { .. } if matches!(e.status(), Some(401 | 403)) => Some(Remedy::SignIn),
         ProviderError::Credential(cause) if cause.requires_sign_in() => Some(Remedy::SignIn),
         ProviderError::Transient { .. } => Some(Remedy::AskAgain),
@@ -133,14 +120,9 @@ fn error_fields(e: &ProviderError) -> Vec<Field> {
             .flatten()
             .collect()
         }
-        // [`event`] unwraps a stall's cause, so the delegation here only keeps
-        // this match total.
-        ProviderError::Truncated { cause } => match cause.as_ref() {
-            CutShort::OutputCap { stop_reason } => {
-                vec![field("stop_reason", stop_reason.clone())]
-            }
-            CutShort::Stalled(error) => error_fields(error),
-        },
+        ProviderError::Truncated { stop_reason } => {
+            vec![field("stop_reason", stop_reason.clone())]
+        }
         ProviderError::Terminal(cause) => vec![field("cause", prettify(&cause.message))],
         ProviderError::Credential(cause) => std::iter::once(field("cause", cause.describe()))
             .chain(

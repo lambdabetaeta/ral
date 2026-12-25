@@ -81,7 +81,6 @@ pub(crate) fn evidence(
                     answer.line(&text);
                 }
                 Display::Thinking { .. }
-                | Display::Answer { .. }
                 | Display::ToolCall { .. }
                 | Display::Verdict { .. }
                 | Display::SubagentDone { .. }

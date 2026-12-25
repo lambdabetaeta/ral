@@ -21,7 +21,7 @@ import {
   addNotice,
   resetDocument,
   clearOpenDial,
-  closeStreamingProse,
+  dropUnfinished,
   setThinking,
   setPreparing,
   rewindTo,
@@ -186,7 +186,7 @@ async function startDraft(picked) {
 }
 
 function settleJob() {
-  closeStreamingProse();
+  dropUnfinished();
   clearOpenDial();
   setThinking(false);
   setPreparing(null);

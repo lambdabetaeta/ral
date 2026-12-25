@@ -23,7 +23,7 @@ fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
     let recorder = session.seam();
     recorder.fail_after(0);
     recorder
-        .emit(crate::record::Display::Answer {
+        .emit(crate::record::Display::Thinking {
             text: "failed display".into(),
         })
         .unwrap_err();

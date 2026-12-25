@@ -44,8 +44,9 @@ pub enum ProviderError {
         model: String,
         cause: ServiceFailure,
     },
+    /// Cut at the output limit, as the provider named it.
     Truncated {
-        cause: Box<CutShort>,
+        stop_reason: String,
     },
     Terminal(ServiceFailure),
     Credential(CredentialFailure),
@@ -116,24 +117,7 @@ impl Refusal {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum CutShort {
-    OutputCap { stop_reason: String },
-    Stalled(ProviderError),
-}
-
 impl ProviderError {
-    pub fn stall_cause(&self) -> Option<&Self> {
-        match self {
-            Self::Truncated { cause } => match cause.as_ref() {
-                CutShort::Stalled(error) => Some(error),
-                CutShort::OutputCap { .. } => None,
-            },
-            _ => None,
-        }
-    }
-
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Cancelled => "cancelled",
@@ -256,10 +240,6 @@ impl ProviderError {
         match self {
             Self::Credential(cause) => cause.advice(),
             Self::Unavailable(cause) => cause.advice(),
-            Self::Truncated { cause } => match cause.as_ref() {
-                CutShort::Stalled(inner) => inner.advice(),
-                CutShort::OutputCap { .. } => Vec::new(),
-            },
             Self::Transient { .. } | Self::Refused(_) => {
                 vec!["a message sets the agent to work again".into()]
             }
@@ -267,6 +247,7 @@ impl ProviderError {
             | Self::Api { .. }
             | Self::Overflow { .. }
             | Self::TooLarge { .. }
+            | Self::Truncated { .. }
             | Self::Terminal(_) => Vec::new(),
         }
     }
@@ -329,7 +310,12 @@ impl ProviderError {
             Self::TooLarge { model, cause } => {
                 format!("request too large for model {model:?}: {}", detail(cause))
             }
-            Self::Truncated { cause } => format!("reply cut off: {}", cause.summary()),
+            Self::Truncated { stop_reason } => {
+                format!(
+                    "reply cut off: output cap ({})",
+                    response::summary(stop_reason)
+                )
+            }
             Self::Terminal(cause) => first_line(&cause.message).to_owned(),
             Self::Credential(cause) => first_line(&cause.describe()).to_owned(),
             Self::Unavailable(cause) => first_line(&cause.describe()).to_owned(),
@@ -340,17 +326,6 @@ impl ProviderError {
             .filter(|line| !line.is_empty())
             .collect::<Vec<_>>()
             .join("; ")
-    }
-}
-
-impl CutShort {
-    pub fn summary(&self) -> String {
-        match self {
-            Self::OutputCap { stop_reason } => {
-                format!("output cap ({})", response::summary(stop_reason))
-            }
-            Self::Stalled(cause) => format!("stream stalled ({})", cause.summary()),
-        }
     }
 }
 

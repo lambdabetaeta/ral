@@ -380,7 +380,7 @@ fn a_panic_under_the_run_lock_cannot_replace_an_earlier_writer_failure() {
     let handle = agent.address();
     agent.seam().fail_after(0);
     let text = "lost".into();
-    let fault = agent.seam().emit(Display::Answer { text }).unwrap_err();
+    let fault = agent.seam().emit(Display::Thinking { text }).unwrap_err();
     let poison = || handle.inspect(|_| panic!("poison after recording failed"));
     assert!(catch_unwind(AssertUnwindSafe(poison)).is_err());
     let now = handle.inspect(|_| ()).unwrap_err();

@@ -657,8 +657,8 @@ fn retried_generated_streams_record_one_unknown_attempt_and_meter_it_once() {
     }
 }
 
-/// Before any prose the request is made again; after it the prose stands and the
-/// agent goes on from it. A call that had begun is in neither.
+/// Before any prose or after it, the request is made again, and nothing of the
+/// broken answer is in the log or in the next request.
 #[test]
 fn a_service_overloaded_in_its_stream_is_asked_again() {
     let overloaded = event(
@@ -676,7 +676,7 @@ fn a_service_overloaded_in_its_stream_is_asked_again() {
         ),
     ]
     .concat();
-    for (said, again) in [("", 1), (prose.as_str(), 0)] {
+    for said in ["", prose.as_str()] {
         let call = [
             tool_start(1, "abandoned"),
             tool_delta(1, r#"{"command":"let"#),
@@ -684,13 +684,19 @@ fn a_service_overloaded_in_its_stream_is_asked_again() {
         .concat();
         let broken = [start(false), said.into(), call, overloaded.clone()].concat();
         let ran = run_over(vec![broken, reply(true)], Billing::FlatRate);
-        assert_eq!(count(&ran.records, retried), again);
+        assert_eq!(count(&ran.records, retried), 1);
         let [_, second] = ran.requests.as_slice() else {
             panic!("one request more");
         };
         let sent = second["messages"].to_string();
-        assert_eq!(sent.contains("the first half"), !said.is_empty());
+        assert!(!sent.contains("the first half"));
         assert!(!sent.contains("abandoned"));
+        let called = |record: &Record| {
+            matches!(record, Record::Transcript(Transcript::AssistantMessage { message, .. })
+                if !message.content.tool_calls().is_empty())
+        };
+        assert_eq!(count(&ran.records, called), 1);
+        assert!(!format!("{:?}", ran.records).contains("the first half"));
     }
 }
 

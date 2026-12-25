@@ -80,12 +80,7 @@ fn what_a_nudge_cannot_mend_is_left_alone() {
 /// Whatever else is running, since nothing of that is what broke it.
 #[test]
 fn an_agent_broken_off_in_its_work_is_told_why_and_goes_on() {
-    let broken = |cause| {
-        Err(ProviderError::Truncated {
-            cause: Box::new(cause),
-        })
-    };
-    let capped = CutShort::OutputCap {
+    let capped = ProviderError::Truncated {
         stop_reason: "length".into(),
     };
     let stopped = Outcome::Stopped {
@@ -96,8 +91,7 @@ fn an_agent_broken_off_in_its_work_is_told_why_and_goes_on() {
         ..facts(false, None)
     };
     for (ended, message) in [
-        (broken(CutShort::Stalled(timed_out())), STALLED_MESSAGE),
-        (broken(capped), CUT_MESSAGE),
+        (Err(capped), CUT_MESSAGE),
         (Ok(stopped), EARLY_STOP_MESSAGE),
     ] {
         let mut nudges = Nudges::new(true);

@@ -1,16 +1,16 @@
 # Quiesce synthesises only what is owed
 
-**Quiesce answers only outstanding calls and adds a capstone only after `reply`; it never invents an assistant turn on interruption.**
+**Quiesce answers only outstanding calls, and writes no words in the model's name but those a stopped answer had said.**
 
 ## Why
 
 - An unanswered tool call makes the next request illegal. An untouched call is unrun; a dispatch proves neither entry nor completion. Its answer reports only witnessed effects and says that the call may have run.
-- The fold cannot tell a `reply` from an interruption at the resting state the two share; only a record can say the exchange ended, so a reply earns one capstone assistant message.
-- Anything else the harness wrote would ride forward in the model's history and be read as something the model said. An interrupted exchange is left as it lies, in the record and in the context, and the next prompt is the interruption's mark; dropping it instead would leave the model blind to what it was doing.
+- The fold cannot tell a `reply` from an interruption at the resting state the two share. Only a record can say the exchange ended, so a reply is closed by an empty assistant message.
+- Anything the harness wrote in the model's name would be read as something the model said. An interrupted exchange is left as it lies, and the next prompt marks the interruption. A stopped answer keeps its prose, with a notice that it was stopped there, so the model is not blind to what it said.
 
 ## Where
 
-- `quiesce_rows` (`exarch/src/record/context/fold.rs`) builds the owed answers for live quiescence and recovery. `inflight::evidence` (`exarch/src/record/inflight.rs`) supplies the bounded, actor-specific evidence for a dispatched call. The capstone is only for `QuiesceReason::Replied` when not `ReadyForUser`.
+- `quiesce_rows` (`exarch/src/record/context/fold.rs`) builds the owed answers for live quiescence and recovery. `inflight::evidence` (`exarch/src/record/inflight.rs`) supplies the bounded, actor-specific evidence for a dispatched call. `QuiesceReason::Cancelled` carries the prose said, and writes the message, the notice and the marker on one line, or the marker alone if the prose is blank. The empty message is only for `QuiesceReason::Replied` when not `ReadyForUser`.
 - Tests: `batch_crash_cuts_repair_only_owed_answers_and_second_reopen_adds_no_tool_record` and `a_live_evidence_read_failure_latches_the_writer_without_appending_repair` (`exarch/src/bus/session/tests/dispatch.rs`); `a_reply_keeps_its_capstone_and_stays_visible` (`exarch/src/bus/session/tests.rs`).
 
 ## See also

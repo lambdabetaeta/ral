@@ -48,7 +48,8 @@ pub struct Cli {
     ///
     /// Give a nonblank opening prompt with `--prompt` or `--file`, or use
     /// `--resume --continue` on a run with one interrupted root. Exarch writes
-    /// the reply to standard output and progress to standard error.
+    /// the reply to standard output and the answers and progress to standard
+    /// error.
     #[arg(long)]
     pub headless: bool,
     /// Choose the format written to standard output in headless mode.

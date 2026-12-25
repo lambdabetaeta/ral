@@ -1,7 +1,7 @@
 /// <reference lib="deno.ns" />
 
 import {
-  addToken,
+  addAnswer,
   addUserMessage,
   blocks,
   dialAddCall,
@@ -20,10 +20,10 @@ function equal(actual: unknown, expected: unknown) {
 Deno.test("a rewind cuts from the prompt that opened its turn and returns that prompt verbatim", () => {
   resetDocument();
   addUserMessage("first", 1);
-  addToken("one");
+  addAnswer("one");
   addUserMessage("**second**\n\n- with `markdown`", 3);
   addUserMessage("steering joins turn 3", null);
-  addToken("two");
+  addAnswer("two");
   addUserMessage("third", 5);
   equal(rewindTo(3), "**second**\n\n- with `markdown`");
   equal(blocks.map((b) => b.kind), ["user", "assistant"]);

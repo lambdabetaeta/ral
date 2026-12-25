@@ -252,7 +252,7 @@ fn recording_failure_with_independent_root(poison: bool) {
         recorder.fail_after(7);
         assert!(
             recorder
-                .emit(Display::Answer {
+                .emit(Display::Thinking {
                     text: "failed".into()
                 })
                 .is_err()
@@ -322,7 +322,7 @@ fn resting_helper_outlives_its_writer(poison: bool) {
         recorder.poison_append();
     } else {
         recorder.fail_after(11);
-        let late = Display::Answer {
+        let late = Display::Thinking {
             text: "late".into(),
         };
         recorder.emit(late).unwrap_err();
@@ -634,13 +634,10 @@ fn only_the_whole_chord_reaches_the_external_editor() {
 }
 
 /// Put a recorded answer on the root's tab, and collect what gets copied.
-fn answered(app: &mut App, root: &TestAgent) -> (u64, Arc<std::sync::Mutex<Vec<String>>>) {
-    use crate::record::Display;
-    let answer = Display::Answer {
-        text: "recorded\n".into(),
-    };
-    let line = root.seam().emit(answer).unwrap().locus().seq().commit();
+fn answered(app: &mut App, root: &mut Agent) -> (u64, Arc<std::sync::Mutex<Vec<String>>>) {
+    crate::agent::testkit::close_exchange(root, "say it", "recorded\n");
     until(app, |app| app.latest_reply() == "recorded");
+    let line = crate::bus::commits(root.seam()).last().unwrap().number();
     let copied = Arc::new(std::sync::Mutex::new(Vec::new()));
     let output = copied.clone();
     app.copy_sink = Some(Box::new(move |text| {
@@ -652,8 +649,9 @@ fn answered(app: &mut App, root: &TestAgent) -> (u64, Arc<std::sync::Mutex<Vec<S
 
 #[test]
 fn a_copy_of_a_line_not_yet_certified_is_done_when_it_is() {
-    let (mut app, _served, root) = app();
-    let (line, copied) = answered(&mut app, &root);
+    let mut root = Agent::for_test("system").unwrap();
+    let (mut app, _served) = app_of(&root);
+    let (line, copied) = answered(&mut app, &mut root);
     let (release, held) = mpsc::channel::<()>();
     root.seam().before_sync(move || {
         held.recv_timeout(WAIT).map_err(io::Error::other)?;
@@ -677,8 +675,9 @@ fn a_copy_of_a_line_not_yet_certified_is_done_when_it_is() {
 
 #[test]
 fn a_later_copy_of_the_draft_takes_the_place_of_a_held_one() {
-    let (mut app, _served, root) = app();
-    let (_, copied) = answered(&mut app, &root);
+    let mut root = Agent::for_test("system").unwrap();
+    let (mut app, _served) = app_of(&root);
+    let (_, copied) = answered(&mut app, &mut root);
     let (release, held) = mpsc::channel::<()>();
     root.seam().before_sync(move || {
         held.recv_timeout(WAIT).map_err(io::Error::other)?;
@@ -697,13 +696,14 @@ fn a_later_copy_of_the_draft_takes_the_place_of_a_held_one() {
 #[test]
 fn a_held_copy_is_given_up_with_a_word_when_the_agent_faults_or_the_run_ends() {
     for over in [false, true] {
-        let (mut app, _served, root) = app();
+        let mut root = Agent::for_test("system").unwrap();
+        let (mut app, _served) = app_of(&root);
         let (release, held) = mpsc::channel::<()>();
         root.seam().before_sync(move || {
             held.recv_timeout(WAIT).map_err(io::Error::other)?;
             Ok(())
         });
-        let (_, copied) = answered(&mut app, &root);
+        let (_, copied) = answered(&mut app, &mut root);
         app.apply(Effect::Copy("recorded".into()));
         let news = if over {
             News::Over
@@ -808,7 +808,7 @@ fn a_stop_reason_is_drawn_from_the_log_and_none_for_a_reply() {
         app.commit(&Commit::placeholder(root.id(), number, NonEmpty::one(row)));
         text(app, root.id())
     };
-    for routine in ["replied", "end_turn"] {
+    for routine in ["tool_use", "end_turn"] {
         assert!(!stopped(&mut app, routine).contains(routine));
     }
     assert!(stopped(&mut app, "content_filter").contains("content_filter"));
@@ -991,13 +991,13 @@ fn the_matrix_moves_its_cursor_and_attaches_only_on_enter() {
 /// worker its cancel outran paints nothing.
 #[test]
 fn a_dying_tab_admits_no_straggler() {
-    use crate::record::{Commit, Display, NonEmpty, Record};
+    use crate::record::{Commit, NonEmpty, Record};
 
     let (mut app, _served, root) = app();
     let helper = watched(&mut app, &root);
     let answer = |number, text: &str| {
-        let answer = Display::Answer { text: text.into() };
-        let rows = NonEmpty::one(Record::Display(answer));
+        let answer = crate::agent::testkit::answer_row(text);
+        let rows = NonEmpty::one(Record::from(answer));
         Commit::placeholder(helper, number, rows)
     };
     app.commit(&answer(1, "alive"));

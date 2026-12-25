@@ -114,11 +114,6 @@ pub(crate) fn table() -> Vec<Record> {
         },
     };
     let down = ProviderError::stream_ended_without_end("fixture", "model-a");
-    let stall = ProviderError::Truncated {
-        cause: Box::new(crate::provider::CutShort::Stalled(ProviderError::Terminal(
-            ServiceFailure::new("a silent stream"),
-        ))),
-    };
     let worker = Worker {
         id: ral_core::data::datum::UnsignedInt(4),
         title: "tests".into(),
@@ -163,7 +158,6 @@ pub(crate) fn table() -> Vec<Record> {
         prompt(Voice::Peer, "no header".into()),
         Forensic::Retried { error: down }.into(),
         Forensic::ProviderError { error: api }.into(),
-        Forensic::ProviderError { error: stall }.into(),
         Forensic::Error {
             text: "unknown command".into(),
         }

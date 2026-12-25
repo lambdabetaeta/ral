@@ -9,7 +9,7 @@ use super::block::{Chrome, Face, Gloss};
 use super::dial::Detail;
 use super::fidelity::Fidelity;
 use super::palette::AgentSlot;
-use crate::record::{Block, BlockKind, Blocks, Burst, Delta, Member, Record, Recorded, Refusal};
+use crate::record::{Block, BlockKind, Blocks, Delta, Member, Record, Recorded, Refusal};
 use std::collections::HashMap;
 
 pub(super) struct Mirror {
@@ -55,30 +55,33 @@ impl Mirror {
         self.stale = self.stale.saturating_sub(gone.len());
         let tail = self.fold.blocks().len().saturating_sub(1);
         match delta {
-            Delta::Opened => {
-                self.opened();
-                self.count(|kind| super::block::lines_changed(kind).unwrap_or(0));
+            Delta::Opened(n) => {
+                let first = self.fold.blocks().len().saturating_sub(n);
+                self.touch(first.saturating_sub(1));
+                for at in first..self.fold.blocks().len() {
+                    self.opened(at);
+                    self.count(at, |kind| super::block::lines_changed(kind).unwrap_or(0));
+                }
             }
             // A cut burst sits just above the rewind's marker.
             Delta::Rewound => {
                 self.touch(tail.saturating_sub(1));
-                self.opened();
+                self.opened(tail);
             }
             Delta::Cleared => {
                 self.touch(0);
-                self.opened();
+                self.opened(tail);
             }
             Delta::Joined => {
                 self.touch(tail);
-                self.stamp();
-                self.count(|kind| match kind {
+                self.stamp(tail);
+                self.count(tail, |kind| match kind {
                     BlockKind::Changes { changes, .. } => {
                         changes.last().map_or(0, crate::card::Change::lines)
                     }
                     _ => 0,
                 });
             }
-            Delta::Grew => self.grew(),
             Delta::Observed(at) | Delta::Patched(at) => self.touch(at),
             Delta::Quiet => {}
         }
@@ -118,47 +121,29 @@ impl Mirror {
         self.touched
     }
 
-    /// The block an open line would land in were its record to open one —
-    /// drawn at the tail until it does.
-    pub(super) fn fresh(&self, answering: bool) -> (BlockKind, Face) {
-        let (kind, gloss) = if answering {
-            let fidelity = self
-                .fold
-                .blocks()
-                .back()
-                .map_or_else(Fidelity::default, |b| b.slot().fidelity());
-            (
-                BlockKind::Answer {
-                    text: String::new(),
-                },
-                Gloss::Prose {
-                    fidelity,
-                    continues: self.continues_prose(self.fold.blocks().len()),
-                },
-            )
-        } else {
-            (BlockKind::Burst(Burst::default()), Gloss::default())
+    /// A block no record holds yet, to draw at the tail.
+    pub(super) fn fresh(&self, kind: BlockKind) -> (BlockKind, Face) {
+        let gloss = match &kind {
+            BlockKind::Answer { text } => Gloss::Prose(self.fidelity(text)),
+            _ => Gloss::default(),
         };
         let face = Face::new(&kind, gloss, self.thinking);
         (kind, face)
     }
 
-    fn count(&mut self, lines: impl Fn(&BlockKind) -> u32) {
-        if let Some(last) = self.fold.blocks().back() {
-            self.touched = self.touched.saturating_add(lines(last.kind()));
+    fn count(&mut self, at: usize, lines: impl Fn(&BlockKind) -> u32) {
+        if let Some(block) = self.fold.blocks().get(at) {
+            self.touched = self.touched.saturating_add(lines(block.kind()));
         }
     }
 
-    /// Gloss the block the fold just opened at the tail.
-    fn opened(&mut self) {
-        let Some(at) = self.fold.blocks().len().checked_sub(1) else {
+    /// Gloss the block the fold just opened at `at`.
+    fn opened(&mut self, at: usize) {
+        let Some(block) = self.fold.blocks().get(at) else {
             return;
         };
-        let gloss = match self.fold.blocks()[at].kind() {
-            BlockKind::Answer { text } => Gloss::Prose {
-                fidelity: self.fidelity(text),
-                continues: self.continues_prose(at),
-            },
+        let gloss = match block.kind() {
+            BlockKind::Answer { text } => Gloss::Prose(self.fidelity(text)),
             BlockKind::Burst(_) => Gloss::Burst {
                 answer_chars: 0,
                 floors: HashMap::new(),
@@ -170,31 +155,15 @@ impl Mirror {
             *face = Face::new(kind, gloss, thinking);
         }
         self.touch(at);
-        self.stamp();
-        self.grain();
+        self.stamp(at);
+        self.grain(at);
     }
 
-    /// Restamp the prose the fold just grew at the tail.
-    fn grew(&mut self) {
-        let Some(at) = self.fold.blocks().len().checked_sub(1) else {
-            return;
-        };
-        self.touch(at);
-        let BlockKind::Answer { text } = self.fold.blocks()[at].kind() else {
-            return;
-        };
-        let ink = self.fidelity(text);
-        if let Some((_, face)) = self.fold.slot_mut(at) {
-            face.set_fidelity(ink);
-        }
-        self.grain();
-    }
-
-    /// Stamp a call that just landed at the tail with the context floor it
+    /// Stamp a call that just landed at `at` with the context floor it
     /// was made under; a `ral` one is also the script later prose is read
     /// against.
-    fn stamp(&mut self) {
-        let Some(BlockKind::Burst(burst)) = self.fold.blocks().back().map(Block::kind) else {
+    fn stamp(&mut self, at: usize) {
+        let Some(BlockKind::Burst(burst)) = self.fold.blocks().get(at).map(Block::kind) else {
             return;
         };
         let Some(Member::Call(call)) = burst.members().last() else {
@@ -204,22 +173,20 @@ impl Mirror {
         if call.tool() == "ral" {
             self.last_ral_cmd = Some(call.cmd().to_owned());
         }
-        let at = self.fold.blocks().len() - 1;
         if let Some((_, face)) = self.fold.slot_mut(at) {
             face.stamp(id, floor);
         }
     }
 
-    /// Weigh the deliberation above prose at the tail against it: the
+    /// Weigh the deliberation above prose at `at` against it: the
     /// grain's denominator is the mass of the prose that deliberation became,
     /// which the record precedes and the view therefore measures.
-    fn grain(&mut self) {
-        let blocks = self.fold.blocks();
-        let Some(BlockKind::Answer { text }) = blocks.back().map(Block::kind) else {
+    fn grain(&mut self, at: usize) {
+        let Some(BlockKind::Answer { text }) = self.fold.blocks().get(at).map(Block::kind) else {
             return;
         };
         let chars = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
-        let Some(above) = blocks.len().checked_sub(2) else {
+        let Some(above) = at.checked_sub(1) else {
             return;
         };
         if self
@@ -229,17 +196,6 @@ impl Mirror {
         {
             self.touch(above);
         }
-    }
-
-    /// Whether prose landing at `at` continues a paragraph run: a block that
-    /// renders nothing does not break one.
-    fn continues_prose(&self, at: usize) -> bool {
-        self.fold
-            .blocks()
-            .range(..at)
-            .rev()
-            .find(|b| super::block::renders(b.kind()))
-            .is_some_and(|b| matches!(b.kind(), BlockKind::Answer { .. }))
     }
 
     /// The epistemic signal prose is stamped with: the turn's context

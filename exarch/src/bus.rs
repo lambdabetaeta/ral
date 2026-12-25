@@ -22,7 +22,6 @@ mod seam;
 mod session;
 mod signal;
 mod sink;
-pub(crate) mod stream;
 
 pub use channel::BusReceiver;
 #[cfg(test)]

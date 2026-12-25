@@ -1,7 +1,7 @@
 //! Whole deliberations against a scripted provider, by what they commit.
 
 use super::*;
-use crate::provider::CutShort;
+use crate::provider::EMPTY_ASSISTANT_STUB;
 use crate::record::{AgentState, Author, Recorded};
 use genai::chat::ChatRole;
 
@@ -39,35 +39,13 @@ fn drive(session: &mut Agent, feed: &crate::bus::FleetBus, prompt: &str, script:
 
 /// A strict backend rejects an empty assistant message.
 fn assert_admissible(session: &Agent) {
-    for m in session.rendered_messages() {
+    for m in sent(session) {
         let json = serde_json::to_string(&m).expect("a committed message serialises");
         assert!(
             m.role != ChatRole::Assistant || !m.content.is_empty(),
             "{json}"
         );
     }
-}
-
-/// Prose commits paragraph by paragraph, so reasoning authored at the turn's
-/// end would land in the middle of the answer.
-#[test]
-fn reasoning_commits_ahead_of_every_paragraph_of_the_answer() {
-    let mut session = Agent::for_test("system").unwrap();
-    let feed = observe(&session);
-    let reply = Reply::text("First paragraph.\n\nSecond paragraph.").thinking("weighing");
-    let Drive { facts, .. } = drive(&mut session, &feed, "hi", Script::new().then(reply));
-    let mut said = facts.iter().filter(|record| {
-        matches!(
-            record,
-            Record::Display(Display::Thinking { .. } | Display::Answer { .. })
-        )
-    });
-    assert!(matches!(
-        said.next(),
-        Some(Record::Display(Display::Thinking { .. }))
-    ));
-    assert!(said.clone().count() >= 2);
-    assert!(said.all(|record| matches!(record, Record::Display(Display::Answer { .. }))));
 }
 
 /// Also the calls that came whole: what follows them is not known.
@@ -99,31 +77,61 @@ fn a_broken_answer_runs_none_of_its_calls_and_answers_each() {
     }
 }
 
-/// A stall keeps the text already streamed and is told once, whole, by the
-/// caller: `deliberate` leaves no forensic of its own beside the cut.
+/// The prose shown so far stands as the answer, told to be stopped, on the one
+/// line that says it was; thoughts alone leave only that.
 #[test]
-fn stalled_stream_commits_partial_and_truncates() {
-    const PARTIAL: &str = "partial answer before the stall";
-    let mut session = Agent::for_test("system").unwrap();
-    let feed = observe(&session);
-    let script = Script::new().then(Reply::stalled(PARTIAL));
-    let Drive { outcome, facts, .. } = drive(&mut session, &feed, "answer at length", script);
-    let Err(Fault::Provider(error)) = &outcome else {
-        panic!("a committed stall is a cut, got {outcome:?}");
-    };
-    assert!(
-        matches!(error, ProviderError::Truncated { cause } if matches!(&**cause, CutShort::Stalled(cause)
-        if cause.summary() == "connection failed: the stream stalled"))
-    );
-    assert!(matches!(
-        error.stall_cause(),
-        Some(ProviderError::Transient { .. })
-    ));
-    assert_eq!(shown(&session), ["answer at length", PARTIAL]);
-    assert!(!facts.iter().any(|fact| matches!(
-        fact,
-        Record::Forensic(Forensic::ProviderError { .. } | Forensic::Error { .. })
-    )));
+fn a_stop_in_mid_answer_keeps_the_prose_that_was_shown() {
+    const SAID: &str = "half an answer";
+    const TOLD: &str = "Your answer was stopped here, before its end.";
+    for (reply, prose) in [
+        (Reply::stopped(SAID), Some(SAID)),
+        (Reply::stopped("").thinking("weighing"), None),
+    ] {
+        let mut session = Agent::for_test("system").unwrap();
+        let feed = observe(&session);
+        run_script(
+            &mut session,
+            Script::new().then(reply).then(Reply::text("ok")),
+        );
+        let outcome = deliberate(&mut session, "first");
+        assert!(matches!(outcome, Ok(Outcome::Cancelled)), "{outcome:?}");
+        let marked = |commit: &Commit| {
+            let records = commit.records();
+            records
+                .iter()
+                .any(|r| matches!(r.value(), Record::Forensic(Forensic::Cancelled)))
+        };
+        let stopped = feed.rx().drain_pending().into_iter().find_map(|signal| {
+            let Signal::Commit(commits) = signal else {
+                return None;
+            };
+            commits.into_iter().find(marked)
+        });
+        let stopped: Vec<_> = stopped
+            .expect("a marked line")
+            .into_records()
+            .into_iter()
+            .map(Recorded::into_value)
+            .collect();
+        match prose {
+            Some(_) => assert!(matches!(&stopped[..], [
+                Record::Transcript(Transcript::AssistantMessage { stop_reason: None, .. }),
+                Record::Transcript(Transcript::Notice { text }),
+                Record::Forensic(Forensic::Cancelled),
+            ] if text == TOLD)),
+            None => assert!(matches!(
+                &stopped[..],
+                [Record::Forensic(Forensic::Cancelled)]
+            )),
+        }
+        deliberate(&mut session, "next").unwrap();
+        let said = prose.into_iter().flat_map(|prose| [prose, TOLD]);
+        let sent: Vec<_> = std::iter::once("first")
+            .chain(said)
+            .chain(["next", "ok"])
+            .collect();
+        assert_eq!(shown(&session), sent);
+    }
 }
 
 #[test]
@@ -434,6 +442,7 @@ fn an_overflow_by_old_thoughts_is_relieved() {
             signer: "key".into(),
             model: model.into(),
             tools,
+            sendable: None,
         };
         let thought = ChatMessage::assistant(vec![
             ContentPart::ThoughtSignature("signed".into()),

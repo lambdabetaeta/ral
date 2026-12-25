@@ -32,7 +32,7 @@ impl Stream {
     }
 
     fn say(&mut self, sb: &mut Scrollback, text: &str) {
-        let _ = self.land(sb, Record::Display(Display::Answer { text: text.into() }));
+        let _ = self.land(sb, crate::agent::testkit::answer_row(text).into());
     }
 
     fn call(&mut self, sb: &mut Scrollback, intent: &str, cmd: &str) -> Seq {
@@ -56,24 +56,40 @@ fn text(sb: &mut Scrollback) -> String {
         .join("\n")
 }
 
-/// The open line reads inside the block it will join, and the record that
-/// completes it changes the text without changing the picture — the one
-/// claim that says live and committed are the same rendering.
+/// An unfinished thought and prose are both drawn, thought first, and the
+/// message that completes them does not change the picture.
 #[test]
-fn the_record_that_completes_a_line_does_not_change_the_picture() {
-    let mut sb = scrollback();
-    let mut log = Stream::new();
+fn the_message_that_completes_an_answer_does_not_change_the_picture() {
+    use genai::chat::{ChatMessage, ContentPart};
+    let (thought, prose) = ("weighing it", "```ral\nlet x = 1");
+    for after_a_call in [false, true] {
+        let mut sb = scrollback();
+        let mut log = Stream::new();
+        if after_a_call {
+            let _ = log.call(&mut sb, "look", "ls");
+        }
+        let live = sb.render_window(READ_W, 60, (prose, thought));
+        let rows: Vec<String> = live.lines.iter().map(Row::plain).collect();
+        let at = |what| rows.iter().position(|row| row.contains(what)).expect(what);
+        assert!(at(thought) < at("let x = 1"), "{rows:?}");
+        assert!(sb.block_at(live.offset + at("let x = 1")).is_none());
 
-    // A fence opens and a line of code streams: the fence is recorded, the
-    // line is still open.
-    log.say(&mut sb, "```ral\n");
-    let live = sb.render_window(READ_W, 24, ("let x = 1", "")).lines;
-    assert!(live.last().unwrap().plain().contains("let x = 1"));
-
-    // Its record lands and the printer's own newline rule closes it.
-    log.say(&mut sb, "let x = 1\n");
-    let recorded = sb.render_window(READ_W, 24, ("", "")).lines;
-    assert_eq!(format!("{recorded:?}"), format!("{live:?}"));
+        let message = ChatMessage::assistant(vec![
+            ContentPart::ReasoningContent(thought.into()),
+            ContentPart::Text(prose.into()),
+        ]);
+        let _ = log.land(
+            &mut sb,
+            Record::Transcript(Transcript::AssistantMessage {
+                turn: 1,
+                message,
+                stop_reason: None,
+                thinker: None,
+            }),
+        );
+        let recorded = sb.render_window(READ_W, 60, ("", "")).lines;
+        assert_eq!(format!("{recorded:?}"), format!("{:?}", live.lines));
+    }
 }
 
 /// `n` system notes, one block each.
@@ -127,10 +143,10 @@ fn a_selection_keeps_its_interior_when_its_start_is_retired() {
     assert_eq!(copied, standing.join("\n"));
 }
 
-/// While an open line redraws the tail burst, a row reads as the part the
+/// While an unfinished thought redraws the tail burst, a row reads as the part the
 /// screen draws there, not the part its committed rows held.
 #[test]
-fn a_hit_on_the_open_line_names_the_part_drawn_there() {
+fn a_hit_on_the_unfinished_thought_names_the_part_drawn_there() {
     let mut sb = scrollback();
     let mut log = Stream::new();
     let _ = log.land(
@@ -145,7 +161,7 @@ fn a_hit_on_the_open_line_names_the_part_drawn_there() {
         .lines
         .iter()
         .position(|row| row.plain().contains("second thought"))
-        .expect("the open line is drawn");
+        .expect("the unfinished thought is drawn");
     let hit = sb.block_at(window.offset + at).expect("a part");
     assert_eq!(hit.part, Part::Thinking);
 }
@@ -164,8 +180,7 @@ fn the_reply_reads_across_an_unparsed_call() {
             summary: None,
         }),
     );
-    log.say(&mut sb, "second\n");
-    assert_eq!(sb.latest_reply_md(), "first\nsecond");
+    assert_eq!(sb.latest_reply_md(), "first");
 }
 
 /// The committed deliberation renders in a sticky scrollback too, once its
@@ -192,8 +207,8 @@ fn committed_thinking_stays_visible_in_sticky_scrollback() {
 }
 
 /// A session's worth of records touching blocks behind the tail as well as
-/// at it: a verdict and an effect for a call a change run has closed, prose
-/// growing, a turn rule inside a burst.
+/// at it: a verdict and an effect for a call a change run has closed, a turn
+/// rule inside a burst.
 fn session() -> Vec<Record> {
     use ral_core::data::datum::Datum as _;
     let read = |path: &str| {
@@ -243,12 +258,8 @@ fn session() -> Vec<Record> {
             via: None,
         }),
         call("second"),
-        Record::Display(Display::Answer {
-            text: "so it is\n".into(),
-        }),
-        Record::Display(Display::Answer {
-            text: "and more\n".into(),
-        }),
+        crate::agent::testkit::answer_row("so it is\n").into(),
+        crate::agent::testkit::answer_row("and more\n").into(),
     ]
 }
 
@@ -289,11 +300,12 @@ fn a_record_unlays_only_what_it_changed() {
     fill(&mut sb, &mut log, 50);
     let _ = sb.render_window(READ_W, 10, ("", ""));
     assert_eq!(sb.laid.len(), 51);
+    // An answer opens a block, and unlays the one before it for its grain.
     log.say(&mut sb, "more\n");
-    assert_eq!(sb.laid.len(), 51, "a block opened at the tail");
+    assert_eq!(sb.laid.len(), 50);
     let _ = sb.render_window(READ_W, 10, ("", ""));
     log.say(&mut sb, "and more\n");
-    assert_eq!(sb.laid.len(), 51, "prose grown");
+    assert_eq!(sb.laid.len(), 51);
     let _ = sb.render_window(READ_W, 10, ("", ""));
     let _ = log.land(
         &mut sb,
@@ -314,9 +326,7 @@ fn prompt(text: &str) -> Transcript {
 }
 
 fn answer(text: &str) -> Record {
-    Record::Display(Display::Answer {
-        text: format!("{text}\n"),
-    })
+    crate::agent::testkit::answer_row(&format!("{text}\n")).into()
 }
 
 /// A `/clear` drops what the mirror held and draws the opening again.

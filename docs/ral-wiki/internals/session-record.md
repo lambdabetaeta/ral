@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 7e3e0408c
+verified_at_commit: 1077f1371
 verified_at_date: 2026-12-25
 anchors: [Run, Run::certify, Log::append, Line, Decision, Line::apply, Line::project, Forest, Emitter::attach, Emitter::with_admission, Port::act, Window, Hub]
 ---
@@ -23,6 +23,20 @@ A local batch may carry `Asked`, the number of a window's act: each must be abov
 
 The founding line also says if the run is headless (`returns`) and if its shells were in a virtual machine (`machine`). A `Briefed` line of an app carries the `folders` shared at that moment, each with its name, path as shown and whether it is read-only. Readers see none of the three, and each is left out where it says nothing.
 
+## An answer
+
+**While an answer streams it is a state of the agent, and the log hears of it once, when it ends.**
+
+| the answer | what the log gets | what follows |
+|---|---|---|
+| ends | one line: the message, whole | its calls, or rest |
+| is stopped | one line: the prose said so far as the message, without thoughts or calls; a `Notice` that it was stopped there; `Cancelled` | the next prompt |
+| is stopped before any prose | `Cancelled` | the next prompt |
+| breaks ([[internals/provider-fault-recovery|provider fault recovery]]) | nothing of it; one `Retried` for each request that fails | the request is made again while patience lasts |
+| is cut at the output limit | one line, as if it had ended | its calls are answered *not run* |
+
+- A crash in mid-answer loses the unfinished text from the scrollback. The agent never had it.
+
 ## The log and its lock
 
 - The log is a plain value: the written cursor, the forest, every agent's control state (mail, schedules, [[design/pins|pins]], the brief and model), the last act of each window, and the file. All but the file is a `Ledger`, which folds any log from its stored lines alone, without transcripts. The forest records each lineage, human root, current epoch, last line that touched it and any close, and allocates identities even when births leave gaps.
@@ -45,7 +59,7 @@ The founding line also says if the run is headless (`returns`) and if its shells
 
 ## Readers and views
 
-- A window folds the log's own lines, in order, into one `Ledger`, and draws each agent's slices of them; there is one source, so there is no gap to mend. The host's feed only announces how far the log has come and what no line says, which the hub keeps as a state: each agent's unfinished lines, what it is doing, whether it is gone. A `Commit` is one agent's slice of a line.
+- A window folds the log's own lines, in order, into one `Ledger`, and draws each agent's slices of them; there is one source, so there is no gap to mend. The host's feed only announces how far the log has come and what no line says, which the hub keeps as a state: each agent's unfinished text, what it is doing, whether it is gone. A `Commit` is one agent's slice of a line.
 - A session gets its tab once its birth is certified, and a session closed before the window came gets none. The slices from before a resume are told before its marker.
 - `Blocks` groups observations into the foreground call until its verdict; deferred observations stand apart. A `SessionClosed` can settle a resident unverdicted call as failed for display, without inventing a result. The view window bounds memory, not the exportable transcript ([[design/transcript-graphic|transcript graphic]]).
 - A live export takes a second stream of the log, from its start to the certified line, and writes the file where the window is. Standalone export takes no lock: it validates the record up to its last whole line, whether or not the run lives, selects an agent, and syncs the source and its held directories before creating output. Both render the selected agent's projection.

@@ -167,7 +167,7 @@ impl Hub {
         drop((self.changed).wait_while_ignore_poison(self.state(), |state| !state.over));
     }
 
-    /// The bytes of unfinished lines that the hub holds.
+    /// The bytes of unfinished text that the hub holds.
     #[cfg(test)]
     pub(super) fn kept(&self) -> usize {
         self.state().presents.kept()
@@ -469,7 +469,7 @@ fn read_up(input: &mut impl BufRead) -> io::Result<Option<Up>> {
 mod tests {
     use super::*;
     use crate::agent::testkit;
-    use crate::record::{AgentId, Display, NonEmpty, Record, Transient};
+    use crate::record::{AgentId, NonEmpty, Record, Transient};
 
     /// How far a window that has read nothing is told.
     fn untold() -> Told {
@@ -491,10 +491,9 @@ mod tests {
         let hub = Hub::new(host.port(), bureau, about, saving_in(Err("none".into())));
         let _ = hub.change(|state| state.declined.insert(1, Vec::new()));
         let id = AgentId::new(0);
-        let text = String::from("Hi\n");
         hub.hear(Signal::Born(id, None));
-        hub.hear(Signal::Transient(id, Transient::Token("Hi\nmo".into())));
-        let rows = NonEmpty::one(Record::Display(Display::Answer { text }));
+        hub.hear(Signal::Transient(id, Transient::Token("Hi".into())));
+        let rows = NonEmpty::one(Record::from(testkit::answer_row("Hi")));
         let commit = Commit::placeholder(id, 9, rows);
         hub.hear(Signal::Commit(NonEmpty::one(commit)));
         let (_, words) = hub.round(1, &mut untold()).expect("the window is there");
@@ -502,7 +501,7 @@ mod tests {
             Down::Present(present) => Some(present),
             _ => None,
         });
-        assert_eq!(present.expect("it is told").answer.add, "mo");
+        assert_eq!(present.expect("it is told").answer.add, "");
         assert_eq!(hub.state().reach.written.commit, 9);
     }
 

@@ -8,7 +8,7 @@ use crate::failure::{
     CredentialCause, CredentialFailure, CredentialService, CredentialStoreOperation,
     RecordingFailure, RefreshFailure, RefreshOutcome, RefreshTokenField, ServiceFailure,
 };
-use crate::provider::{CutShort, Limit, ProviderError, Refusal, Tuning, Usage, Via};
+use crate::provider::{Limit, ProviderError, Refusal, Tuning, Usage, Via};
 use crate::record::tests::{DEEP, on_a_tiny_stack};
 use crate::record::*;
 use genai::ModelIden;
@@ -394,7 +394,6 @@ fn displays() -> Vec<Display> {
     };
     let mut displays = vec![
         Display::Thinking { text: "t".into() },
-        Display::Answer { text: "a".into() },
         Display::ToolCall {
             tool: "ral".into(),
             cmd: "cmd".into(),
@@ -485,12 +484,7 @@ fn provider_errors() -> Vec<ProviderError> {
             cause: Box::new(service()),
         },
         ProviderError::Truncated {
-            cause: Box::new(CutShort::OutputCap {
-                stop_reason: "length".into(),
-            }),
-        },
-        ProviderError::Truncated {
-            cause: Box::new(CutShort::Stalled(ProviderError::Terminal(service()))),
+            stop_reason: "length".into(),
         },
         ProviderError::Terminal(service()),
     ]

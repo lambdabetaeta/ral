@@ -292,7 +292,7 @@ Six layers, each with a different relationship to staleness:
 
 - [[invariants/a-broken-answer-runs-nothing|a-broken-answer-runs-nothing]] — No call of an answer that broke off is run, and an exchange asks the model to go on at most three times in a row without a call having run.
 - [[invariants/a-commit-is-published-under-its-append|a-commit-is-published-under-its-append]] — An append with attached participants publishes their slices as one event under the run lock, in record order.
-- [[invariants/a-committed-message-is-admissible-to-every-provider|a-committed-message-is-admissible-to-every-provider]] — Every message committed to the model projection is repaired or refused at the commit boundary so that every supported provider accepts the request.
+- [[invariants/a-committed-message-is-admissible-to-every-provider|a-committed-message-is-admissible-to-every-provider]] — Every message of the model projection is one every supported provider accepts, repaired as it is committed or filled as it is sent.
 - [[invariants/only-exarchs-own-words-take-the-system-voice|only-exarchs-own-words-take-the-system-voice]] — In mid-conversation a system message holds only what exarch itself says; whatever another agent, a worker, a guest or a model said is a user message.
 - [[invariants/only-a-final-tear-permits-tail-repair|only-a-final-tear-permits-tail-repair]] — Only an unterminated final fragment or a final syntax or sum failure after a valid founding line is cut from the record.
 - [[invariants/a-writer-failure-cuts-the-run|a-writer-failure-cuts-the-run]] — The first writer failure is sticky and cuts the entire run without deciding a close or report.
@@ -325,7 +325,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/nothing-that-prints-waits-on-the-editor|nothing-that-prints-waits-on-the-editor]] — While a line is edited, a thread that prints waits for the editor a bounded time at each text, and the editing thread never.
 - [[invariants/only-a-keybinding-holds-the-terminal|only-a-keybinding-holds-the-terminal]] — Of all plugin hook runs, only a keybinding handler holds the terminal; every event hook runs with terminal access denied.
 - [[invariants/provider-recovery-reads-types|provider-recovery-reads-types]] — Whether a provider failure is retried, waited out or surfaced is read from the variant, status, headers and body of the typed error, never its `Display` string.
-- [[invariants/quiesce-synthesises-only-what-is-owed|quiesce-synthesises-only-what-is-owed]] — Quiesce answers only outstanding calls and adds a capstone only after `reply`; it never invents an assistant turn on interruption.
+- [[invariants/quiesce-synthesises-only-what-is-owed|quiesce-synthesises-only-what-is-owed]] — Quiesce answers only outstanding calls, and writes no words in the model's name but those a stopped answer had said.
 - [[invariants/replaying-the-log-rebuilds-the-live-state|replaying-the-log-rebuilds-the-live-state]] — Folding a validated run prefix reconstructs the durable state of every agent at that prefix.
 - [[invariants/restart-is-not-input|restart-is-not-input]] — Recovery restores idle or interrupted lives without rerunning old work or treating recovered mail as new input.
 - [[invariants/resume-admission-is-read-only|resume-admission-is-read-only]] — Resume admits a run under its lock before touching log or scratch, and writes the log only after preflight and planning.

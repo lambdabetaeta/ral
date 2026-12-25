@@ -19,7 +19,7 @@ use crate::failure::one_line;
 use crate::host::Host;
 pub use crate::port::{Read, Rewrite};
 use crate::provider::{Named, Pick};
-use crate::record::{AgentId, Commit, Cursor, Display, Ledger, Record, Resumed, Token};
+use crate::record::{AgentId, Commit, Cursor, Ledger, Resumed, Token};
 use ral_core::own::OwnDir;
 pub use seen::Seen;
 use send::Acts;
@@ -104,48 +104,12 @@ fn connect(dial: &Dial<'_>, window: Token) -> io::Result<(Input, Box<dyn Write +
     Ok((input, out, greeted(line)?))
 }
 
-/// An unfinished text as the run said it last, less what the log has had of it since.
-#[derive(Default)]
-pub struct Unfinished {
-    /// What the run sent, whole: `Grown::keep` counts into it.
-    said: String,
-    recorded: usize,
-}
-
-impl Unfinished {
-    #[must_use]
-    pub fn text(&self) -> &str {
-        &self.said[self.recorded..]
-    }
-
-    fn record(&mut self, line: &str) {
-        let left = self.text();
-        if left.starts_with(line) {
-            self.recorded += line.len();
-        } else if line.starts_with(left) {
-            self.recorded = self.said.len();
-        }
-    }
-}
-
 /// What a window has of one agent beyond its slices.
 pub struct Now {
-    /// The unfinished lines.
-    pub answer: Unfinished,
-    pub thought: Unfinished,
+    /// The unfinished texts, as the run said them last.
+    pub answer: String,
+    pub thought: String,
     pub vitals: Vitals,
-}
-
-impl Now {
-    fn record(&mut self, commit: &Commit) {
-        for row in commit.records() {
-            match row.value() {
-                Record::Display(Display::Answer { text }) => self.answer.record(text),
-                Record::Display(Display::Thinking { text }) => self.thought.record(text),
-                _ => {}
-            }
-        }
-    }
 }
 
 #[allow(
@@ -457,8 +421,11 @@ impl Window {
             }
         })?;
         for commit in commits {
-            if let Some(now) = self.now.get_mut(&commit.agent()) {
-                now.record(&commit);
+            if commit.answers()
+                && let Some(now) = self.now.get_mut(&commit.agent())
+            {
+                now.answer.clear();
+                now.thought.clear();
             }
             if self.born.contains(&commit.agent()) {
                 self.news.push_back(News::Slice(commit));
@@ -533,8 +500,8 @@ impl Window {
             .filter(|fault| was.is_none_or(|was| was.fault.as_ref() != Some(fault)));
         let gone = (vitals.gone.clone()).filter(|_| was.is_none_or(|was| was.gone.is_none()));
         let now = self.now.entry(agent).or_insert_with(|| Now {
-            answer: Unfinished::default(),
-            thought: Unfinished::default(),
+            answer: String::new(),
+            thought: String::new(),
             vitals: vitals.clone(),
         });
         answer.apply(&mut now.answer)?;
@@ -622,12 +589,10 @@ pub(crate) fn transcript(
 
 impl words::Grown {
     /// Make `text` what the run has.
-    fn apply(self, unfinished: &mut Unfinished) -> io::Result<()> {
-        unfinished.recorded = 0;
-        let text = &mut unfinished.said;
+    fn apply(self, text: &mut String) -> io::Result<()> {
         if !text.is_char_boundary(self.keep) {
             return Err(broken(
-                "the run's unfinished line does not continue the window's",
+                "the run's unfinished text does not continue the window's",
             ));
         }
         text.truncate(self.keep);

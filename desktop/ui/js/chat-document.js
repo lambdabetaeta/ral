@@ -11,12 +11,12 @@ export function onChange(fn) {
   changed = fn;
 }
 
-// Prose and dial streams are mutually exclusive; closing leaves their blocks in the document.
-/** `raw` is recorded; `tail` is the unfinished text after it.
- * @type {{ kind: "assistant", raw: string, tail: string, open: boolean, rev: number } | null} */
+// Prose and dial streams are mutually exclusive; closing leaves a dial in the document.
+/** The answer that is being written; one that has ended is `open` no more.
+ * @type {{ kind: "assistant", text: string, open: boolean, rev: number } | null} */
 export let streamingProse = null;
 let openDial = null;
-// The shell's `open` events count into this copy: only they and tokens change it.
+// The shell's `open` events count into this copy: only they and answers change it.
 let unfinished = "";
 
 // True while the trunk awaits the model and nothing of that step has arrived.
@@ -57,16 +57,16 @@ export function clearOpenDial() {
 function prose() {
   if (streamingProse) return streamingProse;
   openDial = null;
-  return streamingProse = pushBlock({ kind: "assistant", raw: "", tail: "", open: true });
+  return streamingProse = pushBlock({ kind: "assistant", text: "", open: true });
 }
 
-/** Recorded prose, never blank. @param {string} text */
-export function addToken(text) {
+/** The prose of an answer that has ended, never blank. @param {string} text */
+export function addAnswer(text) {
   unfinished = "";
   const block = prose();
-  block.raw += text;
-  block.tail = "";
-  block.open = true;
+  block.text = text;
+  block.open = false;
+  streamingProse = null;
   bump(block);
 }
 
@@ -75,26 +75,17 @@ export function addToken(text) {
 export function setUnfinished(keep, text) {
   unfinished = unfinished.slice(0, keep) + text;
   // Whitespace alone opens no bubble and splits no dial.
-  if (!streamingProse?.raw && !unfinished.trim()) return dropProse();
+  if (!unfinished.trim()) return dropUnfinished();
   const block = prose();
-  block.tail = unfinished;
-  block.open ||= unfinished !== "";
+  block.text = unfinished;
   bump(block);
 }
 
-function dropProse() {
+export function dropUnfinished() {
   if (!streamingProse) return;
   blocks.splice(blocks.indexOf(streamingProse), 1);
   streamingProse = null;
   changed();
-}
-
-/** A model step ended: its prose may continue in the next, its unfinished text may not. */
-export function endStep() {
-  if (!streamingProse?.raw) return dropProse();
-  streamingProse.tail = "";
-  streamingProse.open = false;
-  bump(streamingProse);
 }
 
 // Every mutation bumps rev and requests projection; unchanged revisions retain their elements.
@@ -108,11 +99,6 @@ function pushBlock(block) {
 export function bump(block) {
   block.rev += 1;
   changed();
-}
-
-export function closeStreamingProse() {
-  endStep();
-  streamingProse = null;
 }
 
 /** @param {string} text @param {number | null} turn the turn it opened; steering opens none */
@@ -145,7 +131,7 @@ export function addNotice(text) {
 // Surfaced cards close both streams, preserving temporal order.
 export function addCardBlock(marks) {
   if (!marks.length) return; // an empty card would render as bare chrome
-  closeStreamingProse();
+  dropUnfinished();
   openDial = null;
   pushBlock({ kind: "card", marks, rung: 1 });
 }
@@ -155,7 +141,7 @@ const RUNG_LABELS = ["", "all steps", "all scripts"];
 // A new dial enters with its first entry, never as an empty shell; opening ends prose.
 function ensureDial() {
   if (openDial) return openDial;
-  closeStreamingProse();
+  dropUnfinished();
   openDial = { kind: "dial", entries: [], notes: [], rung: 0, helpers: 0, rev: 0 };
   blocks.push(openDial);
   return openDial;

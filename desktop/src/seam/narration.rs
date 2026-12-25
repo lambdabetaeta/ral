@@ -6,8 +6,8 @@ use crate::wire::{DesktopEvent, marks_dto};
 use exarch::card::{Card, change_card, observation_display_card};
 use exarch::provider::Usage;
 use exarch::record::{
-    AgentId, AgentState, Commit, Control, Display, Event, Forensic, Record, Sign, Transcript,
-    Voice, context_rows_card,
+    AgentId, AgentState, Commit, Display, Event, Forensic, Record, Sign, Transcript, Voice,
+    context_rows_card, prose,
 };
 use exarch::window::Window;
 use std::collections::BTreeSet;
@@ -54,7 +54,7 @@ impl Picture {
     fn drawn(&mut self, events: &[DesktopEvent]) {
         if events
             .iter()
-            .any(|e| matches!(e, DesktopEvent::Token { .. }))
+            .any(|e| matches!(e, DesktopEvent::Answer { .. }))
         {
             self.open.clear();
         }
@@ -80,7 +80,7 @@ impl Picture {
             events.push(DesktopEvent::Helpers { busy });
         }
         if let Some(now) = window.present(self.root) {
-            events.extend(self.grown(now.answer.text()));
+            events.extend(self.grown(&now.answer));
             events.extend(self.told(now.vitals.state));
         }
         events
@@ -108,12 +108,20 @@ impl Picture {
     }
 }
 
-/// What a record puts on the page; nothing else decides silence. The root is told whole, a
-/// record's event before the end of its step.
+/// What a record puts on the page; nothing else decides silence. The root is told whole: a
+/// message's prose, then its event.
 fn project(of_root: bool, record: &Record) -> [Option<DesktopEvent>; 2] {
     if !of_root {
         return [of_helper(record), None];
     }
+    let answered = match record {
+        Record::Transcript(Transcript::AssistantMessage { message, .. }) => {
+            prose(message).map(|text| DesktopEvent::Answer { text })
+        }
+        Record::Transcript(_) | Record::Control(_) | Record::Display(_) | Record::Forensic(_) => {
+            None
+        }
+    };
     // Either ends the conversation, whose `Failure` says it.
     let said = matches!(
         record,
@@ -124,13 +132,7 @@ fn project(of_root: bool, record: &Record) -> [Option<DesktopEvent>; 2] {
     } else {
         event(record).filter(|_| !said).or_else(|| fact(record))
     };
-    let ends = matches!(
-        record,
-        Record::Transcript(Transcript::AssistantMessage { .. })
-            | Record::Control(Control::SessionClosed)
-            | Record::Forensic(Forensic::Cancelled | Forensic::Retried { .. })
-    );
-    [told, ends.then_some(DesktopEvent::Boundary)]
+    [answered, told]
 }
 
 /// Of a helper the page is told what it changed, what it surfaced, which the user can read nowhere
@@ -188,7 +190,6 @@ fn drawn_display(display: &Display) -> Option<DesktopEvent> {
             cmd: cmd.clone(),
             summary: summary.clone(),
         },
-        Display::Answer { text } => DesktopEvent::Token { text: text.clone() },
         Display::Observation { value, deferred } => {
             in_step(*deferred, observation_display_card(value)?)
         }
@@ -240,9 +241,8 @@ fn spent(usage: &Usage) -> Option<DesktopEvent> {
 mod tests {
     use super::*;
     use exarch::card::{Change, Mark};
-    use exarch::failure::ServiceFailure;
-    use exarch::provider::{CutShort, ProviderError};
-    use exarch::record::{Cause, EnquiryAction, NonEmpty, Status};
+    use exarch::provider::ProviderError;
+    use exarch::record::{Cause, Control, EnquiryAction, NonEmpty, Status};
     use ral_core::data::datum::Datum as _;
     use ral_core::fact::Read;
     use ral_core::shell::runtime::{Observation, Observed, WriteOutcome};
@@ -331,16 +331,25 @@ mod tests {
         }
     }
 
+    fn answer(text: &str, stop_reason: &str) -> Record {
+        let message = json!({"role": "Assistant", "content": [{"Text": text}]});
+        Transcript::AssistantMessage {
+            turn: 1,
+            message: serde_json::from_value(message).unwrap(),
+            stop_reason: Some(stop_reason.into()),
+            thinker: None,
+        }
+        .into()
+    }
+
     #[test]
     fn what_the_page_is_told_of_each_record() {
         use ral_core::fact::{ConnectionClosed, ConnectionFailure, ProtocolPeer};
         let human = |turn: Option<u64>| json!({"type": "human", "text": "hello", "turn": turn});
-        let boundary = json!({"type": "boundary"});
         let spent =
             |dollars: Value| json!({"type": "usage", "input": 7, "output": 0, "dollars": dollars});
         let text = || "hello".to_owned();
         let closed = ConnectionFailure::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine));
-        let terminal = || ProviderError::Terminal(ServiceFailure::new("an invalid URL"));
         let call = Display::ToolCall {
             tool: "ral".into(),
             cmd: "ls".into(),
@@ -387,10 +396,17 @@ mod tests {
                 json!([{"type": "rewound", "turn": 3}]),
                 json!([]),
             ),
-            (Control::SessionClosed.into(), json!([boundary]), json!([])),
+            (
+                answer("hello", "content_filter"),
+                json!([
+                    {"type": "answer", "text": "hello"},
+                    ["▪", "turn stopped: content_filter", "", false, null]
+                ]),
+                json!([]),
+            ),
             (
                 Forensic::Cancelled.into(),
-                json!([["╳", "turn cancelled", "", true, null], boundary]),
+                json!([["╳", "turn cancelled", "", true, null]]),
                 json!([]),
             ),
             (
@@ -464,17 +480,11 @@ mod tests {
             (
                 Forensic::ProviderError {
                     error: ProviderError::Truncated {
-                        cause: Box::new(CutShort::Stalled(terminal())),
+                        stop_reason: "max_tokens".into(),
                     },
                 }
                 .into(),
-                json!([[
-                    "╳",
-                    "error stream stalled",
-                    "causean invalid URLkeptpartial reply",
-                    true,
-                    null
-                ]]),
+                json!([["╳", "error truncated", "stop_reasonmax_tokens", true, null]]),
                 json!([]),
             ),
             (
@@ -554,7 +564,6 @@ mod tests {
                 ["╳", "error first", "", true, null],
                 ["╳", "error second", "", true, null],
                 ["╳", "turn cancelled", "", true, null],
-                {"type": "boundary"},
             ])
         );
     }
@@ -569,10 +578,9 @@ mod tests {
         picture.drawn(&[DesktopEvent::Helpers { busy: 1 }]);
         assert_eq!(wire(picture.grown("a\u{1f600}b")), open(4, ""));
         assert_eq!(wire(picture.grown("c")), open(0, "c"));
-        let answer = Record::Display(Display::Answer { text: "c\n".into() });
         assert_eq!(
-            slice(&mut picture, NonEmpty::one(answer)),
-            json!([{"type": "token", "text": "c\n"}])
+            slice(&mut picture, NonEmpty::one(answer("c\n", "end_turn"))),
+            json!([{"type": "answer", "text": "c\n"}])
         );
         assert_eq!(wire(picture.grown("d")), open(0, "d"));
     }

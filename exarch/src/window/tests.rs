@@ -5,22 +5,20 @@ use super::seen::tests::{WAIT, config, folded, held};
 use super::serve::{Hub, saving_in};
 use super::words::About;
 use super::{Dial, News, Window, over as window_over, transcript};
-use crate::agent::LaunchEngine;
 use crate::agent::testkit::{self, scripted};
+use crate::agent::{Agent, LaunchEngine};
 use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
-use crate::bus::Emitter;
-use crate::bus::stream::Stream;
 use crate::host::Host;
 use crate::provider::roles::Roles;
 use crate::provider::scripted::{Reply, Script};
-use crate::provider::{
-    Account, Bureau, Choice, Delta, Pick, ProviderError, Tuning, Via, scripted_service, state,
-};
+use crate::provider::{Account, Bureau, Choice, Pick, Tuning, Via, scripted_service, state};
 use crate::record::recover::{self, Shells};
 use crate::record::{
-    AgentId, Cause, Commit, Control, Display, Forensic, Memory, RECORD, Record, SeedKind, Transient,
+    AgentId, Cause, Commit, Control, Display, Forensic, Memory, RECORD, Record, SeedKind,
+    Transcript, Transient, Voice,
 };
 use crate::window::{Read, Rewrite};
+use genai::chat::{ChatMessage, ContentPart};
 use ral_core::own::OwnDir;
 use ral_core::protocol::RecordedGrants;
 use std::collections::BTreeMap;
@@ -132,7 +130,8 @@ fn a_window_that_does_not_read_holds_up_nobody_and_loses_nothing() {
             for (agent, emit) in agents.iter().zip(&emitters) {
                 emit.transient(Transient::Token(line.clone()));
                 let text = line.clone();
-                let row = emit.emit(Display::Answer { text }).unwrap();
+                let row = emit.emit(Display::Thinking { text }).unwrap();
+                emit.transient(Transient::Boundary);
                 written.push((*agent, row.locus().seq().commit()));
             }
         }
@@ -147,16 +146,15 @@ fn a_window_that_does_not_read_holds_up_nobody_and_loses_nothing() {
         let sees_all = |window: &mut Window| {
             let news = until(window, |window, _| {
                 window.seen().written().commit >= last
-                    && agents.iter().zip(["one", "two"]).all(|(&id, tail)| {
-                        window
-                            .present(id)
-                            .is_some_and(|now| now.answer.text() == tail)
-                    })
+                    && agents
+                        .iter()
+                        .zip(["one", "two"])
+                        .all(|(&id, tail)| window.present(id).is_some_and(|now| now.answer == tail))
             });
             let mut seen: Vec<_> = slices(&news)
                 .filter(|slice| {
                     (slice.records().iter())
-                        .any(|row| matches!(row.value(), Record::Display(Display::Answer { .. })))
+                        .any(|row| matches!(row.value(), Record::Display(Display::Thinking { .. })))
                 })
                 .map(|slice| (slice.agent(), slice.number()))
                 .collect();
@@ -199,14 +197,12 @@ fn a_window_types_stops_recalls_and_quits() {
             window.seen().usage().input > 0 && window.seen().at_rest(main)
         });
 
-        // The unfinished line, as it grows.
+        // The unfinished text, as it grows.
         let emit = host.fleet().log.emitter(main);
         for (delta, whole) in [("par", "par"), ("tial", "partial")] {
             emit.transient(Transient::Token(delta.into()));
             let _ = until(&mut window, |window, _| {
-                window
-                    .present(main)
-                    .is_some_and(|now| now.answer.text() == whole)
+                window.present(main).is_some_and(|now| now.answer == whole)
             });
         }
 
@@ -521,82 +517,84 @@ fn a_window_of_another_shape_is_greeted_and_then_left() {
     assert!(refused.contains("the run shape 0"), "{refused}");
 }
 
-/// A delta as the agent streams it: told live, then recorded by the line.
-fn stream_delta(emit: &Emitter, stream: &mut Stream, delta: Delta<'_>) {
-    match delta {
-        Delta::Say(text) => emit.transient(Transient::Token(text.into())),
-        Delta::Think(text) => emit.transient(Transient::Thinking(text.into())),
-        Delta::Lost(_) | Delta::Retry(_) => {}
-    }
-    stream.push(emit, delta);
-    if matches!(delta, Delta::Retry(_)) {
-        emit.transient(Transient::Boundary);
-    }
+/// A window on the run of an agent whose log and stream the test writes.
+fn over_agent(body: impl FnOnce(&mut Agent, &Dial<'_>, Window, AgentId)) {
+    let mut agent = testkit::trunk(false);
+    let id = agent.id();
+    let feed = testkit::observe(&agent);
+    let port = crate::port::Port::new(agent.fleet.log.clone());
+    let bureau = Arc::new(Bureau::scripted([]));
+    let about = About::for_test(BTreeMap::new());
+    let hub = Hub::new(port, bureau, about, saving_in(Err("no project".into())));
+    hub.host(feed.rx(), |dial| {
+        let mut window = Window::open(dial).unwrap();
+        assert_eq!(born(&mut window), id);
+        body(&mut agent, dial, window, id);
+    });
+}
+
+fn answer(agent: &mut Agent, thought: &str, prose: &str) {
+    let message = ChatMessage::assistant(vec![
+        ContentPart::ReasoningContent(thought.into()),
+        ContentPart::Text(prose.into()),
+    ]);
+    agent
+        .body
+        .log
+        .append_assistant(message, None, None)
+        .unwrap();
 }
 
 #[test]
-fn a_line_and_the_end_of_its_unfinished_copy_are_one_event() {
-    let host = testkit::host(testkit::trunk(false));
-    let hub = hub(&host, Err("no project".into()));
-    hub.host(host.feed(), |dial| {
-        let mut window = Window::open(dial).unwrap();
-        let main = born(&mut window);
-        let emit = host.fleet().log.emitter(main);
-        let cause = ProviderError::stream_ended_without_end("fixture", "model");
-        let deltas = [
-            Delta::Think("hm\n"),
-            Delta::Think("then"),
-            Delta::Say("One.\n"),
-            Delta::Say("\n"),
-            Delta::Say("Two"),
-            Delta::Say(".\n"),
-            Delta::Say("\nfail"),
-            Delta::Retry(&cause),
-            Delta::Think("again"),
-            Delta::Say("Three.\n"),
-            Delta::Say("tail"),
-        ];
-        let mut said = [String::new(), String::new()];
-        for delta in deltas {
-            match delta {
-                Delta::Say(text) => said[0].push_str(text),
-                Delta::Think(text) => said[1].push_str(text),
-                Delta::Lost(_) | Delta::Retry(_) => {}
-            }
-        }
-
-        let mut lines = [String::new(), String::new()];
+fn an_answer_and_the_end_of_its_unfinished_texts_are_one_event() {
+    over_agent(|agent, _, mut window, id| {
+        let turns = [("hm ", "One. ", "Two."), ("again ", "Three ", "tail")];
+        // Of the prose and of the thoughts: all that will be said.
+        let said = ["One. Two.Three tail", "hm then again then "];
+        let mut logged = [String::new(), String::new()];
         let mut shown = [0, 0];
         let mut check = |window: &Window, news: &News| {
             if let News::Slice(commit) = news {
                 for row in commit.records() {
-                    match row.value() {
-                        Record::Display(Display::Answer { text }) => lines[0].push_str(text),
-                        Record::Display(Display::Thinking { text }) => lines[1].push_str(text),
-                        _ => {}
+                    if let Record::Transcript(Transcript::AssistantMessage { message, .. }) =
+                        row.value()
+                    {
+                        logged[0].push_str(&crate::record::prose(message).unwrap());
+                        for part in &message.content {
+                            if let ContentPart::ReasoningContent(text) = part {
+                                logged[1].push_str(text);
+                            }
+                        }
                     }
                 }
             }
-            let now = window.present(main);
-            let open = now.map_or(["", ""], |now| [now.answer.text(), now.thought.text()]);
+            let now = window.present(id);
+            let open = now.map_or(["", ""], |now| [&*now.answer, &*now.thought]);
             for lane in 0..2 {
-                let seen = format!("{}{}", lines[lane], open[lane]);
+                let seen = format!("{}{}", logged[lane], open[lane]);
                 assert!(said[lane].starts_with(&seen), "twice: {seen:?}");
-                let length = seen.trim_end().len();
-                assert!(length >= shown[lane], "gone: {seen:?}");
-                shown[lane] = length;
+                assert!(seen.len() >= shown[lane], "gone: {seen:?}");
+                shown[lane] = seen.len();
             }
-            lines == said
+            logged == said
         };
-        let mut stream = Stream::default();
         let mut done = false;
-        for delta in deltas {
-            stream_delta(&emit, &mut stream, delta);
+        for (thought, first, rest) in turns {
+            agent
+                .body
+                .log
+                .append_user("go".into(), Voice::Human)
+                .unwrap();
+            let thought = format!("{thought}then ");
+            agent.seam().transient(Transient::Thinking(thought.clone()));
+            agent.seam().transient(Transient::Token(first.into()));
+            agent.seam().transient(Transient::Token(rest.into()));
             while let Some(news) = window.within(Duration::from_millis(1)) {
                 done = check(&window, &news);
             }
+            answer(agent, &thought, &format!("{first}{rest}"));
+            agent.seam().transient(Transient::Boundary);
         }
-        stream.close(&emit);
         while !done {
             let news = next(&mut window);
             done = check(&window, &news);
@@ -606,24 +604,25 @@ fn a_line_and_the_end_of_its_unfinished_copy_are_one_event() {
 
 #[test]
 fn a_late_window_is_not_misled_by_an_old_line_like_the_unfinished_one() {
-    let host = testkit::host(testkit::trunk(false));
-    let hub = hub(&host, Err("no project".into()));
-    hub.host(host.feed(), |dial| {
-        let mut eager = Window::open(dial).unwrap();
-        let main = born(&mut eager);
-        let emit = host.fleet().log.emitter(main);
-        emit.transient(Transient::Token("same\n".into()));
-        let text = "same\n".into();
-        let row = emit.emit(Display::Answer { text }).unwrap();
-        let line = row.locus().seq().commit();
-        emit.transient(Transient::Token("same\n".into()));
+    over_agent(|agent, dial, mut eager, id| {
+        agent
+            .body
+            .log
+            .append_user("go".into(), Voice::Human)
+            .unwrap();
+        agent.seam().transient(Transient::Token("same".into()));
+        answer(agent, "", "same");
+        agent.seam().transient(Transient::Boundary);
+        agent.seam().transient(Transient::Token("same".into()));
         let unfinished = |window: &Window| {
-            let now = window.present(main);
-            now.is_some_and(|now| now.answer.text() == "same\n")
+            let now = window.present(id);
+            now.is_some_and(|now| now.answer == "same")
         };
-        let _ = until(&mut eager, |window, _| {
-            window.seen().written().commit >= line && unfinished(window)
-        });
+        let _ = until(
+            &mut eager,
+            |_, news| matches!(news, News::Slice(slice) if slice.answers()),
+        );
+        let _ = until(&mut eager, |window, _| unfinished(window));
         let mut late = Window::open(dial).unwrap();
         let _ = until(&mut late, |window, _| {
             window.caught_up() && unfinished(window)

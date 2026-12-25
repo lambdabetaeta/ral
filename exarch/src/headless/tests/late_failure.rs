@@ -38,7 +38,7 @@ fn a_late_recording_fault_keeps_the_already_published_report() {
     let seed = stage(&root, "finish first");
     let host = testkit::host(root);
     let (mut out, mut err) = (io::sink(), io::sink());
-    let mut headless = Headless::new(id, &mut out, &mut err);
+    let mut headless = Headless::new(id, &mut out, &mut err, false);
     headless.seed = Some(Seed::Pending(seed));
     for signal in receive_until(&host, |signal| {
         has_fact(signal, id, |record| {
@@ -54,7 +54,7 @@ fn a_late_recording_fault_keeps_the_already_published_report() {
     host.port().certify(line).unwrap();
     recorder.fail_after(0);
     let text = "late display".into();
-    let failure = recorder.emit(Display::Answer { text }).unwrap_err();
+    let failure = recorder.emit(Display::Thinking { text }).unwrap_err();
     for signal in receive_until(
         &host,
         |signal| matches!(signal, Signal::Transient(of, Transient::Died { .. }) if *of == id),

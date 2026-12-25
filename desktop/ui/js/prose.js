@@ -5,23 +5,26 @@ import { product } from "./product.js";
 
 // Render each settled markdown block once; rebuild only the open tail as tokens arrive.
 
-const settledUpTo = new WeakMap();
+// The source each bubble has settled.
+const settled = new WeakMap();
 
 export function growProse(bubble, block) {
-  const live = liveTail(bubble);
-  const from = settledUpTo.get(bubble) ?? 0;
-  // Only recorded text settles: the unfinished may yet be replaced.
-  const recorded = block.raw.slice(from);
-  const cut = block.open ? settleAt(recorded) : recorded.length;
-  if (cut) {
-    live.before(renderChunk(recorded.slice(0, cut)));
-    settledUpTo.set(bubble, from + cut);
+  let done = settled.get(bubble) ?? "";
+  // The answer was made again.
+  if (!block.text.startsWith(done)) {
+    bubble.replaceChildren();
+    done = "";
   }
+  const rest = block.text.slice(done.length);
+  const cut = block.open ? settleAt(rest) : rest.length;
+  const live = liveTail(bubble);
+  if (cut) live.before(renderChunk(rest.slice(0, cut)));
+  settled.set(bubble, done + rest.slice(0, cut));
   if (!block.open) {
     live.remove();
     return;
   }
-  const nodes = renderAssistantMarkdown(recorded.slice(cut) + block.tail);
+  const nodes = renderAssistantMarkdown(rest.slice(cut));
   if (product.capabilities.live_pages) holdLiveFrames(nodes);
   live.replaceChildren(nodes);
   placeCaret(live);
@@ -44,8 +47,9 @@ function renderChunk(src) {
   return nodes;
 }
 
-function settleAt(tail) {
-  const tokens = marked.lexer(tail);
+// Of whole lines alone: a last `2` may yet be the next item of the list before it.
+export function settleAt(tail) {
+  const tokens = marked.lexer(tail.slice(0, tail.lastIndexOf("\n") + 1));
   if (tokens.length < 2) return 0;
   const settled = tokens.slice(0, openFrom(tokens)).map((t) => t.raw).join("");
   // marked's tokens must partition the source; otherwise no cut is sound.

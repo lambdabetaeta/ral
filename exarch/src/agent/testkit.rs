@@ -18,7 +18,8 @@ use crate::provider::Toolset;
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Provider, ToolCall};
 use crate::record::{
-    AgentId, BirthKind, Cause, Forensic, Memory, Post, Sender, Started, Transient, Voice,
+    AgentId, BirthKind, Cause, Forensic, Memory, Post, Record, Sender, Started, Transcript,
+    Transient, Voice,
 };
 use ral_core::Runtime;
 use ral_core::Shell;
@@ -967,4 +968,20 @@ pub(crate) fn service_response(status: u16, body: &str) -> crate::failure::Servi
         status: Some(status),
         body: Some(body.into()),
     }
+}
+
+/// A model's answer in `text`, as the log has it.
+pub(crate) fn answer_row(text: &str) -> Transcript {
+    Transcript::AssistantMessage {
+        turn: 1,
+        message: genai::chat::ChatMessage::assistant(text.to_owned()),
+        stop_reason: None,
+        thinker: None,
+    }
+}
+
+/// Whether `record` logs an answer whose prose is `text`.
+pub(crate) fn answers(record: &Record, text: &str) -> bool {
+    matches!(record, Record::Transcript(Transcript::AssistantMessage { message, .. })
+        if crate::record::prose(message).as_deref() == Some(text))
 }

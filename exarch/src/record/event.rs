@@ -239,7 +239,6 @@ impl Event {
                 Self::new(sign, "errand", Some(&format!("#{id} {title}")), &words)
             }
             Display::Thinking { .. }
-            | Display::Answer { .. }
             | Display::ToolCall { .. }
             | Display::Verdict { .. }
             | Display::Change { .. }

@@ -213,12 +213,7 @@ fn a_port_retained_across_host_end_keeps_final_run_usage_but_no_live_rows() {
     let mut root = trunk(false);
     set_provider(
         &mut root,
-        scripted(
-            "test-model",
-            Script::new()
-                .then(Reply::stalled("partial"))
-                .then(Reply::text("recovered")),
-        ),
+        scripted("test-model", Script::new().then(Reply::stopped("partial"))),
     );
     let host = testkit::host(root);
     let id = host.children()[0];
@@ -230,7 +225,7 @@ fn a_port_retained_across_host_end_keeps_final_run_usage_but_no_live_rows() {
         let signal = host
             .feed()
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .expect("the exchange settles after recovering from a stalled turn");
+            .expect("the stopped exchange settles");
         if let Signal::Commit(commits) = signal {
             let mut settled = false;
             for record in commits.iter().flat_map(crate::record::Commit::records) {
@@ -470,10 +465,7 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
         .say("turn one")
         .unwrap();
     let first = until_settled(&host);
-    assert!(first.iter().any(|r| matches!(
-        r,
-        Record::Display(crate::record::Display::Answer { text, .. }) if text == "turn one ok"
-    )));
+    assert!(first.iter().any(|r| testkit::answers(r, "turn one ok")));
 
     let updated_system = format!("rebound-system\n{}", crate::prompt::GRANT_PLACEHOLDER);
     let outcome = {
@@ -502,10 +494,7 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
         .say("turn two")
         .unwrap();
     let second = until_settled(&host);
-    assert!(second.iter().any(|r| matches!(
-        r,
-        Record::Display(crate::record::Display::Answer { text, .. }) if text == "turn two ok"
-    )));
+    assert!(second.iter().any(|r| testkit::answers(r, "turn two ok")));
     let results: Vec<_> = second
         .iter()
         .filter_map(|r| match r {

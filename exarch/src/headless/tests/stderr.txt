@@ -32,9 +32,6 @@
   model: model-a
   message: HTTP 401
   hint: replace the key, or run `exarch login <service>` for a sign-in
-╳ error stream stalled
-  cause: a silent stream
-  kept: partial reply
 ╳ error unknown command
 ╳ error still running
 ╳ engine lost: the connection to the engine closed: end of stream from the engine

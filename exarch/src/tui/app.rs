@@ -280,16 +280,15 @@ impl App {
         }
     }
 
-    /// Whether `id`'s answer or thought has a line that no record holds yet.
+    /// Whether `id`'s answer has prose or thought that no record holds yet.
     fn streaming(&self, id: AgentId) -> bool {
         !self.tabs.lingering(id)
-            && (self.window.present(id)).is_some_and(|now| {
-                !now.answer.text().trim().is_empty() || !now.thought.text().trim().is_empty()
-            })
+            && (self.window.present(id))
+                .is_some_and(|now| !now.answer.trim().is_empty() || !now.thought.trim().is_empty())
     }
 
-    /// `id`'s transcript as a frame `width` by `height` draws it, under its
-    /// unfinished lines, and the row of the rewind `cut` previewed; `None` once
+    /// `id`'s transcript as a frame `width` by `height` draws it, with its
+    /// unfinished answer, and the row of the rewind `cut` previewed; `None` once
     /// the tab has left the bar.
     pub(super) fn view(
         &mut self,
@@ -300,7 +299,7 @@ impl App {
     ) -> Option<(RenderWindow, Option<usize>)> {
         let lingering = self.tabs.lingering(id);
         let open = (self.window.present(id).filter(|_| !lingering))
-            .map_or(("", ""), |now| (now.answer.text(), now.thought.text()));
+            .map_or(("", ""), |now| (now.answer.as_str(), now.thought.as_str()));
         let sb = self.tabs.scrollback_mut(id)?;
         Some(match cut {
             Some(anchor) => sb.render_cut_window(width, height, anchor, open),

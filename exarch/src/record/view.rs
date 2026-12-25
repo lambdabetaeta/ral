@@ -17,9 +17,11 @@
 use super::{
     BlockId, Control, Display, Event, Forensic, Model, NodeKind, Record, Recorded, Refusal, Row,
     Seq, Transcript, Voice,
+    message::{prose, thoughts},
 };
 use crate::card::{Card, Change, Effect, Field, FieldVal, Landed, Mark, Role as Ink, Span};
 use crate::provider::Usage;
+use genai::chat::ChatMessage;
 use ral_core::data::FOValue;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
@@ -102,12 +104,6 @@ impl Burst {
             };
             Some(call)
         })
-    }
-
-    /// Whether the next line of thinking grows the last stretch rather than
-    /// opening one: the fold's own rule, for a printer's open line to share.
-    pub fn grows_thinking(&self) -> bool {
-        matches!(self.members.last(), Some(Member::Thinking(_)))
     }
 
     fn call_mut(&mut self, seq: Seq) -> Option<&mut Call> {
@@ -243,11 +239,9 @@ impl<S> Block<S> {
 /// needs in order to draw the change rather than the window around it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delta {
-    /// A block opened at the tail.
-    Opened,
-    /// The tail's lane grew: its prose, or its burst's last stretch of
-    /// thinking.
-    Grew,
+    /// The last so many blocks opened, and the one before them may have
+    /// gained a member.
+    Opened(usize),
     /// A member joined the tail as its last: a stretch, a call or a turn
     /// rule its burst, a change its run.
     Joined,
@@ -292,7 +286,7 @@ pub struct Blocks<S = ()> {
     /// The last turn's prompt size — the context gauge's numerator.
     last_input: u64,
     model: Option<Model>,
-    /// The last record that opened or grew a block recorded a failure.
+    /// The last record that opened a block or joined one recorded a failure.
     failing: bool,
     /// High-water [`Seq`]: a record at or below it has been folded already,
     /// which is what makes a step idempotent.
@@ -340,7 +334,7 @@ impl<S: Default> Blocks<S> {
         self.model.as_ref().and_then(Model::window)
     }
 
-    /// Whether the last record that opened or grew a block was a failure.
+    /// Whether the last record that opened a block or joined one was a failure.
     pub fn failing(&self) -> bool {
         self.failing
     }
@@ -351,15 +345,6 @@ impl<S: Default> Blocks<S> {
             return None;
         };
         burst.calls().next_back()?.effects.last()
-    }
-
-    /// Whether the next answer record grows the tail rather than opening a
-    /// block — the rule a printer's open prose line is drawn by.
-    pub fn takes_answer(&self) -> bool {
-        matches!(
-            self.blocks.back().map(Block::kind),
-            Some(BlockKind::Answer { .. })
-        )
     }
 
     /// Whether the next thinking record lands in the tail's burst.
@@ -442,40 +427,23 @@ impl<S: Default> Blocks<S> {
             rev: 0,
             slot: S::default(),
         });
-        Delta::Opened
+        Delta::Opened(1)
     }
 
-    /// Grow the tail's prose, or open it.  The model's prose arrives one
-    /// record per line, so a block is the run of records that meet: a record
-    /// of any other kind ends the run.
-    fn say(&mut self, more: String) -> Delta {
-        if let Some(Block {
-            kind: BlockKind::Answer { text },
-            rev,
-            ..
-        }) = self.blocks.back_mut()
-        {
-            text.push_str(&more);
-            *rev += 1;
-            return Delta::Grew;
+    /// A message's blocks: its thoughts, its prose, its event.
+    fn answered(&mut self, message: &ChatMessage, event: Option<Event>) -> Delta {
+        let before = self.blocks.len();
+        let thought = thoughts(message).map(|text| self.join(Member::Thinking(text)));
+        if let Some(text) = prose(message) {
+            let _ = self.open(BlockKind::Answer { text });
         }
-        self.open(BlockKind::Answer { text: more })
-    }
-
-    /// Grow the tail burst's last stretch of thinking, or add one.
-    fn think(&mut self, more: String) -> Delta {
-        if let Some(Block {
-            kind: BlockKind::Burst(burst),
-            rev,
-            ..
-        }) = self.blocks.back_mut()
-            && let Some(Member::Thinking(text)) = burst.members.last_mut()
-        {
-            text.push_str(&more);
-            *rev += 1;
-            return Delta::Grew;
+        if let Some(event) = event {
+            let _ = self.open(BlockKind::Event(event));
         }
-        self.join(Member::Thinking(more))
+        match self.blocks.len() - before {
+            0 => thought.unwrap_or(Delta::Quiet),
+            n => Delta::Opened(n),
+        }
     }
 
     /// Add `member` to the burst at the tail.  With none there, deliberation
@@ -622,6 +590,7 @@ impl<S: Default> Blocks<S> {
                 let _ = self.announce(event);
                 Delta::Cleared
             }
+            Transcript::AssistantMessage { message, .. } => self.answered(message, event),
             Transcript::Gisted { .. }
             | Transcript::Folded
             | Transcript::UserPrompt { .. }
@@ -630,7 +599,6 @@ impl<S: Default> Blocks<S> {
             | Transcript::Notice { .. }
             | Transcript::Briefed { .. }
             | Transcript::Resumed { .. }
-            | Transcript::AssistantMessage { .. }
             | Transcript::ToolDispatched { .. }
             | Transcript::ToolResult(_)
             | Transcript::Looked(_) => self.announce(event),
@@ -639,8 +607,7 @@ impl<S: Default> Blocks<S> {
 
     fn step_display(&mut self, seq: Seq, d: Display) -> Delta {
         match d {
-            Display::Thinking { text } => self.think(text),
-            Display::Answer { text } => self.say(text),
+            Display::Thinking { text } => self.join(Member::Thinking(text)),
             Display::ToolCall { tool, cmd, summary } => match summary {
                 Some(intent) => self.join(Member::Call(Call {
                     seq,

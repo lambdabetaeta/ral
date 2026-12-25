@@ -1,7 +1,7 @@
 ---
-verified_at_commit: e19066f20
+verified_at_commit: 1077f1371
 verified_at_date: 2026-12-25
-anchors: [Fault::of, ProviderError::from_genai, body_status, documented_status, reset::at, Refusal::deferred, retry_with_backoff, PATIENCE, ProviderError::mended_after, stalled_step_out, STREAM_READ_TIMEOUT, Delta::Retry, Forensic::Retried]
+anchors: [Fault::of, ProviderError::from_genai, body_status, documented_status, reset::at, Refusal::deferred, retry_with_backoff, PATIENCE, ProviderError::mended_after, ProviderError::Truncated, STREAM_READ_TIMEOUT, Delta::Retry, Forensic::Retried]
 ---
 
 # Provider fault recovery
@@ -41,7 +41,7 @@ The match is exhaustive, with no wildcard arm: a genai release that adds a varia
 | `Transport` | `Transient` | yes |
 | `Terminal` | `Terminal(ServiceFailure)` | no |
 
-Four more variants are never produced by `from_genai`: `Unavailable` (the record could not be written before an attempt), `Cancelled` (which ends the exchange and is never recorded), `Truncated` (a reply cut short, carrying `CutShort::OutputCap` or `CutShort::Stalled`) and `Credential` (an account could not be prepared). Of these only a `Credential` whose refresh was never sent is retried.
+Four more variants are never produced by `from_genai`: `Unavailable` (the record could not be written before an attempt), `Cancelled` (which ends the exchange and is never recorded), `Truncated` (a reply cut at the output limit, with its stop reason) and `Credential` (an account could not be prepared). Of these only a `Credential` whose refresh was never sent is retried.
 
 - A status named in a body classifies a mid-stream frame exactly as an HTTP status does: `overloaded_error` (529) and `{"code":503}` are server errors, `rate_limit_exceeded` a refusal, `authentication_error` an `Api` error.
 - `Overflow` carries the `sent` and `limit` token counts when the text states them. The agent narrows the model's window, folds, and retries once.
@@ -81,11 +81,10 @@ Liveness is judged by bytes on the wire, never by decoded model output, so a mod
 
 ## A stream that breaks
 
-Only answer prose survives into the transcript, so streaming adds a rule to the driver:
+**A failed attempt goes to the retry driver, before prose or after it, and nothing of its answer enters the log** ([[internals/session-record|session record]]).
 
-- A failure before any non-whitespace answer text goes to the driver, even after reasoning or tool-call chunks; the abandoned attempt's output is sealed at the `Delta::Retry` boundary.
-- A `Transient` failure after prose commits the prefix as a `CutShort::Stalled` step through `stalled_step_out`, returned as `Attempt::Done`, and the agent's stall nudge asks the model to continue. `ProviderError::stall_cause` is the one place a survived stall is told from a fatal error.
-- Any other failure after prose goes to the driver as one before it does: a refusal has a wait to sit out, and the rest surface.
+- The text shown so far is dropped at `Delta::Retry`, and the next attempt begins anew.
+- An answer that fails for good leaves no trace of its prose.
 - A stream that ends without an end frame is `Transient`, and so is one of Gemini's or of OpenAI's Responses without a stop reason, which genai ends like a whole one.
 - Generated work (any tool, signature, reasoning or text chunk) is counted: an attempt that generated and then failed, was refused or was cancelled emits `Delta::Lost` with one `Usage::unreported` as it fails, whether or not another attempt follows, so it is committed before any `Forensic::Retried` record. A completed `End` uses its own report, or one unreported fallback.
 

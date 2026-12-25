@@ -456,19 +456,16 @@ pub(crate) enum DesktopEvent {
         #[ts(type = "number")]
         turn: u64,
     },
-    /// Recorded prose of the answer. It empties the page's copy of the unfinished answer, which
-    /// the next `Open` says whole.
-    Token {
+    /// The prose of an answer that has ended, in place of the unfinished one.
+    Answer {
         text: String,
     },
-    /// The unfinished answer, after the tokens. The page's copy, empty at first and after each
-    /// `Token`, keeps its first `keep` UTF-16 units and then has `text`.
+    /// The unfinished answer. The page's copy, empty at first and after each `Answer`, keeps its
+    /// first `keep` UTF-16 units and then has `text`.
     Open {
         keep: u32,
         text: String,
     },
-    /// Closes the last markdown block without waiting for a following one.
-    Boundary,
     /// The status bar holds this state until replaced.
     State {
         state: AgentStateDto,
