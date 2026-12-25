@@ -36,7 +36,7 @@ Each refusal names the spelling and why.
 - **A file key that names a directory**, the root included: it names a binary that cannot exist. The hint is `` `dir ``.
 - **An exclusion of the root, or of a link to it**: it would exclude every path.
 - **An `xdg-*` place that lands outside the home**: an attacker-set `XDG_DATA_HOME=/etc`, or a `..` subpath, would widen the grant. It is asked of the position the walk reached, so `XDG_DATA_HOME=~/link` with `link → /etc` is refused, and of every frozen grant, whether or not a later meet would intersect it away.
-- **A `gitdir` whose `.git` pointer is not claimed back**: a `.git` file lies in the working tree, which a confined body may write. It is followed only to a git directory that names this tree back (a linked worktree's `gitdir` file, or `core.worktree`).
+- **A `gitdir` whose `.git` file or link is not claimed back**: either lies in the working tree, which a confined body may write. It is followed only to a git directory that names this tree back (a linked worktree's `gitdir` file, or `core.worktree`). Only a `.git` that is a real directory stands by itself.
 - **An anchored place that freezes relative or has no anchor**: a relative `HOME` or `TMPDIR` (`TMP` or `TEMP` on Windows), `home` or `xdg-*` with no `HOME`, `scratch` where the host made none.
 - **A `~` or `xdg:NAME` payload under any tag**: those prefixes abbreviate written words, never a grant's string, which would name a relative path.
 - **A spelling whose walk fails** other than at an absent or unenterable tail.

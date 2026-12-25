@@ -35,11 +35,11 @@ return [
   #   * `scratch SUB` — SUB under the session's own scratch directory, the one
   #     `$EXARCH_SCRATCH` names; the host makes it before any profile freezes.
   #   * `gitdir SUB` — SUB under the git directory of the repository the cwd is in.
-  #     Where `.git` is a *file* naming that directory, the directory must
-  #     name this working tree back (a linked worktree's `gitdir` file, or
-  #     `core.worktree` in a `--separate-git-dir` config) — the file itself
+  #     Where `.git` is a *file* or a link naming that directory, the directory
+  #     must name this working tree back (a linked worktree's `gitdir` file, or
+  #     `core.worktree` in a `--separate-git-dir` config) — the entry itself
   #     sits in the tree this grant makes writable, so on its own it would
-  #     choose the grant.  A pointer nothing claims refuses the session.
+  #     choose the grant.  One nothing claims refuses the session.
   #     A run working in its scratch finds only a git directory within it.
   #
   # `absolute P` names an absolute path; `.` as SUB is the anchor itself.

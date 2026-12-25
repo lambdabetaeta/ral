@@ -60,10 +60,6 @@ pub(in crate::path) enum Silent {
     GitWorkTreeChain,
     /// Lifts path text from git metadata for lexical anchoring.
     GitPointer,
-    /// Asks whether the `.git` entry that session-start discovery found is a
-    /// directory or a pointer file.  It is ral's own repository discovery, not
-    /// a name the model gave, so it raises no card.
-    GitDotGit,
     /// `PATHEXT`, the Windows resolver's suffix list: a PATH-probe environment
     /// read.  It reads a variable and opens no object, so it raises no card.
     #[cfg(windows)]
