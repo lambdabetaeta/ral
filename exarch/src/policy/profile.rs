@@ -358,16 +358,25 @@ mod tests {
             assert_eq!(whole, evaluated + resolved);
         }
 
-        /// The guest has no `XDG_*` variables and none of this host's paths.
+        /// Under the environment that each kind of far engine is sent, and none of this host's.
+        #[cfg(feature = "vm")]
         #[test]
-        fn every_profile_resolves_in_the_linux_guest() {
-            let unset = XdgKind::VARIANTS.iter().map(|kind| (kind.env_var(), ""));
-            let env = std::iter::once(("HOME", "/tmp/home")).chain(unset);
-            let cwd = CwdPath::new(PathBuf::from("/work")).unwrap();
-            let resolver = GrantResolver::at(EnvVars::from_pairs(env).unwrap(), cwd);
-            let resolver = resolver.with_scratch(Some("/tmp"));
-            for &profile in Profile::VARIANTS {
-                layer(profile, &resolver);
+        fn every_profile_resolves_on_another_machine() {
+            let ground = ral_core::path::FarPath::from_static("/far/.cache/exarch/places/run");
+            for (home, sent) in [
+                (guest_abi::layout::HOME, crate::vm::root_env()),
+                ("/far", crate::app::Scratch::far_env(&ground)),
+            ] {
+                let unset = XdgKind::VARIANTS.iter().map(|kind| (kind.env_var(), ""));
+                let sent = sent.iter().map(|(name, value)| (&**name, &**value));
+                let env = std::iter::once(("HOME", home)).chain(unset).chain(sent);
+                let env = EnvVars::from_pairs(env).unwrap();
+                let scratch = env.get(crate::app::SCRATCH_VAR).map(str::to_owned);
+                let cwd = CwdPath::new(PathBuf::from("/work")).unwrap();
+                let resolver = GrantResolver::at(env, cwd).with_scratch(scratch);
+                for &profile in Profile::VARIANTS {
+                    layer(profile, &resolver);
+                }
             }
         }
 

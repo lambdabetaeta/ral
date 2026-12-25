@@ -8,8 +8,7 @@ use ral_core::environ::EnvVars;
 #[cfg(any(test, feature = "test-util"))]
 use ral_core::own::TestDir;
 use ral_core::own::{Entry, OwnDir};
-use ral_core::path::{FarPath, Kind, NotUtf8, Visibility, XdgKind, join_slash, shown};
-use std::convert::Infallible;
+use ral_core::path::{Kind, NotUtf8, Visibility, XdgKind, join_slash, shown};
 #[cfg(target_os = "linux")]
 use std::fs::File;
 use std::fs::TryLockError;
@@ -201,6 +200,15 @@ impl Scratch {
     /// The process environment supplied to the engine.
     pub fn env(&self) -> &EnvVars {
         &self.env
+    }
+
+    /// The environment of an engine whose scratch is `dir` at a place, spelt as Posix.
+    #[cfg(any(unix, test))]
+    pub(crate) fn far_env(dir: &ral_core::path::FarPath) -> EnvVars {
+        let Ok(env) = env_under(dir.as_str().to_owned(), |sub| {
+            Ok::<_, std::convert::Infallible>(dir.join(sub).as_str().to_owned())
+        });
+        env
     }
 
     /// An isolated scratch deleted by the test directory's guard.
@@ -530,14 +538,6 @@ fn scratch_env(dir: &Path) -> Result<EnvVars, NotUtf8> {
     env_under(text(dir)?, |sub| text(&join_slash(dir, sub)))
 }
 
-/// Tool homes in a guest always use Posix spelling.
-pub(crate) fn far_scratch_env(dir: &FarPath) -> EnvVars {
-    let Ok(env) = env_under(dir.as_str().to_owned(), |sub| {
-        Ok::<_, Infallible>(dir.join(sub).as_str().to_owned())
-    });
-    env
-}
-
 fn env_under<E>(
     scratch: String,
     under: impl Fn(&'static str) -> Result<String, E>,
@@ -560,10 +560,11 @@ fn env_under<E>(
 mod tests {
     use super::*;
     use crate::app::EXARCH;
+    use ral_core::path::FarPath;
 
     #[test]
-    fn far_scratch_env_joins_with_slash_on_every_host() {
-        let env = far_scratch_env(&FarPath::from_static("/tmp"));
+    fn far_env_joins_with_slash_on_every_host() {
+        let env = Scratch::far_env(&FarPath::from_static("/tmp"));
         assert_eq!(
             env.iter().count(),
             1 + TOOL_HOMES.len() + CONFINED_TOOL_SETTINGS.len()

@@ -151,7 +151,12 @@ fn a_root_on_another_machine_is_not_rebound() {
     let run = OwnDir::for_test("rebind-far").unwrap();
     let factory = FakeFactory::new([Guest::Spawns]);
     let at = FarPath::from_static("/tmp");
-    let engine = LaunchEngine::far(factory.clone(), at.clone(), &at, Grant::default());
+    let engine = LaunchEngine::far(
+        factory.clone(),
+        at.clone(),
+        Scratch::far_env(&at),
+        Grant::default(),
+    );
     let quiet = scripted("test-model", Script::new());
     let mut root =
         Agent::born_for_test(LaunchConfig::for_test(&run), "system".into(), engine, quiet).unwrap();

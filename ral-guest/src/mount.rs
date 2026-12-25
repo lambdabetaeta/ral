@@ -185,16 +185,7 @@ pub(crate) fn cgroups() -> Result<(), String> {
     ensure_dir(ENGINE_CGROUP)
 }
 
-pub(crate) fn ensure_scratch() -> Result<(), String> {
-    let tmp = format!("{SCRATCH}/tmp");
-    let tmp_mode = Mode::from_raw_mode(0o1777);
-    mkdir(tmp.as_str(), tmp_mode).map_err(|err| {
-        format!("could not create the guest scratch's temp directory {tmp}: {err}")
-    })?;
-    rustix::fs::chmod(tmp.as_str(), tmp_mode).map_err(|err| {
-        format!("could not make {tmp} writable for guest commands with sticky mode 1777: {err}")
-    })?;
-
+pub(crate) fn ensure_home() -> Result<(), String> {
     let home_mode = Mode::from_raw_mode(0o755);
     mkdir(HOME, home_mode)
         .map_err(|err| format!("could not create the guest home directory {HOME}: {err}"))?;

@@ -6,8 +6,8 @@ mod slug;
 #[cfg(target_os = "linux")]
 pub(crate) use scratch::Ground;
 pub(crate) use scratch::random_stem;
+pub(crate) use scratch::valid_stem;
 pub use scratch::{SCRATCH_VAR, Scratch};
-pub(crate) use scratch::{far_scratch_env, valid_stem};
 
 use crate::file_lock::FileLock;
 use ral_core::own::{Entry, OwnDir, OwnError};

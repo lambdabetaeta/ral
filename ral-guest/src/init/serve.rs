@@ -46,7 +46,7 @@ pub(crate) fn serve() -> Result<Infallible, String> {
     for filesystem in mount::plan() {
         filesystem.apply()?;
     }
-    mount::ensure_scratch()?;
+    mount::ensure_home()?;
     mount::cgroups()?;
     mount::work()?;
     eprintln!(

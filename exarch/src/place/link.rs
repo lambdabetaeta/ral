@@ -3,6 +3,7 @@
 use super::words::{Greeting, Mark, Verdict, heard};
 use super::{LIVENESS, Place};
 use crate::agent::{Dialled, Engine, Factory, Files, LaunchEngine, Reaper, undialled};
+use crate::app::Scratch;
 use crate::failure::{LocationError, PlaceFailure, one_line};
 use crate::record::{FarEngine, Here, Token};
 use crate::site::{Silent, site};
@@ -63,8 +64,8 @@ pub(crate) fn launch(
 ) -> Result<LaunchEngine, LocationError> {
     let cwd = FarPath::new(place.cwd.clone());
     let factory = dialler(name, place, run_dir)?;
-    let scratch = FarPath::new(factory.scratch.clone());
-    Ok(LaunchEngine::far(Arc::new(factory), cwd, &scratch, ceiling))
+    let env = Scratch::far_env(&FarPath::new(factory.scratch.clone()));
+    Ok(LaunchEngine::far(Arc::new(factory), cwd, env, ceiling))
 }
 
 /// Reach `place`, and learn what every engine there must share.

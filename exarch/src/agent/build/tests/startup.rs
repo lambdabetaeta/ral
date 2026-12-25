@@ -85,7 +85,7 @@ fn a_guest_root_carries_its_ceiling_unresolved() {
     let engine = LaunchEngine::far(
         factory,
         FarPath::from_static("/work"),
-        &FarPath::from_static("/tmp"),
+        ral_core::environ::EnvVars::new(),
         ceiling.clone(),
     );
     assert!(

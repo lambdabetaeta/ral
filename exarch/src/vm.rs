@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
-use crate::app::App;
+use crate::app::{App, SCRATCH_VAR};
 use crate::failure::{EngineFactoryFailure, FactoryBackend};
 use crate::host::{
     Dialled, Engine, EngineLost, Factory, Files, Host, LaunchConfig, LaunchEngine, LocationError,
@@ -25,6 +25,7 @@ use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::Ungoverned;
 use ral_core::carrier::Disconnect;
 use ral_core::egress::NetPolicy;
+use ral_core::environ::EnvVars;
 use ral_core::own::OwnDir;
 use ral_core::path::{FarPath, RealPath, XdgKind, shown, spelled, walk_dir};
 use ral_core::process::Scope;
@@ -401,15 +402,24 @@ fn factory_backend(backend: DialBackend) -> FactoryBackend {
 /// A root engine's fresh attach parameters, with its ceiling for the guest to resolve.
 #[must_use]
 pub fn root_engine(ceiling: Grant) -> (EngineSpec, FreshSession) {
-    let session = LaunchEngine::far_session(
-        FarPath::from_static(guest_abi::layout::WORK),
-        &FarPath::from_static(guest_abi::layout::SCRATCH),
-        ceiling,
-    );
     (
         EngineSpec::new(crate::shell_eval::builtins::ENGINE_TAG),
-        session,
+        root_session(ceiling),
     )
+}
+
+fn root_session(ceiling: Grant) -> FreshSession {
+    LaunchEngine::far_session(
+        FarPath::from_static(guest_abi::layout::WORK),
+        root_env(),
+        ceiling,
+    )
+}
+
+/// `HOME` lies in the scratch here, so no tool's home is moved.
+pub(crate) fn root_env() -> EnvVars {
+    EnvVars::from_pairs([(SCRATCH_VAR, guest_abi::layout::SCRATCH)])
+        .expect("scratch names no reserved variable")
 }
 
 /// Boots `app`'s machine, whose tunnels `policy` judges into `app`'s network audit ledger.
@@ -507,12 +517,10 @@ impl Guest {
             }
         }
         *factory.first.lock_ignore_poison() = Some((control, first_serial));
-        let launch_engine = LaunchEngine::far(
-            Arc::clone(&factory) as Arc<dyn Factory>,
-            FarPath::from_static(guest_abi::layout::WORK),
-            &FarPath::from_static(guest_abi::layout::SCRATCH),
-            ceiling,
-        );
+        let launch_engine = LaunchEngine {
+            factory: Arc::clone(&factory) as Arc<dyn Factory>,
+            session: root_session(ceiling),
+        };
         match Host::start(
             config,
             system,

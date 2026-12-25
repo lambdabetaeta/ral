@@ -9,7 +9,7 @@ use crate::agent::index::BuiltinIndex;
 use crate::agent::nursery::{Joined, Nursery};
 use crate::agent::spawn::{PendingOwner, park};
 use crate::agent::{Admission, Agent, Body, EngineState, gauge, nudge};
-use crate::app::{SCRATCH_VAR, Scratch, far_scratch_env};
+use crate::app::{SCRATCH_VAR, Scratch};
 use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
 use crate::failure::EngineStep;
 use crate::provider::{Provider, Toolset};
@@ -20,6 +20,7 @@ use ral_core::carrier::{Disconnect, Unanswered};
 use ral_core::data::datum::Datum;
 #[cfg(test)]
 use ral_core::engine::EngineDefinition;
+use ral_core::environ::EnvVars;
 use ral_core::error::Error;
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
@@ -122,23 +123,24 @@ impl LaunchEngine {
         })
     }
 
-    /// Engines on another machine, which resolves `ceiling`.
+    /// Engines on another machine, which resolves `ceiling` under `env`.
+    #[cfg(unix)]
     #[must_use]
     pub(crate) fn far(
         factory: Arc<dyn Factory>,
         cwd: FarPath,
-        scratch: &FarPath,
+        env: EnvVars,
         ceiling: Grant,
     ) -> Self {
         Self {
             factory,
-            session: Self::far_session(cwd, scratch, ceiling),
+            session: Self::far_session(cwd, env, ceiling),
         }
     }
 
-    pub(crate) fn far_session(cwd: FarPath, scratch: &FarPath, ceiling: Grant) -> FreshSession {
+    pub(crate) fn far_session(cwd: FarPath, env: EnvVars, ceiling: Grant) -> FreshSession {
         FreshSession {
-            env: far_scratch_env(scratch),
+            env,
             host_config: ceiling.encode(),
             ..FreshSession::new(EnginePath::Far(cwd))
         }
