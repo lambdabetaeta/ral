@@ -100,7 +100,7 @@ pub(super) fn builtin_ask(args: &[Value], mooring: &Mooring, shell: &Shell) -> S
     let prompt = &args[0];
     let terminal = mooring
         .terminal_access
-        .reach(shell.session.terminal_lease.as_ref(), &mooring.home, true)
+        .reach(shell.session.terminal_lease.as_ref(), &mooring.home)
         .and_then(TerminalPermit::foreground)
         .ok_or_else(|| Error::new(Reason::State(Box::new(StateFailure::TerminalDenied))))?;
     terminal
@@ -228,7 +228,7 @@ mod tests {
         use crate::protocol::Run;
         use crate::shell::runtime::{End, Shell};
         use crate::test_helper::terminal::{self, Mode, PrivatePty};
-        use crate::{RequestedTerminalAccess, source::SourceOrigin};
+        use crate::{TerminalAccess, source::SourceOrigin};
         use std::fs::File;
 
         /// A session leasing `terminal`.
@@ -238,7 +238,7 @@ mod tests {
             shell
         }
 
-        fn run(source: &str, terminal: RequestedTerminalAccess) -> Run {
+        fn run(source: &str, terminal: TerminalAccess) -> Run {
             Run {
                 terminal,
                 ..Run::captured(source, SourceOrigin::named("<test>"))
@@ -260,7 +260,7 @@ mod tests {
         /// writes nothing on it and reads nothing from it.
         #[test]
         fn ask_is_refused_without_the_terminal() {
-            use RequestedTerminalAccess::{Denied, Leased};
+            use TerminalAccess::{Denied, Leased};
             terminal::isolated(
                 "shell::builtins::misc::tests::at_the_terminal::ask_is_refused_without_the_terminal",
                 Mode::Controlling,
@@ -322,7 +322,7 @@ mod tests {
                             pty.shown_until("name? ");
                             pty.type_keys("2\n");
                         });
-                        let run = run(r#"ask "name? ""#, RequestedTerminalAccess::Leased);
+                        let run = run(r#"ask "name? ""#, TerminalAccess::Leased);
                         shell.run(run).expect_ran()
                     });
                     match ending {
@@ -353,7 +353,7 @@ mod tests {
                                 assert_eq!(pty.shown_until("name? "), "");
                                 strike(&scope);
                             });
-                            let run = run(r#"ask "name? ""#, RequestedTerminalAccess::Leased);
+                            let run = run(r#"ask "name? ""#, TerminalAccess::Leased);
                             shell.run_under(&scope, run.into()).expect_ran()
                         })
                     };
@@ -374,7 +374,7 @@ mod tests {
                     let read_only =
                         File::open(std::ffi::OsStr::from_bytes(name.to_bytes())).unwrap();
                     pty.type_keys("typed\n");
-                    let run = run(r#"ask "name? ""#, RequestedTerminalAccess::Leased);
+                    let run = run(r#"ask "name? ""#, TerminalAccess::Leased);
                     let reason = refusal(leasing(read_only).run(run).expect_ran());
                     assert!(
                         matches!(&reason, Reason::Io(failure) if failure.operation == IoOperation::Write),

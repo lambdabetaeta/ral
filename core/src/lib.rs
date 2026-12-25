@@ -54,7 +54,7 @@ pub mod typecheck;
 pub mod uutils;
 
 pub use io::{Captured, Retained, RunIo, RunStdin, Streams};
-pub use process::RequestedTerminalAccess;
+pub use process::TerminalAccess;
 pub use role::{Invocation, Role, classify};
 pub use shell::boot::HostSurface;
 pub use shell::concurrency::{Handle, HandleInner};

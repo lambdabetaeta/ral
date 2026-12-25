@@ -308,7 +308,7 @@ impl Shell {
             cleanup_grace: run.cleanup_grace,
             worker_cap: run.worker_cap,
             worker_title: run.worker_title,
-            terminal_access: run.terminal.into(),
+            terminal_access: run.terminal,
         };
         let next = build_run(self, sinks, stdin);
         let ending = run_framed(&mooring, self, next, &run, wall, site, body);

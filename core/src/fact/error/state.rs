@@ -190,7 +190,7 @@ impl StateFailure {
             ],
             Self::NoByteInput(_) => vec!["pipe bytes or redirect a file".into()],
             Self::TerminalDenied => vec!["ask in the foreground, before the pipeline or worker that needs the answer, or take the answer from an argument or from stdin (`from-line`, `from-string`)".into()],
-            Self::NoTerminalToLend => vec!["a full-screen program opens from a key's handler or an input line, and not inside another".into()],
+            Self::NoTerminalToLend => vec!["a full-screen program opens from a key's handler or an input line".into()],
             _ => Vec::new(),
         }
     }

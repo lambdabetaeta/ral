@@ -52,16 +52,16 @@ fn captured_line(bytes: &[u8]) -> String {
 /// lossily, one trailing LF or CRLF stripped: the call displays a terminal
 /// selection rather than computing with it.
 ///
-/// The body runs under [`Mooring::lend_terminal`], whose `ExplicitLoan` keeps
-/// it in the foreground process group despite the captured stdout.  The loan
-/// dies with the call, and exists only in a run holding the terminal, once.
+/// Only a run that may use the terminal can: elsewhere the body's program would
+/// have none to open.
 pub fn builtin_ed_tui(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     shell.check(Flag::Editor(EditorVerb::Tui), "_ed-tui")?;
-    let loaned = mooring.lend_terminal().ok_or_else(|| {
-        Error::new(Reason::State(Box::new(StateFailure::NoTerminalToLend))).with_context("_ed-tui")
-    })?;
+    if !mooring.may_use_terminal() {
+        let refusal = Error::new(Reason::State(Box::new(StateFailure::NoTerminalToLend)));
+        return Err(refusal.with_context("_ed-tui").into());
+    }
     let (result, retained) = ral_core::shell::evaluator::with_capture(shell, |shell| {
-        ral_core::shell::evaluator::apply(&args[0], Vec::new(), &loaned, shell)
+        ral_core::shell::evaluator::apply(&args[0], Vec::new(), mooring, shell)
     });
     result?;
     Ok(Value::string(captured_line(&retained.whole()?)))
@@ -259,7 +259,7 @@ mod tests {
     use ral_core::process::Scope;
     use ral_core::shell::run::RunRequest;
     use ral_core::shell::runtime::{Break, EnquiryHandler};
-    use ral_core::{RequestedTerminalAccess, protocol::Run};
+    use ral_core::{TerminalAccess, protocol::Run};
     use std::cell::Cell;
 
     /// The perimeter test's plugin half: a row whose result only its own call
@@ -373,7 +373,7 @@ mod tests {
     #[test]
     fn tui_fails_without_a_terminal_to_lend() {
         let run = Run {
-            terminal: RequestedTerminalAccess::Denied,
+            terminal: TerminalAccess::Denied,
             ..line_run("_ed-tui { echo hi }")
         };
         let (result, asked) = run_before(Ok(FOValue::Unit), run);

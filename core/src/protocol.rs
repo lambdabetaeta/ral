@@ -16,7 +16,7 @@ use crate::fact::{
 };
 use crate::io::{Captured, RunIo, RunStdin};
 use crate::path::EnginePath;
-use crate::process::{CancelCause, RequestedTerminalAccess, RootCause};
+use crate::process::{CancelCause, RootCause, TerminalAccess};
 
 pub mod channel;
 pub(crate) mod frame;
@@ -267,7 +267,7 @@ pub struct Run {
     /// Whether a `spawn` must name its work, checked at the spawn step.
     pub worker_title: TitlePolicy,
     pub io: RunIo,
-    pub terminal: RequestedTerminalAccess,
+    pub terminal: TerminalAccess,
     pub stdin: RunStdin,
     /// `Some` delimits this dispatch's own trail, at the given capture
     /// policy, and carries it home on the report; `None` neither opens a
@@ -288,7 +288,7 @@ impl Run {
     pub fn captured(program: impl Into<Program>, origin: crate::source::SourceOrigin) -> Self {
         Self {
             io: RunIo::Capture,
-            terminal: RequestedTerminalAccess::Denied,
+            terminal: TerminalAccess::Denied,
             stdin: RunStdin::Empty,
             ..Self::foreground(program, origin)
         }
@@ -305,7 +305,7 @@ impl Run {
             worker_cap: None,
             worker_title: TitlePolicy::Optional,
             io: RunIo::Inherit,
-            terminal: RequestedTerminalAccess::Leased,
+            terminal: TerminalAccess::Leased,
             stdin: RunStdin::Inherit,
             trail: None,
             last: false,

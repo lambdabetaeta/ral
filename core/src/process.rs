@@ -34,10 +34,9 @@ mod terminal;
 pub(crate) use outcome::{Signal, WaitOutcome};
 
 pub(crate) use launch::{Launch, Ownership, Spawned, StdioSpec, Unstarted};
-pub use terminal::RequestedTerminalAccess;
+pub use terminal::TerminalAccess;
 pub(crate) use terminal::{
-    GroupOwner, TerminalAccess, TerminalGuard, TerminalInput, TerminalLease, TerminalPermit,
-    TerminalSnapshot,
+    GroupOwner, TerminalGuard, TerminalInput, TerminalLease, TerminalPermit, TerminalSnapshot,
 };
 
 pub use deadline::{Deadline, arm_callback, arm_lifetime};

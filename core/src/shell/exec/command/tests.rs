@@ -726,7 +726,7 @@ mod foreground {
                 let stderr = Sink::Tee(Box::new(blocking), Box::new(capture));
                 let lease = TerminalLease::over(pty.slave().try_clone().unwrap());
                 let permit = TerminalAccess::Leased
-                    .reach(Some(&lease), &mooring.home, true)
+                    .reach(Some(&lease), &mooring.home)
                     .expect("permit");
                 let placement = Placement::Tenant(TerminalSnapshot::capture(permit));
                 let io = Connection::new(

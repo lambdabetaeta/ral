@@ -350,7 +350,7 @@ mod tests {
                 let home = SessionScope::default().child();
                 let lease = TerminalLease::over(pty.slave().try_clone().unwrap());
                 let permit = TerminalAccess::Leased
-                    .reach(Some(&lease), &home, true)
+                    .reach(Some(&lease), &home)
                     .expect("permit");
                 let before = tcgetattr(pty.slave()).expect("original modes");
                 let snapshot = TerminalSnapshot::capture(permit);

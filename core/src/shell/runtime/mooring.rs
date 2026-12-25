@@ -165,13 +165,9 @@ impl Mooring<'_> {
         }
     }
 
-    /// Derive a mooring with `ExplicitLoan` from `Leased`. Returns `None` for
-    /// `Denied` or an existing `ExplicitLoan`; leaves `self` unchanged.
-    pub fn lend_terminal(&self) -> Option<Self> {
-        matches!(self.terminal_access, TerminalAccess::Leased).then(|| Self {
-            terminal_access: TerminalAccess::ExplicitLoan,
-            ..self.clone()
-        })
+    /// Whether this run may use the terminal, if its session has one.
+    pub fn may_use_terminal(&self) -> bool {
+        self.terminal_access == TerminalAccess::Leased
     }
 }
 

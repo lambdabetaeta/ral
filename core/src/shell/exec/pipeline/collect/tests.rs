@@ -35,7 +35,7 @@ pub(in super::super) fn assumed_terminal(
 ) -> TerminalGuard {
     let lease = crate::process::TerminalLease::over(terminal);
     let permit = crate::process::TerminalAccess::Leased
-        .reach(Some(&lease), home, true)
+        .reach(Some(&lease), home)
         .expect("permit");
     crate::process::TerminalSnapshot::capture(permit).lent()
 }

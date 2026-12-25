@@ -22,7 +22,7 @@ use ral_core::protocol::channel::{Liveness, WireStream};
 use ral_core::protocol::{Attach, EngineSpec, FreshSession, Program, Ran, Report, Run};
 use ral_core::shell::runtime::TitlePolicy;
 use ral_core::source::SourceOrigin;
-use ral_core::{RequestedTerminalAccess, RunIo, RunStdin};
+use ral_core::{RunIo, RunStdin, TerminalAccess};
 use vm_manager::{
     BootArtifact, Booted, DialError, Error, FolderName, MAX_FOLDERS, Machine, MountError, Share,
     StopEvidence, Survivors, UnmountError,
@@ -212,7 +212,7 @@ fn run(source: String) -> Run {
         worker_cap: None,
         worker_title: TitlePolicy::Optional,
         io: RunIo::Capture,
-        terminal: RequestedTerminalAccess::Denied,
+        terminal: TerminalAccess::Denied,
         stdin: RunStdin::Empty,
         trail: None,
         last: false,

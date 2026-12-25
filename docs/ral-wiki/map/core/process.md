@@ -42,7 +42,7 @@ covers_paths: [core/src/process/, core/src/process.rs]
 
 ## Terminal
 
-- `terminal.rs`, `terminal/` — `terminal/lease.rs` (`TerminalLease`, `TerminalAccess`, `TerminalPermit`, public `RequestedTerminalAccess`), `terminal/job_control.rs` (`GroupOwner`, `Placement::command` and `input`), `terminal/loan.rs` and `loan/` (`TerminalSnapshot`, `TerminalGuard`), `terminal/keys.rs` (`TerminalCancellation`, mapping reports through `terminal_cancel_cause`) ([[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]], [[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]]).
+- `terminal.rs`, `terminal/` — `terminal/lease.rs` (`TerminalLease`, `TerminalPermit`, public `TerminalAccess`), `terminal/job_control.rs` (`GroupOwner`, `Placement::command` and `input`), `terminal/loan.rs` and `loan/` (`TerminalSnapshot`, `TerminalGuard`), `terminal/keys.rs` (`TerminalCancellation`, mapping reports through `terminal_cancel_cause`) ([[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]], [[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]]).
 
 ## Sites
 

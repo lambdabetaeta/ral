@@ -3,7 +3,7 @@
 //! every plugin hook's dispatch goes through.
 
 use clipboard::{Clipboard, Copied};
-use ral_core::RequestedTerminalAccess;
+use ral_core::TerminalAccess;
 use ral_core::carrier::{Disconnect, DispatchLoss, Host, Transport, dispatch_to_report};
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
@@ -44,7 +44,7 @@ pub(crate) struct ReplHost {
 /// terminal authority, and whether it runs aside.
 pub(super) fn hook_run(program: Program, wall: Option<Duration>) -> Run {
     Run {
-        terminal: RequestedTerminalAccess::Denied,
+        terminal: TerminalAccess::Denied,
         wall,
         ..Run::foreground(program, SourceOrigin::named("<hook>"))
     }

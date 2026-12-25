@@ -15,7 +15,7 @@ pub enum RunIo {
 }
 
 /// The run's input source, independent of
-/// [`RequestedTerminalAccess`](crate::process::RequestedTerminalAccess).
+/// [`TerminalAccess`](crate::process::TerminalAccess).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum RunStdin {
     /// The inherited fd 0 — a terminal, a pipe, or a redirected file.

@@ -10,8 +10,18 @@ use crate::process::ScopeNode;
 #[derive(Debug)]
 pub(crate) struct TerminalLease {
     terminal: Arc<ControllingTerminal>,
-    /// False if ral's group may hold a peer that a loan would put in the background.
-    lends: bool,
+    lends: Lends,
+}
+
+/// What ral may lend the terminal to. A loan puts ral's group in the background,
+/// and with it any peer there: a program at the other end of one of ral's pipes.
+#[derive(Clone, Copy, Debug)]
+enum Lends {
+    Nothing,
+    /// Only a command that writes to ral's own stdout: the reader of ral's output
+    /// may be a peer.
+    RunOutput,
+    Anything,
 }
 
 impl TerminalLease {
@@ -21,7 +31,7 @@ impl TerminalLease {
         let terminal = offered.then(ControllingTerminal::open)?.ok()?;
         Some(Self {
             terminal: Arc::new(terminal),
-            lends: may_lend(startup),
+            lends: Lends::at_startup(startup),
         })
     }
 
@@ -34,7 +44,7 @@ impl TerminalLease {
         };
         Self {
             terminal: Arc::new(terminal),
-            lends: true,
+            lends: Lends::Anything,
         }
     }
 
@@ -42,50 +52,63 @@ impl TerminalLease {
     #[cfg(test)]
     pub(crate) fn unlent(self) -> Self {
         Self {
-            lends: false,
+            lends: Lends::Nothing,
+            ..self
+        }
+    }
+
+    /// The same lease, of a ral whose stdout is a pipe.
+    #[cfg(test)]
+    pub(crate) fn piped(self) -> Self {
+        Self {
+            lends: Lends::RunOutput,
             ..self
         }
     }
 }
 
-/// A redirected stdin may be a pipe from a peer in ral's group. There is none
-/// if ral leads the group, so that none came before it, and writes to no pipe.
-#[cfg(unix)]
-fn may_lend(startup: &TerminalState) -> bool {
-    startup.startup_stdin_tty
-        || (startup.startup_stdout_tty && rustix::process::getpgrp() == rustix::process::getpid())
-}
-
-/// Windows hands no foreground over: only the console's modes are at stake.
-#[cfg(windows)]
-const fn may_lend(_startup: &TerminalState) -> bool {
-    true
-}
-
-/// Whether a host requests access to the session's terminal lease.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
-pub enum RequestedTerminalAccess {
-    Denied,
-    Leased,
-}
-
-/// Run-local access; only a within-run loan can raise `ExplicitLoan`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub(crate) enum TerminalAccess {
-    #[default]
-    Denied,
-    Leased,
-    /// Permit terminal use even with captured stdout.
-    ExplicitLoan,
-}
-
-impl From<RequestedTerminalAccess> for TerminalAccess {
-    fn from(requested: RequestedTerminalAccess) -> Self {
-        match requested {
-            RequestedTerminalAccess::Denied => Self::Denied,
-            RequestedTerminalAccess::Leased => Self::Leased,
+impl Lends {
+    /// A redirected stdin may be a pipe from a peer. There is none if ral leads
+    /// the group, so that none came before it, and writes to no pipe: stderr
+    /// tells of `ral s 2>&1 >log | peer`.
+    fn at_startup(startup: &TerminalState) -> Self {
+        let (leads, piped) = leads_and_is_piped();
+        match (startup.startup_stdin_tty, piped) {
+            (true, false) => Self::Anything,
+            (true, true) => Self::RunOutput,
+            (false, false) if leads => Self::Anything,
+            (false, _) => Self::Nothing,
         }
     }
+}
+
+/// Whether ral leads its group, and whether its stdout or stderr is a pipe.
+#[cfg(unix)]
+fn leads_and_is_piped() -> (bool, bool) {
+    use rustix::fs::{FileType, fstat};
+    use rustix::process::{getpgrp, getpid};
+    let piped = |fd| {
+        fstat(fd).is_ok_and(|stat| {
+            let kind = FileType::from_raw_mode(stat.st_mode);
+            matches!(kind, FileType::Fifo | FileType::Socket)
+        })
+    };
+    let outputs = [rustix::stdio::stdout(), rustix::stdio::stderr()];
+    (getpgrp() == getpid(), outputs.into_iter().any(piped))
+}
+
+/// Windows hands no foreground over, so no peer loses it: only the console's
+/// modes are at stake.
+#[cfg(windows)]
+const fn leads_and_is_piped() -> (bool, bool) {
+    (true, false)
+}
+
+/// Whether a run may use the session's terminal lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
+pub enum TerminalAccess {
+    Denied,
+    Leased,
 }
 
 /// Borrow the lease for a capture. Terminal cancellation targets `home`.
@@ -100,10 +123,16 @@ impl<'a> TerminalPermit<'a> {
         Some(&*self.lease.terminal).filter(|terminal| terminal.in_foreground())
     }
 
-    /// Whether the terminal may be lent to another process group now: from the
-    /// background, a loan would take it from whoever holds it.
-    pub(crate) fn lends(&self) -> bool {
-        self.lease.lends && self.lease.terminal.in_foreground()
+    /// Whether the terminal may be lent now to a command, whose stdout is the
+    /// run's if `run_output`: from the background, a loan would take it from
+    /// whoever holds it.
+    pub(crate) fn lends(&self, run_output: bool) -> bool {
+        let admitted = match self.lease.lends {
+            Lends::Nothing => false,
+            Lends::RunOutput => run_output,
+            Lends::Anything => true,
+        };
+        admitted && self.lease.terminal.in_foreground()
     }
 
     pub(super) fn into_parts(self) -> (Arc<ControllingTerminal>, ScopeNode) {
@@ -112,17 +141,14 @@ impl<'a> TerminalPermit<'a> {
 }
 
 impl TerminalAccess {
-    /// Permit capture with a lease. Require terminal output for implicit access.
     pub(crate) fn reach<'a>(
         self,
         lease: Option<&'a TerminalLease>,
         home: &'a ScopeNode,
-        to_terminal: bool,
     ) -> Option<TerminalPermit<'a>> {
         match self {
             Self::Denied => None,
-            Self::Leased if !to_terminal => None,
-            Self::Leased | Self::ExplicitLoan => lease.map(|lease| TerminalPermit { lease, home }),
+            Self::Leased => lease.map(|lease| TerminalPermit { lease, home }),
         }
     }
 }

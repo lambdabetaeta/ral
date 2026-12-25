@@ -15,6 +15,7 @@ use std::time::Duration;
 const WAIT: Duration = Duration::from_secs(8);
 const CTRL_C: u8 = 0x03;
 const CTRL_BACKSLASH: u8 = 0x1c;
+const CTRL_Z: u8 = 0x1a;
 
 /// `line` is on a line of its own, so it is output and no echo of the typing.
 fn printed(text: &str, line: &str) -> bool {
@@ -42,6 +43,131 @@ fn a_foreground_job_owns_the_terminal_before_its_program_runs() {
     }
 }
 
+/// `line`, run in `dir` at a prompt and as a script, each on a terminal of its own.
+fn at_a_prompt_and_in_a_script(dir: &Path, line: &str, check: impl Fn(PtySession, bool)) {
+    let mut prompt = ral_command();
+    prompt
+        .args(["-i", "--norc"])
+        .current_dir(dir)
+        .env("RAL_INTERACTIVE_MODE", "minimal");
+    let mut prompt = PtySession::spawn_command(prompt);
+    prompt.send_line(line);
+    check(prompt, true);
+    check(under_sh(dir, r#"exec "$0" "$1""#, line), false);
+}
+
+/// The terminal is ral's again, as it was, and the line has ended.
+fn returned(session: &mut PtySession, interactive: bool) -> bool {
+    use rustix::termios::LocalModes;
+    let ended = if interactive {
+        prompted_again(session) && session.foreground_pgid() == Some(session.pid())
+    } else {
+        session.wait_for_exit(WAIT).success()
+    };
+    let cooked = LocalModes::ECHO | LocalModes::ICANON;
+    ended && session.termios().local_modes.contains(cooked)
+}
+
+/// A command may read the terminal, by its stdin or by name, though its output
+/// is redirected or captured, and even if it dies with the modes changed.
+#[test]
+fn a_command_reads_the_terminal_wherever_its_output_goes() {
+    const ASK: &str = r#"stty -echo </dev/tty; printf up >/dev/tty
+        IFS= read -r x </dev/tty; echo "got:$x""#;
+    const PICK: &str = r#"stty raw -echo </dev/tty; printf up >/dev/tty
+        x=$(dd bs=1 count=1 </dev/tty 2>/dev/null); [ "$x" = ! ] && kill -SEGV $$; echo "got:$x""#;
+    for (line, keys, got) in [
+        ("cat > got", "typed\r\x04", "typed\n"),
+        ("sh ask > got", "typed\r", "got:typed\n"),
+        ("let x = !{sh ask}; echo $x > got", "typed\r", "got:typed\n"),
+        ("let x = !{sh pick}; echo $x > got", "k", "got:k\n"),
+        ("^true | sh pick > got", "k", "got:k\n"),
+        (
+            "let x = !{^true | sh pick | cat}; echo $x > got",
+            "k",
+            "got:k\n",
+        ),
+        ("attempt { let x = !{sh pick} }; echo on > got", "!", "on\n"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ask"), ASK).unwrap();
+        std::fs::write(dir.path().join("pick"), PICK).unwrap();
+        at_a_prompt_and_in_a_script(dir.path(), line, |mut session, interactive| {
+            if line.starts_with("cat") {
+                session.wait_for_lent_terminal(WAIT);
+            } else {
+                let up = session.wait_until(WAIT, |t| t.contains("up"));
+                assert!(up, "{line}, {interactive}: {}", session.text());
+            }
+            session.send(keys);
+            let returned = returned(&mut session, interactive);
+            let text = session.finish();
+            assert!(returned, "{line}, {interactive}: {text}");
+            let file = dir.path().join("got");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), got, "{line}");
+            std::fs::remove_file(file).unwrap();
+        });
+    }
+}
+
+/// Ctrl-Z leaves a captured command running, and ral waiting for it.
+#[test]
+fn a_captured_command_outlives_ctrl_z() {
+    let dir = tempfile::tempdir().unwrap();
+    let line = "let x = !{sh -c #'echo up$((6*7)) >&2; IFS= read -r x; echo $x'#}; echo $x > got";
+    at_a_prompt_and_in_a_script(dir.path(), line, |mut session, interactive| {
+        let up = session.wait_until(WAIT, |t| t.contains("up42"));
+        assert!(up, "{}", session.text());
+        session.send([CTRL_Z]);
+        session.send_line("typed");
+        let returned = returned(&mut session, interactive);
+        let got = std::fs::read_to_string(dir.path().join("got")).unwrap_or_default();
+        assert!(returned && got == "typed\n", "{got}: {}", session.finish());
+    });
+}
+
+/// A redirected command's stderr stays the terminal, and what it leaves
+/// running with that stderr holds nobody up.
+#[test]
+fn a_redirected_commands_stderr_is_the_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("gate");
+    mkfifo(&gate);
+    let line = "sh -c #'test -t 2 && echo tty$((6*7)) >&2; (read x < gate) & '# > got";
+    at_a_prompt_and_in_a_script(dir.path(), line, |mut session, interactive| {
+        let returned = returned(&mut session, interactive);
+        std::fs::write(&gate, "\n").unwrap();
+        let text = session.finish();
+        assert!(returned && text.contains("tty42"), "{text}");
+    });
+}
+
+/// What the rc runs shares ral's own hold of the terminal: modes set there last.
+#[test]
+fn an_rcs_commands_have_the_terminal() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("ral")).unwrap();
+    let rc = "stty -ixon\nsh -c #'IFS= read -r x </dev/tty; echo \"got:$x\"'#\n\
+        return [umask: `inherit, limits: [open-files: `inherit, core-bytes: `inherit, stack-bytes: `inherit], \
+        env: [:], prompt: `inherit, handlers: [:], edit-mode: emacs, bell: false, surface: readline, \
+        recursion-limit: `inherit, startup: `inherit, theme: [value-prefix: `inherit, value-color: `inherit]]";
+    std::fs::write(home.path().join("ral/rc"), rc).unwrap();
+    let mut ral = ral_command();
+    ral.arg("-i")
+        .env("XDG_CONFIG_HOME", home.path())
+        .env("XDG_STATE_HOME", home.path())
+        .env("RAL_INTERACTIVE_MODE", "minimal");
+    let mut session = PtySession::spawn_command(ral);
+    session.send_line("typed");
+    let got = session.wait_until(WAIT, |t| printed(t, "got:typed") && t.contains("❯"));
+    let ixon = session
+        .termios()
+        .input_modes
+        .contains(rustix::termios::InputModes::IXON);
+    let text = session.finish();
+    assert!(got && !ixon, "{text}");
+}
+
 /// The key pressed on a lent terminal is the run's: `attempt` cannot swallow
 /// it, the line stops, and the session lives on.
 #[test]
@@ -49,6 +175,9 @@ fn a_key_on_a_lent_terminal_stops_the_line_and_not_the_shell() {
     for (job, key) in [
         ("sleep 30", CTRL_C),
         ("sleep 30", CTRL_BACKSLASH),
+        ("sleep 30 > /dev/null", CTRL_BACKSLASH),
+        ("let x = !{sleep 30}", CTRL_C),
+        ("let x = !{sleep 30}", CTRL_BACKSLASH),
         ("sleep 30 | cat", CTRL_C),
         // The group's only process is the anchor, which must hear the key.
         (
@@ -78,6 +207,23 @@ fn a_key_on_a_lent_terminal_stops_the_line_and_not_the_shell() {
     }
 }
 
+/// A key ends a script with the captured command it was pressed on.
+#[test]
+fn a_key_on_a_scripts_captured_command_ends_the_script() {
+    for (key, status) in [(CTRL_C, 130), (CTRL_BACKSLASH, 131)] {
+        let dir = tempfile::tempdir().unwrap();
+        let script = "attempt { let x = !{sh -c #'echo up >&2; exec sleep 30'#} }; echo on";
+        let mut session = under_sh(dir.path(), r#"exec "$0" "$1""#, script);
+        let up = session.wait_until(WAIT, |t| printed(t, "up"));
+        assert!(up, "{}", session.text());
+        session.send([key]);
+        let ended = session.wait_for_exit(WAIT);
+        let text = session.finish();
+        assert_eq!(ended.code(), Some(status), "{text}");
+        assert!(!printed(&text, "on"), "{text}");
+    }
+}
+
 /// A command that catches the key and carries on has handled it, however soon
 /// after its first word the key comes.
 #[test]
@@ -95,8 +241,8 @@ fn a_key_the_lent_command_handles_does_not_stop_the_line() {
     assert!(caught && ran_on, "{}", session.finish());
 }
 
-/// Ctrl-C while a capture shares ral's own group reaches that group alone: a
-/// worker spawned beforehand runs on to its end.
+/// Ctrl-C on a captured command reaches its group alone: a worker spawned
+/// beforehand runs on to its end.
 #[test]
 fn ctrl_c_during_a_foreground_capture_spares_a_worker() {
     let dir = tempfile::tempdir().unwrap();
@@ -117,11 +263,6 @@ fn ctrl_c_during_a_foreground_capture_spares_a_worker() {
     ));
     let held = session.wait_until(WAIT, |t| t.contains("held42"));
     assert!(held, "{}", session.text());
-    assert_eq!(
-        session.foreground_pgid(),
-        Some(session.pid()),
-        "a capture must not be lent the terminal"
-    );
     session.send([CTRL_C]);
     assert!(prompted_again(&mut session), "{}", session.text());
     open.write_all(b"go\n").unwrap();
@@ -228,30 +369,57 @@ fn a_ral_outside_the_foreground_lends_nothing() {
     );
 }
 
+/// ral's own output in a file is no peer's business: its script's captured
+/// commands are lent the terminal, whatever stdin is.
+#[test]
+fn a_script_writing_to_a_file_lends_the_terminal() {
+    for line in [r#"exec "$0" "$1" >out"#, r#"exec "$0" "$1" < "$2" >out"#] {
+        let dir = tempfile::tempdir().unwrap();
+        let script = "let x = !{sh -c #'echo up >/dev/tty; IFS= read -r x </dev/tty; echo got:$x'#}\n\
+             echo $x";
+        let mut session = under_sh(dir.path(), line, script);
+        let up = session.wait_until(WAIT, |t| printed(t, "up"));
+        assert!(up, "{line}: {}", session.finish());
+        session.send_line("typed");
+        let status = session.wait_for_exit(WAIT);
+        let out = std::fs::read_to_string(dir.path().join("out")).unwrap();
+        assert!(status.success() && out == "got:typed\n", "{line}: {out}");
+    }
+}
+
 /// In `peer | ral script` and `ral script < data | peer`, `peer` shares ral's
 /// group: a loan would put it in the background, and its read of the terminal
-/// would fail. `ask` lends nothing, and is answered.
+/// would fail. `ask` lends nothing, and is answered. In `ral script | peer`, and
+/// if only stderr goes to `peer`, that holds for a captured command alone.
 #[test]
 fn a_ral_sharing_its_group_leaves_the_terminal_to_its_peer() {
     const PEER: &str = r#": < up; echo up >/dev/tty; IFS= read -r x </dev/tty
         echo "peer:$x" >/dev/tty; : > read"#;
-    for line in [
-        format!(r#"{{ {PEER}; }} | "$0" "$1""#),
-        // Job control, as at a prompt: ral, the first of the pipeline, leads it.
-        format!(r#"set -m; "$0" "$1" < "$2" | {{ {PEER}; cat >/dev/tty; }}"#),
+    // Were it lent the terminal, it would open `up` only once it held it.
+    const EXTERNAL: &str = "sh -c #'if true 3</dev/tty; then until [ $(ps -o tpgid= -p $$) -eq $$ ]; do :; done; fi 2>/dev/null\n\
+        : > up; : < read'#";
+    let captured = format!("let x = !{{ {EXTERNAL} }}");
+    // Job control, as at a prompt: ral, the first of the pipeline, leads it.
+    let first = r#"set -m; "$0" "$1""#;
+    for (line, external) in [
+        (format!(r#"{{ {PEER}; }} | "$0" "$1""#), EXTERNAL),
+        (format!(r#"{{ {PEER}; }} | "$0" "$1""#), &captured),
+        (
+            format!(r#"{first} < "$2" | {{ {PEER}; cat >/dev/tty; }}"#),
+            EXTERNAL,
+        ),
+        (format!("{first} | {{ {PEER}; cat >/dev/tty; }}"), &captured),
+        (
+            format!("{first} 2>&1 >out | {{ {PEER}; cat >/dev/tty; }}"),
+            &captured,
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         mkfifo(&dir.path().join("up"));
         mkfifo(&dir.path().join("read"));
-        // Were the external lent the terminal, it would open `up` only once it held it.
-        let mut session = under_sh(
-            dir.path(),
-            &line,
-            "sh -c #'if true 3</dev/tty; then until [ $(ps -o tpgid= -p $$) -eq $$ ]; do :; done; fi 2>/dev/null\n\
-             : > up; : < read'#\n\
-             let answer = !{ask \"name? \"}\n\
-             echo \"asked:$answer\"",
-        );
+        let script =
+            format!("{external}\nlet answer = !{{ask \"name? \"}}\nwarn \"asked:$answer\"");
+        let mut session = under_sh(dir.path(), &line, &script);
         let ran = session.wait_until(WAIT, |t| printed(t, "up"));
         assert!(ran, "{line}: {}", session.finish());
         session.send_line("typed");

@@ -198,8 +198,8 @@ fn tenant_report_failure(pty: &PrivatePty, wrapped: bool) {
     let (report, startup) = report();
     let scope = SessionScope::default().child();
     let lease = crate::process::TerminalLease::over(pty.slave().try_clone().unwrap());
-    let permit = crate::process::TerminalAccess::ExplicitLoan
-        .reach(Some(&lease), &scope, false)
+    let permit = crate::process::TerminalAccess::Leased
+        .reach(Some(&lease), &scope)
         .unwrap();
     let snapshot = crate::process::TerminalSnapshot::capture(permit);
     let launch = reported(cmd, report, wrapped.then_some(Ownership::Kept));

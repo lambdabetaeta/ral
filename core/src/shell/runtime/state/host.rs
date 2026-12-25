@@ -9,7 +9,7 @@ use crate::environ::Reserved;
 use crate::fact::unix_secs;
 use crate::io::Sink;
 use crate::io::terminal::TerminalState;
-use crate::process::{GroupOwner, ScopeNode, SessionScope, TerminalPermit};
+use crate::process::{GroupOwner, ScopeNode, SessionScope};
 use crate::protocol::probe::{WorkerRow, WorkerState};
 use crate::shell::concurrency::Sample;
 use crate::shell::runtime::ExitHints;
@@ -172,12 +172,8 @@ impl Shell {
             None => GroupOwner::Session {
                 permit: mooring
                     .terminal_access
-                    .reach(
-                        self.session.terminal_lease.as_ref(),
-                        &mooring.home,
-                        matches!(self.io.stdout, Sink::Stdout),
-                    )
-                    .filter(TerminalPermit::lends),
+                    .reach(self.session.terminal_lease.as_ref(), &mooring.home)
+                    .filter(|permit| permit.lends(matches!(self.io.stdout, Sink::Stdout))),
                 interactive: self.local.interactive,
             },
         }
@@ -248,28 +244,28 @@ mod tests {
     use crate::shell::runtime::{End, Owner, Value, WorkerId};
 
     /// A session launch borrows the terminal if the session holds a lease that
-    /// lends and the run was lent it, for output going there unless lent outright;
-    /// a ral in the background and a stage's mooring never do, and a stage
+    /// lends and the run may use it, wherever its output goes unless ral writes to
+    /// a pipe; a ral in the background and a stage's mooring never do, and a stage
     /// launches in its own group.
     #[test]
     fn group_owner_gates_the_session_lease_and_preserves_stages() {
-        use TerminalAccess::{Denied, ExplicitLoan, Leased};
+        use TerminalAccess::{Denied, Leased};
         let check = |terminal: std::fs::File| {
             let mut shell = crate::test_helper::core_shell();
             let lease = || TerminalLease::over(terminal.try_clone().unwrap());
-            for (lends, access, to_terminal, permitted) in [
-                (Some(true), Leased, true, true),
-                (Some(true), Leased, false, false),
-                (Some(true), ExplicitLoan, true, true),
-                (Some(true), ExplicitLoan, false, true),
-                (Some(true), Denied, true, false),
-                (Some(false), Leased, true, false),
-                (Some(false), ExplicitLoan, true, false),
+            for (case, (lease, access, to_terminal, permitted)) in [
+                (Some(lease()), Leased, true, true),
+                (Some(lease()), Leased, false, true),
+                (Some(lease()), Denied, true, false),
+                (Some(lease().piped()), Leased, true, true),
+                (Some(lease().piped()), Leased, false, false),
+                (Some(lease().unlent()), Leased, true, false),
                 (None, Leased, true, false),
-                (None, ExplicitLoan, true, false),
-            ] {
-                shell.session.terminal_lease =
-                    lends.map(|lends| if lends { lease() } else { lease().unlent() });
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                shell.session.terminal_lease = lease;
                 shell.io.stdout = if to_terminal {
                     Sink::Stdout
                 } else {
@@ -291,11 +287,10 @@ mod tests {
                         else {
                             panic!("the session owns a launch outside a stage")
                         };
-                        let case = (lends, access, to_terminal, interactive);
                         assert_eq!(
                             (permit.is_some(), seen),
                             (permitted, interactive),
-                            "{case:?}"
+                            "case {case}"
                         );
                     }
                 }
@@ -308,7 +303,7 @@ mod tests {
                 let membership = crate::process::Membership::new(group, shell.scope.clone());
                 shell.local.stage = Some(membership);
                 let mooring = Mooring {
-                    terminal_access: ExplicitLoan,
+                    terminal_access: Leased,
                     ..Mooring::adrift()
                 };
                 let owner = shell.group_owner(&mooring);

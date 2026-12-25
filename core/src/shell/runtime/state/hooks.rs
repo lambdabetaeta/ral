@@ -3,7 +3,7 @@
 
 use crate::fact::{HookName, HookRegistrationFailure, HookSignature};
 use crate::io::RunIo;
-use crate::process::RequestedTerminalAccess;
+use crate::process::TerminalAccess;
 use crate::shell::runtime::{Shell, Value, View};
 
 use std::collections::hash_map::Entry;
@@ -17,7 +17,7 @@ use std::collections::hash_map::Entry;
 /// without committing their shell state to the parent.
 #[derive(Debug, Clone)]
 pub struct DefaultPolicy {
-    pub terminal: RequestedTerminalAccess,
+    pub terminal: TerminalAccess,
     pub(crate) io: RunIo,
     pub(crate) aside: bool,
 }
@@ -25,7 +25,7 @@ pub struct DefaultPolicy {
 impl DefaultPolicy {
     pub const fn denied() -> Self {
         Self {
-            terminal: RequestedTerminalAccess::Denied,
+            terminal: TerminalAccess::Denied,
             io: RunIo::Inherit,
             aside: false,
         }
@@ -33,7 +33,7 @@ impl DefaultPolicy {
 
     pub const fn leased() -> Self {
         Self {
-            terminal: RequestedTerminalAccess::Leased,
+            terminal: TerminalAccess::Leased,
             ..Self::denied()
         }
     }
