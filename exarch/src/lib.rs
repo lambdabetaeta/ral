@@ -519,9 +519,8 @@ impl Launching<'_> {
                 (self.info.at).map(|name| format!("Reaching the place '{name}' for your message…"));
             let start = |provider, stage, stop: &Scope| {
                 let (grants, engine) = (RecordedGrants::default(), reach(stop)?);
-                unstopped(stop)?;
                 let system = system.clone();
-                Host::start(self.config(), system, engine, provider, grants, stage)
+                Host::start(self.config(stop), system, engine, provider, grants, stage)
                     .map_err(|e| e.to_string())
             };
             return self.first(stage, reaching.as_deref(), start, |entered, begun| {
@@ -532,7 +531,7 @@ impl Launching<'_> {
         let named = (choice.map(|choice| self.build(choice, &self.opened.tuning))).transpose()?;
         let (engine, entered) = (reach(&self.stop.0)?, self.enter(None)?);
         let resumed = Host::resume(
-            self.config(),
+            self.config(&self.stop.0),
             system,
             engine,
             named.as_ref(),
@@ -577,7 +576,6 @@ impl Launching<'_> {
     ) -> Result<Option<Taken>, String> {
         let begin = |choice: &Choice, tuning: &Tuning, stage, stop: &Scope| {
             let provider = self.build(choice, tuning)?;
-            unstopped(stop)?;
             let begun = start(Arc::clone(&provider), stage, stop)?;
             self.remember(&provider);
             Ok(begun)
@@ -778,10 +776,11 @@ impl Launching<'_> {
         }
     }
 
-    /// The launch's configuration under the parsed command line.
-    fn config(&self) -> agent::LaunchConfig {
+    /// The launch's configuration under the parsed command line, which `stop` stops.
+    fn config(&self, stop: &Scope) -> agent::LaunchConfig {
         let (c, headless) = (self.c, self.mode.is_headless());
         agent::LaunchConfig {
+            stop: Some(stop.clone()),
             run_dir: self.run.clone(),
             returns: headless,
             admission: agent::Admission::Free,
@@ -874,10 +873,6 @@ fn keeps_model(c: &cli::Launch) -> Result<bool, String> {
         );
     }
     Ok(own)
-}
-
-fn unstopped(stop: &Scope) -> Result<(), String> {
-    stop.poll().map_err(|_| "stopped".into())
 }
 
 /// The accounts there are. It takes the providers' keys out of the environment, so it comes once,
@@ -1039,9 +1034,8 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
     };
     let start = |provider, stage, stop: &Scope| {
         let booted = vm::boot(app::EXARCH, &*hypervisor, net_policy.clone())?;
-        // Nothing stops a boot, so it is asked once that is over.
-        unstopped(stop)?;
-        let (config, system, ceiling) = (launching.config(), system.clone(), ceiling.clone());
+        // Nothing stops a boot, so the start asks once that is over.
+        let (config, system, ceiling) = (launching.config(stop), system.clone(), ceiling.clone());
         vm::Guest::start(booted, config, system, ceiling, provider, &folders, stage)
     };
     launching.first(
@@ -1181,7 +1175,7 @@ mod tests {
                 search: false,
                 stop: crate::signals::stop(),
             }
-            .config();
+            .config(&crate::signals::stop().0);
             let engine = LaunchEngine::for_test(scratch);
             let provider = Arc::new(Provider::scripted("test-model", Script::new()));
             Host::start(

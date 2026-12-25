@@ -41,6 +41,8 @@ pub(super) fn unstarted(why: &Disconnect, run_dir: &OwnDir) -> io::Error {
 }
 
 pub struct LaunchConfig {
+    /// Stops the launch until there is a log.
+    pub stop: Option<Scope>,
     pub run_dir: OwnDir,
     pub returns: bool,
     pub admission: Admission,
@@ -61,6 +63,7 @@ impl LaunchConfig {
     #[must_use]
     pub fn for_test(run_dir: &OwnDir) -> Self {
         Self {
+            stop: None,
             run_dir: run_dir.clone(),
             returns: false,
             admission: Admission::Gated,

@@ -188,6 +188,8 @@ pub(crate) fn before<T: Send, K>(
     };
     // What was typed last may still wait to be told from a paste.
     let _ = deliver(&mut tui, paste.finish(), ctx);
+    let waited = std::mem::take(&mut tui.app.before().waiting);
+    tui.app.give_back(waited);
     drop(tui.guard);
     if let Err(e) = tui.app.prompt_state.keep_draft() {
         ral_core::errln!("{e}");

@@ -176,6 +176,7 @@ impl Conversation {
         let selected = provider.selected().clone();
 
         let config = LaunchConfig {
+            stop: None,
             run_dir,
             resume_on_reset: false,
             returns: false,

@@ -168,6 +168,29 @@ fn leaving_before_the_first_message_leaves_no_run() {
 }
 
 #[test]
+fn a_stop_right_after_enter_is_heard() {
+    let here = Here::new();
+    let window = here.open(&["--provider", "fake", "--model", "scripted"]);
+    window.shows("agents");
+    window.press("marmalade");
+    window.press("\r\x03");
+    window.shows("stopped");
+    here.holds(window, "marmalade");
+    assert_eq!(here.logged(), 0);
+    assert_eq!(here.model.heard(), "");
+}
+
+#[test]
+fn words_that_wait_for_a_model_are_kept_on_leaving() {
+    let here = Here::new();
+    let words = here.home.path().join("words");
+    std::fs::write(&words, "marmalade").unwrap();
+    let window = here.open(&["--file", words.to_str().unwrap()]);
+    window.shows("waits:");
+    here.holds(window, "marmalade\\n\\n");
+}
+
+#[test]
 fn a_model_withdrawn_before_enter_is_told_then_and_no_run_is_made() {
     let here = Here::new();
     here.ran();

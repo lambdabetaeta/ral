@@ -19,7 +19,7 @@ use crate::record::{
 };
 pub use crate::record::{Brief, SharedFolder, Stage};
 use ral_core::own::OwnDir;
-use ral_core::process::{AmbientForward, RootCause};
+use ral_core::process::{AmbientForward, RootCause, Scope};
 use ral_core::protocol::RecordedGrants;
 use ral_core::sync::LockExt;
 use std::{collections::BTreeMap, io, sync::Arc};
@@ -216,7 +216,7 @@ impl Launch {
             None => None,
         };
         let before = before_commit(prompt.is_some(), false);
-        let dir = cfg.run_dir.clone();
+        let (dir, stop) = (cfg.run_dir.clone(), cfg.stop.clone());
         let prepare = || {
             let (fleet, engine) = Fleet::prepare(cfg, system, engine, recorded)?;
             let prepared = fleet.found(engine, provider)?;
@@ -236,7 +236,7 @@ impl Launch {
                     .map_err(io::Error::other)?;
                 seeds.push((founder, PostId::of(&commits[0])));
             }
-            check_stop(None)?;
+            check_stop(stop.as_ref())?;
             Ok((prepared, draft, seeds))
         };
         let (prepared, draft, seeds) =
@@ -255,12 +255,13 @@ impl Launch {
         options: &recover::ResumeOptions,
     ) -> io::Result<Self> {
         let before = before_commit(options.seed.is_some(), admitted.reserved());
+        let stop = cfg.stop.clone();
         let prepare = || {
             let (prepared, outcomes) =
                 owners::preflight(cfg, system, engine, provider, &tree, options)?;
             prepared.publisher().meter().add(tree.usage);
             let recovery = recover::plan(tree, admitted, options, &outcomes)?;
-            check_stop(None)?;
+            check_stop(stop.as_ref())?;
             Ok((prepared, recovery))
         };
         let (prepared, recovery) =
@@ -314,7 +315,7 @@ impl Launch {
         assembled
             .restore_timers()
             .map_err(|error| failed(&mut assembled, error))?;
-        check_stop(Some(&fleet.log)).map_err(|error| failed(&mut assembled, error))?;
+        check_stop(Some(fleet.log.scope())).map_err(|error| failed(&mut assembled, error))?;
         // A frontend reads the log from its file, so nothing before the births need stay queued.
         drop(bus.rx().drain_pending());
         assembled
@@ -334,12 +335,11 @@ impl Launch {
 }
 
 /// Refuse to carry a launch past a stop; its forwarded cause may not have landed yet.
-fn check_stop(run: Option<&Run>) -> io::Result<()> {
-    if run.is_some_and(|run| run.scope().is_cancelled()) || ral_core::process::escalation_pending()
-    {
+fn check_stop(stop: Option<&Scope>) -> io::Result<()> {
+    if stop.is_some_and(Scope::is_cancelled) || ral_core::process::escalation_pending() {
         Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "a shutdown signal stopped the launch",
+            "a signal stopped the launch",
         ))
     } else {
         Ok(())
