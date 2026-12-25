@@ -86,7 +86,7 @@ Deno.test("an event shows its head at one rung and the rest at the next, an urge
     equal(body(2), ["↗ spawn audit", urgent]);
     const tip = () => (renderDialBlock(blocks[0]) as unknown as Node).kids[0].kids[1].text();
     (blocks[0] as { rung: number }).rung = 0;
-    equal(tip(), "╳ error");
+    equal(tip(), "↗ spawn");
     dialAddCall({ tool: "ral", cmd: "ls", summary: "Look" });
     event("errand", "", false);
     equal(tip(), "Look");

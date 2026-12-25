@@ -166,9 +166,10 @@ export function rotateRung(block) {
   bump(block);
 }
 
-// The tip names the latest step, or the latest event where there is no step.
+// The tip names the latest step, or with no step the latest event that the body may hide.
 function dialHeaderText({ entries }) {
-  return entries.findLast((e) => e.intent)?.intent ?? entries.findLast((e) => e.text)?.text ?? "";
+  const latest = entries.findLast((e) => e.intent) ?? entries.findLast((e) => e.text && !e.urgent);
+  return latest?.intent ?? latest?.text ?? "";
 }
 
 export function renderDialBlock(block) {
