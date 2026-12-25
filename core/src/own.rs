@@ -745,6 +745,16 @@ impl OwnDir {
         self.remove_entry(&self.entry(OwnAct::Remove, name)?)
     }
 
+    /// Remove the directory `name` if nothing is in it.
+    ///
+    /// # Errors
+    /// `NotFound`; `DirectoryNotEmpty`; the removal's.
+    pub fn remove_empty(&self, name: &str) -> Result<(), OwnError> {
+        let name = self.entry(OwnAct::Remove, name)?;
+        (self.find(OwnAct::Remove, &name)?.remove())
+            .map_err(|e| self.failed(OwnAct::Remove, &name, e))
+    }
+
     /// Hold the host temp directory itself. Absent path components are
     /// created owner-only; this call creates no test subdirectory.
     ///

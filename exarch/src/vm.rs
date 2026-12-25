@@ -669,11 +669,9 @@ fn start_failed(factory: &MachineFactory, why: &std::io::Error) -> String {
     }
 }
 
-const FILE: &str = "engine.log";
-
 /// Capture is best-effort: failure must not hide the engine's original error.
 fn capture(run_dir: &OwnDir, why: &str, console: &GuestConsole) -> Option<()> {
-    let mut file = run_dir.append(FILE).ok()?;
+    let mut file = run_dir.append(crate::app::ENGINE_LOG).ok()?;
     file.write_all(console.report(why, |p| shown(p)).as_bytes())
         .ok()?;
     file.flush().ok()
@@ -904,7 +902,8 @@ mod tests {
         ));
         factory.lost(&EngineLost::running(&cause, &run_dir));
         factory.lost(&EngineLost::starting(&cause, &run_dir));
-        let log = std::fs::read_to_string(run_dir.path().join(FILE)).expect("captured loss");
+        let log = std::fs::read_to_string(run_dir.path().join(crate::app::ENGINE_LOG))
+            .expect("captured loss");
         assert_eq!(log.matches("Assistant engine lost").count(), 1, "{log}");
     }
 

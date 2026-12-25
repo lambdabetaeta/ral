@@ -266,7 +266,7 @@ impl Route {
     fn log(&self, link: &Link) {
         let words = link.last_words();
         if !words.is_empty()
-            && let Ok(mut log) = self.run_dir.append("engine.log")
+            && let Ok(mut log) = self.run_dir.append(crate::app::ENGINE_LOG)
         {
             let _ = writeln!(log, "{}: {}", self.name, one_line(&words));
         }

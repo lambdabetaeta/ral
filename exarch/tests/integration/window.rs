@@ -2,6 +2,7 @@
 //! here, and windows on it, each on a terminal of its own. The model is a script.
 
 use crate::place::{EXARCH, Model, Ssh, declare, log_in, rows, running, soon};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, Signal, kill_process, setsid};
 use rustix::{fs, process, pty, termios};
 use serde_json::Value;
@@ -155,7 +156,8 @@ impl Machines {
 /// A window on a terminal of its own.
 pub(crate) struct Pane {
     pub(crate) child: Child,
-    pub(crate) keys: Option<File>,
+    /// The terminal, which closes when this goes.
+    pub(crate) keys: Option<Arc<File>>,
     shown: Arc<Mutex<Vec<u8>>>,
 }
 
@@ -192,16 +194,27 @@ impl Pane {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let master = File::from(master);
+        let master = Arc::new(File::from(master));
         let shown = Arc::<Mutex<Vec<u8>>>::default();
-        let (mut screen, mut answer) = (master.try_clone().unwrap(), master.try_clone().unwrap());
+        let terminal = Arc::downgrade(&master);
         let kept = Arc::clone(&shown);
         std::thread::spawn(move || {
             let mut buffer = vec![0; 1 << 16];
-            while let Ok(n @ 1..) = screen.read(&mut buffer) {
+            while let Some(terminal) = terminal.upgrade() {
+                let mut asked = [PollFd::new(&*terminal, PollFlags::IN)];
+                let tick = Timespec {
+                    tv_sec: 0,
+                    tv_nsec: 50_000_000,
+                };
+                if poll(&mut asked, Some(&tick)).unwrap() == 0 {
+                    continue;
+                }
+                let Ok(n @ 1..) = (&*terminal).read(&mut buffer) else {
+                    break;
+                };
                 // A window that asks what the terminal can do would wait for this.
                 if buffer[..n].windows(3).any(|asked| asked == b"\x1b[c") {
-                    let _ = answer.write_all(b"\x1b[?62c");
+                    let _ = (&*terminal).write_all(b"\x1b[?62c");
                 }
                 kept.lock().unwrap().extend_from_slice(&buffer[..n]);
             }
@@ -229,7 +242,7 @@ impl Pane {
     /// Press `keys`, slowly enough that they are no paste.
     pub(crate) fn press(&self, keys: &str) {
         std::thread::sleep(Duration::from_millis(300));
-        let mut terminal = self.keys.as_ref().unwrap();
+        let mut terminal = &**self.keys.as_ref().unwrap();
         terminal.write_all(keys.as_bytes()).unwrap();
         std::thread::sleep(Duration::from_millis(300));
     }

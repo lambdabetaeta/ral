@@ -8,6 +8,7 @@ pub(crate) use scratch::Ground;
 pub(crate) use scratch::{CheckedScratch, random_stem, valid_stem};
 pub use scratch::{SCRATCH_VAR, Scratch};
 
+use crate::failure::one_line;
 use crate::file_lock::FileLock;
 use ral_core::own::{Entry, OwnDir, OwnError};
 use ral_core::path::{Kind, XdgKind, app_dir, file_name, shown, spelled_parent};
@@ -23,6 +24,10 @@ const WINDOWS: &str = "windows";
 
 /// The one published record of a run.
 pub const RECORD: &str = "record.jsonl";
+/// What the engines' links and consoles said, in a run's folder.
+pub(crate) const ENGINE_LOG: &str = "engine.log";
+/// What fd 2 is redirected to: in a run's folder, or an attached window's cache.
+pub(crate) const STDERR_LOG: &str = "stderr.log";
 
 /// A running launcher's advisory lock. It says nothing about its surviving tools.
 pub struct RunLock {
@@ -147,9 +152,17 @@ impl App {
     /// # Errors
     /// The project walk's, an exclusive make's, a directory sync's or the lock's.
     pub fn new_run(self, cwd: &Path) -> Result<(OwnDir, RunLock), String> {
-        let run = self
-            .project(cwd)
-            .and_then(|project| new_run_in(&project, now_secs(), std::process::id()))
+        let make = || {
+            let project = self.project(cwd)?;
+            sweep_unbegun(&project, now_secs());
+            new_run_in(&project, now_secs(), std::process::id())
+        };
+        // Another that leaves without a log takes the project's empty folder with it.
+        let run = make()
+            .or_else(|e| match e.kind() {
+                io::ErrorKind::NotFound => make(),
+                _ => Err(e),
+            })
             .map_err(|e| format!("could not make a log folder for this run: {e}"))?;
         let lock = RunLock::try_acquire(&run)
             .map_err(|e| format!("could not lock the log folder {run}: {e}"))?;
@@ -157,7 +170,52 @@ impl App {
     }
 }
 
-/// The folder of a new run, which goes again if it has no log and nobody said why.
+/// What a launch leaves in its run's folder before there is a log.
+const BEFORE_LOG: [&str; 4] = [RUN_LOCK, scratch::BINDING, ENGINE_LOG, STDERR_LOG];
+
+/// Remove the folder `run` of `project` if no log was begun in it, and tell what was written there
+/// instead; whether there was none.
+fn clear_unbegun(project: &OwnDir, run: &str) -> bool {
+    let Ok(folder) = project.dir(run) else {
+        return false;
+    };
+    let only_before =
+        |left: Vec<Entry>| (left.iter()).all(|entry| BEFORE_LOG.contains(&entry.name.as_str()));
+    if !folder.list().is_ok_and(only_before) {
+        return false;
+    }
+    for name in [ENGINE_LOG, STDERR_LOG] {
+        let said = folder.read(name).unwrap_or_default();
+        for line in String::from_utf8_lossy(&said).lines() {
+            ral_core::errln!("{}", one_line(line));
+        }
+    }
+    // One by one, so that no log can go with them.
+    for name in BEFORE_LOG {
+        let _ = folder.remove(name);
+    }
+    // Windows removes no folder that is held.
+    drop(folder);
+    let _ = project.remove_empty(run);
+    true
+}
+
+/// Clear the folders of launches that were killed before their logs were begun.
+fn sweep_unbegun(project: &OwnDir, now: u64) {
+    // A folder this young may not have its lock yet.
+    const YOUNG: u64 = 60;
+    for name in resume_candidates(project).into_iter().flatten() {
+        let old = parse_run_name(&name).is_some_and(|(made, ..)| made + YOUNG < now);
+        let dead = |run: OwnDir| {
+            matches!(run.try_stat(RECORD), Ok(None)) && RunLock::try_existing(&run).is_ok()
+        };
+        if old && project.dir(&name).is_ok_and(dead) {
+            clear_unbegun(project, &name);
+        }
+    }
+}
+
+/// The folder of a new run, which goes again if no log is begun in it.
 pub(crate) struct Unbegun {
     cwd: PathBuf,
     run: String,
@@ -174,15 +232,13 @@ impl Unbegun {
 
 impl Drop for Unbegun {
     fn drop(&mut self) {
-        if let Ok(Some(project)) = EXARCH.existing_project(&self.cwd)
-            && let Ok(run) = project.dir(&self.run)
-            && [RECORD, "engine.log", "stderr.log"].iter().all(|name| {
-                (run.try_stat(name)).is_ok_and(|stat| stat.is_none_or(|stat| stat.len == 0))
-            })
-        {
-            // Windows removes no folder that is held.
-            drop(run);
-            let _ = project.remove(&self.run);
+        let Ok(Some(project)) = EXARCH.existing_project(&self.cwd) else {
+            return;
+        };
+        let cleared = clear_unbegun(&project, &self.run);
+        drop(project);
+        if cleared && let Ok(Some(state)) = OwnDir::xdg_existing(EXARCH.name(), XdgKind::State) {
+            let _ = state.remove_empty(&slug::project_slug(&self.cwd));
         }
     }
 }

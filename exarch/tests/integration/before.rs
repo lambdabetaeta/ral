@@ -77,6 +77,32 @@ impl Here {
             .collect()
     }
 
+    /// The files and empty folders in the home, less those that every exarch shares.
+    fn left(&self) -> Vec<PathBuf> {
+        fn walk(dir: &Path, left: &mut Vec<PathBuf>) {
+            for path in (std::fs::read_dir(dir).unwrap()).map(|entry| entry.unwrap().path()) {
+                if path.is_dir() && std::fs::read_dir(&path).unwrap().next().is_some() {
+                    walk(&path, left);
+                } else {
+                    left.push(path);
+                }
+            }
+        }
+        let mut left = Vec::new();
+        walk(self.home.path(), &mut left);
+        let shared = [
+            "work",
+            "config.ral",
+            "models.json",
+            "oauth.lock",
+            ".scratch.lock",
+            "prompt-history.json",
+            "prompt-history.lock",
+        ];
+        left.retain(|path| !shared.iter().any(|name| path.ends_with(name)));
+        left
+    }
+
     /// How many runs have a log: the window's own folder has none before its first message.
     fn logged(&self) -> usize {
         (self.runs().iter())
@@ -145,25 +171,35 @@ fn a_message_waits_for_a_model_and_then_begins_the_one_run() {
     quit(next);
 }
 
+/// Every way out of a window in which nothing was said.
 #[test]
-fn leaving_before_the_first_message_leaves_no_run() {
+fn a_window_left_without_a_word_leaves_nothing() {
     type Leave = fn(&mut Pane);
-    let ways: [Leave; 3] = [
+    let ways: [Leave; 6] = [
         |pane| pane.enter("/quit"),
         |pane| kill_process(pane.pid(), Signal::TERM).unwrap(),
+        |pane| kill_process(pane.pid(), Signal::HUP).unwrap(),
+        |pane| pane.keys = None,
         |pane| {
-            kill_process(pane.pid(), Signal::HUP).unwrap();
-            pane.keys = None;
+            pane.enter("/model");
+            pane.shows("scripted");
+            pane.press("\r");
+            pane.shows("fake/scripted");
+            pane.enter("/quit");
+        },
+        |pane| {
+            pane.enter("/resume");
+            pane.shows("earlier");
+            pane.enter("/quit");
         },
     ];
-    let here = Here::new();
-    for leave in ways {
+    for (nth, leave) in ways.into_iter().enumerate() {
+        let here = Here::new();
         let mut window = here.open(&[]);
         window.shows("agents");
         leave(&mut window);
         let _ = window.ended();
-        assert_eq!(here.runs(), Vec::<PathBuf>::new());
-        assert!(said(here.done(&["runs"])).contains("no run lives"));
+        assert_eq!(here.left(), Vec::<PathBuf>::new(), "{nth}");
     }
 }
 
@@ -260,10 +296,7 @@ fn a_run_that_does_not_begin_gives_the_message_back() {
             "marmalade"
         };
         here.holds(window, left);
-        // A folder stays only for what the engine said there.
-        assert_eq!(here.logged(), 0, "{says}");
-        let mut left = here.runs().into_iter();
-        assert!(left.all(|run| run.join("engine.log").exists()), "{says}");
+        assert_eq!(here.runs(), Vec::<PathBuf>::new(), "{says}");
         assert_eq!(running(&["sleep", "6789"]), []);
     }
 }

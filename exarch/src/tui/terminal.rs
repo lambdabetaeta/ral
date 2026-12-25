@@ -25,11 +25,8 @@ use ral_core::own::OwnDir;
 use ral_core::path::{Visibility, XdgKind};
 use ratatui::{Terminal, backend::CrosstermBackend};
 
-use crate::app::EXARCH;
+use crate::app::{EXARCH, STDERR_LOG};
 use crate::site::{Silent, site};
-
-/// What fd 2 is redirected to: in the run's directory, or an attached window's cache.
-const STDERR_LOG: &str = "stderr.log";
 
 pub type Term = Terminal<CrosstermBackend<Stdout>>;
 

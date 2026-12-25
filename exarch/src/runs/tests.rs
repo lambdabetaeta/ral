@@ -492,3 +492,34 @@ fn a_bare_interactive_resume_passes_over_headless_and_apps_runs() {
         },
     );
 }
+
+/// A launch that was killed leaves its folder for the next one to clear.
+#[test]
+fn a_new_folder_clears_those_whose_launch_died_before_its_log() {
+    with_xdg_home(
+        "runs::tests::a_new_folder_clears_those_whose_launch_died_before_its_log",
+        |cwd| {
+            let project = app::EXARCH.project(cwd).unwrap();
+            let [dead, held, more, logged] = [0, 1, 2, 3].map(|second| {
+                let run = nth(&project, second);
+                drop(app::RunLock::try_acquire(&run).unwrap());
+                scratch(&run);
+                run.publish(app::STDERR_LOG, b"words", Visibility::Private)
+                    .unwrap();
+                run
+            });
+            let _lock = app::RunLock::try_existing(&held).unwrap();
+            more.publish("notes", b"", Visibility::Private).unwrap();
+            found(&logged, true);
+            let (young, _) = app::EXARCH.new_run(cwd).unwrap();
+            let (new, _) = app::EXARCH.new_run(cwd).unwrap();
+            let left: Vec<_> = (project.list().unwrap().into_iter())
+                .map(|entry| entry.name)
+                .collect();
+            assert!(!left.contains(&name(&dead)));
+            for run in [&held, &more, &logged, &young, &new] {
+                assert!(left.contains(&name(run)), "{run}");
+            }
+        },
+    );
+}

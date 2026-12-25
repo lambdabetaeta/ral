@@ -18,7 +18,7 @@ use std::time::Duration;
 #[cfg(target_os = "linux")]
 use std::time::Instant;
 
-const BINDING: &str = "scratch";
+pub(super) const BINDING: &str = "scratch";
 const NAMESPACE_LOCK: &str = ".scratch.lock";
 const LOCK_SUFFIX: &str = ".lock";
 const RUN_PREFIX: &str = "run-";
@@ -58,8 +58,11 @@ impl Drop for Scratch {
                 let Ok(_namespace) = lock_namespace(root) else {
                     return;
                 };
+                // One that was never used goes at once.
+                let unused = (root.dir(item)).is_ok_and(|dir| dir.remove_empty("tmp").is_ok())
+                    && root.remove_empty(item).is_ok();
                 // No directory handle owned by this scratch is open here, even on Windows.
-                if retire(root, item).is_ok() {
+                if unused || retire(root, item).is_ok() {
                     drop(lock.take());
                     let _ = root.remove(&lock_name(item));
                 }
