@@ -1,6 +1,6 @@
 ---
-generated_at_commit: c99a55845
-generated_at_date: 2026-12-24
+generated_at_commit: 52a96475a
+generated_at_date: 2026-12-25
 covers_paths: [exarch/src/card.rs, exarch/src/card/]
 ---
 
@@ -11,20 +11,20 @@ A card is a closed set of marks decoded once and drawn by one interpreter; this 
 ## The model and its codecs (`exarch/src/card/`)
 
 - `card.rs` — `Card(Vec<Mark>)`, `Mark` (`Text`, `Measure`, `Fields`, `Diff`, `Raw`), the closed nominal `Role`, `Span`, `Measure` and its magnitude-only `Readout`, `Card::has_diff`, `Card::magnitude`, `summary_line` (the one-line digest the pin nudge reads). Its module doc states the level-of-measurement rule.
-- `decode.rs` — `value_to_card`, the one card decoder over the first-order `FOValue`, and `value_to_edit`, which reads an editor's surfaced diff as a `Change`. An unknown mark or role degrades to plain text. A bare known mark lifts into a one-mark card.
-- `encode.rs` — `encode_card`, the inverse of `value_to_card` on its image, and `encode_edit`. A pin reads back through it ([[invariants/a-pin-reads-back-as-it-renders|a-pin-reads-back-as-it-renders]]).
+- `decode.rs` — `value_to_card`, the one card decoder over the first-order `FOValue`, `value_to_edit`, which reads an editor's surfaced diff as a `Change`, and `value_to_skill`. An unknown mark or role degrades to plain text. A bare known mark lifts into a one-mark card.
+- `encode.rs` — `encode_card`, the inverse of `value_to_card` on its image, `encode_edit` and `encode_skill`. A pin reads back through it ([[invariants/a-pin-reads-back-as-it-renders|a-pin-reads-back-as-it-renders]]).
 - `value.rs` — the field readers the decoders share.
 - `diff.rs` — `Diff`, `Hunk`, `Row`, `Tag`, `Seg`; `Diff::between` is the one place two texts become hunks, cut at the source.
 - `change.rs` — `Change { path, outcome, diff }`, `Change::of` (a write observation to its change), `change_card`, `settled` ([[decisions/261006_a-file-change-is-one-fact|a-file-change-is-one-fact]]).
-- `observation.rs` — `Landed::of`, the one refinement of a core observation to what the host draws; `observation_card`, `observation_spans`, and the `Listing`s that group a burst's reads, greps and execs. Core's observation carries no mark ([[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]).
-- `done.rs` — `settled_spans`, `settled_text`: a worker's completion as a rail line, not a card ([[design/endings|endings]]).
+- `observation.rs` — `Landed::of`, the one refinement of a core observation to what the host draws; `observation_card` for an effect, and the `Listing`s that group a burst's reads, greps and execs. Core's observation carries no mark ([[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]).
+- `done.rs` — `elapsed_phrase`, how long something took.
 - `session.rs` — `session_card`, which opens a view of a run.
 - `resources.rs` — `ProbeRow`, `Policy`, `rows_mark`: the host-composed `/resources` card.
 - `testkit.rs` — test constructors.
 
 ## Producers and consumers
 
-- Enters through `decode_surface` in `exarch/src/shell_eval/surface.rs`, which sorts each surfaced value into an observation, a change, a notice, a card or a done ([[map/exarch/shell-eval|shell-eval]]), and through the agent's pin register, `exarch/src/agent/enquiry/pins.rs` ([[design/pins|pins]]).
+- Enters through `decode_surface` in `exarch/src/shell_eval/surface.rs`, which sorts each surfaced value into an observation, a change, a skill, a notice, a card or a done ([[map/exarch/shell-eval|shell-eval]]), and through the agent's pin register, `exarch/src/agent/enquiry/pins.rs` ([[design/pins|pins]]).
 - Joined into blocks by the view fold: `BlockKind::Card`, `BlockKind::Changes`, `Blocks::change`, `Blocks::observe` in `exarch/src/record/view.rs`.
 - Drawn by `render_card_framed`, `render_card_unframed` and `render_register` in `exarch/src/tui/line.rs`, inked by `role_style` in `exarch/src/tui/palette.rs` ([[map/exarch/tui|tui]]); by `card_stderr` in `exarch/src/headless.rs`; and by `desktop/ui/js/card-renderer.js` ([[map/exarch/frontend|frontend]]).
 

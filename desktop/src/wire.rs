@@ -1,10 +1,9 @@
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use exarch::card::{Card, Diff, Field, Hunk, Mark, Measure, Span};
-use exarch::clock;
 use exarch::provider::accounts::{self, Entry};
-use exarch::record::AgentState;
-use exarch::record::fault::{Datum, Readout, Remedy};
+use exarch::record::fault::Remedy;
+use exarch::record::{AgentState, Event};
 use serde::Serialize;
 use std::path::PathBuf;
 use ts_rs::TS;
@@ -392,58 +391,12 @@ pub(crate) fn marks_dto(card: Card) -> Vec<MarkDto> {
         .collect()
 }
 
-#[derive(Clone, Copy, Serialize, TS)]
-#[ts(export, export_to = "../ui/js/bindings/")]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Severity {
-    Warn,
-    Bad,
-}
-
-#[derive(Clone, Serialize, TS)]
-#[ts(export, export_to = "../ui/js/bindings/")]
-pub(crate) struct ReadoutDto {
-    pub(crate) headline: String,
-    pub(crate) fields: Vec<RowDto>,
-    pub(crate) hints: Vec<String>,
-    pub(crate) severity: Severity,
-}
-
-#[derive(Clone, Serialize, TS)]
-#[ts(export, export_to = "../ui/js/bindings/")]
-pub(crate) struct RowDto {
-    pub(crate) label: String,
-    pub(crate) value: String,
-}
-
-impl ReadoutDto {
-    pub(crate) fn new(r: Readout, severity: Severity) -> Self {
-        Self {
-            headline: r.headline,
-            fields: r
-                .fields
-                .into_iter()
-                .map(|f| RowDto {
-                    label: f.label,
-                    value: match f.datum {
-                        Datum::Text(text) => text,
-                        Datum::Seconds(secs) => clock::hms(secs),
-                    },
-                })
-                .collect(),
-            hints: r.remedies.into_iter().filter_map(hint).collect(),
-            severity,
-        }
-    }
-}
-
-fn hint(remedy: Remedy) -> Option<String> {
+fn hint(remedy: Remedy) -> Option<&'static str> {
     match remedy {
         Remedy::Reroute => Some("start again with a model that has a larger window"),
         Remedy::SignIn => Some("replace the key or sign in again under Accounts"),
         Remedy::RaiseMaxTokens => None,
     }
-    .map(str::to_string)
 }
 
 #[derive(Clone, Copy, Serialize, TS)]
@@ -520,11 +473,13 @@ pub(crate) enum DesktopEvent {
         cmd: String,
         summary: Option<String>,
     },
-    HarnessCall {
-        verb: String,
-        subject: Option<String>,
-        payload: String,
-        failed: bool,
+    /// An event: `marks` is its head, then what is beneath; an `urgent` one is shown whole
+    /// however far the step is closed.
+    Event {
+        sign: &'static str,
+        marks: Vec<MarkDto>,
+        hint: Option<&'static str>,
+        urgent: bool,
     },
     Card {
         marks: Vec<MarkDto>,
@@ -537,33 +492,29 @@ pub(crate) enum DesktopEvent {
     Helpers {
         busy: u32,
     },
-    HelperDone {
-        name: String,
-        ok: bool,
-        elapsed_secs: f64,
-    },
     Usage {
         input: u64,
         output: u64,
         /// What the turn cost; `None` on a plan, and where no price is known.
         dollars: Option<f64>,
     },
-    StopReason {
-        reason: String,
-    },
-    Warning {
-        message: String,
-    },
-    Error {
-        message: String,
-    },
-    ProviderError(ReadoutDto),
-    /// Always Warn: the job survived and its partial reply stands.
-    Stalled(ReadoutDto),
     /// Invalidates the cumulative account and explains the failure.
     Failure {
         message: String,
     },
+}
+
+impl DesktopEvent {
+    pub(crate) fn event(event: Event, urgent: bool) -> Self {
+        let head = Mark::Text { spans: event.head };
+        let marks = std::iter::once(head).chain(event.beneath).collect();
+        Self::Event {
+            sign: event.sign.glyph(),
+            marks: marks_dto(Card(marks)),
+            hint: event.remedy.and_then(hint),
+            urgent,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, TS)]
@@ -917,31 +868,6 @@ mod tests {
             let sent = serde_json::to_value(SignInService::from(login)).unwrap();
             assert_eq!(sent, login.service().name.as_str());
         }
-    }
-
-    #[test]
-    fn a_readout_renders_seconds_as_a_span_and_keeps_only_actionable_hints() {
-        use exarch::record::fault::Field;
-
-        let readout = Readout {
-            headline: "error: rate limited".into(),
-            fields: vec![
-                Field {
-                    label: "retry in".into(),
-                    datum: Datum::Seconds(3725),
-                },
-                Field {
-                    label: "model".into(),
-                    datum: Datum::Text("m".into()),
-                },
-            ],
-            remedies: vec![Remedy::Reroute, Remedy::RaiseMaxTokens, Remedy::SignIn],
-        };
-        let dto = serde_json::to_value(ReadoutDto::new(readout, Severity::Bad)).unwrap();
-        assert_eq!(dto["fields"][0]["value"], clock::hms(3725));
-        assert_eq!(dto["fields"][1]["value"], "m");
-        assert_eq!(dto["hints"].as_array().map(Vec::len), Some(2));
-        assert_eq!(dto["severity"], "bad");
     }
 
     /// The window reads a number exactly only below 2^53.

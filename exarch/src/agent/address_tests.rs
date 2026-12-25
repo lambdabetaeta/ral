@@ -2,7 +2,7 @@ use super::*;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{TestAgent, drain_one, helper_of, test_agent};
 use crate::bus::Extra;
-use crate::record::{Cause, Control, Forensic, NonEmpty, Post, Record, Sender, Status};
+use crate::record::{Cause, Control, Forensic, Post, Record, Sender, Status};
 
 fn root(fleet: &Arc<Fleet>, name: &str) -> TestAgent {
     test_agent(fleet, name, None).unwrap()
@@ -17,13 +17,11 @@ fn family() -> (Arc<Fleet>, TestAgent, TestAgent) {
 
 fn message(from: &AgentMailbox, to: &AgentAddress, text: &str) {
     from.message(to, text, |posted| {
-        assert!(posted);
-        NonEmpty::one(
-            Forensic::SystemNote {
-                text: "fixture message".into(),
-            }
-            .into(),
-        )
+        assert!(posted.is_ok());
+        Forensic::SystemNote {
+            text: "fixture message".into(),
+        }
+        .into()
     })
     .unwrap();
 }

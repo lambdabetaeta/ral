@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::testkit::{owes, take_task, trunk};
-use crate::record::{Cause, Forensic, NonEmpty, Status};
+use crate::record::{Cause, Forensic, Status};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -85,7 +85,7 @@ fn an_uncertified_payment_and_its_notice_precede_a_racing_follow_up() {
                 .message(&to, "follow up during payment", |_| {
                     author.send(()).unwrap();
                     let text = "racing follow-up".into();
-                    NonEmpty::one(Forensic::SystemNote { text }.into())
+                    Forensic::SystemNote { text }.into()
                 });
             let _ = sent.send(outcome.is_ok());
         });

@@ -589,7 +589,7 @@ pub(super) fn input(
                     .map_err(Clone::clone);
                 let succeeded = result.is_ok();
                 let note = format!(
-                    "[signed out of {label}; choose an account with /model before the next request]"
+                    "signed out of {label}; choose an account with /model before the next request"
                 );
                 drop(jobs.send(Box::new(move |app, _| {
                     if app.overlay_gen == opened
@@ -638,7 +638,7 @@ pub(super) fn input(
     o.settled(outcome, fresh);
     if let Some(remedy) = remedy {
         let text = format!(
-            "[{done} {label}; an agent running on it is refused at its next request: {remedy}]"
+            "{done} {label}; an agent running on it is refused at its next request: {remedy}"
         );
         note_if_running(app, &id, &text);
     }

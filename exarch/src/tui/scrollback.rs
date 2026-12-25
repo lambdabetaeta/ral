@@ -11,7 +11,7 @@
 //! what is the view's own, and the unfinished lines, which no record holds yet,
 //! are given to [`Scrollback::render_window`].
 
-use super::block::{Chrome, seam};
+use super::block::{Above, Chrome};
 use super::dial::{Detail, Part};
 use super::mirror::Mirror;
 use super::palette::{AgentSlot, READ_W};
@@ -19,7 +19,9 @@ use super::row::Row;
 use super::select::{Cell, plain_slice};
 use crate::card::Card;
 use crate::provider::Usage;
-use crate::record::{self, Block, BlockKind, Commit, Control, Delta, Member, Record, Recorded};
+use crate::record::{
+    self, Block, BlockKind, Commit, Control, Delta, Event, Member, Record, Recorded,
+};
 use std::collections::VecDeque;
 
 /// A dialable part of one block, as a hover or a click names it.  Minted by
@@ -41,19 +43,19 @@ pub(super) struct Scrollback {
     /// Top visible absolute row, per-scrollback so each tab keeps its place.
     offset: usize,
     /// The screen as laid out at `laid_width`: for each of the fold's first
-    /// `laid.len()` blocks, the absolute row its rows end at and whether the
-    /// last of them is blank.  A block stays laid until it, or one before it,
+    /// `laid.len()` blocks, the absolute row its rows end at and what stands
+    /// there.  A block stays laid until it, or one before it,
     /// changes ([`Self::relay`]), so a frame lays out only what changed.
-    laid: VecDeque<(usize, bool)>,
+    laid: VecDeque<(usize, Above)>,
     laid_width: u16,
     /// Blocks retired from the head since this mirror began; every block
     /// index the API hands out counts from the mirror's origin, not from the
     /// fold's head.
     head: usize,
-    /// The absolute row the head block's rows start at, and whether the row
-    /// above it was blank: what retired blocks leave behind.
+    /// The absolute row the head block's rows start at, and what stands above
+    /// it: what retired blocks leave behind.
     head_rows: usize,
-    head_blank: bool,
+    head_above: Above,
     /// The open line's rows as the last render drew them, which every row
     /// lookup reads ahead of the laid block they redraw.
     tail: Tail,
@@ -108,7 +110,7 @@ impl Scrollback {
             laid_width: 0,
             head: 0,
             head_rows: 0,
-            head_blank: false,
+            head_above: Above::Other,
             tail: Tail::default(),
             sticky: true,
         };
@@ -188,14 +190,7 @@ impl Scrollback {
     /// leads a dying row with `╳` rather than `√`.  A cancelled turn is not
     /// one: the work broke off either way, but the human stopped it.
     pub(super) fn last_is_error(&self) -> bool {
-        self.recorded().next_back().is_some_and(|kind| {
-            matches!(
-                kind,
-                BlockKind::Error { .. }
-                    | BlockKind::ProviderError { .. }
-                    | BlockKind::Stalled { .. }
-            )
-        })
+        self.mirror.fold.failing()
     }
 
     /// The blocks a record made, without the chrome set aside among them.
@@ -393,6 +388,7 @@ impl Scrollback {
             .recorded()
             .rev()
             .filter(|kind| super::block::renders(kind))
+            .skip_while(|kind| matches!(kind, BlockKind::Event(_)))
             .map_while(|kind| match kind {
                 BlockKind::Answer { text } => Some(text.as_str()),
                 _ => None,
@@ -412,13 +408,13 @@ impl Scrollback {
             self.laid_width = width;
         }
         let agent = self.mirror.agent;
-        let (mut end, mut blank) = self.before(self.laid.len());
+        let (mut end, mut above) = self.before(self.laid.len());
         for (kind, rev, face) in self.mirror.fold.slots_mut(self.laid.len()) {
             face.fill(kind, rev, width, agent);
-            let rows = seam(blank, face.rendered());
+            let rows = above.seam(face.stance(), face.rendered());
             end += rows.len();
-            blank = rows.last().map_or(blank, Row::is_blank);
-            self.laid.push_back((end, blank));
+            above = above.after(face.stance(), rows);
+            self.laid.push_back((end, above));
         }
     }
 
@@ -429,22 +425,19 @@ impl Scrollback {
         self.laid.truncate(stale);
     }
 
-    /// Where laid block `block`'s rows start, and whether the row above them
-    /// is blank.
-    fn before(&self, block: usize) -> (usize, bool) {
+    /// Where laid block `block`'s rows start, and what stands above them.
+    fn before(&self, block: usize) -> (usize, Above) {
         block
             .checked_sub(1)
             .and_then(|i| self.laid.get(i).copied())
-            .unwrap_or((self.head_rows, self.head_blank))
+            .unwrap_or((self.head_rows, self.head_above))
     }
 
-    /// Laid block `block`'s rows on screen: its memo, less the leading blanks
-    /// the seam collapses against a blank row above.
+    /// Laid block `block`'s rows on screen: its memo, less what the seam
+    /// collapses.
     fn seg(&self, block: usize) -> &[Row] {
-        seam(
-            self.before(block).1,
-            self.mirror.fold.blocks()[block].slot().rendered(),
-        )
+        let face = self.mirror.fold.blocks()[block].slot();
+        self.before(block).1.seam(face.stance(), face.rendered())
     }
 
     /// The laid block holding absolute row `row`, and the row's place among
@@ -513,7 +506,7 @@ impl Scrollback {
             self.mirror.fold.takes_thinking()
         };
         let blocks = all - usize::from(joins);
-        let (from, prev_blank) = self.before(blocks);
+        let (from, above) = self.before(blocks);
         let fresh = (!joins).then(|| self.mirror.fresh(answering));
         let (kind, face) = fresh.as_ref().map_or_else(
             || {
@@ -524,8 +517,9 @@ impl Scrollback {
         );
         // Rendered with the newline the line is about to gain, since markdown
         // reads an unterminated last line differently from a whole one.
-        let (rows, thinking) = face.live(kind, width, self.mirror.agent, &format!("{open}\n"));
-        let live = seam(prev_blank, &rows).to_vec();
+        let (rows, thinking, stance) =
+            face.live(kind, width, self.mirror.agent, &format!("{open}\n"));
+        let live = above.seam(stance, &rows).to_vec();
         let trimmed = rows.len() - live.len();
         Tail {
             from,
@@ -603,9 +597,9 @@ impl Scrollback {
         for rec in commit.records() {
             if let Err(why) = self.absorb(rec) {
                 let line = commit.number();
-                self.push_chrome(Chrome::Error(format!(
+                self.push_chrome(Chrome::Event(Event::error(&format!(
                     "this view could not take line {line} of the log, so it may be missing some of it: {why}"
-                )));
+                ))));
                 break;
             }
             match rec.value() {
@@ -640,9 +634,9 @@ impl Scrollback {
     /// laid: the new head's rows stand where they stood.
     fn retire(&mut self, gone: usize) {
         let laid = gone.min(self.laid.len());
-        if let Some(&(end, blank)) = laid.checked_sub(1).and_then(|i| self.laid.get(i)) {
+        if let Some(&(end, above)) = laid.checked_sub(1).and_then(|i| self.laid.get(i)) {
             self.head_rows = end;
-            self.head_blank = blank;
+            self.head_above = above;
         }
         self.laid.drain(..laid);
         self.head += gone;

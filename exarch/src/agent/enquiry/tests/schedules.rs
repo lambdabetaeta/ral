@@ -60,8 +60,7 @@ fn a_duplicate_booking_or_an_absent_removal_writes_only_its_row() {
                 panic!("one row");
             };
             assert!(matches!(row.values().as_slice(), [
-                Record::Display(Display::HarnessCall { verb, failed: true, .. }),
-                Record::Forensic(Forensic::HarnessResult { .. }),
+                Record::Display(Display::HarnessCall { verb, outcome: Err(_), .. }),
             ] if *verb == expected));
         }
     });
@@ -91,8 +90,7 @@ fn provider_reset_is_reserved_for_both_add_and_remove() {
                 panic!("a reserved operation must write just its refusal row");
             };
             assert!(matches!(row.values().as_slice(), [
-                Record::Display(Display::HarnessCall { verb, subject: Some(label), failed: true, .. }),
-                Record::Forensic(Forensic::HarnessResult { .. }),
+                Record::Display(Display::HarnessCall { verb, subject: Some(label), outcome: Err(_), .. }),
             ] if *verb == expected_verb && label == expected_label));
             assert_eq!(recorder.sync_count(), syncs);
             assert!(enquiries.audit().is_none());
@@ -175,8 +173,7 @@ fn a_failed_schedule_sync_keeps_the_effect_and_its_single_row() {
             let line = one_appended_line(&dir, &before);
             assert!(matches!(line.as_slice(), [
                 Record::Control(effect),
-                Record::Display(Display::HarnessCall { failed: false, .. }),
-                Record::Forensic(Forensic::HarnessResult { .. }),
+                Record::Display(Display::HarnessCall { outcome: Ok(_), .. }),
             ] if match effect {
                 Control::Scheduled { label: seen, .. } => !remove && seen == label,
                 Control::Unscheduled { label: seen } => remove && seen == label,

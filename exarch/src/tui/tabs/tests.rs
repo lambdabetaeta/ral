@@ -1,5 +1,6 @@
 use super::super::block::Chrome;
 use super::*;
+use crate::record::Event;
 
 /// A live root's tab and a child's.
 fn family() -> (AgentId, Tabs, AgentId) {
@@ -17,7 +18,7 @@ fn tick_retires_only_the_expired_view_leaving_a_live_sibling_untouched() {
     for (id, text) in [(child, "child says hi"), (root, "root says hi")] {
         tabs.scrollback_mut(id)
             .expect("both tabs have a scrollback")
-            .push_chrome(Chrome::Note(text.into()));
+            .push_chrome(Chrome::Event(Event::note(text)));
     }
     tabs.freeze(child);
     let tab = tabs.tab_mut(child).expect("the child has a tab");

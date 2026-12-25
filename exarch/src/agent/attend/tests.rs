@@ -5,7 +5,7 @@ use crate::bus::Deed;
 use crate::bus::{AgentAddress, Command, Read, Signal};
 use crate::provider::Provider;
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{Control, Display, NonEmpty, Record, Transcript, Voice};
+use crate::record::{Control, Display, Record, Transcript, Voice};
 use ral_core::carrier::Transport;
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, SessionScope};
@@ -27,9 +27,9 @@ fn human_exchange(agent: &mut Agent, text: &str) -> AgentOutcome {
 }
 
 fn fixture_message(from: &crate::bus::AgentMailbox, to: &crate::bus::AgentAddress, text: &str) {
-    let note = |_| {
+    let note = |_: Result<(), &crate::bus::Refused>| {
         let text = "fixture message".into();
-        NonEmpty::one(Forensic::SystemNote { text }.into())
+        Forensic::SystemNote { text }.into()
     };
     from.message(to, text, note).unwrap();
 }

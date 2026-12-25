@@ -1,6 +1,15 @@
 /// <reference lib="deno.ns" />
 
-import { addUserMessage, blocks, addToken, resetDocument, rewindTo } from "../js/chat-document.js";
+import {
+  addToken,
+  addUserMessage,
+  blocks,
+  dialAddCall,
+  dialAddEvent,
+  renderDialBlock,
+  resetDocument,
+  rewindTo,
+} from "../js/chat-document.js";
 
 function equal(actual: unknown, expected: unknown) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -20,4 +29,68 @@ Deno.test("a rewind cuts from the prompt that opened its turn and returns that p
   equal(blocks.map((b) => b.kind), ["user", "assistant"]);
   equal(rewindTo(9), null);
   equal(blocks.length, 2);
+});
+
+/** As much of an element as a dial is built from. */
+class Node {
+  kids: Node[] = [];
+  textContent = "";
+  className = "";
+  dataset = {};
+  classList = { toggle() {} };
+  append(...kids: Node[]) {
+    this.kids.push(...kids);
+  }
+  appendChild(kid: Node) {
+    this.kids.push(kid);
+  }
+  setAttribute() {}
+  addEventListener() {}
+  get childElementCount() {
+    return this.kids.length;
+  }
+  text(): string {
+    return this.textContent + this.kids.map((k) => k.text()).join("");
+  }
+}
+
+/** The body of the one dial at `rung`, a line for each entry. */
+function body(rung: number) {
+  const dial = blocks[0] as Extract<typeof blocks[number], { kind: "dial" }>;
+  dial.rung = rung;
+  const el = renderDialBlock(dial) as unknown as Node;
+  return el.kids[1].kids.map((entry) => entry.text());
+}
+
+Deno.test("an event shows its head at one rung and the rest at the next, an urgent one always", () => {
+  const document = globalThis.document;
+  globalThis.document = { createElement: () => new Node() } as unknown as Document;
+  const event = (verb: string, beneath: string, urgent: boolean) =>
+    dialAddEvent({
+      type: "event",
+      sign: urgent ? "╳" : "↗",
+      marks: [
+        { mark: "text", spans: [{ role: urgent ? "bad" : "muted", text: verb }] },
+        { mark: "text", spans: [{ text: beneath }] },
+      ],
+      hint: urgent ? "sign in" : null,
+      urgent,
+    });
+  try {
+    resetDocument();
+    event("spawn", " audit", false);
+    event("error", " refused", true);
+    const urgent = "╳ error refused↳ sign in";
+    equal(body(0), [urgent]);
+    equal(body(1), ["↗ spawn", urgent]);
+    equal(body(2), ["↗ spawn audit", urgent]);
+    const tip = () => (renderDialBlock(blocks[0]) as unknown as Node).kids[0].kids[1].text();
+    (blocks[0] as { rung: number }).rung = 0;
+    equal(tip(), "╳ error");
+    dialAddCall({ tool: "ral", cmd: "ls", summary: "Look" });
+    event("errand", "", false);
+    equal(tip(), "Look");
+  } finally {
+    globalThis.document = document;
+  }
 });

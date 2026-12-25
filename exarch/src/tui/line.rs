@@ -7,24 +7,22 @@
 
 use super::dial::Detail;
 use super::gauge::{SIZE_BAR_W, grain_run, size_bar};
-use super::highlight::highlight_ral_spans;
-use super::palette::{
-    Col, LIME, ORANGE, PROMPT_INK, RAIL_W, RED, RED_HOT, SLATE, content_w, span_style,
-};
+use super::highlight::highlight_ral;
+use super::palette::{Col, LIME, PROMPT_INK, RAIL_W, SLATE, content_w, span_style};
 use super::row::Row;
 use super::text::{fold_styled_lines, hang, span_run_width, truncate_spans, wrap_line};
 use crate::card::{
-    Card, Field as CardField, FieldVal, Mark, Measure, Readout as CardReadout, Span as CardSpan,
+    Card, Field as CardField, FieldVal, Mark, Measure, Readout as CardReadout, Role,
+    Span as CardSpan,
 };
 use crate::provider;
-use crate::record::Status;
-use crate::record::fault::{Datum, Field as FaultField, Readout, Remedy};
+use crate::record::fault::Remedy;
+use crate::record::{Event, Sign};
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
 };
 use std::sync::Arc;
-use std::time::Duration;
 use unicode_width::UnicodeWidthStr;
 
 /// A group's collapsed thinking header: the deliberation grain beside a
@@ -48,24 +46,15 @@ pub(super) fn thinking_header(
 
 // ── Public line builders ─────────────────────────────────────────────────────
 
-/// Turn separator: one blank line.  The number itself reaches only
-/// the export; on screen the boundary is whitespace alone.
-pub(super) fn turn() -> Vec<Line<'static>> {
-    vec![Line::default()]
-}
-
 /// Scrollback echo of the human's turn, tinted [`PROMPT_INK`] — a quiet island
 /// in the machine's chromatic stream, since the agents own the matrix hues.  No
 /// background band: background is the machine's ([`super::palette::CODE_BG`])
 /// and reverse video is the selection's.  `block.rs` lays a [`prompt_fence`] above the first row.
 pub(super) fn user_prompt(s: &str) -> Vec<Line<'static>> {
     let ink = Style::default().fg(PROMPT_INK);
-    let mut ls: Vec<Line<'static>> = vec![Line::default()];
-    ls.extend(
-        s.lines()
-            .map(|l| Line::from(Span::styled(l.to_string(), ink))),
-    );
-    ls
+    s.lines()
+        .map(|l| Line::from(Span::styled(l.to_string(), ink)))
+        .collect()
 }
 
 /// The human turn's opening seam: a full-width rule in [`PROMPT_INK`].  A
@@ -124,156 +113,65 @@ pub(super) fn tool_call_static(cmd: &str, width: u16) -> Vec<Line<'static>> {
     ls
 }
 
-/// The verb column of an act row: declared rather than measured, at the longest
-/// verb (`unschedule`) plus a space, because an act block is one row and a
-/// measured column would align it with itself alone.
-const ACT_VERB: Col = Col::wide(11);
-
-/// How an act's payload reads, which is the whole of how it is inked.  An act
-/// row is chrome rather than card data, so this names the palette directly
-/// instead of borrowing a [`crate::card::Role`] — see `palette::role_style`.
-pub(super) enum Payload {
-    /// The ordinary case: the act says its piece in words.
-    Prose,
-    /// The short refusal, hot on the row that names the attempt; the long form
-    /// is the model's raise.
-    Refusal,
-    /// A ral value, wearing the language's own colours.
-    Value,
-}
-
-/// A harness act: `verb`, `[subject]`, `payload`.  Only the verb is pinned to a
-/// column — its vocabulary is closed, so it aligns down the page; a subject is a
-/// free name, and pinning one pads every row out to the width of the longest
-/// name nobody used.  The brackets are what make it a name: a subject is the one
-/// thing on the row that is an identity rather than a word.  An act changes the
-/// world outside the turn, so it carries no magnitude and wears no size-bar.
-/// `full` wraps the payload, hanging under its own opening column; reduced cuts
-/// it to the row.
-pub(super) fn act_row(
-    verb: &str,
-    subject: Option<&str>,
-    payload: &str,
-    kind: &Payload,
-    width: u16,
-    full: bool,
-) -> Vec<Line<'static>> {
-    let mut head = vec![Span::styled(
-        ACT_VERB.left(verb),
-        Style::default().fg(SLATE).add_modifier(Modifier::BOLD),
-    )];
-    // No separator after a subject that ends the row, so a landed `cancel`
-    // copies as `cancel        [hunter]` with nothing trailing it.
-    if let Some(subject) = subject.filter(|s| !s.is_empty()) {
-        head.push(agent_name(subject, LIME));
-        if !payload.is_empty() {
-            head.push(Span::raw(" "));
-        }
-    }
+/// An event: its head, what is beneath it, and its remedy.
+pub(super) fn event(event: &Event, width: u16, at: Detail) -> Vec<Line<'static>> {
     let mut out = vec![Line::default()];
-    if payload.is_empty() {
-        out.push(Line::from(head));
-        return out;
-    }
-    let body = match kind {
-        Payload::Value => highlight_ral_spans(payload),
-        Payload::Prose | Payload::Refusal => vec![Span::styled(
-            payload.to_string(),
-            match kind {
-                Payload::Refusal => Style::default().fg(RED_HOT).add_modifier(Modifier::BOLD),
-                _ => Style::default().fg(SLATE),
-            },
-        )],
-    };
-    if full {
-        out.extend(hang(&head, body, width.into()));
-    } else {
-        let body_w = (width as usize)
-            .saturating_sub(span_run_width(&head))
-            .max(8);
-        head.extend(truncate_spans(&body, body_w));
-        out.push(Line::from(head));
+    out.extend(
+        render_text(&event.head)
+            .iter()
+            .flat_map(|l| wrap_line(l, width.into())),
+    );
+    out.extend(beneath(event, width.into(), at));
+    if let Some(remedy) = event.remedy {
+        let dim = Style::default().fg(SLATE).add_modifier(Modifier::DIM);
+        let text = match remedy {
+            Remedy::Reroute => "/model to pick an endpoint or model with a larger window?",
+            Remedy::RaiseMaxTokens => {
+                "restart with --max-tokens N, or split the turn into smaller writes?"
+            }
+            Remedy::SignIn => "/providers to replace the key, or /login to sign in again?",
+        };
+        out.extend(hang(
+            &[Span::styled("  ↳ ", dim)],
+            vec![Span::styled(text, dim)],
+            width.into(),
+        ));
     }
     out
 }
 
-/// A look: the verb and, in brackets, the picture's shape or why it was
-/// refused, then the path on a row of its own, never cut.
-pub(super) fn look_row(path: &str, payload: &str, failed: bool, width: u16) -> Vec<Line<'static>> {
-    let slate = Style::default().fg(SLATE);
-    let ink = if failed {
-        Style::default().fg(RED_HOT).add_modifier(Modifier::BOLD)
-    } else {
-        slate
-    };
-    let spans = [
-        ("look", slate.add_modifier(Modifier::BOLD)),
-        (" [", slate),
-        (payload, ink),
-        ("]\n", slate),
-        (path, slate),
-    ];
-    let spans = spans.map(|(text, ink)| (text.to_string(), ink));
-    std::iter::once(Line::default())
-        .chain(
-            fold_styled_lines(spans.into_iter(), false)
-                .iter()
-                .flat_map(|l| wrap_line(l, width.into())),
-        )
-        .collect()
+/// Whether what is beneath `event` is one row below `Full`: an act's, whose
+/// script says the rest, unless it is a path.
+pub(super) fn folds(event: &Event) -> bool {
+    event.sign == Sign::Out
+        && matches!(event.beneath.first(), Some(Mark::Text { spans })
+            if spans.iter().all(|s| s.role != Some(Role::Path)))
 }
 
-/// An agent's name as it reads in the transcript: bracketed, because a name is
-/// an identity and not a word, and never cut, because a cut identity names
-/// nothing.
-fn agent_name(name: &str, hue: Color) -> Span<'static> {
-    bold(format!("[{name}]"), hue)
-}
-
-/// An async subagent's landed line: `agent [NAME] replied · 1 min 12 secs`, the
-/// bold `name` turning [`ORANGE`] with the verb unless it replied.  No body
-/// and no magnitude — a reply is a value on the child's own agent, read with
-/// `` exarch-agents `read ``, so there is nothing here to size or to disclose.  The
-/// `↘` is the rail's, not this line's.
-pub(super) fn subagent_header(
-    name: &str,
-    outcome: &Status<()>,
-    elapsed: Duration,
-) -> Vec<Line<'static>> {
-    let (verb, ink) = match outcome {
-        Status::Replied(()) => ("replied", LIME),
-        Status::Failed(_) => ("failed", ORANGE),
-        Status::Stopped => ("stopped", SLATE),
-    };
-    let dim = Style::default().fg(SLATE).add_modifier(Modifier::DIM);
-    let mut spans = vec![
-        Span::styled("agent ", dim),
-        agent_name(name, ink),
-        Span::styled(
-            format!(" {verb}  · {}", crate::card::elapsed_phrase(elapsed)),
-            dim,
-        ),
-    ];
-    if let Status::Failed(reason) = outcome {
-        spans.push(Span::styled(
-            format!("  — {reason}"),
-            Style::default().fg(ORANGE).add_modifier(Modifier::DIM),
-        ));
+/// The rows beneath `event`'s head.
+fn beneath(event: &Event, width: usize, at: Detail) -> Vec<Line<'static>> {
+    let cols = Cols::of(&event.beneath);
+    let mut out = Vec::new();
+    for mark in &event.beneath {
+        let Mark::Text { spans } = mark else {
+            out.extend(render_mark(mark, cols, width, at));
+            continue;
+        };
+        let lines = match spans.as_slice() {
+            [code] if code.role == Some(Role::Code) => highlight_ral(&code.text),
+            _ => render_text(spans),
+        };
+        if at < Detail::Full && folds(event) {
+            let mut first = lines.first().map_or_default(|l| l.spans.clone());
+            if lines.len() > 1 {
+                first.push(Span::raw("…"));
+            }
+            out.push(Line::from(truncate_spans(&first, width)));
+        } else {
+            out.extend(lines.iter().flat_map(|l| wrap_line(l, width)));
+        }
     }
-    vec![Line::default(), Line::from(spans)]
-}
-
-pub(super) fn error(msg: &str) -> Vec<Line<'static>> {
-    vec![
-        Line::default(),
-        Line::from(vec![
-            Span::styled(
-                "error ",
-                Style::default().fg(RED).add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(msg.to_string()),
-        ]),
-    ]
+    out
 }
 
 // ── Card rendering ───────────────────────────────────────────────────────────
@@ -577,19 +475,6 @@ fn render_raw(bytes: &[u8]) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// Slate text for system notes — model switches, stream stalls, copied lines.
-pub(super) fn note(s: &str) -> Vec<Line<'static>> {
-    vec![Line::from(Span::styled(
-        s.to_string(),
-        Style::default().fg(SLATE),
-    ))]
-}
-
-/// Bracketed notice around the provider's own un-normalised reason string.
-pub(super) fn stop_reason(raw: &str) -> Vec<Line<'static>> {
-    note(&format!("[stop: {raw}]"))
-}
-
 /// The permanent usage status bar, styling the pieces
 /// [`provider::Usage::parts`] yields.  `Usage`'s own `Display` is the
 /// long-form log spelling instead.
@@ -619,22 +504,16 @@ pub(super) fn bold(c: String, col: Color) -> Span<'static> {
     Span::styled(c, Style::default().fg(col).add_modifier(Modifier::BOLD))
 }
 
-// ── Aligned-field rendering (the `fields` mark + provider errors) ────────────
+// ── Aligned-field rendering (the `fields` mark + `/legend`)
+// ─────────────────────────────────────────────────────────────
 
 /// One `(label, value)` row ahead of layout — what the `fields` mark and
-/// [`render_readout`] both feed into [`render_field_rows`].  The value arrives
+/// [`legend_rows`] both feed into [`render_field_rows`].  The value arrives
 /// styled: [`hang`] folds spans, so there is no second, flatter kind of value
 /// that exists only in order to wrap.
 struct FieldRow {
     label: String,
     value: Vec<Span<'static>>,
-}
-
-fn text_field(label: impl Into<String>, value: impl Into<String>) -> FieldRow {
-    FieldRow {
-        label: label.into(),
-        value: vec![Span::raw(value.into())],
-    }
 }
 
 /// The slate-bold label lead: the label in the shared column, then the two
@@ -647,7 +526,7 @@ fn field_label(label: &str, col: Col) -> Span<'static> {
 }
 
 /// Aligned `(label, value)` rows in one shared `label_w` column — the primitive
-/// [`render_fields`], [`render_readout`] and [`legend_rows`] all feed.  Every
+/// [`render_fields`] and [`legend_rows`] both feed.  Every
 /// value starts alike, and each value hangs under its label.
 fn render_field_rows(rows: &[FieldRow], label: Col, width: usize) -> Vec<Line<'static>> {
     rows.iter()
@@ -674,64 +553,4 @@ pub(super) fn legend_rows(rows: Vec<(&str, Vec<Span<'static>>)>, width: u16) -> 
 /// rather than sharing a card's [`Cols`].
 fn label_col(rows: &[FieldRow]) -> Col {
     Col::of(rows.iter().map(|r| r.label.as_str()))
-}
-
-// ── Provider-error rendering ────────────────────────────────────────────────
-
-/// Lay a [`Readout`] out as the headline row, then its fields in one shared
-/// column.  An empty field list (cancellation's) draws no rows at all:
-/// [`render_field_rows`] returns nothing for an empty slice.
-pub(super) fn render_readout(readout: Readout, width: u16) -> Vec<Line<'static>> {
-    let mut ls: Vec<Line<'static>> = vec![Line::default(), headline(&readout.headline)];
-    let rows: Vec<FieldRow> = readout.fields.into_iter().map(field_row).collect();
-    ls.extend(render_field_rows(&rows, label_col(&rows), width.into()));
-    let dim = Style::default().fg(SLATE).add_modifier(Modifier::DIM);
-    for remedy in readout.remedies {
-        let text = match remedy {
-            Remedy::Reroute => "/model to pick an endpoint or model with a larger window?",
-            Remedy::RaiseMaxTokens => {
-                "restart with --max-tokens N, or split the turn into smaller writes?"
-            }
-            Remedy::SignIn => "/providers to replace the key, or /login to sign in again?",
-        };
-        ls.extend(hang(
-            &[Span::styled("  ↳ ", dim)],
-            vec![Span::styled(text, dim)],
-            width.into(),
-        ));
-    }
-    ls
-}
-
-/// A [`FaultField`] laid out: text wraps under the shared column, a wait
-/// renders through [`wait_field`]'s human duration plus [`size_bar`].
-fn field_row(f: FaultField) -> FieldRow {
-    match f.datum {
-        Datum::Text(text) => text_field(f.label, text),
-        Datum::Seconds(secs) => wait_field(f.label, secs),
-    }
-}
-
-/// The rate-limit wait as an aligned field: a human duration plus a
-/// [`size_bar`] of the seconds.
-fn wait_field(label: String, secs: u64) -> FieldRow {
-    FieldRow {
-        label,
-        value: vec![
-            Span::raw(format!("{}  ", crate::clock::hms(secs))),
-            size_bar(u32::try_from(secs).unwrap_or(u32::MAX)),
-        ],
-    }
-}
-
-/// The `error: <kind>` headline row, shared by every kind so the chrome never
-/// drifts; the kind string is the only variation.
-fn headline(kind: &str) -> Line<'static> {
-    Line::from(vec![
-        Span::styled(
-            "error: ",
-            Style::default().fg(RED).add_modifier(Modifier::BOLD),
-        ),
-        bold(kind.into(), RED),
-    ])
 }

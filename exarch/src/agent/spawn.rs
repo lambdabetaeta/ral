@@ -13,7 +13,6 @@ use crate::failure::{AgentFailure, EngineStep, ExarchFailure};
 use crate::provider::Provider;
 use crate::record::{
     AgentId, BirthKind, Cause, Display, Forensic, Memory, Presentation, Transient, Unavailable,
-    act_line,
 };
 use ral_core::error::Error;
 use ral_core::fact::Reason;
@@ -269,7 +268,6 @@ pub(super) fn human_child(
         });
     let refused = match prepared {
         Ok((name, child)) => {
-            let id = name.id();
             let born = hand.take_by(|actor, command| {
                 let kind = match memory {
                     Memory::Amnemon => BirthKind::New { command },
@@ -280,12 +278,7 @@ pub(super) fn human_child(
                     Display::HarnessCall {
                         verb,
                         subject: Some(called.clone()),
-                        payload: String::new(),
-                        failed: false,
-                    }
-                    .into(),
-                    Forensic::HarnessResult {
-                        text: act_line(verb, Some(called), Some(id), false),
+                        outcome: Ok(String::new()),
                     }
                     .into(),
                 ];

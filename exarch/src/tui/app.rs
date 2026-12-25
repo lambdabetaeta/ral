@@ -17,8 +17,8 @@ use super::rewind::{self, RewindOverlay};
 use super::scrollback::{RenderWindow, Scrollback, Update};
 use super::status::StateSpan;
 use super::tabs::{TabRow, Tabs};
-use crate::provider::{Bureau, StopReason, Usage, notable_stop};
-use crate::record::{AgentId, Commit, Record, Resumed, Transcript};
+use crate::provider::{Bureau, Usage};
+use crate::record::{AgentId, Commit, Event, Resumed};
 use crate::window::{Dial, News, Read, Rewrite, Window};
 use clipboard::Clipboard;
 use ral_core::path::CwdPath;
@@ -480,16 +480,6 @@ impl App {
                 self.gesture.clear();
             }
         }
-        for record in commit.records() {
-            if let Record::Transcript(Transcript::AssistantMessage {
-                stop_reason: Some(raw),
-                ..
-            }) = record.value()
-                && notable_stop(&StopReason::from(raw.clone()))
-            {
-                self.push_chrome(id, Chrome::StopReason(raw.clone()));
-            }
-        }
     }
 
     /// The line a copy of the focused transcript rests on.
@@ -581,13 +571,13 @@ impl App {
     /// A dim view-local note — a slash legend, a clipboard ack. Drawn, not
     /// recorded: unlike `Forensic::SystemNote` it never becomes a fact.
     pub(super) fn push_note(&mut self, id: AgentId, text: &str) {
-        self.push_chrome(id, Chrome::Note(text.to_owned()));
+        self.push_chrome(id, Chrome::Event(Event::note(text)));
     }
 
     /// The UI-thread twin of `Agent::note_error`, for view commands that
     /// surface their own failures. Drawn, not recorded.
     pub(super) fn push_error(&mut self, id: AgentId, message: &str) {
-        self.push_chrome(id, Chrome::Error(message.to_owned()));
+        self.push_chrome(id, Chrome::Event(Event::error(message)));
     }
 
     pub(super) fn post_read(&mut self, read: Read) {
@@ -917,8 +907,7 @@ impl App {
         }
     }
 
-    /// The focused tab's latest reply as raw markdown, for `/copy`. Empty when
-    /// the tab has no scrollback or its last block is not prose.
+    /// The focused tab's latest reply as raw markdown, for `/copy`; may be empty.
     pub(in crate::tui) fn latest_reply(&self) -> String {
         self.tabs
             .focused_scrollback()

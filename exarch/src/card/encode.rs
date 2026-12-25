@@ -157,6 +157,12 @@ pub(crate) fn encode_edit(path: &str, diff: &Diff) -> FOValue {
     tagged("edit", encode_diff(path, diff))
 }
 
+/// What a loaded skill surfaces: its name, read back by
+/// [`value_to_skill`](super::decode::value_to_skill).
+pub(crate) fn encode_skill(name: &str) -> FOValue {
+    tagged("skill", string(name))
+}
+
 fn encode_mark(mark: &Mark) -> FOValue {
     match mark {
         Mark::Text { spans } => tagged("text", encode_spans(spans)),

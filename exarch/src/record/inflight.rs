@@ -1,6 +1,6 @@
 use super::log::read_lines;
 use super::{AgentId, Cursor, Decision, Display, EnquiryAction, Line, Locus, Record, Transcript};
-use crate::card::{self, Change};
+use crate::card::{self, Change, Landed};
 use ral_core::fact::WriteOutcome;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -57,8 +57,8 @@ pub(crate) fn evidence(
                     value,
                     deferred: false,
                 } => {
-                    if let Some(card) = card::observation_display_card(value) {
-                        answer.effect(|| card::summary_line(&card));
+                    if let Some(landed) = Landed::decode(value) {
+                        answer.effect(|| landed_line(&landed));
                     }
                 }
                 Display::Change {
@@ -68,13 +68,12 @@ pub(crate) fn evidence(
                 Display::HarnessCall {
                     verb,
                     subject,
-                    failed,
-                    ..
+                    outcome,
                 } => {
                     let born = birth
                         .filter(|birth| birth.actor == id && birth.kind.act() == *verb)
                         .map(|birth| birth.child);
-                    let text = if *failed {
+                    let text = if outcome.is_err() {
                         format!("refused `{}`{}", verb.verb(), named(subject.as_deref()))
                     } else {
                         act_line(*verb, subject.as_deref(), born, restarted)
@@ -90,6 +89,7 @@ pub(crate) fn evidence(
                 | Display::Change { deferred: true, .. }
                 | Display::Card { .. }
                 | Display::Done { .. }
+                | Display::Skill { .. }
                 | Display::Context { .. }
                 | Display::Resources { .. } => {}
             }
@@ -200,6 +200,22 @@ pub(crate) fn act_line(
     let subject = named(subject);
     let agent = born.map_or_else(String::new, |id| format!(" (agent {id})"));
     format!("{what}{subject}{agent}")
+}
+
+fn landed_line(landed: &Landed) -> String {
+    match landed {
+        Landed::Effect(effect) => card::summary_line(&card::observation_card(effect)),
+        Landed::Surfaced(check) => card::one_spaced(&format!(
+            "check {} {} {}",
+            check.resource,
+            check.decision(),
+            card::capability_fields(&check.fields)
+        )),
+        Landed::Announced(worker) => card::one_spaced(&format!(
+            "errand #{} started · {}",
+            worker.id.0, worker.title
+        )),
+    }
 }
 
 fn named(subject: Option<&str>) -> String {

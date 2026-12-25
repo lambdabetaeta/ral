@@ -393,7 +393,7 @@ pub(super) fn cmd_export(app: &mut App, arg: &str, ctx: &CommandCtx<'_>) {
     match exported {
         Ok(()) => app.push_note(
             id,
-            &format!("[exported transcript to {}]", ral_core::path::shown(&dest)),
+            &format!("exported transcript to {}", ral_core::path::shown(&dest)),
         ),
         Err(e) => app.push_error(id, &e.to_string()),
     }

@@ -84,8 +84,12 @@ fn identity(id: AgentId, name: &str, home: ScopeNode, answers: Answers) -> Arc<A
     })
 }
 
+fn row(text: &str) -> Presentation {
+    Forensic::SystemNote { text: text.into() }.into()
+}
+
 fn rows(text: &str) -> NonEmpty<Presentation> {
-    NonEmpty::one(Forensic::SystemNote { text: text.into() }.into())
+    NonEmpty::one(row(text))
 }
 
 fn helper_of(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox {
@@ -100,7 +104,7 @@ fn helper_of(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox 
         task: text.into(),
         memory: crate::record::Memory::Amnemon,
     };
-    let rows = rows("spawn").into_iter().collect();
+    let rows = vec![row("spawn")];
     let name = run.hold_name(id, &who.name);
     let (helper, commit) = parent
         .birth((name, who), started("helper"), kind, "system".into(), rows)
@@ -115,7 +119,11 @@ fn helper_of(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox 
 fn peer_message(target: &AgentMailbox, text: &str) -> AgentMailbox {
     let peer = helper_of(target, "fixture task", WAIT);
     peer.message(target.address(), text, |accepted| {
-        rows(if accepted { "posted" } else { "refused" })
+        row(if accepted.is_ok() {
+            "posted"
+        } else {
+            "refused"
+        })
     })
     .unwrap();
     peer

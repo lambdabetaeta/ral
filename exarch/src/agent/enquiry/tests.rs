@@ -81,12 +81,10 @@ fn agent_records(seam: &crate::bus::Emitter) -> Vec<Record> {
 fn post_message(actor: &AgentMailbox, target: &AgentAddress, text: &str) {
     actor
         .message(target, text, |_| {
-            NonEmpty::one(
-                Forensic::SystemNote {
-                    text: format!("fixture message to {}", target.name()),
-                }
-                .into(),
-            )
+            crate::record::Forensic::SystemNote {
+                text: format!("fixture message to {}", target.name()),
+            }
+            .into()
         })
         .unwrap();
 }
@@ -285,12 +283,12 @@ fn an_unknown_tag_is_refused_at_its_place_offering_the_written_ones() {
 
 #[test]
 fn enquiry_reads_refusals_and_bookings_pay_only_their_class_budget() {
-    use crate::record::{Control, Forensic};
+    use crate::record::Control;
 
     with_enquiries(|enquiries, _agent| {
         let recorder = enquiries.body.log.seam();
         let _prerequisite = recorder
-            .emit(Forensic::SystemNote {
+            .emit(crate::record::Forensic::SystemNote {
                 text: "unsynced work".into(),
             })
             .unwrap();
@@ -318,18 +316,15 @@ fn enquiry_reads_refusals_and_bookings_pay_only_their_class_budget() {
             panic!("expected one line for each attempted act");
         };
         assert!(matches!(refusal.values().as_slice(), [
-            Record::Display(Display::HarnessCall { verb, failed: true, .. }),
-            Record::Forensic(Forensic::HarnessResult { .. }),
+            Record::Display(Display::HarnessCall { verb, outcome: Err(_), .. }),
         ] if *verb == EnquiryAction::Message));
         assert!(matches!(booking.values().as_slice(), [
             Record::Control(Control::Scheduled { label, .. }),
-            Record::Display(Display::HarnessCall { verb, failed: false, .. }),
-            Record::Forensic(Forensic::HarnessResult { text }),
-        ] if label == "nightly" && *verb == EnquiryAction::Schedule && text == "scheduled 'nightly'"));
+            Record::Display(Display::HarnessCall { verb, outcome: Ok(_), .. }),
+        ] if label == "nightly" && *verb == EnquiryAction::Schedule));
         assert!(matches!(removal.values().as_slice(), [
             Record::Control(Control::Unscheduled { label }),
-            Record::Display(Display::HarnessCall { verb, failed: false, .. }),
-            Record::Forensic(Forensic::HarnessResult { .. }),
+            Record::Display(Display::HarnessCall { verb, outcome: Ok(_), .. }),
         ] if label == "nightly" && *verb == EnquiryAction::Unschedule));
         recorder.assert_synced_through(removal.number());
 

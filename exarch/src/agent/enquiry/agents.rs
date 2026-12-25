@@ -5,8 +5,8 @@ use crate::agent::roster::summary;
 use crate::agent::spawn::{self, BirthError};
 use crate::bus::{AgentAddress, DismissError, Refused, StopAttempt};
 use crate::enquiry::{Deposit, Message, Start};
-use crate::failure::{AgentFailure, ExarchFailure};
-use crate::record::{Cause, Status, act_line};
+use crate::failure::{AgentFailure, ExarchFailure, reason};
+use crate::record::{Cause, Status};
 use crate::shell_eval;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
@@ -26,17 +26,7 @@ impl Dispatch<'_> {
             self.body,
             start,
             self.exchange,
-            |id| {
-                Self::row(
-                    act,
-                    subject,
-                    payload,
-                    false,
-                    act_line(act, subject, Some(id), false),
-                )
-                .into_iter()
-                .collect()
-            },
+            |_| vec![Self::row(act, subject, Ok(payload))],
         ) {
             Ok(child) => self.stood(act, subject, Some(child.id())),
             Err(BirthError::Refused(why)) => {
@@ -60,36 +50,24 @@ impl Dispatch<'_> {
         let subject = Some(name);
         match self.fleet.log.named(name).ok() {
             None => {
-                Self::decline(
-                    &mut self.body.log,
-                    act,
-                    subject,
-                    "no live agent by that name".into(),
-                    format!("no live agent named '{name}'"),
-                )?;
+                let why = "no live agent by that name".into();
+                Self::decline(&mut self.body.log, act, subject, why)?;
             }
             Some(found) => {
                 if !found.who().is_below(self.owner.address().id()) {
                     let error = agent_failure(AgentFailure::NotDescendant(name.into()));
                     return Err(refuse(&mut self.body.log, act, subject, error));
                 }
-                let text = |attempt| match attempt {
-                    StopAttempt::Stopped => format!(
-                        "stopped agent '{name}': its current exchange is cancelled; \
-                         its own helpers work on"
-                    ),
-                    StopAttempt::AtRest => format!("agent '{name}' is at rest"),
-                    StopAttempt::Ended => format!("agent '{name}' had already ended"),
+                let outcome = |attempt| match attempt {
+                    StopAttempt::Stopped => Ok("its current exchange is cancelled; \
+                        its own agents work on"
+                        .into()),
+                    StopAttempt::AtRest => Err("it is at rest".into()),
+                    StopAttempt::Ended => Err("it had already ended".into()),
                 };
                 let attempt = self
                     .owner
-                    .stop_descendant(&found, |attempt| {
-                        let text = text(attempt);
-                        let failed = attempt != StopAttempt::Stopped;
-                        Self::row(act, subject, text.clone(), failed, text)
-                            .into_iter()
-                            .collect()
-                    })
+                    .stop_descendant(&found, |attempt| Self::row(act, subject, outcome(attempt)))
                     .map_err(|why| recording(&why))?;
                 if attempt == StopAttempt::Stopped {
                     self.stood(act, subject, None);
@@ -106,15 +84,15 @@ impl Dispatch<'_> {
             let error = agent_failure(AgentFailure::NotOwned(name.into()));
             return Err(refuse(&mut self.body.log, act, subject, error));
         };
-        let rows = |committed| {
-            let text = if committed {
-                act_line(act, subject, None, false)
+        let row = |committed| {
+            let outcome = if committed {
+                Ok(String::new())
             } else {
-                format!("agent '{name}' had already ended")
+                Err("it had already ended".into())
             };
-            Self::row(act, subject, String::new(), !committed, text)
+            Self::row(act, subject, outcome)
         };
-        match self.owner.dismiss(&helper, rows) {
+        match self.owner.dismiss(&helper, row) {
             Ok(dismissed) => {
                 join(self.body, helper.id());
                 if dismissed {
@@ -140,14 +118,11 @@ impl Dispatch<'_> {
             let why = agent_failure(AgentFailure::NoLiveAgent(name.clone()));
             return Err(refuse(&mut self.body.log, act, subject, why));
         };
-        let payload = text.clone();
         let outcome = self.owner.message(&to, &text, |posted| {
-            let text = if posted {
-                act_line(act, subject, None, false)
-            } else {
-                format!("message to agent '{name}' was refused; nothing was queued")
-            };
-            Self::row(act, subject, payload, !posted, text)
+            let posted = posted
+                .map(|()| text.clone())
+                .map_err(|why| reason(&message_error(&to, why)));
+            Self::row(act, subject, posted)
         });
         if matches!(outcome, Ok(()) | Err(Refused::Unsynced(_))) {
             self.stood(act, subject, None);
@@ -175,7 +150,7 @@ impl Dispatch<'_> {
         } else {
             display
         };
-        self.stand(None, act, None, payload, act_line(act, None, None, false))?;
+        self.stand(None, act, None, payload)?;
         self.body.reply = Some(value);
         Ok(self.summary())
     }

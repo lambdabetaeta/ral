@@ -32,20 +32,14 @@ impl Dispatch<'_> {
         }
         let trigger = Trigger::from(trigger);
         let described = trigger.describe();
-        let row = Self::row(
-            act,
-            subject,
-            described,
-            false,
-            format!("scheduled '{label}'"),
-        );
+        let row = Self::row(act, subject, Ok(described));
         let result = self.body.schedules.schedule(
             self.owner,
             trigger,
             prompt,
             label.clone(),
             ScheduleOrigin::Agent,
-            row.into_iter().collect(),
+            vec![row],
         );
         match result {
             Ok(()) => {
@@ -88,29 +82,18 @@ impl Dispatch<'_> {
                 failure(ScheduleFailure::Reserved(label.into())),
             ));
         }
-        let row = Self::row(
-            act,
-            subject,
-            String::new(),
-            false,
-            format!("unscheduled '{label}'"),
-        );
+        let row = Self::row(act, subject, Ok(String::new()));
         let removed = self
             .body
             .schedules
-            .unschedule(self.owner, label, row.into_iter().collect())
+            .unschedule(self.owner, label, vec![row])
             .map_err(|why| recording_failed(subject, None, &why))?;
         if removed {
             self.stood(act, subject, None);
             sync_answer(&self.body.log)?;
         } else {
-            Self::decline(
-                &mut self.body.log,
-                act,
-                subject,
-                "no live schedule by that label".into(),
-                format!("no live schedule labelled '{label}'"),
-            )?;
+            let why = "no live schedule by that label".into();
+            Self::decline(&mut self.body.log, act, subject, why)?;
         }
         self.schedule_table()
     }

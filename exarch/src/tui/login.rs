@@ -602,7 +602,7 @@ fn note_login(app: &mut App, id: &identity::AccountId, label: &str, replaced: bo
     } else {
         "; run /model to use it"
     };
-    let text = format!("[{action} {label}{next}]");
+    let text = format!("{action} {label}{next}");
     app.push_note(app.tabs.focused(), &text);
 }
 

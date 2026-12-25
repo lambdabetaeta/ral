@@ -37,7 +37,8 @@ pub(crate) use schedule::{
 };
 pub(crate) use skill::{FrontmatterFailure, PodKind, SkillFailure, SkillField, SkillPlace};
 
-use ral_core::fact::{Count, Found, HostCause};
+use ral_core::Error;
+use ral_core::fact::{Count, Found, HostCause, Reason};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DecodeRefusal {
@@ -69,6 +70,21 @@ pub(crate) enum ExarchFailure {
     Edit(EditFailure),
     Skill(SkillFailure),
     Picture(PictureFailure),
+}
+
+/// Why an act was refused, as its row says it: the failure's own words, without
+/// context, hints, or the `exarch: <family>: ` the model reads before them.
+/// Every exarch failure an act raises is an [`ExarchFailure`], so has a family.
+pub(crate) fn reason(error: &Error) -> String {
+    match &error.reason {
+        Reason::Host(failure) if failure.host() == ExarchFailure::HOST => {
+            let told = failure.message();
+            told.split_once(": ")
+                .map_or(told, |(_, words)| words)
+                .to_owned()
+        }
+        reason => reason.to_string(),
+    }
 }
 
 impl HostCause for ExarchFailure {
@@ -155,9 +171,8 @@ pub(crate) fn one_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ral_core::Error;
     use ral_core::data::datum::Datum;
-    use ral_core::fact::{DecodeCause, DecodeFailure, IoCause, IoKind, IoLeaf, OsFailure, Reason};
+    use ral_core::fact::{DecodeCause, DecodeFailure, IoCause, IoKind, IoLeaf, OsFailure};
 
     #[test]
     fn a_recording_failures_advice_reaches_every_route_to_it_once() {

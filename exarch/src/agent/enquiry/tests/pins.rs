@@ -53,13 +53,11 @@ fn pin_set_and_clear_round_trip_through_the_enquiries() {
         };
         assert!(matches!(set.values().as_slice(), [
             Record::Control(Control::Pinned { key, card: Some(_) }),
-            Record::Display(Display::HarnessCall { verb, failed: false, .. }),
-            Record::Forensic(Forensic::HarnessResult { .. }),
+            Record::Display(Display::HarnessCall { verb, outcome: Ok(_), .. }),
         ] if key == "tasks" && *verb == EnquiryAction::Pin));
         assert!(matches!(clear.values().as_slice(), [
             Record::Control(Control::Pinned { key, card: None }),
-            Record::Display(Display::HarnessCall { verb, failed: false, .. }),
-            Record::Forensic(Forensic::HarnessResult { .. }),
+            Record::Display(Display::HarnessCall { verb, outcome: Ok(_), .. }),
         ] if key == "tasks" && *verb == EnquiryAction::Unpin));
         assert_eq!(recorder.sync_count(), syncs);
     });
@@ -154,16 +152,14 @@ fn live_surfaces_record_their_seam_twins() {
             matches!(facts.as_slice(), [
                 Record::Display(Display::Observation { deferred: false, .. }),
                 Record::Display(Display::Card { .. }),
-                Record::Display(Display::Done { id: Some(7), outcome: Done::Ok(()), .. }),
-                Record::Forensic(Forensic::Reap { cause, .. }),
-                Record::Forensic(Forensic::Prune { names, idle_calls }),
+                Record::Display(Display::Done { id: 7, outcome: Done::Ok(()), .. }),
+                Record::Forensic(crate::record::Forensic::Reap { cause, .. }),
+                Record::Forensic(crate::record::Forensic::Prune { names, idle_calls }),
                 Record::Display(Display::Card { card: printed }),
                 Record::Control(Control::Pinned { key: pinned, card: Some(_) }),
                 Record::Display(Display::HarnessCall { .. }),
-                Record::Forensic(Forensic::HarnessResult { .. }),
                 Record::Control(Control::Pinned { key: unpinned, card: None }),
                 Record::Display(Display::HarnessCall { .. }),
-                Record::Forensic(Forensic::HarnessResult { .. }),
             ] if cause == "retention" && names == &["x"] && idle_calls == &[256]
                 && crate::card::summary_line(printed) == "nope"
                 && pinned == "tasks" && unpinned == "tasks"),

@@ -272,12 +272,12 @@ impl AgentMailbox {
         Ok(rung)
     }
 
-    /// Stop `target`'s current exchange, recording `rows` as this agent's in the
-    /// same critical section; `rows` must not call back into the bus.
+    /// Stop `target`'s current exchange, recording `row` as this agent's in the
+    /// same critical section; `row` must not call back into the bus.
     pub(crate) fn stop_descendant(
         &self,
         target: &AgentAddress,
-        rows: impl FnOnce(StopAttempt) -> Vec<Presentation>,
+        row: impl FnOnce(StopAttempt) -> Presentation,
     ) -> Result<StopAttempt, Unavailable> {
         let mut guard = self.run().lock()?;
         let attempt = match guard.living(target.id())? {
@@ -285,10 +285,8 @@ impl AgentMailbox {
             Some(_) => StopAttempt::AtRest,
             None => StopAttempt::Ended,
         };
-        if let Some(shown) = NonEmpty::collect(rows(attempt)) {
-            let shown = shown.map(|row| LocalRow::Authored(row.into()));
-            let _ = guard.local(self.id(), shown, None, None)?;
-        }
+        let shown = NonEmpty::one(LocalRow::Authored(row(attempt).into()));
+        let _ = guard.local(self.id(), shown, None, None)?;
         if attempt == StopAttempt::Stopped {
             guard.interrupt(target.id());
         }

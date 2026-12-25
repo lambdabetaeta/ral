@@ -139,18 +139,15 @@ fn a_denied_file_is_refused_as_view_text_refuses_it() {
     assert_eq!(refusal(&answers[1]), refusal(&answers[0]));
     let row = |record| match record {
         Record::Display(Display::HarnessCall {
-            subject,
-            payload,
-            failed,
-            ..
-        }) => Some((subject, payload, failed)),
+            subject, outcome, ..
+        }) => Some((subject, outcome)),
         Record::Display(Display::Card { card }) => panic!("the act is the row: {card:?}"),
         _ => None,
     };
     let rows: Vec<_> = records(&session).into_iter().filter_map(row).collect();
     let named = drawn.path.trim_matches(|c| c == '#' || c == '\'');
-    let payload = "refused: grant does not allow read access".to_string();
-    assert_eq!(rows, [(Some(named.to_string()), payload, true)]);
+    let why = "grant does not allow read access".to_string();
+    assert_eq!(rows, [(Some(named.to_string()), Err(why))]);
     assert_eq!(pictures(&sent_to(&session, &session.body.client)), 0);
 }
 

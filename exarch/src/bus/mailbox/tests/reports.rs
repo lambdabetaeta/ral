@@ -41,7 +41,7 @@ fn a_second_parent_post_remains_owed_after_the_first_reply() {
     let address = helper.address().clone();
     let _task = take_with(&mut helper, Then::Job);
     parent
-        .message(&address, "follow up", |_| rows("message"))
+        .message(&address, "follow up", |_| row("message"))
         .unwrap();
     helper
         .deliver_report(Status::Replied(FOValue::Unit))
@@ -88,7 +88,7 @@ fn one_report_answers_every_parent_post_taken_up() {
     let address = helper.address().clone();
     let _task = take_with(&mut helper, Then::Job);
     parent
-        .message(&address, "second", |_| rows("message"))
+        .message(&address, "second", |_| row("message"))
         .unwrap();
     let _second = take(&mut helper);
     let sibling = helper_of(&parent, "other", WAIT);

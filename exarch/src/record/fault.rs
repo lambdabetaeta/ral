@@ -1,31 +1,12 @@
-//! A provider failure's shared description: the one presentation-neutral
-//! readout the TUI block and the headless printer both render.
+//! A provider failure as an [`Event`]: its kind, its fields, and what can be done.
 
+use super::{Event, Sign};
+use crate::card::{Field, FieldVal, Mark, Span};
 use crate::clock;
 use crate::failure::response;
 use crate::provider::{self, CutShort, ProviderError, Recovery};
 use serde_json::Value;
 use std::borrow::Cow;
-
-/// A field's value before presentation: text, or a wait the TUI also draws as
-/// a bar.
-pub enum Datum {
-    Text(String),
-    Seconds(u64),
-}
-
-/// One labelled row of a failure's readout.
-pub struct Field {
-    pub label: String,
-    pub datum: Datum,
-}
-
-fn text_field(label: impl Into<String>, value: impl Into<String>) -> Field {
-    Field {
-        label: label.into(),
-        datum: Datum::Text(value.into()),
-    }
-}
 
 /// What the reader can do about a failure.  Each surface spells it its own
 /// way — a slash command in the TUI, a flag headless — or not at all.
@@ -36,51 +17,45 @@ pub enum Remedy {
     SignIn,
 }
 
-/// A provider failure as a headline and ordered fields — the one description
-/// both the TUI block and the headless printer render.
-pub struct Readout {
-    pub headline: String,
-    pub fields: Vec<Field>,
-    pub remedies: Vec<Remedy>,
+/// A failure that ended its exchange reads `error <kind>`.
+///
+/// A stall, which kept its partial reply, `error stream stalled` under the fields of its cause.
+/// Without a parsed `body` the free-text `cause`/`message` is shown honestly
+/// rather than dressed as structure.
+pub fn event(error: &ProviderError) -> Event {
+    let (kind, fields, remedy) = match error.stall_cause() {
+        Some(cause) => {
+            let mut fields = error_fields(cause);
+            fields.push(field("kept", "partial reply"));
+            ("stream stalled".to_string(), fields, None)
+        }
+        None => (error.kind().to_string(), error_fields(error), remedy(error)),
+    };
+    let mut event = Event::new(Sign::Fault, "error", None, &kind);
+    if !fields.is_empty() {
+        event.beneath.push(Mark::Fields { rows: fields });
+    }
+    event.remedy = remedy;
+    event
 }
 
-impl Readout {
-    /// A failure that ended its exchange: the `error: <kind>` headline, then
-    /// an ordered field list.  A parsed `body` supplies the fields
-    /// ([`body_fields`]); without one the free-text `cause`/`message` is
-    /// shown honestly rather than dressed as structure.
-    pub fn fatal(e: &ProviderError) -> Self {
-        Self {
-            headline: e.kind().to_string(),
-            fields: error_fields(e),
-            remedies: remedies(e),
-        }
-    }
-
-    /// A stall that kept its partial reply: the same field list a fatal failure
-    /// gets, under a headline that says so.  Whether the exchange goes on is
-    /// the nudge's record to say, not this readout's.
-    pub fn stall(e: &ProviderError) -> Self {
-        let mut fields = error_fields(e);
-        fields.push(text_field("kept", "partial reply"));
-        Self {
-            headline: "stream stalled".to_string(),
-            fields,
-            remedies: vec![],
-        }
+fn field(label: impl Into<String>, value: impl Into<String>) -> Field {
+    Field {
+        label: label.into(),
+        value: FieldVal::Inline(vec![Span::plain(value)]),
     }
 }
 
 /// What can be done about `e`, derived from it and never stored.
-fn remedies(e: &ProviderError) -> Vec<Remedy> {
+fn remedy(e: &ProviderError) -> Option<Remedy> {
     match e {
-        ProviderError::Overflow { .. } => vec![Remedy::Reroute],
+        ProviderError::Overflow { .. } => Some(Remedy::Reroute),
         ProviderError::Truncated { cause } => match **cause {
-            CutShort::OutputCap { .. } => vec![Remedy::RaiseMaxTokens],
-            CutShort::Stalled(_) => vec![],
+            CutShort::OutputCap { .. } => Some(Remedy::RaiseMaxTokens),
+            CutShort::Stalled(_) => None,
         },
-        ProviderError::Api { .. } if matches!(e.status(), Some(401 | 403)) => vec![Remedy::SignIn],
-        ProviderError::Credential(cause) if cause.requires_sign_in() => vec![Remedy::SignIn],
+        ProviderError::Api { .. } if matches!(e.status(), Some(401 | 403)) => Some(Remedy::SignIn),
+        ProviderError::Credential(cause) if cause.requires_sign_in() => Some(Remedy::SignIn),
         ProviderError::Cancelled
         | ProviderError::Transient { .. }
         | ProviderError::Refused(_)
@@ -88,7 +63,7 @@ fn remedies(e: &ProviderError) -> Vec<Remedy> {
         | ProviderError::TooLarge { .. }
         | ProviderError::Terminal(_)
         | ProviderError::Credential(_)
-        | ProviderError::Unavailable(_) => vec![],
+        | ProviderError::Unavailable(_) => None,
     }
 }
 
@@ -97,12 +72,11 @@ fn error_fields(e: &ProviderError) -> Vec<Field> {
     match e {
         ProviderError::Cancelled => Vec::new(),
         ProviderError::Refused(r) => match r.recovery() {
-            Recovery::InPlace(Some(wait)) => Some(Field {
-                label: "retry-after".into(),
-                datum: Datum::Seconds(wait.get().as_secs()),
-            }),
+            Recovery::InPlace(Some(wait)) => {
+                Some(field("retry-after", clock::hms(wait.get().as_secs())))
+            }
             Recovery::InPlace(None) => None,
-            Recovery::Deferred(at) => Some(text_field("resets", clock::local(at))),
+            Recovery::Deferred(at) => Some(field("resets", clock::local(at))),
         }
         .into_iter()
         .chain(body_or_cause(
@@ -112,17 +86,17 @@ fn error_fields(e: &ProviderError) -> Vec<Field> {
         ))
         .collect(),
         ProviderError::Transient { cause, attempts } => {
-            std::iter::once(text_field("attempts", attempts.to_string()))
+            std::iter::once(field("attempts", attempts.to_string()))
                 .chain(e.status().map(status_field))
                 .chain(body_or_cause(e.body().as_deref(), &[], &cause.message))
                 .collect()
         }
         ProviderError::Api { model, cause } | ProviderError::TooLarge { model, cause } => {
             let mut fs: Vec<Field> = e.status().map(status_field).into_iter().collect();
-            fs.push(text_field("model", model.clone()));
+            fs.push(field("model", model.clone()));
             match e.body() {
                 Some(body) => fs.extend(body_fields(&body, &[])),
-                None => fs.push(text_field(
+                None => fs.push(field(
                     "message",
                     cause
                         .body
@@ -142,50 +116,48 @@ fn error_fields(e: &ProviderError) -> Vec<Field> {
         } => {
             let tokens = |n: u64| format!("{n} tokens");
             [
-                provider.clone().map(|p| text_field("provider", p)),
-                Some(text_field("model", model.clone())),
-                sent.map(|n| text_field("sent", tokens(n))),
-                limit.map(|n| text_field("limit", tokens(n))),
+                provider.clone().map(|p| field("provider", p)),
+                Some(field("model", model.clone())),
+                sent.map(|n| field("sent", tokens(n))),
+                limit.map(|n| field("limit", tokens(n))),
                 listed
                     .filter(|l| Some(*l) != *limit)
-                    .map(|n| text_field("listed", tokens(n))),
+                    .map(|n| field("listed", tokens(n))),
                 e.body()
                     .as_deref()
                     .filter(|_| limit.is_none())
                     .and_then(response::error_object)
                     .and_then(|o| o.get("message"))
                     .and_then(value_display)
-                    .map(|m| text_field("message", m)),
+                    .map(|m| field("message", m)),
             ]
             .into_iter()
             .flatten()
             .collect()
         }
-        // A stall's fields are its cause's: `record::view` routes one to
-        // [`Readout::stall`] with the cause already unwrapped, so the
-        // delegation here is what keeps this match total rather than a path
-        // either renderer walks.
+        // [`event`] unwraps a stall's cause, so the delegation here only keeps
+        // this match total.
         ProviderError::Truncated { cause } => match cause.as_ref() {
             CutShort::OutputCap { stop_reason } => {
-                vec![text_field("stop_reason", stop_reason.clone())]
+                vec![field("stop_reason", stop_reason.clone())]
             }
             CutShort::Stalled(error) => error_fields(error),
         },
-        ProviderError::Terminal(cause) => vec![text_field("cause", prettify(&cause.message))],
-        ProviderError::Credential(cause) => std::iter::once(text_field("cause", cause.describe()))
+        ProviderError::Terminal(cause) => vec![field("cause", prettify(&cause.message))],
+        ProviderError::Credential(cause) => std::iter::once(field("cause", cause.describe()))
             .chain(
                 cause
                     .advice()
                     .into_iter()
-                    .map(|advice| text_field("advice", advice)),
+                    .map(|advice| field("advice", advice)),
             )
             .collect(),
-        ProviderError::Unavailable(cause) => vec![text_field("cause", cause.describe())],
+        ProviderError::Unavailable(cause) => vec![field("cause", cause.describe())],
     }
 }
 
 fn status_field(status: u16) -> Field {
-    text_field("status", status.to_string())
+    field("status", status.to_string())
 }
 
 /// A failure's body fields, the `consumed` keys its dedicated fields already
@@ -193,7 +165,7 @@ fn status_field(status: u16) -> Field {
 fn body_or_cause(body: Option<&Value>, consumed: &[&str], cause: &str) -> Vec<Field> {
     match body {
         Some(b) => body_fields(b, consumed),
-        None => vec![text_field("cause", prettify(cause))],
+        None => vec![field("cause", prettify(cause))],
     }
 }
 
@@ -219,7 +191,7 @@ fn body_fields(body: &Value, consumed: &[&str]) -> Vec<Field> {
     let mut fs = Vec::new();
     for key in ["type", "code"] {
         if let Some(v) = obj.get(key).and_then(value_display) {
-            fs.push(text_field(key, v));
+            fs.push(field(key, v));
         }
     }
     for (k, v) in obj {
@@ -227,11 +199,11 @@ fn body_fields(body: &Value, consumed: &[&str]) -> Vec<Field> {
             continue;
         }
         if let Some(v) = value_display(v) {
-            fs.push(text_field(k.clone(), v));
+            fs.push(field(k.clone(), v));
         }
     }
     if let Some(v) = obj.get("message").and_then(value_display) {
-        fs.push(text_field("message", v));
+        fs.push(field("message", v));
     }
     fs
 }
@@ -278,17 +250,14 @@ mod tests {
                 ),
             },
         };
-        let readout = Readout::fatal(&error);
-        assert_eq!(readout.headline, "api error");
-        assert_eq!(
-            readout
-                .fields
-                .iter()
-                .map(|field| field.label.as_str())
-                .collect::<Vec<_>>(),
-            ["status", "model", "type", "code", "message"]
-        );
-        assert_eq!(readout.remedies, [Remedy::SignIn]);
-        assert!(matches!(&readout.fields[4].datum, Datum::Text(text) if text == "sign in"));
+        let event = event(&error);
+        assert_eq!(event.head.last().expect("a head").text, "api error");
+        let [Mark::Fields { rows }] = &event.beneath[..] else {
+            panic!("{event:?}");
+        };
+        let labels: Vec<_> = rows.iter().map(|field| field.label.as_str()).collect();
+        assert_eq!(labels, ["status", "model", "type", "code", "message"]);
+        assert_eq!(rows[4].value.plain(), "sign in");
+        assert_eq!(event.remedy, Some(Remedy::SignIn));
     }
 }

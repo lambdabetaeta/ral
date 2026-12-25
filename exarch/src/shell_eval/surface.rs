@@ -2,7 +2,7 @@
 //! live or a worker delivers a deferred batch.
 
 use crate::bus::Emitter;
-use crate::card::{Change, Landed, printed_card, value_to_card, value_to_edit};
+use crate::card::{Change, Landed, printed_card, value_to_card, value_to_edit, value_to_skill};
 use crate::record::{Display, Forensic, Presentation};
 use ral_core::carrier::Host;
 use ral_core::data::FOValue;
@@ -18,6 +18,8 @@ pub enum Surface {
     /// What a write or an edit did to a file.
     Change(Change),
     Card(crate::card::Card),
+    /// The name of a skill that was loaded.
+    Skill(String),
     Notice(Notice),
     Done(DoneEvent),
 }
@@ -55,6 +57,8 @@ pub fn decode_surface(ev: &FOValue) -> Decoded {
         }
     } else if let Some(change) = value_to_edit(ev) {
         Decoded::Surface(Surface::Change(change))
+    } else if let Some(name) = value_to_skill(ev) {
+        Decoded::Surface(Surface::Skill(name))
     } else if let Some(notice) = Notice::from_surface(ev) {
         Decoded::Surface(Surface::Notice(notice))
     } else if let Some(card) = value_to_card(ev) {
@@ -77,6 +81,7 @@ impl Decoded {
             .into(),
             Self::Surface(Surface::Change(change)) => Display::Change { change, deferred }.into(),
             Self::Surface(Surface::Card(card)) => Display::Card { card }.into(),
+            Self::Surface(Surface::Skill(name)) => Display::Skill { name }.into(),
             Self::Surface(Surface::Done(done)) => completion_display(done).into(),
             Self::Surface(Surface::Notice(Notice::Reap(reap))) => Forensic::Reap {
                 title: reap.title,
@@ -94,9 +99,9 @@ impl Decoded {
 
 pub(crate) fn completion_display(done: DoneEvent) -> Display {
     Display::Done {
-        id: Some(done.id.0),
+        id: done.id.0,
         title: done.title,
-        elapsed_ms: Some(done.elapsed_ms),
+        elapsed_ms: done.elapsed_ms,
         outcome: done.outcome,
     }
 }

@@ -12,7 +12,7 @@ use super::{
     AgentId, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Head, Life, Line, Lineage,
     LocalControl, LocalRow, LocalTranscript, Log, NonEmpty, Post, PostId, Presentation,
     QuiesceReason, RECORD, Replay, ScheduleOrigin, SeedKind, Selected, Sender, Snapshot, Status,
-    Unavailable, notice, quiesce_rows,
+    Unavailable, notice, quiesce_rows, wakeup_text,
 };
 use crate::failure::RecordingStage;
 use crate::provider::Usage;
@@ -555,11 +555,8 @@ fn fire_due(draft: &mut Draft, now: u64, id: AgentId, due: &Due) -> io::Result<(
         else {
             continue;
         };
-        let prompt = format!(
-            "[scheduled '{label}' · missed at {}] {}",
-            timestamp(schedule.next_unix_ms),
-            schedule.prompt
-        );
+        let missed = format!("missed at {}", timestamp(schedule.next_unix_ms));
+        let prompt = wakeup_text(label, missed, &schedule.prompt);
         let fire = draft
             .pre()
             .fire(id, label, *next, prompt)

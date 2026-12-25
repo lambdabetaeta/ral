@@ -380,9 +380,9 @@ fn card() -> Card {
 
 fn displays() -> Vec<Display> {
     let done = |outcome| Display::Done {
-        id: Some(u64::MAX),
+        id: u64::MAX,
         title: "done".into(),
-        elapsed_ms: Some(1),
+        elapsed_ms: 1,
         outcome,
     };
     let error = ErrorFact::new(wire().reason, "op".into(), ral_core::test_helper::site());
@@ -403,8 +403,10 @@ fn displays() -> Vec<Display> {
         Display::HarnessCall {
             verb: EnquiryAction::Pin,
             subject: Some("s".into()),
-            payload: "p".into(),
-            failed: true,
+            outcome: Err("p".into()),
+        },
+        Display::Skill {
+            name: "skill".into(),
         },
         Display::Verdict {
             call: BlockId::new(Seq::new(1, 0)),
@@ -573,7 +575,6 @@ fn forensics() -> Vec<Forensic> {
             spent: Some(Spent { used: 1, max: 2 }),
         },
         Forensic::SystemNote { text: "n".into() },
-        Forensic::HarnessResult { text: "r".into() },
         Forensic::Reap {
             title: "worker".into(),
             cause: "retention".into(),

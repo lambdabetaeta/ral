@@ -12,9 +12,8 @@ import {
   addUserMessage,
   closeStreamingProse,
   dialAddNote,
-  dialAddReadout,
   dialAddCall,
-  dialAddHarness,
+  dialAddEvent,
   addCardBlock,
   rotateRung,
   thinking,
@@ -23,7 +22,6 @@ import {
   setPreparing,
   dialAddProcessCard,
   dialAddHelpers,
-  dialAddHelperDone,
 } from "./chat-document.js";
 import { renderMarkCard } from "./card-renderer.js";
 import { waitingEl, setWaitingLine, startArmillary, stopArmillary } from "./armillary.js";
@@ -242,9 +240,9 @@ export function onDesktopEvent(p) {
       setThinking(false);
       dialAddCall(p);
       break;
-    case "harness_call":
+    case "event":
       setThinking(false);
-      dialAddHarness(p);
+      dialAddEvent(p);
       break;
     case "card":
       setThinking(false);
@@ -257,31 +255,8 @@ export function onDesktopEvent(p) {
     case "helpers":
       dialAddHelpers(p.busy);
       break;
-    case "helper_done":
-      dialAddHelperDone(p);
-      break;
     case "usage":
-      dialAddNote(formatUsage(p), "muted");
-      break;
-    case "stop_reason":
-      dialAddNote("[stop: " + p.reason + "]", "muted");
-      break;
-    case "warning":
-      setThinking(false);
-      dialAddNote(p.message, "warn");
-      break;
-    case "error":
-      setThinking(false);
-      dialAddNote("error: " + p.message, "bad");
-      break;
-    case "provider_error":
-      setThinking(false);
-      dialAddReadout(p);
-      break;
-    // Stalled is always Warn: the exchange survived and its partial reply stands.
-    case "stalled":
-      setThinking(false);
-      dialAddReadout(p);
+      dialAddNote(formatUsage(p));
       break;
     case "failure":
       setPreparing(null);

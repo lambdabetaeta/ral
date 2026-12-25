@@ -8,8 +8,8 @@ use crate::host::{Hold, Host, Launch, RebindMode, RebindOutcome, Stage};
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Provider, Toolset};
 use crate::record::{
-    Cause, Control, Forensic, NonEmpty, Post, Presentation, RECORD, Record, ScheduleOrigin, Sender,
-    Status, recover,
+    Cause, Control, Forensic, Post, Presentation, RECORD, Record, ScheduleOrigin, Sender, Status,
+    recover,
 };
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::io::terminal::TerminalState;
@@ -465,16 +465,16 @@ fn tree(run: &OwnDir) -> Host {
         .mailbox
         .deliver_report(Status::Replied(ral_core::data::FOValue::Unit))
         .unwrap();
-    let rows = NonEmpty::one(Presentation::Forensic(Forensic::SystemNote {
+    let row = Presentation::Forensic(Forensic::SystemNote {
         text: "test decision".into(),
-    }));
+    });
     root.mailbox
-        .message(first.address(), "a second task", |_| rows.clone())
+        .message(first.address(), "a second task", |_| row.clone())
         .unwrap();
     first.mailbox.close(Cause::Ended, None).unwrap();
     drop(first);
     let second = testkit::marshalled_child(&root, "second", "`inherit");
-    assert!(root.mailbox.dismiss(second.address(), |_| rows).unwrap());
+    assert!(root.mailbox.dismiss(second.address(), |_| row).unwrap());
     drop(second);
     testkit::host(root)
 }

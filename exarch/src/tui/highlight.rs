@@ -22,13 +22,7 @@ use ratatui::{
 /// an unterminated string or an unbalanced brace — colours nothing at all
 /// rather than guess.
 pub(super) fn highlight_ral(src: &str) -> Vec<Line<'static>> {
-    into_lines(highlight_ral_spans(src))
-}
-
-/// [`highlight_ral`] unsplit: the styled run for a source that is to be laid
-/// out by a caller of its own, such as a value sharing a row with a label.
-pub(super) fn highlight_ral_spans(src: &str) -> Vec<Span<'static>> {
-    highlighted_spans(src, &classify(src))
+    into_lines(highlighted_spans(src, &classify(src)))
 }
 
 fn default_ink() -> Style {

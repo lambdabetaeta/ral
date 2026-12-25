@@ -10,7 +10,7 @@ use crate::failure::notice;
 use crate::record::context::Context;
 use crate::record::{
     AgentId, Birth, BirthKind, Cause, Commit, Decision, Forensic, Line, LocalControl, LocalRow,
-    NonEmpty, PostId, Pre, Presentation, Refusal, Started, Status, Unavailable,
+    NonEmpty, PostId, Pre, Presentation, Refusal, Started, Status, Unavailable, message_text,
 };
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, ScopeNode};
@@ -26,8 +26,8 @@ pub(crate) enum DismissError {
     Uncertified(Unavailable),
 }
 
-fn presentation(rows: NonEmpty<Presentation>) -> NonEmpty<LocalRow> {
-    rows.map(|row| LocalRow::Authored(row.into()))
+fn shown(row: Presentation) -> NonEmpty<LocalRow> {
+    NonEmpty::one(LocalRow::Authored(row.into()))
 }
 
 impl Guard<'_> {
@@ -88,22 +88,22 @@ impl Guard<'_> {
         Ok((line, self.homes(&closed)))
     }
 
-    /// Write `actor`'s dismissal of `helper`, shown by `rows`: the line, and the
+    /// Write `actor`'s dismissal of `helper`, shown by `row`: the line, and the
     /// homes of those it closed. `None` if the helper had already ended.
     fn write_dismiss(
         &mut self,
         actor: &AgentAddress,
         helper: AgentId,
-        rows: impl FnOnce(bool) -> NonEmpty<Presentation>,
+        row: impl FnOnce(bool) -> Presentation,
     ) -> Result<Option<(u64, Vec<ScopeNode>)>, Unavailable> {
         let id = actor.id();
         let _ = self.desk(id)?;
         let closed = self.log.subtree(helper);
         if closed.is_empty() {
-            let _ = self.local(id, presentation(rows(false)), None, None)?;
+            let _ = self.local(id, shown(row(false)), None, None)?;
             return Ok(None);
         }
-        let shown = rows(true).into_iter().collect();
+        let shown = vec![row(true)];
         let line = self
             .decide(id, None, None, now_unix_ms(), |pre| {
                 Ok(pre.dismiss(id, helper, shown))
@@ -219,19 +219,20 @@ impl AgentMailbox {
         Ok((newborn, born))
     }
 
-    /// Note `text` to `target`; `rows` records, for this agent, whether it was
+    /// Note `text` to `target`; `row` records, for this agent, whether it was
     /// accepted, and must not call back into the bus.
     pub(crate) fn message(
         &self,
         target: &AgentAddress,
         text: &str,
-        rows: impl FnOnce(bool) -> NonEmpty<Presentation>,
+        row: impl FnOnce(Result<(), &Refused>) -> Presentation,
     ) -> Result<(), Refused> {
         let line = {
             let mut guard = self.run().lock()?;
             if self.id() == target.id() {
-                let _ = guard.local(self.id(), presentation(rows(false)), None, None)?;
-                return Err(Refused::SelfTarget);
+                let refused = Refused::SelfTarget;
+                let _ = guard.local(self.id(), shown(row(Err(&refused))), None, None)?;
+                return Err(refused);
             }
             let _ = guard.desk(self.id())?;
             let refused = if guard.living(target.id())?.is_none() {
@@ -244,18 +245,14 @@ impl AgentMailbox {
                 None
             };
             if let Some(refused) = refused {
-                let _ = guard.local(self.id(), presentation(rows(false)), None, None)?;
+                let _ = guard.local(self.id(), shown(row(Err(&refused))), None, None)?;
                 return Err(refused);
             }
             let decision = Decision::Message {
                 actor: self.id(),
                 target: target.id(),
-                text: format!(
-                    "[EXARCH AGENT {} MESSAGE: {}]\n{text}\n[/EXARCH]",
-                    self.id(),
-                    self.name()
-                ),
-                rows: rows(true).into_iter().collect(),
+                text: message_text(self.id(), self.name(), text),
+                rows: vec![row(Ok(()))],
             };
             guard.append(Line::Decision(decision), None, None)?.number
         };
@@ -289,18 +286,18 @@ impl AgentMailbox {
         self.finish_close(line, &homes, CancelCause::Cancelled)
     }
 
-    /// Close a direct helper; `false` if it had already ended. `rows` records,
+    /// Close a direct helper; `false` if it had already ended. `row` records,
     /// for this agent, whether it was dismissed, and must not call back into
     /// the bus.
     pub(crate) fn dismiss(
         &self,
         helper: &AgentAddress,
-        rows: impl FnOnce(bool) -> NonEmpty<Presentation>,
+        row: impl FnOnce(bool) -> Presentation,
     ) -> Result<bool, DismissError> {
         let written = self
             .run()
             .lock()
-            .and_then(|mut guard| guard.write_dismiss(self, helper.id(), rows))
+            .and_then(|mut guard| guard.write_dismiss(self, helper.id(), row))
             .map_err(DismissError::NotDismissed)?;
         let Some((line, homes)) = written else {
             if let Some(close) = self.run().closed_at(helper.id()) {

@@ -2,14 +2,14 @@
 
 /// How much of a dialable part is disclosed, low to high; `Ord` compares the
 /// rungs.  A run of `ral` work and a diff reach [`Self::Tally`]; a
-/// deliberation and an act floor at [`Self::Summary`].
+/// deliberation and an event floor at [`Self::Summary`].
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(super) enum Detail {
     /// The numbers alone: a run's `|>` effects counted on one line, a diff's
     /// header with its size bar and grain.
     Tally,
     /// The representative slice: the run's live tip, a deliberation's header,
-    /// an act's row, a diff's first [`super::diff::DIFF_PEEK_ROWS`] rows.
+    /// an event's one row beneath, a diff's first [`super::diff::DIFF_PEEK_ROWS`] rows.
     Summary,
     /// The whole thing: every call with its source, the whole deliberation,
     /// the whole payload, every hunk.

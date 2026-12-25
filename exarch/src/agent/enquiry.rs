@@ -7,8 +7,7 @@ use crate::bus::{AgentLog, AgentMailbox};
 use crate::enquiry::{Agents, Context, Pins, Request, Schedules};
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::record::{
-    AgentId, Authored, Display, EnquiryAction, Forensic, NonEmpty, Presentation, Unavailable,
-    act_line,
+    AgentId, Authored, Display, EnquiryAction, NonEmpty, Presentation, Unavailable, act_line,
 };
 use crate::shell_eval::surface::SurfaceApplier;
 use ral_core::carrier::Host;
@@ -70,20 +69,14 @@ impl<'a> Dispatch<'a> {
     fn row(
         act: EnquiryAction,
         subject: Option<&str>,
-        payload: String,
-        failed: bool,
-        text: String,
-    ) -> NonEmpty<Presentation> {
-        NonEmpty {
-            first: Display::HarnessCall {
-                verb: act,
-                subject: subject.map(str::to_string),
-                payload,
-                failed,
-            }
-            .into(),
-            rest: vec![Forensic::HarnessResult { text }.into()],
+        outcome: Result<String, String>,
+    ) -> Presentation {
+        Display::HarnessCall {
+            verb: act,
+            subject: subject.map(str::to_string),
+            outcome,
         }
+        .into()
     }
 
     fn stood(&mut self, act: EnquiryAction, subject: Option<&str>, newborn: Option<AgentId>) {
@@ -96,16 +89,15 @@ impl<'a> Dispatch<'a> {
         effect: Option<Authored>,
         act: EnquiryAction,
         subject: Option<&str>,
-        payload: String,
-        text: String,
+        said: String,
     ) -> Result<(), Error> {
-        let rows = Self::row(act, subject, payload, false, text).map(Authored::Present);
+        let row = Authored::Present(Self::row(act, subject, Ok(said)));
         let line = match effect {
             Some(first) => NonEmpty {
                 first,
-                rest: rows.into_iter().collect(),
+                rest: vec![row],
             },
-            None => rows,
+            None => NonEmpty::one(row),
         };
         drop(
             self.body
@@ -122,10 +114,10 @@ impl<'a> Dispatch<'a> {
         log: &mut AgentLog,
         act: EnquiryAction,
         subject: Option<&str>,
-        payload: String,
-        text: String,
+        reason: String,
     ) -> Result<(), Error> {
-        log.record_line(Self::row(act, subject, payload, true, text).map(Authored::Present))
+        let row = Authored::Present(Self::row(act, subject, Err(reason)));
+        log.record_line(NonEmpty::one(row))
             .map(drop)
             .map_err(|why| recording(&why))
     }
@@ -179,8 +171,7 @@ mod pins;
 mod schedules;
 
 fn refuse(log: &mut AgentLog, act: EnquiryAction, subject: Option<&str>, error: Error) -> Error {
-    let text = error.plain();
-    Dispatch::decline(log, act, subject, format!("refused: {text}"), text)
+    Dispatch::decline(log, act, subject, crate::failure::reason(&error))
         .err()
         .unwrap_or(error)
 }

@@ -65,15 +65,15 @@ fn resting_helpers_refuse_peers_but_take_a_parent_message() {
     let address = helper.address().clone();
     let _ = take(&mut helper);
     assert!(matches!(
-        peer.message(&address, "peer", |_| rows("refused")),
+        peer.message(&address, "peer", |_| row("refused")),
         Err(Refused::Resting)
     ));
-    root.message(&address, "allowed", |_| rows("message"))
+    root.message(&address, "allowed", |_| row("message"))
         .unwrap();
     assert!(
         matches!(take_with(&mut helper, Then::Job).0, (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nallowed\n[/EXARCH]"))
     );
-    peer.message(&address, "while working", |_| rows("message"))
+    peer.message(&address, "while working", |_| row("message"))
         .unwrap();
     assert!(
         matches!(take(&mut helper).0, (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nwhile working\n[/EXARCH]"))
@@ -105,7 +105,7 @@ fn a_parent_message_racing_expiry_is_taken_or_refused() {
         std::thread::scope(|scope| {
             let posting = scope.spawn(|| {
                 start.wait();
-                root.message(&address, "racing", |_| rows("message"))
+                root.message(&address, "racing", |_| row("message"))
             });
             start.wait();
             let lent = match helper.next() {

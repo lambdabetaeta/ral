@@ -80,10 +80,10 @@ fn a_refused_list_changes_nothing_and_names_every_fault_with_its_cure() {
         let line = one_appended_line(&dir, &log);
         assert!(matches!(
             line.as_slice(),
-            [
-                Record::Display(Display::HarnessCall { failed: true, .. }),
-                Record::Forensic(_)
-            ]
+            [Record::Display(Display::HarnessCall {
+                outcome: Err(_),
+                ..
+            })]
         ));
         let list = Request::Context(Context::List);
         assert_eq!(entries(enquiries.ask(list)), before);

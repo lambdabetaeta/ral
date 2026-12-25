@@ -173,7 +173,7 @@ pub(super) fn fold_styled_lines(
 
 /// `body` folded into the width left of `head`, with `head` on the first row
 /// and a blank of its width under every other — the one hanging fold in the
-/// kit, shared by an act's payload, a diff row's text and a labelled field.
+/// kit, shared by an event's remedy, a diff row's text and a labelled field.
 /// Style-preserving throughout, so a body may carry any ink its builder gave
 /// it, syntax highlighting included.
 pub(super) fn hang(

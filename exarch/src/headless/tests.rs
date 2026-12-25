@@ -1,6 +1,7 @@
 use super::*;
 use crate::agent::Agent;
 use crate::agent::testkit::{self, ral_call, scripted, set_provider};
+use crate::card::Card;
 use crate::host::Host;
 use crate::provider::Provider;
 use crate::provider::scripted::{Reply, Script};
@@ -193,6 +194,35 @@ fn only_the_roots_turns_are_counted() {
         fact_signal(agent, line, Record::Forensic(started))
     });
     assert_eq!(result_after(signals, &Ok(()))["num_turns"], 3);
+}
+
+/// The shared table of records, then what it lacks: a turn and two calls.
+#[test]
+fn what_stderr_shows_of_each_record() {
+    let call = |cmd: &str, intent: Option<&str>| {
+        Record::Display(Display::ToolCall {
+            tool: "ral".into(),
+            cmd: cmd.into(),
+            summary: intent.map(Into::into),
+        })
+    };
+    let turn = Forensic::TurnStarted {
+        turn: 5,
+        tuning: crate::provider::Tuning::initial(),
+        via: None,
+    };
+    let records = crate::record::event_table().into_iter().chain([
+        Record::Forensic(turn),
+        call("exarch-look 'seen.png'\necho done", Some("Look")),
+        call("echo hi", None),
+    ]);
+    let (mut out, mut err) = (io::sink(), Vec::new());
+    let mut h = Headless::new(ROOT, &mut out, &mut err);
+    for (line, record) in (1..).zip(records) {
+        h.accept(fact_signal(ROOT, line, record));
+    }
+    let err = String::from_utf8(err).unwrap();
+    assert_eq!(err, include_str!("tests/stderr.txt"));
 }
 
 #[test]

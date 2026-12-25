@@ -90,13 +90,7 @@ impl Dispatch<'_> {
             .map(|span| (filled.len(), span));
         gists.rest.extend(filled);
         let given = LocalTranscript::Gisted { gists };
-        self.stand(
-            Some(given.into()),
-            act,
-            subject,
-            taken.clone(),
-            taken.clone(),
-        )?;
+        self.stand(Some(given.into()), act, subject, taken.clone())?;
         let reading = self.reading()?;
         // exarch's own question ends with a list that suffices.
         if self.body.nudges.asking() && reading.suffices() {

@@ -1,7 +1,7 @@
 //! The pins family of the enquiries.
 
 use crate::card::{Card, encode_card};
-use crate::record::{Pins, act_line};
+use crate::record::Pins;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
 use ral_core::error::Error;
@@ -16,10 +16,9 @@ impl Dispatch<'_> {
         } else {
             EnquiryAction::Unpin
         };
-        let text = act_line(act, Some(key), None, false);
-        let rows = Self::row(act, Some(key), String::new(), false, text);
+        let row = Self::row(act, Some(key), Ok(String::new()));
         self.owner
-            .pin(key, card, rows.into_iter().collect())
+            .pin(key, card, vec![row])
             .map_err(|why| recording(&why))?;
         self.stood(act, Some(key), None);
         self.pin_list()

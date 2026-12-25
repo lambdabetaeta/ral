@@ -1,5 +1,5 @@
 use super::*;
-use crate::card::{Card, Change, Effect, Landed, Mark};
+use crate::card::{Card, Change, Effect, Mark};
 use crate::failure::{RecordingFailure, RecordingStage};
 use crate::record::{BlockKind, Blocks, Burst, Cursor, Presentation};
 use genai::chat::ToolResponse;
@@ -365,9 +365,9 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
                         .map(|change| change.path.as_str())
                         .collect::<Vec<_>>(),
                 )),
-                BlockKind::Observation {
-                    landed: Landed::Effect(Effect::Read(read)),
-                } => Some(("worker read", vec![read.path.as_str()])),
+                BlockKind::Effect(Effect::Read(read)) => {
+                    Some(("worker read", vec![read.path.as_str()]))
+                }
                 BlockKind::Card { .. } => Some(("worker card", vec![])),
                 _ => None,
             })

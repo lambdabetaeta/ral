@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 7e3e0408c
+generated_at_commit: 52a96475a
 generated_at_date: 2026-12-25
 covers_paths: [desktop/]
 ---
@@ -20,7 +20,7 @@ The layers depend downward only: folder < wire < assistant < seam < window. `sit
 - `folder/grant.rs`: `admit` wraps `exarch::vm::Folder::admit` and, under `StrictOffice`, refuses home, what holds it, and settings trees.
 ## Wire
 
-- `wire.rs`: every `#[derive(TS)]` type, exported to `desktop/ui/js/bindings/`; `ConversationUpdate::Events`, `DesktopEvent` (including `DesktopEvent::Warning`), `Withdrawal::of`, `FolderOutcome`, `TenureDto`, `RequestId`.
+- `wire.rs`: every `#[derive(TS)]` type, exported to `desktop/ui/js/bindings/`; `ConversationUpdate::Events`, `DesktopEvent`, `Withdrawal::of`, `FolderOutcome`, `TenureDto`, `RequestId`.
 
 ## Assistant
 
@@ -37,7 +37,7 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 
 ## Seam
 
-- `seam/narration.rs`: `Picture` draws a window's news as batches of `DesktopEvent`s: each slice of the root and its helpers, and of the present the root's unfinished text and state and how many helpers are at work.
+- `seam/narration.rs`: `Picture` draws a window's news as batches of `DesktopEvent`s. **It alone decides what the page is silent about**: the root's records are told, of any other agent only what it changed and spent and that it works.
 - `seam/ipc.rs`: the `desktop:*` event names (`CONVERSATION_EVENT`, `MODELS_REFRESHED`, `SIGN_IN_STEP`, `SIGN_IN_DONE`).
 
 ## Window

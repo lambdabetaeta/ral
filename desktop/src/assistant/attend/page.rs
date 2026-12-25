@@ -10,7 +10,7 @@ use crate::wire::{
 };
 use exarch::host::EngineLost;
 use exarch::provider::Pick;
-use exarch::record::{AgentId, Commit, Control, Forensic, Record};
+use exarch::record::{AgentId, Commit, Control, Event, Forensic, Record};
 use exarch::window::{News, Rewrite, Window};
 use ral_core::own::OwnDir;
 use std::collections::VecDeque;
@@ -429,7 +429,8 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                 self.back(back.into_iter().collect(), Some(why));
             }
             News::Fault(_, message) | News::Trouble(message) => {
-                self.events.push(DesktopEvent::Error { message });
+                let event = Event::error(&message);
+                self.events.push(DesktopEvent::event(event, true));
             }
             News::Gone(_, why) if !why.is_empty() => self.fail(why.join("\n")),
             News::Gone(..) | News::Certified | News::Present | News::Resumed(..) => {}

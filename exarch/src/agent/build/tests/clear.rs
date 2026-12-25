@@ -3,9 +3,7 @@ use crate::agent::nudge::Facts;
 use crate::bus::Deed;
 use crate::bus::{AgentAddress, Command, Next, Rewrite, Signal, Then, Unit};
 use crate::card::testkit::card_value;
-use crate::record::{
-    Commit, Control, Display, NonEmpty, PostId, Sender, Status, Transcript, Voice,
-};
+use crate::record::{Commit, Control, Display, PostId, Sender, Status, Transcript, Voice};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::carrier::{IdentityTransport, Transport as _};
 use ral_core::test_helper::eventually;
@@ -131,9 +129,9 @@ fn clear_closes_and_joins_helpers_drops_reports_and_keeps_human_and_peer_input()
     let generation = parent.generation();
     drive_clear(&mut parent, |address, _| {
         address.say("human before clear").unwrap();
-        let note = |_| {
+        let note = |_: Result<(), &crate::bus::Refused>| {
             let text = "peer message".into();
-            NonEmpty::one(Forensic::SystemNote { text }.into())
+            Forensic::SystemNote { text }.into()
         };
         peer.mailbox
             .message(address, "peer before clear", note)

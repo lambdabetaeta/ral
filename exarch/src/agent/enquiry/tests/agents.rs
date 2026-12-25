@@ -152,12 +152,10 @@ fn a_birth_overtaken_after_adoption_neither_attaches_nor_takes_its_task() {
                                     assert!(accepted);
                                     // The parked sync resumes only once this line is written.
                                     sealed.send(()).unwrap();
-                                    NonEmpty::one(
-                                        Forensic::SystemNote {
-                                            text: "dismiss parked helper".into(),
-                                        }
-                                        .into(),
-                                    )
+                                    crate::record::Forensic::SystemNote {
+                                        text: "dismiss parked helper".into(),
+                                    }
+                                    .into()
                                 })
                                 .unwrap()
                         );
@@ -401,12 +399,12 @@ fn fuel_bounds_depth_not_fanout() {
     });
 }
 
-/// The texts the acts left on the parent's record, in order.
-fn harness_results(enquiries: &Dispatch<'_>) -> Vec<String> {
+/// What came of each act on the parent's record, in order.
+fn outcomes(enquiries: &Dispatch<'_>) -> Vec<Result<String, String>> {
     agent_records(enquiries.body.log.seam())
         .into_iter()
         .filter_map(|record| match record {
-            Record::Forensic(Forensic::HarnessResult { text }) => Some(text),
+            Record::Display(Display::HarnessCall { outcome, .. }) => Some(outcome),
             _ => None,
         })
         .collect()
@@ -429,24 +427,23 @@ fn stop_scopes_to_descendants_without_ending_their_lives_or_helpers() {
                 refusal(AgentFailure::NotDescendant(outside.into()))
             );
         }
-        let stop_grandchild = |enquiries: &mut Dispatch<'_>, refused, says| {
+        let stop_grandchild = |enquiries: &mut Dispatch<'_>, says: Result<&str, &str>| {
             let (lines, syncs) = cursor(enquiries);
             enquiries.ask(stop("grandchild")).unwrap();
             assert_eq!(cursor(enquiries), (lines + 1, syncs));
             let commits = commits(enquiries.body.log.seam());
             assert!(matches!(commits[lines].values().as_slice(), [
-                Record::Display(Display::HarnessCall { verb, failed, .. }),
-                Record::Forensic(Forensic::HarnessResult { text }),
-            ] if *verb == EnquiryAction::Stop && *failed == refused && text == says));
+                Record::Display(Display::HarnessCall { verb, outcome, .. }),
+            ] if *verb == EnquiryAction::Stop
+                && outcome.as_ref().map(String::as_str).map_err(String::as_str) == says));
         };
-        stop_grandchild(&mut enquiries, true, "agent 'grandchild' is at rest");
+        stop_grandchild(&mut enquiries, Err("it is at rest"));
         assert!(enquiries.audit().is_none());
         let (_, exchange) = take_job(&mut grandchild.mailbox).expect("its task");
         grandchild.say("human follow-up").unwrap();
         stop_grandchild(
             &mut enquiries,
-            false,
-            "stopped agent 'grandchild': its current exchange is cancelled; its own helpers work on",
+            Ok("its current exchange is cancelled; its own agents work on"),
         );
         let audit = enquiries.audit().unwrap();
         assert!(
@@ -532,11 +529,8 @@ fn dismiss_joins_an_own_helper_and_takes_on_its_failures() {
         assert_eq!(cursor(enquiries).1, syncs);
         assert_eq!(enquiries.audit(), audit);
         assert_eq!(
-            harness_results(enquiries)[1..],
-            [
-                "dismissed agent 'helper'",
-                "agent 'helper' had already ended"
-            ]
+            outcomes(enquiries)[1..],
+            [Ok(String::new()), Err("it had already ended".into())]
         );
     });
 }
@@ -610,9 +604,8 @@ fn reply_stages_the_payload_last_write_wins() {
         let lines = commits(enquiries.body.log.seam());
         for (line, expected) in lines[start..].iter().zip(["first", "second"]) {
             assert!(matches!(line.values().as_slice(), [
-                Record::Display(Display::HarnessCall { verb, subject: None, payload, failed: false }),
-                Record::Forensic(Forensic::HarnessResult { .. }),
-            ] if *verb == EnquiryAction::Reply && payload == expected));
+                Record::Display(Display::HarnessCall { verb, subject: None, outcome: Ok(said) }),
+            ] if *verb == EnquiryAction::Reply && said == expected));
         }
     });
 }
@@ -657,6 +650,6 @@ fn queued_unsynced_message_keeps_admission_and_the_original_recording_failure() 
         let dir = enquiries.fleet.launch.run_dir();
         let records = crate::record::read_records(&dir.path().join(crate::record::RECORD)).unwrap();
         assert!(records.iter().any(|record| matches!(record,
-            Record::Display(Display::HarnessCall { verb, failed: false, .. }) if *verb == EnquiryAction::Message)));
+            Record::Display(Display::HarnessCall { verb, outcome: Ok(_), .. }) if *verb == EnquiryAction::Message)));
     });
 }

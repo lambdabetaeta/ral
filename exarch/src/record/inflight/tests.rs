@@ -56,11 +56,15 @@ fn change(path: &str, outcome: WriteOutcome, diff: Option<Diff>) -> Presentation
 
 // The one construction of an act's row.
 fn desk(verb: EnquiryAction, subject: Option<&str>, failed: bool) -> Presentation {
+    let outcome = if failed {
+        Err(String::new())
+    } else {
+        Ok(String::new())
+    };
     Display::HarnessCall {
         verb,
         subject: subject.map(Into::into),
-        payload: String::new(),
-        failed,
+        outcome,
     }
     .into()
 }

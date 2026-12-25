@@ -1,6 +1,6 @@
 # The transcript is an information graphic
 
-**The transcript is an information graphic: a block's kind is its shape, its agent its hue, its magnitude its lightness, size or grain; a card is an open document over a closed set of marks; an act is a barrier that renders alone.**
+**The transcript is an information graphic: a block's kind is its shape, its agent its hue, its magnitude its lightness, size or grain; a card is an open document over a closed set of marks; an event is one line of one shape.**
 
 The model is Bertin's *Sémiologie graphique*: a graphic is an encoding, and each visual variable carries one datum.
 
@@ -16,7 +16,7 @@ Variables differ in what they can say.
 
 | datum | variable | encoded in |
 |---|---|---|
-| block kind | shape | one rail glyph per kind, no two kinds sharing one |
+| block kind, or an event's sign | shape | one rail glyph each, no two sharing one |
 | producing agent | hue | rail, matrix row, pin frame; six hues descending in lightness so they separate under deuteranopia and protanopia |
 | magnitude (lines changed, tokens) | lightness | rail value step, the ctx% bar, the elapsed-wait bar |
 | magnitude | size | log2 bars on collapsed headers; one sparkline bar per call |
@@ -25,8 +25,8 @@ Variables differ in what they can say.
 
 - **The rail is the keystone.** The left two columns of every block carry shape, hue and lightness at once, so the session's shape reads as a thumbnail. The human's prompt is the one block not tinted by an agent's hue.
 - **Position separates events from state.** The rail on the left is what happened; the pin register on the right edge is what is ([[design/pins|pins]]). The agents-by-turns matrix re-projects the same blocks: row hue is the agent, brightness is token spend relative to the heaviest spender.
-- **Detail is dialled, not toggled.** A dialable part reads at `Tally` (the numbers), `Summary` (the representative slice) or `Full`, and opens at `Summary`. A run's effects and a diff dial down to `Tally`; a deliberation and an act floor at `Summary`. No block reduces to its glyph, and prose, being the answer rather than process, is never reduced.
-- **A run of observations is one block.** Reads, greps and execs are recoverable context and coalesce under the call that made them; a run of file changes and an act are barriers that end the run and draw whole.
+- **Detail is dialled, not toggled.** A dialable part reads at `Tally` (the numbers), `Summary` (the representative slice) or `Full`, and opens at `Summary`. A run's effects and a diff dial down to `Tally`; a deliberation and an event with a text beneath floor at `Summary`. No block reduces to its glyph, and prose, being the answer rather than process, is never reduced.
+- **A run of observations is one block.** Reads, greps and execs are recoverable context and coalesce under the call that made them; a run of file changes and an event are barriers that end the run.
 
 ## Cards: open documents over closed marks
 
@@ -46,17 +46,18 @@ Variables differ in what they can say.
 - A card is not the only source of presentation. Core reports observations that carry no mark, and exarch alone composes cards from them ([[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]). A file write or edit is not a card but one `Change` with its diff cut at the source ([[decisions/261006_a-file-change-is-one-fact|a-file-change-is-one-fact]]).
 - The model is taught the marks in its system prompt; the files are in [[map/exarch/cards|cards]].
 
-## Acts: a barrier that renders alone
+## Events: one line of one shape
 
-**An act changes the world outside the turn; an observation reads it.** An observation is recoverable by asking again; an act is not. The fleet's and the clock's audit trail is the acts, as the diff is the filesystem's.
+**Every event reads `mark verb [brackets] words`, with anything long on the rows beneath.** Answers, thoughts, scripts, diffs, cards and the effects of a call are not events.
 
-- An act renders as its own block, in arrival order, and is never folded into a neighbouring run of reads.
-- Acts are enquiry verbs: `spawn`, `stop`, `dismiss`, `message`, `reply`, `schedule`, `unschedule`, `gist` and `look`. Looking under a gist is an observation and draws no row.
-- Two shapes tell acts apart by when the effect lands: `↗` for a fleet act, which lands at once; `◷` for a time act, on a clock. `↘`, a subagent landing, is the inbound twin of `↗`. A refused act of either kind wears `╳`, the error mark.
-- **An act carries no magnitude.** Its consequence is not proportional to its argument: a four-word `message` can redirect an agent, while a long prompt may spawn one that does nothing. Its rail sits at the unlightened agent hue, which is the reading "no quantity here" should have.
-- One row reads `verb [subject] payload`. The verb column is pinned, because the verb vocabulary is closed and aligns down the page; the subject is a free name, so it is bracketed rather than given a column. A `reply` payload is ral source, coloured as ral. A `look` is the exception: `look [shape]`, or `look [refused: why]`, then the whole path on a row of its own, since a path is too long for a column.
-- **An act is drawn when the enquiry handler attempts it on its target.** A refusal there, such as `stop` on a non-descendant, is the same row under `╳` with a `refused:` payload in the error tier. A file `look` cannot read is refused there too. A refusal before the attempt (a spawn guard, a grant check, a payload decode, a `reply` from an agent that does not return) raises to the model and draws no row: nothing outside the turn moved, and a row would assert an event the world never saw.
-- The model's copy of a refusal is the raise; the row is the user's.
+- The mark says who moved: `↗` the agent does something beyond its own script, `↘` something comes back to it, `▪` exarch says something, `╳` something failed, was refused or was cancelled. Its colour says only that last.
+- The brackets hold the name where there is one, and what came of it where there is none: a `look` has no name, and its path, too long for the line, stands beneath.
+- Beneath stand what was said (a `spawn`, a `message`, a `reply`), what arrives (a message or a wakeup, without the header the model reads), a path, or the fields of a provider failure. A remedy, where there is one, is worded by each reader.
+- **An event is computed from its record on reading, and never stored.** What a reader does it decides from the record, never from an event, and no text for the model is made from one.
+- **An event carries no magnitude**, since a length of text would rank nothing: a four-word `message` can redirect an agent, while a long prompt may spawn one that does nothing, so its rail sits at the unlightened agent hue.
+- An event takes no blank row above it where a script or another event stands.
+
+An *act* changes the world outside the turn, where an observation only reads it; each enquiry verb is one, and loading a skill is not. **An act that the enquiry handler attempts is an event, done or refused**: a refusal keeps its verb, under `╳`, with `refused:` and the reason. The model's copy of a refusal is the raise. What fails before the attempt, such as an argument that does not decode, raises to the model alone.
 
 ## Rejected
 
@@ -64,10 +65,7 @@ Variables differ in what they can say.
 - **A per-block rail-only level:** a block never reduces to its glyph.
 - **A waver for low-confidence prose:** value oscillation reads as a render glitch and spends the lightness that means magnitude.
 - **Magnitude in hue, or in motion:** hue is unordered; motion cannot persist.
-- **A magnitude for acts** from payload length: ranking would be a lie on the ordered channel.
-- **An act left in a run of reads with its bar suppressed:** it is misfiled, not merely mis-decorated.
-- **Three pinned columns for an act row:** pinning a free-name column pads every row to the longest name nobody used.
-- **A row for a refused spawn:** it records a non-event.
+- **A column for the verb, or for the name:** pinning a free name pads every line to the longest name nobody used.
 - **A separate dashboard pane:** it duplicates the data; the transcript is the graphic.
 - **Concrete styles from a kit** instead of roles: a kit could bind magnitude to hue, and the palette would scatter across kit code.
 - **Typed card kinds beside one generic card:** two code paths and the typed-versus-generic split stay.

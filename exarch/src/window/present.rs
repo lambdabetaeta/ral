@@ -127,7 +127,7 @@ impl Presents {
                 live.vitals.gone = Some(failures);
             }
             Transient::Fault { text } => self.touch(agent, now).vitals.fault = Some(text),
-            Transient::StopReason(_) | Transient::Elided { .. } => {}
+            Transient::Elided { .. } => {}
         }
     }
 

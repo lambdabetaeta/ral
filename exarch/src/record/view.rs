@@ -1,5 +1,5 @@
 //! The view fold: folds the [`Transcript`] facts a scrollback draws, the
-//! [`Display`] records and the [`Forensic`] rows into [`Blocks`] — the memo
+//! [`Display`] records and every record that reads as an [`Event`] into [`Blocks`] — the memo
 //! `tui` and `headless` each keep their own of, stepped by the record and read
 //! through [`BlockKind`].
 //!
@@ -12,29 +12,28 @@
 //!
 //! [`Block`]'s constructor is private to this module: a printer draws a
 //! block, it cannot mint one.  [`Blocks::step`] is one exhaustive match over
-//! the outer `Record`, matching by reference: an arm that moves no block
-//! clones nothing.
+//! the outer `Record` and what it reads as.
 
 use super::{
-    Author, BlockId, Control, Display, Forensic, Model, NodeKind, Record, Recorded, Refusal, Row,
-    Seq, Status, Transcript, Voice,
+    BlockId, Control, Display, Event, Forensic, Model, NodeKind, Record, Recorded, Refusal, Row,
+    Seq, Transcript, Voice,
 };
 use crate::card::{Card, Change, Effect, Field, FieldVal, Landed, Mark, Role as Ink, Span};
-use crate::provider::{ProviderError, Usage};
+use crate::provider::Usage;
 use ral_core::data::FOValue;
-use ral_core::data::datum::Datum as _;
-use ral_core::shell::runtime::Observation;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 
 /// What a [`Block`] is: the [`Display`] records grouped as a reader takes
-/// them in, plus the [`Forensic`] rows this fold draws — errors, notes.
+/// them in, and each [`Event`] in its place.
 #[derive(Debug)]
 pub enum BlockKind {
     Burst(Burst),
     Prompt {
         text: String,
         turn: Option<u64>,
+        /// How a message or a wakeup reads; `None` for a person's own words.
+        arrival: Option<Event>,
     },
     Answer {
         text: String,
@@ -42,25 +41,11 @@ pub enum BlockKind {
     /// A call that stated no intent, its input unparsed: a bare barrier that
     /// owns nothing.
     Tool {
-        tool: String,
         cmd: String,
     },
-    HarnessCall {
-        verb: String,
-        subject: Option<String>,
-        payload: String,
-        failed: bool,
-    },
-    SubagentDone {
-        name: String,
-        outcome: Status<()>,
-        elapsed_ms: u64,
-    },
-    /// An observation read on its own: a denial, a worker's birth, or an
-    /// effect no call owns.
-    Observation {
-        landed: Landed,
-    },
+    Event(Event),
+    /// An effect no call owns.
+    Effect(Effect),
     /// A run of file changes from foreground or deferred work, read as one patch.
     Changes {
         changes: Vec<Change>,
@@ -69,40 +54,13 @@ pub enum BlockKind {
     Card {
         card: Card,
     },
-    Done {
-        id: Option<u64>,
-        title: String,
-        elapsed_ms: Option<u64>,
-        outcome: ral_core::fact::Done,
-    },
     Context {
         rows: Vec<Row>,
-    },
-    Cancelled,
-    Error {
-        text: String,
-    },
-    ProviderError {
-        error: ProviderError,
-    },
-    Stalled {
-        error: ProviderError,
-    },
-    SystemNote {
-        text: String,
     },
     /// A turn rule outside any burst.
     Turn {
         id: u64,
     },
-    /// `exarch` put copied lines over these turns.
-    Copied {
-        span: super::Span,
-    },
-    Rewound {
-        anchor: u64,
-    },
-    Cleared,
     /// Drawn by a printer between records ([`Blocks::aside`]), its content
     /// carried in the slot.  It closes the tail as any block does.
     Aside,
@@ -303,7 +261,7 @@ pub enum Delta {
     /// The tail was cut back to before a turn, and a block opened there.
     Rewound,
     /// Every earlier block was dropped; the memo holds only the clear's own
-    /// marker, [`BlockKind::Cleared`].
+    /// event.
     Cleared,
     /// The record moved no block: ambient totals, or a record that draws nothing.
     Quiet,
@@ -334,6 +292,8 @@ pub struct Blocks<S = ()> {
     /// The last turn's prompt size — the context gauge's numerator.
     last_input: u64,
     model: Option<Model>,
+    /// The last record that opened or grew a block recorded a failure.
+    failing: bool,
     /// High-water [`Seq`]: a record at or below it has been folded already,
     /// which is what makes a step idempotent.
     seen: Option<Seq>,
@@ -378,6 +338,11 @@ impl<S: Default> Blocks<S> {
     /// The context window the model in force was minted with, if known.
     pub fn context_window(&self) -> Option<u64> {
         self.model.as_ref().and_then(Model::window)
+    }
+
+    /// Whether the last record that opened or grew a block was a failure.
+    pub fn failing(&self) -> bool {
+        self.failing
     }
 
     /// The effect a [`Delta::Observed`] naming block `at` added.
@@ -427,14 +392,26 @@ impl<S: Default> Blocks<S> {
         if self.seen.is_some_and(|folded| seq <= folded) {
             return Ok((Delta::Quiet, Vec::new()));
         }
-        let delta = match record.value() {
-            Record::Transcript(p) => self.step_transcript(p),
-            Record::Control(control) => self
+        let delta = match (Event::of(record.value()), record.value()) {
+            (event, Record::Transcript(p)) => self.step_transcript(p, event),
+            (Some(event), _) => self.open(BlockKind::Event(event)),
+            (None, Record::Control(control)) => self
                 .step_control(&record.with_value(control))
                 .map_err(|reason| Refusal::at(seq, reason))?,
-            Record::Display(d) => self.step_display(seq, d.clone()),
-            Record::Forensic(f) => self.step_forensic(f),
+            (None, Record::Display(d)) => self.step_display(seq, d.clone()),
+            (None, Record::Forensic(f)) => self.step_forensic(f),
         };
+        if !matches!(delta, Delta::Observed(_) | Delta::Patched(_) | Delta::Quiet) {
+            self.failing = matches!(
+                record.value(),
+                Record::Forensic(
+                    Forensic::Error { .. }
+                        | Forensic::ProviderError { .. }
+                        | Forensic::TeardownFailed { .. }
+                        | Forensic::EngineDisconnected { .. }
+                )
+            );
+        }
         self.seen = Some(seq);
         Ok((delta, self.evict()))
     }
@@ -564,18 +541,12 @@ impl<S: Default> Blocks<S> {
     /// Only a foreground effect can join a call, across intervening blocks
     /// but not a bare call or the owning call's verdict.
     fn observe(&mut self, value: &FOValue, deferred: bool) -> Delta {
-        let Some(landed) = Observation::decode(value)
-            .ok()
-            .and_then(|obs| Landed::of(&obs.what))
-        else {
+        let Some(Landed::Effect(effect)) = Landed::decode(value) else {
             return Delta::Quiet;
         };
-        let effect = match landed {
-            Landed::Effect(effect) if !deferred => effect,
-            landed @ (Landed::Effect(_) | Landed::Surfaced(_) | Landed::Announced(_)) => {
-                return self.open(BlockKind::Observation { landed });
-            }
-        };
+        if deferred {
+            return self.open(BlockKind::Effect(effect));
+        }
         match self.foreground_call() {
             Some((at, call, rev)) => {
                 if call.absorb(effect) {
@@ -585,9 +556,7 @@ impl<S: Default> Blocks<S> {
                     Delta::Quiet
                 }
             }
-            None => self.open(BlockKind::Observation {
-                landed: Landed::Effect(effect),
-            }),
+            None => self.open(BlockKind::Effect(effect)),
         }
     }
 
@@ -610,26 +579,26 @@ impl<S: Default> Blocks<S> {
             .flatten()
     }
 
-    fn step_transcript(&mut self, p: &Transcript) -> Delta {
+    /// Open `event`'s block, where the record reads as one.
+    fn announce(&mut self, event: Option<Event>) -> Delta {
+        event.map_or(Delta::Quiet, |event| self.open(BlockKind::Event(event)))
+    }
+
+    fn step_transcript(&mut self, p: &Transcript, event: Option<Event>) -> Delta {
         match p {
             Transcript::UserPrompt {
                 turn, text, voice, ..
             } if *voice != Voice::Relay => self.open(BlockKind::Prompt {
                 text: text.clone(),
                 turn: Some(*turn),
+                arrival: event,
             }),
             Transcript::Steering { text, voice, .. } if *voice != Voice::Relay => {
                 self.open(BlockKind::Prompt {
                     text: text.clone(),
                     turn: None,
+                    arrival: event,
                 })
-            }
-            // A list with the agent's words in it is drawn by its act's row.
-            Transcript::Gisted { gists } if gists.iter().all(|gist| gist.by == Author::Copied) => {
-                let span = gists
-                    .iter()
-                    .fold(gists.first.span, |all, gist| all.hull(gist.span));
-                self.open(BlockKind::Copied { span })
             }
             Transcript::Rewound { anchor } => {
                 if let Some((at, keep)) = self.rewind_at(*anchor) {
@@ -644,13 +613,13 @@ impl<S: Default> Blocks<S> {
                         *rev += 1;
                     }
                 }
-                let _ = self.open(BlockKind::Rewound { anchor: *anchor });
+                let _ = self.announce(event);
                 Delta::Rewound
             }
             Transcript::Cleared => {
                 self.retired.extend(self.blocks.drain(..));
                 self.last_input = 0;
-                let _ = self.open(BlockKind::Cleared);
+                let _ = self.announce(event);
                 Delta::Cleared
             }
             Transcript::Gisted { .. }
@@ -664,7 +633,7 @@ impl<S: Default> Blocks<S> {
             | Transcript::AssistantMessage { .. }
             | Transcript::ToolDispatched { .. }
             | Transcript::ToolResult(_)
-            | Transcript::Looked(_) => Delta::Quiet,
+            | Transcript::Looked(_) => self.announce(event),
         }
     }
 
@@ -682,46 +651,20 @@ impl<S: Default> Blocks<S> {
                     effects: Vec::new(),
                     seen: HashSet::new(),
                 })),
-                None => self.open(BlockKind::Tool { tool, cmd }),
+                None => self.open(BlockKind::Tool { cmd }),
             },
-            Display::HarnessCall {
-                verb,
-                subject,
-                payload,
-                failed,
-            } => self.open(BlockKind::HarnessCall {
-                verb: verb.verb().into(),
-                subject,
-                payload,
-                failed,
-            }),
             Display::Verdict { call, verdict } => self.settle(call, verdict),
-            Display::SubagentDone {
-                name,
-                outcome,
-                elapsed_ms,
-            } => self.open(BlockKind::SubagentDone {
-                name,
-                outcome,
-                elapsed_ms,
-            }),
             Display::Observation { value, deferred } => self.observe(&value, deferred),
             Display::Change { change, deferred } => self.change(change, deferred),
             Display::Card { card } | Display::Resources { card } => {
                 self.open(BlockKind::Card { card })
             }
-            Display::Done {
-                id,
-                title,
-                elapsed_ms,
-                outcome,
-            } => self.open(BlockKind::Done {
-                id,
-                title,
-                elapsed_ms,
-                outcome,
-            }),
             Display::Context { rows } => self.open(BlockKind::Context { rows }),
+            // Each is an event, so opened before this is reached.
+            Display::HarnessCall { .. }
+            | Display::Skill { .. }
+            | Display::SubagentDone { .. }
+            | Display::Done { .. } => Delta::Quiet,
         }
     }
 
@@ -753,42 +696,20 @@ impl<S: Default> Blocks<S> {
                 self.usage += *usage;
                 Delta::Quiet
             }
-            Forensic::Cancelled => self.open(BlockKind::Cancelled),
-            Forensic::Error { text } => self.open(BlockKind::Error { text: text.clone() }),
-            // One record, two blocks: a stall wears the chrome that says the
-            // exchange survived it, and draws its cause rather than the
-            // truncation wrapping it.
-            Forensic::ProviderError { error } => match error.stall_cause() {
-                Some(cause) => self.open(BlockKind::Stalled {
-                    error: cause.clone(),
-                }),
-                None => self.open(BlockKind::ProviderError {
-                    error: error.clone(),
-                }),
-            },
-            Forensic::EngineDisconnected { cause } => self.open(BlockKind::SystemNote {
-                text: format!("the ral engine was lost ({}): {cause}", cause.code()),
-            }),
-            Forensic::EngineReplacing { cause } => self.open(BlockKind::SystemNote {
-                text: format!(
-                    "the ral engine was lost ({}): {cause} — replacing",
-                    cause.code()
-                ),
-            }),
-            Forensic::TeardownFailed { failure } => self.open(BlockKind::Error {
-                text: failure.clone(),
-            }),
-            Forensic::SystemNote { text } => {
-                self.open(BlockKind::SystemNote { text: text.clone() })
-            }
             Forensic::TurnStarted { turn, .. } => self.join(Member::Turn(*turn)),
-            // Drawn by nothing: a harness result is already said by its act
-            // row, and a nudge is the agent steering itself.
+            // A nudge is the agent steering itself; the events are opened
+            // before this is reached.
             Forensic::Nudge { .. }
-            | Forensic::HarnessResult { .. }
             | Forensic::Reap { .. }
             | Forensic::Prune { .. }
-            | Forensic::Retried { .. } => Delta::Quiet,
+            | Forensic::Retried { .. }
+            | Forensic::Cancelled
+            | Forensic::Error { .. }
+            | Forensic::ProviderError { .. }
+            | Forensic::EngineDisconnected { .. }
+            | Forensic::EngineReplacing { .. }
+            | Forensic::TeardownFailed { .. }
+            | Forensic::SystemNote { .. } => Delta::Quiet,
         }
     }
 }
@@ -801,6 +722,7 @@ impl<S> Blocks<S> {
             usage: Usage::default(),
             last_input: 0,
             model: None,
+            failing: false,
             seen: None,
         }
     }
@@ -812,6 +734,7 @@ impl<S> Blocks<S> {
             let BlockKind::Prompt {
                 text,
                 turn: Some(turn),
+                ..
             } = &b.kind
             else {
                 return None;
@@ -846,12 +769,6 @@ impl<S> Blocks<S> {
             .then_some((at, 0))
         })
     }
-}
-
-/// The line copied lines leave in scrollback, `tui` and `headless` alike.
-#[must_use]
-pub fn copied_line(span: super::Span) -> String {
-    format!("[exarch copied the opening lines of {span} in their place]")
 }
 
 /// The nodes a context shows as one [`Mark::Fields`] matrix under a

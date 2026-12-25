@@ -100,9 +100,9 @@ fn resource_rows_survey_the_agents_accumulators() {
     run(&mut session, "let probe_marker = 1");
     session.address().say("hold").unwrap();
     let peer = helper_of(&session.fleet, &session.mailbox, "peer");
-    let note = |_| {
+    let note = |_: Result<(), &crate::bus::Refused>| {
         let text = "fixture message".into();
-        crate::record::NonEmpty::one(crate::record::Forensic::SystemNote { text }.into())
+        crate::record::Forensic::SystemNote { text }.into()
     };
     peer.mailbox
         .message(session.address(), "go on", note)

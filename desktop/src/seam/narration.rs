@@ -1,14 +1,13 @@
-//! What the page draws of a run: the slices of the root and its helpers, folded by role, and of
-//! the present the root's unfinished answer and state and how many helpers are at work.
+//! What the page draws of a run: the slices of the root and its helpers, and of the present the
+//! root's unfinished answer and state and how many helpers are at work.
 #![deny(clippy::wildcard_enum_match_arm)]
 
-use crate::wire::{DesktopEvent, ReadoutDto, Severity, marks_dto};
+use crate::wire::{DesktopEvent, marks_dto};
 use exarch::card::{Card, change_card, observation_display_card};
-use exarch::provider::{ProviderError, StopReason, notable_stop};
-use exarch::record::fault::Readout;
+use exarch::provider::Usage;
 use exarch::record::{
-    AgentId, AgentState, Commit, Control, Display, Forensic, Record, Status, Transcript, Voice,
-    context_rows_card,
+    AgentId, AgentState, Commit, Control, Display, Event, Forensic, Record, Sign, Transcript,
+    Voice, context_rows_card,
 };
 use exarch::window::Window;
 use std::collections::BTreeSet;
@@ -43,13 +42,9 @@ impl Picture {
     }
 
     pub(crate) fn slice(&mut self, commit: &Commit) -> Vec<DesktopEvent> {
-        let role = if commit.agent() == self.root {
-            Role::Trunk
-        } else {
-            Role::Helper
-        };
+        let of_root = commit.agent() == self.root;
         let events: Vec<_> = (commit.records().iter())
-            .flat_map(|row| [stop_reason(role, row.value()), project(role, row.value())])
+            .flat_map(|row| project(of_root, row.value()))
             .flatten()
             .collect();
         self.drawn(&events);
@@ -113,10 +108,101 @@ impl Picture {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Role {
-    Trunk,
-    Helper,
+/// What a record puts on the page; nothing else decides silence. The root is told whole, a
+/// record's event before the end of its step.
+fn project(of_root: bool, record: &Record) -> [Option<DesktopEvent>; 2] {
+    if !of_root {
+        return [of_helper(record), None];
+    }
+    // Either ends the conversation, whose `Failure` says it.
+    let said = matches!(
+        record,
+        Record::Forensic(Forensic::TeardownFailed { .. } | Forensic::EngineDisconnected { .. })
+    );
+    let told = if let Record::Transcript(Transcript::Rewound { anchor }) = record {
+        Some(DesktopEvent::Rewound { turn: *anchor })
+    } else {
+        event(record).filter(|_| !said).or_else(|| fact(record))
+    };
+    let ends = matches!(
+        record,
+        Record::Transcript(Transcript::AssistantMessage { .. })
+            | Record::Control(Control::SessionClosed)
+            | Record::Forensic(Forensic::Cancelled | Forensic::Retried { .. })
+    );
+    [told, ends.then_some(DesktopEvent::Boundary)]
+}
+
+/// Of a helper the page is told what it changed and what it cost. (That it works is of the
+/// present.)
+fn of_helper(record: &Record) -> Option<DesktopEvent> {
+    match record {
+        Record::Display(Display::Change { change, deferred }) => {
+            Some(in_step(*deferred, change_card(change)))
+        }
+        Record::Forensic(Forensic::UsageDelta { usage, .. }) => spent(usage),
+        Record::Transcript(_) | Record::Control(_) | Record::Display(_) | Record::Forensic(_) => {
+            None
+        }
+    }
+}
+
+/// Urgent where it failed and no act of the agent's asked for it.
+fn event(record: &Record) -> Option<DesktopEvent> {
+    let event = Event::of(record)?;
+    let urgent = event.sign == Sign::Fault && matches!(record, Record::Forensic(_));
+    Some(DesktopEvent::event(event, urgent))
+}
+
+/// What the page draws of the root's record that is no event.
+fn fact(record: &Record) -> Option<DesktopEvent> {
+    match record {
+        Record::Transcript(Transcript::UserPrompt {
+            text,
+            turn,
+            voice: Voice::Human,
+            ..
+        }) => Some(DesktopEvent::Human {
+            text: text.clone(),
+            turn: Some(*turn),
+        }),
+        Record::Transcript(Transcript::Steering {
+            text,
+            voice: Voice::Human,
+            ..
+        }) => Some(DesktopEvent::Human {
+            text: text.clone(),
+            turn: None,
+        }),
+        Record::Display(display) => drawn_display(display),
+        Record::Forensic(Forensic::UsageDelta { usage, .. }) => spent(usage),
+        Record::Transcript(_) | Record::Control(_) | Record::Forensic(_) => None,
+    }
+}
+
+fn drawn_display(display: &Display) -> Option<DesktopEvent> {
+    Some(match display {
+        Display::ToolCall { tool, cmd, summary } => DesktopEvent::ToolCall {
+            tool: tool.clone(),
+            cmd: cmd.clone(),
+            summary: summary.clone(),
+        },
+        Display::Answer { text } => DesktopEvent::Token { text: text.clone() },
+        Display::Observation { value, deferred } => {
+            in_step(*deferred, observation_display_card(value)?)
+        }
+        Display::Change { change, .. } => standalone_card(change_card(change)),
+        Display::Card { card } => standalone_card(card.clone()),
+        Display::Context { rows } => process_card(context_rows_card(rows)),
+        Display::Resources { card } => process_card(card.clone()),
+        // Events, or nothing to draw.
+        Display::HarnessCall { .. }
+        | Display::Skill { .. }
+        | Display::SubagentDone { .. }
+        | Display::Done { .. }
+        | Display::Thinking { .. }
+        | Display::Verdict { .. } => return None,
+    })
 }
 
 fn process_card(card: Card) -> DesktopEvent {
@@ -131,206 +217,22 @@ fn standalone_card(card: Card) -> DesktopEvent {
     }
 }
 
-fn provider_error_severity(record: &ProviderError) -> Severity {
-    match record {
-        ProviderError::Api { .. }
-        | ProviderError::Overflow { .. }
-        | ProviderError::TooLarge { .. }
-        | ProviderError::Terminal(_)
-        | ProviderError::Credential(_)
-        | ProviderError::Unavailable(_) => Severity::Bad,
-        ProviderError::Cancelled
-        | ProviderError::Transient { .. }
-        | ProviderError::Refused(_)
-        | ProviderError::Truncated { .. } => Severity::Warn,
+/// A deferred fact has no step to be read in, so it stands alone.
+fn in_step(deferred: bool, card: Card) -> DesktopEvent {
+    if deferred {
+        standalone_card(card)
+    } else {
+        process_card(card)
     }
 }
 
-/// The word owed on why the trunk's reply stopped, ahead of its `Boundary`.
-fn stop_reason(role: Role, record: &Record) -> Option<DesktopEvent> {
-    let Record::Transcript(Transcript::AssistantMessage {
-        stop_reason: Some(raw),
-        ..
-    }) = record
-    else {
-        return None;
-    };
-    (role == Role::Trunk).then(|| notable(raw)).flatten()
-}
-
-fn notable(raw: &str) -> Option<DesktopEvent> {
-    notable_stop(&StopReason::from(raw.to_owned())).then(|| DesktopEvent::StopReason {
-        reason: raw.to_owned(),
+/// An unreported turn carries no figures.
+fn spent(usage: &Usage) -> Option<DesktopEvent> {
+    (usage.unreported == 0).then(|| DesktopEvent::Usage {
+        input: usage.input,
+        output: usage.output,
+        dollars: usage.exact_dollars().filter(|_| !usage.unmetered),
     })
-}
-
-/// Of the transcript, only the trunk's human messages, rewinds and reply ends are drawn.
-fn project_transcript(role: Role, transcript: &Transcript) -> Option<DesktopEvent> {
-    match transcript {
-        Transcript::UserPrompt {
-            text,
-            turn,
-            voice: Voice::Human,
-            ..
-        } if role == Role::Trunk => Some(DesktopEvent::Human {
-            text: text.clone(),
-            turn: Some(*turn),
-        }),
-        Transcript::Steering {
-            text,
-            voice: Voice::Human,
-            ..
-        } if role == Role::Trunk => Some(DesktopEvent::Human {
-            text: text.clone(),
-            turn: None,
-        }),
-        Transcript::Rewound { anchor } if role == Role::Trunk => {
-            Some(DesktopEvent::Rewound { turn: *anchor })
-        }
-        Transcript::AssistantMessage { .. } if role == Role::Trunk => Some(DesktopEvent::Boundary),
-        Transcript::UserPrompt { .. }
-        | Transcript::Steering { .. }
-        | Transcript::System { .. }
-        | Transcript::Notice { .. }
-        | Transcript::Briefed { .. }
-        | Transcript::Resumed { .. }
-        | Transcript::AssistantMessage { .. }
-        | Transcript::ToolDispatched { .. }
-        | Transcript::ToolResult(_)
-        | Transcript::Looked(_)
-        | Transcript::Gisted { .. }
-        | Transcript::Folded
-        | Transcript::Rewound { .. }
-        | Transcript::Cleared => None,
-    }
-}
-
-fn display(role: Role, display: &Display) -> Option<DesktopEvent> {
-    match display {
-        Display::Observation {
-            value,
-            deferred: true,
-        } => observation_display_card(value).map(standalone_card),
-        Display::ToolCall { .. }
-        | Display::HarnessCall { .. }
-        | Display::Observation {
-            deferred: false, ..
-        } if role == Role::Helper => None,
-        Display::Change {
-            change,
-            deferred: false,
-        } if role == Role::Helper => Some(process_card(change_card(change))),
-        Display::Card { card } if role == Role::Helper => Some(process_card(card.clone())),
-        Display::ToolCall { tool, cmd, summary } => Some(DesktopEvent::ToolCall {
-            tool: tool.clone(),
-            cmd: cmd.clone(),
-            summary: summary.clone(),
-        }),
-        Display::HarnessCall {
-            verb,
-            subject,
-            payload,
-            failed,
-        } => Some(DesktopEvent::HarnessCall {
-            verb: verb.verb().into(),
-            subject: subject.clone(),
-            payload: payload.clone(),
-            failed: *failed,
-        }),
-        Display::Observation {
-            value,
-            deferred: false,
-        } => observation_display_card(value).map(process_card),
-        Display::Change { change, .. } => Some(standalone_card(change_card(change))),
-        Display::Card { card } => Some(standalone_card(card.clone())),
-        Display::Context { rows } => Some(process_card(context_rows_card(rows))),
-        Display::Resources { card } => Some(process_card(card.clone())),
-        Display::Answer { text } if role == Role::Trunk => {
-            Some(DesktopEvent::Token { text: text.clone() })
-        }
-        Display::SubagentDone {
-            name,
-            outcome,
-            elapsed_ms,
-        } => {
-            #[allow(
-                clippy::cast_precision_loss,
-                reason = "elapsed-ms display precision; far below f64's mantissa"
-            )]
-            let elapsed_secs = *elapsed_ms as f64 / 1000.0;
-            Some(DesktopEvent::HelperDone {
-                name: name.clone(),
-                ok: matches!(outcome, Status::Replied(())),
-                elapsed_secs,
-            })
-        }
-        Display::Done { .. }
-        | Display::Thinking { .. }
-        | Display::Answer { .. }
-        | Display::Verdict { .. } => None,
-    }
-}
-
-fn forensic(role: Role, forensic: &Forensic) -> Option<DesktopEvent> {
-    match forensic {
-        Forensic::Error { .. }
-        | Forensic::ProviderError { .. }
-        | Forensic::EngineReplacing { .. }
-            if role == Role::Helper =>
-        {
-            None
-        }
-        // An unreported turn carries no figures; the stall readout says what happened.
-        Forensic::UsageDelta { usage, .. } if usage.unreported == 0 => Some(DesktopEvent::Usage {
-            input: usage.input,
-            output: usage.output,
-            dollars: usage.exact_dollars().filter(|_| !usage.unmetered),
-        }),
-        Forensic::EngineReplacing { cause } => Some(DesktopEvent::Warning {
-            message: format!(
-                "the ral engine was lost ({}): {cause} — replacing",
-                cause.code()
-            ),
-        }),
-        Forensic::Error { text } => Some(DesktopEvent::Error {
-            message: text.clone(),
-        }),
-        Forensic::ProviderError { error } => Some(match error.stall_cause() {
-            Some(cause) => {
-                DesktopEvent::Stalled(ReadoutDto::new(Readout::stall(cause), Severity::Warn))
-            }
-            None => DesktopEvent::ProviderError(ReadoutDto::new(
-                Readout::fatal(error),
-                provider_error_severity(error),
-            )),
-        }),
-        Forensic::Cancelled | Forensic::Retried { .. } if role == Role::Trunk => {
-            Some(DesktopEvent::Boundary)
-        }
-        Forensic::Cancelled
-        | Forensic::Nudge { .. }
-        | Forensic::SystemNote { .. }
-        | Forensic::HarnessResult { .. }
-        | Forensic::Reap { .. }
-        | Forensic::Prune { .. }
-        | Forensic::EngineDisconnected { .. }
-        | Forensic::TeardownFailed { .. }
-        | Forensic::Retried { .. }
-        | Forensic::UsageDelta { .. }
-        | Forensic::TurnStarted { .. } => None,
-    }
-}
-
-fn project(role: Role, record: &Record) -> Option<DesktopEvent> {
-    match record {
-        Record::Transcript(transcript) => project_transcript(role, transcript),
-        Record::Control(Control::SessionClosed) if role == Role::Trunk => {
-            Some(DesktopEvent::Boundary)
-        }
-        Record::Control(_) => None,
-        Record::Display(record) => display(role, record),
-        Record::Forensic(record) => forensic(role, record),
-    }
 }
 
 #[cfg(test)]
@@ -338,8 +240,8 @@ mod tests {
     use super::*;
     use exarch::card::{Change, Mark};
     use exarch::failure::ServiceFailure;
-    use exarch::provider::{CutShort, Usage};
-    use exarch::record::{Cause, NonEmpty};
+    use exarch::provider::{CutShort, ProviderError};
+    use exarch::record::{Cause, EnquiryAction, NonEmpty, Status};
     use ral_core::data::datum::Datum as _;
     use ral_core::fact::Read;
     use ral_core::shell::runtime::{Observation, Observed, WriteOutcome};
@@ -349,29 +251,47 @@ mod tests {
         serde_json::to_value(event).unwrap()
     }
 
-    /// What each role shows of `record`.
-    fn shown(record: impl Into<Record>) -> [Value; 2] {
-        let record = record.into();
-        [Role::Trunk, Role::Helper].map(|role| wire(project(role, &record)))
+    fn words(value: &Value) -> String {
+        match value {
+            Value::Array(all) => all.iter().map(words).collect(),
+            Value::Object(map) => (map.iter())
+                .map(|(key, value)| {
+                    let said = value.as_str().filter(|_| key == "text" || key == "label");
+                    said.map_or_else(|| words(value), str::to_owned)
+                })
+                .collect(),
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => String::new(),
+        }
     }
 
-    #[test]
-    fn only_the_trunks_human_messages_are_shown() {
-        let text = || "hello".to_owned();
-        let prompt = Transcript::UserPrompt {
-            turn: 1,
-            text: text(),
-            voice: Voice::Human,
-        };
-        let steering = Transcript::Steering {
-            text: text(),
-            voice: Voice::Human,
-        };
-        // Steering joins a turn, so it is no anchor for a rewind.
-        for (transcript, turn) in [(prompt, Some(1)), (steering, None)] {
-            let human = json!({"type": "human", "text": "hello", "turn": turn});
-            assert_eq!(shown(transcript), [human, Value::Null]);
+    /// An event as `[sign, head, beneath, urgent, hint]`, a card as `[type, words]`.
+    fn gist(event: &Value) -> Value {
+        let marks = event["marks"].as_array();
+        match event["type"].as_str() {
+            Some("event") => {
+                let (head, beneath) = marks.unwrap().split_first().unwrap();
+                let beneath: String = beneath.iter().map(words).collect();
+                json!([
+                    event["sign"],
+                    words(head),
+                    beneath,
+                    event["urgent"],
+                    event["hint"]
+                ])
+            }
+            Some(kind @ ("card" | "process_card")) => json!([kind, words(&event["marks"])]),
+            _ => event.clone(),
         }
+    }
+
+    /// What the page is told of `record`, by the root and by a helper.
+    fn shown(record: impl Into<Record>) -> [Value; 2] {
+        let record = record.into();
+        [true, false].map(|of_root| {
+            (project(of_root, &record).into_iter().flatten())
+                .map(|event| gist(&wire(Some(event))))
+                .collect()
+        })
     }
 
     fn change(deferred: bool) -> Display {
@@ -396,150 +316,219 @@ mod tests {
         }
     }
 
-    /// A deferred fact has no call beside it to be read in, so it stands alone.
+    fn usage(unreported: u32, unmetered: bool, unpriced: u32) -> Forensic {
+        Forensic::UsageDelta {
+            usage: Usage {
+                input: 7,
+                unreported,
+                unmetered,
+                unpriced,
+                ..Usage::default()
+            },
+            generation: None,
+            provider: None,
+        }
+    }
+
     #[test]
-    fn a_helpers_facts_fold_into_the_dial_or_vanish_unless_deferred() {
-        let bytes = vec![0xff, 0xfe];
+    fn what_the_page_is_told_of_each_record() {
+        use ral_core::fact::{ConnectionClosed, ConnectionFailure, ProtocolPeer};
+        let human = |turn: Option<u64>| json!({"type": "human", "text": "hello", "turn": turn});
+        let boundary = json!({"type": "boundary"});
+        let spent =
+            |dollars: Value| json!({"type": "usage", "input": 7, "output": 0, "dollars": dollars});
+        let text = || "hello".to_owned();
+        let closed = ConnectionFailure::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine));
+        let terminal = || ProviderError::Terminal(ServiceFailure::new("an invalid URL"));
         let call = Display::ToolCall {
             tool: "ral".into(),
             cmd: "ls".into(),
             summary: None,
         };
         let card = Display::Card {
-            card: Card(vec![Mark::Raw { bytes }]),
+            card: Card(vec![Mark::Raw {
+                bytes: vec![0xff, 0xfe],
+            }]),
         };
-        for (fact, kinds, says) in [
-            (call, ["tool_call", ""], "ls"),
-            (card, ["card", "process_card"], "\u{fffd}\u{fffd}"),
-            (change(false), ["card", "process_card"], "result.txt"),
-            (change(true), ["card", "card"], "write result.txt committed"),
-            (observation(false), ["process_card", ""], "source.txt"),
-            (observation(true), ["card", "card"], "read source.txt"),
-            (Display::Context { rows: vec![] }, ["process_card"; 2], ""),
-        ] {
-            let what = format!("{fact:?}");
-            for (event, kind) in shown(fact).into_iter().zip(kinds) {
-                assert_eq!(event["type"].as_str().unwrap_or_default(), kind, "{what}");
-                let mut told = String::new();
-                for mark in event["marks"].as_array().into_iter().flatten() {
-                    told += mark["text"].as_str().unwrap_or_default();
-                    for span in mark["spans"].as_array().into_iter().flatten() {
-                        told += span["text"].as_str().unwrap();
-                    }
-                }
-                told += event["cmd"].as_str().unwrap_or_default();
-                assert!(kind.is_empty() || told.contains(says), "{event}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_stall_is_a_warning_beside_graded_provider_errors() {
-        let terminal = || ProviderError::Terminal(ServiceFailure::new("an invalid URL"));
-        let transient = ProviderError::Transient {
-            cause: ServiceFailure::new("a silent stream"),
-            attempts: 1,
+        let refused = Display::HarnessCall {
+            verb: EnquiryAction::Message,
+            subject: Some("bob".into()),
+            outcome: Err("no live agent by that name".into()),
         };
-        let cut = |cause| ProviderError::Truncated {
-            cause: Box::new(cause),
+        let done = |outcome| Display::SubagentDone {
+            name: "hunter".into(),
+            outcome,
+            elapsed_ms: 72_000,
         };
-        let stop_reason = "length".into();
-        for (error, kind, severity) in [
-            (terminal(), "provider_error", "bad"),
-            (ProviderError::Cancelled, "provider_error", "warn"),
-            (transient, "provider_error", "warn"),
+        let rows: [(Record, Value, Value); 19] = [
             (
-                cut(CutShort::OutputCap { stop_reason }),
-                "provider_error",
-                "warn",
+                Transcript::UserPrompt {
+                    turn: 1,
+                    text: text(),
+                    voice: Voice::Human,
+                }
+                .into(),
+                json!([human(Some(1))]),
+                json!([]),
             ),
-            (cut(CutShort::Stalled(terminal())), "stalled", "warn"),
-        ] {
-            let [trunk, helper] = shown(Forensic::ProviderError { error });
-            assert_eq!([&trunk["type"], &trunk["severity"]], [kind, severity]);
-            assert_eq!(helper, Value::Null);
+            (
+                // Steering joins a turn, so it is no anchor for a rewind.
+                Transcript::Steering {
+                    text: text(),
+                    voice: Voice::Human,
+                }
+                .into(),
+                json!([human(None)]),
+                json!([]),
+            ),
+            (
+                Transcript::Rewound { anchor: 3 }.into(),
+                json!([{"type": "rewound", "turn": 3}]),
+                json!([]),
+            ),
+            (Control::SessionClosed.into(), json!([boundary]), json!([])),
+            (
+                Forensic::Cancelled.into(),
+                json!([["╳", "turn cancelled", "", true, null], boundary]),
+                json!([]),
+            ),
+            (
+                Forensic::TeardownFailed {
+                    failure: "still there".into(),
+                }
+                .into(),
+                json!([]),
+                json!([]),
+            ),
+            (
+                call.into(),
+                json!([{"type": "tool_call", "tool": "ral", "cmd": "ls", "summary": null}]),
+                json!([]),
+            ),
+            (
+                card.into(),
+                json!([["card", "\u{fffd}\u{fffd}"]]),
+                json!([]),
+            ),
+            (
+                change(false).into(),
+                json!([["card", "write result.txt committed"]]),
+                json!([["process_card", "write result.txt committed"]]),
+            ),
+            (
+                change(true).into(),
+                json!([["card", "write result.txt committed"]]),
+                json!([["card", "write result.txt committed"]]),
+            ),
+            (
+                observation(false).into(),
+                json!([["process_card", "read source.txt"]]),
+                json!([]),
+            ),
+            (
+                observation(true).into(),
+                json!([["card", "read source.txt"]]),
+                json!([]),
+            ),
+            (
+                refused.into(),
+                json!([[
+                    "╳",
+                    "message [bob] refused: no live agent by that name",
+                    "",
+                    false,
+                    null
+                ]]),
+                json!([]),
+            ),
+            (
+                done(Status::Failed(Cause::Panicked("boom".into()))).into(),
+                json!([[
+                    "╳",
+                    "agent [hunter] failed after 1 min 12 secs: panicked: boom",
+                    "",
+                    false,
+                    null
+                ]]),
+                json!([]),
+            ),
+            (
+                Forensic::Error {
+                    text: "boom".into(),
+                }
+                .into(),
+                json!([["╳", "error boom", "", true, null]]),
+                json!([]),
+            ),
+            (
+                Forensic::ProviderError {
+                    error: ProviderError::Truncated {
+                        cause: Box::new(CutShort::Stalled(terminal())),
+                    },
+                }
+                .into(),
+                json!([[
+                    "╳",
+                    "error stream stalled",
+                    "causean invalid URLkeptpartial reply",
+                    true,
+                    null
+                ]]),
+                json!([]),
+            ),
+            (
+                Forensic::EngineReplacing {
+                    cause: ral_core::carrier::Disconnect::Lost(closed),
+                }
+                .into(),
+                json!([[
+                    "╳",
+                    "engine lost and being replaced: the connection to the engine closed: end of stream from the engine",
+                    "",
+                    true,
+                    null
+                ]]),
+                json!([]),
+            ),
+            (
+                usage(0, false, 0).into(),
+                json!([spent(json!(0.0))]),
+                json!([spent(json!(0.0))]),
+            ),
+            // On a plan there is no price to tell.
+            (
+                usage(0, true, 0).into(),
+                json!([spent(Value::Null)]),
+                json!([spent(Value::Null)]),
+            ),
+        ];
+        for (record, root, helper) in rows {
+            let what = format!("{record:?}");
+            assert_eq!(shown(record), [root, helper], "{what}");
+        }
+        for (unreported, unpriced, root) in [(1, 0, json!([])), (0, 1, json!([spent(Value::Null)]))]
+        {
+            assert_eq!(shown(usage(unreported, false, unpriced))[0], root);
         }
     }
 
     #[test]
-    fn a_helpers_errors_and_lost_engine_stay_in_the_log() {
-        use ral_core::fact::{ConnectionClosed, ConnectionFailure, ProtocolPeer};
-        let closed = ConnectionFailure::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine));
-        let replacing = Forensic::EngineReplacing {
-            cause: ral_core::carrier::Disconnect::Lost(closed),
-        };
-        let error = Forensic::Error {
-            text: "boom".into(),
-        };
-        for (fact, kind) in [(replacing, "warning"), (error, "error")] {
-            let [trunk, helper] = shown(fact);
-            assert_eq!(trunk["type"], kind);
-            assert_eq!(helper, Value::Null);
-        }
-    }
-
-    fn usage(usage: Usage) -> [Value; 2] {
-        shown(Forensic::UsageDelta {
-            usage,
-            generation: None,
-            provider: None,
-        })
-    }
-
-    #[test]
-    fn a_helpers_usage_counts_toward_the_one_bill_unless_unreported() {
-        for (unreported, input) in [(0, json!(7)), (1, Value::Null)] {
-            let told = usage(Usage {
-                input: 7,
-                unreported,
-                ..Usage::default()
-            });
-            for event in told {
-                assert_eq!(event["input"], input);
-            }
-        }
-    }
-
-    #[test]
-    fn a_turn_on_a_plan_or_without_a_price_is_told_without_a_cost() {
-        for (unmetered, unpriced, dollars) in [
-            (false, 0, json!(0.0)),
-            (true, 0, Value::Null),
-            (false, 1, Value::Null),
-        ] {
-            let [trunk, _] = usage(Usage {
-                unmetered,
-                unpriced,
-                ..Usage::default()
-            });
-            assert_eq!(trunk["dollars"], dollars);
-        }
-    }
-
-    #[test]
-    fn a_finished_helper_is_named_with_its_outcome() {
-        for (outcome, ok) in [
-            (Status::Replied(()), true),
-            (Status::Failed(Cause::Panicked("boom".into())), false),
-        ] {
-            let done = Display::SubagentDone {
-                name: "letters".into(),
-                outcome,
-                elapsed_ms: 2_000,
-            };
-            let event = json!({
-                "type": "helper_done", "name": "letters", "ok": ok, "elapsed_secs": 2.0
-            });
-            assert_eq!(shown(done), [event.clone(), event]);
-        }
-    }
-
-    #[test]
-    fn only_a_notable_stop_is_told() {
-        assert_eq!(wire(notable("content_filter"))["reason"], "content_filter");
-        for ordinary in ["end_turn", "stop", "tool_use", "max_tokens", "replied"] {
-            assert_eq!(wire(notable(ordinary)), Value::Null, "{ordinary}");
-        }
+    fn an_event_crosses_with_its_head_first() {
+        let cancelled = Record::Forensic(Forensic::Cancelled);
+        assert_eq!(
+            wire(event(&cancelled)),
+            json!({
+                "type": "event",
+                "sign": "╳",
+                "marks": [{"mark": "text", "spans": [
+                    {"role": "bad", "text": "turn"},
+                    {"text": " "},
+                    {"text": "cancelled"},
+                ]}],
+                "hint": null,
+                "urgent": true,
+            })
+        );
     }
 
     const ROOT: AgentId = AgentId::new(7);
@@ -549,23 +538,24 @@ mod tests {
     }
 
     #[test]
-    fn a_line_is_one_ordered_batch_and_only_the_roots_tail_bounds() {
+    fn a_line_is_one_ordered_batch() {
         let error = |text: &str| Record::Forensic(Forensic::Error { text: text.into() });
         let mut picture = Picture::new(ROOT);
         let records = NonEmpty {
             first: error("first"),
             rest: vec![error("second"), Record::Forensic(Forensic::Cancelled)],
         };
+        let told = slice(&mut picture, records);
+        let told: Vec<_> = told.as_array().unwrap().iter().map(gist).collect();
         assert_eq!(
-            slice(&mut picture, records),
+            json!(told),
             json!([
-                {"type": "error", "message": "first"},
-                {"type": "error", "message": "second"},
+                ["╳", "error first", "", true, null],
+                ["╳", "error second", "", true, null],
+                ["╳", "turn cancelled", "", true, null],
                 {"type": "boundary"},
             ])
         );
-        let closed = Record::Control(Control::SessionClosed);
-        assert_eq!(shown(closed), [json!({"type": "boundary"}), Value::Null]);
     }
 
     #[test]

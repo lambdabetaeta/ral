@@ -2,7 +2,7 @@
 //! `ral-core` before any user or model source compiles — the resident agent
 //! surface core itself should not own.
 
-use crate::card::{Card, Diff, Mark, Role, Span, encode_card, encode_edit, text_for_number};
+use crate::card::{Diff, encode_edit, encode_skill, text_for_number};
 use crate::enquiry::{Look, Request};
 use crate::failure::{
     CardFailure, DecodeRefusal, EditFailure, ExarchFailure, LiteralMiss, SkillFailure,
@@ -1014,15 +1014,8 @@ fn builtin_skill(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settle
         .ok_or_else(|| skill::refusal(SkillFailure::Missing(name.into())))?;
     let place = found.place();
     let body = skill::read_skill_body(&found)?;
-    // Only once the body is in hand, so the card never claims a load that did
-    // not happen.
-    let line = Mark::Text {
-        spans: vec![
-            Span::new(Role::Code, format!("[{name}]")),
-            Span::plain(" skill loaded"),
-        ],
-    };
-    mooring.surface_data(encode_card(&Card(vec![line])));
+    // Only once the body is in hand, so no load is claimed that did not happen.
+    mooring.surface_data(encode_skill(name));
     Ok(Value::string(format!("// skill root: {place}\n\n{body}")))
 }
 

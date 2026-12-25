@@ -9,11 +9,12 @@
 //! as an agent.
 
 use super::palette::{AgentSlot, PROMPT_INK, lighten};
+use crate::record::Sign;
 use ratatui::style::Style;
 use ratatui::text::Span;
 
 /// The shape a block wears, one glyph per kind and no two kinds sharing one.
-/// Derived from [`crate::record::BlockKind`]; chrome's own [`super::block::Chrome`]
+/// Derived from [`crate::record::BlockKind`]; a view's own [`super::block::Chrome`]
 /// is lifted into this set by `Shape::rail_kind`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum RailKind {
@@ -25,19 +26,10 @@ pub(super) enum RailKind {
     /// The thinking lane. The answer it reached is a separate `Markdown`
     /// block, so deliberation and conclusion stay distinct in the rail.
     Thinking,
-    Subagent,
-    /// Any other [`EnquiryAction`](crate::record::EnquiryAction): an act on the fleet,
-    /// landing now.
-    FleetAct,
-    /// `schedule`, `unschedule` — an act that lands on a clock instead.
-    TimeAct,
-    Turn,
-    Error,
     /// The human's turn — the one kind not tinted by an agent's hue.
     Prompt,
-    /// Any other chrome notice: a model switch, a stop reason, copied lines.
-    /// A stall is not one of them; it wears [`Self::Error`].
-    Note,
+    /// An event, and the window's own cards.
+    Event(Sign),
 }
 impl RailKind {
     /// The shape glyph. Every one is a single display column, so the rail keeps
@@ -50,13 +42,8 @@ impl RailKind {
             Self::ToolCall(false) => "▸",
             Self::Markdown => "·",
             Self::Thinking => "∴",
-            Self::Subagent => "↘",
-            Self::FleetAct => "↗",
-            Self::TimeAct => "◷",
-            Self::Turn => "━",
-            Self::Error => "╳",
             Self::Prompt => "❖",
-            Self::Note => "▪",
+            Self::Event(sign) => sign.glyph(),
         }
     }
 }
@@ -71,16 +58,11 @@ pub(super) const RAIL_SHAPES: &[(RailKind, &str)] = &[
     (RailKind::ToolCall(true), "shell script (expanded)"),
     (RailKind::Markdown, "assistant text"),
     (RailKind::Thinking, "thinking"),
-    (RailKind::Subagent, "agent notification"),
-    (
-        RailKind::FleetAct,
-        "agent action (spawn, stop, dismiss, message, reply)",
-    ),
-    (RailKind::TimeAct, "scheduling"),
-    (RailKind::Turn, "turn boundary"),
-    (RailKind::Error, "error, refusal or stop"),
     (RailKind::Prompt, "user prompt"),
-    (RailKind::Note, "system note"),
+    (RailKind::Event(Sign::Out), Sign::Out.gloss()),
+    (RailKind::Event(Sign::Back), Sign::Back.gloss()),
+    (RailKind::Event(Sign::Fault), Sign::Fault.gloss()),
+    (RailKind::Event(Sign::Note), Sign::Note.gloss()),
 ];
 
 /// Bucket a magnitude onto a `0..=3` lightness step, thresholds tracking `log2`

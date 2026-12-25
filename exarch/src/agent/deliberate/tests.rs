@@ -484,7 +484,7 @@ fn cancel_between_run_batch_and_drain_does_not_leak_reply_into_next_deliberation
     let outcome = session.deliberate(&exchange);
     assert!(matches!(outcome, Ok(Outcome::Cancelled)), "{outcome:?}");
     assert_eq!(dispatched(&records(&session)), ["r1", "c2"]);
-    let staged = |r: &Record| matches!(r, Record::Display(Display::HarnessCall { verb, failed: false, .. }) if *verb == EnquiryAction::Reply);
+    let staged = |r: &Record| matches!(r, Record::Display(Display::HarnessCall { verb, outcome: Ok(_), .. }) if *verb == EnquiryAction::Reply);
     assert!(records(&session).iter().any(staged));
     let reported = session.address().inspect(|view| view.report().is_some());
     assert!(!reported.unwrap());
@@ -665,9 +665,9 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
         let helper = (*grandchild).clone();
         on_call(move || match source {
             Source::Parent => {
-                let note = |_| {
+                let note = |_: Result<(), &crate::bus::Refused>| {
                     let text = "fixture message".into();
-                    crate::record::NonEmpty::one(Forensic::SystemNote { text }.into())
+                    Forensic::SystemNote { text }.into()
                 };
                 let parent = recipient.parent().unwrap().clone();
                 crate::bus::AgentAddress::new(parent, recipient.run().clone())

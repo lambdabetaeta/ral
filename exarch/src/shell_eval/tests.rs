@@ -658,10 +658,13 @@ fn card_lines(records: &[Record]) -> Vec<String> {
 }
 
 #[test]
-fn a_loaded_skill_is_one_line_on_the_rail_and_a_listing_none() {
+fn a_loaded_skill_is_recorded_by_name_and_a_listing_not_at_all() {
     let engine = fresh();
     let loaded = surfaced(&engine, "skill exarch-sandbox");
-    assert_eq!(card_lines(&loaded), ["[exarch-sandbox] skill loaded"]);
+    assert!(
+        matches!(&loaded[..], [Record::Display(Display::Skill { name })] if name == "exarch-sandbox"),
+        "{loaded:?}"
+    );
     assert_eq!(card_lines(&surfaced(&engine, "skill-list")), [""; 0]);
 }
 

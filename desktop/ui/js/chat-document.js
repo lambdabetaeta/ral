@@ -166,10 +166,9 @@ export function rotateRung(block) {
   bump(block);
 }
 
-// The tip names the latest step or warning, so retries and failures stay visible when collapsed.
-function dialHeaderText(dial) {
-  const latest = dial.entries.findLast((e) => e.intent || e.text);
-  return latest ? latest.intent || latest.text : "";
+// The tip names the latest step, or the latest event where there is no step.
+function dialHeaderText({ entries }) {
+  return entries.findLast((e) => e.intent)?.intent ?? entries.findLast((e) => e.text)?.text ?? "";
 }
 
 export function renderDialBlock(block) {
@@ -216,11 +215,10 @@ export function renderDialBlock(block) {
   return el;
 }
 
-// Warn/bad entries show at every rung; calls start at 1, scripts and process cards at 2.
+// Calls and event heads start at rung 1, scripts, process cards and what is beneath an event at
+// rung 2; an urgent event is whole at every rung.
 function renderDialEntry(entry, rung) {
-  if (entry.kind === "note") return noteLine(entry);
-  if (entry.kind === "readout") return readoutBlock(entry);
-  if (entry.kind === "helper") return rung >= 2 ? helperLine(entry) : null;
+  if (entry.kind === "event") return renderEvent(entry, rung);
   const children = [
     rung >= 1 && entry.intent ? entryHeading(entry) : null,
     rung >= 2 ? entryScript(entry) : null,
@@ -233,19 +231,28 @@ function renderDialEntry(entry, rung) {
   return item;
 }
 
+function renderEvent({ marks, hint, urgent }, rung) {
+  if (rung === 0 && !urgent) return null;
+  const whole = rung === 2 || urgent;
+  const item = document.createElement("div");
+  item.className = "dial-entry dial-event";
+  item.append(renderMarkCard(whole ? marks : marks.slice(0, 1)));
+  if (whole && hint) item.append(noteLine("↳ " + hint));
+  return item;
+}
+
 function entryHeading(entry) {
   const heading = document.createElement("div");
-  heading.className = "dial-entry-head" + (entry.kind === "harness" && entry.failed ? " failed" : "");
+  heading.className = "dial-entry-head";
   heading.textContent = entry.intent;
   return heading;
 }
 
 function entryScript(entry) {
-  const script = entry.kind === "harness" ? entry.detail : entry.script;
-  if (!script) return null;
+  if (!entry.script) return null;
   const pre = document.createElement("pre");
   pre.className = "dial-script";
-  pre.textContent = script;
+  pre.textContent = entry.script;
   highlightRal(pre);
   return pre;
 }
@@ -257,43 +264,10 @@ function renderDialNotes(notes) {
   return box;
 }
 
-function noteLine(note) {
+function noteLine(text) {
   const line = document.createElement("div");
-  line.className = "dial-note" + (note.cls ? " " + note.cls : "");
-  line.textContent = note.text;
-  return line;
-}
-
-function readoutBlock(r) {
-  const box = document.createElement("div");
-  box.className = "dial-entry";
-  const line = (text, cls) => noteLine({ text, cls });
-  const grid = document.createElement("div");
-  grid.className = "fields";
-  for (const { label, value } of r.fields) {
-    const l = document.createElement("div");
-    l.className = "f-label";
-    l.textContent = label;
-    const v = document.createElement("div");
-    v.className = "f-value";
-    v.textContent = value;
-    grid.append(l, v);
-  }
-  box.append(line(r.headline, r.severity), ...(r.fields.length ? [grid] : []),
-    ...r.hints.map((h) => line("↳ " + h, "muted")));
-  return box;
-}
-
-export function dialAddReadout(p) {
-  const dial = ensureDial();
-  dial.entries.push({ kind: "readout", ...p });
-  bump(dial);
-}
-
-function helperLine(entry) {
-  const line = document.createElement("div");
-  line.className = "dial-note" + (entry.ok ? "" : " bad");
-  line.textContent = entry.text;
+  line.className = "dial-note";
+  line.textContent = text;
   return line;
 }
 
@@ -303,14 +277,18 @@ export function dialAddCall(p) {
   bump(dial);
 }
 
-export function dialAddHarness(p) {
+/** The glyph leads the head, in the verb's ink, so that only a fault is red.
+ * @param {Extract<import("./bindings/DesktopEvent.ts").DesktopEvent, { type: "event" }>} p */
+export function dialAddEvent({ sign, marks: [first, ...beneath], hint, urgent }) {
+  const { spans } = /** @type {Extract<typeof first, { mark: "text" }>} */ (first);
+  const head = [{ role: spans[0].role, text: sign + " " }, ...spans];
   const dial = ensureDial();
   dial.entries.push({
-    kind: "harness",
-    intent: p.verb + (p.subject ? " " + p.subject : ""),
-    detail: p.payload,
-    failed: Boolean(p.failed),
-    cards: [],
+    kind: "event",
+    text: head.map((s) => s.text).join(""),
+    marks: [{ mark: "text", spans: head }, ...beneath],
+    hint,
+    urgent,
   });
   bump(dial);
 }
@@ -331,23 +309,9 @@ export function dialAddHelpers(busy) {
   bump(dial);
 }
 
-export function dialAddHelperDone(p) {
-  const dial = ensureDial();
-  dial.entries.push({
-    kind: "helper",
-    ok: Boolean(p.ok),
-    text: "helper \"" + p.name + "\" " + (p.ok ? "finished" : "did not finish")
-      + " (" + p.elapsed_secs.toFixed(1) + "s)",
-  });
-  bump(dial);
-}
-
-// Telemetry cannot open a dial; warn/bad notes always do.
-export function dialAddNote(text, cls) {
-  const urgent = cls === "warn" || cls === "bad";
-  const dial = urgent ? ensureDial() : openDial;
-  if (!dial) return;
-  if (urgent) dial.entries.push({ kind: "note", text, cls });
-  else dial.notes.push({ text, cls: cls || "" });
-  bump(dial);
+// Telemetry cannot open a dial.
+export function dialAddNote(text) {
+  if (!openDial) return;
+  openDial.notes.push(text);
+  bump(openDial);
 }

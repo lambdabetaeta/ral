@@ -3,6 +3,7 @@
 use super::{AgentId, Cause, JobId, Life, LocalControl, NonEmpty, Post, PostId, Sender, Status};
 use ral_core::data::FOValue;
 use std::collections::BTreeMap;
+use std::fmt;
 
 /// One agent's mail. Its owner's parent, which decides what it owes, is the
 /// forest's to say.
@@ -265,4 +266,58 @@ pub(crate) fn listed<'a>(
             | Sender::Seed(_) => None,
         })
         .collect()
+}
+
+/// A message as its target reads it; [`read_message`] undoes it.
+pub(crate) fn message_text(from: AgentId, name: &str, words: &str) -> String {
+    format!("[EXARCH AGENT {from} MESSAGE: {name}]\n{words}\n[/EXARCH]")
+}
+
+/// The sender's name and the words of a [`message_text`].
+pub(crate) fn read_message(text: &str) -> Option<(&str, &str)> {
+    let (_, rest) = text
+        .strip_prefix("[EXARCH AGENT ")?
+        .split_once(" MESSAGE: ")?;
+    let (name, rest) = rest.split_once("]\n")?;
+    Some((name, rest.strip_suffix("\n[/EXARCH]")?))
+}
+
+/// A wakeup as its agent reads it, `when` being its trigger or the time it
+/// missed; [`read_wakeup`] undoes it.
+pub(crate) fn wakeup_text(label: &str, when: impl fmt::Display, prompt: &str) -> String {
+    format!("[scheduled '{label}' · {when}] {prompt}")
+}
+
+/// The label and the prompt of a [`wakeup_text`].
+pub(crate) fn read_wakeup(text: &str) -> Option<(&str, &str)> {
+    let (header, prompt) = text.strip_prefix("[scheduled '")?.split_once("] ")?;
+    let (label, _) = header.rsplit_once("' · ")?;
+    Some((label, prompt))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reading_undoes_making() {
+        let words = "are you there?\n  [/EXARCH] ]\n' · ] done";
+        let message = message_text(AgentId::new(1), "hunter", "are you there?");
+        assert_eq!(
+            message,
+            "[EXARCH AGENT 1 MESSAGE: hunter]\nare you there?\n[/EXARCH]"
+        );
+        let wakeup = wakeup_text("check-ci", "after 90m", "look at CI again");
+        assert_eq!(
+            wakeup,
+            "[scheduled 'check-ci' · after 90m] look at CI again"
+        );
+        let label = "first' · second";
+        for words in ["are you there?", words] {
+            let message = message_text(AgentId::new(1), "hunter", words);
+            assert_eq!(read_message(&message), Some(("hunter", words)));
+            let wakeup = wakeup_text(label, "after 90m", words);
+            assert_eq!(read_wakeup(&wakeup), Some((label, words)));
+        }
+    }
 }

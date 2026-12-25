@@ -3,13 +3,13 @@
 //! The reply goes to stdout; progress, failures, and the run summary go to stderr.
 
 use crate::SessionInfo;
-use crate::card::{self, Card, Landed, Mark, Tag, observation_card};
+use crate::card::{self, Mark, Tag, observation_card};
 use crate::port::{BusReceiver, Port, Signal, Sink, WORKER_PANIC_PREFIX};
-use crate::provider::{Selected, Usage};
+use crate::provider::{Selected, StopReason, Usage, notable_stop};
 use crate::record::fault::Remedy;
 use crate::record::{
-    self, AgentId, Blocks, Cause, Control, Delta, Member, PostId, Record, Recorded, Status,
-    Transient, Unavailable,
+    self, AgentId, Blocks, Cause, Control, Delta, Event, Forensic, Member, PostId, Record,
+    Recorded, Status, Transcript, Transient, Unavailable,
 };
 use crate::shell_eval::user_json;
 use ral_core::{data::FOValue, own::OwnDir};
@@ -223,11 +223,11 @@ impl<'a> Headless<'a> {
     }
 }
 
-/// Condense a surfaced [`Card`]'s mark tree to stderr lines.  This is only a
-/// rendering; the trace keeps the structural fact each card was composed from.
-fn card_stderr(card: &Card) -> Vec<String> {
+/// Condense a card's mark tree to stderr lines.  This is only a rendering; the
+/// trace keeps the structural fact each card was composed from.
+fn card_stderr(marks: &[Mark]) -> Vec<String> {
     let mut out = Vec::new();
-    for mark in card.marks() {
+    for mark in marks {
         match mark {
             Mark::Text { spans } => {
                 let text: String = spans.iter().map(|s| s.text.as_str()).collect();
@@ -236,7 +236,9 @@ fn card_stderr(card: &Card) -> Vec<String> {
             Mark::Measure(m) => out.push(format!("[{}: {}]", m.label, m.readout.plain())),
             Mark::Fields { rows } => {
                 for f in rows {
-                    out.push(format!("  {}: {}", f.label, f.value.plain()));
+                    // Continuations go deeper, so none reads as the next field.
+                    let value = f.value.plain().replace('\n', "\n    ");
+                    out.push(format!("  {}: {value}", f.label));
                 }
             }
             Mark::Diff { path, diff } => {
@@ -305,7 +307,7 @@ fn result_json(h: &Headless, r: &Result<(), String>, elapsed: std::time::Duratio
         }),
         stop_reason: h.last_stop.clone().unwrap_or_else(|| {
             // Neither fallback may default to "completed": a recovered panic
-            // leaves no StopReason, and an error with none means the run ended
+            // leaves no stop reason, and an error with none means the run ended
             // before producing a `reply`.  The `error` field carries the detail.
             if h.panicked {
                 "panicked".into()
@@ -353,6 +355,18 @@ impl Sink for Headless<'_> {
             }
             _ => {}
         }
+        match rec.value() {
+            Record::Transcript(Transcript::AssistantMessage {
+                stop_reason: Some(raw),
+                ..
+            }) if notable_stop(&StopReason::from(raw.clone())) => {
+                self.last_stop = Some(raw.clone());
+            }
+            Record::Forensic(Forensic::Error { text }) if text.starts_with(WORKER_PANIC_PREFIX) => {
+                self.panicked = true;
+            }
+            _ => {}
+        }
     }
 
     fn transient(&mut self, id: AgentId, t: &Transient) {
@@ -365,10 +379,6 @@ impl Sink for Headless<'_> {
             return;
         }
         match t {
-            Transient::StopReason(raw) => {
-                self.last_stop = Some(raw.clone());
-                let _ = writeln!(self.err, "[stop: {raw}]");
-            }
             Transient::Fault { text } | Transient::Elided { text } => {
                 let _ = writeln!(self.err, "{text}");
             }
@@ -410,17 +420,18 @@ impl Headless<'_> {
     fn step(&mut self, rec: &Recorded<Record>) {
         let mut fold = std::mem::take(&mut self.fold);
         match fold.step(rec).0 {
-            Delta::Opened | Delta::Joined | Delta::Cleared => {
+            // A rewind cuts first and opens its event after.
+            Delta::Opened | Delta::Joined | Delta::Cleared | Delta::Rewound => {
                 if let Some(block) = fold.blocks().back() {
                     self.print_block(block.kind());
                 }
             }
             Delta::Observed(at) => {
                 if let Some(effect) = fold.observed(at) {
-                    self.print_card(&observation_card(&Landed::Effect(effect.clone())));
+                    self.print_marks(observation_card(effect).marks());
                 }
             }
-            Delta::Grew | Delta::Patched(_) | Delta::Rewound | Delta::Quiet => {}
+            Delta::Grew | Delta::Patched(_) | Delta::Quiet => {}
         }
         self.fold = fold;
     }
@@ -434,101 +445,34 @@ impl Headless<'_> {
         use record::BlockKind as K;
         match kind {
             K::Burst(burst) => match burst.members().last() {
-                Some(Member::Call(call)) => {
-                    self.print_call(call.tool(), Some(call.intent()), call.cmd());
-                }
+                Some(Member::Call(call)) => self.print_call(Some(call.intent()), call.cmd()),
                 Some(Member::Turn(turn)) => self.print_turn(*turn),
                 Some(Member::Thinking(_)) | None => {}
             },
-            K::Tool { tool, cmd } => self.print_call(tool, None, cmd),
-            // A stderr line has no rail hue and no column budget, so an act
-            // wears the same `[tool: …]` shape a call does.
-            K::HarnessCall {
-                verb,
-                subject,
-                payload,
+            K::Tool { cmd } => self.print_call(None, cmd),
+            K::Event(event)
+            | K::Prompt {
+                arrival: Some(event),
                 ..
-            } => {
-                let _ = writeln!(self.err, "[tool: {verb}]");
-                if let Some(s) = subject {
-                    let _ = writeln!(self.err, "  {s}");
-                }
-                for line in payload.lines() {
-                    let _ = writeln!(self.err, "  {line}");
-                }
-            }
-            // Sub-agent tokens never reach `out`.
-            K::SubagentDone {
-                name,
-                outcome,
-                elapsed_ms,
-            } => {
-                let took =
-                    crate::card::elapsed_phrase(std::time::Duration::from_millis(*elapsed_ms));
-                let _ = match outcome {
-                    Status::Replied(()) => {
-                        writeln!(self.err, "[agent {name} replied after {took}]")
-                    }
-                    Status::Failed(reason) => {
-                        writeln!(self.err, "[agent {name} failed after {took}: {reason}]")
-                    }
-                    Status::Stopped => {
-                        writeln!(self.err, "[agent {name} stopped after {took}]")
-                    }
-                };
-            }
-            K::Error { text } => {
-                if text.starts_with(WORKER_PANIC_PREFIX) {
-                    self.panicked = true;
-                }
-                let _ = writeln!(self.err, "error: {text}");
-            }
-            K::SystemNote { text } => {
-                let _ = writeln!(self.err, "{text}");
-            }
-            K::ProviderError { error } => self.print_readout(&record::fault::Readout::fatal(error)),
-            K::Stalled { error } => self.print_readout(&record::fault::Readout::stall(error)),
-            K::Observation { landed } => self.print_card(&observation_card(landed)),
+            } => self.print_event(event),
+            K::Effect(effect) => self.print_marks(observation_card(effect).marks()),
             K::Changes { changes, .. } => {
                 if let Some(change) = changes.last() {
-                    self.print_card(&card::change_card(change));
+                    self.print_marks(card::change_card(change).marks());
                 }
             }
-            K::Card { card } => self.print_card(card),
-            K::Done {
-                id,
-                title,
-                elapsed_ms,
-                outcome,
-            } => {
-                let elapsed = elapsed_ms.map(std::time::Duration::from_millis);
-                let _ = writeln!(
-                    self.err,
-                    "{}",
-                    card::settled_text(*id, title, elapsed, outcome)
-                );
-            }
-            K::Context { rows } => {
-                self.print_card(&record::context_rows_card(rows));
-            }
+            K::Card { card } => self.print_marks(card.marks()),
+            K::Context { rows } => self.print_marks(record::context_rows_card(rows).marks()),
             K::Turn { id } => self.print_turn(*id),
-            K::Copied { span } => {
-                let _ = writeln!(self.err, "{}", record::copied_line(*span));
-            }
-            K::Rewound { anchor } => {
-                let _ = writeln!(self.err, "[rewound to turn {anchor}]");
-            }
-            K::Cleared => {
-                let _ = writeln!(self.err, "[cleared]");
-            }
-            K::Prompt { .. } | K::Answer { .. } | K::Cancelled | K::Aside => {}
+            K::Prompt { .. } | K::Answer { .. } | K::Aside => {}
         }
     }
 
-    fn print_call(&mut self, tool: &str, intent: Option<&str>, cmd: &str) {
-        let _ = writeln!(self.err, "[tool: {tool}]");
+    fn print_call(&mut self, intent: Option<&str>, cmd: &str) {
+        let mut mark = "▸";
         for line in intent.into_iter().flat_map(str::lines).chain(cmd.lines()) {
-            let _ = writeln!(self.err, "  {line}");
+            let _ = writeln!(self.err, "{mark} {line}");
+            mark = " ";
         }
     }
 
@@ -537,33 +481,18 @@ impl Headless<'_> {
         let _ = writeln!(self.err, "[turn {turn}]");
     }
 
-    fn print_card(&mut self, card: &Card) {
-        for line in card_stderr(card) {
+    fn print_marks(&mut self, marks: &[Mark]) {
+        for line in card_stderr(marks) {
             let _ = writeln!(self.err, "{line}");
         }
     }
 
-    /// A provider failure's [`record::fault::Readout`] as plain stderr lines,
-    /// following [`card_stderr`]'s `Mark::Fields` convention (`  label: value`).
-    /// A multi-line value (`prettify` can produce one) keeps its two-space
-    /// indent on continuation lines, so it never reads as a new field.
-    fn print_readout(&mut self, readout: &record::fault::Readout) {
-        let _ = writeln!(self.err, "error: {}", readout.headline);
-        for f in &readout.fields {
-            let value = match &f.datum {
-                record::fault::Datum::Text(text) => text.clone(),
-                record::fault::Datum::Seconds(secs) => crate::clock::hms(*secs),
-            };
-            let mut lines = value.split('\n');
-            let first = lines.next().unwrap_or("");
-            let _ = writeln!(self.err, "  {}: {first}", f.label);
-            // Deeper than a label line: a `key: value` continuation from a
-            // pretty-printed body must not read as the next field.
-            for line in lines {
-                let _ = writeln!(self.err, "    {line}");
-            }
-        }
-        for remedy in &readout.remedies {
+    /// An event's mark and head, what is beneath it, and its remedy.
+    fn print_event(&mut self, event: &Event) {
+        let head: String = event.head.iter().map(|span| span.text.as_str()).collect();
+        let _ = writeln!(self.err, "{} {head}", event.sign.glyph());
+        self.print_marks(&event.beneath);
+        if let Some(remedy) = event.remedy {
             let hint = match remedy {
                 Remedy::Reroute => {
                     "rerun with --model to pick a model or endpoint with a larger window"

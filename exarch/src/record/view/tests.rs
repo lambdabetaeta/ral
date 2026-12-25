@@ -64,6 +64,13 @@ fn note(text: &str) -> Forensic {
     Forensic::SystemNote { text: text.into() }
 }
 
+fn head(block: &Block) -> String {
+    let BlockKind::Event(event) = block.kind() else {
+        panic!("an event: {:?}", block.kind());
+    };
+    event.head.iter().map(|span| span.text.as_str()).collect()
+}
+
 fn burst(block: &Block) -> &Burst {
     let BlockKind::Burst(burst) = block.kind() else {
         panic!("expected a burst, got {:?}", block.kind());
@@ -132,10 +139,8 @@ fn a_rewind_cuts_from_the_anchors_first_block() {
         delta(&mut memo, 10, Transcript::Rewound { anchor: 3 }),
         Delta::Rewound
     );
-    assert!(matches!(
-        memo.blocks().iter().map(Block::kind).collect::<Vec<_>>()[..],
-        [_, _, _, BlockKind::Rewound { anchor: 3 }]
-    ));
+    assert_eq!(memo.blocks().len(), 4);
+    assert_eq!(head(&memo.blocks()[3]), "rewind [turn 3]");
     let _ = step(&mut memo, 11, Transcript::Rewound { anchor: 1 });
     assert_eq!(memo.blocks().len(), 1);
 }
@@ -162,7 +167,7 @@ fn a_rewind_cuts_inside_a_burst() {
     let [kept, marker] = &memo.blocks().iter().collect::<Vec<_>>()[..] else {
         panic!("the cut burst and the rewind's marker");
     };
-    assert!(matches!(marker.kind(), BlockKind::Rewound { anchor: 5 }));
+    assert_eq!(head(marker), "rewind [turn 5]");
     let intents: Vec<_> = burst(kept).calls().map(Call::intent).collect();
     assert_eq!(intents, ["first"], "the calls from turn 5 on are gone");
 
@@ -197,10 +202,8 @@ fn a_clear_hands_back_what_it_dropped() {
     let (delta, dropped) = step(&mut memo, 3, Transcript::Cleared);
     assert_eq!(delta, Delta::Cleared);
     assert_eq!(dropped.len(), 1, "the answer before the clear");
-    assert!(matches!(
-        memo.blocks().iter().map(Block::kind).collect::<Vec<_>>()[..],
-        [BlockKind::Cleared]
-    ));
+    assert_eq!(memo.blocks().len(), 1);
+    assert_eq!(head(&memo.blocks()[0]), "clear");
     assert_eq!(memo.usage().input, 100, "usage persists");
     assert_eq!(memo.last_input(), 0, "the gauge numerator restarts");
 }
@@ -248,8 +251,9 @@ fn the_window_bounds_the_fold_as_blocks_land() {
     }
     assert_eq!(memo.blocks().len(), BLOCKS_WINDOW);
     assert_eq!(gone, 50, "every block that left was handed back");
-    assert!(
-        matches!(memo.blocks()[0].kind(), BlockKind::SystemNote { text } if text == "block 51"),
+    assert_eq!(
+        head(&memo.blocks()[0]),
+        "note block 51",
         "the oldest blocks go first"
     );
 }
@@ -371,4 +375,15 @@ fn an_effect_after_a_bare_call_stands_alone() {
         reads(burst(&memo.blocks()[0]).calls().next().unwrap()),
         Vec::<&str>::new()
     );
+}
+
+#[test]
+fn a_failure_stands_until_a_record_grows_the_view_again() {
+    let mut memo = Blocks::default();
+    let _ = step(&mut memo, 1, call("look at x"));
+    let _ = step(&mut memo, 2, Forensic::Error { text: "e".into() });
+    let _ = step(&mut memo, 3, verdict(BlockId::new(Seq::new(1, 0))));
+    assert!(memo.failing(), "a verdict does not change it");
+    let _ = step(&mut memo, 4, Forensic::Cancelled);
+    assert!(!memo.failing(), "a cancelled turn is not a failure");
 }

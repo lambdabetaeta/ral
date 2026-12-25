@@ -37,12 +37,12 @@ kinds! {
         Looked, Gisted, Folded, Rewound,
     }
     display: Display {
-        Thinking, Answer, ToolCall, HarnessCall, Verdict, SubagentDone, Observation, Change,
+        Thinking, Answer, ToolCall, HarnessCall, Skill, Verdict, SubagentDone, Observation, Change,
         Card, Done, Context, Resources,
     }
     forensic: Forensic {
         EngineDisconnected, EngineReplacing, TeardownFailed, TurnStarted, UsageDelta, Cancelled,
-        Error, Nudge, ProviderError, Retried, SystemNote, HarnessResult, Reap, Prune,
+        Error, Nudge, ProviderError, Retried, SystemNote, Reap, Prune,
     }
     up: Up { Hello, Act, Sync, Quit }
     asking: Asking { Post, Read, Rewrite, Model, Recall, Stop }

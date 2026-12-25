@@ -11,15 +11,12 @@
 //! magnitude can never reach hue.
 //!
 //! [`decode`] reads a kit's `` `card `` value into this model; [`diff`] and
-//! [`value`] are the substrates every decoder shares; [`done`]
-//! each decode one class of event core surfaces; [`observation`] composes
+//! [`value`] are the substrates every decoder shares; [`observation`] composes
 //! cards from core's one observation vocabulary
 //! (`ral_core::shell::runtime::Observed`), which core itself decodes; and [`change`]
 //! is what a write or an edit did to a file.
 
 use ral_core::data::FOValue;
-use ral_core::data::datum::Datum as _;
-use ral_core::shell::runtime::Observation;
 use serde::{Deserialize, Serialize};
 
 mod change;
@@ -38,17 +35,15 @@ pub use change::{Change, change_card};
 pub use diff::{Diff, Hunk, Row, Seg, Tag};
 
 pub(crate) use change::settled;
-pub(crate) use decode::{printed_card, value_to_card, value_to_edit};
-pub(crate) use encode::{encode_card, encode_edit};
-pub(crate) use observation::{Effect, Landed, observation_card, observation_spans};
+pub(crate) use decode::{printed_card, value_to_card, value_to_edit, value_to_skill};
+pub(crate) use encode::{encode_card, encode_edit, encode_skill};
+pub(crate) use observation::{Effect, Landed, capability_fields, observation_card};
 /// The listings a run's effects lay out as; `pub(crate)` because only the
 /// mirror groups, and it groups at render time.
 pub(crate) use observation::{Listing, exec_listing, greps_listing, reads_listing};
 pub(crate) use value::text_for_number;
 
-/// A settlement is a line on the rail, so `done` exports spans and their
-/// flattening rather than a [`Card`] nothing would draw.
-pub use done::{elapsed_phrase, settled_spans, settled_text};
+pub use done::elapsed_phrase;
 
 /// The closed nominal role set — the identity channel a [`Span`] may carry.
 /// An unrecognised tag degrades to plain ink rather than dropping the span.
@@ -158,7 +153,7 @@ pub enum FieldVal {
 impl FieldVal {
     /// The value's plain text — shared by [`summary_line`] and the headless
     /// stderr condenser in `exarch/src/headless.rs`.
-    pub(crate) fn plain(&self) -> String {
+    pub fn plain(&self) -> String {
         match self {
             Self::Inline(spans) => spans.iter().map(|s| s.text.as_str()).collect(),
             Self::Readout(r) => r.plain(),
@@ -234,25 +229,28 @@ impl Card {
     }
 }
 
-/// The one observation a producer didn't group.
-///
-/// A worker birth or a capability denial. `pub` for
-/// synod's fold: `record::Display` keeps only the wire value, so the card is
-/// built here, at render time, exactly as `record/view.rs` will for a
-/// resumed scrollback.
+/// The card of an observed effect; any other observation that lands reads as
+/// an [`Event`](crate::record::Event). `pub` for synod's fold, as
+/// `record::Display` keeps only the wire value.
 pub fn observation_display_card(value: &FOValue) -> Option<Card> {
-    let observation = Observation::decode(value).ok()?;
-    Landed::of(&observation.what).map(|l| observation_card(&l))
+    let Landed::Effect(effect) = Landed::decode(value)? else {
+        return None;
+    };
+    Some(observation_card(&effect))
+}
+
+/// `text` with every run of whitespace as one space.
+pub(crate) fn one_spaced(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// A [`Card`] as one line — the digest the periodic nudge shows the model of
 /// its pinned state, where the TUI's framed rendering is out of reach.
 pub(crate) fn summary_line(card: &Card) -> String {
-    let collapse = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut parts: Vec<String> = Vec::new();
     for mark in card.marks() {
         let part = match mark {
-            Mark::Text { spans } => collapse(
+            Mark::Text { spans } => one_spaced(
                 &spans
                     .iter()
                     .map(|s| {
@@ -271,7 +269,7 @@ pub(crate) fn summary_line(card: &Card) -> String {
                 .collect::<Vec<_>>()
                 .join(", "),
             Mark::Diff { path, .. } => format!("diff {path}"),
-            Mark::Raw { bytes } => collapse(&String::from_utf8_lossy(bytes)),
+            Mark::Raw { bytes } => one_spaced(&String::from_utf8_lossy(bytes)),
         };
         if !part.is_empty() {
             parts.push(part);
@@ -368,8 +366,10 @@ mod tests {
 
     /// Whether an observation lands is `Landed::of`'s; this is the decoding around it.
     #[test]
-    fn a_display_card_is_drawn_only_for_an_observation_that_lands() {
-        use ral_core::fact::{Check, Observed, Resource};
+    fn a_display_card_is_drawn_only_for_an_effect() {
+        use ral_core::data::datum::Datum as _;
+        use ral_core::fact::{Check, Observed, Read, Resource};
+        use ral_core::shell::runtime::Observation;
         let display = |what| {
             observation_display_card(
                 &Observation {
@@ -383,10 +383,9 @@ mod tests {
                 .encode(),
             )
         };
-        let check =
-            |resource| Observed::Check(Check::new(resource, std::collections::BTreeMap::new()));
-        assert!(display(check(Resource::Fs)).is_some());
-        assert!(display(check(Resource::Deputy)).is_none());
+        assert!(display(Observed::Read(Read { path: "a".into() })).is_some());
+        let denial = Check::new(Resource::Fs, std::collections::BTreeMap::new());
+        assert!(display(Observed::Check(denial)).is_none());
         assert!(observation_display_card(&FOValue::Unit).is_none());
     }
 }

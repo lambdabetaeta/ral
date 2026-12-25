@@ -1,10 +1,9 @@
 //! Render one agent's transcript from a bounded run prefix.
 
-use super::block::Face;
+use super::block::{Above, Face};
 use super::dial::Detail;
 use super::mirror::Mirror;
 use super::palette::AgentSlot;
-use super::text::is_blank;
 use crate::app::ManagedRun;
 use crate::record::{AgentId, Block, Lineage, RECORD, Record, Recorded, Snapshot, recover};
 use crate::site::{Silent, site};
@@ -13,26 +12,22 @@ use ral_core::own::create_named;
 use std::io::{self, Write};
 use std::path::Path;
 
-#[derive(Default)]
 struct Plain {
     out: Vec<u8>,
-    prev_blank: bool,
+    above: Above,
 }
 
 impl Plain {
     fn block(&mut self, block: &Block<Face>, agent: AgentSlot) -> io::Result<()> {
-        for row in block.slot().log_rows(block.kind(), agent) {
-            let line = row.into_line();
-            let blank = is_blank(&line);
-            if blank && self.prev_blank {
-                continue;
-            }
-            self.prev_blank = blank;
-            for span in &line.spans {
+        let (rows, stance) = block.slot().log_rows(block.kind(), agent);
+        let rows = self.above.seam(stance, &rows);
+        for row in rows {
+            for span in &row.clone().into_line().spans {
                 self.out.write_all(span.content.as_bytes())?;
             }
             self.out.write_all(b"\n")?;
         }
+        self.above = self.above.after(stance, rows);
         Ok(())
     }
 }
@@ -48,8 +43,8 @@ impl Rendering {
         Self {
             mirror: Mirror::new(AgentSlot::default(), Detail::Summary),
             plain: Plain {
-                prev_blank: true,
-                ..Plain::default()
+                out: Vec::new(),
+                above: Above::Blank,
             },
         }
     }

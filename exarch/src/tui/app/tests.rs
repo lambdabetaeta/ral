@@ -990,7 +990,7 @@ fn the_matrix_moves_its_cursor_and_attaches_only_on_enter() {
 /// worker its cancel outran paints nothing.
 #[test]
 fn a_dying_tab_admits_no_straggler() {
-    use crate::record::{Commit, Display, NonEmpty};
+    use crate::record::{Commit, Display, NonEmpty, Record};
 
     let (mut app, _served, root) = app();
     let helper = watched(&mut app, &root);

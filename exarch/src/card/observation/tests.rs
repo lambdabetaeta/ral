@@ -14,7 +14,7 @@ fn an_exec_line_reparses_to_its_argv() {
         AuditIo::default(),
         None,
     );
-    let Card(marks) = observation_card(&Landed::Effect(Effect::Command(command)));
+    let Card(marks) = observation_card(&Effect::Command(command));
     let Mark::Text { spans } = &marks[0] else {
         panic!("expected a text mark");
     };

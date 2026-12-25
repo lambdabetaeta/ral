@@ -266,7 +266,7 @@ fn fork_selected(parent: &AgentLog, child: AgentId, selected: Selected) -> Agent
         },
         system: String::new(),
         rows: vec![
-            Forensic::HarnessResult {
+            Forensic::SystemNote {
                 text: "spawned in test".into(),
             }
             .into(),

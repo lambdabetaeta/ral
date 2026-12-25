@@ -1,6 +1,6 @@
 //! `exarch-look`: the agent's own view of a file.
 
-use super::{Dispatch, EnquiryAction, failure, sync_answer};
+use super::{Dispatch, EnquiryAction, failure, refuse, sync_answer};
 use crate::enquiry::Look;
 use crate::failure::{ExarchFailure, PictureFailure};
 use crate::picture::Picture;
@@ -17,7 +17,7 @@ impl Dispatch<'_> {
         let bytes = match read {
             Ok(bytes) => bytes,
             Err(why) => {
-                self.refused_look(&path, &why, why.clone())?;
+                Self::decline(&mut self.body.log, act, Some(&path), why)?;
                 return Ok(FOValue::Unit);
             }
         };
@@ -30,28 +30,15 @@ impl Dispatch<'_> {
         } else {
             Picture::of(path.clone(), &bytes)
         };
-        let picture = match picture {
-            Ok(picture) => picture,
-            Err(cause) => {
-                let why = cause.describe();
-                let error = failure(&ExarchFailure::Picture(cause));
-                self.refused_look(&path, &why, error.plain())?;
-                // The act's row has the path already; the error's words need it.
-                return Err(error.with_context(&path));
-            }
-        };
+        let picture = picture.map_err(|cause| {
+            let error = failure(&ExarchFailure::Picture(cause)).with_context(&path);
+            refuse(&mut self.body.log, act, Some(&path), error)
+        })?;
         let shape = picture.shape();
         let row = LocalTranscript::Looked(picture).into();
-        self.stand(Some(row), act, Some(&path), shape.clone(), shape)?;
+        self.stand(Some(row), act, Some(&path), shape)?;
         // The script may delete the file next.
         sync_answer(&self.body.log)?;
         Ok(FOValue::Unit)
-    }
-
-    /// The row says `why` alone; `told` is the whole diagnostic.
-    fn refused_look(&mut self, path: &str, why: &str, told: String) -> Result<(), Error> {
-        let payload = format!("refused: {why}");
-        let act = EnquiryAction::Look;
-        Self::decline(&mut self.body.log, act, Some(path), payload, told)
     }
 }

@@ -17,7 +17,7 @@ use crate::failure::{
     CronCause, CronFailure, CronField, CronFieldCause, DecodeRefusal, DurationCause,
     DurationFailure, ScheduleFailure,
 };
-use crate::record::{Presentation, Schedule, ScheduleOrigin, Unavailable};
+use crate::record::{Presentation, Schedule, ScheduleOrigin, Unavailable, wakeup_text};
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, Zoned};
@@ -585,10 +585,7 @@ impl ScheduleRegistry {
                     .as_ref()
                     .and_then(|cron| cron.next_after(&now.to_zoned(TimeZone::system())))
                     .map(|next| unix_ms(next.timestamp()));
-                let text = format!(
-                    "[scheduled '{label}' · {}] {}",
-                    schedule.trigger, schedule.prompt
-                );
+                let text = wakeup_text(&label, &schedule.trigger, &schedule.prompt);
                 if !owner.fire_schedule(&label, booking, stamp, next, text)? {
                     drop(self.by_label.remove(&label));
                     continue;

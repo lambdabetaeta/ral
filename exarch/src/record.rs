@@ -15,6 +15,7 @@
 pub(crate) mod context;
 mod control;
 mod decision;
+mod event;
 mod far;
 pub mod fault;
 mod forest;
@@ -45,6 +46,9 @@ pub(crate) use context::{completion, fold_transcripts, quiesce_rows, transcript_
 pub(crate) use control::{ControlState, Pins};
 pub use decision::Refusal;
 pub(crate) use decision::{Birth, BirthKind, Decision, Line, Pre};
+#[cfg(test)]
+pub(crate) use event::tests::table as event_table;
+pub use event::{Event, Sign};
 pub use far::FarEngine;
 #[cfg(unix)]
 pub(crate) use far::Here;
@@ -56,12 +60,12 @@ pub use log::{Failure, Unavailable};
 #[cfg(test)]
 pub(crate) use log::{commit_line, parse_line, sample_lines};
 pub use mail::Mail;
-pub(crate) use mail::{grouped, joined, listed};
+pub(crate) use mail::{grouped, joined, listed, message_text, wakeup_text};
 pub use model::Model;
 pub use non_empty::NonEmpty;
 pub use schedules::Schedules;
 pub(crate) use view::{BLOCKS_WINDOW, Block, BlockKind, Blocks, Burst, Call, Delta, Member};
-pub use view::{Verdict, context_rows_card, copied_line};
+pub use view::{Verdict, context_rows_card};
 
 // Defined in `app`, the layer below, whose `resume_candidates` tells a recorded
 // run by it.
@@ -566,8 +570,12 @@ pub enum Display {
     HarnessCall {
         verb: EnquiryAction,
         subject: Option<String>,
-        payload: String,
-        failed: bool,
+        /// What came of it, or what was said; else why it was refused.
+        outcome: Result<String, String>,
+    },
+    /// A skill that a script loaded; no act, so no evidence.
+    Skill {
+        name: String,
     },
     /// What a call's result told it; the text is in [`Transcript::ToolResult`].
     Verdict {
@@ -602,9 +610,9 @@ pub enum Display {
         card: Card,
     },
     Done {
-        id: Option<u64>,
+        id: u64,
         title: String,
-        elapsed_ms: Option<u64>,
+        elapsed_ms: u64,
         #[serde(with = "ral_core::data::datum::as_datum")]
         outcome: ral_core::fact::Done,
     },
@@ -679,11 +687,6 @@ pub enum Forensic {
     },
     /// An operational note the attend loop issued — the model never saw it.
     SystemNote {
-        text: String,
-    },
-    /// The paired result for a `HarnessCall` — forensic only, since the act
-    /// row on screen already says everything.
-    HarnessResult {
         text: String,
     },
     /// A worker policy removed after nobody observed it; `cause` is
@@ -991,8 +994,6 @@ pub enum Transient {
         reason: Cause,
         failures: Vec<String>,
     },
-    /// The durable copy already rides [`Transcript::AssistantMessage`].
-    StopReason(String),
     /// The agent's shell has fallen silent, or is heard again.
     ShellSilent(bool),
     /// A session's terminal recording failure, announced by its owner.

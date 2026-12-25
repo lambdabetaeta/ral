@@ -8,8 +8,10 @@
 
 use std::borrow::Cow;
 
+use ral_core::data::FOValue;
+use ral_core::data::datum::Datum as _;
 use ral_core::fact::{Check, Command, Grep, Read, Worker};
-use ral_core::shell::runtime::{Decision, Observed};
+use ral_core::shell::runtime::{Decision, Observation, Observed};
 use std::collections::BTreeMap;
 
 use super::{Card, Mark, Role, Span};
@@ -20,9 +22,9 @@ use super::{Card, Mark, Role, Span};
 pub(crate) enum Landed {
     /// Folds onto the call above it, which buckets the fact itself.
     Effect(Effect),
-    /// Its own bounded block: a denial reads best whole, not dissolved into a tally.
+    /// An event of its own: a denial reads best whole, not dissolved into a tally.
     Surfaced(Check),
-    /// A line on the rail, the mirror of the settlement it departs for: a worker's birth.
+    /// An event of its own: a worker's birth.
     Announced(Worker),
 }
 
@@ -34,6 +36,11 @@ pub(crate) enum Effect {
 }
 
 impl Landed {
+    /// [`Self::of`] an observation as `record::Display` keeps it.
+    pub(crate) fn decode(value: &FOValue) -> Option<Self> {
+        Self::of(&Observation::decode(value).ok()?.what)
+    }
+
     pub(crate) fn of(what: &Observed) -> Option<Self> {
         Some(match what {
             Observed::Read(r) => Self::Effect(Effect::Read(r.clone())),
@@ -46,30 +53,24 @@ impl Landed {
     }
 }
 
-/// The one line a [`Landed`] reads as.
-///
-/// A muted verb, the path, program, or resource as its [`Role::Path`] subject,
-/// and the outcome, status, or decision roled by its level.  A card wraps this
-/// as its heading; a [`Landed::Announced`] observation is only this, drawn
-/// on the rail.
-pub(crate) fn observation_spans(what: &Landed) -> Vec<Span> {
+/// The one line an [`Effect`] reads as: a muted verb, the path or program as
+/// its [`Role::Path`] subject, and a status roled by its level.
+fn observation_spans(what: &Effect) -> Vec<Span> {
     match what {
-        Landed::Effect(Effect::Read(r)) => reads_listing(&[&r.path]).spans(),
-        Landed::Effect(Effect::Command(c)) => {
+        Effect::Read(r) => reads_listing(&[&r.path]).spans(),
+        Effect::Command(c) => {
             let mut spans = exec_listing(&c.argv).spans();
             let role = if c.status == 0 { Role::Ok } else { Role::Bad };
             spans.push(Span::plain(" → "));
             spans.push(Span::new(role, c.status.to_string()));
             spans
         }
-        Landed::Effect(Effect::Grep(g)) => greps_listing(&[g]).spans(),
-        Landed::Surfaced(check) => capability_spans(check),
-        Landed::Announced(w) => worker_spans(w.id.0, &w.title),
+        Effect::Grep(g) => greps_listing(&[g]).spans(),
     }
 }
 
-/// Compose a [`Landed`] into a [`Card`]: its [`observation_spans`] line.
-pub(crate) fn observation_card(what: &Landed) -> Card {
+/// Compose an [`Effect`] into a [`Card`]: its [`observation_spans`] line.
+pub(crate) fn observation_card(what: &Effect) -> Card {
     Card(vec![Mark::Text {
         spans: observation_spans(what),
     }])
@@ -142,50 +143,9 @@ pub(crate) fn greps_listing(greps: &[&Grep]) -> Listing {
     }
 }
 
-/// A capability check's heading, `check <resource> <decision> <fields…>`. The
-/// decision roles `Role::Bad` when denied — the only decision the rail ever
-/// surfaces, per [`Landed::of`]: core's fan-out (`Shell::observe_stamped` in
-/// `core/src/shell/runtime/audit/fan_out.rs`) broadcasts every fact and leaves the rail's
-/// policy to the host. The
-/// trailing fields are core's own `fields` map (`name`/`deny` for
-/// `exec`, `op`/`path` for `fs`, `prefix` for `deputy`) rendered as
-/// `key=value` pairs in the map's own order — whatever is present, nothing
-/// inferred.
-fn capability_spans(check: &Check) -> Vec<Span> {
-    let (decision, fields) = (check.decision(), &check.fields);
-    let mut spans = vec![
-        Span::new(Role::Muted, "check "),
-        Span::new(Role::Path, check.resource.to_string()),
-        Span::plain(" "),
-        Span::new(
-            if decision == Decision::Denied {
-                Role::Bad
-            } else {
-                Role::Ok
-            },
-            decision.to_string(),
-        ),
-    ];
-    if !fields.is_empty() {
-        spans.push(Span::plain(" "));
-        spans.push(Span::new(Role::Muted, capability_fields(fields)));
-    }
-    spans
-}
-
-/// A worker birth's heading, `errand #id started · title` — a mark of its
-/// own, never `spawn`'s `$ cmd → status` row, so a birth reads as what it is
-/// rather than as another exec.
-fn worker_spans(id: u64, title: &str) -> Vec<Span> {
-    vec![
-        Span::new(Role::Muted, "errand "),
-        Span::new(Role::Path, format!("#{id}")),
-        Span::new(Role::Muted, " started · "),
-        Span::new(Role::Code, title),
-    ]
-}
-
-fn capability_fields(fields: &BTreeMap<String, String>) -> String {
+/// A capability check's fields as `key=value`, in core's own order (`name`/`deny`
+/// for `exec`, `op`/`path` for `fs`, `prefix` for `deputy`).
+pub(crate) fn capability_fields(fields: &BTreeMap<String, String>) -> String {
     fields
         .iter()
         .map(|(k, v)| format!("{k}={v}"))

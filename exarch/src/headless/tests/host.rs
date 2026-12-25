@@ -165,7 +165,7 @@ fn a_staged_root_that_converses_is_refused_reply_and_settles_without_a_status() 
         record,
         Record::Display(Display::HarnessCall {
             verb: crate::record::EnquiryAction::Reply,
-            failed: true,
+            outcome: Err(_),
             ..
         })
     )));

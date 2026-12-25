@@ -56,6 +56,14 @@ pub(crate) fn value_to_edit(v: &FOValue) -> Option<Change> {
     })
 }
 
+/// The name of the skill [`encode_skill`](super::encode::encode_skill) surfaced.
+pub(crate) fn value_to_skill(v: &FOValue) -> Option<String> {
+    match untag(v)? {
+        ("skill", Some(name)) => name.as_str().map(str::to_owned),
+        _ => None,
+    }
+}
+
 /// The mark labels a bare surface lifts into a one-mark card: [`decode_mark`]'s
 /// arms.
 fn is_mark_label(label: &str) -> bool {

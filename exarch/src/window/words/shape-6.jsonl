@@ -37,7 +37,8 @@
 {"sum":"13f04487fbd9961a","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"display":{"thinking":{"text":"t"}}}}}]}}}}
 {"sum":"0184a2a0903bcab2","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"display":{"answer":{"text":"a"}}}}}]}}}}
 {"sum":"8be1af18d8b15600","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"display":{"tool_call":{"tool":"ral","cmd":"cmd","summary":null}}}}}]}}}}
-{"sum":"a0c0b10b8e0953f5","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"display":{"harness_call":{"verb":"pin","subject":"s","payload":"p","failed":true}}}}}]}}}}
+{"sum":"9317022e7d31008e","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"display":{"harness_call":{"verb":"pin","subject":"s","outcome":{"Err":"p"}}}}}}]}}}}
+{"sum":"425927cc3abe4dbe","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"display":{"skill":{"name":"skill"}}}}}]}}}}
 {"sum":"84e36f83063dc1f4","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"display":{"verdict":{"call":{"commit":1,"index":0},"verdict":{"lines":4294967295,"failed":false}}}}}}]}}}}
 {"sum":"274d674b96876cb0","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"display":{"observation":{"value":[{"float":4609434218613702656}],"deferred":false}}}}}]}}}}
 {"sum":"344a41b5dd1762b6","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"display":{"change":{"change":{"path":"file","outcome":"failed","diff":null},"deferred":true}}}}}]}}}}
@@ -55,12 +56,11 @@
 {"sum":"f3b72ddd52fc160b","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"forensic":{"error":{"text":"e"}}}}}]}}}}
 {"sum":"0b1c64b3f31d6768","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"forensic":{"nudge":{"cause":"nudge","spent":{"used":1,"max":2}}}}}}]}}}}
 {"sum":"04e495ccde6d9256","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"forensic":{"system_note":{"text":"n"}}}}}]}}}}
-{"sum":"ff88facfc07eaf05","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"forensic":{"harness_result":{"text":"r"}}}}}]}}}}
 {"sum":"55d33c63b0aa6c69","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"forensic":{"reap":{"title":"worker","cause":"retention"}}}}}]}}}}
 {"sum":"910649b1acaf30c4","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"forensic":{"prune":{"names":["binding"],"idle_calls":[18446744073709551615]}}}}}]}}}}
 {"sum":"cb55c08864470ea9","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"forensic":{"retried":{"error":{"unavailable":[{"tag":"refused"},{"string":"refused"}]}}}}}}]}}}}
 {"sum":"135e4de3ccab07ef","commit":{"at_unix_ms":0,"line":{"local":{"agent":7,"rows":[{"authored":{"present":{"forensic":{"provider_error":{"error":{"unavailable":[{"tag":"refused"},{"string":"refused"}]}}}}}}]}}}}
-{"hello":{"shape":5,"window":"cccccccccccccccccccccccccccccccc"}}
+{"hello":{"shape":6,"window":"cccccccccccccccccccccccccccccccc"}}
 {"sync":4}
 {"quit":{}}
 {"act":{"number":1,"agent":0,"deed":{"post":"hi"}}}
@@ -73,7 +73,7 @@
 {"act":{"number":1,"agent":0,"deed":{"read":"resources"}}}
 {"act":{"number":1,"agent":0,"deed":{"rewrite":"clear"}}}
 {"act":{"number":1,"agent":0,"deed":{"rewrite":"close"}}}
-{"greeting":{"shape":5,"now":2,"about":{"folder":"/w","card":[{"text":{"spans":[{"role":"strong","text":"card"}]}}],"resumed":{"0":{"turn":1,"bytes":2}}},"session":{"model":"m","state":"ready","since":1},"written":{"commit":1,"end":2}}}
+{"greeting":{"shape":6,"now":2,"about":{"folder":"/w","card":[{"text":{"spans":[{"role":"strong","text":"card"}]}}],"resumed":{"0":{"turn":1,"bytes":2}}},"session":{"model":"m","state":"ready","since":1},"written":{"commit":1,"end":2}}}
 {"present":{"agent":0,"answer":{"keep":1,"add":"a"},"thought":{"keep":0,"add":""},"vitals":{"state":"waiting_on_agents","since":1,"streamed":2,"silent":3,"fault":"full","gone":["why"]}}}
 {"certified":1}
 {"declined":{"act":1,"why":"over"}}
