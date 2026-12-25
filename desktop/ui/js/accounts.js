@@ -64,10 +64,13 @@ function accountRow(account, i) {
   const name = document.createElement("h4");
   name.className = "account-name";
   name.textContent = account.label;
+  const address = document.createElement("span");
+  address.className = "account-address";
+  address.textContent = address.title = account.endpoint;
   const state = document.createElement("span");
   state.className = "account-state";
   state.textContent = keyState(account);
-  head.append(name, state);
+  head.append(name, address, state);
   row.appendChild(head);
 
   for (const line of accountNotes(account)) {
@@ -99,13 +102,12 @@ function keyState(account) {
 
 function accountNotes(account) {
   const notes = [];
-  if (account.endpoint) notes.push("Address: " + account.endpoint);
-  if (account.protocol) notes.push("Way of speaking: " + account.protocol);
+  if (account.protocol) notes.push("API: " + account.protocol);
   const appName = product.name;
   switch (account.source) {
     case "signed_in":
-      notes.push("You are signed in with your account, so this service needs no API key. "
-        + appName + " does not sign in to it; to sign in again, use exarch login.");
+      notes.push("This account is managed by exarch. To sign in again, run exarch login in a"
+        + " terminal.");
       break;
     case "keyless":
       notes.push("This one asks for no key, so there is none to type.");

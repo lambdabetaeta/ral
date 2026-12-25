@@ -22,8 +22,11 @@ pub(crate) fn prepare(product: &'static Product) -> Result<CredentialStore, Stri
 }
 
 pub(crate) fn list(store: &Mutex<CredentialStore>, product: &'static Product) -> AccountList {
+    let mut entries = accounts::entries(&store.lock_ignore_poison());
+    // The signed-in accounts first; the sort is stable.
+    entries.sort_by_key(|entry| entry.login.is_none());
     AccountList {
-        accounts: accounts::entries(&store.lock_ignore_poison())
+        accounts: entries
             .into_iter()
             .map(Account::from)
             .collect(),

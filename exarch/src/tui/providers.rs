@@ -477,11 +477,11 @@ impl ProvidersOverlay {
                     Source::Vault | Source::Keyless => ("●", LIME),
                     Source::None => ("○", SLATE),
                 };
-                let kind = match (&e.endpoint, &e.protocol) {
+                let kind = match &e.protocol {
                     _ if e.source == Source::SignedIn => "plan login".to_string(),
-                    (Some(address), Some(protocol)) => format!("{address} [{protocol}]"),
-                    (Some(address), None) => address.clone(),
-                    _ => "built-in".to_string(),
+                    _ if !e.withdrawable => "built-in".to_string(),
+                    Some(protocol) => format!("{} [{protocol}]", e.endpoint),
+                    None => e.endpoint.clone(),
                 };
                 let key = match (&e.hint, e.source) {
                     (Some(hint), _) => format!("••••{hint}"),

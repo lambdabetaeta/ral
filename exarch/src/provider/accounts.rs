@@ -40,9 +40,9 @@ pub struct Entry {
     pub env_var: Option<String>,
     /// The sign-in route of a signed-in account.
     pub login: Option<Login>,
-    /// A declared endpoint's address and protocol; `None` for a built-in
-    /// service, whose address is not the user's business.
-    pub endpoint: Option<String>,
+    /// The service's address.
+    pub endpoint: String,
+    /// A declared endpoint's protocol; `None` for a built-in service.
     pub protocol: Option<String>,
     /// Whether the service can be withdrawn outright, rather than merely
     /// having its key taken back: a declared endpoint, never a built-in.
@@ -78,18 +78,10 @@ fn entry(account: &Account, available: &[Account]) -> Entry {
         ),
     };
     let withdrawable = identity::built_in(&account.service.name).is_none();
-    let (endpoint, protocol) = if withdrawable {
-        (
-            Some(account.service.endpoint.clone()),
-            account
-                .service
-                .model_protocol
-                .declaration_protocol()
-                .map(str::to_string),
-        )
-    } else {
-        (None, None)
-    };
+    let protocol = withdrawable
+        .then(|| account.service.model_protocol.declaration_protocol())
+        .flatten()
+        .map(str::to_string);
     Entry {
         id: account.id.as_str().to_string(),
         label: identity::label(account, available),
@@ -98,7 +90,7 @@ fn entry(account: &Account, available: &[Account]) -> Entry {
         hint: env.or(saved),
         env_var,
         login,
-        endpoint,
+        endpoint: account.service.endpoint.clone(),
         protocol,
         withdrawable,
     }

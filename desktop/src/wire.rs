@@ -52,7 +52,7 @@ pub(crate) struct Account {
     pub(crate) env_var: Option<String>,
     /// The service a signed-in account signs in to.
     pub(crate) login: Option<SignInService>,
-    pub(crate) endpoint: Option<String>,
+    pub(crate) endpoint: String,
     pub(crate) protocol: Option<String>,
     pub(crate) withdrawable: bool,
 }
