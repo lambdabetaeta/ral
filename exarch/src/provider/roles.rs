@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// The providers the human bound to names at launch for spawned agents.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Roles(pub(crate) BTreeMap<String, Arc<Provider>>);
 
 /// Split `NAME=VALUE` at the first `=`; a clap value parser.

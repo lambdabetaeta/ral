@@ -78,6 +78,7 @@ impl LaunchConfig {
 }
 
 /// What makes a fleet's engines, and the session that each begins with.
+#[derive(Clone)]
 pub struct LaunchEngine {
     pub(crate) factory: Arc<dyn Factory>,
     pub(crate) session: FreshSession,

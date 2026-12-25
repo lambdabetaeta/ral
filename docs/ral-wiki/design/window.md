@@ -24,7 +24,7 @@
 
 **An agent begins with its run, so there is never an agent without a model; a window can be there first.**
 
-- `exarch` opens its window with nobody in it, and the first message begins the run, on the model chosen by then. The run's folder is made before, and goes if nothing is said: only a run that has begun has a log, a socket or a place in a list.
+- `exarch` opens its window with nobody in it, and the first message begins the run, on the model chosen by then. The run's folder is made before, and goes if nothing is said: only a run that has begun has a log, a socket or a place in a list. One whose engine then fails to start keeps its folder, without a log, since the error sends him there.
 - The choice is the window's until then, and so are the accounts: `/model`, `/login` and `/providers` work as in a session. What is about a conversation has none yet to be about.
 - **A message that finds no model waits, and is given back once one is chosen**; it is never sent by itself. The provider is built when the message is sent, since the account may have gone meanwhile.
 - A place or a machine is reached for the first message, not for the window: an engine there does not wait for ever to be spoken to. If it cannot be reached, he has the message back.

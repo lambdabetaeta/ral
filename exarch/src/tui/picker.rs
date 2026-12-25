@@ -1,6 +1,5 @@
 //! The `/model` overlay: a fuzzy-filtered `model · provider` list over every
-//! account, with the effort, temperature and top-p to send. A launch with no
-//! model to restore opens it alone, before its session.
+//! account, with the effort, temperature and top-p to send.
 //!
 //! An `OpenRouter` model adds a via row that chooses the upstream serving it;
 //! it is a choice of upstream, not a filter, so it never moves the highlight.

@@ -19,8 +19,11 @@ fn drafting(said: Option<&str>) -> App {
     let window = Window::before(About::for_test(BTreeMap::new())).unwrap();
     let prompt = PromptState::new(false, History::default());
     let mut app = App::new(window, false, ROOT, prompt, mpsc::channel().0);
-    let said = said.map(str::to_owned);
-    app.draft = Some(Draft::new(Err(None), Tuning::default(), said));
+    app.draft = Some(Draft {
+        choice: Err(None),
+        tuning: Tuning::default(),
+        waiting: said.map(str::to_owned).into_iter().collect(),
+    });
     app
 }
 

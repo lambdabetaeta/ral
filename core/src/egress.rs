@@ -77,7 +77,7 @@ impl std::fmt::Display for Host {
 }
 
 /// What this machine's sessions may open a CONNECT tunnel to.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct NetPolicy {
     pub hosts: std::collections::HashSet<Host>,
     /// Allow provider-side web search, whose destinations are outside `hosts`.

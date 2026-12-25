@@ -429,14 +429,14 @@ pub(crate) fn root_env() -> EnvVars {
 pub fn boot(
     app: App,
     hypervisor: &dyn Hypervisor,
-    policy: impl Into<Arc<NetPolicy>>,
+    policy: NetPolicy,
 ) -> Result<(Booted, Gate), String> {
     let audit = app
         .own(XdgKind::State)
         .and_then(netgate::AuditLog::open)
         .map_err(|e| format!("could not open the network audit ledger: {e}"))?;
     let net = netgate::Config {
-        policy: policy.into(),
+        policy: Arc::new(policy),
         audit,
         dialer: Arc::new(netgate::System),
     };

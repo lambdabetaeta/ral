@@ -83,7 +83,7 @@ pub(super) fn pick_model(app: &mut App, bureau: &Bureau) {
     // defaults.
     let tab = app.tabs.focused();
     let tuning = match &app.draft {
-        Some(draft) => draft.tuning().clone(),
+        Some(draft) => draft.tuning.clone(),
         None => (app.window.seen().selected(tab))
             .filter(|_| app.window.lives(tab))
             .map_or_default(|selected| selected.tuning.clone()),

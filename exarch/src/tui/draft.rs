@@ -15,10 +15,10 @@ pub(super) const NO_SESSION: &str = "no session yet: your first message begins o
 /// What the first message finds.
 pub(crate) struct Draft {
     /// Or why there is none, where that is news.
-    choice: Result<Choice, Option<String>>,
-    tuning: Tuning,
+    pub(crate) choice: Result<Choice, Option<String>>,
+    pub(crate) tuning: Tuning,
     /// What was said while there was no model.
-    waiting: Vec<String>,
+    pub(crate) waiting: Vec<String>,
 }
 
 /// How a window before its run was left.
@@ -29,26 +29,6 @@ pub(crate) enum Drafted<T> {
 }
 
 impl Draft {
-    pub(crate) fn new(
-        choice: Result<Choice, Option<String>>,
-        tuning: Tuning,
-        said: Option<String>,
-    ) -> Self {
-        Self {
-            choice,
-            tuning,
-            waiting: Vec::from_iter(said),
-        }
-    }
-
-    pub(super) fn choice(&self) -> Option<&Choice> {
-        self.choice.as_ref().ok()
-    }
-
-    pub(super) fn tuning(&self) -> &Tuning {
-        &self.tuning
-    }
-
     /// Take `pick`, and give back what waited for one.
     pub(super) fn choose(&mut self, pick: Pick) -> Vec<String> {
         self.choice = Ok(pick.choice);
