@@ -35,8 +35,8 @@ The match is exhaustive, with no wildcard arm: a genai release that adds a varia
 | `Response` 429 naming a spent quota or credit | `Api` | no |
 | `Response` 429 otherwise | `Refused(Refusal)` | unless `Refusal::deferred` |
 | `Response` 5xx | `Transient` | yes |
-| `Response` 413, or whose message says the payload size exceeds the limit | `TooLarge` | no |
-| `Response`, any other status or none, whose message matches a context-overflow phrasing or whose `type` or `code` is `context_length_exceeded` | `Overflow` | no |
+| `Response` 413, or whose message says so (`too_large`) | `TooLarge` | no |
+| `Response`, any other status or none, whose message matches a context-overflow phrasing or whose `type` or `code` is one of `OVERFLOW_NAMES` | `Overflow` | no |
 | `Response` otherwise | `Api` | no |
 | `Transport` | `Transient` | yes |
 | `Terminal` | `Terminal(ServiceFailure)` | no |

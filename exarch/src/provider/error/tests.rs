@@ -281,6 +281,14 @@ fn an_overflow_is_read_from_every_providers_wording() {
             Some((Some(51), Some(50))),
         ),
         (
+            r#"{"error":{"code":400,"message":"the request exceeds the available context size","type":"exceed_context_size_error","n_prompt_tokens":61,"n_ctx":60}}"#,
+            Some((Some(61), Some(60))),
+        ),
+        (
+            r#"{"error":{"message":"Range of input length should be [1, 70]","type":"invalid_request_error"}}"#,
+            Some((None, Some(70))),
+        ),
+        (
             r#"{"message":"input token count (31) exceeds the maximum number of tokens allowed (30)"}"#,
             Some((Some(31), Some(30))),
         ),
@@ -314,6 +322,10 @@ fn a_request_too_heavy_is_told_from_a_context_too_long() {
         (
             StatusCode::BAD_REQUEST,
             r#"{"error":{"message":"Request payload size exceeds the limit: 20971520 bytes."}}"#,
+        ),
+        (
+            StatusCode::BAD_REQUEST,
+            r#"{"error":{"message":"Upstream request failed: decoded body exceeds 50331648 bytes"}}"#,
         ),
     ] {
         let error = classify(&http(status, body, HeaderMap::new()));

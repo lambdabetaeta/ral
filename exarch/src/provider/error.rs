@@ -473,22 +473,27 @@ impl<'a> Fault<'a> {
         }
     }
 }
+/// `OpenAI`'s name for a context overflow, and `llama.cpp`'s, which comes with
+/// the counts as fields.
+const OVERFLOW_NAMES: [&str; 2] = ["context_length_exceeded", "exceed_context_size_error"];
+
 /// Each provider's phrasing of a context overflow, naming `sent` and `limit`.
-static OVERFLOW_PHRASINGS: LazyLock<[Regex; 5]> = LazyLock::new(|| {
+static OVERFLOW_PHRASINGS: LazyLock<[Regex; 6]> = LazyLock::new(|| {
     [
         r"input \((?<sent>\d+) tokens\) is longer than the model's context length \((?<limit>\d+) tokens\)",
         r"maximum context length is (?<limit>\d+) tokens.*?(?:resulted in|requested(?: about)?) (?<sent>\d+) tokens",
         r"maximum prompt length is (?<limit>\d+) but the request contains (?<sent>\d+) tokens",
         r"prompt is too long: (?<sent>\d+) tokens > (?<limit>\d+) maximum",
+        r"Range of input length should be \[1, (?<limit>\d+)\]",
         r"input token count \((?<sent>\d+)\) exceeds the maximum number of tokens allowed \((?<limit>\d+)\)",
     ]
     .map(|p| Regex::new(&format!("(?is){p}")).expect("a phrasing is a regex"))
 });
 
-/// Gemini says in words what others say by status 413.
+/// Gemini and `OpenCode` Go say in words what others say by status 413.
 fn too_large(body: Option<&serde_json::Value>, msg: &str) -> bool {
     let text = body.and_then(response::message).unwrap_or(msg);
-    text.contains("payload size exceeds the limit")
+    text.contains("payload size exceeds the limit") || text.contains("decoded body exceeds")
 }
 
 /// `(sent, limit)` when an error body is a context overflow: a known phrasing
@@ -502,12 +507,12 @@ fn overflow(body: Option<&serde_json::Value>, msg: &str) -> Option<(Option<u64>,
         .map(|c| (count(&c, "sent"), count(&c, "limit")))
         .or_else(|| {
             let o = response::error_object(body?)?;
+            let tokens = |key| o.get(key).and_then(serde_json::Value::as_u64);
             ["type", "code"]
                 .iter()
-                .any(|k| {
-                    o.get(*k).and_then(serde_json::Value::as_str) == Some("context_length_exceeded")
-                })
-                .then_some((None, None))
+                .filter_map(|key| o.get(*key)?.as_str())
+                .any(|name| OVERFLOW_NAMES.contains(&name))
+                .then(|| (tokens("n_prompt_tokens"), tokens("n_ctx")))
         })
 }
 
