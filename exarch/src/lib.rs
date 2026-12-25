@@ -273,8 +273,7 @@ fn run_local(mut c: cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result
     let state = app::EXARCH.existing_project(launch_cwd.as_path())?;
     let (_mode, terminal, _warn) = ral_core::io::terminal::TerminalState::probe_from_env();
     boot::face_process_signals(&terminal);
-    let prepared = prepare_provider(&c, state.as_ref())?;
-    let (mut opened, roles) = prepared.open(mode, c.max_tokens)?;
+    let (mut opened, roles) = prepare_provider(&c, mode, state.as_ref())?;
     let (run, lock, resumed) = run_of(resume, launch_cwd.as_path())?;
     let scratch = match bound {
         Some(bound) => bound.open(lock),
@@ -323,7 +322,7 @@ fn run_local(mut c: cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result
         terminal,
     )
     .map_err(|e| e.with_context("exarch cannot start").plain())?;
-    opened.enter(mode, &run)?;
+    let entered = opened.enter(mode, &run)?;
     let (host, staged) = begin(config, system, engine, &opened.provider, resumed, stage)
         .map_err(|e| format!("run initialization of {run}: {e}"))?;
     opened.remember(launch_cwd.as_path());
@@ -337,7 +336,7 @@ fn run_local(mut c: cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result
         cwd: &launch_cwd,
         at: None,
     };
-    let result = attend(mode, &host, &run, &info, opened, &staged);
+    let result = attend(entered, &host, &run, &info, &opened, &staged);
     let port = host.port();
     let failures = host.end();
     drop(scratch);
@@ -345,6 +344,7 @@ fn run_local(mut c: cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result
 }
 
 /// The name of `run`'s folder, which is the run's own.
+#[cfg(unix)]
 fn run_name(run: &OwnDir) -> String {
     ral_core::path::file_name(run.path()).map_or_default(ral_core::path::shown)
 }
@@ -427,52 +427,60 @@ fn begin(
     }
 }
 
-/// A launch's provider, judged before anything is set up and opened once the run exists.
-struct PreparedProvider {
-    holdings: Holdings,
-    tuning: provider::Tuning,
-    opening: Opening,
-    roles: Vec<(String, Choice)>,
-}
-
 /// What a frontend drives the session with.
 struct OpenedProvider {
     bureau: Arc<Bureau>,
     provider: Arc<provider::Provider>,
     selection: provider::state::State,
+    /// What the model was picked on.
     screen: Option<tui::TerminalGuard>,
+}
+
+/// A frontend that is ready for the run's agents to begin.
+enum Entered {
+    Headless(headless::OutputFormat),
+    Terminal {
+        vi: bool,
+        screen: tui::TerminalGuard,
+        /// Without one, why no other window can come.
+        #[cfg(unix)]
+        socket: Result<window::socket::Socket, String>,
+    },
     #[cfg(unix)]
-    stderr: Option<tui::StderrRedirect>,
-    #[cfg(unix)]
-    socket: Option<window::socket::Socket>,
-    /// What the run's own window is to say first.
-    warning: Option<String>,
+    Served {
+        stderr: tui::StderrRedirect,
+        socket: window::socket::Socket,
+    },
 }
 
 impl OpenedProvider {
-    fn enter(&mut self, mode: Frontend, run: &OwnDir) -> Result<(), String> {
+    fn enter(&mut self, mode: Frontend, run: &OwnDir) -> Result<Entered, String> {
         let redirected = |e| format!("could not redirect stderr for {run}: {e}");
-        match mode {
-            Frontend::Headless(_) => return Ok(()),
-            Frontend::Terminal { .. } => match &mut self.screen {
-                Some(screen) => screen.redirect(run).map_err(redirected)?,
-                None => self.screen = Some(tui::enter(run)?),
+        #[cfg(unix)]
+        let socket = || {
+            window::socket::Socket::bind(&run_name(run))
+                .map_err(|why| format!("no window can attach to this run: {why}"))
+        };
+        Ok(match mode {
+            Frontend::Headless(format) => Entered::Headless(format),
+            Frontend::Terminal { vi } => Entered::Terminal {
+                vi,
+                screen: match self.screen.take() {
+                    Some(mut screen) => {
+                        screen.redirect(run).map_err(redirected)?;
+                        screen
+                    }
+                    None => tui::enter(run)?,
+                },
+                #[cfg(unix)]
+                socket: socket(),
             },
             #[cfg(unix)]
-            Frontend::Served => self.stderr = Some(tui::stderr_to(run).map_err(redirected)?),
-        }
-        #[cfg(unix)]
-        match window::socket::Socket::bind(&run_name(run)) {
-            Ok(socket) => self.socket = Some(socket),
-            Err(why) => {
-                let why = format!("no window can attach to this run: {why}");
-                match mode {
-                    Frontend::Served => return Err(why),
-                    _ => self.warning = Some(why),
-                }
-            }
-        }
-        Ok(())
+            Frontend::Served => Entered::Served {
+                stderr: tui::stderr_to(run).map_err(redirected)?,
+                socket: socket()?,
+            },
+        })
     }
 
     fn remember(&self, cwd: &Path) {
@@ -482,10 +490,12 @@ impl OpenedProvider {
     }
 }
 
+/// The provider that the launch opens on, and the roles minted on its bureau.
 fn prepare_provider(
     c: &cli::Launch,
+    mode: Frontend,
     state_dir: Option<&OwnDir>,
-) -> Result<PreparedProvider, String> {
+) -> Result<(OpenedProvider, provider::roles::Roles), String> {
     let store = wallet::Wallet::of(app::EXARCH, config::CONFIG_FILE, config::LABEL)
         .map_err(|error| error.to_string())?
         .prepare()?;
@@ -513,52 +523,29 @@ fn prepare_provider(
     )?;
     let roles =
         provider::roles::bindings(&c.role, &c.role_provider, &c.role_via, &available, listing)?;
-    Ok(PreparedProvider {
-        holdings,
-        tuning,
-        opening,
-        roles,
-    })
-}
-
-impl PreparedProvider {
-    /// The opened provider, and the roles minted on its bureau for the launch.
-    fn open(
-        self,
-        mode: Frontend,
-        max_tokens: Option<u32>,
-    ) -> Result<(OpenedProvider, provider::roles::Roles), String> {
-        let bureau = Arc::new(Bureau::Live(self.holdings));
-        let roles = provider::roles::Roles::mint(self.roles, &bureau, &self.tuning, max_tokens)?;
-        let (provider, screen) = open(self.opening, &self.tuning, mode, &bureau, max_tokens)?;
-        let selection = provider::state::State::of(provider.selected());
-        Ok((
-            OpenedProvider {
-                bureau,
-                provider,
-                selection,
-                screen,
-                #[cfg(unix)]
-                stderr: None,
-                #[cfg(unix)]
-                socket: None,
-                warning: None,
-            },
-            roles,
-        ))
-    }
+    let bureau = Arc::new(Bureau::Live(holdings));
+    let roles = provider::roles::Roles::mint(roles, &bureau, &tuning, c.max_tokens)?;
+    let (provider, screen) = open(opening, &tuning, mode, &bureau, c.max_tokens)?;
+    let selection = provider::state::State::of(provider.selected());
+    let opened = OpenedProvider {
+        bureau,
+        provider,
+        selection,
+        screen,
+    };
+    Ok((opened, roles))
 }
 
 fn attend(
-    mode: Frontend,
+    entered: Entered,
     host: &Host,
     run: &OwnDir,
     info: &SessionInfo<'_>,
-    opened: OpenedProvider,
+    opened: &OpenedProvider,
     staged: &[(AgentId, PostId)],
 ) -> Result<(), String> {
-    match mode {
-        Frontend::Headless(format) => {
+    match entered {
+        Entered::Headless(format) => {
             let &[(root, seed)] = staged else {
                 return Err("headless launch did not stage exactly one root submission".into());
             };
@@ -573,9 +560,17 @@ fn attend(
                 format,
             )
         }
-        Frontend::Terminal { vi } => {
-            let screen = (opened.screen).ok_or("the terminal frontend was not opened")?;
-            let hub = hub(host, run, info, &opened.bureau);
+        Entered::Terminal {
+            vi,
+            screen,
+            #[cfg(unix)]
+            socket,
+        } => {
+            #[cfg(unix)]
+            let warning = socket.as_ref().err().cloned();
+            #[cfg(not(unix))]
+            let warning = None;
+            let hub = hub(host, info, &opened.bureau);
             hub.host(host.feed(), |dial| {
                 let ctx = tui::CommandCtx {
                     bureau: Some(&opened.bureau),
@@ -585,23 +580,20 @@ fn attend(
                 let shown = || {
                     let window = window::Window::open(dial)
                         .map_err(|why| format!("the window cannot open: {why}"))?;
-                    tui::run(|| Ok(screen), window, &ctx, vi, opened.warning).map(drop)
+                    tui::run(|| Ok(screen), window, &ctx, vi, warning).map(drop)
                 };
                 #[cfg(unix)]
-                if let Some(socket) = &opened.socket {
+                if let Ok(socket) = &socket {
                     return hub.open_to(socket, shown);
                 }
                 shown()
             })
         }
         #[cfg(unix)]
-        Frontend::Served => {
-            let (Some(socket), Some(mut stderr)) = (opened.socket, opened.stderr) else {
-                return Err("the run was not opened to windows".into());
-            };
+        Entered::Served { mut stderr, socket } => {
             let folder = ral_core::path::file_name(info.cwd.as_path());
             let name = failure::one_line(&folder.map_or_default(ral_core::path::shown));
-            let hub = hub(host, run, info, &opened.bureau);
+            let hub = hub(host, info, &opened.bureau);
             hub.host(host.feed(), |_| {
                 hub.open_to(&socket, || {
                     (stderr.keep())
@@ -615,15 +607,9 @@ fn attend(
     }
 }
 
-/// What serves the windows of `run`.
-fn hub(
-    host: &Host,
-    run: &OwnDir,
-    info: &SessionInfo<'_>,
-    bureau: &Arc<Bureau>,
-) -> Arc<window::serve::Hub> {
+/// What serves the windows of `host`'s run.
+fn hub(host: &Host, info: &SessionInfo<'_>, bureau: &Arc<Bureau>) -> Arc<window::serve::Hub> {
     let about = window::words::About {
-        run: run_name(run),
         folder: ral_core::path::shown(info.cwd),
         card: card::session::session_card(info),
         resumed: host.resumed().clone(),
@@ -670,7 +656,7 @@ fn run_at(
     let (_mode, terminal, _warn) = ral_core::io::terminal::TerminalState::probe_from_env();
     boot::face_process_signals(&terminal);
     // Takes the providers' keys out of the environment, before any link is started.
-    let (mut opened, roles) = prepare_provider(&c, state.as_ref())?.open(mode, c.max_tokens)?;
+    let (mut opened, roles) = prepare_provider(&c, mode, state.as_ref())?;
     let system = prompt::assemble_far(&c.system_files, !mode.is_headless(), c.edit)?;
     let system_size = system.len();
     let (run, run_lock, mut resumed) = run_of(resume, launch_cwd.as_path())?;
@@ -694,7 +680,7 @@ fn run_at(
         }
     }
     let engine = place::launch(name, place, run.clone(), ceiling).map_err(|e| e.to_string())?;
-    opened.enter(mode, &run)?;
+    let entered = opened.enter(mode, &run)?;
     let config = launch_config(
         &c,
         mode,
@@ -717,7 +703,7 @@ fn run_at(
         cwd: &launch_cwd,
         at: Some(name),
     };
-    let result = attend(mode, &host, &run, &info, opened, &staged);
+    let result = attend(entered, &host, &run, &info, &opened, &staged);
     let port = host.port();
     let failures = host.end();
     drop(run_lock);
@@ -736,7 +722,7 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
     let ceiling = policy::profile_grant(profile).map_err(|e| e.plain())?;
     let net_policy = net_policy::for_profile(profile)?;
     let state = app::EXARCH.existing_project(launch_cwd.as_path())?;
-    let (mut opened, roles) = prepare_provider(c, state.as_ref())?.open(mode, c.max_tokens)?;
+    let (mut opened, roles) = prepare_provider(c, mode, state.as_ref())?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
     let audit = app::EXARCH
         .own(XdgKind::State)
@@ -759,7 +745,7 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
         profile,
     )?;
     let system_size = system.len();
-    opened.enter(mode, &run)?;
+    let entered = opened.enter(mode, &run)?;
     let config = launch_config(
         c,
         mode,
@@ -796,7 +782,7 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
         cwd: &launch_cwd,
         at: None,
     };
-    let result = attend(mode, guest.host(), &run, &info, opened, &staged);
+    let result = attend(entered, guest.host(), &run, &info, &opened, &staged);
     let port = guest.host().port();
     let failures = guest.end().err();
     drop(run_lock);

@@ -144,7 +144,6 @@ fn downs() -> Vec<Down> {
             shape: SHAPE,
             now: 2,
             about: About {
-                run: "2026-12-24-101502-4711".into(),
                 folder: "/w".into(),
                 card: Card(vec![Mark::heading("card")]),
                 resumed: BTreeMap::from([(AgentId::new(0), Resumed { turn: 1, bytes: 2 })]),

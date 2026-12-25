@@ -95,7 +95,6 @@ pub(crate) struct Greeting {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct About {
-    pub(crate) run: String,
     /// The folder that it was begun in.
     pub(crate) folder: String,
     pub(crate) card: Card,
@@ -106,7 +105,6 @@ pub(crate) struct About {
 impl About {
     pub(crate) fn for_test(resumed: BTreeMap<AgentId, Resumed>) -> Self {
         Self {
-            run: "2026-12-24-101502-4711".into(),
             folder: "/w/a-folder".into(),
             card: Card(Vec::new()),
             resumed,

@@ -71,7 +71,7 @@
 {"act":{"number":1,"agent":0,"deed":{"read":"resources"}}}
 {"act":{"number":1,"agent":0,"deed":{"rewrite":"clear"}}}
 {"act":{"number":1,"agent":0,"deed":{"rewrite":"close"}}}
-{"greeting":{"shape":2,"now":2,"about":{"run":"2026-12-24-101502-4711","folder":"/w","card":[{"text":{"spans":[{"role":"strong","text":"card"}]}}],"resumed":{"0":{"turn":1,"bytes":2}}},"session":{"model":"m","state":"ready","since":1},"written":{"commit":1,"end":2}}}
+{"greeting":{"shape":2,"now":2,"about":{"folder":"/w","card":[{"text":{"spans":[{"role":"strong","text":"card"}]}}],"resumed":{"0":{"turn":1,"bytes":2}}},"session":{"model":"m","state":"ready","since":1},"written":{"commit":1,"end":2}}}
 {"present":{"agent":0,"answer":{"keep":1,"add":"a"},"thought":{"keep":0,"add":""},"vitals":{"state":"waiting_on_agents","since":1,"streamed":2,"silent":3,"fault":"full","gone":true}}}
 {"certified":1}
 {"declined":{"act":1,"why":"over"}}
