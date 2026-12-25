@@ -198,7 +198,8 @@ verifies 26.04's archive signature. Inside it:
 5. A `dpkg -l` manifest read straight from the tree's dpkg db (`--admindir`,
    no chroot), and chroot checks. Two are fatal for both flavours:
    `apt-get install -s hello` must succeed, and `apt search` must find a
-   word that only a long description holds.
+   word that only a long description holds. The office checks, `latexmk` on a
+   two-page paper with a bibliography among them, are recorded and never fatal.
 
 The container is `--privileged` only because `mmdebstrap`'s root mode and the
 chroot checks bind-mount `/proc,/sys,/dev` — not for the image creation itself.
@@ -308,6 +309,22 @@ is not: its build fails unless `gcc`, `git` and `cargo` each run in the tree.
 
 The table predates apt and the index. On amd64 the index is 121 MB in the
 image and, compressed alone by `zstd -19`, 25 MB.
+
+Nor does it count the office image's TeX (`texlive-latex-base`,
+`-latex-recommended`, `-fonts-recommended`, `lmodern`, `latexmk`, and what they
+pull: 30 packages, perl's library among them), measured on amd64:
+
+| Added to the office image | Tree | `zstd -19 --long=27` |
+|---|---|---|
+| `texlive-latex-base`, `latexmk` | 185 MB | 59 MB |
+| and `texlive-latex-recommended` | 211 MB | 67 MB |
+| and `texlive-fonts-recommended` | 225 MB | 73 MB |
+| and `lmodern` (what is shipped) | 260 MB | 82 MB |
+
+The compressed column is the added files compressed by themselves. Compressing
+whole images, with and without them, gave 74 MB. `cm-super` (52 MB more) is
+left out: without it a T1 document that does not load `lmodern` gets bitmap
+fonts. `cm-super-minimal` covers 10 pt only.
 
 > SHA-256 values above are for the specific build recorded here; a rebuild
 > against the live archive will differ until the recipe is pinned to a

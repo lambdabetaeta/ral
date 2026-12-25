@@ -553,7 +553,7 @@ print("core_pattern unchanged")
     (
         "a paper with a bibliography builds twice",
         r#"
-apt install texlive-latex-base texlive-science latexmk
+apt install texlive-science
 mkdir -p A/paper
 to-string #'\documentclass{article}
 \usepackage{mathpartir}

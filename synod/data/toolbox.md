@@ -100,15 +100,16 @@ Three rules. Give it a private `-env:UserInstallation` directory away from the f
 
 ## LaTeX
 
-LaTeX is not installed. Install what the document needs; these are big, hundreds of megabytes together:
+A small LaTeX is installed: `latexmk -pdf paper.tex` builds an ordinary article with `amsmath`, `hyperref`, `natbib` and a BibTeX bibliography. With `\usepackage[T1]{fontenc}`, load `lmodern` too, or the text comes out in bitmap fonts. Anything else is an `apt install` away:
 
-    apt install texlive-latex-base texlive-latex-recommended texlive-fonts-recommended latexmk
-    apt install texlive-latex-extra texlive-science   # most other styles; maths and computer science (mathpartir)
-    apt install texlive-publishers                    # journal classes, acmart included
-    apt install texlive-bibtex-extra biber            # biblatex
-    apt install texlive-fonts-extra                   # other fonts, such as acmart's: 1.8 GB unpacked
+    apt install texlive-latex-extra texlive-plain-generic   # most other styles
+    apt install texlive-science                             # computer science and maths (mathpartir, thmtools)
+    apt install texlive-pictures                            # TikZ
+    apt install texlive-bibtex-extra biber                  # biblatex; plainurl.bst
+    apt install texlive-publishers                          # journal classes: IEEEtran, llncs, acmart
+    apt install texlive-fonts-extra                         # acmart also needs this and the first line: about 2 GB
 
-`apt search` usually finds the package that holds a style, by the style's name.
+LIPIcs's class is in no package: it comes with the paper's files. For a missing `x.sty`, `apt search x` usually names the `texlive-…` package that holds it.
 
 ## Mail merge
 

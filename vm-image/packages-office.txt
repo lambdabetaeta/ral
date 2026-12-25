@@ -36,6 +36,15 @@ tesseract-ocr-ita
 tesseract-ocr-por
 tesseract-ocr-nld
 
+# --- A small TeX ---
+# Enough for an article with a bibliography; any other class or style is an
+# `apt install texlive-…` away. lmodern: outline fonts for a T1 document.
+texlive-latex-base
+texlive-latex-recommended
+texlive-fonts-recommended
+lmodern
+latexmk
+
 # --- Reaching the network at all ---
 # The guest verifies origin TLS with this system CA bundle over the host's
 # opaque CONNECT tunnel. `curl` and `pip3` are part of its promised toolbox.

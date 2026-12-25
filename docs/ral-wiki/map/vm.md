@@ -1,5 +1,5 @@
 ---
-generated_at_commit: e63696055
+generated_at_commit: e19066f20
 generated_at_date: 2026-12-25
 covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, vm-image/]
 ---
@@ -65,7 +65,7 @@ Machines and media; the crate root is the public facade.
 Guest media and the packaging gate; `README.md` records the pipeline.
 
 - `common.sh` — shared by `build-rootfs.sh` and `build-boot.sh`.
-- `build-rootfs.sh [office|dev]`, `packages-{office,dev}.txt` — a flavour's raw ext4 rootfs in `out/rootfs-<flavor>/`. It carries apt, the release pocket's lists (`main` and `universe`, with English descriptions) and a `policy-rc.d` that starts no service; the build fails unless apt can install from them and search them. In a guest, installing is the engine's ([[decisions/261224_a-guest-install-is-the-engines|a-guest-install-is-the-engines]]).
+- `build-rootfs.sh [office|dev]`, `packages-{office,dev}.txt` — a flavour's raw ext4 rootfs in `out/rootfs-<flavor>/`. It carries apt, the release pocket's lists (`main` and `universe`, with English descriptions) and a `policy-rc.d` that starts no service; the build fails unless apt can install from them and search them. The office list holds a small TeX, enough for an article with a BibTeX bibliography; the rest of TeX Live is an `apt install` of Ubuntu's packages, from the same release. In a guest, installing is the engine's ([[decisions/261224_a-guest-install-is-the-engines|a-guest-install-is-the-engines]]).
 - `build-boot.sh` — static `ral-guest` as `/init`, the engine, the updates pocket's kernel, initramfs and `boot-manifest.txt`; checks the kernel configuration, including that Yama and Landlock are enabled.
 - `build-tools/src/manifest.rs`, `build-tools/src/bin/{media-manifest,check-media}.rs` — `lines`, `read`, `check` record and verify `boot::CONTRACT` and the engine's `PROTOCOL_VERSION` separately; `check-media` runs before GUI packaging.
 - `mod.just` — the `just vm::` recipes.

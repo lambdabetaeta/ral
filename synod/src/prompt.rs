@@ -10,7 +10,7 @@ use ral_core::path::{CwdPath, XdgKind};
 /// Trusted config, never a granted folder; instructions cannot widen authority.
 const HOUSE_RULES: &str = "house-rules.md";
 
-const VM_TOOLBOX: &str = "Everything named below is already installed, LaTeX aside, so solve the problem with it \
+const VM_TOOLBOX: &str = "Everything named below is already installed, so solve the problem with it \
     first. What is missing is an `apt install NAME…` away, for this conversation only: find the name \
     with `apt search WORD`, and raise `timeout_secs` for a big one. Only ral's own `apt` installs, \
     not one started from Python or `sh`. `pip3 install --user` adds Python packages from permitted \

@@ -181,6 +181,33 @@ if [ "$FLAVOR" = "office" ]; then
     fi
     rm -rf /build/rootfs/tmp/lo-verify /build/rootfs/tmp/smoke.txt /build/rootfs/tmp/smoke.pdf
 
+    echo "== latexmk: two pages with a bibliography ==" >> /out/verify.txt
+    mkdir /build/rootfs/tmp/tex
+    cat > /build/rootfs/tmp/tex/paper.tex <<'TEX'
+\documentclass[11pt]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype,amsmath,amssymb,amsthm,booktabs,graphicx,xcolor}
+\usepackage[margin=25mm]{geometry}
+\usepackage[numbers]{natbib}
+\usepackage{hyperref}
+\begin{document}
+See~\cite{dijkstra}. $\forall x \in \mathbb{N}$
+\newpage
+\bibliographystyle{plainnat}
+\bibliography{refs}
+\end{document}
+TEX
+    echo '@book{dijkstra, author={E. W. Dijkstra}, title={A Discipline of Programming}, publisher={Prentice-Hall}, year={1976}}' \
+      > /build/rootfs/tmp/tex/refs.bib
+    if run latexmk -cd -pdf -interaction=nonstopmode -halt-on-error /tmp/tex/paper.tex >/dev/null 2>&1 \
+       && run pdfinfo /tmp/tex/paper.pdf | grep -q '^Pages: *2$' \
+       && grep -q 'bibitem.*{dijkstra}' /build/rootfs/tmp/tex/paper.bbl; then
+      echo "latexmk: OK" >> /out/verify.txt
+    else
+      echo "latexmk: FAILED (non-fatal spot-check)" >> /out/verify.txt
+    fi
+    rm -rf /build/rootfs/tmp/tex
+
     echo "== tesseract languages ==" >> /out/verify.txt
     run tesseract --list-langs >> /out/verify.txt 2>&1
 
