@@ -302,15 +302,9 @@ Spot-checks (`out/rootfs-office/verify.txt`): Python stack imports (pandas 2.3.3
 26.2.2.2 present; tesseract languages eng/fra/deu/spa/ita/por/nld (+osd);
 qpdf 12.3.2, ripgrep 15.1.0, ocrmypdf 16.13.0; and **no toolchain present**.
 
-One caveat, stated honestly: the `soffice` headless `txt→pdf` spot-check does
-**not** complete within a bounded timeout in the build container — soffice's
-cold start busy-loops in a constrained chroot (4 vCPUs, no real init). This is
-an environment artifact, not an image defect: LibreOffice is installed and
-version-verified, and the fontconfig cache is pre-baked so the dominant
-first-run font scan is already paid. The convert path is expected to work in the
-real guest VM (its own kernel, full init, more resources). The check is marked
-non-fatal. The dev image's check is not: its build fails unless `gcc`, `git`
-and `cargo` each run in the tree.
+The `soffice` headless `txt→pdf` convert is one of them, and is non-fatal; when
+it fails, `verify.txt` keeps its exit status and output. The dev image's check
+is not: its build fails unless `gcc`, `git` and `cargo` each run in the tree.
 
 The table predates apt and the index. On amd64 the index is 121 MB in the
 image and, compressed alone by `zstd -19`, 25 MB.

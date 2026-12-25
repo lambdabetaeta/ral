@@ -139,7 +139,12 @@ echo ">> [container] installed packages: $PKG_COUNT"
   echo
 } > /out/verify.txt
 
-for d in proc sys dev; do mount --bind "/$d" "/build/rootfs/$d"; done
+# Recursive: rootless podman's /dev/null and friends are mounts of their own.
+# Slave: unmounting here must not propagate to the container's.
+for d in proc sys dev; do
+    mount --rbind "/$d" "/build/rootfs/$d"
+    mount --make-rslave "/build/rootfs/$d"
+done
 run() { chroot /build/rootfs /usr/bin/env -i HOME=/tmp PATH=/usr/bin:/bin timeout 180 "$@"; }
 
 # mathpartir is named only in a long description, texlive-science's.
@@ -166,11 +171,13 @@ if [ "$FLAVOR" = "office" ]; then
     chroot /build/rootfs /usr/bin/env -i HOME=/tmp PATH=/usr/bin:/bin \
       timeout -k 15 300 soffice --headless \
         -env:UserInstallation=file:///tmp/lo-verify \
-        --convert-to pdf --outdir /tmp /tmp/smoke.txt >/dev/null 2>&1 || true
+        --convert-to pdf --outdir /tmp /tmp/smoke.txt >/tmp/soffice.log 2>&1
+    status=$?
     if [ -f /build/rootfs/tmp/smoke.pdf ]; then
       echo "txt->pdf convert: OK ($(stat -c%s /build/rootfs/tmp/smoke.pdf) bytes)" >> /out/verify.txt
     else
-      echo "txt->pdf convert: FAILED (non-fatal spot-check)" >> /out/verify.txt
+      echo "txt->pdf convert: FAILED (non-fatal spot-check), exit $status" >> /out/verify.txt
+      cat /tmp/soffice.log >> /out/verify.txt
     fi
     rm -rf /build/rootfs/tmp/lo-verify /build/rootfs/tmp/smoke.txt /build/rootfs/tmp/smoke.pdf
 
@@ -201,7 +208,7 @@ else
     done
 fi
 
-for d in proc sys dev; do umount "/build/rootfs/$d"; done
+for d in proc sys dev; do umount -R "/build/rootfs/$d"; done
 
 echo "ral_git_hash=$GIT_HASH" >> /out/verify.txt
 echo ">> [container] done"
