@@ -89,6 +89,10 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+      - name: Codex client version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/codex-version.sh
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - uses: extractions/setup-just@v4
