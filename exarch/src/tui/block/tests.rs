@@ -2,8 +2,8 @@ use super::super::scrollback::Scrollback;
 use super::*;
 use crate::card::Mark;
 use crate::record::{
-    AgentId, Blocks, Commit, Display, EnquiryAction, Forensic, Locus, NonEmpty, Record, Recorded,
-    Seq, Transcript, Voice,
+    AgentId, Blocks, Commit, Display, EnquiryAction, Locus, NonEmpty, Record, Recorded, Seq,
+    Transcript, Voice,
 };
 
 /// The first block a fold makes of `record`, faced with `gloss`.
@@ -120,8 +120,8 @@ fn an_acts_text_opens_on_its_dial() {
     );
 }
 
-/// An event after the answer leaves it to `/copy`; a wakeup's turn is one to
-/// rewind to; only a failure makes the session read as dying.
+/// An event after the answer leaves it to `/copy`, and a wakeup's turn is one to
+/// rewind to.
 #[test]
 fn what_an_event_leaves_standing() {
     let wakeup = Transcript::UserPrompt {
@@ -136,13 +136,6 @@ fn what_an_event_leaves_standing() {
     ]);
     assert_eq!(sb.latest_reply_md(), "All done.");
     assert_eq!(sb.prompts().first().map(|(turn, _)| *turn), Some(4));
-    for (last, dying) in [
-        (Forensic::Error { text: "no".into() }.into(), true),
-        (Forensic::Cancelled.into(), false),
-        (act(EnquiryAction::Stop, "bob", Err("gone")), false),
-    ] {
-        assert_eq!(session(vec![last]).last_is_error(), dying);
-    }
 }
 
 /// An open line reads inside the part that will absorb it, and never

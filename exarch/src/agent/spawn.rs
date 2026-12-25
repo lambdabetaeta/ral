@@ -217,7 +217,7 @@ pub(crate) fn helper(
     body: &mut Body,
     Start { spec, parent }: Start,
     exchange: &Scope,
-    rows: impl FnOnce(AgentId) -> Vec<Presentation>,
+    row: Presentation,
 ) -> Result<AgentAddress, BirthError> {
     let (name, child) = (|| {
         if actor.address().who().fuel == 0 {
@@ -242,8 +242,7 @@ pub(crate) fn helper(
         task: spec.prompt,
         memory: spec.memory,
     };
-    let rows = rows(child.who.id);
-    birth(fleet, actor, body, (name, child), kind, rows).map_err(|why| match why {
+    birth(fleet, actor, body, (name, child), kind, vec![row]).map_err(|why| match why {
         BirthError::Refused(why) => BirthError::Refused(unavailable(&why)),
         BirthError::Committed { id, cause } => BirthError::Committed { id, cause },
     })

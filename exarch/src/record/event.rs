@@ -21,7 +21,7 @@ pub enum Sign {
 
 impl Sign {
     #[must_use]
-    pub fn glyph(self) -> &'static str {
+    pub const fn glyph(self) -> &'static str {
         match self {
             Self::Out => "↗",
             Self::Back => "↘",

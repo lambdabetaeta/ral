@@ -1,5 +1,4 @@
 use super::*;
-use crate::card::{Diff, FieldVal};
 use crate::failure::ServiceFailure;
 use crate::provider::ProviderError;
 use crate::record::AgentId;
@@ -14,7 +13,6 @@ use ral_core::fact::{
     Resource, Worker,
 };
 use ral_core::shell::runtime::Observation;
-use std::fmt::Write as _;
 
 fn act(verb: A, subject: Option<&str>, outcome: Result<&str, &str>) -> Record {
     Display::HarnessCall {
@@ -94,7 +92,7 @@ fn fields() -> std::collections::BTreeMap<String, String> {
 }
 
 /// One record for each row of what a record reads as, and some that read as
-/// nothing.
+/// nothing. The golden files of the terminal and of headless hold the reading.
 pub(crate) fn table() -> Vec<Record> {
     let lost = || {
         ral_core::carrier::Disconnect::Lost(ConnectionFailure::Closed(ConnectionClosed::Eof(
@@ -194,51 +192,4 @@ pub(crate) fn table() -> Vec<Record> {
         }
         .into(),
     ]
-}
-
-fn read(record: &Record) -> String {
-    let Some(event) = Event::of(record) else {
-        return "-".into();
-    };
-    let joined = |spans: &[Span]| {
-        spans
-            .iter()
-            .map(|span| span.text.as_str())
-            .collect::<String>()
-    };
-    let mut line = format!("{} {}", event.sign.glyph(), joined(&event.head));
-    for mark in &event.beneath {
-        let beneath = match mark {
-            Mark::Text { spans } => joined(spans),
-            Mark::Fields { rows } => (rows.iter())
-                .map(|row| {
-                    let value = match &row.value {
-                        FieldVal::Inline(spans) => joined(spans),
-                        FieldVal::Readout(readout) => readout.plain(),
-                    };
-                    format!("{}={value}", row.label)
-                })
-                .collect::<Vec<_>>()
-                .join("; "),
-            Mark::Measure(_)
-            | Mark::Diff {
-                path: _,
-                diff: Diff { .. },
-            }
-            | Mark::Raw { .. } => {
-                panic!("no event has this beneath: {mark:?}")
-            }
-        };
-        write!(line, " | {}", beneath.replace('\n', "\\n")).expect("writing to a String");
-    }
-    if let Some(remedy) = event.remedy {
-        write!(line, " ! {remedy:?}").expect("writing to a String");
-    }
-    line
-}
-
-#[test]
-fn what_each_record_reads_as() {
-    let told: String = table().iter().map(|record| read(record) + "\n").collect();
-    assert_eq!(told, include_str!("events.txt"));
 }

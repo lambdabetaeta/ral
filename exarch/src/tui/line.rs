@@ -504,8 +504,7 @@ pub(super) fn bold(c: String, col: Color) -> Span<'static> {
     Span::styled(c, Style::default().fg(col).add_modifier(Modifier::BOLD))
 }
 
-// ── Aligned-field rendering (the `fields` mark + `/legend`)
-// ─────────────────────────────────────────────────────────────
+// ── Aligned-field rendering (the `fields` mark + `/legend`) ─────────────────
 
 /// One `(label, value)` row ahead of layout — what the `fields` mark and
 /// [`legend_rows`] both feed into [`render_field_rows`].  The value arrives

@@ -17,17 +17,10 @@ use super::{Dispatch, EnquiryAction, recording, refuse};
 impl Dispatch<'_> {
     pub(super) fn launch(&mut self, start: Start) -> Result<FOValue, Error> {
         let name = start.spec.name.0.clone();
-        let payload = start.spec.prompt.clone();
         let act = EnquiryAction::Spawn;
         let subject = Some(name.as_str());
-        match spawn::helper(
-            self.fleet,
-            self.owner,
-            self.body,
-            start,
-            self.exchange,
-            |_| vec![Self::row(act, subject, Ok(payload))],
-        ) {
+        let row = Self::row(act, subject, Ok(start.spec.prompt.clone()));
+        match spawn::helper(self.fleet, self.owner, self.body, start, self.exchange, row) {
             Ok(child) => self.stood(act, subject, Some(child.id())),
             Err(BirthError::Refused(why)) => {
                 let why = why.with_context("exarch-agents `start");

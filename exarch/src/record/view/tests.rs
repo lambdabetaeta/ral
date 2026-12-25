@@ -384,6 +384,14 @@ fn a_failure_stands_until_a_record_grows_the_view_again() {
     let _ = step(&mut memo, 2, Forensic::Error { text: "e".into() });
     let _ = step(&mut memo, 3, verdict(BlockId::new(Seq::new(1, 0))));
     assert!(memo.failing(), "a verdict does not change it");
-    let _ = step(&mut memo, 4, Forensic::Cancelled);
-    assert!(!memo.failing(), "a cancelled turn is not a failure");
+    let refused = Display::HarnessCall {
+        verb: crate::record::EnquiryAction::Stop,
+        subject: Some("bob".into()),
+        outcome: Err("it is at rest".into()),
+    };
+    let _ = step(&mut memo, 4, refused);
+    assert!(!memo.failing(), "a refused act is not a failure");
+    let _ = step(&mut memo, 5, Forensic::Error { text: "e".into() });
+    let _ = step(&mut memo, 6, Forensic::Cancelled);
+    assert!(!memo.failing(), "nor is a cancelled turn");
 }
