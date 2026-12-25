@@ -39,9 +39,9 @@ for tools that require that format.
   splits before whitespace, a comma, a closing delimiter, or EOF.
 - The double-quote escapes are `\n`, `\r`, `\t`, `\e`, `\\`, `\"`,
   `\$`, `\!` and `\u{H…}` (one to six hex digits). Any other `\`, and a
-  `$` that opens no hole, is an error to ral and gets no scope here. Escape
+  `$` that opens no splice, is an error to ral and gets no scope here. Escape
   value ranges are runtime checks.
-- The holes in double quotes are `$name`, `$(name)`, `$[…]` and `!{…}`. All
+- The splices in double quotes are `$name`, `$(name)`, `$[…]` and `!{…}`. All
   other text is literal, `~`, `xdg:` and a `!` not before `{` included.
 - Spread scopes only `...`, leaving any touching operand to the other
   lexical rules, including numbers, quoted strings, and collections.

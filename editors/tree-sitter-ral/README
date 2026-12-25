@@ -68,7 +68,7 @@ This is an editor parser, not the runtime validator:
   application nodes. Highlight queries classify those names; this grammar does
   not check their form-specific option sets or arities.
 
-In double quotes, an unknown escape or a $ that opens no hole is a parse
+In double quotes, an unknown escape or a $ that opens no splice is a parse
 error.
 
 () is unit; unit is text. Backslash is ordinary outside double quotes.

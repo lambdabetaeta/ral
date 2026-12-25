@@ -17,7 +17,7 @@ echo $["\\" == '\']
 echo $["\!{rm -rf x}" == '!{rm -rf x}']
 # Expected: true
 
-# A `!` that opens no hole is text, before a hole too.
+# A `!` that opens no splice is text, before a splice too.
 let who = 'Ada'
 echo $["hi!$who" == 'hi!Ada']
 # Expected: true
