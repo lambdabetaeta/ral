@@ -2,7 +2,7 @@
 //! bezel with a title and a key hint, padding, and a translucent drop shadow.
 //! An overlay states only its body's size; placing and framing are done here.
 
-use super::palette::{BANNER_GOLD, CYAN, OVERLAY_BG, SLATE};
+use super::palette::{CYAN, OVERLAY_BG, OVERLAY_TITLE, SLATE};
 use ratatui::Frame;
 use ratatui::layout::{Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -85,7 +85,7 @@ pub(super) fn draw(
         .title(
             Line::from(Span::styled(
                 title.to_string(),
-                plane.fg(BANNER_GOLD).add_modifier(Modifier::BOLD),
+                plane.fg(OVERLAY_TITLE).add_modifier(Modifier::BOLD),
             ))
             .centered(),
         )
