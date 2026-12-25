@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 019b14962
+verified_at_commit: 70b8311d3
 verified_at_date: 2026-12-25
 anchors: [Event, Effect, step, CollectState, CollectState::fold, CollectState::vacate, CollectState::settle_lone, CollectState::cancel_all, CollectState::kill_live, StageObservation, ExternalEnd::observe, drained]
 ---
@@ -12,19 +12,19 @@ Every external, in a pipeline or alone, is waited by one collector. A standalone
 
 ## One channel of events
 
-Every lifecycle edge arrives as one `Event` on one channel. `Event` has six variants:
+Every lifecycle edge arrives as one `Event` on one channel. `Event` has five variants:
 
 - `Ended(ix, outcome)`: an external's raw exit, posted by the reaper's watch ([[decisions/260904_one-reaper-one-fold|one-reaper-one-fold]]).
 - `Returned(ix, observation)`: a thread stage's own report, sent as its last act or, if it unwinds, by its `SettleOnDrop` as an unreported panic. No stage index can go silent.
 - `Wrote(ix)`: the sentinel read a byte past its snapshot on an abandoned edge.
 - `Cancelled(cause)`: a cause on the run's scope stronger than the teardown so far. Only `recv` mints it, reading the scope before each wait of at most `POLL_SLICE`, so a stop is read cooperatively.
-- `AnchorDied` and `Heard(signal)` (Unix): the anchor's death, and a signal it swallowed.
+- `AnchorDied` (Unix): the anchor's death. The signals that it swallows are no events: their reader strikes the run's node.
 
 A stop is not an event: both wait paths — the reaper's scan for a watched child and a blocking `reap` for a directly awaited child — answer a stop with `SIGCONT` and post nothing ([[invariants/a-stopped-child-is-resumed-at-once|a-stopped-child-is-resumed-at-once]]). The signal goes to the child and, when the child sits in a process group other than ral's own, to that group as well, because a stop usually strikes a whole group and a child resumed alone would wait on a stopped descendant; a child sharing ral's own group is resumed alone so ral's group is never signalled whole. The pipeline anchor ignores the terminal's three stop signals, so only `SIGSTOP` can stop it; Windows has no stops. The collector holds no sender, so a `recv` that returns `None` with a stage still live means every producer of that stage is gone; the stage then folds as unreported and re-raises like a panic, never as an absence.
 
 ## `step` is pure; effects are interpreted
 
-- `step(state, event)` never blocks, kills or signals. It files observations and returns at most one `Effect`, `KillStage(ix)` or `CancelAll { cause }`; its one direct act is striking a heard key on the run's node.
+- `step(state, event)` never blocks, kills or signals. It files observations and returns at most one `Effect`, `KillStage(ix)` or `CancelAll { cause }`.
 - `drive` is `while live() { recv; step; run }`. A pipeline is finished exactly when no stage handle is left, so completion is a state, not a flag, and the corner cases are a transition table testable by feeding `step` events.
 - `Wrote(ix)` yields `KillStage(ix)` only while stage `ix` is still unsettled, so a stage that already finished keeps its outcome.
 - A stage's escape tears the pipeline down: a `Returned` carrying an `exit`, or a stop the collector did not cause, yields `CancelAll` with its cause (`Cancelled` for an `exit`). A panic yields `CancelAll { Aborted }`.
@@ -34,7 +34,7 @@ A stop is not an event: both wait paths — the reaper's scan for a watched chil
 
 `CollectState::fold` is the one place `&mut Shell` reaches an external's settlement.
 
-- `join` runs `drive`, then `end_anchor`, then `fold`. On Unix ending the anchor closes its release pipe and joins its report reader. `fold` begins with `vacate`: apply queued terminal reports and, once no stage is live, consume the terminal guard before drain settlement, denial lookups and the fold's observation callbacks. This ordering leaves an interval between the end of reporting and terminal restoration; it does not govern callbacks inside a running thread stage ([[invariants/the-terminal-returns-before-the-pumps|the-terminal-returns-before-the-pumps]]).
+- `join` runs `drive`, then `vacate`, then `end_anchor`, then `fold`. `vacate` consumes the terminal guard, once no stage is live, before drain settlement, denial lookups and the fold's observation callbacks. On Unix ending the anchor closes its release pipe and joins its report reader. The anchor outlives the loan, so every key is heard by it or by ral, and what it heard is known before the fold. A key ends the last stage as it strikes, so `drive` may see that end first and stop; `join` then runs `cancel_all` under the cause, which kills what the stages left behind. The order does not govern callbacks inside a running thread stage ([[invariants/the-terminal-returns-before-the-pumps|the-terminal-returns-before-the-pumps]]).
 - Ending reports does not release group identity. The collector retains its owned group handle through settlement, with an unreaped leader watch on Unix or a Job on Windows. An ordinary drain join can still kill that owned group; a joining collector does not acquire that authority.
 - Stages fold in launch order, so which stage the collector killed first never changes which failure is reported. Audit fragments are merged before the verdict is ranked, so a failing stage still contributes what it observed.
 - The verdict is the strongest break by `Break::rank`: a reader-gone stop naming a node ranks 0, then `Error < Exit < Stopped c`, stops by cause, ties to the earlier stage. The pipeline's value is the last `Ok`, the final stage's whenever it is `Ok`.
@@ -50,7 +50,7 @@ The collector forgives thread stops by node identity and external deaths by the 
 
 ## A lone command
 
-`CollectState::lone` is a collector of one external. `settle_lone` reclaims the terminal against the leader's recorded death, since no anchor reports a key. It uses the same drain and domain settlement, releases the owned group handle, then classifies the ending and applies delivery and cleanup before returning.
+`CollectState::lone` is a collector of one external. `settle_lone` reclaims the terminal against the leader's recorded death, since no anchor reports a key. It uses the same drain and domain settlement, releases the owned group handle, then classifies the ending and applies delivery and cleanup before returning. A wrapped command that is lent the terminal has an anchor, and is a pipeline of one stage in every respect.
 
 ## Teardown
 
@@ -59,7 +59,7 @@ The collector forgives thread stops by node identity and external deaths by the 
 1. `escalate` writes the cause on every live stage in one sweep, monotonically, so cleanups share one strike. An external is untouched: a process hears a cancellation only as a signal.
 2. The grace signal (`send_grace_signal`), once per address, where `signal_before_kill(cause)` has one (none for `ReaderGone` and `Aborted`), then a wait of at most `TEARDOWN_GRACE`, filing events as they arrive. If a stronger cause arrives during a teardown wait, `drain_while` escalates, and sends the new cause's grace signal where it differs from the one sent. A key the tty already delivered leaves out the pipeline's own addresses.
 3. Unless the cause is `Aborted`, a wait for live thread stages, bounded by the run's cleanup grace, since one may be in a shielded cleanup whose children share the group.
-4. `kill_live`: `SIGKILL` through the owned group handle, else by pid; each wrapped stage's payload group through its handle; every stage's guest domain, live or filed.
+4. `kill_live`: `SIGKILL` through the owned group handle, else by pid; each wrapped stage's payload group through its handle, and its guest domain, live or filed.
 5. An unbounded drain of the remaining events.
 
 - Teardown arms sentinels without marking new dead edges and ignores their kill requests, so a shielded cleanup can still write on an edge abandoned during teardown.

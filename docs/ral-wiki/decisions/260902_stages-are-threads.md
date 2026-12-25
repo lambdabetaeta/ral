@@ -1,8 +1,8 @@
 ---
 status: active
 amended_by: [decisions/260903_ral-does-not-suspend, decisions/260905_one-delivery-path]
-verified_at_commit: 41a1ca7e
-verified_at_date: 2026-12-13
+verified_at_commit: 70b8311d3
+verified_at_date: 2026-12-25
 anchors: [StageLaunch, launch_thread_stage, ThreadStage, PipelineGroup, AnchorProcess, spawn_stage, cloexec_pipe, Sink]
 ---
 
@@ -19,7 +19,7 @@ anchors: [StageLaunch, launch_thread_stage, ThreadStage, PipelineGroup, AnchorPr
 
 - **A stage's shell is a child shell built on the spawning thread.** It inherits scope, context, Σ, builtin table and sources, and nothing else; its control counters are fresh, since a stage continues no call stack. The thread runs the closure captured at resolve time on an 8 MiB stack. Because the thread shares the run, a captured live handle is still the run's own.
 - **Resolve fixes each stage's launch.** An external with no redirect and no byte-capturing audit is a direct process; every other stage is a thread. A redirect swaps sinks on a shell's streams and a capture tees them, and a direct stage has no shell.
-- **One anchor per owning pipeline, alive for its whole life, is the group's pin and witness.** It is spawned, as a role of ral's own binary, before any stage exists, so a later stage's `setpgid` join always has a live target. The shell is not a member of the group, so while the terminal is lent it never hears the tty's Ctrl-C; the anchor catches the termination signals and reports each by number, and the collector reads them as the key ([[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]]). The anchor ignores the stop signals, so it never stops ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]]).
+- **One anchor per owning pipeline, alive for its whole life, is the group's pin and witness.** It is spawned, as a role of ral's own binary, before any stage exists, so a later stage's `setpgid` join always has a live target. The shell is not a member of the group, so while the terminal is lent it never hears the tty's Ctrl-C; the anchor catches the termination signals and reports each by number, and ral reads them as the key ([[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]]). The anchor ignores the stop signals, so it never stops ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]]).
 - **A pipeline launched inside a stage joins the outer group and owns nothing.** It installs no anchor, claims no terminal and may not signal the group; only the owning, top-level collector does ([[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]).
 - **A dead edge stops a stage thread; it never kills the shell.** A pipe sink writes in slices that poll the writer's scope. The collector holds each interior edge's read end, so no `EPIPE` reaches a thread of the shell, where the default `SIGPIPE` would end it; a write to a dead edge stops that stage ([[decisions/260905_the-cut-is-at-the-write|the-cut-is-at-the-write]]).
 - **A thread never reads the controlling terminal.** The foreground belongs to the externals' group, so a read from a shell thread would raise `SIGTTIN` against the shell. A stage's terminal stdin is offered to its externals only; ral builtins refuse it, and where terminal input is withheld it reads empty.

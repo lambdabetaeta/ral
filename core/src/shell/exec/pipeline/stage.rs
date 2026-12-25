@@ -26,8 +26,6 @@ pub(super) struct StageHandle {
 /// A running external stage. Its watch reports the exit to the collector.
 pub(super) struct LiveExternal {
     pub(super) watch: Arc<Watch>,
-    /// A wrapped stage's payload group, outside the collector's group.
-    pub(super) payload: Option<GroupHandle>,
     /// It writes the run's own stdout, itself or through a drain.
     pub(super) run_output: bool,
     pub(super) end: ExternalEnd,
@@ -37,6 +35,8 @@ pub(super) struct LiveExternal {
 pub(super) struct ExternalEnd {
     /// The guest command domain, `None` outside a real Linux guest.
     pub(super) domain: Option<Domain>,
+    /// A wrapped stage's payload group, outside the collector's group.
+    pub(super) payload: Option<GroupHandle>,
     pub(super) drains: Drains,
     pub(super) name: String,
     /// A lone command settles within its original frame.
@@ -50,6 +50,7 @@ impl ExternalEnd {
     pub(super) fn bare() -> Self {
         Self {
             domain: None,
+            payload: None,
             drains: Drains::default(),
             name: "test".into(),
             frame: None,
@@ -93,7 +94,7 @@ impl StageHandle {
         self.cancel(CancelCause::ReaderGone);
         if let StageKind::External(e) = &self.kind {
             e.watch.kill();
-            if let Some(group) = &e.payload {
+            if let Some(group) = &e.end.payload {
                 group.kill();
             }
             if let Some(domain) = &e.end.domain {
@@ -116,17 +117,10 @@ impl StageHandle {
         }
     }
 
-    /// The payload group of a wrapped stage.
-    pub(super) fn payload_group(&self) -> Option<&GroupHandle> {
+    /// What an external keeps past its exit.
+    pub(super) fn external(&self) -> Option<&ExternalEnd> {
         match &self.kind {
-            StageKind::External(e) => e.payload.as_ref(),
-            StageKind::Thread(_) => None,
-        }
-    }
-
-    pub(super) fn domain(&self) -> Option<&Domain> {
-        match &self.kind {
-            StageKind::External(e) => e.end.domain.as_ref(),
+            StageKind::External(e) => Some(&e.end),
             StageKind::Thread(_) => None,
         }
     }
@@ -192,9 +186,11 @@ impl StageHandle {
         Self::new(
             StageKind::External(LiveExternal {
                 watch,
-                payload,
                 run_output: false,
-                end: ExternalEnd::bare(),
+                end: ExternalEnd {
+                    payload,
+                    ..ExternalEnd::bare()
+                },
             }),
             None,
             slot,

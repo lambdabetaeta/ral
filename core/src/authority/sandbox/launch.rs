@@ -92,6 +92,13 @@ impl ProgramLaunch {
         }
     }
 
+    /// Whether a wrapper places the program, in a group that no terminal is lent to.
+    pub(crate) const fn is_wrapped(&self) -> bool {
+        cfg!(target_os = "linux") && !matches!(self, Self::Direct(_))
+    }
+
+    /// A wrapped program's own wrapper places it: `placement` then only says who
+    /// answers for it.
     pub(crate) fn spawn(
         self,
         placement: crate::process::Placement,
@@ -100,7 +107,13 @@ impl ProgramLaunch {
         match self {
             Self::Direct(launch) => launch.spawn(placement, scope),
             #[cfg(target_os = "linux")]
-            Self::Wrapped(launch) => launch.spawn(placement, scope),
+            Self::Wrapped(launch) => {
+                assert!(
+                    !matches!(placement, crate::process::Placement::Tenant(_)),
+                    "a wrapped program holds no terminal: an anchor must hold it"
+                );
+                launch.spawn(scope)
+            }
             #[cfg(windows)]
             Self::Contained {
                 mut launch,

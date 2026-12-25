@@ -639,9 +639,9 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_closed_inherited_stream_refuses_wrapper_preparation() {
+        use crate::process::Unstarted;
         use crate::process::launch::WrappedLaunch;
         use crate::process::report::Report;
-        use crate::process::{Placement, Unstarted};
         let mut fds = FdPlan::default();
         let (streams, diagnostics, _) = fds.streams().expect("reserve stream slots");
         let mut cmd = Command::new("/bin/sh");
@@ -664,10 +664,7 @@ mod tests {
             Report::new(reader, writer.into()),
         )
         .with_setup_evidence(evidence);
-        let result = launch.spawn(
-            Placement::Inherit,
-            &crate::process::SessionScope::default().child(),
-        );
+        let result = launch.spawn(&crate::process::SessionScope::default().child());
         let Err(Unstarted::Refused(why)) = result else {
             panic!("a closed stream must refuse preparation");
         };
@@ -750,7 +747,7 @@ mod tests {
     fn wrapper_diagnostics_survive_a_null_payload_stderr() {
         use crate::process::launch::WrappedLaunch;
         use crate::process::report::Report;
-        use crate::process::{Placement, StdioSpec, Unstarted};
+        use crate::process::{StdioSpec, Unstarted};
         use std::os::fd::AsFd;
         let mut fds = FdPlan::default();
         let (streams, diagnostics, _) = fds.streams().expect("reserve stream slots");
@@ -777,10 +774,7 @@ mod tests {
             .stdin(StdioSpec::Null)
             .stdout(StdioSpec::Null)
             .stderr(StdioSpec::Null);
-        let result = launch.spawn(
-            Placement::Inherit,
-            &crate::process::SessionScope::default().child(),
-        );
+        let result = launch.spawn(&crate::process::SessionScope::default().child());
         let Err(Unstarted::Refused(why)) = result else {
             panic!("a wrapper that never reports must refuse");
         };

@@ -207,6 +207,32 @@ fn a_key_on_a_lent_terminal_stops_the_line_and_not_the_shell() {
     }
 }
 
+/// The key ends the last stage at once, but not what the first one left, which
+/// ignores SIGINT as `sh` has its background jobs do: the teardown still kills it.
+#[test]
+fn a_key_on_a_pipeline_kills_what_its_stages_left() {
+    for key in [CTRL_C, CTRL_BACKSLASH] {
+        let dir = tempfile::tempdir().unwrap();
+        let left = dir.path().join("left");
+        let mut session = PtySession::spawn();
+        session.send_line(&format!(
+            "sh -c #'sleep 60 & echo $! > \"{}\"'# | cat",
+            left.display()
+        ));
+        let pid = || std::fs::read_to_string(&left).ok()?.trim().parse().ok();
+        assert!(session.poll_until(WAIT, |_| pid().is_some()));
+        let pid = pid().unwrap();
+        session.send([key]);
+        let ended = prompted_again(&mut session);
+        // SAFETY: only asks; init reaps what is left behind.
+        let dead = session.poll_until(Duration::from_secs(2), |_| unsafe {
+            libc::kill(pid, 0) != 0
+        });
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        assert!(ended && dead, "key {key}, {dead}: {}", session.finish());
+    }
+}
+
 /// A key ends a script with the captured command it was pressed on.
 #[test]
 fn a_key_on_a_scripts_captured_command_ends_the_script() {
@@ -221,6 +247,52 @@ fn a_key_on_a_scripts_captured_command_ends_the_script() {
         let text = session.finish();
         assert_eq!(ended.code(), Some(status), "{text}");
         assert!(!printed(&text, "on"), "{text}");
+    }
+}
+
+/// A confined command reads the terminal, and a key ends its job alone: the
+/// shell and an unrelated worker live, though ral itself takes Ctrl-\\ as its end.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_key_on_a_confined_commands_terminal_spares_the_shell_and_a_worker() {
+    let _proof = ral_core::require_confinement!();
+    const JOB: &str = "grant [fs: [read: [`absolute '/']]] { \
+        sh -c #'stty -echo; read x; echo got$x >&2; exec sleep 30'# }";
+    for (job, key) in [
+        (JOB.to_owned(), CTRL_C),
+        (JOB.to_owned(), CTRL_BACKSLASH),
+        (format!("let x = !{{ {JOB} }}"), CTRL_BACKSLASH),
+        (format!("{JOB} | cat"), CTRL_C),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (gate, marker) = (dir.path().join("gate"), dir.path().join("worker-done"));
+        mkfifo(&gate);
+        // Open at both ends, so that neither this test nor the worker waits to open it.
+        let mut open = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(&gate)
+            .unwrap();
+        let mut session = PtySession::spawn();
+        session.send_line(&format!(
+            "let h = spawn {{ sh -c #'read go < \"{}\"; : > \"{}\"'# }}; \
+             attempt {{ {job} }}; echo $[1234*2]",
+            gate.display(),
+            marker.display()
+        ));
+        session.wait_for_lent_terminal(WAIT);
+        session.send_line("typed");
+        let read = session.wait_until(WAIT, |t| t.contains("gottyped"));
+        assert!(read, "{job}, {key}: {}", session.finish());
+        session.send([key]);
+        let ended = returned(&mut session, true);
+        session.send_line("echo $[2*3]");
+        let lives = session.wait_until(WAIT, |t| printed(t, "6"));
+        open.write_all(b"go\n").unwrap();
+        let spared = session.poll_until(WAIT, |_| marker.exists());
+        let text = session.finish();
+        assert!(ended && lives && spared, "{job}, {key}: {text}");
+        assert!(!printed(&text, "2468"), "{job}, {key}: ran on: {text}");
     }
 }
 

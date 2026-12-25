@@ -8,8 +8,8 @@ use crate::authority::sandbox::{Confinement, Image, ProgramLaunch};
 use crate::error::Error;
 use crate::fact::{CountRule, Failure, InvalidCause, InvalidFailure, Reason};
 use crate::io::Source;
-use crate::process::Ownership;
 use crate::process::jail::{self, Identity};
+use crate::process::{Ownership, Placement};
 use crate::shell::runtime::{Break, CommandOrigin, Mooring, Settled, Shell, Value};
 use std::borrow::Cow;
 use std::ffi::OsString;
@@ -197,7 +197,11 @@ fn as_root(
             interpreter: None,
         },
     }
-    .run_reading(&Source::Empty, mooring, shell)
+    .run_placed(
+        Placement::command(shell.group_owner(mooring)),
+        &Source::Empty,
+        shell,
+    )
 }
 
 /// All a package program sees. The proxy is the engine's own.

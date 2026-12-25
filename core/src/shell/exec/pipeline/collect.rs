@@ -2,6 +2,7 @@
 //! commands use the same collector, with separate terminal settlement.
 
 use super::super::command::{self, Started};
+use super::group::PipelineGroup;
 use super::stage::{ExternalEnd, LiveExternal, StageFrame, StageHandle, StageKind};
 use crate::fact::{AuditIo, DomainFailure, IoOperation, IoSubject, LaunchFailure, Observation};
 use crate::io::child::Drains;
@@ -48,8 +49,9 @@ impl ExternalEnd {
             name,
             frame,
             denials,
+            payload,
         } = self;
-        let (cause, cleanup, delivery) = drained(domain, drains, sent, window);
+        let (cause, cleanup, delivery) = drained(domain, payload.as_ref(), drains, sent, window);
         let ending = command::ending(
             &name,
             outcome,
@@ -112,10 +114,9 @@ impl StageEnd {
         }
     }
 
-    /// A filed external's domain, which a teardown still kills.
-    fn domain(&self) -> Option<&Domain> {
+    fn external(&self) -> Option<&ExternalEnd> {
         match self {
-            Self::External { end, .. } => end.domain.as_ref(),
+            Self::External { end, .. } => Some(end),
             Self::Thread { .. } => None,
         }
     }
@@ -185,9 +186,11 @@ fn outranked(cleanup: Cleanup) {
 /// Kill a cancelled domain before joining its pumps: surviving members may
 /// hold pipe ends. Without cancellation, release an empty domain or adopt a
 /// populated one with its pumps. A sent cut needs only finite delivery;
-/// cancellation during an EOF join kills the owned group.
+/// cancellation during an EOF join kills the group that may hold the pipes, a
+/// wrapped program's `payload` or the owned one.
 fn drained(
     domain: Option<Domain>,
+    payload: Option<&GroupHandle>,
     drains: Drains,
     sent: Option<CancelCause>,
     Window {
@@ -196,11 +199,12 @@ fn drained(
         teardown,
     }: Window<'_>,
 ) -> (Option<CancelCause>, Cleanup, io::Result<()>) {
+    let holder = payload.or(owned);
     let join = |drains: Drains| {
         if sent == Some(CancelCause::ReaderGone) {
             drains.finish_cut()
         } else {
-            drains.join_under(scope, || owned.into_iter().for_each(GroupHandle::kill));
+            drains.join_under(scope, || holder.into_iter().for_each(GroupHandle::kill));
             Ok(())
         }
     };
@@ -308,10 +312,6 @@ pub(super) enum Event {
     /// Unexpected anchor death triggers teardown unless it is already underway.
     #[cfg(unix)]
     AnchorDied,
-    /// A signal already delivered to the group. The terminal guard attributes
-    /// terminal cancellation and suppresses a duplicate group signal.
-    #[cfg(unix)]
-    Heard(crate::process::Signal),
 }
 
 /// A stage's address on the collector's channel.
@@ -430,7 +430,7 @@ pub(super) struct CollectState {
     /// Whole-group signal target. Without this handle, address external
     /// stages by PID when delivery is owed.
     owned: Option<GroupHandle>,
-    /// Restores the terminal and applies terminal cancellation to the run.
+    /// Restores the terminal, and knows what its keys sent the group.
     terminal: TerminalGuard,
     rx: Receiver<Event>,
     scope: Scope,
@@ -442,21 +442,20 @@ pub(super) struct CollectState {
 impl CollectState {
     pub(super) fn new(
         rx: Receiver<Event>,
-        group: Group,
-        owned: Option<GroupHandle>,
+        group: &PipelineGroup,
         terminal: TerminalGuard,
         scope: Scope,
-        cleanup_grace: Duration,
+        mooring: &Mooring,
     ) -> Self {
         Self {
             stages: Vec::new(),
             observed: Vec::new(),
-            group,
-            owned,
+            group: group.group(),
+            owned: group.owned(),
             terminal,
             rx,
             scope,
-            cleanup_grace,
+            cleanup_grace: mooring.cleanup_grace,
             teardown: None,
         }
     }
@@ -467,44 +466,28 @@ impl CollectState {
         let (tx, rx) = std::sync::mpsc::channel();
         let slot = Slot { ix: 0, tx };
         let run_output = shell.io.stdout.is_stdout() || shell.io.stderr.is_stdout();
-        let (stage, terminal) = started.register(&slot, None, None, run_output);
+        let (stage, terminal) = started.register(&slot, None, run_output);
         // A lone leader's zombie pins its group through settlement.
         let owned = match &group {
             #[cfg(unix)]
             Group::Owns => Some(GroupHandle::led_by(Arc::clone(&stage.watch))),
             #[cfg(windows)]
             Group::Owns => stage.watch.group(),
-            #[cfg(target_os = "linux")]
-            Group::Wrapped(payload) => Some(payload.clone()),
-            Group::Joins(_) | Group::Shares => None,
+            _ => None,
         };
-        let mut state = Self::new(
-            rx,
+        let mut state = Self {
+            stages: Vec::new(),
+            observed: Vec::new(),
             group,
             owned,
             terminal,
-            shell.scope.clone(),
-            Duration::ZERO,
-        );
+            rx,
+            scope: shell.scope.clone(),
+            cleanup_grace: Duration::ZERO,
+            teardown: None,
+        };
         state.push(StageHandle::new(StageKind::External(stage), None, slot));
         state
-    }
-
-    /// Apply terminal cancellation to the scope if the terminal was lent.
-    #[cfg(unix)]
-    fn hear(&mut self, signal: crate::process::Signal) {
-        self.terminal.hear(signal);
-    }
-
-    /// Apply queued terminal reports after the anchor exits, including reports
-    /// that arrived after the last stage ended.
-    #[cfg(unix)]
-    fn hear_out(&mut self) {
-        while let Ok(ev) = self.rx.try_recv() {
-            if let Event::Heard(signal) = ev {
-                self.hear(signal);
-            }
-        }
     }
 
     #[cfg(test)]
@@ -659,11 +642,21 @@ impl CollectState {
         self.drain_while(None, Self::live);
     }
 
+    /// Every external's, live or filed: what a filed one left behind is still
+    /// a teardown's to kill.
+    fn externals(&self) -> impl Iterator<Item = &ExternalEnd> {
+        let live = self.stages.iter().flatten();
+        let filed = self.observed.iter().flatten();
+        live.filter_map(StageHandle::external)
+            .chain(filed.filter_map(StageEnd::external))
+    }
+
     /// Include payload groups in separate sessions regardless of `own`. With
     /// `own`, also address the owned group or individual external PIDs.
     fn addresses(&self, own: bool) -> impl Iterator<Item = Address<'_>> {
         let group = self.owned.as_ref().filter(|_| own).map(Address::Group);
-        let pids = (own && self.owned.is_none()).then(|| {
+        let by_pid = matches!(self.group, Group::Joins(_) | Group::Shares);
+        let pids = (own && by_pid).then(|| {
             self.stages
                 .iter()
                 .flatten()
@@ -671,10 +664,8 @@ impl CollectState {
                 .map(Address::Pid)
         });
         let payload_groups = self
-            .stages
-            .iter()
-            .flatten()
-            .filter_map(StageHandle::payload_group)
+            .externals()
+            .filter_map(|end| end.payload.as_ref())
             .map(Address::Group);
         group
             .into_iter()
@@ -682,14 +673,12 @@ impl CollectState {
             .chain(payload_groups)
     }
 
-    /// Kill live stages and every command domain, including filed stages' domains.
+    /// Kill live stages, and every payload group and command domain.
     fn kill_live(&self) {
         for address in self.addresses(true) {
             address.kill();
         }
-        let live = self.stages.iter().flatten().filter_map(StageHandle::domain);
-        let filed = self.observed.iter().flatten().filter_map(StageEnd::domain);
-        for domain in live.chain(filed) {
+        for domain in self.externals().filter_map(|end| end.domain.as_ref()) {
             // Settlement finishes domain cleanup and reports failures.
             let _ = domain.kill();
         }
@@ -733,20 +722,16 @@ impl CollectState {
         self.cancel_all(self.scope.cause().unwrap_or(CancelCause::Cancelled));
     }
 
-    /// After the anchor exits, apply any reported terminal cancellation.
     /// Reclaim the terminal before joining drains, once no stage remains live.
-    fn vacate(&mut self) -> Vec<Option<StageEnd>> {
-        #[cfg(unix)]
-        self.hear_out();
+    pub(super) fn vacate(&mut self) {
         if !self.live() {
             std::mem::take(&mut self.terminal).reclaim(None);
         }
-        std::mem::take(&mut self.observed)
     }
 
     /// Merge audit records and rank outcomes in launch order.
     pub(super) fn fold(mut self, mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
-        let observed = self.vacate();
+        let observed = std::mem::take(&mut self.observed);
         let mut verdict: Option<Break> = None;
         let mut panic: Option<String> = None;
         let mut last = Value::UNIT;
@@ -805,12 +790,14 @@ impl CollectState {
         std::mem::take(&mut self.terminal).reclaim(outcome.death());
         let ExternalEnd {
             domain,
+            payload,
             drains,
             name,
             denials,
             ..
         } = end;
-        let (cause, cleanup, delivery) = drained(domain, drains, sent, self.window());
+        let (cause, cleanup, delivery) =
+            drained(domain, payload.as_ref(), drains, sent, self.window());
         drop(self.owned.take());
         let ending = command::ending(
             &name,
@@ -833,12 +820,10 @@ impl CollectState {
 }
 
 impl Started {
-    /// Register with the reaper. A wrapped stage's `payload` group is outside
-    /// the collector's group. A lone collector keeps the returned terminal guard.
+    /// Register with the reaper. A lone collector keeps the returned terminal guard.
     pub(super) fn register(
         self,
         slot: &Slot,
-        payload: Option<GroupHandle>,
         frame: Option<Box<StageFrame>>,
         run_output: bool,
     ) -> (LiveExternal, TerminalGuard) {
@@ -847,16 +832,15 @@ impl Started {
             spawned:
                 Spawned {
                     child,
+                    group,
                     domain,
                     terminal,
-                    ..
                 },
             denials,
             drains,
         } = self;
         let stage = LiveExternal {
             watch: slot.watch(child),
-            payload,
             run_output,
             end: ExternalEnd {
                 domain,
@@ -864,6 +848,7 @@ impl Started {
                 name: shown,
                 frame,
                 denials,
+                payload: group.wrapped_payload().cloned(),
             },
         };
         (stage, terminal)
@@ -913,8 +898,7 @@ pub(crate) fn collect_spawned(spawned: Spawned<Group>, shell: &Shell) -> Settled
     .collect(shell)
 }
 
-/// File terminal events and attribute terminal reports. Return kill and
-/// teardown requests to the caller.
+/// File terminal events. Return kill and teardown requests to the caller.
 pub(super) fn step(state: &mut CollectState, ev: Event) -> Option<Effect> {
     match ev {
         Event::Ended(ix, outcome) => {
@@ -947,11 +931,6 @@ pub(super) fn step(state: &mut CollectState, ev: Event) -> Option<Effect> {
         Event::AnchorDied => state.teardown.is_none().then_some(Effect::CancelAll {
             cause: CancelCause::Terminated,
         }),
-        #[cfg(unix)]
-        Event::Heard(signal) => {
-            state.hear(signal);
-            None
-        }
     }
 }
 

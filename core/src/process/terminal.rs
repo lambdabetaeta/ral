@@ -6,6 +6,7 @@ mod lease;
 mod loan;
 
 pub(crate) use job_control::{GroupOwner, TerminalInput};
+pub(crate) use keys::Ear;
 pub use lease::TerminalAccess;
 pub(crate) use lease::{TerminalLease, TerminalPermit};
 #[cfg(unix)]

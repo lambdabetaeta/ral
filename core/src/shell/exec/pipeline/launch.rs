@@ -123,11 +123,9 @@ fn launch_external_stage(
                     provenance: shell.local.audit.call_site().clone(),
                     record,
                 };
-                let payload = started.spawned.group.wrapped_payload().cloned();
                 let run_output =
                     shell.io.stderr.is_stdout() || held.is_none() && shell.io.stdout.is_stdout();
-                let (stage, _terminal) =
-                    started.register(slot, payload, Some(Box::new(frame)), run_output);
+                let (stage, _terminal) = started.register(slot, Some(Box::new(frame)), run_output);
                 Ok((stage, held))
             }
             Err(broke) => {

@@ -1,6 +1,6 @@
 ---
-verified_at_commit: c6a023bd9
-verified_at_date: 2026-12-20
+verified_at_commit: 70b8311d3
+verified_at_date: 2026-12-25
 anchors: [pipeline::run, resolve_pipeline, StageLaunch, open_stage_routes, spawn_stage, launch_thread_stage, HeldEdge, PipelineGroup::prepare, PipelineGroup::joining, Source::offered, Connection, PendingDrains]
 ---
 
@@ -45,9 +45,9 @@ Every pipeline that owns its group, including one of only ral stages, runs in on
 
 - The anchor reads a release pipe the parent keeps and reports on a stdout pipe the parent reads. It ignores `SIGTSTP`, `SIGTTIN` and `SIGTTOU`, so it never stops ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]]). It catches `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT` and writes the signal number to its stdout instead of dying.
 - It writes a zero readiness byte after every handler is installed, and `prepare` waits for it. The group is therefore addressable from the moment `prepare` returns, with a real member in it, and a key cannot race the handler installation.
-- **Why an anchor.** A fast-exiting first stage cannot strand its successors without a group to join. The anchor reports signals delivered to the group even when every stage runs on a thread, as in `!{ a } | !{ b }`. The terminal guard interprets a reported signal as a cancellation only if the terminal was lent ([[internals/signals-and-gestures|signals-and-gestures]]).
+- **Why an anchor.** A fast-exiting first stage cannot strand its successors without a group to join. The anchor reports signals delivered to the group even when every stage runs on a thread, as in `!{ a } | !{ b }`. A reported signal is read as a cancellation only if the terminal was lent ([[internals/signals-and-gestures|signals-and-gestures]]).
 - The anchor's own death, when it is not the collector's doing, ends the pipeline. How its reports are collected and the group's identity retained is part of [[internals/pipeline-collector|settlement]].
-- **The terminal.** `pipeline::run` asks `Shell::group_owner` once. An owning pipeline uses its terminal permit to capture a `TerminalSnapshot` before the anchor exists. After the readiness byte, `prepare` lends the terminal to the anchor's group and returns a `TerminalGuard`. A refused handover refuses the pipeline. Without a permit, terminal input is withheld and the guard is empty ([[internals/an-external-end-to-end|an-external-end-to-end]], [[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]]).
+- **The terminal.** `pipeline::run` asks `Shell::group_owner` once. An owning pipeline uses its terminal permit to capture a `TerminalSnapshot` before the anchor exists. After the readiness byte, `prepare` lends the terminal to the anchor's group and returns a `TerminalGuard`. The reader of the anchor's reports shares the loan's `Ear` with it and strikes the run itself, since the run's thread may be waiting for a program to start. A refused handover refuses the pipeline. Without a permit, terminal input is withheld and the guard is empty ([[internals/an-external-end-to-end|an-external-end-to-end]], [[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]]).
 - **Nested pipelines join.** A pipeline launched inside a stage thread builds `PipelineGroup::joining` from its stage's membership: no anchor, no foreground claim, and no whole-group signalling. Its stages share the outermost owner's membership, so a member at any depth answers to the outermost owner's stage scope.
 - Where each external landed decides what the collector may address ([[invariants/a-child-lands-once|a-child-lands-once]], [[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]). A `spawn` worker's externals lead groups of their own and never touch the pipeline's.
 - On Windows the anchor leads the Job Object and sends no signal reports; every external a stage spawns joins the job at creation ([[internals/pipeline-collector|pipeline-collector]]).

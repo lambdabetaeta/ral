@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 019b14962
+verified_at_commit: 70b8311d3
 verified_at_date: 2026-12-25
 anchors: [Scope::poll, ScopeNode::cancel, SessionScope, CancelCause, POLL_SLICE, Shell::shield, Interrupter::interrupt, final_poll, signal_before_kill, WaitOutcome::cancelled_by, FirstFailure::bind_root, Run::cut_open, Run::exit_run]
 ---
@@ -121,10 +121,10 @@ A collector signals only the group it owns and addresses every other child by pi
 
 A child's death passes through `command::ending`, which asks `WaitOutcome::cancelled_by(cause)` whether it was a cancellation; if so `Break::cancelled` makes it a stop carrying the join of the current scope, exactly as a poll point does, and otherwise it is the child's own failure. `cause` is the strongest in force on the current scope when the death is observed, not only what ral sent: under a shield a key the tenant heard is no cause, and the death is a failure. A death is a cancellation only by a signal of a cause in force; with no cause in force every death is the child's own ([[invariants/a-death-is-a-cancellation-only-by-its-causes-signal|a-death-is-a-cancellation-only-by-its-causes-signal]]).
 
-**A terminal signal can cancel the run through a foreground loan** ([[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]]). The terminal signals the foreground group. Its report lets the `TerminalGuard` raise the cause on `Mooring::home`:
+**A terminal signal can cancel the run through a foreground loan** ([[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]]). The terminal signals the foreground group. Its report lets the loan's `Ear` raise the cause on `Mooring::home`:
 
 - a lone command is heard when the terminal is reclaimed, the instant the command is dead and before its pumps are joined ([[invariants/the-terminal-returns-before-the-pumps|the-terminal-returns-before-the-pumps]]); its collector then reads the current scope once, so Ctrl-C ends the command stopped with `Interrupted`, unless a shield masks it, when the death is the command's own `signaled 2` failure and the stop follows at the cleanup's first poll after the grace;
-- a pipeline's loan is held by its collector: the anchor reports each terminal signal as `Event::Heard`, which raises the cause, and the teardown follows from the scope read at the next slice, which lets a shield hold it off;
+- a pipeline's loan is held by its collector: the reader of its anchor's reports raises the cause of each terminal signal, during the wait for a program to start too, and the teardown follows from the scope read at the next slice, which lets a shield hold it off;
 - an external inside a stage body is the one case the loan cannot settle: its collector reads the scope as the reaper posts its death, racing the strike. If it loses, the stage reads `signaled 2`, a failure ranking under the stop the run's own poll then raises, so the run stops either way.
 
 Without a foreground loan (exarch, an event hook, a stage thread, a worker's pipeline), a reported signal raises no new cause. A child's self-inflicted SIGINT is then a failure unless there is already a matching cause in force. On Windows ral already hears Ctrl-C itself, so no loan attributes a key and a Windows teardown ends every process it kills with one fixed exit code.

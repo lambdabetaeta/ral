@@ -178,7 +178,7 @@ impl HostPty {
 /// even when the test runner's own stdout is a pipe or a file.
 #[test]
 fn an_owned_stdout_terminal_remains_the_wrappers_console() {
-    use crate::process::{Placement, StdioSpec, WaitOutcome};
+    use crate::process::{StdioSpec, WaitOutcome};
     pin_bwrap();
     let env = match Wrapper::of_process() {
         Ok(env) => env,
@@ -210,10 +210,7 @@ fn an_owned_stdout_terminal_remains_the_wrappers_console() {
         .stdout(StdioSpec::from_owned(terminal.slave.try_clone().unwrap()))
         .stderr(StdioSpec::Null);
     let spawned = launch
-        .spawn(
-            Placement::Inherit,
-            &crate::process::SessionScope::default().child(),
-        )
+        .spawn(&crate::process::SessionScope::default().child())
         .expect("spawn with owned tty stdout");
     let (tx, rx) = std::sync::mpsc::channel();
     let watch = spawned.child.into_watch(tx, std::convert::identity);
@@ -426,7 +423,7 @@ fn a_kept_guest_launch_lands_on_its_own_group_and_its_program_hears_term() {
         .stdin(StdioSpec::from_owned(stdin))
         .stdout(StdioSpec::from_owned(stdout));
     let scope = SessionScope::default().child();
-    let Spawned { child, group, .. } = launch.spawn(Placement::Inherit, &scope).unwrap();
+    let Spawned { child, group, .. } = launch.spawn(&scope).unwrap();
     let pid = Pgid::of_child(child.id()).as_pid();
     assert_eq!(
         rustix::process::getpgid(Some(pid)),
@@ -599,7 +596,7 @@ fn a_confined_program_releases_its_streams_before_it_exits() {
                 .stdout(StdioSpec::from_owned(output))
                 .stderr(StdioSpec::from_owned(error));
             let scope = SessionScope::default().child();
-            let spawned = launch.spawn(Placement::Inherit, &scope).expect("spawn");
+            let spawned = launch.spawn(&scope).expect("spawn");
             let released = [hangs_up(&stdin), hangs_up(&stdout), hangs_up(&stderr)];
             std::io::Write::write_all(&mut cue, b"\n").unwrap();
             assert_eq!(reaped(spawned.child), WaitOutcome::Exited(139));

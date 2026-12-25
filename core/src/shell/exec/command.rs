@@ -575,22 +575,26 @@ pub(crate) struct Prepared {
 
 impl Prepared {
     /// Run the command on the shell's streams and wait for it.
-    pub(crate) fn run(self, mooring: &Mooring, shell: &Shell) -> Settled<Value> {
-        self.run_reading(&shell.io.stdin, mooring, shell)
+    pub(crate) fn run(self, mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
+        if shell.is_interactive() {
+            shell.terminal().set_title(&self.program.shown);
+        }
+        match Placement::command(shell.group_owner(mooring)) {
+            Placement::Tenant(snapshot) if self.launch.is_wrapped() => {
+                super::pipeline::run_alone(self, snapshot, mooring, shell)
+            }
+            placement => self.run_placed(placement, &shell.io.stdin, shell),
+        }
     }
 
-    /// [`run`](Self::run) with `stdin` for the shell's own.
-    fn run_reading(self, stdin: &Source, mooring: &Mooring, shell: &Shell) -> Settled<Value> {
-        let placement = Placement::command(shell.group_owner(mooring));
+    /// Run the command where `placement` says, with `stdin` for the shell's own.
+    fn run_placed(self, placement: Placement, stdin: &Source, shell: &Shell) -> Settled<Value> {
         let io = Connection::new(
             stdin.offered(placement.input()),
             &shell.io.stdout,
             &shell.io.stderr,
         )
         .map_err(|e| self.connection_error(&e))?;
-        if shell.is_interactive() {
-            shell.terminal().set_title(&self.program.shown);
-        }
         self.start(io, placement, &shell.scope)
             .map_err(|failure| failure.settle(&shell.scope))?
             .collect(shell)

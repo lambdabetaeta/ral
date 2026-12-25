@@ -5,7 +5,7 @@ use super::StdioSpec;
 use super::{Launch, Launcher, Spawned, Unstarted};
 use crate::process::group::Step;
 use crate::process::report::Report;
-use crate::process::{Group, Ownership, Placement, Scope, TerminalGuard};
+use crate::process::{Group, Ownership, Scope, TerminalGuard};
 use std::process::Command;
 
 /// Payload fd slots are reserved before the spawn allocates its exec-error pipe.
@@ -128,29 +128,18 @@ impl WrappedLaunch {
         &mut self.launch
     }
 
-    /// Place the launch in the group transferred by the trampoline.
-    #[allow(
-        clippy::result_large_err,
-        reason = "the request retains captured terminal state until the failed child is reaped"
-    )]
-    pub(crate) fn spawn(
-        self,
-        placement: Placement,
-        scope: &Scope,
-    ) -> Result<Spawned<Group>, Unstarted> {
+    /// Land in the group transferred by the trampoline, which is lent no terminal:
+    /// bubblewrap's leaves ral's session, and a guest has none.
+    pub(crate) fn spawn(self, scope: &Scope) -> Result<Spawned<Group>, Unstarted> {
         assert!(
             self.kept(),
             "a surrendered wrapper transfers no group: spawn it detached"
         );
-        self.launch.born(
-            &Step::NewLeader,
-            placement,
-            scope,
-            |placement, _, payload| {
+        self.launch
+            .born(&Step::NewLeader, (), scope, |(), _, payload| {
                 let payload = payload.expect("a kept wrapper transfers its group before startup");
-                Ok((Group::Wrapped(payload), placement.into_guard()))
-            },
-        )
+                Ok((Group::Wrapped(payload), TerminalGuard::default()))
+            })
     }
 
     pub(crate) fn spawn_detached(
@@ -170,16 +159,7 @@ impl WrappedLaunch {
             .stdout(StdioSpec::Piped)
             .stderr(StdioSpec::Piped);
         let unstopped = crate::process::SessionScope::default().child();
-        Ok(super::output(self.spawn(Placement::Inherit, &unstopped)?))
-    }
-}
-
-impl Placement {
-    fn into_guard(self) -> TerminalGuard {
-        match self {
-            Self::Tenant(snapshot) => snapshot.guard(),
-            _ => TerminalGuard::default(),
-        }
+        Ok(super::output(self.spawn(&unstopped)?))
     }
 }
 

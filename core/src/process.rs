@@ -36,7 +36,7 @@ pub(crate) use outcome::{Signal, WaitOutcome};
 pub(crate) use launch::{Launch, Ownership, Spawned, StdioSpec, Unstarted};
 pub use terminal::TerminalAccess;
 pub(crate) use terminal::{
-    GroupOwner, TerminalGuard, TerminalInput, TerminalLease, TerminalPermit, TerminalSnapshot,
+    Ear, GroupOwner, TerminalGuard, TerminalInput, TerminalLease, TerminalPermit, TerminalSnapshot,
 };
 
 pub use deadline::{Deadline, arm_callback, arm_lifetime};

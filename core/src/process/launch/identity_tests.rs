@@ -5,7 +5,7 @@ use super::{Spawned, Unstarted, WrappedLaunch};
 use crate::fact::{GroupHandshakeFailure, LaunchFailure, LauncherFailure};
 use crate::process::group::pidfd::PayloadGroup;
 use crate::process::report::{Report, ReportReader};
-use crate::process::{CancelCause, Group, Placement, Scope, ScopeNode, SessionScope, Signal};
+use crate::process::{CancelCause, Group, Scope, ScopeNode, SessionScope, Signal};
 use crate::test_helper::terminal::{Checkpoint, WAIT, checkpoints};
 use crate::test_helper::{REFUSAL, refusal};
 use std::io::Write;
@@ -39,7 +39,7 @@ fn cued(
     let spawning = Scope::clone(&scope);
     let (failed, failure) = mpsc::channel();
     std::thread::spawn(move || {
-        let _ = failed.send(launch.spawn(Placement::Inherit, &spawning).err());
+        let _ = failed.send(launch.spawn(&spawning).err());
     });
     ours.expect(StandIn::READY)
         .expect("the trampoline must await its cue");
@@ -98,7 +98,7 @@ fn a_payload_group_is_killed_through_its_pidfd_after_its_leader_is_reaped() {
             let Spawned {
                 mut child, group, ..
             } = WrappedLaunch::stand_in(StandIn::Leaves, theirs.into_stdio(), dir.path())
-                .spawn(Placement::Inherit, &SessionScope::default().child())
+                .spawn(&SessionScope::default().child())
                 .unwrap_or_else(|why| panic!("the stand-in must land: {why:?}"));
             let Group::Wrapped(payload) = group else {
                 panic!("a kept wrapper lands on its payload's group: {group:?}");
@@ -143,7 +143,7 @@ fn an_emptied_payload_group_answers_esrch_and_is_signalled_silently() {
             let Spawned {
                 mut child, group, ..
             } = WrappedLaunch::stand_in(StandIn::Starts, Stdio::null(), dir.path())
-                .spawn(Placement::Inherit, &SessionScope::default().child())
+                .spawn(&SessionScope::default().child())
                 .unwrap_or_else(|why| panic!("the stand-in must land: {why:?}"));
             let Group::Wrapped(payload) = group else {
                 panic!("a kept wrapper lands on its payload's group: {group:?}");
@@ -262,7 +262,7 @@ fn no_program_runs_after_a_refusal_before_the_handshake() {
         let dir = tempfile::tempdir().expect("the stand-in's directory");
         let (mut ours, theirs) = checkpoints().expect("a checkpoint socket");
         let why = WrappedLaunch::stand_in(StandIn::RefusesFirst, theirs.into_stdio(), dir.path())
-            .spawn(Placement::Inherit, &SessionScope::default().child())
+            .spawn(&SessionScope::default().child())
             .err()
             .expect("a refusal must prevent the spawn");
         assert_eq!(refusal(why), REFUSAL);
@@ -284,7 +284,7 @@ fn a_cancellation_after_ack_kills_the_payload_group() {
         let scope = SessionScope::default().child();
         shell.scope = Scope::clone(&scope);
         let spawned = WrappedLaunch::stand_in(StandIn::Stays, theirs.into_stdio(), dir.path())
-            .spawn(Placement::Inherit, &shell.scope)
+            .spawn(&shell.scope)
             .unwrap_or_else(|why| panic!("the stand-in must land: {why:?}"));
         assert!(spawned.group.wrapped_payload().is_some());
         ours.expect(StandIn::MEMBER).expect("the member must start");

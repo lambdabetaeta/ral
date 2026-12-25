@@ -2,8 +2,6 @@ use super::*;
 use crate::process::{ChildHandle, Launch, LeaderGroup, StdioSpec};
 use crate::test_helper::terminal::{self, Checkpoint, Mode, PrivatePty};
 use rustix::termios::{LocalModes, tcgetattr, tcgetpgrp, tcsetpgrp};
-#[cfg(target_os = "linux")]
-use rustix::termios::{OptionalActions, tcsetattr};
 
 /// On drop, kill the group before reaping its leader.
 struct ModeChild(Option<ChildHandle>);
@@ -218,32 +216,6 @@ fn a_refused_loan_retains_the_snapshot_until_the_child_is_reaped() {
             drop(retained);
             terminal::assert_modes(&tcgetattr(pty.slave()).unwrap(), &before);
             assert_eq!(home.cause(), None);
-        },
-    );
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn modes_only_guard_restores_modes_without_cancelling_the_run() {
-    terminal::isolated(
-        "process::terminal::loan::tests::unix::modes_only_guard_restores_modes_without_cancelling_the_run",
-        Mode::Controlling,
-        |pty| {
-            let before = pty.cooked_modes();
-            let foreground = tcgetpgrp(pty.slave()).unwrap();
-            let home = SessionScope::default().child();
-            let mut terminal = capture_terminal(pty.slave().try_clone().unwrap(), &home).guard();
-            assert!(matches!(terminal.0, RestoreTerminal::Modes(_)));
-            let mut changed = before.clone();
-            changed.make_raw();
-            tcsetattr(pty.slave(), OptionalActions::Now, &changed).unwrap();
-            terminal.hear(Signal::new(libc::SIGINT));
-            assert_eq!(terminal.reported_cause(), None);
-            assert_eq!(home.cause(), None);
-            terminal.reclaim(Some(Signal::new(libc::SIGQUIT)));
-            assert_eq!(home.cause(), None);
-            assert_eq!(tcgetpgrp(pty.slave()).unwrap(), foreground);
-            terminal::assert_modes(&tcgetattr(pty.slave()).unwrap(), &before);
         },
     );
 }

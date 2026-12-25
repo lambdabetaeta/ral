@@ -2,13 +2,13 @@
 //! pipeline joins its enclosing stage's group.
 //!
 //! On Unix, the anchor reports signals delivered to the group, which excludes
-//! the shell. The terminal guard attributes terminal cancellation. On Windows,
+//! the shell. If the group is lent the terminal, they are its keys. On Windows,
 //! the group is a Job Object.
 
 use super::collect::Event;
 use crate::process::group::Joined;
 use crate::process::{
-    Group, GroupHandle, Membership, Scope, Spawned, TerminalGuard, TerminalSnapshot, Unstarted,
+    Ear, Group, GroupHandle, Membership, Scope, Spawned, TerminalGuard, TerminalSnapshot, Unstarted,
 };
 use crate::shell::runtime::{Break, Error, Settled};
 #[cfg(unix)]
@@ -30,7 +30,8 @@ impl PipelineGroup {
         tx: Sender<Event>,
         snapshot: Option<TerminalSnapshot>,
     ) -> Settled<(Self, TerminalGuard)> {
-        let anchor = AnchorProcess::spawn(tx)?;
+        let ear = snapshot.as_ref().map(TerminalSnapshot::ear);
+        let anchor = AnchorProcess::spawn(tx, ear)?;
         let terminal = match snapshot {
             None => TerminalGuard::default(),
             Some(snapshot) => match snapshot.lend(anchor.child.leader_group()) {
@@ -73,7 +74,7 @@ impl PipelineGroup {
         }
     }
 
-    /// End the anchor, after which every report it made is on the channel.
+    /// End the anchor, after which every report it made has been heard.
     pub(super) fn end_anchor(&mut self) {
         if let Self::Owns(anchor) = self {
             anchor.end();
@@ -127,9 +128,9 @@ fn discard(child: &mut crate::process::ChildHandle) {
 impl AnchorProcess {
     /// The report reader and reaper watch start before a stage can join the group.
     #[cfg_attr(windows, allow(clippy::needless_pass_by_value))]
-    fn spawn(tx: Sender<Event>) -> Settled<Self> {
+    fn spawn(tx: Sender<Event>, ear: Option<Ear>) -> Settled<Self> {
         #[cfg(windows)]
-        let _ = tx;
+        let _ = (tx, ear);
         let (reader, release) = crate::process::cloexec_pipe()
             .map_err(|e| anchor_error(crate::fact::IoOperation::CreateFile, e))?;
         let mut cmd = crate::authority::sandbox::reexec::launch(crate::Role::PipelineAnchor)
@@ -186,10 +187,9 @@ impl AnchorProcess {
                     .into(),
                 );
             }
-            let report_tx = tx.clone();
             let report_thread = std::thread::Builder::new()
                 .name("ral pipeline anchor report reader".to_string())
-                .spawn(move || read_anchor_reports(report, &report_tx))
+                .spawn(move || read_anchor_reports(report, ear.as_ref()))
                 .map_err(|e| {
                     discard(&mut child);
                     Error::io(
@@ -231,7 +231,7 @@ impl AnchorProcess {
     }
 
     /// Close the release pipe before joining the reader, which drains reports
-    /// through EOF while the collector is listening. Safe to call again.
+    /// through EOF. Safe to call again.
     #[cfg(unix)]
     fn end(&mut self) {
         drop(self.release.take());
@@ -256,15 +256,15 @@ impl Drop for AnchorProcess {
     }
 }
 
-/// Report signals the kernel already delivered to the group.
+/// Hear signals the kernel already delivered to the group. A key strikes the run
+/// from here, since its thread may be waiting for a program to start.
 #[cfg(unix)]
-fn read_anchor_reports(mut report: os_pipe::PipeReader, tx: &Sender<Event>) {
+fn read_anchor_reports(mut report: os_pipe::PipeReader, ear: Option<&Ear>) {
     use std::io::Read;
     let mut byte = [0u8; 1];
     while report.read_exact(&mut byte).is_ok() {
-        let signal = crate::process::Signal::new(i32::from(byte[0]));
-        if tx.send(Event::Heard(signal)).is_err() {
-            return;
+        if let Some(ear) = ear {
+            ear.hear(crate::process::Signal::new(i32::from(byte[0])));
         }
     }
 }
@@ -368,7 +368,7 @@ mod tests {
                 assert!(
                     rx.try_iter()
                         .all(|event| matches!(event, Event::AnchorDied)),
-                    "readiness is not a heard signal"
+                    "nothing else is reported"
                 );
             },
         );
@@ -418,27 +418,43 @@ mod tests {
         );
     }
 
-    fn heard_within_2s(rx: &std::sync::mpsc::Receiver<Event>) -> Option<i32> {
-        match rx.recv_timeout(std::time::Duration::from_secs(2)) {
-            Ok(Event::Heard(signal)) => Some(signal.number()),
-            Ok(_) | Err(_) => None,
-        }
-    }
-
-    /// A second report proves the anchor survived the first signal.
+    /// The anchor lives through a key, whose cause strikes the run at once and is
+    /// known to have been delivered.
     #[test]
-    fn a_signalled_anchor_reports_the_signal_and_lives_on() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (group, _) = PipelineGroup::prepare(tx, None).expect("anchor spawns");
-        let handle = group.owned().expect("owning group");
-        for signal in [libc::SIGINT, libc::SIGTERM] {
-            handle.signal(crate::process::Signal::new(signal));
-            match heard_within_2s(&rx) {
-                Some(n) if n == signal => {}
-                Some(n) => panic!("signal {signal} heard as {n}"),
-                None => panic!("signal {signal} was never reported"),
-            }
-        }
-        assert!(rx.try_recv().is_err(), "readiness is not a signal report");
+    fn a_loans_anchor_hears_every_key_and_no_other_signal() {
+        use crate::process::{TerminalAccess, TerminalLease};
+        use crate::test_helper::{eventually, terminal};
+        terminal::isolated(
+            "shell::exec::pipeline::group::tests::a_loans_anchor_hears_every_key_and_no_other_signal",
+            terminal::Mode::Controlling,
+            |pty| {
+                let home = SessionScope::default().child();
+                let lease = TerminalLease::over(pty.slave().try_clone().unwrap());
+                let permit = TerminalAccess::Leased
+                    .reach(Some(&lease), &home)
+                    .expect("permit");
+                let snapshot = TerminalSnapshot::capture(permit);
+                let (tx, _rx) = std::sync::mpsc::channel();
+                let (mut group, terminal) =
+                    PipelineGroup::prepare(tx, Some(snapshot)).expect("anchor spawns");
+                let handle = group.owned().expect("owning group");
+                handle.signal(crate::process::Signal::new(libc::SIGTERM));
+                for (key, cause) in [
+                    ("\x03", CancelCause::Interrupted),
+                    ("\x1c", CancelCause::Aborted),
+                ] {
+                    pty.type_keys(key);
+                    let struck = eventually(terminal::WAIT, || {
+                        home.cause().filter(|&struck| struck == cause)
+                    });
+                    assert_eq!(struck, Some(cause));
+                    assert_eq!(terminal.reported_cause(), Some(cause));
+                }
+                group.end_anchor();
+                terminal.reclaim(None);
+                let foreground = rustix::termios::tcgetpgrp(pty.slave());
+                assert_eq!(foreground, Ok(rustix::process::getpgrp()));
+            },
+        );
     }
 }

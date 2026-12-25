@@ -11,13 +11,14 @@ mod sentinel;
 mod stage;
 mod thread;
 
+use crate::io::child::Connection;
 use crate::ir::Comp;
-use crate::process::{GroupOwner, TerminalGuard, TerminalInput, TerminalSnapshot};
+use crate::process::{GroupOwner, Placement, TerminalGuard, TerminalInput, TerminalSnapshot};
 use crate::shell::runtime::{Env, Mooring, Settled, Shell, Value};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
-use super::command::StartFailure;
+use super::command::{Prepared, StartFailure};
 use collect::{CollectState, Event, Slot};
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use collect::{collect_spawned, lone_end};
@@ -25,6 +26,7 @@ use group::PipelineGroup;
 use launch::{PipelineLaunch, spawn_stage};
 use resolve::{StageLaunch, resolve_pipeline};
 use route::open_stage_routes;
+use stage::{StageHandle, StageKind};
 
 /// Evaluator entry point for a stage thread.
 pub(crate) type StageEval = fn(Arc<Comp>, Env, &Mooring, &mut Shell) -> Settled<Value>;
@@ -63,14 +65,7 @@ pub(crate) fn run(
         }
     };
 
-    let mut collect = CollectState::new(
-        rx,
-        group.group(),
-        group.owned(),
-        terminal,
-        shell.scope.clone(),
-        mooring.cleanup_grace,
-    );
+    let mut collect = CollectState::new(rx, &group, terminal, shell.scope.clone(), mooring);
     let mut pipeline = PipelineLaunch {
         mooring,
         shell,
@@ -82,6 +77,29 @@ pub(crate) fn run(
     let launched = launch(stages, launches, &mut pipeline, &mut collect, &tx);
     // Let the channel close when the last producer drops its sender.
     drop(tx);
+    finish(group, collect, launched, mooring, shell)
+}
+
+/// Run a wrapped program as a pipeline of one stage, whose anchor holds the
+/// terminal for it and hears its keys.
+pub(crate) fn run_alone(
+    command: Prepared,
+    snapshot: TerminalSnapshot,
+    mooring: &Mooring,
+    shell: &mut Shell,
+) -> Settled<Value> {
+    let io = Connection::new(&shell.io.stdin, &shell.io.stdout, &shell.io.stderr)
+        .map_err(|e| command.connection_error(&e))?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (group, terminal) = PipelineGroup::prepare(tx.clone(), Some(snapshot))?;
+    let mut collect = CollectState::new(rx, &group, terminal, shell.scope.clone(), mooring);
+    let placement = Placement::Join(group.membership(&shell.scope));
+    let launched = command.start(io, placement, &shell.scope).map(|started| {
+        let run_output = shell.io.stdout.is_stdout() || shell.io.stderr.is_stdout();
+        let slot = Slot { ix: 0, tx };
+        let (stage, _) = started.register(&slot, None, run_output);
+        collect.push(StageHandle::new(StageKind::External(stage), None, slot));
+    });
     finish(group, collect, launched, mooring, shell)
 }
 
@@ -106,8 +124,9 @@ fn finish(
         .and(value)
 }
 
-/// End the anchor before folding so queued terminal reports are applied
-/// before the terminal is reclaimed.
+/// The terminal is ral's again before the anchor ends, so that one of them hears
+/// every key. One that ended the last stage may be told only after that end: what
+/// the stages left behind is then torn down all the same.
 fn join(
     mut collect: CollectState,
     mut group: PipelineGroup,
@@ -115,7 +134,11 @@ fn join(
     shell: &mut Shell,
 ) -> Settled<Value> {
     collect.drive();
+    collect.vacate();
     group.end_anchor();
+    if let Some(cause) = shell.scope.cause() {
+        collect.cancel_all(cause);
+    }
     let value = collect.fold(mooring, shell);
     drop(group);
     value
@@ -203,14 +226,8 @@ mod tests {
             let mooring = Mooring::adrift();
             let (tx, rx) = mpsc::channel();
             let (group, _) = PipelineGroup::prepare(tx, None).expect("owner anchor");
-            let collect = CollectState::new(
-                rx,
-                group.group(),
-                group.owned(),
-                TerminalGuard::default(),
-                shell.scope.clone(),
-                mooring.cleanup_grace,
-            );
+            let terminal = TerminalGuard::default();
+            let collect = CollectState::new(rx, &group, terminal, shell.scope.clone(), &mooring);
             let command = crate::shell::exec::command::tests::joined_startup_report(
                 &mut shell, SCRIPT, report,
             );
@@ -351,53 +368,5 @@ mod tests {
             },
         );
         assert_eq!(heard, ["INT"]);
-    }
-
-    /// Rollback applies Ctrl-C received during launch: the trapper keeps the
-    /// grace running until the anchor has reported it.
-    #[test]
-    fn a_key_heard_while_a_launch_failed_is_struck() {
-        crate::isolated!(a_key_heard_while_a_launch_failed_is_struck, || {
-            use super::stage::StageHandle;
-            use super::{Slot, join};
-
-            let trapper = Trapper::new();
-            let mut shell = crate::test_helper::core_shell();
-            let home = SessionScope::default().child();
-            shell.scope = Scope::clone(&home);
-            let mooring = Mooring::adrift();
-            let frame = SessionScope::default().child();
-            let (tx, rx) = std::sync::mpsc::channel();
-            let (group, _) = PipelineGroup::prepare(tx.clone(), None).expect("anchor spawns");
-            let child = trapper
-                .launch()
-                .spawn(Placement::Join(group.membership(&frame)), &frame)
-                .expect("spawn the trapper into the group")
-                .child;
-            let mut collect = CollectState::new(
-                rx,
-                group.group(),
-                group.owned(),
-                super::collect::tests::assumed_terminal(super::collect::tests::stand_in(), &frame),
-                shell.scope.clone(),
-                mooring.cleanup_grace,
-            );
-            collect.push(StageHandle::for_test(Slot { ix: 0, tx }, child));
-            let pid = trapper.pid();
-            // The terminal delivers a key to the whole process group.
-            let key = crate::process::Signal::new(libc::SIGINT);
-            group.owned().expect("owning group").signal(key);
-
-            std::thread::scope(|threads| {
-                threads.spawn(|| {
-                    eventually(Duration::from_secs(5), || frame.cause());
-                    home.cancel(CancelCause::Aborted);
-                });
-                collect.roll_back();
-            });
-            let _ = join(collect, group, &mooring, &mut shell);
-            assert_eq!(frame.cause(), Some(CancelCause::Interrupted));
-            assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "the stage is torn down");
-        });
     }
 }

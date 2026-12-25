@@ -1,5 +1,5 @@
 use super::*;
-use crate::process::{Group, Placement, SessionScope, Spawned, StdioSpec};
+use crate::process::{Group, SessionScope, Spawned, StdioSpec};
 use std::io::{BufRead, Read};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -70,7 +70,7 @@ fn a_kept_wrapper_lands_its_payloads_group_and_a_kill_through_it_reaches_the_pay
     let Spawned {
         mut child, group, ..
     } = launch
-        .spawn(Placement::Inherit, &SessionScope::default().child())
+        .spawn(&SessionScope::default().child())
         .expect("spawn the confined sh");
     let Group::Wrapped(payload) = group else {
         panic!("a kept wrapper lands on its payload's group: {group:?}");
@@ -127,7 +127,7 @@ fn a_kill_through_the_payload_group_reaches_a_member_left_after_its_leaders_reap
     let Spawned {
         mut child, group, ..
     } = launch
-        .spawn(Placement::Inherit, &SessionScope::default().child())
+        .spawn(&SessionScope::default().child())
         .expect("spawn the confined sh");
     let Group::Wrapped(payload) = group else {
         panic!("a kept wrapper lands on its payload's group: {group:?}");

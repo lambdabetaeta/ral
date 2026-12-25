@@ -192,7 +192,7 @@ fn assert_failure(why: Unstarted, stop: bool) {
     }
 }
 
-fn tenant_report_failure(pty: &PrivatePty, wrapped: bool) {
+fn tenant_report_failure(pty: &PrivatePty) {
     let before = pty.cooked_modes();
     let (cmd, pid, mut ready) = waiting_child(Some(pty));
     let (report, startup) = report();
@@ -202,7 +202,7 @@ fn tenant_report_failure(pty: &PrivatePty, wrapped: bool) {
         .reach(Some(&lease), &scope)
         .unwrap();
     let snapshot = crate::process::TerminalSnapshot::capture(permit);
-    let launch = reported(cmd, report, wrapped.then_some(Ownership::Kept));
+    let launch = reported(cmd, report, None);
     let (finished, finish) = mpsc::channel();
     let worker = std::thread::spawn(move || {
         let why = kept(launch, Placement::Tenant(snapshot), &scope);
@@ -334,17 +334,7 @@ fn a_direct_tenants_refused_report_reaps_and_restores_modes() {
     terminal::isolated(
         "process::launch::regression_tests::a_direct_tenants_refused_report_reaps_and_restores_modes",
         Mode::NonControlling,
-        |pty| tenant_report_failure(pty, false),
-    );
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_wrapped_tenants_refused_report_reaps_and_restores_modes() {
-    terminal::isolated(
-        "process::launch::regression_tests::a_wrapped_tenants_refused_report_reaps_and_restores_modes",
-        Mode::NonControlling,
-        |pty| tenant_report_failure(pty, true),
+        tenant_report_failure,
     );
 }
 

@@ -1,32 +1,39 @@
-//! Terminal signals reported by a foreground child.
+//! Terminal signals reported by a foreground group.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::process::Signal;
 use crate::process::cancel::{CancelCause, ScopeNode};
 use crate::process::signal::terminal_cancel_cause;
 
-pub(super) struct TerminalCancellation {
+/// Hears the keys of one loan. An anchor's reader shares it with the guard.
+#[derive(Clone, Debug)]
+pub(crate) struct Ear {
     home: ScopeNode,
-    reported_cause: Option<CancelCause>,
+    /// The strongest cause already delivered to the foreground group, encoded.
+    reported: Arc<AtomicU8>,
 }
 
-impl TerminalCancellation {
+impl Ear {
     pub(super) fn new(home: ScopeNode) -> Self {
         Self {
             home,
-            reported_cause: None,
+            reported: Arc::default(),
         }
     }
 
-    /// Remember the strongest cause already delivered to the foreground group.
-    pub(super) fn hear(&mut self, signal: Signal) {
+    /// Report the cause before striking: who sees the strike must know that the
+    /// group has had its signal.
+    pub(crate) fn hear(&self, signal: Signal) {
         if let Some(cause) = terminal_cancel_cause(signal) {
-            self.reported_cause = self.reported_cause.max(Some(cause));
+            self.reported.fetch_max(cause as u8, Ordering::Release);
             self.home.cancel(cause);
         }
     }
 
     pub(super) fn reported_cause(&self) -> Option<CancelCause> {
-        self.reported_cause
+        CancelCause::from_repr(self.reported.load(Ordering::Acquire))
     }
 }
 
@@ -38,32 +45,29 @@ mod tests {
     #[test]
     fn a_terminal_signal_cancels_the_run_and_keeps_the_strongest_cause() {
         let home = crate::process::SessionScope::new().child();
-        let mut cancellation = TerminalCancellation::new(home.clone());
-        assert_eq!(cancellation.reported_cause(), None);
-        cancellation.hear(Signal::new(libc::SIGTERM));
+        let ear = Ear::new(home.clone());
+        assert_eq!(ear.reported_cause(), None);
+        ear.hear(Signal::new(libc::SIGTERM));
         assert_eq!(home.cause(), None);
-        assert_eq!(cancellation.reported_cause(), None);
-        cancellation.hear(Signal::new(libc::SIGINT));
+        assert_eq!(ear.reported_cause(), None);
+        ear.hear(Signal::new(libc::SIGINT));
         assert_eq!(home.cause(), Some(CancelCause::Interrupted));
-        assert_eq!(
-            cancellation.reported_cause(),
-            Some(CancelCause::Interrupted)
-        );
-        cancellation.hear(Signal::new(libc::SIGQUIT));
-        cancellation.hear(Signal::new(libc::SIGINT));
+        assert_eq!(ear.reported_cause(), Some(CancelCause::Interrupted));
+        ear.hear(Signal::new(libc::SIGQUIT));
+        ear.hear(Signal::new(libc::SIGINT));
         assert_eq!(home.cause(), Some(CancelCause::Aborted));
-        assert_eq!(cancellation.reported_cause(), Some(CancelCause::Aborted));
+        assert_eq!(ear.reported_cause(), Some(CancelCause::Aborted));
     }
 
     #[cfg(windows)]
     #[test]
     fn a_console_death_reports_no_cancellation() {
         let home = crate::process::SessionScope::new().child();
-        let mut cancellation = TerminalCancellation::new(home.clone());
-        cancellation.hear(Signal::new(
+        let ear = Ear::new(home.clone());
+        ear.hear(Signal::new(
             windows_sys::Win32::Foundation::STATUS_CONTROL_C_EXIT,
         ));
         assert_eq!(home.cause(), None);
-        assert_eq!(cancellation.reported_cause(), None);
+        assert_eq!(ear.reported_cause(), None);
     }
 }

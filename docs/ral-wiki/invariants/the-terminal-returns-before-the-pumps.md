@@ -10,7 +10,7 @@
 
 ## Where
 
-- `CollectState::settle_lone` reclaims the terminal hold first, then settles the domain and pumps (`drained`); `CollectState::vacate` does the same for a pipeline at the head of `fold`, once no stage is live (`core/src/shell/exec/pipeline/collect.rs`).
+- `CollectState::settle_lone` reclaims the terminal hold first, then settles the domain and pumps (`drained`); `CollectState::vacate` does the same for a pipeline, before its anchor ends and the stages are folded, once no stage is live (`core/src/shell/exec/pipeline/collect.rs`).
 - Pinned by `a_lone_foreground_childs_terminal_cancellation_precedes_drain_joins` and `a_pipelines_terminal_returns_before_its_pumps_are_joined` (`collect/tests.rs`).
 
 ## See also

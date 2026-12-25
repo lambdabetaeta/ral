@@ -740,11 +740,6 @@ impl Launch {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
-#[allow(clippy::disallowed_methods, reason = "test code")]
-#[path = "launch/terminal_tests.rs"]
-mod terminal_tests;
-
 #[cfg(all(test, unix))]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod regression_tests;
@@ -918,23 +913,21 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_wrapper_leads_its_own_group_even_when_asked_to_inherit_or_join() {
-        for placement in [Placement::Inherit, nobody()] {
-            let dir = tempfile::tempdir().expect("the stand-in's directory");
-            let launch = super::WrappedLaunch::stand_in(
-                super::StandIn::Starts,
-                std::process::Stdio::null(),
-                dir.path(),
-            );
-            let mut spawned = launch.spawn(placement, &unstopped()).unwrap();
-            let pid = Pgid::of_child(spawned.child.id()).as_pid();
-            // The unreaped wrapper still owns its pid.
-            let led = rustix::process::getpgid(Some(pid));
-            let status = spawned.child.reap().expect("reap wrapper");
-            assert!(status.success(), "{status:?}");
-            assert_eq!(led, Ok(pid), "the wrapper leads its own group");
-            assert!(matches!(spawned.group, crate::process::Group::Wrapped(_)));
-        }
+    fn a_wrapper_leads_its_own_group() {
+        let dir = tempfile::tempdir().expect("the stand-in's directory");
+        let launch = super::WrappedLaunch::stand_in(
+            super::StandIn::Starts,
+            std::process::Stdio::null(),
+            dir.path(),
+        );
+        let mut spawned = launch.spawn(&unstopped()).unwrap();
+        let pid = Pgid::of_child(spawned.child.id()).as_pid();
+        // The unreaped wrapper still owns its pid.
+        let led = rustix::process::getpgid(Some(pid));
+        let status = spawned.child.reap().expect("reap wrapper");
+        assert!(status.success(), "{status:?}");
+        assert_eq!(led, Ok(pid), "the wrapper leads its own group");
+        assert!(matches!(spawned.group, crate::process::Group::Wrapped(_)));
     }
 
     /// A stop in force when a launch starts is the run's stop, and no child

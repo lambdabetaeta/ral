@@ -1,8 +1,8 @@
 ---
 status: active
-verified_at_commit: e7f8f874
-verified_at_date: 2026-12-19
-anchors: [TerminalSnapshot, TerminalCancellation, TerminalGuard::reported_cause, WaitOutcome::cancelled_by, Placement::command]
+verified_at_commit: 70b8311d3
+verified_at_date: 2026-12-25
+anchors: [TerminalSnapshot, Ear, TerminalGuard::reported_cause, WaitOutcome::cancelled_by, Placement::command]
 ---
 
 # The lent terminal returns the gesture
@@ -17,7 +17,7 @@ anchors: [TerminalSnapshot, TerminalCancellation, TerminalGuard::reported_cause,
 ## Decision
 
 - **Classification.** A death is a cancellation iff it is by a signal of a cause in force: its grace signal, its key, the final kill ([[invariants/a-death-is-a-cancellation-only-by-its-causes-signal|a-death-is-a-cancellation-only-by-its-causes-signal]]). No death mints a cause.
-- **The loan.** A loan is one lending of the session's lease to a group for a run, and it alone can read a signal as a key. A lone command's loan hears the key from the command's death at reclaim; a pipeline's hears it from the anchor's raw report, and hears out what is still queued after the anchor ends. A heard key strikes the run's home scope at once, so the run is cancelled and `try` cannot recover it. A lent `SIGQUIT` or `SIGHUP` lands there too: Ctrl-\ ends the job and the session lives ([[internals/signals-and-gestures|signals-and-gestures]]).
+- **The loan.** A loan is one lending of the session's lease to a group for a run, and it alone can read a signal as a key. A lone command's loan hears the key from the command's death at reclaim; a pipeline's hears it from the anchor's raw report, and its reports are read out before the pipeline is settled. A command under bubblewrap, whose group cannot hold the terminal, is a pipeline of one. A heard key strikes the run's home scope at once, so the run is cancelled and `try` cannot recover it. A lent `SIGQUIT` or `SIGHUP` lands there too: Ctrl-\ ends the job and the session lives ([[internals/signals-and-gestures|signals-and-gestures]]).
 - **Windows shares its console.** A loan there only restores console modes, and no signal names a key, so a `STATUS_CONTROL_C_EXIT` death is the interrupt's only while the interrupt is in force.
 - **One placement decision** answers where a lone command's child lands and whether the terminal is lent to it. It becomes, once, the group the collector holds and the hold that carries the loan; each party holds the fact that answers its own question.
 
@@ -25,6 +25,7 @@ anchors: [TerminalSnapshot, TerminalCancellation, TerminalGuard::reported_cause,
 
 - **ral keeps its own pgid for lone children**, so ral hears Ctrl-C itself. It would make ral the ear of a program that interprets Ctrl-C itself, such as an editor, a REPL or `less`, and take the key from it.
 - **A seat enum** recording where each child sits and read by every consumer: nobody needs the whole fact, only the loan, the group or the input policy that answers their question.
+- **An anchor for every lent command, a lone one too**, so that there is one way to lend. A key pressed after a lone command's exit and before ral has the terminal back goes to a group that holds only a zombie, and is lost; an anchor would hear it. Interactive bash loses the same keys: the first Ctrl-C ends an endless loop of `/bin/true` in some 47 of 60 tries in either. Against it: `^true` takes 1.3 ms, 3.5 with ral re-executed as the anchor and 2.3 with a bare fork of it. Few lines would go, for Windows and commands that are lent nothing keep the lone way, and the anchor would need a second policy, since a lone `python3` or `less` handles Ctrl-C and must live.
 
 ## Consequences
 
@@ -35,9 +36,9 @@ anchors: [TerminalSnapshot, TerminalCancellation, TerminalGuard::reported_cause,
 
 ## Where
 
-- `core/src/process/terminal/loan.rs`: `RestoreTerminal::Foreground`, `TerminalGuard::hear`, `reclaim`; `terminal/keys.rs`: `TerminalCancellation`; `process/signal/unix.rs`: `terminal_cancel_cause`.
+- `core/src/process/terminal/loan.rs`: `TerminalGuard::reclaim`; `terminal/keys.rs`: `Ear`; `process/signal/unix.rs`: `terminal_cancel_cause`.
 - `core/src/process/outcome.rs`: `WaitOutcome::cancelled_by`.
-- `core/src/process/terminal/job_control.rs`: `Placement::command`; `core/src/shell/exec/pipeline/collect.rs`: `CollectState::hear`, `hear_out`.
+- `core/src/process/terminal/job_control.rs`: `Placement::command`; `core/src/shell/exec/pipeline/group.rs`: `read_anchor_reports`.
 - Pinned by `a_terminal_signal_cancels_the_run_and_keeps_the_strongest_cause` and, on Windows, `a_console_death_reports_no_cancellation` in `terminal/keys.rs`.
 
 See [[internals/cancellation|cancellation]], [[internals/pipeline-execution|pipeline-execution]], [[decisions/260905_one-delivery-path|one-delivery-path]] and [[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]].

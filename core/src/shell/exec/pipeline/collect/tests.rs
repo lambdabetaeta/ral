@@ -121,14 +121,10 @@ fn breaks_join_by_rank_earlier_stage_breaking_ties() {
 fn owning_pipeline() -> (PipelineGroup, CollectState, Sender<Event>) {
     let (tx, rx) = std::sync::mpsc::channel();
     let (group, _) = PipelineGroup::prepare(tx.clone(), None).expect("anchor spawns");
-    let collect = CollectState::new(
-        rx,
-        group.group(),
-        group.owned(),
-        TerminalGuard::default(),
-        Scope::clone(&SessionScope::default().child()),
-        Duration::ZERO,
-    );
+    let scope = Scope::clone(&SessionScope::default().child());
+    let terminal = TerminalGuard::default();
+    let mut collect = CollectState::new(rx, &group, terminal, scope, &Mooring::adrift());
+    collect.cleanup_grace = Duration::ZERO;
     (group, collect, tx)
 }
 
@@ -257,33 +253,6 @@ fn a_write_to_a_dead_edge_cuts_its_writer_unless_it_was_filed() {
     assert_eq!(scopes[0].cause(), Some(CancelCause::ReaderGone));
     assert_eq!(step(&mut state, returned(0, Err(error(3)))), None);
     assert_eq!(step(&mut state, Event::Wrote(0)), None);
-}
-
-/// Only the key the terminal's driver sends strikes, and only the scope: the
-/// next receive reads the cancellation.
-#[cfg(unix)]
-#[test]
-fn a_heard_key_strikes_the_node_and_tears_nothing_down() {
-    crate::isolated!(a_heard_key_strikes_the_node_and_tears_nothing_down, || {
-        let frame = SessionScope::new().child();
-        let (mut state, _tx) = CollectState::for_step_test();
-        state.terminal = assumed_terminal(stand_in(), &frame);
-        for (signal, struck) in [
-            (libc::SIGTERM, None),
-            (libc::SIGINT, Some(CancelCause::Interrupted)),
-        ] {
-            assert_eq!(step(&mut state, Event::Heard(Signal::new(signal))), None);
-            assert_eq!(frame.cause(), struck);
-        }
-        // A report that arrives after the last stage ended still counts.
-        let late = SessionScope::new().child();
-        let (mut state, tx) = CollectState::for_step_test();
-        state.terminal = assumed_terminal(stand_in(), &late);
-        tx.send(Event::Heard(Signal::new(libc::SIGINT)))
-            .expect("queue");
-        state.vacate();
-        assert_eq!(late.cause(), Some(CancelCause::Interrupted));
-    });
 }
 
 #[test]
@@ -654,7 +623,6 @@ fn a_stronger_cause_mid_teardown_sends_its_own_signal_once() {
         state.owned = Some(GroupHandle::led_by(Arc::clone(&watch)));
         let external = StageKind::External(LiveExternal {
             watch,
-            payload: None,
             run_output: false,
             end: ExternalEnd::bare(),
         });
@@ -956,8 +924,9 @@ fn a_lone_wrapped_commands_payload_group_is_addressed_once() {
         "{} addresses",
         addresses.len()
     );
-    payload.kill();
     lone.drive();
+    assert_eq!(lone.addresses(true).count(), 1, "once filed");
+    payload.kill();
     assert!(lone.settle_lone().is_ok());
 }
 
@@ -1180,7 +1149,6 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
             let slot = Slot { ix: 0, tx };
             let stage = LiveExternal {
                 watch: slot.watch(child),
-                payload: None,
                 run_output: false,
                 end: ExternalEnd {
                     drains,
@@ -1190,18 +1158,47 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
             collect.push(StageHandle::new(StageKind::External(stage), None, slot));
             descendant.expect(b'R').expect("descendant holds stdout");
             collect.drive();
-            group.end_anchor();
-            let observed = collect.vacate();
+            collect.vacate();
             assert_modes(&tcgetattr(pty.slave()).expect("restored modes"), &before);
 
             let started = Instant::now();
             frame.cancel(CancelCause::Interrupted);
-            for end in observed.into_iter().flatten() {
+            group.end_anchor();
+            for end in std::mem::take(&mut collect.observed).into_iter().flatten() {
                 end.settle(&shell, collect.window());
             }
             assert!(started.elapsed() < Duration::from_secs(2));
         },
     );
+}
+
+/// What a wrapped stage leaves holding its pipe is in its payload's group, not
+/// the pipeline's.
+#[cfg(unix)]
+#[test]
+fn a_teardown_kills_what_a_filed_wrapped_stage_left() {
+    let frame = SessionScope::default().child();
+    let (mut group, mut collect, tx) = owning_pipeline();
+    collect.scope = Scope::clone(&frame);
+    let (Spawned { child, .. }, drains, mut descendant) =
+        captured_descendant("exit 0", &frame, spawned);
+    let slot = Slot { ix: 0, tx };
+    let watch = slot.watch(child);
+    let stage = LiveExternal {
+        run_output: false,
+        end: ExternalEnd {
+            payload: Some(GroupHandle::led_by(Arc::clone(&watch))),
+            drains,
+            ..ExternalEnd::bare()
+        },
+        watch,
+    };
+    collect.push(StageHandle::new(StageKind::External(stage), None, slot));
+    descendant.expect(b'R').expect("descendant holds stdout");
+    collect.drive();
+    collect.cancel_all(CancelCause::Cancelled);
+    descendant.ended().expect("the holder is killed");
+    group.end_anchor();
 }
 
 /// The fork-brake hint for exit 128 needs the child's confinement evidence,
@@ -1249,11 +1246,10 @@ fn an_external_is_hinted_only_with_its_confinement_evidence() {
         let code = spawned.child.reap().expect("reap the stage").code();
         let stage = StageEnd::External {
             end: ExternalEnd {
-                domain: None,
-                drains: Drains::default(),
                 name: "sh".into(),
                 frame: Some(Box::new(stage_frame(&shell, CommandRecord::silent()))),
                 denials,
+                ..ExternalEnd::bare()
             },
             outcome: WaitOutcome::Exited(code.expect("the stage exits")),
             sent: None,

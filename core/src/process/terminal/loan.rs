@@ -2,11 +2,11 @@
 
 use std::io;
 
-use super::keys::TerminalCancellation;
+use super::keys::Ear;
 use super::lease::TerminalPermit;
 #[cfg(unix)]
 use crate::io::terminal::ControllingTerminal;
-use crate::process::cancel::{CancelCause, ScopeNode};
+use crate::process::cancel::CancelCause;
 use crate::process::{LeaderGroup, Signal};
 
 #[cfg(unix)]
@@ -22,7 +22,7 @@ mod sys;
 #[derive(Debug)]
 pub(crate) struct TerminalSnapshot {
     saved: sys::Saved,
-    home: ScopeNode,
+    ear: Ear,
 }
 
 impl TerminalSnapshot {
@@ -30,7 +30,7 @@ impl TerminalSnapshot {
         let (terminal, home) = permit.into_parts();
         Self {
             saved: sys::Saved::capture(terminal),
-            home,
+            ear: Ear::new(home),
         }
     }
 
@@ -42,10 +42,9 @@ impl TerminalSnapshot {
         }
     }
 
-    /// Wrapped payloads can change terminal modes without being foregrounded.
-    #[cfg(target_os = "linux")]
-    pub(in crate::process) fn guard(self) -> TerminalGuard {
-        TerminalGuard(RestoreTerminal::Modes(self.saved))
+    /// This loan's ear, for the reader of an anchor's reports.
+    pub(crate) fn ear(&self) -> Ear {
+        self.ear.clone()
     }
 
     /// The terminal a child takes for its own group.
@@ -56,62 +55,24 @@ impl TerminalSnapshot {
 
     /// The foreground is the child's already.
     pub(crate) fn lent(self) -> TerminalGuard {
-        TerminalGuard(RestoreTerminal::Foreground {
-            cancellation: TerminalCancellation::new(self.home),
-            saved: self.saved,
-        })
+        TerminalGuard(Some((self.ear, self.saved)))
     }
 }
 
+/// A loan that is out, if there is one.
 #[derive(Default)]
-pub(crate) struct TerminalGuard(RestoreTerminal);
-
-#[derive(Default)]
-enum RestoreTerminal {
-    #[default]
-    None,
-    #[cfg(target_os = "linux")]
-    Modes(sys::Saved),
-    Foreground {
-        cancellation: TerminalCancellation,
-        saved: sys::Saved,
-    },
-}
+pub(crate) struct TerminalGuard(Option<(Ear, sys::Saved)>);
 
 impl TerminalGuard {
-    #[cfg(unix)]
-    pub(crate) fn hear(&mut self, signal: Signal) {
-        match &mut self.0 {
-            RestoreTerminal::Foreground { cancellation, .. } => cancellation.hear(signal),
-            RestoreTerminal::None => {}
-            #[cfg(target_os = "linux")]
-            RestoreTerminal::Modes(_) => {}
-        }
-    }
-
+    /// The strongest cause that a key has delivered to the group lent the terminal.
     pub(crate) fn reported_cause(&self) -> Option<CancelCause> {
-        match &self.0 {
-            RestoreTerminal::Foreground { cancellation, .. } => cancellation.reported_cause(),
-            RestoreTerminal::None => None,
-            #[cfg(target_os = "linux")]
-            RestoreTerminal::Modes(_) => None,
-        }
+        self.0.as_ref()?.0.reported_cause()
     }
 
+    /// Restore the terminal. `last` ended a leader that no anchor reports for.
     pub(crate) fn reclaim(self, last: Option<Signal>) {
-        match self.0 {
-            RestoreTerminal::Foreground {
-                mut cancellation,
-                saved,
-            } => {
-                if let Some(signal) = last {
-                    cancellation.hear(signal);
-                }
-                drop(saved);
-            }
-            RestoreTerminal::None => {}
-            #[cfg(target_os = "linux")]
-            RestoreTerminal::Modes(saved) => drop(saved),
+        if let Some(((ear, _saved), signal)) = self.0.zip(last) {
+            ear.hear(signal);
         }
     }
 }
