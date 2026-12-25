@@ -1,18 +1,28 @@
 use super::*;
+use crate::bus::surface_notice;
 use crate::card::Diff;
+use crate::failure::{AgentFailure, ExarchFailure, RecordingFailure};
 use crate::record::{
-    Authored, Birth, BirthKind, Forensic, LocalRow, LocalTranscript, NonEmpty, Presentation,
-    RECORD, Selected, Seq, Started, commit_line, parse_line,
+    Authored, Birth, BirthKind, Cause, Forensic, LocalRow, LocalTranscript, NonEmpty, Presentation,
+    RECORD, Selected, Seq, Started, Status, commit_line, notice, parse_line,
 };
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
-use ral_core::fact::{Observation, Observed, Read};
+use ral_core::fact::{
+    Check, Command, CommandOrigin, Done, ErrorRecord, Grep, IoCause, IoKind, IoLeaf, Observation,
+    Observed, OsFailure, Read, Reason, Resource, Worker, WorkerId,
+};
 use ral_core::own::OwnDir;
 use ral_core::path::Visibility;
+use ral_core::process::CancelCause;
 use ral_core::protocol::RecordedGrants;
+use ral_core::shell::runtime::DoneEvent;
 use std::io::{Seek as _, SeekFrom, Write as _};
+use std::iter::successors;
+use std::time::Duration;
+use strum::VariantArray as _;
 
-fn read(path: &str) -> Presentation {
+fn seen(what: Observed) -> Presentation {
     Display::Observation {
         value: Observation {
             site: ral_core::test_helper::site(),
@@ -20,12 +30,16 @@ fn read(path: &str) -> Presentation {
             end: 0,
             dir: "/work".into(),
             principal: None,
-            what: Observed::Read(Read { path: path.into() }),
+            what,
         }
         .encode(),
         deferred: false,
     }
     .into()
+}
+
+fn read(path: &str) -> Presentation {
+    seen(Observed::Read(Read { path: path.into() }))
 }
 
 fn change(path: &str, outcome: WriteOutcome, diff: Option<Diff>) -> Presentation {
@@ -40,11 +54,12 @@ fn change(path: &str, outcome: WriteOutcome, diff: Option<Diff>) -> Presentation
     .into()
 }
 
-fn desk(verb: EnquiryAction, subject: &str, failed: bool) -> Presentation {
+// The one construction of an act's row.
+fn desk(verb: EnquiryAction, subject: Option<&str>, failed: bool) -> Presentation {
     Display::HarnessCall {
         verb,
-        subject: Some(subject.into()),
-        payload: "not an outcome".into(),
+        subject: subject.map(Into::into),
+        payload: String::new(),
         failed,
     }
     .into()
@@ -108,19 +123,59 @@ fn answer(lines: impl IntoIterator<Item = Line>, restarted: bool) -> String {
     .unwrap()
 }
 
-#[test]
-fn interrupted_evidence_keeps_repeated_observations_and_names_each_write_outcome() {
-    let no_witness: [Presentation; 2] = [
-        Display::Observation {
-            value: FOValue::Unit,
-            deferred: false,
-        }
-        .into(),
-        Forensic::Cancelled.into(),
-    ];
-    let records = [
+fn act_lines(restarted: bool) -> String {
+    use EnquiryAction as A;
+    let child = Some(AgentId::new(23));
+    let mut told = String::new();
+    let mut next = Some(A::Spawn);
+    while let Some(act) = next {
+        let (subject, born);
+        (subject, born, next) = match act {
+            A::Spawn => (Some("hunter"), child, Some(A::New)),
+            A::New => (Some("scratch"), child, Some(A::Branch)),
+            A::Branch => (Some("fork"), child, Some(A::Stop)),
+            A::Stop => (Some("hunter"), None, Some(A::Dismiss)),
+            A::Dismiss => (Some("hunter"), None, Some(A::Message)),
+            A::Message => (Some("hunter"), None, Some(A::Schedule)),
+            A::Schedule => (Some("check-ci"), None, Some(A::Unschedule)),
+            A::Unschedule => (Some("check-ci"), None, Some(A::Reply)),
+            A::Reply => (None, None, Some(A::Pin)),
+            A::Pin => (Some("two\r\nlines"), None, Some(A::Unpin)),
+            A::Unpin => (Some("plan"), None, Some(A::Gist)),
+            A::Gist => (Some("4–18"), None, Some(A::Look)),
+            A::Look => (Some("/tmp/seen.png"), None, None),
+        };
+        writeln!(told, "{}", act_line(act, subject, born, restarted)).unwrap();
+    }
+    told
+}
+
+fn witnessed(restarted: bool) -> String {
+    let command = |status| {
+        let argv = ["test".into(), "a b".into()];
+        let io = ral_core::fact::AuditIo::default();
+        let origin = CommandOrigin::External;
+        seen(Observed::Command(Command::new(
+            "cargo", argv, status, origin, io, None,
+        )))
+    };
+    let fields = BTreeMap::from(
+        [("op", "read"), ("path", "/etc/shadow")].map(|(k, v)| (k.into(), v.into())),
+    );
+    let effects = [
         read("readme"),
         read("readme"),
+        command(0),
+        command(101),
+        seen(Observed::Grep(Grep {
+            scope: "src".into(),
+            pattern: "unwrap".into(),
+        })),
+        seen(Observed::Check(Check::new(Resource::Fs, fields))),
+        seen(Observed::Worker(Worker {
+            id: ral_core::data::datum::UnsignedInt(4),
+            title: "tests".into(),
+        })),
         change(
             "edited\r\nfile",
             WriteOutcome::Committed,
@@ -129,59 +184,26 @@ fn interrupted_evidence_keeps_repeated_observations_and_names_each_write_outcome
         change("opaque", WriteOutcome::Committed, None),
         change("aborted", WriteOutcome::Aborted, None),
         change("failed", WriteOutcome::Failed, None),
-        desk(EnquiryAction::Schedule, "paper", false),
-        desk(EnquiryAction::Message, "private", true),
+        desk(EnquiryAction::Schedule, Some("check-ci"), false),
+        desk(EnquiryAction::Message, Some("bob"), true),
+        desk(EnquiryAction::Reply, None, true),
     ];
-    let answer = answer([rows(no_witness), rows(records)], false);
-    assert_eq!(
-        answer,
-        concat!(
-            "[EXARCH // the deliberation faulted after this call was dispatched: it may have run in part, and processes it started may still be running. Witnessed before the stop:]\n",
-            "- read readme\n",
-            "- read readme\n",
-            "- edited\\r\\nfile: +2 −1\n",
-            "- opaque: written\n",
-            "- aborted: write aborted\n",
-            "- failed: write failed\n",
-            "- armed the wakeup 'paper'\n",
-            "- refused `message` 'private'\n",
-            "[EXARCH // nothing else of this call was recorded.]"
-        )
-    );
+    // Neither of these is a witness.
+    let none = [
+        Display::Observation {
+            value: FOValue::Unit,
+            deferred: false,
+        }
+        .into(),
+        Forensic::Cancelled.into(),
+    ];
+    answer([rows(none), rows(effects)], restarted)
 }
 
-#[test]
-fn interrupted_evidence_caps_observations_and_changes_together_but_not_desk_rows() {
-    let first = rows((0..39).map(|n| read(&format!("witness-{n}"))));
-    let second = rows([
-        change("last", WriteOutcome::Committed, None),
-        read("omitted-witness"),
-        desk(EnquiryAction::Schedule, "paper", false),
-    ]);
-    let answer = answer([first, second], true);
-    let lines: Vec<_> = answer.lines().collect();
-    assert_eq!(lines.len(), 44);
-    assert!(lines[0].starts_with("[EXARCH // exarch stopped"));
-    for n in 0..39 {
-        assert_eq!(lines[n + 1], format!("- read witness-{n}"));
-    }
-    assert_eq!(
-        &lines[40..],
-        [
-            "- last: written",
-            "- armed the wakeup 'paper'",
-            "… and 1 more",
-            "[EXARCH // nothing else of this call was recorded.]",
-        ]
-    );
-}
-
-#[test]
-fn evidence_uses_the_birth_on_its_line_and_ignores_sibling_rows() {
-    let child = AgentId::new(23);
+fn born(restarted: bool) -> String {
     let sibling = AgentId::new(9);
     let birth = Line::Decision(Decision::Birth(Birth {
-        child,
+        child: AgentId::new(23),
         actor: ACTOR,
         started: Started {
             name: "newborn".into(),
@@ -194,22 +216,159 @@ fn evidence_uses_the_birth_on_its_line_and_ignores_sibling_rows() {
             memory: crate::record::Memory::Amnemon,
         },
         system: "system".into(),
-        rows: vec![desk(EnquiryAction::Spawn, "newborn", false)],
+        rows: vec![desk(EnquiryAction::Spawn, Some("newborn"), false)],
     }));
-    let evidence = answer(
-        [
-            local(sibling, [read("not the actor's observation")]),
-            birth,
-            local(sibling, [desk(EnquiryAction::Message, "irrelevant", false)]),
-            rows([
-                desk(EnquiryAction::Pin, "key", false),
-                desk(EnquiryAction::Reply, "", false),
-            ]),
-        ],
-        true,
-    );
-    assert!(evidence.contains("started agent 'newborn' (agent 23)"));
-    assert!(evidence.contains("set pin 'key'"));
-    assert!(evidence.contains("staged your reply (not restored after restart)"));
-    assert!(!evidence.contains("observation") && !evidence.contains("irrelevant"));
+    let lines = [
+        local(sibling, [read("not the actor's observation")]),
+        birth,
+        local(
+            sibling,
+            [desk(EnquiryAction::Message, Some("not the actor's"), false)],
+        ),
+        rows([
+            desk(EnquiryAction::Pin, Some("plan"), false),
+            desk(EnquiryAction::Reply, None, false),
+        ]),
+    ];
+    answer(lines, restarted)
+}
+
+/// Effects of both kinds count against the limit; acts do not.
+fn capped() -> String {
+    let second = [
+        change("last", WriteOutcome::Committed, None),
+        read("omitted-witness"),
+        desk(EnquiryAction::Schedule, Some("paper"), false),
+    ];
+    let first = (0..WITNESS_LIMIT - 1).map(|n| read(&format!("witness-{n}")));
+    answer([rows(first), rows(second)], false)
+}
+
+fn surface_notices() -> String {
+    let after = |outcome: &Done| match outcome {
+        Done::Ok(()) => Some(Done::Err(ErrorRecord {
+            frame: "cargo".into(),
+            message: "exited with status 101".into(),
+            status: std::num::NonZeroU8::MIN,
+            site: ral_core::test_helper::site(),
+        })),
+        Done::Err(_) => Some(Done::Exited(3)),
+        Done::Exited(_) => Some(Done::Stopped(CancelCause::VARIANTS[0])),
+        Done::Stopped(cause) => CancelCause::VARIANTS
+            .iter()
+            .skip_while(|&v| v != cause)
+            .nth(1)
+            .map(|&next| Done::Stopped(next))
+            .or_else(|| Some(Done::Panic("index out of bounds".into()))),
+        Done::Panic(_) => None,
+    };
+    successors(Some(Done::Ok(())), after)
+        .map(|outcome| {
+            let (id, title) = (WorkerId(4), "tests".into());
+            surface_notice(Some(&DoneEvent {
+                id,
+                title,
+                elapsed_ms: 47_000,
+                outcome,
+            }))
+        })
+        .fold(surface_notice(None) + "\n", |told, line| {
+            told + &line + "\n"
+        })
+}
+
+fn status_notices() -> String {
+    let after = |status: &Status<()>| match status {
+        Status::Replied(()) => Some(Status::Failed(Cause::NoReply)),
+        Status::Failed(_) => Some(Status::Stopped),
+        Status::Stopped => None,
+    };
+    successors(Some(Status::Replied(())), after)
+        .map(|status| notice("hunter", &status, Duration::from_secs(72)) + "\n")
+        .collect()
+}
+
+fn refusals() -> String {
+    use AgentFailure as F;
+    let name = || String::from("hunter");
+    let lost = || RecordingFailure::Recording {
+        record: "log".into(),
+        stage: crate::failure::RecordingStage::Sync,
+        cause: IoCause::new(IoLeaf::Os(OsFailure {
+            kind: IoKind::PermissionDenied,
+            raw: None,
+            detail: None,
+        })),
+    };
+    let after = |failure: &F| {
+        Some(match failure {
+            F::NoFuel => F::NameMalformed("bad name".into()),
+            F::NameMalformed(_) => F::NameTaken(name()),
+            F::NameTaken(_) => F::UnknownProviderRole {
+                name: "fast".into(),
+                offered: Vec::new(),
+            },
+            F::UnknownProviderRole { offered, .. } if offered.is_empty() => {
+                F::UnknownProviderRole {
+                    name: "fast".into(),
+                    offered: vec!["small".into(), "strong".into()],
+                }
+            }
+            F::UnknownProviderRole { .. } => F::NotDescendant(name()),
+            F::NotDescendant(_) => F::NotOwned(name()),
+            F::NotOwned(_) => F::SelfMessage(name()),
+            F::SelfMessage(_) => F::NoLiveAgent(name()),
+            F::NoLiveAgent(_) => F::Ended(name()),
+            F::Ended(_) => F::Resting {
+                name: name(),
+                parent: "main".into(),
+            },
+            F::Resting { .. } => F::NoReturnRecipient,
+            F::NoReturnRecipient => F::AtRest,
+            F::AtRest => F::ReplyPending(name()),
+            F::ReplyPending(_) => F::ReplyAbsent(name()),
+            F::ReplyAbsent(_) => F::ReplyStopped(name()),
+            F::ReplyStopped(_) => F::ReplyFailed {
+                name: name(),
+                cause: Box::new(Cause::NoReply),
+            },
+            F::ReplyFailed { .. } => F::ReplyUnavailable {
+                name: name(),
+                cause: lost(),
+            },
+            F::ReplyUnavailable { .. } => F::QueuedUnsynced {
+                name: name(),
+                cause: lost(),
+            },
+            F::QueuedUnsynced { .. } => return None,
+        })
+    };
+    successors(Some(F::NoFuel), after)
+        .map(|failure| {
+            let reason = Reason::host(&ExarchFailure::Agent(failure));
+            ral_core::Error::new(reason).plain() + "\n"
+        })
+        .collect()
+}
+
+/// Every word here is read by the model: a change to words.txt changes what it is told.
+#[test]
+fn the_words_the_model_reads() {
+    let told = [
+        ("act_line", act_lines(false)),
+        ("act_line, restarted", act_lines(true)),
+        ("evidence", witnessed(false)),
+        ("evidence, restarted", witnessed(true)),
+        ("evidence of a birth", born(false)),
+        ("evidence of a birth, restarted", born(true)),
+        ("evidence past the limit", capped()),
+        ("evidence of nothing", answer([], false)),
+        ("evidence of nothing, restarted", answer([], true)),
+        ("surface_notice", surface_notices()),
+        ("notice", status_notices()),
+        ("refusals", refusals()),
+    ]
+    .map(|(title, section)| format!("## {title}\n{}\n", section.trim_end()))
+    .join("\n");
+    assert_eq!(told, include_str!("words.txt"));
 }

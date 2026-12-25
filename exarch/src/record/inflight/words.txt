@@ -1,0 +1,186 @@
+## act_line
+started agent 'hunter' (agent 23)
+opened agent 'scratch' (agent 23)
+opened agent 'fork' (agent 23)
+requested a stop for agent 'hunter'
+dismissed agent 'hunter'
+posted a message for agent 'hunter'
+armed the wakeup 'check-ci'
+removed the wakeup 'check-ci'
+staged your reply
+set pin 'two\r\nlines'
+cleared pin 'plan'
+given gists over '4–18'
+looked at '/tmp/seen.png'
+
+## act_line, restarted
+started agent 'hunter' (agent 23)
+opened agent 'scratch' (agent 23)
+opened agent 'fork' (agent 23)
+requested a stop for agent 'hunter' (not restored after restart)
+dismissed agent 'hunter'
+posted a message for agent 'hunter'
+armed the wakeup 'check-ci'
+removed the wakeup 'check-ci'
+staged your reply (not restored after restart)
+set pin 'two\r\nlines'
+cleared pin 'plan'
+given gists over '4–18'
+looked at '/tmp/seen.png'
+
+## evidence
+[EXARCH // the deliberation faulted after this call was dispatched: it may have run in part, and processes it started may still be running. Witnessed before the stop:]
+- read readme
+- read readme
+- $ cargo test 'a b' → 0
+- $ cargo test 'a b' → 101
+- grep unwrap in src
+- check fs denied op=read path=/etc/shadow
+- errand #4 started · tests
+- edited\r\nfile: +2 −1
+- opaque: written
+- aborted: write aborted
+- failed: write failed
+- armed the wakeup 'check-ci'
+- refused `message` 'bob'
+- refused `reply`
+[EXARCH // nothing else of this call was recorded.]
+
+## evidence, restarted
+[EXARCH // exarch stopped after this call was dispatched: it may have run in part, and processes it started may still be running. Witnessed before the stop:]
+- read readme
+- read readme
+- $ cargo test 'a b' → 0
+- $ cargo test 'a b' → 101
+- grep unwrap in src
+- check fs denied op=read path=/etc/shadow
+- errand #4 started · tests
+- edited\r\nfile: +2 −1
+- opaque: written
+- aborted: write aborted
+- failed: write failed
+- armed the wakeup 'check-ci'
+- refused `message` 'bob'
+- refused `reply`
+[EXARCH // nothing else of this call was recorded.]
+
+## evidence of a birth
+[EXARCH // the deliberation faulted after this call was dispatched: it may have run in part, and processes it started may still be running. Witnessed before the stop:]
+- started agent 'newborn' (agent 23)
+- set pin 'plan'
+- staged your reply
+[EXARCH // nothing else of this call was recorded.]
+
+## evidence of a birth, restarted
+[EXARCH // exarch stopped after this call was dispatched: it may have run in part, and processes it started may still be running. Witnessed before the stop:]
+- started agent 'newborn' (agent 23)
+- set pin 'plan'
+- staged your reply (not restored after restart)
+[EXARCH // nothing else of this call was recorded.]
+
+## evidence past the limit
+[EXARCH // the deliberation faulted after this call was dispatched: it may have run in part, and processes it started may still be running. Witnessed before the stop:]
+- read witness-0
+- read witness-1
+- read witness-2
+- read witness-3
+- read witness-4
+- read witness-5
+- read witness-6
+- read witness-7
+- read witness-8
+- read witness-9
+- read witness-10
+- read witness-11
+- read witness-12
+- read witness-13
+- read witness-14
+- read witness-15
+- read witness-16
+- read witness-17
+- read witness-18
+- read witness-19
+- read witness-20
+- read witness-21
+- read witness-22
+- read witness-23
+- read witness-24
+- read witness-25
+- read witness-26
+- read witness-27
+- read witness-28
+- read witness-29
+- read witness-30
+- read witness-31
+- read witness-32
+- read witness-33
+- read witness-34
+- read witness-35
+- read witness-36
+- read witness-37
+- read witness-38
+- last: written
+- armed the wakeup 'paper'
+… and 1 more
+[EXARCH // nothing else of this call was recorded.]
+
+## evidence of nothing
+[EXARCH // the deliberation faulted after this call was dispatched: it may have run in part, and processes it started may still be running.]
+[EXARCH // it recorded no effect before the stop.]
+
+## evidence of nothing, restarted
+[EXARCH // exarch stopped after this call was dispatched: it may have run in part, and processes it started may still be running.]
+[EXARCH // it recorded no effect before the stop.]
+
+## surface_notice
+errand finished.
+errand #4 (tests) finished after 47 secs (returned). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
+errand #4 (tests) finished after 47 secs (failed): exited with status 101. If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
+errand #4 (tests) finished after 47 secs (ran `exit 3`). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
+errand #4 (tests) finished after 47 secs (its reader ended). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
+errand #4 (tests) finished after 47 secs (interrupted). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
+errand #4 (tests) finished after 47 secs (cancelled). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
+errand #4 (tests) finished after 47 secs (timed out). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
+errand #4 (tests) finished after 47 secs (terminated). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
+errand #4 (tests) finished after 47 secs (aborted). If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
+errand #4 (tests) finished after 47 secs (panicked): index out of bounds. If you kept its handle and the result is still unclaimed, `await $h` replays its output and returns its result. `workers` shows current status; an ID cannot recover a handle.
+
+## notice
+[agent 'hunter' replied after 1 min 12 secs: run `` exarch-agents `read 'hunter' `` to read it]
+[agent 'hunter' failed after 1 min 12 secs: ended without calling `reply`]
+[agent 'hunter' stopped after 1 min 12 secs: message it to continue]
+
+## refusals
+exarch: agent: no spawn fuel remains at this depth. Fuel bounds how deep a chain of spawns may recurse, not how many helpers may be started at an allowed depth
+hint: you may still stop a descendant's exchange or dismiss one of your own helpers
+exarch: agent: invalid agent name "bad name": use 1–24 ASCII letters, digits, '-' or '_'
+exarch: agent: an agent already bears the name 'hunter'
+hint: pick another name, or wait for its owner to finish teardown; names stay reserved through teardown
+exarch: agent: no role 'fast': no roles are configured, so every child runs on your own model
+hint: pass model: `inherit
+hint: only the human can add a role, by launching exarch with --role NAME=MODEL
+exarch: agent: no role 'fast': the configured roles are 'small', 'strong'
+hint: choose a configured role, or pass model: `inherit
+exarch: agent: agent 'hunter' is not a descendant of yours; exarch-agents `stop may only reach a descendant of yours
+exarch: agent: agent 'hunter' is not one of your own helpers
+hint: exarch-agents `read reads only your own helpers, and /clear forgets earlier ones
+hint: dismiss only an agent you started; its parent may dismiss it
+exarch: agent: agent 'hunter' is you; exarch-agents `message reaches another agent
+hint: to wake yourself, arm an exarch-schedules fire
+exarch: agent: no live agent named 'hunter'; did it finish already?
+exarch: agent: agent 'hunter' has ended; nothing was queued
+hint: start a new agent
+exarch: agent: agent 'hunter' has answered 'main' and rests; only 'main' can message it now; nothing was queued
+exarch: agent: you converse with the human; you do not return. `reply` hands a spawned or headless agent's answer to whoever started it; a conversing agent keeps talking, turn after turn
+exarch: agent: until the next message only `exarch-context` is answered
+exarch: agent: agent 'hunter' has not replied yet; it is still working
+hint: wait for its notice instead of polling
+exarch: agent: agent 'hunter' has no reply to read
+exarch: agent: agent 'hunter' stopped without a reply to read
+hint: message it to continue
+exarch: agent: agent 'hunter' failed without a reply to read: ended without calling `reply`
+exarch: agent: agent 'hunter' has ended and its state is unavailable: run ended because record 'log' sync failed: permission denied
+hint: this session can record nothing more; its record keeps everything before the failure, so the run can be resumed once the cause is fixed
+exarch: agent: message to "hunter" was queued, but recording failed; it may already have been read: run ended because record 'log' sync failed: permission denied
+hint: the message was queued and may already have been read; do not automatically resend it
+hint: this session can record nothing more; its record keeps everything before the failure, so the run can be resumed once the cause is fixed
