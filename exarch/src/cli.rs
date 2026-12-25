@@ -21,6 +21,7 @@ fn parse_helper_idle(text: &str) -> Result<Duration, String> {
 /// few enough to spell out.
 #[derive(Parser, Debug)]
 #[command(
+    version = env!("RAL_VERSION"),
     about = "A coding agent based on the ral shell.",
     long_about = None,
     args_conflicts_with_subcommands = true,
@@ -446,6 +447,16 @@ fn parse_folder_spec(raw: &str) -> Result<(std::path::PathBuf, bool), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn version_is_the_stamp_ral_prints() {
+        use clap::Parser as _;
+        let shown = super::Cli::try_parse_from(["exarch", "--version"]).unwrap_err();
+        assert_eq!(
+            shown.to_string(),
+            format!("exarch {}\n", env!("RAL_VERSION"))
+        );
+    }
+
     use super::{Cli, Command};
     use crate::provider::identity::Login;
     use clap::Parser;

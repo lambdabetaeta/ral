@@ -19,7 +19,7 @@ covers_paths: [ral/src/main.rs, ral/src/bridge.rs, ral/src/login.rs, core/src/ho
 - `protocol/boot.rs` — the definition tags `REPL` and `BATCH`, `BatchConfig` (`FreshSession.host_config` for batch), `Boot` (the front-end's request: `no_rc`, `recursion_limit`, `capabilities`) and `BootAnswer` (`Settled(RcSettings)` or `CapabilitiesRefused`). `Boot::profiles` anchors each `--capabilities` profile at the invocation cwd; `Boot::program` is the `Program::Hook` dispatch; `settle` maps the report to settings or an exit status. The native that answers is in [[map/repl/loop|loop]].
 - `platform.rs` — `probe_terminal`, `local_attach` (an in-process engine's `Attach` at this process's cwd), `load_exit_hints`.
 - `login.rs`, `core/src/host/login_env.rs` — `adopt_posix_profile` sets and unsets the variables `/bin/sh -l` changes, ignoring `SHLVL`, `PWD`, `OLDPWD` and `_`; failure warns and keeps the starting environment ([[decisions/261027_the-login-environment-is-the-posix-profiles|login environment]]).
-- `build.rs` — stamps `RAL_VERSION_SUFFIX` and writes the baked prelude that `crate::PRELUDE` loads ([[map/core/prelude|prelude]]).
+- `build.rs` — stamps `RAL_VERSION` (`scripts/version_stamp.rs`, which exarch's build script shares) and writes the baked prelude that `crate::PRELUDE` loads ([[map/core/prelude|prelude]]).
 
 ## Pre-main dispatch
 

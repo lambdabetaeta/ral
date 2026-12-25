@@ -98,7 +98,7 @@ impl InteractiveOpts {
 #[derive(clap::Parser, Debug)]
 #[command(
     name = "ral",
-    version = concat!(env!("CARGO_PKG_VERSION"), env!("RAL_VERSION_SUFFIX")),
+    version = env!("RAL_VERSION"),
     about = "ral: a typed, structured shell",
     long_about = "\
 ral is a typed, structured shell. Programs pass values: records, lists, \

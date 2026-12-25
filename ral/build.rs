@@ -3,23 +3,11 @@
     clippy::disallowed_macros,
     reason = "[silent:build-script] cargo reads these lines as directives"
 )]
-use std::process::Command;
+#[path = "../scripts/version_stamp.rs"]
+mod version_stamp;
 
 fn main() {
-    println!("cargo:rerun-if-changed=../.git/HEAD");
-    println!("cargo:rerun-if-changed=../.git/refs/heads");
-
-    // `+<hash>` in a git checkout; empty in a release tarball, whose
-    // version is already exact.
-    let suffix = Command::new("git")
-        .args(["rev-parse", "--short", "HEAD"])
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map_or_default(|s| format!("+{s}"));
-    println!("cargo:rustc-env=RAL_VERSION_SUFFIX={suffix}");
+    version_stamp::stamp();
 
     // Windows gives the main thread 1 MiB; the recursive front end needs the
     // 8 MiB every other platform's main thread has.

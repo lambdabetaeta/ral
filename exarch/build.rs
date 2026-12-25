@@ -4,7 +4,11 @@
     reason = "[silent:build-script] cargo reads these lines as directives"
 )]
 
+#[path = "../scripts/version_stamp.rs"]
+mod version_stamp;
+
 fn main() {
+    version_stamp::stamp();
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
     std::fs::write(
         out.join("prelude_baked.bin"),
