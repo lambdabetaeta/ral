@@ -368,14 +368,9 @@ fn a_missing_part_names_what_stands_there() {
 fn touching(src: &str) -> (Span, Span, Span) {
     match parse(src).expect_err(src) {
         ParseError {
-            kind:
-                ParseErrorKind::Touching {
-                    first,
-                    second,
-                    rest,
-                },
+            kind: ParseErrorKind::Touching(atoms),
             ..
-        } => (first, second, first.join(*rest.last().unwrap_or(&second))),
+        } => (atoms[0], atoms[1], atoms[0].join(atoms[atoms.len() - 1])),
         err => panic!("{src:?} must be refused as touching, got: {}", err.message),
     }
 }

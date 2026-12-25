@@ -28,11 +28,7 @@ impl ParseError {
             ParseErrorKind::Lex(kind) => {
                 lex_report(src, kind, self.span).unwrap_or_else(|| plain(None, None))
             }
-            ParseErrorKind::Touching {
-                first,
-                second,
-                rest,
-            } => self.touching(src, *first, *second, rest),
+            ParseErrorKind::Touching(atoms) => self.touching(src, atoms),
             ParseErrorKind::EntryRuns {
                 entry,
                 head,
@@ -42,26 +38,18 @@ impl ParseError {
         }
     }
 
-    /// Two touching atoms, with both readings spelled out in the help.
-    fn touching(&self, src: &Source, first: Span, second: Span, rest: &[Span]) -> Report {
-        let text = |span: Span| &src.as_str()[span.range()];
-        let atoms: Vec<_> = [first, second]
-            .iter()
-            .chain(rest)
-            .map(|&atom| text(atom))
-            .collect();
-        let apart = format!("separate arguments: `{}`", atoms.join(" "));
+    /// Touching atoms, and their spelling as one string where there is one.
+    fn touching(&self, src: &Source, atoms: &[Span]) -> Report {
+        let text = |atom: &Span| &src.as_str()[atom.range()];
+        let apart = "put a space between them for separate words";
         Report {
             code: Some("P0002"),
             message: self.message.clone(),
-            at: Some(label(
-                Some(second),
-                "this word starts with no space before it",
-            )),
-            also: Some(label(Some(first), "this word ends here")),
-            hint: Some(match one_word(atoms) {
-                Some(one) => format!("{apart}; one argument: {one}"),
-                None => apart,
+            at: Some(label(self.span, "this word starts with no space before it")),
+            also: Some(label(atoms.first().copied(), "this word ends here")),
+            hint: Some(match one_word(atoms.iter().map(text)) {
+                Some(one) => format!("{apart}, or write one: {one}"),
+                None => apart.into(),
             }),
         }
     }

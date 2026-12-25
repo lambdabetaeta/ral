@@ -2,7 +2,7 @@
 
 **A word is one atom and whitespace separates words; two atoms that touch are a parse error unless the grammar attaches them, so text is built only inside double quotes.**
 
-An atom is a bare word, a literal `'…'`, an interpolation `"…"`, or a splice (`$name`, `$[…]`, `!{…}`). `--prefix=$d`, `$dir/file`, `$n.txt` and `'a'"b"` are refused; the diagnostic names both readings, `separate arguments: a b` and `one argument: "…"`, because the parser cannot know which was meant. The rule's statement is [[invariants/atoms-never-touch|atoms-never-touch]]; this page argues it.
+An atom is a bare word, a literal `'…'`, an interpolation `"…"`, or a splice (`$name`, `$[…]`, `!{…}`). `--prefix=$d`, `$dir/file`, `$n.txt` and `'a'"b"` are refused; the diagnostic names both readings, a space between them or one word, `"…"`, which it spells out, because the parser cannot know which was meant. The rule's statement is [[invariants/atoms-never-touch|atoms-never-touch]]; this page argues it.
 
 ## The rule
 
@@ -11,7 +11,7 @@ An atom is a bare word, a literal `'…'`, an interpolation `"…"`, or a splice
 - ral never splits a word after substitution, so gluing would be harmless to evaluate, but it would make a missing space between two arguments valid concatenation that no command's typing can tell from the intended one: `printf '%s\n'"$x"` would be one format argument and no data.
 - Where gluing is legal, quoting the part that needs it becomes idiomatic, and there is no principled line between `--prefix='/opt/my dir'` and `'a'"b"'c'`. Keeping a quoted string a whole word keeps the discipline: separate arguments; constructed text inside an interpolation.
 - Without the rule the failure is silent: `$dir/file` would pass two arguments, `[/tmp] [/x]`, and run. With it, the error comes before anything runs and carries the correct spelling.
-- The suggested spelling is built from the lexed atoms, not by quoting the source text: a bare word processes no escapes and an interpolation does, so `C:\tmp\$leaf` comes back as `"C:\\tmp\\$leaf"`. It always spells the text of the atoms it joins, `$x'y'` as `"$(x)y"`, and where no spelling does, none is offered.
+- The suggested spelling is built from the lexed atoms, not by quoting the source text: a bare word processes no escapes and an interpolation does, so `C:\tmp\$leaf` comes back as `"C:\\tmp\\$leaf"`. It always spells the text of the atoms it joins, `$x'y'` as `"$(x)y"`, and where no spelling on one line does, none is offered.
 - `a\ b` is two words: backslash is an ordinary character so that `C:\Users\x` is one word.
 
 ## Where the rule is checked

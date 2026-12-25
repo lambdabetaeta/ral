@@ -10,7 +10,6 @@
 use std::borrow::Cow;
 
 use crate::path::{Abbrev, Base};
-use crate::source::Spanned;
 use crate::syntax::ast::Word;
 use crate::syntax::lexer::{
     Lexeme, StringPart, Token, fence_level, is_bidi_control, is_ident, is_ident_cont, lex,
@@ -121,21 +120,22 @@ fn escape_for_interpolation(s: &str) -> String {
 /// Touching atoms as one `"…"` of the text they spell together; `None` where
 /// one has no spelling there, or two would read as something else.
 pub(crate) fn one_word<'a>(atoms: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    let mut bodies: Vec<_> = atoms.into_iter().map(spliced).collect::<Option<_>>()?;
-    bodies.retain(|body| !body.is_empty());
-    let followers = bodies.iter().skip(1).map(AsRef::as_ref).chain([""]);
-    let body: String = bodies
+    let pieces: Vec<_> = atoms.into_iter().map(pieces).collect::<Option<_>>()?;
+    let mut pieces = pieces.concat();
+    pieces.retain(|piece| !piece.is_empty());
+    let followers = pieces.iter().skip(1).map(String::as_str).chain([""]);
+    let body: String = pieces
         .iter()
         .zip(followers)
-        .map(|(body, next)| closed(body, next))
+        .map(|(piece, next)| before(piece, next))
         .collect::<Option<_>>()?;
-    Some(format!("\"{body}\""))
+    (!body.contains('\n')).then(|| format!("\"{body}\""))
 }
 
-/// `atom` as it is written inside `"…"`.
-fn spliced(atom: &str) -> Option<Cow<'_, str>> {
-    let tokens = lex(atom).ok()?;
-    // A plain word, or a pattern such as `[a-z]` that the lexer splits.
+/// The texts and splices of `atom`, each as it is written inside `"…"`.
+fn pieces(atom: &str) -> Option<Vec<String>> {
+    let text = |s: &str| printable(&escape_for_interpolation(s));
+    // A plain word, or one such as `[a-z]` or `{0}` that the lexer splits.
     let is_text = |lexeme: &Lexeme<'_>| {
         matches!(
             lexeme.token,
@@ -148,50 +148,47 @@ fn spliced(atom: &str) -> Option<Cow<'_, str>> {
                 | Token::Eof
         )
     };
+    let tokens = lex(atom).ok()?;
     Some(match (&tokens[0].token, &tokens[1].token) {
-        _ if tokens.iter().all(is_text) => escape_for_interpolation(atom).into(),
-        (Token::SingleQuoted(text), Token::Eof) => escape_for_interpolation(text).into(),
-        (Token::DoubleQuoted(_), Token::Eof) => atom[1..atom.len() - 1].into(),
+        _ if tokens.iter().all(is_text) && !atom.contains(char::is_whitespace) => vec![text(atom)],
+        (Token::SingleQuoted(body), Token::Eof) => vec![text(body)],
+        (Token::DoubleQuoted(parts), Token::Eof) => parts
+            .iter()
+            .map(|part| {
+                let written = &atom[part.span?.range()];
+                Some(match part.item {
+                    StringPart::Literal(_) => printable(written),
+                    StringPart::Splice(_) => written.into(),
+                })
+            })
+            .collect::<Option<_>>()?,
         (
             Token::Word(Word::Abbrev(Abbrev {
                 base: Base::Home,
                 suffix,
             })),
             Token::Eof,
-        ) => {
-            let suffix = suffix.as_deref().unwrap_or_default();
-            format!("!{{home}}{}", escape_for_interpolation(suffix)).into()
-        }
-        (Token::Bang, inner) if *inner != Token::LBrace => format!("!{{{atom}}}").into(),
-        (Token::Bang | Token::Variable { .. } | Token::Expr(_), _) => atom.into(),
+        ) => vec!["!{home}".into(), text(suffix.as_deref().unwrap_or(""))],
+        (Token::Bang, inner) if *inner != Token::LBrace => vec![format!("!{{{atom}}}")],
+        (Token::Bang | Token::Variable { .. } | Token::Expr(_), _) => vec![atom.into()],
         _ => return None,
     })
 }
 
-/// `body` as it is written before `next` in one `"…"`: a name that `next`
-/// would lengthen is closed, as `$(x)`.
-fn closed(body: &str, next: &str) -> Option<String> {
-    let source = format!("\"{body}\"");
-    let tokens = lex(&source).ok()?;
-    let Token::DoubleQuoted(parts) = &tokens[0].token else {
-        return None;
-    };
-    let is_splice = |part: &&Spanned<_>| matches!(part.item, StringPart::Splice(_));
-    let splice = match parts.iter().rfind(is_splice) {
-        Some(part) => part.span?.range(),
-        None => 0..0,
-    };
-    let (written, tail) = (&source[splice.clone()], &source[splice.end..=body.len()]);
-    // A name gives a trailing `-` back.
-    if let Some(name) = written.strip_prefix('$').filter(|name| is_ident(name))
-        && tail.bytes().all(|b| b == b'-')
+/// `piece` as it is written before `next`: a name that `next` would lengthen
+/// is closed, as `$(x)`, and nothing else can be.
+fn before(piece: &str, next: &str) -> Option<String> {
+    let name = piece.strip_prefix('$').filter(|name| is_ident(name));
+    if let Some(name) = name
         && next.starts_with(|c| c == '[' || is_ident_cont(c))
     {
-        return Some(format!("{}({name}){tail}", &source[1..=splice.start]));
+        return Some(format!("$({name})"));
     }
-    let reads_on = (next.starts_with('[') && tail.is_empty() && !written.starts_with("$("))
-        || (next.starts_with('{') && tail.ends_with('!'));
-    (!reads_on).then(|| body.to_owned())
+    let takes_a_key =
+        piece.starts_with("!{") || (piece.starts_with('$') && !piece.starts_with("$("));
+    let lengthened =
+        (takes_a_key && next.starts_with('[')) || (piece.ends_with('!') && next.starts_with('{'));
+    (!lengthened).then(|| piece.to_owned())
 }
 
 #[cfg(test)]
@@ -338,8 +335,8 @@ mod tests {
         }
     }
 
-    /// Any text is printed as itself, and two bodies of a `"…"` join as their
-    /// texts do.
+    /// Any text is printed as itself, and two strings that touch are offered as
+    /// their one text.
     #[test]
     fn random_text_prints_and_joins_as_itself() {
         let alphabet: Vec<char> = "ax0-~/$!{}[]()\"'#\\ \n\r\0\u{202E}".chars().collect();
@@ -355,18 +352,14 @@ mod tests {
             let (u, v) = (draw(), draw());
             lex_round_trip(&quote_word(&u), &u);
             lex_round_trip(&format!("\"{}\"", escape_for_interpolation(&u)), &u);
-            let whole = |body: &str| {
-                let source = format!("\"{body}\"");
-                lex(&source).is_ok_and(|t| t[0].span.range() == (0..source.len()))
-            };
-            if whole(&u)
-                && whole(&v)
-                && let Some(u) = closed(&u, &v)
+            let strings = [&u, &v].map(|body| format!("\"{body}\""));
+            let whole = |s: &String| lex(s).is_ok_and(|t| t[0].span.range() == (0..s.len()));
+            if strings.iter().all(whole)
+                && let Some(word) = one_word(strings.iter().map(String::as_str))
             {
                 joins += 1;
-                let parts = [&u, &v].map(|body| read(&format!("\"{body}\"")));
-                let apart = fused(parts.into_iter().flatten());
-                assert_eq!(read(&format!("\"{u}{v}\"")), apart, "{u:?} {v:?}");
+                let apart = fused(strings.iter().flat_map(|s| read(s)));
+                assert_eq!(read(&word), apart, "{strings:?}: {word}");
             }
         }
         assert!(joins > 1000, "{joins}");
@@ -381,12 +374,20 @@ mod tests {
             (&["~/", "$d", "'/a b'"], Some("\"!{home}/$d/a b\"")),
             (&["!$r[k]", "'a'"], Some("\"!{!$r[k]}a\"")),
             (&["$x", "''", "'y'"], Some("\"$(x)y\"")),
+            (
+                &[r#""\e[31m""#, "$x", r#""\e[0m""#],
+                Some(r#""\e[31m$x\e[0m""#),
+            ),
+            (&["'a\n\tb'", "$x"], Some(r#""a\n\tb$x""#)),
+            (&["-j", "!{\n  f\n}"], None),
             (&["[a-z]", "*.txt"], Some("\"[a-z]*.txt\"")),
             (&["foo[k]", "a"], Some("\"foo[k]a\"")),
             (&["'a'[k]", "a"], None),
             (&[r"[\t]", "a"], Some(r#""[\\t]a""#)),
             (&["[~]", "a"], None),
             (&["a", "...[]"], None),
+            (&["stash@", "{0}"], Some("\"stash@{0}\"")),
+            (&["{ echo a }", "else"], None),
             (&["{ echo $x }", "a"], None),
             (&["(1+2)", "'a'"], None),
             (&["\"!\"", "\"{f}\""], None),

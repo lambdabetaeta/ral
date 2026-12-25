@@ -50,12 +50,8 @@ pub(crate) enum ParseErrorKind {
         hint: Option<String>,
     },
     Lex(LexErrorKind),
-    /// A unit, the atom that touches it, and those that touch on from there.
-    Touching {
-        first: Span,
-        second: Span,
-        rest: Vec<Span>,
-    },
+    /// A unit and the atoms that touch on from it.
+    Touching(Vec<Span>),
     /// An entry whose value is followed by more: the would-be command up to
     /// the next `,` or `]`, and the value it opens with.
     EntryRuns {
@@ -1599,16 +1595,12 @@ impl<'s, 't> Parser<'s, 't> {
     fn touching(&mut self, first: Span) -> ParseError {
         let mut run = || -> Result<ParseError, ParseError> {
             let (second, _) = self.capture_span(Self::parse_arg_unchecked)?;
-            let mut rest = Vec::new();
+            let mut atoms = vec![first, second];
             while self.glued_atom(0) {
-                rest.push(self.capture_span(Self::parse_arg_unchecked)?.0);
+                atoms.push(self.capture_span(Self::parse_arg_unchecked)?.0);
             }
             Ok(ParseError {
-                kind: ParseErrorKind::Touching {
-                    first,
-                    second,
-                    rest,
-                },
+                kind: ParseErrorKind::Touching(atoms),
                 ..ParseError::new(
                     Some(second),
                     "words touch: whitespace separates words, and nothing joins them",
