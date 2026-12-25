@@ -104,7 +104,7 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
             std::fs::write(&path, file.to_string()).unwrap();
             let later = account("anthropic");
             let session = launch(slice::from_ref(&later));
-            assert_eq!(later.listing(), None);
+            assert_eq!(later.listing(), Some(listed()), "shown however old");
             assert_eq!(
                 session.listing(&later, Ask::Known, &unrecorded()),
                 Ok(listed())

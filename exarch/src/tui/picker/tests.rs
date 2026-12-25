@@ -65,6 +65,22 @@ fn accounts_with_like_handles_draw_distinguishable_rows() {
     assert_ne!(rows[0], rows[1]);
 }
 
+#[test]
+fn a_replaced_list_keeps_the_query_and_the_highlighted_model() {
+    let mut p = loaded_picker();
+    for code in [KeyCode::Char('m'), KeyCode::Down] {
+        p.key(code);
+    }
+    let held = p.highlighted_model();
+    let first = p.providers[0].id.clone();
+    p.set_models(
+        &first,
+        ModelsState::Loaded(vec!["model-new".into(), "model-b".into(), "model-a".into()]),
+    );
+    assert_eq!(p.highlighted_model(), held);
+    assert_eq!(p.query, "m");
+}
+
 /// A query nothing lists leaves nothing to pick: no free-text model rides
 /// past the listing.
 #[test]

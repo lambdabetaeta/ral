@@ -225,10 +225,15 @@ impl Picker {
         identity::label(account, &self.providers)
     }
 
-    /// Record a provider's list, clamping the selection if it shrank.
+    /// Record a provider's list. The highlight stays on its row while that is
+    /// still listed.
     pub fn set_models(&mut self, id: &AccountId, state: ModelsState) {
+        let held = self.rows.get(self.selected).cloned();
         self.models.insert(id.clone(), state);
         self.refilter();
+        if let Some(at) = held.and_then(|held| self.rows.iter().position(|row| *row == held)) {
+            self.selected = at;
+        }
     }
 
     pub fn set_endpoints(&mut self, model: &str, mut state: EndpointsState) {

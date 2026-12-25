@@ -302,12 +302,14 @@ struct CacheFile {
 }
 
 impl Account {
-    /// What its credential was last told it serves, while fresh. Never fetches.
+    /// What its credential was last told it serves, however long ago. Never
+    /// fetches.
     pub fn listing(&self) -> Option<Vec<Listed>> {
-        self.credential()?.standing(|said| {
-            let entry = said.listing.as_ref().filter(|entry| entry.is_fresh())?;
-            Some(entry.models.clone())
-        })
+        self.kept().map(|entry| entry.models)
+    }
+
+    fn kept(&self) -> Option<CacheEntry> {
+        self.credential()?.standing(|said| said.listing.clone())
     }
 }
 
@@ -354,8 +356,8 @@ impl<S: ModelSource> ModelCatalog<S> {
         }
     }
 
-    /// `account`'s listing: as its credential was told if that will do for
-    /// `ask`, else fetched and kept.
+    /// `account`'s listing: as its credential was told if that is fresh and will
+    /// do for `ask`, else [`Self::fetch`]ed.
     ///
     /// # Errors
     /// Why there is none to be had: no credential, or the fetch's own reason.
@@ -365,9 +367,17 @@ impl<S: ModelSource> ModelCatalog<S> {
         ask: Ask<'_>,
         admit: &Admission,
     ) -> Result<Vec<Listed>, String> {
-        if let Some(kept) = account.listing().filter(|kept| ask.accepts(kept)) {
-            return Ok(kept);
+        match account.kept() {
+            Some(kept) if kept.is_fresh() && ask.accepts(&kept.models) => Ok(kept.models),
+            _ => self.fetch(account, admit),
         }
+    }
+
+    /// `account`'s listing as its service tells it now, kept.
+    ///
+    /// # Errors
+    /// As [`Self::listing`].
+    pub fn fetch(&self, account: &Account, admit: &Admission) -> Result<Vec<Listed>, String> {
         // Taken before the fetch: an answer is never kept on a later credential.
         let credential = account.credential().ok_or("no resolved credential")?;
         let models = self.source.list(account, &credential, admit)?;
