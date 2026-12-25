@@ -23,8 +23,8 @@ const AGAIN: Duration = Duration::from_millis(100);
 /// The news taken in before the inbox is looked at again.
 const BATCH: usize = 64;
 
-const UNREVIEWED: &str = "The job was recorded but could not be certified, so its changes were \
-                          not reviewed.";
+const UNCERTIFIED: &str = "The job's record could not be saved safely to disk, so the \
+                           conversation has ended.";
 const REWINDING: &str = "The conversation is being rewound, so this message was not sent. \
                          Send it again once the rewind is made or refused.";
 const STARTING: &str = "The assistant is still starting up; nothing was rewound.";
@@ -63,7 +63,7 @@ enum Job {
     /// None may begin.
     Shut,
     Admitted,
-    /// Settled at this line, and not yet walked.
+    /// Settled at this line, and not yet certified and closed.
     Settled {
         line: u64,
         job: JobId,
@@ -254,12 +254,12 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             Done::Begun(begun) => self.begun(*begun),
             Done::Released => {}
             Done::NotYet => self.host = Host::At(Instant::now() + AGAIN),
-            // Its account is of a conversation that has failed or been ended.
-            Done::Walked(_) if self.ending.is_some() => {}
-            Done::Walked(tenures) => self.walked(tenures),
+            // The conversation has failed or been ended.
+            Done::Settled if self.ending.is_some() => {}
+            Done::Settled => self.settled(),
             Done::Changed(request, outcome, tenures) => self.changed(request, outcome, tenures),
             Done::Failed(why) => self.fail(why),
-            Done::Voided(tenures) => self.say(ConversationUpdate::Folders { tenures }),
+            Done::Left(tenures) => self.say(ConversationUpdate::Folders { tenures }),
             Done::Over(ended) => self.over(ended),
         }
     }
@@ -290,8 +290,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         }
     }
 
-    fn walked(&mut self, tenures: Vec<TenureDto>) {
-        self.say(ConversationUpdate::Folders { tenures });
+    fn settled(&mut self) {
         if let Job::Settled { job, stopped, .. } = mem::replace(&mut self.job, Job::Shut) {
             self.say(ConversationUpdate::JobDone { job, stopped });
         }
@@ -349,7 +348,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         let Run::Live(live) = &self.run else { return };
         let (window, root) = (&live.window, live.root);
         let chore = match (&self.job, self.held.front()) {
-            (Job::Settled { line, .. }, _) => window.certified(*line).then_some(Chore::Walk),
+            (Job::Settled { line, .. }, _) => window.certified(*line).then_some(Chore::Settle),
             _ if window.moving(root)
                 || window.rewinding(root)
                 || window.seen().job(root).is_some() =>
@@ -437,7 +436,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             News::Over => {
                 if matches!(self.job, Job::Settled { line, .. } if !live.window.certified(line)) {
                     // Said though the run's own failure has ended the conversation.
-                    let message = UNREVIEWED.into();
+                    let message = UNCERTIFIED.into();
                     self.events.push(DesktopEvent::Failure { message });
                     self.end(End::Failed);
                 }

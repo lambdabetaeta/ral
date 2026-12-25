@@ -7,7 +7,7 @@
 /** @typedef {{ request: RequestId, change: FolderChange, label: string }} Pending */
 /** A folder picked before any session shares it; `label` is the host folder as the user knows it. */
 /** @typedef {{ folder: ChosenFolder, label: string }} Drafted */
-/** @typedef {{ kind: "shared", tenure: TenureDto, leaving: boolean } | { kind: "adding", request: RequestId, label: string, read_only: boolean } | { kind: "chosen", folder: ChosenFolder, label: string }} Chip */
+/** @typedef {{ kind: "shared", tenure: TenureDto, leaving: boolean } | { kind: "adding", request: RequestId, label: string, read_only: boolean } | { kind: "chosen", folder: ChosenFolder, label: string } | { kind: "reachable", tenure: TenureDto, say: string }} Chip */
 
 /** @param {TenureDto[]} tenures */
 const shared = (tenures) => tenures.filter((t) => t.withdrawn === null);
@@ -23,13 +23,20 @@ export const kept = (tenures, pending) => {
     .map(({ path, read_only, label }) => ({ folder: { path, read_only }, label }));
 };
 
-/** Read-only folders have no account to show. @param {TenureDto[]} tenures */
-export const accounted = (tenures) => tenures.filter((t) => !t.read_only);
-
 /** @param {Pending[]} pending @param {RequestId} request */
 export const settle = (pending, request) => pending.filter((p) => p.request !== request);
 
-/** Shared folders, marked while a withdrawal waits, then folders waiting to be added, in request order.
+/** A withdrawn folder the session can still read, unless a later tenure of it says so or shares it.
+ * @param {TenureDto[]} tenures @returns {Chip[]} */
+const reachable = (tenures) => tenures.flatMap((t, i) => {
+  if (t.withdrawn?.proof !== "reachable") return [];
+  const superseded = tenures.slice(i + 1).some((u) =>
+    u.path === t.path && (u.withdrawn === null || u.withdrawn.proof === "reachable"));
+  return superseded ? [] : [{ kind: "reachable", tenure: t, say: t.withdrawn.say }];
+});
+
+/** Shared folders, marked while a withdrawal waits, then those withdrawn but still reachable,
+ * then folders waiting to be added, in request order.
  * Until the shell lists tenures, which it always does once a session starts, the shared folders are `opening`.
  * @param {TenureDto[]} tenures @param {Pending[]} pending @param {Drafted[]} opening @returns {Chip[]} */
 export function chips(tenures, pending, opening) {
@@ -41,7 +48,7 @@ export function chips(tenures, pending, opening) {
   /** @type {Chip[]} */
   const adding = pending.flatMap(({ request, change, label }) =>
     change.change === "add" ? [{ kind: "adding", request, label, read_only: change.folder.read_only }] : []);
-  return [...sharing, ...adding];
+  return [...sharing, ...reachable(tenures), ...adding];
 }
 
 /** The transcript's record of a change made, from the tenures published with its outcome.

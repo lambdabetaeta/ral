@@ -1,8 +1,8 @@
 pub(crate) mod accounts;
 pub(crate) mod app;
 pub(crate) mod conversation;
-pub(crate) mod files;
 pub(crate) mod highlight;
+pub(crate) mod links;
 pub(crate) mod live;
 #[cfg(target_os = "macos")]
 pub(crate) mod seal;

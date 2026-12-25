@@ -274,7 +274,6 @@ Six layers, each with a different relationship to staleness:
 ### Synod
 
 - [[invariants/a-boot-image-is-published-only-verified|a-boot-image-is-published-only-verified]] — A guest image enters the cache only as a complete, synced file whose SHA-256 matches, so a failed or concurrent preparation never leaves a partial image visible.
-- [[invariants/a-folder-account-is-whole-or-unavailable|a-folder-account-is-whole-or-unavailable]] — A folder's change account is a full walk or explicitly unavailable with a reason; a stopped walk, refused subfolder or special file is an error.
 - [[invariants/a-far-path-is-spelled-by-its-machine|a-far-path-is-spelled-by-its-machine]] — A path on another machine is a far path under POSIX rules on every host; the host never joins it, judges absoluteness by its own rules, or opens it.
 - [[invariants/a-root-is-rebound-only-under-the-hold|a-root-is-rebound-only-under-the-hold]] — A root's engine is rebound only while the caller holds the fleet's hold, granted only when no agent has an item in hand.
 - [[invariants/a-withdrawal-never-says-more-than-it-proves|a-withdrawal-never-says-more-than-it-proves]] — The user is told a folder is revoked only when that is proved; every weaker proof is reported with its limit.

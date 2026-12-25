@@ -18,7 +18,6 @@ pub const PRODUCT: Product = Product {
     territory: TerritoryPolicy::Workspace,
     rootfs: RootfsFlavor::Dev,
     live_pages: false,
-    diff_review: true,
     mid_session_model_switch: true,
     runtimes: Runtimes::Offered {
         default: RuntimeMode::Host,
@@ -37,6 +36,7 @@ pub const PRODUCT: Product = Product {
     vm_prompt: |opts, shared| {
         let host_paths: Vec<PathBuf> = shared.values().map(|s| s.folder.clone()).collect();
         exarch::prompt::assemble_guest(&[], &host_paths, true, EditScheme::Hash, profile(*opts)?)
+            .map(naming_files)
     },
     host_workspace: |opts, shared, scratch| {
         let folders: Vec<(PathBuf, bool)> = shared
@@ -63,8 +63,15 @@ pub const PRODUCT: Product = Product {
             true,
             EditScheme::Hash,
         )
+        .map(naming_files)
     },
 };
+
+const NAME_FILES: &str = "When you finish a job, name the files you created, changed or deleted.";
+
+fn naming_files(prompt: String) -> String {
+    prompt + "\n\n" + NAME_FILES + "\n"
+}
 
 #[must_use]
 pub fn product() -> &'static Product {
@@ -151,6 +158,7 @@ mod tests {
                     RuntimeMode::Vm => (p.vm_prompt)(&opts, &shared),
                 }
                 .unwrap_or_else(|e| panic!("prompt failed for {id} {runtime:?}: {e}"));
+                assert!(prompt.contains(NAME_FILES));
                 if runtime == RuntimeMode::Host {
                     assert!(prompt.contains("# The folders"));
                     assert!(prompt.contains(&ral_core::path::shown(cwd.as_path())));

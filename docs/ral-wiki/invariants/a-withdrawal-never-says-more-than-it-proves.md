@@ -8,6 +8,7 @@ On macOS the hypervisor gives no evidence about handles the guest kernel obtaine
 
 ## Where
 
+- A withdrawn folder that is still `Reachable` keeps a chip of its own, marked "still reachable" with the whole `say` as its title (`chips` in `desktop/ui/js/folders.js`); `a withdrawn folder the session can still read keeps a chip until it is shared again` pins it (`ui/tests/folders_test.ts`).
 - `Withdrawal::of` is exhaustive over `(Proof, stopped)` and yields `Revoked`, `Vacated` (no program holds it, macOS gives no confirmation) or `Reachable` (the stack still reads it) (`desktop/src/wire.rs`). `Withdrawn::{Removed, Vacated}` is the machine's proof (`vm-manager/src/machine.rs`).
 - Pinned by `a_withdrawal_never_says_more_than_it_proves` and `an_ending_says_whether_the_machine_was_seen_to_stop` (`wire.rs`), and `a_withdrawn_folder_is_unread_only_where_the_new_stack_says_so` (`desktop/src/assistant/runtime.rs`).
 

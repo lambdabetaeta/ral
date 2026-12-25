@@ -1,5 +1,5 @@
 //! Random conversations: whatever is asked, and whenever, each word is read once, in the order
-//! typed, or comes back; and each job is walked before the next begins.
+//! typed, or comes back; and each job is settled before the next begins.
 
 use super::*;
 use std::collections::BTreeMap;
@@ -166,10 +166,10 @@ fn whatever_is_asked_each_word_is_read_once_or_comes_back() {
         assert!(said.is_ok(), "it stalled: {why}");
         assert!(read.is_sorted(), "read out of order: {why}");
         let jobs = out.kinds(&["job_began", "job_done"]);
-        let walked = jobs
+        let settled = jobs
             .chunks(2)
             .all(|two| two[0] == "job_began" && two.get(1) != Some(&"job_began"));
-        assert!(walked, "a job began before the last was walked: {why}");
+        assert!(settled, "a job began before the last was settled: {why}");
         let mut times = BTreeMap::from_iter((1..=said.unwrap()).map(|word| (word, 0)));
         for word in read.into_iter().chain(back) {
             *times.get_mut(&word).unwrap() += 1;

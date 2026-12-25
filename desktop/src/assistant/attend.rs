@@ -6,7 +6,7 @@ mod page;
 mod words;
 
 use super::conversation::Conversation;
-use crate::folder::manifest::Stop;
+use super::stop::Stop;
 use crate::wire::{ConversationUpdate, Opening};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::{panic, thread};

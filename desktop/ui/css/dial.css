@@ -12,7 +12,7 @@
       animation: rise 0.35s cubic-bezier(0.2, 0.8, 0.2, 1) both;
     }
     /* Only a block's first appearance gets an entrance animation. */
-    .msg.settled, .dial.settled, .card.settled { animation: none; }
+    .msg.settled, .dial.settled { animation: none; }
     .dial-head {
       display: flex;
       align-items: center;

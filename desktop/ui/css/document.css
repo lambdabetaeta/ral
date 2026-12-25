@@ -1,8 +1,8 @@
     /* --- the conversation column -------------------------------------- */
-    /* The changed-files pane carries the divider on its right edge, so the
-       conversation column (to its right) needs none. */
+    /* Rules and scrollbar span the window; the words keep to a centred measure. */
     .convo-col {
-      flex: 1 1 60%;
+      --gutter: max(clamp(16px, 4vw, 40px), (100% - 56rem) / 2);
+      flex: 1;
       min-width: 0;
       min-height: 0;
       display: flex;
@@ -12,7 +12,7 @@
     .transcript {
       flex: 1;
       overflow-y: auto;
-      padding: 22px clamp(16px, 4vw, 40px);
+      padding: 22px var(--gutter);
       display: flex;
       flex-direction: column;
       gap: 18px;

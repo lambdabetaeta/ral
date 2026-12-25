@@ -1,19 +1,18 @@
 //! Workers join their predecessors before opening; publication requires generation ownership.
 
 use ral_core::path::shown;
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use super::state::{Accounts, Handle, Held, Owner, Review, Running};
+use super::state::{Accounts, Handle, Owner, Running};
 use crate::assistant::attend::{self, Ask, End, Heard};
-use crate::assistant::conversation::{Conversation, Progress};
-use crate::folder::manifest::Stop;
+use crate::assistant::conversation::Conversation;
+use crate::assistant::stop::Stop;
 use crate::product::{Product, RuntimeMode, StartOptions};
 use crate::wire::{
-    Choice, ChosenFolder, ConversationEvent, ConversationUpdate, DesktopEvent, FolderAccount,
-    FolderChange, JobId, ModelMenu, Opening, PickedFolder, Preparation, ProductBootstrap,
-    ProductCapabilities, Profile, RequestId, SignInServiceInfo, TenureDto, TenureId,
+    Choice, ChosenFolder, ConversationEvent, ConversationUpdate, DesktopEvent, FolderChange, JobId,
+    ModelMenu, Opening, PickedFolder, Preparation, ProductBootstrap, ProductCapabilities, Profile,
+    RequestId, SignInServiceInfo,
 };
 use exarch::provider::{self, oauth};
 use ral_core::sync::LockExt;
@@ -31,12 +30,11 @@ pub(crate) struct Emitter {
 impl Emitter {
     #[allow(
         clippy::significant_drop_tightening,
-        reason = "generation lookup, review replacement and publication must be atomic"
+        reason = "generation lookup and publication must be atomic"
     )]
     fn emit(&self, update: ConversationUpdate) {
         let held = self.slot.lock_ignore_poison();
-        let owned = held.owned_by(self.generation).is_some();
-        if admit(owned, &self.app.state::<Review>(), &update) {
+        if admit(held.owned_by(self.generation).is_some(), &update) {
             publish(&self.app, &self.attempt, update);
         }
     }
@@ -72,41 +70,10 @@ impl Emitter {
     }
 }
 
-/// Whether to publish `update`, keeping the review in step with it. `owned`: the slot is still
-/// this conversation's.
-fn admit(owned: bool, review: &Review, update: &ConversationUpdate) -> bool {
-    match update {
-        // Words are the user's, whoever has the slot now.
-        ConversationUpdate::Back { .. } => return true,
-        _ if !owned => return false,
-        ConversationUpdate::Folders { tenures } => {
-            *review.0.lock_ignore_poison() = reviewed(tenures);
-        }
-        // No account stands once the conversation has failed.
-        ConversationUpdate::Events { events }
-            if (events.iter()).any(|event| matches!(event, DesktopEvent::Failure { .. })) =>
-        {
-            review.0.lock_ignore_poison().clear();
-        }
-        _ => {}
-    }
-    true
-}
-
-/// The accounts that `tenures` stand by.
-fn reviewed(tenures: &[TenureDto]) -> BTreeMap<TenureId, Held> {
-    (tenures.iter())
-        .filter_map(|tenure| match &tenure.account {
-            Some(FolderAccount::Kept { report }) => Some((
-                tenure.id,
-                Held {
-                    folder: tenure.path.clone(),
-                    report: report.clone(),
-                },
-            )),
-            Some(FolderAccount::Unavailable { .. }) | None => None,
-        })
-        .collect()
+/// Whether to publish `update`. `owned`: the slot is still this conversation's.
+const fn admit(owned: bool, update: &ConversationUpdate) -> bool {
+    // Words are the user's, whoever has the slot now.
+    owned || matches!(update, ConversationUpdate::Back { .. })
 }
 
 fn publish(app: &AppHandle, attempt: &str, update: ConversationUpdate) {
@@ -171,7 +138,6 @@ pub(crate) fn bootstrap(product: State<'_, &'static Product>) -> ProductBootstra
         vm_unavailable,
         capabilities: ProductCapabilities {
             live_pages: product.live_pages,
-            diff_review: product.diff_review,
             mid_session_model_switch: product.mid_session_model_switch,
             runtime_choice: product.runtimes.offered(),
         },
@@ -306,7 +272,8 @@ fn registered<'a>(held: &'a Owner, attempt: &str) -> Result<&'a Handle, String> 
 }
 
 /// Begins a conversation from what the window chose.
-type Begin = Box<dyn FnOnce(&Stop, &Progress) -> Result<(Conversation, Opening), String> + Send>;
+type Begin =
+    Box<dyn FnOnce(&Stop, &dyn Fn(Preparation)) -> Result<(Conversation, Opening), String> + Send>;
 
 /// Register atomically; the new worker joins its predecessor outside the owner lock.
 fn spawn_conversation(app: AppHandle, attempt: String, begin: Begin) -> Result<(), String> {
@@ -319,7 +286,6 @@ fn spawn_conversation(app: AppHandle, attempt: String, begin: Begin) -> Result<(
         .open()
         .ok_or_else(|| "The window is closing; a new conversation cannot start.".to_string())?;
     let superseded = registration.take();
-    app.state::<Review>().0.lock_ignore_poison().clear();
 
     let stop = Stop::default();
     let emitter = Emitter {
@@ -367,9 +333,7 @@ fn run_conversation(
             let _ = old.stop().join();
         }
         emitter.preparing(Preparation::Readying);
-        let walks = emitter.clone();
-        let progress: Progress = Arc::new(move |stage| walks.preparing(stage));
-        begin(stop, &progress)
+        begin(stop, &|stage| emitter.preparing(stage))
     };
     let end = attend::converse(begin, stop, page, heard, |update| emitter.emit(update));
     emitter.ended(end, heard);
@@ -380,30 +344,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_successor_keeps_its_review_and_hears_only_words_given_back() {
-        let held = Held {
-            folder: std::path::PathBuf::from("folder"),
-            report: crate::wire::WindowReport {
-                files: vec![],
-                unreadable: vec![],
-            },
-        };
-        let review = Review(Mutex::new([(0.into(), held)].into()));
+    fn a_successor_hears_only_words_given_back() {
         let failure = ConversationUpdate::Events {
             events: vec![DesktopEvent::Failure {
                 message: "lost".into(),
             }],
         };
         let folders = ConversationUpdate::Folders { tenures: vec![] };
-        assert!(!admit(false, &review, &failure));
-        assert!(!admit(false, &review, &folders));
-        assert!(!review.0.lock_ignore_poison().is_empty());
+        assert!(!admit(false, &failure));
+        assert!(!admit(false, &folders));
         let back = ConversationUpdate::Back {
             texts: vec!["typed".into()],
             why: None,
         };
-        assert!(admit(false, &review, &back));
-        assert!(admit(true, &review, &failure));
-        assert!(review.0.lock_ignore_poison().is_empty());
+        assert!(admit(false, &back));
+        assert!(admit(true, &failure));
     }
 }

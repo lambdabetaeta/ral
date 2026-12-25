@@ -12,13 +12,12 @@ use std::collections::BTreeMap;
 use ts_rs::TS;
 use vm_manager::{FolderName, RootfsFlavor, Share};
 
-/// Folder sharing discipline enforced when choosing and accounting workspace directories.
+/// Folder sharing discipline enforced when choosing workspace directories.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerritoryPolicy {
-    /// Office-folder discipline: refuse home/ancestors/settings/hidden trees and count all files.
+    /// Office-folder discipline: refuse home/ancestors/settings/hidden trees.
     StrictOffice,
-    /// Developer workspace discipline: refuse `/` and overlaps; walk the work tree, honouring
-    /// ignore files but keeping dotfiles.
+    /// Developer workspace discipline: refuse `/` and overlaps.
     Workspace,
 }
 
@@ -101,8 +100,6 @@ pub struct Product {
     pub territory: TerritoryPolicy,
     pub rootfs: RootfsFlavor,
     pub live_pages: bool,
-    /// Whether the change report diffs each changed text file; without it no file's bytes are read.
-    pub diff_review: bool,
     pub mid_session_model_switch: bool,
     pub runtimes: Runtimes,
     /// The profiles offered, the first by default; empty when the product sets its own grants.

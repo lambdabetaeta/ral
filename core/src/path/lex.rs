@@ -28,9 +28,7 @@ pub(crate) use head::{has_drive, windows_components};
 pub(crate) use join::relative_suffix;
 pub(in crate::path) use join::{Rerooting, join_under};
 pub use join::{join_slash, with_appended_suffix};
-pub use name::{
-    NotUtf8, basename, descendant, extension, file_name, key_within, spelled_parent, utf8,
-};
+pub use name::{NotUtf8, basename, extension, file_name, spelled_parent, utf8};
 pub(in crate::path) use name::{names_a_dir, parent_or_cwd, spelled_names};
 
 #[cfg(test)]

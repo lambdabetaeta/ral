@@ -1,9 +1,6 @@
 use crate::assistant::attend::{Ask, Heard};
-use crate::wire::{TenureId, WindowReport};
 use exarch::provider::Holdings;
 use ral_core::sync::LockExt;
-use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
@@ -91,7 +88,7 @@ pub(crate) struct Handle {
     pub(crate) page: mpsc::Sender<Heard>,
     pub(crate) join: JoinHandle<()>,
     /// Ending, restart and close stop it; the worker's start then stands down.
-    pub(crate) stop: crate::folder::manifest::Stop,
+    pub(crate) stop: crate::assistant::stop::Stop,
 }
 
 impl Handle {
@@ -116,16 +113,6 @@ impl Handle {
     }
 }
 
-pub(crate) struct Held {
-    /// Kept after worker exit so held report cards remain openable.
-    pub(crate) folder: PathBuf,
-    pub(crate) report: WindowReport,
-}
-
-/// The accounts the window shows, by tenure.
-#[derive(Default)]
-pub(crate) struct Review(pub(crate) Mutex<BTreeMap<TenureId, Held>>);
-
 /// Single-flight sign-in avoids competing for the loopback port.
 #[derive(Default)]
 pub(crate) struct SignIn(pub(crate) Mutex<Option<Arc<AtomicBool>>>);
@@ -133,7 +120,7 @@ pub(crate) struct SignIn(pub(crate) Mutex<Option<Arc<AtomicBool>>>);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::folder::manifest::Stop;
+    use crate::assistant::stop::Stop;
 
     fn handle(generation: u64) -> (Handle, Stop, mpsc::Receiver<Heard>) {
         let stop = Stop::default();

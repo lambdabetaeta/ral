@@ -10,7 +10,6 @@ pub(crate) const OFFICE: Product = Product {
     territory: TerritoryPolicy::StrictOffice,
     rootfs: vm_manager::RootfsFlavor::Office,
     live_pages: false,
-    diff_review: false,
     mid_session_model_switch: false,
     runtimes: Runtimes::Fixed(RuntimeMode::Vm),
     profiles: &[],
@@ -22,13 +21,12 @@ pub(crate) const OFFICE: Product = Product {
     host_prompt: |_, _, _, _| Err(UNUSED.into()),
 };
 
-/// A workspace product, as exarch-gui is: work-tree walks and diff review.
+/// A workspace product, as exarch-gui is.
 pub(crate) const WORKSPACE: Product = Product {
     name: "Exarch",
     app: exarch::app::EXARCH,
     territory: TerritoryPolicy::Workspace,
     rootfs: vm_manager::RootfsFlavor::Dev,
-    diff_review: true,
     runtimes: Runtimes::Offered {
         default: RuntimeMode::Host,
     },

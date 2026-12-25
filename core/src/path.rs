@@ -64,8 +64,8 @@ pub(crate) use identity::{Depth, Subject, command_name_key};
 #[cfg(test)]
 pub(crate) use lex::fold_dots;
 pub use lex::{
-    AbsolutePathRefusal, NotUtf8, RelativeSubpathRefusal, basename, descendant, extension,
-    file_name, is_absolute, join_slash, key_within, spelled_parent, utf8, with_appended_suffix,
+    AbsolutePathRefusal, NotUtf8, RelativeSubpathRefusal, basename, extension, file_name,
+    is_absolute, join_slash, spelled_parent, utf8, with_appended_suffix,
 };
 pub(crate) use lex::{
     classify_subpath, grant_eligibility, has_drive, names_a_path, names_a_path_for,

@@ -192,7 +192,7 @@ function stateText(state) {
   }
 }
 
-/** @param {import("./chat-document.js").Stage} stage */
+/** @param {import("./bindings/Preparation.ts").Preparation} stage */
 function preparationText(stage) {
   switch (stage.kind) {
     case "finishing_previous":
@@ -236,7 +236,7 @@ export function onDesktopEvent(p) {
       setStatus(stateText(p.state));
       break;
     case "preparing":
-      if (p.stage.kind !== "reading_folder") setPreparing(p.stage);
+      setPreparing(p.stage);
       break;
     case "tool_call":
       setThinking(false);

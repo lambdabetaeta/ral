@@ -1,11 +1,11 @@
 //! The host's side: owns the machine, the folders and the `Host`, and reads no log.
 //! Hears each `Chore` of the page's side; says one `Done` for the start and for each chore,
-//! and at the end `Voided` and `Over`, however it ends.
+//! and at the end `Left` and `Over`, however it ends.
 
 use super::super::conversation::{Conversation, Shares};
 use super::super::runtime::Runtime;
+use super::super::stop::Stop;
 use super::words::{Begun, Chore, Done, Heard};
-use crate::folder::manifest::Stop;
 use crate::wire::Opening;
 use std::panic;
 use std::sync::mpsc::{Receiver, Sender};
@@ -48,10 +48,9 @@ pub(super) fn serve(
         attend(&mut conversation, opening, page, chores)
     }))
     .unwrap_or_else(|_| Err(PANICKED.into()));
-    conversation.shares.invalidate();
     // Before the machine stops, which may take a while.
-    let voided = Done::Voided(conversation.shares.folders());
-    let _ = page.send(Heard::Done(voided));
+    let left = Done::Left(conversation.shares.folders());
+    let _ = page.send(Heard::Done(left));
     let ended = conversation.end();
     last.ended = served.and(ended);
 }
@@ -84,9 +83,9 @@ fn attend(
 
 fn perform(runtime: &Runtime, shares: &mut Shares, chore: Chore) -> Done {
     match chore {
-        Chore::Walk => {
-            shares.walk();
-            Done::Walked(shares.folders())
+        Chore::Settle => {
+            shares.settled();
+            Done::Settled
         }
         Chore::Release if shares.release(runtime) => Done::Released,
         Chore::Release => {

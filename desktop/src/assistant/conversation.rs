@@ -1,17 +1,14 @@
 //! Shared folders and one dual-mode assistant runtime (`Vm` or `Host`).
 
 use super::accounts::{Selected, select_account};
-use super::baseline::{self, Baseline, Taken};
 use super::prompt;
 use super::runtime::{HostRuntime, Proof, Runtime, Unmade};
-use crate::folder::changes::{JobReport, job_report};
-use crate::folder::diff::{self, Texts};
+use super::stop::Stop;
 use crate::folder::grant;
-use crate::folder::manifest::{Manifest, Stop};
 use crate::product::{Product, RuntimeMode, Shared, StartOptions};
 use crate::wire::{
-    Choice, ChosenFolder, FolderAccount, FolderChange, FolderOutcome, Opening, Preparation,
-    RequestId, Survivors, TenureDto, TenureId, Withdrawal,
+    Choice, ChosenFolder, FolderChange, FolderOutcome, Opening, Preparation, RequestId, Survivors,
+    TenureDto, TenureId, Withdrawal,
 };
 use exarch::host::{Admission, Gate, HELPER_IDLE, Hold, Host, LaunchConfig, LaunchEngine};
 use exarch::provider::{self, Bureau, Holdings};
@@ -20,7 +17,6 @@ use ral_core::io::terminal::TerminalState;
 use ral_core::path::shown;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::SystemTime;
 use vm_manager::{FolderName, Share, StopEvidence, Withdrawn};
 
 /// Keys the runs begun with no folder: relative, so no folder's project is theirs.
@@ -30,33 +26,9 @@ const NO_FOLDER: &str = "no-folder";
 pub(crate) struct Tenure {
     name: FolderName,
     folder: Folder,
-    ledger: Ledger,
+    read_only: bool,
     /// `None` while shared.
     withdrawn: Option<Proof>,
-}
-
-/// A folder's account: a read-only folder has none.
-enum Ledger {
-    ReadOnly,
-    /// `latest` is `None` until the first walk after sharing began.
-    Kept {
-        baseline: Manifest,
-        /// Under diff review, each file's text as sharing began.
-        texts: Option<Texts>,
-        latest: Option<Result<JobReport, String>>,
-    },
-    /// The conversation ended while the folder was shared, after its last walk.
-    Void,
-}
-
-impl Ledger {
-    fn of((baseline, texts): Taken) -> Self {
-        Self::Kept {
-            baseline,
-            texts,
-            latest: None,
-        }
-    }
 }
 
 impl Tenure {
@@ -72,52 +44,17 @@ impl Tenure {
     fn share(&self) -> Share {
         Share {
             folder: self.folder.root().as_path().to_path_buf(),
-            read_only: matches!(self.ledger, Ledger::ReadOnly),
-        }
-    }
-
-    fn account(&self) -> Option<FolderAccount> {
-        match &self.ledger {
-            Ledger::ReadOnly => None,
-            Ledger::Kept { latest, .. } => latest.as_ref().map(FolderAccount::of),
-            Ledger::Void => Some(FolderAccount::Unavailable {
-                why: "the conversation ended".into(),
-            }),
-        }
-    }
-
-    fn walk(&mut self, product: &Product, stop: &Stop) {
-        if let Ledger::Kept {
-            baseline,
-            texts,
-            latest,
-        } = &mut self.ledger
-        {
-            let root = self.folder.root().as_path();
-            let began = SystemTime::now();
-            let after = Manifest::of_folder_via(root, product, stop, &mut |_so_far| {});
-            let last = (latest.take().and_then(Result::ok)).map_or_default(|report| report.diffs);
-            *latest = Some(after.map(|after| {
-                let report = job_report(baseline, &after);
-                let diffs = texts
-                    .as_ref()
-                    .map_or_default(|texts| diff::diffs(&report, texts, &after, began, root, last));
-                JobReport { diffs, ..report }
-            }));
+            read_only: self.read_only,
         }
     }
 }
-
-/// Reports the files walked so far in the named folder's opening walk.
-pub(crate) type Progress = Arc<dyn Fn(Preparation) + Send + Sync>;
-
 /// A human's change, judged and prepared before anything is exposed.
 pub(crate) enum Step {
-    /// Only the exposure is left. `baseline` is `None` for a read-only folder.
+    /// Only the exposure is left.
     Share {
         name: FolderName,
         folder: Folder,
-        baseline: Option<Taken>,
+        read_only: bool,
     },
     Withdraw {
         tenure: TenureId,
@@ -139,8 +76,6 @@ pub(crate) struct Shares {
     options: StartOptions,
     /// Append-only: a tenure's index is its id.
     tenures: Vec<Tenure>,
-    /// Stops every walk once the window moves on.
-    stop: Stop,
     /// How the runtime was seen to end, once a change could not be confirmed.
     ended: Option<StopEvidence>,
     /// How many changes were made.
@@ -151,14 +86,8 @@ pub(crate) struct Shares {
     ready: Option<(RequestId, Step)>,
 }
 
-struct PendingFolder {
-    name: FolderName,
-    folder: Folder,
-    baseline: Option<Baseline>,
-}
-
 impl Conversation {
-    /// Judge chosen folders, walk initial baselines, and boot the selected runtime once.
+    /// Judge chosen folders and boot the selected runtime once.
     pub(crate) fn begin(
         product: &'static Product,
         options: StartOptions,
@@ -166,7 +95,7 @@ impl Conversation {
         holdings: &Holdings,
         choice: Choice,
         stop: &Stop,
-        progress: &Progress,
+        progress: &dyn Fn(Preparation),
     ) -> Result<(Self, Opening), String> {
         let options = product.normalize_options(options)?;
         let judged = exarch::vm::opening_folders(
@@ -198,31 +127,13 @@ impl Conversation {
         );
         let (run_dir, run_lock) = product.app.new_run(project)?;
 
-        let pending: Vec<PendingFolder> = judged
+        let tenures: Vec<Tenure> = judged
             .into_iter()
-            .map(|(name, folder, read_only)| {
-                let baseline = (!read_only).then(|| {
-                    let (progress, walking) = (Arc::clone(progress), name.clone());
-                    let progress = Box::new(move |files: u64| {
-                        if files == 1 || files.is_multiple_of(500) {
-                            progress(Preparation::ReadingFolder {
-                                name: walking.as_str().to_owned(),
-                                files,
-                            });
-                        }
-                    });
-                    Baseline::spawn(
-                        folder.root().as_path().to_path_buf(),
-                        product,
-                        stop,
-                        progress,
-                    )
-                });
-                PendingFolder {
-                    name,
-                    folder,
-                    baseline,
-                }
+            .map(|(name, folder, read_only)| Tenure {
+                name,
+                folder,
+                read_only,
+                withdrawn: None,
             })
             .collect();
 
@@ -256,15 +167,14 @@ impl Conversation {
 
         let (runtime, tenures) = if let Some(hypervisor) = hypervisor {
             standing(stop)?;
-            // VM boot and opening walks run concurrently; settle before assembling prompt & mounting.
             progress(Preparation::Booting);
             let booted = exarch::vm::boot(product.app, &*hypervisor, policy)?;
             progress(Preparation::Readying);
-            let settle = || settle_initial(product, pending, stop);
-            let (guest, tenures) = start_vm(product, options, settle, booted, config, provider)?;
+            let opened = || unless_stopped(tenures, stop);
+            let (guest, tenures) = start_vm(product, options, opened, booted, config, provider)?;
             (Runtime::Vm(guest, run_lock), tenures)
         } else {
-            let tenures = settle_initial(product, pending, stop)?;
+            let tenures = unless_stopped(tenures, stop)?;
             let shared = shared_of(&tenures);
             let scratch = Arc::new(
                 exarch::app::Scratch::found(product.app, &config.run_dir, run_lock)
@@ -305,7 +215,7 @@ impl Conversation {
             )
         };
 
-        let shares = Shares::new(product, options, tenures, stop.clone());
+        let shares = Shares::new(product, options, tenures);
         Ok((Self { runtime, shares }, opening))
     }
 
@@ -319,13 +229,11 @@ impl Shares {
         product: &'static Product,
         options: StartOptions,
         tenures: Vec<Tenure>,
-        stop: Stop,
     ) -> Self {
         Self {
             product,
             options,
             tenures,
-            stop,
             ended: None,
             changes: 0,
             released: false,
@@ -337,7 +245,7 @@ impl Shares {
         self.ended == Some(StopEvidence::Confirmed)
     }
 
-    /// Judges the folder and walks its baseline; refuses a root a machine may still pin.
+    /// Judges the folder; refuses a root a machine may still pin.
     fn judge(&self, chosen: &ChosenFolder) -> Result<Step, String> {
         let live = || (self.tenures.iter()).filter(|t| t.shared());
         exarch::vm::room_for(live().count() + 1)?;
@@ -361,41 +269,27 @@ impl Shares {
         }
         let name = folder.mint(&live().map(|t| &t.name).collect::<Vec<_>>());
         let read_only = chosen.read_only || self.options.read_only();
-        let baseline = (!read_only)
-            .then(|| {
-                let root = folder.root().as_path();
-                baseline::take(root, self.product, &self.stop, &mut |_so_far| {})
-            })
-            .transpose()
-            .map_err(|why| {
-                format!(
-                    "`{}` was not shared: {} could not read it first to account for changes, so \
-                     it would not be able to say what the assistant changed ({why}).",
-                    folder.root(),
-                    self.product.name
-                )
-            })?;
         Ok(Step::Share {
             name,
             folder,
-            baseline,
+            read_only,
         })
     }
 
-    /// The hot-add path: a writable folder's baseline is settled before it is exposed.
+    /// The hot-add path.
     fn share(
         &mut self,
         runtime: &Runtime,
         name: FolderName,
         folder: Folder,
-        baseline: Option<Taken>,
+        read_only: bool,
         hold: &mut Hold,
     ) -> FolderOutcome {
         let label = folder.root().to_string();
         let tenure = Tenure {
             name,
             folder,
-            ledger: baseline.map_or(Ledger::ReadOnly, Ledger::of),
+            read_only,
             withdrawn: None,
         };
         let share = tenure.share();
@@ -448,9 +342,7 @@ impl Shares {
         rest.remove(&name);
         match runtime.withdraw(&name, &share, &rest, survivors, hold) {
             Ok(proof) => {
-                let tenure = &mut self.tenures[usize::from(id)];
-                tenure.withdrawn = Some(proof);
-                tenure.walk(self.product, &self.stop);
+                self.tenures[usize::from(id)].withdrawn = Some(proof);
                 self.changes += 1;
                 FolderOutcome::Withdrawn { tenure: id }
             }
@@ -473,7 +365,6 @@ impl Shares {
     ) -> FolderOutcome {
         let outcome = FolderOutcome::ended(why, &stop, adding, self.product, runtime.mode());
         self.ended = Some(stop);
-        self.invalidate();
         outcome
     }
 
@@ -489,13 +380,9 @@ impl Shares {
         }
     }
 
-    /// Walk every shared writable folder after a settled job, which took the release.
-    pub(crate) fn walk(&mut self) {
+    /// A job has settled, so the release is taken.
+    pub(crate) fn settled(&mut self) {
         self.released = false;
-        let (product, stop) = (self.product, &self.stop);
-        (self.tenures.iter_mut())
-            .filter(|t| t.shared())
-            .for_each(|t| t.walk(product, stop));
     }
 
     /// Admit the next job; `false` once the root has ended.
@@ -530,8 +417,8 @@ impl Shares {
             Step::Share {
                 name,
                 folder,
-                baseline,
-            } => self.share(runtime, name, folder, baseline, &mut hold),
+                read_only,
+            } => self.share(runtime, name, folder, read_only, &mut hold),
             Step::Withdraw { tenure, survivors } => {
                 self.withdraw(runtime, tenure, survivors, &mut hold)
             }
@@ -563,35 +450,26 @@ impl Shares {
                 name: t.name.as_str().to_owned(),
                 label: t.label(),
                 path: t.folder.root().as_path().to_path_buf(),
-                read_only: matches!(t.ledger, Ledger::ReadOnly),
+                read_only: t.read_only,
                 withdrawn: (t.withdrawn)
                     .map(|proof| Withdrawal::of(proof, t.name.as_str(), stopped)),
-                account: t.account(),
             })
             .collect()
     }
-
-    /// Void the accounts of what is still shared. A withdrawn folder's closing account stands: it
-    /// was taken after a certified unmount/rebind.
-    pub(crate) fn invalidate(&mut self) {
-        (self.tenures.iter_mut())
-            .filter(|t| t.shared() && matches!(t.ledger, Ledger::Kept { .. }))
-            .for_each(|t| t.ledger = Ledger::Void);
-    }
 }
 
-/// Settle the opening walks, then start the machine with every folder shared; a failure before
-/// the start stops the machine.
+/// Start the machine with every folder `opened` gives shared; a failure before the start stops
+/// the machine.
 fn start_vm(
     product: &'static Product,
     options: StartOptions,
-    settle: impl FnOnce() -> Result<Vec<Tenure>, String>,
+    opened: impl FnOnce() -> Result<Vec<Tenure>, String>,
     booted: (vm_manager::Booted, netgate::Gate),
     config: LaunchConfig,
     provider: Arc<provider::Provider>,
 ) -> Result<(Guest, Vec<Tenure>), String> {
     let setup = || {
-        let tenures = settle()?;
+        let tenures = opened()?;
         let system = (product.vm_prompt)(&options, &shared_of(&tenures))?;
         let ceiling = (product.vm_ceiling)(&options)?;
         Ok::<_, String>((tenures, system, ceiling))
@@ -616,34 +494,7 @@ fn start_vm(
 }
 
 /// The opening tenures, refused once the attempt has stood down so that nothing is shared.
-fn settle_initial(
-    product: &'static Product,
-    pending: Vec<PendingFolder>,
-    stop: &Stop,
-) -> Result<Vec<Tenure>, String> {
-    let tenures = pending
-        .into_iter()
-        .map(|item| {
-            let ledger = match item.baseline.map(Baseline::settle) {
-                None => Ledger::ReadOnly,
-                Some(Ok(taken)) => Ledger::of(taken),
-                Some(Err(why)) => {
-                    return Err(format!(
-                        "`{}` could not be read before starting: {} could not account for \
-                         changes, so starting stopped ({why}).",
-                        item.folder.root(),
-                        product.name
-                    ));
-                }
-            };
-            Ok(Tenure {
-                name: item.name,
-                folder: item.folder,
-                ledger,
-                withdrawn: None,
-            })
-        })
-        .collect::<Result<_, _>>()?;
+fn unless_stopped(tenures: Vec<Tenure>, stop: &Stop) -> Result<Vec<Tenure>, String> {
     standing(stop)?;
     Ok(tenures)
 }
@@ -666,13 +517,12 @@ fn shared_of(tenures: &[Tenure]) -> Shared {
 
 /// A sharing of the writable folder `dir`, as a start makes it.
 #[cfg(test)]
-pub(crate) fn opened_for_test(product: &'static Product, dir: &std::path::Path) -> Tenure {
+pub(crate) fn opened_for_test(dir: &std::path::Path) -> Tenure {
     let folder = Folder::admit(dir).expect("an admissible folder");
-    let taken = baseline::take(dir, product, &Stop::default(), &mut |_| {}).expect("a baseline");
     Tenure {
         name: folder.mint(&[]),
         folder,
-        ledger: Ledger::of(taken),
+        read_only: false,
         withdrawn: None,
     }
 }
@@ -681,23 +531,15 @@ pub(crate) fn opened_for_test(product: &'static Product, dir: &std::path::Path) 
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::test_fixture::{OFFICE, workshop};
+    use crate::test_fixture::workshop;
 
-    /// A read-only folder has no walk to notice the stop, so settling itself must refuse.
     #[test]
-    fn an_ended_start_settles_no_read_only_folder_to_share() {
-        let dir = workshop("settle-ended");
-        let pending = || {
-            let folder = Folder::admit(dir.path()).expect("an admissible folder");
-            vec![PendingFolder {
-                name: folder.mint(&[]),
-                folder,
-                baseline: None,
-            }]
-        };
+    fn an_ended_start_shares_nothing() {
+        let dir = workshop("start-ended");
+        let opening = || vec![opened_for_test(dir.path())];
         let stop = Stop::default();
-        assert!(settle_initial(&OFFICE, pending(), &stop).is_ok());
+        assert!(unless_stopped(opening(), &stop).is_ok());
         stop.stop();
-        assert!(settle_initial(&OFFICE, pending(), &stop).is_err());
+        assert!(unless_stopped(opening(), &stop).is_err());
     }
 }

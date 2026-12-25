@@ -61,7 +61,7 @@ fn begin(
         runtime: RuntimeMode::Host,
         profile: None,
     };
-    let tenure = opened_for_test(product, dir);
+    let tenure = opened_for_test(dir);
     let (grants, cwd) = (product.host_workspace)(&options, &[].into(), &scratch)?;
     let config = LaunchConfig {
         tools: Toolset::offered(false),
@@ -84,7 +84,7 @@ fn begin(
         options,
         baseline: ral_core::authority::policy::Baseline::default(),
     });
-    let shares = Shares::new(product, options, vec![tenure], Stop::default());
+    let shares = Shares::new(product, options, vec![tenure]);
     let opening = Opening {
         account: "a".into(),
         label: "a".into(),
@@ -522,7 +522,7 @@ fn a_rewind_behind_a_change_stays_behind_it() {
 
 /// More lines than a batch of news holds, and words that may come as a job ends.
 #[test]
-fn every_job_is_walked_before_the_next_begins() {
+fn every_job_is_settled_before_the_next_begins() {
     let long = "a line\n".repeat(400);
     let script = (0..5).fold(Script::new(), |script, _| script.then(Reply::text(&long)));
     let (mut done, mut sent) = (0, false);
@@ -638,15 +638,15 @@ fn words_on_their_way_back_come_before_the_end() {
 }
 
 #[test]
-fn a_panic_in_a_chore_ends_the_conversation_with_its_accounts_void() {
+fn a_panic_in_a_chore_ends_the_conversation_and_lists_the_folders_left() {
     let extra = workshop("attend-chore-extra");
     let mut play = play(Script::new()).asking([add(1, &extra), say("after")]);
     play.product = &BROKEN;
     let out = play.run("attend-chore", |_, _| {});
     assert!(out.says("host stopped unexpectedly"), "{:?}", out.updates);
     let folders = out.of("folders");
-    let account = &folders.last().unwrap()["tenures"][0]["account"]["account"];
-    assert_eq!(account, "unavailable");
+    let left = folders.last().unwrap()["tenures"].as_array().unwrap();
+    assert_eq!(left.len(), 1, "{left:?}");
     assert_eq!(out.backs(), [json!(["after"])]);
     assert_eq!(out.end, End::Failed);
 }
@@ -668,23 +668,20 @@ fn a_panic_on_the_page_s_side_ends_the_run_and_gives_the_words_back() {
 }
 
 #[test]
-fn a_job_whose_settlement_is_not_certified_is_not_walked_and_says_so() {
+fn a_job_whose_settlement_is_not_certified_is_not_done_and_says_so() {
     let (to, breaker) = mpsc::channel::<Box<dyn Fn() + Send>>();
     let reply = Reply::text("one").meanwhile(move || breaker.recv().unwrap()());
     let mut play = play(Script::new().then(reply)).asking([say("go")]);
     play.before = Box::new(move |host| to.send(Box::new(host.sync_breaker())).unwrap());
     let out = play.run("attend-unsynced", |update, page| {
-        if update.to_string().contains("not reviewed") {
+        if update.to_string().contains("saved safely") {
             ask(page, say("late"));
         }
     });
     assert_eq!(out.backs(), [json!(["late"])]);
     assert!(out.whys()[0].contains("not sent"));
-    assert!(out.says("not reviewed"), "{:?}", out.updates);
+    assert!(out.says("saved safely"), "{:?}", out.updates);
     assert_eq!(out.of("job_done"), Vec::<&Value>::new());
-    let folders = out.of("folders");
-    let account = &folders.last().unwrap()["tenures"][0]["account"]["account"];
-    assert_eq!(account, "unavailable");
     assert_eq!(out.end, End::Failed);
 }
 

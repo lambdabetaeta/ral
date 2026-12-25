@@ -19,7 +19,6 @@
   <link rel="stylesheet" href="css/armillary.css" />
   <link rel="stylesheet" href="css/dial.css" />
   <link rel="stylesheet" href="css/cards.css" />
-  <link rel="stylesheet" href="css/report.css" />
   <link rel="stylesheet" href="css/accounts.css" />
 </head>
 <body>
@@ -80,39 +79,24 @@
         </div>
       </div>
 
-      <div class="layout">
-        <div class="report-col">
-          <div class="report-head">
-            <h2>What's changed</h2>
-          </div>
-          <p class="report-empty" id="report-empty">Nothing has changed yet.</p>
-
-          <p class="report-gap" id="report-legend"></p>
-
-          <div class="banner" id="review-banner"></div>
-
-          <div class="reports" id="reports"></div>
+      <div class="convo-col">
+        <div id="welcome" hidden>
+          <pre class="product-banner" id="welcome-banner" role="img"></pre>
+          <p class="lede" id="welcome-tagline"></p>
+          <p class="welcome-line" id="welcome-vm" hidden></p>
+          <p class="welcome-line" id="welcome-line"></p>
+          <button type="button" class="btn-primary" id="welcome-sign-in" hidden>Sign in…</button>
+          <div id="welcome-error" class="error-box"></div>
         </div>
 
-        <div class="convo-col">
-          <div id="welcome" hidden>
-            <pre class="product-banner" id="welcome-banner" role="img"></pre>
-            <p class="lede" id="welcome-tagline"></p>
-            <p class="welcome-line" id="welcome-vm" hidden></p>
-            <p class="welcome-line" id="welcome-line"></p>
-            <button type="button" class="btn-primary" id="welcome-sign-in" hidden>Sign in…</button>
-            <div id="welcome-error" class="error-box"></div>
-          </div>
+        <div class="transcript" id="transcript"></div>
 
-          <div class="transcript" id="transcript"></div>
-
-          <div class="ending" id="convo-ending" role="alert" hidden></div>
-          <div class="queued" id="queued" hidden></div>
-          <div class="composer">
-            <textarea id="message" placeholder="What would you like done?" rows="1"></textarea>
-            <button type="button" class="btn-stop" id="stop" hidden>Stop</button>
-            <button type="button" class="btn-send" id="send" disabled>Send</button>
-          </div>
+        <div class="ending" id="convo-ending" role="alert" hidden></div>
+        <div class="queued" id="queued" hidden></div>
+        <div class="composer">
+          <textarea id="message" placeholder="What would you like done?" rows="1"></textarea>
+          <button type="button" class="btn-stop" id="stop" hidden>Stop</button>
+          <button type="button" class="btn-send" id="send" disabled>Send</button>
         </div>
       </div>
     </section>

@@ -25,3 +25,15 @@
     }
     .btn-quiet:not(:disabled):hover { color: var(--accent); background: var(--raised-2); }
 
+    /* Quiet, and small enough that its row stays a row. */
+    .btn-mini {
+      flex: none;
+      background: transparent;
+      color: var(--ink-soft);
+      border-color: var(--line);
+      font-size: 12.5px;
+      font-weight: 550;
+      padding: 5px 10px;
+      border-radius: 8px;
+    }
+    .btn-mini:not(:disabled):hover { color: var(--accent); border-color: var(--accent); }

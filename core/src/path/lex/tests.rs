@@ -240,33 +240,6 @@ fn volume_guid_paths_open_with_a_literal_head() {
 }
 
 #[test]
-fn a_descendant_is_entry_names_alone() {
-    let names = |rel: &str| {
-        descendant(rel).ok().map(|names| {
-            (names.iter())
-                .map(|n| super::super::shown(n.as_os_str()))
-                .collect::<Vec<_>>()
-                .join("|")
-        })
-    };
-    let host = |posix: &str, windows: Option<&str>| {
-        if cfg!(windows) {
-            windows.map(str::to_owned)
-        } else {
-            Some(posix.to_owned())
-        }
-    };
-    assert_eq!(names("a/b.txt").as_deref(), Some("a|b.txt"));
-    for refused in ["", "/a", "a/", "a//b", "./a", "../a", "a/../b", "."] {
-        assert_eq!(names(refused), None, "{refused:?}");
-    }
-    assert_eq!(names(r"a\b"), host(r"a\b", Some("a|b")));
-    for raw in ["C:", "a.txt:s", r"\a", r"a\..\b", r"a\\b", r"a\"] {
-        assert_eq!(names(raw), host(raw, None), "{raw}");
-    }
-}
-
-#[test]
 fn a_suffix_is_appended_to_the_whole_name() {
     let appended = with_appended_suffix(Path::new("d/ledger.json"), "tar.gz");
     assert_eq!(appended, Path::new("d/ledger.json.tar.gz"));
@@ -501,17 +474,5 @@ fn a_batch_image_is_named_by_its_extension_as_win32_trims_it() {
     }
     for ext in WINDOWS_BATCH_EXTENSIONS {
         assert!(WINDOWS_EXEC_EXTENSIONS.contains(ext), "{ext}");
-    }
-}
-
-#[test]
-fn a_key_is_within_itself_and_its_descendants_only() {
-    for (key, within) in [
-        ("scans", true),
-        ("scans/2026/a.jpg", true),
-        ("scans2/photo.jpg", false),
-        ("scan", false),
-    ] {
-        assert_eq!(key_within(key, "scans"), within, "{key}");
     }
 }

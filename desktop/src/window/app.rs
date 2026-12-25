@@ -1,7 +1,7 @@
 //! Main window creation, origin guard, and Tauri application runner.
 
 use crate::product::Product;
-use crate::window::{accounts, conversation, files, highlight, live, state};
+use crate::window::{accounts, conversation, highlight, links, live, state};
 use exarch::provider::Holdings;
 use tauri::Manager;
 
@@ -28,7 +28,6 @@ pub(crate) fn run(product: &'static Product, context: tauri::Context<tauri::Wry>
         .manage(product)
         .manage(state::Running::default())
         .manage(accounts)
-        .manage(state::Review::default())
         .manage(state::SignIn::default())
         .setup(move |app| open_main_window(app.handle(), product.live_pages).map_err(Into::into))
         .invoke_handler(tauri::generate_handler![
@@ -50,8 +49,7 @@ pub(crate) fn run(product: &'static Product, context: tauri::Context<tauri::Wry>
             conversation::stop_job,
             conversation::recall_queued,
             conversation::rewind,
-            files::open_file,
-            files::open_url,
+            links::open_url,
             highlight::highlight_ral,
         ])
         // One close owner waits with bounded grace; repeated requests cannot bypass it.

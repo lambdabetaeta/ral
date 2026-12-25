@@ -6,7 +6,7 @@ use std::path::{MAIN_SEPARATOR_STR, Path, PathBuf};
 
 use super::head::is_sep_byte;
 use crate::path::site::Silent;
-use crate::path::{EntryName, NotAnEntryName, PathRules};
+use crate::path::{EntryName, PathRules};
 use crate::site::site;
 
 /// `spelled`, less a leading `.` name, then each of `names` after a
@@ -72,17 +72,6 @@ pub fn file_name(path: &Path) -> Option<&OsStr> {
     site!(Silent::SpelledName, path => file_name())
 }
 
-/// Whether the key `key` ([`WalkEntry::key`]) is `root` or
-/// lies beneath it, name by name: `a/b` is within `a`, and `ab` is not.
-///
-/// [`WalkEntry::key`]: crate::path::tree::WalkEntry::key
-pub fn key_within(key: &str, root: &str) -> bool {
-    key == root
-        || key
-            .strip_prefix(root)
-            .is_some_and(|rest| rest.starts_with('/'))
-}
-
 /// A path that is not UTF-8, refused where a path must travel as text: a
 /// record field, a serialized source origin.  Shows as the sentence naming
 /// it, for the caller to head with what it was for.
@@ -130,19 +119,4 @@ pub fn extension(path: &str) -> Option<&str> {
     site!(Silent::Extension, Path::new(path))
         .extension()
         .and_then(|e| site!(Silent::Extension, e => to_str()))
-}
-
-/// `rel`, a name given relative to a directory, as the entry names it
-/// descends through.
-///
-/// Each piece between separators is an [`EntryName`], so an empty piece (a
-/// root, a trailing separator), `.`, `..` and on Windows a drive or a stream
-/// are refused.
-///
-/// # Errors
-/// [`NotAnEntryName`] for the first piece that is not one.
-pub fn descendant(rel: &str) -> Result<Vec<EntryName>, NotAnEntryName> {
-    rel.split(|c| PathRules::HOST.is_separator(c))
-        .map(|name| EntryName::parse(OsStr::new(name)))
-        .collect()
 }

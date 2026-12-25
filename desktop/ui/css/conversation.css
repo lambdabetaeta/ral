@@ -1,4 +1,4 @@
-    /* --- conversation screen: two columns on a wide window ----------- */
+    /* --- conversation screen ----------------------------------------- */
     #screen-conversation {
       flex-direction: column;
       height: 100%;
@@ -71,6 +71,14 @@
       line-height: 1;
     }
     .chip-stop:not(:disabled):hover { color: var(--danger); background: var(--danger-bg); }
+
+    /* Withdrawn, yet the session can still read it. */
+    .chip.reachable {
+      color: var(--warn);
+      background: var(--warn-bg);
+      border-color: var(--warn-line);
+    }
+    .chip-note { flex: none; font-family: var(--sans); }
 
     .add-folder { position: relative; }
     .add-folder summary {
@@ -171,16 +179,6 @@
       white-space: nowrap;
     }
 
-    .layout {
-      flex: 1;
-      min-height: 0;
-      display: flex;
-      flex-direction: row;
-    }
-    @media (max-width: 880px) {
-      .layout { flex-direction: column; }
-    }
-
     /* --- the draft's welcome: the wordmark, and what to do next ------ */
     #welcome {
       margin-block: auto;
@@ -208,7 +206,7 @@
       display: flex;
       gap: 10px;
       align-items: flex-end;
-      padding: 14px clamp(16px, 4vw, 40px) 20px;
+      padding: 14px var(--gutter) 20px;
       border-top: 1px solid var(--line);
       background: var(--raised);
     }
@@ -251,7 +249,7 @@
     /* The machine was ended by a change it could not confirm; unconfirmed is the graver. */
     .ending {
       flex: none;
-      padding: 12px clamp(16px, 4vw, 40px);
+      padding: 12px var(--gutter);
       border-top: 1px solid var(--warn-line);
       background: var(--warn-bg);
       color: var(--warn);
@@ -271,6 +269,6 @@
       white-space: pre-wrap;
       overflow-wrap: anywhere;
       color: var(--ink-soft);
-      padding: 10px clamp(16px, 4vw, 40px);
+      padding: 10px var(--gutter);
       border-top: 1px solid var(--line);
     }

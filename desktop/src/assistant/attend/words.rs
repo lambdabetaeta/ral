@@ -20,7 +20,8 @@ pub(crate) enum Ask {
 
 /// What the page's side has the host's do, one at a time.
 pub(crate) enum Chore {
-    Walk,
+    /// Note that the admitted job has settled.
+    Settle,
     Change(RequestId, FolderChange),
     Release,
 }
@@ -31,11 +32,11 @@ pub(crate) enum Done {
     Released,
     /// The change must wait: a job may be coming, or an agent is at work.
     NotYet,
-    Walked(Vec<TenureDto>),
+    Settled,
     Changed(RequestId, FolderOutcome, Vec<TenureDto>),
     Failed(String),
-    /// No more chores: no account of what is still shared stands.
-    Voided(Vec<TenureDto>),
+    /// No more chores; the folders as they are left.
+    Left(Vec<TenureDto>),
     /// The last word: the host has ended.
     Over(Result<(), String>),
 }

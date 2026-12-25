@@ -15,7 +15,6 @@ pub const PRODUCT: Product = Product {
     territory: TerritoryPolicy::StrictOffice,
     rootfs: RootfsFlavor::Office,
     live_pages: true,
-    diff_review: false,
     mid_session_model_switch: false,
     runtimes: Runtimes::Fixed(RuntimeMode::Vm),
     profiles: &[],

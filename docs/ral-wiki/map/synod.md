@@ -1,6 +1,6 @@
 ---
-generated_at_commit: c3ddaa7a4
-generated_at_date: 2026-12-24
+generated_at_commit: 7e3e0408c
+generated_at_date: 2026-12-25
 covers_paths: [synod/]
 ---
 
@@ -8,7 +8,7 @@ covers_paths: [synod/]
 
 **Synod is the office product over the [[map/desktop|desktop]] shell: its crate supplies persona, grants and prompts; the machine it runs in is mapped in [[map/vm|vm]].** It is one `&'static Product` handed to `desktop::run`. Why it is a crate: [[decisions/260721_synod-is-a-second-product|synod-is-a-second-product]]; the machine: [[design/guest-machine|guest-machine]]; folders: [[decisions/261125_hot-shared-folders|hot-shared-folders]]; engine replacement, `GuestReaper`, `ports::INIT` (`Reap` and one-way `Halt`), and `DesktopEvent::Warning`: [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]].
 
-- `src/lib.rs` — `PRODUCT` (`synod::product()`): `exarch::app::SYNOD`, `providers.ral`, `TerritoryPolicy::StrictOffice`, `RootfsFlavor::Office`, live pages on, diff review and mid-session model switching off, `Runtimes::Fixed(RuntimeMode::Vm)`, no profiles, ChatGPT login only; network policy `exarch::net_policy::load()` in a machine, `NetPolicy::offline()` on the host.
+- `src/lib.rs` — `PRODUCT` (`synod::product()`): `exarch::app::SYNOD`, `providers.ral`, `TerritoryPolicy::StrictOffice`, `RootfsFlavor::Office`, live pages on, mid-session model switching off, `Runtimes::Fixed(RuntimeMode::Vm)`, no profiles, ChatGPT login only; network policy `exarch::net_policy::load()` in a machine, `NetPolicy::offline()` on the host.
 - `src/grant.rs` — `vm_ceiling` (guest `/work` and scratch, no editor, GPU withheld, no `exec`: the machine names no program, [[decisions/261224_a-guest-install-is-the-engines|a-guest-install-is-the-engines]]; golden `src/golden/ceiling-grant.md`); `host_stack` (shared folders and scratch, the office `TOOLBOX` and bundled tools, `ShellVerb::Chdir` only, offline, sealed by `exarch::policy::secure_host_stack`).
 - `examples/guest-acceptance.rs` — boots the office or development product, attaches with its guest ceiling and network policy, or with no grant (`open`), and checks runs through `dispatch_to_report` with a mute host. `TUNNELS` are the network cases of every product; `Origin` is a server on the host that the gate dials for one name.
 - `src/prompt.rs` — `assemble_vm`, `assemble_host` over `data/*.md`, `exarch::prompt::{RAL_REFERENCE, EDIT_REPLACE}` and the optional `house-rules.md` from trusted config.

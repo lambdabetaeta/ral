@@ -5,14 +5,11 @@ use exarch::clock;
 use exarch::provider::accounts::{self, Entry};
 use exarch::record::AgentState;
 use exarch::record::fault::{Datum, Readout, Remedy};
-use ral_core::path::{basename, extension};
 use serde::Serialize;
 use std::path::PathBuf;
 use ts_rs::TS;
 
 use crate::assistant::runtime::Proof;
-use crate::folder::changes::{Change, JobReport};
-use crate::folder::diff::Undiffed;
 use crate::product::{Product, RuntimeMode};
 use exarch::policy::Profile as PolicyProfile;
 use exarch::provider::{self, Selected};
@@ -250,7 +247,6 @@ impl From<exarch::provider::oauth::Method> for SignInMethod {
 )]
 pub(crate) struct ProductCapabilities {
     pub(crate) live_pages: bool,
-    pub(crate) diff_review: bool,
     pub(crate) mid_session_model_switch: bool,
     pub(crate) runtime_choice: bool,
 }
@@ -477,12 +473,6 @@ pub(crate) enum Preparation {
     FinishingPrevious,
     /// The machine is booting; never said of a conversation on this computer.
     Booting,
-    /// One chosen folder's opening walk; walks of several folders interleave.
-    ReadingFolder {
-        name: String,
-        #[ts(type = "number")]
-        files: u64,
-    },
     /// The rest of a start.
     Readying,
 }
@@ -622,7 +612,6 @@ pub(crate) enum ConversationUpdate {
     Queue {
         messages: Vec<String>,
     },
-    /// Follows the `Folders` that carry the job's accounts.
     JobDone {
         job: JobId,
         stopped: bool,
@@ -753,8 +742,6 @@ pub(crate) struct TenureDto {
     pub(crate) read_only: bool,
     /// `None` while shared.
     pub(crate) withdrawn: Option<Withdrawal>,
-    /// The changes since sharing began; `None` for a read-only folder, or before its first walk.
-    pub(crate) account: Option<FolderAccount>,
 }
 
 /// What a withdrawal proves; `say` never claims more.
@@ -807,30 +794,6 @@ impl Withdrawal {
                      folder, so it can still reach it."
                 ),
             },
-        }
-    }
-}
-
-#[derive(Clone, Serialize, TS)]
-#[ts(export, export_to = "../ui/js/bindings/")]
-#[serde(tag = "account", rename_all = "snake_case")]
-pub(crate) enum FolderAccount {
-    Kept {
-        report: WindowReport,
-    },
-    /// The folder could not be walked: never an empty account.
-    Unavailable {
-        why: String,
-    },
-}
-
-impl FolderAccount {
-    pub(crate) fn of(walked: &Result<JobReport, String>) -> Self {
-        match walked {
-            Ok(report) => Self::Kept {
-                report: WindowReport::of(report),
-            },
-            Err(why) => Self::Unavailable { why: why.clone() },
         }
     }
 }
@@ -941,205 +904,9 @@ pub(crate) enum SignInDone {
     },
 }
 
-#[derive(Clone, Copy, Serialize, TS)]
-#[ts(export, export_to = "../ui/js/bindings/")]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum ChangeKind {
-    Created,
-    Modified,
-    /// Timestamp-only evidence cannot prove changed contents.
-    Touched,
-    Deleted,
-    Renamed,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, TS)]
-#[ts(export, export_to = "../ui/js/bindings/")]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum OpenAs {
-    Open,
-    Reveal,
-}
-
-#[derive(Clone, Serialize, TS)]
-#[ts(export, export_to = "../ui/js/bindings/")]
-pub(crate) struct ChangeFile {
-    /// Relative current name, including after a rename; the window's row key.
-    pub(crate) path: String,
-    pub(crate) rename_from: Option<String>,
-    pub(crate) kind: ChangeKind,
-    /// Present only for a surviving plain file; the window sends its index and shown name.
-    pub(crate) open: Option<OpenAs>,
-    /// Under diff review, for a file before or after: its contents from sharing to now.
-    pub(crate) diff: Option<FileDiff>,
-}
-
-/// A changed file's contents from when sharing began to now.
-#[derive(Clone, Serialize, TS)]
-#[ts(export, export_to = "../ui/js/bindings/")]
-#[serde(tag = "diff", rename_all = "snake_case")]
-pub(crate) enum FileDiff {
-    /// No hunks when the text is unchanged; `added` and `removed` count every changed line,
-    /// including those past the rows kept.
-    Text {
-        #[ts(type = "Record<string, any>[]")]
-        hunks: Vec<Hunk>,
-        added: u32,
-        removed: u32,
-    },
-    Withheld {
-        why: Undiffed,
-    },
-}
-
-impl FileDiff {
-    fn of(diff: &Result<Diff, Undiffed>) -> Self {
-        match diff {
-            Ok(diff) => Self::Text {
-                hunks: diff.hunks.clone(),
-                added: diff.added,
-                removed: diff.removed,
-            },
-            Err(why) => Self::Withheld { why: *why },
-        }
-    }
-}
-
-#[derive(Clone, Serialize, TS)]
-#[ts(export, export_to = "../ui/js/bindings/")]
-pub(crate) struct WindowReport {
-    pub(crate) files: Vec<ChangeFile>,
-    pub(crate) unreadable: Vec<String>,
-}
-
-/// HTML is excluded: a browser runs scripts and can reach other host files.
-const OPENABLE: &[&str] = &[
-    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "txt", "md",
-    "csv", "tsv", "json", "png", "jpg", "jpeg", "gif", "webp", "svg",
-];
-
-/// Judge the final extension; refuse colons on every host because Windows treats them as streams.
-pub(crate) fn open_as(rel: &str) -> OpenAs {
-    let openable = !basename(rel).contains(':')
-        && extension(rel).is_some_and(|ext| OPENABLE.iter().any(|ok| ok.eq_ignore_ascii_case(ext)));
-    if openable {
-        OpenAs::Open
-    } else {
-        OpenAs::Reveal
-    }
-}
-
-impl WindowReport {
-    pub(crate) fn of(report: &JobReport) -> Self {
-        let files = report
-            .changes
-            .iter()
-            .map(|change| {
-                let (kind, rename_from) = match change {
-                    Change::Created { .. } => (ChangeKind::Created, None),
-                    Change::Modified { .. } => (ChangeKind::Modified, None),
-                    Change::Touched { .. } => (ChangeKind::Touched, None),
-                    Change::Deleted { .. } => (ChangeKind::Deleted, None),
-                    Change::Renamed { from, .. } => (ChangeKind::Renamed, Some(from.clone())),
-                };
-                let path = change.shown();
-                ChangeFile {
-                    open: change.leaves_file().then(|| open_as(path)),
-                    diff: report.diffs.get(path).map(|(_, diff)| FileDiff::of(diff)),
-                    path: path.to_owned(),
-                    rename_from,
-                    kind,
-                }
-            })
-            .collect();
-
-        Self {
-            files,
-            unreadable: report.unreadable.clone(),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_card_shows_where_its_file_now_is_and_opens_only_a_plain_one() {
-        use crate::folder::manifest::EntryKind;
-
-        let plain = EntryKind::File {
-            size: 1,
-            mtime_ns: 1,
-            mode: 0o644,
-        };
-        let link = EntryKind::Link {
-            target: "elsewhere".into(),
-        };
-        let path = || "at.pdf".into();
-        let open = Some(OpenAs::Open);
-        for (change, from, kind, opens) in [
-            (
-                Change::Created {
-                    path: path(),
-                    now: plain,
-                },
-                None,
-                "created",
-                open,
-            ),
-            (
-                Change::Created {
-                    path: path(),
-                    now: link,
-                },
-                None,
-                "created",
-                None,
-            ),
-            (
-                Change::Modified {
-                    path: path(),
-                    now: EntryKind::Folder,
-                },
-                None,
-                "modified",
-                None,
-            ),
-            (Change::Touched { path: path() }, None, "touched", open),
-            (
-                Change::Deleted {
-                    path: path(),
-                    folder: false,
-                },
-                None,
-                "deleted",
-                None,
-            ),
-            (
-                Change::Renamed {
-                    from: "old".into(),
-                    to: path(),
-                },
-                Some("old"),
-                "renamed",
-                open,
-            ),
-        ] {
-            let withheld = [("at.pdf".to_owned(), (None, Err(Undiffed::Binary)))];
-            let report = JobReport {
-                changes: vec![change],
-                unreadable: Vec::new(),
-                diffs: withheld.into(),
-            };
-            let file = &WindowReport::of(&report).files[0];
-            assert_eq!((&*file.path, file.rename_from.as_deref()), ("at.pdf", from));
-            assert_eq!(file.open, opens, "{kind}");
-            let wire = serde_json::to_value(file).unwrap();
-            assert_eq!(wire["kind"], kind);
-            assert_eq!(wire["diff"]["why"], "binary");
-        }
-    }
 
     #[test]
     fn a_readout_renders_seconds_as_a_span_and_keeps_only_actionable_hints() {
@@ -1259,35 +1026,5 @@ mod tests {
             message.contains("including `/u/Letters`, which it was adding"),
             "{message}"
         );
-    }
-
-    #[test]
-    fn documents_open_and_everything_else_is_shown_in_its_folder() {
-        for name in [
-            "report.pdf",
-            "notes/Minutes.DOCX",
-            "a/b/chart.Png",
-            "data.csv",
-            "README.md",
-            "diagram.svg",
-        ] {
-            assert_eq!(open_as(name), OpenAs::Open, "{name}");
-        }
-        for name in [
-            "summary.bat",
-            "Invoice.pdf.lnk",
-            "report.url",
-            "page.html",
-            "page.HTM",
-            "setup.exe",
-            "script.ps1",
-            "Makefile",
-            "trailing.pdf.",
-            "spaced.pdf ",
-            "tool.exe:notes.txt",
-            "sub.pdf/inner.cmd",
-        ] {
-            assert_eq!(open_as(name), OpenAs::Reveal, "{name}");
-        }
     }
 }

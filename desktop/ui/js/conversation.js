@@ -25,7 +25,6 @@ import {
   setPreparing,
   rewindTo,
 } from "./chat-document.js";
-import { showFolders, resetReport } from "./change-report.js";
 import { onDesktopEvent, onRewind } from "./projector.js";
 import { chips, kept, notice, settle } from "./folders.js";
 import { product, readOnly, runtimeNames } from "./product.js";
@@ -135,7 +134,6 @@ function clearConversation() {
   setStatus("");
   showEnding(null);
   resetDocument();
-  resetReport();
   renderQueue([]);
   become(DRAFT);
 }
@@ -320,7 +318,6 @@ onConversationEvent(({ attempt, update }) => {
       break;
     case "folders":
       tenures = update.tenures;
-      showFolders(tenures);
       renderFolders();
       break;
     case "folder_changed":
@@ -453,7 +450,7 @@ const leaf = (label) => label.replace(/\/+$/, "").split("/").pop() || label;
 /** @param {Chip} chip */
 function renderChip(chip) {
   const el = document.createElement("span");
-  const locked = chip.kind === "shared" ? chip.tenure.read_only
+  const locked = chip.kind === "shared" || chip.kind === "reachable" ? chip.tenure.read_only
     : chip.kind === "chosen" ? confined(chip.folder)
     : chip.read_only;
   const name = document.createElement("span");
@@ -471,6 +468,16 @@ function renderChip(chip) {
     name.textContent = leaf(chip.label);
     el.title = chip.label + (locked ? "\nRead-only" : "");
     if (isDraft()) el.append(stopButton("Remove", name.textContent, () => removeDrafted(chip.folder.path)));
+    return el;
+  }
+  if (chip.kind === "reachable") {
+    const note = document.createElement("span");
+    note.className = "chip-note";
+    note.textContent = "still reachable";
+    el.className = "chip reachable";
+    name.textContent = chip.tenure.name;
+    el.append(note);
+    el.title = chip.tenure.label + (locked ? "\nRead-only" : "") + "\n" + chip.say;
     return el;
   }
   const { tenure, leaving } = chip;

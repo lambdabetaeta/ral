@@ -88,8 +88,6 @@ enum Skip {
     Nothing,
     /// Those an ignore rule matches, and the hidden no rule admits.
     IgnoredAndHidden,
-    /// Those an ignore rule matches, and every `.git`, whatever the rules say.
-    IgnoredAndGit,
 }
 
 /// A tree walk, as far as it is told what to skip.
@@ -119,12 +117,6 @@ impl Walk {
     /// `root` itself always.
     pub fn respecting_ignores(root: &LexicalPath) -> Self {
         Self::new(root, Skip::IgnoredAndHidden)
-    }
-
-    /// Every entry beneath `root` but those the ignore rules match and every
-    /// `.git`: a hidden entry no rule matches is kept.  `root` itself always.
-    pub fn work_tree(root: &LexicalPath) -> Self {
-        Self::new(root, Skip::IgnoredAndGit)
     }
 
     /// Every entry beneath `root`.
@@ -560,7 +552,6 @@ impl<F: Filter> Entries<F> {
         match self.walk.skip {
             Skip::Nothing => false,
             Skip::IgnoredAndHidden => ignored(hidden),
-            Skip::IgnoredAndGit => name.as_os_str() == ".git" || ignored(false),
         }
     }
 

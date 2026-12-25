@@ -65,11 +65,6 @@ export function rewind(attempt, turn) {
   return invoke("rewind", { attempt, turn });
 }
 
-/** @param {import("./bindings/TenureId.ts").TenureId} tenure @param {number} index @param {string} path @returns {Promise<void>} */
-export function openFile(tenure, index, path) {
-  return invoke("open_file", { tenure, index, path });
-}
-
 /** @param {string} url @returns {Promise<void>} */
 export function openUrl(url) {
   return invoke("open_url", { url });

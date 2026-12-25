@@ -29,14 +29,11 @@ export function setThinking(value) {
   changed();
 }
 
-/** A wait that has words; folder walks have none.
- * @typedef {Exclude<import("./bindings/Preparation.ts").Preparation, { kind: "reading_folder" }>} Stage */
-
 /** What is being waited for before the assistant has a state.
- * @type {Stage | null} */
+ * @type {import("./bindings/Preparation.ts").Preparation | null} */
 export let preparing = null;
 
-/** @param {Stage | null} stage */
+/** @param {import("./bindings/Preparation.ts").Preparation | null} stage */
 export function setPreparing(stage) {
   if (preparing === stage) return;
   preparing = stage;

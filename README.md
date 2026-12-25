@@ -119,7 +119,7 @@ copy [docs/plugins.example.ral](docs/plugins.example.ral) to
 - **[exarch](exarch/README.md)** — a coding agent whose only tool is ral; its
   sandbox is `grant`.
 - **synod** — exarch for office work: grant it a folder and it does the job
-  there, inside a real VM, then reports what changed.
+  there, inside a real VM.
 - **[plugins/](plugins)** — autosuggestions, fzf pickers, zoxide, written in ral;
   [docs/PLUGINS.md](docs/PLUGINS.md) says how to write one.
 - **[editors/](editors)** — tree-sitter grammar and syntax files for most

@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 557b0e74a
+verified_at_commit: 7e3e0408c
 verified_at_date: 2026-12-25
-anchors: [converse, Page, Ask, Chore, Done, Shares::change, Shares::walk, Shares::tell, Host::brief, Tenure, Ledger, Proof]
+anchors: [converse, Page, Ask, Chore, Done, Shares::change, Shares::settled, Shares::tell, Host::brief, Tenure, Proof]
 ---
 
 # A folder change
@@ -18,16 +18,16 @@ anchors: [converse, Page, Ask, Chore, Done, Shares::change, Shares::walk, Shares
 
 The root is gated: no job opens unless one is admitted.
 
-- A job is admitted once the one before it is walked, nothing sent is on its way, and no change is next. That admission stands until a walk or a change ends it: the window's fold is ahead of the news that the page's side has heard, so nothing is concluded from the fold about a job not yet heard of.
-- After a job's settlement the walk of every shared writable tenure is asked only when its line is certified ([[internals/session-record|session record]]). A run that dies before that says that the changes were not reviewed.
+- A job is admitted once the one before it is settled and certified, nothing sent is on its way, and no change is next. That admission stands until a settlement or a change ends it: the window's fold is ahead of the news that the page's side has heard, so nothing is concluded from the fold about a job not yet heard of.
+- A job is done only when the line of its settlement is certified ([[internals/session-record|session record]]). A run that dies before that says that the job's record could not be saved.
 - A change lets the messages sent before it go first. The host's side then withdraws an unused admission; if a job may be coming, or an agent is at work, the change waits and is tried again.
 
 ## 3. Prepare, then make
 
-- `Shares::ready` needs no hold. It checks the count, admits the folder, clears it against every live tenure ([[invariants/shared-folders-are-disjoint|shared-folders-are-disjoint]]), refuses a root that meets a machine tenure left `Vacated` until the machine is confirmed stopped, mints the name, and walks a writable folder's baseline. A prepared change is kept while the hold is refused.
+- `Shares::ready` needs no hold. It checks the count, admits the folder, clears it against every live tenure ([[invariants/shared-folders-are-disjoint|shared-folders-are-disjoint]]), refuses a root that meets a machine tenure left `Vacated` until the machine is confirmed stopped, and mints the name. A prepared change is kept while the hold is refused.
 - `Shares::change` runs under the `Hold` and only exposes or withdraws ([[invariants/a-root-is-rebound-only-under-the-hold|a-root-is-rebound-only-under-the-hold]]).
 - In a machine, `Runtime::share` and `withdraw` are `Guest::mount` and `unmount`. On the host they rebind the root's engine under the product's new stack through `Hold::rebind`, whose order is [[internals/agent-lifecycle|agent-lifecycle]]'s; a rebind that ends the root (`RebindOutcome::Ended`) is `Unmade::Ended` and restarts no shell. A host withdrawal's `Proof` is whether the rebound stack still admits reading the folder.
-- A withdrawal records its `Proof` and takes a closing walk; an ending records its stop evidence ([[invariants/a-withdrawal-never-says-more-than-it-proves|a-withdrawal-never-says-more-than-it-proves]]).
+- A withdrawal records its `Proof`; an ending records its stop evidence ([[invariants/a-withdrawal-never-says-more-than-it-proves|a-withdrawal-never-says-more-than-it-proves]]).
 
 ## 4. The machine
 
@@ -49,7 +49,7 @@ A rewind is an act of the window. It waits behind a change like a word. Until th
 
 ## 7. Ending
 
-- The page's side ends the run, on the user's word or on a failure (`TeardownFailed`, an agent whose end went wrong, `EngineDisconnected`), and hears the window out, for words may still come back. What waits then returns to the composer. It lets the window and the chores go, and that is the host's sign to end: every account of a still-shared folder becomes `Ledger::Void`, shown as unavailable, and run and machine are ended. A panic on either side takes the same way. A withdrawn folder's closing account stands ([[invariants/a-folder-account-is-whole-or-unavailable|a-folder-account-is-whole-or-unavailable]]).
+- The page's side ends the run, on the user's word or on a failure (`TeardownFailed`, an agent whose end went wrong, `EngineDisconnected`), and hears the window out, for words may still come back. What waits then returns to the composer. It lets the window and the chores go, and that is the host's sign to end: it publishes the folders as they are left, and run and machine are ended. A panic on either side takes the same way.
 
 ## See also
 

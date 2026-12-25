@@ -1,6 +1,6 @@
 /// <reference lib="deno.ns" />
 
-import { accounted, chips, kept, notice, settle } from "../js/folders.js";
+import { chips, kept, notice, settle } from "../js/folders.js";
 import type { Pending } from "../js/folders.js";
 import type { TenureDto } from "../js/bindings/TenureDto.ts";
 
@@ -11,7 +11,7 @@ function equal(actual: unknown, expected: unknown) {
 }
 
 function tenure(id: number, name: string, extra: Partial<TenureDto> = {}): TenureDto {
-  return { id, name, label: `/home/u/${name}`, path: `/native/${name}`, read_only: false, withdrawn: null, account: null, ...extra };
+  return { id, name, label: `/home/u/${name}`, path: `/native/${name}`, read_only: false, withdrawn: null, ...extra };
 }
 
 const vacated = { proof: "vacated", say: "“Old” is no longer shared: no program in the machine holds it." } as const;
@@ -72,9 +72,14 @@ Deno.test("starting again never shares a folder whose withdrawal still waits", (
   equal(kept([tenures[0]], pending), []);
 });
 
-Deno.test("reports keep withdrawn writable folders in order and omit read-only ones", () => {
-  const tenures = [tenure(0, "Old", { withdrawn: vacated }), tenure(1, "Refs", { read_only: true }), tenure(2, "Letters")];
-  equal(accounted(tenures).map((t) => t.name), ["Old", "Letters"]);
+Deno.test("a withdrawn folder the session can still read keeps a chip until it is shared again", () => {
+  const reachable = { proof: "reachable", say: "“Old” is no longer shared, but this session can still read it." } as const;
+  const gone = tenure(0, "Old", { withdrawn: reachable, read_only: true });
+  equal(chips([gone, tenure(1, "Letters")], [], []).map((c) => c.kind), ["shared", "reachable"]);
+  equal(chips([gone], [], []), [{ kind: "reachable", tenure: gone, say: reachable.say }]);
+  equal(chips([gone, tenure(1, "Old")], [], []).map((c) => c.kind), ["shared"]);
+  equal(chips([gone, tenure(1, "Old", { withdrawn: vacated })], [], []).map((c) => c.kind), ["reachable"]);
+  equal(chips([gone, tenure(1, "Old", { withdrawn: reachable })], [], []).map((c) => c.kind === "reachable" && c.tenure.id), [1]);
 });
 
 Deno.test("a withdrawal is noted in the shell's words, never stronger", () => {
