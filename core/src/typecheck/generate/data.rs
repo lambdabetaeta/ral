@@ -189,6 +189,7 @@ impl Generator {
             name: name.to_string(),
             suggestions,
             boundary,
+            parenthesised: false,
         });
     }
 

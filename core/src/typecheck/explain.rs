@@ -1092,9 +1092,10 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
             name,
             suggestions,
             boundary,
+            parenthesised,
         } => Some(match boundary {
-            Some(prefix) => hyphen_boundary_hint(prefix),
-            None => unbound_variable_hint(name, suggestions),
+            Some(prefix) if !parenthesised => hyphen_boundary_hint(prefix),
+            _ => unbound_variable_hint(name, suggestions, *parenthesised),
         }),
         TypeErrorKind::HeadBoundToValue { name, .. } => Some(format!(
             "`${name}` is the value; if you meant a command named `{name}`, `^{name}` runs it"
@@ -1688,11 +1689,20 @@ pub(crate) fn hyphen_boundary_hint(prefix: &str) -> String {
 }
 
 /// What an unbound `$name` most likely meant, most specific first.
-fn unbound_variable_hint(name: &str, suggestions: &[String]) -> String {
+fn unbound_variable_hint(name: &str, suggestions: &[String], parenthesised: bool) -> String {
     if name == "STATUS" {
         return "there is no status register: a failure raises an error record: catch it with \
                 `try` and read `$e[status]` and `$e[message]` from the handler's argument"
             .into();
+    }
+    let environment = name
+        .chars()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+    if parenthesised && !environment {
+        let near = (suggestions.first())
+            .filter(|near| strsim::damerau_levenshtein(name, near) == 1)
+            .map_or_else(String::new, |near| format!("; did you mean `${near}`?"));
+        return format!("to run `{name}` and use its output, write `!{{{name}}}`{near}");
     }
     let names: Vec<_> = suggestions.iter().map(|s| format!("`${s}`")).collect();
     if let Some((last, init)) = names.split_last() {
@@ -1703,10 +1713,7 @@ fn unbound_variable_hint(name: &str, suggestions: &[String]) -> String {
         };
         return format!("did you mean {lead}{last}?");
     }
-    if name
-        .chars()
-        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-    {
+    if environment {
         return format!("environment variables are read as `!{{env}}[{name}]`");
     }
     "check the spelling, or define it with `let` before this line".into()

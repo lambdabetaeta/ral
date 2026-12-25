@@ -656,7 +656,7 @@ let rate = 20
 add-rate 5                    # returns 15
 ```
 
-Every name is known before the program runs. Reading a `$name` with no binding or builtin of that name is refused (T0071), and ral suggests near names. Environment variables are not names: read them as `!{env}[NAME]`.
+Every name is known before the program runs. Reading a `$name` with no binding or builtin of that name is refused (T0071), and ral suggests near names. Bash writes `$(date)` to run `date`, so an unbound name in that form is answered with ral's spelling, `!{date}`. Environment variables are not names: read them as `!{env}[NAME]`.
 
 A `-` inside a name continues it, so `"$os-gnu"` reads the name `os-gnu`, and `"$(os)-gnu"` ends it at `os`. Since no name ends with `-`, `"$os-$arch"` is `$os`, a `-` and `$arch`.
 

@@ -425,6 +425,8 @@ pub enum TypeErrorKind {
         suggestions: Vec<String>,
         /// The longest bound prefix of `name` that ends before a `-`.
         boundary: Option<String>,
+        /// Written `$(name)`, which other shells read as running `name`.
+        parenthesised: bool,
     },
     /// A binding of data run as a program: a bare head, `$name args`, or `!$name`.
     HeadBoundToValue {
@@ -687,6 +689,20 @@ impl TypeError {
             committed: None,
             other: None,
             whole: None,
+        }
+    }
+
+    /// The IR drops the parentheses of `$(name)`; `source`, which `pos`
+    /// indexes, keeps them.
+    pub(crate) fn read_parentheses(&mut self, source: &str) {
+        if let TypeErrorKind::UnboundVariable {
+            name,
+            parenthesised,
+            ..
+        } = &mut self.kind
+            && let Some(written) = self.pos.and_then(|pos| source.get(pos.range()))
+        {
+            *parenthesised = written.contains(&format!("$({name})"));
         }
     }
 

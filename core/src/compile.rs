@@ -217,6 +217,9 @@ pub fn compile_and_typecheck(
             loader,
         )?;
         typecheck(&comp, schemes, unit).map_err(|mut errors| {
+            for error in &mut errors {
+                error.read_parentheses(source);
+            }
             if comp.is_empty() {
                 let eof = Span::point(
                     file,
@@ -253,6 +256,28 @@ mod tests {
 
     fn source(text: &str) -> Source {
         Source::from_text(SourceOrigin::named("<test>"), text)
+    }
+
+    #[test]
+    fn an_unbound_parenthesised_name_is_answered_as_a_command() {
+        for (text, says) in [
+            ("echo $(date)", "write `!{date}`"),
+            ("echo \"on $(date)\"", "write `!{date}`"),
+            ("echo !$(date)", "write `!{date}`"),
+            (
+                "let data = 1; echo $(date)",
+                "`!{date}`; did you mean `$data`?",
+            ),
+            ("echo $(git-log)", "write `!{git-log}`"),
+            ("echo $date", "did you mean `$"),
+            ("echo $(HOME)", "`!{env}[HOME]`"),
+        ] {
+            let CompileError::Types(errors) = refused(text) else {
+                panic!("{text}: expected a type error");
+            };
+            let hint = errors[0].hint().unwrap();
+            assert!(hint.contains(says), "{text}: {hint}");
+        }
     }
 
     #[test]

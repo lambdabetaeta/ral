@@ -26,7 +26,7 @@ An atom is a bare word, a literal `'…'`, an interpolation `"…"`, or a splice
 ## One reading per spelling
 
 - **A splice inside `"…"` is the tokens it would be outside,** so `"!$d"` and `!$d` are one form. `$(name)` exists to end a name and takes no key, so `"$(red)[$host]"` is a colour then a bracketed host, and outside a string `$(red)[x]` is two touching words.
-- **A bash spelling is refused by name, never reread:** `${…}`, `$(cmd …)`, `$((…))`, `$1`, `$@`, `&>` and a line-ending `\` each fail with ral's spelling in the message.
+- **A bash spelling is refused by name, never reread:** `${…}`, `$(cmd …)`, `$((…))`, `$1`, `$@`, `&>` and a line-ending `\` each fail with ral's spelling in the message. `$(cmd)` is a dereference, so it fails only when `cmd` is unbound, and its T0071 help says `!{cmd}`.
 - **A mismatched closer is a definite error, not incomplete input,** so the REPL never waits for a line that cannot repair it.
 
 Literal shape is lexical as well: a bare word the numeral grammar accepts denotes that number wherever it stands ([[invariants/numerals-denote-numbers|numerals-denote-numbers]]), and the redirect spellings are a closed table ([[invariants/redirects-are-the-three-standard-streams|redirects-are-the-three-standard-streams]]). Where these live in the code: [[map/core/syntax|syntax]].
