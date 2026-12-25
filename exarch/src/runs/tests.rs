@@ -373,6 +373,14 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
     with_xdg_home(
         "runs::tests::the_list_is_by_last_use_and_says_what_cannot_be_resumed",
         |cwd| {
+            // macOS takes 103 bytes of socket path, fewer than a state home in its TMPDIR needs.
+            #[cfg(unix)]
+            let state = tempfile::tempdir_in("/tmp").unwrap();
+            // SAFETY: the test has a process of its own.
+            #[cfg(unix)]
+            unsafe {
+                std::env::set_var("XDG_STATE_HOME", state.path());
+            }
             let project = app::EXARCH.project(cwd).unwrap();
             let new = |second, resumable, place, returns, words: Option<&str>| {
                 let run = nth(&project, second);
