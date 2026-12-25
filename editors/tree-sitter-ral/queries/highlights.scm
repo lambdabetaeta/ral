@@ -59,9 +59,8 @@
 (escape_sequence) @string.escape
 
 ; Interpolated segments inside double-quoted strings
-(interp_arith)       @embedded
-(interp_force)       @embedded
-(interp_force_plain) @variable
+(interp_arith) @embedded
+(interp_force) @embedded
 
 ; ── Numbers ──────────────────────────────────────────────────────────────────
 

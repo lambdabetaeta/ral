@@ -14,9 +14,7 @@ mod report;
 
 pub use op::{ArithOp, BinaryOp, CompareOp, EqOp};
 pub use pattern::{FieldPattern, Pattern};
-pub use quote::{
-    escape_for_interpolation, heads_command, is_hidden, printable, quote_word, quoted,
-};
+pub use quote::{heads_command, is_hidden, printable, quote_word, quoted};
 pub use redirect::{Redirect, Redirects, StderrTarget, StdinSource, WriteMode};
 
 use std::sync::Arc;
@@ -66,8 +64,8 @@ pub const BARE_WORD_IS_TEXT: &str = "a bare word is text: write a number as `$[5
 /// Shared refusal: the parser rejects `Token::Expr` before `parse_atom`
 /// erases `$[...]` provenance; the elaborator validates all other operands.
 pub(crate) const USE_WRITTEN_PATH: &str = "`use` takes a written path: the module is read \
-     when this script is checked, before it runs. Write the path out: relative to this file, \
-     or headed by `~` or `xdg:`.";
+     when this script is checked, before it runs. Write the path out: absolute, \
+     relative to this file, or bare and headed by `~` or `xdg:`.";
 
 /// Refusal of `...` where a head takes its arguments by application; `takes`
 /// says which head.

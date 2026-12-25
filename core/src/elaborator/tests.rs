@@ -207,15 +207,11 @@ fn a_statement_elaborates_to_its_computation() {
         ("cmd < in > out 2> err", "cmd with 3 redirects"),
         // Parts are hoisted in order, before any is rendered.
         (
-            "\"!$a!$b\"",
-            "!$a to %var1. !$b to %var2. render($%var1) to %var3. render($%var2) to %var4. \
+            "\"!{a}!{b}\"",
+            "!{a} to %var1. !{b} to %var2. render($%var1) to %var3. render($%var2) to %var4. \
              concat($%var3, $%var4)",
         ),
         ("\"$x\"", "render($x) to %var1. concat($%var1)"),
-        (
-            "\"~/x\"",
-            "home(~) to %var1. render($%var1) to %var2. concat($%var2, \"/x\")",
-        ),
         ("echo ~/x", "home(~/x) to %var1. echo $%var1"),
         // A literal with a spread is a computation; without one, a value.
         ("return $[[1, $x]]", "return [1, $x]"),

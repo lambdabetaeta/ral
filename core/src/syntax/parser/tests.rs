@@ -298,7 +298,6 @@ fn continuation_is_asked_only_where_a_suffix_completes_the_input() {
         ("let f = {# comment", "\n }"),
         ("return [a, b", "]"),
         ("\"foo", "\""),
-        ("\"foo\\", "\nbar\""),
         ("\"foo !{cmd", "}\""),
         ("echo $(x", ")"),
         ("$[1 +", " 2]"),
@@ -369,9 +368,14 @@ fn a_missing_part_names_what_stands_there() {
 fn touching(src: &str) -> (Span, Span, Span) {
     match parse(src).expect_err(src) {
         ParseError {
-            kind: ParseErrorKind::Touching { first, second, run },
+            kind:
+                ParseErrorKind::Touching {
+                    first,
+                    second,
+                    rest,
+                },
             ..
-        } => (first, second, run),
+        } => (first, second, first.join(*rest.last().unwrap_or(&second))),
         err => panic!("{src:?} must be refused as touching, got: {}", err.message),
     }
 }
@@ -583,15 +587,14 @@ fn text_borrows_the_source_unless_decoded() {
     assert_eq!(text(source, suffix.span), "\\t");
 }
 
-/// `!` reaches over a dereference's keys but not over a block's, in a string
-/// as out of one, and `$(name)` takes no key at all.
+/// `!` reaches over a dereference's keys but not over a block's. A string's
+/// splice reads as it does outside, a `!` before `$` is text there, and
+/// `$(name)` takes no key at all.
 #[test]
 fn force_reaches_over_a_dereference_but_not_a_block() {
     for (src, want) in [
         ("$h[k]", "(ix $h .k)"),
-        ("!$p[k]", "!(ix $p .k)"),
         ("!{f}[k]", "(ix !{(f)} .k)"),
-        ("!$d", "!$d"),
         ("$[$h][k]", "(ix $h .k)"),
         ("$m[$r[k]]", "(ix $m =(ix $r .k))"),
         ("$m[$xs[0]]", "(ix $m =(ix $xs 0))"),
@@ -606,7 +609,11 @@ fn force_reaches_over_a_dereference_but_not_a_block() {
             ),
         ]);
     }
-    parses(&[("\"$(h)[file]\"", "(str $h \"[file]\")")]);
+    parses(&[
+        ("echo !$p[k] !$d", "(echo !(ix $p .k) !$d)"),
+        ("\"<!$p[k]\"", "(str \"<!\" (ix $p .k))"),
+        ("\"$(h)[file]\"", "(str $h \"[file]\")"),
+    ]);
 }
 
 #[test]

@@ -153,10 +153,10 @@ fn stock_fzf_completion_replaces_the_word_at_the_cursor() {
         ),
         // A quoted tilde is a directory's name, or the start of one ...
         ("ls '~/**▮", "**", "~", "", "ls 'navy blue' ▮"),
+        ("ls \"~/**▮", "**", "~", "", "ls 'navy blue' ▮"),
         ("ls #'~x/**▮", "**", ".", "~x/", "ls 'navy blue' ▮"),
-        // ... and one that leads a bare or a double-quoted word is home.
+        // ... and one that leads a bare word is home.
         ("ls ~/**▮", "**", "HOME", "", "ls 'navy blue' ▮"),
-        ("ls \"~/**▮", "**", "HOME", "", "ls 'navy blue' ▮"),
     ] {
         let dir = TempDir::new().unwrap();
         for name in ["my dir", "~"] {

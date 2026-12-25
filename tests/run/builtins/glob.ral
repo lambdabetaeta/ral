@@ -52,7 +52,7 @@ within [dir: $dotdir] {
 
 # A leading `~` expands before the pattern is matched
 within [env: [:, HOME: $dotdir]] {
-    echo !{length !{glob "~/*.txt"}}
+    echo !{length !{glob ~/*.txt}}
 }
 rm -rf $dotdir
 

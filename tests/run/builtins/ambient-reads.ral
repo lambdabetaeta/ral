@@ -10,7 +10,8 @@ echo !{has !{env} PWD}
 within [env: [:, USER: bob]] { echo !{user} }
 
 # home is what ~ abbreviates
-echo $["!{home}/x" == "~/x"]
+let x = return ~/x
+echo $["!{home}/x" == $x]
 
 # a let of a read binds what it returns
 let h = home

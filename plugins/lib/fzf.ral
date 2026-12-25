@@ -24,7 +24,7 @@ let pick = { |ours theirs src args|
             ] {
                 case $src [
                     `walk:  { |c| within [env: [:, FZF_DEFAULT_COMMAND: $c]] { fzf --print0 ...$args } },
-                    `items: { |xs| to-string !{intercalate "\0" $xs} | fzf --read0 --print0 ...$args },
+                    `items: { |xs| to-string !{intercalate "\u{0}" $xs} | fzf --read0 --print0 ...$args },
                 ]
             }
         }

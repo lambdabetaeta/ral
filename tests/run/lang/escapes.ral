@@ -4,7 +4,7 @@
 # Single quotes go through a different lexer path — no escape processing — so
 # the comparisons are not tautological.
 
-echo $["\x41" == 'A']
+echo $["\u{41}" == 'A']
 # Expected: true
 echo $["\u{1F600}" == '😀']
 # Expected: true
@@ -17,15 +17,15 @@ echo $["\\" == '\']
 echo $["\!{rm -rf x}" == '!{rm -rf x}']
 # Expected: true
 
-# A backslash before a newline continues the line and emits nothing.
-echo $["a\
-b" == 'ab']
+# A `!` that opens no hole is text, before a hole too.
+let who = 'Ada'
+echo $["hi!$who" == 'hi!Ada']
 # Expected: true
 
 # Escapes with no printable literal to compare against: check their length.
 echo !{length !{chars "\e"}}
 # Expected: 1
-echo !{length !{chars "\0"}}
+echo !{length !{chars "\u{0}"}}
 # Expected: 1
 echo !{length !{chars "\r\n"}}
 # Expected: 2

@@ -1,0 +1,4 @@
+# codes: P0001
+# at: 4:9
+# contains: `\e`
+return "\x1b[31mred"

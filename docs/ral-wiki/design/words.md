@@ -2,7 +2,7 @@
 
 **A word is one atom and whitespace separates words; two atoms that touch are a parse error unless the grammar attaches them, so text is built only inside double quotes.**
 
-An atom is a bare word, a literal `'…'`, an interpolation `"…"`, or a splice (`$name`, `$[…]`, `!{…}`). `--prefix=$d`, `$dir/file`, `$n.txt` and `'a'"b"` are refused; the diagnostic names both readings, `two arguments: a b` and `one argument: "…"`, because the parser cannot know which was meant. The rule's statement is [[invariants/atoms-never-touch|atoms-never-touch]]; this page argues it.
+An atom is a bare word, a literal `'…'`, an interpolation `"…"`, or a splice (`$name`, `$[…]`, `!{…}`). `--prefix=$d`, `$dir/file`, `$n.txt` and `'a'"b"` are refused; the diagnostic names both readings, `separate arguments: a b` and `one argument: "…"`, because the parser cannot know which was meant. The rule's statement is [[invariants/atoms-never-touch|atoms-never-touch]]; this page argues it.
 
 ## The rule
 
@@ -11,7 +11,7 @@ An atom is a bare word, a literal `'…'`, an interpolation `"…"`, or a splice
 - ral never splits a word after substitution, so gluing would be harmless to evaluate, but it would make a missing space between two arguments valid concatenation that no command's typing can tell from the intended one: `printf '%s\n'"$x"` would be one format argument and no data.
 - Where gluing is legal, quoting the part that needs it becomes idiomatic, and there is no principled line between `--prefix='/opt/my dir'` and `'a'"b"'c'`. Keeping a quoted string a whole word keeps the discipline: separate arguments; constructed text inside an interpolation.
 - Without the rule the failure is silent: `$dir/file` would pass two arguments, `[/tmp] [/x]`, and run. With it, the error comes before anything runs and carries the correct spelling.
-- The suggested spelling is built from the lexed atoms, not by quoting the source text: a bare word processes no escapes and an interpolation does, so `C:\tmp\$leaf` comes back as `"C:\\tmp\\$leaf"`.
+- The suggested spelling is built from the lexed atoms, not by quoting the source text: a bare word processes no escapes and an interpolation does, so `C:\tmp\$leaf` comes back as `"C:\\tmp\\$leaf"`. It always spells the text of the atoms it joins, `$x'y'` as `"$(x)y"`, and where no spelling does, none is offered.
 - `a\ b` is two words: backslash is an ordinary character so that `C:\Users\x` is one word.
 
 ## Where the rule is checked
@@ -25,7 +25,8 @@ An atom is a bare word, a literal `'…'`, an interpolation `"…"`, or a splice
 
 ## One reading per spelling
 
-- **A splice inside `"…"` is the tokens it would be outside,** so `"!$d"` and `!$d` are one form. `$(name)` exists to end a name and takes no key, so `"$(red)[$host]"` is a colour then a bracketed host, and outside a string `$(red)[x]` is two touching words.
+- **Inside `"…"` three spellings are special, wherever they stand:** `\` opens an escape, `$` and `!{` a splice. Every other character is itself, so a quoted string means one text in every position, a text that holds none of them is the same in `'…'` and in `"…"`, and two strings join as their texts do but for the seams SPEC §4.4 names. A `\` or `$` that opens nothing is refused rather than read as text.
+- **A splice inside `"…"` is the tokens it would be outside,** so `"!{f}[k]"` and `!{f}[k]` are one form. `$(name)` exists to end a name and takes no key, so `"$(red)[$host]"` is a colour then a bracketed host, and outside a string `$(red)[x]` is two touching words.
 - **A bash spelling is refused by name, never reread:** `${…}`, `$(cmd …)`, `$((…))`, `$1`, `$@`, `&>` and a line-ending `\` each fail with ral's spelling in the message. `$(cmd)` is a dereference, so it fails only when `cmd` is unbound, and its T0071 help says `!{cmd}`.
 - **A mismatched closer is a definite error, not incomplete input,** so the REPL never waits for a line that cannot repair it.
 

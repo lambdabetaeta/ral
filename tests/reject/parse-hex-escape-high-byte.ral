@@ -1,4 +1,0 @@
-# codes: P0001
-# at: 4:9
-# contains: ASCII
-return "\x80"

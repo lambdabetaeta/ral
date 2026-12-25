@@ -195,7 +195,7 @@ Some characters depend on where they stand.
 
 Inside `$[…]`, and only there, `<`, `>`, `<=`, `>=`, `!=`, `&&` and `||` are operators rather than redirects and punctuation, and `+`, `-`, `*`, `/`, `%` and `=` end a word, so `$[1+1]` is a sum that needs no spaces. A numeral (§4.3) is a number there and nowhere else, and is read whole, with the sign of its exponent and, where a value is expected, its own sign: `$[1.5e+3]` and `$[-9223372036854775808]` are numbers. Outside `$[…]` all of these are word characters or shell punctuation: `1+1` is a word, and `a >= b` writes to a file named `=`.
 
-`~` and `xdg:` abbreviate only in a written word, where it stands. A string that a program reads or computes, such as a file name, a line of JSON or a quoted `'~/x'`, is a path taken as it is: it names a file under a folder called `~`.
+`~` and `xdg:` abbreviate only in a written word, where it stands. A string that a program reads or computes, such as a file name, a line of JSON or a quoted `"~/x"`, is a path taken as it is: it names a file under a folder called `~`.
 
 **Whitespace separates words, and nothing joins them.** Two words written with nothing between them, such as `--prefix=$d` or `'a'"b"`, are an error (P0002), not two arguments and not one: write `--prefix= $d` for two or `"--prefix=$d"` for one. Only the grammar's own attachments touch: an index after a `$name` or a forced block (`$h[k]`, `!{f}[k]`), a spread before its list (`...$xs`), a `^` before its name, a `!` before its operand, and a redirect before its target (`>file`). A space after `^`, `...` or `!` is an error. The rule holds in every position, not only in arguments: `if $c{a}`, `try{a}{b}`, `let x =$y`, `[a'b']` and `[a,b]` are errors like `--prefix=$d`.
 
@@ -357,13 +357,15 @@ return "host: !{hostname}"
 return "sum: $[2 + 3]"
 ```
 
-A splice is `$name`, `$(name)`, `$[…]`, `!{…}`, `!$name`, `!$(name)` or `!$[…]`, and means what the same text means outside the string. `$(name)` marks where the name ends. It takes nothing after it: `"$(red)[$host]"` is a colour followed by a bracketed host, and outside a string `$(red)[x]` is two words that touch. Every other splice is indexed by the `[key]` groups written at once after it: `"$h[k]"`, `"!{f}[k]"`, `"$[$xs][0]"`.
+A **splice** is `$name`, `$(name)`, `$[…]` or `!{…}`, and means what the same text means outside the string. `$(name)` marks where the name ends. It takes nothing after it: `"$(red)[$host]"` is a colour followed by a bracketed host, and outside a string `$(red)[x]` is two words that touch. Every other splice is indexed by the `[key]` groups written at once after it: `"$h[k]"`, `"!{f}[k]"`, `"$[$xs][0]"`.
 
-A `$` or `!` that opens none of these is text, with one exception. `$` before a digit, `@`, `*`, `#` or `?` spells a special parameter of the shell, and before `{` its braced expansion; each is an error, in a string as out of one, and the message names ral's spelling: `$1` is `!{args}[0]`, `$@` is `...!{args}`. A dollar that is text there is written `\$`, as in `"price: \$5"`.
+The **escapes** are `\n`, `\r`, `\t`, `\e`, `\\`, `\"`, `\$`, `\!` and `\u{X..}`, which is one Unicode scalar value written with one to six hex digits. A `\` that begins none of these is an error, at the end of a line too.
 
-A double-quoted string that begins with `~` followed by `/` or by the closing quote begins with the home directory, as a bare word does: `"~/x"` and `~/x` are the same. A `~` elsewhere, and any `~` in a literal string, is text, and `"\~/x"` begins with a literal `~`. An `xdg:NAME` at the head of a double-quoted string is read in the same way.
+A `$` that begins no splice is an error, and a dollar sign is written `\$`, as in `"price: \$5"`. Where it spells a parameter or an expansion of the shell, as `$1`, `$@` and `${x}` do, the message names ral's spelling: `$1` is `!{args}[0]`, `$@` is `...!{args}`.
 
-The escapes are `\n`, `\r`, `\t`, `\\`, `\0`, `\e`, `\"`, `\$`, `\!`, `\~`, `\xNN`, `\u{X..}` and a backslash before a line end. `\xNN` is one ASCII byte, `00` to `7F`. `\u{X..}` is one Unicode scalar value written with one to six hex digits. An unknown or malformed escape is an error.
+Every other character is text wherever it stands, a head `~` and a `!` with no `{` after it included: `"~/x"` is `'~/x'`, and `"hi!$who"` is `hi!` and then `who`. A path under the home directory that needs quotes is written `"!{home}/my folder"`.
+
+So `'s'` and `"s"` are the same text if `s` holds no `\`, `$`, `"`, `'` or `!{`, and `"uv"` is the text of `"u"` and then that of `"v"`, except where the two meet in a splice: a `$name` reads on through what can continue the name, any splice but `$(name)` through a `[`, and a `!` through a `{`. Write `$(name)` for the first, and `\!` for the last.
 
 Interpolation accepts a `Bool`, `Int`, `Float` or `String`, each in its usual text form. It refuses every other value, `()` included (T0074): `()` is nothing to print, so it is not a word either, and `'()'` is the text. A list, record or map is rendered with `!{to-json $x}`, and a list of text is joined with `!{intercalate ', ' $xs}`.
 
@@ -3664,7 +3666,7 @@ The session also binds `TERMINAL`, a record of `Bool`s that say what the termina
 
 ### 23.4 Completion
 
-The full editor completes variables, names in command position, and paths. It reaches inside an open `$[…]` and inside the splice that an open `"…"` ends with. A quoted word completes as a path; a `"…"` that holds a splice, or that begins with a home `~`, is offered nothing. Variables come from live non-private bindings. Command candidates also include installed builtins, handlers, executables on `PATH`, and the working directory's subdirectories, offered with a trailing `/`. Relative paths are read against ral's working directory. A candidate matches by prefix, ignoring case unless the typed text has a capital; candidates that extend the typed text are listed alphabetically, and only when no candidate in the whole request does, matching falls back to fuzzy matching, best first. Names in scope are read at each Tab; the executables found on `PATH` are remembered for a minute, for that `PATH` and directory.
+The full editor completes variables, names in command position, and paths. It reaches inside an open `$[…]` and inside the splice that an open `"…"` ends with. A quoted word completes as a path; a `"…"` that holds a splice is offered nothing. Variables come from live non-private bindings. Command candidates also include installed builtins, handlers, executables on `PATH`, and the working directory's subdirectories, offered with a trailing `/`. Relative paths are read against ral's working directory. A candidate matches by prefix, ignoring case unless the typed text has a capital; candidates that extend the typed text are listed alphabetically, and only when no candidate in the whole request does, matching falls back to fuzzy matching, best first. Names in scope are read at each Tab; the executables found on `PATH` are remembered for a minute, for that `PATH` and directory.
 
 Tab inserts the only candidate, or the longest common start of all when that is longer than what was typed. Otherwise it lists the candidates above the prompt, in columns, one screenful at most, and says how many it left out. It asks no question and does not page, so signals and workers' output are not held up while a line is edited.
 

@@ -58,7 +58,7 @@ return [
     prompt: `set {
         let lbracket = '['
         let rbracket = ']'
-        return "$red$lbracket !{user} $rbracket$reset $blue!{abbreviate-home !{cwd}}$reset $ "
+        return "$red$lbracket !{user} $rbracket$reset $blue!{abbreviate-home !{cwd}}$reset \$ "
     },
 
     # Command handlers, consulted before external-command lookup.

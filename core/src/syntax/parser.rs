@@ -50,12 +50,11 @@ pub(crate) enum ParseErrorKind {
         hint: Option<String>,
     },
     Lex(LexErrorKind),
-    /// Two atoms with nothing between them: the unit before, the first atom
-    /// after it, and the whole touching run.
+    /// A unit, the atom that touches it, and those that touch on from there.
     Touching {
         first: Span,
         second: Span,
-        run: Span,
+        rest: Vec<Span>,
     },
     /// An entry whose value is followed by more: the would-be command up to
     /// the next `,` or `]`, and the value it opens with.
@@ -1600,15 +1599,15 @@ impl<'s, 't> Parser<'s, 't> {
     fn touching(&mut self, first: Span) -> ParseError {
         let mut run = || -> Result<ParseError, ParseError> {
             let (second, _) = self.capture_span(Self::parse_arg_unchecked)?;
-            let mut last = second;
+            let mut rest = Vec::new();
             while self.glued_atom(0) {
-                (last, _) = self.capture_span(Self::parse_arg_unchecked)?;
+                rest.push(self.capture_span(Self::parse_arg_unchecked)?.0);
             }
             Ok(ParseError {
                 kind: ParseErrorKind::Touching {
                     first,
                     second,
-                    run: first.join(last),
+                    rest,
                 },
                 ..ParseError::new(
                     Some(second),

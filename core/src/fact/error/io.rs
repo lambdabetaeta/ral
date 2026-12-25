@@ -356,8 +356,9 @@ impl IoFailure {
             return Vec::new();
         }
         vec![
-            "a `~` or `xdg:` in a string is text: write the path bare, as `~/notes.txt`, or in \
-             double quotes, as `\"~/notes.txt\"` (`xdg:` names are config, data, cache, state, bin)"
+            "a `~` or `xdg:` in a string is text: write the path bare, as `~/notes.txt`, or, where it \
+             needs quotes, as `\"!{home}/my notes.txt\"` (`xdg:` names are config, data, cache, \
+             state, bin)"
                 .into(),
         ]
     }

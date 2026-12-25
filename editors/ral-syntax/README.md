@@ -37,13 +37,14 @@ for tools that require that format.
   signs remain part of the number. Thus `$[1-2]` has two numeric operands.
 - Interior colons, including `foo::bar`, remain word text; an entry colon
   splits before whitespace, a comma, a closing delimiter, or EOF.
-- Double quotes recognize `\n`, `\r`, `\t`, `\e`, `\\`, `\0`, `\"`,
-  `\$`, `\!`, `\~`, `\xNN`, `\u{H…}` (one to six hex digits), and
-  escaped LF, CRLF, or CR. Escape value ranges remain runtime checks.
+- The double-quote escapes are `\n`, `\r`, `\t`, `\e`, `\\`, `\"`,
+  `\$`, `\!` and `\u{H…}` (one to six hex digits). Any other `\`, and a
+  `$` that opens no hole, is an error to ral and gets no scope here. Escape
+  value ranges are runtime checks.
+- The holes in double quotes are `$name`, `$(name)`, `$[…]` and `!{…}`. All
+  other text is literal, `~`, `xdg:` and a `!` not before `{` included.
 - Spread scopes only `...`, leaving any touching operand to the other
   lexical rules, including numbers, quoted strings, and collections.
-- In double quotes, `!$name`, `!$(name)`, and `!$[expr]` scope the force
-  sigil separately from their operands; `!name` remains literal text.
 - Bare dereferences trim trailing hyphens (`$name-` scopes only `name`),
   while delimited dereferences retain them (`$(name-)` scopes `name-`).
 - `guard ACQUIRE BODY RELEASE` is highlighted as control flow, as are the
@@ -135,8 +136,7 @@ For an additional visual check after `bat cache --build`:
     bat doc/sgai-demo/05-powerhouse.ral
 
 The grammar covers: comments, verbatim single-quoted strings, double-quoted
-strings with interpolation (`$ident`, `$(ident)`, `!{...}`, `$[...]`,
-`!$ident`, `!$(ident)`, `!$[...]`), let
+strings with interpolation (`$ident`, `$(ident)`, `!{...}`, `$[...]`), let
 bindings, lambda parameters, dereferences, spread, force, bypass,
 tilde, arithmetic, redirection, pipes, chaining, and prelude
 control names.

@@ -32,8 +32,7 @@ assert_eq 'bool' 'truex' "$(t)x"
 assert_eq 'float' '1.5f' "$(f)f"
 assert_eq 'alone' '5' "$(n)"
 
-# An escaped dollar is text, and a spaced one is no name
+# An escaped dollar is text
 assert_eq 'escaped' '$(today) 2026-01-02' "\$(today) $(today)"
-assert_eq 'spaced' '$ (today)' "$ (today)"
 
 echo 'name interpolation tests done'

@@ -1,12 +1,12 @@
-# `~` reads the home directory at the head of a word or a "…" string
+# `~` reads the home directory at the head of a bare word
 
 let t = temp-dir
 mkdir -p "$t/sub"
 
 # Under a scoped HOME, so nothing names the host's
 within [env: [:, HOME: $t]] {
-    echo $["~/a b" == "!{home}/a b"]
-    echo $["~" == !{home}]
+    echo $["~/a b" == '~/a b']
+    echo $[~ == !{home}]
     let h = ~
     echo $[$h == !{home}]
     let expanded = return ~/sub
@@ -23,7 +23,7 @@ within [env: [:, HOME: $t]] {
 
 # Anywhere else `~` is an ordinary character
 echo '~/x'
-echo "\~/x"
+echo "~/x"
 echo "~5 min"
 echo "a~/b"
 echo foo~bar

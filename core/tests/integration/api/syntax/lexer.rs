@@ -126,7 +126,6 @@ fn unfinished_strings_keep_their_written_extent() {
         ("\"", StringForm::DoubleQuoted, 1),
         ("\"猫", StringForm::DoubleQuoted, 1),
         ("\"a\\\"", StringForm::DoubleQuoted, 1),
-        ("\"a\\", StringForm::DoubleQuoted, 1),
         ("'", StringForm::SingleQuoted(0), 1),
         ("#'猫", StringForm::SingleQuoted(1), 2),
         ("##'abc'#", StringForm::SingleQuoted(2), 3),
@@ -177,65 +176,41 @@ fn editor_recovery_obeys_the_recursive_nesting_limit() {
 }
 
 #[test]
-fn a_trailing_backslash_asks_for_the_next_line() {
-    for (prefix, suffix) in [
-        ("echo \"foo\\", "\nbar\""),
-        ("echo \"!{echo \"猫\\", "\nbar\"}\""),
+fn a_bad_escape_or_dollar_asks_for_no_more_input() {
+    for source in [
+        "\"\\q\"",
+        "\"\\x41\"",
+        "\"5$\"",
+        "\"foo\\",
+        "\"\\u{110000}\"",
     ] {
-        assert!(needs_continuation(prefix), "{prefix:?}");
-        assert!(parse(&format!("{prefix}{suffix}")).is_ok());
-        check_contract(prefix);
-    }
-    for source in ["\"\\q\"", "\"\\xZ\"", "\"\\u{110000}\""] {
         assert!(!needs_continuation(source), "{source:?}");
         assert!(lex_open(source).is_none(), "{source:?}");
     }
 }
 
 #[test]
-fn string_runs_preserve_storage_and_spans_across_splices() {
-    let source = "\"\\\né!\\r$x猫! $(y)\\\r\n\\\nz\\\n$(w)\\\r\n\"";
+fn a_literal_borrows_until_an_escape_and_spans_what_is_written() {
+    let source = "\"é!\\r$x猫! $(y)\\u{732B}z$(w)\"";
     let tokens = lex(source).unwrap();
     let Token::DoubleQuoted(parts) = &tokens[0].token else {
         panic!("expected a string");
     };
-    let [escaped, x, borrowed, y, continued, w] = parts.as_slice() else {
-        panic!("unexpected parts: {parts:?}");
-    };
     let written = |part: &Spanned<StringPart<'_>>| &source[part.span.unwrap().range()];
-    assert!(matches!(&escaped.item, StringPart::Literal(Cow::Owned(text)) if text == "é!\r"));
-    assert_eq!(written(escaped), "é!\\r");
-    assert!(
-        matches!(&borrowed.item, StringPart::Literal(Cow::Borrowed(text)) if std::ptr::eq(*text, written(borrowed)))
-    );
-    assert_eq!(written(borrowed), "猫! ");
-    assert!(matches!(&continued.item, StringPart::Literal(Cow::Owned(text)) if text == "z"));
-    assert_eq!(written(continued), "z\\\n");
-    for (part, spelling) in [(x, "$x"), (y, "$(y)"), (w, "$(w)")] {
-        assert!(matches!(part.item, StringPart::Splice(_)));
-        assert_eq!(written(part), spelling);
+    let texts = [("é!\r", "é!\\r"), ("猫! ", "猫! "), ("猫z", "\\u{732B}z")];
+    for (pair, (text, spelling)) in parts.chunks(2).zip(texts) {
+        let [literal, splice] = pair else {
+            panic!("unexpected parts: {parts:?}");
+        };
+        let StringPart::Literal(read) = &literal.item else {
+            panic!("expected text: {literal:?}");
+        };
+        assert_eq!((read.as_ref(), written(literal)), (text, spelling));
+        assert_eq!(matches!(read, Cow::Borrowed(_)), text == spelling);
+        assert!(matches!(splice.item, StringPart::Splice(_)));
     }
+    assert_eq!(parts.len(), 6);
     check_contract(source);
-}
-
-#[test]
-fn open_string_run_spans_from_first_decoded_escape_to_eof() {
-    let source = "\"\\\r\n\\t\\\n\\u{732B}\\\r\n";
-    let (tokens, unclosed) = lex_open(source).unwrap();
-    assert_eq!(unclosed.unwrap().range(), 0..19);
-    let Token::DoubleQuoted(parts) = &tokens[0].token else {
-        panic!("expected a string");
-    };
-    assert!(
-        matches!(
-            parts.as_slice(),
-            [Spanned {
-                item: StringPart::Literal(Cow::Owned(text)),
-                span: Some(span),
-            }] if text == "\t猫" && span.range() == (4..19)
-        ),
-        "unexpected parts: {parts:?}"
-    );
 }
 
 #[test]
@@ -249,7 +224,7 @@ fn every_utf8_prefix_preserves_the_contract() {
         "echo \"é$x[k]猫\"",
         "echo \"!{return $[1+2]} tail\"",
         "##'a #'猫'##",
-        "echo \"a\\\n$x z\"",
+        "echo \"a\\n$x z\"",
         "echo \"\\u{202E}\"",
         "echo \"$(name)[x]\"",
         "echo \"~/é\"",

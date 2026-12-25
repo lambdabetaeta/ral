@@ -28,9 +28,11 @@ impl ParseError {
             ParseErrorKind::Lex(kind) => {
                 lex_report(src, kind, self.span).unwrap_or_else(|| plain(None, None))
             }
-            ParseErrorKind::Touching { first, second, run } => {
-                self.touching(src, *first, *second, *run)
-            }
+            ParseErrorKind::Touching {
+                first,
+                second,
+                rest,
+            } => self.touching(src, *first, *second, rest),
             ParseErrorKind::EntryRuns {
                 entry,
                 head,
@@ -41,9 +43,14 @@ impl ParseError {
     }
 
     /// Two touching atoms, with both readings spelled out in the help.
-    fn touching(&self, src: &Source, first: Span, second: Span, run: Span) -> Report {
+    fn touching(&self, src: &Source, first: Span, second: Span, rest: &[Span]) -> Report {
         let text = |span: Span| &src.as_str()[span.range()];
-        let two = format!("two arguments: `{} {}`", text(first), text(second));
+        let atoms: Vec<_> = [first, second]
+            .iter()
+            .chain(rest)
+            .map(|&atom| text(atom))
+            .collect();
+        let apart = format!("separate arguments: `{}`", atoms.join(" "));
         Report {
             code: Some("P0002"),
             message: self.message.clone(),
@@ -52,9 +59,9 @@ impl ParseError {
                 "this word starts with no space before it",
             )),
             also: Some(label(Some(first), "this word ends here")),
-            hint: Some(match one_word(text(run)) {
-                Some(one) => format!("{two}; one argument: {one}"),
-                None => two,
+            hint: Some(match one_word(atoms) {
+                Some(one) => format!("{apart}; one argument: {one}"),
+                None => apart,
             }),
         }
     }

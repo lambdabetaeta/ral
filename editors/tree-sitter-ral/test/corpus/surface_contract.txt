@@ -99,10 +99,9 @@ multiline'#
   (comment))
 
 ================================================================================
-double quoted escapes and escaped newline remain supported
+double quoted escapes
 ================================================================================
-return "a\n\r\t\e\0\"\$\!\~\x41\u{1f600}\
-next"
+return "a\n\r\t\e\\\"\$\!\u{1f600}"
 --------------------------------------------------------------------------------
 
 (source_file
@@ -112,9 +111,6 @@ next"
         (cmd
           (return_stmt
             (string_double
-              (escape_sequence)
-              (escape_sequence)
-              (escape_sequence)
               (escape_sequence)
               (escape_sequence)
               (escape_sequence)
@@ -880,8 +876,8 @@ case $x [`ok: !handler]
 ================================================================================
 interpolation keys and delimited names have the same boundary as outside
 ================================================================================
-return "$x[0] !$x[0] !$(x)[text] $(x)[text] !{f}[a] $[1+2][0] !$[1][0]"
-return "$os-$arch $(name-) $ ! text"
+return "$x[0] $(x)[text] !{f}[a] $[1+2][0]"
+return "$os-$arch $(name-) a!$x ! ~/x xdg:config"
 return "$[
 1
 +
@@ -900,13 +896,6 @@ return "$[
                 (deref)
                 (index
                   (integer)))
-              (interp_force_plain
-                (indexed
-                  (deref)
-                  (index
-                    (integer))))
-              (interp_force_plain
-                (deref_paren))
               (interp_deref_paren
                 (deref_paren))
               (interp_force
@@ -923,11 +912,6 @@ return "$[
                   (integer)
                   (integer))
                 (index
-                  (integer)))
-              (interp_force_plain
-                (arith_expr
-                  (integer))
-                (index
                   (integer)))))))))
   (statement
     (chain
@@ -938,7 +922,8 @@ return "$[
               (interp_deref)
               (interp_deref)
               (interp_deref_paren
-                (deref_paren))))))))
+                (deref_paren))
+              (interp_deref)))))))
   (statement
     (chain
       (pipeline

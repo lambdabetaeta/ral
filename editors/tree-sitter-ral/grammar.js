@@ -76,14 +76,9 @@ function primary($, name, attached) {
     );
     case 'string_double': return seq(
       start('"'),
-      optional(choice(
-        alias(token.immediate(prec(2, '~')), $.tilde),
-        token.immediate(prec(2, /([^"\\$!~]|~[^"\\$!\/])[^"\\$!]*/)),
-      )),
       repeat(choice($.escape_sequence, $.interp_arith, $.interp_force,
         $.interp_deref_paren, $.interp_deref_index, $.interp_deref,
-        $.interp_force_plain, token.immediate(prec(1, /[^"\\$!]+/)),
-        token.immediate(prec(-1, choice('$', '!'))))),
+        token.immediate(prec(1, /[^\\"$!]+/)), token.immediate(prec(-1, '!')))),
       token.immediate('"'),
     );
     case 'block': return seq(start('{'), optional($.lambda_params), optional($._block_body), '}');
@@ -294,21 +289,12 @@ module.exports = grammar({
 
     bypass: $ => seq('^', alias(token.immediate(choice(IDENT, words('top'))), $.word)),
     escape_sequence: $ => token.immediate(seq('\\',
-      choice(/[nrte\\0"$!~]/, /x[0-9a-fA-F]{2}/, /u\{[0-9a-fA-F]{1,6}\}/, /\r\n?|\n/))),
+      choice(/[nrte\\"$!]/, /u\{[0-9a-fA-F]{1,6}\}/))),
     interp_arith: $ => seq(token.immediate('$['), optional(NL), $._arith, ']', repeat($.index)),
     interp_force: $ => seq(token.immediate('!{'), optional($._block_body), '}', repeat($.index)),
     interp_deref_paren: $ => node($, 'deref_paren', true),
     interp_deref_index: $ => seq(node($, 'deref', true), repeat1($.index)),
     interp_deref: $ => token.immediate(seq('$', DEREF_IDENT)),
-    interp_force_plain: $ => choice(
-      seq(token.immediate('!$'), field('operand', choice(
-        alias($._interp_forced_index, $.indexed), alias(token.immediate(DEREF_IDENT), $.deref)))),
-      seq(token.immediate('!$('), field('operand', alias($._interp_forced_name, $.deref_paren))),
-      seq(token.immediate('!$['), field('operand', alias($._interp_forced_expr, $.arith_expr)), repeat($.index))),
-    _interp_forced_index: $ => prec.left(3, seq(
-      alias(token.immediate(DEREF_IDENT), $.deref), repeat1($.index))),
-    _interp_forced_name: $ => seq(token.immediate(IDENT), token.immediate(')')),
-    _interp_forced_expr: $ => seq(optional(NL), $._arith, ']'),
 
     // Bounded fences; shorter quote/hash runs cannot consume a closing fence.
     ...Object.fromEntries([1, 2, 3].flatMap(n => {

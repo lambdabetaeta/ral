@@ -13,7 +13,7 @@ if $[not !{is-file "$repo_root/ral/Cargo.toml"}] {
 cargo +stable install --force --locked --path "$repo_root/ral"
 cargo +stable install --force --locked --path "$repo_root/exarch"
 
-let cargo_home = try { return !{env}[CARGO_HOME] } { |_| return "~/.cargo" }
+let cargo_home = try { return !{env}[CARGO_HOME] } { |_| return ~/.cargo }
 let ral_bin    = "$cargo_home/bin/ral"
 
 # ral-sh is a name, not a binary: the POSIX bridge lives in ral and keys on

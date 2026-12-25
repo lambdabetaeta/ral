@@ -1,0 +1,4 @@
+# codes: P0001
+# at: 4:13
+# contains: `\$`
+rg "^version$" Cargo.toml

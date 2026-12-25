@@ -9,8 +9,12 @@
 
 use std::borrow::Cow;
 
+use crate::path::{Abbrev, Base};
+use crate::source::Spanned;
 use crate::syntax::ast::Word;
-use crate::syntax::lexer::{Lexeme, Token, fence_level, is_bidi_control, is_ident, lex};
+use crate::syntax::lexer::{
+    Lexeme, StringPart, Token, fence_level, is_bidi_control, is_ident, is_ident_cont, lex,
+};
 use crate::syntax::numeral;
 
 /// True when `s` lexes as one bare word *and* reads back as the string `s`.
@@ -64,7 +68,7 @@ pub(crate) fn quote_label(s: &str, floor: usize) -> Cow<'_, str> {
 /// escapes.
 pub fn quoted(s: &str, floor: usize) -> String {
     if s.chars().any(is_hidden) {
-        format!("\"{}\"", escape_head(s))
+        format!("\"{}\"", escape_for_interpolation(s))
     } else {
         let hashes = "#".repeat(fence_level(s).max(floor));
         format!("{hashes}'{s}'{hashes}")
@@ -98,21 +102,8 @@ pub fn printable(s: &str) -> String {
     out
 }
 
-/// [`escape_for_interpolation`] at the head of a `"…"`, where an abbreviation
-/// would be read.
-fn escape_head(s: &str) -> String {
-    let body = escape_for_interpolation(s);
-    if s.starts_with('~') {
-        format!("\\{body}")
-    } else if s.starts_with("xdg:") {
-        format!("\\x78{}", &body[1..])
-    } else {
-        body
-    }
-}
-
-/// `s` escaped for use inside `"…"`; its head is the caller's concern.
-pub fn escape_for_interpolation(s: &str) -> String {
+/// `s` escaped for use inside `"…"`.
+fn escape_for_interpolation(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -127,46 +118,80 @@ pub fn escape_for_interpolation(s: &str) -> String {
     out
 }
 
-/// `run` re-spelled as one `"…"`: literal text escaped, an interpolation's
-/// body inlined, splices and bracketed interiors copied as written.  A dup
-/// (`2>&1`) is no word, so a run it opens has no one-word reading.
-pub(crate) fn one_word(run: &str) -> Option<String> {
-    let tokens = lex(run).ok()?;
-    if matches!(
-        tokens.first(),
-        Some(Lexeme {
-            token: Token::StderrToStdout,
-            ..
-        })
-    ) {
-        return None;
-    }
-    let mut body = String::new();
-    let mut depth = 0usize;
-    for (i, Lexeme { token, span }) in tokens.iter().enumerate() {
-        let (start, end) = (span.start as usize, span.end as usize);
-        let next = tokens.get(i + 1).map_or(end, |l| l.span.start as usize);
-        match token {
-            _ if depth > 0 => body.push_str(&run[start..next]),
-            Token::Word(Word::Plain(w) | Word::Path(w)) | Token::SingleQuoted(w) => {
-                // At the head of a `"…"` an abbreviation is read; in a literal it was text.
-                body.push_str(&if body.is_empty() {
-                    escape_head(w)
-                } else {
-                    escape_for_interpolation(w)
-                });
-            }
-            Token::Word(Word::Abbrev(_)) => body.push_str(&run[start..end]),
-            Token::DoubleQuoted(_) => body.push_str(&run[start + 1..end - 1]),
-            _ => body.push_str(&run[start..next]),
-        }
-        match token {
-            Token::LBrace | Token::LBracket => depth += 1,
-            Token::RBrace | Token::RBracket => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-    }
+/// Touching atoms as one `"…"` of the text they spell together; `None` where
+/// one has no spelling there, or two would read as something else.
+pub(crate) fn one_word<'a>(atoms: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut bodies: Vec<_> = atoms.into_iter().map(spliced).collect::<Option<_>>()?;
+    bodies.retain(|body| !body.is_empty());
+    let followers = bodies.iter().skip(1).map(AsRef::as_ref).chain([""]);
+    let body: String = bodies
+        .iter()
+        .zip(followers)
+        .map(|(body, next)| closed(body, next))
+        .collect::<Option<_>>()?;
     Some(format!("\"{body}\""))
+}
+
+/// `atom` as it is written inside `"…"`.
+fn spliced(atom: &str) -> Option<Cow<'_, str>> {
+    let tokens = lex(atom).ok()?;
+    // A plain word, or a pattern such as `[a-z]` that the lexer splits.
+    let is_text = |lexeme: &Lexeme<'_>| {
+        matches!(
+            lexeme.token,
+            Token::Word(Word::Plain(_) | Word::Path(_))
+                | Token::LBracket
+                | Token::RBracket
+                | Token::LBrace
+                | Token::RBrace
+                | Token::Comma
+                | Token::Eof
+        )
+    };
+    Some(match (&tokens[0].token, &tokens[1].token) {
+        _ if tokens.iter().all(is_text) => escape_for_interpolation(atom).into(),
+        (Token::SingleQuoted(text), Token::Eof) => escape_for_interpolation(text).into(),
+        (Token::DoubleQuoted(_), Token::Eof) => atom[1..atom.len() - 1].into(),
+        (
+            Token::Word(Word::Abbrev(Abbrev {
+                base: Base::Home,
+                suffix,
+            })),
+            Token::Eof,
+        ) => {
+            let suffix = suffix.as_deref().unwrap_or_default();
+            format!("!{{home}}{}", escape_for_interpolation(suffix)).into()
+        }
+        (Token::Bang, inner) if *inner != Token::LBrace => format!("!{{{atom}}}").into(),
+        (Token::Bang | Token::Variable { .. } | Token::Expr(_), _) => atom.into(),
+        _ => return None,
+    })
+}
+
+/// `body` as it is written before `next` in one `"…"`: a name that `next`
+/// would lengthen is closed, as `$(x)`.
+fn closed(body: &str, next: &str) -> Option<String> {
+    let source = format!("\"{body}\"");
+    let tokens = lex(&source).ok()?;
+    let Token::DoubleQuoted(parts) = &tokens[0].token else {
+        return None;
+    };
+    let is_splice = |part: &&Spanned<_>| matches!(part.item, StringPart::Splice(_));
+    let splice = match parts.iter().rfind(is_splice) {
+        Some(part) => part.span?.range(),
+        None => 0..0,
+    };
+    let (written, tail) = (&source[splice.clone()], &source[splice.end..=body.len()]);
+    // A name gives a trailing `-` back.
+    if let Some(name) = written.strip_prefix('$').filter(|name| is_ident(name))
+        && tail.bytes().all(|b| b == b'-')
+        && next.starts_with(|c| c == '[' || is_ident_cont(c))
+    {
+        return Some(format!("{}({name}){tail}", &source[1..=splice.start]));
+    }
+    let reads_on = (next.starts_with('[') && tail.is_empty() && !written.starts_with("$("))
+        || (next.starts_with('{') && tail.ends_with('!'));
+    (!reads_on).then(|| body.to_owned())
 }
 
 #[cfg(test)]
@@ -235,20 +260,147 @@ mod tests {
 
     // ── one_word ─────────────────────────────────────────────────────
 
-    /// `one_word` re-spells a run of touching atoms as one `"…"` that lexes
-    /// back to a single literal of the text the atoms spell together.
+    /// The parts a `"…"` reads as, literals that meet made one.
+    fn read(word: &str) -> Vec<(bool, String)> {
+        let tokens = lex(word).unwrap_or_else(|e| panic!("{word}: {e:?}"));
+        let Token::DoubleQuoted(parts) = &tokens[0].token else {
+            panic!("{word} is no string");
+        };
+        fused(parts.iter().map(|part| match &part.item {
+            StringPart::Literal(text) => (false, text.to_string()),
+            // `$x` and `$(x)` are one splice.
+            StringPart::Splice(_) => {
+                let written = &word[part.span.unwrap().range()];
+                (true, written.replace(['(', ')'], ""))
+            }
+        }))
+    }
+
+    fn fused(parts: impl Iterator<Item = (bool, String)>) -> Vec<(bool, String)> {
+        let mut all: Vec<(bool, String)> = Vec::new();
+        for (splice, text) in parts {
+            match all.last_mut() {
+                Some((false, before)) if !splice => before.push_str(&text),
+                _ => all.push((splice, text)),
+            }
+        }
+        all
+    }
+
+    /// Whatever touches, the one word offered is its atoms' text, or none is.
     #[test]
-    fn one_word_relexes_as_one_literal_of_the_same_text() {
-        for (run, text) in [
-            ("foo", "foo"),
-            ("a'b c'd", "ab cd"),
-            ("'$x !y \\ \"'", "$x !y \\ \""),
-            ("'~/x'", "~/x"),
-            ("'a\nb'", "a\nb"),
+    fn one_word_never_offers_another_text() {
+        let atoms = [
+            "a",
+            "-",
+            "007",
+            "~",
+            "~/d",
+            r"C:\t",
+            "''",
+            "'y'",
+            "'-y'",
+            "'[0]'",
+            "'{f}'",
+            "'!'",
+            "'$x'",
+            "'a\nb \"\\'",
+            "\"\"",
+            "\"y\"",
+            "\"!\"",
+            "\"[0]\"",
+            "\"{f}\"",
+            "\"\\$\"",
+            "\"$x\"",
+            "\"a\\n$x[0]\"",
+            "\"$x-\"",
+            "$x",
+            "$(x)",
+            "$x[k]",
+            "$[1]",
+            "!{f}",
+            "!{f}[k]",
+            "!$x",
+            "!$x[k]",
+            "[0]",
+            "{f}",
+        ];
+        let alone = |atom: &str| read(&one_word([atom]).unwrap_or_else(|| panic!("{atom}")));
+        for a in atoms {
+            for b in atoms {
+                for c in atoms {
+                    if let Some(word) = one_word([a, b, c]) {
+                        let apart = fused([a, b, c].into_iter().flat_map(alone));
+                        assert_eq!(read(&word), apart, "{a}{b}{c}: {word}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Any text is printed as itself, and two bodies of a `"…"` join as their
+    /// texts do.
+    #[test]
+    fn random_text_prints_and_joins_as_itself() {
+        let alphabet: Vec<char> = "ax0-~/$!{}[]()\"'#\\ \n\r\0\u{202E}".chars().collect();
+        let mut rng = fastrand::Rng::with_seed(4);
+        let mut draw = || -> String {
+            let length = rng.usize(0..7);
+            (0..length)
+                .map(|_| *rng.choice(&alphabet).unwrap())
+                .collect()
+        };
+        let mut joins = 0;
+        for _ in 0..50_000 {
+            let (u, v) = (draw(), draw());
+            lex_round_trip(&quote_word(&u), &u);
+            lex_round_trip(&format!("\"{}\"", escape_for_interpolation(&u)), &u);
+            let whole = |body: &str| {
+                let source = format!("\"{body}\"");
+                lex(&source).is_ok_and(|t| t[0].span.range() == (0..source.len()))
+            };
+            if whole(&u)
+                && whole(&v)
+                && let Some(u) = closed(&u, &v)
+            {
+                joins += 1;
+                let parts = [&u, &v].map(|body| read(&format!("\"{body}\"")));
+                let apart = fused(parts.into_iter().flatten());
+                assert_eq!(read(&format!("\"{u}{v}\"")), apart, "{u:?} {v:?}");
+            }
+        }
+        assert!(joins > 1000, "{joins}");
+    }
+
+    #[test]
+    fn one_word_is_offered_as_a_person_would_write_it() {
+        for (atoms, word) in [
+            (&["$d", "/x"][..], Some("\"$d/x\"")),
+            (&["$x", "'y'"], Some("\"$(x)y\"")),
+            (&["\"US$x\"", "'[0]'"], Some("\"US$(x)[0]\"")),
+            (&["~/", "$d", "'/a b'"], Some("\"!{home}/$d/a b\"")),
+            (&["!$r[k]", "'a'"], Some("\"!{!$r[k]}a\"")),
+            (&["$x", "''", "'y'"], Some("\"$(x)y\"")),
+            (&["[a-z]", "*.txt"], Some("\"[a-z]*.txt\"")),
+            (&["foo[k]", "a"], Some("\"foo[k]a\"")),
+            (&["'a'[k]", "a"], None),
+            (&[r"[\t]", "a"], Some(r#""[\\t]a""#)),
+            (&["[~]", "a"], None),
+            (&["a", "...[]"], None),
+            (&["{ echo $x }", "a"], None),
+            (&["(1+2)", "'a'"], None),
+            (&["\"!\"", "\"{f}\""], None),
+            (&["!{f}", "'[0]'"], None),
+            (&["$x[0]", "\"[1]\""], None),
+            (&["2>&1", "x"], None),
+            (&["xdg:config/", "$x"], None),
+            (&["foo", "['a']"], None),
         ] {
-            let word = one_word(run).unwrap_or_else(|| panic!("{run:?} is one word"));
-            assert!(word.starts_with('"'), "{word:?}");
-            lex_round_trip(&word, text);
+            assert_eq!(
+                one_word(atoms.iter().copied()).as_deref(),
+                word,
+                "{atoms:?}"
+            );
         }
     }
 
@@ -320,7 +472,7 @@ mod tests {
             ("\u{7f}\n\t", "\"\\u{7F}\n\t\""),
             ("\u{9b}2J\n", "\"\\u{9B}2J\n\""),
             ("a\r\n\tb", "\"a\\r\n\tb\""),
-            ("~\u{1b}", "\"\\~\\u{1B}\""),
+            ("~\u{1b}", "\"~\\u{1B}\""),
         ] {
             assert_eq!(quote_word(s), spelling, "{s:?}");
             lex_round_trip(spelling, s);

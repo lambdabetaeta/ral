@@ -80,7 +80,7 @@ let plugin = { |options|
                     prev: !{last ['', ...!{take $i $ws}]},
                     before: $before,
                     right: $l[right],
-                    literal: !{re-match "^['#]" $w[left]},
+                    literal: !{re-match "^['\"#]" $w[left]},
                 ]
             }
         },

@@ -14,9 +14,8 @@ use ral_core::path::complete::{PartialPath, TildeReading, spell_entry};
 use ral_core::protocol::probe::PathEntry;
 use ral_core::shell::runtime::Candidate;
 use ral_core::source::Spanned;
-use ral_core::syntax::ast::Word;
 use ral_core::syntax::lexer::{Lexeme, StringPart, Token, lex_open};
-use ral_core::syntax::{escape_for_interpolation, heads_command, quote_word};
+use ral_core::syntax::{heads_command, quote_word};
 use ral_core::text::rank;
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -119,17 +118,6 @@ pub(super) fn complete(
     engine: &dyn Transport,
     scan: &PathScan,
 ) -> (usize, Vec<Candidate>) {
-    complete_for(home().as_deref(), line, pos, engine, scan)
-}
-
-/// [`complete`] for the user whose home is `home`.
-fn complete_for(
-    home: Option<&str>,
-    line: &str,
-    pos: usize,
-    engine: &dyn Transport,
-    scan: &PathScan,
-) -> (usize, Vec<Candidate>) {
     let nothing = (pos, vec![]);
     // A name may hold a `-` but not end in one, so those just typed lex apart.
     if let Some(start) = variable_at(line[..pos].trim_end_matches('-')) {
@@ -145,19 +133,17 @@ fn complete_for(
     let (atom, before) =
         innermost(seen, pos).map_or((None, seen), |(atom, before)| (Some(atom), before));
     let at_command = before.last().is_none_or(|l| separates(&l.token));
+    let home = home();
     let quoted =
         atom.is_some_and(|l| matches!(l.token, Token::SingleQuoted(_) | Token::DoubleQuoted(_)));
-    // A `~` is home in a bare word and at the head of `"…"`, where it lexes as a
-    // splice; in `'…'` it is itself.
-    let mut head = "";
-    let typed;
+    // A quoted `~` is itself.
     let (start, partial) = match atom.map(|l| (&l.token, l.span)) {
         None => (pos, PartialPath::of("", TildeReading::Literal)),
         Some((Token::Word(_), span)) => (
             span.start as usize,
             PartialPath::of(
                 &line[span.start as usize..span.end as usize],
-                TildeReading::Home(home),
+                TildeReading::Home(home.as_deref()),
             ),
         ),
         Some((Token::SingleQuoted(body), span)) => (
@@ -166,14 +152,7 @@ fn complete_for(
         ),
         // A splice's value is not known here.
         Some((Token::DoubleQuoted(parts), span)) => {
-            let rest = match &parts[..] {
-                [first, rest @ ..] if let Some(at) = abbreviation(first) => {
-                    head = &line[at];
-                    rest
-                }
-                all => all,
-            };
-            let body = match rest {
+            let body = match &parts[..] {
                 [] => "",
                 [
                     Spanned {
@@ -183,13 +162,10 @@ fn complete_for(
                 ] => body,
                 _ => return nothing,
             };
-            typed = format!("{head}{body}");
-            let reading = if head.is_empty() {
-                TildeReading::Literal
-            } else {
-                TildeReading::Home(home)
-            };
-            (span.start as usize, PartialPath::of(&typed, reading))
+            (
+                span.start as usize,
+                PartialPath::of(body, TildeReading::Literal),
+            )
         }
         Some(_) => return nothing,
     };
@@ -205,7 +181,6 @@ fn complete_for(
         .filter(|e| partial.offers(&e.name) && (e.dir || !command))
         .map(|entry| Item::Path {
             quoted,
-            head,
             partial: &partial,
             entry,
         });
@@ -216,23 +191,6 @@ fn complete_for(
     };
     let pool = names.iter().map(|n| Item::Name(n)).chain(paths);
     (start, offer(partial.needle(), pool))
-}
-
-/// Where the abbreviation a `"…"` reads at its head stands, if `part` is it.
-fn abbreviation(part: &Spanned<StringPart<'_>>) -> Option<std::ops::Range<usize>> {
-    let StringPart::Splice(inner) = &part.item else {
-        return None;
-    };
-    let [
-        Lexeme {
-            token: Token::Word(Word::Abbrev(_)),
-            span,
-        },
-    ] = inner[..]
-    else {
-        return None;
-    };
-    Some(span.start as usize..span.end as usize)
 }
 
 /// The lexeme touching `pos` and those before it, among those of the innermost
@@ -285,8 +243,6 @@ enum Item<'a> {
     Path {
         /// The atom stands in quotes.
         quoted: bool,
-        /// The `~` or `xdg:NAME` read at the head of a `"…"`, else empty.
-        head: &'a str,
         partial: &'a PartialPath<'a>,
         entry: &'a PathEntry,
     },
@@ -304,8 +260,7 @@ impl AsRef<str> for Item<'_> {
 impl Item<'_> {
     /// A path replaces the whole atom, [`PartialPath::completed`], quoted
     /// unless a bare word; one that needs quoting has its `~` expanded first,
-    /// since a quoted `~` would not expand; but one typed at the head of a
-    /// `"…"` stays there, where it does.  A word shaped like a number keeps
+    /// since a quoted `~` would not expand.  A word shaped like a number keeps
     /// the quotes it was given: in `$[…]` or as an index it is text only so.
     fn candidate(self) -> Candidate {
         match self {
@@ -315,21 +270,11 @@ impl Item<'_> {
             },
             Item::Path {
                 quoted,
-                head,
                 partial,
                 entry,
             } => {
                 let display = spell_entry(&entry.name, entry.dir);
                 let full = partial.completed(&display);
-                if !head.is_empty()
-                    && let Some(rest) = full.strip_prefix(head)
-                {
-                    let replacement = format!("\"{head}{}\"", escape_for_interpolation(rest));
-                    return Candidate {
-                        replacement,
-                        display,
-                    };
-                }
                 let full = if matches!(quote_word(&full), Cow::Owned(_)) {
                     partial.expand(&full).unwrap_or(full)
                 } else {
@@ -526,24 +471,6 @@ mod tests {
         fn completed(&self, line: &str) -> (usize, Vec<Candidate>) {
             let line = line.replace("CWD", &ral_core::path::shown(self.cwd.path()));
             complete(&line, line.len(), &self.engine, &self.scan)
-        }
-    }
-
-    /// A `~` heading `"…"` is home, and the completed word keeps both.
-    #[test]
-    fn a_quoted_home_path_completes_in_its_quotes() {
-        let fixture = Fixture::new(&[], &["proj/", "proj/a $b"]);
-        let home = ral_core::path::shown(fixture.cwd.path());
-        for (line, replacement) in [
-            (r#"cat "~/pro"#, r#""~/proj/""#),
-            (r#"cat "~/pro""#, r#""~/proj/""#),
-            (r#"cat "~""#, r#""~/proj/""#),
-            (r#"cat "~/proj/a"#, r#""~/proj/a \$b""#),
-        ] {
-            let (engine, scan) = (&fixture.engine, &fixture.scan);
-            let (at, found) = complete_for(Some(&home), line, line.len(), engine, scan);
-            let found: Vec<&str> = found.iter().map(|c| c.replacement.as_str()).collect();
-            assert_eq!((at, found), (4, vec![replacement]), "{line:?}");
         }
     }
 

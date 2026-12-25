@@ -61,7 +61,7 @@ fn a_handler_takes_no_argument_the_program_would_refuse() {
             }
             let src = format!("within [{frame}] {{ let f = {{ |v| {call} }}; f {{ 1 }} }}");
             failure(&src);
-            let src = format!(r#"within [{frame}] {{ let f = {{ |v| {call} }}; f "a\0b" }}"#);
+            let src = format!(r#"within [{frame}] {{ let f = {{ |v| {call} }}; f "a\u{{0}}b" }}"#);
             failure(&src);
         }
     }

@@ -7,8 +7,8 @@
 # Run after any change to grammar.js or highlights.scm.
 
 let ts_dir      = resolve-path "!{dirname $SCRIPT}/tree-sitter-ral"
-let parser_dir  = "~/.local/share/nvim/site/parser"
-let queries_dir = "~/.config/nvim/queries/ral"
+let parser_dir  = "!{home}/.local/share/nvim/site/parser"
+let queries_dir = "!{home}/.config/nvim/queries/ral"
 
 echo "==> generating parser"
 within [dir: $ts_dir] {

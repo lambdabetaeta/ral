@@ -28,7 +28,7 @@ fn is_ident_start(ch: char) -> bool {
     ch.is_ascii_alphabetic() || ch == '_'
 }
 
-fn is_ident_cont(ch: char) -> bool {
+pub(crate) fn is_ident_cont(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'
 }
 
@@ -145,11 +145,9 @@ fn operator_prefix(source: &str) -> Option<(Operator, usize)> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum StringPart<'s> {
     Literal(Cow<'s, str>),
-    /// A `$…` or `!…` splice, as the very tokens it lexes to outside a
-    /// string — `$name`, `$(name)`, `$[…]`, `!{…}`, `!$name`, the two
-    /// undelimited forms with their `[key]` groups (see [`Lexer::scan_splice`])
-    /// — so the parser reads it as one atom.  Also a leading `~` before `/`
-    /// or the closing quote, as a lone abbreviation word.
+    /// `$name`, `$(name)`, `$[…]` or `!{…}`, all but `$(name)` with the
+    /// `[key]`s that touch it: the very tokens it lexes to outside a string,
+    /// so the parser reads it as one atom.
     Splice(Vec<Lexeme<'s>>),
 }
 
@@ -526,74 +524,6 @@ fn tokenize(
     Ok((tokens, lexer.unclosed_string))
 }
 
-#[derive(Default)]
-enum LiteralRun {
-    #[default]
-    Empty,
-    Slice {
-        start: u32,
-        end: u32,
-    },
-    Owned {
-        start: u32,
-        text: String,
-    },
-}
-
-impl LiteralRun {
-    fn push(&mut self, at: u32, next: u32, ch: char) {
-        match self {
-            Self::Empty => {
-                *self = Self::Slice {
-                    start: at,
-                    end: next,
-                }
-            }
-            Self::Slice { end, .. } => *end = next,
-            Self::Owned { start, text } => Self::push_owned(start, text, at, ch),
-        }
-    }
-
-    fn escape(&mut self, source: &str, at: u32, ch: Option<char>) {
-        let (mut start, mut text) = match std::mem::take(self) {
-            Self::Empty => (at, String::new()),
-            Self::Slice { start, end } => {
-                let prefix = &source[start as usize..end as usize];
-                let mut text = String::with_capacity(prefix.len() + ch.map_or(0, char::len_utf8));
-                text.push_str(prefix);
-                (start, text)
-            }
-            Self::Owned { start, text } => (start, text),
-        };
-        if let Some(ch) = ch {
-            Self::push_owned(&mut start, &mut text, at, ch);
-        }
-        *self = Self::Owned { start, text };
-    }
-
-    fn push_owned(start: &mut u32, text: &mut String, at: u32, ch: char) {
-        // A leading line continuation emits nothing and does not start the span.
-        if text.is_empty() {
-            *start = at;
-        }
-        text.push(ch);
-    }
-
-    fn take<'s>(&mut self, source: &'s str, at: Span) -> Option<Spanned<StringPart<'s>>> {
-        let (start, text) = match std::mem::take(self) {
-            Self::Slice { start, end } => {
-                (start, Cow::Borrowed(&source[start as usize..end as usize]))
-            }
-            Self::Owned { start, text } if !text.is_empty() => (start, Cow::Owned(text)),
-            Self::Empty | Self::Owned { .. } => return None,
-        };
-        Some(Spanned::new(
-            Span::new(at.file, start, at.start),
-            StringPart::Literal(text),
-        ))
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EofPolicy {
     RequireClosed,
@@ -882,12 +812,7 @@ impl<'a> Lexer<'a> {
             Some(',') if self.suppress_newline() => self.bump_simple(Token::Comma),
             Some('$') => {
                 self.bump();
-                self.scan_dollar()?.ok_or_else(|| {
-                    Self::error(
-                        self.finish(span),
-                        "expected a name after `$`: write `$name`, `$(name)`, or `$[…]`",
-                    )
-                })?
+                self.scan_dollar()?
             }
             Some('^') => self.bump_simple(Token::Caret),
             Some('!') => self.bump_simple(Token::Bang),
@@ -1149,109 +1074,62 @@ impl<'a> Lexer<'a> {
     fn scan_double_quoted(&mut self, span: Span) -> Result<Token<'a>, LexError> {
         self.bump();
         let opened = self.finish(span);
-        let mut parts = Vec::new();
-        let mut run = LiteralRun::default();
         let form = StringForm::DoubleQuoted;
-
+        let mut parts = Vec::new();
         loop {
-            // Where whatever this iteration produces begins — a part, or a
-            // literal run — read before any bumping.
-            let cursor = self.span();
+            let start = self.span();
+            let text = self.scan_text()?;
+            if !text.is_empty() {
+                parts.push(Spanned::new(self.finish(start), StringPart::Literal(text)));
+            }
+            let start = self.span();
             match self.peek() {
                 None => {
                     self.unclosed_string(opened, form)?;
-                    parts.extend(run.take(self.source, cursor));
                     break;
                 }
                 Some('"') => {
-                    parts.extend(run.take(self.source, cursor));
                     self.bump();
                     break;
                 }
-                Some('\\') => {
-                    let escape = self.bump_spanned();
-                    let ch = self.scan_double_quoted_escape(escape)?;
-                    run.escape(self.source, cursor.start, ch);
-                }
-                Some(sigil @ ('$' | '!')) => {
+                Some(_) => {
                     let splice = self
                         .scan_splice()
                         .map_err(|inner| Self::rewrap_inner_into_string(opened, form, inner))?;
-                    if let Some(tokens) = splice {
-                        parts.extend(run.take(self.source, cursor));
-                        parts.push(Spanned::new(
-                            self.finish(cursor),
-                            StringPart::Splice(tokens),
-                        ));
-                    } else {
-                        // A sigil that opens nothing is text: `"$ 5"`, `"hi!"`.
-                        run.push(cursor.start, self.byte_pos(), sigil);
-                    }
-                }
-                Some(_)
-                    if cursor.start == opened.end
-                        && let Some((len, abbrev)) = self.quoted_abbrev() =>
-                {
-                    self.pos += len;
-                    let span = self.finish(cursor);
-                    let token = Token::Word(Word::Abbrev(abbrev));
-                    parts.push(Spanned::new(
-                        span,
-                        StringPart::Splice(vec![Lexeme { token, span }]),
-                    ));
-                }
-                Some(ch) => {
-                    self.bump();
-                    run.push(cursor.start, self.byte_pos(), ch);
+                    parts.push(Spanned::new(self.finish(start), StringPart::Splice(splice)));
                 }
             }
         }
-
         Ok(Token::DoubleQuoted(parts))
     }
 
-    /// The abbreviation `"…"` reads at its head: one before a `/` or the
-    /// closing quote.
-    fn quoted_abbrev(&self) -> Option<(usize, Abbrev)> {
-        let rest = self.rest();
-        let end = rest.find(['/', '"'])?;
-        let abbrev = Abbrev::parse_for(&rest[..end], self.rules)?;
-        abbrev.suffix.is_none().then_some((end, abbrev))
+    /// The text of a `"…"` up to a splice, the closing quote or the end of
+    /// input; borrowed when it holds no escape.
+    fn scan_text(&mut self) -> Result<Cow<'a, str>, LexError> {
+        let mut text = Cow::Borrowed("");
+        loop {
+            let rest = self.rest();
+            let end = rest
+                .char_indices()
+                .find(|&(at, ch)| matches!(ch, '"' | '\\' | '$') || rest[at..].starts_with("!{"))
+                .map_or(rest.len(), |(at, _)| at);
+            text += &rest[..end];
+            self.pos += end;
+            if self.peek() != Some('\\') {
+                return Ok(text);
+            }
+            text.to_mut().push(self.scan_escape()?);
+        }
     }
 
-    /// Decode after `\`; a line continuation contributes no character.
-    fn scan_double_quoted_escape(&mut self, escape: Span) -> Result<Option<char>, LexError> {
-        let ch = match self.bump() {
+    fn scan_escape(&mut self) -> Result<char, LexError> {
+        let escape = self.bump_spanned();
+        Ok(match self.bump() {
             Some('n') => '\n',
             Some('r') => '\r',
             Some('t') => '\t',
-            Some('0') => '\0',
             Some('e') => '\x1b',
-            Some(ch @ ('\\' | '"' | '$' | '!' | '~')) => ch,
-            // At the end of input the caller's loop reports the string open.
-            Some('\n') | None => return Ok(None),
-            Some('\r') => {
-                self.eat('\n');
-                return Ok(None);
-            }
-            Some('x') => {
-                let digits = self.take_hex(2);
-                if digits.len() != 2 {
-                    return Err(Self::error(
-                        self.finish(escape),
-                        "\\x escape needs two hex digits",
-                    ));
-                }
-                let byte = u8::from_str_radix(digits, 16).expect("two hex digits");
-                if !byte.is_ascii() {
-                    return Err(Self::error(
-                        self.finish(escape),
-                        "\\xNN is limited to \\x00 through \\x7F; write non-ASCII characters \
-                         directly or as \\u{…}",
-                    ));
-                }
-                char::from(byte)
-            }
+            Some(ch @ ('\\' | '"' | '$' | '!')) => ch,
             Some('u') => {
                 if !self.eat('{') {
                     return Err(Self::error(
@@ -1274,20 +1152,27 @@ impl<'a> Lexer<'a> {
                     )
                 })?
             }
-            Some('\'') => {
-                return Err(Self::error(
-                    self.finish(escape),
-                    "`'` needs no escape inside a double-quoted string: write it directly",
-                ));
+            ch => {
+                let message = match ch {
+                    Some(ch @ ('0' | 'x')) => format!(
+                        "`\\{ch}` is no escape in ral: the escape character is `\\e`, NUL is \
+                         `\\u{{0}}`, and any character is `\\u{{…}}`, its number in hex"
+                    ),
+                    None | Some('\n' | '\r') => "a `\\` at a line end joins no lines: a line \
+                         break inside double quotes is text. Write the text on one line, or \
+                         bind its parts with `let` and write `\"$a$b\"`"
+                        .into(),
+                    Some(ch @ ('\'' | '~')) => format!(
+                        "`{ch}` needs no escape inside a double-quoted string: write it directly"
+                    ),
+                    Some(ch) => format!(
+                        "unknown escape `\\{ch}` in double-quoted string: a backslash is written \
+                         `\\\\`, or stands as it is in `'…'`"
+                    ),
+                };
+                return Err(Self::error(self.finish(escape), message));
             }
-            Some(ch) => {
-                return Err(Self::error(
-                    self.finish(escape),
-                    format!("unknown escape `\\{ch}` in double-quoted string"),
-                ));
-            }
-        };
-        Ok(Some(ch))
+        })
     }
 
     fn take_hex(&mut self, max: usize) -> &'a str {
@@ -1301,69 +1186,34 @@ impl<'a> Lexer<'a> {
         &self.source[start..self.pos]
     }
 
-    /// A splice inside `"…"`, at its `$` or `!`: the tokens of `$name`,
-    /// `$(name)`, `$[…]`, `!{…}` or `!$name`.  `None` when the sigil opens
-    /// nothing and is text.
-    ///
-    /// `$(name)` marks the end of a name, so the `[` after it is string
-    /// text; every other splice continues into adjacent `[key]` groups.
-    fn scan_splice(&mut self) -> Result<Option<Vec<Lexeme<'a>>>, LexError> {
+    /// A splice inside `"…"`, at its `$` or `!{`.
+    fn scan_splice(&mut self) -> Result<Vec<Lexeme<'a>>, LexError> {
         let start = self.span();
-        let mut tokens = Vec::new();
-        if self.peek() == Some('!') {
-            self.bump();
-            match self.peek() {
-                Some('{') => {
-                    tokens.push(Lexeme {
-                        token: Token::Bang,
-                        span: self.finish(start),
-                    });
-                    self.scan_splice_group(DelimKind::Brace, &mut tokens)?;
-                }
-                // `{` is kept so the `${…}` diagnostic still fires.
-                Some('$')
-                    if self
-                        .peek_n(1)
-                        .is_some_and(|c| is_ident_start(c) || matches!(c, '(' | '[' | '{')) =>
-                {
-                    tokens.push(Lexeme {
-                        token: Token::Bang,
-                        span: self.finish(start),
-                    });
-                    let dollar = self.span();
-                    self.bump();
-                    let token = self.scan_dollar()?.expect("guard saw a `$` form");
-                    tokens.push(Lexeme {
-                        token,
-                        span: self.finish(dollar),
-                    });
-                }
-                _ => return Ok(None),
-            }
+        let bang = self.eat('!');
+        let token = if bang {
+            Token::Bang
         } else {
             self.bump();
-            match self.scan_dollar()? {
-                Some(token) => tokens.push(Lexeme {
-                    token,
-                    span: self.finish(start),
-                }),
-                None => return Ok(None),
-            }
-        }
+            self.scan_dollar()?
+        };
         let delimited = matches!(
-            tokens.last(),
-            Some(Lexeme {
-                token: Token::Variable {
-                    delimited: true,
-                    ..
-                },
+            token,
+            Token::Variable {
+                delimited: true,
                 ..
-            })
+            }
         );
+        let mut tokens = vec![Lexeme {
+            token,
+            span: self.finish(start),
+        }];
+        if bang {
+            self.scan_splice_group(DelimKind::Brace, &mut tokens)?;
+        }
         while !delimited && self.peek() == Some('[') {
             self.scan_splice_group(DelimKind::Bracket, &mut tokens)?;
         }
-        Ok(Some(tokens))
+        Ok(tokens)
     }
 
     fn scan_splice_group(
@@ -1386,17 +1236,17 @@ impl<'a> Lexer<'a> {
     }
 
     /// The token after a `$` the caller consumed: `$name`, `$(name)`, or
-    /// `$[…]`; `None` for a bare `$`.  A name never ends with `-`, so
-    /// `$os-$arch` is two derefs around a `-`.
+    /// `$[…]`.  A name never ends with `-`, so `$os-$arch` is two derefs
+    /// around a `-`.
     /// A following `[key]` is not this token's business: outside a string it
     /// lexes as an ordinary bracket group and the parser reads the adjacency.
-    fn scan_dollar(&mut self) -> Result<Option<Token<'a>>, LexError> {
+    fn scan_dollar(&mut self) -> Result<Token<'a>, LexError> {
         let dollar = Span::new(self.file, self.byte_pos() - 1, self.byte_pos());
         match self.peek() {
-            Some(ch) if is_ident_start(ch) => Ok(Some(Token::Variable {
+            Some(ch) if is_ident_start(ch) => Ok(Token::Variable {
                 name: self.scan_ident(),
                 delimited: false,
-            })),
+            }),
             Some('{') => Err(Self::error(
                 dollar,
                 "`${…}` is bash: write `$name`, `$(name)` to mark where a name ends, \
@@ -1462,17 +1312,21 @@ impl<'a> Lexer<'a> {
                     }
                 }
                 self.bump();
-                Ok(Some(Token::Variable {
+                Ok(Token::Variable {
                     name,
                     delimited: true,
-                }))
+                })
             }
             Some('[') => {
                 let open = self.bump_spanned();
                 let (body, _) = self.scan_token_group(open, DelimKind::Expr)?;
-                Ok(Some(Token::Expr(body)))
+                Ok(Token::Expr(body))
             }
-            _ => Ok(None),
+            _ => Err(Self::error(
+                dollar,
+                "a `$` opens `$name`, `$(name)` or `$[…]`; the text `$` is written `\\$` inside \
+                 double quotes, and as it is inside `'…'`",
+            )),
         }
     }
 
@@ -1766,11 +1620,7 @@ mod tests {
             // `>~` streams unless the `~` begins a path.
             ("echo hi >~/dir", "echo hi > home:~/dir"),
             ("echo hi >~ sock", "echo hi >~ sock"),
-            ("\"~/a b\"", "str(<home:~> \"/a b\")"),
-            (
-                "\"~5\" \"a~/b\" \"\\~/x\"",
-                "str(\"~5\") str(\"a~/b\") str(\"~/x\")",
-            ),
+            ("\"~/a b\"", "str(\"~/a b\")"),
         ]);
     }
 
@@ -1853,7 +1703,7 @@ mod tests {
             ("$os-$arch", "$os - $arch"),
             ("\"$os-$arch\"", "str(<$os> \"-\" <$arch>)"),
             ("\"$os-arch\"", "str(<$os-arch>)"),
-            ("\"cost: $ 5!$ ok !$-\"", "str(\"cost: $ 5!$ ok !$-\")"),
+            ("\"hi!$x !$[1]\"", "str(\"hi!\" <$x> \" !\" <$[1]>)"),
         ]);
         for source in ["$(foo-)", "\"$(foo-)\"", "$(1)", "$(name]"] {
             lex(source).expect_err(source);
@@ -1878,11 +1728,9 @@ mod tests {
     fn a_splice_is_the_tokens_it_spells_outside() {
         for splice in [
             "$x",
-            "!$x",
             "!{echo hello}",
             "$x[k]",
             "$h[file][0]",
-            "!$x[k]",
             "!{f}[k]",
             "$[xs][0]",
         ] {
@@ -1903,38 +1751,22 @@ mod tests {
                 "{splice}"
             );
         }
-        lexes(&[
-            ("\"$(x)[k]\"", "str(<$(x)> \"[k]\")"),
-            ("\"!$(x)[k]\"", "str(<! $(x)> \"[k]\")"),
-        ]);
-    }
-
-    /// A `\`-continuation appends nothing, so the literal after it begins at
-    /// its first character.
-    #[test]
-    fn line_continuation_does_not_stretch_a_literals_span() {
-        for (source, literal) in [("\"\\\n$x y\"", " y"), ("\"\\\nabc\"", "abc")] {
-            let tokens = lex(source).unwrap();
-            let Token::DoubleQuoted(parts) = &tokens[0].token else {
-                panic!("expected a string");
-            };
-            let part = parts.last().unwrap();
-            assert_eq!(part.item, StringPart::Literal(literal.into()));
-            assert_eq!(&source[part.span.unwrap().range()], literal);
-        }
+        lexes(&[("\"$(x)[k]\"", "str(<$(x)> \"[k]\")")]);
     }
 
     #[test]
     fn escapes_decode_or_are_refused_at_the_escape() {
-        lexes(&[
-            (r#""\x41\x7F\x00""#, "str(\"A\\u{7f}\\0\")"),
-            (r#""\u{41}\u{0}\u{1F600}""#, "str(\"A\\0😀\")"),
+        lexes(&[(r#""\u{41}\u{0}\u{1F600}""#, "str(\"A\\0😀\")")]);
+        refuses(&[
+            (r#""abc\q""#, r"\q", "escape"),
+            (r#""\033[31m""#, r"\0", r"`\e`"),
+            (r#""\x41""#, r"\x", r"`\u{…}`"),
+            ("\"a\\\nb\"", "\\\n", "joins no lines"),
+            (r#""\~/x""#, r"\~", "needs no escape"),
+            (r#""5$""#, "$", r"`\$`"),
+            (r#""^$|x""#, "$", r"`\$`"),
         ]);
-        refuses(&[(r#""abc\q""#, r"\q", "escape")]);
         for source in [
-            r#""\x80""#,
-            r#""\xZZ""#,
-            r#""\x4""#,
             r#""\u{D800}""#,
             r#""\u{110000}""#,
             r#""\u{1234567}""#,
@@ -2081,8 +1913,7 @@ mod tests {
         }
         for source in [
             "echo \"\\$1\"",
-            "echo \"$ 5\"",
-            "echo \"US$$x\"",
+            "echo \"US\\$$x\"",
             "echo '$1'",
             "cmd a\\ b",
             "cmd '\\'",

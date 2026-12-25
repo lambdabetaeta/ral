@@ -193,35 +193,25 @@
   },
   {
     "name": "all simple double quote escapes",
-    "source": "\"\\n \\r \\t \\e \\\\ \\0 \\\" \\$ \\! \\~\"\n",
+    "source": "\"\\n \\r \\t \\e \\\\ \\\" \\$ \\!\"\n",
     "scopes": {
-      "constant.character.escape.ral": ["\\n", "\\r", "\\t", "\\e", "\\\\", "\\0", "\\\"", "\\$", "\\!", "\\~"],
+      "constant.character.escape.ral": ["\\n", "\\r", "\\t", "\\e", "\\\\", "\\\"", "\\$", "\\!"],
       "punctuation.definition.string.end.ral": ["\""]
     }
   },
   {
-    "name": "hex and one to six digit Unicode escapes",
-    "source": "\"\\x00 \\x4A \\x7f \\u{0} \\u{e9} \\u{263} \\u{1F60} \\u{1f600} \\u{10FFFF}\"\n",
+    "name": "one to six digit Unicode escapes",
+    "source": "\"\\u{0} \\u{e9} \\u{263} \\u{1F60} \\u{1f600} \\u{10FFFF}\"\n",
     "scopes": {
-      "constant.character.escape.ral": ["\\x00", "\\x4A", "\\x7f", "\\u{0}", "\\u{e9}", "\\u{263}", "\\u{1F60}", "\\u{1f600}", "\\u{10FFFF}"]
+      "constant.character.escape.ral": ["\\u{0}", "\\u{e9}", "\\u{263}", "\\u{1F60}", "\\u{1f600}", "\\u{10FFFF}"]
     }
   },
   {
     "name": "malformed escapes do not acquire valid escape scopes",
-    "source": "\"\\q \\x4 \\xGG \\u{} \\u{1234567} \\u{gg} \\u1234 \\'\"\n",
+    "source": "\"\\q \\x4 \\xGG \\u{} \\u{1234567} \\u{gg} \\u1234 \\' \\x41 \\0 \\~ \\\n\"\n",
     "scopes": {
       "constant.character.escape.ral": [],
       "punctuation.definition.string.end.ral": ["\""]
-    }
-  },
-  {
-    "name": "escaped LF CRLF and CR preserve double quote state",
-    "source": "\"a\\\nb\\\r\nc\\\rd\" 42\n",
-    "scopes": {
-      "constant.character.escape.ral": ["\\\n", "\\\r\n", "\\\r"],
-      "string.quoted.double.ral": ["\"a\\\nb\\\r\nc\\\rd\""],
-      "punctuation.definition.string.end.ral": ["\""],
-      "constant.numeric.ral": []
     }
   },
   {
@@ -238,10 +228,10 @@
     }
   },
   {
-    "name": "string force scopes only bang and reuses interpolation operands",
+    "name": "a bang before a dollar in a string is text",
     "source": "\"!$name !$(name-) !$[1+2] !$xs[0] !name ! name !$ !\"\n",
     "scopes": {
-      "keyword.operator.force.ral": ["!", "!", "!", "!"],
+      "keyword.operator.force.ral": [],
       "variable.other.ral": ["name", "name-", "xs"],
       "punctuation.definition.variable.ral": ["$", "$"],
       "punctuation.definition.variable.begin.ral": ["$("],
@@ -267,7 +257,7 @@
       "variable.other.ral": ["name", "name", "foo-bar", "_", "a", "name-", "name-2", "foo-bar", "name", "foo-bar", "xs", "xs", "name-", "name", "name-"],
       "punctuation.section.index.ral": ["[0]"],
       "punctuation.section.index.begin.ral": ["["],
-      "keyword.operator.force.ral": ["!", "!"],
+      "keyword.operator.force.ral": [],
       "keyword.operator.arithmetic.ral": ["+"]
     }
   },

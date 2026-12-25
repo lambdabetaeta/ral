@@ -168,7 +168,7 @@ mod tests {
                 15,
             ),
             // Only the text left of the cursor fails to lex.
-            (r#"ls "a\x▮41""#, &["ls", r"a\x41"], 1, 3, "", 10),
+            (r#"ls "a\u▮{41}""#, &["ls", r"a\u{41}"], 1, 3, "", 12),
         ] {
             let at = parse(marked).unwrap_or_else(|| panic!("cannot lex {marked:?}"));
             assert_eq!(

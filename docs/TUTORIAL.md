@@ -132,7 +132,9 @@ Single quotes are literal. Double quotes interpolate:
 
 Inside double quotes, `$name` inserts a binding, `$record[field]` inserts a
 field, `!{command}` runs a command, and `$[…]` computes an expression. The
-usual explicit escapes include `\n`, `\t`, `\\`, `\"`, `\xNN`, and `\u{…}`.
+escapes are `\n`, `\r`, `\t`, `\e`, `\\`, `\"`, `\$`, `\!`, and `\u{…}`; a dollar
+sign is always `\$`. A `~` in quotes is text, so a path under the home directory
+that needs quotes is `"!{home}/my folder"`.
 
 Only text, numbers, and `true`/`false` interpolate directly; `()` is nothing to
 print. Convert collections and bytes explicitly; blocks and handles have no

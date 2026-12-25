@@ -266,14 +266,13 @@ fn an_abbreviation_in_data_is_a_name() {
     let listed = "let n = filter { |e| return $[$e[name] == '~'] } !{list-dir .}; \
                   list-dir $n[0][name]";
     assert!(scoped(listed).contains("secret"));
-    for written in [
-        "~/secret",
-        "\"~/secret\"",
-        "xdg:config/secret",
-        "\"xdg:config/secret\"",
+    for (written, read) in [
+        ("~/secret", "HOME"),
+        ("xdg:config/secret", "HOME"),
+        ("\"~/secret\"", "CHANGED"),
     ] {
         let body = format!("let b = /bin/cat {written}; return $b");
-        assert_eq!(scoped(&body), "HOME", "{written}");
+        assert_eq!(scoped(&body), read, "{written}");
     }
 }
 
@@ -285,6 +284,7 @@ fn a_quoted_abbreviation_that_names_nothing_says_it_is_text() {
     for body in [
         "from-string < '~/absent'",
         "to-string x > '~/absent'",
+        "from-string < \"~/absent\"",
         "list-dir 'xdg:config/absent'",
         "cd '~'",
         "file-info '~/absent'",
