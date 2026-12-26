@@ -54,9 +54,6 @@ pub(crate) enum Silent {
     /// This binary again, as an exarchate with `--serve`.  It raises no card: the user's own
     /// command, before any agent.
     Start,
-    /// The null device, where the stdin and stdout of a served exarchate go.  It raises no card:
-    /// nothing is read from it, and nothing kept.
-    Null,
     /// logind's word on whether a user's processes outlive their login, for `exarch --detach`.
     #[cfg(target_os = "linux")]
     Logind,

@@ -11,6 +11,7 @@ use crate::record::AgentId;
 use crate::redirect::Standard;
 use crate::site::{Silent, site};
 use ral_core::own::OwnDir;
+use ral_core::path::open_discard;
 use ral_core::process::{RootCause, SessionScope, forward_ambient};
 use std::ffi::OsString;
 use std::fs::File;
@@ -151,7 +152,7 @@ fn first_words(window: &mut Window, words: String) -> Result<(), String> {
 /// writes them.
 pub(crate) fn aside(stop: SessionScope) -> io::Result<(PipeReader, File)> {
     let taken = |stream: Standard| {
-        let original = stream.point(null)?;
+        let original = stream.point(open_discard)?;
         original.ok_or_else(|| io::Error::other("there is no standard stream to speak on"))
     };
     let (from, to) = (taken(Standard::In)?, taken(Standard::Out)?);
@@ -167,13 +168,6 @@ pub(crate) fn aside(stop: SessionScope) -> io::Result<(PipeReader, File)> {
 pub(crate) fn console(run: &OwnDir) -> io::Result<()> {
     let log = || run.append(STDOUT_LOG).map_err(io::Error::from);
     Standard::Out.point(log).map(drop)
-}
-
-fn null() -> io::Result<File> {
-    let mut options = File::options();
-    options.read(true).write(true);
-    let device = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    site!(Silent::Null, options => open(device))
 }
 
 /// logind's `KillUserProcesses`; where nobody says, not.

@@ -363,7 +363,7 @@ pub(super) fn path_within_str(path: &str, prefix: &str) -> bool {
 }
 
 /// Component-wise prefix test under `collision_key`: split as
-/// [`starts_with_windows_identity`] splits, by
+/// [`windows_components`] splits, by
 /// [`Path::components`] otherwise, then compared key by key, so no fold
 /// crosses a component boundary (`/w/secretsx` is not within `/w/Secrets`).
 fn starts_with_collision(path: &Path, prefix: &Path, rules: PathRules) -> bool {
@@ -393,22 +393,6 @@ fn components_start_with<T>(
     same: impl Fn(T, T) -> bool,
 ) -> bool {
     prefix.all(|q| path.next().is_some_and(|p| same(p, q)))
-}
-
-/// Component-wise prefix test by Windows path identity: `/` ≡ `\`,
-/// ASCII-case-insensitive components, a `\\?\`-verbatim prefix equivalent to its
-/// plain spelling. The ASCII-only comparison can miss non-ASCII NTFS
-/// equivalences.
-///
-/// Display only, for abbreviating home to `~`. Grant containment uses
-/// [`path_within`]: allowances compare stored names; exclusions compare
-/// collision keys.
-pub(crate) fn starts_with_windows_identity(path: &str, prefix: &str) -> bool {
-    components_start_with(
-        windows_components(path.as_bytes()),
-        windows_components(prefix.as_bytes()),
-        <[u8]>::eq_ignore_ascii_case,
-    )
 }
 
 /// A native path as one key under which every spelling some filesystem may
@@ -638,10 +622,6 @@ mod tests {
         };
         assert!(within(r"\\?\C:\w\éclair\x", "c:/W/ÉCLAIR"));
         assert!(!within(r"C:\w\eclair", r"C:\w\Éclair"));
-        assert!(!starts_with_windows_identity(
-            r"C:\w\éclair",
-            r"C:\w\Éclair"
-        ));
     }
 
     #[test]
@@ -654,40 +634,6 @@ mod tests {
             !windows_stored_components(os(r"C:\Work"))
                 .eq(windows_stored_components(os(r"C:\work")))
         );
-    }
-
-    /// `(path, prefix, expected)`.  The forward-slash verbatim rows
-    /// matter: a `//?/`-spelled access must not bypass a `\\?\`- or
-    /// plain-spelled deny, so `/` and `\` are interchangeable throughout; a
-    /// `UNC` head folds only after a verbatim prefix.
-    #[test]
-    fn starts_with_windows_identity_table() {
-        let rows = [
-            (r"C:\WORK\sub", r"c:\work", true),
-            (r"c:\Work\Sub", r"C:\WORK", true),
-            (r"c:/work/sub", r"C:\work", true),
-            (r"C:\work\sub", "c:/work", true),
-            (r"\\?\C:\work\sub", r"C:\work", true),
-            (r"C:\work\sub", r"\\?\C:\work", true),
-            (r"\\?\C:\work\sub", r"\\?\c:\WORK", true),
-            (r"\\?\UNC\server\share\sub", r"\\server\share", true),
-            (r"//?/C:/work/sub", r"C:\work", true),
-            (r"C:\work\sub", "//?/c:/work", true),
-            (r"//?/C:/work/sub", r"\\?\c:\WORK", true),
-            (r"//?\C:\work/sub", r"C:\work", true),
-            ("//?/UNC/server/share/sub", r"\\server\share", true),
-            (r"\\?\unc\srv\sh\x", r"\\srv\sh", true),
-            (r"UNC\srv\x", r"\\srv", false),
-            (r"C:\workshop", r"C:\work", false),
-            (r"D:\work\sub", r"C:\work", false),
-        ];
-        for (path, prefix, want) in rows {
-            assert_eq!(
-                starts_with_windows_identity(path, prefix),
-                want,
-                "{path} under {prefix}"
-            );
-        }
     }
 
     #[cfg(any(windows, target_os = "macos"))]

@@ -160,19 +160,15 @@ fn posix_home_tail<'a>(path: &'a str, home: &str) -> Option<Vec<&'a str>> {
 /// Match the home prefix under Windows display identity. The tail keeps
 /// the case of the original path.
 fn windows_home_tail<'a>(path: &'a str, home: &str) -> Option<Vec<&'a str>> {
-    if !super::identity::starts_with_windows_identity(path, home) {
-        return None;
-    }
-    let home_depth = super::lex::windows_components(home.as_bytes()).count();
-    // The head fold without the case fold: the displayed tail must keep
-    // `path`'s own casing, not `home`'s.
-    let head = super::lex::windows_head(path);
-    Some(
-        head.split(|c| PathRules::Windows.is_separator(c))
-            .filter(|c| !c.is_empty())
-            .skip(home_depth)
-            .collect(),
-    )
+    let mut tail = super::lex::windows_head(path)
+        .split(|c| PathRules::Windows.is_separator(c))
+        .filter(|name| !name.is_empty());
+    super::lex::windows_components(home.as_bytes())
+        .all(|name| {
+            tail.next()
+                .is_some_and(|own| own.as_bytes().eq_ignore_ascii_case(name))
+        })
+        .then(|| tail.collect())
 }
 
 #[cfg(test)]
@@ -314,6 +310,35 @@ mod tests {
         ] {
             let shown = abbreviate_home_for(path, home, rules);
             assert_eq!(shown, want, "{path} at home {home:?} under {rules:?}");
+        }
+    }
+
+    /// Forward-slash verbatim spellings match too, and `UNC` marks a share
+    /// only after a verbatim prefix.
+    #[test]
+    fn a_home_prefix_is_matched_by_windows_display_identity() {
+        for (path, home, within) in [
+            (r"C:\WORK\sub", r"c:\work", true),
+            (r"c:\Work\Sub", r"C:\WORK", true),
+            (r"c:/work/sub", r"C:\work", true),
+            (r"C:\work\sub", "c:/work", true),
+            (r"\\?\C:\work\sub", r"C:\work", true),
+            (r"C:\work\sub", r"\\?\C:\work", true),
+            (r"\\?\C:\work\sub", r"\\?\c:\WORK", true),
+            (r"\\?\UNC\server\share\sub", r"\\server\share", true),
+            (r"//?/C:/work/sub", r"C:\work", true),
+            (r"C:\work\sub", "//?/c:/work", true),
+            (r"//?/C:/work/sub", r"\\?\c:\WORK", true),
+            (r"//?\C:\work/sub", r"C:\work", true),
+            ("//?/UNC/server/share/sub", r"\\server\share", true),
+            (r"\\?\unc\srv\sh\x", r"\\srv\sh", true),
+            (r"UNC\srv\x", r"\\srv", false),
+            (r"C:\workshop", r"C:\work", false),
+            (r"D:\work\sub", r"C:\work", false),
+            (r"C:\w\éclair", r"C:\w\Éclair", false),
+        ] {
+            let shown = abbreviate_home_for(path, Some(home), PathRules::Windows);
+            assert_eq!(shown.starts_with('~'), within, "{path} at {home}: {shown}");
         }
     }
 }

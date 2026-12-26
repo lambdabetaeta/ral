@@ -29,17 +29,6 @@ use std::{mem, thread};
 /// How long a run that is over waits for its windows to hang up.
 const PARTING: Duration = Duration::from_secs(5);
 
-/// What is done with a switched model.
-pub(crate) type Save = Box<dyn Fn(&state::State) -> Result<(), String> + Send + Sync>;
-
-/// Save it in `project`, or say why there is none to save in.
-pub(crate) fn saving_in(project: Result<OwnDir, String>) -> Save {
-    Box::new(move |switched| {
-        let project = project.as_ref().map_err(Clone::clone)?;
-        state::save(project, switched)
-    })
-}
-
 /// Reads the accounts anew, and says what could not be read.
 pub(crate) type Reread = Arc<dyn Fn(&Mutex<CredentialStore>) -> Unread + Send + Sync>;
 
@@ -48,7 +37,8 @@ pub(crate) struct Hub {
     reread: Reread,
     bureau: Arc<Bureau>,
     about: About,
-    save: Save,
+    /// Where a switched model is saved, or why it cannot be.
+    project: Result<OwnDir, String>,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -109,7 +99,7 @@ impl Hub {
         port: Port,
         bureau: Arc<Bureau>,
         about: About,
-        save: Save,
+        project: Result<OwnDir, String>,
         reread: Reread,
     ) -> Arc<Self> {
         let state = State {
@@ -125,7 +115,7 @@ impl Hub {
             reread,
             bureau,
             about,
-            save,
+            project,
             state: Mutex::new(state),
             changed: Condvar::new(),
         })
@@ -267,7 +257,10 @@ impl Hub {
                 .port
                 .certify(commit.number())
                 .map_err(|why| why.to_string())
-                .and_then(|()| (self.save)(&switched));
+                .and_then(|()| {
+                    let project = self.project.as_ref().map_err(Clone::clone)?;
+                    state::save(project, &switched)
+                });
             if let Err(why) = saved {
                 let trouble = format!(
                     "the choice of {} is not saved, so the next launch opens on the one before: {why}",
@@ -564,8 +557,8 @@ mod tests {
                 let host = testkit::host(testkit::trunk(false));
                 let bureau = Arc::new(Bureau::scripted([]));
                 let about = About::for_test(BTreeMap::new());
-                let save = saving_in(Err("none".into()));
-                let hub = Hub::new(host.port(), bureau, about, save, unread());
+                let none = Err("none".into());
+                let hub = Hub::new(host.port(), bureau, about, none, unread());
                 let socket = Socket::bind(EXARCH, RUN).unwrap();
                 let mut hearing = None;
                 let come = |_: &Arc<Lent>| {
@@ -603,8 +596,8 @@ mod tests {
         let host = testkit::host(testkit::trunk(false));
         let bureau = Arc::new(Bureau::Live(holdings));
         let about = About::for_test(BTreeMap::new());
-        let save = saving_in(Err("none".into()));
-        let hub = Hub::new(host.port(), bureau, about, save, reread);
+        let none = Err("none".into());
+        let hub = Hub::new(host.port(), bureau, about, none, reread);
         let began = Instant::now();
         hub.host(host.feed(), |_| {
             let (from_window, mut to_run) = io::pipe().unwrap();
@@ -646,8 +639,8 @@ mod tests {
         let host = testkit::host(testkit::trunk(false));
         let bureau = Arc::new(Bureau::scripted([]));
         let about = About::for_test(BTreeMap::new());
-        let save = saving_in(Err("none".into()));
-        let hub = Hub::new(host.port(), bureau, about, save, unread());
+        let none = Err("none".into());
+        let hub = Hub::new(host.port(), bureau, about, none, unread());
         let _ = hub.change(|state| state.declined.insert(1, Vec::new()));
         let id = AgentId::new(0);
         hub.hear(Signal::Born(id, None));
@@ -673,7 +666,7 @@ mod tests {
             host.port(),
             bureau,
             About::for_test(BTreeMap::new()),
-            saving_in(project),
+            project,
             unread(),
         );
         let declined = vec![(1, "no".into())];

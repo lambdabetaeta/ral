@@ -20,7 +20,7 @@ mod write;
 #[path = "resolve.rs"]
 pub(super) mod resolve;
 
-pub(crate) use read::open_discard;
+pub use read::open_discard;
 pub use resolve::{LeafMode, exists, kind_of, walk, walk_dir, walk_lenient};
 #[cfg(unix)]
 pub(crate) use resolve::{Vetted, walk_with};

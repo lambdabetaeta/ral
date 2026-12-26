@@ -165,8 +165,10 @@ pub fn run() -> Result<(), String> {
     // A served one's founder names the program when it prints the failure.
     let served = c.serve;
     dispatch(&matches, c).map_err(|why| {
+        // A host failure already opens with the name.
+        let why = why.strip_prefix("exarch: ").unwrap_or(&why);
         if served {
-            why
+            why.to_owned()
         } else {
             format!("exarch: {why}")
         }
@@ -416,7 +418,7 @@ fn run_local(
         &c.restrict,
         ral_core::authority::sandbox::pinned_arg0(),
     )
-    .map_err(|e| failure::told(e.plain()))?;
+    .map_err(|e| e.plain())?;
     let boot_floor = ral_core::Runtime::bare(terminal)
         .map_err(|e| e.with_context("exarch cannot start").plain())?;
     // Chat registers no tools, so there is nothing for a system prompt to say.
@@ -945,9 +947,8 @@ fn hub(
 ) -> Arc<window::serve::Hub> {
     let about = about(info, run, host.resumed().clone(), alone);
     let project = (app::EXARCH.project(info.cwd.as_path())).map_err(|error| error.to_string());
-    let save = window::serve::saving_in(project);
     let bureau = Arc::clone(bureau);
-    window::serve::Hub::new(host.port(), bureau, about, save, Arc::new(reread))
+    window::serve::Hub::new(host.port(), bureau, about, project, Arc::new(reread))
 }
 
 /// Run with every engine at the place `name`. The run, its log and its keys stay here.
@@ -961,8 +962,8 @@ fn run_at(
     resume: Option<Resume>,
     name: &str,
 ) -> Result<(), String> {
-    let profile = policy::parse_profile(&c.profile).map_err(|e| failure::told(e.plain()))?;
-    let ceiling = policy::profile_grant(profile).map_err(|e| failure::told(e.plain()))?;
+    let profile = policy::parse_profile(&c.profile).map_err(|e| e.plain())?;
+    let ceiling = policy::profile_grant(profile).map_err(|e| e.plain())?;
     let search = net_policy::for_profile(profile)?.search;
     let place = config::place(name)?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
@@ -1011,13 +1012,13 @@ fn run_at(
 #[cfg(feature = "vm")]
 fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), String> {
     let shown: vm_manager::Spelling = |path| ral_core::path::shown(path);
-    let profile = policy::parse_profile(&c.profile).map_err(|e| failure::told(e.plain()))?;
+    let profile = policy::parse_profile(&c.profile).map_err(|e| e.plain())?;
     let flavor = vm_manager::RootfsFlavor::Dev;
     // First, so a host that cannot run a machine refuses before anything is set up.
     vm::available(app::EXARCH, flavor)?;
     let launch_cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
     let folders = opening_shares(&c.folders, launch_cwd.as_path(), profile)?;
-    let ceiling = policy::profile_grant(profile).map_err(|e| failure::told(e.plain()))?;
+    let ceiling = policy::profile_grant(profile).map_err(|e| e.plain())?;
     let net_policy = net_policy::for_profile(profile)?;
     let process = Process::take(mode, holdings()?)?;
     let opened = prepare_provider(&c.on, &launch_cwd, &process.holdings, false)?;

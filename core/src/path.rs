@@ -47,14 +47,13 @@ pub(crate) use handle::mutable_by;
 pub(crate) use handle::steps_taken;
 pub(crate) use handle::{
     Access, DirFailureTrace, ObjectStat, StagedWrite, Streamed, Streaming, dangling, failure_trace,
-    io_failure, is_loop, open_discard, sync_dir, sync_dir_chain, unsynced, walk_dir_made,
-    walk_dir_made_synced,
+    io_failure, is_loop, sync_dir, sync_dir_chain, unsynced, walk_dir_made, walk_dir_made_synced,
 };
 pub use handle::{
     Authority, Dir, DirEntry, EntryName, Excluded, ExclusionEvidence, Handle, Kind, LeafMode,
     Listing, Located, NotAnEntryName, ObjectId, Op, Reading, RealPath, RootName, ScopedDir, Stat,
-    Step, Trace, Unjudged, Visibility, Vouched, Walked, Writing, exists, kind_of, walk, walk_dir,
-    walk_lenient,
+    Step, Trace, Unjudged, Visibility, Vouched, Walked, Writing, exists, kind_of, open_discard,
+    walk, walk_dir, walk_lenient,
 };
 #[cfg(unix)]
 pub(crate) use handle::{Vetted, walk_with};

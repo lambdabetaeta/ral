@@ -14,7 +14,7 @@ use crate::tui::palette::READ_W;
 use crate::tui::row::Row;
 use crate::tui::status::rule_line;
 use crate::window::Ends;
-use crate::window::serve::{Hub, saving_in};
+use crate::window::serve::Hub;
 use crate::window::words::About;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -39,7 +39,7 @@ pub(in crate::tui) fn serve(
         let bureau = Arc::new(Bureau::scripted([]));
         let about = About::for_test(resumed);
         let project = Err("no project in this fixture".into());
-        let save = saving_in(project);
+        let save = project;
         let hub = Hub::new(
             port,
             bureau,

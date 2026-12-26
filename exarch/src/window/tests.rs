@@ -2,7 +2,7 @@
 
 use super::present::Presents;
 use super::seen::tests::{WAIT, config, folded, held};
-use super::serve::{Hub, saving_in};
+use super::serve::Hub;
 use super::words::About;
 use super::{Dial, News, Window, over as window_over, transcript};
 use crate::agent::testkit::{self, scripted};
@@ -93,7 +93,7 @@ fn hub(host: &Host, project: Result<OwnDir, String>) -> Arc<Hub> {
         host.port(),
         bureau,
         About::for_test(resumed),
-        saving_in(project),
+        project,
         Arc::new(|_| crate::wallet::Unread::new()),
     )
 }
@@ -395,7 +395,7 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
         port,
         bureau,
         about,
-        saving_in(project),
+        project,
         Arc::new(|_| crate::wallet::Unread::new()),
     );
     hub.host(feed.rx(), |dial| {
@@ -532,7 +532,7 @@ fn over_agent(body: impl FnOnce(&mut Agent, &Dial<'_>, Window, AgentId)) {
     let port = crate::port::Port::new(agent.fleet.log.clone());
     let bureau = Arc::new(Bureau::scripted([]));
     let about = About::for_test(BTreeMap::new());
-    let save = saving_in(Err("no project".into()));
+    let save = Err("no project".into());
     let hub = Hub::new(
         port,
         bureau,
@@ -704,7 +704,7 @@ fn what_waits_and_a_rewind_are_told_from_the_moment_they_are_sent() {
     let port = crate::port::Port::new(agent.fleet.log.clone());
     let bureau = Arc::new(Bureau::scripted([]));
     let about = About::for_test(BTreeMap::new());
-    let save = saving_in(Err("no project".into()));
+    let save = Err("no project".into());
     let hub = Hub::new(
         port,
         bureau,

@@ -164,6 +164,6 @@ impl<O: Op> Located<O> {
 ///
 /// # Errors
 /// The open's.
-pub(crate) fn open_discard() -> io::Result<File> {
+pub fn open_discard() -> io::Result<File> {
     host::open_discard()
 }

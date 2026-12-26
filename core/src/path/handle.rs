@@ -20,12 +20,12 @@ pub(crate) use object::mutable_by;
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) use object::steps_taken;
 pub(crate) use object::{
-    Access, Listed, StagedWrite, Streamed, Streaming, open_discard, sync_dir, sync_dir_chain,
-    walk_dir_made, walk_dir_made_synced,
+    Access, Listed, StagedWrite, Streamed, Streaming, sync_dir, sync_dir_chain, walk_dir_made,
+    walk_dir_made_synced,
 };
 pub use object::{
     Authority, Dir, DirEntry, Handle, LeafMode, Listing, Located, Op, Reading, ScopedDir, Unjudged,
-    Visibility, Vouched, Writing, exists, kind_of, walk, walk_dir, walk_lenient,
+    Visibility, Vouched, Writing, exists, kind_of, open_discard, walk, walk_dir, walk_lenient,
 };
 #[cfg(unix)]
 pub(crate) use object::{Vetted, walk_with};

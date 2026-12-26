@@ -554,10 +554,10 @@ pub fn over(
         resumed: host.resumed().clone(),
         alone: None,
     };
-    let save = serve::saving_in(Ok(project));
     // A host with windows of its own keeps its accounts itself.
     let reread: serve::Reread = Arc::new(|_| crate::wallet::Unread::new());
-    let hub = serve::Hub::new(host.port(), Arc::clone(host.bureau()), about, save, reread);
+    let bureau = Arc::clone(host.bureau());
+    let hub = serve::Hub::new(host.port(), bureau, about, Ok(project), reread);
     hub.host(host.feed(), |dial| {
         dial().and_then(|ends| Window::on(ends, notify)).map(body)
     })
