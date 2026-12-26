@@ -632,7 +632,8 @@ pub(crate) fn keeps_system_read(dir: &RealPath, held: Option<&RealPath>) -> bool
 }
 
 /// The host's system reads over an injected environment and home: what
-/// [`LISTED`] and the rows of [`SYSTEM_READS`] choose.
+/// [`LISTED`] and the rows of [`SYSTEM_READS`] choose, a home at `/` taking
+/// nothing from the first.
 ///
 /// # Errors
 /// As [`system_reads`].
@@ -641,7 +642,10 @@ pub(crate) fn system_reads_in(
     home: Option<&Home>,
 ) -> Result<Vec<GrantPath<Trace>>, Error> {
     let rows = SYSTEM_READS.iter().flat_map(|t| t.locations());
-    system_reads(LISTED.iter().chain(rows), env, home)
+    // All is inside a home at `/`: that names nothing of the person's.
+    let spared = home.filter(|h| !h.real.as_ref().is_some_and(RealPath::is_universal));
+    let listed = system_reads(LISTED, &env, spared)?;
+    Ok([listed, system_reads(rows, &env, home)?].concat())
 }
 
 /// What `locations` choose that exists and [`keeps_system_read`]; the rest is
@@ -940,6 +944,44 @@ mod tests {
         let beside = tree.at("/beside");
         let floor = system_reads_in(env(&[("HOMEBREW_PREFIX", &beside)]), None).unwrap();
         assert!(written(&floor).contains(&beside.as_str()), "{floor:?}");
+    }
+
+    /// Where the home is `/`, the platform's own reads stay and the packages'
+    /// yield, as they do to any home; the files of that home are not read.  A
+    /// home within the floor hides what holds it, itself included.
+    #[cfg(unix)]
+    #[test]
+    fn a_home_at_the_root_keeps_the_platforms_reads_and_its_own_files() {
+        use crate::authority::grant::value::{FsTable, Grant};
+        use crate::authority::policy::Baseline;
+        use crate::test_helper::{layer, stack, trace};
+        let nothing = stack([layer(Grant {
+            fs: Some(FsTable::default()),
+            ..Grant::default()
+        })]);
+        let (_tmp, tree, _) = laid(&["/brew/bin/"]);
+        let brew = tree.at("/brew");
+        let read = |home: &str, path: &str| {
+            let floor = Baseline::of_env(env(&[("HOMEBREW_PREFIX", &brew)]), Some(home));
+            nothing.read(&floor.unwrap(), &trace(path)).is_ok()
+        };
+        let inside = |file: &str| tree.at(&format!("/brew{file}"));
+        for (home, path, reads) in [
+            ("/elsewhere", "/usr/share/x", true),
+            ("/elsewhere", &*inside("/bin"), true),
+            ("/", "/usr/share/x", true),
+            ("/", &*inside("/bin"), false),
+            ("/", "/.ssh/id", false),
+            ("/", "/.config/x", false),
+            ("/", "/.netrc", false),
+            ("/", "/absent/a/.ssh/id", false),
+            ("/usr/x", "/usr/x/.ssh/id", false),
+            ("/usr/x", "/usr/x/.netrc", false),
+            ("/usr/x", "/usr/share/x", false),
+            ("/usr", "/usr/share/x", false),
+        ] {
+            assert_eq!(read(home, path), reads, "HOME={home}: {path}");
+        }
     }
 
     /// A chosen directory that a grant cannot hold is refused naming what
