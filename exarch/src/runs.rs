@@ -111,7 +111,7 @@ pub(crate) fn claim(
 }
 
 impl Resume {
-    /// The sandbox that it had, if its folder is still there.
+    /// The sandbox that it had, if its folder is still there, and not through a link.
     pub(crate) fn sandbox(&self) -> Result<Sandbox, String> {
         let replay = &self.tree.replay;
         let (why, flags) = match replay.sandbox() {
@@ -122,7 +122,10 @@ impl Resume {
                 let extend = had.extend.iter().map(|read| flag("extend", read));
                 let restrict = had.restrict.iter().map(|read| flag("restrict", read));
                 let files: String = extend.chain(restrict).collect();
-                let why = format!("its folder {} is gone", shown(&had.cwd));
+                let why = format!(
+                    "its folder {} is gone, or is reached through a link now",
+                    shown(&had.cwd)
+                );
                 (why, format!("{}{files}", had.base))
             }
             None => (
@@ -263,15 +266,13 @@ fn declined(resumable: bool, place: Option<&str>, at: Option<&str>) -> Option<Ru
     }
 }
 
-/// Whether nothing is at `folder`. One that cannot be looked at may be there.
+/// Whether no folder is at `folder`, or a link now leads to it. One that may not be looked at may
+/// be there.
 fn gone(folder: &Path) -> bool {
-    spelled(folder).is_ok_and(|at| {
-        walk_dir(&at).is_err_and(|why| {
-            matches!(
-                why.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            )
-        })
+    spelled(folder).is_ok_and(|at| match walk_dir(&at) {
+        // Unix names a process's folder without links; Windows as it was typed.
+        Ok(dir) => cfg!(unix) && !dir.trace().passed().is_empty(),
+        Err(why) => why.kind() != io::ErrorKind::PermissionDenied,
     })
 }
 

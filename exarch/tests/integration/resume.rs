@@ -5,7 +5,7 @@ use crate::model::{declare, soon};
 use crate::place::{EXARCH, log_in};
 use crate::window::{Pane, said};
 use rustix::process::{Pid, Signal, kill_process};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const DOWN: &str = "\x1b[B";
 
@@ -229,7 +229,7 @@ fn no_confined_agent_changes_a_log() {
 }
 
 #[test]
-fn a_resumed_one_works_in_its_own_folder_or_where_a_base_is_typed_once_that_is_gone() {
+fn a_resumed_one_works_in_its_own_folder_or_where_a_base_is_typed_once_that_is_gone_or_a_link() {
     let here = Here::new();
     quit(here.talk("marmalade"));
     let run = here.saying("marmalade");
@@ -244,15 +244,26 @@ fn a_resumed_one_works_in_its_own_folder_or_where_a_base_is_typed_once_that_is_g
     quit(window);
 
     std::fs::rename(&work, &moved).unwrap();
-    let (well, told) = Pane::open(here.exarch(&resume).current_dir(&moved)).ended();
     let typed = format!("exarch --resume \"{}\" --base dangerous", run.display());
-    assert!(!well && told.contains(&typed), "{told}");
-    let typed = [&resume[..], &["--base", "dangerous"]].concat();
-    let window = Pane::open(here.exarch(&typed).current_dir(&moved));
+    let refused = |from: &Path| {
+        let (well, told) = Pane::open(here.exarch(&resume).current_dir(from)).ended();
+        assert!(!well && told.contains(&typed), "{told}");
+    };
+    refused(&moved);
+    let based = [&resume[..], &["--base", "dangerous"]].concat();
+    let window = Pane::open(here.exarch(&based).current_dir(&moved));
     window.shows("marmalade");
     let _ = here.plants(&window, "thyme");
     assert!(moved.join("thyme").exists());
     quit(window);
+
+    // What its grants call `cwd` would be the home, or nothing.
+    std::fs::rename(&moved, &work).unwrap();
+    for leads in [here.home.path(), &moved] {
+        std::os::unix::fs::symlink(leads, &moved).unwrap();
+        refused(&work);
+        std::fs::remove_file(&moved).unwrap();
+    }
 }
 
 #[test]

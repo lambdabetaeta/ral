@@ -151,11 +151,9 @@ impl Founder {
         claimed.runnable(&self.bureau)?;
         let _ = claimed.sandbox()?;
         let model = cli::model_flags();
-        let sandbox = ["base", "extend", "restrict"];
-        let less = ["resume", "carry_on", "file", "vi"]
-            .into_iter()
-            .chain(sandbox);
-        let less: Vec<&str> = less.chain(model.iter().map(String::as_str)).collect();
+        let mut less = vec!["resume", "carry_on", "file", "vi"];
+        less.extend(["base", "extend", "restrict"]);
+        less.extend(model.iter().map(String::as_str));
         Ok(self.restored(&claimed.run, &less))
     }
 }

@@ -392,7 +392,7 @@ impl Trace {
     }
 
     /// What the walk passed besides its steps, by position.
-    pub(crate) fn passed(&self) -> &[RealPath] {
+    pub fn passed(&self) -> &[RealPath] {
         &self.passed
     }
 

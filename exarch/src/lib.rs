@@ -64,10 +64,9 @@ use provider::credential::CredentialStore;
 use provider::models::Ask;
 use provider::state::{Opening, State, opening};
 use provider::{Bureau, Choice, Holdings, Pick, Provider, Tuning};
-use ral_core::environ::EnvVars;
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
-use ral_core::path::{CwdPath, Resolver};
+use ral_core::path::{CwdPath, spelled};
 use ral_core::process::{AmbientForward, Scope, SessionScope};
 use ral_core::protocol::RecordedGrants;
 use ral_core::sync::LockExt as _;
@@ -323,9 +322,7 @@ fn launch(mut c: cli::Launch, mode: Frontend, prompt: Option<String>) -> Result<
     boot::face_process_signals(&terminal);
     let process = Process::take(mode, swept)?;
     for file in &mut c.system_files {
-        *file = Resolver::at(&EnvVars::new(), &cwd)
-            .anchor(file)
-            .into_inner();
+        *file = spelled(file).map_err(|why| why.to_string())?.into_inner();
     }
     let sandbox = sandbox(&c, cwd, resume.as_ref())?;
     match at.as_deref() {
