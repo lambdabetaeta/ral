@@ -277,8 +277,8 @@ mod tests {
                     assert!(taken.contains("no socket"), "{taken}");
                     assert!(!folder.join("elsewhere").exists());
                     std::fs::remove_file(&at).unwrap();
-                    let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
-                    rustix::fs::mkfifoat(rustix::fs::CWD, &at, mode).unwrap();
+                    let made = std::process::Command::new("mkfifo").arg(&at).status();
+                    assert!(made.unwrap().success());
                     Socket::bind(EXARCH, RUN).err().unwrap();
                     std::fs::remove_file(&at).unwrap();
                 }
