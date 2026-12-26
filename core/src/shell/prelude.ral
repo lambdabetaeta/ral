@@ -269,7 +269,7 @@ let file-empty  = { |p|
     if !{is-dir $p} {
         is-empty !{list-dir $p}
     } else {
-        $[!{file-info $p}[size] == 0]
+        $[!{file-info !{resolve-path $p}}[size] == 0]
     }
 }
 

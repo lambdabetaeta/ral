@@ -14,7 +14,7 @@ use crate::syntax::{Redirects, StderrTarget, StdinSource, WriteMode};
 use crate::text::quote_native;
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Read as _, Seek as _, Write as _};
+use std::io::{self, Seek as _, Write as _};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 
@@ -465,18 +465,17 @@ impl WriteHandle {
 }
 
 /// Maximum file size for an audit image.
-const IMAGE_CAP: u64 = 64 * 1024;
+const IMAGE_CAP: usize = 64 * 1024;
 
-/// All of `file` from its start, or `None` if it exceeds [`IMAGE_CAP`].  The
-/// size is read from the open handle, so it is the size of what is read.
+/// All of `file` from its start, or `None` if it exceeds [`IMAGE_CAP`], even
+/// while another process writes it.
 fn read_image(file: &mut File) -> Option<Vec<u8>> {
-    if file.metadata().ok()?.len() > IMAGE_CAP {
+    // A writer may share the offset: leave it be where the size already tells.
+    if file.metadata().ok()?.len() > IMAGE_CAP as u64 {
         return None;
     }
     file.rewind().ok()?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    crate::io::read_bounded(file, IMAGE_CAP).ok()?
 }
 
 // ── Host writes ─────────────────────────────────────────────────────────

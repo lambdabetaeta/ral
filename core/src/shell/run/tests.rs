@@ -1365,3 +1365,56 @@ fn without_a_wall_an_escaped_writers_late_output_is_captured() {
     let (_, written) = played(&mut core_shell(), captured(source));
     assert_eq!(written.stdout, "late\n");
 }
+
+/// §3: a link stands for the file it names.
+#[cfg(unix)]
+#[test]
+fn file_empty_judges_the_file_that_a_link_names() {
+    let dir = tempfile::tempdir().expect("a tempdir");
+    std::fs::write(dir.path().join("empty"), "").unwrap();
+    std::fs::write(dir.path().join("full"), "x").unwrap();
+    for name in ["empty", "full", "absent"] {
+        std::os::unix::fs::symlink(name, dir.path().join(format!("to-{name}"))).unwrap();
+    }
+    let mut shell = fresh_shell();
+    shell.seed_cwd(crate::path::CwdPath::new(dir.path().to_path_buf()).unwrap());
+    for (name, expected) in [("to-empty", "true"), ("to-full", "false")] {
+        let (said, _) = played(
+            &mut shell,
+            captured(format!("return !{{file-empty {name}}}")),
+        );
+        assert_eq!(said, expected, "{name}");
+    }
+    let (said, _) = played(&mut shell, captured("return !{file-empty to-absent}"));
+    assert!(said.contains("to-absent"), "{said}");
+}
+
+/// §20.2: a rule finds room for all its frames before it touches a file.
+#[test]
+fn a_call_with_no_room_for_its_frames_leaves_its_redirect_unopened() {
+    let dir = tempfile::tempdir().expect("a tempdir");
+    let out = dir.path().join("out");
+    for src in [
+        "within [handlers: [:, stub: { |_| return () }]] { stub >~ out }",
+        "within [handlers: [:, stub: { |_| return () }]] { let _ = 1; stub a b >~ out }",
+    ] {
+        let mut failed = 0;
+        for limit in 1..8 {
+            std::fs::write(&out, "old").unwrap();
+            let mut shell = fresh_shell();
+            shell.session.stack_limit = limit;
+            shell.seed_cwd(crate::path::CwdPath::new(dir.path().to_path_buf()).unwrap());
+            let (said, _) = played(&mut shell, captured(src));
+            if said != "()" {
+                failed += 1;
+                assert!(said.contains("recursion limit"), "{said}");
+                assert_eq!(
+                    std::fs::read_to_string(&out).unwrap(),
+                    "old",
+                    "{limit}: {said}"
+                );
+            }
+        }
+        assert!((1..7).contains(&failed), "{src}: {failed}");
+    }
+}

@@ -356,6 +356,14 @@ fn render_handler_args(name: &str, arity: HandlerArity, argv: &[Value]) -> Vec<V
     }
 }
 
+/// The frames [`Stack::enter`] pushes for `args`: a native takes them unpushed.
+fn arg_frames(target: &Target, args: &[Value]) -> usize {
+    match target {
+        Either::Left(_) => args.len(),
+        Either::Right(_) => 0,
+    }
+}
+
 /// Room for frames, handed out only after the stack cap check.
 struct Slot<'a, 'm> {
     stk: &'a mut Stack<'m>,
@@ -578,10 +586,12 @@ impl<'m> Stack<'m> {
     }
 
     /// `push_redirect(redirs)`: nothing when empty, else install and push
-    /// the `Redirect` frame.
+    /// the `Redirect` frame. No file is touched unless there is also room for
+    /// the `above` frames its rule pushes next.
     fn push_redirect(
         &mut self,
         redirs: &Redirects<String>,
+        above: usize,
         span: Option<Span>,
         shell: &mut Shell,
     ) -> Settled<()> {
@@ -589,6 +599,7 @@ impl<'m> Stack<'m> {
         if redirs.is_empty() {
             return Ok(());
         }
+        self.room(1 + above, shell)?;
         let slot = self.reserve(shell)?;
         let state = RedirectState::install(redirs, span, mooring, shell)?;
         slot.push(Frame::Redirect(Box::new(state)));
@@ -751,7 +762,7 @@ impl<'m> Stack<'m> {
 
             CompKind::Redirect { body, redirects } => {
                 let redirs = close_redirects(redirects, &env, shell.sig())?;
-                self.push_redirect(&redirs, span, shell)?;
+                self.push_redirect(&redirs, 0, span, shell)?;
                 goto(body, env)
             }
 
@@ -877,7 +888,7 @@ impl<'m> Stack<'m> {
         let redirs = close_redirects(&exec.redirects, env, shell.sig())?;
         Ok(match Resolution::of(&exec.head, env, shell) {
             Resolution::Env(v) => {
-                self.push_redirect(&redirs, span, shell)?;
+                self.push_redirect(&redirs, 0, span, shell)?;
                 match v.view() {
                     View::Builtin(entry) if entry.decl.is_boundary() => ControlFlow::Break(
                         run_boundary(entry, &argv, exec.site.as_deref(), span, mooring, shell)?,
@@ -891,16 +902,19 @@ impl<'m> Stack<'m> {
                     Some(base) => check_base_argv(&base.decl, &argv)?,
                     None => drop(check_argv(&entry.name, &argv)?),
                 }
-                self.push_redirect(&redirs, span, shell)?;
+                let target = target(&entry.thunk)?;
+                let args = render_handler_args(&entry.name, entry.arity, &argv);
+                // The `Unmask`, then the arguments.
+                let above = 1 + arg_frames(&target, &args);
+                self.push_redirect(&redirs, above, span, shell)?;
                 let slot = self.reserve(shell)?;
                 let hidden = shell.dynamic_env.handlers.strip_matched(depth);
                 slot.push(Frame::Unmask { hidden });
-                let args = render_handler_args(&entry.name, entry.arity, &argv);
-                ControlFlow::Continue((target(&entry.thunk)?, args))
+                ControlFlow::Continue((target, args))
             }
             Resolution::Handler(HandlerLookup::ArgvBuiltin(entry)) => {
                 check_base_argv(&entry.decl, &argv)?;
-                self.push_redirect(&redirs, span, shell)?;
+                self.push_redirect(&redirs, 0, span, shell)?;
                 // Argv builtins receive the original values.
                 ControlFlow::Break(super::call::run_native(
                     &entry, &argv, None, span, mooring, shell,

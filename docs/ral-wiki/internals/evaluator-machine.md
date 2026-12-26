@@ -352,10 +352,10 @@ continuation.**
 - **Every frame is counted against `session.stack_limit` before its effect.**
   `Slot`, from `reserve`, guards every computational push (default 100 000,
   `--recursion-limit`); only `CallSite` frames are exempt. Each check precedes
-  the effect its frame owns. In handler dispatch a redirect may already be
-  installed when reservation for `Unmask` fails; the handler stack is still
-  untouched, and the redirect unwinds. Pinned by
-  `stack_cap_refuses_and_leaves_stdout_untouched`.
+  the effect its frame owns. A call's redirect opens no file unless there is
+  room for its frame and for those its rule pushes next (`Unmask`, a block's
+  arguments). Pinned by `stack_cap_refuses_and_leaves_stdout_untouched` and
+  `a_call_with_no_room_for_its_frames_leaves_its_redirect_unopened`.
 - **The loop polls once before each computation** (`Stack::eval`), whatever its
   form; a λ only binds, and its body polls. `run_native` polls once more before a
   builtin's body, which a frame or a host may enter with no computation before

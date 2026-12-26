@@ -236,3 +236,11 @@ fn shared_output_is_refused_before_opening_stdin() {
     assert_shared(result, &writes, text(&log));
     assert!(!log.exists());
 }
+
+/// The length a file declares need not be the length it reads.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_audit_image_is_bounded_by_what_is_read() {
+    let mut file = File::open("/proc/kallsyms").unwrap();
+    assert_eq!(read_image(&mut file).map(|image| image.len()), None);
+}
