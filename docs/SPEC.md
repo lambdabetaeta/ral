@@ -4047,7 +4047,7 @@ Every confined child has its own ipc and uts namespaces and, where the host can 
 
 When a confined command that ral waits for ends, what it left running is killed. Without the pid namespace this reaches only the command's own process group: a process that moved to another group lives on, without a terminal (§29.4).
 
-Under `` net: `offline `` the child has its own network namespace. With `` gpu: `withheld `` the device nodes (DRM render nodes, never the `card` nodes; NVIDIA's; AMD's `kfd`; WSL's `dxg`) and the sysfs a driver finds them by are hidden, over an unrestricted filesystem by masking them.
+Under `` net: `offline `` the child has its own network namespace. With `` gpu: `withheld `` the device nodes (DRM render nodes, never the `card` nodes; NVIDIA's; AMD's `kfd`; WSL's `dxg`) and the sysfs a driver finds the render nodes by are hidden, over an unrestricted filesystem by masking them. A grant that reads `/sys` is shown that sysfs, and still no node.
 
 A `deny` naming a path that does not exist gets no mask, since making a mount point would touch the host. Even under a read-only grant the host can create the name during a launch, and that launch reads it; the next masks it. Under a writable grant the child can create the name, use it, and leave it on disk. Each launch whose rendering finds the name absent keeps that gap for its lifetime, its processes included, so overlapping launches can share it. The risk includes leaked secrets that the host creates and planted files. ral's own check refuses reads and creation throughout, before and after the name appears. A symbolic link created there is not the denied object; what it reaches is judged on its own.
 

@@ -647,13 +647,19 @@ fn a_restricted_wrapper_shows_the_gpu_only_where_left_on() {
 #[test]
 fn an_unrestricted_wrapper_masks_a_withheld_gpu() {
     let on = with_gpu(unrestricted(), None);
-    assert!(!mentions(&on, &["nvidia", "/dev/dri"]), "{on:?}");
+    assert!(
+        !mentions(&on, &["nvidia", "/dev/dri", "/sys/class", "/sys/devices"]),
+        "{on:?}"
+    );
     let off = with_gpu(unrestricted(), Some(Gpu::Withheld));
     let root = position_of(&off, &["--dev-bind", "/", "/"]);
+    assert!(root.is_some(), "{off:?}");
     for mask in [
         dir_mask(&off, Path::new("/dev/dri")),
         node_mask(&off, Path::new("/dev/nvidia0")),
         node_mask(&off, Path::new("/dev/nvidiactl")),
+        dir_mask(&off, Path::new("/sys/class/drm")),
+        dir_mask(&off, Path::new("/sys/devices/pci0000:00/0000:00:02.0")),
     ] {
         assert!(mask.is_some() && root < mask, "{off:?}");
     }

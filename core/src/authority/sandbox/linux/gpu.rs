@@ -7,9 +7,10 @@ use crate::path::{LexicalPath, RealPath, basename, utf8};
 use crate::site::{Silent, site};
 
 const DRI: &str = "/dev/dri";
+const DRM: &str = "/sys/class/drm";
 
 /// Discovery's entry points, whose links lead into [`GpuNodes::devices`].
-const SYSFS: [&str; 2] = ["/sys/class/drm", "/sys/dev/char"];
+const SYSFS: [&str; 2] = [DRM, "/sys/dev/char"];
 
 /// This host's GPU, by name.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -56,10 +57,14 @@ impl GpuNodes {
         }
     }
 
-    /// Out of the host's `/dev`: `/dev/dri` emptied, every other node unopenable.
+    /// Out of the host's `/dev` and `/sys`: `/dev/dri` and what sysfs says of
+    /// its render nodes emptied, every other node unopenable.
     pub(super) fn withhold(&self, c: &mut Options) {
-        if self.dri {
-            DenyMask::EmptyDir.render(c, DRI);
+        let devices = self.devices.iter().map(String::as_str);
+        // A device was found through `DRM`, which so stands.
+        let class = self.devices.first().map(|_| DRM);
+        for dir in (self.dri.then_some(DRI).into_iter().chain(class)).chain(devices) {
+            DenyMask::EmptyDir.render(c, dir);
         }
         for node in &self.nodes {
             DenyMask::UnopenableNode.render(c, node);
@@ -79,7 +84,7 @@ fn names(dir: &str) -> Vec<String> {
 /// Where `/sys/class/drm/<node>/device` leads.
 fn device_of(node: &str) -> Option<String> {
     let name = basename(node);
-    let link = LexicalPath::absolute_str(&format!("/sys/class/drm/{name}/device"))?;
+    let link = LexicalPath::absolute_str(&format!("{DRM}/{name}/device"))?;
     let real = RealPath::of(&link).ok()?;
     Some(utf8(real.as_path()).ok()?.to_owned())
 }
