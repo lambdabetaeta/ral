@@ -50,7 +50,7 @@ pub fn list(project: &OwnDir, at: Option<&str>) -> Result<Vec<Entry>, String> {
         let used = (run.stat(record::RECORD)?.mtime).unwrap_or(SystemTime::UNIX_EPOCH);
         let lives = lives(&name);
         let (words, folders, unfit) = match recover::head(&run) {
-            Ok(head) if head.returns || (head.words.is_none() && !lives) => return None,
+            Ok(head) if head.returns || (head.unsaid() && !lives) => return None,
             Ok(head) => {
                 let declined = declined(head.resumable, head.place.as_deref(), at);
                 (
@@ -184,6 +184,8 @@ pub(crate) fn admit_resume(
 #[derive(Debug)]
 pub(crate) enum RunDeclined {
     Unpublished,
+    /// Nothing was said in it.
+    Unbegun,
     Held,
     NonResumable,
     /// Its shells were at the place given, or here.
@@ -204,6 +206,7 @@ impl std::fmt::Display for RunDeclined {
                 );
             }
             Self::Unpublished => "it has no log yet",
+            Self::Unbegun => "nothing was ever said to it",
             Self::Held => "another exarch holds its lock",
             Self::NonResumable => {
                 "it ran in a virtual machine or without tools, so it cannot be resumed"
@@ -236,10 +239,12 @@ fn resumable(run: &OwnDir, at: Option<&str>) -> Result<ScanSelection, String> {
         }
         let answers = (replay.forest().iter())
             .any(|(_, node)| node.is_open() && node.lineage.parent().is_none());
-        if answers {
-            Ok(scanned)
-        } else {
+        if !answers {
             Err(RunDeclined::NoOpenRoot)
+        } else if recover::unsaid(run) {
+            Err(RunDeclined::Unbegun)
+        } else {
+            Ok(scanned)
         }
     }))
 }

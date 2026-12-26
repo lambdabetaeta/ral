@@ -79,9 +79,16 @@ pub(crate) struct Head {
     pub(crate) cut: bool,
 }
 
-/// Whether the log in `run_dir` reads far enough to show that nothing was said to any agent.
+impl Head {
+    /// Whether the log was read far enough to show that nothing was said to any agent.
+    pub(crate) fn unsaid(&self) -> bool {
+        self.words.is_none() && !self.cut
+    }
+}
+
+/// [`Head::unsaid`] of the log in `run_dir`.
 pub(crate) fn unsaid(run_dir: &OwnDir) -> bool {
-    head(run_dir).is_ok_and(|head| head.words.is_none() && !head.cut)
+    head(run_dir).is_ok_and(|head| head.unsaid())
 }
 
 /// Read the log in `run_dir` from its first line to the first words, writing nothing. A fault

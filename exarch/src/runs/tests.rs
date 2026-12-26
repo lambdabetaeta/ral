@@ -63,6 +63,7 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
             };
             let older = new(0);
             found(&older, true);
+            said(&older, "an older one");
             let scratch = Scratch::found(
                 app::EXARCH,
                 &older,
@@ -85,6 +86,7 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
             );
             let placed = new(5);
             found_as(&placed, true, Some("box"), false, "test-model");
+            said(&placed, "at a place");
             let nonresumable = new(2);
             found(&nonresumable, false);
             let unpublished = new(3);
@@ -242,6 +244,9 @@ fn a_headless_continue_with_nothing_interrupted_is_refused_by_the_planner() {
                 .create_dir("2026-08-13-120000-42")
                 .unwrap();
             found(&run, true);
+            said(&run, "done with");
+            let posts = NonEmpty::one(serde_json::from_str("2").unwrap());
+            control(&run, LocalControl::Withdrawn { posts });
             drop(
                 Scratch::found(app::EXARCH, &run, app::RunLock::try_existing(&run).unwrap())
                     .unwrap(),
@@ -462,6 +467,7 @@ fn a_claim_holds_the_lock_and_a_refused_one_lets_it_go() {
             let [good, unbound] = [0, 1].map(|second| {
                 let run = nth(&project, second);
                 found(&run, true);
+                said(&run, "hi");
                 run
             });
             scratch(&good);
@@ -492,6 +498,9 @@ fn a_bare_interactive_resume_passes_over_headless_and_apps_runs() {
                 run
             });
             shared(&apps, Vec::new());
+            for run in [&plain, &apps, &headless] {
+                said(run, "hi");
+            }
             let chosen = |args: &[&str], stage| {
                 let c = crate::cli::Cli::try_parse_from(args).unwrap();
                 select(cwd, None, options(&c, stage), None).unwrap().run

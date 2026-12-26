@@ -84,6 +84,10 @@ pub struct Cli {
     /// Be the exarchate whose first window is on stdin and stdout.
     #[arg(long, hide = true, conflicts_with_all = ["prompt", "file", "headless"])]
     pub serve: bool,
+
+    /// The founder of a detached exarchate has words to say to it first.
+    #[arg(long, hide = true, requires_all = ["serve", "detach"])]
+    pub words_follow: bool,
 }
 
 /// What the agents are to run on. One resumed from the menu has none of it from its launch.

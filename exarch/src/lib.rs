@@ -211,12 +211,10 @@ fn dispatch(matches: &clap::ArgMatches, mut c: cli::Cli) -> Result<(), String> {
         let words = cli::load_seed(c.prompt, c.launch.file)?;
         let store = wallet()?.swept()?;
         // One that waits for words is not to outlive a founder who goes before they are heard.
-        let less: &[_] = if words.is_some() {
-            &["prompt", "file", "detach"]
-        } else {
-            &["prompt", "file"]
-        };
-        let flags = cli::again(matches, less);
+        let mut flags = cli::again(matches, &["prompt", "file"]);
+        if words.is_some() {
+            flags.push("--words-follow".into());
+        }
         return window::found::detach(&flags, &store, words);
     }
     launch(c.launch, mode, c.prompt)
@@ -318,15 +316,20 @@ enum Frontend {
     },
     /// No window of its own: the founder's is on stdin and stdout, others come by the socket.
     Served {
-        /// It goes on though nothing was said and its founder has gone.
+        /// `--detach` founded it, so without a socket it is refused.
         detached: bool,
+        /// Until those words are heard, it is not to outlive its founder.
+        words_follow: bool,
     },
 }
 
 impl Frontend {
     fn of(c: &cli::Cli) -> Self {
         if c.serve {
-            Self::Served { detached: c.detach }
+            Self::Served {
+                detached: c.detach,
+                words_follow: c.words_follow,
+            }
         } else if c.is_headless() {
             Self::Headless(c.output_format)
         } else {
@@ -353,7 +356,7 @@ fn run_local(
     let search = net_policy::load()?.search;
     let opened = prepare_provider(&c.on, cwd, &process.holdings, resume.is_some())?;
     // Bound first, so that it goes last.
-    let (_unbegun, run, lock, resumed) = run_of(resume, cwd.as_path())?;
+    let (_unbegun, run, lock, resumed) = run_of(resume, cwd.as_path(), mode)?;
     let scratch = match bound {
         Some(bound) => bound.open(lock),
         None => app::Scratch::found(app::EXARCH, &run, lock),
@@ -505,15 +508,23 @@ type RunOf = (
     Option<ToResume>,
 );
 
-/// The run that `resume` opens again, or a new one of the project at `cwd`.
-fn run_of(resume: Option<Resume>, cwd: &Path) -> Result<RunOf, String> {
-    if let Some(resume) = resume {
+/// The run that `resume` opens again, or a new one of the project at `cwd`. A detached one that no
+/// window could come to is refused here, before anything of it is touched.
+fn run_of(resume: Option<Resume>, cwd: &Path, mode: Frontend) -> Result<RunOf, String> {
+    // In this order, so that a refusal drops the lock before the folder is cleared.
+    let (unbegun, run, lock, from) = if let Some(resume) = resume {
         let from = (resume.tree, resume.admitted, resume.options);
-        return Ok((None, resume.run, resume.lock, Some(from)));
+        (None, resume.run, resume.lock, Some(from))
+    } else {
+        runs::sweep_unbegun(app::EXARCH, cwd);
+        let (run, lock) = app::EXARCH.new_run(cwd)?;
+        (runs::Unbegun::of(cwd, &run), run, lock, None)
+    };
+    if matches!(mode, Frontend::Served { detached: true, .. }) {
+        window::socket::Socket::bind(app::EXARCH, &run_name(&run))
+            .map_err(|why| format!("no window could ever come to a detached exarchate: {why}"))?;
     }
-    runs::sweep_unbegun(app::EXARCH, cwd);
-    let (run, lock) = app::EXARCH.new_run(cwd)?;
-    Ok((runs::Unbegun::of(cwd, &run), run, lock, None))
+    Ok((unbegun, run, lock, from))
 }
 
 /// The accounts of a launch, and what it is to run on.
@@ -794,7 +805,13 @@ impl Launching<'_> {
                 socket,
                 founder: (input, output),
             } => {
-                let detached = matches!(self.mode, Frontend::Served { detached: true });
+                let stays = matches!(
+                    self.mode,
+                    Frontend::Served {
+                        detached: true,
+                        words_follow: false
+                    }
+                );
                 let alone = socket.as_ref().err().cloned();
                 let lone = alone.is_some();
                 let hub = hub(host, info, run, bureau, alone);
@@ -807,7 +824,7 @@ impl Launching<'_> {
                         std::thread::Builder::new()
                             .spawn(move || {
                                 drop(founder.serve(input, output));
-                                if lone || !detached && recover::unsaid(&run) {
+                                if lone || !stays && recover::unsaid(&run) {
                                     founder.end_run();
                                 }
                             })
@@ -1019,7 +1036,7 @@ fn run_at(
     let disk_warn_bytes = config::disk_warn_bytes()?;
     let opened = prepare_provider(&c.on, cwd, &process.holdings, resume.is_some())?;
     let system = prompt::assemble_far(&c.system_files, !mode.is_headless(), c.edit)?;
-    let (_unbegun, run, _lock, mut resumed) = run_of(resume, cwd.as_path())?;
+    let (_unbegun, run, _lock, mut resumed) = run_of(resume, cwd.as_path(), mode)?;
     let stop = &process.stop.0;
     if let Some((tree, _, options)) = &mut resumed {
         let engines = tree.replay.engines();
@@ -1081,7 +1098,7 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
     let (_mode, terminal, _warn) = TerminalState::probe_from_env();
     boot::face_process_signals(&terminal);
     // `--vm` conflicts with `--resume`, so the run is a new one.
-    let (_unbegun, run, _lock, _) = run_of(None, launch_cwd.as_path())?;
+    let (_unbegun, run, _lock, _) = run_of(None, launch_cwd.as_path(), mode)?;
     let host_folders: Vec<std::path::PathBuf> =
         folders.values().map(|share| share.folder.clone()).collect();
     let system = prompt::assemble_guest(

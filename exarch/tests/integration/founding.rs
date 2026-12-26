@@ -508,6 +508,76 @@ fn an_exarchate_whose_first_words_never_came_ends_with_its_founder() {
 }
 
 #[test]
+fn an_exarchate_to_which_nothing_was_said_is_not_resumed() {
+    let home = Home::new();
+    let _model = model(&home);
+    let mut founder = Stream::serve(&home);
+    let spoken = founder.greeted();
+    founder.post("marmalade");
+    founder.until("parsnip");
+    founder.say(r#"{"quit":{}}"#);
+    founder.until(r#"{"over""#);
+    founder.close();
+    assert!(founder.ended());
+    let mut killed = Stream::open(home.exarch(&["--serve", "--detach"]).args(FLAGS));
+    let silent = killed.greeted();
+    killed.child.kill().unwrap();
+    killed.child.wait().unwrap();
+
+    let resume = |args: &[&str]| {
+        let mut exarch = home.exarch(&["--detach", "--prompt", "quince-7c1d", "--resume"]);
+        exarch.args(args).args(["--base", "dangerous"]);
+        exarch.output().unwrap()
+    };
+    let named = resume(&[silent.to_str().unwrap()]);
+    assert!(!named.status.success(), "{named:?}");
+    let told = String::from_utf8_lossy(&named.stderr);
+    assert!(told.contains("nothing was ever said"), "{told}");
+    let done = resume(&[]);
+    assert!(done.status.success(), "{done:?}");
+    let log = std::fs::read_to_string(spoken.join("record.jsonl")).unwrap();
+    assert!(log.contains("quince-7c1d"), "{log}");
+}
+
+#[test]
+fn a_detached_exarchate_without_a_socket_is_refused_before_it_is_resumed() {
+    let state = deep();
+    let home = Home::new();
+    let model = Model::new(|_, _| "sleep 60".into());
+    declare(home.0.path(), &["none".into()], "/", &model);
+    let exarch = |args: &[&str]| {
+        let mut exarch = home.exarch(args);
+        exarch.env("XDG_STATE_HOME", home.at(&state));
+        exarch
+    };
+    let mut founder = Stream::open(exarch(&["--serve"]).args(FLAGS));
+    let run = founder.greeted();
+    founder.post("marmalade");
+    founder.until("sleep 60");
+    founder.child.kill().unwrap();
+    founder.child.wait().unwrap();
+    let log = || std::fs::read_to_string(run.join("record.jsonl")).unwrap();
+    let before = log();
+    let scratch = std::fs::read_dir(home.at(".cache/exarch/scratch")).unwrap();
+    let scratch = (scratch.flatten().map(|entry| entry.path()))
+        .find(|path| path.is_dir())
+        .unwrap();
+    std::fs::write(scratch.join("kept"), "").unwrap();
+
+    for words in [&["--continue"][..], &["--prompt", "hi"]] {
+        let done = exarch(&["--detach", "--resume", "--base", "dangerous"])
+            .args(words)
+            .output()
+            .unwrap();
+        assert!(!done.status.success(), "{done:?}");
+        let told = String::from_utf8_lossy(&done.stderr);
+        assert!(told.contains("no window could ever come"), "{told}");
+        assert_eq!(log(), before);
+        assert!(scratch.join("kept").exists());
+    }
+}
+
+#[test]
 fn the_words_for_a_resumed_exarchate_go_to_the_first_agent_still_open() {
     let home = Home::new();
     let _model = model(&home);
