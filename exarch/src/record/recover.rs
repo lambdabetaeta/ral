@@ -75,6 +75,13 @@ pub(crate) struct Head {
     pub(crate) folders: Option<Vec<SharedFolder>>,
     /// The first words said to an agent.
     pub(crate) words: Option<String>,
+    /// A line could not be read, so the words may be beyond it.
+    pub(crate) cut: bool,
+}
+
+/// Whether the log in `run_dir` reads far enough to show that nothing was said to any agent.
+pub(crate) fn unsaid(run_dir: &OwnDir) -> bool {
+    head(run_dir).is_ok_and(|head| head.words.is_none() && !head.cut)
 }
 
 /// Read the log in `run_dir` from its first line to the first words, writing nothing. A fault
@@ -103,8 +110,13 @@ pub(crate) fn head(run_dir: &OwnDir) -> io::Result<Head> {
         place: place.clone(),
         folders: None,
         words: None,
+        cut: false,
     };
-    for line in lines.map_while(Result::ok) {
+    for line in lines {
+        let Ok(line) = line else {
+            head.cut = true;
+            break;
+        };
         match line.line() {
             Line::Decision(Decision::Stage(seeds)) => {
                 head.words = seeds

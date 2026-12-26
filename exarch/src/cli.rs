@@ -7,8 +7,9 @@ use crate::place;
 use crate::prompt::EditScheme;
 use crate::provider::identity::Login;
 use crate::site::{Silent, site};
-use clap::{ArgGroup, Args, Parser, Subcommand};
-use std::{sync::LazyLock, time::Duration};
+use clap::parser::ValueSource;
+use clap::{ArgGroup, ArgMatches, Args, CommandFactory, Parser, Subcommand};
+use std::{ffi::OsString, sync::LazyLock, time::Duration};
 
 static HELPER_IDLE_DEFAULT: LazyLock<String> =
     LazyLock::new(|| crate::schedule::fmt_duration(crate::agent::fleet::HELPER_IDLE));
@@ -32,6 +33,8 @@ fn parse_helper_idle(text: &str) -> Result<Duration, String> {
             .conflicts_with("chat")
     )
 )]
+// Each bool is a switch of its own.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -65,8 +68,22 @@ pub struct Cli {
     ///
     /// The editor starts in insert mode. Without this option, it uses
     /// Emacs-style keys. This option is unavailable in headless mode.
-    #[arg(long = "vi", conflicts_with = "headless_mode")]
+    #[arg(long = "vi", conflicts_with_all = ["headless_mode", "detach"])]
     pub vi: bool,
+
+    /// Begin an exarchate that goes on by itself, and print its name.
+    ///
+    /// It has no window of its own: come to it with `exarch attach`, from this
+    /// machine or another, and leave it with `/detach`. It ends with `/quit`,
+    /// or when its last agent is closed. It takes `--prompt` and `--file` as
+    /// its first message. With no model saved for the folder it needs
+    /// `--model`.
+    #[arg(long, conflicts_with_all = ["headless", "output_format"])]
+    pub detach: bool,
+
+    /// Be the exarchate whose first window is on stdin and stdout.
+    #[arg(long, hide = true, conflicts_with_all = ["prompt", "file", "headless"])]
+    pub serve: bool,
 }
 
 /// What the agents are to run on. One resumed from the menu has none of it from its launch.
@@ -309,8 +326,36 @@ pub struct Launch {
 impl Cli {
     /// Whether this invocation uses the one-shot frontend.
     pub(crate) fn is_headless(&self) -> bool {
-        self.headless || self.prompt.is_some()
+        !self.detach && (self.headless || self.prompt.is_some())
     }
+}
+
+/// The command line that `matches` were made of, again, without the arguments `less`.
+pub(crate) fn again(matches: &ArgMatches, less: &[&str]) -> Vec<OsString> {
+    let said = |arg: &clap::Arg| {
+        let id = arg.get_id().as_str();
+        !less.contains(&id) && matches.value_source(id) == Some(ValueSource::CommandLine)
+    };
+    let words = |arg: &clap::Arg| {
+        let long = format!("--{}", arg.get_long().expect("every flag is long"));
+        let values = arg.get_action().takes_values().then(|| {
+            let raw = matches.get_raw(arg.get_id().as_str());
+            raw.into_iter().flatten().map(|value| {
+                let mut word = OsString::from(format!("{long}="));
+                word.push(value);
+                word
+            })
+        });
+        let mut words: Vec<_> = values.into_iter().flatten().collect();
+        // A switch, or a value left out.
+        if words.is_empty() {
+            words.push(long.into());
+        }
+        words
+    };
+    let command = Cli::command();
+    let given = command.get_arguments().filter(|arg| said(arg));
+    given.flat_map(words).collect()
 }
 
 /// An out-of-band action that runs and exits instead of starting a session.
@@ -362,13 +407,6 @@ pub enum Command {
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
-    /// Start a run that goes on by itself, and print its name.
-    ///
-    /// It takes the flags of a launch, but has no window of its own: come to it
-    /// with `exarch attach`, from this machine or another, and leave it with
-    /// `/detach`. It ends with `/quit`, or when its last session is closed.
-    /// With no model saved for the folder it needs `--model`.
-    Start(Box<Launch>),
     /// Open a window on a run that lives.
     ///
     /// Everything is there that its own window shows, except `/model`,
@@ -387,15 +425,12 @@ pub enum Command {
         #[arg(long)]
         vi: bool,
     },
-    /// List the runs that live: name, folder, model, and whether each works.
-    Runs {
+    /// List the exarchates that live: name, folder, model, and whether each works.
+    List {
         /// The machine to ask: a place that `config.ral` declares.
         #[arg(long, value_name = "NAME")]
         at: Option<String>,
     },
-    /// Be the run that `start` starts.
-    #[command(hide = true)]
-    Serve(Box<Launch>),
     /// Carry a window's bytes to a run here, for `attach --at` elsewhere.
     #[command(hide = true)]
     Window { run: Option<String> },
@@ -468,7 +503,8 @@ mod tests {
 
     use super::{Cli, Command};
     use crate::provider::identity::Login;
-    use clap::Parser;
+    use clap::{CommandFactory, Parser};
+    use std::ffi::OsString;
     use std::path::PathBuf;
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
@@ -521,20 +557,14 @@ mod tests {
     }
 
     #[test]
-    fn a_started_run_takes_the_flags_of_a_launch_and_none_of_a_window() {
-        let cli = parse(&["start", "--resume", "--at", "jail", "--model", "m"]);
-        let Some(Command::Start(launch)) = cli.unwrap().command else {
-            panic!("a start command")
-        };
-        assert_eq!(launch.at.as_deref(), Some("jail"));
-        assert!(launch.resume.is_some());
+    fn a_detached_exarchate_takes_the_flags_of_a_launch_and_none_of_a_window() {
+        let cli = parse(&["--detach", "--resume", "--at", "jail", "--prompt", "do it"]).unwrap();
+        assert!(cli.detach && !cli.is_headless() && cli.launch.resume.is_some());
         for args in [
-            &["start", "--prompt", "do it"][..],
-            &["start", "--headless"],
-            &["start", "--vi"],
-            &["start", "--at", "jail", "--vm"],
-            // Which `start` would not hand on.
-            &["--model", "m", "start"],
+            &["--detach", "--headless"][..],
+            &["--detach", "--vi"],
+            &["--detach", "--prompt", "do it", "--output-format", "json"],
+            &["--detach", "attach"],
             &["--at", "box", "attach"],
         ] {
             assert!(parse(args).is_err(), "{args:?}");
@@ -544,6 +574,48 @@ mod tests {
         assert!(matches!(cli.command, Some(Command::Attach {
             run: Some(run), at: Some(at), vi: false,
         }) if run == "ral" && at == "box"));
+    }
+
+    #[test]
+    fn the_command_line_is_said_again_as_clap_read_it() {
+        let again = |args: &[OsString], less: &[&str]| {
+            let line = std::iter::once("exarch".into()).chain(args.iter().cloned());
+            let matches = Cli::command().try_get_matches_from(line).unwrap();
+            super::again(&matches, less)
+        };
+        let words = |words: &[&str]| -> Vec<OsString> { words.iter().map(Into::into).collect() };
+        let given = words(&[
+            "--role",
+            "a=m",
+            "--prompt=-x y",
+            "--detach",
+            "--resume",
+            "--role",
+            "b=n",
+        ]);
+        // In the order of clap's definition, with each value on its flag.
+        let said = [
+            "--role=a=m",
+            "--role=b=n",
+            "--resume",
+            "--prompt=-x y",
+            "--detach",
+        ];
+        assert_eq!(again(&given, &[]), said.map(OsString::from));
+        assert_eq!(
+            again(&words(&["--resume=/a b"]), &[]),
+            words(&["--resume=/a b"])
+        );
+        assert_eq!(
+            again(&words(&["--model", "m", "--chat"]), &["model"]),
+            words(&["--chat"])
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt as _;
+            let odd = vec![OsString::from_vec(b"--resume=/\xff".to_vec())];
+            assert_eq!(again(&odd, &[]), odd);
+        }
     }
 
     #[test]

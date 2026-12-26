@@ -25,7 +25,7 @@ use ral_core::path::{Visibility, XdgKind};
 use ratatui::{Terminal, backend::CrosstermBackend};
 
 use crate::app::EXARCH;
-use crate::redirect::{StderrRedirect, stderr_to};
+use crate::redirect::{Stderr, stderr_to};
 use crate::site::{Silent, site};
 
 pub type Term = Terminal<CrosstermBackend<Stdout>>;
@@ -289,7 +289,7 @@ fn editor_result(
 pub struct TerminalGuard {
     term: Term,
     // After `term`: field order restores stderr last.
-    stderr: StderrRedirect,
+    stderr: Stderr,
 }
 
 impl TerminalGuard {

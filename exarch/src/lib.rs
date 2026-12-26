@@ -28,7 +28,6 @@ mod file_lock;
 pub mod ground;
 pub(crate) mod headless;
 pub mod host;
-#[cfg(unix)]
 mod kept;
 pub(crate) mod latch;
 pub(crate) mod library;
@@ -57,7 +56,7 @@ pub mod vm;
 pub mod wallet;
 pub mod window;
 
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 use host::{Host, Stage};
 use provider::models::Ask;
 use provider::state::{Opening, State, opening};
@@ -72,9 +71,10 @@ use record::{AgentId, PostId, Resumed, recover};
 use runs::Resume;
 use std::{
     collections::BTreeMap,
-    io::{self, IsTerminal},
+    fs::File,
+    io::{self, IsTerminal, PipeReader},
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 /// Engine definitions for local and `--engine` sessions.
@@ -156,7 +156,12 @@ pub struct SessionInfo<'a> {
 /// capability policy, setting up the scratch/log directories, or the chosen
 /// frontend fails.
 pub fn run() -> Result<(), String> {
-    let mut c = cli::Cli::parse();
+    let matches = cli::Cli::command().get_matches();
+    let mut c = cli::Cli::from_arg_matches(&matches).unwrap_or_else(|why| why.exit());
+    if c.serve {
+        // Before the keys that a founder hands on are read by anyone.
+        ral_core::process::seal();
+    }
     let mode = Frontend::of(&c);
     // Subcommands act and exit before the provider-availability check below,
     // since `login` is how the OpenAI provider becomes available.
@@ -185,20 +190,16 @@ pub fn run() -> Result<(), String> {
                 export(&run, agent.as_deref(), out.as_deref())
             }
             cli::Command::Place { restrict, task } => place::serve(&restrict, task),
-            #[cfg(unix)]
-            cli::Command::Start(_) => window::start::start(),
-            #[cfg(unix)]
-            cli::Command::Serve(flags) => launch(*flags, Frontend::Served, None),
             cli::Command::Attach { run, at, vi } => attach(at, run.as_deref(), vi),
-            cli::Command::Runs { at } => window::attach::runs(at),
+            cli::Command::List { at } => window::attach::list(at),
             cli::Command::Window { run } => window::attach::window(run.as_deref()),
-            #[cfg(not(unix))]
-            cli::Command::Start(_) | cli::Command::Serve(_) => Err(
-                "Windows has no exarchate without a window of its own yet: `exarch` begins one in \
-                 this terminal, and `exarch attach` opens another window on it"
-                    .into(),
-            ),
         };
+    }
+    if c.detach && !c.serve {
+        let words = cli::load_seed(c.prompt, c.launch.file)?;
+        let store = wallet()?.swept()?;
+        let flags = cli::again(&matches, &["prompt", "file"]);
+        return window::found::detach(&flags, &store, words);
     }
     launch(c.launch, mode, c.prompt)
 }
@@ -235,11 +236,11 @@ fn launch(mut c: cli::Launch, mode: Frontend, prompt: Option<String>) -> Result<
         .transpose()?;
     let (_mode, terminal, _warn) = TerminalState::probe_from_env();
     boot::face_process_signals(&terminal);
-    let holdings = holdings()?;
+    let process = Process::take(mode)?;
     let host = |c: &cli::Launch, stage, resume| match at.as_deref() {
         #[cfg(unix)]
-        Some(name) => run_at(c, mode, &cwd, &holdings, stage, resume, name),
-        _ => run_local(c, mode, &cwd, &holdings, terminal, stage, resume),
+        Some(name) => run_at(c, mode, &cwd, &process, stage, resume, name),
+        _ => run_local(c, mode, &cwd, &process, terminal, stage, resume),
     };
     match host(&c, stage, resume)? {
         None => Ok(()),
@@ -251,6 +252,35 @@ fn launch(mut c: cli::Launch, mode: Frontend, prompt: Option<String>) -> Result<
             let vi = matches!(mode, Frontend::Terminal { vi: true });
             watch(&window::attach::Machine::Here, &run, *window, vi, watching)
         }
+    }
+}
+
+/// What a launch takes of its process, once.
+struct Process {
+    holdings: Holdings,
+    /// What the process's signals stop, until the run hears them.
+    stop: (SessionScope, AmbientForward),
+    /// A served one's founder, whose end of the stream cancels `stop`; taken as it is served.
+    founder: Mutex<Option<FounderStream>>,
+}
+
+/// What a served one hears its founder by, and says to it by.
+type FounderStream = (PipeReader, File);
+
+impl Process {
+    /// Call while the process has one thread.
+    fn take(mode: Frontend) -> Result<Self, String> {
+        let holdings = holdings()?;
+        let stop = signals::stop();
+        let founder = matches!(mode, Frontend::Served { .. })
+            .then(|| window::found::aside(stop.0.clone()))
+            .transpose()
+            .map_err(|why| format!("could not take the founder's stream: {why}"))?;
+        Ok(Self {
+            holdings,
+            stop,
+            founder: Mutex::new(founder),
+        })
     }
 }
 
@@ -266,14 +296,18 @@ enum Frontend {
     Terminal {
         vi: bool,
     },
-    /// No window of its own: they come to its socket, and go.
-    #[cfg(unix)]
-    Served,
+    /// No window of its own: the founder's is on stdin and stdout, others come by the socket.
+    Served {
+        /// It goes on though nothing was said and its founder has gone.
+        detached: bool,
+    },
 }
 
 impl Frontend {
     fn of(c: &cli::Cli) -> Self {
-        if c.is_headless() {
+        if c.serve {
+            Self::Served { detached: c.detach }
+        } else if c.is_headless() {
             Self::Headless(c.output_format)
         } else {
             Self::Terminal { vi: c.vi }
@@ -289,7 +323,7 @@ fn run_local(
     c: &cli::Launch,
     mode: Frontend,
     cwd: &CwdPath,
-    holdings: &Holdings,
+    process: &Process,
     terminal: TerminalState,
     stage: Option<Stage>,
     mut resume: Option<Resume>,
@@ -297,7 +331,7 @@ fn run_local(
     let bound = resume.as_mut().and_then(|resume| resume.scratch.take());
     let disk_warn_bytes = config::disk_warn_bytes()?;
     let search = net_policy::load()?.search;
-    let opened = prepare_provider(&c.on, cwd, holdings, resume.is_some())?;
+    let opened = prepare_provider(&c.on, cwd, &process.holdings, resume.is_some())?;
     // Bound first, so that it goes last.
     let (_unbegun, run, lock, resumed) = run_of(resume, cwd.as_path())?;
     let scratch = match bound {
@@ -345,7 +379,7 @@ fn run_local(
         opened,
         disk_warn_bytes,
         search,
-        stop: signals::stop(),
+        process,
     };
     let engine = |_: &Scope| Ok(engine.clone());
     launching.host(stage, resumed, system, engine)
@@ -399,13 +433,13 @@ fn watch(
         Ok(Left::Over) => ral_core::outln!("{run} is over."),
         Ok(Left::Quit) => ral_core::outln!(
             "{run} was told to end and has not said that it has: `{}` says whether it lives.",
-            machine.typed("runs")
+            machine.typed("list")
         ),
         Ok(Left::Detached) => ral_core::outln!("You have left {run}. To come back: {again}"),
         Err(why) => {
             return Err(format!(
                 "{why}\nWhether {run} lives, `{}` says. To come back: {again}",
-                machine.typed("runs")
+                machine.typed("list")
             ));
         }
     }
@@ -471,15 +505,10 @@ struct Launching<'a> {
     opened: Opened,
     disk_warn_bytes: Option<u64>,
     search: bool,
-    /// What the process's signals stop, until the run hears them.
-    stop: (SessionScope, AmbientForward),
+    process: &'a Process,
 }
 
 /// A frontend that is ready for the run's agents to begin.
-#[cfg_attr(
-    windows,
-    expect(clippy::large_enum_variant, reason = "one is made at each launch")
-)]
 enum Entered {
     Headless(headless::OutputFormat),
     Terminal {
@@ -488,10 +517,11 @@ enum Entered {
         /// Without one, why no other window can come.
         socket: Result<window::socket::Socket, String>,
     },
-    #[cfg(unix)]
     Served {
-        stderr: redirect::StderrRedirect,
-        socket: window::socket::Socket,
+        stderr: redirect::Stderr,
+        /// Without one, why no window but the founder's can come.
+        socket: Result<window::socket::Socket, String>,
+        founder: FounderStream,
     },
 }
 
@@ -520,9 +550,9 @@ impl Launching<'_> {
         };
         let choice = self.opened.choice.as_ref().ok();
         let named = (choice.map(|choice| self.build(choice, &self.opened.tuning))).transpose()?;
-        let (engine, entered) = (reach(&self.stop.0)?, self.enter(None)?);
+        let (engine, entered) = (reach(&self.process.stop.0)?, self.enter(None)?);
         let resumed = Host::resume(
-            self.config(&self.stop.0),
+            self.config(&self.process.stop.0),
             system,
             engine,
             named.as_ref(),
@@ -576,10 +606,10 @@ impl Launching<'_> {
                 unchosen(why.as_deref().unwrap_or("no model is chosen"), self.mode)
             })?;
             let entered = self.enter(None)?;
-            let begun = begin(choice, &self.opened.tuning, stage, &self.stop.0)?;
+            let begun = begin(choice, &self.opened.tuning, stage, &self.process.stop.0)?;
             return stay(entered, begun).map(|()| None);
         };
-        let window = window::Window::before(about(&self.info, BTreeMap::new()))
+        let window = window::Window::before(about(&self.info, self.run, BTreeMap::new(), None))
             .map_err(|why| format!("the window cannot open: {why}"))?;
         let ctx = tui::CommandCtx {
             bureau: Some(&self.opened.bureau),
@@ -654,8 +684,7 @@ impl Launching<'_> {
     fn enter(&self, screen: Option<tui::Screen>) -> Result<Entered, String> {
         let run = self.run;
         let socket = || {
-            window::socket::Socket::bind(app::EXARCH, &run_name(run))
-                .map_err(|why| format!("no window can attach to this run: {why}"))
+            window::socket::Socket::bind(app::EXARCH, &run_name(run)).map_err(|why| why.to_string())
         };
         Ok(match self.mode {
             Frontend::Headless(format) => Entered::Headless(format),
@@ -664,12 +693,17 @@ impl Launching<'_> {
                 screen: screen.map_or_else(|| tui::enter(run), Ok)?,
                 socket: socket(),
             },
-            #[cfg(unix)]
-            Frontend::Served => Entered::Served {
-                stderr: redirect::stderr_to(run)
-                    .map_err(|e| format!("could not redirect stderr for {run}: {e}"))?,
-                socket: socket()?,
-            },
+            Frontend::Served { .. } => {
+                let unredirected = |e| format!("could not redirect the output for {run}: {e}");
+                let stderr = redirect::stderr_to(run).map_err(unredirected)?;
+                window::found::console(run).map_err(unredirected)?;
+                let founder = self.process.founder.lock_ignore_poison().take();
+                Entered::Served {
+                    stderr,
+                    socket: socket(),
+                    founder: founder.expect("a served one is entered once"),
+                }
+            }
         })
     }
 
@@ -706,8 +740,10 @@ impl Launching<'_> {
                 )
             }
             Entered::Terminal { vi, screen, socket } => {
-                let warning = socket.as_ref().err().cloned();
-                let hub = hub(host, info, bureau);
+                let alone = socket.as_ref().err().cloned();
+                let warning =
+                    (alone.as_ref()).map(|why| format!("no window can attach to this run: {why}"));
+                let hub = hub(host, info, run, bureau, alone);
                 hub.host(host.feed(), |dial| {
                     let ctx = tui::CommandCtx {
                         bureau: Some(bureau),
@@ -715,31 +751,36 @@ impl Launching<'_> {
                         dial,
                         runs: None,
                     };
-                    let shown = || {
+                    hub.open_to(socket.as_ref().ok(), || {
                         let window = window::Window::open(dial)
                             .map_err(|why| format!("the window cannot open: {why}"))?;
                         tui::run(|| Ok(screen), window, &ctx, vi, warning).map(drop)
-                    };
-                    if let Ok(socket) = &socket {
-                        return hub.open_to(socket, shown);
-                    }
-                    shown()
+                    })
                 })
             }
-            #[cfg(unix)]
-            Entered::Served { mut stderr, socket } => {
-                let folder = ral_core::path::file_name(info.cwd.as_path());
-                let name = failure::one_line(&folder.map_or_default(ral_core::path::shown));
-                let hub = hub(host, info, bureau);
+            Entered::Served {
+                stderr,
+                socket,
+                founder: (input, output),
+            } => {
+                let detached = matches!(self.mode, Frontend::Served { detached: true });
+                let alone = socket.as_ref().err().cloned();
+                let lone = alone.is_some();
+                let hub = hub(host, info, run, bureau, alone);
                 hub.host(host.feed(), |_| {
-                    hub.open_to(&socket, || {
-                        (stderr.keep())
-                            .and_then(|()| {
-                                window::start::ready(&format!("{name} {}", run_name(run)))
+                    hub.open_to(socket.as_ref().ok(), || {
+                        // The founder reads our stderr until here, to say why a founding failed.
+                        stderr.keep();
+                        let (founder, run) = (Arc::clone(&hub), run.clone());
+                        // Not joined: a founder that does not read holds up nobody.
+                        std::thread::Builder::new()
+                            .spawn(move || {
+                                drop(founder.serve(input, output));
+                                if lone || !detached && recover::unsaid(&run) {
+                                    founder.end_run();
+                                }
                             })
-                            .map_err(|why| {
-                                format!("nobody heard that the run had started: {why}")
-                            })?;
+                            .map_err(|why| format!("the founder cannot be served: {why}"))?;
                         hub.wait_over();
                         Ok(())
                     })
@@ -849,10 +890,12 @@ fn prepare_provider(
 /// The accounts there are. It takes the providers' keys out of the environment, so it comes once,
 /// and before any link is started.
 fn holdings() -> Result<Holdings, String> {
-    let store = wallet::Wallet::of(app::EXARCH, config::CONFIG_FILE, config::LABEL)
-        .map_err(|error| error.to_string())?
-        .prepare()?;
-    Ok(Holdings::new(store, app::EXARCH))
+    Ok(Holdings::new(wallet()?.prepare()?, app::EXARCH))
+}
+
+fn wallet() -> Result<wallet::Wallet, String> {
+    wallet::Wallet::of(app::EXARCH, config::CONFIG_FILE, config::LABEL)
+        .map_err(|error| error.to_string())
 }
 
 /// What a launch without a window to choose a model in is told.
@@ -860,7 +903,7 @@ fn unchosen(why: &str, mode: Frontend) -> String {
     let whom = if mode.is_headless() {
         "for a headless run"
     } else {
-        "to `exarch start`, which has no screen to pick one on"
+        "to `exarch --detach`, which has no screen to pick one on"
     };
     format!(
         "{why}: pass --model NAME {whom}. Its provider needs an API key in the environment (e.g. \
@@ -887,17 +930,30 @@ fn session_info<'a>(
     }
 }
 
-fn about(info: &SessionInfo<'_>, resumed: BTreeMap<AgentId, Resumed>) -> window::words::About {
+fn about(
+    info: &SessionInfo<'_>,
+    run: &OwnDir,
+    resumed: BTreeMap<AgentId, Resumed>,
+    alone: Option<String>,
+) -> window::words::About {
     window::words::About {
         folder: ral_core::path::shown(info.cwd),
+        run: ral_core::path::shown(run.path()),
         card: card::session::session_card(info),
         resumed,
+        alone,
     }
 }
 
 /// What serves the windows of `host`'s run.
-fn hub(host: &Host, info: &SessionInfo<'_>, bureau: &Arc<Bureau>) -> Arc<window::serve::Hub> {
-    let about = about(info, host.resumed().clone());
+fn hub(
+    host: &Host,
+    info: &SessionInfo<'_>,
+    run: &OwnDir,
+    bureau: &Arc<Bureau>,
+    alone: Option<String>,
+) -> Arc<window::serve::Hub> {
+    let about = about(info, run, host.resumed().clone(), alone);
     let project = (app::EXARCH.project(info.cwd.as_path())).map_err(|error| error.to_string());
     let save = window::serve::saving_in(project);
     let hub = window::serve::Hub::new(host.port(), Arc::clone(bureau), about, save);
@@ -910,7 +966,7 @@ fn run_at(
     c: &cli::Launch,
     mode: Frontend,
     cwd: &CwdPath,
-    holdings: &Holdings,
+    process: &Process,
     stage: Option<Stage>,
     resume: Option<Resume>,
     name: &str,
@@ -920,13 +976,13 @@ fn run_at(
     let search = net_policy::for_profile(profile)?.search;
     let place = config::place(name)?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
-    let opened = prepare_provider(&c.on, cwd, holdings, resume.is_some())?;
+    let opened = prepare_provider(&c.on, cwd, &process.holdings, resume.is_some())?;
     let system = prompt::assemble_far(&c.system_files, !mode.is_headless(), c.edit)?;
     let (_unbegun, run, _lock, mut resumed) = run_of(resume, cwd.as_path())?;
-    let stop = signals::stop();
+    let stop = &process.stop.0;
     if let Some((tree, _, options)) = &mut resumed {
         let engines = tree.replay.engines();
-        let unsaid = place::retire(name, place.clone(), run.clone(), engines, &stop.0)
+        let unsaid = place::retire(name, place.clone(), run.clone(), engines, stop)
             .map_err(|e| format!("cannot resume {run}, whose shells were at '{name}': {e}"))?;
         let place = name.to_owned();
         options.shells = match unsaid {
@@ -951,7 +1007,7 @@ fn run_at(
         opened,
         disk_warn_bytes,
         search,
-        stop,
+        process,
     };
     let reach = |stop: &Scope| {
         place::launch(name, place.clone(), run.clone(), ceiling.clone(), stop).map_err(|e| {
@@ -975,7 +1031,8 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
     let folders = opening_shares(&c.folders, launch_cwd.as_path(), profile)?;
     let ceiling = policy::profile_grant(profile).map_err(|e| e.plain())?;
     let net_policy = net_policy::for_profile(profile)?;
-    let opened = prepare_provider(&c.on, &launch_cwd, &holdings()?, false)?;
+    let process = Process::take(mode)?;
+    let opened = prepare_provider(&c.on, &launch_cwd, &process.holdings, false)?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
     // Last of the checks: detection may inflate and hash the boot media.
     let hypervisor = vm_manager::detect(vm::boot_media(app::EXARCH, flavor)?)
@@ -1001,7 +1058,7 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
         opened,
         disk_warn_bytes,
         search: net_policy.search,
-        stop: signals::stop(),
+        process: &process,
     };
     let start = |provider, stage, stop: &Scope| {
         let booted = vm::boot(app::EXARCH, &*hypervisor, net_policy.clone())?;
@@ -1075,9 +1132,11 @@ fn export(target: &Path, agent: Option<&str>, out: Option<&Path>) -> Result<(), 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
-    use super::{Frontend, Host, Launching, Opened, session_info};
+    use super::{Frontend, Host, Launching, Opened, Process, session_info};
     use crate::agent::LaunchEngine;
     use crate::app::{self, Scratch};
+    use crate::provider::Holdings;
+    use crate::provider::credential::CredentialStore;
     use crate::provider::roles::Roles;
     use crate::provider::scripted::Script;
     use crate::provider::{Bureau, Provider, Tuning};
@@ -1123,6 +1182,11 @@ mod tests {
 
     #[test]
     fn the_fleet_starts_with_the_parsed_helper_idle() {
+        let process = Process {
+            holdings: Holdings::offline_for_test(CredentialStore::default()),
+            stop: crate::signals::stop(),
+            founder: std::sync::Mutex::default(),
+        };
         let found = |args: &[&str]| {
             let scratch = Arc::new(Scratch::for_test(app::EXARCH, "launch-config").unwrap());
             let c = crate::cli::Cli::try_parse_from(
@@ -1143,7 +1207,7 @@ mod tests {
                 },
                 disk_warn_bytes: None,
                 search: false,
-                stop: crate::signals::stop(),
+                process: &process,
             }
             .config(&crate::signals::stop().0);
             let engine = LaunchEngine::for_test(scratch);

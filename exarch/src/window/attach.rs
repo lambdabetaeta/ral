@@ -211,12 +211,12 @@ impl Living {
     }
 }
 
-/// `exarch runs`.
-pub(crate) fn runs(at: Option<String>) -> Result<(), String> {
+/// `exarch list`.
+pub(crate) fn list(at: Option<String>) -> Result<(), String> {
     let machine = Machine::named(at)?;
     let runs = machine.runs()?;
     if runs.is_empty() {
-        ral_core::errln!("no run lives {}", machine.there());
+        ral_core::errln!("no exarchate lives {}", machine.there());
     }
     for run in &runs {
         ral_core::outln!("{}", run.line());

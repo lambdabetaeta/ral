@@ -5,7 +5,8 @@
 #[cfg(target_os = "linux")]
 mod before;
 mod credentials;
-#[cfg(target_os = "linux")]
+mod founding;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod model;
 mod model_cache;
 #[cfg(target_os = "linux")]

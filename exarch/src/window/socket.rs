@@ -4,6 +4,7 @@
 use super::words::{SHAPE, Up, say};
 use crate::app::{App, parse_run_name};
 use crate::failure::one_line;
+use crate::kept::ended;
 use crate::place::Link;
 use crate::record::Token;
 #[cfg(unix)]
@@ -115,7 +116,7 @@ pub(crate) fn reach(app: App, run: &str) -> io::Result<UnixStream> {
     UnixStream::connect(&path).map_err(|why| match why.kind() {
         ErrorKind::NotFound | ErrorKind::ConnectionRefused => io::Error::new(
             ErrorKind::NotFound,
-            format!("no run {run} lives here; `exarch runs` lists those that do"),
+            format!("no exarchate {run} lives here; `exarch list` lists those that do"),
         ),
         _ => unfit(&path, why),
     })
@@ -173,15 +174,10 @@ impl Read for Half {
             Err(why) if why.kind() == ErrorKind::ConnectionReset => 0,
             read => read?,
         };
-        if let Some(link) = &self.link
-            && read == 0
-        {
-            let words = one_line(&link.last_words());
-            if !words.is_empty() {
-                return Err(io::Error::other(words));
-            }
+        match &self.link {
+            Some(link) if read == 0 => ended(&one_line(&link.last_words())),
+            _ => Ok(read),
         }
-        Ok(read)
     }
 }
 
@@ -264,7 +260,7 @@ mod tests {
                     reach(EXARCH, RUN)
                         .unwrap_err()
                         .to_string()
-                        .contains("no run")
+                        .contains("no exarchate")
                 );
                 assert_eq!(survey(EXARCH).unwrap(), []);
                 drop(Socket::bind(EXARCH, RUN).unwrap());

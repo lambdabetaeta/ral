@@ -1,4 +1,4 @@
-//! `exarch start`, `attach` and `runs` as they are used: a run on a machine behind an `sshd`, or
+//! `exarch --detach`, `attach` and `list` as they are used: a run on a machine behind an `sshd`, or
 //! here, and windows on it, each on a terminal of its own. The model is a script.
 
 use crate::model::{Model, declare, soon};
@@ -34,7 +34,7 @@ fn process_of(run: &str) -> Option<Pid> {
 }
 
 fn end(runs: &[String]) {
-    let serving = running(&[EXARCH, "serve"]);
+    let serving = running(&[EXARCH, "--serve"]);
     for pid in runs.iter().filter_map(|run| process_of(run)) {
         if serving.contains(&pid) {
             let _ = kill_process(pid, Signal::KILL);
@@ -64,7 +64,7 @@ pub(crate) fn said(done: Output) -> String {
     said
 }
 
-/// The name in what `start` printed.
+/// The name in what `--detach` printed.
 fn begun(said: &str) -> String {
     let line = said.lines().next().unwrap_or_default();
     line.rsplit(' ').next().unwrap().to_owned()
@@ -88,7 +88,7 @@ impl Machines {
     /// Begin a run over an ssh that then ends, and return its name.
     fn start(&self, flags: &str) -> String {
         let begin = format!(
-            "cd ~/work && {EXARCH} start --provider fake --model scripted --base dangerous {flags}"
+            "cd ~/work && {EXARCH} --detach --provider fake --model scripted --base dangerous {flags}"
         );
         let argv = self.ssh.argv(&[&begin]);
         let mut start = Command::new(&argv[0]);
@@ -109,7 +109,7 @@ impl Machines {
     }
 
     fn runs(&self) -> String {
-        said(self.exarch(&["runs", "--at", "there"]).output().unwrap())
+        said(self.exarch(&["list", "--at", "there"]).output().unwrap())
     }
 
     fn attach(&self, words: &[&str]) -> Pane {
@@ -341,7 +341,7 @@ fn a_run_begun_over_ssh_is_worked_and_ended_from_windows_elsewhere() {
         let (well, screen) = window.ended();
         assert!(well && screen.contains("is over"), "{screen}");
     }
-    assert!(there.runs().contains("no run lives at 'there'"));
+    assert!(there.runs().contains("no exarchate lives at 'there'"));
     let sockets = there.ssh.home().join(".local/state/exarch/windows");
     assert_eq!(std::fs::read_dir(sockets).unwrap().count(), 0);
 }
@@ -499,7 +499,7 @@ fn no_confined_command_connects_to_the_socket_of_a_run_here() {
     let start = |base: &str, flags: &[&str]| {
         let mut start = Command::new(EXARCH);
         start
-            .args(["start", "--provider", "fake", "--model", "scripted"])
+            .args(["--detach", "--provider", "fake", "--model", "scripted"])
             .args(["--base", base])
             .args(flags)
             .stdin(Stdio::null())

@@ -1,4 +1,4 @@
-use super::{RunDeclined, claim, list, locked_scan, select, sweep_unbegun};
+use super::{RunDeclined, claim, clear_unbegun, list, locked_scan, select, sweep_unbegun};
 use crate::app::{self, Scratch};
 use crate::host::Stage;
 use crate::provider::credential::CredentialStore;
@@ -504,11 +504,11 @@ fn a_bare_interactive_resume_passes_over_headless_and_apps_runs() {
     );
 }
 
-/// A launch that was killed leaves its folder for the next one to clear.
+/// A launch that was killed before anything was said leaves its folder for the next one to clear.
 #[test]
-fn a_new_folder_clears_those_whose_launch_died_before_its_log() {
+fn a_sweep_clears_the_folders_in_which_nothing_was_said() {
     with_xdg_home(
-        "runs::tests::a_new_folder_clears_those_whose_launch_died_before_its_log",
+        "runs::tests::a_sweep_clears_the_folders_in_which_nothing_was_said",
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
             let begun = |second| {
@@ -521,20 +521,56 @@ fn a_new_folder_clears_those_whose_launch_died_before_its_log() {
             };
             // A dead launch holds nothing, and Windows removes no folder that is held.
             let dead = name(&begun(0));
-            let [held, more, logged] = [1, 2, 3].map(begun);
+            let [held, more, logged, unsaid] = [1, 2, 3, 4].map(begun);
             let _lock = app::RunLock::try_existing(&held).unwrap();
             more.publish("notes", b"", Visibility::Private).unwrap();
             found(&logged, true);
+            let words = (AgentId::new(0), SeedKind::Prompt, "hi".into());
+            let staged = Decision::Stage(NonEmpty::one(words));
+            append_line(&logged, &Line::Decision(staged));
+            found(&unsaid, true);
+            let unsaid = name(&unsaid);
             let young = name(&app::EXARCH.new_run(cwd).unwrap().0);
             sweep_unbegun(app::EXARCH, cwd);
             let new = name(&app::EXARCH.new_run(cwd).unwrap().0);
             let left: Vec<_> = (project.list().unwrap().into_iter())
                 .map(|entry| entry.name)
                 .collect();
-            assert!(!left.contains(&dead));
+            assert!(!left.contains(&dead) && !left.contains(&unsaid));
             for run in [name(&held), name(&more), name(&logged), young, new] {
                 assert!(left.contains(&run), "{run}");
             }
         },
     );
+}
+
+#[test]
+fn a_log_with_no_words_goes_with_its_folder_unless_somebody_holds_it() {
+    use crate::agent::{LaunchConfig, LaunchEngine};
+    use crate::host::Host;
+    use crate::provider::{Provider, scripted::Script};
+    let project = OwnDir::for_test("unsaid").unwrap();
+    let logged = |name: &str, words: Option<&str>| {
+        let run = project.make_dir(name).unwrap();
+        let lock = app::RunLock::try_acquire(&run).unwrap();
+        let scratch = app::Scratch::for_test(app::EXARCH, name).unwrap();
+        let (host, _) = Host::start(
+            LaunchConfig::for_test(&run),
+            "system".into(),
+            LaunchEngine::for_test(std::sync::Arc::new(scratch)),
+            std::sync::Arc::new(Provider::scripted("test-model", Script::new())),
+            ral_core::protocol::RecordedGrants::default(),
+            words.map(|words| Stage::Prompt(words.into())),
+        )
+        .unwrap();
+        assert_eq!(host.end(), [] as [String; 0]);
+        lock
+    };
+    let left = |name| project.try_stat(name).unwrap().is_some();
+    let held = logged("unsaid", None);
+    assert!(!clear_unbegun(&project, "unsaid") && left("unsaid"));
+    drop(held);
+    assert!(clear_unbegun(&project, "unsaid") && !left("unsaid"));
+    drop(logged("said", Some("hi")));
+    assert!(!clear_unbegun(&project, "said") && left("said"));
 }

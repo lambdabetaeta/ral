@@ -61,7 +61,8 @@ impl Wallet {
         self.swept().map(drop)
     }
 
-    fn swept(&self) -> Result<CredentialStore, String> {
+    /// The environment's keys alone, which this takes out of it, as [`Self::prepare`] does.
+    pub(crate) fn swept(&self) -> Result<CredentialStore, String> {
         let declared = config::load_declared(&self.declarations, self.label)?.services;
         Ok(CredentialStore::resolve_and_scrub(declared))
     }

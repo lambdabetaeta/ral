@@ -1,0 +1,479 @@
+//! An exarchate founded over `--serve` or by `--detach`, the test being its window: on every
+//! system, over pipes.
+
+use crate::model::{Model, declare, soon};
+use ral_core::test_helper::eventually;
+use serde_json::Value;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
+use tempfile::TempDir;
+
+const EXARCH: &str = env!("CARGO_BIN_EXE_exarch");
+const FLAGS: [&str; 6] = [
+    "--provider",
+    "fake",
+    "--model",
+    "scripted",
+    "--base",
+    "dangerous",
+];
+const KEY: &str = "key-that-must-not-show-7f3a";
+const GONE: &str = "key-of-a-service-gone-91bc";
+
+/// A home of the test's own; whatever still lives there ends with it.
+struct Home(TempDir);
+
+impl Home {
+    fn new() -> Self {
+        // A socket's path is short, and macOS's temporary folder is not.
+        let home = if cfg!(unix) {
+            tempfile::tempdir_in("/tmp")
+        } else {
+            tempfile::tempdir()
+        };
+        let home = home.unwrap();
+        std::fs::create_dir(home.path().join("work")).unwrap();
+        Self(home)
+    }
+
+    fn at(&self, sub: &str) -> PathBuf {
+        self.0.path().join(sub)
+    }
+
+    fn exarch(&self, args: &[&str]) -> Command {
+        let mut exarch = Command::new(EXARCH);
+        exarch.args(args).current_dir(self.at("work")).env_clear();
+        let system = ["PATH", "SystemRoot", "SystemDrive", "windir", "TEMP", "TMP"];
+        exarch.envs(
+            system
+                .iter()
+                .filter_map(|&var| Some((var, std::env::var_os(var)?))),
+        );
+        for var in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"] {
+            exarch.env(var, self.0.path());
+        }
+        exarch
+            .env("XDG_CONFIG_HOME", self.at(".config"))
+            .env("XDG_STATE_HOME", self.at(".local/state"))
+            .env("XDG_CACHE_HOME", self.at(".cache"))
+            .env("FAKE_API_KEY", KEY);
+        exarch
+    }
+
+    fn listed(&self) -> String {
+        let done = self.exarch(&["list"]).output().unwrap();
+        assert!(done.status.success(), "{done:?}");
+        String::from_utf8(done.stdout).unwrap()
+    }
+
+    /// The folders of the exarchates of every project.
+    fn folders(&self) -> Vec<PathBuf> {
+        self.folders_in(".local/state")
+    }
+
+    fn folders_in(&self, state: &str) -> Vec<PathBuf> {
+        let dirs = |of: &Path| -> Vec<PathBuf> {
+            let entries = std::fs::read_dir(of).into_iter().flatten().flatten();
+            let paths = entries.map(|entry| entry.path());
+            paths.filter(|path| path.is_dir()).collect()
+        };
+        (dirs(&self.at(state).join("exarch")).iter())
+            .filter(|project| !project.ends_with("windows"))
+            .flat_map(|project| dirs(project))
+            .collect()
+    }
+}
+
+impl Home {
+    /// The processes of the exarchates that live: each holds its folder's lock, and the folder's
+    /// name ends in it, after a date and a time. A sealed one tells no more.
+    fn living(&self) -> Vec<String> {
+        let folders = [".local/state", &deep()].map(|state| self.folders_in(state));
+        let held = |folder: &PathBuf| {
+            let lock = std::fs::File::options()
+                .write(true)
+                .open(folder.join("run.lock"));
+            lock.is_ok_and(|lock| lock.try_lock().is_err())
+        };
+        let pid = |folder: PathBuf| name(&folder).split('-').nth(4).map(str::to_owned);
+        folders
+            .concat()
+            .into_iter()
+            .filter(held)
+            .filter_map(pid)
+            .collect()
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        for pid in self.living() {
+            let mut kill = if cfg!(windows) {
+                let mut kill = Command::new("taskkill");
+                kill.args(["/F", "/PID", &pid]);
+                kill
+            } else {
+                let mut kill = Command::new("kill");
+                kill.args(["-KILL", &pid]);
+                kill
+            };
+            let _ = kill.status();
+        }
+    }
+}
+
+/// A state folder so long that no socket's path fits in it.
+fn deep() -> String {
+    "s".repeat(100)
+}
+
+/// The first line of a window, each of its own name.
+fn hello() -> String {
+    static WINDOWS: AtomicU32 = AtomicU32::new(0);
+    let window = WINDOWS.fetch_add(1, Ordering::Relaxed);
+    format!(r#"{{"hello":{{"shape":9,"window":"{window:032x}"}}}}"#)
+}
+
+fn post(text: &str) -> String {
+    format!(r#"{{"act":{{"number":1,"agent":0,"deed":{{"post":"{text}"}}}}}}"#)
+}
+
+/// A process that speaks a window's stream: `--serve`, or the carrier `window`.
+struct Stream {
+    child: Child,
+    /// `None` once the window's end is closed.
+    out: Option<ChildStdin>,
+    lines: Receiver<String>,
+    heard: String,
+}
+
+impl Stream {
+    fn open(command: &mut Command) -> Self {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = child.stdin.take();
+        let input = BufReader::new(child.stdout.take().unwrap());
+        let (line, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            input
+                .lines()
+                .map_while(Result::ok)
+                .try_for_each(|said| line.send(said))
+        });
+        let mut stream = Self {
+            child,
+            out,
+            lines,
+            heard: String::new(),
+        };
+        stream.say(&hello());
+        stream
+    }
+
+    /// One whose stdout nobody reads.
+    fn silent(command: &mut Command) -> Self {
+        let mut child = command.spawn().unwrap();
+        let out = child.stdin.take();
+        Self {
+            child,
+            out,
+            lines: mpsc::channel().1,
+            heard: String::new(),
+        }
+    }
+
+    fn serve(home: &Home) -> Self {
+        Self::open(home.exarch(&["--serve"]).args(FLAGS))
+    }
+
+    fn say(&mut self, word: &str) {
+        let out = self.out.as_mut().expect("the window's end is open");
+        writeln!(out, "{word}").unwrap();
+    }
+
+    fn post(&mut self, text: &str) {
+        self.say(&post(text));
+    }
+
+    /// The next line that holds `word`.
+    fn until(&mut self, word: &str) -> String {
+        loop {
+            let line = self.lines.recv_timeout(Duration::from_secs(30));
+            let line = line.unwrap_or_else(|why| panic!("no {word}: {why}\n{}", self.heard));
+            self.heard.push_str(&line);
+            self.heard.push('\n');
+            if line.contains(word) {
+                return line;
+            }
+        }
+    }
+
+    /// What stays so of the exarchate that greets.
+    fn about(&mut self) -> Value {
+        let mut greeting: Value = serde_json::from_str(&self.until(r#"{"greeting""#)).unwrap();
+        greeting["greeting"]["about"].take()
+    }
+
+    /// Its folder.
+    fn greeted(&mut self) -> PathBuf {
+        self.about()["run"].as_str().unwrap().into()
+    }
+
+    fn close(&mut self) {
+        self.out = None;
+    }
+
+    fn ended(&mut self) -> bool {
+        soon("end of the exarchate", || self.child.try_wait().unwrap()).success()
+    }
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn name(run: &Path) -> String {
+    run.file_name().unwrap().to_str().unwrap().to_owned()
+}
+
+fn model(home: &Home) -> Model {
+    let model = Model::new(|last, before| {
+        if before == 0 && last.contains("environment") {
+            "echo !{str !{env}}".into()
+        } else {
+            "SAY parsnip".into()
+        }
+    });
+    declare(home.0.path(), &["none".into()], "/", &model);
+    model
+}
+
+#[test]
+fn an_exarchate_with_words_outlives_its_founder_and_is_quit_from_another_window() {
+    let home = Home::new();
+    let model = Model::new(|last, _| {
+        if last.contains("again") {
+            "echo coriander".into()
+        } else if last.contains("coriander") {
+            "SAY turnip".into()
+        } else {
+            "SAY parsnip".into()
+        }
+    });
+    declare(home.0.path(), &["none".into()], "/", &model);
+    let mut founder = Stream::serve(&home);
+    let run = name(&founder.greeted());
+    founder.post("marmalade");
+    founder.until("parsnip");
+    founder.close();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(founder.child.try_wait().unwrap().is_none());
+    assert!(home.listed().contains(&run));
+    let mut other = Stream::open(&mut home.exarch(&["window", &run]));
+    other.greeted();
+    // What stopped the founding stops nothing of what is founded: turns and commands go on.
+    other.post("again");
+    other.until("turnip");
+    other.say(r#"{"quit":{}}"#);
+    other.until(r#"{"over""#);
+    other.close();
+    assert!(founder.ended());
+}
+
+#[test]
+fn an_exarchate_to_which_nothing_was_said_ends_with_its_founder_and_leaves_nothing() {
+    let home = Home::new();
+    let _model = model(&home);
+    let mut founder = Stream::serve(&home);
+    founder.greeted();
+    founder.close();
+    assert!(founder.ended());
+    assert_eq!(home.folders(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_founder_that_goes_before_the_greeting_stops_the_founding() {
+    let home = Home::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = home.at(".config/exarch");
+    std::fs::create_dir_all(&config).unwrap();
+    let source = format!(
+        "return [fake: [endpoint: 'http://127.0.0.1:{port}/v1/', protocol: 'completions']]\n"
+    );
+    std::fs::write(config.join("config.ral"), source).unwrap();
+    // Without `--provider` the model is looked for in the listings, which this one holds back.
+    let mut founder = Stream::open(&mut home.exarch(&["--serve", "--model", "scripted"]));
+    let (asked, asking) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let listing = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = BufReader::new(&stream).lines();
+        while request.next().is_some_and(|line| !line.unwrap().is_empty()) {}
+        asked.send(()).unwrap();
+        released.recv().unwrap();
+        let models = r#"{"object":"list","data":[{"id":"scripted","object":"model"}]}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{models}",
+            models.len()
+        )
+        .unwrap();
+    });
+    asking.recv_timeout(Duration::from_secs(30)).unwrap();
+    founder.close();
+    std::thread::sleep(Duration::from_millis(500));
+    release.send(()).unwrap();
+    listing.join().unwrap();
+    assert!(!founder.ended());
+    assert_eq!(home.folders(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn no_key_is_in_the_stream_the_log_or_the_environment_of_the_served_one() {
+    let home = Home::new();
+    let model = model(&home);
+    // As a founder hands them on, one for a service that `config.ral` declares no more.
+    let mut command = home.exarch(&["--serve"]);
+    command
+        .args(FLAGS)
+        .env("GONE_API_KEY", GONE)
+        .env("EXARCH_KEYS", "FAKE_API_KEY,GONE_API_KEY");
+    let mut founder = Stream::open(&mut command);
+    let run = founder.greeted();
+    #[cfg(target_os = "linux")]
+    match std::fs::read(format!("/proc/{}/environ", founder.child.id())) {
+        Ok(environ) => {
+            let environ = String::from_utf8_lossy(&environ);
+            assert!(!environ.contains(KEY) && !environ.contains(GONE));
+        }
+        // It is sealed, as whoever holds a key is.
+        Err(why) => assert_eq!(why.kind(), std::io::ErrorKind::PermissionDenied),
+    }
+    founder.post("print the environment");
+    founder.until("parsnip");
+    let log = std::fs::read_to_string(run.join("record.jsonl")).unwrap();
+    // The agent's command has printed its environment there.
+    assert!(
+        model.heard().contains("XDG_STATE_HOME"),
+        "{}",
+        model.heard()
+    );
+    for said in [&founder.heard, &log] {
+        for secret in [KEY, GONE, "EXARCH_KEYS"] {
+            assert!(!said.contains(secret), "{secret}: {said}");
+        }
+    }
+}
+
+#[test]
+fn a_detached_exarchate_is_named_once_the_prompt_is_in_its_log() {
+    let home = Home::new();
+    let _model = model(&home);
+    let done = home
+        .exarch(&["--detach", "--prompt", "quince-7c1d"])
+        .args(FLAGS)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+    let said = String::from_utf8(done.stdout).unwrap();
+    let run = said.trim_end().strip_prefix("work ").expect("its folder");
+    let folders = home.folders();
+    let folder = folders.iter().find(|folder| name(folder) == run).unwrap();
+    let log = std::fs::read_to_string(folder.join("record.jsonl")).unwrap();
+    assert!(log.contains("quince-7c1d"), "{log}");
+    assert!(home.listed().contains(run));
+    #[cfg(target_os = "linux")]
+    {
+        let lines: Vec<_> = (home.living().iter())
+            .filter_map(|pid| std::fs::read(format!("/proc/{pid}/cmdline")).ok())
+            .map(|line| String::from_utf8_lossy(&line).into_owned())
+            .collect();
+        assert!(
+            lines.iter().any(|line| line.contains("--serve")),
+            "{lines:?}"
+        );
+        assert!(
+            !lines.iter().any(|line| line.contains("quince")),
+            "{lines:?}"
+        );
+    }
+}
+
+#[test]
+fn a_founder_that_stops_reading_holds_up_no_quit_from_another_window() {
+    let home = Home::new();
+    let model = Model::new(|_, _| format!("SAY {}", "long ".repeat(1 << 18)));
+    declare(home.0.path(), &["none".into()], "/", &model);
+    let mut command = home.exarch(&["--serve"]);
+    command
+        .args(FLAGS)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    // Nobody reads it, and the founder's end stays open.
+    let mut founder = Stream::silent(&mut command);
+    founder.say(&hello());
+    founder.post("marmalade");
+    let folder = soon("answer in the log", || {
+        let folder = home.folders().pop()?;
+        let log = std::fs::metadata(folder.join("record.jsonl")).ok()?;
+        (log.len() > 1 << 20).then_some(folder)
+    });
+    let mut other = Stream::open(&mut home.exarch(&["window", &name(&folder)]));
+    other.greeted();
+    other.say(r#"{"quit":{}}"#);
+    other.until(r#"{"over""#);
+    other.close();
+    eventually(Duration::from_secs(10), || {
+        founder.child.try_wait().unwrap()
+    })
+    .expect("the process ends");
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(folder.join("run.lock"))
+        .unwrap();
+    lock.try_lock().expect("the lock is free");
+}
+
+#[test]
+fn without_a_socket_an_exarchate_is_its_founders_alone() {
+    let state = deep();
+    let home = Home::new();
+    let _model = model(&home);
+    let exarch = |args: &[&str]| {
+        let mut exarch = home.exarch(args);
+        exarch.env("XDG_STATE_HOME", home.at(&state)).args(FLAGS);
+        exarch
+    };
+
+    let mut founder = Stream::open(&mut exarch(&["--serve"]));
+    let about = founder.about();
+    let why = about["alone"].as_str().expect("it is told");
+    assert!(why.contains("XDG_STATE_HOME"), "{why}");
+    founder.post("marmalade");
+    founder.until("parsnip");
+    founder.close();
+    assert!(founder.ended());
+    assert_eq!(home.folders_in(&state).len(), 1);
+
+    let done = exarch(&["--detach", "--prompt", "hi"]).output().unwrap();
+    assert!(!done.status.success(), "{done:?}");
+    let told = String::from_utf8_lossy(&done.stderr);
+    assert!(told.contains("no window could ever come"), "{told}");
+    soon("end of the refused one", || {
+        (home.folders_in(&state).len() == 1).then_some(())
+    });
+}

@@ -1,0 +1,291 @@
+//! An exarchate in a process of its own: this binary again with `--serve`, whose stdin and stdout
+//! are the founder's window.
+
+use super::{Ends, News, Window};
+use crate::app::STDOUT_LOG;
+use crate::failure::one_line;
+use crate::kept::{Kept, ended};
+use crate::place::carry;
+use crate::provider::credential::CredentialStore;
+use crate::record::AgentId;
+use crate::redirect::Standard;
+use crate::site::{Silent, site};
+use ral_core::own::OwnDir;
+use ral_core::process::{RootCause, SessionScope};
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, PipeReader, Read};
+use std::process::{ChildStdout, Command, Stdio};
+
+/// What the founder hears: the child's stdout.
+struct Founded {
+    stdout: ChildStdout,
+    /// Until the first byte: only a child that ends before it has said why on stderr.
+    kept: Option<Kept>,
+}
+
+impl Read for Founded {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        match (self.stdout.read(buffer)?, self.kept.take()) {
+            (0, Some(kept)) => ended(kept.last_words().trim_end()),
+            (read, _) => Ok(read),
+        }
+    }
+}
+
+/// Found an exarchate by `flags`; the stream is its first window's.
+pub(crate) fn found(flags: &[OsString], store: &CredentialStore) -> io::Result<Ends> {
+    // After an update `current_exe` names a file that is gone.
+    let pinned = ral_core::authority::sandbox::pinned_arg0();
+    let exe = pinned.map_or_else(std::env::current_exe, |pinned| Ok(pinned.to_owned()))?;
+    let mut command = site!(Silent::Start, Command::new(exe));
+    command
+        .arg("--serve")
+        .args(flags)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    store.hand_on(&mut command);
+    let (mut child, kept) = Kept::spawn(&mut command)?;
+    let stdout = child.stdout.take().expect("stdout was piped");
+    let stdin = child.stdin.take().expect("stdin was piped");
+    // So that none stays a zombie in a window that lives long.
+    std::thread::Builder::new().spawn(move || {
+        let mut child = child;
+        let child = &mut child;
+        let _ = site!(Silent::Start, child => wait());
+    })?;
+    let kept = Some(kept);
+    Ok((Box::new(Founded { stdout, kept }), Box::new(stdin)))
+}
+
+/// `exarch --detach`: found an exarchate, say `words` to it, and end once they are in its log.
+pub(crate) fn detach(
+    flags: &[OsString],
+    store: &CredentialStore,
+    words: Option<String>,
+) -> Result<(), String> {
+    let ends = found(flags, store).map_err(|why| format!("could not begin an exarchate: {why}"))?;
+    let mut window =
+        Window::on(ends, || {}).map_err(|why| format!("the exarchate did not begin:\n{why}"))?;
+    if let Some(why) = &window.about().alone {
+        return Err(format!(
+            "no window could ever come to a detached exarchate: {why}"
+        ));
+    }
+    if let Some(words) = words {
+        first_words(&mut window, words)?;
+    }
+    let about = window.about();
+    ral_core::outln!("{} {}", named(&about.folder), named(&about.run));
+    #[cfg(target_os = "linux")]
+    if logout_ends_processes() {
+        ral_core::errln!(
+            "warning: this machine ends a user's processes when they log out (KillUserProcesses=yes \
+             in logind.conf), and this exarchate with them. One that lives on is begun by `loginctl \
+             enable-linger` and `systemd-run --user --scope exarch --detach`"
+        );
+    }
+    Ok(())
+}
+
+/// The last name in `path`, as it is shown.
+fn named(path: &str) -> String {
+    let name = ral_core::path::file_name(path.as_ref());
+    one_line(&name.map_or_default(ral_core::path::shown))
+}
+
+/// Say `words` to the first agent, and wait until they are in the log. Where they are refused,
+/// the exarchate is ended, since nothing would come of it.
+fn first_words(window: &mut Window, words: String) -> Result<(), String> {
+    let name = named(&window.about().run);
+    let mut refused = None;
+    window.post(AgentId::new(0), words);
+    loop {
+        match window.wait() {
+            News::Declined { why, .. } => {
+                window.quit();
+                refused = Some(why);
+            }
+            News::Trouble(trouble) => ral_core::errln!("{trouble}"),
+            News::Certified if refused.is_none() && window.unsettled().is_empty() => return Ok(()),
+            News::Over => {
+                let why = refused.unwrap_or_else(|| "it was ended meanwhile".into());
+                return Err(format!(
+                    "the exarchate {name} did not take your message and has ended: {why}"
+                ));
+            }
+            News::Lost(why) => {
+                return Err(format!(
+                    "{why}\n`exarch list` says whether the exarchate {name} lives"
+                ));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The served one's end of the founder's stream, taken from fds 0 and 1, which go to the null
+/// device. `stop` is cancelled when the founder's end closes. Call while nothing else reads or
+/// writes them.
+pub(crate) fn aside(stop: SessionScope) -> io::Result<(PipeReader, File)> {
+    let taken = |stream: Standard| {
+        let original = stream.point(null)?;
+        original.ok_or_else(|| io::Error::other("there is no standard stream to speak on"))
+    };
+    let (from, to) = (taken(Standard::In)?, taken(Standard::Out)?);
+    let (heard, carried) = io::pipe()?;
+    std::thread::Builder::new().spawn(move || {
+        carry(from, carried);
+        stop.cancel(RootCause::Cancelled);
+    })?;
+    Ok((heard, to))
+}
+
+/// Send fd 1 to the log in `run`, for what a guest's console says.
+pub(crate) fn console(run: &OwnDir) -> io::Result<()> {
+    let log = || run.append(STDOUT_LOG).map_err(io::Error::from);
+    Standard::Out.point(log).map(drop)
+}
+
+fn null() -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true).write(true);
+    let device = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    site!(Silent::Null, options => open(device))
+}
+
+/// logind's `KillUserProcesses`; where nobody says, not.
+#[cfg(target_os = "linux")]
+fn logout_ends_processes() -> bool {
+    let mut ask = site!(Silent::Logind, Command::new("busctl"));
+    ask.args([
+        "get-property",
+        "org.freedesktop.login1",
+        "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager",
+        "KillUserProcesses",
+    ]);
+    ral_core::process::output(&mut ask).is_ok_and(|said| said.stdout.starts_with(b"b true"))
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+mod tests {
+    use super::*;
+    use crate::record::Cursor;
+    use crate::window::words::{About, Down, Greeting, SHAPE, say};
+    use ral_core::path::XdgKind;
+    use ral_core::test_helper::eventually;
+    use ral_core::test_helper::subprocess::exact_name;
+    use std::collections::BTreeMap;
+    use std::io::Write;
+    use std::time::Duration;
+
+    #[cfg(unix)]
+    #[test]
+    fn early_words_on_stderr_count_only_where_no_byte_came() {
+        let heard = |script: &str| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]).stdout(Stdio::piped());
+            let (mut child, kept) = Kept::spawn(&mut command).unwrap();
+            let stdout = child.stdout.take().unwrap();
+            let kept = Some(kept);
+            let heard = io::read_to_string(Founded { stdout, kept });
+            child.wait().unwrap();
+            heard.map_err(|why| why.to_string())
+        };
+        assert_eq!(heard("echo why >&2; echo line"), Ok("line\n".into()));
+        assert_eq!(heard("echo why >&2"), Err("why".into()));
+    }
+
+    #[test]
+    fn an_exarchate_that_does_not_take_the_first_words_is_ended() {
+        let (from_window, out) = io::pipe().unwrap();
+        let (input, mut to_window) = io::pipe().unwrap();
+        let greeting = Greeting {
+            shape: SHAPE,
+            now: 1,
+            about: About::for_test(BTreeMap::new()),
+            session: None,
+            written: Cursor::start(),
+        };
+        let declined = Down::Declined {
+            act: 1,
+            why: "it is closed".into(),
+        };
+        for word in [Down::Greeting(greeting), declined, Down::Over {}] {
+            say(&mut to_window, &word).unwrap();
+        }
+        let ends: Ends = (Box::new(input), Box::new(out));
+        let mut window = Window::on(ends, || {}).unwrap();
+        let why = first_words(&mut window, "hi".into()).unwrap_err();
+        for said in ["a-run", "it is closed", "has ended"] {
+            assert!(why.contains(said), "{why}");
+        }
+        drop(window);
+        let said = io::read_to_string(from_window).unwrap();
+        assert!(said.lines().last().unwrap().contains("quit"), "{said}");
+    }
+
+    /// What the child writes just before it takes its streams aside.
+    const MARK: &[u8] = b"<aside>";
+
+    /// What a guest's console writes, by both its ways to stdout.
+    fn console_writes() {
+        let mut out = io::stdout();
+        out.write_all(b"booted\n").unwrap();
+        out.flush().unwrap();
+        #[cfg(unix)]
+        rustix::io::write(rustix::stdio::stdout(), b"raw\n").unwrap();
+    }
+
+    #[test]
+    fn a_console_that_talks_is_no_part_of_the_stream() {
+        const STATE: &str = "XDG_STATE_HOME";
+        const CHILD: &str = "EXARCH_ASIDE_TEST";
+        if std::env::var_os(CHILD).is_some() {
+            let run = crate::app::EXARCH.own(XdgKind::State).unwrap();
+            let mut out = io::stdout();
+            out.write_all(MARK).unwrap();
+            out.flush().unwrap();
+            let stop = SessionScope::default();
+            let (mut heard, mut to) = aside(stop.clone()).unwrap();
+            console_writes();
+            console(&run).unwrap();
+            console_writes();
+            let mut from_window = String::new();
+            heard.read_to_string(&mut from_window).unwrap();
+            eventually(Duration::from_secs(10), || {
+                stop.is_cancelled().then_some(())
+            })
+            .unwrap();
+            write!(to, "heard {from_window}").unwrap();
+            return;
+        }
+        let state = tempfile::tempdir().unwrap();
+        let test = exact_name(
+            module_path!(),
+            "a_console_that_talks_is_no_part_of_the_stream",
+        );
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test])
+            .env(CHILD, "1")
+            .env(STATE, state.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut window = child.stdin.take().unwrap();
+        window.write_all(b"from the window").unwrap();
+        drop(window);
+        let done = child.wait_with_output().unwrap();
+        assert!(done.status.success(), "{done:?}");
+        let at = done.stdout.windows(MARK.len()).position(|at| at == MARK);
+        let stream = &done.stdout[at.expect("the mark") + MARK.len()..];
+        assert_eq!(String::from_utf8_lossy(stream), "heard from the window");
+        let talk = std::fs::read_to_string(state.path().join("exarch/stdout.log")).unwrap();
+        assert_eq!(talk.matches("booted").count(), 1, "{talk}");
+        #[cfg(unix)]
+        assert_eq!(talk.matches("raw").count(), 1, "{talk}");
+    }
+}

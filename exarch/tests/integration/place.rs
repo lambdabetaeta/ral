@@ -839,7 +839,7 @@ fn a_place_over_ssh_gets_no_key_and_keeps_its_own_ceiling() {
         shell.contains("keeps engines for an exarch elsewhere"),
         "{shell}"
     );
-    for words in [&["place", "engine", "/tmp"][..], &["window"], &["runs"]] {
+    for words in [&["place", "engine", "/tmp"][..], &["window"], &["list"]] {
         let said = ssh.ssh(&[&[EXARCH], words].concat());
         assert!(
             said.contains("keeps engines for an exarch elsewhere"),

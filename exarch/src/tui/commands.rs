@@ -231,8 +231,8 @@ impl Accounts {
     fn refusal(self) -> &'static str {
         match self {
             Self::Model => {
-                "an attached window cannot switch the model yet: /quit, and `exarch start \
-                 --resume --model NAME` on the run's machine goes on with another"
+                "an attached window cannot switch the model yet: /quit, and `exarch --detach \
+                 --resume --model NAME` on the exarchate's machine goes on with another"
             }
             Self::Login => "keys are kept on the run's machine: sign in there, with `exarch login`",
             Self::Providers => {
@@ -576,8 +576,8 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         Command::Close => app.post_rewrite(Rewrite::Close),
         Command::Detach if !app.attached => app.push_error(
             app.tabs.focused(),
-            "this window is in the run's own process and ends it: leave with /quit, and begin \
-             with `exarch start` a run that goes on by itself",
+            "this window is in the exarchate's own process and ends it: leave with /quit, and \
+             begin with `exarch --detach` one that goes on by itself",
         ),
         Command::Detach => return Some(Handoff::Detach),
         Command::Quit => {

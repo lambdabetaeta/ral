@@ -53,7 +53,7 @@ fn an_ended_one_is_resumed_and_a_living_one_attached_to_by_enter_alone() {
     window.enter("/detach");
     let (well, screen) = window.ended();
     assert!(well && screen.contains("left"), "{screen}");
-    assert!(!said(here.done(&["runs"])).contains("no run lives"));
+    assert!(!said(here.done(&["list"])).contains("no exarchate lives"));
     quit(living);
 
     let window = here.menu();

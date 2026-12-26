@@ -27,6 +27,8 @@ pub const RECORD: &str = "record.jsonl";
 pub(crate) const ENGINE_LOG: &str = "engine.log";
 /// What fd 2 is redirected to: in a run's folder, or an attached window's cache.
 pub(crate) const STDERR_LOG: &str = "stderr.log";
+/// What a served exarchate's stdout goes to: a guest's console.
+pub(crate) const STDOUT_LOG: &str = "stdout.log";
 
 /// A running launcher's advisory lock. It says nothing about its surviving tools.
 pub struct RunLock {

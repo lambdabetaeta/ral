@@ -262,23 +262,35 @@ pub(crate) fn locked_scan(run: &OwnDir) -> Result<ScanSelection, String> {
     Ok(Ok((lock, tree)))
 }
 
-/// What a launch leaves in its run's folder before there is a log.
-const BEFORE_LOG: [&str; 4] = [
+/// What every launch leaves in its run's folder beside the log.
+const BEFORE_LOG: [&str; 5] = [
     app::RUN_LOCK,
     app::BINDING,
     app::ENGINE_LOG,
     app::STDERR_LOG,
+    app::STDOUT_LOG,
 ];
 
-/// Remove the folder `run` of `project` if no log was begun in it, and tell what was written there
-/// instead; whether there was none.
+/// Remove the folder `run` of `project` if nothing was said in it, and tell what was written there
+/// instead; whether nothing was.
 fn clear_unbegun(project: &OwnDir, run: &str) -> bool {
     let Ok(folder) = project.dir(run) else {
         return false;
     };
-    let only_before =
-        |left: Vec<Stored>| (left.iter()).all(|entry| BEFORE_LOG.contains(&entry.name.as_str()));
-    if !folder.list().is_ok_and(only_before) {
+    let known =
+        |entry: &Stored| entry.name == record::RECORD || BEFORE_LOG.contains(&entry.name.as_str());
+    let unsaid = || {
+        (folder.list()).is_ok_and(|left| left.iter().all(known))
+            && (matches!(folder.try_stat(record::RECORD), Ok(None)) || recover::unsaid(&folder))
+    };
+    // Asked first, so that no run with words is locked; and again under the lock.
+    if !unsaid() {
+        return false;
+    }
+    let Ok(lock) = app::RunLock::try_existing(&folder) else {
+        return false;
+    };
+    if !unsaid() {
         return false;
     }
     for name in [app::ENGINE_LOG, app::STDERR_LOG] {
@@ -287,7 +299,9 @@ fn clear_unbegun(project: &OwnDir, run: &str) -> bool {
             ral_core::errln!("{}", one_line(line));
         }
     }
-    // One by one, so that no log can go with them.
+    let _ = folder.remove(record::RECORD);
+    // Windows removes no file that is held.
+    drop(lock);
     for name in BEFORE_LOG {
         let _ = folder.remove(name);
     }
@@ -297,7 +311,7 @@ fn clear_unbegun(project: &OwnDir, run: &str) -> bool {
     true
 }
 
-/// Clear the folders of `app`'s launches in `cwd` that were killed before their logs were begun.
+/// Clear the folders of `app`'s launches in `cwd` that were killed before anything was said.
 pub fn sweep_unbegun(app: app::App, cwd: &Path) {
     // A folder this young may not have its lock yet.
     const YOUNG: u64 = 60;
@@ -307,17 +321,13 @@ pub fn sweep_unbegun(app: app::App, cwd: &Path) {
     let now = app::now_secs();
     for name in app::resume_candidates(&project).into_iter().flatten() {
         let old = app::parse_run_name(&name).is_some_and(|(made, ..)| made + YOUNG < now);
-        let dead = |run: OwnDir| {
-            matches!(run.try_stat(record::RECORD), Ok(None))
-                && app::RunLock::try_existing(&run).is_ok()
-        };
-        if old && project.dir(&name).is_ok_and(dead) {
+        if old {
             clear_unbegun(&project, &name);
         }
     }
 }
 
-/// The folder of a new run, which goes again if no log is begun in it.
+/// The folder of a new run, which goes again if nothing is said in it.
 pub(crate) struct Unbegun {
     cwd: PathBuf,
     run: String,

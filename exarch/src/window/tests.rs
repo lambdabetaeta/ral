@@ -514,7 +514,7 @@ fn a_window_of_another_shape_is_greeted_and_then_left() {
 
     let other = br#"{"greeting":{"shape":0,"a_word_of_then":1}}"#;
     let refused = super::greeted(other.to_vec()).err().unwrap().to_string();
-    assert!(refused.contains("the run shape 0"), "{refused}");
+    assert!(refused.contains("the exarchate shape 0"), "{refused}");
 }
 
 /// A window on the run of an agent whose log and stream the test writes.

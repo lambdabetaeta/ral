@@ -12,7 +12,7 @@ use std::fmt;
 use std::io::{self, Write};
 
 /// Of the log's lines and of these words.
-pub(crate) const SHAPE: u32 = 8;
+pub(crate) const SHAPE: u32 = 9;
 
 /// How every line of the log begins.
 pub(super) const LOG_LINE: &[u8] = b"{\"sum\":";
@@ -99,8 +99,12 @@ pub(crate) struct Greeting {
 pub(crate) struct About {
     /// The folder that it was begun in.
     pub(crate) folder: String,
+    /// The exarchate's own folder, which holds its log.
+    pub(crate) run: String,
     pub(crate) card: Card,
     pub(crate) resumed: BTreeMap<AgentId, Resumed>,
+    /// Why no window but its founder's can come to it.
+    pub(crate) alone: Option<String>,
 }
 
 #[cfg(test)]
@@ -108,8 +112,10 @@ impl About {
     pub(crate) fn for_test(resumed: BTreeMap<AgentId, Resumed>) -> Self {
         Self {
             folder: "/w/a-folder".into(),
+            run: "/s/a-run".into(),
             card: Card(Vec::new()),
             resumed,
+            alone: None,
         }
     }
 }

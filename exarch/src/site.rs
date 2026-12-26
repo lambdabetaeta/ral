@@ -51,11 +51,13 @@ pub(crate) enum Silent {
     /// The mode of a run's own socket, in the folder that only its user enters.
     #[cfg(unix)]
     SocketMode,
-    /// This binary again, as the run that `exarch start` leaves behind.  It raises no card: the
-    /// user's own command, before any agent.
-    #[cfg(unix)]
+    /// This binary again, as an exarchate with `--serve`.  It raises no card: the user's own
+    /// command, before any agent.
     Start,
-    /// logind's word on whether a user's processes outlive his login, for `exarch start`.
+    /// The null device, where the stdin and stdout of a served exarchate go.  It raises no card:
+    /// nothing is read from it, and nothing kept.
+    Null,
+    /// logind's word on whether a user's processes outlive their login, for `exarch --detach`.
     #[cfg(target_os = "linux")]
     Logind,
     /// The program that reaches a place, as the user's own `config.ral` declares it, and its

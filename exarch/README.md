@@ -244,29 +244,34 @@ restrict,command="exarch place --restrict laptop.ral" ssh-ed25519 AAAA...
 
 ## A window elsewhere
 
-A run can go on without anybody looking, and be looked at from another machine:
+An exarchate can go on without anybody looking, and be looked at from another
+machine:
 
 ```
-box$     cd ~/w/ral; exarch start --model NAME   # prints "ral 2026-12-24-101502-4711"
-laptop$  exarch runs --at box                    # what lives there
-laptop$  exarch attach --at box                  # the window; with several runs it asks which
-laptop$  exarch attach --at box ral              # by its folder, or the beginning of its name
+box$     cd ~/w/ral; exarch --detach --model NAME   # prints "ral 2026-12-24-101502-4711"
+laptop$  exarch list --at box                      # what lives there
+laptop$  exarch attach --at box                    # the window; with several it asks which
+laptop$  exarch attach --at box ral                # by its folder, or the beginning of its name
 ```
 
 `box` is a place that the laptop's `config.ral` declares, as above; without `--at`
 all of these mean this machine. Both ends need exarch, whose versions must agree.
-`start` takes the flags of a launch (`--resume`, `--base`, `--at`), and needs
-`--model` where none is saved for the folder.
+`--detach` takes the flags of a launch (`--resume`, `--base`, `--at`), with
+`--prompt` or `--file` as the first message, and needs `--model` where none is
+saved for the folder. One to which nothing was said leaves no record once it ends.
+Where no socket can be made (a very long `XDG_STATE_HOME`, say), `--detach` is
+refused, and a plain `exarch` works with its own window alone.
 
-`/detach`, a closed terminal or a lost connection leave the run alone; `/quit` ends
-it, from any window. Several windows may be open on one run. In an attached window
-`/model`, `/login`, `/providers` and `/limits` are missing for now. A run that plain
-`exarch` began can be attached to as well, and ends with its own terminal.
+`/detach`, a closed terminal or a lost connection leave the exarchate alone;
+`/quit` ends it, from any window. Several windows may be open on one. In an
+attached window `/model`, `/login`, `/providers` and `/limits` are missing for now.
+One that plain `exarch` began can be attached to as well, and ends with its own
+terminal.
 
-Nothing listens on a network: a run has a socket under
+Nothing listens on a network: an exarchate has a socket under
 `$XDG_STATE_HOME/exarch/windows`, which only you may enter, and which no profile but
-`dangerous` lets an agent's commands reach. On Windows `exarch attach` and
-`exarch runs` work for this computer; `start` and `--at` do not yet.
+`dangerous` lets an agent's commands reach. On Windows `--detach`, `exarch attach`
+and `exarch list` work for this computer; `--at` does not yet.
 
 ## Prompt editing
 

@@ -111,24 +111,26 @@ impl Hub {
         })
     }
 
-    /// Serve whoever comes to `socket` too while `body` runs, and then end the
+    /// Serve whoever comes to `socket`, if there is one, while `body` runs, and then end the
     /// run and let every window hear of it.
     ///
     /// # Errors
-    /// The run cannot listen, or `body`'s.
+    /// The exarchate cannot listen, or `body`'s.
     pub(crate) fn open_to(
         self: &Arc<Self>,
-        socket: &Socket,
+        socket: Option<&Socket>,
         body: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
-        (socket.listener())
-            .and_then(|listener| {
-                let hub = Arc::clone(self);
-                thread::Builder::new().spawn(move || hub.listen(&listener))
-            })
-            .map_err(|why| format!("the run cannot listen for windows: {why}"))?;
+        if let Some(socket) = socket {
+            (socket.listener())
+                .and_then(|listener| {
+                    let hub = Arc::clone(self);
+                    thread::Builder::new().spawn(move || hub.listen(&listener))
+                })
+                .map_err(|why| format!("the exarchate cannot listen for windows: {why}"))?;
+        }
         let done = body();
-        self.port.end_run();
+        self.end_run();
         self.wait_over();
         let deadline = Instant::now() + PARTING;
         let mut state = self.state();
@@ -139,6 +141,10 @@ impl Hub {
         }
         drop(state);
         done
+    }
+
+    pub(crate) fn end_run(&self) {
+        self.port.end_run();
     }
 
     /// It ends with the process, as do the threads of a window that does not
@@ -512,7 +518,7 @@ mod tests {
                     }));
                     Ok(())
                 };
-                hub.host(host.feed(), |_| hub.open_to(&socket, come))
+                hub.host(host.feed(), |_| hub.open_to(Some(&socket), come))
                     .unwrap();
                 let end = hearing.expect("it came").join().unwrap();
                 assert!(matches!(end, Some(News::Over)));

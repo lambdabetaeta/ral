@@ -1,6 +1,6 @@
 //! Real child stdio; process-wide redirection runs only in an isolated child.
 
-use super::{StderrRedirect, redirect_stderr_to_file};
+use super::Stderr;
 use std::fs::File;
 use std::io::Write as _;
 use std::path::Path;
@@ -70,7 +70,7 @@ fn saved_stderr_routing_child() {
     let dir = Path::new(&dir);
     let original = File::create(dir.join("saved")).unwrap();
     #[cfg(unix)]
-    let _initial = redirect_stderr_to_file(|| original.try_clone()).unwrap();
+    let _initial = Stderr::to(|| original.try_clone()).unwrap();
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle as _;
@@ -82,7 +82,7 @@ fn saved_stderr_routing_child() {
             set_native_stderr(original.as_raw_handle());
         }
     }
-    let redirect = redirect_stderr_to_file(|| File::create(dir.join("log"))).unwrap();
+    let redirect = Stderr::to(|| File::create(dir.join("log"))).unwrap();
 
     assert_not_inheritable(&redirect);
     for _ in 0..2 {
@@ -97,19 +97,19 @@ fn saved_stderr_routing_child() {
 }
 
 #[cfg(unix)]
-fn assert_not_inheritable(redirect: &StderrRedirect) {
+fn assert_not_inheritable(redirect: &Stderr) {
     assert!(
-        rustix::io::fcntl_getfd(&redirect.saved)
+        rustix::io::fcntl_getfd(redirect.saved.as_ref().expect("a present original"))
             .unwrap()
             .contains(rustix::io::FdFlags::CLOEXEC)
     );
 }
 
 #[cfg(windows)]
-fn assert_not_inheritable(redirect: &StderrRedirect) {
+fn assert_not_inheritable(redirect: &Stderr) {
     use std::os::windows::io::AsRawHandle as _;
     use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
-    let saved = redirect.saved_std.as_ref().expect("a present original");
+    let saved = redirect.saved.as_ref().expect("a present original");
     let mut flags = 0;
     // SAFETY: saved owns a live handle and flags is an out-parameter.
     assert_ne!(
@@ -173,8 +173,8 @@ fn absent_native_stderr_child() {
 
 #[cfg(windows)]
 fn check_absent(log: &File) {
-    let redirect = redirect_stderr_to_file(|| log.try_clone()).unwrap();
-    assert!(redirect.saved_std.is_none());
+    let redirect = Stderr::to(|| log.try_clone()).unwrap();
+    assert!(redirect.saved.is_none());
     let mut command = child("redirect::tests::editor_stderr_writer");
     command.stderr(redirect.editor_stderr().unwrap());
     assert!(ral_core::process::status(&mut command).unwrap().success());

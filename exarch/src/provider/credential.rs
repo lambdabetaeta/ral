@@ -35,6 +35,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// adapter always attaches one.
 pub(super) const NO_AUTH_PLACEHOLDER: &str = "no-auth";
 
+/// Names the variables whose keys were handed on to this process.
+const HANDED: &str = "EXARCH_KEYS";
+
 /// A key or a token. Nothing prints or serialises it; [`Self::expose`] is the one
 /// way out.
 #[derive(Clone, PartialEq, Eq, Deserialize)]
@@ -310,6 +313,14 @@ impl CredentialStore {
                     Secret::key(&raw).map(|key| Credential::of(Kind::Key(key)));
             }
         }
+        // Also what the configuration no longer declares.
+        if let Some(handed) = ral_core::host::var(HANDED) {
+            let named = handed
+                .split(',')
+                .filter(|var| !var.is_empty() && !var.contains('='));
+            scrub.extend(named.map(str::to_owned));
+            scrub.insert(HANDED.into());
+        }
         for var in &scrub {
             // SAFETY: single-threaded startup, per this function's contract.
             unsafe { erase(var) };
@@ -327,6 +338,23 @@ impl CredentialStore {
             ),
         }
         store
+    }
+
+    /// Give `command` the keys that were taken out of this process's environment.
+    pub(crate) fn hand_on(&self, command: &mut std::process::Command) {
+        let mut vars = BTreeSet::new();
+        for account in &self.accounts {
+            if let Auth::Key(var) = &account.service.auth
+                && let Some(credential) = &account.access.layers().environment
+                && let Kind::Key(key) = &credential.kind
+            {
+                command.env(var, key.expose());
+                vars.insert(var.as_str());
+            }
+        }
+        if !vars.is_empty() {
+            command.env(HANDED, Vec::from_iter(vars).join(","));
+        }
     }
 
     /// The available accounts, in [`Self::known`]'s order.

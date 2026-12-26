@@ -158,8 +158,10 @@ fn downs() -> Vec<Down> {
             now: 2,
             about: About {
                 folder: "/w".into(),
+                run: "/r".into(),
                 card: Card(vec![Mark::heading("card")]),
                 resumed: BTreeMap::from([(AgentId::new(0), Resumed { turn: 1, bytes: 2 })]),
+                alone: Some("why".into()),
             },
             session: Some(Session {
                 model: "m".into(),

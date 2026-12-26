@@ -257,7 +257,7 @@ fn a_model_withdrawn_before_enter_is_told_then_and_no_run_is_made() {
 #[test]
 fn a_launch_with_no_screen_to_choose_on_names_login_and_makes_no_run() {
     let here = Here::new();
-    for words in [&["--headless", "--prompt", "hi"][..], &["start"]] {
+    for words in [&["--headless", "--prompt", "hi"][..], &["--detach"]] {
         let done = here.done(words);
         let told = String::from_utf8_lossy(&done.stderr);
         assert!(

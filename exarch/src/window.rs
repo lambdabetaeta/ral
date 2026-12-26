@@ -2,13 +2,12 @@
 //! stream of bytes. It asks the run nothing and reads no transcript.
 
 pub(crate) mod attach;
+pub(crate) mod found;
 mod present;
 mod seen;
 mod send;
 pub(crate) mod serve;
 pub(crate) mod socket;
-#[cfg(unix)]
-pub(crate) mod start;
 pub(crate) mod words;
 
 use crate::app::now_unix_ms;
@@ -77,7 +76,7 @@ fn greeted(line: Vec<u8>) -> io::Result<Greeting> {
         && shape != SHAPE
     {
         return Err(broken(format!(
-            "this window speaks shape {SHAPE} and the run shape {shape}: end the run and resume it \
+            "this window speaks shape {SHAPE} and the exarchate shape {shape}: end it and resume it \
              with this exarch, or attach with the one that started it"
         )));
     }
@@ -87,9 +86,9 @@ fn greeted(line: Vec<u8>) -> io::Result<Greeting> {
     }
 }
 
-/// A new stream, greeted.
-fn connect(dial: &Dial<'_>, window: Token) -> io::Result<(Input, Box<dyn Write + Send>, Greeting)> {
-    let (input, mut out) = dial()?;
+/// Say hello on a new stream, and read its greeting.
+fn connect(ends: Ends, window: Token) -> io::Result<(Input, Box<dyn Write + Send>, Greeting)> {
+    let (input, mut out) = ends;
     let hello = Up::Hello {
         shape: SHAPE,
         window,
@@ -98,7 +97,7 @@ fn connect(dial: &Dial<'_>, window: Token) -> io::Result<(Input, Box<dyn Write +
     let _ = say(&mut out, &hello).and_then(|()| out.flush());
     let mut input = BufReader::new(input);
     let line = next_line(&mut input)?
-        .ok_or_else(|| broken("the run ended the stream without a greeting"))?;
+        .ok_or_else(|| broken("the exarchate ended the stream without a greeting"))?;
     Ok((input, out, greeted(line)?))
 }
 
@@ -186,18 +185,18 @@ impl Window {
     /// # Errors
     /// The run cannot be reached, or is of another shape.
     pub(crate) fn open(dial: &Dial<'_>) -> io::Result<Self> {
-        Self::noting(dial, || {})
+        Self::on(dial()?, || {})
     }
 
-    /// [`Self::open`], calling `notify` whenever there is more to hear.
-    fn noting(dial: &Dial<'_>, notify: impl Fn() + Send + 'static) -> io::Result<Self> {
+    /// Say hello on `ends` and read the greeting, calling `notify` whenever there is more to hear.
+    pub(crate) fn on(ends: Ends, notify: impl Fn() + Send + 'static) -> io::Result<Self> {
         let window = Token::mint()?;
-        let (input, out, greeting) = connect(dial, window.clone())?;
+        let (input, out, greeting) = connect(ends, window.clone())?;
         let (sender, heard) = mpsc::sync_channel(16);
         // Nobody waits for it: on Windows a shutdown wakes no read, so a run that hangs keeps it.
         let _reading = thread::Builder::new().spawn(move || read(input, sender, notify))?;
         let acts = Acts::new(window, Some(out));
-        Ok(Self::on(greeting, acts, Stream::Open(heard)))
+        Ok(Self::new(greeting, acts, Stream::Open(heard)))
     }
 
     /// A window before there is a run: it has seen nothing and hears nothing.
@@ -213,10 +212,10 @@ impl Window {
             written: Cursor::start(),
         };
         let acts = Acts::new(Token::mint()?, None);
-        Ok(Self::on(greeting, acts, Stream::None))
+        Ok(Self::new(greeting, acts, Stream::None))
     }
 
-    fn on(greeting: Greeting, acts: Acts, stream: Stream) -> Self {
+    fn new(greeting: Greeting, acts: Acts, stream: Stream) -> Self {
         Self {
             seen: Seen::new(),
             acts,
@@ -532,12 +531,16 @@ pub fn over(
 ) -> io::Result<()> {
     let about = About {
         folder: String::new(),
+        run: ral_core::path::shown(host.run_dir().path()),
         card: Card(Vec::new()),
         resumed: host.resumed().clone(),
+        alone: None,
     };
     let save = serve::saving_in(Ok(project));
     let hub = serve::Hub::new(host.port(), Arc::clone(host.bureau()), about, save);
-    hub.host(host.feed(), |dial| Window::noting(dial, notify).map(body))
+    hub.host(host.feed(), |dial| {
+        dial().and_then(|ends| Window::on(ends, notify)).map(body)
+    })
 }
 
 /// `agent`'s slices up to line `line`, over a stream of their own; the line is
@@ -551,7 +554,7 @@ pub(crate) fn transcript(
     line: u64,
     mut each: impl FnMut(Commit) -> io::Result<()>,
 ) -> io::Result<()> {
-    let (mut input, mut out, _) = connect(dial, Token::mint()?)?;
+    let (mut input, mut out, _) = connect(dial()?, Token::mint()?)?;
     say(&mut out, &Up::Sync(line))?;
     out.flush()?;
     let mut ledger = Ledger::new();
