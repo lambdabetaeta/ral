@@ -40,6 +40,7 @@ pub(crate) mod port;
 pub mod prompt;
 pub mod provider;
 pub mod record;
+pub(crate) mod redirect;
 pub mod runs;
 pub(crate) mod schedule;
 pub(crate) mod shell_eval;
@@ -434,7 +435,12 @@ type ToResume = (
     recover::ResumeOptions,
 );
 
-type RunOf = (Option<app::Unbegun>, OwnDir, app::RunLock, Option<ToResume>);
+type RunOf = (
+    Option<runs::Unbegun>,
+    OwnDir,
+    app::RunLock,
+    Option<ToResume>,
+);
 
 /// The run that `resume` opens again, or a new one of the project at `cwd`.
 fn run_of(resume: Option<Resume>, cwd: &Path) -> Result<RunOf, String> {
@@ -442,8 +448,9 @@ fn run_of(resume: Option<Resume>, cwd: &Path) -> Result<RunOf, String> {
         let from = (resume.tree, resume.admitted, resume.options);
         return Ok((None, resume.run, resume.lock, Some(from)));
     }
+    runs::sweep_unbegun(app::EXARCH, cwd);
     let (run, lock) = app::EXARCH.new_run(cwd)?;
-    Ok((app::Unbegun::of(cwd, &run), run, lock, None))
+    Ok((runs::Unbegun::of(cwd, &run), run, lock, None))
 }
 
 /// The accounts of a launch, and what it is to run on.
@@ -483,7 +490,7 @@ enum Entered {
     },
     #[cfg(unix)]
     Served {
-        stderr: tui::StderrRedirect,
+        stderr: redirect::StderrRedirect,
         socket: window::socket::Socket,
     },
 }
@@ -659,7 +666,7 @@ impl Launching<'_> {
             },
             #[cfg(unix)]
             Frontend::Served => Entered::Served {
-                stderr: tui::stderr_to(run)
+                stderr: redirect::stderr_to(run)
                     .map_err(|e| format!("could not redirect stderr for {run}: {e}"))?,
                 socket: socket()?,
             },

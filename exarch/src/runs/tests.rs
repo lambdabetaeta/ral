@@ -1,4 +1,4 @@
-use super::{RunDeclined, claim, list, locked_scan, select};
+use super::{RunDeclined, claim, list, locked_scan, select, sweep_unbegun};
 use crate::app::{self, Scratch};
 use crate::host::Stage;
 use crate::provider::credential::CredentialStore;
@@ -526,6 +526,7 @@ fn a_new_folder_clears_those_whose_launch_died_before_its_log() {
             more.publish("notes", b"", Visibility::Private).unwrap();
             found(&logged, true);
             let young = name(&app::EXARCH.new_run(cwd).unwrap().0);
+            sweep_unbegun(app::EXARCH, cwd);
             let new = name(&app::EXARCH.new_run(cwd).unwrap().0);
             let left: Vec<_> = (project.list().unwrap().into_iter())
                 .map(|entry| entry.name)

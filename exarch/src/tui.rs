@@ -56,8 +56,6 @@ pub(crate) use app::CommandCtx;
 pub(crate) use before::{Before, Went, before};
 pub(crate) use export::export_run;
 use terminal::TerminalGuard;
-#[cfg(unix)]
-pub(crate) use terminal::{StderrRedirect, stderr_to};
 #[cfg_attr(
     not(unix),
     allow(unused_imports, reason = "only Unix attaches a window")

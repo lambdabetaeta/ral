@@ -1,12 +1,14 @@
 //! The exarchates that a project's folder holds, for whoever lists them or takes one up.
 
+use crate::failure::one_line;
 use crate::provider::Bureau;
 use crate::record::{self, AgentId, SharedFolder, recover};
 use crate::{agent, app};
-use ral_core::own::OwnDir;
+use ral_core::own::{Entry as Stored, OwnDir};
+use ral_core::path::{XdgKind, file_name, shown};
 use std::cmp::Reverse;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 /// One of them, as the beginning of its log tells it.
@@ -258,6 +260,90 @@ pub(crate) fn locked_scan(run: &OwnDir) -> Result<ScanSelection, String> {
     let tree = recover::scan(file, run)
         .map_err(|e| format!("could not validate {run}/{}: {e}", record::RECORD))?;
     Ok(Ok((lock, tree)))
+}
+
+/// What a launch leaves in its run's folder before there is a log.
+const BEFORE_LOG: [&str; 4] = [
+    app::RUN_LOCK,
+    app::BINDING,
+    app::ENGINE_LOG,
+    app::STDERR_LOG,
+];
+
+/// Remove the folder `run` of `project` if no log was begun in it, and tell what was written there
+/// instead; whether there was none.
+fn clear_unbegun(project: &OwnDir, run: &str) -> bool {
+    let Ok(folder) = project.dir(run) else {
+        return false;
+    };
+    let only_before =
+        |left: Vec<Stored>| (left.iter()).all(|entry| BEFORE_LOG.contains(&entry.name.as_str()));
+    if !folder.list().is_ok_and(only_before) {
+        return false;
+    }
+    for name in [app::ENGINE_LOG, app::STDERR_LOG] {
+        let said = folder.read(name).unwrap_or_default();
+        for line in String::from_utf8_lossy(&said).lines() {
+            ral_core::errln!("{}", one_line(line));
+        }
+    }
+    // One by one, so that no log can go with them.
+    for name in BEFORE_LOG {
+        let _ = folder.remove(name);
+    }
+    // Windows removes no folder that is held.
+    drop(folder);
+    let _ = project.remove_empty(run);
+    true
+}
+
+/// Clear the folders of `app`'s launches in `cwd` that were killed before their logs were begun.
+pub fn sweep_unbegun(app: app::App, cwd: &Path) {
+    // A folder this young may not have its lock yet.
+    const YOUNG: u64 = 60;
+    let Ok(Some(project)) = app.existing_project(cwd) else {
+        return;
+    };
+    let now = app::now_secs();
+    for name in app::resume_candidates(&project).into_iter().flatten() {
+        let old = app::parse_run_name(&name).is_some_and(|(made, ..)| made + YOUNG < now);
+        let dead = |run: OwnDir| {
+            matches!(run.try_stat(record::RECORD), Ok(None))
+                && app::RunLock::try_existing(&run).is_ok()
+        };
+        if old && project.dir(&name).is_ok_and(dead) {
+            clear_unbegun(&project, &name);
+        }
+    }
+}
+
+/// The folder of a new run, which goes again if no log is begun in it.
+pub(crate) struct Unbegun {
+    cwd: PathBuf,
+    run: String,
+}
+
+impl Unbegun {
+    /// The folder `run` of the project at `cwd`.
+    pub(crate) fn of(cwd: &Path, run: &OwnDir) -> Option<Self> {
+        let run = file_name(run.path()).map(shown)?;
+        let cwd = cwd.to_owned();
+        Some(Self { cwd, run })
+    }
+}
+
+impl Drop for Unbegun {
+    fn drop(&mut self) {
+        let Ok(Some(project)) = app::EXARCH.existing_project(&self.cwd) else {
+            return;
+        };
+        let cleared = clear_unbegun(&project, &self.run);
+        drop(project);
+        if cleared && let Ok(Some(state)) = OwnDir::xdg_existing(app::EXARCH.name(), XdgKind::State)
+        {
+            let _ = state.remove_empty(&app::project_slug(&self.cwd));
+        }
+    }
 }
 
 #[cfg(test)]

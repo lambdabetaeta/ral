@@ -5,10 +5,10 @@ mod slug;
 
 #[cfg(target_os = "linux")]
 pub(crate) use scratch::Ground;
-pub(crate) use scratch::{CheckedScratch, random_stem, valid_stem};
+pub(crate) use scratch::{BINDING, CheckedScratch, random_stem, valid_stem};
 pub use scratch::{SCRATCH_VAR, Scratch};
+pub(crate) use slug::project_slug;
 
-use crate::failure::one_line;
 use crate::file_lock::FileLock;
 use ral_core::own::{Entry, OwnDir, OwnError};
 use ral_core::path::{Kind, XdgKind, app_dir, file_name, shown, spelled_parent};
@@ -17,7 +17,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const RUN_LOCK: &str = "run.lock";
+pub(crate) const RUN_LOCK: &str = "run.lock";
 /// The folder of an app's sockets, in its state directory.
 const WINDOWS: &str = "windows";
 
@@ -101,7 +101,7 @@ impl App {
     /// The walk's, the make's, or a directory sync's.
     pub fn project(self, cwd: &Path) -> Result<OwnDir, OwnError> {
         let app = self.own(XdgKind::State)?;
-        let project = app.make_dir(&slug::project_slug(cwd))?;
+        let project = app.make_dir(&project_slug(cwd))?;
         app.sync()?;
         Ok(project)
     }
@@ -114,7 +114,7 @@ impl App {
         let Some(state) = OwnDir::xdg_existing(self.0, XdgKind::State)? else {
             return Ok(None);
         };
-        match state.dir(&slug::project_slug(cwd)) {
+        match state.dir(&project_slug(cwd)) {
             Ok(project) => Ok(Some(project)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
@@ -153,7 +153,6 @@ impl App {
     pub fn new_run(self, cwd: &Path) -> Result<(OwnDir, RunLock), String> {
         let make = || {
             let project = self.project(cwd)?;
-            sweep_unbegun(&project, now_secs());
             new_run_in(&project, now_secs(), std::process::id())
         };
         // Another that leaves without a log takes the project's empty folder with it.
@@ -166,79 +165,6 @@ impl App {
         let lock = RunLock::try_acquire(&run)
             .map_err(|e| format!("could not lock the log folder {run}: {e}"))?;
         Ok((run, lock))
-    }
-}
-
-/// What a launch leaves in its run's folder before there is a log.
-const BEFORE_LOG: [&str; 4] = [RUN_LOCK, scratch::BINDING, ENGINE_LOG, STDERR_LOG];
-
-/// Remove the folder `run` of `project` if no log was begun in it, and tell what was written there
-/// instead; whether there was none.
-fn clear_unbegun(project: &OwnDir, run: &str) -> bool {
-    let Ok(folder) = project.dir(run) else {
-        return false;
-    };
-    let only_before =
-        |left: Vec<Entry>| (left.iter()).all(|entry| BEFORE_LOG.contains(&entry.name.as_str()));
-    if !folder.list().is_ok_and(only_before) {
-        return false;
-    }
-    for name in [ENGINE_LOG, STDERR_LOG] {
-        let said = folder.read(name).unwrap_or_default();
-        for line in String::from_utf8_lossy(&said).lines() {
-            ral_core::errln!("{}", one_line(line));
-        }
-    }
-    // One by one, so that no log can go with them.
-    for name in BEFORE_LOG {
-        let _ = folder.remove(name);
-    }
-    // Windows removes no folder that is held.
-    drop(folder);
-    let _ = project.remove_empty(run);
-    true
-}
-
-/// Clear the folders of launches that were killed before their logs were begun.
-fn sweep_unbegun(project: &OwnDir, now: u64) {
-    // A folder this young may not have its lock yet.
-    const YOUNG: u64 = 60;
-    for name in resume_candidates(project).into_iter().flatten() {
-        let old = parse_run_name(&name).is_some_and(|(made, ..)| made + YOUNG < now);
-        let dead = |run: OwnDir| {
-            matches!(run.try_stat(RECORD), Ok(None)) && RunLock::try_existing(&run).is_ok()
-        };
-        if old && project.dir(&name).is_ok_and(dead) {
-            clear_unbegun(project, &name);
-        }
-    }
-}
-
-/// The folder of a new run, which goes again if no log is begun in it.
-pub(crate) struct Unbegun {
-    cwd: PathBuf,
-    run: String,
-}
-
-impl Unbegun {
-    /// The folder `run` of the project at `cwd`.
-    pub(crate) fn of(cwd: &Path, run: &OwnDir) -> Option<Self> {
-        let run = file_name(run.path()).map(shown)?;
-        let cwd = cwd.to_owned();
-        Some(Self { cwd, run })
-    }
-}
-
-impl Drop for Unbegun {
-    fn drop(&mut self) {
-        let Ok(Some(project)) = EXARCH.existing_project(&self.cwd) else {
-            return;
-        };
-        let cleared = clear_unbegun(&project, &self.run);
-        drop(project);
-        if cleared && let Ok(Some(state)) = OwnDir::xdg_existing(EXARCH.name(), XdgKind::State) {
-            let _ = state.remove_empty(&slug::project_slug(&self.cwd));
-        }
     }
 }
 

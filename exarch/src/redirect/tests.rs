@@ -1,6 +1,6 @@
 //! Real child stdio; process-wide redirection runs only in an isolated child.
 
-use super::super::{StderrRedirect, redirect_stderr_to_file};
+use super::{StderrRedirect, redirect_stderr_to_file};
 use std::fs::File;
 use std::io::Write as _;
 use std::path::Path;
@@ -49,10 +49,7 @@ fn saved_stderr_is_reusable_and_only_routed_to_the_child() {
 
 fn check_routing(scenario: &str) {
     let dir = tempfile::tempdir().unwrap();
-    let mut command = isolated_child(
-        "tui::terminal::tests::stderr::saved_stderr_routing_child",
-        dir.path(),
-    );
+    let mut command = isolated_child("redirect::tests::saved_stderr_routing_child", dir.path());
     command.env("EXARCH_EDITOR_STDERR_SCENARIO", scenario);
     assert!(ral_core::process::status(&mut command).unwrap().success());
     // Actual bytes also prove the exact child tests were selected and ran.
@@ -89,7 +86,7 @@ fn saved_stderr_routing_child() {
 
     assert_not_inheritable(&redirect);
     for _ in 0..2 {
-        let mut command = child("tui::terminal::tests::stderr::editor_stderr_writer");
+        let mut command = child("redirect::tests::editor_stderr_writer");
         command.stderr(redirect.editor_stderr().unwrap());
         assert!(ral_core::process::status(&mut command).unwrap().success());
         std::io::stderr().write_all(PARENT_MARKER).unwrap();
@@ -145,10 +142,7 @@ fn install_crt_stderr(file: File) {
 #[test]
 fn absent_native_stderr_never_inherits_the_log() {
     let dir = tempfile::tempdir().unwrap();
-    let mut command = isolated_child(
-        "tui::terminal::tests::stderr::absent_native_stderr_child",
-        dir.path(),
-    );
+    let mut command = isolated_child("redirect::tests::absent_native_stderr_child", dir.path());
     assert!(ral_core::process::status(&mut command).unwrap().success());
     assert_eq!(
         std::fs::read(dir.path().join("log")).unwrap(),
@@ -181,7 +175,7 @@ fn absent_native_stderr_child() {
 fn check_absent(log: &File) {
     let redirect = redirect_stderr_to_file(|| log.try_clone()).unwrap();
     assert!(redirect.saved_std.is_none());
-    let mut command = child("tui::terminal::tests::stderr::editor_stderr_writer");
+    let mut command = child("redirect::tests::editor_stderr_writer");
     command.stderr(redirect.editor_stderr().unwrap());
     assert!(ral_core::process::status(&mut command).unwrap().success());
     std::io::stderr().write_all(PARENT_MARKER).unwrap();

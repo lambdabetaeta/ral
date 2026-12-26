@@ -131,6 +131,7 @@ impl Conversation {
         } = select_account(&holdings.store, choice, product)?;
 
         let cwd = project_of(tenures.first().map(|tenure| &tenure.folder));
+        exarch::runs::sweep_unbegun(product.app, cwd);
         let (run_dir, run_lock) = product.app.new_run(cwd)?;
         let project = (product.app.project(cwd))
             .map_err(|e| format!("could not open this folder's settings: {e}"))?;

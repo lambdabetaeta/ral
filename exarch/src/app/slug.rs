@@ -20,7 +20,7 @@ use std::path::{Component, Path};
 /// get different keys, short of a 64-bit collision.  On Unix, `/Users/x/proj`
 /// is `-Users-x-proj-25cf7293a3713b73`.
 #[must_use]
-pub(super) fn project_slug(cwd: &Path) -> String {
+pub(crate) fn project_slug(cwd: &Path) -> String {
     format!("{}-{}", readable_slug(cwd), identity_hash(cwd))
 }
 

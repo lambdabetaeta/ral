@@ -18,7 +18,7 @@ use std::time::Duration;
 #[cfg(target_os = "linux")]
 use std::time::Instant;
 
-pub(super) const BINDING: &str = "scratch";
+pub(crate) const BINDING: &str = "scratch";
 const NAMESPACE_LOCK: &str = ".scratch.lock";
 const LOCK_SUFFIX: &str = ".lock";
 const RUN_PREFIX: &str = "run-";
