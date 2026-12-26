@@ -411,8 +411,8 @@ pinned suite's own `linux-image-generic` package for that architecture, inside
 the same container that builds `rootfs.img`, so kernel and userland share one
 suite and mirror. The kernel is that of the suite's updates pocket, unlike the
 rootfs: the release's `hv_sock` (7.0.0-14) gives the end of a stream as an error
-where it arrives with the last bytes, and the guest's tunnels end by it; Ubuntu
-mended it in 7.0.0-28.28.
+where it arrives with the last bytes, which Ubuntu mended in 7.0.0-28.28. The
+guest's tunnels no longer end by it.
 
 **What the two loaders want differs, and the script is asymmetric on purpose:**
 

@@ -9,7 +9,7 @@ license.workspace = true
 workspace = true
 
 [features]
-test-util = ["ral-core/test-util"]
+test-util = ["ral-core/test-util", "guest-abi/test-util"]
 
 [dependencies]
 guest-abi = { path = "../guest-abi" }

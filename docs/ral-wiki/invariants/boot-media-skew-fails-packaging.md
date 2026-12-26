@@ -11,7 +11,7 @@ A guest refuses a command line carrying a `ral.` key it does not know, so a skew
 - `media-manifest` compiles `guest_abi::boot::CONTRACT` and `ral_core::protocol::PROTOCOL_VERSION` into `boot-manifest.txt` (`manifest::lines`, `BOOT_KEY`, `PROTO_KEY` in `vm-image/build-tools/src/manifest.rs`; run by `vm-image/build-boot.sh`). The numbers are compiled, never read from source text.
 - `check-media` refuses a mismatch, a missing line or a non-numeric one (`manifest::check`), and present media without a readable manifest (`manifest::read`); absent media is left to the bundler, so `cargo check` and tests need no image. It is the `beforeBuildCommand` of `synod/tauri.bundle.conf.json` and `exarch-gui/tauri.bundle.conf.json`.
 - Pinned by `a_version_other_than_the_hosts_is_refused` and `a_missing_or_malformed_line_is_refused` (`manifest.rs`).
-- The bump itself is not mechanically enforced: the `guest-abi/src/lib.rs` header lists what bumps `CONTRACT` (`boot`, `codec`, `init`, `layout`, `packet`, `mounts`, and the vsock ports but `CONTROL`), and a change made without a bump leaves both ends claiming one contract.
+- The bump itself is not mechanically enforced: the `guest-abi/src/lib.rs` header lists what bumps `CONTRACT` (`boot`, `codec`, `init`, `layout`, `packet`, `mounts`, the frames of `tunnel`, and the vsock ports but `CONTROL`), and a change made without a bump leaves both ends claiming one contract.
 
 ## See also
 

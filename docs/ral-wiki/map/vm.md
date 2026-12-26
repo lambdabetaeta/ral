@@ -1,6 +1,6 @@
 ---
-generated_at_commit: e19066f20
-generated_at_date: 2026-12-25
+generated_at_commit: 1a05dbbd7
+generated_at_date: 2026-12-26
 covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, vm-image/]
 ---
 
@@ -10,12 +10,13 @@ covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, vm-image/]
 
 ## guest-abi/
 
-The std-only leaf every party links; `lib.rs` lists what bumps `boot::CONTRACT` ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
+The leaf every party links, over std and `rustix`; `lib.rs` lists what bumps `boot::CONTRACT` ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
 
 - `boot.rs` — `CONTRACT`, `Boot`; `command_line` writes and `Boot::read` reads the `ral.` kernel words.
 - `ports.rs` — vsock ports `CONTROL`, `NET`, `FACTORY`, `MOUNTS`, `INIT` (`1732`); `PROXY` (`127.0.0.1:3128`), where a guest's programs find the proxy; `TUNNELS` (32), the most PID 1 carries at once.
 - `layout.rs` — guest paths and ids: `WORK`, `SCRATCH`, `HOME`, `GUEST_ID`, `EXEC_CGROUP`, `DETACHED_CGROUP`, `session_cgroup`, `ENGINE_FD`.
 - `packet.rs` — length-prefixed frames of at most `LIMIT` (1500 bytes), for `mounts` and `init`. `codec.rs` — `bounded`, text cut to `MAX_TEXT` (1024 bytes) at a character boundary, and the frame cursor `mounts` and `init` share.
+- `tunnel.rs` — a tunnel's frames and `carry`, which joins them to a local socket on either side ([[invariants/a-tunnels-end-is-a-message|a-tunnels-end-is-a-message]]); `relay.rs` — for tests, a carrier that tells of no end.
 - `mounts.rs` — the folder-request wire: `Request`, `Reply`, `Tag`, `FolderName`, `Mark`, `Survivors`.
 - `init.rs` — the engine-serial prologue and PID 1 control wire on `ports::INIT`: `Serial` (`write_prologue`, `read_prologue`), `Request::{Reap, Halt}`, `Answer::{Reaped, NotReaped}`, `NotReaped`, `SESSION_GRACE` (2 s), `REAP_PATIENCE` (5 s), `HOST_REAP_TIMEOUT` (8 s).
 
@@ -35,15 +36,15 @@ Binary-only Linux PID 1 over `guest-abi`.
 
 ## netgate/
 
-The host's `CONNECT` gate, given one stream for each of a guest's connections, over `ral-core` (`NetPolicy`, `WireStream`) and `guest-abi` (`TUNNELS`).
+The host's `CONNECT` gate, given one stream for each of a guest's connections, over `ral-core` (`NetPolicy`) and `guest-abi` (`TUNNELS`, `tunnel`).
 
 - `lib.rs` — re-exports `Gate`, `Config`, `Dialer`, `System`, `AuditLog`, `LEDGER`.
-- `judge.rs` — `serve`, one connection from its `CONNECT` to its close; `copy`, which tells an end from a loss; `lose`, which gives a stream up and leaves its end to the close; `Origin`, which a close shuts and lets nothing fill again; `refusal`, what a guest reads of an unlisted host.
-- `gate.rs` — `Gate`: `admit` judges a stream on a thread of its own, or closes it where `CAP` (twice `TUNNELS`) tunnels are open or the gate has stopped; `stop` closes every tunnel for good, `join` waits until the last has closed. A gate stops after its machine has ended, however that comes about (`Hold`, `finish`, `exarch/src/vm.rs`). On Windows every way out of a tunnel shuts its stream, since OpenVMM's relay does not see a close alone.
+- `judge.rs` — `serve`, one connection from its `CONNECT` to its close; `refusal`, what a guest reads of an unlisted host.
+- `gate.rs` — `Gate`: `admit` judges a stream on a thread of its own, or closes it where `CAP` (twice `TUNNELS`) tunnels are open or the gate has stopped; `stop` sets the flag that every wait of a tunnel asks, `join` waits until the last has closed, half a second or as long as a resolver or a dial already begun. A gate stops after its machine has ended, however that comes about (`Hold`, `finish`, `exarch/src/vm.rs`).
 - `connect.rs` — `decode`, the bounded `CONNECT`-head parser; `refusal.rs` — `Refusal` text.
 - `vet.rs` — `is_public`, `open`: one resolution, public-address filter, ordered dial, and no dial once the connection is closed.
 - `ledger.rs` — `AuditLog`, append-only JSON lines in `LEDGER` (`net-audit.jsonl`); one mutex per process and a file lock across processes serialise append and rotation ([[invariants/no-tunnel-opens-without-its-record|no-tunnel-opens-without-its-record]]).
-- `tests/loopback.rs` — the gate end to end, each tunnel a socket pair.
+- `tests/loopback.rs` — the gate end to end, over socket pairs and over a relay that tells of no end.
 
 ## vm-manager/
 

@@ -5,7 +5,7 @@
 pub const PREFIX: &str = "ral.";
 
 /// Compiled by `media-manifest`, compared by `check-media`, both in build-tools.
-pub const CONTRACT: u32 = 8;
+pub const CONTRACT: u32 = 9;
 
 /// The engine path defaults because it belongs to the image, not the session.
 pub const DEFAULT_ENGINE: &str = "/usr/libexec/ral/engine";

@@ -1,16 +1,17 @@
 //! A machine's tunnels: at most [`CAP`] at once, and none once stopped.
 
-use std::sync::{Arc, Condvar, Mutex, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use guest_abi::ports::TUNNELS;
-use ral_core::protocol::channel::WireStream;
+use guest_abi::tunnel::{OwnedFd, split};
 use ral_core::sync::{CondvarExt as _, LockExt as _};
 
-use crate::judge::{self, Config, Origin};
+use crate::judge::{self, Config};
 
-const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
+const HANDSHAKE_LIMIT: Duration = Duration::from_secs(5);
 
 /// More than the guest carries: it may leave a tunnel and open another before the host has left.
 const CAP: usize = 2 * TUNNELS;
@@ -21,6 +22,8 @@ pub struct Gate(Arc<Shared>);
 
 struct Shared {
     config: Config,
+    /// Every wait of a tunnel looks here.
+    stopped: Arc<AtomicBool>,
     table: Mutex<Table>,
     /// Signalled when a tunnel has closed and left the table.
     left: Condvar,
@@ -28,48 +31,20 @@ struct Shared {
 
 #[derive(Default)]
 struct Table {
-    stopped: bool,
     panicked: bool,
-    tunnels: Vec<Arc<Tunnel>>,
-}
-
-/// Both sockets, which nothing duplicates: a guest chooses how many a process holds.
-struct Tunnel {
-    client: WireStream,
-    origin: Origin,
-}
-
-impl Drop for Tunnel {
-    fn drop(&mut self) {
-        judge::lose(&self.client);
-    }
+    tunnels: usize,
 }
 
 /// A tunnel's place in the table, left when dropped, also by a panic.
-struct Seat {
-    gate: Gate,
-    tunnel: Weak<Tunnel>,
-}
-
-impl Seat {
-    fn serve(&self, deadline: Instant) {
-        if let Some(tunnel) = self.tunnel.upgrade() {
-            let Tunnel { client, origin } = &*tunnel;
-            judge::serve(client, deadline, &self.gate.0.config, origin);
-        }
-    }
-}
+struct Seat(Gate);
 
 impl Drop for Seat {
     fn drop(&mut self) {
-        let mut table = self.gate.0.table.lock_ignore_poison();
+        let mut table = self.0.0.table.lock_ignore_poison();
         table.panicked |= thread::panicking();
-        // The last handle, so the tunnel closes before `join` can miss it.
-        table
-            .tunnels
-            .retain(|tunnel| Arc::as_ptr(tunnel) != self.tunnel.as_ptr());
+        table.tunnels -= 1;
         drop(table);
-        self.gate.0.left.notify_all();
+        self.0.0.left.notify_all();
     }
 }
 
@@ -78,6 +53,7 @@ impl Gate {
     pub fn new(config: Config) -> Self {
         Self(Arc::new(Shared {
             config,
+            stopped: Arc::default(),
             table: Mutex::default(),
             left: Condvar::new(),
         }))
@@ -85,38 +61,32 @@ impl Gate {
 
     /// Judge `client` on a thread of its own; close it if the gate is full or stopped, or if the
     /// OS refuses the thread.
-    pub fn admit(&self, client: WireStream) {
-        let tunnel = Arc::new(Tunnel {
-            client,
-            origin: Origin::default(),
-        });
+    pub fn admit(&self, client: impl Into<OwnedFd>) {
+        let Ok((inbound, outbound)) = split(client, Arc::clone(&self.0.stopped)) else {
+            return;
+        };
+        inbound.limit(Some(HANDSHAKE_LIMIT));
         let mut table = self.0.table.lock_ignore_poison();
-        if table.stopped || table.tunnels.len() >= CAP {
+        if table.tunnels >= CAP || self.0.stopped.load(Ordering::Relaxed) {
             return;
         }
-        let seat = Seat {
-            gate: self.clone(),
-            tunnel: Arc::downgrade(&tunnel),
-        };
-        table.tunnels.push(tunnel);
+        table.tunnels += 1;
         drop(table);
-        let deadline = Instant::now() + HANDSHAKE_DEADLINE;
+        let seat = Seat(self.clone());
         // A failed spawn drops the closure, and with it the seat.
         let _ = thread::Builder::new()
             .name("netgate-tunnel".to_owned())
-            .spawn(move || seat.serve(deadline));
+            .spawn(move || {
+                let Seat(gate) = &seat;
+                judge::serve(inbound, outbound, &gate.0.config);
+            });
     }
 
-    /// Shut every tunnel and admit no more. The machine should have ended: a guest may read the
-    /// loss of a download as its end.
+    /// End every tunnel and admit no more. The machine should have ended: no last word is said.
     pub fn stop(&self) {
-        let mut table = self.0.table.lock_ignore_poison();
-        table.stopped = true;
-        for tunnel in &table.tunnels {
-            // Its writes too, or one that waits on the guest would wait on.
-            judge::close(|half| tunnel.client.shutdown(half));
-            tunnel.origin.close();
-        }
+        // Under the lock, so that `join` misses none admitted just before.
+        let _table = self.0.table.lock_ignore_poison();
+        self.0.stopped.store(true, Ordering::Relaxed);
     }
 
     /// Wait until no tunnel is left, which takes as long as a resolver or a dial already begun.
@@ -127,9 +97,7 @@ impl Gate {
         let table = self
             .0
             .left
-            .wait_while_ignore_poison(self.0.table.lock_ignore_poison(), |table| {
-                !table.tunnels.is_empty()
-            });
+            .wait_while_ignore_poison(self.0.table.lock_ignore_poison(), |table| table.tunnels > 0);
         if table.panicked {
             Err("a netgate tunnel panicked".to_owned())
         } else {

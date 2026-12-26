@@ -980,9 +980,6 @@ def echoed(tunnels, size):
     };
 }
 
-/// What `OpenVMM`'s relay cannot tell: it passes a host's whole close on as its end.
-const CUT: &str = if cfg!(windows) { "ended" } else { "reset" };
-
 /// The network, in every product.
 const TUNNELS: &[Case] = &[
     (
@@ -1024,7 +1021,7 @@ except ConnectionResetError:
     print("reset")
 "#
         ),
-        Expect::Line(CUT),
+        Expect::Line("reset"),
     ),
     (
         "one tunnel, a mebibyte each way",

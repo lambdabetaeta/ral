@@ -7,3 +7,9 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+test-util = []
+
+[dependencies]
+rustix = { workspace = true, features = ["event", "net"] }

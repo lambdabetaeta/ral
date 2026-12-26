@@ -460,7 +460,7 @@ pub fn boot_with(
     let hold = Hold(gate.clone());
     // A backend may give up on a machine whose thread still holds the gate.
     let booted = hypervisor
-        .boot(Box::new(move |stream| hold.0.admit(stream.into())))
+        .boot(Box::new(move |stream| hold.0.admit(stream)))
         .inspect_err(|_| gate.stop())?;
     Ok((booted, gate))
 }
@@ -848,7 +848,10 @@ mod tests {
         let (mut guest, host) = local_pair().expect("a tunnel");
         tunnels(host);
         drop(tunnels);
-        assert_eq!(guest.read(&mut [0]).expect("the tunnel is closed"), 0);
+        // The gate's last word may come first.
+        guest
+            .read_to_end(&mut Vec::new())
+            .expect("the tunnel is closed");
         gate.join().expect("no tunnel is left");
     }
 
@@ -857,7 +860,7 @@ mod tests {
         let run_dir = OwnDir::for_test("guest-tunnels-last").expect("run directory");
         let gate = Gate::new(net_config(&run_dir));
         let (guest, host) = local_pair().expect("a tunnel");
-        gate.admit(host.into());
+        gate.admit(host);
         let machine = FakeMachine::default();
         *machine.tunnel.lock_ignore_poison() = Some(guest);
         assert_eq!(finish(Box::new(machine.clone()), &gate), [""; 0]);
