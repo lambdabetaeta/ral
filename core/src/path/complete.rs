@@ -6,8 +6,8 @@
 //! ([`Abbrev::expand`]).  The spelling is a path ral shows
 //! ([`super::shown`]): the typed directory `/`-separated, its `~` kept as
 //! typed, and expanded only on request — by [`Abbrev::shown`], the inverse
-//! of [`abbreviate_home`](super::abbreviate_home) — for a spelling that must
-//! be quoted, where neither would expand.
+//! of [`abbreviate_home`](super::abbreviate_home) — for a word that must be
+//! quoted, where either would be text.
 
 use std::path::PathBuf;
 
@@ -65,6 +65,11 @@ impl<'a> PartialPath<'a> {
     pub fn listing(&self) -> PathBuf {
         let dir = if self.is_bare() { "./" } else { self.dir };
         self.expand_by(dir, PathBuf::from, Abbrev::expand)
+    }
+
+    /// Whether a `~` or `xdg:` opens the directory.
+    pub fn is_abbreviated(&self) -> bool {
+        self.base.is_some()
     }
 
     /// Whether the entry `name` is offered: a dotfile only to a needle that

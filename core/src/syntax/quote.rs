@@ -22,7 +22,24 @@ use crate::syntax::numeral;
 /// it is punctuation inside `[…]` even when it lexes within a word at the
 /// top level, and `true` and `false` are Booleans.
 fn is_bare_word(s: &str) -> bool {
-    if s.is_empty() || s.contains(',') || s.parse::<bool>().is_ok() {
+    s.parse::<bool>().is_err()
+        && lexes_as(
+            s,
+            |w| matches!(w, Word::Plain(w) | Word::Path(w) if *w == s),
+        )
+}
+
+/// Whether `s`, bare, is one word naming the `~` or `xdg:` path it spells.
+pub fn is_abbrev_word(s: &str) -> bool {
+    lexes_as(
+        s,
+        |w| matches!(w, Word::Abbrev(path) if path.to_literal() == s),
+    )
+}
+
+/// Whether `s` lexes as one word that `reads` accepts, in brackets too.
+fn lexes_as(s: &str, reads: impl Fn(&Word<'_>) -> bool) -> bool {
+    if s.contains(',') {
         return false;
     }
     let Ok(tokens) = lex(s) else {
@@ -31,8 +48,7 @@ fn is_bare_word(s: &str) -> bool {
     let mut significant = tokens.iter().filter(|l| l.token != Token::Eof);
     matches!(
         (significant.next(), significant.next()),
-        (Some(Lexeme { token: Token::Word(Word::Plain(w) | Word::Path(w)), .. }), None)
-            if *w == s
+        (Some(Lexeme { token: Token::Word(w), .. }), None) if reads(w)
     )
 }
 

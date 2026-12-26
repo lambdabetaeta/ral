@@ -15,9 +15,8 @@ use ral_core::protocol::probe::PathEntry;
 use ral_core::shell::runtime::Candidate;
 use ral_core::source::Spanned;
 use ral_core::syntax::lexer::{Lexeme, StringPart, Token, lex_open};
-use ral_core::syntax::{heads_command, quote_word};
+use ral_core::syntax::{heads_command, is_abbrev_word, quote_word};
 use ral_core::text::rank;
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -245,10 +244,10 @@ impl AsRef<str> for Item<'_> {
 }
 
 impl Item<'_> {
-    /// A path replaces the whole atom, [`PartialPath::completed`], quoted
-    /// unless a bare word; one that needs quoting has its `~` expanded first,
-    /// since a quoted `~` would not expand.  A word shaped like a number keeps
-    /// the quotes it was given: in `$[…]` or as an index it is text only so.
+    /// A path replaces the whole atom, [`PartialPath::completed`].  A `~` or
+    /// `xdg:` stays while the word can be bare, and else is expanded before
+    /// quoting.  A word shaped like a number keeps the quotes it was given: in
+    /// `$[…]` or as an index it is text only so.
     fn candidate(self) -> Candidate {
         match self {
             Item::Name(n) => Candidate {
@@ -262,15 +261,15 @@ impl Item<'_> {
             } => {
                 let display = spell_entry(&entry.name, entry.dir);
                 let full = partial.completed(&display);
-                let full = if matches!(quote_word(&full), Cow::Owned(_)) {
-                    partial.expand(&full)
-                } else {
+                let replacement = if partial.is_abbreviated() && is_abbrev_word(&full) {
                     full
-                };
-                let replacement = if quoted && !heads_command(&full) {
-                    ral_core::syntax::quoted(&full, 0)
                 } else {
-                    quote_word(&full).into_owned()
+                    let full = partial.expand(&full);
+                    if quoted && !heads_command(&full) {
+                        ral_core::syntax::quoted(&full, 0)
+                    } else {
+                        quote_word(&full).into_owned()
+                    }
                 };
                 Candidate {
                     replacement,
@@ -444,6 +443,44 @@ mod tests {
             let (_, found) = complete(line, line.len(), &engine, &PathScan::default());
             assert_eq!(displays(&found), [offered], "{line:?}");
         }
+    }
+
+    /// `~` and `xdg:` stay as typed unless the word needs quotes, in which they
+    /// would be text.
+    #[test]
+    fn an_abbreviation_is_kept_unless_the_word_needs_quotes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        plant(&home, "plain");
+        plant(&home, "sp ace");
+        plant(&home, "co,mma");
+        plant(&home.join("dir"), "in");
+        plant(tmp.path(), "~");
+        let env = [
+            ("HOME", home.to_str().unwrap()),
+            ("XDG_DATA_HOME", home.to_str().unwrap()),
+        ];
+        let engine = engine_with(env, tmp.path());
+        let full = |name| {
+            let path = format!("{}/{name}", ral_core::path::shown(&home));
+            ral_core::syntax::quoted(&path, 0)
+        };
+        for (line, replacement) in [
+            ("ls ~/pl", "~/plain".to_owned()),
+            ("ls ~/di", "~/dir/".to_owned()),
+            ("~/di", "~/dir/".to_owned()),
+            ("ls xdg:data/pl", "xdg:data/plain".to_owned()),
+            ("ls ~/sp", full("sp ace")),
+            ("ls xdg:data/sp", full("sp ace")),
+            ("ls ~/co", full("co,mma")),
+        ] {
+            let (_, found) = complete(line, line.len(), &engine, &PathScan::default());
+            assert_eq!(found[0].replacement, replacement, "{line:?}");
+        }
+        // An entry's name, not the home.
+        let (_, found) = complete("ls ", 3, &engine, &PathScan::default());
+        let entry = found.iter().find(|c| c.display == "~").unwrap();
+        assert_eq!(entry.replacement, "'~'");
     }
 
     // The engine's own names are offered too, so those of a test begin `zz`,
