@@ -337,12 +337,13 @@ impl GrantResolver {
         resolver
     }
 
-    /// This resolver, told also what the layers of `stack` let be written.
+    /// This resolver, told also what `stack` lets be written.
     #[must_use]
     pub fn under(&self, stack: &GrantStack) -> Self {
-        (stack.layers()).fold(self.clone(), |told, layer| {
-            told.writing(std::slice::from_ref(&layer.fs))
-        })
+        let mut resolver = self.clone();
+        let places = stack.written().unwrap_or_default();
+        resolver.rewritable.extend(places);
+        resolver
     }
 
     /// Resolve `grants`, each after its prefix in errors, that will hold together. One that says
@@ -352,11 +353,12 @@ impl GrantResolver {
     /// As [`Grant::resolve`].
     pub fn peers(&self, mut grants: Vec<(String, Grant)>) -> Result<Vec<Grant<Resolved>>, Error> {
         grants.sort_by_key(|(_, grant)| grant.fs.is_none());
-        let mut resolver = self.clone();
+        let mut others = GrantStack::default();
         (grants.iter())
             .map(|(prefix, grant)| {
-                let layer = grant.resolve(prefix, &resolver)?;
-                resolver = resolver.writing(std::slice::from_ref(&layer.fs));
+                let silent = grant.fs.is_none().then(|| self.under(&others));
+                let layer = grant.resolve(prefix, silent.as_ref().unwrap_or(self))?;
+                others.push(layer.clone());
                 Ok(layer)
             })
             .collect()

@@ -22,7 +22,7 @@ use ral_core::authority::policy::{GrantStack, Resolved, ShellVerb};
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
 use ral_core::fact::{GrantFailure, InvalidCause, InvalidFailure, Reason};
-use ral_core::path::CwdPath;
+use ral_core::path::{CwdPath, LeafMode, XdgKind, spelled, walk_lenient};
 #[cfg(target_os = "linux")]
 use ral_core::shell::load::LoadError;
 use std::path::{Path, PathBuf};
@@ -189,7 +189,18 @@ fn secure_host_stack_with(
                 Error::new(Reason::host(&ExarchFailure::Policy(unmade)))
             })?;
         }
-        stack.push(deny_layer(credentials, resolver)?);
+        // Resuming believes what a log says of its sandbox. A folder that cannot be walked is not
+        // proved unwritten.
+        let written = |state: &PathBuf| {
+            (spelled(state).ok())
+                .and_then(|at| walk_lenient(&at, LeafMode::Follow).ok())
+                .is_none_or(|at| stack.writes_in(at.real()))
+        };
+        let states = (crate::app::APPS.iter()).filter_map(|app| app.xdg_dir(XdgKind::State));
+        let hidden: Vec<_> = (credentials.iter().cloned())
+            .chain(states.filter(written))
+            .collect();
+        stack.push(deny_layer(&hidden, resolver)?);
     }
 
     // On the same footing: exec unrestricted asked not to be confined, and an

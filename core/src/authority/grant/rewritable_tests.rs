@@ -715,7 +715,8 @@ fn a_layer_is_led_by_what_the_layers_above_it_let_be_written() {
     world.refused(&grant, &resolver.under(&above), "work/bin", "out/x");
 }
 
-/// So is one of several that hold together, in either order.
+/// So is one of several that hold together, in either order, unless it says itself what is
+/// written.
 #[test]
 fn a_peer_is_led_by_what_its_peers_let_be_written() {
     let world = World::new();
@@ -727,13 +728,17 @@ fn a_peer_is_led_by_what_its_peers_let_be_written() {
     };
     let resolver = world.resolver(&[]);
     for flip in [false, true] {
-        let stand = |dir| {
-            let mut peers = vec![("a".into(), writes.clone()), ("b".into(), runs(dir))];
+        let stand = |other| {
+            let mut peers = vec![("a".into(), writes.clone()), ("b".into(), other)];
             if flip {
                 peers.reverse();
             }
             resolver.peers(peers).is_ok()
         };
-        assert!(!stand(cwd("bin")) && stand(absolute(world.tree.path("out/x"))));
+        assert!(!stand(runs(cwd("bin"))) && stand(runs(absolute(world.tree.path("out/x")))));
+        assert!(stand(Grant {
+            fs: Some(fs(vec![cwd("bin")], vec![], vec![])),
+            ..Grant::default()
+        }));
     }
 }

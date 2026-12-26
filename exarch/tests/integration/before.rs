@@ -25,6 +25,8 @@ impl Here {
                 "exarch-agents `reply 'done'".into()
             } else if let Some((_, path)) = last.rsplit_once("please plant ") {
                 format!("echo planted > {path}")
+            } else if let Some((_, log)) = last.rsplit_once("please forge ") {
+                format!("sh forger.sh {log}")
             } else {
                 format!("SAY answer{before}")
             }

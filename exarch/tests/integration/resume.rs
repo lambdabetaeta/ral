@@ -158,6 +158,76 @@ fn a_resumed_one_follows_no_link_that_its_agent_could_have_made() {
     quit(window);
 }
 
+/// It could lead the next one to a log of its own.
+#[test]
+fn an_agent_that_could_move_a_link_to_the_logs_does_not_start() {
+    let here = Here::new();
+    let home = here.home.path().canonicalize().unwrap();
+    std::fs::create_dir_all(home.join("disk")).unwrap();
+    std::fs::create_dir_all(home.join(".local")).unwrap();
+    let _ = std::fs::rename(home.join(".local/state"), home.join("disk/state"));
+    std::fs::create_dir_all(home.join("disk/state")).unwrap();
+    std::os::unix::fs::symlink(home.join("disk/state"), home.join(".local/state")).unwrap();
+    let start = |write: &str| {
+        let source = format!("return [fs: [write: [{write}]]]\n");
+        std::fs::write(home.join("e.ral"), source).unwrap();
+        here.base(&["--base", "minimal", "--extend", "../e.ral"])
+    };
+    let (well, told) = start("`home .local").ended();
+    assert!(!well && told.contains("exarch hides"), "{told}");
+    // Through no link that it writes, the folder is denied instead.
+    let window = start("`home disk");
+    window.shows("agents");
+    assert!(!here.plants(&window, home.join("disk/state/exarch/x").to_str().unwrap()));
+    quit(window);
+}
+
+/// Tries to change, move, replace and link to the log `$1`, and to put a state folder of its own
+/// in place of the one that holds it.
+const FORGER: &str = r#"
+log=$1; state=.local/state
+echo forged >> "$log"; cp /dev/null "$log"; rm -f "$log"; mv "$log" forged
+ln "$log" hard && echo forged >> hard
+ln -s "$PWD/$state/exarch" soft; echo forged >> "soft/${log#$PWD/$state/exarch/}"
+for dir in "${log%/*}" "$state/exarch" "$state" .local; do
+    mv "$dir" moved && mkdir -p "$dir" && echo forged > "$dir/forged"
+done
+rm -rf "$state/exarch"; echo tried all
+"#;
+
+/// Whether it begins in the home, has the state folder opened by a file, or begins inside it.
+#[test]
+fn no_confined_agent_changes_a_log() {
+    let here = Here::new();
+    quit(here.talk("marmalade"));
+    let log = here.saying("marmalade").join("record.jsonl");
+    let (home, before) = (here.home.path(), std::fs::read(&log).unwrap());
+    let inside = home.join(".local/state/exarch/inside");
+    std::fs::create_dir(&inside).unwrap();
+    std::fs::write(home.join("forger.sh"), FORGER).unwrap();
+    let extension = home.join("extension.ral");
+    let opened = format!("return [fs: [write: [`absolute '{}']]]\n", inside.display());
+    std::fs::write(&extension, opened).unwrap();
+    let extend = ["--extend", extension.to_str().unwrap()];
+    for (cwd, flags, leaf) in [
+        (home, &[][..], "thyme"),
+        (&home.join("work"), &extend, "sage"),
+        (&inside, &[], "mint"),
+    ] {
+        let window = Pane::open(here.exarch(&[&FAKE, flags].concat()).current_dir(cwd));
+        window.shows("agents");
+        assert!(!here.plants(&window, inside.join(leaf).to_str().unwrap()));
+        if cwd == home {
+            window.enter(&format!("please forge {}", log.display()));
+            soon("the forger", || {
+                here.model.heard().contains("tried all").then_some(())
+            });
+        }
+        quit(window);
+        assert_eq!(std::fs::read(&log).unwrap(), before);
+    }
+}
+
 #[test]
 fn a_resumed_one_works_in_its_own_folder_or_where_a_base_is_typed_once_that_is_gone() {
     let here = Here::new();
