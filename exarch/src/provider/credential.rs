@@ -308,6 +308,8 @@ pub struct CredentialStore {
     environment: BTreeMap<AccountId, Arc<Credential>>,
     /// How often the accounts were to be read anew.
     askings: u64,
+    /// How often this process changed them.
+    changes: u64,
 }
 
 impl CredentialStore {
@@ -439,6 +441,7 @@ impl CredentialStore {
             account.access = self.accounts.remove(at).access;
         }
         account.access.layers().saved = Some(Credential::of(Kind::SignIn(login.clone())));
+        self.changed();
         self.insert_login(snapshot.login(), account.clone());
         Ok(account)
     }
@@ -452,7 +455,11 @@ impl CredentialStore {
     /// Know `account` from now on — a declared endpoint's arrival.
     pub fn declare(&mut self, account: Account) {
         if !self.accounts.iter().any(|known| known.id == account.id) {
+            if let Some(key) = self.environment.get(&account.id) {
+                account.access.layers().environment = Some(Arc::clone(key));
+            }
             self.accounts.push(account);
+            self.changed();
         }
     }
 
@@ -470,6 +477,16 @@ impl CredentialStore {
     /// Drop `id` entirely: a withdrawn declaration, or a signed-out login.
     pub fn retire(&mut self, id: &AccountId) {
         self.accounts.retain(|account| &account.id != id);
+        self.changed();
+    }
+
+    /// No reading begun before this is to be taken on.
+    pub(crate) fn changed(&mut self) {
+        self.changes += 1;
+    }
+
+    pub(crate) const fn changes(&self) -> u64 {
+        self.changes
     }
 
     /// Hold `vault`'s key for every account that takes one. Returns those it could not say of,
@@ -501,9 +518,14 @@ impl CredentialStore {
     }
 
     /// Withdraw every endpoint that is not `declared`, unless there was a later asking.
-    pub(crate) fn redeclare(&mut self, declared: &[Service], asking: u64) {
+    /// `false`: the accounts were changed after `since`, so what was read is to be read again.
+    #[must_use]
+    pub(crate) fn redeclare(&mut self, declared: &[Service], asking: u64, since: u64) -> bool {
         if asking != self.askings {
-            return;
+            return true;
+        }
+        if since != self.changes {
+            return false;
         }
         self.accounts.retain(|account| {
             let service = &account.service;
@@ -516,14 +538,25 @@ impl CredentialStore {
             }
             stays
         });
+        true
     }
 
-    /// Take on `fresh`, unless there was a later asking. An account that stays, on the same
+    /// Take on `fresh`, as [`Self::redeclare`] would. An account that stays, on the same
     /// service, keeps its [`Access`], so that a running provider sees the change; one that
     /// left holds nothing. One that is `unread` keeps its saved credential too.
-    pub(crate) fn renew(&mut self, mut fresh: Self, unread: &[AccountId], asking: u64) {
+    #[must_use]
+    pub(crate) fn renew(
+        &mut self,
+        mut fresh: Self,
+        unread: &[AccountId],
+        asking: u64,
+        since: u64,
+    ) -> bool {
         if asking != self.askings {
-            return;
+            return true;
+        }
+        if since != self.changes {
+            return false;
         }
         for account in &mut fresh.accounts {
             let stays = (self.accounts.iter())
@@ -541,6 +574,7 @@ impl CredentialStore {
         for left in std::mem::replace(&mut self.accounts, fresh.accounts) {
             left.withdraw();
         }
+        true
     }
 
     /// Where a login belongs among the accounts already known: after every
@@ -658,10 +692,10 @@ mod tests {
         let (stale, unread) = reading(&[], &Says(Ok("sk-first")));
         let asked_after = store.asked(Some("openrouter"));
         assert_eq!(sent(known(&store, "openrouter")), None);
-        store.renew(stale, &unread, asked_before);
+        assert!(store.renew(stale, &unread, asked_before, store.changes()));
         assert_eq!(sent(known(&store, "openrouter")), None);
         let (fresh, unread) = reading(&[], &Says(Ok("sk-next")));
-        store.renew(fresh, &unread, asked_after);
+        assert!(store.renew(fresh, &unread, asked_after, store.changes()));
         let now = sent(known(&store, "openrouter"));
         assert_eq!(now.as_deref(), Some("sk-next"));
     }
@@ -677,7 +711,7 @@ mod tests {
         let mut renew = |declared: &[Service], vault| {
             let asking = store.asked(None);
             let (fresh, unread) = reading(declared, &vault);
-            store.renew(fresh, &unread, asking);
+            assert!(store.renew(fresh, &unread, asking, store.changes()));
         };
         renew(&local, Says(Ok("sk-first")));
         assert_eq!(signer(&held), first);
@@ -700,7 +734,7 @@ mod tests {
         let asking = store.asked(Some("local"));
         let listed = CredentialStore::of(vec![stays.service.clone()]);
         let every: Vec<_> = listed.known().map(|account| account.id.clone()).collect();
-        store.renew(listed, &every, asking);
+        assert!(store.renew(listed, &every, asking, store.changes()));
         assert_eq!(sent(&gone), None);
         assert_eq!(sent(&stays).as_deref(), Some("from-env"));
     }
@@ -716,7 +750,7 @@ mod tests {
             let held = known(&store, "local").clone();
             let asking = store.asked(Some("local"));
             assert_eq!(sent(&held), None);
-            store.redeclare(declared, asking);
+            assert!(store.redeclare(declared, asking, store.changes()));
             assert_eq!(sent(&held).as_deref(), then);
         }
     }
@@ -731,11 +765,16 @@ mod tests {
         (store.environment).insert(held.id.clone(), held.credential().unwrap());
         for declared in [vec![], vec![moved]] {
             let asking = store.asked(None);
-            store.renew(CredentialStore::of(declared), &[], asking);
+            assert!(store.renew(CredentialStore::of(declared), &[], asking, store.changes()));
         }
         assert_eq!(sent(&held), None);
         let now = sent(known(&store, "local"));
         assert_eq!(now.as_deref(), Some("from-env"));
+        // Removed and added again here.
+        store.retire(&held.id);
+        store.declare(Account::declared("local"));
+        let again = sent(known(&store, "local"));
+        assert_eq!(again.as_deref(), Some("from-env"));
     }
 
     /// The `authorization` of the request `peer` heard next.

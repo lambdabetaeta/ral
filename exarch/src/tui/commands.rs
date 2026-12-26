@@ -224,14 +224,14 @@ impl Accounts {
             return self.show(app, bureau);
         };
         let (jobs, opened) = (app.jobs.clone(), app.overlay_gen);
+        // The exarchate's own reading waits for none of this window's.
+        if app.attached {
+            app.window.accounts(None);
+        }
         std::thread::spawn(move || {
             let asking = holdings.store.lock_ignore_poison().asked(None);
             let unread = crate::reread(&holdings, asking);
             let _ = jobs.send(Box::new(move |app, ctx| {
-                // In one process the exarchate's accounts are these.
-                if app.attached {
-                    app.window.accounts(None);
-                }
                 if let Some(why) = unread {
                     app.push_error(app.tabs.focused(), &why);
                 }
