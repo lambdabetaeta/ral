@@ -37,6 +37,35 @@ pub(super) fn builtin_list_dir(args: &[Value], shell: &mut Shell) -> Settled<Val
     ))
 }
 
+/// Links are followed and no name the disk holds is read as text.
+pub(super) fn builtin_file_empty(args: &[Value], shell: &mut Shell) -> Settled<Value> {
+    let raw = args[0].as_str("file-empty")?;
+    let rp = shell.resolve(raw);
+    let held = shell.locate_existing::<Reading>(&rp, LeafMode::Follow)?;
+    let stat = held
+        .as_ref()
+        .and_then(|located| located.stat())
+        .ok_or_else(|| {
+            Error::io(
+                IoOperation::Stat,
+                IoSubject::Path(quote_native(OsStr::new(raw))),
+                &io::ErrorKind::NotFound.into(),
+            )
+            .with_context("file-empty")
+        })?;
+    if stat.kind != Kind::Dir {
+        return Ok(Value::bool(stat.len == 0));
+    }
+    let dir = shell.locate_dir::<Reading>(&rp)?;
+    let region = shell.dynamic_env.grants.read_region(shell.baseline());
+    let mut entries = dir
+        .read_dir()
+        .map_err(|e| io_err("file-empty", dir.real().as_path(), &e))?;
+    // As `list-dir` shows it: entries that stand and that the grant admits.
+    let any = entries.any(|entry| entry.stat().is_ok() && region.admits(&entry));
+    Ok(Value::bool(!any))
+}
+
 /// The shell's temp directory, located and authorised for writing: what a
 /// fresh temp entry is created inside.
 ///

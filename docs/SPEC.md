@@ -2294,7 +2294,7 @@ A relative path is read against the working directory, which is always absolute.
 
 `glob` matches `?`, `*`, `[…]`, `[!…]` and `{a,b}` within one name and `**` across names. A wildcard never matches a name starting with `.`: a dotfile is matched only by a component naming it literally, and a wildcard component that could match only such names (`.h*`, `[.]env`, `{.env,.git}`) is refused. A directory the pattern reaches that cannot be entered, an entry that cannot be examined or a matching name that is not UTF-8 fails the glob; an entry removed while it runs is absent, and one the grant withholds is not listed. A `~/*` pattern is expanded as any word, so a `*`, `[` or `{` in the home's path is read as a wildcard. A relative match beginning with `-` is returned as `./-…`.
 
-`file-empty`, `line-count` and `extension` come from the prelude. `extension` is the Option of what follows the last dot of a path's last component, when a non-dot precedes it: `a.tar.gz` has `gz`, `foo.` the empty extension, and `Makefile`, `.bashrc`, `..hidden` and `..` none. `line-count` counts lines by the line rule in bounded memory.
+`file-empty path` is true of a file with no bytes and of a directory with no entries that `list-dir` would show, links followed. `line-count` and `extension` come from the prelude. `extension` is the Option of what follows the last dot of a path's last component, when a non-dot precedes it: `a.tar.gz` has `gz`, `foo.` the empty extension, and `Makefile`, `.bashrc`, `..hidden` and `..` none. `line-count` counts lines by the line rule in bounded memory.
 
 Changes to the filesystem use programs such as `cp`, `mv`, `rm`, `mkdir` and `ln`; there are no duplicate builtins.
 

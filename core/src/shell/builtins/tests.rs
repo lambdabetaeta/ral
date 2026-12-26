@@ -14,6 +14,7 @@ const RESOURCE_BACKED: &[&str] = &[
     "glob",
     "list-dir",
     "file-info",
+    "file-empty",
     "temp-dir",
     "temp-file",
     "source",
