@@ -250,7 +250,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/nothing-launches-unjudged|nothing-launches-unjudged]] — A launch takes its program only from an `Admitted`, and only `GrantStack::admit` mints one.
 - [[invariants/rals-binary-is-an-ordinary-file|rals-binary-is-an-ordinary-file]] — ral's own binary gets no exemption from a grant: it runs only where the exec table admits it, and a confined descendant cannot reach it as `/proc/self/exe`.
 - [[invariants/support-yields-to-every-exclusion|support-yields-to-every-exclusion]] — Carriers and the dynamic linker join the kernel's tables only as allowances no exclusion covers, and grant running and reading, never writing.
-- [[invariants/the-envelope-binary-is-pinned-at-boot|the-envelope-binary-is-pinned-at-boot]] — bwrap is chosen once at boot from the starting PATH and every launch execs it by descriptor, never by name.
+- [[invariants/the-envelope-binary-is-pinned-at-boot|the-envelope-binary-is-pinned-at-boot]] — every bwrap on the starting PATH is pinned at boot, and a launch execs by descriptor one that its grant's programs cannot write.
 - [[invariants/the-kernel-admits-no-program-the-guard-refuses|the-kernel-admits-no-program-the-guard-refuses]] — A grant's OS exec projection never admits a program the in-process guard refuses; only the support a launch needs may widen the kernel's set.
 - [[invariants/what-a-layer-lets-write-it-lets-read|what-a-layer-lets-write-it-lets-read]] — What a grant layer lets write, it lets read, in the guard and in both host kernels.
 

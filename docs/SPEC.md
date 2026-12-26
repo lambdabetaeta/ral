@@ -4003,7 +4003,7 @@ The sandbox holds an exclusion where a denied object was named and, on Linux and
 
 The pins of a `deny` (§12.4) differ by system: on Linux and macOS the entries of a pinned directory stay writable; on Windows it is carved (§32.2). On Linux a pinned directory that has become a symbolic link since the grant was read refuses the launch, naming it.
 
-No grant admits a write onto a binary that the sandbox pinned at startup, bubblewrap on Linux and ral's own executable on Unix, judged by inode, so a hard link or a rename since startup names it too. The refusal names the binary and is not a grant denial. Replacing such a file by rename is permitted, and the session keeps running the copy it pinned.
+No grant admits a write onto a binary that the sandbox pinned at startup, every bubblewrap on Linux (§29.1) and ral's own executable on Unix, judged by inode, so a hard link or a rename since startup names it too. The refusal names the binary and is not a grant denial. Replacing such a file by rename is permitted, and the session keeps running the copy it pinned.
 
 ### 28.3 What an allowance cannot take back
 
@@ -4018,6 +4018,8 @@ This section holds what Linux does, and what every Unix does with processes, ter
 ### 29.1 The envelope
 
 ral confines a program with bubblewrap for filesystem restrictions, `` net: `offline `` and `` gpu: `withheld ``, and on x86-64 and aarch64 with a seccomp filter on every confined child. A program's executable paths are held by a Landlock domain that the child enters inside the envelope, since bubblewrap has no path-based filter.
+
+At startup ral pins every `bwrap` on the `PATH` it was given, ranking first those neither found in nor reached through its working directory. A launch runs the first that its grant's programs cannot write: neither the file, nor any directory or link on the way to it, lies under a `write` path. A grant that writes the whole filesystem runs the first. If every one is passed over, the launch is refused and names them.
 
 | Needs | Or |
 |---|---|

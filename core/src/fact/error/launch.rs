@@ -65,6 +65,11 @@ pub enum NativeStatus {
 pub enum UnavailableFailure {
     #[error("{}", missing_pin(*.0))]
     MissingBootPin(PinnedBinary),
+    #[error(
+        "this grant's programs may write every bwrap on PATH, or a link that leads to it, so none was run: {}",
+        .0.join(", ")
+    )]
+    WritableBwrap(Vec<String>),
     #[error("{0}")]
     Unsupported(UnsupportedConfinement),
     #[error("bwrap at '{binary}' cannot build an envelope on this host: {cause}")]
@@ -1024,6 +1029,9 @@ impl UnavailableFailure {
                 "Is bubblewrap installed on this host and on the PATH ral was started with?".into(),
             ],
             Self::MissingBootPin(PinnedBinary::Ral) => PinFailure::Unavailable.advice(),
+            Self::WritableBwrap(_) => vec![
+                "Install bubblewrap where the grant does not write, as the system's package does, or take that folder out of the grant's writes. Remove any bwrap there that you did not put.".into(),
+            ],
             Self::Unsupported(cause) => cause.advice(),
             Self::BwrapProbe { cause, .. } => cause.advice(),
             Self::Kernel(cause) => cause.advice(),

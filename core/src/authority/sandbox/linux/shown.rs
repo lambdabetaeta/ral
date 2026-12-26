@@ -161,7 +161,10 @@ impl Binds {
                 ));
             }
         }
-        for (bind, pin) in pinned([wrapper.bwrap, wrapper.trampoline])? {
+        let bwraps = std::iter::once(wrapper.bwrap).chain(super::bwraps().map(|(pin, _)| pin));
+        let pins = (bwraps.map(|pin| (PinnedBinary::Bwrap, pin)))
+            .chain([(PinnedBinary::Ral, wrapper.trampoline)]);
+        for (bind, pin) in pinned(pins)? {
             lent.push((
                 fds.lend(pin, ParcelRole::Bind(bind.dest.as_str().to_owned()))
                     .map_err(LaunchFailure::Parcel)?,
@@ -385,12 +388,11 @@ pub(super) fn open_failure(real: &RealPath, source: &io::Error) -> ProjectionOpe
 
 /// Overlay the executable pins read-only at their current names to prevent
 /// writes and renames. Unlinked pins still exec by descriptor.
-fn pinned<'a>(pins: [&'a Pinned; 2]) -> Result<Vec<(Bind, BorrowedFd<'a>)>, LaunchFailure> {
+fn pinned<'a>(
+    pins: impl Iterator<Item = (PinnedBinary, &'a Pinned)>,
+) -> Result<Vec<(Bind, BorrowedFd<'a>)>, LaunchFailure> {
     let mut locked: Vec<(Bind, BorrowedFd<'a>)> = Vec::new();
-    for (role, pin) in [PinnedBinary::Bwrap, PinnedBinary::Ral]
-        .into_iter()
-        .zip(pins)
-    {
+    for (role, pin) in pins {
         let what = crate::path::shown(pin.arg0());
         let names = pin.names().map_err(|e| {
             LaunchFailure::Pin(PinFailure::CurrentNameRead {

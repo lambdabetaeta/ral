@@ -4,7 +4,7 @@
 
 ## Why
 
-ral's own image and, on Linux, bwrap are pinned at boot; a session that rewrites either poisons every later launch. A confined child is stopped by a read-only bind, ral itself by this check. It precedes the stack because a stack with no `fs` opinion admits everything, exactly the case to catch. It is by inode, so a hard link is caught too; a rename over the name is a write to the directory, which the grant judges.
+ral's own image and, on Linux, every bwrap on `PATH` are pinned at boot; a session that rewrites either poisons every later launch. A confined child is stopped by a read-only bind, ral itself by this check. It precedes the stack because a stack with no `fs` opinion admits everything, exactly the case to catch. It is by inode, so a hard link is caught too; a rename over the name is a write to the directory, which the grant judges.
 
 ## Where
 

@@ -5,7 +5,7 @@
 - The lexer, elaborator, checker, evaluator, bundled coreutils and grep, and the sandbox projection are linked into the one binary. A re-exec runs `ral <flag>` for a `Role`: the login-environment reporter, the engine, the guest engine, the pipeline anchor, the warrant trampoline or a bundled tool. Every role ships; none exists for tests.
 - Only `argv[1]` selects a role, and a role's own arguments are never read as one, so no script argument can select a supervisor role. A re-exec is launched from a `Role`, never from a string.
 - The one by-name multicall is the POSIX bridge: `ral` invoked as `ral-sh`, because an `/etc/shells` entry takes no arguments. Its one reader of the name either replaces the process with `/bin/sh` or continues as ral.
-- `bwrap` is the stated exception on Linux: confinement execs the host's `bwrap`, pinned once at boot ([[invariants/the-envelope-binary-is-pinned-at-boot|the-envelope-binary-is-pinned-at-boot]]). `/bin/sh` is required only to adopt a login environment, and its absence degrades to a warning ([[decisions/261027_the-login-environment-is-the-posix-profiles|the login environment]]).
+- `bwrap` is the stated exception on Linux: confinement execs a `bwrap` of the host's, pinned at boot ([[invariants/the-envelope-binary-is-pinned-at-boot|the-envelope-binary-is-pinned-at-boot]]). `/bin/sh` is required only to adopt a login environment, and its absence degrades to a warning ([[decisions/261027_the-login-environment-is-the-posix-profiles|the login environment]]).
 
 ## Why
 

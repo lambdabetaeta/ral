@@ -69,15 +69,15 @@ pub(crate) const EXEC_ENFORCED: bool = false;
 
 /// Boot-pinned objects the baseline protects against writes under every grant.
 pub(super) fn protected_images() -> Vec<(ObjectId, crate::fact::PinnedBinary)> {
-    let images: [Option<(ObjectId, crate::fact::PinnedBinary)>; _] = [
+    let images: [Vec<(ObjectId, crate::fact::PinnedBinary)>; _] = [
         #[cfg(target_os = "linux")]
-        linux::pinned_bwrap()
-            .ok()
-            .map(|e| (e.object_id(), crate::fact::PinnedBinary::Bwrap)),
+        linux::bwraps()
+            .map(|(pin, _)| (pin.object_id(), crate::fact::PinnedBinary::Bwrap))
+            .collect(),
         #[cfg(unix)]
-        reexec::OWN
-            .get()
-            .map(|o| (o.object_id(), crate::fact::PinnedBinary::Ral)),
+        (reexec::OWN.get().into_iter())
+            .map(|o| (o.object_id(), crate::fact::PinnedBinary::Ral))
+            .collect(),
     ];
     images.into_iter().flatten().collect()
 }

@@ -193,6 +193,51 @@ fn a_denys_ancestors_cannot_be_renamed_and_their_entries_stay_mutable() {
     assert!(!d.join(".ssh/new").exists());
 }
 
+/// A `bwrap` that the grant's programs may write, or reach a link to, is not
+/// run: the system's is, and where there is no other the launch is refused.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bwrap_the_grant_can_write_is_not_run() {
+    let proof = ral_core::require_confinement!();
+    let (d, elsewhere) = (
+        common::Scratch::new("bwrap"),
+        common::Scratch::new("bwrap_to"),
+    );
+    let (bin, link) = (d.join("bin"), d.join("link"));
+    std::fs::create_dir(&bin).unwrap();
+    std::os::unix::fs::symlink(&elsewhere.0, &link).unwrap();
+    for dir in [&bin, &elsewhere.0] {
+        std::fs::copy("/bin/true", dir.join("bwrap")).unwrap();
+    }
+    let here = common::places(&[&d.0]);
+    // Passed over, it is still guarded: another grant may run it.
+    let script = format!(
+        "grant [fs: [read: [{here}], write: [{here}]]] {{ /bin/sh -c '/bin/cp /bin/false bin/other && echo ran; /bin/cp /bin/false bin/bwrap || :' }}"
+    );
+    let started = |path: &std::ffi::OsStr| {
+        let mut cmd = common::ral_command();
+        cmd.env("PATH", path)
+            .current_dir(&d.0)
+            .args(["-c", &script]);
+        common::output(&mut cmd, "")
+    };
+    let host = std::env::var_os("PATH").unwrap();
+    let dirs = [bin.clone(), link.clone()].into_iter();
+    let both = started(&std::env::join_paths(dirs.chain(std::env::split_paths(&host))).unwrap());
+    admitted(&proof, &both, "ran");
+    let planted = std::fs::read(bin.join("bwrap")).unwrap();
+    assert!(planted == std::fs::read("/bin/true").unwrap(), "{both:?}");
+    for dir in [bin, link] {
+        let alone = started(dir.as_os_str());
+        denied(&proof, &both, &alone, "ran");
+        let passed = ral_core::path::shown(dir.join("bwrap"));
+        assert!(
+            alone.status != 0 && alone.stderr.contains(&passed),
+            "{alone:?}"
+        );
+    }
+}
+
 /// A script whose interpreter lies outside the fs reads, exec omitted, is
 /// refused on both kernels (Seatbelt refuses its exec; bwrap shows nothing
 /// there), and the hint names the read that admits it, never a missing

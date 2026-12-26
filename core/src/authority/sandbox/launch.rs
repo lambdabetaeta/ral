@@ -479,7 +479,7 @@ fn linux_sandboxed_command(
     if ownership == Ownership::Kept {
         crate::process::group::pidfd::group_signalling().map_err(kernel_floor)?;
     }
-    let wrapper = Wrapper::of_process().map_err(refused)?;
+    let wrapper = Wrapper::of_process(&projection.fs).map_err(refused)?;
     wrapped(&wrapper, projection, image, args, Some(cwd), ownership)
 }
 

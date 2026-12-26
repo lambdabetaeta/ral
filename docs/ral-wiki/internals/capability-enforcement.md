@@ -48,7 +48,7 @@ Both are a `Table`, whose meet is the pointwise law `⟦a ∧ b⟧ = ⟦a⟧ ∧
 **Kernel executable admission uses the same exec and read evidence.** Its exec rules are `ExecRules::for_kernel` of the stack's table, joined with *support*. In a guest, `ExecProjection::meet_read` meets that table with the read region, run places included ([[invariants/the-kernel-admits-no-program-the-guard-refuses|the-kernel-admits-no-program-the-guard-refuses]]). Support is what the kernel shows beyond the policy so a launch can start:
 
 - the platform floor and the live support set (carriers, the Linux linker candidates), each with the reads its loading needs ([[invariants/support-yields-to-every-exclusion|support-yields-to-every-exclusion]]);
-- on Linux hosts, the pinned bwrap and ral binaries, bound read-only at their own names, so runnable wherever exec is unrestricted ([[design/sandbox-limits|sandbox-limits]]);
+- on Linux hosts, the pinned bwraps and ral binary, bound read-only at their own names, so runnable wherever exec is unrestricted ([[design/sandbox-limits|sandbox-limits]]);
 - the macOS base profile's ambient allowances (the root's own entry, the timezone database, the discard and terminal devices) and the Linux sandbox's private `/tmp`, `/dev` and `/proc`, none of which is the host's.
 
 No backend adds an exception to an authored exclusion: a policy that relied on a carrier, linker, exact file or deeper directory reopening an exclusion fails, and the refusal says an allowance cannot override an exclusion. Where guard and kernel can still differ is [[design/sandbox-limits|sandbox-limits]].

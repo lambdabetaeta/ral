@@ -180,7 +180,7 @@ impl HostPty {
 fn an_owned_stdout_terminal_remains_the_wrappers_console() {
     use crate::process::{StdioSpec, WaitOutcome};
     pin_bwrap();
-    let env = match Wrapper::of_process() {
+    let env = match Wrapper::of_process(&FsProjection::Unrestricted) {
         Ok(env) => env,
         Err(why) => {
             skip(why.to_string());
@@ -236,7 +236,8 @@ fn the_by_hand_dev_reaches_no_host_terminal() {
     let dir = tempfile::tempdir().unwrap();
     let policy = deny_within(dir.path(), &[]);
     pin_bwrap();
-    let mut env = Wrapper::of_process().expect("confinement requires bwrap");
+    let mut env =
+        Wrapper::of_process(&FsProjection::Unrestricted).expect("confinement requires bwrap");
     env.host.virtual_dev = false;
     let invoke = |args: &dyn Fn(&str) -> Vec<String>| -> Output {
         let program = admitted(Program::file(std::env::current_exe().unwrap()).unwrap());

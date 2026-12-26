@@ -222,7 +222,7 @@ fn run_after(
 fn live_wrapper() -> Option<Wrapper<'static>> {
     static CONTROL: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
     pin_bwrap();
-    let env = match Wrapper::of_process() {
+    let env = match Wrapper::of_process(&FsProjection::Unrestricted) {
         Ok(env) => env,
         Err(why) => {
             skip(why.to_string());

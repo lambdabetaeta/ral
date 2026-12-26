@@ -25,7 +25,7 @@ anchors: [Shown::of, Binds::open, bwrap_argv, bwrap_command, Layer, DenyMask, Sa
 2. `Layer::Shown`, the read region;
 3. `Layer::Spine`, after the binds it pins and before every mask: a bind shows the host's tree, so a pin laid later would bury the mounts above it;
 4. `--proc /proc`, then `/dev` (by hand where the host refuses `--dev`, below), then the GPU nodes;
-5. `Layer::Over`, the cgroup tree and the two pinned binaries, read-only over everything ([[invariants/the-envelope-binary-is-pinned-at-boot|the-envelope-binary-is-pinned-at-boot]]);
+5. `Layer::Over`, the cgroup tree and the pinned binaries, read-only over everything ([[invariants/the-envelope-binary-is-pinned-at-boot|the-envelope-binary-is-pinned-at-boot]]);
 6. the deny masks, at every name a bind shows each denied path, then one `--add-seccomp-fd` per seccomp program.
 
 A deny that would hide `/proc`, through which bwrap execs the trampoline, is refused, as is a working directory at or beneath a deny, which no mask lets bwrap enter. If bwrap cannot build the sandbox, its diagnostics reach the launch error.

@@ -28,6 +28,7 @@ use super::launch::refused;
 use super::reexec::Pinned;
 use super::warrant::{FdPlan, FdSlot, Slots, parcel};
 use super::{FsProjection, SandboxProjection};
+use crate::authority::policy::FsAllow;
 use crate::error::Error;
 use crate::fact::{
     FilterFailure, LaunchFailure, ParcelRole, PinnedBinary, ProjectionFailure, UnavailableFailure,
@@ -43,24 +44,58 @@ use std::sync::OnceLock;
 
 pub(super) const BWRAP: &str = "bwrap";
 
-static PINNED_BWRAP: OnceLock<Pinned> = OnceLock::new();
+/// A pinned bwrap, and what probing it found.
+type Bwrap = (Pinned, OnceLock<SandboxFeatures>);
 
-/// Pin bwrap at boot, using only absolute entries in the host's `PATH`.
+/// Every bwrap on `PATH`, those the working folder chose last.
+static BWRAPS: OnceLock<Vec<Bwrap>> = OnceLock::new();
+
+/// Pin them at boot, using only absolute entries in the host's `PATH`.
 pub(super) fn pin_bwrap() {
-    if PINNED_BWRAP.get().is_some() {
-        return;
-    }
-    let host_path = crate::host::var_os("PATH").unwrap_or_default();
-    let located = crate::path::locate_in(BWRAP, crate::path::path_dirs(&host_path, None));
-    if let Some(pinned) = located.and_then(Pinned::open) {
-        let _ = PINNED_BWRAP.set(pinned);
-    }
+    BWRAPS.get_or_init(|| {
+        let host_path = crate::host::var_os("PATH").unwrap_or_default();
+        let mut pins: Vec<Bwrap> = (crate::path::path_dirs(&host_path, None).into_iter())
+            .filter_map(|dir| Pinned::open(crate::path::locate_in(BWRAP, [dir])?))
+            .map(|pin| (pin, OnceLock::new()))
+            .collect();
+        let folder = crate::host::cwd()
+            .and_then(|cwd| RealPath::of(&LexicalPath::absolute(cwd.as_path())?).ok());
+        // Stable: `PATH` order holds within each half.
+        pins.sort_by_key(|(pin, _)| folder.as_ref().is_some_and(|at| chosen_in(at, pin)));
+        pins
+    });
 }
 
-pub(super) fn pinned_bwrap() -> Result<&'static Pinned, UnavailableFailure> {
-    PINNED_BWRAP
-        .get()
-        .ok_or(UnavailableFailure::MissingBootPin(PinnedBinary::Bwrap))
+/// Every pinned bwrap: some later grant may run any, so all are guarded.
+pub(super) fn bwraps() -> impl Iterator<Item = &'static Bwrap> {
+    BWRAPS.get().into_iter().flatten()
+}
+
+/// Whether a writer of `folder` could have chosen `pin`: the walk to it ended
+/// there, or passed through.
+fn chosen_in(folder: &RealPath, pin: &Pinned) -> bool {
+    let trace = pin.trace();
+    (trace.passed().iter().chain([trace.real()])).any(|at| folder.contains_folded(at))
+}
+
+/// The first bwrap that programs confined by `fs` could not have chosen.
+fn bwrap_for(fs: &FsProjection) -> Result<&'static Bwrap, UnavailableFailure> {
+    let write = fs.lists().map_or(&[][..], |lists| &lists.write);
+    // `None` is everywhere: such a grant confines nothing by its paths.
+    let written: Option<Vec<_>> = write.iter().map(FsAllow::real).collect();
+    let written = written.unwrap_or_default();
+    bwraps()
+        .find(|(pin, _)| !written.iter().any(|at| chosen_in(at, pin)))
+        .ok_or_else(|| {
+            let passed: Vec<_> = bwraps()
+                .map(|(pin, _)| crate::path::shown(pin.arg0()))
+                .collect();
+            if passed.is_empty() {
+                UnavailableFailure::MissingBootPin(PinnedBinary::Bwrap)
+            } else {
+                UnavailableFailure::WritableBwrap(passed)
+            }
+        })
 }
 
 /// Append bwrap arguments without opening descriptors.
@@ -90,12 +125,11 @@ pub(crate) struct Wrapper<'a> {
 }
 
 impl Wrapper<'static> {
-    /// Probe the sandbox features once, using the boot pins.
-    pub(crate) fn of_process() -> Result<Self, LaunchFailure> {
-        static HOST: OnceLock<SandboxFeatures> = OnceLock::new();
-        let bwrap = pinned_bwrap().map_err(LaunchFailure::Unavailable)?;
+    /// The boot pins for a launch under `fs`, each bwrap probed once.
+    pub(crate) fn of_process(fs: &FsProjection) -> Result<Self, LaunchFailure> {
+        let (bwrap, host) = bwrap_for(fs).map_err(LaunchFailure::Unavailable)?;
         let trampoline = super::reexec::own().map_err(LaunchFailure::Pin)?;
-        let host = HOST.get_or_init(|| SandboxFeatures::probe(bwrap, trampoline));
+        let host = host.get_or_init(|| SandboxFeatures::probe(bwrap, trampoline));
         Ok(Self {
             bwrap,
             trampoline,
