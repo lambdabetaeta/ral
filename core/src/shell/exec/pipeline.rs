@@ -105,7 +105,7 @@ fn finish(
     // A failed joined launch may leave descendants holding its streams.
     // The owner must finish rollback before we wait for those drains.
     if let Some(drains) = drains {
-        drains.join_under(&shell.scope, || {});
+        let _ = drains.join_under(&shell.scope, || {});
     }
     value
 }
@@ -198,14 +198,11 @@ mod tests {
         let (mut observer, blocker) = checkpoints().expect("sink checkpoints");
         let blocker = Mutex::new(blocker);
         let (capture, bytes) = crate::io::new_buffer();
-        let blocking = Sink::Watch {
-            line: Arc::new(move |_| {
-                let mut blocker = blocker.lock().unwrap();
-                blocker.send(b'B').expect("sink entered");
-                blocker.expect(b'R').expect("release sink");
-            }),
-            pending: Vec::new(),
-        };
+        let blocking = Sink::heard_by(move |_| {
+            let mut blocker = blocker.lock().unwrap();
+            blocker.send(b'B').expect("sink entered");
+            blocker.expect(b'R').expect("release sink");
+        });
         let stderr = Sink::Tee(Box::new(blocking), Box::new(capture));
         let (failed_tx, failed) = mpsc::channel();
         let (settled_tx, settled) = mpsc::channel();

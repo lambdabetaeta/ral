@@ -142,10 +142,15 @@ pub type Captured = Streams<Retained>;
 /// worker threads, the reader on the eval thread after they join.
 pub type ByteBuffer = Arc<CapturedBytes>;
 
-/// What a `Sink::Watch` hands each whole line of its stream.
-pub type LineFn = Arc<dyn Fn(&[u8]) + Send + Sync>;
+/// What a `Sink::Watch` hands each line of its stream.
+pub type LineFn = Arc<dyn Fn(&[u8]) -> io::Result<()> + Send + Sync>;
 
-/// Where a pipeline stage's byte output goes.
+/// A longer watched line is handed on in pieces.
+const LINE_CAP: usize = 64 * 1024;
+
+/// Where a pipeline stage's byte output goes. Clones share their destination,
+/// a watched stream's partial line included.
+#[derive(Clone)]
 pub enum Sink {
     /// The inherited fd 1.
     Stdout,
@@ -161,8 +166,12 @@ pub enum Sink {
     /// Both branches in order; a failure on the first skips the second.
     Tee(Box<Self>, Box<Self>),
     /// A watched worker's stream: each whole line, terminator cut, is handed
-    /// to `line`. `pending` holds the partial line `flush_pending` later emits.
-    Watch { line: LineFn, pending: Vec<u8> },
+    /// to `line`. `pending` holds the stream's one partial line, which every
+    /// clone continues and `flush_pending` later emits.
+    Watch {
+        line: LineFn,
+        pending: Arc<Mutex<Vec<u8>>>,
+    },
     /// An interior pipe. The parent keeps the read end open; writing to a
     /// dead edge stops the owning stage.
     Pipe {
@@ -262,19 +271,60 @@ fn try_chunk(w: &os_pipe::PipeWriter, scope: &Scope, bytes: &[u8]) -> io::Result
     blocking(scope, || (&*w).write(&bytes[..bytes.len().min(PIPE_CHUNK)])).map(Some)
 }
 
-impl Sink {
-    /// At EOF, emit each `Watch`'s unterminated line through any `Tee` branches.
-    pub(crate) fn flush_pending(&mut self, scope: &Scope) {
-        match self {
-            Self::Watch { line, pending } if !pending.is_empty() => {
-                blocking(scope, || line(&std::mem::take(pending)));
-            }
-            Self::Tee(a, b) => {
-                a.flush_pending(scope);
-                b.flush_pending(scope);
-            }
-            _ => {}
+/// Hand `line` each line that `bytes` ends, and keep the rest in `pending`,
+/// locked throughout so that lines leave in order.
+fn write_lines(
+    line: &LineFn,
+    pending: &Mutex<Vec<u8>>,
+    scope: &Scope,
+    bytes: &[u8],
+) -> io::Result<()> {
+    let mut pending = pending.lock_ignore_poison();
+    for segment in bytes.split_inclusive(|&b| b == b'\n') {
+        // Taken, so that what fails or panics is not handed over again.
+        let mut held = std::mem::take(&mut *pending);
+        held.extend_from_slice(segment);
+        let ended = held.ends_with(b"\n");
+        let mut text = without_terminator(&held);
+        // One byte past the cap may be the `\r` of a terminator.
+        while text.len() > LINE_CAP + usize::from(!ended) {
+            let starts = |&at: &usize| text[at] & 0xC0 != 0x80;
+            let cut = (LINE_CAP - 3..=LINE_CAP).rfind(starts).unwrap_or(LINE_CAP);
+            blocking(scope, || line(&text[..cut]))?;
+            text = &text[cut..];
         }
+        if ended {
+            blocking(scope, || line(text))?;
+        } else {
+            *pending = text.to_vec();
+        }
+    }
+    drop(pending);
+    Ok(())
+}
+
+impl Sink {
+    /// A watched stream over `line`.
+    #[cfg(test)]
+    pub(crate) fn heard_by(line: impl Fn(&[u8]) + Send + Sync + 'static) -> Self {
+        Self::Watch {
+            line: Arc::new(move |bytes| {
+                line(bytes);
+                Ok(())
+            }),
+            pending: Arc::default(),
+        }
+    }
+
+    /// Emit a `Watch`'s unterminated line, once all who write it are done.
+    pub(crate) fn flush_pending(&self, scope: &Scope) -> io::Result<()> {
+        if let Self::Watch { line, pending } = self {
+            let tail = std::mem::take(&mut *pending.lock_ignore_poison());
+            if !tail.is_empty() {
+                return blocking(scope, || line(&tail));
+            }
+        }
+        Ok(())
     }
 
     /// Do both sinks deliver to one destination?  Decides whether a child's
@@ -326,16 +376,7 @@ impl Sink {
                 edge,
                 stage,
             } => write_sliced(writer, edge, stage, scope, bytes),
-            Self::Watch { line, pending } => {
-                for segment in bytes.split_inclusive(|&b| b == b'\n') {
-                    pending.extend_from_slice(segment);
-                    if segment.last() == Some(&b'\n') {
-                        let whole = std::mem::take(pending);
-                        blocking(scope, || line(without_terminator(&whole)));
-                    }
-                }
-                Ok(())
-            }
+            Self::Watch { line, pending } => Ok(write_lines(line, pending, scope, bytes)?),
         }
     }
 
@@ -353,7 +394,7 @@ impl Sink {
     }
 
     /// Flush streams without completing partial `Watch` lines. Use
-    /// [`Sink::flush_pending`] at EOF.
+    /// [`Sink::flush_pending`] at a worker's end.
     pub(crate) fn flush(&mut self, scope: &Scope) -> io::Result<()> {
         match self {
             Self::Stdout => blocking(scope, || io::stdout().flush()),
@@ -377,10 +418,11 @@ impl Sink {
         }
     }
 
-    /// Whether any branch writes to inherited stdout, the run's own output.
+    /// Whether any branch writes the run's own output: inherited stdout, or a
+    /// watched worker's lines, which the host puts there.
     pub(crate) fn is_stdout(&self) -> bool {
         match self {
-            Self::Stdout => true,
+            Self::Stdout | Self::Watch { .. } => true,
             Self::Tee(a, b) => a.is_stdout() || b.is_stdout(),
             _ => false,
         }
@@ -392,35 +434,6 @@ impl Sink {
             Self::Stderr => true,
             Self::Tee(a, b) => a.is_stderr() || b.is_stderr(),
             _ => false,
-        }
-    }
-}
-
-impl Clone for Sink {
-    /// Clone with shared destinations and independent partial lines.
-    fn clone(&self) -> Self {
-        match self {
-            Self::Stdout => Self::Stdout,
-            Self::Stderr => Self::Stderr,
-            Self::File(f) => Self::File(f.clone()),
-            Self::Buffer(b) => Self::Buffer(b.clone()),
-            Self::Prompt(b) => Self::Prompt(b.clone()),
-            Self::Tee(a, b) => Self::Tee(Box::new((**a).clone()), Box::new((**b).clone())),
-            Self::Watch { line, .. } => Self::Watch {
-                line: line.clone(),
-                // Each clone carries its own partial line: sharing `pending`
-                // would let two threads interleave halves of one.
-                pending: Vec::new(),
-            },
-            Self::Pipe {
-                writer,
-                edge,
-                stage,
-            } => Self::Pipe {
-                writer: writer.clone(),
-                edge: edge.clone(),
-                stage: stage.clone(),
-            },
         }
     }
 }
@@ -451,7 +464,8 @@ pub fn without_terminator(bytes: &[u8]) -> &[u8] {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::{
-        CapturedBytes, Edge, Retained, Sink, WriteFault, tee_with_buffer, without_terminator,
+        CapturedBytes, Edge, LINE_CAP, Retained, Sink, WriteFault, tee_with_buffer,
+        without_terminator,
     };
     #[cfg(unix)]
     use crate::io::{Source, child::Connection};
@@ -738,12 +752,11 @@ mod tests {
     fn watch(panics: &'static [u8]) -> (Sink, Arc<Mutex<Vec<Vec<u8>>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
-        let line = Arc::new(move |line: &[u8]| {
+        let sink = Sink::heard_by(move |line| {
             log.lock_ignore_poison().push(line.to_vec());
             assert!(line != panics, "watch panic");
         });
-        let pending = Vec::new();
-        (Sink::Watch { line, pending }, seen)
+        (sink, seen)
     }
 
     /// A line is handed over whole and once, the tail at the flush; a panicking
@@ -762,18 +775,34 @@ mod tests {
         ] {
             let (mut sink, seen) = watch(panics.as_bytes());
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                sink.flush_pending(&node);
+                sink.flush_pending(&node).unwrap();
                 for bytes in written {
                     sink.write_under(&node, bytes.as_bytes()).unwrap();
                 }
-                sink.flush_pending(&node);
+                sink.flush_pending(&node).unwrap();
             }));
             assert_eq!(run.is_err(), panics != "none");
-            sink.flush_pending(&node);
+            sink.flush_pending(&node).unwrap();
             let seen = seen.lock_ignore_poison();
             let handed: Vec<_> = handed.iter().map(|line| line.as_bytes()).collect();
             assert_eq!(*seen, handed);
         }
+    }
+
+    /// No piece splits a character, and a line of just the cap is whole, even
+    /// where its `\r\n` comes in two writes.
+    #[test]
+    fn a_long_watched_line_goes_out_in_pieces() {
+        let node = SessionScope::default().child();
+        let (mut sink, seen) = watch(b"none");
+        let exact = "a".repeat(LINE_CAP);
+        let split = format!("{}é", "b".repeat(LINE_CAP - 1));
+        for bytes in [&format!("{exact}\n{exact}\r"), "\n", &split, "\n"] {
+            sink.write_under(&node, bytes.as_bytes()).unwrap();
+        }
+        let seen = seen.lock_ignore_poison();
+        let pieces = [&exact, &exact, &split[..LINE_CAP - 1], "é"];
+        assert_eq!(*seen, pieces.map(|piece| piece.as_bytes().to_vec()));
     }
 
     /// A write of one chunk of ones under a scope, on a thread of its own and a

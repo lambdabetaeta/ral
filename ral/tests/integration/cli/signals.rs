@@ -157,6 +157,9 @@ fn sigquit_leaves_no_child_behind() {
 /// its own.
 const WRITER: &str = "let go = { |_| echo tick; go () }; go ()";
 
+/// The same, by a program that has always succeeded.
+const ECHOER: &str = "let go = { |_| /bin/echo tick; sleep 0.05; go () }; go ()";
+
 /// Run `script` with stdout a pipe, read one line, close it, and return how
 /// ral ended.
 fn close_stdout_after_a_line(script: &str) -> Output {
@@ -171,7 +174,7 @@ fn close_stdout_after_a_line(script: &str) -> Output {
     std::io::BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut line)
         .unwrap();
-    assert_eq!(line, "tick\n");
+    assert!(line.ends_with("tick\n"), "{line:?}");
     wait_with_timeout(child, Duration::from_secs(10)).expect("outlived its stdout")
 }
 
@@ -208,6 +211,8 @@ fn a_closed_stdout_stops_an_externals_run_too() {
         // fd 2 holds the output too.
         "!{ /bin/sh -c 'echo tick >&2; exec yes >&2' > /dev/null } 2>&1".to_string(),
         format!("let t = audit {{ {YES} }}"),
+        // An audit's copy takes each line, so no program fails.
+        format!("let t = audit {{ {ECHOER} }}"),
         // It exits on its own account: the stream says what happened, not the death.
         "/bin/sh -c 'trap \"\" PIPE; echo tick; while echo tick; do :; done; exit 7' 2>/dev/null"
             .to_string(),
@@ -219,6 +224,50 @@ fn a_closed_stdout_stops_an_externals_run_too() {
             "{writer}: {out:?}"
         );
     }
+}
+
+/// A watched worker's lines are the run's output, whoever in it writes them.
+#[test]
+fn a_closed_stdout_stops_a_watched_worker() {
+    for body in [
+        WRITER.to_string(),
+        ECHOER.to_string(),
+        "/bin/sh -c 'echo tick; exec yes'".to_string(),
+        // The unfinished last line, which nothing in the worker is there to hear.
+        "echo tick; sleep 0.5; to-string x".to_string(),
+        // A program that succeeds, before a stage that never writes again.
+        "echo tick; sleep 0.5; /bin/sleep 30 | /bin/echo x".to_string(),
+    ] {
+        for script in [
+            format!("let w = watch 'w' {{ {body} }}; await $w"),
+            format!("let w = watch 'w' {{ {body} }}"),
+        ] {
+            let out = close_stdout_after_a_line(&script);
+            assert_eq!(
+                (out.status, diagnostics(&out.stderr).as_str()),
+                (SIGPIPE_STATUS, ""),
+                "{script}: {out:?}"
+            );
+        }
+    }
+}
+
+/// As for the run's own writes: the cleanup is unhurried, past the grace of a
+/// stop, and an `exit` there is the worker's ending.
+#[test]
+fn a_watched_workers_cleanup_ends_as_the_runs_would() {
+    let ending = fresh_tmp_path("ral_watch", "ending");
+    let out = close_stdout_after_a_line(&format!(
+        "let w = watch 'w' {{ guard {{ () }} {{ |_| {WRITER} }} {{ |_ _| /bin/sleep 6; exit 7 }} }}
+         first-settled [$w]; echo !{{to-json !{{poll $w}}}} > {}",
+        ending.display()
+    ));
+    let said = std::fs::read_to_string(&ending).unwrap_or_default();
+    let _ = std::fs::remove_file(&ending);
+    assert!(
+        said.contains(r#""tag":"exited","payload":7"#),
+        "{said} {out:?}"
+    );
 }
 
 /// A program writing elsewhere fails on its own account, reader or none.

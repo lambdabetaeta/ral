@@ -633,7 +633,7 @@ mod foreground {
     use std::os::fd::AsRawFd as _;
     use std::os::unix::fs::FileExt as _;
     use std::os::unix::process::CommandExt as _;
-    use std::sync::{Arc, Mutex, mpsc};
+    use std::sync::{Mutex, mpsc};
 
     /// Both records precede exec, hence precede the parent's spawn return.
     /// No script scheduling or child-side readiness race can lose the marker.
@@ -718,14 +718,11 @@ mod foreground {
                 let (mut observer, blocker) = terminal::checkpoints().expect("sink checkpoints");
                 let blocker = Mutex::new(blocker);
                 let (capture, bytes) = crate::io::new_buffer();
-                let blocking = Sink::Watch {
-                    line: Arc::new(move |_| {
-                        let mut checkpoint = blocker.lock().unwrap();
-                        checkpoint.send(b'B').expect("entered sink write");
-                        checkpoint.expect(b'R').expect("release sink write");
-                    }),
-                    pending: Vec::new(),
-                };
+                let blocking = Sink::heard_by(move |_| {
+                    let mut checkpoint = blocker.lock().unwrap();
+                    checkpoint.send(b'B').expect("entered sink write");
+                    checkpoint.expect(b'R').expect("release sink write");
+                });
                 let stderr = Sink::Tee(Box::new(blocking), Box::new(capture));
                 let lease = TerminalLease::over(pty.slave().try_clone().unwrap());
                 let permit = TerminalAccess::Leased

@@ -53,7 +53,10 @@ pub trait EnquiryHandler {
 /// a time; where absent, a worker's surface is dropped.
 pub trait DeferredSink: Send + Sync {
     /// Deliver surfaced values: a settled worker's whole batch, or one watched line.
-    fn deliver(&self, batch: Vec<crate::data::FOValue>);
+    ///
+    /// # Errors
+    /// A line's write failed; a broken pipe says its reader has gone.
+    fn deliver(&self, batch: Vec<crate::data::FOValue>) -> std::io::Result<()>;
 }
 
 /// Fixed run interfaces, owner scope and terminal authority. A call borrows

@@ -7,6 +7,7 @@ use crate::io::{ByteBuffer, Retained, Streams};
 use crate::process::{CancelCause, ScopeNode, note_ending};
 use crate::shell::runtime::{Done, End, UNREPORTED, Value, View};
 use crate::sync::LockExt as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -143,6 +144,8 @@ struct HandleData {
     title: String,
     started: Stamp,
     home: ScopeNode,
+    /// Set for a `race`'s loser: a watched one says no more.
+    muted: AtomicBool,
 }
 
 impl PartialEq for HandleInner {
@@ -167,6 +170,7 @@ impl HandleInner {
             title,
             started: Stamp::now(),
             home,
+            muted: AtomicBool::default(),
         }));
         let permit = CompletionPermit(Some(handle.clone()));
         (handle, permit)
@@ -182,6 +186,14 @@ impl HandleInner {
 
     pub(crate) fn started(&self) -> Stamp {
         self.0.started
+    }
+
+    pub(crate) fn is_muted(&self) -> bool {
+        self.0.muted.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn mute(&self) {
+        self.0.muted.store(true, Ordering::Release);
     }
 
     /// The worker's own cancellation node, below its parent's scope.

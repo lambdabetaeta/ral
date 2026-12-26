@@ -17,7 +17,7 @@ anchors: [spawn_child, WorkerParent, WorkerGroupGuard, exit_worker_group, gather
 3. **Select the owner and sink.** A group child has owner `gather` or `worker N` and inherits the parent's surface route. An ungrouped child belongs to the session and buffers surface events for the deferred sink. The thread inherits neither foreground enquiries nor terminal authority.
 4. **Enrol a group child** before starting its thread. A closed group refuses it with `gather-closed` and releases the reservation.
 5. **Register the worker** and release its reservation in one locked step. Its body can look up its own row.
-6. **Start the thread** with a copy of the parent's dynamic environment (including grants) and a shared registry. Stdin is empty; stdout and stderr are per-handle buffers. `watch` sends lines to the deferred sink, leaving the buffers empty. If the OS refuses to start the thread, the handle is claimed and its entry leaves at the next registry read.
+6. **Start the thread** with a copy of the parent's dynamic environment (including grants) and a shared registry. Stdin is empty; stdout and stderr are per-handle buffers. `watch` leaves the buffers empty and hands each stream's lines to the deferred sink; every clone of the sink continues the stream's one partial line, held up to 64 KiB. Delivery can fail, and a broken pipe there is the closed standard output of any run: ral's own write raises an unowned `reader-gone` stop, and a program's drain reports it ([[internals/output-capture-and-detachment|output-capture-and-detachment]]). If the OS refuses to start the thread, the handle is claimed and its entry leaves at the next registry read.
 7. **Announce session workers** only after the thread starts.
 
 ## Worker parent and group
@@ -53,7 +53,7 @@ A result is claimed exactly once ([[invariants/a-handle-is-claimed-once|a-handle
 
 - **One wait serves all.** `first_ready` polls the caller's scope before every sweep of the handles, sleeping between sweeps until a worker publishes, at most `POLL_SLICE` ([[internals/cancellation|cancellation]]), so a stop unwinds the wait without claiming and a pending stop is never lost to an already-`ready` worker.
 - **`await`** claims the result, replays stdout then stderr to the awaiter's sinks and ends as the block ended ([[invariants/await-is-the-block-run-here|await-is-the-block-run-here]]).
-- **`race`** claims the first `ready` handle, then claims, cancels and drains every other one within the cleanup grace. A stop during the wait claims and cancels nothing. An empty list, or a list with every handle claimed, fails.
+- **`race`** claims the first `ready` handle, then claims, cancels and drains every other one within the cleanup grace, having first muted the watched ones, so that not even their releases are heard; `cancel` mutes nothing. A stop during the wait claims and cancels nothing. An empty list, or a list with every handle claimed, fails.
 - **`cancel`** moves `running` to `stopping` and `ready` to `consumed`; on a claimed handle it does nothing.
 - **`poll`, `is-done` and `first-settled`** claim nothing ([[invariants/a-poll-never-consumes|a-poll-never-consumes]]). `poll` reports `running`, `stopping`, `ready` or `consumed` from one snapshot and never fails because a handle was claimed; in `ready` its `outcome` is how the block ended, as data (`` `ok `` value, `` `err `` record, `` `exited `` status, `` `stopped `` cause), so only `await` and `race` raise an ending; a panic alone resumes its unwind. `is-done` is true for `ready` and `consumed`. `first-settled` is the index of the first `ready` handle, skipping claimed ones.
 
@@ -61,7 +61,7 @@ A result is claimed exactly once ([[invariants/a-handle-is-claimed-once|a-handle
 
 When the worker's base ends, its thread runs these steps in order, a gather's child leaving its audit trail in the group before the second:
 
-1. Its streams are flushed, and `convert_own_stop` turns a `cancelled` or `timed out` stop whose owner is not the session root into the handle's own error. A root cause or an interrupt passes as the stop it is ([[decisions/261016_delimiters-are-handlers-for-poll|delimiters-are-handlers-for-poll]]).
+1. A watched stream's unfinished line is written, here and nowhere earlier; one that finds no reader turns a value or a failure into an unowned `reader-gone` stop; and `convert_own_stop` turns a `cancelled` or `timed out` stop whose owner is not the session root into the handle's own error. A root cause or an interrupt passes as the stop it is ([[decisions/261016_delimiters-are-handlers-for-poll|delimiters-are-handlers-for-poll]]).
 2. The permit publishes the ending: `ready`, or `consumed` if the worker was `stopping`. With it goes the ending as data, rendered against the worker's own sources, since a lister's registry need not hold the files a failure names.
 3. Only then does a session worker's `DeferredSurface` flush its buffered events with one `done` record to the session's deferred sink ([[invariants/a-worker-never-holds-the-live-sink|a-worker-never-holds-the-live-sink]], [[decisions/260622_surface-delivers-itself|surface-delivers-itself]]). The buffer holds a bounded number of events and ends in an overflow marker past it.
 

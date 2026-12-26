@@ -104,7 +104,6 @@ fn both_settlement_paths_finish_a_sent_cut_without_rewriting_the_filed_exit() {
 mod held {
     use super::super::tests::window;
     use super::*;
-    use crate::io::LineFn;
     use crate::process::{Placement, StdioSpec};
     use crate::test_helper::terminal::{Checkpoint, checkpoints};
 
@@ -125,15 +124,16 @@ mod held {
         });
     }
 
-    fn tail_drain(scope: &Scope, child: Checkpoint, line: LineFn) -> Drains {
-        let sink = Sink::Watch {
-            line,
-            pending: Vec::new(),
-        };
+    fn tail_drain(
+        scope: &Scope,
+        child: Checkpoint,
+        line: impl Fn(&[u8]) + Send + Sync + 'static,
+    ) -> Drains {
+        let sink = Sink::heard_by(line);
         let mut launch = Launch::new("/bin/sh");
         launch.args([
             "-c",
-            "exec 3<&0; (printf R >&3; IFS= read -r release <&3) & printf tail",
+            "exec 3<&0; (printf R >&3; IFS= read -r release <&3) & echo tail",
         ]);
         let drains = Connection::new(&Source::Empty, &sink, &Sink::Stderr)
             .unwrap()
@@ -152,14 +152,10 @@ mod held {
             let outer = SessionScope::default().child();
             let scope = outer.child();
             let striker = outer.clone();
-            let drains = tail_drain(
-                &scope,
-                child,
-                Arc::new(move |line| {
-                    assert_eq!(line, b"tail");
-                    striker.cancel(CancelCause::TimedOut);
-                }),
-            );
+            let drains = tail_drain(&scope, child, move |line| {
+                assert_eq!(line, b"tail");
+                striker.cancel(CancelCause::TimedOut);
+            });
             let shell = crate::test_helper::core_shell();
             let end = ExternalEnd {
                 drains,
@@ -194,7 +190,7 @@ mod held {
             std::fs::write(leaf.join("cgroup.procs"), std::process::id().to_string()).unwrap();
             std::fs::write(leaf.join("pids.current"), b"1").unwrap();
             let scope = SessionScope::default().child();
-            let drains = tail_drain(&scope, child, Arc::new(|_| std::panic::panic_any(37u8)));
+            let drains = tail_drain(&scope, child, |_| std::panic::panic_any(37u8));
             let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 drained(Some(domain), drains, None, window(&scope))
             })) else {

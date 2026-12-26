@@ -210,13 +210,15 @@ fn worker_delivery_groups_visible_records_without_syncing() {
         [Mark::Raw { bytes }] => bytes.clone(),
         other => panic!("one raw mark: {other:?}"),
     };
-    crate::agent::engine::deferred_sink(agent.address(), 0).deliver(vec![
-        card(b"before").encode(),
-        done(1).to_surface(),
-        read.clone().to_surface(),
-        done(2).to_surface(),
-        card(b"after").encode(),
-    ]);
+    crate::agent::engine::deferred_sink(agent.address(), 0)
+        .deliver(vec![
+            card(b"before").encode(),
+            done(1).to_surface(),
+            read.clone().to_surface(),
+            done(2).to_surface(),
+            card(b"after").encode(),
+        ])
+        .unwrap();
     let line = single_commit(feed.rx().try_recv_past_log().unwrap(), agent.id());
     assert!(matches!(line.values().as_slice(), [
         Record::Control(Control::Posted(post)),
@@ -258,14 +260,14 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         let recorder = agent.seam();
         let before = recorder.sync_count();
 
-        next.deliver(vec![card_value(vec![])]);
+        next.deliver(vec![card_value(vec![])]).unwrap();
         assert_eq!(
             address.queued_posts(),
             queued,
             "future generation is refused"
         );
         assert!(rx.try_recv_past_log().is_err());
-        old.deliver(vec![card_value(vec![])]);
+        old.deliver(vec![card_value(vec![])]).unwrap();
         let delivery = single_commit(rx.try_recv_past_log().unwrap(), agent.id());
         let line = delivery.values();
         assert!(matches!(
@@ -282,13 +284,13 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         let during = address.clone();
         let old_during = old.clone();
         recorder.before_sync(move || {
-            old_during.deliver(vec![card_value(vec![])]);
+            old_during.deliver(vec![card_value(vec![])]).unwrap();
             assert_eq!(
                 during.queued_posts(),
                 [human],
                 "the fence already withdrew the old post"
             );
-            next.deliver(vec![card_value(vec![])]);
+            next.deliver(vec![card_value(vec![])]).unwrap();
             Ok(())
         });
         match fence {
@@ -353,7 +355,7 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
         assert_eq!(fresh.number(), cut.number() + 1);
         assert_eq!(agent.seam().sync_targets().last(), Some(&cut.number()));
         assert_eq!(agent.generation(), 1);
-        old.deliver(vec![card_value(vec![])]);
+        old.deliver(vec![card_value(vec![])]).unwrap();
         assert_eq!(
             agent.address().queued_posts(),
             [human, PostId::of(&fresh)],

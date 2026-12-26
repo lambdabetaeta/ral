@@ -60,13 +60,10 @@ fn bound(sink: &Sink, fd: OutFd, scope: &Scope) -> (Drains, std::fs::File) {
 /// A watch on `line`, and what closes once the sink is let go.
 fn watch(line: impl Fn(&[u8]) + Send + Sync + 'static) -> (Sink, mpsc::Receiver<()>) {
     let (released, sink_gone) = mpsc::channel();
-    let sink = Sink::Watch {
-        line: Arc::new(move |bytes| {
-            let _held_with_the_sink = &released;
-            line(bytes);
-        }),
-        pending: Vec::new(),
-    };
+    let sink = Sink::heard_by(move |bytes| {
+        let _held_with_the_sink = &released;
+        line(bytes);
+    });
     (sink, sink_gone)
 }
 
@@ -136,7 +133,9 @@ fn a_drain_already_owns_its_reader_before_any_child_exists() {
     let (drains, mut writer) = bound(&sink, OutFd::Stdout, &scope);
     writer.write_all(b"owned reader").unwrap();
     drop(writer);
-    drains.join_under(&scope, || panic!("not cancelled"));
+    drains
+        .join_under(&scope, || panic!("not cancelled"))
+        .unwrap();
     assert_eq!(bytes.take().bytes, b"owned reader");
 }
 
@@ -173,7 +172,9 @@ fn failed_spawn_releases_writers_without_starting_drains() {
     let scope = SessionScope::default().child();
     assert!(launch.spawn(Placement::inherit(), &scope).is_err());
     let drains = pending.start(&scope).unwrap();
-    drains.join_under(&scope, || panic!("not cancelled"));
+    drains
+        .join_under(&scope, || panic!("not cancelled"))
+        .unwrap();
     assert_eq!(bytes.take().bytes, b"");
 }
 
@@ -213,15 +214,17 @@ fn merged_child_streams_reach_the_same_reader_on_each_platform() {
 }
 
 #[test]
-fn a_drain_flushes_a_watch_tail_once() {
+fn a_drain_leaves_an_unfinished_line_to_its_worker() {
     let (sink, output) = watched();
     let scope = SessionScope::default().child();
     let (drains, mut writer) = bound(&sink, OutFd::Stdout, &scope);
     drop(sink);
     writer.write_all(b"line\ntail").unwrap();
     drop(writer);
-    drains.join_under(&scope, || panic!("not cancelled"));
-    assert_eq!(handed(&output), [&b"line"[..], b"tail"]);
+    drains
+        .join_under(&scope, || panic!("not cancelled"))
+        .unwrap();
+    assert_eq!(handed(&output), [b"line"]);
 }
 
 #[test]
@@ -246,7 +249,9 @@ fn a_drain_strikes_the_stage_even_though_it_discards_the_dead_write_result() {
     drop(sink);
     feed.write_all(b"x").unwrap();
     drop(feed);
-    drains.join_under(&session, || panic!("only the stage should be struck"));
+    drains
+        .join_under(&session, || panic!("only the stage should be struck"))
+        .unwrap();
 
     let stop = stage.poll().expect_err("the ignored write still strikes");
     assert_eq!(
@@ -294,7 +299,7 @@ fn a_drain_blocked_on_a_full_edge_still_drains_its_source_after_cancellation() {
     assert!(!feeder.is_finished());
     scope.cancel(CancelCause::Interrupted);
     wait(&in_background(move || feeder.join())).unwrap();
-    wait(&in_background(move || drains.join_under(&scope, || {})));
+    wait(&in_background(move || drains.join_under(&scope, || {}))).unwrap();
 }
 
 #[test]
@@ -316,7 +321,9 @@ fn a_cancelled_join_cuts_a_drain_that_had_not_yet_looked() {
     // `kill` runs once the join is under way and about to ask for the cut.
     let (asked, asking) = mpsc::channel();
     let joined = in_background(move || {
-        Drains(vec![drain]).join_under(&scope, move || asked.send(()).unwrap());
+        Drains(vec![drain])
+            .join_under(&scope, move || asked.send(()).unwrap())
+            .unwrap();
     });
     wait(&asking);
     thread::sleep(2 * crate::process::POLL_SLICE);
@@ -331,7 +338,7 @@ fn a_hand_off_delivers_what_a_held_pipe_holds_and_keeps_it_open() {
     let scope = SessionScope::default().child();
     let (drains, mut writer) = bound(&sink, OutFd::Stderr, &scope);
     drop(sink);
-    writer.write_all(b"line\ntail").unwrap();
+    writer.write_all(b"line\ntail\n").unwrap();
     let (held, delivery) = drains.hand_off();
     delivery.unwrap().unwrap();
     assert_eq!(held, [StandardStream::Stderr]);
@@ -383,7 +390,7 @@ fn finite_finish_closes_an_idle_reader_without_waiting_for_its_writer() {
 fn a_closed_source_can_finish_before_the_cut_is_requested() {
     let (sink, output) = watched();
     let (drain, mut writer) = start_drain(sink, OutFd::Stdout, |_| Ok(()));
-    writer.write_all(b"EOF tail").unwrap();
+    writer.write_all(b"EOF tail\n").unwrap();
     drop(writer);
     // Ends only once the drain has let its sink go.
     assert_eq!(handed(&output), [b"EOF tail"]);
@@ -441,7 +448,7 @@ fn cut_wakes_a_peer_while_a_sink_is_blocked_and_waits_to_report_its_failure() {
         delivered.send(bytes.to_vec()).unwrap();
     });
     let (blocked, mut feed) = start_drain(sink, OutFd::Stdout, |_| Ok(()));
-    feed.write_all(b"block\ntail").unwrap();
+    feed.write_all(b"block\ntail\n").unwrap();
     wait(&sink_blocked);
     let (sink, failed) = watch(|_| {});
     #[cfg(windows)]
@@ -470,7 +477,7 @@ fn cut_wakes_a_peer_while_a_sink_is_blocked_and_waits_to_report_its_failure() {
 }
 
 #[test]
-fn an_early_source_error_is_retained_after_tail_flush_and_sink_release() {
+fn an_early_source_error_is_retained_after_delivery_and_sink_release() {
     let (sink, output) = watched();
     let (reading, read) = mpsc::channel();
     let mut reading = Some(reading);
@@ -482,7 +489,7 @@ fn an_early_source_error_is_retained_after_tail_flush_and_sink_release() {
         Point::BeforeRead if reading.is_none() => Err(io::Error::other("injected read failure")),
         _ => Ok(()),
     });
-    writer.write_all(b"tail before error").unwrap();
+    writer.write_all(b"tail before error\n").unwrap();
     wait_gone(&read);
     // Unix alone polls before it reads; elsewhere the drain may be gone by now.
     #[cfg(unix)]
@@ -561,13 +568,13 @@ fn a_hand_off_keeps_a_held_stream_even_if_delivery_failed_before_the_request() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_hand_off_releases_both_sinks_and_discards_even_after_a_tail_flush_panics() {
+fn a_hand_off_releases_both_sinks_and_discards_even_after_a_delivery_panics() {
     let (sink, sink_gone) = watch(|tail| {
         assert_eq!(tail, b"panic tail");
         std::panic::panic_any(37u32);
     });
     let (panicking, mut held) = start_drain(sink, OutFd::Stdout, |_| Ok(()));
-    held.write_all(b"panic tail").unwrap();
+    held.write_all(b"panic tail\n").unwrap();
 
     let (pause_peer, peer_blocked, resume_peer) = pause();
     let pause_peer = std::sync::Mutex::new(Some(pause_peer));
@@ -581,7 +588,7 @@ fn a_hand_off_releases_both_sinks_and_discards_even_after_a_tail_flush_panics() 
     let (peer, mut peer_held) = start_drain(sink, OutFd::Stderr, |_| Ok(()));
     peer_held.write_all(b"block\n").unwrap();
     wait(&peer_blocked);
-    peer_held.write_all(b"peer tail").unwrap();
+    peer_held.write_all(b"peer tail\n").unwrap();
     let result = in_background(move || Drains(vec![panicking, peer]).hand_off());
     wait_gone(&sink_gone);
     assert!(matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)));
@@ -645,7 +652,7 @@ fn a_confined_program_that_is_lent_nothing_holds_no_terminal() {
             let scope = crate::process::SessionScope::default().child();
             let drains = io.drains.start(&scope).unwrap();
             rustix::io::write(&held, b"said\n").unwrap();
-            drains.join_under(&scope, || ());
+            drains.join_under(&scope, || ()).unwrap();
             assert_eq!(pty.shown(), "said\r\n");
         },
     );

@@ -28,7 +28,7 @@ impl DeferredSurface {
     pub(crate) fn flush(&self, done: DoneEvent) {
         let mut batch = std::mem::take(&mut *self.buf.lock_ignore_poison());
         batch.push(done.to_surface());
-        self.deferred.deliver(batch);
+        let _ = self.deferred.deliver(batch);
     }
 }
 

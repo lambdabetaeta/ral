@@ -36,9 +36,9 @@ fn command_of(mut stage: &Comp) -> Option<(&Exec, Option<Span>)> {
 }
 
 /// The program of a stage that is a command is looked up and judged here, so
-/// a missing or refused one starts no stage. Redirects, computed arguments and
-/// byte audit need a shell's streams, hence a thread, whose own lookup is the
-/// one that runs.
+/// a missing or refused one starts no stage. Redirects, computed arguments,
+/// byte audit and a watched output need a shell's streams, hence a thread, whose
+/// own lookup is the one that runs.
 fn resolve_launch(
     stage: &Comp,
     env: &Env,
@@ -75,7 +75,11 @@ fn resolve_launch(
             .map(|_| StageLaunch::Thread);
     }
     Ok(match args {
-        Some(args) if exec.redirects.is_empty() && !shell.local.audit.captures_bytes() => {
+        Some(args)
+            if exec.redirects.is_empty()
+                && !shell.local.audit.captures_bytes()
+                && !matches!(shell.io.stdout, crate::io::Sink::Watch { .. }) =>
+        {
             StageLaunch::Direct { command, args }
         }
         _ => StageLaunch::Thread,

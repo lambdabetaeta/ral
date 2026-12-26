@@ -54,7 +54,7 @@ fn read_from(line: &Line, mut channel: WireChannel, deferred: &Deferred) -> Opti
             Frame::Session(SessionEvent::DeferredSurface(batch)) => {
                 let sink = deferred.lock_ignore_poison().clone();
                 if let Some(sink) = sink {
-                    sink.deliver(batch);
+                    let _ = sink.deliver(batch);
                 }
             }
             Frame::Session(SessionEvent::Attached) => line.enter(Session::Attached),

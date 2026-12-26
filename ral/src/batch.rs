@@ -10,8 +10,9 @@ use ral_core::own;
 use ral_core::protocol::{Program, Ran, Report, Run};
 use ral_core::shell::runtime::{CapturePolicy, DeferredSink};
 use ral_core::source::{SourceFile, SourceOrigin};
-use ral_core::{err, errln, outln};
+use ral_core::{err, errln};
 use serde_json::ser::{CompactFormatter, PrettyFormatter};
+use std::io::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -27,11 +28,12 @@ use crate::site::{Silent, site};
 struct Stdout;
 
 impl DeferredSink for Stdout {
-    fn deliver(&self, batch: Vec<FOValue>) {
+    fn deliver(&self, batch: Vec<FOValue>) -> std::io::Result<()> {
         // A script's workers are its own: they deliver only a `watch`'s lines.
         for line in batch.iter().filter_map(crate::surface::watch_line) {
-            outln!("{line}");
+            writeln!(std::io::stdout(), "{line}")?;
         }
+        Ok(())
     }
 }
 

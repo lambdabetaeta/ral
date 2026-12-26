@@ -137,7 +137,6 @@ pub(super) fn launch_thread_stage(
             child.local.audit.install_active_policy(policy);
             let end = child
                 .base(&mooring.home, |child| eval(comp, env, mooring, child))
-                .flush_streams(&mut child.io, &child.scope)
                 .leaving(&child.session.sources);
             settle.send(StageObservation {
                 end,
@@ -292,59 +291,21 @@ mod tests {
         (id, obs.end)
     }
 
+    /// A stage's watched sinks are its worker's, so its end completes no line.
     #[test]
-    fn a_stage_flushes_both_streams_before_returned_and_preserves_the_first_panic() {
+    fn a_stage_leaves_a_watched_line_unfinished() {
         use crate::sync::LockExt;
 
-        for (body_panic, stdout_panic, stderr_panic, expected_panic) in [
-            (false, false, false, None),
-            (true, false, false, Some("body-panic")),
-            (true, true, true, Some("body-panic")),
-            (false, true, true, Some("stdout-flush-panic")),
-            (false, false, true, Some("stderr-flush-panic")),
-        ] {
-            let mut shell = crate::test_helper::core_shell();
-            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let watch = |name: &'static str, panics: bool| {
-                let seen = seen.clone();
-                Sink::Watch {
-                    line: Arc::new(move |line| {
-                        seen.lock_ignore_poison().push((name, line.to_vec()));
-                        assert!(!panics, "{name}-flush-panic");
-                    }),
-                    pending: Vec::new(),
-                }
-            };
-            shell.io.stdout = watch("stdout", stdout_panic);
-            shell.io.stderr = watch("stderr", stderr_panic);
-            let eval: super::super::StageEval = if body_panic {
-                |_, _, _, child| {
-                    child.write_stdout(b"out-tail").unwrap();
-                    child.write_stderr(b"err-tail").unwrap();
-                    panic!("body-panic");
-                }
-            } else {
-                |_, _, _, child| {
-                    child.write_stdout(b"out-tail").unwrap();
-                    child.write_stderr(b"err-tail").unwrap();
-                    Ok(crate::shell::runtime::Value::UNIT)
-                }
-            };
-            let (_, end) = returned(&mut shell, "echo unused", ByteOut::Parent, eval, |_| ());
-            assert_eq!(
-                *seen.lock_ignore_poison(),
-                [
-                    ("stdout", b"out-tail".to_vec()),
-                    ("stderr", b"err-tail".to_vec())
-                ],
-                "each tail is attempted once"
-            );
-            match (end, expected_panic) {
-                (End::Ok(_), None) => {}
-                (End::Panic(text), Some(expected)) => assert_eq!(text, expected),
-                (end, _) => panic!("expected {expected_panic:?}, got {end:?}"),
-            }
-        }
+        let mut shell = crate::test_helper::core_shell();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        shell.io.stdout = Sink::heard_by(move |line| log.lock_ignore_poison().push(line.to_vec()));
+        let eval: super::super::StageEval = |_, _, _, child| {
+            child.write_stdout(b"one\ntail").unwrap();
+            Ok(crate::shell::runtime::Value::UNIT)
+        };
+        returned(&mut shell, "echo unused", ByteOut::Parent, eval, |_| ());
+        assert_eq!(*seen.lock_ignore_poison(), [b"one".to_vec()]);
     }
 
     #[test]

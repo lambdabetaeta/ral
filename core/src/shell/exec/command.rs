@@ -682,7 +682,7 @@ impl From<Break> for StartFailure {
 impl StartFailure {
     pub(super) fn settle(self, scope: &Scope) -> Break {
         // The launch reaped its child; only the enclosing owner can pin the group.
-        self.drains.join_under(scope, || {});
+        let _ = self.drains.join_under(scope, || {});
         *self.reason
     }
 }

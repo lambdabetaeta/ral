@@ -1,0 +1,20 @@
+# One watched stream has one line, whatever writes it: a child's pipe and a
+# redirect's copy continue it
+let h1 = watch 'w' { to-string 'A'; /bin/echo B }
+await $h1
+let h2 = watch 'w' {
+    let child = spawn { /bin/sh -c 'printf tail >&2' }
+    await $child 2>&1
+}
+await $h2
+
+# A race's loser says no more, not even from a release
+let slow = watch 'slow' { guard { sleep 5 } { |_| return () } { |_ _| echo late } }
+let fast = spawn { sleep 0.3; return () }
+race [$fast, $slow]
+
+# A cancelled worker's release is still heard
+let gone = watch 'gone' { guard { sleep 5 } { |_| return () } { |_ _| echo released } }
+sleep 0.3
+cancel $gone
+sleep 0.5

@@ -7,6 +7,7 @@ use crate::fact::{
 use crate::io::{ByteBuffer, CapturedBytes, Streams, new_buffer};
 use crate::process::{CancelCause, RootCause, Scope, SessionScope};
 use crate::protocol::Run;
+use crate::protocol::probe::WorkerState;
 use crate::shell::concurrency::{
     WorkerGroupGuard, WorkerGroupOwner, WorkerParent, convert_own_stop, exit_worker_group,
     first_ready, legible_title,
@@ -148,7 +149,7 @@ struct Deferred {
 }
 
 impl DeferredSink for Deferred {
-    fn deliver(&self, batch: Vec<FOValue>) {
+    fn deliver(&self, batch: Vec<FOValue>) -> std::io::Result<()> {
         let line = batch.iter().find_map(WatchEvent::from_surface);
         self.batches.lock().unwrap().push(batch);
         if let (Some(line), Some(panics)) = (line, self.panics)
@@ -156,6 +157,7 @@ impl DeferredSink for Deferred {
         {
             panic!("{message}");
         }
+        Ok(())
     }
 }
 
@@ -784,22 +786,20 @@ fn a_worker_reads_its_creators_session_but_its_modules_do_not() {
     );
 }
 
-/// A listing names a later worker's failure, in a file the lister forked
-/// before.
+/// A listing names a worker's failure in a file the lister does not hold.
 #[test]
-fn a_worker_lists_a_later_workers_failure() {
+fn a_listing_needs_none_of_the_failed_workers_sources() {
     let mut shell = core_shell();
     let (ending, _) = ran(
         &mut shell,
-        captured("let a = spawn { sleep 0.5; echo !{length !{workers}} }"),
+        captured("let b = spawn { fail [status: 7, message: late] }; first-settled [$b]"),
     );
-    ending.into_settled().expect("the lister starts");
-    let (ending, out) = ran(
-        &mut shell,
-        captured("let b = spawn { fail [status: 7, message: late] }; first-settled [$b]; await $a"),
-    );
-    ending.into_settled().expect("the lister returns");
-    assert_eq!(out, "2\n");
+    ending.into_settled().expect("the worker settles");
+    let row = core_shell().worker_row(&shell.workers()[0]);
+    assert!(matches!(
+        row.map(|row| row.state),
+        Some(WorkerState::Ready(Done::Err(record))) if record.message == "late"
+    ));
 }
 
 // ── ownership ────────────────────────────────────────────────────────
@@ -1081,7 +1081,7 @@ fn a_deferred_sink_cannot_hold_up_an_await() {
         release: Mutex<Option<mpsc::Receiver<()>>>,
     }
     impl DeferredSink for Misbehaving {
-        fn deliver(&self, _: Vec<FOValue>) {
+        fn deliver(&self, _: Vec<FOValue>) -> std::io::Result<()> {
             self.entered.lock().unwrap().send(()).unwrap();
             let release = self
                 .release
@@ -1090,6 +1090,7 @@ fn a_deferred_sink_cannot_hold_up_an_await() {
                 .take()
                 .expect("a sink that panics");
             let _ = release.recv();
+            Ok(())
         }
     }
     for blocks in [true, false] {

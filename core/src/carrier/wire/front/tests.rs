@@ -456,8 +456,9 @@ fn a_failed_control_write_marks_the_transport_dead() {
 fn a_session_frame_reaches_the_installed_sink_with_no_dispatch() {
     struct Forwarding(Mutex<mpsc::Sender<Vec<FOValue>>>);
     impl DeferredSink for Forwarding {
-        fn deliver(&self, batch: Vec<FOValue>) {
+        fn deliver(&self, batch: Vec<FOValue>) -> std::io::Result<()> {
             self.0.lock().unwrap().send(batch).unwrap();
+            Ok(())
         }
     }
     let (transport, mut peer) = quiet();
@@ -571,7 +572,7 @@ fn a_refused_probe_names_itself() {
 fn a_reader_panic_is_recorded() {
     struct Panicking;
     impl DeferredSink for Panicking {
-        fn deliver(&self, _: Vec<FOValue>) {
+        fn deliver(&self, _: Vec<FOValue>) -> std::io::Result<()> {
             panic!("test sink panicked");
         }
     }

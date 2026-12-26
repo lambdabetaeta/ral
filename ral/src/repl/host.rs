@@ -250,7 +250,7 @@ impl Host for ReplCall<'_> {
 }
 
 impl DeferredSink for ReplHost {
-    fn deliver(&self, batch: Vec<FOValue>) {
+    fn deliver(&self, batch: Vec<FOValue>) -> std::io::Result<()> {
         for v in &batch {
             if let Some(done) = DoneEvent::from_surface(v) {
                 self.settled.lock_ignore_poison().push(done);
@@ -258,6 +258,7 @@ impl DeferredSink for ReplHost {
                 self.render(v);
             }
         }
+        Ok(())
     }
 }
 

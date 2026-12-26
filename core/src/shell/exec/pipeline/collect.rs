@@ -142,6 +142,13 @@ fn delivered(ending: Settled<()>, delivery: io::Result<()>, name: &str) -> Settl
     let Err(failure) = delivery else {
         return ending;
     };
+    if crate::io::child::reader_gone(&failure) {
+        let lost = Break::stopped(CancelCause::ReaderGone, None);
+        return Err(match ending {
+            Err(held) => stronger(held, lost),
+            Ok(()) => lost,
+        });
+    }
     let error = || Error::io(IoOperation::Read, IoSubject::Pipe, &failure).with_context(name);
     match ending {
         Ok(())
@@ -201,8 +208,7 @@ fn drained(
         if sent == Some(CancelCause::ReaderGone) {
             drains.finish_cut()
         } else {
-            drains.join_under(scope, || owned.into_iter().for_each(GroupHandle::kill));
-            Ok(())
+            drains.join_under(scope, || owned.into_iter().for_each(GroupHandle::kill))
         }
     };
     let in_force = sent.is_some() || teardown.is_some() || scope.cause().is_some();

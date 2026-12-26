@@ -70,33 +70,15 @@ where
         Birth::Watch { label } => (label.to_owned(), Some(label)),
     };
     let unheard = watched.is_some() && mooring.deferred.is_none();
-    let (sinks, buffers) = match watched {
-        None => Streams::both(new_buffer).unzip(),
-        Some(label) => {
-            let watch = |label: String| {
-                let deferred = mooring.deferred.clone();
-                Sink::Watch {
-                    line: Arc::new(move |line| {
-                        if let Some(deferred) = &deferred {
-                            let (label, line) =
-                                (label.clone(), String::from_utf8_lossy(line).into_owned());
-                            deferred.deliver(vec![WatchEvent { label, line }.to_surface()]);
-                        }
-                    }),
-                    pending: Vec::new(),
-                }
-            };
-            let err = format!("{label}:err");
-            let sinks = Streams {
-                stdout: watch(label.to_owned()),
-                stderr: watch(err),
-            };
-            (sinks, Streams::default())
-        }
-    };
-
+    let (mut sinks, buffers) = Streams::both(new_buffer).unzip();
     let id = WorkerId::mint();
     let (handle, permit) = HandleInner::new(id, title, node, buffers);
+    if let Some(label) = watched {
+        sinks = Streams {
+            stdout: watch(label.to_owned(), &handle, mooring),
+            stderr: watch(format!("{label}:err"), &handle, mooring),
+        };
+    }
     // Enrol and register before starting the thread so `done` has a row.
     // Report session worker births after successful starts.
     if let Some(group) = &group {
@@ -169,6 +151,22 @@ where
         );
     }
     Ok(handle)
+}
+
+/// A watched worker's stream: its lines go to the deferred sink, until a `race`
+/// that the worker lost mutes them.
+fn watch(label: String, handle: &HandleInner, mooring: &Mooring) -> Sink {
+    let (handle, deferred) = (handle.clone(), mooring.deferred.clone());
+    Sink::Watch {
+        line: Arc::new(move |line| match &deferred {
+            Some(deferred) if !handle.is_muted() => {
+                let (label, line) = (label.clone(), String::from_utf8_lossy(line).into_owned());
+                deferred.deliver(vec![WatchEvent { label, line }.to_surface()])
+            }
+            _ => Ok(()),
+        }),
+        pending: Arc::default(),
+    }
 }
 
 /// Convert a cancel or timeout owned below the session root into a handle

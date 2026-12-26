@@ -1236,7 +1236,7 @@ Everything the stage does before its first dead write runs to completion: its st
 
 So `yes | head -1` succeeds, while `sh -c 'exit 3' | ^true` fails with status 3, never having written the dead edge. A producer that must not be cut is its own statement, or is spawned.
 
-In the final stage the same condition is different. Its output crosses the outer boundary, and a caller that stops reading it stops the run with status 141, a stop that no `try` catches (§7.5). On Unix, any failure of a program holding that output once the output has no reader is that stop, whatever it wrote and whatever status it chose; Windows cannot ask the stream, and there it remains a failure.
+In the final stage the same condition is different. Its output crosses the outer boundary, and a caller that stops reading it stops the run with status 141, a stop that no `try` catches (§7.5). On Unix, any failure of a program holding that output once the output has no reader is that stop, whatever it wrote and whatever status it chose; Windows cannot ask the stream, and there it remains a failure. Where ral itself passes a program's output on, under `audit` or `watch`, the program meets a closed pipe of its own, and output that found no reader is that stop once the program has ended, however it ended.
 
 A reader-gone stage's `guard` release runs, shielded (§7.6): a release that halts on anything but the stage's reader-gone stop is the pipeline's verdict, and one that ends on it is forgiven. A release's own write to the dead edge is stopped, not masked, and what a program run by the release writes there is discarded. A teardown cuts no stage at an edge: an edge whose reader has gone is still read and discarded, so an upstream release runs within the remaining shared grace.
 
@@ -1652,7 +1652,7 @@ let first = race [$a, $b]
 
 #### `cancel`
 
-`cancel h` claims the result and ensures that the worker stops. A running worker is signalled and becomes `` `stopping ``; when it ends, its output and ending are discarded and it becomes `` `consumed ``. A ready one is consumed at once and its output discarded. On a claimed handle it does nothing. It returns `()`, after which `await` and `race` fail as already claimed, `poll` reads `` `stopping `` or `` `consumed ``, and `is-done` turns from `false` to `true`. Cancellation is cooperative for ral code and propagated to programs' process groups; a stopping worker is still live until its execution ends.
+`cancel h` claims the result and ensures that the worker stops. A running worker is signalled and becomes `` `stopping ``; when it ends, its ending and the output kept for `await` are discarded and it becomes `` `consumed ``; a `watch`ed one's lines are written to the end. A ready one is consumed at once and its output discarded. On a claimed handle it does nothing. It returns `()`, after which `await` and `race` fail as already claimed, `poll` reads `` `stopping `` or `` `consumed ``, and `is-done` turns from `false` to `true`. Cancellation is cooperative for ral code and propagated to programs' process groups; a stopping worker is still live until its execution ends.
 
 A worker stopped by anything but its own `cancel` ends as a ready failure of its own: cancelling a worker cancels every worker it started, which end with `cancelled`, status 143, and a timeout on an enclosing scope ends them with `timed out`, status 124 (§7.4). A cancelled worker claims its workers as it halts, so an `await` of one of them from outside meets that ending only if it claimed first.
 
@@ -1737,7 +1737,7 @@ let build = watch 'build' { cargo build }
 await $build
 ```
 
-Each line of standard output is prefixed `[build] ` and of standard error `[build:err] `. Watchers write whole framed lines that may interleave; a line is written when its newline comes, and a partial last line when the worker ends. `label` obeys the rules of a title. The handle takes every operation above, but its buffers stay empty, so `await` writes nothing.
+Each line of standard output is prefixed `[build] ` and of standard error `[build:err] `. Watchers write whole framed lines that may interleave; a line is written when its newline comes, and a partial last line when the worker ends. Each of a watched worker's two streams has one line in progress, which whatever writes that stream continues. A line longer than 64 KiB is written in pieces, each under the label and none splitting a UTF-8 character. In a batch run these lines are the run's own output, so one that finds no reader ends the worker with the reader-gone stop (§7.5), which `await` raises. `label` obeys the rules of a title. The handle takes every operation above, but its buffers stay empty, so `await` writes nothing.
 
 `detach description program args` (`String → String → [String] → Returns [pid: Int, desc: String]`) starts an operating-system process that the session deliberately stops owning:
 

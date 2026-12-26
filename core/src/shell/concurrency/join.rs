@@ -108,6 +108,10 @@ pub(crate) fn race(
     shell: &mut Shell,
 ) -> Settled<Value> {
     let (index, settle) = claim_first(handles, shell)?.ok_or_else(|| already_claimed("race"))?;
+    // The winner has ended, so this mutes the losers alone.
+    for handle in handles {
+        handle.borrow().mute();
+    }
     stop_and_drain(handles, grace);
     exact(handles[index].borrow(), settle, shell)
 }

@@ -96,12 +96,13 @@ struct ChannelDeferredSink {
 }
 
 impl DeferredSink for ChannelDeferredSink {
-    fn deliver(&self, batch: Vec<FOValue>) {
+    fn deliver(&self, batch: Vec<FOValue>) -> std::io::Result<()> {
         engine_send(
             &self.writer,
             &self.fault,
             Frame::Session(SessionEvent::DeferredSurface(batch)),
         );
+        Ok(())
     }
 }
 

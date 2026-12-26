@@ -738,16 +738,13 @@ fn a_cut_settles_audit_and_worker_output_before_await_can_publish() {
                 let Sink::Buffer(worker_bytes) = shell.io.stderr.clone() else {
                     panic!("spawn must capture worker stderr");
                 };
-                let watch = Sink::Watch {
-                    line: Arc::new(move |line| {
-                        if line == b"first" {
-                            let mut blocker = blocker.lock_ignore_poison();
-                            blocker.send(b'B').expect("first delivery");
-                            blocker.expect(b'G').expect("release the first delivery");
-                        }
-                    }),
-                    pending: Vec::new(),
-                };
+                let watch = Sink::heard_by(move |line| {
+                    if line == b"first" {
+                        let mut blocker = blocker.lock_ignore_poison();
+                        blocker.send(b'B').expect("first delivery");
+                        blocker.expect(b'G').expect("release the first delivery");
+                    }
+                });
                 shell.io.stderr = Sink::Tee(Box::new(shell.io.stderr.clone()), Box::new(watch));
                 let stage = shell.scope.child();
                 let (_reader, writer) = crate::process::cloexec_pipe().expect("stage edge");

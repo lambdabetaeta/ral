@@ -314,12 +314,9 @@ mod tests {
             let mooring = mooring.for_thread(mooring.home.clone(), Some(Arc::new(probe())));
             let in_shell = probe();
             let worker = parent.spawn_worker(mooring, inherited(), move |_, child| {
-                child.io.stdout = Sink::Watch {
-                    line: Arc::new(move |_| {
-                        let _ = &in_shell;
-                    }),
-                    pending: Vec::new(),
-                };
+                child.io.stdout = Sink::heard_by(move |_| {
+                    let _ = &in_shell;
+                });
                 assert!(!unwinds, "a panic delivering the worker's end");
             });
             assert_eq!(worker.expect("spawn_worker").join().is_err(), unwinds);

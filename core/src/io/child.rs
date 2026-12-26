@@ -181,6 +181,11 @@ impl PendingDrains {
 
 const CHUNK: usize = 8 * 1024;
 
+/// A drain's failure, where the run's output has lost its reader.
+pub(crate) fn reader_gone(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::BrokenPipe
+}
+
 impl PendingDrain {
     fn start(self, scope: Scope) -> io::Result<DrainThread> {
         self.start_with(
@@ -227,9 +232,7 @@ impl PendingDrain {
         #[cfg(all(unix, not(target_os = "linux")))]
         let run = move || {
             let Self { reader, mut sink } = self;
-            let result = deliver_unix(&reader, &listener, &mut sink, &scope, || true);
-            sink.flush_pending(&scope);
-            result
+            deliver_unix(&reader, &listener, &mut sink, &scope, || true)
         };
         #[cfg(test)]
         let run = move || {
@@ -282,22 +285,21 @@ impl PendingDrain {
         let mut disposition = None;
         let delivery = catch_unwind(AssertUnwindSafe(|| {
             let mut sink = sink;
-            let result = deliver_unix(&reader, &*wake, &mut sink, &scope, || {
+            deliver_unix(&reader, &*wake, &mut sink, &scope, || {
                 disposition = receive();
                 matches!(
                     &disposition,
                     Some((Disposition::Finish | Disposition::HandOff(_), _))
                 )
-            });
-            sink.flush_pending(&scope);
-            result
+            })
         }));
         drop(scope);
 
         // A failed sink phase may precede disposition. Keep taking data so a
         // live writer can exit, but still listen for the disposition.
         let disposition = disposition.or_else(|| {
-            if matches!(&delivery, Ok(Ok(())))
+            let over = |end: &io::Result<()>| end.as_ref().err().is_none_or(reader_gone);
+            if delivery.as_ref().is_ok_and(over)
                 || matches!(discard_until_request(&reader, &wake), Ok(false))
             {
                 None
@@ -338,11 +340,10 @@ impl PendingDrain {
             *window = false;
             match read.map(|read| deliver(&mut sink, scope, &buf, read)) {
                 Ok(ControlFlow::Continue(())) => {}
-                Ok(ControlFlow::Break(())) => break Ok(()),
+                Ok(ControlFlow::Break(end)) => break end,
                 Err(error) => break Err(error),
             }
         };
-        sink.flush_pending(scope);
         drop(sink);
         drop(window);
         result
@@ -366,13 +367,21 @@ fn read_chunk(reader: &mut impl Read, scope: &Scope, buf: &mut [u8]) -> io::Resu
 
 /// Pass on what [`read_chunk`] read. `Break` ends the drain, at EOF or once the
 /// destination has no reader: its pipe then closes, so the child hears of that
-/// as if it wrote there itself.
-fn deliver(sink: &mut Sink, scope: &Scope, buf: &[u8], read: Option<usize>) -> ControlFlow<()> {
+/// as if it wrote there itself, and ral does where it was the run's own output.
+fn deliver(
+    sink: &mut Sink,
+    scope: &Scope,
+    buf: &[u8],
+    read: Option<usize>,
+) -> ControlFlow<io::Result<()>> {
     match read {
         None => ControlFlow::Continue(()),
-        Some(0) => ControlFlow::Break(()),
+        Some(0) => ControlFlow::Break(Ok(())),
         Some(n) => match sink.write_under(scope, &buf[..n]) {
-            Err(WriteFault::BrokenPipe) => ControlFlow::Break(()),
+            Err(WriteFault::BrokenPipe) if sink.is_stdout() => {
+                ControlFlow::Break(Err(io::ErrorKind::BrokenPipe.into()))
+            }
+            Err(WriteFault::BrokenPipe) => ControlFlow::Break(Ok(())),
             _ => ControlFlow::Continue(()),
         },
     }
@@ -397,8 +406,8 @@ fn deliver_unix(
             continue;
         }
         let read = read_chunk(&mut reader, scope, &mut buf)?;
-        if deliver(sink, scope, &buf, read).is_break() {
-            return Ok(());
+        if let ControlFlow::Break(end) = deliver(sink, scope, &buf, read) {
+            return end;
         }
     }
 }
@@ -460,8 +469,8 @@ fn deliver_cut(
     tests::checkpoint(tests::Point::AfterCount)?;
     while prefix.limit() != 0 {
         let read = read_chunk(&mut prefix, scope, buf)?;
-        if deliver(sink, scope, buf, read).is_break() {
-            break;
+        if let ControlFlow::Break(end) = deliver(sink, scope, buf, read) {
+            return end;
         }
     }
     Ok(())
@@ -602,8 +611,9 @@ fn combine_delivery(first: Delivery, next: Delivery) -> Delivery {
 impl Drains {
     /// Wait for end of file; a pipe that stands for a terminal is only emptied.
     /// Once cancelled, kill once and take only what the pipes then hold: a
-    /// process that left the group may never close them.
-    pub(crate) fn join_under(self, scope: &Scope, kill: impl FnOnce()) {
+    /// process that left the group may never close them. Fails only if the
+    /// run's output has lost its reader.
+    pub(crate) fn join_under(self, scope: &Scope, kill: impl FnOnce()) -> io::Result<()> {
         for drain in &self.0 {
             if drain.for_terminal {
                 drain.request_finish();
@@ -633,9 +643,15 @@ impl Drains {
                 thread::sleep(POLL_SLICE);
             }
         }
+        let mut delivery = Ok(());
         for drain in self.0 {
-            let _ = drain.thread.join();
+            if let Ok(Err(e)) = drain.thread.join()
+                && reader_gone(&e)
+            {
+                delivery = Err(e);
+            }
         }
+        delivery
     }
 
     /// Deliver each pipe's finite prefix, release the sinks and close the readers.
