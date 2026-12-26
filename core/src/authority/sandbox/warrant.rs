@@ -112,6 +112,7 @@ impl Warrant {
         } = Self::receive(slots.warrant).map_err(LaunchFailure::Warrant)?;
         #[cfg(target_os = "linux")]
         slots.install_streams().map_err(LaunchFailure::Warrant)?;
+        trampoline::take_terminal()?;
         confinement.enter(slots.report)?;
         Ok(Confined {
             #[cfg(target_os = "linux")]

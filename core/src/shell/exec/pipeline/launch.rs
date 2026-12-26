@@ -12,7 +12,7 @@ use crate::authority::policy::Admitted;
 use crate::fact::AuditIo;
 use crate::io::child::Connection;
 use crate::io::{Source, SourceReader};
-use crate::process::{Ownership, Placement, TerminalInput};
+use crate::process::{Lender, Membership, Ownership, Placement, Scope, TerminalInput};
 use crate::shell::runtime::{CommandOrigin, Env, Error, Mooring, Settled, Shell, Value};
 use crate::source::Span;
 use std::sync::Arc;
@@ -45,6 +45,17 @@ pub(super) struct PipelineLaunch<'a> {
     pub(super) group: &'a PipelineGroup,
     /// Terminal input policy fixed before launching stages.
     pub(super) input: TerminalInput,
+    /// Lends the last stage a private terminal; no other may read one.
+    pub(super) lender: Option<Lender>,
+}
+
+impl PipelineLaunch<'_> {
+    /// The membership of the stage writing to `stdout`, under its `scope`.
+    pub(super) fn membership(&self, scope: &Scope, stdout: &ByteOut) -> Membership {
+        let last = matches!(stdout, ByteOut::Parent);
+        let lender = self.lender.as_ref().filter(|_| last).cloned();
+        self.group.membership(scope).lent_by(lender)
+    }
 }
 
 /// Transfer the writer to the stage and the duplicate read end to the collector.
@@ -86,7 +97,7 @@ fn launch_external_stage(
     slot: &Slot,
 ) -> Result<(LiveExternal, Option<HeldEdge>), StartFailure> {
     let mooring = pipeline.mooring;
-    let group = pipeline.group;
+    let membership = pipeline.membership(&pipeline.shell.scope, &stdout);
     let input = pipeline.input;
     let shell = &mut *pipeline.shell;
     shell.at_site(command.shown.clone(), span, |shell| {
@@ -111,7 +122,7 @@ fn launch_external_stage(
                     Some(held),
                 ),
             };
-            let placement = Placement::Join(group.membership(&shell.scope));
+            let placement = Placement::Join(membership);
             let io =
                 io.map_err(|e| crate::shell::runtime::Break::from(command.connection_error(&e)))?;
             let started = command.start(io, placement, &shell.scope)?;
@@ -125,7 +136,7 @@ fn launch_external_stage(
                 };
                 let run_output =
                     shell.io.stderr.is_stdout() || held.is_none() && shell.io.stdout.is_stdout();
-                let (stage, _terminal) = started.register(slot, Some(Box::new(frame)), run_output);
+                let stage = started.register(slot, Some(Box::new(frame)), run_output);
                 Ok((stage, held))
             }
             Err(broke) => {

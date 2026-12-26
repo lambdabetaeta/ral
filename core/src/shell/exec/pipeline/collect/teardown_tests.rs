@@ -346,6 +346,7 @@ mod disposition {
             StageKind::External(LiveExternal {
                 watch,
                 payload: None,
+                terminal: TerminalGuard::default(),
                 run_output: false,
                 end: ExternalEnd {
                     domain: Some(domain),

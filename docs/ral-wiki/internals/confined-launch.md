@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 8d3278948
-verified_at_date: 2026-12-24
+verified_at_commit: 1a05dbbd7
+verified_at_date: 2026-12-26
 anchors: [sandboxed_command, serve_warrant, Warrant, FdPlan, Landlocked, ReportReader, StartupReporter::hand_over_group, SetupStatus, Launch::born, WrappedLaunch::jailed, Launcher::heard, group_signalling]
 ---
 
@@ -13,7 +13,7 @@ anchors: [sandboxed_command, serve_warrant, Warrant, FdPlan, Landlocked, ReportR
 - **Linux hosts** wrap the trampoline in bwrap ([[internals/linux-envelope|linux-envelope]]). The trampoline runs the file by the real path the guard judged, as its supervised child, so a `#!` script sees that path as `$0`.
 - **Linux guests** run the projected command's trampoline under the jail (`WrappedLaunch::jailed`). It enters the Landlock layer under the jail's scope and supervises the program. A command without a projection runs directly under the jail ([[internals/the-guest|the-guest]]).
 - **macOS** re-execs `ral --warrant`. The warrant carries the Seatbelt profile, compiled in the parent ([[internals/seatbelt-profile|seatbelt-profile]]), and the program to become: a host file by the real path the guard judged with the user's spelling as `argv[0]`, or a bundled tool. `serve_warrant` enters Seatbelt from the profile alone, then `execve`s exactly that file.
-- **Windows** has no trampoline: `ProgramLaunch::spawn` mints the token through `session::confine`, and the launch carries it to the parent's own `CreateProcessW`, so no launch holds a token apart from its confinement ([[internals/windows-appcontainer|windows-appcontainer]]).
+- **Windows** has no trampoline: `Connected::spawn` mints the token through `session::confine`, and the launch carries it to the parent's own `CreateProcessW`, so no launch holds a token apart from its confinement ([[internals/windows-appcontainer|windows-appcontainer]]).
 
 ## The child is handed its confinement on a descriptor
 
@@ -24,6 +24,7 @@ anchors: [sandboxed_command, serve_warrant, Warrant, FdPlan, Landlocked, ReportR
 - **Every descriptor crosses at the number it was lent at** (`FdSlot`, from 98 up): bwrap's `--args`, the warrant, the Landlock ruleset, ral's pin, the seccomp programs, the mount handles. A `FdPlan` lifts each to a free number in the parent and its `pre_exec` hook clears close-on-exec; each number is named as data, in bwrap's options, in the warrant, in argv. Once confined the child closes every descriptor above stderr but the report's, and marks that close-on-exec, so the program inherits none.
 - **On Linux the trampoline is ral's boot pin, execed by descriptor.** On a host bwrap invokes it as `/proc/self/fd/<t> --warrant <w> <r> <in> <out> <err>`; in a guest the jail execs it with only the warrant and report slots. The guest trampoline inherits standard streams.
 - **The payload and its wrapper have separate streams.** The resolved standard descriptors are saved in reserved slots after stdio setup and before the session's limits can lower `RLIMIT_NOFILE` beneath them (`WrapperStdio::capture`). bwrap gets independent null input and output and a diagnostics stderr; only the trampoline installs the payload's at 0–2, before its sweep. The parent releases its copies right after the fork, so early EOF or `EPIPE` does not wait for bwrap to exit. A selected stdout tty is the exception: bwrap needs it to bind `/dev/console`, so the payload shares it and no early release is promised.
+- **A terminal among the streams is the program's private one**, and the trampoline leads a session on it before it enters its confinement or hands its group over (`take_terminal`) ([[invariants/a-confined-command-never-holds-the-persons-terminal|a-confined-command-never-holds-the-persons-terminal]]).
 - **The trampoline pins and opens nothing before it is confined** (`serve_warrant` precedes `sandbox::boot`).
 
 ## The report

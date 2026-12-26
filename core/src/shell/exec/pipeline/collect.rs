@@ -463,15 +463,13 @@ impl CollectState {
         let (tx, rx) = std::sync::mpsc::channel();
         let slot = Slot { ix: 0, tx };
         let run_output = shell.io.stdout.is_stdout() || shell.io.stderr.is_stdout();
-        let (stage, terminal) = started.register(&slot, None, run_output);
-        // A lone leader's zombie pins its group through settlement.
-        let owned = match &group {
-            #[cfg(unix)]
-            Group::Owns => Some(GroupHandle::led_by(Arc::clone(&stage.watch))),
-            #[cfg(windows)]
-            Group::Owns => stage.watch.group(),
-            _ => None,
-        };
+        let mut stage = started.register(&slot, None, run_output);
+        let terminal = std::mem::take(&mut stage.terminal);
+        // A lone leader's zombie pins its group through settlement. In a stage it
+        // is a payload like the stage's own.
+        let owned = (matches!(group, Group::Owns) && shell.local.stage.is_none())
+            .then(|| stage.payload.take())
+            .flatten();
         let mut state = Self {
             stages: Vec::new(),
             observed: Vec::new(),
@@ -647,12 +645,13 @@ impl CollectState {
     }
 
     /// Include payload groups in separate sessions regardless of `own`. With
-    /// `own`, also address the owned group or individual external PIDs.
+    /// `own`, also address the owned group, or by PID the externals without one.
     fn addresses(&self, own: bool) -> impl Iterator<Item = Address<'_>> {
         let group = self.owned.as_ref().filter(|_| own).map(Address::Group);
         let by_pid = matches!(self.group, Group::Joins(_) | Group::Shares);
         let pids = (own && by_pid).then(|| {
             self.live_externals()
+                .filter(|external| external.payload.is_none())
                 .map(|external| Address::Pid(&external.watch))
         });
         let payload_groups = self
@@ -814,13 +813,13 @@ impl CollectState {
 }
 
 impl Started {
-    /// Register with the reaper. A lone collector keeps the returned terminal guard.
+    /// Register with the reaper.
     pub(super) fn register(
         self,
         slot: &Slot,
         frame: Option<Box<StageFrame>>,
         run_output: bool,
-    ) -> (LiveExternal, TerminalGuard) {
+    ) -> LiveExternal {
         let Self {
             shown,
             spawned:
@@ -833,9 +832,20 @@ impl Started {
             denials,
             drains,
         } = self;
-        let stage = LiveExternal {
-            watch: slot.watch(child),
-            payload: group.wrapped_payload().cloned(),
+        let watch = slot.watch(child);
+        let payload = match group {
+            #[cfg(unix)]
+            Group::Owns => Some(GroupHandle::led_by(Arc::clone(&watch))),
+            #[cfg(windows)]
+            Group::Owns => watch.group(),
+            #[cfg(target_os = "linux")]
+            Group::Wrapped(payload) => Some(payload),
+            Group::Joins(_) | Group::Shares => None,
+        };
+        LiveExternal {
+            watch,
+            payload,
+            terminal,
             run_output,
             end: ExternalEnd {
                 domain,
@@ -844,8 +854,7 @@ impl Started {
                 frame,
                 denials,
             },
-        };
-        (stage, terminal)
+        }
     }
 
     /// Collect the child and reclaim the terminal before settling its domain and pumps.

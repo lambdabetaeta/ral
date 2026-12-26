@@ -11,14 +11,13 @@ mod sentinel;
 mod stage;
 mod thread;
 
-use crate::io::child::Connection;
 use crate::ir::Comp;
-use crate::process::{GroupOwner, Placement, TerminalGuard, TerminalInput, TerminalSnapshot};
+use crate::process::{GroupOwner, Lender, TerminalGuard, TerminalInput};
 use crate::shell::runtime::{Env, Mooring, Settled, Shell, Value};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
-use super::command::{Prepared, StartFailure};
+use super::command::StartFailure;
 use collect::{CollectState, Event, Slot};
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use collect::{collect_spawned, lone_end};
@@ -26,7 +25,6 @@ use group::PipelineGroup;
 use launch::{PipelineLaunch, spawn_stage};
 use resolve::{StageLaunch, resolve_pipeline};
 use route::open_stage_routes;
-use stage::{StageHandle, StageKind};
 
 /// Evaluator entry point for a stage thread.
 pub(crate) type StageEval = fn(Arc<Comp>, Env, &Mooring, &mut Shell) -> Settled<Value>;
@@ -45,12 +43,16 @@ pub(crate) fn run(
 
     let (tx, rx) = std::sync::mpsc::channel();
 
-    let (group, terminal, input) = match shell.group_owner(mooring) {
-        GroupOwner::Stage(membership) => (
-            PipelineGroup::joining(membership),
-            TerminalGuard::default(),
-            TerminalInput::Readable,
-        ),
+    let (group, terminal, input, lender) = match shell.group_owner(mooring) {
+        GroupOwner::Stage(membership) => {
+            let lender = membership.lender();
+            (
+                PipelineGroup::joining(membership),
+                TerminalGuard::default(),
+                TerminalInput::Readable,
+                lender,
+            )
+        }
         GroupOwner::Session { permit, .. } => {
             // Readable input requires handover to succeed before launch.
             let input = if permit.is_some() {
@@ -58,10 +60,13 @@ pub(crate) fn run(
             } else {
                 TerminalInput::Withheld
             };
+            let lender = permit.map(|permit| permit.lender());
             // Capture terminal modes before spawning the anchor.
-            let snapshot = permit.map(TerminalSnapshot::capture);
+            let snapshot = lender.clone().map(Lender::capture);
             let (group, terminal) = PipelineGroup::prepare(tx.clone(), snapshot)?;
-            (group, terminal, input)
+            // Grants only narrow: every stage is confined, or a free one may read.
+            let lender = lender.filter(|_| shell.confines());
+            (group, terminal, input, lender)
         }
     };
 
@@ -73,33 +78,11 @@ pub(crate) fn run(
         eval,
         group: &group,
         input,
+        lender,
     };
     let launched = launch(stages, launches, &mut pipeline, &mut collect, &tx);
     // Let the channel close when the last producer drops its sender.
     drop(tx);
-    finish(group, collect, launched, mooring, shell)
-}
-
-/// Run a wrapped program as a pipeline of one stage, whose anchor holds the
-/// terminal for it and hears its keys.
-pub(crate) fn run_alone(
-    command: Prepared,
-    snapshot: TerminalSnapshot,
-    mooring: &Mooring,
-    shell: &mut Shell,
-) -> Settled<Value> {
-    let io = Connection::new(&shell.io.stdin, &shell.io.stdout, &shell.io.stderr)
-        .map_err(|e| command.connection_error(&e))?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    let (group, terminal) = PipelineGroup::prepare(tx.clone(), Some(snapshot))?;
-    let mut collect = CollectState::new(rx, &group, terminal, shell.scope.clone(), mooring);
-    let placement = Placement::Join(group.membership(&shell.scope));
-    let launched = command.start(io, placement, &shell.scope).map(|started| {
-        let run_output = shell.io.stdout.is_stdout() || shell.io.stderr.is_stdout();
-        let slot = Slot { ix: 0, tx };
-        let (stage, _) = started.register(&slot, None, run_output);
-        collect.push(StageHandle::new(StageKind::External(stage), None, slot));
-    });
     finish(group, collect, launched, mooring, shell)
 }
 

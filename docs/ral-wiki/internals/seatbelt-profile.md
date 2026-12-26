@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 5eeb5c91c
-verified_at_date: 2026-12-24
+verified_at_commit: 1a05dbbd7
+verified_at_date: 2026-12-26
 anchors: [apply_profile, build_profile, Profile, emit_fs_restricted, emit_exec_rules, emit_lookups, emit_pins, socket_clauses, gpu_caches, WITHHELD_SERVICES, Denials::hint, collect_output]
 ---
 
@@ -44,7 +44,7 @@ anchors: [apply_profile, build_profile, Profile, emit_fs_restricted, emit_exec_r
 
 - **Mach services are named, never wholesale,** since a Mach name reaches a daemon that acts on the user's behalf outside the profile. Admitted: `com.apple.dyld`, the notification center, opendirectoryd's libinfo and membership (`getpwuid`, `whoami`), and the loggers. Withheld, each with its reason as data in `WITHHELD_SERVICES` so the denial hint can quote it: `launchservicesd` (`open -a Terminal ./payload.command` would be a full escape, `open https://…` egress under ``offline``), the pasteboard, and `SecurityServer`, which hands out keychain items. Withholding securityd costs cargo's bundled libgit2 its TLS handshake, so exarch tells cargo to fetch through the `git` binary (`CONFINED_TOOL_SETTINGS`).
 - **`(allow signal (target same-sandbox))`** binds sending only: descendants share the instance, two per-command children of one grant do not.
-- **`(allow file-ioctl)`, less three requests:** a full-screen child needs `tcsetattr`. Denying `TIOCSTI` keeps keystroke injection refused should Seatbelt's `hid-control` gate move. Denying `TIOCSPGRP` leaves it to ral to say who holds the terminal ([[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]]). Denying `TIOCGPGRP` with it tells a shell at its start that it has no job control; one that learnt it only at its first job would leave that job in the background, unable to read. They are written as numbers, since the compilers of macOS 13 and 14 bind no such names. What remains is a declared limit ([[design/sandbox-limits|sandbox-limits]]).
+- **`(allow file-ioctl)`, less `TIOCSTI`:** a full-screen child needs `tcsetattr`, and a shell job control, on a terminal that is its own ([[invariants/a-confined-command-never-holds-the-persons-terminal|a-confined-command-never-holds-the-persons-terminal]]). Denying `TIOCSTI` keeps keystroke injection refused should Seatbelt's `hid-control` gate move; it is written as a number, since the compilers of macOS 13 and 14 bind no such name.
 - **Process, memory and device carve-outs:** `process-fork` (gated apart from exec), `sysctl-read`, `(allow file-read* (literal "/"))` for dyld, the write of `/dev/null`, `/dev/zero`, `/dev/tty` and `/dev/dtracehelper`, the ICU timezone database, two POSIX shared-memory reads, and Python multiprocessing's `/mp-` and `/psm_` names.
 - **`sysctl-read` stays open:** narrowing it does not close the `KERN_PROCARGS2` read of other processes' argv and environment ([[design/sandbox-limits|sandbox-limits]]).
 

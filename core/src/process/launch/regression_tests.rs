@@ -43,9 +43,13 @@ fn kept(launch: ProgramLaunch, placement: Placement, scope: &Scope) -> Unstarted
 }
 
 fn detached(launch: ProgramLaunch, scope: &Scope) -> Unstarted {
-    launch
-        .spawn_detached(scope)
-        .expect_err("the report must prevent a detached spawn from succeeding")
+    // With streams, which `ProgramLaunch::spawn_detached` would take away.
+    #[allow(clippy::match_same_arms, reason = "of one type on macOS alone")]
+    match launch {
+        ProgramLaunch::Direct(launch) => launch.spawn_detached(scope),
+        ProgramLaunch::Wrapped(launch) => launch.spawn_detached(scope),
+    }
+    .expect_err("the report must prevent a detached spawn from succeeding")
 }
 
 /// `program` with no standard stream of the harness's.
@@ -201,7 +205,7 @@ fn tenant_report_failure(pty: &PrivatePty) {
     let permit = crate::process::TerminalAccess::Leased
         .reach(Some(&lease), &scope)
         .unwrap();
-    let snapshot = crate::process::TerminalSnapshot::capture(permit);
+    let snapshot = permit.lender().capture();
     let launch = reported(cmd, report, None);
     let (finished, finish) = mpsc::channel();
     let worker = std::thread::spawn(move || {
@@ -228,60 +232,38 @@ fn tenant_report_failure(pty: &PrivatePty) {
 /// A request that records, when it is released, whether its child was
 /// reaped by then.
 struct Released {
-    child: Option<i32>,
+    pid: std::fs::File,
     reaped: mpsc::Sender<bool>,
 }
 
 impl Drop for Released {
     fn drop(&mut self) {
-        let _ = self.reaped.send(self.child.is_some_and(reaped));
+        let _ = self.reaped.send(reaped(child_pid(&self.pid)));
     }
 }
 
 /// The request holds what teardown must outlive, a tenant's saved terminal
 /// modes: a failed birth releases it only once the child is reaped.
 #[test]
-#[allow(
-    clippy::result_large_err,
-    reason = "the landing returns its request beside the refusal, as every landing does"
-)]
 fn a_failed_birth_releases_its_request_only_after_reaping() {
-    use crate::fact::{PrepareCause, PrepareFailure, PrepareStep};
-
     let (reaped, released) = mpsc::channel();
-    let mut launch = Launch::new("/bin/sh");
-    launch.args(["-c", "sleep 1000"]);
-    let why = launch
-        .born(
-            &crate::process::group::Step::NewLeader,
-            Released {
-                child: None,
-                reaped,
-            },
-            &SessionScope::default().child(),
-            |mut request, leader, _| {
-                request.child = Some(leader.label().as_raw());
-                let refusal =
-                    super::handover_refused(leader, &io::Error::from_raw_os_error(libc::EIO));
-                Err::<((), crate::process::TerminalGuard), _>((
-                    request,
-                    Unstarted::Refused(refusal),
-                ))
-            },
-        )
-        .err()
-        .expect("a refused landing fails the birth");
-    let LaunchFailure::Prepare(PrepareFailure {
-        step: PrepareStep::TerminalToGroup(_),
-        cause: PrepareCause::Io(cause),
-    }) = crate::test_helper::refusal(why)
-    else {
-        panic!("the landing's own refusal is the birth's");
+    let (cmd, pid, mut ready) = waiting_child(None);
+    let (report, startup) = report();
+    let request = Released {
+        pid: pid.reopen().unwrap(),
+        reaped,
     };
-    assert_eq!(
-        *cause,
-        crate::io::failure(&io::Error::from_raw_os_error(libc::EIO))
-    );
+    let birth = std::thread::spawn(move || {
+        let step = crate::process::group::Step::NewLeader;
+        let scope = SessionScope::default().child();
+        let landed =
+            |_, _| -> ((), crate::process::TerminalGuard) { panic!("a refused birth never lands") };
+        let birth = Launch::trampolined(cmd, report).born(&step, request, &scope, landed);
+        birth.err().expect("the report refuses")
+    });
+    ready.expect(b'R').unwrap();
+    startup.refused(crate::test_helper::REFUSAL);
+    assert_failure(birth.join().unwrap(), false);
     assert_eq!(released.try_recv(), Ok(true), "released before the reap");
 }
 
@@ -333,7 +315,7 @@ fn wrapped_startup_failure_kills_the_transferred_payload_group() {
 fn a_direct_tenants_refused_report_reaps_and_restores_modes() {
     terminal::isolated(
         "process::launch::regression_tests::a_direct_tenants_refused_report_reaps_and_restores_modes",
-        Mode::NonControlling,
+        Mode::Controlling,
         tenant_report_failure,
     );
 }

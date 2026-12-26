@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 019b14962
-generated_at_date: 2026-12-25
+generated_at_commit: 1a05dbbd7
+generated_at_date: 2026-12-26
 covers_paths: [core/src/io/, core/src/io.rs]
 ---
 
@@ -14,7 +14,7 @@ covers_paths: [core/src/io/, core/src/io.rs]
 - `source.rs` — `Source`, a stage's byte input: `Terminal` (the inherited fd 0), `Empty` (immediate EOF, no fall-through to fd 0) and `Reader` (a pipe or file). `Source::reader` hands out a duplicate and never takes the source; a `SourceReader` is a bare descriptor, read only once `interruptible` has bound it to a scope; `Source::offered` replaces a withheld `Terminal` with `Empty`.
 - `sink.rs` — `Sink`, byte output and destination identity; `takes_color`, the one question `_ansi-ok`, `help` and `explain` ask before colouring (some branch is ral's own stdout or a `Sink::Prompt`, the capture of a prompt hook's run, and `terminal::ui_color`); `Sink::Pipe` carries the writing stage's `ScopeNode` for `write_sliced`. `ByteBuffer` keeps a capped prefix plus the total of its stream, `Sink::lose` adding what was lost before it arrived, and `Retained` is whole iff they agree ([[design/capture|capture]]); on the wire it is that prefix in base64 and the total ([[map/core/transport|transport]]).
 - `edge.rs` — `Edge`, which marks an interior pipe's reader as finished, shared by its writer and the collector ([[decisions/260905_the-cut-is-at-the-write|the-cut-is-at-the-write]]).
-- `child.rs` — `Connection` binds child descriptors; `PendingDrains` owns readers before threads start. `Drains` exposes `join_under`, `finish_cut` and Linux `hand_off` ([[internals/output-capture-and-detachment|output capture and detachment]]).
+- `child.rs` — `Connection` binds child descriptors, and `child/enclosed.rs` (Unix) keeps terminals out of a confined program's; `PendingDrains` owns readers before threads start. `Drains` exposes `join_under`, `finish_cut` and Linux `hand_off` ([[internals/output-capture-and-detachment|output capture and detachment]]).
 - `poll.rs` — `pending_bytes`, the shared unread-pipe probe; Unix `poll_slice` and Windows `Interrupter` and `aborted` support scoped waits, and `blocking` makes one call that may block, under the scope an interrupt of it is judged by ([[internals/cancellation|cancellation]]).
 - `regime.rs` — `RunIo` and `RunStdin`, what a run asks of its streams.
 - `bounded.rs` — `read_bounded`, a read that refuses a stream over a limit.

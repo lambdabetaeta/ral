@@ -103,6 +103,9 @@ impl Connection {
     }
 }
 
+#[cfg(unix)]
+mod enclosed;
+
 /// Duplicate a shell stream for a different child descriptor.
 #[cfg(unix)]
 fn lend(stream: &impl std::os::fd::AsFd) -> io::Result<StdioSpec> {
@@ -143,20 +146,26 @@ impl PendingDrains {
             (Sink::Stderr, OutFd::Stdout) => lend(&io::stderr()),
             (Sink::File(file), _) => Ok(StdioSpec::from_owned(file.try_clone()?)),
             (Sink::Pipe { writer, .. }, _) => Ok(StdioSpec::from_owned(writer.try_clone()?)),
-            _ => {
-                let (reader, writer) = crate::process::cloexec_pipe()?;
-                self.0.push(PendingDrain {
-                    reader,
-                    sink: sink.clone(),
-                    #[cfg(target_os = "linux")]
-                    stream: match fd {
-                        OutFd::Stdout => StandardStream::Stdout,
-                        OutFd::Stderr => StandardStream::Stderr,
-                    },
-                });
-                Ok(StdioSpec::from_owned(writer))
-            }
+            _ => self.pipe(sink.clone(), fd),
         }
+    }
+
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(unused_variables, reason = "only a guest's domain names the stream")
+    )]
+    fn pipe(&mut self, sink: Sink, fd: OutFd) -> io::Result<StdioSpec> {
+        let (reader, writer) = crate::process::cloexec_pipe()?;
+        self.0.push(PendingDrain {
+            reader,
+            sink,
+            #[cfg(target_os = "linux")]
+            stream: match fd {
+                OutFd::Stdout => StandardStream::Stdout,
+                OutFd::Stderr => StandardStream::Stderr,
+            },
+        });
+        Ok(StdioSpec::from_owned(writer))
     }
 
     /// Start drains before spawning the child. On failure, drop the launch
@@ -186,6 +195,8 @@ impl PendingDrain {
         scope: Scope,
         #[cfg(test)] setup: impl FnOnce() + Send + 'static,
     ) -> io::Result<DrainThread> {
+        // Other files are given to the program itself.
+        let for_terminal = matches!(self.sink, Sink::File(_));
         #[cfg(target_os = "linux")]
         let (wake, listener, disposition, requests) = {
             let wake = Arc::new(rustix::event::eventfd(0, EventfdFlags::CLOEXEC)?);
@@ -234,6 +245,7 @@ impl PendingDrain {
         Ok(DrainThread {
             thread,
             ended,
+            for_terminal,
             #[cfg(unix)]
             wake,
             #[cfg(target_os = "linux")]
@@ -516,6 +528,8 @@ struct DrainThread {
     thread: JoinHandle<io::Result<()>>,
     /// Disconnects when the thread returns or unwinds.
     ended: mpsc::Receiver<Infallible>,
+    /// It stands for a terminal, whose holders nobody waits for.
+    for_terminal: bool,
     #[cfg(target_os = "linux")]
     wake: Arc<OwnedFd>,
     #[cfg(target_os = "linux")]
@@ -586,12 +600,18 @@ fn combine_delivery(first: Delivery, next: Delivery) -> Delivery {
 }
 
 impl Drains {
-    /// Wait for end of file. Once cancelled, kill once and take only what the
-    /// pipes then hold: a process that left the group may never close them.
+    /// Wait for end of file; a pipe that stands for a terminal is only emptied.
+    /// Once cancelled, kill once and take only what the pipes then hold: a
+    /// process that left the group may never close them.
     pub(crate) fn join_under(self, scope: &Scope, kill: impl FnOnce()) {
-        #[cfg(target_os = "linux")]
         for drain in &self.0 {
-            drain.request(Disposition::Join);
+            if drain.for_terminal {
+                drain.request_finish();
+            }
+            #[cfg(target_os = "linux")]
+            if !drain.for_terminal {
+                drain.request(Disposition::Join);
+            }
         }
         let held = self.0.iter().any(|drain| {
             loop {

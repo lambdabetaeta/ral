@@ -1,12 +1,11 @@
 //! Capture and restore terminal state around a launch.
 
 use std::io;
+use std::sync::Arc;
 
 use super::keys::Ear;
-use super::lease::TerminalPermit;
-#[cfg(unix)]
 use crate::io::terminal::ControllingTerminal;
-use crate::process::cancel::CancelCause;
+use crate::process::cancel::{CancelCause, ScopeNode};
 use crate::process::{LeaderGroup, Signal};
 
 #[cfg(unix)]
@@ -26,15 +25,11 @@ pub(crate) struct TerminalSnapshot {
 }
 
 impl TerminalSnapshot {
-    pub(crate) fn capture(permit: TerminalPermit<'_>) -> Self {
-        let (terminal, home) = permit.into_parts();
-        Self {
-            saved: sys::Saved::capture(terminal),
-            ear: Ear::new(home),
-        }
-    }
-
     /// Refusal retains state until any mode-changing child is torn down.
+    #[allow(
+        clippy::result_large_err,
+        reason = "a refusal hands back the captured terminal state"
+    )]
     pub(crate) fn lend(self, leader: LeaderGroup<'_>) -> Result<TerminalGuard, (Self, io::Error)> {
         match self.saved.hand_over(leader) {
             Ok(()) => Ok(self.lent()),
@@ -49,19 +44,49 @@ impl TerminalSnapshot {
 
     /// The terminal a child takes for its own group.
     #[cfg(unix)]
-    pub(in crate::process) fn terminal(&self) -> std::sync::Arc<ControllingTerminal> {
+    pub(in crate::process) fn terminal(&self) -> Arc<ControllingTerminal> {
         self.saved.terminal()
     }
 
-    /// The foreground is the child's already.
+    /// The private terminal that a confined child holds in this one's place.
+    #[cfg(unix)]
+    pub(crate) fn private(&mut self) -> io::Result<std::os::fd::OwnedFd> {
+        self.saved.private()
+    }
+
+    /// Whether a child holds one.
+    #[cfg(unix)]
+    pub(crate) const fn is_private(&self) -> bool {
+        self.saved.is_private()
+    }
+
+    /// The child runs, and holds the foreground already or a private terminal.
     pub(crate) fn lent(self) -> TerminalGuard {
-        TerminalGuard(Some((self.ear, self.saved)))
+        #[cfg(unix)]
+        self.saved.carry_keys();
+        TerminalGuard(Some(Box::new((self.ear, self.saved))))
+    }
+}
+
+/// What a permit lends, for a confined pipeline to pass on to its last stage.
+#[derive(Clone, Debug)]
+pub(crate) struct Lender {
+    pub(in crate::process) terminal: Arc<ControllingTerminal>,
+    pub(super) home: ScopeNode,
+}
+
+impl Lender {
+    pub(crate) fn capture(self) -> TerminalSnapshot {
+        TerminalSnapshot {
+            saved: sys::Saved::capture(self.terminal),
+            ear: Ear::new(self.home),
+        }
     }
 }
 
 /// A loan that is out, if there is one.
 #[derive(Default)]
-pub(crate) struct TerminalGuard(Option<(Ear, sys::Saved)>);
+pub(crate) struct TerminalGuard(Option<Box<(Ear, sys::Saved)>>);
 
 impl TerminalGuard {
     /// The strongest cause that a key has delivered to the group lent the terminal.
@@ -71,8 +96,8 @@ impl TerminalGuard {
 
     /// Restore the terminal. `last` ended a leader that no anchor reports for.
     pub(crate) fn reclaim(self, last: Option<Signal>) {
-        if let Some(((ear, _saved), signal)) = self.0.zip(last) {
-            ear.hear(signal);
+        if let Some((loan, signal)) = self.0.zip(last) {
+            loan.0.hear(signal);
         }
     }
 }

@@ -4,7 +4,10 @@
 
 use super::super::launch::Image;
 use super::{Confined, Slots, Warrant};
-use crate::fact::{HandoffField, LaunchFailure, LaunchImageSubject, WarrantFailure};
+use crate::fact::{
+    HandoffField, LaunchFailure, LaunchImageSubject, PrepareCause, PrepareFailure, PrepareStep,
+    WarrantFailure,
+};
 use crate::path::RealPath;
 #[cfg(target_os = "linux")]
 use crate::path::shown;
@@ -42,6 +45,24 @@ pub(crate) fn serve_warrant(args: &[OsString]) -> u8 {
             UNSTARTED
         }
     }
+}
+
+/// Lead a session on the private terminal, if the streams have one. The person's
+/// has a session already, and would refuse.
+pub(super) fn take_terminal() -> Result<(), LaunchFailure> {
+    use rustix::{process, stdio, termios};
+    let mut streams = [stdio::stdin(), stdio::stdout(), stdio::stderr()].into_iter();
+    let Some(terminal) = streams.find(|fd| termios::isatty(fd)) else {
+        return Ok(());
+    };
+    // Refused to a session's leader alone, which this then is.
+    let _ = process::setsid();
+    process::ioctl_tiocsctty(terminal).map_err(|e| {
+        LaunchFailure::Prepare(PrepareFailure {
+            step: PrepareStep::TerminalToChild,
+            cause: PrepareCause::Io(Box::new(crate::io::failure(&e.into()))),
+        })
+    })
 }
 
 fn terminal_refusal(failure: &LaunchFailure) -> String {

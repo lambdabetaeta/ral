@@ -248,6 +248,11 @@ impl Shell {
         }
     }
 
+    /// Whether every program launched here is confined.
+    pub(crate) fn confines(&self) -> bool {
+        SandboxProjection::confines(&self.dynamic_env.grants)
+    }
+
     /// True when a non-root capabilities layer is active.
     pub(crate) fn has_active_capabilities(&self) -> bool {
         self.dynamic_env.grants.is_restrictive()

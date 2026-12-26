@@ -112,7 +112,12 @@ impl RustylineFrontend {
         }
         let config = self.rl.config_mut().clone();
         let shown = (prompt.raw(), prompt.shown());
-        let initial = (line.left.as_str(), line.right.as_str());
+        let begun = terminal::UNENDED
+            .lock_ignore_poison()
+            .as_mut()
+            .map(std::mem::take);
+        let left = line.left.clone() + &begun.unwrap_or_default();
+        let initial = (left.as_str(), line.right.as_str());
         let read = || self.rl.readline_with_initial(&shown, initial);
         #[cfg(unix)]
         let read = || self.wake.reading(read);
@@ -124,6 +129,7 @@ impl RustylineFrontend {
                 // A signal that cuts a second key short comes as a `Signal`.
                 Err(ReadlineError::Interrupted | ReadlineError::Signal(_)) => {
                     drop_runs(&mut self.queue);
+                    *terminal::UNENDED.lock_ignore_poison() = Some(String::new());
                     return Read::Again;
                 }
                 Err(ReadlineError::Io(e)) => return failed(&e),

@@ -30,19 +30,23 @@ use crate::authority::policy::{Admitted, Baseline, GrantStack, Program};
 use crate::data::datum::Datum;
 use crate::error::Error;
 use crate::fact::{LaunchFailure, PinFailure, Reason};
+use crate::io::child::{Connection, PendingDrains};
 
 #[cfg(unix)]
 use crate::fact::{ParcelRole, ParcelStep};
 
 use crate::path::{CwdPath, RealPath};
+#[cfg(unix)]
+use crate::process::TerminalSnapshot;
 #[cfg(seccomp)]
 use crate::process::jail::{Identity, Network};
 #[cfg(target_os = "linux")]
 use crate::process::launch::WrappedLaunch;
 #[cfg(unix)]
 use crate::process::report::Report;
-use crate::process::{Group, Ownership, Spawned};
+use crate::process::{Group, Ownership, Placement, Spawned};
 use std::borrow::Cow;
+use std::io;
 #[cfg(unix)]
 use std::os::fd::AsFd;
 #[cfg(any(target_os = "macos", seccomp))]
@@ -69,8 +73,11 @@ pub(crate) enum Confinement {
 
 pub(crate) enum ProgramLaunch {
     Direct(crate::process::Launch),
+    /// A confined program's, in a session of its own.
     #[cfg(target_os = "linux")]
     Wrapped(WrappedLaunch),
+    #[cfg(target_os = "macos")]
+    Wrapped(crate::process::Launch),
     /// A Windows launch whose `AppContainer` token the spawn mints: `image` is
     /// what that token must load.
     #[cfg(windows)]
@@ -81,41 +88,114 @@ pub(crate) enum ProgramLaunch {
     },
 }
 
+/// A launch with its streams, the only one that can be spawned beside ral.
+pub(crate) struct Connected {
+    launch: ProgramLaunch,
+    placement: Placement,
+}
+
 impl ProgramLaunch {
+    /// For all but the streams: [`Self::connect`] replaces those.
     pub(crate) fn launch_mut(&mut self) -> &mut crate::process::Launch {
         match self {
             Self::Direct(launch) => launch,
             #[cfg(target_os = "linux")]
             Self::Wrapped(launch) => launch.launch_mut(),
+            #[cfg(target_os = "macos")]
+            Self::Wrapped(launch) => launch,
             #[cfg(windows)]
             Self::Contained { launch, .. } => launch,
         }
     }
 
-    /// Whether a wrapper places the program, in a group that no terminal is lent to.
-    pub(crate) const fn is_wrapped(&self) -> bool {
-        cfg!(target_os = "linux") && !matches!(self, Self::Direct(_))
+    /// Give the program its streams. A confined one never gets the person's
+    /// terminal, but a private one if `placement` lends and a stream is a terminal.
+    #[cfg_attr(
+        windows,
+        expect(clippy::unnecessary_wraps, reason = "Unix may open a terminal")
+    )]
+    pub(crate) fn connect(
+        mut self,
+        io: Connection,
+        placement: Placement,
+    ) -> io::Result<(Connected, PendingDrains)> {
+        #[cfg(unix)]
+        let (io, placement) = if let Self::Wrapped(_) = &self {
+            let mut loan = placement.loan();
+            let io = io.enclose(&mut loan)?;
+            let lent = loan.filter(TerminalSnapshot::is_private);
+            (io, lent.map_or(Placement::NewSession, Placement::Tenant))
+        } else {
+            (io, placement)
+        };
+        let drains = io.install(self.launch_mut());
+        let connected = Connected {
+            launch: self,
+            placement,
+        };
+        Ok((connected, drains))
     }
 
-    /// A wrapped program's own wrapper places it: `placement` then only says who
-    /// answers for it.
+    /// Spawn with null streams.
+    #[cfg(unix)]
+    pub(crate) fn spawn_detached(
+        mut self,
+        scope: &crate::process::Scope,
+    ) -> Result<crate::process::group::Survivor, crate::process::Unstarted> {
+        use crate::process::StdioSpec::Null;
+        #[allow(clippy::match_same_arms, reason = "of one type on macOS alone")]
+        self.launch_mut().stdin(Null).stdout(Null).stderr(Null);
+        match self {
+            Self::Direct(launch) => launch.spawn_detached(scope),
+            Self::Wrapped(launch) => launch.spawn_detached(scope),
+        }
+    }
+
+    /// Spawn with the streams that the launch was built with.
+    #[cfg(test)]
     pub(crate) fn spawn(
         self,
-        placement: crate::process::Placement,
+        placement: Placement,
         scope: &crate::process::Scope,
-    ) -> Result<crate::process::Spawned<crate::process::Group>, crate::process::Unstarted> {
+    ) -> Result<Spawned<Group>, crate::process::Unstarted> {
+        Connected {
+            launch: self,
+            placement,
+        }
+        .spawn(scope)
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn output(self) -> Result<std::process::Output, crate::process::Unstarted> {
+        #[allow(clippy::match_same_arms, reason = "of one type on macOS alone")]
         match self {
-            Self::Direct(launch) => launch.spawn(placement, scope),
-            #[cfg(target_os = "linux")]
-            Self::Wrapped(launch) => {
-                assert!(
-                    !matches!(placement, crate::process::Placement::Tenant(_)),
-                    "a wrapped program holds no terminal: an anchor must hold it"
-                );
-                launch.spawn(scope)
+            Self::Direct(launch) => launch.output(),
+            Self::Wrapped(launch) => launch.output(),
+        }
+    }
+}
+
+impl Connected {
+    pub(crate) fn spawn(
+        self,
+        scope: &crate::process::Scope,
+    ) -> Result<Spawned<Group>, crate::process::Unstarted> {
+        let Self { launch, placement } = self;
+        match launch {
+            ProgramLaunch::Direct(launch) => launch.spawn(placement, scope),
+            #[cfg(unix)]
+            ProgramLaunch::Wrapped(launch) => {
+                #[cfg(target_os = "linux")]
+                let mut spawned = launch.spawn(scope)?;
+                #[cfg(target_os = "macos")]
+                let mut spawned = launch.spawn(Placement::NewSession, scope)?;
+                if let Some(loan) = placement.loan() {
+                    spawned.terminal = loan.lent();
+                }
+                Ok(spawned)
             }
             #[cfg(windows)]
-            Self::Contained {
+            ProgramLaunch::Contained {
                 mut launch,
                 projection,
                 image,
@@ -125,27 +205,6 @@ impl ProgramLaunch {
                 launch.contain(Box::new(token));
                 launch.spawn(placement, scope)
             }
-        }
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn spawn_detached(
-        self,
-        scope: &crate::process::Scope,
-    ) -> Result<crate::process::group::Survivor, crate::process::Unstarted> {
-        match self {
-            Self::Direct(launch) => launch.spawn_detached(scope),
-            #[cfg(target_os = "linux")]
-            Self::Wrapped(launch) => launch.spawn_detached(scope),
-        }
-    }
-
-    #[cfg(all(test, unix))]
-    pub(crate) fn output(self) -> Result<std::process::Output, crate::process::Unstarted> {
-        match self {
-            Self::Direct(launch) => launch.output(),
-            #[cfg(target_os = "linux")]
-            Self::Wrapped(launch) => launch.output(),
         }
     }
 }
@@ -359,7 +418,7 @@ fn sandboxed_command(
     }
     #[cfg(target_os = "macos")]
     {
-        macos_sandboxed_command(projection, image, args).map(ProgramLaunch::Direct)
+        macos_sandboxed_command(projection, image, args).map(ProgramLaunch::Wrapped)
     }
     #[cfg(windows)]
     {

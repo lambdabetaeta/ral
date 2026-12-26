@@ -620,3 +620,33 @@ fn finite_finish_retries_an_interrupt_sent_just_before_the_source_read() {
     resume_read.send(()).unwrap();
     wait(&in_background(move || Drains(vec![drain]).finish_cut())).unwrap();
 }
+
+/// Its output reaches the screen through ral, which waits for nobody who still
+/// holds the pipe.
+#[cfg(unix)]
+#[test]
+fn a_confined_program_that_is_lent_nothing_holds_no_terminal() {
+    use crate::test_helper::terminal::{Mode, isolated};
+    isolated(
+        "io::child::tests::a_confined_program_that_is_lent_nothing_holds_no_terminal",
+        Mode::Controlling,
+        |pty| {
+            let screen = || Sink::File(Arc::new(pty.slave().try_clone().unwrap()));
+            let io = Connection::new(&Source::Terminal, &screen(), &screen()).unwrap();
+            let io = io.enclose(&mut None).unwrap();
+            assert!(matches!(io.stdin, StdioSpec::Null));
+            assert!(
+                matches!(io.stderr, Stderr::Stdout),
+                "their lines keep their order"
+            );
+            let StdioSpec::Owned(held) = io.stdout else {
+                panic!("a pipe stands for the terminal");
+            };
+            let scope = crate::process::SessionScope::default().child();
+            let drains = io.drains.start(&scope).unwrap();
+            rustix::io::write(&held, b"said\n").unwrap();
+            drains.join_under(&scope, || ());
+            assert_eq!(pty.shown(), "said\r\n");
+        },
+    );
+}

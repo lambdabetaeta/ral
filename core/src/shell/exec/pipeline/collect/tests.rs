@@ -37,7 +37,7 @@ pub(in super::super) fn assumed_terminal(
     let permit = crate::process::TerminalAccess::Leased
         .reach(Some(&lease), home)
         .expect("permit");
-    crate::process::TerminalSnapshot::capture(permit).lent()
+    permit.lender().capture().lent()
 }
 
 fn stage_frame(shell: &Shell, record: CommandRecord) -> StageFrame {
@@ -624,6 +624,7 @@ fn a_stronger_cause_mid_teardown_sends_its_own_signal_once() {
         let external = StageKind::External(LiveExternal {
             watch,
             payload: None,
+            terminal: TerminalGuard::default(),
             run_output: false,
             end: ExternalEnd::bare(),
         });
@@ -1150,6 +1151,7 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
             let stage = LiveExternal {
                 watch: slot.watch(child),
                 payload: None,
+                terminal: TerminalGuard::default(),
                 run_output: false,
                 end: ExternalEnd {
                     drains,
@@ -1197,6 +1199,7 @@ fn what_a_wrapped_command_left_ends_with_it_unless_a_domain_holds_it() {
         let stage = LiveExternal {
             watch: slot.watch(sh("exit 0")),
             payload: Some(payload.clone()),
+            terminal: TerminalGuard::default(),
             run_output: false,
             end: ExternalEnd {
                 domain,

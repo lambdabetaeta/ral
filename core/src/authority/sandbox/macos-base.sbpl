@@ -67,13 +67,9 @@
 (allow ipc-posix-shm (ipc-posix-name-prefix "/psm_"))
 
 ;; Unfiltered: a full-screen child needs `tcsetattr`, which `file-ioctl`
-;; gates.  The denies are by number: older compilers bind none of the names.
+;; gates.
 (allow file-ioctl)
 ;; TIOCSTI.  Keystroke injection is Seatbelt's `hid-control`, never allowed
-;; here; this keeps it refused should that gate move.
+;; here; this keeps it refused should that gate move.  By number: older
+;; compilers bind no such name.
 (deny file-ioctl (ioctl-command 2147578994))
-;; TIOCSPGRP: only ral says which group holds the terminal.
-(deny file-ioctl (ioctl-command 2147775606))
-;; TIOCGPGRP: a shell that cannot ask does without job control, and leaves its
-;; jobs in the group that holds the terminal.
-(deny file-ioctl (ioctl-command 1074033783))

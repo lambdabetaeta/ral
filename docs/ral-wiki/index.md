@@ -222,6 +222,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-teardown-cancels-before-it-joins|a-teardown-cancels-before-it-joins]] — Teardown cancels work before blocking on joins; Exarch teardown does not decide a close or report.
 - [[invariants/a-watched-pid-is-reaped-only-by-its-watch|a-watched-pid-is-reaped-only-by-its-watch]] — Once a child is watched only its watch may signal or reap it, so no signal ever reaches a recycled pid.
 - [[invariants/no-program-runs-before-ral-holds-its-group|no-program-runs-before-ral-holds-its-group]] — A kept Linux launch starts no program until ral has received and verified the payload's group pidfd and answered `ACK`.
+- [[invariants/a-confined-command-never-holds-the-persons-terminal|a-confined-command-never-holds-the-persons-terminal]] — On Linux and macOS a confined program gets the person's terminal neither as a descriptor nor through its session; alone or last in the foreground it has a private one, whose bytes ral carries.
 - [[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]] — A child is handed the terminal only through the session's lease, minted once at startup iff ral owned the foreground of its controlling terminal, and only to a group led by its child.
 - [[invariants/the-terminal-returns-before-the-pumps|the-terminal-returns-before-the-pumps]] — The terminal is reclaimed as soon as its tenants are dead, before any output pump is joined.
 

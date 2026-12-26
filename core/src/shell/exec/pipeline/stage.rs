@@ -10,7 +10,7 @@ use crate::io::child::Drains;
 #[cfg(test)]
 use crate::process::Scope;
 use crate::process::domain::Domain;
-use crate::process::{CancelCause, GroupHandle, WaitOutcome, Watch};
+use crate::process::{CancelCause, GroupHandle, TerminalGuard, WaitOutcome, Watch};
 use crate::shell::runtime::Provenance;
 use std::sync::Arc;
 
@@ -26,8 +26,10 @@ pub(super) struct StageHandle {
 /// A running external stage. Its watch reports the exit to the collector.
 pub(super) struct LiveExternal {
     pub(super) watch: Arc<Watch>,
-    /// A wrapped stage's payload group, outside the collector's group.
+    /// A confined stage's own group, outside the collector's.
     pub(super) payload: Option<GroupHandle>,
+    /// Its own loan, which ends with it: a pipeline's belongs to the collector.
+    pub(super) terminal: TerminalGuard,
     /// It writes the run's own stdout, itself or through a drain.
     pub(super) run_output: bool,
     pub(super) end: ExternalEnd,
@@ -130,9 +132,9 @@ impl StageHandle {
     }
 
     /// Reap only after the live slot is cleared and can no longer signal this
-    /// PID. A group handle keeps its leader unreaped. What a wrapped stage left
-    /// in its group ends here, as a private pid namespace would have ended it;
-    /// what a guest's domain holds is the session's to adopt.
+    /// PID. A group handle keeps its leader unreaped. What a confined stage
+    /// left in its group ends here, as a private pid namespace would have ended
+    /// it; what a guest's domain holds is the session's to adopt.
     pub(super) fn file_external_end(self, outcome: WaitOutcome) -> StageEnd {
         let Self {
             held, kind, sent, ..
@@ -140,6 +142,7 @@ impl StageHandle {
         let StageKind::External(LiveExternal {
             watch,
             payload,
+            terminal,
             run_output,
             end,
         }) = kind
@@ -152,6 +155,7 @@ impl StageHandle {
         if let (Some(group), None) = (payload, &end.domain) {
             group.kill();
         }
+        terminal.reclaim(outcome.death());
         drop(held);
         let abandoned = run_output
             && sent.is_none()
@@ -183,6 +187,7 @@ impl StageHandle {
             StageKind::External(LiveExternal {
                 watch,
                 payload,
+                terminal: TerminalGuard::default(),
                 run_output: false,
                 end: ExternalEnd::bare(),
             }),

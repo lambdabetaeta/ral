@@ -7,12 +7,12 @@ use std::marker::PhantomData;
 use std::num::NonZeroI32;
 use std::sync::Arc;
 
-use super::TerminalSnapshot;
 use super::cancel::{CancelCause, Scope};
 #[cfg(unix)]
 use super::outcome::Signal;
 #[cfg(unix)]
 use super::signal::KILL;
+use super::{Lender, TerminalSnapshot};
 
 #[cfg(target_os = "linux")]
 pub(crate) mod pidfd;
@@ -207,10 +207,29 @@ pub(crate) enum Placement {
 }
 
 impl Placement {
+    /// The loan that this placement makes a confined program, whose session is
+    /// its own wherever it is placed.
+    #[cfg(unix)]
+    pub(crate) fn loan(self) -> Option<TerminalSnapshot> {
+        match self {
+            Self::Tenant(snapshot) => Some(snapshot),
+            Self::Join(Membership { lender, group, .. }) => {
+                // A shell may have taken the terminal from the group since.
+                let held = |lender: &Lender| rustix::termios::tcgetpgrp(&lender.terminal.input);
+                let lender = lender.filter(|lender| held(lender) == Ok(group.as_pid()));
+                lender.map(Lender::capture)
+            }
+            Self::Inherit | Self::NewSession => None,
+        }
+    }
+
     /// The child-side group placement step.
     pub(super) fn step(&self) -> Step {
         match self {
             Self::Inherit => Step::Inherit,
+            #[cfg(unix)]
+            Self::Tenant(snapshot) => Step::Foreground(snapshot.terminal()),
+            #[cfg(windows)]
             Self::Tenant(_) => Step::NewLeader,
             Self::NewSession => Step::NewSession,
             Self::Join(membership) => Step::Join(membership.group().to_owned()),
@@ -249,11 +268,26 @@ impl Step {
 pub(crate) struct Membership {
     group: Joined,
     stage: Scope,
+    /// The last stage's alone, and only where every stage is confined: a program
+    /// in the group would lose its keys to it.
+    lender: Option<Lender>,
 }
 
 impl Membership {
     pub(crate) const fn new(group: Joined, stage: Scope) -> Self {
-        Self { group, stage }
+        Self {
+            group,
+            stage,
+            lender: None,
+        }
+    }
+
+    pub(crate) fn lent_by(self, lender: Option<Lender>) -> Self {
+        Self { lender, ..self }
+    }
+
+    pub(crate) fn lender(&self) -> Option<Lender> {
+        self.lender.clone()
     }
 
     pub(crate) const fn group(&self) -> &Joined {
@@ -282,9 +316,9 @@ pub(crate) enum Group {
 }
 
 impl Group {
+    #[cfg(all(test, target_os = "linux"))]
     pub(crate) const fn wrapped_payload(&self) -> Option<&GroupHandle> {
         match self {
-            #[cfg(target_os = "linux")]
             Self::Wrapped(payload) => Some(payload),
             Self::Owns | Self::Joins(_) | Self::Shares => None,
         }

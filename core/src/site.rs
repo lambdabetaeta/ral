@@ -121,6 +121,9 @@ pub(crate) enum Silent {
     /// It raises no card: a terminal-device interaction, not turn-time model
     /// data I/O.
     ControllingTerminal,
+    /// Both ends of a confined command's private terminal, a new device of ral's.
+    #[cfg(unix)]
+    PrivateTerminal,
     /// The kernel's copy of this process's own argv (`/proc/self/cmdline`),
     /// read before `main` on a non-glibc Linux, where std has captured none.
     /// It raises no card: process bootstrap, not model data I/O.

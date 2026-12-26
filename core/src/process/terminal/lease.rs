@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use super::loan::Lender;
 use crate::data::datum::Datum;
 use crate::io::terminal::{ControllingTerminal, TerminalState};
 use crate::process::ScopeNode;
@@ -135,8 +136,11 @@ impl<'a> TerminalPermit<'a> {
         admitted && self.lease.terminal.in_foreground()
     }
 
-    pub(super) fn into_parts(self) -> (Arc<ControllingTerminal>, ScopeNode) {
-        (Arc::clone(&self.lease.terminal), self.home.clone())
+    pub(crate) fn lender(&self) -> Lender {
+        Lender {
+            terminal: Arc::clone(&self.lease.terminal),
+            home: self.home.clone(),
+        }
     }
 }
 

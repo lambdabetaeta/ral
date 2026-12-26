@@ -3,12 +3,11 @@
 use super::{Launch, Spawned, Unstarted};
 
 use crate::process::group::Step;
-use crate::process::{Group, LeaderGroup, Placement, Scope, TerminalGuard};
+use crate::process::{Group, Placement, Scope, TerminalGuard};
 
 impl Launch {
     /// Spawn under the requested placement. A program takes the terminal it is
-    /// lent before `execve`, so no key pressed once it runs is ral's. To a
-    /// trampoline ral hands it over, after the startup report.
+    /// lent before `execve`, so no key pressed once it runs is ral's.
     #[allow(
         clippy::result_large_err,
         reason = "the request retains captured terminal state until the failed child is reaped"
@@ -18,57 +17,28 @@ impl Launch {
         placement: Placement,
         scope: &Scope,
     ) -> Result<Spawned<Group>, Unstarted> {
-        let step = match &placement {
-            #[cfg(unix)]
-            Placement::Tenant(snapshot) if self.launcher.is_none() => {
-                Step::Foreground(snapshot.terminal())
-            }
-            _ => placement.step(),
-        };
-        self.born(
-            &step,
-            placement,
-            scope,
-            |placement, leader, _| match placement {
-                #[cfg(unix)]
-                Placement::Tenant(snapshot) if matches!(step, Step::Foreground(_)) => {
-                    Ok((Group::Owns, snapshot.lent()))
-                }
-                placement => placement.land(leader),
-            },
-        )
+        let step = placement.step();
+        self.born(&step, placement, scope, |placement, _| placement.land())
     }
 
     /// A child leading a fresh group in ral's own session, which its
     /// unreaped child pins.
     pub(crate) fn spawn_leader(self, scope: &Scope) -> Result<Spawned<()>, Unstarted> {
-        self.born(&Step::NewLeader, (), scope, |(), _, _| {
-            Ok(((), TerminalGuard::default()))
+        self.born(&Step::NewLeader, (), scope, |(), _| {
+            ((), TerminalGuard::default())
         })
     }
 }
 
 impl Placement {
-    #[allow(
-        clippy::result_large_err,
-        reason = "the request retains captured terminal state until the failed child is reaped"
-    )]
-    fn land(self, leader: LeaderGroup<'_>) -> Result<(Group, TerminalGuard), (Self, Unstarted)> {
+    fn land(self) -> (Group, TerminalGuard) {
         let group = match self {
             Self::Inherit => Group::Shares,
             Self::NewSession => Group::Owns,
             Self::Join(membership) => Group::Joins(membership),
-            Self::Tenant(snapshot) => {
-                return match snapshot.lend(leader) {
-                    Ok(terminal) => Ok((Group::Owns, terminal)),
-                    Err((snapshot, error)) => Err((
-                        Self::Tenant(snapshot),
-                        Unstarted::Refused(super::handover_refused(leader, &error)),
-                    )),
-                };
-            }
+            Self::Tenant(snapshot) => return (Group::Owns, snapshot.lent()),
         };
-        Ok((group, TerminalGuard::default()))
+        (group, TerminalGuard::default())
     }
 }
 

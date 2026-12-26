@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 70b8311d3
-verified_at_date: 2026-12-25
+verified_at_commit: 1a05dbbd7
+verified_at_date: 2026-12-26
 anchors: [Event, Effect, step, CollectState, CollectState::fold, CollectState::vacate, CollectState::settle_lone, CollectState::cancel_all, CollectState::kill_live, StageObservation, ExternalEnd::observe, drained]
 ---
 
@@ -34,7 +34,7 @@ A stop is not an event: both wait paths — the reaper's scan for a watched chil
 
 `CollectState::fold` is the one place `&mut Shell` reaches an external's settlement.
 
-- `join` runs `drive`, then `vacate`, then `end_anchor`, then `fold`. `vacate` consumes the terminal guard, once no stage is live, before drain settlement, denial lookups and the fold's observation callbacks. On Unix ending the anchor closes its release pipe and joins its report reader. The anchor outlives the loan, so every key is heard by it or by ral, and what it heard is known before the fold. A key ends the last stage as it strikes, so `drive` may see that end first and stop; `join` then runs `cancel_all` under the cause, which kills what the stages left behind. The order does not govern callbacks inside a running thread stage ([[invariants/the-terminal-returns-before-the-pumps|the-terminal-returns-before-the-pumps]]).
+- `join` runs `drive`, then `vacate`, then `end_anchor`, then `fold`. `vacate` consumes the terminal guard, once no stage is live, before drain settlement, denial lookups and the fold's observation callbacks. On Unix ending the anchor closes its release pipe and joins its report reader. A confined last stage has a loan of its own (`LiveExternal::terminal`), which filing its end reclaims against its death, though earlier stages live. The anchor outlives the loan, so every key is heard by it or by ral, and what it heard is known before the fold. A key ends the last stage as it strikes, so `drive` may see that end first and stop; `join` then runs `cancel_all` under the cause, which kills what the stages left behind. The order does not govern callbacks inside a running thread stage ([[invariants/the-terminal-returns-before-the-pumps|the-terminal-returns-before-the-pumps]]).
 - Ending reports does not release group identity. The collector retains its owned group handle through settlement, with an unreaped leader watch on Unix or a Job on Windows. An ordinary drain join can still kill that owned group; a joining collector does not acquire that authority.
 - Stages fold in launch order, so which stage the collector killed first never changes which failure is reported. Audit fragments are merged before the verdict is ranked, so a failing stage still contributes what it observed.
 - The verdict is the strongest break by `Break::rank`: a reader-gone stop naming a node ranks 0, then `Error < Exit < Stopped c`, stops by cause, ties to the earlier stage. The pipeline's value is the last `Ok`, the final stage's whenever it is `Ok`.
@@ -50,7 +50,7 @@ The collector forgives thread stops by node identity and external deaths by the 
 
 ## A lone command
 
-`CollectState::lone` is a collector of one external. `settle_lone` reclaims the terminal against the leader's recorded death, since no anchor reports a key. It uses the same drain and domain settlement, releases the owned group handle, then classifies the ending and applies delivery and cleanup before returning. A wrapped command that is lent the terminal has an anchor, and is a pipeline of one stage in every respect.
+`CollectState::lone` is a collector of one external. `settle_lone` reclaims the terminal against the leader's recorded death, since no anchor reports a key. It uses the same drain and domain settlement, releases the owned group handle, then classifies the ending and applies delivery and cleanup before returning. A confined command alone is collected the same way; inside a stage its group is a payload, killed as its end is filed.
 
 ## Teardown
 

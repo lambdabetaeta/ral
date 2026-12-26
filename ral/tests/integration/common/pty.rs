@@ -72,6 +72,20 @@ impl PtySession {
         self.master.write_all(bytes.as_ref()).unwrap();
     }
 
+    /// Type `bytes` as fast as they are taken, the terminal drained meanwhile.
+    pub fn paste(&mut self, mut bytes: &[u8]) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !bytes.is_empty() {
+            match self.master.write(bytes) {
+                Ok(n) => bytes = &bytes[n..],
+                Err(e) if e.kind() == ErrorKind::WouldBlock => self.tick(),
+                Err(e) => panic!("typing: {e}"),
+            }
+            self.drain();
+            assert!(Instant::now() < deadline, "nobody takes the paste");
+        }
+    }
+
     pub fn send_line(&mut self, line: &str) {
         self.send(format!("{line}\r"));
     }
@@ -165,6 +179,31 @@ impl PtySession {
             s.foreground_pgid().is_some_and(|pgid| pgid != shell)
         });
         assert!(lent, "the terminal was never lent: {}", self.text());
+    }
+
+    /// Wait until ral carries the keys to a confined command's own terminal: a
+    /// command without modes of its own leaves this one cooked otherwise.
+    pub fn wait_for_carried_keys(&mut self, timeout: Duration) {
+        let carried = self.poll_until(timeout, |s| {
+            let modes = s.termios().local_modes;
+            !modes.contains(rustix::termios::LocalModes::ICANON)
+        });
+        assert!(carried, "no private terminal was lent: {}", self.text());
+    }
+
+    /// Wait until what was typed is no longer the terminal's.
+    pub fn wait_for_taken_keys(&mut self, timeout: Duration) {
+        let taken = self.poll_until(timeout, |s| {
+            let slave = s.slave.as_ref().expect("a terminal not hung up");
+            rustix::io::ioctl_fionread(slave).unwrap() == 0
+        });
+        assert!(taken, "nobody took the keys: {}", self.text());
+    }
+
+    pub fn resize(&self, rows: u16, columns: u16) {
+        let mut size = rustix::termios::tcgetwinsize(&self.master).unwrap();
+        (size.ws_row, size.ws_col) = (rows, columns);
+        rustix::termios::tcsetwinsize(&self.master, size).unwrap();
     }
 
     /// The child's exit, the terminal drained meanwhile: on macOS, undrained

@@ -4,6 +4,8 @@ mod job_control;
 mod keys;
 mod lease;
 mod loan;
+#[cfg(unix)]
+mod private;
 
 pub(crate) use job_control::{GroupOwner, TerminalInput};
 pub(crate) use keys::Ear;
@@ -11,4 +13,4 @@ pub use lease::TerminalAccess;
 pub(crate) use lease::{TerminalLease, TerminalPermit};
 #[cfg(unix)]
 pub(in crate::process) use loan::claim;
-pub(crate) use loan::{TerminalGuard, TerminalSnapshot};
+pub(crate) use loan::{Lender, TerminalGuard, TerminalSnapshot};

@@ -575,16 +575,12 @@ pub(crate) struct Prepared {
 
 impl Prepared {
     /// Run the command on the shell's streams and wait for it.
-    pub(crate) fn run(self, mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
+    pub(crate) fn run(self, mooring: &Mooring, shell: &Shell) -> Settled<Value> {
         if shell.is_interactive() {
             shell.terminal().set_title(&self.program.shown);
         }
-        match Placement::command(shell.group_owner(mooring)) {
-            Placement::Tenant(snapshot) if self.launch.is_wrapped() => {
-                super::pipeline::run_alone(self, snapshot, mooring, shell)
-            }
-            placement => self.run_placed(placement, &shell.io.stdin, shell),
-        }
+        let placement = Placement::command(shell.group_owner(mooring));
+        self.run_placed(placement, &shell.io.stdin, shell)
     }
 
     /// Run the command where `placement` says, with `stdin` for the shell's own.
@@ -611,11 +607,14 @@ impl Prepared {
         scope: &Scope,
     ) -> Result<Started, StartFailure> {
         let Self {
-            mut launch,
+            launch,
             confinement,
             program,
         } = self;
-        let drains = (io.install(launch.launch_mut()).start(scope)).map_err(|e| {
+        let (launch, drains) = launch
+            .connect(io, placement)
+            .map_err(|e| Break::from(program.connection_error(&e)))?;
+        let drains = drains.start(scope).map_err(|e| {
             Break::from(
                 Error::io(
                     crate::fact::IoOperation::StartThread,
@@ -626,7 +625,7 @@ impl Prepared {
             )
         })?;
         let begun = Denials::begin();
-        let spawned = match launch.spawn(placement, scope) {
+        let spawned = match launch.spawn(scope) {
             Ok(spawned) => spawned,
             Err(why) => {
                 return Err(StartFailure {
@@ -644,12 +643,8 @@ impl Prepared {
         })
     }
 
-    /// The error for streams that could not be connected to this command.
     pub(super) fn connection_error(&self, e: &std::io::Error) -> Error {
-        crate::process::launch::prepare_io(
-            crate::fact::PrepareStep::ProgramStreams(self.program.shown.clone()),
-            e,
-        )
+        self.program.connection_error(e)
     }
 }
 
@@ -700,6 +695,12 @@ struct Program {
 }
 
 impl Program {
+    /// The error for streams that could not be connected to this command.
+    fn connection_error(&self, e: &std::io::Error) -> Error {
+        let step = PrepareStep::ProgramStreams(self.shown.clone());
+        crate::process::launch::prepare_io(step, e)
+    }
+
     /// Pass refusals and stops through; explain `execve` errors with confinement context.
     fn unstarted(&self, why: Unstarted, confinement: &Confinement) -> Break {
         match why {

@@ -221,6 +221,16 @@ pub struct SandboxProjection {
 }
 
 impl SandboxProjection {
+    /// Whether `grants` confine what they admit, whatever that is: iff
+    /// [`Self::of`] projects.
+    pub(crate) fn confines(grants: &GrantStack) -> bool {
+        use crate::authority::sandbox::{EXEC_ENFORCED, WITHHOLDS_GPU};
+        !grants.fs_is_top()
+            || grants.net().is_some()
+            || (WITHHOLDS_GPU && grants.gpu().is_some())
+            || (EXEC_ENFORCED && !grants.exec_is_top())
+    }
+
     /// Meet-fold the stack's fs, net, gpu, and exec dimensions into the
     /// OS-renderable projection; the GPU only where this host withholds it
     /// ([`crate::authority::sandbox::WITHHOLDS_GPU`]).  Exec is the stack's
@@ -247,6 +257,9 @@ impl SandboxProjection {
         baseline: &Baseline,
         admitted: Option<&Admitted>,
     ) -> Option<Self> {
+        if !Self::confines(grants) {
+            return None;
+        }
         // Both regions are present exactly when a layer supplies an fs axis.
         let regions = region(grants, FsOp::Read, baseline)
             .zip(region(grants, FsOp::Write, baseline))
@@ -265,11 +278,6 @@ impl SandboxProjection {
             .filter(|_| !grants.exec_is_top() && crate::authority::sandbox::EXEC_ENFORCED)
             .as_ref()
             .map(ExecRules::for_kernel);
-        let exec_triggers_sandbox = kernel.is_some();
-
-        if regions.is_none() && net.is_none() && gpu.is_none() && !exec_triggers_sandbox {
-            return None;
-        }
 
         #[cfg(unix)]
         let live = live_support(

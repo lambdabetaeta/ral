@@ -5,7 +5,7 @@ use crate::authority::policy::{Flag, ShellVerb};
 use crate::error::Error;
 use crate::fact::{LaunchFailure, Reason, Receipt};
 use crate::ir::CommandName;
-use crate::process::{Ownership, Scope, StdioSpec, group::Survivor};
+use crate::process::{Ownership, Scope, group::Survivor};
 use crate::shell::runtime::{CommandOrigin, Mooring, Settled, Shell, Value};
 
 /// Resolve `detach <desc> <program> <args>` as an external command and return
@@ -40,18 +40,13 @@ pub(in crate::shell) fn detach(
 }
 
 impl Prepared {
-    /// Spawn detached with null streams after the caller admits `detach`.
+    /// Spawn detached after the caller admits `detach`.
     fn detach(self, scope: &Scope) -> Settled<u32> {
         let Self {
-            mut launch,
+            launch,
             confinement,
             program,
         } = self;
-        launch
-            .launch_mut()
-            .stdin(StdioSpec::Null)
-            .stdout(StdioSpec::Null)
-            .stderr(StdioSpec::Null);
         let survivor = launch
             .spawn_detached(scope)
             .map_err(|why| program.unstarted(why, &confinement))?;

@@ -625,7 +625,7 @@ fn only_terminal_input_is_withheld_and_only_when_it_must_be() {
 mod foreground {
     use super::super::*;
     use crate::io::{Sink, Source};
-    use crate::process::{Launch, TerminalAccess, TerminalLease, TerminalSnapshot};
+    use crate::process::{Launch, TerminalAccess, TerminalLease};
     use crate::test_helper::terminal::{self, Mode};
     use std::os::fd::AsRawFd as _;
     use std::os::unix::fs::FileExt as _;
@@ -728,7 +728,7 @@ mod foreground {
                 let permit = TerminalAccess::Leased
                     .reach(Some(&lease), &mooring.home)
                     .expect("permit");
-                let placement = Placement::Tenant(TerminalSnapshot::capture(permit));
+                let placement = Placement::Tenant(permit.lender().capture());
                 let io = Connection::new(
                     shell.io.stdin.offered(placement.input()),
                     &shell.io.stdout,

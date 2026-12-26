@@ -1,6 +1,6 @@
 ---
-generated_at_commit: c3ddaa7a4
-generated_at_date: 2026-12-24
+generated_at_commit: 1a05dbbd7
+generated_at_date: 2026-12-26
 covers_paths: [core/src/process/, core/src/process.rs]
 ---
 
@@ -42,7 +42,7 @@ covers_paths: [core/src/process/, core/src/process.rs]
 
 ## Terminal
 
-- `terminal.rs`, `terminal/` — `terminal/lease.rs` (`TerminalLease`, `TerminalPermit`, public `TerminalAccess`), `terminal/job_control.rs` (`GroupOwner`, `Placement::command` and `input`), `terminal/loan.rs` and `loan/` (`TerminalSnapshot`, `TerminalGuard`), `terminal/keys.rs` (`Ear`, mapping reports through `terminal_cancel_cause`) ([[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]], [[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]]).
+- `terminal.rs`, `terminal/` — `terminal/lease.rs` (`TerminalLease`, `TerminalPermit`, public `TerminalAccess`), `terminal/job_control.rs` (`GroupOwner`, `Placement::command` and `input`), `terminal/loan.rs` and `loan/` (`TerminalSnapshot`, `TerminalGuard`), `terminal/private.rs` (Unix: `Relay`, the thread that carries a private terminal's bytes, [[invariants/a-confined-command-never-holds-the-persons-terminal|a-confined-command-never-holds-the-persons-terminal]]), `terminal/keys.rs` (`Ear`, mapping reports through `terminal_cancel_cause`) ([[invariants/the-terminal-is-lent-only-by-the-lease|the-terminal-is-lent-only-by-the-lease]], [[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]]).
 
 ## Sites
 

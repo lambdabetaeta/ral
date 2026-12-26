@@ -12,6 +12,8 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+mod confined;
+
 const WAIT: Duration = Duration::from_secs(8);
 const CTRL_C: u8 = 0x03;
 const CTRL_BACKSLASH: u8 = 0x1c;
@@ -252,7 +254,6 @@ fn a_key_on_a_scripts_captured_command_ends_the_script() {
 
 /// A confined command reads the terminal, and a key ends its job alone: the
 /// shell and an unrelated worker live, though ral itself takes Ctrl-\\ as its end.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_key_on_a_confined_commands_terminal_spares_the_shell_and_a_worker() {
     let _proof = ral_core::require_confinement!();
@@ -262,7 +263,6 @@ fn a_key_on_a_confined_commands_terminal_spares_the_shell_and_a_worker() {
         (JOB.to_owned(), CTRL_C),
         (JOB.to_owned(), CTRL_BACKSLASH),
         (format!("let x = !{{ {JOB} }}"), CTRL_BACKSLASH),
-        (format!("{JOB} | cat"), CTRL_C),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let (gate, marker) = (dir.path().join("gate"), dir.path().join("worker-done"));
@@ -280,7 +280,7 @@ fn a_key_on_a_confined_commands_terminal_spares_the_shell_and_a_worker() {
             gate.display(),
             marker.display()
         ));
-        session.wait_for_lent_terminal(WAIT);
+        session.wait_for_carried_keys(WAIT);
         session.send_line("typed");
         let read = session.wait_until(WAIT, |t| t.contains("gottyped"));
         assert!(read, "{job}, {key}: {}", session.finish());
@@ -296,10 +296,9 @@ fn a_key_on_a_confined_commands_terminal_spares_the_shell_and_a_worker() {
     }
 }
 
-/// A confined command may use the terminal and set its modes, but only ral says
-/// who holds it, and no terminal opens by its device name.
+/// A confined command rules its own terminal, and opens none by a device's name.
 #[test]
-fn a_confined_command_cannot_say_who_holds_the_terminal() {
+fn a_confined_command_opens_no_terminal_by_name() {
     let _proof = ral_core::require_confinement!();
     const PROBE: &str = r#"
         use POSIX qw(tcgetpgrp tcsetpgrp);
@@ -316,7 +315,7 @@ fn a_confined_command_cannot_say_who_holds_the_terminal() {
     let dir = tempfile::tempdir().unwrap();
     let probe = dir.path().join("probe.pl");
     std::fs::write(&probe, PROBE).unwrap();
-    for (confined, can) in [(false, "can:yyyy"), (true, "can:ynnn")] {
+    for (confined, can) in [(false, "can:yyyy"), (true, "can:yyyn")] {
         let mut session = PtySession::spawn();
         let job = format!("^perl '{}' '{}'", probe.display(), session.name());
         session.send_line(&if confined {
@@ -324,7 +323,6 @@ fn a_confined_command_cannot_say_who_holds_the_terminal() {
         } else {
             job
         });
-        session.wait_for_lent_terminal(WAIT);
         let told = session.wait_until(WAIT, |t| printed(t, can));
         session.send_line("typed");
         let read = session.wait_until(WAIT, |t| printed(t, "read:typed"));

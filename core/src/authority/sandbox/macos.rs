@@ -1181,12 +1181,10 @@ mod tests {
     }
 
     #[test]
-    fn mac_profile_leaves_the_terminals_holder_to_ral() {
+    fn mac_profile_refuses_typing_and_terminals_by_name() {
         let base = rules(BASE_PROFILE);
-        for request in [libc::TIOCSTI, libc::TIOCSPGRP, libc::TIOCGPGRP] {
-            let deny = format!("(deny file-ioctl (ioctl-command {request}))");
-            assert!(at(&base, "(allow file-ioctl)") < at(&base, &deny));
-        }
+        let typing = format!("(deny file-ioctl (ioctl-command {}))", libc::TIOCSTI);
+        assert!(at(&base, "(allow file-ioctl)") < at(&base, &typing));
         let policy = SandboxProjection {
             fs: writing(&["/dev"]),
             ..SandboxProjection::default()

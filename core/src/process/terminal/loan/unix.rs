@@ -1,12 +1,15 @@
 //! Unix terminal state capture, handoff, and restoration.
 
 use std::io;
+use std::os::fd::OwnedFd;
 use std::sync::Arc;
 
 use nix::sys::signal::{SigSet, SigmaskHow};
+use rustix::io::Errno;
 use rustix::process::Pid;
 use rustix::termios::{OptionalActions, Termios};
 
+use super::super::private::Relay;
 use crate::io::terminal::ControllingTerminal;
 use crate::process::{LeaderGroup, Signal};
 
@@ -15,6 +18,8 @@ pub(super) struct Saved {
     terminal: Arc<ControllingTerminal>,
     foreground: Option<Pid>,
     termios: Option<Termios>,
+    /// Of the private terminal lent in this one's place.
+    relay: Option<Relay>,
 }
 
 impl Saved {
@@ -24,6 +29,33 @@ impl Saved {
             foreground: rustix::termios::tcgetpgrp(&terminal.input).ok(),
             termios: rustix::termios::tcgetattr(&terminal.input).ok(),
             terminal,
+            relay: None,
+        }
+    }
+
+    /// The private terminal that a command holds instead, opened if it is not yet.
+    pub(super) fn private(&mut self) -> io::Result<OwnedFd> {
+        let relay = match self.relay.take() {
+            Some(relay) => relay,
+            // What the drop puts back.
+            None => Relay::open(self.termios.clone().ok_or(Errno::NOTTY)?)?,
+        };
+        self.relay.insert(relay).slave.try_clone()
+    }
+
+    pub(super) const fn is_private(&self) -> bool {
+        self.relay.is_some()
+    }
+
+    /// The command runs: ral, in front, carries it the keys. A pipeline's anchor
+    /// gives way until the drop.
+    pub(super) fn carry_keys(&self) {
+        if let Some(relay) = &self.relay {
+            let held = rustix::termios::tcgetpgrp(&self.terminal.input).ok();
+            if held == self.foreground {
+                let _ = claim(&self.terminal);
+            }
+            relay.carry_keys();
         }
     }
 
@@ -50,6 +82,10 @@ pub(in crate::process) fn claim(terminal: &ControllingTerminal) -> io::Result<()
 
 impl Drop for Saved {
     fn drop(&mut self) {
+        // During a private loan ral is in front, or else a shell has taken the terminal.
+        if self.relay.take().is_some() && !self.terminal.in_foreground() {
+            return;
+        }
         let _sigttou = SigttouBlock::new();
         // Foreground first; drain under the child's modes without flushing input.
         if let Some(foreground) = self.foreground

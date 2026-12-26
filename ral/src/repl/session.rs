@@ -13,7 +13,7 @@ mod boot;
 
 use ral_core::carrier::{IdentityTransport, Transport};
 use ral_core::errln;
-use ral_core::io::terminal::TerminalState;
+use ral_core::io::terminal::{TerminalState, UNENDED, cmd_error};
 use ral_core::process::interrupt_epoch;
 use ral_core::sync::LockExt as _;
 use std::process::ExitCode;
@@ -177,6 +177,13 @@ impl Session {
             return Flow::Break;
         }
         match read {
+            Read::Line(_)
+                if UNENDED.lock_ignore_poison().replace(String::new()) != Some(String::new()) =>
+            {
+                let why = "not run: the command before took the start of this line; type it again";
+                cmd_error("ral", why);
+                Flow::Continue
+            }
             Read::Line(input) => {
                 let trimmed = input.trim();
                 if trimmed.is_empty() {

@@ -353,7 +353,7 @@ mod tests {
                     .reach(Some(&lease), &home)
                     .expect("permit");
                 let before = tcgetattr(pty.slave()).expect("original modes");
-                let snapshot = TerminalSnapshot::capture(permit);
+                let snapshot = permit.lender().capture();
                 let mut changed = before.clone();
                 changed.local_modes.toggle(LocalModes::ECHO);
                 tcsetattr(pty.slave(), OptionalActions::Now, &changed)
@@ -435,7 +435,7 @@ mod tests {
                 let permit = TerminalAccess::Leased
                     .reach(Some(&lease), &home)
                     .expect("permit");
-                let snapshot = TerminalSnapshot::capture(permit);
+                let snapshot = permit.lender().capture();
                 let (tx, _rx) = std::sync::mpsc::channel();
                 let (mut group, terminal) =
                     PipelineGroup::prepare(tx, Some(snapshot)).expect("anchor spawns");

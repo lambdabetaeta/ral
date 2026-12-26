@@ -166,6 +166,8 @@ impl Shell {
     }
 
     /// Gather group ownership and terminal authority once, before capture.
+    /// A peer in ral's group would lose keys to ral, which reads them for a
+    /// confined command.
     pub(crate) fn group_owner<'a>(&'a self, mooring: &'a Mooring<'_>) -> GroupOwner<'a> {
         match &self.local.stage {
             Some(stage) => GroupOwner::Stage(stage.clone()),
@@ -173,7 +175,9 @@ impl Shell {
                 permit: mooring
                     .terminal_access
                     .reach(self.session.terminal_lease.as_ref(), &mooring.home)
-                    .filter(|permit| permit.lends(matches!(self.io.stdout, Sink::Stdout))),
+                    .filter(|permit| {
+                        permit.lends(matches!(self.io.stdout, Sink::Stdout) && !self.confines())
+                    }),
                 interactive: self.local.interactive,
             },
         }

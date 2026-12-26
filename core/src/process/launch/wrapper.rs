@@ -128,17 +128,16 @@ impl WrappedLaunch {
         &mut self.launch
     }
 
-    /// Land in the group transferred by the trampoline, which is lent no terminal:
-    /// bubblewrap's leaves ral's session, and a guest has none.
+    /// Land in the group transferred by the trampoline, outside ral's session.
     pub(crate) fn spawn(self, scope: &Scope) -> Result<Spawned<Group>, Unstarted> {
         assert!(
             self.kept(),
             "a surrendered wrapper transfers no group: spawn it detached"
         );
         self.launch
-            .born(&Step::NewLeader, (), scope, |(), _, payload| {
+            .born(&Step::NewLeader, (), scope, |(), payload| {
                 let payload = payload.expect("a kept wrapper transfers its group before startup");
-                Ok((Group::Wrapped(payload), TerminalGuard::default()))
+                (Group::Wrapped(payload), TerminalGuard::default())
             })
     }
 

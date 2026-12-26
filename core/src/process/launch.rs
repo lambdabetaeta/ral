@@ -231,6 +231,22 @@ type OwnedStdio = std::os::fd::OwnedFd;
 type OwnedStdio = std::os::windows::io::OwnedHandle;
 
 impl StdioSpec {
+    /// The descriptor that the child gets, if there is one: `inherited`, or its own.
+    #[cfg(unix)]
+    pub(crate) fn fd<'a>(
+        &'a self,
+        inherited: std::os::fd::BorrowedFd<'a>,
+    ) -> Option<std::os::fd::BorrowedFd<'a>> {
+        use std::os::fd::AsFd;
+        match self {
+            Self::Inherit => Some(inherited),
+            Self::Owned(fd) => Some(fd.as_fd()),
+            Self::Null => None,
+            #[cfg(test)]
+            Self::Piped => None,
+        }
+    }
+
     #[cfg(unix)]
     fn into_stdio(self) -> std::process::Stdio {
         match self {
@@ -645,8 +661,7 @@ pub(crate) fn prepare_io(step: PrepareStep, error: &std::io::Error) -> Error {
     }))
 }
 
-/// A refused terminal handover to `leader`'s fresh group, a lone tenant's
-/// or a pipeline anchor's.
+/// A refused terminal handover to a pipeline anchor's group.
 pub(crate) fn handover_refused(leader: LeaderGroup<'_>, error: &std::io::Error) -> Error {
     prepare_io(
         PrepareStep::TerminalToGroup(u64::from(leader.label().as_raw().unsigned_abs()).into()),
@@ -698,11 +713,7 @@ impl Launch {
         step: &crate::process::group::Step,
         request: R,
         scope: &crate::process::Scope,
-        land: impl FnOnce(
-            R,
-            LeaderGroup<'_>,
-            Option<GroupHandle>,
-        ) -> Result<(G, crate::process::TerminalGuard), (R, Unstarted)>,
+        land: impl FnOnce(R, Option<GroupHandle>) -> (G, crate::process::TerminalGuard),
     ) -> Result<Spawned<G>, Unstarted> {
         let (mut child, domain, hear) = self.create(step, scope)?;
         let mut unlanded = Unlanded {
@@ -710,33 +721,22 @@ impl Launch {
             led: step.leads(),
             payload: None,
         };
-        let landed = match hear(&mut unlanded) {
-            Ok(()) => land(
-                request,
-                unlanded.child.leader_group(),
-                unlanded.payload.clone(),
-            ),
-            Err(why) => Err((request, why)),
-        };
-        match landed {
-            Ok((group, terminal)) => {
-                unlanded.landed();
-                Ok(Spawned {
-                    child,
-                    group,
-                    terminal,
-                    domain,
-                })
+        if let Err(why) = hear(&mut unlanded) {
+            drop(unlanded);
+            drop(request);
+            if let Some(domain) = domain {
+                domain.abandon();
             }
-            Err((request, why)) => {
-                drop(unlanded);
-                drop(request);
-                if let Some(domain) = domain {
-                    domain.abandon();
-                }
-                Err(why)
-            }
+            return Err(why);
         }
+        let (group, terminal) = land(request, unlanded.payload.clone());
+        unlanded.landed();
+        Ok(Spawned {
+            child,
+            group,
+            terminal,
+            domain,
+        })
     }
 }
 

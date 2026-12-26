@@ -94,6 +94,7 @@ pub(super) fn launch_thread_stage(
     slot: Slot,
 ) -> Settled<(ThreadStage, Option<HeldEdge>)> {
     let node = pipeline.shell.scope.child();
+    let membership = pipeline.membership(&node, &stdout);
     let stdin = super::launch::stage_stdin(stdin, pipeline.shell, pipeline.input)?;
     let mooring = pipeline
         .mooring
@@ -116,7 +117,6 @@ pub(super) fn launch_thread_stage(
         stdout,
         stderr: pipeline.shell.io.stderr.clone(),
     };
-    let membership = pipeline.group.membership(&node);
 
     let policy = pipeline.shell.local.audit.active_policy();
     let env = pipeline.env.clone();
@@ -271,6 +271,7 @@ mod tests {
             eval,
             group: &prepared_group(),
             input: crate::process::TerminalInput::Withheld,
+            lender: None,
         };
         let (tx, rx) = std::sync::mpsc::channel();
         let slot = Slot { ix: 0, tx };

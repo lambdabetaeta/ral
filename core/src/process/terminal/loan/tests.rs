@@ -9,7 +9,7 @@ mod unix;
 fn capture_terminal(terminal: std::fs::File, home: &ScopeNode) -> TerminalSnapshot {
     let lease = TerminalLease::over(terminal);
     let permit = TerminalAccess::Leased.reach(Some(&lease), home).unwrap();
-    TerminalSnapshot::capture(permit)
+    permit.lender().capture()
 }
 
 fn interrupt() -> Signal {

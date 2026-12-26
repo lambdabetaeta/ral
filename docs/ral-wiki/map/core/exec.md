@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 8cf9e65f383875e065251e8325c0fe757319cf30
-generated_at_date: 2026-12-24
+generated_at_commit: 1a05dbbd7
+generated_at_date: 2026-12-26
 covers_paths: [core/src/shell/exec.rs, core/src/shell/exec/]
 ---
 
@@ -24,7 +24,7 @@ covers_paths: [core/src/shell/exec.rs, core/src/shell/exec/]
 
 ## Pipelines (`pipeline.rs`, `pipeline/`)
 
-- `pipeline.rs` — `run` resolves the plan, prepares or joins the group, launches each stage onto the collector, rolls back a part-way failed launch, then joins; `run_alone` does so for one wrapped program that is lent the terminal.
+- `pipeline.rs` — `run` resolves the plan, prepares or joins the group, launches each stage onto the collector, rolls back a part-way failed launch, then joins.
 - `pipeline/resolve.rs` — `StageLaunch`, the selected launch for each stage (`Direct` external or `Thread`) ([[decisions/260902_stages-are-threads|stages-are-threads]]).
 - `pipeline/route.rs` — `open_stage_routes` allocates the interior byte pipes from stage position alone; `HeldEdge` is the parent's duplicate of a read end.
 - `pipeline/launch.rs` — `PipelineLaunch<'a>` supplies the shared inputs to `spawn_stage`, including the parent `Mooring<'a>`.

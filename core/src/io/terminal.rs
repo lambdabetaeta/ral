@@ -7,11 +7,16 @@ use crate::site::{Silent, site};
 use crate::ty::{Binders, Scheme, Ty, closed_record};
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 mod stderr;
 
 pub use stderr::{cmd_error, shell_warning};
+
+/// The start of a line that a confined command took and did not read, for the prompt
+/// where the line will end; `None` if it was hidden or is no plain text: its end must
+/// not run.
+pub static UNENDED: Mutex<Option<String>> = Mutex::new(Some(String::new()));
 
 static SEATED: OnceLock<TerminalState> = OnceLock::new();
 

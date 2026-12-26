@@ -139,7 +139,7 @@ ral-core = { path = ".", features = ["test-util"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
-rustix = { workspace = true, features = ["event", "fs", "net", "process", "stdio", "termios", "thread"] }
+rustix = { workspace = true, features = ["event", "fs", "net", "process", "pty", "stdio", "termios", "thread"] }
 nix = { workspace = true, features = ["signal", "process"] }
 # Unix-only uu_* tools, activated by the `coreutils-unix-only` feature.
 # Each one pulls in uucore modules (entries / process / signals / perms)
