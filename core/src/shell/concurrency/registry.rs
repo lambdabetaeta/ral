@@ -419,7 +419,7 @@ mod tests {
             Streams::default(),
         );
         (handle, move || {
-            let _ = permit.finish(End::Ok(Value::UNIT));
+            let _ = permit.finish(End::Ok(Value::UNIT), Done::Ok(()));
         })
     }
 

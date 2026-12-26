@@ -93,7 +93,7 @@ impl Shell {
     /// for a consumed entry.
     pub(crate) fn worker_row(&self, entry: &WorkerEntry) -> Option<WorkerRow> {
         let h = &entry.handle;
-        let snap = h.snapshot(|c| c.end.done(self));
+        let snap = h.snapshot(|c| c.done.clone());
         let (state, retention_left) = match snap.state {
             Sample::Running(()) => (WorkerState::Running, None),
             Sample::Stopping => (WorkerState::Stopping, None),
@@ -375,7 +375,7 @@ mod tests {
             Some((row.settled.is_some(), row.retention_left))
         };
         assert_eq!(row(&shell), Some((false, None)));
-        let _ = permit.finish(End::Ok(Value::UNIT));
+        let _ = permit.finish(End::Ok(Value::UNIT), crate::shell::runtime::Done::Ok(()));
         assert_eq!(row(&shell), Some((true, Some(4))));
         let _ = handle.claim_ready();
         assert_eq!(row(&shell), None);

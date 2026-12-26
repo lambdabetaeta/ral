@@ -129,15 +129,14 @@ where
             });
             let end = end.flush_streams(&mut child.io, &child.scope);
             let end = convert_own_stop(end, &child.session.root).leaving(&child.session.sources);
-            let receipt = receipt.map(|(started, title, surface)| {
-                let outcome = end.done(child);
-                (started, title, outcome, surface)
-            });
+            let done = end.done(child);
+            let receipt =
+                receipt.map(|(started, title, surface)| (started, title, done.clone(), surface));
             // Before `finish`: a gather that sees this worker ended has its trail.
             if let Some(group) = enrolled {
                 group.leave_trail(id, child.local.audit.take_trail());
             }
-            let ended = permit.finish(end);
+            let ended = permit.finish(end, done);
             if let Some((started, title, outcome, surface)) = receipt {
                 let elapsed = ended.mono.saturating_duration_since(started.mono);
                 let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);

@@ -379,7 +379,7 @@ mod tests {
                 top_level(&mut shell, "return ()").unwrap();
             }
             assert_eq!(pruned(&mut shell), []);
-            let _ = permit.finish(End::Ok(Value::UNIT));
+            let _ = permit.finish(End::Ok(Value::UNIT), crate::shell::runtime::Done::Ok(()));
             assert_eq!(pruned(&mut shell), [("h".to_owned(), "Handle".to_owned())]);
         }
     }

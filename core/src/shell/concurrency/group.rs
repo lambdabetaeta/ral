@@ -215,7 +215,7 @@ mod tests {
 
         // An already-ready handle rejected by closed enrolment is immediately Consumed.
         let (ready, ready_permit) = fresh_handle();
-        ready_permit.finish(End::Ok(Value::int(7)));
+        ready_permit.finish(End::Ok(Value::int(7)), crate::shell::runtime::Done::Ok(()));
         assert_eq!(ready.sample(), Sample::Ready(()));
         assert_eq!(group.enrol(ready.clone()), Err(EnrolClosed));
         assert_eq!(ready.sample(), Sample::Consumed);
@@ -246,8 +246,8 @@ mod tests {
         let (running, running_permit) = fresh_handle();
         let finisher = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(20));
-            stopping_permit.finish(End::Ok(Value::UNIT));
-            running_permit.finish(End::Ok(Value::UNIT));
+            stopping_permit.finish(End::Ok(Value::UNIT), crate::shell::runtime::Done::Ok(()));
+            running_permit.finish(End::Ok(Value::UNIT), crate::shell::runtime::Done::Ok(()));
         });
 
         stop_and_drain(

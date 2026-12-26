@@ -596,7 +596,10 @@ mod tests {
             let handle = |inner| {
                 let (id, streams) = (crate::fact::WorkerId::mint(), crate::io::Streams::default());
                 let (handle, permit) = HandleInner::new(id, "h".into(), home.clone(), streams);
-                permit.finish(crate::shell::runtime::End::Ok(inner));
+                permit.finish(
+                    crate::shell::runtime::End::Ok(inner),
+                    crate::shell::runtime::Done::Ok(()),
+                );
                 Value::handle(handle)
             };
             let items = vec![deep_spine(DEPTH)].into();

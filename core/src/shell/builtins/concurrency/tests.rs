@@ -72,7 +72,8 @@ fn unborn(buffers: Streams<ByteBuffer>) -> (HandleInner, impl FnOnce(End)) {
     let node = SessionScope::default().child();
     let (handle, permit) = HandleInner::new(WorkerId::mint(), "w".into(), node, buffers);
     (handle, move |end| {
-        permit.finish(end);
+        let done = end.done(&crate::test_helper::core_shell());
+        permit.finish(end, done);
     })
 }
 
@@ -781,6 +782,24 @@ fn a_worker_reads_its_creators_session_but_its_modules_do_not() {
         out.starts_with("cfg · session") && out.ends_with("\n7\n"),
         "{out}"
     );
+}
+
+/// A listing names a later worker's failure, in a file the lister forked
+/// before.
+#[test]
+fn a_worker_lists_a_later_workers_failure() {
+    let mut shell = core_shell();
+    let (ending, _) = ran(
+        &mut shell,
+        captured("let a = spawn { sleep 0.5; echo !{length !{workers}} }"),
+    );
+    ending.into_settled().expect("the lister starts");
+    let (ending, out) = ran(
+        &mut shell,
+        captured("let b = spawn { fail [status: 7, message: late] }; first-settled [$b]; await $a"),
+    );
+    ending.into_settled().expect("the lister returns");
+    assert_eq!(out, "2\n");
 }
 
 // ── ownership ────────────────────────────────────────────────────────

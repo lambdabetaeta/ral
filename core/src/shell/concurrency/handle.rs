@@ -5,9 +5,9 @@ use crate::error::Error;
 use crate::fact::{EvalFailure, Io, Reason, WorkerId};
 use crate::io::{ByteBuffer, Retained, Streams};
 use crate::process::{CancelCause, ScopeNode, note_ending};
-use crate::shell::runtime::{End, Value, View};
+use crate::shell::runtime::{Done, End, UNREPORTED, Value, View};
 use crate::sync::LockExt as _;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Monotonic time for durations and wall time for display.
@@ -117,6 +117,9 @@ impl<R, L> Sample<R, L> {
 pub struct CompletedHandle {
     pub written: Streams<Retained>,
     pub(crate) end: End,
+    /// `end` as data, rendered against the worker's own sources: a lister's
+    /// registry need not hold the files a failure names.
+    pub(crate) done: Done,
 }
 
 /// Lifecycle and timing sampled under the same lock.
@@ -270,20 +273,11 @@ impl HandleInner {
         drop(discarded);
     }
 
-    fn publish(&self, end: End) -> Stamp {
-        self.install_terminal(self.0.state.lock_ignore_poison(), end)
-    }
-
-    /// An unfinished [`CompletionPermit`] dropped, so the worker never
-    /// reported: its end is a panic.
-    fn publish_abandoned(&self) {
-        self.install_terminal(self.0.state.lock_ignore_poison(), End::unreported());
-    }
-
-    fn install_terminal(&self, mut state: MutexGuard<'_, HandleState>, end: End) -> Stamp {
+    fn publish(&self, end: End, done: Done) -> Stamp {
+        let mut state = self.0.state.lock_ignore_poison();
         let written = self.0.buffers.as_ref().map(|buf| buf.take());
         let ended = Stamp::now();
-        let completed = Box::new(CompletedHandle { written, end });
+        let completed = Box::new(CompletedHandle { written, end, done });
         let (result, discarded) = match &*state {
             HandleState::Running => (Some(completed), None),
             HandleState::Stopping => (None, Some(completed)),
@@ -307,19 +301,19 @@ impl HandleInner {
 pub(crate) struct CompletionPermit(Option<HandleInner>);
 
 impl CompletionPermit {
-    pub(crate) fn finish(mut self, end: End) -> Stamp {
+    pub(crate) fn finish(mut self, end: End, done: Done) -> Stamp {
         let handle = self
             .0
             .take()
             .expect("a permit holds its handle until finished");
-        handle.publish(end)
+        handle.publish(end, done)
     }
 }
 
 impl Drop for CompletionPermit {
     fn drop(&mut self) {
         if let Some(handle) = self.0.take() {
-            handle.publish_abandoned();
+            handle.publish(End::unreported(), Done::Panic(UNREPORTED.into()));
         }
     }
 }
@@ -362,7 +356,7 @@ mod tests {
             Value::variant("worker", Some(Value::list(vec![Value::handle(handle)]))),
         )]);
         assert!(pins_live_work(&value));
-        permit.finish(End::Ok(Value::UNIT));
+        permit.finish(End::Ok(Value::UNIT), Done::Ok(()));
         assert!(!pins_live_work(&value));
         let withheld = Value::list(vec![Value::withheld("parent worker")]);
         assert!(!pins_live_work(&withheld));
@@ -382,7 +376,7 @@ mod tests {
         assert_eq!(io.stdout.as_slice(), b"stdout-bytes");
         assert_eq!(io.stderr.as_slice(), b"stderr-bytes");
 
-        let stamp = permit.finish(End::Ok(Value::int(99)));
+        let stamp = permit.finish(End::Ok(Value::int(99)), Done::Ok(()));
         assert!(out.take().bytes.is_empty() && err.take().bytes.is_empty());
         let at = |done: &CompletedHandle| done.written.as_ref().map(|kept| kept.bytes.as_ptr());
         let ready = handle.snapshot(at);
@@ -416,7 +410,7 @@ mod tests {
         err.append(b"cleanup-stderr");
         assert!(matches!(handle.snapshot_io().state, Sample::Stopping));
 
-        let stamp = permit.finish(End::Ok(Value::UNIT));
+        let stamp = permit.finish(End::Ok(Value::UNIT), Done::Ok(()));
         assert!(matches!(handle.claim_ready(), Sample::Consumed));
         assert_eq!(handle.snapshot(|_| ()).ended, Some(stamp));
         assert!(out.take().bytes.is_empty() && err.take().bytes.is_empty());
@@ -440,7 +434,7 @@ mod tests {
     #[test]
     fn claim_and_stop_on_ready_discards_the_result() {
         let (handle, permit, _, _) = make_handle();
-        let stamp = permit.finish(End::Ok(Value::int(1)));
+        let stamp = permit.finish(End::Ok(Value::int(1)), Done::Ok(()));
         handle.claim_and_stop();
         assert!(matches!(handle.claim_ready(), Sample::Consumed));
         assert_eq!(handle.snapshot(|_| ()).ended, Some(stamp));
@@ -450,7 +444,7 @@ mod tests {
     fn competing_claimers_yield_exactly_one_winner() {
         let (handle, permit, out, _err) = make_handle();
         out.append(b"once");
-        permit.finish(End::Ok(Value::int(7)));
+        permit.finish(End::Ok(Value::int(7)), Done::Ok(()));
 
         let barrier = Arc::new(Barrier::new(2));
         let threads = std::array::from_fn::<_, 2, _>(|_| {
@@ -501,7 +495,7 @@ mod tests {
                 let (_handle, permit, _, _) = make_handle();
                 let before = crate::process::endings();
                 if finished {
-                    permit.finish(End::Ok(Value::UNIT));
+                    permit.finish(End::Ok(Value::UNIT), Done::Ok(()));
                 } else {
                     drop(permit);
                 }
@@ -525,7 +519,7 @@ mod tests {
         assert!(handle.home().is_cancelled());
         // Not directly claimed: still Running, not Stopping.
         assert_eq!(handle.sample(), Sample::Running(()));
-        permit.finish(End::Ok(Value::UNIT));
+        permit.finish(End::Ok(Value::UNIT), Done::Ok(()));
         assert_eq!(handle.sample(), Sample::Ready(()));
     }
 }

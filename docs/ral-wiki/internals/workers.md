@@ -62,7 +62,7 @@ A result is claimed exactly once ([[invariants/a-handle-is-claimed-once|a-handle
 When the worker's base ends, its thread runs these steps in order, a gather's child leaving its audit trail in the group before the second:
 
 1. Its streams are flushed, and `convert_own_stop` turns a `cancelled` or `timed out` stop whose owner is not the session root into the handle's own error. A root cause or an interrupt passes as the stop it is ([[decisions/261016_delimiters-are-handlers-for-poll|delimiters-are-handlers-for-poll]]).
-2. The permit publishes the ending: `ready`, or `consumed` if the worker was `stopping`.
+2. The permit publishes the ending: `ready`, or `consumed` if the worker was `stopping`. With it goes the ending as data, rendered against the worker's own sources, since a lister's registry need not hold the files a failure names.
 3. Only then does a session worker's `DeferredSurface` flush its buffered events with one `done` record to the session's deferred sink ([[invariants/a-worker-never-holds-the-live-sink|a-worker-never-holds-the-live-sink]], [[decisions/260622_surface-delivers-itself|surface-delivers-itself]]). The buffer holds a bounded number of events and ends in an overflow marker past it.
 
 The thread drops its shell and returns its live-thread ticket last. So `await`, `race` and a gather's drain mean that the worker has ended, not that its thread is gone; only the registry's `cancel_all` waits for that.
