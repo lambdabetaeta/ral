@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 52a96475a
+generated_at_commit: d2ef25112
 generated_at_date: 2026-12-25
 covers_paths: [exarch/src/shell_eval/builtins.rs, exarch/src/shell_eval/builtins/, exarch/src/skill.rs, exarch/src/skill/, exarch/src/enquiry.rs, exarch/src/picture.rs, exarch/src/library.rs, exarch/data/agent.ral]
 ---
@@ -15,7 +15,7 @@ covers_paths: [exarch/src/shell_eval/builtins.rs, exarch/src/shell_eval/builtins
   - edit: `edit-hash`, `edit-replace`. A witness is `line_hash` refined by `window_hashes`; the algorithm is [[design/hash-addressed-editing|hash-addressed-editing]], the batch rule [[invariants/an-edit-batch-is-all-or-nothing|an-edit-batch-is-all-or-nothing]].
   - surface: `exarch-surface` is core's `builtin_surface` under exarch's name.
   - skills: `skill-list`, which surfaces nothing, and `skill`, which surfaces `` `skill `` once the body is in hand.
-- Each atom reads through `Shell::locate` or `locate_if_admitted` and writes through `Shell::atomic_write`, under the run's [[design/grant|grant]], attaching its own situational hints via `Error::with_hint` and raising `crate::failure::*` via `Reason::host` / `DecodeCause::host` ([[invariants/core-names-no-host|core-names-no-host]]). Its file I/O sits below the redirect frame and surfaces one observation per logical operation ([[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]], [[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]); the editors surface one diff card ([[map/exarch/cards|cards]]).
+- Each atom reads through `Shell::locate` or `locate_if_admitted` and writes through `Shell::atomic_rewrite`, under the run's [[design/grant|grant]], attaching its own situational hints via `Error::with_hint` and raising `crate::failure::*` via `Reason::host` / `DecodeCause::host` ([[invariants/core-names-no-host|core-names-no-host]]). Its file I/O sits below the redirect frame and surfaces one observation per logical operation ([[invariants/a-redirect-is-the-models-own-io|a-redirect-is-the-models-own-io]], [[invariants/core-names-the-operation-exarch-its-appearance|core-names-the-operation-exarch-its-appearance]]); the editors surface one diff card ([[map/exarch/cards|cards]]).
 - `skill.rs`: `roots(cwd)` gives the skill roots, `discover_metadata` serves the prompt's `Skills` section and `discover_all` the builtins, both judging reads by the same grant stack; `BUILTIN` holds the compiled-in skill.
 - `library.rs` and `data/agent.ral`: `install_agent_library` sources the helper library (`view-text-around`, `view-hash-around`, `exarch-tasks`, `exarch-goal`) into the session from `boot::boot_engine`; `agent_library_docs` gives `help` their entries.
 - `shell_eval/builtins/harness.rs`: `exarch-agents`, `exarch-schedules`, `exarch-pins`, `exarch-context`. A verb decodes the model's argument as a `Request`, enquires through the handler borrowed by `Mooring<'_>`, and admits the answer only in the shape `Request::owed` names. `exarch-agents` and `exarch-pins` are boundary builtins ([[invariants/a-boundary-returns-data|a-boundary-returns-data]]).

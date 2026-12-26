@@ -13,7 +13,7 @@
 
 - `view-text` and `view-hash` read the whole file and raise one `Observed::Read` (`surface_read`, `exarch/src/shell_eval/builtins.rs`).
 - `grep-files` and `grep-hidden` walk many files and raise one `Observed::Grep` for the search.
-- `edit-hash` and `edit-replace` read silently and write through `Shell::atomic_write` (`core/src/shell/exec/redirect.rs`), which observes nothing; the editor surfaces the one `Change` it computed.
+- `edit-hash` and `edit-replace` read silently and write through `Shell::atomic_rewrite` (`core/src/shell/exec/redirect.rs`), which observes nothing; the editor surfaces the one `Change` it computed.
 - `open_targets` in `core/src/shell/exec/redirect.rs` is the only place redirects open and observe a read or write.
 - `disallowed-methods` in `clippy.toml` bans `std::fs` opens, reads and writes outside the redirect sites, `ral_core::own` and typed sites ([[decisions/261022_typed-sites|typed-sites]]).
 - The prelude half is a review rule: no test fails if a ral helper in `exarch/data/agent.ral` uses a redirect.

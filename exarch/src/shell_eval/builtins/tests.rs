@@ -477,3 +477,46 @@ fn a_walk_opens_no_fifo_for_its_ignore_rules() {
     let found = builtin_find_files(&args, &Mooring::adrift(), &mut dressed_shell());
     assert!(found.is_ok(), "the walk returns");
 }
+
+/// Two editors of one file: neither loses the other's line.
+#[test]
+fn concurrent_edits_of_one_file_lose_nothing() {
+    const ROUNDS: usize = 100;
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("file");
+    std::fs::write(&file, "a0;\nb0;\n").unwrap();
+    let path = ral_core::path::shown(&file);
+    let editor = |name: char| {
+        let path = path.clone();
+        move || {
+            let mut shell = dressed_shell();
+            let mut refusals = 0;
+            for n in 0..ROUNDS {
+                let args = [
+                    path.as_str(),
+                    &format!("{name}{n};"),
+                    &format!("{name}{};", n + 1),
+                ]
+                .map(Value::string);
+                // A refusal says to read again; the edit is made afresh.
+                while let Err(refused) = builtin_edit_replace(&args, &Mooring::adrift(), &mut shell)
+                {
+                    let ral_core::shell::runtime::Break::Error(error) = refused else {
+                        panic!("the edit of {name}{n} broke");
+                    };
+                    // Changed, or renamed over while being opened.
+                    refusals += 1;
+                    assert!(refusals < 100 * ROUNDS, "{error:?}");
+                }
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(editor('a'));
+        scope.spawn(editor('b'));
+    });
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        format!("a{ROUNDS};\nb{ROUNDS};\n")
+    );
+}

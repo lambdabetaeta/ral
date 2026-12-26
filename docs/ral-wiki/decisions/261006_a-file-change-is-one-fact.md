@@ -43,7 +43,7 @@ one idea had three presentations and two merge rules:
   observation into its change (`Change::of`) with no diff unless both sides
   are known text, since an unknown before-image must not read as a creation.
   The edit builtins diff the texts they hold and surface `encode_edit`;
-  `atomic_write` reports nothing, so an edit is never counted twice.
+  `atomic_rewrite` reports nothing, so an edit is never counted twice.
 - **Cut at the source, then at display.** A diff keeps 2000 rows; its search
   and its inline emphasis share one 250 ms deadline; `added`/`removed` count
   every changed line. `Display::Change` records it.
@@ -66,7 +66,7 @@ one idea had three presentations and two merge rules:
   whole texts: bytes in the record for every write, or patch composition over
   hunks. Stacking keeps each write visible inside its file and costs nothing.
 - **Edits reported through core's write snapshots** (an observing
-  `atomic_write`). One producer, but the 64 KiB cap
+  `atomic_rewrite`). One producer, but the 64 KiB cap
   would take the diff from the large files edits most touch — the parser, the
   typechecker. An edit always shows its diff.
 - **Edits handing both texts to the host to diff.** One diff site, but every
@@ -83,13 +83,13 @@ one idea had three presentations and two merge rules:
 - No change puts more than 2000 rows into `record.jsonl`; a run opens at ten
   rows on screen.
 - ral's `audit` trail carries both images for every write mode.
-- An edit is invisible to ral's own `audit` trail, since `atomic_write`
+- An edit is invisible to ral's own `audit` trail, since `atomic_rewrite`
   reports nothing.
 
 ## Where
 
 `core/src/shell/exec/redirect.rs` (`WriteHandle`, `WriteHandle::before_image`,
-`PendingWrite::settle`, `Shell::atomic_write`); `exarch/src/card/change.rs` (`Change`, `Change::of`,
+`PendingWrite::settle`, `Shell::atomic_rewrite`); `exarch/src/card/change.rs` (`Change`, `Change::of`,
 `change_card`), `exarch/src/card/diff.rs` (`Diff::between`),
 `exarch/src/card/encode.rs` and `decode.rs` (`encode_edit`, `value_to_edit`),
 `exarch/src/shell_eval/surface.rs` (`decode_surface`),

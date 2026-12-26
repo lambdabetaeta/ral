@@ -610,7 +610,7 @@ fn note_edit(shell: &mut Shell, path: &str, lines: &str, plural: bool) {
 /// and the batch is atomic: nothing is written unless each hash picks exactly one
 /// line and no two records name the same one.
 ///
-/// The read raises no card; the write goes through [`Shell::atomic_write`], which
+/// The read raises no card; the write goes through [`Shell::atomic_rewrite`], which
 /// tells the trail alone. So `edit-hash` owns its surface entirely, and speaks it
 /// as one whole-file diff card ([`surface_edit`]).
 fn builtin_edit_hash(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
@@ -678,7 +678,7 @@ fn builtin_edit_hash(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Se
         }
     }
     let final_text = out.join("\n");
-    shell.atomic_write(path, eol.encode(&final_text).as_bytes())?;
+    rewrite(shell, path, eol, &body, &final_text)?;
     surface_edit(mooring, path, &body, &final_text);
 
     let mut line_nums: Vec<usize> = resolved.iter().map(|r| r.at + 1).collect();
@@ -697,7 +697,7 @@ fn builtin_edit_hash(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Se
 /// already holds, so no file is too large to read as the edit it was, and
 /// only the diff — cut at the source — crosses the surface.
 ///
-/// The read sinks silently and `atomic_write` surfaces nothing, so this is the
+/// The read sinks silently and `atomic_rewrite` surfaces nothing, so this is the
 /// whole of what an edit says, and nothing when it changed no line.
 fn surface_edit(mooring: &Mooring, path: &str, old: &str, new: &str) {
     let diff = Diff::between(old, new);
@@ -793,9 +793,14 @@ fn read_text_file(shell: &mut Shell, path: &str, tool: &str) -> Settled<(Eol, St
     Ok((eol, eol.decode(body)))
 }
 
+/// Publish `new` over `old`, both as `eol` decoded them, if the file still holds `old`.
+fn rewrite(shell: &mut Shell, path: &str, eol: Eol, old: &str, new: &str) -> Settled<()> {
+    shell.atomic_rewrite(path, eol.encode(old).as_bytes(), eol.encode(new).as_bytes())
+}
+
 /// `edit-replace PATH FROM TO` — replace the one literal occurrence of `FROM`, so
 /// 0 or >1 matches errors and leaves the file untouched.  Composed over the same
-/// helpers as `edit-hash`: a silent read, then [`Shell::atomic_write`], surfacing
+/// helpers as `edit-hash`: a silent read, then [`Shell::atomic_rewrite`], surfacing
 /// one whole-file diff.
 fn builtin_edit_replace(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> {
     let path = args[0].as_str("edit-replace")?;
@@ -811,7 +816,7 @@ fn builtin_edit_replace(args: &[Value], mooring: &Mooring, shell: &mut Shell) ->
     };
 
     let final_text = body.replacen(from, to, 1);
-    shell.atomic_write(path, eol.encode(&final_text).as_bytes())?;
+    rewrite(shell, path, eol, &body, &final_text)?;
     surface_edit(mooring, path, &body, &final_text);
 
     let start_line = line_of(&body, start);

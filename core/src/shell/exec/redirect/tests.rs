@@ -319,3 +319,25 @@ fn an_audit_image_is_bounded_by_what_is_read() {
     let mut file = File::open("/proc/kallsyms").unwrap();
     assert_eq!(read_image(&mut file).map(|image| image.len()), None);
 }
+
+#[test]
+fn a_rewrite_lands_only_on_the_text_it_read() {
+    let (_dir, root) = scratch();
+    let file = root.join("f");
+    let mut shell = core_shell();
+    let mut rewrite = |seen: &str| shell.atomic_rewrite(text(&file), seen.as_bytes(), b"new");
+    std::fs::write(&file, "other").unwrap();
+    assert!(rewrite("old").is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), b"other");
+    std::fs::remove_file(&file).unwrap();
+    assert!(rewrite("old").is_err());
+    assert!(!file.exists(), "a deleted file is not recreated");
+    std::fs::write(&file, "old").unwrap();
+    rewrite("old").unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"new");
+    assert_eq!(
+        std::fs::read_dir(&root).unwrap().count(),
+        1,
+        "no sibling is left"
+    );
+}

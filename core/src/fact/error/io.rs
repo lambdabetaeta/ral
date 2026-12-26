@@ -251,6 +251,8 @@ pub enum PathIoLeaf {
     UpdateNeedsHeldFile,
     #[error("a special file must be written in place, not replaced")]
     SpecialFileNotReplaceable,
+    #[error("the file changed while it was being edited; read it again and retry")]
+    ChangedSinceRead,
     #[error("{0} is not a directory")]
     NotDirectory(String),
     #[error("{0} is not a symbolic link")]

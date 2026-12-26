@@ -2,21 +2,24 @@
 //! File targets resolve against scoped cwd and open through grant-checked handles.
 
 use crate::authority::policy::FsOp;
-use crate::fact::{InvalidCause, IoOperation, IoSubject, Observation, Read, Write};
+use crate::fact::{InvalidCause, IoOperation, IoSubject, Observation, PathIoLeaf, Read, Write};
 use crate::io::{IoPatch, Sink, Source, SourceReader};
 use crate::path::{
     Kind, Located, Reading, StagedWrite, Streamed, Streaming, Trace, Visibility, Writing,
     open_discard,
 };
-use crate::shell::runtime::{Bytes, Error, Mooring, Observed, Settled, Shell, Value, WriteOutcome};
+use crate::shell::runtime::{
+    Break, Bytes, Error, Mooring, Observed, Settled, Shell, Value, WriteOutcome,
+};
 use crate::source::Span;
+use crate::sync::LockExt;
 use crate::syntax::{Redirects, StderrTarget, StdinSource, WriteMode};
 use crate::text::quote_native;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Seek as _, Write as _};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Commit staged writes on success and abort them on a break. On panic,
 /// restore streams and discard staged writes without observations.
@@ -482,22 +485,29 @@ fn read_image(file: &mut File) -> Option<Vec<u8>> {
 
 // ── Host writes ─────────────────────────────────────────────────────────
 
+static EDITS: Mutex<()> = Mutex::new(());
+
 impl Shell {
-    /// Overwrite `path` as `>` would: follow symlinks, preserve mode, and
-    /// sync before rename. The `write` goes to the audit trail alone, the host
-    /// that asked showing its own.
+    /// Replace the text `seen` in `path` by `new`, as `>` would: follow symlinks,
+    /// preserve mode, and sync before rename. Just before the rename the file must
+    /// still hold `seen`. The `write` goes to the audit trail alone, the host that
+    /// asked showing its own.
     ///
     /// # Errors
-    /// The open, the write, or the publish fails.
-    pub fn atomic_write(&mut self, path: &str, bytes: &[u8]) -> Settled<()> {
+    /// The file has changed; or the open, the write, or the publish fails.
+    pub fn atomic_rewrite(&mut self, path: &str, seen: &[u8], new: &[u8]) -> Settled<()> {
         let heard = self.listening(None);
         let (mut writer, write) = observing_failure(path, WriteMode::Write, None, self, |shell| {
             open_write_target(path, WriteMode::Write, heard, shell)
         })?;
-        let written = writer
-            .write_all(bytes)
+        // Synced here, so that the look comes last but for the rename.
+        let written = (writer.write_all(new))
+            .and_then(|()| writer.sync_all())
             .map_err(io_error(IoOperation::Write, path));
         drop(writer);
+        // In this process no other edit comes between the look and the rename.
+        let _turn = EDITS.lock_ignore_poison();
+        let written = (written.map_err(Break::from)).and_then(|()| self.still_holds(path, seen));
         let fate = if written.is_ok() {
             Fate::Commit
         } else {
@@ -506,6 +516,22 @@ impl Shell {
         let settled = write.map_or(Ok(()), |write| write.settle(fate, None, self));
         written?;
         settled
+    }
+
+    fn still_holds(&mut self, path: &str, seen: &[u8]) -> Settled<()> {
+        let rp = self.resolve(path);
+        let located = self.locate::<Reading>(&rp)?;
+        let look = || {
+            // A FIFO put in the file's place would be waited for.
+            if located.stat().is_some_and(|stat| stat.kind == Kind::File)
+                && crate::io::read_bounded(located.read()?, seen.len())?
+                    .is_some_and(|now| now == seen)
+            {
+                return Ok(());
+            }
+            Err(io::Error::other(PathIoLeaf::ChangedSinceRead))
+        };
+        look().map_err(|e| io_error(IoOperation::Write, path)(e).into())
     }
 }
 
