@@ -1,6 +1,6 @@
 use super::*;
 use ral_core::protocol::PROTOCOL_VERSION;
-use rustix::process::test_kill_process;
+use rustix::process::{Pid, test_kill_process};
 
 fn here(machine: &str, boot: &str, init: Option<&str>) -> Here {
     Here {

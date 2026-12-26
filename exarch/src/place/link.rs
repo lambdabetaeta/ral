@@ -5,6 +5,7 @@ use super::{LIVENESS, Place};
 use crate::agent::{Dialled, Engine, Factory, Files, LaunchEngine, Reaper, undialled};
 use crate::app::Scratch;
 use crate::failure::{LocationError, PlaceFailure, one_line};
+use crate::kept::Kept;
 use crate::record::{FarEngine, Here, Token};
 use crate::site::{Silent, site};
 use ral_core::authority::grant::value::Grant;
@@ -20,9 +21,8 @@ use rustix::process::{Pid, Signal, kill_process_group};
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How long a place may take over its first line: a connection, then a sweep.
@@ -32,8 +32,7 @@ const PARTING: Duration = Duration::from_secs(5);
 const TICK: Duration = Duration::from_millis(20);
 /// How many engines one dial ends: fewer than a process may open files, or an argv hold words.
 const AT_ONCE: usize = 256;
-/// More than a first line holds, for each engine that it is of; and what is kept of a link's
-/// stderr.
+/// More than a first line holds, for each engine that it is of.
 const ROOM: usize = 4096;
 
 /// Reaches one place for one run.
@@ -316,13 +315,10 @@ fn first_line(
     Ok(String::from_utf8_lossy(&line).into_owned())
 }
 
-/// One process that reaches a place. It leads a session without a terminal, so that nothing in
-/// it can ask a question over the window.
+/// One process that reaches a place, which ends with this.
 pub(crate) struct Link {
     child: Child,
-    said: Arc<Mutex<Vec<u8>>>,
-    /// Closed once nobody can say more.
-    done: Mutex<mpsc::Receiver<()>>,
+    kept: Kept,
 }
 
 impl Link {
@@ -336,40 +332,13 @@ impl Link {
             .args(args)
             .args(words)
             .stdin(Stdio::from(far.try_clone()?))
-            .stdout(Stdio::from(far))
-            .stderr(Stdio::piped());
-        // SAFETY: `setsid` alone runs between fork and exec, and is async-signal-safe.
-        unsafe {
-            command.pre_exec(|| Ok(rustix::process::setsid().map(drop)?));
-        }
-        let mut child = ral_core::process::spawn(&mut command)?;
-        let mut stderr = child.stderr.take().expect("stderr was piped");
-        let said = Arc::new(Mutex::new(Vec::new()));
-        let (open, done) = mpsc::channel();
-        let kept = Arc::clone(&said);
-        std::thread::spawn(move || {
-            let _open: mpsc::Sender<()> = open;
-            let mut buffer = [0; ROOM];
-            while let Ok(n @ 1..) = stderr.read(&mut buffer) {
-                let mut kept = kept.lock_ignore_poison();
-                kept.extend_from_slice(&buffer[..n]);
-                let excess = kept.len().saturating_sub(ROOM);
-                kept.drain(..excess);
-            }
-        });
-        let link = Self {
-            child,
-            said,
-            done: Mutex::new(done),
-        };
-        Ok((near, link))
+            .stdout(Stdio::from(far));
+        let (child, kept) = Kept::spawn(&mut command)?;
+        Ok((near, Self { child, kept }))
     }
 
-    /// The end of what it said on stderr. A helper that it left behind may hold stderr open, so
-    /// this waits for no more than a moment.
     pub(crate) fn last_words(&self) -> String {
-        let _ = (self.done.lock_ignore_poison()).recv_timeout(Duration::from_secs(1));
-        String::from_utf8_lossy(&self.said.lock_ignore_poison()).into_owned()
+        self.kept.last_words()
     }
 
     /// The child is waited for in the drop alone, so its group's number is still its own.

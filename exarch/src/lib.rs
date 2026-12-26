@@ -28,6 +28,8 @@ mod file_lock;
 pub mod ground;
 pub(crate) mod headless;
 pub mod host;
+#[cfg(unix)]
+mod kept;
 pub(crate) mod latch;
 pub(crate) mod library;
 pub mod net_policy;
