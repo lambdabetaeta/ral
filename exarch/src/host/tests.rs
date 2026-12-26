@@ -534,6 +534,37 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
     assert_eq!(prompts, ["turn one", "turn two"]);
 }
 
+/// Its result goes with the shell; only a command still running holds the folders.
+#[test]
+fn a_finished_worker_does_not_hold_a_rebind() {
+    let (mut root, told) = grounded(TestLaunch {
+        definition: testkit::dressed(|_| {}),
+        ..TestLaunch::new("system")
+    });
+    set_provider(
+        &mut root,
+        scripted(
+            "test-model",
+            Script::new()
+                .then(Reply::tool_calls(vec![ral_call(
+                    "w1",
+                    "let h = spawn \"done-worker\" { return 7 }",
+                )]))
+                .then(Reply::text("spawned")),
+        ),
+    );
+    let host = testkit::host(root);
+    let root = root_of(&host);
+    root.say("start worker").unwrap();
+    let _ = until_settled(&host);
+    let outcome = ral_core::test_helper::eventually(WAIT, || {
+        let outcome = rebind(&root, &told, Survivors::Spare);
+        (!matches!(outcome, RebindOutcome::Busy { .. })).then_some(outcome)
+    });
+    assert_eq!(outcome, Some(RebindOutcome::Rebound));
+    assert_eq!(host.end(), Vec::<String>::new());
+}
+
 #[test]
 fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
     let (mut root, told) = grounded(TestLaunch {

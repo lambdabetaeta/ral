@@ -61,8 +61,8 @@ pub(crate) fn brief(
     }
     if restarts && changes > 0 {
         brief.push_str(
-            "Each change restarts your shell: commands left running and shell state from before it \
-             did not carry over.\n",
+            "Each change restarts your shell: commands left running, results not yet awaited and \
+             shell state from before it did not carry over.\n",
         );
     }
     brief
@@ -122,6 +122,7 @@ mod tests {
         assert_ne!(brief(shared(), 2, true), brief(shared(), 4, true));
         assert!(!brief(shared(), 0, true).contains("restarts"));
         assert!(brief(shared(), 1, true).contains("restarts your shell"));
+        assert!(brief(shared(), 1, true).contains("results not yet awaited"));
         assert!(brief([].into_iter(), 1, false).contains("none: no folders are currently shared"));
     }
 }

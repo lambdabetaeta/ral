@@ -286,7 +286,7 @@ impl Agent {
         }
     }
 
-    /// Whether the shell is known to have no worker. One that is silent, or owes a report, is not
+    /// Whether the shell is known to have no worker still running. One that is silent, or owes a report, is not
     /// waited for.
     fn is_workless(&self, exchange: &Scope) -> bool {
         let at_once = exchange.child();
@@ -294,7 +294,7 @@ impl Agent {
         let workers =
             (self.live_engine()).map(|engine| engine.read(Some(&at_once), |t| t.workers()));
         match workers {
-            Some(Ok(workers)) => workers.is_empty(),
+            Some(Ok(workers)) => !workers.iter().any(|w| w.state.live()),
             Some(Err(Unanswered::GivenUp(_))) => false,
             Some(Err(Unanswered::Disconnected(_))) | None => true,
         }

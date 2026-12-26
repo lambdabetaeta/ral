@@ -279,6 +279,29 @@ fn the_pin_reminder_continues_the_prompt_only_once_and_never_in_chat() {
     assert_eq!(count(&records_for(feed.rx(), chat.id()), is_nudge), 0);
 }
 
+/// A finished worker brings nobody back, claimed or not.
+#[test]
+fn a_finished_worker_leaves_the_empty_answer_to_be_nudged() {
+    let mut agent = trunk(false);
+    let spawned = agent.ral(
+        &SessionScope::default().child(),
+        "let h = spawn 'done' { return 1 }",
+        5,
+    );
+    assert!(!spawned.failed, "{}", spawned.text);
+    // Its completion is the input of the exchange under test.
+    ral_core::test_helper::eventually(Duration::from_secs(10), || {
+        (!agent.address().queued_posts().is_empty()).then_some(())
+    })
+    .unwrap();
+    let feed = observe(&agent);
+    let script = Script::new().then(Reply::empty()).then(Reply::text("said"));
+    set_provider(&mut agent, scripted("test-model", script));
+    let exchange = agent.take_exchange().expect("the completion is taken up");
+    let _ = agent.exchange(&exchange);
+    assert_eq!(count(&records_for(feed.rx(), agent.id()), is_nudge), 1);
+}
+
 /// The words were said, so the exchange is over, whatever became of the link.
 #[cfg(unix)]
 #[test]

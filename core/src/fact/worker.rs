@@ -24,6 +24,11 @@ pub enum WorkerState {
 }
 
 impl WorkerState {
+    /// Whether the command has yet to finish.
+    pub fn live(&self) -> bool {
+        matches!(self, Self::Running | Self::Stopping)
+    }
+
     /// Whether the result is still to be claimed.
     pub fn unclaimed(&self) -> bool {
         !matches!(self, Self::Stopping)

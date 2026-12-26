@@ -250,6 +250,7 @@ impl Agent {
             };
             let busy: Vec<_> = workers
                 .into_iter()
+                .filter(|w| w.state.live())
                 .map(|w| format!("worker {} ({})", w.id, w.title))
                 .chain(self.body.nursery.unjoined_names())
                 .collect();
