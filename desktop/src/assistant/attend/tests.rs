@@ -4,7 +4,7 @@
 use super::*;
 use crate::assistant::conversation::{Shares, opened_for_test};
 use crate::assistant::runtime::{HostRuntime, Runtime};
-use crate::product::{Product, RuntimeMode, StartOptions};
+use crate::product::{House, Product, RuntimeMode, StartOptions};
 use crate::test_fixture::{WORKSPACE, workshop};
 use crate::wire::{FolderChange, JobId, RequestId};
 use exarch::app::{EXARCH, RunLock, Scratch};
@@ -22,7 +22,7 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 use tempfile::TempDir;
 
-const PRODUCT: Product = Product {
+const HOUSE: House = House {
     host_workspace: |_, shared, scratch| {
         let folders: Vec<_> = (shared.values())
             .map(|s| (s.folder.clone(), s.read_only))
@@ -31,13 +31,19 @@ const PRODUCT: Product = Product {
             .map_err(|e| e.to_string())
     },
     host_prompt: |_, _, _, _| Ok("system".into()),
+    ..WORKSPACE.house
+};
+static SOUND: Product = Product {
+    house: HOUSE,
     ..WORKSPACE
 };
-static SOUND: Product = PRODUCT;
 /// Every folder change panics.
 static BROKEN: Product = Product {
-    host_prompt: |_, _, _, _| panic!("a chore panics"),
-    ..PRODUCT
+    house: House {
+        host_prompt: |_, _, _, _| panic!("a chore panics"),
+        ..HOUSE
+    },
+    ..WORKSPACE
 };
 
 mod random;
@@ -63,7 +69,7 @@ fn begin(
         profile: None,
     };
     let tenure = opened_for_test(dir);
-    let (grants, cwd) = (product.host_workspace)(&options, &[].into(), &scratch)?;
+    let (grants, cwd) = (product.house.host_workspace)(None, &[].into(), &scratch)?;
     let config = LaunchConfig {
         tools: Toolset::offered(false),
         bureau: Arc::new(Bureau::scripted(spare)),

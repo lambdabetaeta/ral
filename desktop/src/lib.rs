@@ -34,7 +34,8 @@ mod test_fixture;
 mod window;
 mod wire;
 
-pub use product::{Product, RuntimeMode, Runtimes, Shared, StartOptions, TerritoryPolicy};
+pub use folder::grant::admit_documents;
+pub use product::{House, Product, RuntimeMode, Runtimes, Shared, StartOptions};
 
 #[cfg(any(
     target_os = "macos",

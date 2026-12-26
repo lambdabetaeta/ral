@@ -1,7 +1,7 @@
 pub mod grant;
 pub mod prompt;
 
-use desktop::{Product, RuntimeMode, Runtimes, TerritoryPolicy};
+use desktop::{House, Product, RuntimeMode, Runtimes};
 use exarch::provider::identity::Login;
 use ral_core::egress::NetPolicy;
 use vm_manager::RootfsFlavor;
@@ -12,7 +12,11 @@ pub const PRODUCT: Product = Product {
     app: exarch::app::SYNOD,
     config_file: "providers.ral",
     config_label: "provider settings",
-    territory: TerritoryPolicy::StrictOffice,
+    house: House {
+        admit: |path| desktop::admit_documents(path, "Synod"),
+        host_workspace: |_, shared, scratch| grant::host_stack(shared, scratch),
+        host_prompt: |_, _, _, cwd| prompt::assemble_host(cwd),
+    },
     rootfs: RootfsFlavor::Office,
     live_pages: true,
     mid_session_model_switch: false,
@@ -25,8 +29,6 @@ pub const PRODUCT: Product = Product {
         RuntimeMode::Host => Ok(NetPolicy::offline()),
     },
     vm_prompt: prompt::assemble_vm,
-    host_workspace: |_, shared, scratch| grant::host_stack(shared, scratch),
-    host_prompt: prompt::assemble_host,
 };
 
 #[must_use]

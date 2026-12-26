@@ -153,10 +153,10 @@ fn rebind(
     hold: &mut Hold,
     mode: RebindMode,
 ) -> Result<GrantStack, Unmade> {
+    let (house, profile) = (&h.product.house, h.options.profile);
     let (stack, cwd) =
-        (h.product.host_workspace)(&h.options, shared, &h.scratch).map_err(Unmade::Refused)?;
-    let system =
-        (h.product.host_prompt)(&h.options, shared, &stack, &cwd).map_err(Unmade::Refused)?;
+        (house.host_workspace)(profile, shared, &h.scratch).map_err(Unmade::Refused)?;
+    let system = (house.host_prompt)(profile, shared, &stack, &cwd).map_err(Unmade::Refused)?;
     let outcome = hold.rebind(h.root, stack.clone(), Some(cwd), Some(system), mode);
     apply_rebind_outcome(outcome, stack)
 }

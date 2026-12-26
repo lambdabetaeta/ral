@@ -1,17 +1,17 @@
-//! A shared folder is `exarch::vm`'s admission; an office product refuses more on top.
+//! A shared folder is `exarch::vm`'s admission; an office program refuses more on top.
 
-use crate::product::{Product, TerritoryPolicy};
 use crate::site::{Silent, site};
 use exarch::vm::Folder;
 use ral_core::path::{LeafMode, RealPath, shown, spelled, walk_lenient};
 use std::path::{Path, PathBuf};
 
-/// Admit `path` for `product`; the machine checks again at mount, since the folder may go.
-pub(crate) fn admit(path: &Path, product: &Product) -> Result<Folder, String> {
+/// Admit a folder of documents for the program `name`: no home, nor what holds one, nor settings.
+///
+/// # Errors
+/// [`Folder::admit`]'s, and why a folder is too much to share.
+pub fn admit_documents(path: &Path, name: &str) -> Result<Folder, String> {
     let folder = Folder::admit(path)?;
-    if product.territory == TerritoryPolicy::StrictOffice {
-        refuse_too_much(folder.root(), &Territory::of_this_host(product.name)?)?;
-    }
+    refuse_too_much(folder.root(), &Territory::of_this_host(name)?)?;
     Ok(folder)
 }
 
@@ -257,9 +257,10 @@ mod tests {
         std::fs::create_dir_all(repo.join(".git")).expect("repo fixture");
         std::fs::write(repo.join("notes.txt"), b"notes").expect("file fixture");
         for product in [&OFFICE, &WORKSPACE] {
-            let folder = admit(&repo, product).expect("an ordinary folder is admitted");
+            let admit = product.house.admit;
+            let folder = admit(&repo).expect("an ordinary folder is admitted");
             assert_eq!(folder.root().as_path(), repo);
-            let why = admit(&repo.join("notes.txt"), product).expect_err("a file");
+            let why = admit(&repo.join("notes.txt")).expect_err("a file");
             assert!(why.contains("is a single file, not a folder"), "{why}");
         }
     }

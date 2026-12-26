@@ -3,7 +3,6 @@
 use desktop::{Shared, StartOptions};
 use exarch::app::SYNOD;
 use guest_abi::layout::WORK;
-use ral_core::authority::policy::GrantStack;
 use ral_core::own::UserFile;
 use ral_core::path::{CwdPath, XdgKind};
 
@@ -52,12 +51,7 @@ pub fn assemble_vm(_opts: &StartOptions, _shared: &Shared) -> Result<String, Str
 ///
 /// # Errors
 /// Fails if reading optional host house rules fails.
-pub fn assemble_host(
-    _opts: &StartOptions,
-    _shared: &Shared,
-    _grants: &GrantStack,
-    cwd: &CwdPath,
-) -> Result<String, String> {
+pub fn assemble_host(cwd: &CwdPath) -> Result<String, String> {
     let folders = format!(
         "{}\n{}\n",
         include_str!("../data/folder.md"),
@@ -138,13 +132,7 @@ mod tests {
         };
         let vm = assemble_vm(&opts(RuntimeMode::Vm), &Shared::new()).expect("the VM prompt");
         let cwd = ral_core::test_helper::process_cwd();
-        let host = assemble_host(
-            &opts(RuntimeMode::Host),
-            &Shared::new(),
-            &GrantStack::default(),
-            &cwd,
-        )
-        .expect("the host prompt");
+        let host = assemble_host(&cwd).expect("the host prompt");
         assert!(vm.contains(toolbox.trim()));
         assert!(!host.contains(toolbox.trim()));
         assert!(host.contains(HOST_TOOLBOX));

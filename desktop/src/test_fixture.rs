@@ -1,4 +1,5 @@
-use crate::product::{Product, RuntimeMode, Runtimes, TerritoryPolicy};
+use crate::folder::grant::admit_documents;
+use crate::product::{House, Product, RuntimeMode, Runtimes};
 
 /// An office product, as Synod is: stat-only accounts and no capability profiles.
 pub(crate) const OFFICE: Product = Product {
@@ -7,7 +8,11 @@ pub(crate) const OFFICE: Product = Product {
     app: exarch::app::SYNOD,
     config_file: "providers.ral",
     config_label: "provider settings",
-    territory: TerritoryPolicy::StrictOffice,
+    house: House {
+        admit: |path| admit_documents(path, "Synod"),
+        host_workspace: |_, _, _| Err(UNUSED.into()),
+        host_prompt: |_, _, _, _| Err(UNUSED.into()),
+    },
     rootfs: vm_manager::RootfsFlavor::Office,
     live_pages: false,
     mid_session_model_switch: false,
@@ -17,15 +22,16 @@ pub(crate) const OFFICE: Product = Product {
     vm_ceiling: |_| Err(UNUSED.into()),
     net_policy: |_| Err(UNUSED.into()),
     vm_prompt: |_, _| Err(UNUSED.into()),
-    host_workspace: |_, _, _| Err(UNUSED.into()),
-    host_prompt: |_, _, _, _| Err(UNUSED.into()),
 };
 
 /// A workspace product, as exarch-gui is.
 pub(crate) const WORKSPACE: Product = Product {
     name: "Exarch",
     app: exarch::app::EXARCH,
-    territory: TerritoryPolicy::Workspace,
+    house: House {
+        admit: exarch::vm::Folder::admit,
+        ..OFFICE.house
+    },
     rootfs: vm_manager::RootfsFlavor::Dev,
     runtimes: Runtimes::Offered {
         default: RuntimeMode::Host,

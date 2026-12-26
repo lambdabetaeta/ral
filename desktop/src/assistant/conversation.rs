@@ -4,7 +4,6 @@ use super::accounts::select_account;
 use super::prompt;
 use super::runtime::{HostRuntime, Proof, Runtime, Unmade};
 use super::stop::Stop;
-use crate::folder::grant;
 use crate::product::{Product, RuntimeMode, Shared, StartOptions};
 use crate::wire::{
     Choice, ChosenFolder, FolderChange, FolderOutcome, Opening, Preparation, RequestId, Survivors,
@@ -75,10 +74,7 @@ fn project_of(first: Option<&Folder>) -> &Path {
 
 /// The model last chosen where a conversation sharing `first` first would run.
 pub(crate) fn remembered(product: &'static Product, first: Option<&Path>) -> Option<Choice> {
-    let first = first
-        .map(|path| grant::admit(path, product))
-        .transpose()
-        .ok()?;
+    let first = first.map(product.house.admit).transpose().ok()?;
     let project = product.app.existing_project(project_of(first.as_ref()));
     recalled(&project.ok()??)
 }
@@ -136,7 +132,7 @@ impl Conversation {
         let options = product.normalize_options(options)?;
         let judged = exarch::vm::opening_folders(
             folders.iter().map(|c| (c.path.as_path(), c.read_only)),
-            |path| grant::admit(path, product),
+            product.house.admit,
             options.read_only(),
         )?;
         let hypervisor = if options.runtime == RuntimeMode::Vm {
@@ -213,8 +209,8 @@ impl Conversation {
                 })?
                 .baseline()
                 .clone();
-            let (grants, cwd) = (product.host_workspace)(&options, &shared, &scratch)?;
-            let system = (product.host_prompt)(&options, &shared, &grants, &cwd)?;
+            let (grants, cwd) = (product.house.host_workspace)(options.profile, &shared, &scratch)?;
+            let system = (product.house.host_prompt)(options.profile, &shared, &grants, &cwd)?;
             let engine =
                 LaunchEngine::home(Arc::clone(&scratch), cwd, grants, TerminalState::default())
                     .map_err(|e| e.plain())?;
@@ -282,7 +278,7 @@ impl Shares {
     fn judge(&self, chosen: &ChosenFolder) -> Result<Step, String> {
         let live = || (self.tenures.iter()).filter(|t| t.shared());
         exarch::vm::room_for(live().count() + 1)?;
-        let folder = grant::admit(&chosen.path, self.product)?;
+        let folder = (self.product.house.admit)(&chosen.path)?;
         folder.clear_of(live().map(|t| (&t.name, &t.folder)))?;
         // A vacated mount may still pin its folder until the machine is confirmed stopped.
         let stopped = self.stopped();

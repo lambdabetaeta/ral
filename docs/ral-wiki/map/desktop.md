@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 52a96475a
-generated_at_date: 2026-12-25
+generated_at_commit: 044fc1dd4
+generated_at_date: 2026-12-26
 covers_paths: [desktop/]
 ---
 
@@ -12,12 +12,13 @@ The layers depend downward only: folder < wire < assistant < seam < window. `sit
 
 ## Product
 
-- `lib.rs` exports `Product`, `RuntimeMode`, `Runtimes`, `Shared`, `StartOptions`, `TerritoryPolicy`, and `run` (or `run_unavailable` where no window builds: macOS, Windows, and glibc Linux under `--features linux-gui`).
-- `product.rs`: `Product` (switches `live_pages`, `mid_session_model_switch`; `profiles`, `logins`, `runtimes`, and five function pointers `vm_ceiling`, `net_policy`, `vm_prompt`, `host_workspace`, `host_prompt`); `Product::normalize_options` gives every function options whose runtime and profile the product grants.
+- `lib.rs` exports `Product`, `House`, `RuntimeMode`, `Runtimes`, `Shared`, `StartOptions`, `admit_documents`, and `run` (or `run_unavailable` where no window builds: macOS, Windows, and glibc Linux under `--features linux-gui`).
+- `product.rs`: `Product` (switches `live_pages`, `mid_session_model_switch`; `profiles`, `logins`, `runtimes`, three function pointers `vm_ceiling`, `net_policy`, `vm_prompt`, and its `House`); `House` is what a program decides of its folders: `admit`, which may be shared, and `host_workspace` and `host_prompt`, the grants and the prompt over them on this computer; `Product::normalize_options` gives every function options whose runtime and profile the product grants.
 
 ## Folder
 
-- `folder/grant.rs`: `admit` wraps `exarch::vm::Folder::admit` and, under `StrictOffice`, refuses home, what holds it, and settings trees.
+- `folder/grant.rs`: `admit_documents`, which Synod's house admits by: `exarch::vm::Folder::admit`, and besides it refuses home, what holds it, and settings trees.
+
 ## Wire
 
 - `wire.rs`: every `#[derive(TS)]` type, exported to `desktop/ui/js/bindings/`; `ConversationUpdate::Events`, `DesktopEvent`, `Withdrawal::of`, `FolderOutcome`, `TenureDto`, `RequestId`.

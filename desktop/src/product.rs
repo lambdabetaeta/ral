@@ -3,23 +3,16 @@
 use exarch::app::{App, Scratch};
 use exarch::policy::Profile;
 use exarch::provider::identity::Login;
+use exarch::vm::Folder;
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
 use ral_core::egress::NetPolicy;
 use ral_core::path::CwdPath;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::path::Path;
 use ts_rs::TS;
 use vm_manager::{FolderName, RootfsFlavor, Share};
-
-/// Folder sharing discipline enforced when choosing workspace directories.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TerritoryPolicy {
-    /// Office-folder discipline: refuse home/ancestors/settings/hidden trees.
-    StrictOffice,
-    /// Developer workspace discipline: refuse `/` and overlaps.
-    Workspace,
-}
 
 /// Execution substrate for a desktop conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
@@ -86,6 +79,19 @@ impl StartOptions {
 /// Active shared folders keyed by guest mount name.
 pub type Shared = BTreeMap<FolderName, Share>;
 
+/// What a program decides of its folders: which may be shared and, on this computer, the grants
+/// and the prompt that a profile and those shared give.
+pub struct House {
+    pub admit: fn(&Path) -> Result<Folder, String>,
+    #[expect(
+        clippy::type_complexity,
+        reason = "every function field is spelled out alike, none behind an alias"
+    )]
+    pub host_workspace:
+        fn(Option<Profile>, &Shared, &Scratch) -> Result<(GrantStack, CwdPath), String>,
+    pub host_prompt: fn(Option<Profile>, &Shared, &GrantStack, &CwdPath) -> Result<String, String>,
+}
+
 /// A product's static description, handed to the shared shell.
 ///
 /// Every function receives options normalized by [`Product::normalize_options`]: `runtime` is one
@@ -97,7 +103,7 @@ pub struct Product {
     pub app: App,
     pub config_file: &'static str,
     pub config_label: &'static str,
-    pub territory: TerritoryPolicy,
+    pub house: House,
     pub rootfs: RootfsFlavor,
     pub live_pages: bool,
     pub mid_session_model_switch: bool,
@@ -108,13 +114,6 @@ pub struct Product {
     pub vm_ceiling: fn(&StartOptions) -> Result<Grant, String>,
     pub net_policy: fn(&StartOptions) -> Result<NetPolicy, String>,
     pub vm_prompt: fn(&StartOptions, &Shared) -> Result<String, String>,
-    #[expect(
-        clippy::type_complexity,
-        reason = "every function field is spelled out alike, none behind an alias"
-    )]
-    pub host_workspace:
-        fn(&StartOptions, &Shared, &Scratch) -> Result<(GrantStack, CwdPath), String>,
-    pub host_prompt: fn(&StartOptions, &Shared, &GrantStack, &CwdPath) -> Result<String, String>,
 }
 
 impl Product {
