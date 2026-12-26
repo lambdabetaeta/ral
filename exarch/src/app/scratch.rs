@@ -294,13 +294,15 @@ impl Ground {
         Ok(ground)
     }
 
-    /// The run's scratch, made if there is none.
-    pub(crate) fn scratch(&self) -> io::Result<String> {
-        let scratch = self.dir.make_dir(BINDING)?;
+    /// The run's scratch, made if there is none, and whether this call made it.
+    pub(crate) fn scratch(&self) -> io::Result<(String, bool)> {
+        let (scratch, made) = match self.dir.create_dir(BINDING) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (self.dir.dir(BINDING)?, false),
+            made => (made?, true),
+        };
         scratch.make_dir("tmp")?;
-        ral_core::path::utf8(scratch.path())
-            .map(str::to_owned)
-            .map_err(non_unicode)
+        let path = ral_core::path::utf8(scratch.path()).map_err(non_unicode)?;
+        Ok((path.to_owned(), made))
     }
 
     /// A new mark for the engine `id`, locked for as long as this process lives. An id is used once.

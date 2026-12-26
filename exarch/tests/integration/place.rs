@@ -629,6 +629,55 @@ fn a_keeper_sweeps_to_the_end_however_often_it_is_asked() {
 }
 
 #[test]
+fn a_keeper_that_cannot_start_leaves_the_scratch_it_found() {
+    let home = tempfile::tempdir().unwrap();
+    let id = "7".repeat(32);
+    let own = format!("HOME={}", home.path().display());
+    let place = |words: &[&str]| -> Vec<String> {
+        let env = [
+            "/usr/bin/env",
+            "-u",
+            "XDG_CACHE_HOME",
+            &own,
+            EXARCH,
+            "place",
+        ];
+        let words = [&env, words].concat();
+        words.into_iter().map(str::to_owned).collect()
+    };
+    let (mut keeper, _) = first_words(&place(&["run", RUN, &id]), SECRET);
+    drop(keeper.stdin.take());
+    assert!(keeper.wait().unwrap().success());
+    let kept = home
+        .path()
+        .join(format!(".cache/exarch/places/run-{RUN}/scratch/kept"));
+    std::fs::write(&kept, "").unwrap();
+
+    let house = home.path().join("house.ral");
+    std::fs::write(&house, "return [").unwrap();
+    let next = "8".repeat(32);
+    let argv = place(&["--restrict", house.to_str().unwrap(), "run", RUN, &next]);
+    let mut failing = Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    failing
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(SECRET.as_bytes())
+        .unwrap();
+    assert!(!failing.wait().unwrap().success());
+    assert!(
+        kept.exists(),
+        "the run's scratch is not this keeper's to clear"
+    );
+}
+
+#[test]
 fn a_dead_keeper_proves_nothing_and_its_agent_ends() {
     let Some(podman) = Podman::new() else { return };
     let model = Model::new(|_, _| {

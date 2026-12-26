@@ -53,10 +53,13 @@ pub(crate) fn run(run: &Token, id: &Token, restrict: &[PathBuf]) -> Result<(), S
         .map_err(|e| format!("the agent sent no secret: {e}"))?;
 
     let ground = Ground::enter(run.as_str()).map_err(|e| unprepared(&e))?;
-    let scratch = ground.scratch().map_err(|e| unprepared(&e))?;
+    let (scratch, made) = ground.scratch().map_err(|e| unprepared(&e))?;
     // The engine reads them again; here a mistake can still be told.
     if let Err(why) = house(restrict, &scratch) {
-        ground.clear(Duration::ZERO);
+        // A scratch found may hold what a live run left.
+        if made {
+            ground.clear(Duration::ZERO);
+        }
         return Err(why);
     }
     let mut mark = ground.claim(id.as_str()).map_err(|e| unprepared(&e))?;
