@@ -182,7 +182,7 @@ fn the_root_key_resolves_with_no_walk() {
     let reads: Vec<_> = (read.fs().unwrap().allows(FsOp::Read))
         .map(|prefix| &prefix.real)
         .collect();
-    assert_eq!(reads, [&Extent::Everywhere]);
+    assert_eq!(reads, [&Extent::default()]);
     assert!(fs("deny").is_err());
     #[cfg(unix)]
     {
@@ -748,7 +748,11 @@ mod datum {
         let [target, l1, l2] = ["/target", "/l1", "/l2"].map(|p| tree.path(p));
         symlink(&target, &l2).unwrap();
         symlink(&l2, &l1).unwrap();
-        let Extent::Under { position, passed } = round_trip(&allowing(&l1)).real else {
+        let Extent {
+            position: Some(position),
+            passed,
+        } = round_trip(&allowing(&l1)).real
+        else {
             panic!("a link to a directory is not the root");
         };
         assert_eq!(position.as_path(), target);
@@ -784,13 +788,13 @@ mod datum {
     fn a_malformed_fs_axis_is_refused_where_it_sits() {
         let relative = GrantPath {
             written: GrantSpelling::from_surface("relative"),
-            real: tag(
-                "under",
-                Some(record_map(vec![
-                    ("position".into(), OsString::from("relative").encode()),
-                    ("passed".into(), none()),
-                ])),
-            ),
+            real: record_map(vec![
+                (
+                    "position".into(),
+                    tag("some", Some(OsString::from("relative").encode())),
+                ),
+                ("passed".into(), none()),
+            ]),
         };
         let with = |field: &str| {
             let FOValue::Map { entries } = fs_wire(none(), none(), none()) else {
@@ -811,8 +815,8 @@ mod datum {
                     field("write"),
                     index(0),
                     field("real"),
-                    Projection::Payload("under".into()),
                     field("position"),
+                    Projection::Payload("some".into()),
                 ],
                 |cause| matches!(cause, DecodeCause::Path { .. }),
             ),

@@ -41,8 +41,20 @@ Each refusal names the spelling and why.
 - **A `~` or `xdg:NAME` payload under any tag**: those prefixes abbreviate written words, never a grant's string, which would name a relative path.
 - **A spelling whose walk fails** other than at an absent or unenterable tail.
 - **A `` `dir `path `` over a `PATH` with no absolute entry.**
+- **A path that was reached by way of what the grant lets be written**, where the rest of the grant does not say as much (below).
 
 Two spellings are dropped rather than refused: an `absolute` path dead on this platform, and a bare name that finds neither a file on the decoding `PATH` nor a bundled tool (it keeps its veto). A path the host chooses is never dead: it is refused, because an exclusion that named nothing would fail open.
+
+## What a grant's programs may rewrite decides nothing
+
+The same written grant is read again at the next launch, after programs of the last one have run. So what it lets be written may not choose what it allows or denies (SPEC §12.2 states the rule).
+
+- **A resolved path keeps its route**: the links its walk passed, and for a denied `gitdir` each `.git` that says where the git directory is. An allowed `gitdir` follows the repository that is found: a `.git` file or link still leads only to a directory that claims the tree, but one repository inside another gives way to the outer one when its own `.git` goes. To count the route there would refuse every start in a repository's subfolder; an outer repository is kept safe by a denial of its path.
+- **The judgement is one, over the resolved grant.** A base and its extension are resolved as one, so an extension can say what a led path of its base leads to. Two led paths never excuse each other.
+- **A name is not refused; it is looked for elsewhere.** The search passes over what programs may rewrite, a link outside that leads there included, for they could take the file away and so move the search. A denied name also denies the first file found, which may only add.
+- **Nothing is asked again when a command runs**: allowances are positions already.
+
+Rejected: following no link, which breaks linked dotfiles and package managers' folders; resolving through no folder that is written, which refuses a project's own linked tools; trusting a link by its owner; remembering positions between launches, which goes stale; and leaving a led folder out while going on, which would silently run the next program of that name.
 
 ## What decode pins, and what the access resolves
 

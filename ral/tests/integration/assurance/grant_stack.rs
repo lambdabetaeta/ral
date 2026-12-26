@@ -91,3 +91,52 @@ fn a_symlinked_inner_grant_cannot_escape_the_outer_ceiling() {
         denied(&proof, &control, &read(&link, body), "escaped");
     }
 }
+
+/// What a confined program links in the project is no grant of where it leads,
+/// when the grant is read again.
+#[cfg(unix)]
+#[test]
+fn a_link_planted_under_a_grant_is_no_grant_when_it_is_read_again() {
+    let proof = ral_core::require_confinement!();
+    let d = Scratch::new("stack_planted");
+    let (project, outside) = (d.join("project"), d.join("outside"));
+    for dir in [&project, &outside] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    std::fs::write(outside.join("key"), "secret\n").unwrap();
+    let (data, bin) = (project.join("data"), project.join("bin"));
+    let key = data.join("key");
+    let shown = ral_core::path::shown;
+    let writing = format!("fs: [write: [{}]]", places(&[&project]));
+    for link in [&data, &bin] {
+        let body = format!(
+            "grant [{writing}] {{ ln -s '{}' '{}'; echo planted }}",
+            shown(&outside),
+            shown(link)
+        );
+        admitted(&proof, &common::run("planting", &body), "planted");
+    }
+    for grant in [
+        format!(
+            "fs: [read: [{}], write: [{}]]",
+            places(&[&data]),
+            places(&[&project])
+        ),
+        format!("{writing}, exec: [allow: [`dir `path, `dir `system]]"),
+    ] {
+        let body = format!(
+            "within [env: [:, PATH: '{}:/usr/bin:/bin']] {{ grant [{grant}] {{ cat '{}' }} }}",
+            shown(&bin),
+            shown(&key)
+        );
+        let out = common::run("reading", &body);
+        assert!(
+            out.status != 0
+                && out
+                    .stderr
+                    .contains("lies where programs under this grant may write"),
+            "{out:?}"
+        );
+        assert!(!out.stdout.contains("secret"), "{out:?}");
+    }
+}

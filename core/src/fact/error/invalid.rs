@@ -258,6 +258,15 @@ pub enum GrantFailure {
         "`` `path `` expands to zero absolute directories; PATH is empty, unset, or contains only relative entries"
     )]
     EmptyPathSelector,
+    #[error(
+        "'{link}' lies where programs under this grant may write, so it cannot decide what the grant says of '{target}', where it leads. If that is meant, add {}",
+        code(.add)
+    )]
+    Led {
+        link: String,
+        target: String,
+        add: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]

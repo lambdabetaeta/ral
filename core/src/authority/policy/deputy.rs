@@ -1,10 +1,14 @@
-//! Reports prefixes that are both writable and runnable under the folded stack.
+//! What programs may write, crossed with what else is granted: the prefixes of a stack that are
+//! runnable too, and the paths of a grant that were reached by way of what it lets be written.
 
-use super::exec::{ExecAllow, ExecDeny, ExecRules};
-use super::fs::{FsAllow, FsRules};
-use super::lattice::GrantPath;
-use super::{Baseline, FsOp, GrantStack, Meet, region};
-use crate::path::GrantSpelling;
+use super::exec::{ExecAllow, ExecDeny, ExecRules, Subject::Program};
+use super::fs::{FsAllow, FsLayer, FsRules};
+use super::lattice::{Extent, GrantPath};
+use super::{Baseline, FsOp, Grant, GrantStack, Meet, Resolved, region};
+use crate::authority::grant::freeze::PathBase;
+use crate::authority::grant::value::Target;
+use crate::fact::GrantFailure;
+use crate::path::{GrantSpelling, RealPath};
 
 /// The prefixes that are both exec-admitted and fs-writable under `stack`,
 /// the live part of the meet of the two tables, each folded as the guard
@@ -50,6 +54,82 @@ fn runnable(exec: &ExecRules) -> FsRules {
         ExecDeny::File(_) | ExecDeny::Name(_) | ExecDeny::Bundled => None,
     });
     FsRules::new(allows.map(FsAllow::Prefix), denies)
+}
+
+/// The first of `route`, what a walk passed, that a writer of `places` may
+/// replace: it lies strictly inside one, whose own name is not its writer's.
+pub(crate) fn replaceable<'a>(
+    route: impl IntoIterator<Item = &'a RealPath>,
+    places: &[RealPath],
+) -> Option<&'a RealPath> {
+    let inside = |at: &RealPath, p: &RealPath| p.contains_folded(at) && !at.contains_folded(p);
+    (route.into_iter()).find(|at| places.iter().any(|p| inside(at, p)))
+}
+
+/// A path that a grant names: its axis, its list there, whether the list means
+/// all beneath it too, and where it lies.
+type Named = (&'static str, &'static str, bool, Extent);
+
+/// The paths that `layer` names; a denial names a link and where it leads.
+fn named(layer: &Grant<Resolved>) -> Vec<Named> {
+    let (fs, exec) = (layer.fs().into_iter(), layer.exec().into_iter());
+    let runs = (exec.clone().flat_map(|exec| exec.0.allows())).filter_map(|allow| match allow {
+        ExecAllow::Dir(at) | ExecAllow::Library(at) => Some(("exec", "allow", true, at)),
+        ExecAllow::File { file, .. } => Some(("exec", "allow", false, file)),
+        ExecAllow::Any | ExecAllow::Tool(_) | ExecAllow::Bundled => None,
+    });
+    let runs_not = (exec.flat_map(|exec| exec.0.denies())).filter_map(|deny| match deny {
+        ExecDeny::Dir(at) => Some(("exec", "deny", true, at)),
+        ExecDeny::File(at) => Some(("exec", "deny", false, at)),
+        ExecDeny::Name(_) | ExecDeny::Bundled => None,
+    });
+    let writes = fs.clone().flat_map(|fs| fs.allows(FsOp::Write));
+    let reads = fs.clone().flat_map(|fs| fs.allows(FsOp::Read));
+    let hides = fs.flat_map(FsLayer::denies);
+    let allows = (writes.map(|at| ("fs", "write", true, at)))
+        .chain(reads.map(|at| ("fs", "read", true, at)))
+        .chain(runs)
+        .map(|(axis, list, all, at)| (axis, list, all, at.real.clone()));
+    let denies = (hides.map(|at| ("fs", "deny", true, at)).chain(runs_not)).flat_map(
+        |(axis, list, all, at)| {
+            (at.real.evidence()).map(move |held| (axis, list, all, Extent::from(held.trace())))
+        },
+    );
+    allows.chain(denies).collect()
+}
+
+/// Refuse a path of `layer` that something [`replaceable`] in `places` led to,
+/// unless one that nothing there led to says as much.  To write a place is to
+/// choose what is read and run in it.  `Err` is the path's axis, and why.
+pub(crate) fn refuse_led(
+    layer: &Grant<Resolved>,
+    places: &[RealPath],
+) -> Result<(), (&'static str, GrantFailure)> {
+    let named = named(layer);
+    let led = |at: &Extent| replaceable(&at.passed, places).map(ToString::to_string);
+    for (axis, list, all, at) in &named {
+        let says = |(on, said, whole, held): &Named| {
+            ((on, said) == (axis, list) || *said == "write" && *list != "deny")
+                && held.contains(at.own())
+                && (*whole || !all && held.position == at.position)
+                && led(held).is_none()
+        };
+        // A denied program is denied by its very name too.
+        let vetoed = (*axis, *list, *all) == ("exec", "deny", false)
+            && (layer.exec().into_iter().flat_map(|exec| exec.0.denies())).any(|deny| {
+                matches!(deny, ExecDeny::Name(_)) && deny.matches(Program(at.own())).is_some()
+            });
+        let Some(link) = led(at).filter(|_| !vetoed && !named.iter().any(says)) else {
+            continue;
+        };
+        let target = (at.real()).map_or_else(|| "/".into(), RealPath::to_string);
+        let dir = *axis == "exec" && *all;
+        let spell: fn(_) -> _ = if dir { Target::Dir } else { Target::File };
+        let add = spell(PathBase::Absolute.path(&target));
+        let add = format!("{axis}: [{list}: [{add}]]");
+        return Err((axis, GrantFailure::Led { link, target, add }));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 use super::*;
 use crate::authority::sandbox::carriers::{linkers, system_script};
 use crate::authority::sandbox::interpreter_hint;
-use crate::test_helper::{Tree, copy_program, plant_program, real, trace};
+use crate::test_helper::{Tree, copy_program, plant_program, real};
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
@@ -12,8 +12,7 @@ fn allow(path: impl AsRef<Path>) -> Rule {
         ExecAllow::Dir(GrantPath::<Trace>::walk(written).unwrap())
     } else {
         ExecAllow::File {
-            written,
-            real: trace(path).real().clone(),
+            file: GrantPath::<Trace>::walk(written).unwrap(),
             found_as: None,
         }
     })

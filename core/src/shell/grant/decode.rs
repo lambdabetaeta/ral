@@ -310,14 +310,14 @@ mod tests {
         executable(tmp.path(), "zz-found");
         let path = Some(utf8(tmp.path()).unwrap());
         let kind = |name: &str, unix_available| {
-            let deny = name_rules::<Excluded>(name, path, unix_available).unwrap();
+            let deny = name_rules::<Excluded>(name, path, unix_available, &[]).unwrap();
             let veto = ExecDeny::Name(Veto::of(name));
             let mut denied = deny.iter();
             assert!(
                 denied.any(|rule| matches!(rule, Rule::Deny(d) if **d == veto)),
                 "{name}: {deny:?}"
             );
-            match &name_rules::<Trace>(name, path, unix_available).unwrap()[..] {
+            match &name_rules::<Trace>(name, path, unix_available, &[]).unwrap()[..] {
                 [] => "nothing",
                 [Rule::Allow(ExecAllow::Tool(tool))] if tool == name => "a tool",
                 [
@@ -408,7 +408,7 @@ mod tests {
         );
         let programs = layer.exec().unwrap().0.allows().map(|allow| match allow {
             ExecAllow::Dir(dir) => format!("dir {}", dir.written.as_str()),
-            ExecAllow::File { written, .. } => written.as_str().to_owned(),
+            ExecAllow::File { file, .. } => file.written.as_str().to_owned(),
             other => panic!("{other:?}"),
         });
         assert_eq!(programs.collect::<Vec<_>>(), ["dir /opt", "/work/src"]);

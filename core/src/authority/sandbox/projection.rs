@@ -173,8 +173,8 @@ impl ExecProjection {
             lists.read.iter().map(|allow| {
                 KernelAllow::Dir(match allow {
                     FsAllow::Prefix(prefix) => prefix.real.clone(),
-                    FsAllow::RunPlace(position) => Extent::Under {
-                        position: position.clone(),
+                    FsAllow::RunPlace(position) => Extent {
+                        position: Some(position.clone()),
                         passed: Vec::new(),
                     },
                 })
@@ -335,11 +335,10 @@ fn objects(scopes: &[FsAllow]) -> Result<Vec<Object>, ProjectionFailure> {
     let universal = RealPath::universal();
     let none: &[RealPath] = &[];
     let named = scopes.iter().map(|scope| match scope {
-        FsAllow::Prefix(GrantPath {
-            written,
-            real: Extent::Under { position, passed },
-        }) => (position, Some(written), passed.as_slice()),
-        FsAllow::Prefix(GrantPath { written, .. }) => (&universal, Some(written), none),
+        FsAllow::Prefix(GrantPath { written, real }) => {
+            let position = real.real().unwrap_or(&universal);
+            (position, Some(written), real.passed.as_slice())
+        }
         FsAllow::RunPlace(place) => (place, None, none),
     });
     render_objects(named)
@@ -432,7 +431,7 @@ mod rendered_tests {
             ),
             (
                 ExecProjection::Restricted(KernelRules::new(
-                    [KernelAllow::Dir(Extent::Everywhere)],
+                    [KernelAllow::Dir(Extent::default())],
                     [veto.clone()],
                 )),
                 true,

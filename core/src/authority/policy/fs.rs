@@ -90,7 +90,6 @@ impl FsLayer {
     }
 
     /// What the layer excludes, as spelled and resolved.
-    #[cfg(all(test, unix))]
     pub(super) fn denies(&self) -> impl Iterator<Item = &GrantPath<Excluded>> {
         self.denies.iter()
     }
@@ -142,7 +141,7 @@ impl super::Axis for FsLayer {
     /// Writing reads, so writing everywhere reads everywhere too; everywhere
     /// is what a spelling that walked to the root also is.
     fn is_top(&self) -> bool {
-        self.denies.is_empty() && (self.write.iter()).any(|place| place.real == Extent::Everywhere)
+        self.denies.is_empty() && (self.write.iter()).any(|place| place.real.real().is_none())
     }
 }
 
@@ -171,15 +170,8 @@ impl Allows for FsAllow {
 
     fn own(&self) -> Subject<'_> {
         match self {
-            Self::Prefix(GrantPath {
-                real: Extent::Under { position, .. },
-                ..
-            })
-            | Self::RunPlace(position) => Subject::Position(position),
-            Self::Prefix(GrantPath {
-                real: Extent::Everywhere,
-                ..
-            }) => Subject::Everywhere,
+            Self::Prefix(prefix) => prefix.real.own(),
+            Self::RunPlace(position) => Subject::Position(position),
         }
     }
 }
@@ -598,7 +590,7 @@ mod tests {
     #[test]
     fn the_root_is_the_universal_prefix() {
         let root = GrantPath::<Trace>::walk(GrantSpelling::root()).unwrap();
-        assert_eq!(root.real, Extent::Everywhere);
+        assert_eq!(root.real, Extent::default());
         let region = table(&[GrantSpelling::root()], &[]);
         // A drive spelling is a path only on Windows, and `D:` may not exist.
         let mut positions = vec![at("/etc/hosts").real().clone()];

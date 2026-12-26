@@ -3,40 +3,72 @@
 use super::freeze::{GrantResolver, Placed, Selector, WrittenPath, grant_error, root_program};
 use super::paths::Polar;
 use super::toolchains::{LIBRARIES, Toolchain};
-use super::value::{ExecTable, FsTable, Grant, Target};
+use super::value::{ExecTable, ExtendedGrant, FsTable, Grant, Target};
 use crate::authority::policy::{
     ExecAllow, ExecDeny, ExecRules, Extension, Extent, FsLayer, GrantPath, Resolved, Rule, Veto,
+    refuse_led, replaceable,
 };
 use crate::error::Error;
 use crate::fact::{GrantFailure, Projection};
 use crate::path::{
-    self, Abbrev, Excluded, GrantSpelling, Kind, PathRules, Trace, has_drive, names_a_path_for,
+    self, Abbrev, Excluded, GrantSpelling, Kind, PathRules, RealPath, Trace, has_drive,
+    names_a_path_for,
 };
+use std::ops::ControlFlow;
 
-impl Grant {
+impl ExtendedGrant {
     /// Resolve this grant against the receiving environment. An omitted axis
     /// inherits. Foreign absolute paths add no rules; an unmatched exec name
     /// adds no allowance but can still be vetoed.
     ///
     /// # Errors
     /// A spelling that will not resolve, or whose walk fails, at the path
-    /// of the value that wrote it and in the context of its axis.
+    /// of the value that wrote it and in the context of its axis, after the
+    /// prefix of its part; a path that [`refuse_led`] refuses.
+    pub fn resolve(
+        &self,
+        err_prefixes: [&str; 2],
+        resolver: &GrantResolver,
+    ) -> Result<Grant<Resolved>, Error> {
+        let within = |prefix, axis: &'static str| {
+            move |error: Error| {
+                error
+                    .at(Projection::Field(axis.into()))
+                    .with_context(format!("{prefix} {axis}"))
+            }
+        };
+        let written = || std::iter::once(&self.grant).chain(&self.extension);
+        let parts = || err_prefixes.iter().zip(written());
+        let mut fs = Vec::new();
+        for (prefix, part) in parts() {
+            let layer = part.fs.as_ref().map(|fs| fs.layer(resolver)).transpose();
+            fs.push(layer.map_err(within(prefix, "fs"))?);
+        }
+        let resolver = resolver.writing(&fs);
+        let layers = parts().zip(fs).map(|((prefix, part), fs)| {
+            let exec = |exec: &ExecTable| exec.rules(&resolver).map_err(within(prefix, "exec"));
+            part.try_map(exec, |_| Ok(fs.unwrap_or_default()))
+        });
+        let layer = layers.reduce(|base, more| Ok(base?.extend(Extension::of(more?))));
+        let layer = layer.transpose()?.unwrap_or_default();
+        refuse_led(&layer, &resolver.rewritable)
+            .map_err(|(axis, why)| within(&err_prefixes[0], axis)(grant_error(why)))?;
+        Ok(layer)
+    }
+}
+
+impl Grant {
+    /// [`ExtendedGrant::resolve`] of this grant alone.
+    ///
+    /// # Errors
+    /// As there.
     pub fn resolve(
         &self,
         err_prefix: &str,
         resolver: &GrantResolver,
     ) -> Result<Grant<Resolved>, Error> {
-        let within = |axis: &'static str| {
-            move |error: Error| {
-                error
-                    .at(Projection::Field(axis.into()))
-                    .with_context(format!("{err_prefix} {axis}"))
-            }
-        };
-        self.try_map(
-            |exec| exec.rules(resolver).map_err(within("exec")),
-            |fs| fs.layer(resolver).map_err(within("fs")),
-        )
+        let (grant, extension) = (self.clone(), None);
+        ExtendedGrant { grant, extension }.resolve([err_prefix, ""], resolver)
     }
 
     /// Resolve this grant for use as an extension. An omitted axis adds nothing.
@@ -112,7 +144,16 @@ impl Target {
     fn rules<W: Keyed>(&self, resolver: &GrantResolver) -> Result<Vec<Rule>, Error> {
         match self {
             Self::Name(name) => bare_name(name)
-                .and_then(|()| name_rules::<W>(name, resolver.var("PATH").as_deref(), cfg!(unix)))
+                .and_then(|()| {
+                    let path = resolver.var("PATH");
+                    let rules = |places: &[RealPath]| {
+                        name_rules::<W>(name, path.as_deref(), cfg!(unix), places)
+                    };
+                    // A denial holds what is first on `PATH` too, wherever it lies.
+                    let mut first = rules(&[])?;
+                    first.retain(|rule| matches!(rule, Rule::Deny(_)));
+                    Ok([first, rules(&resolver.rewritable)?].concat())
+                })
                 .map_err(|e| e.at(Projection::Payload("name".into()))),
             Self::Bundled => Ok(vec![W::bundled()]),
             Self::File(path) => file_rules::<W>(path, resolver),
@@ -191,14 +232,11 @@ pub(crate) trait Keyed: Polar {
 
 impl Keyed for Trace {
     fn file(path: GrantPath<Extent>) -> Result<Rule, Error> {
-        match path.real {
-            Extent::Under { position: real, .. } => Ok(Rule::Allow(ExecAllow::File {
-                real,
-                written: path.written,
-                found_as: None,
-            })),
-            Extent::Everywhere => Err(root_program(&path.written)),
+        if path.real.position.is_none() {
+            return Err(root_program(&path.written));
         }
+        let (file, found_as) = (path, None);
+        Ok(Rule::Allow(ExecAllow::File { file, found_as }))
     }
 
     fn dir(path: GrantPath<Extent>) -> Rule {
@@ -213,8 +251,7 @@ impl Keyed for Trace {
         let tool = bundled.then(|| Rule::Allow(ExecAllow::Tool(name.into())));
         let file = found.map(|path| {
             Rule::Allow(ExecAllow::File {
-                real: path.real.real().clone(),
-                written: path.written,
+                file: path.extent(),
                 found_as: Some(name.into()),
             })
         });
@@ -245,7 +282,8 @@ impl Keyed for Excluded {
     }
 }
 
-/// Resolve a bundled tool and search absolute `PATH` entries for a file.
+/// Resolve a bundled tool and search absolute `PATH` entries for a file, neither
+/// it nor its route [`replaceable`] in `places`.
 /// Exclusions veto the bare name even when neither is found.
 ///
 /// # Errors
@@ -254,10 +292,20 @@ pub(crate) fn name_rules<W: Keyed>(
     name: &str,
     path: Option<&str>,
     unix_available: bool,
+    places: &[RealPath],
 ) -> Result<Vec<Rule>, Error> {
-    let found = path::locate(name, path, None)
+    let found = path::search(name, path, None, |candidate| {
+        let route = candidate
+            .program()
+            .map(|at| at.passed().iter().chain([at.real()]));
+        if route.is_none_or(|route| replaceable(route, places).is_some()) {
+            return ControlFlow::Continue(());
+        }
+        ControlFlow::Break(candidate.spelled)
+    });
+    let found = (found.ok())
         .map(|hit| {
-            GrantSpelling::from_path(&hit).map_err(|why| {
+            GrantSpelling::from_path(hit.as_path()).map_err(|why| {
                 Error::invalid(
                     "grant",
                     crate::fact::InvalidCause::Path(crate::fact::PathFailure::from(&why)),
@@ -265,7 +313,7 @@ pub(crate) fn name_rules<W: Keyed>(
                 .with_context(format!(
                     "{} is found at '{}' on the PATH",
                     crate::text::code(&format!("`name {name}")),
-                    path::shown(&hit),
+                    path::shown(hit.as_path()),
                 ))
             })
         })

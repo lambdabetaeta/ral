@@ -562,8 +562,7 @@ mod tests {
         let written = GrantSpelling::from_surface(path);
         if allow {
             Rule::Allow(ExecAllow::File {
-                real: trace(path).real().clone(),
-                written,
+                file: GrantPath::<Trace>::walk(written).unwrap(),
                 found_as: None,
             })
         } else {

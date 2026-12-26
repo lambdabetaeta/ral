@@ -4,6 +4,9 @@ pub mod freeze;
 pub(crate) mod host;
 mod paths;
 mod resolve;
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+mod rewritable_tests;
 pub mod toolchains;
 pub mod value;
 

@@ -26,7 +26,7 @@
 
 use super::Polar;
 use super::toolchains::{self, Toolchain};
-use crate::authority::policy::{GrantPath, Ungoverned};
+use crate::authority::policy::{Extent, FsLayer, FsOp, GrantPath, Ungoverned, replaceable};
 use crate::data::FOValue;
 use crate::data::datum::{Datum, bare, payload, tag, tagged, unknown_tag};
 use crate::environ::EnvVars;
@@ -35,11 +35,11 @@ use crate::fact::{
     DecodeFailure, GitPointerFailure, GrantFailure, HomeClassification, InvalidCause,
     MissingGrantBase, PathFailure, RuntimeSigilFailure, WorldRelation,
 };
-use crate::path::git::{BadPointer, Pointer, discover_git_dir};
+use crate::path::git::{BadPointer, Pointer, discover_git_dir, work_tree_chain};
 use crate::path::{
-    Abbrev, AbsolutePathRefusal, Base, CwdPath, GrantSpelling, LeafMode, LexicalPath, PathRules,
-    RealPath, Trace, XdgKind, classify_subpath, grant_eligibility, resolve_xdg_in, shown, walk,
-    walk_lenient, windows_components,
+    Abbrev, AbsolutePathRefusal, Base, CwdPath, EntryName, GrantSpelling, LeafMode, LexicalPath,
+    PathRules, RealPath, Trace, XdgKind, classify_subpath, grant_eligibility, resolve_xdg_in,
+    shown, walk, walk_lenient, windows_components,
 };
 use crate::site::{Silent, site};
 use crate::text::code;
@@ -298,6 +298,8 @@ pub struct GrantResolver {
     env: EnvVars,
     cwd: CwdPath,
     scratch: Option<String>,
+    /// The places that programs may rewrite.
+    pub(super) rewritable: Vec<RealPath>,
 }
 
 impl GrantResolver {
@@ -306,7 +308,21 @@ impl GrantResolver {
             env,
             cwd,
             scratch: None,
+            rewritable: vec![],
         }
+    }
+
+    /// This resolver, told the places that a grant's `fs`, base first, lets be
+    /// written: none where writing is unrestricted, as no folder is then safer.
+    pub(crate) fn writing(&self, fs: &[Option<FsLayer>]) -> Self {
+        let written = || fs.iter().flatten().flat_map(|fs| fs.allows(FsOp::Write));
+        let places: Vec<_> = written().filter_map(|at| at.real.real().cloned()).collect();
+        let free = |at: &Extent| at.real().is_none() && replaceable(&at.passed, &places).is_none();
+        let mut resolver = self.clone();
+        if fs[0].is_some() && !written().any(|at| free(&at.real)) {
+            resolver.rewritable.extend(places);
+        }
+        resolver
     }
 
     /// Use this session scratch directory for `scratch` paths.
@@ -364,10 +380,12 @@ impl GrantResolver {
             }
             PathBase::Gitdir => {
                 let sub = sub()?;
-                let base = self
-                    .git_dir()?
-                    .unwrap_or_else(|| self.cwd.as_path().to_path_buf());
-                join_sub(base, sub)?
+                let Some(dir) = self.git_dir()? else {
+                    return self.walked(&PathBase::Cwd.path(sub));
+                };
+                let GrantPath { written, real } = GrantPath::<W>::walked(join_sub(&dir, sub)?)?;
+                let real = real.chosen_by(&self.git_entries(&dir)?);
+                return Ok(Some(Placed::Walked(GrantPath { written, real })));
             }
             PathBase::Home => {
                 let sub = sub()?;
@@ -378,6 +396,16 @@ impl GrantResolver {
         GrantPath::<W>::walked(anchored(path.base, spelling)?)
             .map(Placed::Walked)
             .map(Some)
+    }
+
+    /// Every `.git` that says where the git directory `dir` is: each looked for
+    /// from `cwd` upwards, but `dir` itself.
+    fn git_entries(&self, dir: &Path) -> Result<Vec<RealPath>, Error> {
+        let git = EntryName::parse(".git".as_ref()).expect("a plain name");
+        (work_tree_chain(self.cwd.as_path()).into_iter())
+            .filter(|above| above.join(".git") != dir)
+            .map(|above| Ok(position(above)?.child(&git)))
+            .collect()
     }
 
     /// The git directory of the repository `cwd` is in. A run's scratch is
@@ -1110,7 +1138,7 @@ mod tests {
         let resolver = resolver_at("/h", "/w");
         for raw in spellings {
             let root = resolver.walked::<Trace>(&absolute(raw)).unwrap().unwrap();
-            assert_eq!(root.grant().unwrap().real, Extent::Everywhere, "{raw}");
+            assert_eq!(root.grant().unwrap().real, Extent::default(), "{raw}");
             let excluded = resolver
                 .walked::<Excluded>(&absolute(raw))
                 .unwrap()

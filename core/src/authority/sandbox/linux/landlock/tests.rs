@@ -132,20 +132,20 @@ fn a_layer_handles_what_its_view_and_its_kernel_need() {
 
 fn rule(position: &RealPath, dir: bool, allow: bool) -> Rule {
     let written = GrantSpelling::from_surface(utf8(position.as_path()).unwrap());
+    let allowed = |written| GrantPath {
+        written,
+        real: Extent {
+            position: Some(position.clone()),
+            passed: Vec::new(),
+        },
+    };
     match (dir, allow) {
-        (true, true) => Rule::Allow(ExecAllow::Dir(GrantPath {
-            written,
-            real: Extent::Under {
-                position: position.clone(),
-                passed: Vec::new(),
-            },
-        })),
+        (true, true) => Rule::Allow(ExecAllow::Dir(allowed(written))),
         (true, false) => Rule::Deny(Box::new(ExecDeny::Dir(
             GrantPath::<Excluded>::walk(written).expect("a directory walks"),
         ))),
         (false, true) => Rule::Allow(ExecAllow::File {
-            written,
-            real: position.clone(),
+            file: allowed(written),
             found_as: None,
         }),
         (false, false) => Rule::Deny(Box::new(ExecDeny::File(

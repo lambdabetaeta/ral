@@ -109,7 +109,8 @@ fn the_root_is_a_directory() {
     assert!(run_in(&dir, "echo x > '/'").is_err());
 }
 
-/// A deny on `dlink` holds the link and the target it had; retargeted inside
+/// A deny on `dlink`, said of its target too since the link can be moved,
+/// holds the link and the target it had; retargeted inside
 /// the block, by an external `ln`, at a file whose name is not Unicode, it
 /// holds `dlink` itself and the old target, and not the new one.
 #[cfg(target_os = "linux")]
@@ -126,8 +127,8 @@ fn a_deny_holds_a_retargeted_link_and_its_old_target_not_the_new_one() {
         std::fs::remove_file(dir.join("dlink")).ok();
         std::os::unix::fs::symlink("tgt", dir.join("dlink")).unwrap();
         let body = format!(
-            "grant [fs: [read: [`absolute /], write: [`cwd .], deny: [`cwd dlink]]] \
-             {{ ./retarget.sh; {op} }}"
+            "grant [fs: [read: [`absolute /], write: [`cwd .], \
+             deny: [`cwd dlink, `cwd tgt]]] {{ ./retarget.sh; {op} }}"
         );
         run_in(&dir, &body)
     };

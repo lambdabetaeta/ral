@@ -166,8 +166,7 @@ pub(crate) enum ExecAllow {
     /// Entries differing only in `found_as` hold the same subjects, each
     /// holding the other's `own()`, so the meet's nesting obligation holds.
     File {
-        written: GrantSpelling,
-        real: RealPath,
+        file: GrantPath<Extent>,
         found_as: Option<String>,
     },
     Tool(String),
@@ -181,7 +180,7 @@ impl ExecAllow {
         match self {
             Self::Any => Some(KernelAllow::Any),
             Self::Dir(dir) | Self::Library(dir) => Some(KernelAllow::Dir(dir.real.clone())),
-            Self::File { real, .. } => Some(KernelAllow::File(real.clone())),
+            Self::File { file, .. } => file.real.real().cloned().map(KernelAllow::File),
             Self::Tool(_) | Self::Bundled => None,
         }
     }
@@ -199,7 +198,7 @@ impl ExecAllow {
             }
             | Self::Tool(name) => Some(Key::Name(name)),
             Self::Bundled => Some(Key::Bundled),
-            Self::File { written, .. } => Some(Key::File(written)),
+            Self::File { file, .. } => Some(Key::File(&file.written)),
         }
     }
 }
@@ -324,7 +323,9 @@ impl Allows for ExecAllow {
             (Self::Dir(dir) | Self::Library(dir), Subject::Program(at) | Subject::Dir(at)) => {
                 dir.real.contains(at)
             }
-            (Self::File { real, .. }, Subject::Program(at)) => holds_file(real, at),
+            (Self::File { file, .. }, Subject::Program(at)) => {
+                (file.real.real()).is_some_and(|real| holds_file(real, at))
+            }
             (Self::Tool(tool), Subject::Tool(name)) => tool == name,
             _ => false,
         }
@@ -333,8 +334,8 @@ impl Allows for ExecAllow {
     fn own(&self) -> Subject<'_> {
         match self {
             Self::Any => Subject::Any,
-            Self::Dir(dir) | Self::Library(dir) => inside(&dir.real),
-            Self::File { real, .. } => Subject::Program(path::Subject::Position(real)),
+            Self::Dir(dir) | Self::Library(dir) => Subject::Dir(dir.real.own()),
+            Self::File { file, .. } => Subject::Program(file.real.own()),
             Self::Tool(name) => Subject::Tool(name),
             Self::Bundled => Subject::Bundled,
         }
@@ -344,14 +345,6 @@ impl Allows for ExecAllow {
 /// A file allowance holds a program at its own position, and nothing else.
 fn holds_file(real: &RealPath, at: path::Subject<'_>) -> bool {
     at.position().is_some_and(|at| *real == *at)
-}
-
-/// A directory allowance's own subject: its inside.
-fn inside(dir: &Extent) -> Subject<'_> {
-    Subject::Dir(match dir {
-        Extent::Under { position, .. } => path::Subject::Position(position),
-        Extent::Everywhere => path::Subject::Everywhere,
-    })
 }
 
 /// An exec allowance as the kernel is handed it: no bundled tool, which the
@@ -378,7 +371,7 @@ impl Allows for KernelAllow {
     fn own(&self) -> Subject<'_> {
         match self {
             Self::Any => Subject::Any,
-            Self::Dir(dir) => inside(dir),
+            Self::Dir(dir) => Subject::Dir(dir.own()),
             Self::File(real) => Subject::Program(path::Subject::Position(real)),
         }
     }
@@ -464,8 +457,9 @@ impl ExecRules {
     /// This table, a library that `other` holds by a [`Dir`](ExecAllow::Dir) being one here.
     fn searched_as(&self, other: &Self) -> Self {
         let held = |at: &GrantPath<Extent>| {
-            (other.0.allows())
-                .any(|allow| matches!(allow, ExecAllow::Dir(_)) && allow.contains(inside(&at.real)))
+            (other.0.allows()).any(|allow| {
+                matches!(allow, ExecAllow::Dir(_)) && allow.contains(Subject::Dir(at.real.own()))
+            })
         };
         let allows = self.0.allows().cloned().map(|allow| match allow {
             ExecAllow::Library(at) if held(&at) => ExecAllow::Dir(at),
@@ -497,11 +491,12 @@ impl ExecRules {
     /// authored `dir /` does.
     pub(crate) fn places(&self) -> impl Iterator<Item = FsAllow> + '_ {
         self.0.allows().filter_map(|scope| match scope {
-            ExecAllow::Dir(dir) | ExecAllow::Library(dir) => Some(dir.real.real().map_or_else(
-                || FsAllow::Prefix(dir.clone()),
-                |place| FsAllow::RunPlace(place.clone()),
-            )),
-            ExecAllow::File { real, .. } => Some(FsAllow::RunPlace(real.clone())),
+            ExecAllow::Dir(at) | ExecAllow::Library(at) | ExecAllow::File { file: at, .. } => {
+                Some(at.real.real().map_or_else(
+                    || FsAllow::Prefix(at.clone()),
+                    |place| FsAllow::RunPlace(place.clone()),
+                ))
+            }
             _ => None,
         })
     }
@@ -647,8 +642,7 @@ pub(super) mod tests {
 
     fn file_allowance(p: &str) -> ExecAllow {
         ExecAllow::File {
-            written: written(p),
-            real: access(p).real().clone(),
+            file: GrantPath::<Trace>::walk(written(p)).unwrap(),
             found_as: None,
         }
     }
@@ -870,8 +864,8 @@ pub(super) mod tests {
 
     /// The rules allowing `name` and those excluding it, searched for in `path`.
     fn named(name: &str, path: &str) -> [ExecRules; 2] {
-        let allows = name_rules::<Trace>(name, Some(path), cfg!(unix));
-        let denies = name_rules::<Excluded>(name, Some(path), cfg!(unix));
+        let allows = name_rules::<Trace>(name, Some(path), cfg!(unix), &[]);
+        let denies = name_rules::<Excluded>(name, Some(path), cfg!(unix), &[]);
         [allows, denies].map(|rules| rules.unwrap().into_iter().collect())
     }
 
@@ -889,24 +883,17 @@ pub(super) mod tests {
             std::fs::set_permissions(tree.path(&exe), mode).unwrap();
         }
         let [allows, denies] = named("zz-found", &tree.at("/bin"));
-        let [
-            ExecAllow::File {
-                written,
-                real,
-                found_as,
-            },
-        ] = allows.0.allows().collect::<Vec<_>>()[..]
-        else {
+        let [ExecAllow::File { file, found_as }] = allows.0.allows().collect::<Vec<_>>()[..] else {
             panic!("the name finds one file: {allows:?}");
         };
-        assert_eq!(*real, walked(tree.path(&exe)));
+        assert_eq!(file.real.real(), Some(&walked(tree.path(&exe))));
         assert_eq!(found_as.as_deref(), Some("zz-found"));
         let cited: Vec<_> = denies.0.denies().map(ToString::to_string).collect();
         assert_eq!(
             cited,
             [
                 "`name 'zz-found'".to_owned(),
-                format!("`absolute '{}'", written.shown())
+                format!("`absolute '{}'", file.written.shown())
             ]
         );
     }
@@ -1027,8 +1014,13 @@ pub(super) mod tests {
                 .collect();
             let kernel = rules.for_kernel().with_support(&support);
             let supported = support.iter().map(|real| ExecAllow::File {
-                written: GrantSpelling::from_surface(utf8(real.as_path()).unwrap()),
-                real: real.clone(),
+                file: GrantPath {
+                    written: GrantSpelling::from_surface(utf8(real.as_path()).unwrap()),
+                    real: Extent {
+                        position: Some(real.clone()),
+                        passed: vec![],
+                    },
+                },
                 found_as: None,
             });
             let with = rules.clone().join(ExecRules::new(supported, []));

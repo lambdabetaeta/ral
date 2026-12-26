@@ -20,6 +20,7 @@ mod lattice_tests;
 
 pub use crate::authority::grant::value::{Grant, Resolved};
 pub use deputy::deputy_prefixes;
+pub(crate) use deputy::{refuse_led, replaceable};
 #[cfg(any(seccomp, target_os = "macos", all(unix, feature = "test-util")))]
 pub(crate) use exec::KernelAllow;
 #[cfg(unix)]

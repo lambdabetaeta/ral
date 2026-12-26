@@ -47,6 +47,13 @@ impl Candidate {
         });
         Some(Self { spelled, walked })
     }
+
+    /// The walk to it, where it is a program.
+    pub(crate) fn program(&self) -> Option<&Trace> {
+        (self.walked.as_ref().ok())
+            .filter(|found| found.holds_program())
+            .map(Located::trace)
+    }
 }
 
 /// The first program on `path_value` for the bare `name`: what a launch

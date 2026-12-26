@@ -29,7 +29,7 @@ impl Polar for Trace {
     fn root(written: GrantSpelling) -> Result<GrantPath<Extent>, Error> {
         Ok(GrantPath {
             written,
-            real: Extent::Everywhere,
+            real: Extent::default(),
         })
     }
 

@@ -91,10 +91,10 @@ fn dir_mask(args: &[String], at: &Path) -> Option<usize> {
 /// and after the binds; never at a link, which costs the whole launch.
 #[test]
 fn a_deny_is_masked_at_each_name_that_shows_its_object() {
-    let (_tmp, dir) = tmp();
+    let ((_tmp, dir), (_beside, beside)) = (tmp(), tmp());
     let tree = Tree::lay(&dir, ["/real/file", "/real/folder/"]);
     let [real, file, folder] = ["/real", "/real/file", "/real/folder"].map(|p| tree.path(p));
-    let [link, alias] = ["/link", "/alias"].map(|p| tree.path(p));
+    let (link, alias) = (beside.join("link"), tree.path("/alias"));
     symlink(&file, &link).unwrap();
     symlink("real", &alias).unwrap();
 
@@ -201,11 +201,12 @@ fn a_cwd_outside_the_grant_is_stood_up_empty_and_unwritable() {
 #[test]
 fn a_cwd_within_a_deny_is_refused_naming_both() {
     use crate::fact::ProjectionFailure::HiddenWorkingDirectory;
-    let (_tmp, dir) = tmp();
+    let ((_tmp, dir), (_beside, beside)) = (tmp(), tmp());
+    // A link inside the write prefix would be one the grant lets be moved.
     let (denied, inner, link) = (
         dir.join("secret"),
         dir.join("secret/inner"),
-        dir.join("link"),
+        beside.join("link"),
     );
     std::fs::create_dir_all(&inner).unwrap();
     symlink(&denied, &link).unwrap();

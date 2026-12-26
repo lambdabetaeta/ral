@@ -192,33 +192,30 @@ impl Flag {
 /// Where an allowance holds: everywhere (the root spelling `/`, on every
 /// host, or a spelling whose walk reached the root on a host whose root is
 /// `/`), or under a position.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Datum)]
-pub enum Extent {
-    Everywhere,
-    Under {
-        position: RealPath,
-        /// What the walk to `position` passed ([`Trace::passed`]).
-        passed: Vec<RealPath>,
-    },
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Datum)]
+pub struct Extent {
+    /// `None` for everywhere.
+    pub position: Option<RealPath>,
+    /// What the walk there passed ([`Trace::passed`]).
+    pub passed: Vec<RealPath>,
 }
 
 impl Extent {
     /// Whether this extent contains `subject`: everywhere contains every
     /// subject, a position what lies beneath it and never everywhere.
     pub(crate) fn contains(&self, subject: Subject<'_>) -> bool {
-        match self {
-            Self::Everywhere => true,
-            Self::Under { position, .. } => subject.beneath(position),
-        }
+        (self.real()).is_none_or(|position| subject.beneath(position))
+    }
+
+    /// The subject this extent is itself judged at.
+    pub(crate) fn own(&self) -> Subject<'_> {
+        (self.real()).map_or(Subject::Everywhere, Subject::Position)
     }
 
     /// The position this extent holds from; `None` for everywhere, which no
     /// walk makes on Windows.
     pub(crate) fn real(&self) -> Option<&RealPath> {
-        match self {
-            Self::Everywhere => None,
-            Self::Under { position, .. } => Some(position),
-        }
+        self.position.as_ref()
     }
 
     /// The position this extent holds from, `/` for everywhere: a position
@@ -252,26 +249,26 @@ impl GrantPath<Extent> {
     pub(crate) fn everywhere() -> Self {
         Self {
             written: GrantSpelling::root(),
-            real: Extent::Everywhere,
+            real: Extent::default(),
+        }
+    }
+}
+
+/// Everywhere if the walk reached the root, as the root spelling does.
+impl From<&Trace> for Extent {
+    fn from(trace: &Trace) -> Self {
+        Self {
+            position: (!trace.real().is_universal()).then(|| trace.real().clone()),
+            passed: trace.passed().to_vec(),
         }
     }
 }
 
 impl GrantPath<Trace> {
-    /// This walk read as an allowance's extent: everywhere if it reached the
-    /// root, as the root spelling does, else the position it reached and what
-    /// it passed on the way.
+    /// This walk read as an allowance's extent.
     pub(crate) fn extent(self) -> GrantPath<Extent> {
-        let trace = &self.real;
         GrantPath {
-            real: if trace.real().is_universal() {
-                Extent::Everywhere
-            } else {
-                Extent::Under {
-                    position: trace.real().clone(),
-                    passed: trace.passed().to_vec(),
-                }
-            },
+            real: Extent::from(&self.real),
             written: self.written,
         }
     }

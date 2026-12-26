@@ -13,9 +13,7 @@ use super::trace::Trace;
 use crate::data::FOValue;
 use crate::data::datum::Datum;
 use crate::fact::DecodeFailure;
-use crate::path::LexicalPath;
-#[cfg(unix)]
-use crate::path::RealPath;
+use crate::path::{LexicalPath, RealPath};
 
 /// An exclusion's trace and optional Unix handle. The wire carries only the trace.
 #[derive(Clone, Debug)]
@@ -193,6 +191,12 @@ pub trait Walked: Sized {
 
     /// Where an access to the spelling lands, for the refusals that judge it.
     fn followed(&self) -> &Trace;
+
+    /// This walk, of a spelling that `entries` chose. An allowance forgets them:
+    /// a git directory is allowed only if it claims the tree.
+    fn chosen_by(self, _entries: &[RealPath]) -> Self {
+        self
+    }
 }
 
 impl Walked for Trace {
@@ -213,5 +217,12 @@ impl Walked for Excluded {
     /// The link's target, else the object at the name.
     fn followed(&self) -> &Trace {
         self.target.as_ref().unwrap_or(&self.named).trace()
+    }
+
+    fn chosen_by(mut self, entries: &[RealPath]) -> Self {
+        for held in std::iter::once(&mut self.named).chain(&mut self.target) {
+            held.trace.passed_mut().extend_from_slice(entries);
+        }
+        self
     }
 }
