@@ -793,7 +793,7 @@ impl Launching<'_> {
                         dial,
                         runs: None,
                     };
-                    hub.open_to(socket.as_ref().ok(), || {
+                    hub.open_to(socket.as_ref().ok(), |_| {
                         let window = window::Window::open(dial)
                             .map_err(|why| format!("the window cannot open: {why}"))?;
                         tui::run(|| Ok(screen), window, &ctx, vi, warning).map(drop)
@@ -816,16 +816,19 @@ impl Launching<'_> {
                 let lone = alone.is_some();
                 let hub = hub(host, info, run, bureau, alone);
                 hub.host(host.feed(), |_| {
-                    hub.open_to(socket.as_ref().ok(), || {
+                    hub.open_to(socket.as_ref().ok(), |lent| {
                         // The founder reads our stderr until here, to say why a founding failed.
                         stderr.keep();
-                        let (founder, run) = (Arc::clone(&hub), run.clone());
+                        let (lent, run) = (Arc::clone(lent), run.clone());
                         // Not joined: a founder that does not read holds up nobody.
                         std::thread::Builder::new()
                             .spawn(move || {
-                                drop(founder.serve(input, output));
-                                if lone || !stays && recover::unsaid(&run) {
-                                    founder.end_run();
+                                drop(lent.hub.serve(input, output));
+                                let ends = lone || !stays && recover::unsaid(&run);
+                                // Before `lent`, whose end is waited for.
+                                drop(run);
+                                if ends {
+                                    lent.hub.end_run();
                                 }
                             })
                             .map_err(|why| format!("the founder cannot be served: {why}"))?;

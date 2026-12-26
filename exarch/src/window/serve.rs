@@ -16,11 +16,12 @@ use crate::record::{Commit, Cursor, Record, Token};
 use ral_core::own::OwnDir;
 use ral_core::sync::{CondvarExt as _, LockExt as _};
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::panic::resume_unwind;
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::time::Duration;
 use std::{mem, thread};
 
 /// How long a run that is over waits for its windows to hang up.
@@ -67,6 +68,29 @@ struct Told {
     reach: Reach,
     presents: present::Told,
     troubles: usize,
+}
+
+/// The hub in the hands of threads that nobody joins, since a window may never read: they are
+/// waited for by the end of `_back`, which is dropped after `hub`.
+pub(crate) struct Lent {
+    pub(crate) hub: Arc<Hub>,
+    _back: Sender<Infallible>,
+}
+
+/// Serve whoever comes, until the hub is gone or the process ends.
+fn listen(lent: &Weak<Lent>, listener: &UnixListener) {
+    loop {
+        let accepted = listener.accept();
+        let Some(lent) = lent.upgrade() else { return };
+        let served = accepted.and_then(|(stream, _)| {
+            let half = Half::new(stream, None);
+            thread::Builder::new().spawn(move || drop(lent.hub.serve(half.clone(), half)))
+        });
+        if served.is_err() {
+            // Too many files or threads: there may be room again.
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
 }
 
 /// Runs at the end of its scope, also at a panic.
@@ -123,54 +147,37 @@ impl Hub {
     }
 
     /// Serve whoever comes to `socket`, if there is one, while `body` runs, and then end the
-    /// run and let every window hear of it.
+    /// run and let every window hear of it. `body` lends the hub to a thread that it does not join.
     ///
     /// # Errors
     /// The exarchate cannot listen, or `body`'s.
     pub(crate) fn open_to(
         self: &Arc<Self>,
         socket: Option<&Socket>,
-        body: impl FnOnce() -> Result<(), String>,
+        body: impl FnOnce(&Arc<Lent>) -> Result<(), String>,
     ) -> Result<(), String> {
+        let (back, all_back) = mpsc::channel();
+        let hub = Arc::clone(self);
+        let lent = Arc::new(Lent { hub, _back: back });
         if let Some(socket) = socket {
             (socket.listener())
                 .and_then(|listener| {
-                    let hub = Arc::clone(self);
-                    thread::Builder::new().spawn(move || hub.listen(&listener))
+                    let lent = Arc::downgrade(&lent);
+                    thread::Builder::new().spawn(move || listen(&lent, &listener))
                 })
                 .map_err(|why| format!("the exarchate cannot listen for windows: {why}"))?;
         }
-        let done = body();
+        let done = body(&lent);
         self.end_run();
         self.wait_over();
-        let deadline = Instant::now() + PARTING;
-        let mut state = self.state();
-        while !state.declined.is_empty()
-            && let Some(left) = deadline.checked_duration_since(Instant::now())
-        {
-            state = self.changed.wait_timeout_ignore_poison(state, left).0;
-        }
-        drop(state);
+        drop(lent);
+        // The hub holds the run's folder, and Windows removes no folder that is held.
+        let _ = all_back.recv_timeout(PARTING);
         done
     }
 
     pub(crate) fn end_run(&self) {
         self.port.end_run();
-    }
-
-    /// It ends with the process, as do the threads of a window that does not
-    /// read: nobody could join them.
-    fn listen(self: &Arc<Self>, listener: &UnixListener) {
-        loop {
-            let served = listener.accept().and_then(|(stream, _)| {
-                let (hub, half) = (Arc::clone(self), Half::new(stream, None));
-                thread::Builder::new().spawn(move || drop(hub.serve(half.clone(), half)))
-            });
-            if served.is_err() {
-                // Too many files or threads: there may be room again.
-                thread::sleep(Duration::from_millis(100));
-            }
-        }
     }
 
     /// Wait until the run is over.
@@ -516,6 +523,7 @@ mod tests {
     use crate::provider::credential::CredentialStore;
     use crate::record::{AgentId, NonEmpty, Record, Transient};
     use crate::window::seen::tests::WAIT;
+    use std::time::Instant;
 
     fn unread() -> Reread {
         Box::new(|_, _| None)
@@ -550,7 +558,7 @@ mod tests {
                 let hub = Arc::new(Hub::new(host.port(), bureau, about, save, unread()));
                 let socket = Socket::bind(EXARCH, RUN).unwrap();
                 let mut hearing = None;
-                let come = || {
+                let come = |_: &Arc<Lent>| {
                     let mut window = attach::living(RUN)?.expect("it lives");
                     assert!(matches!(window.within(WAIT), Some(News::Born(_))));
                     hearing = Some(thread::spawn(move || {
@@ -561,6 +569,8 @@ mod tests {
                 };
                 hub.host(host.feed(), |_| hub.open_to(Some(&socket), come))
                     .unwrap();
+                // The listening thread lives on, and must not hold the run's folder.
+                assert!(Arc::into_inner(hub).is_some());
                 let end = hearing.expect("it came").join().unwrap();
                 assert!(matches!(end, Some(News::Over)));
             }

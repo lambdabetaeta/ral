@@ -530,15 +530,18 @@ fn a_sweep_clears_the_folders_in_which_nothing_was_said() {
             };
             // A dead launch holds nothing, and Windows removes no folder that is held.
             let dead = name(&begun(0));
-            let [held, more, logged, unsaid] = [1, 2, 3, 4].map(begun);
+            let unsaid = {
+                let run = begun(4);
+                found(&run, true);
+                name(&run)
+            };
+            let [held, more, logged] = [1, 2, 3].map(begun);
             let _lock = app::RunLock::try_existing(&held).unwrap();
             more.publish("notes", b"", Visibility::Private).unwrap();
             found(&logged, true);
             let words = (AgentId::new(0), SeedKind::Prompt, "hi".into());
             let staged = Decision::Stage(NonEmpty::one(words));
             append_line(&logged, &Line::Decision(staged));
-            found(&unsaid, true);
-            let unsaid = name(&unsaid);
             let young = name(&app::EXARCH.new_run(cwd).unwrap().0);
             sweep_unbegun(app::EXARCH, cwd);
             let new = name(&app::EXARCH.new_run(cwd).unwrap().0);
