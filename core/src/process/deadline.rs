@@ -68,13 +68,17 @@ pub fn arm_lifetime(node: ScopeNode, after: Duration) -> Deadline {
 /// The callback runs with the heap unlocked and may re-arm itself.
 /// It must not block, since it runs on the deadline thread.
 pub fn arm_callback(after: Duration, run: impl FnOnce() + Send + 'static) -> Deadline {
+    // An instant past what the clock can name never comes.
+    let Some(when) = Instant::now().checked_add(after) else {
+        return Deadline(None);
+    };
     let daemon = &*DAEMON;
     let entry = Entry {
         armed: Arc::new(AtomicBool::new(true)),
         fired: Landed::default(),
     };
     daemon.heap.lock_ignore_poison().push(Scheduled {
-        when: Instant::now() + after,
+        when,
         run: Box::new(run),
         entry: entry.clone(),
     });
@@ -99,11 +103,8 @@ impl Deadline {
 
     /// Return `None` if disarmed, or `Some` if the deadline thread already
     /// claimed the action.
-    ///
-    /// # Panics
-    /// If the handle lacks its entry; a live handle always holds one.
     pub fn disarm(mut self) -> Option<Claimed> {
-        let Entry { armed, fired } = self.0.take().expect("a live handle holds its entry");
+        let Entry { armed, fired } = self.0.take()?;
         let disarmed = armed.swap(false, Ordering::AcqRel);
         (!disarmed).then_some(Claimed(fired))
     }
@@ -225,6 +226,11 @@ mod tests {
         release.send(()).unwrap();
         claimed.wait();
         assert!(done.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_deadline_past_the_clocks_range_never_fires() {
+        assert!(arm_callback(Duration::MAX, || ()).disarm().is_none());
     }
 
     /// A callback can re-arm itself without deadlocking on the heap lock.
