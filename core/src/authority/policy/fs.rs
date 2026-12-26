@@ -292,9 +292,14 @@ pub(crate) fn region(grants: &GrantStack, op: FsOp, baseline: &Baseline) -> Opti
     })
 }
 
-/// The read region folded once, for a walk that judges many objects; `None`
-/// where no layer held an fs opinion.
-pub struct ReadRegion(Option<FsRules>);
+/// The read region folded once, for a walk that judges many objects.
+#[derive(Clone, Debug)]
+pub struct ReadRegion {
+    /// `None` where no layer held an fs opinion.
+    rules: Option<FsRules>,
+    /// Whether some layer restricts: then no process's memory is read.
+    restrictive: bool,
+}
 
 /// Filesystem authority outside the grant stack, restricted to typed sites.
 pub struct Ungoverned;
@@ -305,7 +310,10 @@ impl Ungoverned {
     }
 
     pub fn region() -> ReadRegion {
-        ReadRegion(None)
+        ReadRegion {
+            rules: None,
+            restrictive: false,
+        }
     }
 
     pub(crate) fn write<H: Handle>(h: H) -> H::As<Writing> {
@@ -315,7 +323,7 @@ impl Ungoverned {
 
 impl ReadRegion {
     fn withheld(&self, s: Subject<'_>) -> Result<(), Withheld<GrantPath<Excluded>>> {
-        self.0.as_ref().map_or(Ok(()), |region| region.admits(s))
+        self.rules.as_ref().map_or(Ok(()), |rules| rules.admits(s))
     }
 
     /// Judge `h` for reading.
@@ -327,6 +335,9 @@ impl ReadRegion {
         h: H,
     ) -> Result<H::As<Reading>, Withheld<GrantPath<Excluded>>> {
         self.withheld(Subject::Access(h.trace()))?;
+        if self.restrictive && h.is_process_memory() {
+            return Err(Withheld::MissingAllowance);
+        }
         Ok(h.judged(Verdict(PhantomData)))
     }
 
@@ -334,7 +345,7 @@ impl ReadRegion {
     /// exclusion inside it is not looked at, so this may say yes too often, never no.
     pub fn reaches(&self, folder: &Trace) -> bool {
         self.withheld(Subject::Access(folder)).is_ok()
-            || (self.0.iter().flat_map(FsRules::live))
+            || (self.rules.iter().flat_map(FsRules::live))
                 .any(|allow| allow.real().is_some_and(|at| folder.real().contains(at)))
     }
 
@@ -382,7 +393,10 @@ impl GrantStack {
 
     /// The read region, folded now.
     pub fn read_region(&self, baseline: &Baseline) -> ReadRegion {
-        ReadRegion(region(self, FsOp::Read, baseline))
+        ReadRegion {
+            rules: region(self, FsOp::Read, baseline),
+            restrictive: self.is_restrictive(),
+        }
     }
 
     /// The places that may be written; `None` where every one may.
@@ -889,6 +903,24 @@ mod tests {
             judged,
             expected.map(|(name, seen, admitted)| (name.to_owned(), seen, admitted))
         );
+    }
+
+    /// Under any grant that restricts, a walk opens no process's memory, by
+    /// whatever link it finds it, though no layer speaks of files.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_region_under_a_restriction_reads_no_process_memory() {
+        let tmp = tempfile::tempdir().unwrap();
+        link_dir(Path::new("/proc/self/mem"), &tmp.path().join(".ignore"));
+        let offline = Grant {
+            net: Some(crate::authority::policy::Net::Offline),
+            ..Grant::default()
+        };
+        for (grants, reads) in [(GrantStack::root(), true), (stack([layer(offline)]), false)] {
+            let region = grants.read_region(&Baseline::default());
+            let judged = region.judge(located(tmp.path().join(".ignore")));
+            assert_eq!(judged.is_ok(), reads, "{grants:?}");
+        }
     }
 
     /// The listing keeps names, not old identities: a replacement hard link
