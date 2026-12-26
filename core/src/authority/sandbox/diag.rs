@@ -14,7 +14,7 @@ mod macos;
 
 /// What a confined command's failure is explained from, taken at its spawn.
 pub(crate) struct Denials {
-    /// macOS: the program's pid, `execve`d in place, which Seatbelt's records name.
+    /// macOS: the program's pid, which Seatbelt's records name.
     #[cfg(target_os = "macos")]
     pid: u32,
     /// macOS: read immediately before the spawn, where the log read begins.
@@ -28,7 +28,7 @@ impl Denials {
         {
             let since = std::time::Instant::now();
             move |spawned| Self {
-                pid: spawned.child.id(),
+                pid: spawned.child.program(),
                 since,
             }
         }

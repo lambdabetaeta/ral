@@ -28,8 +28,8 @@ pub(super) trait Frontend {
     fn read(&mut self, prompt: &PromptText, interrupted: bool) -> Read;
 }
 
-/// `line` as it was entered, unless a confined command took a start of it that no
-/// editor has shown.
+/// `line` as it was entered, unless a confined command left unread what was typed
+/// before it, and no editor has shown that.
 fn entered(line: String) -> Read {
     let begun = terminal::UNENDED
         .lock_ignore_poison()
@@ -37,7 +37,7 @@ fn entered(line: String) -> Read {
     if begun.is_some_and(|begun| begun.is_empty()) {
         return Read::Line(line);
     }
-    let why = "not run: the command before took the start of this line; type it again";
+    let why = "not run: the command before ended without reading all you typed; type it again";
     terminal::cmd_error("ral", why);
     Read::Again
 }

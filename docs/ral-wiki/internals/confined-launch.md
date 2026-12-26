@@ -34,16 +34,16 @@ anchors: [sandboxed_command, serve_warrant, Warrant, FdPlan, Landlocked, ReportR
 - `refused(message)`: the warrant could not be received or its confinement entered, or ral's own step failed before the program began; nothing ran. The message is a rendered failure, length-prefixed and cut to `u16::MAX` bytes.
 - `unstarted(errno)`: the program's own `execve` failed.
 - `group` (Linux, a kept launch): the payload's group, as a pidfd riding the tag as `SCM_RIGHTS`; the parent answers one `ACK` byte.
-- `started` and `ended(status)` (Linux): the program runs; the program ended so.
+- `started(pid)` and `ended(status)`, a supervisor's: the program runs, under this pid; the program ended so.
 
-`group` precedes `started`; `refused` or `unstarted` takes the place of `started`; `ended` follows it. EOF before any record means *started* on macOS, whose close-on-exec writer closes at the `execve`, and on Linux means the wrapper died, which is a refusal ([[invariants/ral-s-failure-is-never-the-programs|ral-s-failure-is-never-the-programs]]). The parent's wait for the first word polls the run's scope ([[invariants/a-first-word-is-waited-for-under-the-scope|a-first-word-is-waited-for-under-the-scope]]), and the reaper amends the ending from the report ([[invariants/the-ending-is-amended-where-it-is-reaped|the-ending-is-amended-where-it-is-reaped]]).
+`group` precedes `started`; `refused` or `unstarted` takes the place of `started`; `ended` follows it. EOF before any record means *started* on macOS, where the close-on-exec writer of a trampoline that becomes the program closes at the `execve`, and on Linux means the wrapper died, which is a refusal ([[invariants/ral-s-failure-is-never-the-programs|ral-s-failure-is-never-the-programs]]). The parent's wait for the first word polls the run's scope ([[invariants/a-first-word-is-waited-for-under-the-scope|a-first-word-is-waited-for-under-the-scope]]), and the reaper amends the ending from the report ([[invariants/the-ending-is-amended-where-it-is-reaped|the-ending-is-amended-where-it-is-reaped]]).
 
 On Linux, the supervisor reads a separate child setup status: `Ready` for a complete zero word, `Failed` for a complete errno, and `Silent` when no complete word arrived.
 
 ## Becoming or supervising
 
-- **On macOS the trampoline becomes the program:** a host file is `execve`d in place and keeps the child's pid and exact wait status; a bundled tool runs in place once the report is dropped.
-- **On Linux it supervises and never `execve`s** ([[invariants/a-supervisor-never-execs|a-supervisor-never-execs]], [[decisions/261107_the-trampoline-is-a-supervisor|the-trampoline-is-a-supervisor]]): it spawns the host file or forks the bundled tool, says `started`, waits, and says `ended` with the exact status.
+- **On macOS the trampoline becomes a program that has no terminal:** a host file is `execve`d in place and keeps the child's pid and exact wait status; a bundled tool runs in place once the report is dropped.
+- **On Linux, and on macOS where the program has a private terminal, it supervises and never `execve`s** ([[invariants/a-supervisor-never-execs|a-supervisor-never-execs]], [[decisions/261107_the-trampoline-is-a-supervisor|the-trampoline-is-a-supervisor]]): it spawns the host file or forks the bundled tool, says `started`, waits, and says `ended` with the exact status.
 - **The warrant says whether ral keeps the launch** (`kept` or `surrendered`, Linux only). A `detach` launch is surrendered: it hands over nothing and survives ral.
 
 ## The payload's group (Linux)

@@ -13,9 +13,9 @@ use crate::site::site;
 /// to wait after a confirmed kill.
 pub struct ChildHandle {
     repr: ChildRepr,
-    /// What a Linux supervisor will say of its program's end.
-    #[cfg(target_os = "linux")]
-    report: Option<super::report::ReportReader>,
+    /// What will tell of a supervised program's end, and the program's pid.
+    #[cfg(unix)]
+    pub(super) supervisor: Option<(super::report::ReportReader, u32)>,
 }
 
 enum ChildRepr {
@@ -30,8 +30,8 @@ impl ChildHandle {
     pub(crate) fn from_std(child: std::process::Child) -> Self {
         Self {
             repr: ChildRepr::Std(child),
-            #[cfg(target_os = "linux")]
-            report: None,
+            #[cfg(unix)]
+            supervisor: None,
         }
     }
 
@@ -42,9 +42,10 @@ impl ChildHandle {
         }
     }
 
-    #[cfg(target_os = "linux")]
-    pub(super) fn set_exit_report_reader(&mut self, report: super::report::ReportReader) {
-        self.report = Some(report);
+    /// The program's pid: this child's own, unless it supervises.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn program(&self) -> u32 {
+        (self.supervisor.as_ref()).map_or_else(|| self.id(), |(_, program)| *program)
     }
 
     /// What the dead launcher left on its piped stderr, never waiting for
@@ -138,7 +139,7 @@ impl ChildHandle {
     }
 
     /// Transfer wait ownership to a [`Watch`]. Take the stdio ends first.
-    /// For a supervised Linux launch the outcome describes the payload.
+    /// For a supervised launch the outcome describes the payload.
     pub(crate) fn into_watch<E: Send + 'static>(
         self,
         tx: std::sync::mpsc::Sender<E>,
@@ -147,10 +148,9 @@ impl ChildHandle {
         #[cfg(unix)]
         {
             let pid = self.id();
-            #[cfg(target_os = "linux")]
-            let f = {
-                let report = self.report;
-                move |outcome| f(report.map_or(outcome, |reader| reader.amend(outcome)))
+            let supervisor = self.supervisor;
+            let f = move |outcome| {
+                f(supervisor.map_or(outcome, |(report, program)| report.amend(program, outcome)))
             };
             let watch = watch(pid, tx, f);
             // Dropping a `std::process::Child` neither kills nor reaps.

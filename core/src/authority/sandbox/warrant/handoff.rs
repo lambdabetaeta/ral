@@ -712,7 +712,7 @@ mod tests {
                     startup_report
                         .hand_over_group()
                         .expect("the launch acknowledges the group");
-                    drop(startup_report.started());
+                    drop(startup_report.started(rustix::process::getpid()));
                 });
                 let mut launch = WrappedLaunch::new(
                     cmd,

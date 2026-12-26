@@ -1,10 +1,10 @@
 # A supervisor never execs
 
-**On Linux the trampoline never execs the program: it spawns or forks it, outlives the group's signals, waits, and reports the exact wait status.** A bundled tool is forked, not run in the trampoline's own process, because a tool may itself `execve` (`env`) and close the report untold.
+**On Linux, and on macOS for a program with a private terminal, the trampoline never execs the program: it spawns or forks it, outlives the group's signals, waits, and reports the exact wait status.** A bundled tool is forked, not run in the trampoline's own process, because a tool may itself `execve` (`env`) and close the report untold.
 
 ## Why
 
-Under the envelope bwrap folds a payload's death into an exit status of `128 + n`, which cannot tell `signaled 11` from `exit 139`. Only a process that waits for the program can say what happened to it, and only if it outlives the program and the signals sent to the payload's group. macOS keeps `execve` in place, where the program keeps the trampoline's pid and its wait status is exact. The choice is [[decisions/261107_the-trampoline-is-a-supervisor|the-trampoline-is-a-supervisor]].
+Under the envelope bwrap folds a payload's death into an exit status of `128 + n`, which cannot tell `signaled 11` from `exit 139`. Only a process that waits for the program can say what happened to it, and only if it outlives the program and the signals sent to the payload's group. macOS has no envelope, so a program without a terminal takes the trampoline's place, keeps its pid, and its wait status is exact. One with a terminal is supervised there too: the terminal is revoked when the leader of its session exits, and ral must first look at what was typed and not read ([[invariants/a-confined-command-never-holds-the-persons-terminal|a-confined-command-never-holds-the-persons-terminal]]). The choice is [[decisions/261107_the-trampoline-is-a-supervisor|the-trampoline-is-a-supervisor]].
 
 ## Where
 
@@ -12,8 +12,10 @@ Under the envelope bwrap folds a payload's death into an exit status of `128 + n
 
 - `outlive_group_signals` gives each of `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT` a no-op handler, keeping a disposition inherited as ignored, so the supervisor survives a signal to the payload's whole group and can still report; only `SIGKILL` ends it.
 - `start_file` spawns the program and `start_tool` forks the bundled tool; neither is an `execve` of the trampoline.
-- `supervise` writes `started`, reaps the program, writes `ended` with the exact status and exits with its code, or `128 + n` for a death by signal `n`.
+- `supervise` writes `started` with the program's pid, reaps the program, writes `ended` with the exact status and exits with its code, or `128 + n` for a death by signal `n`.
 - Pinned by `a_confined_programs_end_is_reported_as_it_was`, for a host file and a bundled tool that execs another program, (`core/src/authority/sandbox/linux/tests/spawn.rs`).
+
+- macOS has no parent-death signal (`die_with`), so ral stands in for it: a supervisor that died without an `ended` was killed, and ral then kills the program by the pid that `started` named (`ReportReader::amend`). So a cancellation ends the program itself even where it has left the group, by `SIGKILL` at the latest. The pid is no stranger's: `ended` is said as soon as the program is reaped, and XNU gives pids out in turn. What the program forked and sent away can live on, as it always could.
 
 Note: the trampoline starts no thread before the tool's fork (`SAFETY` comments in `start_tool` and `supervise`), so Landlock's `restrict_self`, which binds only the calling thread, confines the whole process.
 

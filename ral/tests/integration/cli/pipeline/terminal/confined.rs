@@ -315,6 +315,7 @@ fn a_leftover_holds_nobody_up() {
     std::fs::write(dir.path().join("flood.pl"), FLOOD).unwrap();
     for line in [
         "^perl flood.pl",
+        "sh -c #'yes & sleep 0.1'#",
         "^true | perl flood.pl",
         "sh -c #'sleep 60 & echo up'# | cat",
         "sh -c #'sleep 60 & echo up'# 2> errors | cat",
@@ -356,6 +357,28 @@ fn a_ral_that_is_ended_leaves_the_terminal_as_it_found_it() {
             );
         }
     }
+}
+
+/// Not even one that leads a session of its own and ignores what it may.
+#[test]
+fn a_cancelled_program_does_not_outlive_ral() {
+    let _proof = ral_core::require_confinement!();
+    const LEAVE: &str = r#"use POSIX qw(setsid); $SIG{$_} = "IGNORE" for qw(INT TERM HUP);
+        setsid; $| = 1;
+        while (1) { open(my $f, ">>", "beats"); print $f "."; close $f;
+            print "up\n"; select(undef, undef, undef, 0.02) }"#;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("leave.pl"), LEAVE).unwrap();
+    let mut session = under_sh(dir.path(), r#"exec "$0" "$1""#, &confined("^perl leave.pl"));
+    let up = session.wait_until(WAIT, |t| t.contains("up"));
+    assert!(up, "{}", session.text());
+    session.signal(libc::SIGTERM);
+    session.wait_for_exit(WAIT);
+    let beats = || std::fs::metadata(dir.path().join("beats")).unwrap().len();
+    std::thread::sleep(Duration::from_millis(100));
+    let last = beats();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(beats(), last, "the program lives on: {}", session.text());
 }
 
 /// A shell that stops ral has its terminal back, keeps it while ral runs on in
@@ -413,8 +436,6 @@ fn a_line_typed_over_the_end_is_never_cut() {
         ("full", "", true),
         ("full", "stty -echo;", false),
         ("minimal", "", false),
-        // macOS has taken the terminal away when ral would ask it.
-        #[cfg(target_os = "linux")]
         ("full", "stty raw -echo;", false),
     ] {
         let mut ral = ral_command();
@@ -449,6 +470,98 @@ fn a_line_typed_over_the_end_is_never_cut() {
         std::fs::remove_file(&go).unwrap();
         assert!(settled, "{surface}, {modes}: {text}");
         assert_eq!(printed(&text, "2468"), whole, "{surface}, {modes}: {text}");
+    }
+}
+
+/// What was typed ahead of a confined command's end and never read is told of: the next
+/// line entered is refused, once, and is not kept.
+#[test]
+fn a_line_that_no_command_read_refuses_the_next_once() {
+    let _proof = ral_core::require_confinement!();
+    const WAITS: &str = "echo up$((6*7)); until [ -e go ]; do sleep 0.02; done";
+    let reads = |body: &str| format!("sh -c #'{body}'#");
+    let waits = reads(WAITS);
+    for (line, typed, refused) in [
+        (waits.clone(), "mkdir lost\r", true),
+        (waits.clone(), "mkdir lost\recho $[12", true),
+        (waits.clone(), "\r\r", false),
+        (reads(&format!("{WAITS}; read a")), "mkdir lost\r", false),
+        (
+            reads(&format!("{WAITS}; read a")),
+            "one\rmkdir lost\r",
+            true,
+        ),
+        // The rest of a line, and what a program in raw mode left of one.
+        (
+            reads(&format!("{WAITS}; dd bs=1 count=5 2>&1")),
+            "echo mkdir lost\r",
+            true,
+        ),
+        (
+            reads(&format!("{WAITS}; dd bs=1 count=10 2>&1")),
+            "mkdir lost\r",
+            true,
+        ),
+        (
+            reads(&format!("stty raw -echo; {WAITS}; stty sane")),
+            "mkdir lo",
+            true,
+        ),
+        (
+            reads(&format!("stty raw echo; {WAITS}; dd bs=1 count=5 2>&1")),
+            "mkdir lo",
+            true,
+        ),
+        (
+            format!(
+                "grant [fs: [read: [`absolute '/'], write: [`cwd .], deny: [`absolute /dev/tty]]] {{ {waits} }}"
+            ),
+            "mkdir lost\r",
+            true,
+        ),
+        // Whoever ran since read nothing of it, and nobody has been told.
+        (format!("{waits}; sh -c #'exit 0'#"), "mkdir lost\r", true),
+        (format!("^true | {waits}"), "mkdir lost\r", true),
+    ] {
+        for surface in ["full", "minimal"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut ral = ral_command();
+            ral.args(["-i", "--norc"])
+                .current_dir(dir.path())
+                .env("HOME", dir.path())
+                .env("XDG_STATE_HOME", dir.path())
+                .env("TERM", "xterm")
+                .env("RAL_INTERACTIVE_MODE", surface);
+            let mut session = PtySession::spawn_command(ral);
+            let prompted = session.wait_until(WAIT, |t| t.contains('❯'));
+            assert!(prompted, "{}", session.text());
+            session.send_line(&confined(&line));
+            let up = session.wait_until(WAIT, |t| t.contains("up42"));
+            assert!(up, "{}", session.text());
+            session.wait_for_carried_keys(WAIT);
+            session.send(typed);
+            session.wait_for_taken_keys(WAIT);
+            let ended = session.text().len();
+            std::fs::write(dir.path().join("go"), "").unwrap();
+            let back = session.wait_until(WAIT, |t| t[ended..].contains('❯'));
+            assert!(back, "{}", session.text());
+            let told = "typed; type it again";
+            let first = if refused { told } else { "2468" };
+            for (run, says) in [("echo $[1234*2]", first), ("echo $[1234*3]", "3702")] {
+                session.send_line(run);
+                // Said, and a prompt after it.
+                let said = |t: &str| t.rsplit_once(says).is_some_and(|(_, t)| t.contains('❯'));
+                let said = session.wait_until(WAIT, said);
+                assert!(said, "{line}, {typed:?}: no {says}: {}", session.text());
+            }
+            let text = strip(&session.finish());
+            let case = format!("{surface}, {line}, {typed:?}: {text}");
+            assert_eq!(text.matches(told).count(), usize::from(refused), "{case}");
+            assert_eq!(printed(&text, "2468"), !refused, "{case}");
+            assert!(!dir.path().join("lost").exists(), "{case}");
+            let kept = std::fs::read_to_string(dir.path().join("ral/history")).unwrap();
+            assert_eq!(kept.contains("1234*2"), !refused, "{case}: {kept}");
+        }
     }
 }
 

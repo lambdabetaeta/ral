@@ -8,6 +8,7 @@ use crate::data::json::{from_datum_slice, to_datum_vec};
 use crate::error::Error;
 use crate::fact::{GroupHandshakeFailure, LaunchFailure, LauncherFailure};
 use crate::process::Scope;
+use rustix::process::Pid;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
@@ -25,9 +26,9 @@ enum Record {
     Unstarted(i32),
     /// Linux, a kept launch: the payload's group, a pidfd riding the tag.
     Group,
-    /// Linux: the program runs.
-    Started,
-    /// Linux: the program ended so.
+    /// Of a supervisor: the program runs, under this pid.
+    Started(i32),
+    /// Of a supervisor: the program ended so.
     Ended(ExitStatus),
 }
 
@@ -59,7 +60,7 @@ impl Record {
             }
             Self::Unstarted(errno) => [&[UNSTARTED][..], &errno.to_ne_bytes()].concat(),
             Self::Group => vec![GROUP],
-            Self::Started => vec![STARTED],
+            Self::Started(pid) => [&[STARTED][..], &pid.to_ne_bytes()].concat(),
             Self::Ended(status) => [&[ENDED][..], &status.into_raw().to_ne_bytes()].concat(),
         }
     }
@@ -95,7 +96,7 @@ impl Record {
             }
             UNSTARTED => Self::Unstarted(int(from)?),
             GROUP => Self::Group,
-            STARTED => Self::Started,
+            STARTED => Self::Started(int(from)?),
             ENDED => Self::Ended(ExitStatus::from_raw(int(from)?)),
             other => return Err(LauncherFailure::ReportUnknownTag(other)),
         })
@@ -125,7 +126,7 @@ fn unstarted(
             Record::Group => launcher(LauncherFailure::GroupHandshake(
                 GroupHandshakeFailure::Unawaited,
             )),
-            Record::Started => launcher(LauncherFailure::GroupHandshake(
+            Record::Started(_) => launcher(LauncherFailure::GroupHandshake(
                 GroupHandshakeFailure::StartedBeforeGroup,
             )),
             Record::Ended(_) => launcher(LauncherFailure::ReportEndedBeforeStarted),
@@ -175,19 +176,20 @@ impl Report {
 }
 
 /// The report's read end, the parent's only end once the child is forked.
+#[derive(Debug)]
 pub(crate) struct ReportReader(UnixStream);
 
 impl ReportReader {
-    /// On macOS, close-on-exec EOF confirms startup; on Linux, startup
-    /// requires an explicit `Started` record.
+    /// What is left to hear of a supervisor, and its program's pid. `None` on macOS,
+    /// at a close-on-exec EOF: the program started in the trampoline's place.
     pub(crate) fn first(
-        &mut self,
+        mut self,
         scope: &Scope,
         vanished: impl FnOnce() -> Error,
-    ) -> Result<(), Unstarted> {
+    ) -> Result<Option<(Self, u32)>, Unstarted> {
         match self.awaited(scope)? {
-            Ok(Some((Record::Started, _))) => Ok(()),
-            Ok(None) if cfg!(target_os = "macos") => Ok(()),
+            Ok(Some((Record::Started(pid), _))) => Ok(Some((self, pid.cast_unsigned()))),
+            Ok(None) if cfg!(target_os = "macos") => Ok(None),
             heard => Err(unstarted(heard, vanished)),
         }
     }
@@ -235,7 +237,7 @@ impl ReportReader {
     ) -> Result<Result<Option<Heard>, LauncherFailure>, Unstarted> {
         use rustix::event::PollFlags;
         // A readable report holds its record whole, or soon: each is one
-        // write, and only `started`, one byte, is written once a program runs.
+        // write, and only `started`, five bytes, is written once a program runs.
         loop {
             scope.poll().map_err(Unstarted::Stopped)?;
             match crate::io::poll_slice(&self.0, PollFlags::IN) {
@@ -291,29 +293,37 @@ impl ReportReader {
         Record::read(&mut self.0).map(|record| record.map(|record| (record, None)))
     }
 
-    /// bwrap is reaped after its supervisor, so all report bytes are already
-    /// buffered. Without a report, exit `128 + n` denotes the supervisor's
-    /// death by signal `n`.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn amend(mut self, wrapper_outcome: super::WaitOutcome) -> super::WaitOutcome {
-        use super::{Signal, WaitOutcome};
+    /// The launch is reaped after its supervisor ended, so all report bytes are
+    /// already buffered. Without a report, bwrap's exit `128 + n` denotes the
+    /// supervisor's death by signal `n`.
+    /// On macOS, which has no parent-death signal, ral then kills `program`, whose pid
+    /// XNU cannot have given out again so soon.
+    #[cfg_attr(not(target_os = "macos"), expect(unused_variables))]
+    pub(crate) fn amend(mut self, program: u32, end: super::WaitOutcome) -> super::WaitOutcome {
+        use super::WaitOutcome;
         let mut bytes = Vec::new();
         let drained = self
             .0
             .set_nonblocking(true)
             .and_then(|()| self.0.read_to_end(&mut bytes));
         if drained.is_err_and(|e| e.kind() != io::ErrorKind::WouldBlock) {
-            return wrapper_outcome;
+            return end;
         }
         match Record::read(&mut bytes.as_slice()) {
             Ok(Some(Record::Ended(status))) => WaitOutcome::from_exit_status(status),
-            Ok(None) => match wrapper_outcome {
+            #[cfg(target_os = "macos")]
+            Ok(None) => {
+                super::signal::send(program.cast_signed(), super::signal::KILL);
+                end
+            }
+            #[cfg(target_os = "linux")]
+            Ok(None) => match end {
                 WaitOutcome::Exited(code) => {
-                    Signal::of_status(code).map_or(wrapper_outcome, WaitOutcome::Signaled)
+                    super::Signal::of_status(code).map_or(end, WaitOutcome::Signaled)
                 }
                 signaled @ WaitOutcome::Signaled(_) => signaled,
             },
-            _ => wrapper_outcome,
+            _ => end,
         }
     }
 }
@@ -391,18 +401,15 @@ impl StartupReporter {
     }
 
     /// The program runs: all that is left to tell is how it ends.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn started(mut self) -> ExitReporter {
-        self.say(Record::Started);
+    pub(crate) fn started(mut self, program: Pid) -> ExitReporter {
+        self.say(Record::Started(program.as_raw_pid()));
         ExitReporter(self)
     }
 }
 
-/// Linux: the report once its program runs.
-#[cfg(target_os = "linux")]
+/// A supervisor's report once its program runs.
 pub(crate) struct ExitReporter(StartupReporter);
 
-#[cfg(target_os = "linux")]
 impl ExitReporter {
     pub(crate) fn ended(mut self, status: ExitStatus) {
         self.0.say(Record::Ended(status));
@@ -426,7 +433,7 @@ mod tests {
                 )),
                 Record::Unstarted(libc::ENOENT),
                 Record::Group,
-                Record::Started,
+                Record::Started(7),
                 Record::Ended(ExitStatus::from_raw(139 << 8)),
                 Record::Ended(ExitStatus::from_raw(libc::SIGSEGV)),
             ]
@@ -524,8 +531,8 @@ mod tests {
             (Record::Group, &[][..], MissingDescriptor),
             (Record::Group, &two[..], ExcessDescriptors),
             (Record::Group, &five[..], Truncated),
-            (Record::Started, &one[..], DescriptorOnRecord(STARTED)),
-            (Record::Started, &[][..], StartedBeforeGroup),
+            (Record::Started(7), &one[..], DescriptorOnRecord(STARTED)),
+            (Record::Started(7), &[][..], StartedBeforeGroup),
         ] {
             let shown = format!("{record:?}");
             let (mut reader, _writer) = said(record, fds);
@@ -547,12 +554,12 @@ mod tests {
             ),
             "{not_a_group:?}"
         );
-        let (mut reader, _writer) = said(Record::Started, &one);
+        let (reader, _writer) = said(Record::Started(7), &one);
         assert_eq!(
             refusal(reader.first(&scope, unheard)),
             handshake(DescriptorOnRecord(STARTED))
         );
-        let (mut reader, _writer) = said(Record::Group, &[]);
+        let (reader, _writer) = said(Record::Group, &[]);
         assert_eq!(refusal(reader.first(&scope, unheard)), handshake(Unawaited));
     }
 
@@ -577,6 +584,15 @@ mod tests {
             ReportReader(reader).group(&scope, unheard),
             Err(Unstarted::Stopped(stop)) if stop.cause == CancelCause::Interrupted
         ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_supervisors_start_names_its_program() {
+        let scope = crate::process::SessionScope::default().child();
+        let (reader, _writer) = said(Record::Started(7), &[]);
+        let started = reader.first(&scope, unheard).ok().flatten();
+        assert_eq!(started.map(|(_, program)| program), Some(7));
     }
 
     /// The real handover, from a helper that leads its own group: the
@@ -636,20 +652,20 @@ mod tests {
         let bwrap = WaitOutcome::Exited(128 + libc::SIGKILL);
         let (ended, writer) = told(vec![Record::Ended(ExitStatus::from_raw(3 << 8))]);
         drop(writer);
-        assert_eq!(ended.amend(bwrap), WaitOutcome::Exited(3));
+        assert_eq!(ended.amend(7, bwrap), WaitOutcome::Exited(3));
         let (silent, writer) = told(vec![]);
         drop(writer);
         assert_eq!(
-            silent.amend(bwrap),
+            silent.amend(7, bwrap),
             WaitOutcome::Signaled(Signal::new(libc::SIGKILL))
         );
         let (open, _writer) = told(vec![]);
         assert_eq!(
-            open.amend(bwrap),
+            open.amend(7, bwrap),
             WaitOutcome::Signaled(Signal::new(libc::SIGKILL))
         );
         let (open, _writer) = told(vec![Record::Ended(ExitStatus::from_raw(3 << 8))]);
-        assert_eq!(open.amend(bwrap), WaitOutcome::Exited(3));
+        assert_eq!(open.amend(7, bwrap), WaitOutcome::Exited(3));
     }
 
     /// The longest that fits crosses whole.

@@ -12,10 +12,6 @@ use super::outcome::Signal;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-pub(crate) use unix::catch;
-#[cfg(target_os = "linux")]
-pub(crate) use unix::ignored;
-#[cfg(unix)]
 pub(in crate::process) use unix::send;
 #[cfg(unix)]
 use unix::terminal_cancel_signal;
@@ -23,6 +19,8 @@ use unix::terminal_cancel_signal;
 pub use unix::{Disposition, install, install_handlers};
 #[cfg(unix)]
 pub(crate) use unix::{KILL, reset_child_signals, signal_before_kill, terminal_cancel_cause};
+#[cfg(unix)]
+pub(crate) use unix::{catch, ignored};
 
 #[cfg(windows)]
 mod windows;

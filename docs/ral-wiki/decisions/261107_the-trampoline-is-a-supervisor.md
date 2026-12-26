@@ -7,14 +7,14 @@ anchors: [Confined, supervise, start_file, start_tool, SetupStatus, outlive_grou
 
 # The trampoline is a supervisor
 
-**On Linux the trampoline supervises the program and reports its exact wait status, inside bwrap on a host or under the jail in a guest; on macOS it becomes the program.** A confined program's reported ending is therefore what happened to it on both platforms, and a confined program that cannot start is `not-found` or `not-runnable`, as an unconfined one is, never `exited 127` or `exited 126`.
+**On Linux the trampoline supervises the program and reports its exact wait status, inside bwrap on a host or under the jail in a guest; on macOS it becomes a program that has no terminal, and supervises one that has.** A confined program's reported ending is therefore what happened to it on both platforms, and a confined program that cannot start is `not-found` or `not-runnable`, as an unconfined one is, never `exited 127` or `exited 126`.
 
 ## Context
 
 - **bwrap folds the payload's death into an exit status.** A payload killed by signal `n` is exit `128 + n` to the parent, so a confined `SIGSEGV` and `exit 139` would be the same ending.
 - **A trampoline that `execve`s has no after.** Becoming the program leaves no process to say how it ended, and none to say that it could not start; a word on stderr and an exit of 127 or 126 would be read as the program's own status.
 - **A process that waits can say both.** Spawning the program, the trampoline learns the `execve`'s `errno` itself; waiting, it learns the exact status. One channel carries both to the parent: the report ([[invariants/a-launchs-report-is-the-trampolines-alone|a-launchs-report-is-the-trampolines-alone]]).
-- **macOS has no envelope to fold anything.** There the program replaces the trampoline and keeps its pid; the wait status is exact, and the report says only `unstarted` or, by its writer closing at the `execve`, that the program started.
+- **macOS has no envelope to fold anything.** There a program without a terminal replaces the trampoline and keeps its pid; the wait status is exact, and the report says only `unstarted` or, by its writer closing at the `execve`, that the program started. One with a private terminal is supervised since 26 December 2026, for another reason: XNU revokes the terminal with the leader of its session, and ral must first look at what was typed and never read ([[invariants/a-confined-command-never-holds-the-persons-terminal|a-confined-command-never-holds-the-persons-terminal]]).
 
 ## Decision
 
@@ -25,13 +25,13 @@ anchors: [Confined, supervise, start_file, start_tool, SetupStatus, outlive_grou
 
 ## Rejected
 
-- **A trampoline that execs on Linux**, as on macOS: its wait status is bwrap's folded one, and it can report no failure to start.
+- **A trampoline that execs on Linux**, as on macOS without a terminal: its wait status is bwrap's folded one, and it can report no failure to start.
 - **Running a bundled tool in the supervisor's own process**: a tool that execs closes the report before `ended` is written.
 
 ## Consequences
 
-- One supervisor per projected command on Linux. On a host it is in the envelope's session. In a guest it leads a fresh process group and hands it over when ral keeps the launch.
-- If the supervisor dies without reporting, the parent reads its death from the wait status, unfolding bwrap's `128 + n` on a host. The program is set to die with its supervisor. A kept bwrap launch ties the supervisor to ral through the wrapper's parent-death rule; a surrendered one does not.
+- One supervisor per projected command on Linux, and on macOS per confined command that has a terminal. On a host it is in the envelope's session. In a guest it leads a fresh process group and hands it over when ral keeps the launch.
+- If the supervisor dies without reporting, the parent reads its death from the wait status, unfolding bwrap's `128 + n` on a host. On Linux the program is set to die with its supervisor; macOS has no such tie, and ral kills it instead. A kept bwrap launch ties the supervisor to ral through the wrapper's parent-death rule; a surrendered one does not.
 - A supervisor is a place a program can stop. A program that stops itself can stop its supervisor before it says `started`, so the parent's wait for that word is a cancellable one ([[invariants/a-first-word-is-waited-for-under-the-scope|a-first-word-is-waited-for-under-the-scope]]).
 
 ## Where

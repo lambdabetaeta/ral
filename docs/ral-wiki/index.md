@@ -218,7 +218,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-process-limit-binds-before-the-child-runs|a-process-limit-binds-before-the-child-runs]] — A grant's process budget is applied where the child is born, and a budget that cannot be set refuses the launch.
 - [[invariants/a-shell-never-writes-its-processs-cwd-or-environment|a-shell-never-writes-its-processs-cwd-or-environment]] — No shell changes its process's working directory or environment: `cd` and `within` move or bind the shell's own, and no overlay binds `PWD` or `OLDPWD`.
 - [[invariants/a-stopped-child-is-resumed-at-once|a-stopped-child-is-resumed-at-once]] — A child that stops is resumed by whoever waits on it, and nobody else learns that it stopped.
-- [[invariants/a-supervisor-never-execs|a-supervisor-never-execs]] — On Linux the trampoline never execs the program: it spawns or forks it, outlives the group's signals, waits, and reports the exact wait status.
+- [[invariants/a-supervisor-never-execs|a-supervisor-never-execs]] — On Linux, and on macOS for a program with a private terminal, the trampoline never execs the program: it spawns or forks it, outlives the group's signals, waits, and reports the exact wait status.
 - [[invariants/a-teardown-cancels-before-it-joins|a-teardown-cancels-before-it-joins]] — Teardown cancels work before blocking on joins; Exarch teardown does not decide a close or report.
 - [[invariants/a-watched-pid-is-reaped-only-by-its-watch|a-watched-pid-is-reaped-only-by-its-watch]] — Once a child is watched only its watch may signal or reap it, so no signal ever reaches a recycled pid.
 - [[invariants/no-program-runs-before-ral-holds-its-group|no-program-runs-before-ral-holds-its-group]] — A kept Linux launch starts no program until ral has received and verified the payload's group pidfd and answered `ACK`.
@@ -395,7 +395,7 @@ Chronological within a topic.
 - [[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]] — Only a terminal ral lent can report a key pressed on it; no death mints a cancellation cause.
 - [[decisions/261016_delimiters-are-handlers-for-poll|delimiters-are-handlers-for-poll]] — A stop is an escape owned by one scope node, not a catchable error, and every delimiter with an opinion about cancellation is a handler for `poll`.
 - [[decisions/261020_gather|gather]] — A frame owns the workers born under it through one mechanism, the brood, which `gather` gives syntax; `await` is the handle's block run at the await.
-- [[decisions/261107_the-trampoline-is-a-supervisor|the-trampoline-is-a-supervisor]] — On Linux the trampoline supervises and reports exact wait status inside bwrap or under the guest jail; on macOS it becomes the program.
+- [[decisions/261107_the-trampoline-is-a-supervisor|the-trampoline-is-a-supervisor]] — On Linux the trampoline supervises and reports exact wait status inside bwrap or under the guest jail; on macOS it becomes a program that has no terminal, and supervises one that has.
 
 ### Authority and sandboxing
 

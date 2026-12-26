@@ -427,7 +427,7 @@ mod stand_in {
             ),
             _ => {
                 std::fs::write(dir.join(RAN), b"").expect("the program runs");
-                let exit_reporter = startup.started();
+                let exit_reporter = startup.started(rustix::process::getpid());
                 if matches!(act, StandIn::Leaves | StandIn::Stays) {
                     // Unwaited: it outlives this process.
                     let mut member = Command::new("/bin/sh");

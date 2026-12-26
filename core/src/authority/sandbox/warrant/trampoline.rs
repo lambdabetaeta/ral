@@ -1,5 +1,6 @@
 //! `ral --warrant <w> <r>` enters confinement before running the image.
-//! macOS becomes the image; Linux supervises it inside bwrap or a guest jail.
+//! Linux supervises it, inside bwrap or a guest jail; macOS becomes it, but
+//! supervises one that has a terminal, which would go with its session's leader.
 //! A kept Linux launch transfers its group before starting the image.
 
 use super::super::launch::Image;
@@ -8,23 +9,21 @@ use crate::fact::{
     HandoffField, LaunchFailure, LaunchImageSubject, PrepareCause, PrepareFailure, PrepareStep,
     WarrantFailure,
 };
-use crate::path::RealPath;
+use crate::path::{RealPath, shown};
 #[cfg(target_os = "linux")]
-use crate::path::shown;
+use crate::process::Ownership;
 use crate::process::report::StartupReporter;
 use crate::site::{Silent, site};
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
-#[cfg(target_os = "linux")]
 use {
     crate::fact::{ExitCode as _, LauncherFailure, OsFailure},
-    crate::process::Ownership,
     libc::c_int,
     rustix::process::Pid,
     std::io::{self, Read},
-    std::os::fd::AsFd,
+    std::os::fd::{AsFd, BorrowedFd},
 };
 
 /// Fallback exit status when the program did not start.
@@ -50,9 +49,8 @@ pub(crate) fn serve_warrant(args: &[OsString]) -> u8 {
 /// Lead a session on the private terminal, if the streams have one. The person's
 /// has a session already, and would refuse.
 pub(super) fn take_terminal() -> Result<(), LaunchFailure> {
-    use rustix::{process, stdio, termios};
-    let mut streams = [stdio::stdin(), stdio::stdout(), stdio::stderr()].into_iter();
-    let Some(terminal) = streams.find(|fd| termios::isatty(fd)) else {
+    use rustix::process;
+    let Some(terminal) = terminal() else {
         return Ok(());
     };
     // Refused to a session's leader alone, which this then is.
@@ -63,6 +61,13 @@ pub(super) fn take_terminal() -> Result<(), LaunchFailure> {
             cause: PrepareCause::Io(Box::new(crate::io::failure(&e.into()))),
         })
     })
+}
+
+/// The terminal among the streams.
+fn terminal() -> Option<BorrowedFd<'static>> {
+    use rustix::{stdio, termios::isatty};
+    let mut streams = [stdio::stdin(), stdio::stdout(), stdio::stderr()].into_iter();
+    streams.find(|fd| isatty(fd))
 }
 
 fn terminal_refusal(failure: &LaunchFailure) -> String {
@@ -103,19 +108,24 @@ fn program(real: &RealPath, arg0: &Path, args: Vec<String>) -> Command {
 
 #[cfg(target_os = "macos")]
 impl Confined {
+    fn run(self, startup_report: StartupReporter) -> u8 {
+        if terminal().is_some() {
+            self.supervised(startup_report, &outlive_group_signals())
+        } else {
+            self.replaced(startup_report)
+        }
+    }
+
     /// Become the image.  A host file is `execve`d, closing the
     /// close-on-exec report, which the parent reads as its start.  A bundled
     /// tool runs here once the report is closed; an `execve` of its own keeps
     /// this pid, which the parent waits on.
-    fn run(self, startup_report: StartupReporter) -> u8 {
+    fn replaced(self, startup_report: StartupReporter) -> u8 {
         match self.image {
             Image::File { real, arg0 } => {
                 let mut program = program(&real, &arg0, self.args);
                 let e = site!(Silent::RespawnExec, &mut program => exec());
-                startup_report.unstarted(
-                    &e,
-                    LaunchImageSubject::File(crate::path::shown(real.as_path())),
-                );
+                startup_report.unstarted(&e, LaunchImageSubject::File(shown(real.as_path())));
                 UNSTARTED
             }
             Image::Tool(tool) => {
@@ -127,7 +137,6 @@ impl Confined {
 }
 
 /// Classify only a failure of the image's `execve` as a program failure.
-#[cfg(target_os = "linux")]
 #[derive(Debug)]
 enum Unbegun {
     /// The `execve` of the program's own file failed.
@@ -147,15 +156,20 @@ impl Confined {
             startup_report.refused(why);
             return UNSTARTED;
         }
+        self.supervised(startup_report, &caught)
+    }
+}
+
+impl Confined {
+    /// Start the image and outlive it.
+    fn supervised(self, startup_report: StartupReporter, caught: &[c_int]) -> u8 {
         let supervisor = rustix::process::getpid();
         let subject = match &self.image {
-            Image::File { real, .. } => {
-                LaunchImageSubject::File(crate::path::shown(real.as_path()))
-            }
+            Image::File { real, .. } => LaunchImageSubject::File(shown(real.as_path())),
             Image::Tool(tool) => LaunchImageSubject::Bundled(tool.clone()),
         };
         let (startup_report, started) =
-            start(self.image, self.args, &caught, supervisor, startup_report);
+            start(self.image, self.args, caught, supervisor, startup_report);
         match started {
             Ok(pid) => supervise(startup_report, pid),
             Err(Unbegun::Program(e)) => {
@@ -171,7 +185,6 @@ impl Confined {
 }
 
 /// The supervisor retains the startup reporter across either kind of spawn.
-#[cfg(target_os = "linux")]
 fn start(
     image: Image,
     args: Vec<String>,
@@ -186,7 +199,6 @@ fn start(
 }
 
 /// The setup pipe carries zero on success or the setup errno on failure.
-#[cfg(target_os = "linux")]
 enum SetupStatus {
     Ready,
     Failed(io::Error),
@@ -194,7 +206,6 @@ enum SetupStatus {
     Silent,
 }
 
-#[cfg(target_os = "linux")]
 impl SetupStatus {
     fn heard(mut hears: impl Read) -> Self {
         let mut word = [0; 4];
@@ -219,7 +230,6 @@ impl SetupStatus {
 }
 
 /// Before `execve`, the child arms its parent-death signal and reports setup.
-#[cfg(target_os = "linux")]
 fn start_file(
     real: &RealPath,
     arg0: &Path,
@@ -266,7 +276,6 @@ fn start_file(
 }
 
 /// Fork the bundled tool and report setup separately from its exit.
-#[cfg(target_os = "linux")]
 fn start_tool(
     tool: &str,
     args: Vec<String>,
@@ -322,8 +331,9 @@ fn start_tool(
 
 /// Report the program's start and exact termination, then mirror its exit.
 /// `SIGKILL` of the group prevents reporting; the parent handles that silence.
-#[cfg(target_os = "linux")]
 fn supervise(startup_report: StartupReporter, pid: Pid) -> u8 {
+    #[cfg(target_os = "macos")]
+    let terminal = terminal().and_then(|terminal| terminal.try_clone_to_owned().ok());
     // Release the supervisor's stream copies without closing its report socket.
     for fd in [libc::STDIN_FILENO, libc::STDOUT_FILENO, libc::STDERR_FILENO] {
         // SAFETY: the warrant role is single-threaded, owns no Rust handles for
@@ -331,19 +341,37 @@ fn supervise(startup_report: StartupReporter, pid: Pid) -> u8 {
         // close's descriptor: do not retry, or close a reused number.
         unsafe { libc::close(fd) };
     }
-    let _ = crate::process::install(libc::SIGPIPE, crate::process::Disposition::Ignore);
-    let exit_report = startup_report.started();
+    // Its last write to the terminal may be from the background.
+    for signal in [libc::SIGPIPE, libc::SIGTTOU] {
+        let _ = crate::process::install(signal, crate::process::Disposition::Ignore);
+    }
+    let exit_report = startup_report.started(pid);
     let Ok(ended) = crate::process::reap(pid) else {
         // Unreachable: the program is this process's own child.
         return UNSTARTED;
     };
+    // At once: on macOS ral kills the program of a supervisor that died untold.
     exit_report.ended(ended);
+    // XNU takes the terminal with this process, once its output is taken. Whoever
+    // takes the NUL has looked since the drain, and so at all that is unread.
+    #[cfg(target_os = "macos")]
+    if let Some(terminal) = terminal {
+        use rustix::termios;
+        // As XNU does at the exit, before it waits: who writes on would hold ral up.
+        if let Ok(front) = termios::tcgetpgrp(&terminal) {
+            let _ = rustix::process::kill_process_group(front, rustix::process::Signal::HUP);
+        }
+        // A Ctrl-S would hold it, and ral with it.
+        let _ = termios::tcflow(&terminal, termios::Action::OOn);
+        let _ = crate::io::terminal::leave_line_mode(&terminal);
+        let _ = termios::tcdrain(&terminal);
+        let _ = rustix::io::write(&terminal, b"\0");
+    }
     crate::process::WaitOutcome::from_exit_status(ended).code()
 }
 
 /// Report setup and run the tool in the child. A panic must exit the child
 /// without unwinding into trampoline frames.
-#[cfg(target_os = "linux")]
 fn tool_child(
     tool: &str,
     args: Vec<String>,
@@ -366,7 +394,6 @@ fn tool_child(
 
 /// Begin as a spawned program begins: no signal blocked, each one `caught`
 /// here at its default, and death with `supervisor`.
-#[cfg(target_os = "linux")]
 fn begin(caught: &[c_int], supervisor: Pid) -> io::Result<()> {
     for &signal in caught {
         crate::process::install(signal, crate::process::Disposition::Default)?;
@@ -376,15 +403,15 @@ fn begin(caught: &[c_int], supervisor: Pid) -> io::Result<()> {
 }
 
 /// Exit at once, running no atexit hook over the trampoline's state.
-#[cfg(target_os = "linux")]
 fn leave(code: u8) -> ! {
     // SAFETY: `_exit` only ends this process.
     unsafe { libc::_exit(i32::from(code)) }
 }
 
-/// Be killed when `supervisor`, this process's parent, dies.
-#[cfg(target_os = "linux")]
+/// Be killed when `supervisor`, this process's parent, dies. macOS has no such
+/// signal: there ral kills the program (`ReportReader::amend`).
 fn die_with(supervisor: Pid) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
     rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
     // A supervisor gone before the prctl leaves no death to hear.
     if rustix::process::getppid() != Some(supervisor) {
@@ -396,7 +423,6 @@ fn die_with(supervisor: Pid) -> std::io::Result<()> {
 /// A no-op handler for each group signal not ignored, which resets to its
 /// default at the program's `execve`; a signal ignored stays so, for the
 /// program to inherit.  The signals given the handler.
-#[cfg(target_os = "linux")]
 fn outlive_group_signals() -> Vec<c_int> {
     extern "C" fn heard(_: c_int) {}
     [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT]

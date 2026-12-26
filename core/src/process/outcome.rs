@@ -44,7 +44,7 @@ impl std::fmt::Display for Signal {
     }
 }
 
-/// A process exit or signal death reported by the OS or the Linux supervisor.
+/// A process exit or signal death reported by the OS or a supervisor.
 /// The reaper resumes stopped children without posting an outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WaitOutcome {
@@ -55,7 +55,6 @@ pub(crate) enum WaitOutcome {
 
 impl WaitOutcome {
     /// Classify an ended process's `ExitStatus`.
-    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn from_exit_status(status: std::process::ExitStatus) -> Self {
         #[cfg(unix)]
         if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {

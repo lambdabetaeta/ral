@@ -13,9 +13,9 @@ mod stderr;
 
 pub use stderr::{cmd_error, shell_warning};
 
-/// The start of a line that a confined command took and did not read, for the prompt
-/// where the line will end; `None` if it was hidden or is no plain text: its end must
-/// not run.
+/// The start of a line that a confined command took and did not read, for the prompt;
+/// `None` if the next line entered must not run: this was hidden or is no plain text,
+/// or more was left unread.
 pub static UNENDED: Mutex<Option<String>> = Mutex::new(Some(String::new()));
 
 static SEATED: OnceLock<TerminalState> = OnceLock::new();
@@ -326,6 +326,17 @@ impl ControllingTerminal {
         }
         Ok(())
     }
+}
+
+/// Then `FIONREAD` counts the start of a line too.
+#[cfg(unix)]
+pub(crate) fn leave_line_mode(terminal: impl std::os::fd::AsFd) -> io::Result<()> {
+    use rustix::termios::{LocalModes, OptionalActions, SpecialCodeIndex, tcgetattr, tcsetattr};
+    let mut modes = tcgetattr(&terminal)?;
+    modes.local_modes.remove(LocalModes::ICANON);
+    // XNU counts none that are fewer.
+    modes.special_codes[SpecialCodeIndex::VMIN] = 1;
+    Ok(tcsetattr(&terminal, OptionalActions::Now, &modes)?)
 }
 
 fn probe_foreground() -> bool {

@@ -57,6 +57,7 @@ impl Launcher {
     #[cfg_attr(
         not(target_os = "linux"),
         allow(
+            unused_mut,
             unused_variables,
             clippy::needless_pass_by_ref_mut,
             reason = "group transfer is Linux-only"
@@ -67,7 +68,7 @@ impl Launcher {
         scope: &crate::process::Scope,
         payload: &mut Option<GroupHandle>,
         mut piped: impl FnMut() -> Option<String>,
-    ) -> Result<crate::process::report::ReportReader, Unstarted> {
+    ) -> Result<Option<(crate::process::report::ReportReader, u32)>, Unstarted> {
         let Self {
             role,
             report,
@@ -89,8 +90,7 @@ impl Launcher {
             *payload = Some(GroupHandle::payload(reader.group(scope, &mut gone)?));
             reader.acknowledge(scope)?;
         }
-        reader.first(scope, &mut gone)?;
-        Ok(reader)
+        reader.first(scope, &mut gone)
     }
 }
 
@@ -486,13 +486,9 @@ impl Launch {
             let Some(launcher) = launcher else {
                 return Ok(());
             };
-            let reader = launcher.heard(scope, &mut unlanded.payload, || {
+            unlanded.child.supervisor = launcher.heard(scope, &mut unlanded.payload, || {
                 unlanded.child.stderr_said()
             })?;
-            #[cfg(target_os = "linux")]
-            unlanded.child.set_exit_report_reader(reader);
-            #[cfg(not(target_os = "linux"))]
-            drop(reader);
             Ok(())
         };
         Ok((crate::process::ChildHandle::from_std(child), domain, hear))

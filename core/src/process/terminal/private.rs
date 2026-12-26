@@ -16,7 +16,7 @@ use rustix::fs::OFlags;
 use rustix::io::Errno;
 use rustix::termios::{LocalModes, OptionalActions, OutputModes, Termios};
 
-use crate::io::terminal::{ControllingTerminal, UNENDED};
+use crate::io::terminal::{ControllingTerminal, UNENDED, leave_line_mode};
 use crate::process::{POLL_SLICE, TEARDOWN_GRACE, escalation_pending};
 use crate::site::{Silent, site};
 use crate::sync::LockExt as _;
@@ -98,10 +98,19 @@ impl Carrier {
         // Out of the foreground a read is refused, and stops nobody.
         let _ = SigSet::all().thread_block();
         let mut line = UNENDED.lock_ignore_poison().replace(String::new());
+        // An earlier command left keys unread, and nobody has been told.
+        let owed = line.is_none();
         let mut keys = line.clone().unwrap_or_default().into_bytes();
+        // Line ends that ended nothing more, before the line begun.
+        let mut bare = 0;
+        // What the command has not read, by the last look and what went in since.
+        let mut unread = 0;
         let mut shown = Vec::new();
-        // Whether the command has the last key already: by lines, not before their end.
-        let has = |raw| raw && !rustix::io::ioctl_fionread(slave).is_ok_and(|n| n > 0);
+        // Linux may still have the last keys on their way: a poll that finds none waits.
+        let look = || {
+            let _ = ready([(slave.as_fd(), READ, true)], Duration::ZERO);
+            rustix::io::ioctl_fionread(slave)
+        };
         let mut raw = false;
         let (mut keyed, mut end, mut left) = (false, None::<Instant>, LAST);
         loop {
@@ -127,12 +136,14 @@ impl Carrier {
             ) else {
                 break;
             };
+            // Before the output is taken: XNU revokes the terminal after its last.
+            unread = look().unwrap_or(unread);
             if show {
                 let poured = pour(&mut shown, person);
                 left = left.saturating_sub(if end.is_some() { poured } else { 0 });
             }
             if press {
-                pour(&mut keys, master);
+                unread += pour(&mut keys, master) as u64;
             }
             // A key after the end is the next reader's. At a hang-up there is nothing
             // to wait for: do not spin.
@@ -141,20 +152,31 @@ impl Carrier {
             {
                 std::thread::sleep(POLL_SLICE);
             }
+            // A supervisor's last, sent for the look above.
+            if shown == b"\0" {
+                shown.clear();
+            }
             if typed {
                 let modes = rustix::termios::tcgetattr(&self.master)
                     .map_or(LocalModes::empty(), |modes| modes.local_modes);
-                let begun = keys.rsplit(|key| LINE_ENDED.contains(key)).next();
-                let begun = begun.unwrap_or_default();
-                if begun.len() < keys.len() || has(raw) {
-                    line = Some(String::new());
+                // In raw mode the command has the last key already, if none is left.
+                if raw && unread == 0 {
+                    (line, bare) = (Some(String::new()), 0);
                 }
-                if !begun.is_empty() {
-                    let text = str::from_utf8(begun).ok().filter(|text| {
-                        modes.contains(LocalModes::ECHO) && !text.contains(char::is_control)
-                    });
-                    line = line.zip(text).map(|(line, text)| line + text);
-                    raw = !modes.contains(LocalModes::ICANON);
+                for keys in keys.split_inclusive(|key| LINE_ENDED.contains(key)) {
+                    if let Some((last, more)) = keys.split_last()
+                        && LINE_ENDED.contains(last)
+                    {
+                        let alone = more.is_empty() && line.as_deref() == Some("");
+                        bare = if alone { bare + 1 } else { 0 };
+                        line = Some(String::new());
+                    } else {
+                        let text = str::from_utf8(keys).ok().filter(|text| {
+                            modes.contains(LocalModes::ECHO) && !text.contains(char::is_control)
+                        });
+                        line = line.zip(text).map(|(line, text)| line + text);
+                        raw = !modes.contains(LocalModes::ICANON);
+                    }
                 }
             }
             let ended = asked && shown.is_empty() || left == 0;
@@ -167,9 +189,15 @@ impl Carrier {
                 end = (!keyed).then(|| Instant::now() + TEARDOWN_GRACE);
             }
         }
-        if !keys.is_empty() || !has(raw) {
-            *UNENDED.lock_ignore_poison() = line;
-        }
+        let _ = leave_line_mode(slave);
+        unread = look().unwrap_or(unread) + keys.len() as u64;
+        let begun = line.as_ref().map_or(0, String::len) as u64;
+        // Whole at the prompt only if the command read none of it, and all before it.
+        *UNENDED.lock_ignore_poison() = match unread {
+            _ if owed => None,
+            0 => Some(String::new()),
+            _ => line.filter(|_| (begun..=begun + bare).contains(&unread)),
+        };
     }
 
     /// Bring over the size, and raw mode each time ral comes to the front: a shell
