@@ -73,6 +73,7 @@ impl Model {
             | Control::Briefed { .. }
             | Control::Unscheduled { .. }
             | Control::EngineMade(_)
+            | Control::Sandboxed(_)
             | Control::Asked { .. } => {}
         }
         Ok(())
@@ -95,6 +96,7 @@ impl Model {
             | LocalControl::Briefed(_)
             | LocalControl::Unscheduled { .. }
             | LocalControl::EngineMade(_)
+            | LocalControl::Sandboxed(_)
             | LocalControl::Asked { .. } => {}
         }
         Ok(())

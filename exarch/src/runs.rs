@@ -2,11 +2,11 @@
 
 use crate::failure::one_line;
 use crate::provider::{Bureau, state::STATE_FILE};
-use crate::record::{self, SharedFolder, recover};
+use crate::record::{self, Sandbox, SharedFolder, recover};
 use crate::window::socket;
-use crate::{agent, app};
+use crate::{agent, app, policy};
 use ral_core::own::{Entry as Stored, OwnDir};
-use ral_core::path::{XdgKind, file_name, shown};
+use ral_core::path::{XdgKind, file_name, shown, spelled, walk_dir};
 use std::cmp::Reverse;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -111,6 +111,35 @@ pub(crate) fn claim(
 }
 
 impl Resume {
+    /// The sandbox that it had, if its folder is still there.
+    pub(crate) fn sandbox(&self) -> Result<Sandbox, String> {
+        let replay = &self.tree.replay;
+        let (why, flags) = match replay.sandbox() {
+            Some(had) if !gone(had.cwd.as_path()) => return Ok(had.clone()),
+            Some(had) => {
+                let flag =
+                    |name, read: &policy::Read| format!(" --{name} \"{}\"", shown(&read.path));
+                let extend = had.extend.iter().map(|read| flag("extend", read));
+                let restrict = had.restrict.iter().map(|read| flag("restrict", read));
+                let files: String = extend.chain(restrict).collect();
+                let why = format!("its folder {} is gone", shown(&had.cwd));
+                (why, format!("{}{files}", had.base))
+            }
+            None => (
+                "its log does not say what sandbox it had, which is `reasonable` if you gave it \
+                 no --base"
+                    .into(),
+                "reasonable".into(),
+            ),
+        };
+        let at = (replay.place()).map_or_default(|place| format!(" --at \"{place}\""));
+        Err(format!(
+            "{why}. To go on with it, type in the folder where it is to work: \
+             exarch{at} --resume \"{}\" --base {flags}",
+            self.run
+        ))
+    }
+
     /// Whether each open human root's recorded selection has an account with a credential.
     pub(crate) fn runnable(&self, bureau: &Bureau) -> Result<(), String> {
         let replay = &self.tree.replay;
@@ -232,6 +261,18 @@ fn declined(resumable: bool, place: Option<&str>, at: Option<&str>) -> Option<Ru
     } else {
         None
     }
+}
+
+/// Whether nothing is at `folder`. One that cannot be looked at may be there.
+fn gone(folder: &Path) -> bool {
+    spelled(folder).is_ok_and(|at| {
+        walk_dir(&at).is_err_and(|why| {
+            matches!(
+                why.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            )
+        })
+    })
 }
 
 pub(crate) type ScanSelection = Result<(app::RunLock, recover::ValidatedTree), RunDeclined>;

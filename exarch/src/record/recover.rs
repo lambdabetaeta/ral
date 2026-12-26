@@ -11,8 +11,8 @@ use super::log::{PhysicalLine, read_lines, write_through};
 use super::{
     AgentId, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Life, Line, LocalControl,
     LocalPost, LocalRow, LocalSender, LocalTranscript, Log, NonEmpty, Post, PostId, Presentation,
-    QuiesceReason, RECORD, Replay, ScheduleOrigin, SeedKind, Selected, Sender, SharedFolder,
-    Snapshot, Status, Unavailable, notice, quiesce_rows, wakeup_text,
+    QuiesceReason, RECORD, Replay, Sandbox, ScheduleOrigin, SeedKind, Selected, Sender,
+    SharedFolder, Snapshot, Status, Unavailable, notice, quiesce_rows, wakeup_text,
 };
 use crate::failure::RecordingStage;
 use crate::provider::Usage;
@@ -372,6 +372,7 @@ pub(crate) fn plan(
     admitted: Admitted,
     options: &ResumeOptions,
     outcomes: &BTreeMap<AgentId, Outcome>,
+    sandbox: Option<&Sandbox>,
 ) -> io::Result<Recovery> {
     let ValidatedTree {
         file,
@@ -427,7 +428,7 @@ pub(crate) fn plan(
             let rows = NonEmpty::one(told);
             let _ = push(&mut draft, Line::Local { agent: id, rows })?;
         }
-        configure(&mut draft, id, selected, system)?;
+        configure(&mut draft, id, selected, system, sandbox)?;
     }
 
     let mut seeds = Vec::new();
@@ -655,16 +656,21 @@ fn fire_due(draft: &mut Draft, now: u64, id: AgentId, due: &Due) -> io::Result<(
     Ok(())
 }
 
-/// Record a changed system prompt, and a root's changed model: a helper keeps
-/// the model it was recorded with.
-fn configure(draft: &mut Draft, id: AgentId, selected: &Selected, system: &str) -> io::Result<()> {
-    let model = (parent_of(&draft.replay, id).is_none()
-        && draft.replay.control(id).model().selected() != selected)
-        .then(|| {
-            LocalRow::Control(LocalControl::ModelChanged {
-                selected: selected.clone(),
-            })
-        });
+/// Record a changed system prompt, and with a root its changed model and the exarchate's changed
+/// sandbox: a helper keeps the model it was recorded with.
+fn configure(
+    draft: &mut Draft,
+    id: AgentId,
+    selected: &Selected,
+    system: &str,
+    sandbox: Option<&Sandbox>,
+) -> io::Result<()> {
+    let root = parent_of(&draft.replay, id).is_none();
+    let model = (root && draft.replay.control(id).model().selected() != selected).then(|| {
+        LocalRow::Control(LocalControl::ModelChanged {
+            selected: selected.clone(),
+        })
+    });
     let system = (&**context(&draft.replay, id).system() != system).then(|| {
         LocalRow::Authored(
             LocalTranscript::System {
@@ -673,7 +679,10 @@ fn configure(draft: &mut Draft, id: AgentId, selected: &Selected, system: &str) 
             .into(),
         )
     });
-    let rows = NonEmpty::collect(model.into_iter().chain(system));
+    let sandbox = sandbox
+        .filter(|&sandbox| root && draft.replay.sandbox() != Some(sandbox))
+        .map(|sandbox| LocalRow::Control(LocalControl::Sandboxed(sandbox.clone())));
+    let rows = NonEmpty::collect(model.into_iter().chain(system).chain(sandbox));
     rows.map_or(Ok(()), |rows| {
         push(draft, Line::Local { agent: id, rows }).map(drop)
     })

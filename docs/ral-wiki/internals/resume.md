@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 7607d8f56
-verified_at_date: 2026-12-25
-anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, Bureau::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingOwner::activate, Headless::run, runs::list, runs::claim, runs::select, Resume::runnable, recover::head, Bureau::account_for]
+verified_at_commit: 7dc6ce83c
+verified_at_date: 2026-12-26
+anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, Bureau::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingOwner::activate, Headless::run, runs::list, runs::claim, runs::select, Resume::runnable, Resume::sandbox, Sandbox, recover::head, Bureau::account_for]
 ---
 
 # Resume
@@ -16,7 +16,16 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 - Left out: headless runs, and runs without words that do not live. One whose first line cannot be read is listed as unfit. The first line also tells the other unfit: one in a machine or without tools, or whose shells are elsewhere than the launch is.
 - A claim locks, scans, admits and, for local shells, checks the scratch binding. It writes nothing, and a refusal releases the lock. Whether each open human root's recorded selection has an account is asked apart, by the check that reopening makes.
 - **One taken up from the menu runs on what its own log says.** The launch's `ModelFlags` (model, account, upstreams, roles, effort, output limit) were for the exarchate that the window did not found, and go with it. `--resume --model` names another in the same breath, and that is kept.
-- Authority is the launch's, as with `--resume`: its profile, `--extend` and `--restrict` are the ceiling, and each agent's recorded narrowings hold beneath it. The log does not say under which ceiling it was founded, so a resumed one may hold more than it did, and never more than the launch allows.
+- Its sandbox and folder are its own too, whatever the window has.
+
+## The sandbox it had
+
+**A resumed exarchate gets the sandbox that it last had, in the folder where it worked; a `--base` that is typed gives it another.** So nothing is loosened but by a flag that says so.
+
+- The log says what the sandbox was made of (`Sandboxed`, the newest standing): the folder, the name of the profile, and each `--extend` and `--restrict` file *by value*, as it was read. An agent may have changed the file since; the file is not read again.
+- It is made again as at a launch, against the system as it is now: the name means what this exarch means by it, a place in a grant is resolved anew, and the exclusions are of today's credentials and binary. A link that an agent could have made since is judged as at a launch, by the same call ([[design/capability-freeze|capability-freeze]]). Each agent's recorded narrowings hold beneath it. A name that this exarch lacks is refused, with those it has.
+- Whoever types `--base` says the whole sandbox, with `--extend` and `--restrict`, which are refused without it; and that is recorded, so that the next resume gives it back.
+- It works in the recorded folder, wherever `--resume` is typed. If that is gone, or the log says no sandbox (an older exarch wrote it, or an app), it is refused with the command to type: with `--base` it works in the folder where that is typed. At a place it works where `config.ral` has the place begin, as before.
 
 ## Select and admit
 
@@ -43,7 +52,7 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 The planner does no I/O. It seals into a draft, under the same checks as a live append:
 
 1. a close for each lost helper, highest ID first;
-2. for each surviving agent, highest ID first, so that a parent's opening imports its helpers' reports: retirement of provider-reset bookings and their wakeups if disallowed, settlement of unanswered calls, due fires, an opening if one is due, then a changed system prompt and, for a root, a changed model;
+2. for each surviving agent, highest ID first, so that a parent's opening imports its helpers' reports: retirement of provider-reset bookings and their wakeups if disallowed, settlement of unanswered calls, due fires, an opening if one is due, then a changed system prompt, for a root a changed model, and once the sandbox if `--base` changed it;
 3. one staging line for the new seeds, if any.
 
 - Each due booking yields at most one pending wakeup: a one-shot is consumed, a recurring one advances past the resume time.
@@ -56,7 +65,7 @@ The planner does no I/O. It seals into a draft, under the same checks as a live 
 
 Commit checks that the file still has its scanned length, truncates any tear in place and syncs, syncs the run directory, writes the whole batch once and syncs the data. An empty batch still syncs, since the scanned prefix may be uncertified ([[invariants/the-record-only-grows|the record only grows]]).
 
-Founding a run uses the same draft: the founding line and any opening prompt are published as one file, whole or not at all.
+Founding a run uses the same draft: the founding line, the sandbox and any opening prompt are published as one file, whole or not at all.
 
 A launch that fails says what became of its submission:
 

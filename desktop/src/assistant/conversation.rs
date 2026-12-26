@@ -147,6 +147,7 @@ impl Conversation {
             resume_on_reset: false,
             returns: false,
             ground: None,
+            sandbox: None,
             helper_idle: HELPER_IDLE,
             tools: provider::Toolset::offered(false),
             disk_warn_bytes,

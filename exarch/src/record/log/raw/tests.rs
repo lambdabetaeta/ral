@@ -17,12 +17,15 @@ use genai::chat::{
     Binary, ChatMessage, ContentPart, CustomPart, MessageContent, MessageOptions, ToolCall,
     ToolResponse,
 };
+use ral_core::authority::grant::freeze::{PathBase, WrittenPath};
+use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
 use ral_core::carrier::Disconnect;
 use ral_core::data::FOValue;
 use ral_core::fact::{
     ConnectionClosed, ConnectionFailure, DecodeCause, DecodeFailure, Done, ErrorFact, IoCause,
     IoLeaf, JsonInputFailure, ProtocolPeer, Reason, StateFailure, WriteOutcome,
 };
+use ral_core::path::CwdPath;
 use ral_core::protocol::{RecordedGrants, WireError};
 use std::time::Duration;
 
@@ -77,6 +80,38 @@ fn record_json_a_part_that_names_its_model_reads_back() {
     reads_back(&line_of(
         Authored::Transcript(assistant(says(vec![custom(Some(model))]))).into(),
     ));
+}
+
+fn sandbox() -> Sandbox {
+    let place = |sub: &str| WrittenPath {
+        base: PathBase::Cwd,
+        payload: sub.into(),
+    };
+    let read = |file: &str, grant| crate::policy::Read {
+        path: file.into(),
+        uses: vec!["/used.ral".into()],
+        grant,
+    };
+    let bed = Grant {
+        fs: Some(FsTable {
+            write: vec![place("bed")],
+            ..FsTable::default()
+        }),
+        ..Grant::default()
+    };
+    let programs = Grant {
+        exec: Some(ExecTable {
+            allow: vec![Target::Name("jq".into())],
+            ..ExecTable::default()
+        }),
+        ..Grant::default()
+    };
+    Sandbox {
+        cwd: CwdPath::new(if cfg!(windows) { "C:/w" } else { "/w" }.into()).unwrap(),
+        base: "read-only".into(),
+        extend: Some(read("/x.ral", bed)),
+        restrict: vec![read("/r.ral", programs)],
+    }
 }
 
 fn add(all: &mut Vec<LocalRow>, rows: impl IntoIterator<Item = impl Into<LocalRow>>) {
@@ -279,6 +314,7 @@ fn local_rows() -> Vec<LocalRow> {
                 context_window: u64::MAX,
             },
             LocalControl::EngineMade(crate::record::FarEngine::for_test()),
+            LocalControl::Sandboxed(sandbox()),
             LocalControl::Asked {
                 window: "c".repeat(Token::LEN).parse().unwrap(),
                 act: 1,
@@ -845,7 +881,7 @@ fn a_refused_line_names_the_path_and_the_rule() {
         ),
         (
             control(r#"{"session_started":{}}"#),
-            r#"field "line": tag "local": field "rows": element 0: tag "control": unknown tag "session_started"; expected "job_opened", "job_settled", "posted", "taken", "withdrawn", "scheduled", "unscheduled", "model_changed", "pinned", "briefed", "window_narrowed", "engine_made", "asked""#,
+            r#"field "line": tag "local": field "rows": element 0: tag "control": unknown tag "session_started"; expected "job_opened", "job_settled", "posted", "taken", "withdrawn", "scheduled", "unscheduled", "model_changed", "pinned", "briefed", "window_narrowed", "engine_made", "sandboxed", "asked""#,
         ),
         (
             transcript(r#"{"resumed":{}}"#),

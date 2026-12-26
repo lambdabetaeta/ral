@@ -12,7 +12,7 @@ mod load;
 mod profile;
 
 use crate::failure::{ExarchFailure, PolicyFailure};
-use load::{absolute_in, load_capabilities_ral};
+pub use load::{Read, Sandbox};
 use profile::resolve;
 pub(crate) use profile::spawn_profiles;
 pub use profile::{Profile, parse_profile, profile_grant};
@@ -22,37 +22,30 @@ use ral_core::authority::policy::{GrantStack, Resolved, ShellVerb};
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
 use ral_core::fact::{GrantFailure, InvalidCause, InvalidFailure, Reason};
-use ral_core::io::terminal::TerminalState;
-use ral_core::path::{CwdPath, shown};
+use ral_core::path::CwdPath;
+#[cfg(target_os = "linux")]
 use ral_core::shell::load::LoadError;
 use std::path::{Path, PathBuf};
 
-/// Compose a session's effective [`GrantStack`], with the restrict files'
-/// absolute paths.
+/// The [`GrantStack`] of `sandbox`.
 ///
 /// Grants resolve against the session's home, working directory and scratch directory.
 /// A filesystem restriction excludes restrict files and credentials; an exec restriction
 /// excludes the boot-pinned binary at `own`.
 ///
 /// # Errors
-/// Unknown `profile_name`, a profile that fails to load, or an exarch binary
+/// An unknown base, a grant that cannot be resolved, or an exarch binary
 /// that cannot be named.
 pub fn for_invocation(
-    cwd: &CwdPath,
     scratch: &str,
-    profile_name: &str,
-    extension: Option<&Path>,
-    restrict_files: &[PathBuf],
+    sandbox: &Sandbox,
     own: Option<&Path>,
-) -> Result<Invocation, LoadError> {
-    let resolver = resolver(cwd, Some(scratch))?;
-    let credentials = crate::provider::credential_files();
+) -> Result<GrantStack, Error> {
+    let resolver = resolver(&sandbox.cwd, Some(scratch))?;
     compose(
         &resolver,
-        profile_name,
-        extension,
-        restrict_files,
-        &credentials,
+        sandbox,
+        &crate::provider::credential_files(),
         own,
     )
 }
@@ -68,36 +61,20 @@ fn resolver(cwd: &CwdPath, scratch: Option<&str>) -> Result<GrantResolver, Error
 /// [`for_invocation`] against `resolver`, carving out `credentials`.
 fn compose(
     resolver: &GrantResolver,
-    profile_name: &str,
-    extension: Option<&Path>,
-    restrict_files: &[PathBuf],
+    sandbox: &Sandbox,
     credentials: &[PathBuf],
     own: Option<&Path>,
-) -> Result<Invocation, LoadError> {
-    let cwd = resolver.cwd();
-    let mut load_shell = ral_core::HostSurface::default()
-        .shell(TerminalState::default(), cwd.clone())
-        .map_err(|e| e.with_context("the capability loader cannot start"))?;
-
-    let profile = parse_profile(profile_name)?;
-    let extension = extension.map(|path| absolute_in(cwd, path));
-    let named = (extension.as_ref()).map_or_else(String::new, |path| {
-        format!("--extend: capability file {}", shown(path))
-    });
-    let (widening, used) = (extension.as_ref())
-        .map(|path| load_capabilities_ral(&mut load_shell, path, "--extend"))
-        .transpose()?
+) -> Result<GrantStack, Error> {
+    let (extension, named) = (sandbox.extend.as_ref())
+        .map(|read| (read.grant.clone(), read.named("--extend")))
         .unzip();
-
+    let profile = parse_profile(&sandbox.base)?;
+    let ceiling = resolve(profile, extension, &named.unwrap_or_default(), resolver);
     let mut stack = GrantStack::default();
-    stack.push(resolve(profile, widening, &named, resolver).map_err(with_the_file)?);
-
-    let (restricts, mut files) =
-        push_restricts(&mut stack, &mut load_shell, restrict_files, resolver)?;
-    files.extend(extension.into_iter().chain(used.into_iter().flatten()));
-    let stack = secure_host_stack_with(stack, &files, resolver, credentials, own)?;
-
-    Ok(Invocation { stack, restricts })
+    stack.push(ceiling.map_err(with_the_file)?);
+    push_restricts(&mut stack, &sandbox.restrict, resolver)?;
+    let files = hidden(sandbox.extend.iter().chain(&sandbox.restrict));
+    secure_host_stack_with(stack, &files, resolver, credentials, own)
 }
 
 /// The link, where it leads and the line to add, where `error` refuses a grant for a link that an
@@ -122,31 +99,25 @@ fn with_the_file(error: Error) -> Error {
     error.with_hints(hint)
 }
 
-/// Push what each of `files` says, as peers, and return their absolute paths, and those again
-/// with the files that they `use`.
+/// The paths of `files`, and of what they `use`.
+fn hidden<'a>(files: impl IntoIterator<Item = &'a Read>) -> Vec<PathBuf> {
+    (files.into_iter())
+        .flat_map(|read| std::iter::once(&read.path).chain(&read.uses))
+        .cloned()
+        .collect()
+}
+
+/// Push what each of `files` says, as peers.
 fn push_restricts(
     stack: &mut GrantStack,
-    load_shell: &mut ral_core::Shell,
-    files: &[PathBuf],
+    files: &[Read],
     resolver: &GrantResolver,
-) -> Result<(Vec<PathBuf>, Vec<PathBuf>), LoadError> {
-    let resolver = &resolver.under(stack);
-    let restricts: Vec<PathBuf> = (files.iter())
-        .map(|path| absolute_in(resolver.cwd(), path))
+) -> Result<(), Error> {
+    let peers = (files.iter())
+        .map(|read| (read.named("--restrict"), read.grant.clone()))
         .collect();
-    let mut read = restricts.clone();
-    let peers = (restricts.iter())
-        .map(|path| {
-            let (grant, used) = load_capabilities_ral(load_shell, path, "--restrict")?;
-            read.extend(used);
-            Ok::<_, LoadError>((
-                format!("--restrict: capability file {}", shown(path)),
-                grant,
-            ))
-        })
-        .collect::<Result<_, _>>()?;
-    stack.push_peers(resolver.peers(peers)?);
-    Ok((restricts, read))
+    stack.push_peers(resolver.under(stack).peers(peers)?);
+    Ok(())
 }
 
 /// A place's own ceiling over every engine that it keeps: what `restrict_files` say, or
@@ -157,7 +128,7 @@ fn push_restricts(
 /// A file that fails to load, or an exclusion that cannot be made.
 #[cfg(target_os = "linux")]
 pub(crate) fn house(
-    cwd: CwdPath,
+    cwd: &CwdPath,
     restrict_files: &[PathBuf],
     scratch: &str,
 ) -> Result<GrantStack, LoadError> {
@@ -165,12 +136,10 @@ pub(crate) fn house(
     if restrict_files.is_empty() {
         return Ok(stack);
     }
-    let resolver = resolver(&cwd, Some(scratch))?;
-    let mut load_shell = ral_core::HostSurface::default()
-        .shell(TerminalState::default(), cwd)
-        .map_err(|e| e.with_context("the capability loader cannot start"))?;
-    let (_, files) = push_restricts(&mut stack, &mut load_shell, restrict_files, &resolver)?;
-    Ok(secure_host_stack(stack, &files, &resolver)?)
+    let resolver = resolver(cwd, Some(scratch))?;
+    let files = Read::all(restrict_files, "--restrict", cwd)?;
+    push_restricts(&mut stack, &files, &resolver)?;
+    Ok(secure_host_stack(stack, &hidden(&files), &resolver)?)
 }
 
 /// Seal a host-side [`GrantStack`] with capability-file, credential, and own-binary
@@ -312,15 +281,6 @@ pub fn for_workspace(
     Ok((stack, cwd))
 }
 
-/// A session's composed authority, with the pieces its callers need by name.
-#[derive(Debug)]
-pub struct Invocation {
-    /// The whole meet, the self layer, if any, last.
-    pub stack: GrantStack,
-    /// Absolute paths of the `--restrict` files.
-    pub restricts: Vec<PathBuf>,
-}
-
 /// Resolve a built-in profile against the child's working and scratch directories.
 /// The overlay is empty, so that no scoped `HOME`, `XDG_*` or tool variable moves a
 /// name's meaning.
@@ -449,17 +409,32 @@ mod tests {
         profile: &str,
         restricts: &[PathBuf],
         own: Option<&Path>,
-    ) -> Result<Invocation, LoadError> {
+    ) -> Result<GrantStack, Error> {
+        for_invocation(&scratch(), &sandbox(dir, profile, None, restricts), own)
+    }
+
+    /// As the command line says it.
+    fn sandbox(
+        dir: &Path,
+        profile: &str,
+        extension: Option<&PathBuf>,
+        restricts: &[PathBuf],
+    ) -> Sandbox {
         let cwd = CwdPath::new(dir.to_path_buf()).unwrap();
-        for_invocation(&cwd, &scratch(), profile, None, restricts, own)
+        let read = |files: &[_], flag| {
+            Read::all(files, flag, &cwd).unwrap_or_else(|why| panic!("{}", why.plain()))
+        };
+        Sandbox {
+            extend: read(extension.map_or(&[], std::slice::from_ref), "--extend").pop(),
+            restrict: read(restricts, "--restrict"),
+            base: profile.into(),
+            cwd,
+        }
     }
 
     #[test]
     fn an_unpinned_reasonable_session_refuses_to_compose() {
-        let refused = invocation(&std::env::temp_dir(), "reasonable", &[], None);
-        let Err(LoadError::Run(ral_core::Break::Error(error))) = refused else {
-            panic!("a runtime policy error")
-        };
+        let error = invocation(&std::env::temp_dir(), "reasonable", &[], None).unwrap_err();
         let unpinned = ExarchFailure::Policy(PolicyFailure::OwnBinaryUnpinned);
         assert_eq!(error.reason, Reason::host(&unpinned));
     }
@@ -487,8 +462,7 @@ mod tests {
         ] {
             std::fs::write(file, text).unwrap();
         }
-        let Invocation { stack, .. } =
-            invocation(dir.path(), "dangerous", &[restrict], Some(&own)).unwrap();
+        let stack = invocation(dir.path(), "dangerous", &[restrict], Some(&own)).unwrap();
         let mut shell = ral_core::test_helper::core_shell();
         shell.push_session_stack(stack);
         let mut check =
@@ -572,11 +546,17 @@ mod tests {
         let path = ral_core::path::utf8(bin.path()).expect("a Unicode tempdir");
         let env = [("HOME", "/fixture/home"), ("PATH", path)];
         let cwd = CwdPath::new(PathBuf::from("/fixture/work")).expect("an absolute cwd");
-        let resolver = GrantResolver::at(alone(env), cwd).with_scratch(Some("/fixture/scratch"));
+        let resolver =
+            GrantResolver::at(alone(env), cwd.clone()).with_scratch(Some("/fixture/scratch"));
         let credential = PathBuf::from("/fixture/home/.local/state/exarch/credentials.json");
         let own = Path::new("/fixture/bin/exarch");
-        let Invocation { stack, .. } =
-            compose(&resolver, "reasonable", None, &[], &[credential], Some(own)).unwrap();
+        let sandbox = Sandbox {
+            cwd,
+            base: "reasonable".into(),
+            extend: None,
+            restrict: vec![],
+        };
+        let stack = compose(&resolver, &sandbox, &[credential], Some(own)).unwrap();
         let grants = Grants::of(&stack);
         crate::prompt::pin_grant_section(
             Path::new(concat!(
@@ -606,16 +586,15 @@ mod tests {
         let path = work.join("data");
         let env =
             [("HOME", &home), ("PATH", &path)].map(|(name, path)| (name, path.to_str().unwrap()));
-        let resolver = GrantResolver::at(alone(env), CwdPath::new(work).unwrap())
+        let resolver = GrantResolver::at(alone(env), CwdPath::new(work.clone()).unwrap())
             .with_scratch(Some(scratch()))
             .with_cwd_rewritable()
             .unwrap();
         let (extension, own) = (home.join("mine.ral"), home.join("exarch"));
         let open = |profile: &str, source: &str| {
             std::fs::write(&extension, format!("return {source}\n")).unwrap();
-            compose(&resolver, profile, Some(&extension), &[], &[], Some(&own))
-                .map(|invocation| invocation.stack)
-                .map_err(|refusal| refusal.plain())
+            let sandbox = sandbox(&work, profile, Some(&extension), &[]);
+            compose(&resolver, &sandbox, &[], Some(&own)).map_err(|refusal| refusal.plain())
         };
         let read = "[fs: [read: [`cwd data]]]";
         for (profile, asked) in [("reasonable", "()"), ("read-only", read), ("minimal", read)] {
@@ -661,17 +640,10 @@ mod tests {
         };
         let resolver = resolver_at(&work);
         let refusal = |restrict: PathBuf| {
-            let (files, own) = ([restrict], root.join("exarch"));
-            compose(
-                &resolver,
-                "minimal",
-                Some(&extension),
-                &files,
-                &[],
-                Some(&own),
-            )
-            .map(|_| ())
-            .map_err(|refusal| refusal.plain())
+            let sandbox = sandbox(&work, "minimal", Some(&extension), &[restrict]);
+            compose(&resolver, &sandbox, &[], Some(&root.join("exarch")))
+                .map(|_| ())
+                .map_err(|refusal| refusal.plain())
         };
         let led = write(root.join("led.ral"), runs(&stuff.join("led")));
         assert!(refusal(led).unwrap_err().contains("stuff/led"));
@@ -697,10 +669,8 @@ mod tests {
         )
         .unwrap();
         let own = root.join("exarch");
-        let resolver = resolver_at(&root);
-        let stack = compose(&resolver, "minimal", Some(&extension), &[], &[], Some(&own))
-            .unwrap_or_else(|refusal| panic!("{}", refusal.plain()))
-            .stack;
+        let sandbox = sandbox(&root, "minimal", Some(&extension), &[]);
+        let stack = compose(&resolver_at(&root), &sandbox, &[], Some(&own)).unwrap();
         let runtime = ral_core::test_helper::core_runtime();
         for (file, open) in [
             (&extension, false),

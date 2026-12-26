@@ -36,6 +36,7 @@ pub(crate) mod tests;
 pub(crate) use crate::failure::notice;
 pub use crate::failure::{Cause, Status};
 pub use crate::picture::Picture;
+pub use crate::policy::Sandbox;
 pub use crate::provider::Selected;
 pub use context::{
     Author, Entry, Found, Hit, NodeKind, Row, Span, Speaker, Stretch, TranscriptMessage,
@@ -286,6 +287,8 @@ pub enum Control {
     /// The agent's shell is now this engine at a place. Nothing is sent to it before the line is
     /// certified.
     EngineMade(FarEngine),
+    /// What the exarchate's sandbox is made of from here on.
+    Sandboxed(Sandbox),
     /// The line is what `window` asked as its `act`th.
     Asked {
         window: Token,
@@ -842,6 +845,7 @@ pub enum LocalControl {
     Briefed(Brief),
     WindowNarrowed { model: String, context_window: u64 },
     EngineMade(FarEngine),
+    Sandboxed(#[serde(with = "ral_core::data::datum::as_datum")] Sandbox),
     Asked { window: Token, act: u64 },
 }
 
@@ -964,6 +968,7 @@ impl From<LocalControl> for Control {
                 context_window,
             },
             LocalControl::EngineMade(engine) => Self::EngineMade(engine),
+            LocalControl::Sandboxed(sandbox) => Self::Sandboxed(sandbox),
             LocalControl::Asked { window, act } => Self::Asked { window, act },
         }
     }

@@ -121,6 +121,7 @@ impl Mail {
             | LocalControl::Briefed(_)
             | LocalControl::WindowNarrowed { .. }
             | LocalControl::EngineMade(_)
+            | LocalControl::Sandboxed(_)
             | LocalControl::Asked { .. } => {}
         }
         Ok(())

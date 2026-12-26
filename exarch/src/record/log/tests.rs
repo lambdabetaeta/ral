@@ -320,6 +320,7 @@ fn planned(dir: &OwnDir) -> Recovery {
         admitted,
         &options,
         &BTreeMap::from([(AgentId::new(0), ready)]),
+        None,
     )
     .unwrap()
 }

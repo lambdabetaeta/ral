@@ -97,7 +97,8 @@ restart interrupted work. Use `--continue` to explicitly continue interrupted wo
 of these and waits for the staged task's certified reply. Programs left
 running by a crash are not stopped by resume; a process that reopens the
 scratch path may write into the fresh scratch directory. A resumed run keeps
-its own model unless `--model` names another.
+its own model unless `--model` names another, and works in its own folder with
+the permissions that it had, unless `--base` names others.
 
 ## Providers and models
 

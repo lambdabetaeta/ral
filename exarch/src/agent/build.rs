@@ -13,7 +13,7 @@ use crate::app::{SCRATCH_VAR, Scratch};
 use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
 use crate::failure::EngineStep;
 use crate::provider::{Provider, Selected, Toolset};
-use crate::record::{AgentId, Resumed, Started};
+use crate::record::{AgentId, Resumed, Sandbox, Started};
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::{Disconnect, Unanswered};
@@ -47,6 +47,8 @@ pub struct LaunchConfig {
     pub returns: bool,
     /// `None` where the folders cannot be changed.
     pub ground: Option<Mutex<Box<dyn Ground>>>,
+    /// What the log is to say of the sandbox; `None` where nothing says it.
+    pub sandbox: Option<Sandbox>,
     pub helper_idle: Duration,
     pub tools: Toolset,
     pub max_tokens: Option<u32>,
@@ -68,6 +70,7 @@ impl LaunchConfig {
             run_dir: run_dir.clone(),
             returns: false,
             ground: None,
+            sandbox: None,
             helper_idle: crate::agent::fleet::HELPER_IDLE,
             tools: Toolset::default(),
             max_tokens: None,

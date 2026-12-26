@@ -23,6 +23,8 @@ impl Here {
         let model = Model::new(|last, before| {
             if last.contains("headless") {
                 "exarch-agents `reply 'done'".into()
+            } else if let Some((_, path)) = last.rsplit_once("please plant ") {
+                format!("echo planted > {path}")
             } else {
                 format!("SAY answer{before}")
             }

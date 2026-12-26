@@ -149,8 +149,12 @@ impl Founder {
         let (run, at) = (self.folder(name)?, self.launch.at.as_deref());
         let claimed = runs::claim(app::EXARCH, run, options, at)?;
         claimed.runnable(&self.bureau)?;
+        let _ = claimed.sandbox()?;
         let model = cli::model_flags();
-        let less = ["resume", "carry_on", "file", "vi"].into_iter();
+        let sandbox = ["base", "extend", "restrict"];
+        let less = ["resume", "carry_on", "file", "vi"]
+            .into_iter()
+            .chain(sandbox);
         let less: Vec<&str> = less.chain(model.iter().map(String::as_str)).collect();
         Ok(self.restored(&claimed.run, &less))
     }

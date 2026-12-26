@@ -44,6 +44,145 @@ impl Here {
         pane.shows("RESUME");
         pane
     }
+
+    /// Whether the agent of `pane`, asked to, can write the file `path` of the work folder.
+    fn plants(&self, pane: &Pane, path: &str) -> bool {
+        let asked = format!("please plant {path}");
+        pane.enter(&asked);
+        soon("what came of it", || {
+            let heard = self.model.heard();
+            (heard.split_once(&asked)?.1.len() > 1).then_some(())
+        });
+        self.home.path().join("work").join(path).exists()
+    }
+
+    fn base(&self, words: &[&str]) -> Pane {
+        Pane::open(&mut self.exarch(&[&FAKE, words].concat()))
+    }
+}
+
+#[test]
+fn a_resumed_one_has_the_sandbox_that_it_last_had_unless_a_base_is_typed() {
+    let here = Here::new();
+    let window = here.base(&["--base", "read-only"]);
+    window.shows("agents");
+    assert!(!here.plants(&window, "marmalade"));
+    quit(window);
+
+    // The window it is resumed from is `dangerous`.
+    let window = here.menu();
+    window.press("\r");
+    window.shows("marmalade");
+    assert!(!here.plants(&window, "parsley"));
+    quit(window);
+
+    let mut last = "parsley";
+    for (flags, leaf, writes) in [
+        (&["--resume"][..], "sage", false),
+        (&["--resume", "--base", "dangerous"], "thyme", true),
+        (&["--resume"], "mint", true),
+        (&["--resume", "--base", "read-only"], "dill", false),
+        (&["--resume"], "chive", false),
+    ] {
+        let window = Pane::open(&mut here.exarch(flags));
+        window.shows(last);
+        assert_eq!(here.plants(&window, leaf), writes, "{leaf}");
+        quit(window);
+        last = leaf;
+    }
+    let log = std::fs::read_to_string(here.saying("mint").join("record.jsonl")).unwrap();
+    assert_eq!(log.matches("\"sandboxed\"").count(), 3);
+}
+
+#[test]
+fn an_extension_is_resumed_as_it_was_read() {
+    let here = Here::new();
+    let file = here.home.path().join("extension.ral");
+    let extend = |folder: &str| {
+        std::fs::write(&file, format!("return [fs: [write: [`cwd {folder}]]]\n")).unwrap();
+    };
+    std::fs::create_dir(here.home.path().join("work/bed")).unwrap();
+    extend("bed");
+    let window = here.base(&["--base", "read-only", "--extend", "../extension.ral"]);
+    window.shows("agents");
+    assert!(!here.plants(&window, "marmalade") && here.plants(&window, "bed/parsley"));
+    quit(window);
+
+    extend(".");
+    let window = Pane::open(&mut here.exarch(&["--resume"]));
+    window.shows("marmalade");
+    assert!(!here.plants(&window, "thyme") && here.plants(&window, "bed/sage"));
+    quit(window);
+    let refused = here.done(&["--resume", "--extend", "../extension.ral", "--detach"]);
+    let told = String::from_utf8_lossy(&refused.stderr);
+    assert!(told.contains("pass --base NAME too"), "{told}");
+}
+
+/// A link that came after the launch is judged as one that was there before it.
+#[test]
+fn a_resumed_one_follows_no_link_that_its_agent_could_have_made() {
+    let here = Here::new();
+    let home = here.home.path().canonicalize().unwrap();
+    let (data, file) = (home.join("work/data"), home.join("extension.ral"));
+    let extend = |folder: &str| {
+        std::fs::write(&file, format!("return [fs: [read: [{folder}]]]\n")).unwrap();
+    };
+    std::fs::create_dir(&data).unwrap();
+    extend("`cwd data");
+    let sandbox = ["--base", "minimal", "--extend", "../extension.ral"];
+    let window = here.base(&sandbox);
+    window.shows("agents");
+    assert!(here.plants(&window, "marmalade"));
+    quit(window);
+
+    std::fs::remove_dir(&data).unwrap();
+    std::fs::create_dir(home.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(home.join("elsewhere"), &data).unwrap();
+    let based = [&["--resume"][..], &sandbox].concat();
+    for (words, kept) in [(&["--resume"][..], true), (&based, false)] {
+        let refused = here.done(&[words, &["--detach"]].concat());
+        let told = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            !refused.status.success() && told.contains("Name the place itself"),
+            "{told}"
+        );
+        assert_eq!(told.contains("the sandbox that it had"), kept, "{told}");
+        assert!(!told.contains("is gone"), "{told}");
+    }
+    extend(&format!(
+        "`cwd data, `absolute '{}'",
+        home.join("elsewhere").display()
+    ));
+    let window = Pane::open(&mut here.exarch(&based));
+    window.shows("marmalade");
+    quit(window);
+}
+
+#[test]
+fn a_resumed_one_works_in_its_own_folder_or_where_a_base_is_typed_once_that_is_gone() {
+    let here = Here::new();
+    quit(here.talk("marmalade"));
+    let run = here.saying("marmalade");
+    let resume = ["--resume", run.to_str().unwrap()];
+    let (work, moved) = (
+        here.home.path().join("work"),
+        here.home.path().join("moved"),
+    );
+    let window = Pane::open(here.exarch(&resume).current_dir(here.home.path()));
+    window.shows("marmalade");
+    assert!(here.plants(&window, "parsley"));
+    quit(window);
+
+    std::fs::rename(&work, &moved).unwrap();
+    let (well, told) = Pane::open(here.exarch(&resume).current_dir(&moved)).ended();
+    let typed = format!("exarch --resume \"{}\" --base dangerous", run.display());
+    assert!(!well && told.contains(&typed), "{told}");
+    let typed = [&resume[..], &["--base", "dangerous"]].concat();
+    let window = Pane::open(here.exarch(&typed).current_dir(&moved));
+    window.shows("marmalade");
+    let _ = here.plants(&window, "thyme");
+    assert!(moved.join("thyme").exists());
+    quit(window);
 }
 
 #[test]

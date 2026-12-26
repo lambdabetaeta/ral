@@ -31,7 +31,7 @@ kinds! {
     }
     control: LocalControl {
         JobOpened, JobSettled, Posted, Taken, Withdrawn, Scheduled, Unscheduled, ModelChanged,
-        Pinned, Briefed, WindowNarrowed, EngineMade, Asked,
+        Pinned, Briefed, WindowNarrowed, EngineMade, Sandboxed, Asked,
     }
     transcript: LocalTranscript {
         System, UserPrompt, Steering, Notice, Briefed, AssistantMessage, ToolDispatched, ToolResult,
@@ -219,6 +219,7 @@ fn today() -> Vec<u8> {
     stored
 }
 
+#[cfg_attr(windows, ignore = "the log keeps a path as its own system spells it")]
 #[test]
 fn a_shape_changes_only_with_its_number() {
     let name = format!("src/window/words/shape-{SHAPE}.jsonl");

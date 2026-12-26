@@ -64,9 +64,10 @@ use provider::credential::CredentialStore;
 use provider::models::Ask;
 use provider::state::{Opening, State, opening};
 use provider::{Bureau, Choice, Holdings, Pick, Provider, Tuning};
+use ral_core::environ::EnvVars;
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
-use ral_core::path::CwdPath;
+use ral_core::path::{CwdPath, Resolver};
 use ral_core::process::{AmbientForward, Scope, SessionScope};
 use ral_core::protocol::RecordedGrants;
 use ral_core::sync::LockExt as _;
@@ -140,10 +141,7 @@ pre_main_ctor!();
 pub struct SessionInfo<'a> {
     pub system_size: usize,
     pub system_files: &'a [std::path::PathBuf],
-    pub profile: &'a str,
-    pub extend: Option<&'a std::path::Path>,
-    pub restrict_files: &'a [std::path::PathBuf],
-    pub cwd: &'a ral_core::path::CwdPath,
+    pub sandbox: &'a policy::Sandbox,
     /// The place where the agent's shell runs, if not here.
     pub at: Option<&'a str>,
 }
@@ -324,11 +322,50 @@ fn launch(mut c: cli::Launch, mode: Frontend, prompt: Option<String>) -> Result<
     let (_mode, terminal, _warn) = TerminalState::probe_from_env();
     boot::face_process_signals(&terminal);
     let process = Process::take(mode, swept)?;
+    for file in &mut c.system_files {
+        *file = Resolver::at(&EnvVars::new(), &cwd)
+            .anchor(file)
+            .into_inner();
+    }
+    let sandbox = sandbox(&c, cwd, resume.as_ref())?;
     match at.as_deref() {
         #[cfg(unix)]
-        Some(name) => run_at(&c, mode, &cwd, &process, stage, resume, name),
-        _ => run_local(&c, mode, &cwd, &process, terminal, stage, resume),
+        Some(name) => run_at(&c, mode, &sandbox, &process, stage, resume, name),
+        _ => run_local(&c, mode, &sandbox, &process, terminal, stage, resume),
     }
+}
+
+/// What the launch `c` from the folder `here` is confined by: what the one that it resumes had,
+/// or, where `--base` is typed, what the command line says, in that one's folder.
+fn sandbox(
+    c: &cli::Launch,
+    here: CwdPath,
+    resume: Option<&Resume>,
+) -> Result<policy::Sandbox, String> {
+    let had = resume.map(Resume::sandbox);
+    if c.base.is_none()
+        && let Some(had) = had
+    {
+        return if c.extend.is_some() || !c.restrict.is_empty() {
+            Err(
+                "a resumed exarchate keeps the sandbox that it had: to change it, pass --base \
+                 NAME too"
+                    .into(),
+            )
+        } else {
+            had
+        };
+    }
+    let base = c.base.clone().unwrap_or_else(|| "reasonable".into());
+    // Before any file is run.
+    policy::parse_profile(&base).map_err(|why| why.plain())?;
+    let read = |files: &[_], flag| policy::Read::all(files, flag, &here).map_err(|why| why.plain());
+    Ok(policy::Sandbox {
+        base,
+        extend: read(c.extend.as_slice(), "--extend")?.pop(),
+        restrict: read(&c.restrict, "--restrict")?,
+        cwd: had.and_then(Result::ok).map_or(here, |had| had.cwd),
+    })
 }
 
 /// What a launch takes of its process, once.
@@ -395,12 +432,17 @@ impl Frontend {
 fn run_local(
     c: &cli::Launch,
     mode: Frontend,
-    cwd: &CwdPath,
+    sandbox: &policy::Sandbox,
     process: &Process,
     terminal: TerminalState,
     stage: Option<Stage>,
     mut resume: Option<Resume>,
 ) -> Result<(), String> {
+    let cwd = &sandbox.cwd;
+    let kept = (resume.is_some() && c.base.is_none()).then_some(
+        "This is the sandbox that it had. To change it, pass --base too, and each --extend and \
+         --restrict again.",
+    );
     let bound = resume.as_mut().and_then(|resume| resume.scratch.take());
     let disk_warn_bytes = config::disk_warn_bytes()?;
     let search = net_policy::load()?.search;
@@ -413,15 +455,9 @@ fn run_local(
     }
     .map_err(|e| format!("scratch for {run}: {e}"))?;
     let scratch = Arc::new(scratch);
-    let invocation = policy::for_invocation(
-        cwd,
-        scratch.spelling(),
-        &c.profile,
-        c.extend.as_deref(),
-        &c.restrict,
-        ral_core::authority::sandbox::pinned_arg0(),
-    )
-    .map_err(|e| e.plain())?;
+    let own = ral_core::authority::sandbox::pinned_arg0();
+    let stack = policy::for_invocation(scratch.spelling(), sandbox, own)
+        .map_err(|e| e.with_hints(kept).plain())?;
     let boot_floor = ral_core::Runtime::bare(terminal)
         .map_err(|e| e.with_context("exarch cannot start").plain())?;
     // Chat registers no tools, so there is nothing for a system prompt to say.
@@ -430,22 +466,17 @@ fn run_local(
     } else {
         prompt::assemble(
             &c.system_files,
-            &invocation.stack,
+            &stack,
             boot_floor.baseline(),
             cwd,
             !mode.is_headless(),
             c.edit,
         )?
     };
-    let engine = agent::LaunchEngine::home(
-        Arc::clone(&scratch),
-        cwd.clone(),
-        invocation.stack,
-        terminal,
-    )
-    .map_err(|e| e.with_context("exarch cannot start").plain())?;
+    let engine = agent::LaunchEngine::home(Arc::clone(&scratch), cwd.clone(), stack, terminal)
+        .map_err(|e| e.with_context("exarch cannot start").plain())?;
     let launching = Launching {
-        info: session_info(c, cwd, None, &system, &invocation.restricts),
+        info: session_info(c, sandbox, None, &system),
         c,
         mode,
         run: &run,
@@ -717,7 +748,7 @@ impl Launching<'_> {
 
     /// Save the model that the run began on, for the next launch here.
     fn remember(&self, provider: &Provider) {
-        if let Ok(project) = app::EXARCH.project(self.info.cwd.as_path()) {
+        if let Ok(project) = app::EXARCH.project(self.info.sandbox.cwd.as_path()) {
             let _ = provider::state::save(&project, &State::of(provider.selected()));
         }
     }
@@ -795,6 +826,7 @@ impl Launching<'_> {
             run_dir: self.run.clone(),
             returns: headless,
             ground: None,
+            sandbox: Some(self.info.sandbox.clone()),
             helper_idle: c.helper_idle,
             max_tokens: c.on.max_tokens,
             tools: if c.chat {
@@ -903,18 +935,14 @@ fn unchosen(why: &str, mode: Frontend) -> String {
 /// What the window's opening card says of the launch.
 fn session_info<'a>(
     c: &'a cli::Launch,
-    cwd: &'a ral_core::path::CwdPath,
+    sandbox: &'a policy::Sandbox,
     at: Option<&'a str>,
     system: &str,
-    restrict_files: &'a [std::path::PathBuf],
 ) -> SessionInfo<'a> {
     SessionInfo {
         system_size: system.len(),
         system_files: &c.system_files,
-        profile: &c.profile,
-        extend: c.extend.as_deref(),
-        restrict_files,
-        cwd,
+        sandbox,
         at,
     }
 }
@@ -926,7 +954,7 @@ fn about(
     alone: Option<String>,
 ) -> window::words::About {
     window::words::About {
-        folder: ral_core::path::shown(info.cwd),
+        folder: ral_core::path::shown(&info.sandbox.cwd),
         run: ral_core::path::shown(run.path()),
         card: card::session::session_card(info),
         resumed,
@@ -943,7 +971,8 @@ fn hub(
     alone: Option<String>,
 ) -> Arc<window::serve::Hub> {
     let about = about(info, run, host.resumed().clone(), alone);
-    let project = (app::EXARCH.project(info.cwd.as_path())).map_err(|error| error.to_string());
+    let project =
+        (app::EXARCH.project(info.sandbox.cwd.as_path())).map_err(|error| error.to_string());
     let bureau = Arc::clone(bureau);
     window::serve::Hub::new(host.port(), bureau, about, project, Arc::new(reread))
 }
@@ -953,13 +982,14 @@ fn hub(
 fn run_at(
     c: &cli::Launch,
     mode: Frontend,
-    cwd: &CwdPath,
+    sandbox: &policy::Sandbox,
     process: &Process,
     stage: Option<Stage>,
     resume: Option<Resume>,
     name: &str,
 ) -> Result<(), String> {
-    let profile = policy::parse_profile(&c.profile).map_err(|e| e.plain())?;
+    let cwd = &sandbox.cwd;
+    let profile = policy::parse_profile(&sandbox.base).map_err(|e| e.plain())?;
     let ceiling = policy::profile_grant(profile).map_err(|e| e.plain())?;
     let search = net_policy::for_profile(profile)?.search;
     let place = config::place(name)?;
@@ -988,7 +1018,7 @@ fn run_at(
         }
     }
     let launching = Launching {
-        info: session_info(c, cwd, Some(name), &system, &[]),
+        info: session_info(c, sandbox, Some(name), &system),
         c,
         mode,
         run: &run,
@@ -1009,11 +1039,12 @@ fn run_at(
 #[cfg(feature = "vm")]
 fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), String> {
     let shown: vm_manager::Spelling = |path| ral_core::path::shown(path);
-    let profile = policy::parse_profile(&c.profile).map_err(|e| e.plain())?;
+    let launch_cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
+    let sandbox = sandbox(c, launch_cwd.clone(), None)?;
+    let profile = policy::parse_profile(&sandbox.base).map_err(|e| e.plain())?;
     let flavor = vm_manager::RootfsFlavor::Dev;
     // First, so a host that cannot run a machine refuses before anything is set up.
     vm::available(app::EXARCH, flavor)?;
-    let launch_cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
     let folders = opening_shares(&c.folders, launch_cwd.as_path(), profile)?;
     let ceiling = policy::profile_grant(profile).map_err(|e| e.plain())?;
     let net_policy = net_policy::for_profile(profile)?;
@@ -1037,7 +1068,7 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
         profile,
     )?;
     let launching = Launching {
-        info: session_info(c, &launch_cwd, None, &system, &[]),
+        info: session_info(c, &sandbox, None, &system),
         c,
         mode,
         run: &run,
@@ -1170,12 +1201,12 @@ mod tests {
                 std::iter::once("exarch").chain(args.iter().copied()),
             )
             .unwrap();
-            let cwd = ral_core::test_helper::process_cwd();
+            let sandbox = crate::policy::Sandbox::for_test("dangerous");
             let cfg = Launching {
                 c: &c.launch,
                 mode: Frontend::of(&c),
                 run: &scratch.test_sibling("run").unwrap(),
-                info: session_info(&c.launch, &cwd, None, "", &[]),
+                info: session_info(&c.launch, &sandbox, None, ""),
                 opened: Opened {
                     bureau: Arc::new(Bureau::scripted([])),
                     choice: Err(None),

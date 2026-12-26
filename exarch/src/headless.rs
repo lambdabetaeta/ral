@@ -117,7 +117,7 @@ impl<'a> Headless<'a> {
             let via = (selected.via.as_ref()).map_or_default(|via| format!(" via={via}"));
             self.note(format_args!(
                 "exarch: provider={} model={}{via} profile={}",
-                selected.account, selected.model, info.profile
+                selected.account, selected.model, info.sandbox.base
             ));
         }
         let mut r = self.attend(feed, port);

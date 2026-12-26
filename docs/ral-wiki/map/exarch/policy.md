@@ -15,9 +15,9 @@ covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exa
 
 ## Composition: `policy.rs`
 
-- `for_invocation(cwd, scratch, profile_name, extension, restrict_files, own)` resolves grants against the cwd and scratch, the cwd said to be written by earlier runs ([[design/capability-freeze|capability-freeze]]), reads `provider::credential_files()` and returns `Invocation { stack, restricts }`. `lib.rs::run` passes `sandbox::pinned_arg0()` as `own`.
+- `Sandbox { cwd, base, extend, restrict }` is what an exarchate's sandbox is made of, each file by value (`Read`, with the paths that it `use`s); the log keeps it ([[internals/resume|resume]]). `for_invocation(scratch, sandbox, own)` resolves its grants, at a launch and at a resume alike, against the cwd and scratch, the cwd said to be written by earlier runs ([[design/capability-freeze|capability-freeze]]), reads `provider::credential_files()` and returns the stack. `lib.rs` passes `sandbox::pinned_arg0()` as `own`.
 - `for_workspace(profile, folders, scratch)` is exarch-gui's host stack and cwd. Below `dangerous` it extends the ceiling over the shared folders and pushes a shell layer admitting only `ShellVerb::Chdir`, each resolved from typed `Grant`, so no child outlives a folder's withdrawal through `detach`; `secure_host_stack` adds the carve-outs below.
-- **Ceiling.** `profile::resolve` loads the named profile; an `--extend` file loads as a written `Grant`, and `ExtendedGrant::resolve` resolves the two as one layer ([[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]]).
+- **Ceiling.** `profile::resolve` resolves the named profile with the grant of the `--extend` file, through `ExtendedGrant::resolve`, as one layer ([[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]]).
 - **Restricts.** The `--restrict` files are pushed as peers (`GrantStack::push_peers`), so their order says nothing ([[design/authority-tables|authority-tables]]).
 - **Deny layers**, only when `!stack.fs_is_top()`: one over the `--extend` and `--restrict` files and what they `use` (if any), one over every product's credential files. They are separate layers so no profile can omit them and no `--extend` can widen them.
 - **Self layer**, only when `!stack.exec_is_top()`: `self_layer` excludes the binary `own` names from exec. `own: None` refuses as `PolicyFailure::OwnBinaryUnpinned`.
@@ -27,7 +27,7 @@ covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exa
 
 ## Loading and profiles: `policy/`
 
-- `load.rs` runs `ral_core::shell::load::profile::load_capabilities_from_*` under the flag that named the file, preserving full `LoadError::plain()` compiler diagnostics on failure; an `exit` or stop inside a profile becomes `crate::failure::PolicyFailure::EscapedLoad`. `absolute_in` anchors a command-line path at the cwd.
+- `load.rs`: `Read::all` runs `ral_core::shell::load::profile::load_capabilities_from_path` on each file, in a shell of its own and under the flag that named the file, preserving full `LoadError::plain()` compiler diagnostics on failure; an `exit` or stop inside a profile becomes `crate::failure::PolicyFailure::EscapedLoad`.
 - `profile.rs` embeds the six profiles (`include_str!` of `exarch/data/*.exarch.ral`); `Profile` lists them loosest first. `parse_profile` reports `PolicyFailure::UnknownProfile` for an unknown name. `profile_grant` evaluates a profile to a written `Grant` in a shell at the filesystem root; it is the guest ceiling under `--vm` and in exarch-gui.
 - What each profile grants is stated in `exarch/PROFILES.md` and in `exarch/data/{dangerous,reasonable,edit-only,read-only,minimal,confined}.exarch.ral`; `exarch/examples/git.exarch.ral` is the canonical `--extend`.
 - `policy/golden/default-boot-grant.md` pins the boot grant the prompt prints ([[map/exarch|exarch]], [[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).

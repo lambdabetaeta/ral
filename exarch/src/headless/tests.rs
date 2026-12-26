@@ -3,6 +3,7 @@ use crate::agent::Agent;
 use crate::agent::testkit::{self, ral_call, scripted, set_provider};
 use crate::card::Card;
 use crate::host::Host;
+use crate::policy::Sandbox;
 use crate::provider::Provider;
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{Commit, Display, Forensic, NonEmpty, Transcript, Unavailable};
@@ -64,10 +65,7 @@ fn attend(host: &Host, feed: &BusReceiver, seed: PostId, format: OutputFormat) -
         &SessionInfo {
             system_size: 0,
             system_files: &[],
-            profile: "dangerous",
-            extend: None,
-            restrict_files: &[],
-            cwd: &ral_core::host::cwd().unwrap(),
+            sandbox: &Sandbox::for_test("dangerous"),
             at: None,
         },
         Some(Provider::scripted("test-model", Script::new()).selected()),

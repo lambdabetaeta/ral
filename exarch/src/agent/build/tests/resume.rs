@@ -84,7 +84,7 @@ fn recover(
         &options,
     )
     .unwrap();
-    let recovery = plan(tree, admitted, &options, &outcomes).unwrap();
+    let recovery = plan(tree, admitted, &options, &outcomes, None).unwrap();
     let recovered = recovery.commit().unwrap();
     let run = crate::bus::Run::new(
         recovered.log,

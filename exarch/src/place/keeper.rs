@@ -120,7 +120,7 @@ static ENGINE: [EngineDefinition; 1] = [EngineDefinition {
 
 fn house(restrict: &[PathBuf], scratch: &str) -> Result<GrantStack, String> {
     let cwd = ral_core::host::cwd().ok_or("this place has no working directory")?;
-    crate::policy::house(cwd, restrict, scratch).map_err(|e| e.plain())
+    crate::policy::house(&cwd, restrict, scratch).map_err(|e| e.plain())
 }
 
 fn unprepared(error: &io::Error) -> String {

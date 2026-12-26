@@ -5,7 +5,7 @@ use super::decision::{Decision, Pre, Stepped};
 use super::recover::{Recovered, Unwritten, failed};
 use super::{
     AgentId, Cause, Commit, Control, ControlState, Cursor, FarEngine, Forest, Line, Locus, Node,
-    NonEmpty, Post, PostId, RECORD, Record, Recorded, Refusal, Seq, Started, Sum, Token,
+    NonEmpty, Post, PostId, RECORD, Record, Recorded, Refusal, Sandbox, Seq, Started, Sum, Token,
     Transcript, fold_transcripts, transcript_witness,
 };
 use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage};
@@ -481,6 +481,7 @@ pub(crate) struct Replay {
     contexts: BTreeMap<AgentId, Context>,
     heads: BTreeMap<AgentId, Head>,
     place: Option<String>,
+    sandbox: Option<Sandbox>,
     engines: Vec<FarEngine>,
     run_dir: OwnDir,
 }
@@ -493,6 +494,7 @@ impl Replay {
             contexts: BTreeMap::new(),
             heads: BTreeMap::new(),
             place: None,
+            sandbox: None,
             engines: Vec::new(),
             run_dir,
         }
@@ -528,6 +530,9 @@ impl Replay {
                     // What an earlier life left was ended, or told of, when this one began.
                     self.engines.retain(|earlier| earlier.is_beside(engine));
                     self.engines.push(engine.clone());
+                }
+                if let Record::Control(Control::Sandboxed(sandbox)) = row.value() {
+                    self.sandbox = Some(sandbox.clone());
                 }
             }
             let id = commit.agent();
@@ -568,6 +573,11 @@ impl Replay {
     /// The place where the run's shells are, if not here.
     pub(crate) fn place(&self) -> Option<&str> {
         self.place.as_deref()
+    }
+
+    /// What the exarchate's sandbox was last made of; `None` where nobody recorded it.
+    pub(crate) fn sandbox(&self) -> Option<&Sandbox> {
+        self.sandbox.as_ref()
     }
 
     /// Every engine there since the run was last started or resumed.
@@ -664,6 +674,7 @@ impl Draft {
             run_dir,
             heads: _,
             place: _,
+            sandbox: _,
             engines: _,
         } = self.replay;
         crate::crash::certified(&run_dir, written.commit, written.end);

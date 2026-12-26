@@ -123,7 +123,7 @@ fn recover_with(
     let admitted = admit(&mut tree, options, |_, _| Ok(())).unwrap();
     let mut outcomes = ready(&tree, options);
     adjust(&mut outcomes);
-    let recovery = plan(tree, admitted, options, &outcomes).unwrap();
+    let recovery = plan(tree, admitted, options, &outcomes, None).unwrap();
     let seeds = recovery.seeds().to_vec();
     let recovered = recovery.commit().unwrap();
     let run = Run::new(

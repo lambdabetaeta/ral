@@ -179,6 +179,8 @@ impl Launch {
         let before = before_commit(prompt.is_some(), false);
         let (dir, stop) = (cfg.run_dir.clone(), cfg.stop.clone());
         let briefed = (cfg.ground.as_ref()).map(|ground| ground.lock_ignore_poison().brief(None));
+        let briefed = briefed.map(LocalControl::Briefed);
+        let sandboxed = cfg.sandbox.clone().map(LocalControl::Sandboxed);
         let prepare = || {
             let (fleet, engine) = Fleet::prepare(cfg, system, engine, recorded)?;
             let prepared = fleet.found(engine, provider)?;
@@ -187,8 +189,8 @@ impl Launch {
             let _ = draft
                 .push(Line::Decision(prepared.founding()))
                 .map_err(io::Error::other)?;
-            if let Some(brief) = briefed {
-                let rows = NonEmpty::one(LocalControl::Briefed(brief).into());
+            for told in briefed.into_iter().chain(sandboxed) {
+                let rows = NonEmpty::one(told.into());
                 let _ = draft
                     .push(Line::Local {
                         agent: founder,
@@ -226,12 +228,12 @@ impl Launch {
         options: &recover::ResumeOptions,
     ) -> io::Result<Self> {
         let before = before_commit(options.seed.is_some(), admitted.reserved());
-        let stop = cfg.stop.clone();
+        let (stop, sandbox) = (cfg.stop.clone(), cfg.sandbox.clone());
         let prepare = || {
             let (prepared, outcomes) =
                 owners::preflight(cfg, system, engine, provider, &tree, options)?;
             prepared.publisher().meter().add(tree.usage);
-            let recovery = recover::plan(tree, admitted, options, &outcomes)?;
+            let recovery = recover::plan(tree, admitted, options, &outcomes, sandbox.as_ref())?;
             check_stop(stop.as_ref())?;
             Ok((prepared, recovery))
         };

@@ -2,7 +2,7 @@
 //! guards a session meets.
 
 use exarch::app::{EXARCH, SYNOD, Scratch};
-use exarch::policy::{Invocation, Profile, for_invocation};
+use exarch::policy::{Profile, Read, Sandbox, for_invocation};
 use ral_core::authority::policy::GrantStack;
 use ral_core::environ::EnvVars;
 use ral_core::path::{LeafMode, Reading, Resolver, Writing, XdgKind, locate, shown};
@@ -45,8 +45,13 @@ fn compose(
     let cwd = ral_core::path::CwdPath::new(dir.path().to_path_buf()).unwrap();
     let own = own_binary();
     let own = Some(Path::new(&own));
-    let Invocation { stack, .. } =
-        for_invocation(&cwd, dir.spelling(), profile, extension, restricts, own)?;
+    let sandbox = Sandbox {
+        base: profile.into(),
+        extend: Read::all(extension.map(PathBuf::from).as_slice(), "--extend", &cwd)?.pop(),
+        restrict: Read::all(restricts, "--restrict", &cwd)?,
+        cwd,
+    };
+    let stack = for_invocation(dir.spelling(), &sandbox, own)?;
     let mut shell = ral_core::test_helper::core_shell();
     shell.push_session_stack(stack.clone());
     Ok(Session { stack, shell })

@@ -13,7 +13,10 @@ pub(crate) fn session_card(s: &SessionInfo<'_>) -> Card {
         meta_field("version", vec![CardSpan::new(Role::Strong, VERSION)]),
         meta_field(
             "cwd",
-            vec![CardSpan::new(Role::Path, ral_core::path::shown(s.cwd))],
+            vec![CardSpan::new(
+                Role::Path,
+                ral_core::path::shown(&s.sandbox.cwd),
+            )],
         ),
     ];
     if let Some(at) = s.at {
@@ -22,30 +25,33 @@ pub(crate) fn session_card(s: &SessionInfo<'_>) -> Card {
 
     // Provider, model and context window are absent by design: the status bar
     // carries them live and repaints on `/model` (`render::draw`).
-    let profile_role = if s.profile == "dangerous" {
+    let profile_role = if s.sandbox.base == "dangerous" {
         Role::Bad
     } else {
         Role::Strong
     };
     rows.push(meta_field(
         "profile",
-        vec![CardSpan::new(profile_role, s.profile)],
+        vec![CardSpan::new(profile_role, &s.sandbox.base)],
     ));
 
     rows.push(meta_field(
         "extend",
-        match s.extend {
-            Some(p) => vec![CardSpan::new(Role::Path, ral_core::path::shown(p))],
+        match &s.sandbox.extend {
+            Some(read) => vec![CardSpan::new(Role::Path, ral_core::path::shown(&read.path))],
             None => vec![CardSpan::new(Role::Muted, "none")],
         },
     ));
 
     rows.push(meta_field(
         "restrict",
-        if s.restrict_files.is_empty() {
+        if s.sandbox.restrict.is_empty() {
             vec![CardSpan::new(Role::Muted, "none")]
         } else {
-            vec![CardSpan::new(Role::Path, join_paths(s.restrict_files))]
+            vec![CardSpan::new(
+                Role::Path,
+                join_paths(s.sandbox.restrict.iter().map(|read| &read.path)),
+            )]
         },
     ));
 
@@ -73,9 +79,9 @@ fn meta_field(label: &str, value: Vec<CardSpan>) -> Field {
     }
 }
 
-fn join_paths(paths: &[PathBuf]) -> String {
+fn join_paths<'a>(paths: impl IntoIterator<Item = &'a PathBuf>) -> String {
     paths
-        .iter()
+        .into_iter()
         .map(ral_core::path::shown)
         .collect::<Vec<_>>()
         .join(", ")

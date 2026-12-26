@@ -214,9 +214,9 @@ pub struct Launch {
     /// agent. Once commands are restricted, exarch excludes its own binary;
     /// once the filesystem is, its credential files and every `--restrict`
     /// file. Use it only inside another trusted boundary. The default is
-    /// `reasonable`.
-    #[arg(long = "base", value_name = "NAME", default_value = "reasonable")]
-    pub profile: String,
+    /// `reasonable`, and for a resumed exarchate the permissions that it had.
+    #[arg(long = "base", value_name = "NAME")]
+    pub base: Option<String>,
     /// Join one ral file's allowances and exclusions to the starting permission set.
     ///
     /// Exarch applies this file before any `--restrict` files. An allowance
@@ -241,8 +241,11 @@ pub struct Launch {
     /// used last and can be resumed. You can instead name a run directory or its
     /// `record.jsonl`. To start work immediately, use `--continue`, `--prompt`
     /// or `--file`. The run keeps its own model unless you name another with
-    /// `--model`. A run whose shell was at a place needs its `--at` again. You
-    /// cannot resume in chat mode. A window attaches to a run that still lives.
+    /// `--model`. It works in its own folder with the permissions that it had,
+    /// whatever its `--extend` and `--restrict` files say by now, unless you name
+    /// others with `--base`. A run whose shell was at a place needs its `--at`
+    /// again. You cannot resume in chat mode. A window attaches to a run that still
+    /// lives.
     #[arg(long, value_name = "TARGET", num_args = 0..=1, conflicts_with = "chat")]
     #[allow(
         clippy::option_option,

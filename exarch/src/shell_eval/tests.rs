@@ -965,16 +965,18 @@ mod self_layer {
 
     fn reasonable(f: &Fixture) -> GrantStack {
         let scratch = f.cwd.join("scratch");
-        let crate::policy::Invocation { stack, .. } = crate::policy::for_invocation(
-            &ral_core::path::CwdPath::new(f.cwd.clone()).expect("fixture cwd"),
-            &scratch.to_string_lossy(),
-            "reasonable",
-            Some(&f.extend),
-            &[],
-            Some(std::path::Path::new(&f.exe)),
-        )
-        .expect("reasonable composes");
-        stack
+        let cwd = ral_core::path::CwdPath::new(f.cwd.clone()).expect("fixture cwd");
+        let sandbox = crate::policy::Sandbox {
+            base: "reasonable".into(),
+            extend: (crate::policy::Read::all(std::slice::from_ref(&f.extend), "--extend", &cwd))
+                .expect("the extension loads")
+                .pop(),
+            restrict: vec![],
+            cwd,
+        };
+        let own = Some(std::path::Path::new(&f.exe));
+        crate::policy::for_invocation(&scratch.to_string_lossy(), &sandbox, own)
+            .expect("reasonable composes")
     }
 
     /// The extension admits exarch's own directory, so only the self layer

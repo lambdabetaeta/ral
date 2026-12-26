@@ -1,33 +1,79 @@
-//! The loading half of exarch's capability composition: `ral_core`'s profile
-//! loader under the flag that named the file, and the cwd-relative path helper
-//! `super::for_invocation` calls around it.
+//! What a sandbox is made of, read from the command line's files and recorded by value.
 
 use crate::failure::{EscapedLoad, ExarchFailure, PolicyFailure};
 use ral_core::authority::grant::value::Grant;
+use ral_core::data::datum::Datum;
+use ral_core::environ::EnvVars;
 use ral_core::error::Error;
 use ral_core::fact::Reason;
-use ral_core::shell::load::LoadError;
-use ral_core::shell::runtime::{Break, Escape, Mooring, Shell};
+use ral_core::io::terminal::TerminalState;
+use ral_core::path::{self, CwdPath};
+use ral_core::shell::load::{LoadError, profile::load_capabilities_from_path};
+use ral_core::shell::runtime::{Break, Escape, Mooring};
 use std::path::{Path, PathBuf};
 
-use ral_core::environ::EnvVars;
-use ral_core::path;
+/// What an exarchate's sandbox is made of. The files are kept by value, since an agent may
+/// have changed them when the sandbox is made again.
+#[derive(Clone, Debug, PartialEq, Eq, Datum)]
+pub struct Sandbox {
+    /// The folder that its grants call `cwd`.
+    pub cwd: CwdPath,
+    /// The name of a built-in profile.
+    pub base: String,
+    pub extend: Option<Read>,
+    pub restrict: Vec<Read>,
+}
 
-/// Read a capabilities profile from `path`, as it is written, and list the files that it `use`s.
-/// An `exit` inside the profile flattens into an error: a profile is
-/// configuration, not control flow.
-pub(super) fn load_capabilities_ral(
-    shell: &mut Shell,
-    path: &Path,
-    flag: &str,
-) -> Result<(Grant, Vec<PathBuf>), LoadError> {
-    let before = shell.sources().files().count();
-    let grant = load(flag, || {
-        ral_core::shell::load::profile::load_capabilities_from_path(&Mooring::adrift(), shell, path)
-    })?;
-    // The file itself is registered before what it uses.
-    let used = shell.sources().files().skip(before + 1);
-    Ok((grant, used.map(Path::to_path_buf).collect()))
+#[cfg(test)]
+impl Sandbox {
+    /// The profile `base` alone, in this process's folder.
+    pub(crate) fn for_test(base: &str) -> Self {
+        Self {
+            cwd: ral_core::test_helper::process_cwd(),
+            base: base.into(),
+            extend: None,
+            restrict: vec![],
+        }
+    }
+}
+
+/// A capability file, as it was read.
+#[derive(Clone, Debug, PartialEq, Eq, Datum)]
+pub struct Read {
+    pub path: PathBuf,
+    /// The files that it `use`s.
+    pub uses: Vec<PathBuf>,
+    pub grant: Grant,
+}
+
+impl Read {
+    /// Each of `files`, which `flag` names from the folder `here`.
+    ///
+    /// # Errors
+    /// One that cannot be read, or states no grant.
+    pub fn all(files: &[PathBuf], flag: &str, here: &CwdPath) -> Result<Vec<Self>, LoadError> {
+        let read = |path: &PathBuf| {
+            let path = path::Resolver::at(&EnvVars::new(), here)
+                .anchor(path)
+                .into_inner();
+            let mut shell = ral_core::HostSurface::default()
+                .shell(TerminalState::default(), here.clone())
+                .map_err(|e| e.with_context("the capability loader cannot start"))?;
+            let grant = load(flag, || {
+                load_capabilities_from_path(&Mooring::adrift(), &mut shell, &path)
+            })?;
+            // The file itself is registered before what it uses.
+            let uses = shell.sources().files().skip(1).map(Path::to_path_buf);
+            let uses = uses.collect();
+            Ok(Self { path, uses, grant })
+        };
+        files.iter().map(read).collect()
+    }
+
+    /// What names it in errors.
+    pub(super) fn named(&self, flag: &str) -> String {
+        format!("{flag}: capability file {}", path::shown(&self.path))
+    }
 }
 
 /// `read`'s failure under `flag`: its words already name the file.
@@ -47,14 +93,6 @@ pub(super) fn load<T>(
         ))),
         other => other.with_context(flag),
     })
-}
-
-/// Anchor `p`, a path the host was handed on the command line, at `cwd`
-/// unless it is already absolute: see [`path::Resolver::anchor`].
-pub(super) fn absolute_in(cwd: &path::CwdPath, p: &Path) -> PathBuf {
-    path::Resolver::at(&EnvVars::new(), cwd)
-        .anchor(p)
-        .into_inner()
 }
 
 #[cfg(test)]
