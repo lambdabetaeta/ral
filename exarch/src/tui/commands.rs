@@ -228,9 +228,11 @@ impl Accounts {
             let asking = holdings.store.lock_ignore_poison().asked(None);
             let unread = crate::reread(&holdings, asking);
             let _ = jobs.send(Box::new(move |app, ctx| {
-                // Said after the reading here: in one process a later asking would void it.
-                app.window.accounts(None);
-                if let Some(why) = unread.filter(|_| app.attached) {
+                // In one process the exarchate's accounts are these.
+                if app.attached {
+                    app.window.accounts(None);
+                }
+                if let Some(why) = unread {
                     app.push_error(app.tabs.focused(), &why);
                 }
                 if let Ok(bureau) = ctx.bureau

@@ -26,7 +26,7 @@ use crate::provider::rations::Standing;
 use genai::resolver::AuthData;
 use ral_core::sync::LockExt;
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The inert bearer of a request sent without a key.
@@ -304,6 +304,8 @@ pub trait SecretVault {
 #[derive(Default)]
 pub struct CredentialStore {
     accounts: Vec<Account>,
+    /// The environment's keys, which can be read only once.
+    environment: BTreeMap<AccountId, Arc<Credential>>,
     /// How often the accounts were to be read anew.
     askings: u64,
 }
@@ -327,8 +329,13 @@ impl CredentialStore {
                 && let Some(raw) = ral_core::host::var(var)
             {
                 scrub.insert(var.clone());
-                account.access.layers().environment =
-                    Secret::key(&raw).map(|key| Credential::of(Kind::Key(key)));
+                if let Some(key) = Secret::key(&raw) {
+                    let key = Credential::of(Kind::Key(key));
+                    store
+                        .environment
+                        .insert(account.id.clone(), Arc::clone(&key));
+                    account.access.layers().environment = Some(key);
+                }
             }
         }
         // Also what the configuration no longer declares.
@@ -366,7 +373,7 @@ impl CredentialStore {
             .collect();
         Self {
             accounts,
-            askings: 0,
+            ..Self::default()
         }
     }
 
@@ -481,14 +488,34 @@ impl CredentialStore {
         unread
     }
 
-    /// The accounts are to be read anew; `gone`'s saved credential is used no more from now on.
+    /// The accounts are to be read anew; `gone`'s saved credential is used no more from now on,
+    /// and nothing is asked without a key in its stead before [`Self::redeclare`].
     /// Returns the number of this asking.
     pub(crate) fn asked(&mut self, gone: Option<&str>) -> u64 {
         if let Some(account) = (self.accounts.iter()).find(|a| Some(a.id.as_str()) == gone) {
-            account.access.layers().saved = None;
+            let mut layers = account.access.layers();
+            (layers.saved, layers.unkeyed) = (None, None);
         }
         self.askings += 1;
         self.askings
+    }
+
+    /// Withdraw every endpoint that is not `declared`, unless there was a later asking.
+    pub(crate) fn redeclare(&mut self, declared: &[Service], asking: u64) {
+        if asking != self.askings {
+            return;
+        }
+        self.accounts.retain(|account| {
+            let service = &account.service;
+            let stays = identity::built_in(&service.name).is_some() || declared.contains(service);
+            if !stays {
+                account.withdraw();
+            } else if service.key_optional {
+                let mut layers = account.access.layers();
+                (layers.unkeyed).get_or_insert_with(|| Credential::of(Kind::Keyless));
+            }
+            stays
+        });
     }
 
     /// Take on `fresh`, unless there was a later asking. An account that stays, on the same
@@ -507,6 +534,8 @@ impl CredentialStore {
                     held.adopt(account);
                 }
                 account.access = held.access;
+            } else {
+                account.access.layers().environment = self.environment.get(&account.id).cloned();
             }
         }
         for left in std::mem::replace(&mut self.accounts, fresh.accounts) {
@@ -674,6 +703,39 @@ mod tests {
         store.renew(listed, &every, asking);
         assert_eq!(sent(&gone), None);
         assert_eq!(sent(&stays).as_deref(), Some("from-env"));
+    }
+
+    #[test]
+    fn a_removed_endpoint_is_asked_nothing_and_one_that_stays_is_asked_without_a_key() {
+        let service = Account::declared("local").service;
+        for (declared, then) in [
+            (&[][..], None),
+            (std::slice::from_ref(&service), Some(NO_AUTH_PLACEHOLDER)),
+        ] {
+            let (mut store, _) = reading(std::slice::from_ref(&service), &Says(Ok("sk-first")));
+            let held = known(&store, "local").clone();
+            let asking = store.asked(Some("local"));
+            assert_eq!(sent(&held), None);
+            store.redeclare(declared, asking);
+            assert_eq!(sent(&held).as_deref(), then);
+        }
+    }
+
+    #[test]
+    fn the_environments_key_outlives_a_change_of_its_services_declaration() {
+        let service = Account::declared("local").service;
+        let mut moved = service.clone();
+        moved.endpoint.push_str("v2/");
+        let mut store = CredentialStore::of(vec![service]);
+        let held = keyed(known(&store, "local").clone());
+        (store.environment).insert(held.id.clone(), held.credential().unwrap());
+        for declared in [vec![], vec![moved]] {
+            let asking = store.asked(None);
+            store.renew(CredentialStore::of(declared), &[], asking);
+        }
+        assert_eq!(sent(&held), None);
+        let now = sent(known(&store, "local"));
+        assert_eq!(now.as_deref(), Some("from-env"));
     }
 
     /// The `authorization` of the request `peer` heard next.
