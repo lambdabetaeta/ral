@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::io::Write;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, ThreadId};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use unicode_width::UnicodeWidthStr as _;
 
 /// A worker that finds this many texts waiting is held for `HELD` at each: it
@@ -29,6 +29,9 @@ struct Shared {
 
 struct Lines {
     waiting: VecDeque<String>,
+    /// How many texts have left `waiting`: a held worker is freed only when it
+    /// grows, for a wait may end early.
+    takes: u64,
     /// Whether a printer takes from `waiting`: without one nothing joins it.
     attached: bool,
     /// Whether what a read gave is being acted on, the drawn line still up:
@@ -60,6 +63,7 @@ impl Above {
         Self(Arc::new(Shared {
             lines: Mutex::new(Lines {
                 waiting: VecDeque::new(),
+                takes: 0,
                 attached: false,
                 acting: false,
                 reader: None,
@@ -82,6 +86,7 @@ impl Above {
             if !lines.acting
                 && let Some(text) = lines.waiting.pop_front()
             {
+                lines.takes += 1;
                 self.0.taken.notify_one();
                 return text;
             }
@@ -105,6 +110,7 @@ impl Above {
         let mut lines = self.0.lines.lock_ignore_poison();
         (lines.reader, lines.acting) = (None, false);
         for text in std::mem::take(&mut lines.waiting) {
+            lines.takes += 1;
             lines.write(&text);
         }
         drop(lines);
@@ -115,7 +121,12 @@ impl Above {
     pub(super) fn print(&self, text: String) {
         let mut lines = self.0.lines.lock_ignore_poison();
         if lines.waiting.len() >= WAITING && lines.reader != Some(thread::current().id()) {
-            lines = self.0.taken.wait_timeout_ignore_poison(lines, HELD).0;
+            let (until, takes) = (Instant::now() + HELD, lines.takes);
+            while lines.takes == takes
+                && let Some(left) = until.checked_duration_since(Instant::now())
+            {
+                lines = self.0.taken.wait_timeout_ignore_poison(lines, left).0;
+            }
         }
         if lines.reader.is_some() {
             lines.waiting.push_back(text);
@@ -183,7 +194,6 @@ mod tests {
     use super::testing::{Printer, heard};
     use super::*;
     use std::sync::mpsc::{Sender, channel};
-    use std::time::Instant;
 
     const WAIT: Duration = Duration::from_secs(10);
 
@@ -345,6 +355,26 @@ mod tests {
                 }
             });
             assert!(start.elapsed() >= HELD * EACH, "{:?}", start.elapsed());
+        });
+    }
+
+    #[test]
+    fn a_wake_without_a_take_frees_nobody() {
+        let (above, _release, stick) = stuck(Bare::default());
+        during(&above, || {
+            stick();
+            for _ in 0..WAITING {
+                above.print(String::new());
+            }
+            let start = Instant::now();
+            thread::scope(|scope| {
+                let held = scope.spawn(|| above.print(String::new()));
+                while !held.is_finished() {
+                    above.0.taken.notify_all();
+                    thread::yield_now();
+                }
+            });
+            assert!(start.elapsed() >= HELD, "{:?}", start.elapsed());
         });
     }
 }
