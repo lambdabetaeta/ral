@@ -1389,6 +1389,30 @@ fn file_empty_judges_the_file_that_a_link_names() {
     assert!(said.contains("to-absent"), "{said}");
 }
 
+/// An aside's report cites sources that only the aside registered.
+#[test]
+fn an_aside_hook_leaves_the_session_the_sources_it_registered() {
+    let registered = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&registered);
+    let mut runtime = core_runtime();
+    install_act(&mut runtime, "read-a-source", move |_, shell| {
+        let origin = SourceOrigin::named("<read>");
+        *seen.lock().unwrap() = Some(shell.install_script_context(&origin, "x"));
+    });
+    let mut shell = shell_on(runtime);
+    let name = HookName::session("buffer-change");
+    register(
+        &mut shell,
+        &name,
+        "{ read-a-source }",
+        DefaultPolicy::denied().aside(),
+    );
+    assert_eq!(verdict(&shell.run(hook_run(&name)).expect_ran()), "()");
+    let file = registered.lock().unwrap().expect("the hook ran");
+    let source = shell.sources().get(file).expect("the session holds it");
+    assert_eq!(&**source.name(), "<read>");
+}
+
 /// §20.2: a rule finds room for all its frames before it touches a file.
 #[test]
 fn a_call_with_no_room_for_its_frames_leaves_its_redirect_unopened() {

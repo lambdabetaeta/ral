@@ -123,12 +123,19 @@ impl Shell {
             return self.run_here(under, req);
         }
         req.run.worker_cap = Some(0);
+        self.beside(|aside| {
+            aside.env = Env::new();
+            aside.dynamic_env.handlers.clear();
+            // The compiler reads modules, so it too stands under the layer.
+            aside.with_layer(Grant::deny_all(), |aside| aside.run_here(under, req))
+        })
+    }
+
+    /// Run `body` on a join of the session, keeping the sources it registers:
+    /// its report cites them.
+    fn beside(&mut self, body: impl FnOnce(&mut Self) -> RunReport) -> RunReport {
         let mut aside = self.join_session();
-        aside.env = Env::new();
-        aside.dynamic_env.handlers.clear();
-        // The compiler reads modules, so it too stands under the layer.
-        let report = aside.with_layer(Grant::deny_all(), |aside| aside.run_here(under, req));
-        // The report cites what the run registered.
+        let report = body(&mut aside);
         self.session.sources.rejoin(&aside.session.sources);
         report
     }
@@ -261,8 +268,8 @@ impl Shell {
                         .map_err(|brk| brk.map_error(|e| e.with_context(label)))
                 };
                 if hook.policy.aside {
-                    let mut aside = self.join_session();
-                    return aside.run_built(req, foreground, wall, None, None, body);
+                    return self
+                        .beside(|aside| aside.run_built(req, foreground, wall, None, None, body));
                 }
                 self.run_built(req, foreground, wall, None, None, body)
             }

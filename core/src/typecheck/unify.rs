@@ -792,7 +792,7 @@ impl Unifier {
             .contains(&self.root(comp).into())
     }
 
-    /// Whether `scheme` is `∀α. A… → F α` with no `α` among the `A…`: by
+    /// Whether `scheme` is `∀α:any. A… → F α` with no `α` among the `A…`: by
     /// parametricity such a computation never returns.
     pub(crate) fn never_returns(&self, scheme: SchemeId) -> bool {
         let Some(body) = self.inspect_thunk(scheme.0) else {
@@ -803,8 +803,10 @@ impl Unifier {
             return false;
         };
         let result = self.root(result);
-        self.inspect_ty_head(result).is_none()
-            && self.root_slot(result).rank == Rank::Generic
+        matches!(
+            self.root_slot(result).desc,
+            ValDesc::Free { kind: Kind::Any }
+        ) && self.root_slot(result).rank == Rank::Generic
             && !self
                 .reach(params.into_iter().map(|(_, param)| param.into()), |_| true)
                 .contains(&result.into())

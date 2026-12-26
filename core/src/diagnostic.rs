@@ -55,6 +55,10 @@ impl Rejection {
     /// Where each report points and what its code means, in fixed words: safe to
     /// show where the source, which a message may quote, is not.
     pub fn unquoted(&self) -> String {
+        let nested = self
+            .nested
+            .iter()
+            .map(|nested| format!("in that module:\n{}", nested.unquoted()));
         let lines: Vec<_> = (self.reports.iter())
             .map(|report| {
                 let code = report.code.unwrap_or_default();
@@ -65,6 +69,7 @@ impl Rejection {
                     .line_col(span.map_or(u32::MAX, |span| span.start));
                 unquoted_line(place, code, meaning(code))
             })
+            .chain(nested)
             .collect();
         lines.join("\n")
     }
@@ -179,6 +184,26 @@ fn caret(src: &Source, span: Option<Span>) -> Range<usize> {
 mod tests {
     use super::*;
     use crate::source::{FileId, SourceOrigin};
+
+    #[test]
+    fn an_unquoted_rejection_tells_of_the_module_that_failed() {
+        let rejection = |code, nested| Rejection {
+            source: Source::from_text(SourceOrigin::named("secret"), "secret"),
+            reports: vec![Report {
+                code: Some(code),
+                message: "secret".into(),
+                at: None,
+                also: None,
+                hint: None,
+            }],
+            nested,
+        };
+        let said = rejection("U0002", Some(Box::new(rejection("L0001", None)))).unquoted();
+        assert!(
+            said.contains("[L0001]") && !said.contains("secret"),
+            "{said}"
+        );
+    }
 
     #[test]
     fn empty_labelled_source_renders_its_location_message_and_help() {

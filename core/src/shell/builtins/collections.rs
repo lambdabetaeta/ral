@@ -3,7 +3,7 @@
 use crate::error::Error;
 use crate::fact::InvalidCause;
 use crate::shell::evaluator::{apply, expr};
-use crate::shell::runtime::{Break, Mooring, Settled, Shell, Value};
+use crate::shell::runtime::{Mooring, Settled, Shell, Value};
 
 /// `range` pays one poll per chunk: a poll would dominate a single push.
 const INTERRUPT_POLL_CHUNK: usize = 1024;
@@ -27,20 +27,13 @@ pub(super) fn builtin_length(args: &[Value]) -> Settled<Value> {
     Ok(Value::int(n as i64))
 }
 
-/// `sort_by` cannot fail, so retain the first pair's error.
 pub(super) fn builtin_sort_indices(args: &[Value]) -> Settled<Value> {
     let keys = args[0].as_list("sort-indices")?;
+    // Every key a number before any is compared: `sort_by` wants a total order.
+    keys.iter()
+        .try_for_each(|k| k.compare(k, "sort-indices").map(drop))?;
     let mut keyed: Vec<_> = keys.iter().zip(0..).collect();
-    let mut err: Option<Break> = None;
-    keyed.sort_by(|(a, _), (b, _)| {
-        a.compare(b, "sort-indices").unwrap_or_else(|e| {
-            err.get_or_insert(e);
-            std::cmp::Ordering::Equal
-        })
-    });
-    if let Some(e) = err {
-        return Err(e);
-    }
+    keyed.sort_by(|(a, _), (b, _)| a.compare(b, "sort-indices").expect("two numbers"));
     let indices = keyed.into_iter().map(|(_, i)| Value::int(i)).collect();
     Ok(Value::list(indices))
 }
@@ -86,6 +79,23 @@ mod tests {
     use super::*;
     use crate::fact::ExitCode as _;
     use crate::fact::Reason;
+    use crate::shell::runtime::Break;
+
+    /// A hook's arguments are unchecked, so the keys may be anything.
+    #[test]
+    fn sort_indices_refuses_a_key_that_is_no_number_wherever_it_is() {
+        let text = || Value::string("x");
+        let mixed = (0..40).rev().map(Value::int).chain([text(), Value::int(0)]);
+        for keys in [
+            Value::list(vec![text()]),
+            Value::list(mixed.collect::<Vec<_>>()),
+        ] {
+            assert!(
+                builtin_sort_indices(std::slice::from_ref(&keys)).is_err(),
+                "{keys}"
+            );
+        }
+    }
 
     #[test]
     fn sort_indices_is_stable_and_orders_mixed_numbers_exactly() {

@@ -214,6 +214,23 @@ mod tests {
         );
     }
 
+    /// Only a result that anything can be is one that no value answers.
+    #[test]
+    fn only_a_call_that_cannot_return_is_said_never_to() {
+        for (src, never) in [
+            ("env HOME", false),
+            ("fail [status: 1, message: no] no", true),
+        ] {
+            let errors = check(Unit::Script, core_schemes(), src).expect_err(src);
+            let said = format!(
+                "{}\n{}",
+                errors[0].message(),
+                errors[0].hint().unwrap_or_default()
+            );
+            assert_eq!(said.contains("never returns"), never, "{src}: {said}");
+        }
+    }
+
     /// Each rule of the type system, by a program it admits and the nearest one
     /// it refuses, with the refusal's code and place.
     #[test]

@@ -447,10 +447,14 @@ fn locate_all(name: &str, shell: &Shell) -> Vec<Where> {
     {
         sites.push(Where::Builtin);
     }
-    let stacked = shell.lookup_handler(name).map(|found| match found {
-        HandlerLookup::Frame(..) => Where::Handler,
-        HandlerLookup::ArgvBuiltin(..) => Where::ArgvBuiltin,
-    });
+    // A path reaches no handler, not even a catch-all.
+    let stacked = (!crate::path::names_a_path(name))
+        .then(|| shell.lookup_handler(name))
+        .flatten()
+        .map(|found| match found {
+            HandlerLookup::Frame(..) => Where::Handler,
+            HandlerLookup::ArgvBuiltin(..) => Where::ArgvBuiltin,
+        });
     let found_argv_builtin = matches!(stacked, Some(Where::ArgvBuiltin));
     sites.extend(stacked);
     // Include argv builtins shadowed by a handler.
@@ -521,6 +525,22 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// §6: a path consults no handler.
+    #[cfg(unix)]
+    #[test]
+    fn explain_looks_no_path_up_among_the_handlers() {
+        let run = crate::protocol::Run::captured(
+            "within [handler: { |_ _| return () }] { explain /bin/sh }",
+            crate::source::SourceOrigin::named("<explain>"),
+        );
+        let mut shell = crate::test_helper::core_shell();
+        let crate::shell::run::RunReport::Ran { captured, .. } = shell.run(run) else {
+            panic!("did not run")
+        };
+        let said = String::from_utf8(captured.expect("a captured run").stdout.bytes).unwrap();
+        assert!(said.starts_with("/bin/sh · /bin/sh"), "{said}");
     }
 
     #[cfg(feature = "coreutils")]
