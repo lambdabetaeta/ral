@@ -411,7 +411,7 @@ pub fn named(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::fixture::{Peer, client};
+    use crate::provider::fixture::{Peer, client, deaf};
 
     #[test]
     fn a_cache_lives_as_long_as_its_service_says() {
@@ -439,9 +439,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_connection_says_so() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let unbound = listener.local_addr().unwrap();
-        drop(listener);
+        let (_held, unbound) = deaf();
         let request = client().get(format!("http://{unbound}"));
         let why = fetch_json::<serde_json::Value>(request, &[], &unrecorded())
             .await

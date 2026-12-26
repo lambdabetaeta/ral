@@ -10,7 +10,7 @@ use ral_core::process::SessionScope;
 use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 /// An expired sign-in, with access token `at` and refresh token `rt`.
@@ -97,6 +97,14 @@ impl Request {
         let url = reqwest::Url::parse(&url).unwrap();
         url.query_pairs().into_owned().collect()
     }
+}
+
+/// A port that refuses, and that nobody else can take while the socket is held.
+pub(crate) fn deaf() -> (TcpSocket, std::net::SocketAddr) {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let address = socket.local_addr().unwrap();
+    (socket, address)
 }
 
 /// An HTTP server that hands the test each request, and answers what it is
