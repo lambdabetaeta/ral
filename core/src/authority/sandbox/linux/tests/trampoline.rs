@@ -51,6 +51,30 @@ fn a_pin_is_locked_at_its_current_name_and_nowhere_once_unlinked() {
     }
 }
 
+/// A writable prefix spelled through a link shows the pin at both its names.
+#[test]
+fn a_pin_is_locked_at_every_name_that_shows_it() {
+    let (_tmp, dir) = tmp();
+    let (real, link) = (dir.join("real"), dir.join("link"));
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink("real", &link).unwrap();
+    std::fs::write(real.join("pinned"), "x").unwrap();
+    let pin = Pinned::open(real.join("pinned")).expect("the file pins");
+    let env = stand_in();
+    let env = Wrapper {
+        trampoline: &pin,
+        ..on(&env, WHOLE)
+    };
+    let shown = plan(&deny_within(&link, &[]));
+    let binds = Binds::open(&env, shown, &mut FdPlan::default()).expect("the binds open");
+    let locked: Vec<_> = (binds.layer(Layer::Over))
+        .map(|(_, bind)| std::path::Path::new(bind.dest.as_str()).to_path_buf())
+        .collect();
+    for name in [real.join("pinned"), link.join("pinned")] {
+        assert!(locked.contains(&name), "{name:?}: {locked:?}");
+    }
+}
+
 /// A copy of this test binary in `dir`, pinned as a trampoline.
 fn pinned_copy(dir: &std::path::Path) -> (std::path::PathBuf, Pinned) {
     let copy = dir.join("ral");

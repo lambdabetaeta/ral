@@ -164,14 +164,15 @@ impl Binds {
         let bwraps = std::iter::once(wrapper.bwrap).chain(super::bwraps().map(|(pin, _)| pin));
         let pins = (bwraps.map(|pin| (PinnedBinary::Bwrap, pin)))
             .chain([(PinnedBinary::Ral, wrapper.trampoline)]);
-        for (bind, pin) in pinned(pins)? {
-            lent.push((
+        let mut binds = Self { lent, denies };
+        for (bind, pin) in pinned(&binds, pins)? {
+            binds.lent.push((
                 fds.lend(pin, ParcelRole::Bind(bind.dest.as_str().to_owned()))
                     .map_err(LaunchFailure::Parcel)?,
                 bind,
             ));
         }
-        Ok(Self { lent, denies })
+        Ok(binds)
     }
 
     pub(super) fn layer(&self, layer: Layer) -> impl Iterator<Item = &(FdSlot, Bind)> {
@@ -386,9 +387,10 @@ pub(super) fn open_failure(real: &RealPath, source: &io::Error) -> ProjectionOpe
     }
 }
 
-/// Overlay the executable pins read-only at their current names to prevent
-/// writes and renames. Unlinked pins still exec by descriptor.
+/// Overlay the executable pins read-only at every name `binds` shows them,
+/// to prevent writes and renames. Unlinked pins still exec by descriptor.
 fn pinned<'a>(
+    binds: &Binds,
     pins: impl Iterator<Item = (PinnedBinary, &'a Pinned)>,
 ) -> Result<Vec<(Bind, BorrowedFd<'a>)>, LaunchFailure> {
     let mut locked: Vec<(Bind, BorrowedFd<'a>)> = Vec::new();
@@ -402,14 +404,14 @@ fn pinned<'a>(
             })
         })?;
         let Some(name) = names else { continue };
-        let Some((position, dest)) = object(&name).map_err(LaunchFailure::Projection)? else {
+        let Some((position, real)) = object(&name).map_err(LaunchFailure::Projection)? else {
             continue;
         };
-        if locked.iter().all(|(bind, _)| bind.dest != dest) {
-            locked.push((
-                Bind::read_only(Layer::Over, dest.clone(), (position, dest)),
-                pin.fd(),
-            ));
+        for dest in binds.names(&real) {
+            if locked.iter().all(|(bind, _)| bind.dest != dest) {
+                let at = (position.clone(), real.clone());
+                locked.push((Bind::read_only(Layer::Over, dest, at), pin.fd()));
+            }
         }
     }
     Ok(locked)
