@@ -434,6 +434,8 @@ pub(super) struct CollectState {
     cleanup_grace: Duration,
     /// The strongest cause already applied to live stages.
     teardown: Option<CancelCause>,
+    /// Why the stage after the last one pushed never started.
+    unstarted: Option<Break>,
 }
 
 impl CollectState {
@@ -454,6 +456,7 @@ impl CollectState {
             scope,
             cleanup_grace: mooring.cleanup_grace,
             teardown: None,
+            unstarted: None,
         }
     }
 
@@ -480,6 +483,7 @@ impl CollectState {
             scope: shell.scope.clone(),
             cleanup_grace: Duration::ZERO,
             teardown: None,
+            unstarted: None,
         };
         state.push(StageHandle::new(StageKind::External(stage), None, slot));
         state
@@ -498,6 +502,7 @@ impl CollectState {
             scope: Scope::clone(&crate::process::SessionScope::default().child()),
             cleanup_grace: Duration::ZERO,
             teardown: None,
+            unstarted: None,
         };
         (state, tx)
     }
@@ -711,7 +716,8 @@ impl CollectState {
     }
 
     /// Roll back under the active scope cause, or `Cancelled` if none is active.
-    pub(super) fn roll_back(&mut self) {
+    pub(super) fn roll_back(&mut self, unstarted: Break) {
+        self.unstarted = Some(unstarted);
         // The owned handle pins the group even if the first launch fails
         // before registering a child and leaves descendants behind.
         self.cancel_all(self.scope.cause().unwrap_or(CancelCause::Cancelled));
@@ -758,6 +764,11 @@ impl CollectState {
         if let Some(text) = panic {
             std::panic::resume_unwind(Box::new(text));
         }
+        // The stage that never started comes last in launch order.
+        verdict = verdict
+            .into_iter()
+            .chain(self.unstarted.take())
+            .reduce(stronger);
         if let Some(cause) = self.teardown {
             // A stage's recorded break takes precedence over teardown.
             let owner = self

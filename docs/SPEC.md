@@ -3414,8 +3414,9 @@ A worker stopped by a cancel or a deadline from inside the session ends in an *e
 ⟨M1 | ... | Mn, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ error e
      if some Mi, past the binds of its arguments, is a call of a program that is missing or refused, which S' notes;
      no stage starts, and none of its arguments is computed
-⟨M1 | ... | Mn, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ X
-     if a stage can't be started, for X: those that were started are torn down, and those after it never start
+⟨M1 | ... | Mn, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ verdict(o1, ..., oi, X)
+     if stage i+1 can't be started, for X: those that were started are torn down, to their ends o1 … oi,
+     and those after it never start
 ```
 
 Stages are launched in order, with a poll before each. A stage that exits, or ends in a stop that the pipeline did not deal it, or panics, tears the others down.

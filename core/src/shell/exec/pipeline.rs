@@ -13,7 +13,7 @@ mod thread;
 
 use crate::ir::Comp;
 use crate::process::{GroupOwner, Lender, TerminalGuard, TerminalInput};
-use crate::shell::runtime::{Env, Mooring, Settled, Shell, Value};
+use crate::shell::runtime::{Break, Env, Mooring, Settled, Shell, Value};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
@@ -95,16 +95,17 @@ fn finish(
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
-    if launched.is_err() {
+    if let Err(failure) = &launched {
         // Argument order keeps the group alive if rollback unwinds.
-        collect.roll_back();
+        collect.roll_back(Break::clone(&failure.reason));
     }
     let value = join(collect, group, mooring, shell);
     // A failed joined launch may leave descendants holding its streams.
     // The owner must finish rollback before we wait for those drains.
-    launched
-        .map_err(|failure| failure.settle(&shell.scope))
-        .and(value)
+    if let Err(failure) = launched {
+        failure.settle(&shell.scope);
+    }
+    value
 }
 
 /// The terminal is ral's again before the anchor ends, so that one of them hears
@@ -146,9 +147,11 @@ fn launch(
 #[cfg(all(test, unix))]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
+    use super::collect::{Event, Slot, StageObservation};
+    use super::stage::StageHandle;
     use super::{CollectState, PipelineGroup, finish};
     use crate::process::{CancelCause, Launch, Placement, Scope, ScopeNode, SessionScope};
-    use crate::shell::runtime::{Break, Mooring};
+    use crate::shell::runtime::{Break, End, Mooring};
     use crate::test_helper::eventually;
     use std::time::Duration;
 
@@ -254,6 +257,46 @@ mod tests {
             Ok(value) => panic!("a failed start settled as {value:?}"),
         }
         assert_eq!(bytes.take().bytes, MARKER);
+    }
+
+    /// §9.2: an `exit` outranks a later stage's failure to start, and of two
+    /// errors the earlier stage's wins.
+    #[test]
+    fn a_failed_start_is_ranked_after_the_stages_that_ran() {
+        use crate::shell::runtime::{Error, Escape};
+        let failure = |said: &str| {
+            Break::from(Error::new(crate::fact::Reason::raised(
+                std::num::NonZeroU8::MIN,
+                said,
+            )))
+        };
+        let stop = || Break::stopped(CancelCause::Interrupted, None);
+        for (ran, unstarted, expected) in [
+            (Err(Escape::Exit(7).into()), failure("later"), "exit 7"),
+            (Err(failure("earlier")), failure("later"), "earlier"),
+            (Err(failure("earlier")), stop(), "interrupted"),
+        ] {
+            let mut shell = crate::test_helper::core_shell();
+            let mooring = Mooring::adrift();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let (group, _) = PipelineGroup::prepare(tx.clone(), None).expect("anchor");
+            let terminal = crate::process::TerminalGuard::default();
+            let mut collect =
+                CollectState::new(rx, &group, terminal, shell.scope.clone(), &mooring);
+            let (stage, _) = StageHandle::fake_thread_for_step_test(Slot {
+                ix: 0,
+                tx: tx.clone(),
+            });
+            collect.push(stage);
+            let obs = StageObservation {
+                end: End::settled(ran),
+                audit: Vec::new(),
+            };
+            Slot { ix: 0, tx }.send(Event::Returned(0, obs));
+            let ending = finish(group, collect, Err(unstarted.into()), &mooring, &mut shell);
+            let said = ending.expect_err("no stage ran well").to_string();
+            assert!(said.contains(expected), "{said} is not {expected}");
+        }
     }
 
     /// A `sh` that logs each SIGINT or SIGTERM it hears and runs on.
