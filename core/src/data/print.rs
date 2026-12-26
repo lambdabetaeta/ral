@@ -235,7 +235,8 @@ fn rows<V: Printable + ?Sized>(
             let padded: Vec<String> = init
                 .iter()
                 .zip(&widths)
-                .map(|(cell, &w)| format!("{:<w$}", format!("{cell},"), w = w + 1))
+                // By hand: a formatter width past `u16::MAX` panics.
+                .map(|(cell, &w)| format!("{cell},{}", " ".repeat(w - cell.chars().count())))
                 .chain([last.clone()])
                 .collect();
             format!("[{}]", padded.join(" "))
@@ -333,7 +334,8 @@ fn elide(s: &str, budget: usize) -> String {
         .take(head_budget)
         .collect();
     let tail: String = {
-        let rev: String = s
+        // From what the head left, so that no character shows twice.
+        let rev: String = s[head.len()..]
             .trim_end_matches(['\r', '\n'])
             .chars()
             .rev()
@@ -411,6 +413,25 @@ mod tests {
             label: label.into(),
             payload: payload.map(FOValue::into),
         }
+    }
+
+    #[test]
+    fn an_elided_string_repeats_nothing() {
+        let tail_of_newlines = format!("abc{}", "\n".repeat(100));
+        assert_eq!(
+            elide(&tail_of_newlines, 8),
+            "abc […elided 100 characters…] "
+        );
+    }
+
+    #[test]
+    fn a_column_wider_than_a_formatter_takes_is_padded() {
+        let key = "k".repeat(1 << 16);
+        let row = FOValue::Map {
+            entries: vec![(key.clone(), int(1)), ("z".into(), int(2))].into(),
+        };
+        let table = pretty_print(&list(vec![row.clone(), row]), &params());
+        assert!(table.contains(&format!("{key}: $[1], z: $[2]")));
     }
 
     #[test]
