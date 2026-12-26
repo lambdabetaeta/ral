@@ -49,12 +49,16 @@ fn refuse_too_much(root: &RealPath, territory: &Territory) -> Result<(), String>
     };
     // Refuse a root that lies in a tree before advising a folder inside one that holds a tree.
     let trees = || territory.settings.iter().filter(|(tree, _)| !spared(tree));
-    let hidden = (root.relative_to(home).unwrap_or_default().first())
-        .is_some_and(|first| first.as_os_str().as_encoded_bytes().starts_with(b"."));
+    // `~/.name` is a settings tree: only a temp folder it holds spares what lies in it.
+    let dot = |path: &RealPath| {
+        (path.relative_to(home)?.into_iter().next())
+            .filter(|name| name.as_os_str().as_encoded_bytes().starts_with(b"."))
+    };
+    let hidden = dot(root).is_some_and(|name| !(in_scratch && dot(tmp) == Some(name)));
     let in_settings = |(tree, documents): &(RealPath, Option<RealPath>)| {
         tree.contains_folded(root) && !documents.as_ref().is_some_and(|d| d.contains(root))
     };
-    if trees().any(in_settings) || hidden && !spared(home) {
+    if trees().any(in_settings) || hidden {
         return Err(settings_refusal());
     }
     if let Some((tree, _)) = trees().find(|(tree, _)| root.contains_folded(tree)) {
@@ -234,6 +238,18 @@ mod tests {
             let root = position(&moved.join("ral"), "Synod").expect("a fixture resolves");
             let why = refuse_too_much(&root, &territory).expect_err("a moved settings folder");
             assert!(why.contains("keep their own settings"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_temp_folder_that_is_the_home_spares_nothing_in_it() {
+        let dir = workshop("grant-home-temp");
+        let home = dir.path().join("ada");
+        let territory =
+            Territory::of("linux", Some(&home), |_| None, &home, "Synod").expect("it resolves");
+        for folder in [".ssh", ".gnupg/private", ".config/autostart"] {
+            let root = position(&home.join(folder), "Synod").expect("a fixture resolves");
+            refuse_too_much(&root, &territory).expect_err(folder);
         }
     }
 

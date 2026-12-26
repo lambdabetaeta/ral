@@ -1,5 +1,5 @@
 ---
-generated_at_commit: bb85e33f4d3d572edcb57386ec513db94b9787c4
+generated_at_commit: fd3d13c7cf56e78bae95e1b587e3a55beed0f14e
 generated_at_date: 2026-12-26
 covers_paths: [desktop/]
 ---
@@ -17,7 +17,7 @@ The layers depend downward only: folder < wire < assistant < seam < window. `tes
 
 ## Folder
 
-- `folder/grant.rs`: `admit_documents`, which Synod's house admits by: `exarch::vm::Folder::admit`, and besides it refuses home, what holds it, and settings trees (`ral_core::path::settings_trees`), of which a Mac's `~/Library` spares iCloud Drive and nothing else; where no home is found it refuses every folder.
+- `folder/grant.rs`: `admit_documents`, which Synod's house admits by: `exarch::vm::Folder::admit`, and besides it refuses home, what holds it, and settings trees (`ral_core::path::settings_trees`), of which a Mac's `~/Library` spares iCloud Drive and nothing else; each `~/.name` counts as one of those trees, and a temp folder spares only what lies under it within a tree that holds it; where no home is found it refuses every folder.
 
 ## Wire
 
