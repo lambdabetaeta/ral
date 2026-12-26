@@ -242,10 +242,12 @@ pub fn for_workspace(
     })?;
     let resolver = resolver(&cwd, Some(scratch.spelling()))?;
 
-    let mut widening = None;
-    if !matches!(profile, Profile::Dangerous) {
+    let widening = if matches!(profile, Profile::Dangerous) {
+        None
+    } else {
         let mut fs_read = Vec::new();
-        let mut fs_write = Vec::new();
+        // Said again, since it may lie in a read-only folder.
+        let mut fs_write = vec![WrittenPath::from(&host_absolute(scratch.path())?)];
         let mut exec_allow = Vec::new();
         for (folder, read_only) in folders {
             let place = WrittenPath::from(&host_absolute(folder)?);
@@ -260,24 +262,35 @@ pub fn for_workspace(
                 }
             }
         }
-        if !fs_read.is_empty() || !fs_write.is_empty() || !exec_allow.is_empty() {
-            widening = Some(Grant {
-                fs: Some(FsTable {
-                    read: fs_read,
-                    write: fs_write,
-                    ..FsTable::default()
-                }),
-                exec: (!exec_allow.is_empty()).then_some(ExecTable {
-                    allow: exec_allow,
-                    ..ExecTable::default()
-                }),
-                ..Grant::default()
-            });
+        Some(Grant {
+            fs: Some(FsTable {
+                read: fs_read,
+                write: fs_write,
+                ..FsTable::default()
+            }),
+            exec: (!exec_allow.is_empty()).then_some(ExecTable {
+                allow: exec_allow,
+                ..ExecTable::default()
+            }),
+            ..Grant::default()
+        })
+    };
+
+    let mut ceiling = resolve(profile, widening.clone(), "workspace", &resolver)?;
+    if let Some(widening) = widening {
+        // `gitdir` may lead into a read-only folder, from a linked worktree.
+        for (folder, _) in folders
+            .iter()
+            .filter(|(_, read_only)| !writable(*read_only))
+        {
+            ceiling = ceiling.unwritten_in(folder)?;
         }
+        // Said twice: judged as one with the profile, then added back, as the strip takes it too.
+        ceiling = ceiling.extend(widening.resolve_extension("workspace", &resolver)?);
     }
 
     let mut stack = GrantStack::default();
-    stack.push(resolve(profile, widening, "workspace", &resolver)?);
+    stack.push(ceiling);
     // Withhold `Detach` so host folder withdrawal accounts for every child process.
     if !matches!(profile, Profile::Dangerous) {
         let shell_layer = Grant {
@@ -736,6 +749,77 @@ mod tests {
                 assert_eq!(writes, writable, "{profile}: {}", folder.display());
             }
         }
+    }
+
+    #[test]
+    fn a_worktree_opens_no_way_to_write_in_a_repository_shared_read_only() {
+        use crate::app::{EXARCH, Scratch};
+        use ral_core::authority::policy::FsOp;
+
+        let scratch = Scratch::for_test(EXARCH, "worktree").unwrap();
+        let [repo, tree] = ["repo", "tree"].map(|name| scratch.test_sibling(name).unwrap());
+        let git = repo.path().join(".git/worktrees/tree");
+        std::fs::create_dir_all(&git).unwrap();
+        let dot_git = tree.path().join(".git");
+        std::fs::write(&dot_git, format!("gitdir: {}\n", git.display())).unwrap();
+        std::fs::write(git.join("gitdir"), format!("{}\n", dot_git.display())).unwrap();
+        let runtime = ral_core::test_helper::core_runtime();
+        let head = ral_core::test_helper::trace(git.join("HEAD"));
+
+        for read_only in [true, false] {
+            // The first writable folder is where the shell starts.
+            let folders = [(tree.path().into(), false), (repo.path().into(), read_only)];
+            let (stack, _) = for_workspace(Profile::Reasonable, &folders, &scratch).unwrap();
+            assert!(stack.admits_fs(runtime.baseline(), FsOp::Read, &head));
+            let writes = stack.admits_fs(runtime.baseline(), FsOp::Write, &head);
+            assert_eq!(writes, !read_only);
+        }
+    }
+
+    #[test]
+    fn what_is_writable_inside_a_read_only_folder_stays_so() {
+        use crate::app::{EXARCH, Scratch};
+        use ral_core::authority::policy::FsOp;
+
+        let scratch = Scratch::for_test(EXARCH, "nested-writable").unwrap();
+        let [open, shut] = ["open", "shut"].map(|name| scratch.test_sibling(name).unwrap());
+        let above = scratch.path().parent().unwrap().to_path_buf();
+        let runtime = ral_core::test_helper::core_runtime();
+        let writes = |stack: &GrantStack, dir: &Path| {
+            let file = ral_core::test_helper::trace(dir.join("file"));
+            stack.admits_fs(runtime.baseline(), FsOp::Write, &file)
+        };
+
+        let folders = [(above, true), (open.path().into(), false)];
+        let (stack, _) = for_workspace(Profile::Reasonable, &folders, &scratch).unwrap();
+        assert!(writes(&stack, scratch.path()));
+        assert!(writes(&stack, open.path()));
+        assert!(!writes(&stack, shut.path()));
+    }
+
+    /// The link lies where the profile alone writes, and that only until the strip.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_reached_through_a_link_that_the_profile_could_move_is_refused() {
+        use crate::app::{EXARCH, Scratch};
+
+        let scratch = Scratch::for_test(EXARCH, "led-workspace").unwrap();
+        let [repo, tree, out] =
+            ["repo", "tree", "out"].map(|name| scratch.test_sibling(name).unwrap());
+        let git = repo.path().join(".git/worktrees/tree");
+        std::fs::create_dir_all(&git).unwrap();
+        let dot_git = tree.path().join(".git");
+        std::fs::write(&dot_git, format!("gitdir: {}\n", git.display())).unwrap();
+        std::fs::write(git.join("gitdir"), format!("{}\n", dot_git.display())).unwrap();
+        std::os::unix::fs::symlink(out.path(), git.join("led")).unwrap();
+
+        let folders = [
+            (tree.path().into(), false),
+            (repo.path().into(), true),
+            (git.join("led"), true),
+        ];
+        let refusal = for_workspace(Profile::Reasonable, &folders, &scratch).unwrap_err();
+        assert!(refusal.plain().contains("led"), "{}", refusal.plain());
     }
 
     #[test]

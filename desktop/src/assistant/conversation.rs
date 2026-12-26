@@ -105,8 +105,11 @@ impl Conversation {
         progress: &dyn Fn(Preparation),
     ) -> Result<(Self, Opening), String> {
         let options = product.normalize_options(options)?;
+        let held = options.holds_read_only();
         let tenures = exarch::vm::opening_folders(
-            folders.iter().map(|c| (c.path.as_ref(), c.read_only)),
+            folders
+                .iter()
+                .map(|c| (c.path.as_ref(), c.read_only && held)),
             |path| (product.house).admit_chosen(path, options.runtime == RuntimeMode::Vm),
             options.read_only(),
         )?;

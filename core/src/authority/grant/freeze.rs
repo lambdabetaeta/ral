@@ -658,7 +658,7 @@ fn scratch_unknown() -> Error {
 }
 
 /// Where `path` lies once its links are followed.
-fn position(path: impl AsRef<Path>) -> Result<RealPath, Error> {
+pub(crate) fn position(path: impl AsRef<Path>) -> Result<RealPath, Error> {
     followed(path).map(|trace| trace.real().clone())
 }
 

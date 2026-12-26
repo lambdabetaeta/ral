@@ -67,6 +67,12 @@ impl Profile {
         }
     }
 
+    /// Whether a folder the user marks read-only is held so: by the machine's mount,
+    /// else by the profile's grant, which `dangerous` does not make.
+    pub fn holds_read_only(profile: Option<Self>, machine: bool) -> bool {
+        machine || profile != Some(Self::Dangerous)
+    }
+
     /// Whether this profile forces every shared folder read-only.
     pub fn confines_writes(self) -> bool {
         matches!(self, Self::ReadOnly)

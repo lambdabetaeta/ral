@@ -211,7 +211,9 @@ impl Shares {
             ));
         }
         let name = folder.mint(&live().map(|t| &t.name).collect::<Vec<_>>());
-        let read_only = read_only || self.profile.is_some_and(Profile::confines_writes);
+        let machine = matches!(self.place, Place::Machine(_));
+        let read_only = read_only && Profile::holds_read_only(self.profile, machine)
+            || self.profile.is_some_and(Profile::confines_writes);
         Ok(Tenure::new(name, folder, read_only))
     }
 
@@ -401,6 +403,32 @@ mod tests {
             reads(&confined, &baseline, dir.path()),
             "it holds one that is read"
         );
+    }
+
+    #[test]
+    fn a_dangerous_host_holds_no_folder_read_only() {
+        const OPEN: House = House {
+            admit: Folder::admit,
+            host_workspace: |_, _, scratch| {
+                for_workspace(Profile::Dangerous, &[], scratch).map_err(|e| e.plain())
+            },
+            host_prompt: |_, _, _, _| Ok(String::new()),
+        };
+        let dir = workshop("dangerous-read-only");
+        let folder = real(dir.path());
+        let scratch = Scratch::for_test(EXARCH, "dangerous-read-only").expect("scratch");
+        let place = Place::Here {
+            scratch: Arc::new(scratch),
+            baseline: Baseline::default(),
+        };
+        let mut shares = Shares::new(&OPEN, Some(Profile::Dangerous), place, Vec::new());
+        let asked = FolderChange::Share {
+            folder: shown(&folder),
+            read_only: true,
+        };
+        let outcome = shares.change(&asked, &mut |_, _, _, _| RebindOutcome::Rebound);
+        assert!(matches!(outcome, FolderOutcome::Shared(0)), "{outcome:?}");
+        assert!(!shares.brief(None).folders[0].read_only);
     }
 
     fn share(folder: &Path) -> FolderChange {

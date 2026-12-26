@@ -19,3 +19,8 @@ export async function loadProduct() {
 /** Whether `options`' profile forces every shared folder read-only, by the shell's own flag.
  * @param {StartOptions} options */
 export const readOnly = ({ profile }) => product.profiles.some((p) => p.id === profile && p.read_only);
+
+/** Whether a folder marked read-only is held so under `options`: always in the machine, on the host by the profile's grant.
+ * @param {StartOptions} options */
+export const holdsReadOnly = ({ runtime, profile }) =>
+  runtime === "vm" || !product.profiles.some((p) => p.id === profile && !p.holds_read_only);

@@ -67,6 +67,11 @@ pub struct StartOptions {
 }
 
 impl StartOptions {
+    /// Whether a folder the user marks read-only is held so.
+    pub fn holds_read_only(&self) -> bool {
+        Profile::holds_read_only(self.profile, self.runtime == RuntimeMode::Vm)
+    }
+
     /// Whether the profile forces every shared folder read-only.
     pub fn read_only(&self) -> bool {
         self.profile.is_some_and(Profile::confines_writes)

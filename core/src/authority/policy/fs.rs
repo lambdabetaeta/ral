@@ -9,9 +9,10 @@ use super::exec::{ExecRules, nest};
 use super::lattice::{Extent, GrantPath, Peers};
 use super::table::{Allows, Denies, Table, Withheld, rehold_each};
 use super::{Grant, GrantStack, Join, Meet, Resolved};
-use crate::authority::grant::freeze::WrittenPath;
+use crate::authority::grant::freeze::{WrittenPath, position};
 use crate::authority::grant::value::FsTable;
 use crate::data::datum::Datum;
+use crate::error::Error;
 use crate::path::{
     Depth, DirEntry, Excluded, GrantSpelling, Handle, LexicalPath, MatchedBy, ObjectId, Op,
     Reading, RealPath, Subject, Trace, Writing, failure_trace,
@@ -19,6 +20,7 @@ use crate::path::{
 use std::collections::BTreeSet;
 use std::io;
 use std::marker::PhantomData;
+use std::path::Path;
 use strum::IntoStaticStr;
 
 /// Which fs table a check consults.  The order is load-bearing: `Write`
@@ -116,6 +118,22 @@ impl FsLayer {
             write: places(write),
             deny: places(denies),
         }
+    }
+}
+
+impl Grant<Resolved> {
+    /// This grant without the places it writes in `folder`.
+    ///
+    /// # Errors
+    /// The walk of `folder`.
+    pub fn unwritten_in(mut self, folder: &Path) -> Result<Self, Error> {
+        let folder = position(folder)?;
+        if let Some(fs) = &mut self.fs {
+            let within = |at: &RealPath| folder.contains(at);
+            fs.write
+                .retain(|place| !place.real.real().is_some_and(within));
+        }
+        Ok(self)
     }
 }
 

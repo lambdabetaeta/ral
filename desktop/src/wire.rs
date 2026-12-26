@@ -278,6 +278,8 @@ pub(crate) struct Profile {
     pub(crate) summary: &'static str,
     /// Whether it forces every shared folder read-only.
     pub(crate) read_only: bool,
+    /// Whether a folder marked read-only is held so on the host.
+    pub(crate) holds_read_only: bool,
 }
 
 impl From<PolicyProfile> for Profile {
@@ -290,8 +292,8 @@ impl From<PolicyProfile> for Profile {
             ),
             PolicyProfile::EditOnly => (
                 "Edit Only",
-                "Workspace edits permitted without spawning external tools outside bundled \
-                 utilities.",
+                "Edits the shared folders and runs installed programs, sh, Python and curl \
+                 among them, with network access; git and bash are refused.",
             ),
             PolicyProfile::ReadOnly => (
                 "Read Only",
@@ -315,6 +317,7 @@ impl From<PolicyProfile> for Profile {
             label,
             summary,
             read_only: profile.confines_writes(),
+            holds_read_only: PolicyProfile::holds_read_only(Some(profile), false),
         }
     }
 }

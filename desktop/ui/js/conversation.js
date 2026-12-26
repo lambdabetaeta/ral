@@ -28,7 +28,7 @@ import {
 } from "./chat-document.js";
 import { onDesktopEvent, onRewind } from "./projector.js";
 import { chips, kept, notice, settle } from "./folders.js";
-import { product, readOnly, runtimeNames } from "./product.js";
+import { holdsReadOnly, product, readOnly, runtimeNames } from "./product.js";
 import { getModelMenu, onModelMenu, rememberedOr } from "./model-menu.js";
 import { onPick, renderPickers, resolve } from "./pickers.js";
 import { showSplash } from "./splash.js";
@@ -136,9 +136,9 @@ function describeRuntime({ runtime, profile }) {
   return label ? `${runtimeNames[runtime]} · ${label}` : runtimeNames[runtime];
 }
 
-/** Whether the session holds `folder` read-only: by its own choice, or by the profile, which the shell enforces.
+/** Whether the session holds `folder` read-only: by its own choice where that holds, or by the profile, which the shell enforces.
  * @param {ChosenFolder} folder */
-const confined = ({ read_only }) => read_only || readOnly(startOptions);
+const confined = ({ read_only }) => (read_only && holdsReadOnly(startOptions)) || readOnly(startOptions);
 
 /** Opens a draft carrying `folders` and `picked`; the session starts at its first Send.
  * @param {StartOptions} options @param {Drafted[]} folders @param {Choice | null} picked */
@@ -147,6 +147,7 @@ export function enterDraft(options, folders, picked) {
   draft = folders;
   choice = picked;
   $("add-writable").hidden = readOnly(options);
+  $("add-read-only").hidden = !holdsReadOnly(options);
   become(DRAFT);
   show("conversation");
   askRemembered();
