@@ -41,6 +41,27 @@ pub enum MatchedBy {
     Identity,
 }
 
+/// How a folder meets a place that a walk led to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Met {
+    /// The folder is the place, or lies in it.
+    Within,
+    /// The folder holds the place, or a link that leads to it.
+    Around,
+}
+
+impl Trace {
+    /// How `folder` meets the place that this walk led to, under every spelling.
+    pub fn met_by(&self, folder: &RealPath) -> Option<Met> {
+        let holds = |at: &RealPath| folder.contains_folded(at);
+        if self.real().contains_folded(folder) {
+            Some(Met::Within)
+        } else {
+            (holds(self.real()) || self.passed().iter().any(holds)).then_some(Met::Around)
+        }
+    }
+}
+
 /// What a rule is asked about: an access, by its transcript; a listing's
 /// record of an entry, for a name shown; a position, for a scope's own
 /// subject and a listing entry never seen; everywhere, the universal

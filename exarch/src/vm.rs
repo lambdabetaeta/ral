@@ -28,7 +28,9 @@ use ral_core::carrier::Disconnect;
 use ral_core::egress::NetPolicy;
 use ral_core::environ::EnvVars;
 use ral_core::own::OwnDir;
-use ral_core::path::{FarPath, RealPath, XdgKind, shown, spelled, to_text, walk_dir};
+use ral_core::path::{
+    FarPath, Met, RealPath, XdgKind, shown, spelled, to_text, walk_dir, whereabouts,
+};
 use ral_core::process::Scope;
 use ral_core::protocol::channel::{Liveness, WireStream};
 use ral_core::protocol::{EngineSpec, FreshSession, Origin};
@@ -83,9 +85,20 @@ impl Folder {
     /// Resolve `path` at selection; the machine checks again at mount, since the folder may go.
     ///
     /// # Errors
-    /// Refuses a missing or unopenable path, a single file, a disk's root, and a folder the user
-    /// cannot list.
+    /// Refuses a missing or unopenable path, a single file, a disk's root, a folder the user
+    /// cannot list, and one that meets what the apps keep.
     pub fn admit(path: &Path) -> Result<Self, String> {
+        Self::admit_where(path, |_| Ok(()))
+    }
+
+    /// [`Self::admit`], of a root that `house` too admits.
+    ///
+    /// # Errors
+    /// `house`'s, before what the apps keep is looked at.
+    pub fn admit_where(
+        path: &Path,
+        house: impl FnOnce(&RealPath) -> Result<(), String>,
+    ) -> Result<Self, String> {
         let shown = shown(path);
         let dir = walk_dir(&spelled(path).map_err(|error| error.to_string())?).map_err(
             |e| match e.kind() {
@@ -133,6 +146,8 @@ impl Folder {
                      computer whether you have permission to open this folder."
                 )
             })?;
+        house(&root)?;
+        clear_of_apps(&root)?;
         Ok(Self { root })
     }
 
@@ -203,6 +218,32 @@ impl Folder {
             .find(|name| !taken.contains(&name))
             .expect("of these distinct names, the taken ones leave one")
     }
+}
+
+/// Refuse a root that meets the logs, settings or keys of an app, whatever the access: they decide
+/// what later agents may do.
+fn clear_of_apps(root: &RealPath) -> Result<(), String> {
+    let kept = |app: &App| [XdgKind::State, XdgKind::Config].map(|kind| app.xdg_dir(kind));
+    for dir in crate::app::APPS.iter().flat_map(kept).flatten() {
+        let at = whereabouts(&dir).map_err(|why| {
+            format!(
+                "{root} was not shared: {}, where logs, settings and keys are kept, could not be \
+                 looked up: {why}.",
+                shown(&dir)
+            )
+        })?;
+        let (how, instead) = match at.met_by(root) {
+            None => continue,
+            Some(Met::Within) => ("lies in", "Choose the folder to work on, outside it."),
+            Some(Met::Around) => ("holds", "Choose the one folder in it to work on."),
+        };
+        return Err(format!(
+            "{root} {how} {}, where logs, settings and keys are kept, which no agent may reach. \
+             {instead}",
+            shown(&dir)
+        ));
+    }
+    Ok(())
 }
 
 /// One sharing of a folder, from its addition to its withdrawal.
@@ -1075,6 +1116,46 @@ mod tests {
             let why = Folder::admit(Path::new("/")).expect_err("the whole disk");
             assert!(why.contains("the whole disk"), "{why}");
         }
+    }
+
+    #[test]
+    fn a_folder_that_meets_what_an_app_keeps_is_refused() {
+        let test = "vm::tests::a_folder_that_meets_what_an_app_keeps_is_refused";
+        crate::tests::with_xdg_home(test, |home| {
+            let refused = |at: &Path, how: &str| {
+                let why = Folder::admit(at).expect_err("it meets what an app keeps");
+                assert!(why.contains(how) && why.contains("Choose the"), "{why}");
+                assert!(opening_folders([(at, true)], Folder::admit, true).is_err());
+            };
+            // Before any of them is made.
+            refused(home, "holds");
+            for app in crate::app::APPS {
+                for kind in [XdgKind::State, XdgKind::Config] {
+                    let kept = app.xdg_dir(kind).expect("a directory");
+                    std::fs::create_dir_all(kept.join("project")).expect("fixture folder");
+                    refused(&kept, "lies in");
+                    refused(&kept.join("project"), "lies in");
+                    refused(kept.parent().expect("a base"), "holds");
+                }
+            }
+            folder(&home.join("work"));
+            let named = Folder::admit_where(home, |_| Err("house".into()));
+            assert_eq!(named.expect_err("the house's word comes first"), "house");
+            #[cfg(unix)]
+            {
+                let (dots, base) = (home.join("dots"), home.join("state"));
+                std::os::unix::fs::symlink(&base, home.join("work/link")).expect("a link");
+                refused(&home.join("work/link/exarch"), "lies in");
+                std::fs::create_dir(&dots).expect("fixture folder");
+                std::fs::rename(base.join("exarch"), dots.join("exarch")).expect("moved");
+                std::os::unix::fs::symlink(dots.join("exarch"), base.join("exarch"))
+                    .expect("a link");
+                refused(&dots, "holds");
+                refused(&dots.join("exarch"), "lies in");
+                std::fs::rename(base.join("synod"), home.join("synod")).expect("moved");
+                refused(&base, "holds");
+            }
+        });
     }
 
     #[cfg(unix)]

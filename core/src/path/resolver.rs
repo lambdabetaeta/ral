@@ -1,10 +1,11 @@
 //! Anchors paths against a working directory. A filesystem walk takes the
 //! resulting [`LexicalPath`].
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 use super::site::Silent;
-use super::{CwdPath, LexicalPath, NotACwd, lex};
+use super::{CwdPath, LeafMode, LexicalPath, NotACwd, Trace, lex, walk_lenient};
 use crate::environ::EnvVars;
 use crate::site::site;
 
@@ -17,6 +18,17 @@ pub fn spelled(path: &Path) -> Result<LexicalPath, crate::fact::PathFailure> {
         crate::fact::PathFailure::NoProcessCwd(crate::text::quote_native(path.as_os_str()))
     })?;
     Ok(Resolver::at(&EnvVars::new(), &cwd).anchor(path))
+}
+
+/// Where a host-held `path` leads, however little of it is there.
+///
+/// # Errors
+/// [`spelled`]'s and [`walk_lenient`]'s.
+pub fn whereabouts(path: &Path) -> io::Result<Trace> {
+    walk_lenient(
+        &spelled(path).map_err(|why| io::Error::other(why.to_string()))?,
+        LeafMode::Follow,
+    )
 }
 
 /// Resolves path spellings against a logical cwd, as they are: `~` and `xdg:`

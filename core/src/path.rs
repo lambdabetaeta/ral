@@ -57,10 +57,10 @@ pub use handle::{
 };
 #[cfg(unix)]
 pub(crate) use handle::{Vetted, walk_with};
-pub use identity::MatchedBy;
 #[cfg(windows)]
 pub(crate) use identity::windows_collision_key;
 pub(crate) use identity::{Depth, Subject, command_name_key};
+pub use identity::{MatchedBy, Met};
 #[cfg(test)]
 pub(crate) use lex::fold_dots;
 pub use lex::{
@@ -82,7 +82,7 @@ pub(crate) use render::render_real;
 pub(crate) use render::rendered_ancestors;
 #[cfg(unix)]
 pub(crate) use render::{Object, Rendered, pinned_dirs, render_excluded, render_objects};
-pub use resolver::{Resolver, spelled};
+pub use resolver::{Resolver, spelled, whereabouts};
 pub use rules::PathRules;
 pub use show::{shown, to_text};
 #[cfg(target_os = "linux")]

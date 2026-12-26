@@ -8,7 +8,7 @@ use crate::policy::Profile;
 use crate::record::{Brief, FolderChange, FolderOutcome, Proof, Survivors};
 use crate::vm::{Folder, Mounts, Shared, Tenure, shared_of};
 use ral_core::authority::policy::{Baseline, GrantStack};
-use ral_core::path::{CwdPath, FarPath, LeafMode, shown, spelled, walk_lenient};
+use ral_core::path::{CwdPath, FarPath, shown, whereabouts};
 use std::path::Path;
 use std::sync::Arc;
 use vm_manager::{MountError, StopEvidence, UnmountError, Withdrawn};
@@ -308,10 +308,7 @@ fn rebound(outcome: RebindOutcome, stack: GrantStack) -> Result<GrantStack, Unma
 /// Whether `stack` admits reading `folder` or anything in it; a folder that cannot be walked is not
 /// proved unread.
 fn reads(stack: &GrantStack, baseline: &Baseline, folder: &Path) -> bool {
-    spelled(folder)
-        .ok()
-        .and_then(|at| walk_lenient(&at, LeafMode::Follow).ok())
-        .is_none_or(|trace| stack.read_region(baseline).reaches(&trace))
+    whereabouts(folder).map_or(true, |trace| stack.read_region(baseline).reaches(&trace))
 }
 
 #[cfg(test)]

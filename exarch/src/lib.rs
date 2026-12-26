@@ -1108,7 +1108,8 @@ fn opening_shares(
     launch_cwd: &std::path::Path,
     profile: policy::Profile,
 ) -> Result<vm::Shared, String> {
-    let chosen: Vec<_> = if chosen.is_empty() {
+    let unnamed = chosen.is_empty();
+    let chosen: Vec<_> = if unnamed {
         vec![(launch_cwd, false)]
     } else {
         (chosen.iter())
@@ -1116,7 +1117,15 @@ fn opening_shares(
             .collect()
     };
     let read_only = profile.confines_writes();
-    vm::opening_folders(chosen, vm::Folder::admit, read_only).map(|opened| vm::shared_of(&opened))
+    vm::opening_folders(chosen, vm::Folder::admit, read_only)
+        .map(|opened| vm::shared_of(&opened))
+        .map_err(|why| {
+            if unnamed {
+                format!("{why} Without --folder, the folder that exarch starts in is shared.")
+            } else {
+                why
+            }
+        })
 }
 
 fn combine_failures(result: Result<(), String>, failures: &[String]) -> Result<(), String> {
@@ -1168,6 +1177,7 @@ mod tests {
             .env(CHILD, home.path())
             .env("XDG_STATE_HOME", home.path().join("state"))
             .env("XDG_CACHE_HOME", home.path().join("cache"))
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
             .current_dir(home.path())
             .spawn()
             .unwrap();

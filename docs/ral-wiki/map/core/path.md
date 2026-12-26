@@ -14,7 +14,7 @@ covers_paths: [core/src/path/, core/src/path.rs]
 - `rules.rs` — `PathRules`: which platform's rules a question is asked under.
 - `forms.rs` — `CwdPath`, `LexicalPath` (`is_direct_discard`), and `GrantSpelling` (`from_path`, `from_surface`, `shown`, `slashed`).
 - `resolver.rs` — `Resolver::{resolve, resolve_named, anchor}`, the only makers of a `LexicalPath`.
-- `abbrev.rs` — the written abbreviations `~` and `xdg:` (`Abbrev`), expanded once, never in a string (`expand_typed` alone, for what a person typed); `basedir.rs` — `XdgKind`, `resolve_xdg_in`, `settings_trees`, `app_dir` ([[invariants/an-xdg-directory-has-one-resolver|an-xdg-directory-has-one-resolver]]).
+- `abbrev.rs` — the written abbreviations `~` and `xdg:` (`Abbrev`), expanded once, never in a string (`expand_typed` alone, for what a person typed); `basedir.rs` — `XdgKind`, `resolve_xdg_in`, `settings_trees`, `app_dir`; `whereabouts` (`resolver.rs`) walks to where such a folder is or would be, and `Trace::met_by` (`identity.rs`) says how a folder meets it ([[invariants/an-xdg-directory-has-one-resolver|an-xdg-directory-has-one-resolver]]).
 - `device.rs` — the discard device and DOS reserved names; `namespace.rs` — `FarPath`, `EnginePath` (whose machine a path names, [[invariants/a-far-path-is-spelled-by-its-machine|a-far-path-is-spelled-by-its-machine]]).
 - `show.rs` — `shown`, `to_text`, `fold_for` ([[invariants/paths-are-shown-with-slash|paths-are-shown-with-slash]]); `complete.rs` — `PartialPath`, which asks its caller what a typed `~` or `xdg:` stands for (the engine's `Probe::BaseDir`).
 
