@@ -217,8 +217,7 @@ impl App {
         jobs: mpsc::Sender<Job>,
     ) -> Self {
         let folder = &window.about().folder;
-        let cwd_basename = ral_core::path::file_name(folder.as_ref())
-            .map_or_else(|| "?".into(), ral_core::path::shown);
+        let cwd_basename = ral_core::path::basename(folder).to_owned();
         let name = window.seen().name(first).unwrap_or_default().to_owned();
         let parent = window.seen().parent(first);
         Self {

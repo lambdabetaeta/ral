@@ -54,7 +54,7 @@ impl FarPath {
     ///
     /// Empty components from leading, repeated or trailing `/` are ignored.
     #[must_use]
-    pub fn join(&self, sub: &'static str) -> Self {
+    pub fn join(&self, sub: &str) -> Self {
         let joined = join_under(&self.0, sub, PathRules::Posix)
             .unwrap_or_else(|Rerooting| unreachable!("Posix rules re-root no join"));
         Self(Cow::Owned(joined))

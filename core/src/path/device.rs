@@ -32,12 +32,22 @@ pub(crate) fn reserved_device_refusal(path: &[u8], rules: PathRules) -> Option<S
     let last = path
         .rsplit(|&b| rules.is_separator(char::from(b)))
         .find(|c| !c.is_empty())?;
-    // The stem holds no `.`, so trimming it drops the blanks before one.
-    let stem = win32_trimmed(win32_trimmed(last).split(|&b| b == b'.').next()?);
-    if !is_reserved_device_stem(stem) {
+    if !is_reserved_device_stem(dos_stem(last)) {
         return None;
     }
     Some(String::from_utf8_lossy(last).into_owned())
+}
+
+/// Whether `name`, one component, is `NUL` as Win32 matches device names.
+pub(crate) fn is_dos_nul(name: &str) -> bool {
+    dos_stem(name.as_bytes()).eq_ignore_ascii_case(b"nul")
+}
+
+/// What Win32 matches device names against: `name` before its first `.`.
+fn dos_stem(name: &[u8]) -> &[u8] {
+    let stem = win32_trimmed(name).split(|&b| b == b'.').next();
+    // The stem holds no `.`, so trimming it drops the blanks before one.
+    win32_trimmed(stem.unwrap_or_default())
 }
 
 /// Drops trailing dots and blanks as Win32 does before lookup.

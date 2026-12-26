@@ -8,7 +8,7 @@ use crate::policy::Profile;
 use crate::record::{Brief, FolderChange, FolderOutcome, Proof, Survivors};
 use crate::vm::{Folder, Mounts, Shared, Tenure, shared_of};
 use ral_core::authority::policy::{Baseline, GrantStack};
-use ral_core::path::{CwdPath, LeafMode, shown, spelled, walk_lenient};
+use ral_core::path::{CwdPath, FarPath, LeafMode, shown, spelled, walk_lenient};
 use std::path::Path;
 use std::sync::Arc;
 use vm_manager::{MountError, StopEvidence, UnmountError, Withdrawn};
@@ -122,7 +122,9 @@ impl Shares {
 
     fn path_of(&self, tenure: &Tenure) -> String {
         match self.place {
-            Place::Machine(_) => format!("{}/{}", guest_abi::layout::WORK, tenure.name.as_str()),
+            Place::Machine(_) => FarPath::from_static(guest_abi::layout::WORK)
+                .join(tenure.name.as_str())
+                .to_string(),
             Place::Here { .. } => tenure.folder.root().to_string(),
         }
     }

@@ -363,7 +363,7 @@ pub(super) fn path_within_str(path: &str, prefix: &str) -> bool {
 }
 
 /// Component-wise prefix test under `collision_key`: split as
-/// [`starts_with_identity`] splits under Windows rules, by
+/// [`starts_with_windows_identity`] splits, by
 /// [`Path::components`] otherwise, then compared key by key, so no fold
 /// crosses a component boundary (`/w/secretsx` is not within `/w/Secrets`).
 fn starts_with_collision(path: &Path, prefix: &Path, rules: PathRules) -> bool {
@@ -395,23 +395,15 @@ fn components_start_with<T>(
     prefix.all(|q| path.next().is_some_and(|p| same(p, q)))
 }
 
-/// Component-wise prefix test: byte-exact under POSIX rules (via
-/// [`Path::starts_with`], so `/tmp` never matches `/tmpx`), and under Windows
-/// rules by Windows path identity: `/` ≡ `\`, ASCII-case-insensitive
-/// components, a `\\?\`-verbatim prefix equivalent to its plain spelling.
-/// The ASCII-only comparison can miss non-ASCII NTFS equivalences.
+/// Component-wise prefix test by Windows path identity: `/` ≡ `\`,
+/// ASCII-case-insensitive components, a `\\?\`-verbatim prefix equivalent to its
+/// plain spelling. The ASCII-only comparison can miss non-ASCII NTFS
+/// equivalences.
 ///
 /// Display only, for abbreviating home to `~`. Grant containment uses
 /// [`path_within`]: allowances compare stored names; exclusions compare
 /// collision keys.
-pub(crate) fn starts_with_identity(path: &str, prefix: &str, rules: PathRules) -> bool {
-    if rules == PathRules::Posix {
-        let (path, prefix) = (
-            site!(Silent::PosixIdentity, Path::new(path)),
-            site!(Silent::PosixIdentity, Path::new(prefix)),
-        );
-        return site!(Silent::PosixIdentity, path => starts_with(prefix));
-    }
+pub(crate) fn starts_with_windows_identity(path: &str, prefix: &str) -> bool {
     components_start_with(
         windows_components(path.as_bytes()),
         windows_components(prefix.as_bytes()),
@@ -637,7 +629,7 @@ mod tests {
     }
 
     /// The Windows split, pinned on every host: heads and
-    /// separators fold as [`starts_with_identity`] folds them, and non-ASCII
+    /// separators fold as [`starts_with_windows_identity`] folds them, and non-ASCII
     /// case, which the stored identity misses, collides.
     #[test]
     fn windows_collision_folds_non_ascii_case() {
@@ -646,14 +638,11 @@ mod tests {
         };
         assert!(within(r"\\?\C:\w\éclair\x", "c:/W/ÉCLAIR"));
         assert!(!within(r"C:\w\eclair", r"C:\w\Éclair"));
-        assert!(!starts_with_identity(
+        assert!(!starts_with_windows_identity(
             r"C:\w\éclair",
-            r"C:\w\Éclair",
-            PathRules::Windows
+            r"C:\w\Éclair"
         ));
     }
-
-    const W: PathRules = PathRules::Windows;
 
     #[test]
     fn windows_stored_names_distinguish_case_except_in_the_drive() {
@@ -667,38 +656,36 @@ mod tests {
         );
     }
 
-    /// `(path, prefix, rules, expected)`.  The forward-slash verbatim rows
+    /// `(path, prefix, expected)`.  The forward-slash verbatim rows
     /// matter: a `//?/`-spelled access must not bypass a `\\?\`- or
     /// plain-spelled deny, so `/` and `\` are interchangeable throughout; a
     /// `UNC` head folds only after a verbatim prefix.
     #[test]
-    fn starts_with_identity_table() {
-        const P: PathRules = PathRules::Posix;
+    fn starts_with_windows_identity_table() {
         let rows = [
-            (r"C:\WORK\sub", r"c:\work", W, true),
-            (r"c:\Work\Sub", r"C:\WORK", W, true),
-            (r"c:/work/sub", r"C:\work", W, true),
-            (r"C:\work\sub", "c:/work", W, true),
-            (r"\\?\C:\work\sub", r"C:\work", W, true),
-            (r"C:\work\sub", r"\\?\C:\work", W, true),
-            (r"\\?\C:\work\sub", r"\\?\c:\WORK", W, true),
-            (r"\\?\UNC\server\share\sub", r"\\server\share", W, true),
-            (r"//?/C:/work/sub", r"C:\work", W, true),
-            (r"C:\work\sub", "//?/c:/work", W, true),
-            (r"//?/C:/work/sub", r"\\?\c:\WORK", W, true),
-            (r"//?\C:\work/sub", r"C:\work", W, true),
-            ("//?/UNC/server/share/sub", r"\\server\share", W, true),
-            (r"\\?\unc\srv\sh\x", r"\\srv\sh", W, true),
-            (r"UNC\srv\x", r"\\srv", W, false),
-            (r"C:\workshop", r"C:\work", W, false),
-            (r"D:\work\sub", r"C:\work", W, false),
-            (r"C:\WORK", r"C:\work", P, false),
+            (r"C:\WORK\sub", r"c:\work", true),
+            (r"c:\Work\Sub", r"C:\WORK", true),
+            (r"c:/work/sub", r"C:\work", true),
+            (r"C:\work\sub", "c:/work", true),
+            (r"\\?\C:\work\sub", r"C:\work", true),
+            (r"C:\work\sub", r"\\?\C:\work", true),
+            (r"\\?\C:\work\sub", r"\\?\c:\WORK", true),
+            (r"\\?\UNC\server\share\sub", r"\\server\share", true),
+            (r"//?/C:/work/sub", r"C:\work", true),
+            (r"C:\work\sub", "//?/c:/work", true),
+            (r"//?/C:/work/sub", r"\\?\c:\WORK", true),
+            (r"//?\C:\work/sub", r"C:\work", true),
+            ("//?/UNC/server/share/sub", r"\\server\share", true),
+            (r"\\?\unc\srv\sh\x", r"\\srv\sh", true),
+            (r"UNC\srv\x", r"\\srv", false),
+            (r"C:\workshop", r"C:\work", false),
+            (r"D:\work\sub", r"C:\work", false),
         ];
-        for (path, prefix, rules, want) in rows {
+        for (path, prefix, want) in rows {
             assert_eq!(
-                starts_with_identity(path, prefix, rules),
+                starts_with_windows_identity(path, prefix),
                 want,
-                "{path} under {prefix} ({rules:?})"
+                "{path} under {prefix}"
             );
         }
     }

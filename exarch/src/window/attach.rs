@@ -180,7 +180,7 @@ impl Living {
         self.run.starts_with(wanted)
             || self.greeting.as_ref().is_ok_and(|greeting| {
                 let folder = greeting.about.folder.as_str();
-                folder == wanted || folder.rsplit('/').next() == Some(wanted)
+                folder == wanted || ral_core::path::basename(folder) == wanted
             })
     }
 

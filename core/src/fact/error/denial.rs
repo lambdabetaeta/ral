@@ -340,7 +340,7 @@ impl Denial {
             Self::Offline { .. } => {
                 "nothing inside can lift it: install outside the grant that sets `net`, or ask whoever wrote it"
             }
-            Self::Device { device, .. } if is_null_device(device) => {
+            Self::Device { device, .. } if crate::path::is_dos_nul(device) => {
                 r"use \\.\NUL to name the Windows null device explicitly"
             }
             Self::Device { .. } => return Vec::new(),
@@ -359,13 +359,4 @@ fn describe_exclusion(matched_by: MatchedBy, subject: &str, scope: &str) -> Stri
             "{subject} is excluded by {scope} through a filesystem object reached under another name"
         ),
     }
-}
-
-fn is_null_device(device: &str) -> bool {
-    let component = device.trim_end_matches([' ', '.']);
-    let stem = component
-        .split_once('.')
-        .map_or(component, |(stem, _)| stem);
-    stem.trim_end_matches([' ', '.'])
-        .eq_ignore_ascii_case("NUL")
 }

@@ -93,8 +93,7 @@ pub(crate) fn detach(
 
 /// The last name in `path`, as it is shown.
 fn named(path: &str) -> String {
-    let name = ral_core::path::file_name(path.as_ref());
-    one_line(&name.map_or_default(ral_core::path::shown))
+    one_line(ral_core::path::basename(path))
 }
 
 /// Say `words` to the first open agent, and wait until they are in the log. Where they are refused,

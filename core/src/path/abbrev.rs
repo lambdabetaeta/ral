@@ -160,7 +160,7 @@ fn posix_home_tail<'a>(path: &'a str, home: &str) -> Option<Vec<&'a str>> {
 /// Match the home prefix under Windows display identity. The tail keeps
 /// the case of the original path.
 fn windows_home_tail<'a>(path: &'a str, home: &str) -> Option<Vec<&'a str>> {
-    if !super::identity::starts_with_identity(path, home, PathRules::Windows) {
+    if !super::identity::starts_with_windows_identity(path, home) {
         return None;
     }
     let home_depth = super::lex::windows_components(home.as_bytes()).count();

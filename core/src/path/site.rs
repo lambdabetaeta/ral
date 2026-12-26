@@ -97,9 +97,6 @@ pub(in crate::path) enum Silent {
     /// The containment kernel's component-wise key: a path's components, each
     /// folded as the collision identity folds it.  Lexical.
     CollisionComponents,
-    /// POSIX identity is `Path::starts_with` itself, byte-exact per component,
-    /// over two strings lifted to paths.  Lexical: no object is opened.
-    PosixIdentity,
     /// A name the wire or the walk holds, lifted to a path for a lexical
     /// split: nothing is resolved.
     LexicalLift,
