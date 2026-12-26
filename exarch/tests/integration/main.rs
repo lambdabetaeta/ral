@@ -5,6 +5,8 @@
 #[cfg(target_os = "linux")]
 mod before;
 mod credentials;
+#[cfg(target_os = "linux")]
+mod model;
 mod model_cache;
 #[cfg(target_os = "linux")]
 mod place;

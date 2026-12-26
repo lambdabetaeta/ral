@@ -1,7 +1,7 @@
 //! `/resume` in a window before its first message: an earlier exarchate of the folder, one Enter.
 
 use crate::before::{Here, quit};
-use crate::place::soon;
+use crate::model::soon;
 use crate::window::{Pane, said};
 use std::path::PathBuf;
 

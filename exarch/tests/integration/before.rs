@@ -1,6 +1,7 @@
 //! The window before a run: it has no agent, and its first message begins one.
 
-use crate::place::{EXARCH, Model, declare, log_in, running, soon};
+use crate::model::{Model, declare, soon};
+use crate::place::{EXARCH, log_in, running};
 use crate::window::{Pane, at_home, said};
 use rustix::process::{Signal, kill_process};
 use serde_json::Value;

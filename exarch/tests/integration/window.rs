@@ -1,7 +1,8 @@
 //! `exarch start`, `attach` and `runs` as they are used: a run on a machine behind an `sshd`, or
 //! here, and windows on it, each on a terminal of its own. The model is a script.
 
-use crate::place::{EXARCH, Model, Ssh, declare, log_in, rows, running, soon};
+use crate::model::{Model, declare, soon};
+use crate::place::{EXARCH, Ssh, log_in, rows, running};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, Signal, kill_process, setsid};
 use rustix::{fs, process, pty, termios};
