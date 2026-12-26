@@ -95,10 +95,9 @@ pub(super) fn handlers_ty() -> Ty {
     Ty::map(Ty::thunk(command_handler()))
 }
 
-/// `true` and `false` — language-given names in every base scope, live and
-/// hydrated alike, though they are not manifest entries.  The checker types
-/// them `Bool`.
-pub(crate) const LANGUAGE_CONSTANTS: [(&str, bool); 2] = [("true", true), ("false", false)];
+/// The names that are read as literals, with a `$` or without, so nothing
+/// binds them.
+pub(crate) const LANGUAGE_CONSTANTS: [&str; 2] = ["true", "false"];
 
 /// What a row's scheme fixes once: its curry depth and whether it settles
 /// at `Unit`.

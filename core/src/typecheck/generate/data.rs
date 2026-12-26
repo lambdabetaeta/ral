@@ -174,7 +174,7 @@ impl Generator {
             .env
             .binding_names()
             .chain(self.builtins.value_names())
-            .chain(LANGUAGE_CONSTANTS.iter().map(|&(name, _)| name));
+            .chain(LANGUAGE_CONSTANTS);
         let suggestions = crate::text::near_names(name, candidates, 3)
             .into_iter()
             .map(str::to_string)
@@ -182,7 +182,7 @@ impl Generator {
         let boundary = crate::typecheck::explain::hyphen_boundary(name, |p| {
             self.env.lookup_scheme(p).is_some()
                 || self.builtins.value_names().any(|n| n == p)
-                || LANGUAGE_CONSTANTS.iter().any(|&(c, _)| c == p)
+                || LANGUAGE_CONSTANTS.contains(&p)
         })
         .map(str::to_string);
         self.diagnose(TypeErrorKind::UnboundVariable {
@@ -260,8 +260,6 @@ impl Generator {
                         name: name.to_string(),
                     });
                     (self.u.fresh_ty(), Val::Unit)
-                } else if LANGUAGE_CONSTANTS.iter().any(|&(c, _)| c == &**name) {
-                    (self.u.bool(), Val::Variable(name.clone()))
                 } else {
                     self.diagnose_unbound(name);
                     (self.u.fresh_ty(), Val::Unit)

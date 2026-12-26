@@ -74,7 +74,7 @@ mod tests {
         Spanned::synthetic(Val::Variable(name.into()))
     }
 
-    /// A name the environment lacks is the prelude's, a native or a constant.
+    /// A name the environment lacks is the prelude's or a native.
     #[test]
     fn a_name_reads_through_the_signature() {
         let shell = crate::test_helper::core_shell();
@@ -93,7 +93,6 @@ mod tests {
         assert_eq!(read("k", &env), Value::int(3));
         env.unset("k");
         assert_eq!(read("k", &env), Value::int(7));
-        assert_eq!(read("true", &env), Value::bool(true));
         assert!(
             matches!(read("has", &env).view(), View::Builtin(entry) if entry.decl.name == "has")
         );

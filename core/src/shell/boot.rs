@@ -3,7 +3,7 @@
 //! embeds it. Tests can use `BakedPrelude::runtime`.
 
 use crate::authority::policy::Baseline;
-use crate::builtin::{BuiltinEntry, BuiltinTable, Set, language_constants};
+use crate::builtin::{BuiltinEntry, BuiltinTable, Set};
 use crate::environ::EnvVars;
 use crate::error::Error;
 use crate::io::Source;
@@ -236,8 +236,6 @@ impl HostSurface {
         for set in self.sets() {
             runtime.install_set(&set);
         }
-        // Language-given names live in Σ, ahead of the prelude.
-        Arc::make_mut(&mut runtime.sig).install_natives(language_constants());
         runtime
     }
 

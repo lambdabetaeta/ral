@@ -1,7 +1,6 @@
 //! Σ: native bindings and the frozen prelude.
 
 use super::{Binding, Env, Value, View};
-use crate::ty::{Binders, Ty};
 use rustc_hash::FxBuildHasher;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -37,18 +36,16 @@ impl Signature {
         self.prelude.get(name)
     }
 
-    /// Seed the native tier — a value manifest row's `Value`, or a
-    /// language-given constant.  Each keeps the type its row declares; a
-    /// boundary row has none.  Called only at boot, beside builtin-table
-    /// installation.
+    /// Seed the native tier with a value manifest row's `Value`.  Each keeps
+    /// the type its row declares; a boundary row has none.  Called only at
+    /// boot, beside builtin-table installation.
     pub(crate) fn install_natives(&mut self, entries: impl IntoIterator<Item = (String, Value)>) {
         self.natives
             .extend(entries.into_iter().map(|(name, value)| {
                 let scheme = match value.view() {
-                    View::Builtin(entry) => {
-                        (!entry.decl.is_boundary()).then(|| entry.decl.scheme().clone())
+                    View::Builtin(entry) if !entry.decl.is_boundary() => {
+                        Some(entry.decl.scheme().clone())
                     }
-                    View::Bool(_) => Some(Binders::close(|_| Ty::bool())),
                     _ => None,
                 };
                 (name, Binding { value, scheme })

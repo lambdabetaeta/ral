@@ -1832,7 +1832,7 @@ impl<'s, 't> Parser<'s, 't> {
             }
             Token::Variable { name, .. } => {
                 self.advance();
-                Ok(Ast::Variable(name))
+                Ok(name.parse().map_or(Ast::Variable(name), Ast::Bool))
             }
             Token::Expr(tokens) => {
                 let at = self.span();

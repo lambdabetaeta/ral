@@ -582,7 +582,7 @@ mod tests {
         let constants = crate::typecheck::builtins::LANGUAGE_CONSTANTS;
         let mut expected: Vec<&str> = crate::syntax::CONTROL_OPERATORS.into_iter().collect();
         expected.extend(crate::syntax::FLOW_KEYWORDS);
-        expected.extend(constants.iter().map(|&(name, _)| name));
+        expected.extend(constants);
         expected.sort_unstable();
         let documented: Vec<&str> = LANGUAGE_DOCS.iter().map(|&(name, _)| name).collect();
         assert_eq!(documented, expected);

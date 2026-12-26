@@ -7,9 +7,7 @@
 use crate::fact::{InvariantFailure, Reason};
 use crate::shell::runtime::{Error, Mooring, Settled, Shell, Value, View};
 use crate::ty::Site;
-use crate::typecheck::builtins::{
-    BuiltinDiagnostic, Convention, Decl, LANGUAGE_CONSTANTS, Manifest, Takes, TypeRule,
-};
+use crate::typecheck::builtins::{BuiltinDiagnostic, Convention, Decl, Manifest, Takes, TypeRule};
 use std::borrow::Cow;
 use std::fmt;
 use std::ops::Deref;
@@ -239,12 +237,6 @@ impl BuiltinTable {
     pub fn get(&self, name: &str) -> Option<BuiltinEntry> {
         self.rows().find(|entry| entry.decl.name == name).cloned()
     }
-}
-
-pub(crate) fn language_constants() -> impl Iterator<Item = (String, Value)> {
-    LANGUAGE_CONSTANTS
-        .into_iter()
-        .map(|(name, b)| (name.to_string(), Value::bool(b)))
 }
 
 #[cfg(test)]
