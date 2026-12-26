@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 1a05dbbd7
+generated_at_commit: d2ef25112
 generated_at_date: 2026-12-26
 covers_paths: [guest-abi/, ral-guest/, netgate/, vm-manager/, vm-image/]
 ---
@@ -43,7 +43,7 @@ The host's `CONNECT` gate, given one stream for each of a guest's connections, o
 - `gate.rs` — `Gate`: `admit` judges a stream on a thread of its own, or closes it where `CAP` (twice `TUNNELS`) tunnels are open or the gate has stopped; `stop` sets the flag that every wait of a tunnel asks, `join` waits until the last has closed, half a second or as long as a resolver or a dial already begun. A gate stops after its machine has ended, however that comes about (`Hold`, `finish`, `exarch/src/vm.rs`).
 - `connect.rs` — `decode`, the bounded `CONNECT`-head parser; `refusal.rs` — `Refusal` text.
 - `vet.rs` — `is_public`, `open`: one resolution, public-address filter, ordered dial, and no dial once the connection is closed.
-- `ledger.rs` — `AuditLog`, append-only JSON lines in `LEDGER` (`net-audit.jsonl`); one mutex per process and a file lock across processes serialise append and rotation ([[invariants/no-tunnel-opens-without-its-record|no-tunnel-opens-without-its-record]]).
+- `ledger.rs` — `AuditLog`, append-only JSON lines in `LEDGER` (`net-audit.jsonl`); one mutex per process and a file lock across processes serialise append and rotation, and each record opens the ledger under that lock ([[invariants/no-tunnel-opens-without-its-record|no-tunnel-opens-without-its-record]]).
 - `tests/loopback.rs` — the gate end to end, over socket pairs and over a relay that tells of no end.
 
 ## vm-manager/

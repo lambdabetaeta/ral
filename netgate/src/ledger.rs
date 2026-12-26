@@ -38,10 +38,10 @@ const ROTATION_LOCK: &str = "net-audit.jsonl.lock";
 #[derive(Clone)]
 pub struct AuditLog(Arc<Mutex<LedgerFile>>);
 
-/// Strict poison: a panic during rotation leaves the file handle untrustworthy.
+/// Strict poison: a panic may leave the rotation lock held. The ledger itself is opened under
+/// that lock for each record, since another process may have rotated it.
 struct LedgerFile {
     state: OwnDir,
-    file: File,
     /// Held across rotation and append, between processes as well as threads.
     rotation: File,
     /// Keeps a test ledger's directory alive until its files close.
@@ -51,11 +51,10 @@ struct LedgerFile {
 
 impl LedgerFile {
     fn open(state: OwnDir) -> Result<Self, OwnError> {
-        let file = state.append(LEDGER)?;
+        state.append(LEDGER)?;
         let rotation = state.open_write(ROTATION_LOCK)?;
         Ok(Self {
             state,
-            file,
             rotation,
             #[cfg(any(test, feature = "test-util"))]
             _scratch: None,
@@ -137,22 +136,17 @@ impl AuditLog {
         }
         .to_string();
         line.push('\n');
-        let mut ledger = self.0.lock_strict()?;
-        let LedgerFile {
-            state,
-            file,
-            rotation,
-            ..
-        } = &mut *ledger;
-        rotation.lock()?;
+        let ledger = self.0.lock_strict()?;
+        ledger.rotation.lock()?;
         let written = (|| -> io::Result<()> {
+            let mut file = ledger.state.append(LEDGER)?;
             if file.metadata()?.len() + line.len() as u64 > ROTATE_AT_BYTES {
-                state.rename(LEDGER, ROTATED)?;
-                *file = state.append(LEDGER)?;
+                ledger.state.rename(LEDGER, ROTATED)?;
+                file = ledger.state.append(LEDGER)?;
             }
             file.write_all(line.as_bytes())
         })();
-        let unlocked = rotation.unlock();
+        let unlocked = ledger.rotation.unlock();
         drop(ledger);
         written.and(unlocked)
     }
@@ -237,6 +231,33 @@ mod tests {
             1,
             "the fresh file holds only the new record"
         );
+    }
+
+    #[test]
+    fn a_writer_that_another_has_rotated_past_keeps_the_others_generation() {
+        let state = tmp("audit-two-writers");
+        state
+            .open_write(LEDGER)
+            .map_err(io::Error::from)
+            .and_then(|f| f.set_len(ROTATE_AT_BYTES - 1))
+            .expect("a ledger one byte short of its cap");
+        let (a, b) = (AuditLog::for_test(&state), AuditLog::for_test(&state));
+        let record = |log: &AuditLog, host| {
+            log.record(Record::Tunnel {
+                host,
+                addr: None,
+                allowed: true,
+                note: None,
+                up: None,
+                down: None,
+            })
+            .expect("write must succeed");
+        };
+        record(&b, "from-b.example");
+        let generation = state.read(ROTATED).expect("rotated");
+        record(&a, "from-a.example");
+        assert_eq!(state.read(ROTATED).expect("rotated"), generation);
+        assert_eq!(lines_of(&state, LEDGER).len(), 2);
     }
 
     // Independent mutexes leave only the rotation file lock to serialise writers.
