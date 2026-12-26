@@ -13,6 +13,7 @@ A frame is a little-endian `u16` and that many bytes. The length 0 is *End*: thi
 - Only End is an end. Gone before it, or an end of the carrier itself, is a loss, and a loss resets the program's or the origin's socket.
 - Each side says Gone once both directions have ended, or as soon as either is lost, or, at the gate, when it judges no further. In `carry`, and after a refusal, it then reads on until it hears Gone, for 5 s at most, and closes. A stopped gate says nothing more: its machine has ended.
 - A last word that finds no room waits, since the other side's application may only have paused. So between two honest sides, over a carrier that delivers what it took, every loss is told.
+- The reset at a socket is TCP's to deliver. On macOS one has been seen not to reach a reader that had stopped. The program's socket is Linux's; a Mac host resets only its socket to the origin.
 - A frame that fails, perhaps half written, is the last: anything after it would be read as its bytes. The loss is then the carrier's end.
 - What may stay for ever is a tunnel in which nobody has ended or left, one that waits for a program, an origin or a guest which takes nothing, and one whose program ended and then reset while the origin says nothing, since nobody watches that socket until the other direction ends.
 
