@@ -1,0 +1,9 @@
+# A link to itself hides nothing, so a wildcard passes over it; naming it fails
+/bin/ln -s cycle cycle
+/bin/mkdir d
+/usr/bin/touch d/x
+echo ...!{glob '*'}
+echo ...!{glob '*/x'}
+echo ...!{glob '**/x'}
+echo ...!{glob 'c*/'}
+try { echo ...!{glob 'cycle/x'} } { |e| echo refused }

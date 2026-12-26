@@ -480,7 +480,10 @@ impl<F: Filter> Entries<F> {
         };
         let yields = self.walk.filter.yields(&state, is_dir);
         let found = match (is_dir, linked) {
-            (false, Some(Err(e))) if !names_no_directory(&e) => refused(object.stat, e),
+            // A loop, like a dangling link, has nothing behind it to hide.
+            (false, Some(Err(e))) if !names_no_directory(&e) && !crate::path::is_loop(&e) => {
+                refused(object.stat, e)
+            }
             (false, _) => Found::Seen(object.stat),
             (true, _) if !self.enters(&state, names.len()) => pruned(object.stat),
             (true, linked) => self.descend(&name, object, linked, (&shown, &names), state)?,
@@ -755,14 +758,13 @@ fn hidden(name: &EntryName, stat: Option<&Stat>) -> bool {
     name.as_os_str().as_encoded_bytes().starts_with(b".")
 }
 
-/// Whether a link's failure to lead to a directory says what it leads to:
-/// nothing, a non-directory, or a loop.  It is then a link and nothing more;
-/// any other failure is the walk's and is reported.
-fn names_no_directory(e: &io::Error) -> bool {
+/// Whether a failure to reach a directory says that none is there: nothing, or
+/// a non-directory.  Any other is the walk's and is reported.
+pub(crate) fn names_no_directory(e: &io::Error) -> bool {
     matches!(
         e.kind(),
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-    ) || crate::path::is_loop(e)
+    )
 }
 
 fn denied() -> io::Error {

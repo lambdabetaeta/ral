@@ -3,8 +3,8 @@
 use super::{Break, Settled, Shell};
 use crate::error::Error;
 use crate::fact::{InvalidCause, IoOperation, IoSubject};
-use crate::path::tree::{Entries, Filter, Walk, WalkEntry};
-use crate::path::{LeafMode, LexicalPath, Reading};
+use crate::path::tree::{Entries, Filter, Walk, WalkEntry, names_no_directory};
+use crate::path::{LeafMode, LexicalPath, Reading, walk as walk_path};
 use crate::text::quote_native;
 use std::ffi::OsStr;
 use std::io;
@@ -32,9 +32,11 @@ impl Shell {
         walk: impl FnOnce(&LexicalPath) -> Walk<F>,
     ) -> Settled<Option<AdmittedWalk<F>>> {
         let (root, spelled) = self.dynamic_env.resolver().resolve_named(named);
+        // A root that could not be reached is not absent: the walk reports it.
         if self
             .locate_existing::<Reading>(&root, LeafMode::NoFollow)?
             .is_none()
+            && (walk_path(&root, LeafMode::NoFollow).err()).is_none_or(|e| names_no_directory(&e))
         {
             return Ok(None);
         }
@@ -187,6 +189,29 @@ mod tests {
         }
         assert_eq!(walk.name(&open).unwrap(), shown(dir.path().join("open")));
         assert!(walk.next().unwrap().is_none());
+    }
+
+    /// A prefix that cannot be searched, or a link to itself on the way, is
+    /// no absence.
+    #[cfg(unix)]
+    #[test]
+    fn a_root_behind_a_barrier_is_an_error_not_absent() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("cycle", dir.path().join("cycle")).unwrap();
+        let gate = dir.path().join("gate");
+        std::fs::create_dir_all(gate.join("inner")).unwrap();
+        std::fs::set_permissions(&gate, PermissionsExt::from_mode(0o600)).unwrap();
+        let mut shell = core_shell();
+        let mut refused = |named: &str| {
+            let named = shown(dir.path().join(named));
+            let walk = shell.admitted_walk(&named, "walk", Walk::all);
+            walk.is_err() || walk.unwrap().is_some_and(|mut walk| walk.next().is_err())
+        };
+        let looped = refused("cycle/x");
+        let shut = rustix::process::geteuid().is_root() || refused("gate/inner");
+        std::fs::set_permissions(&gate, PermissionsExt::from_mode(0o700)).unwrap();
+        assert!(looped && shut);
     }
 
     #[cfg(unix)]
