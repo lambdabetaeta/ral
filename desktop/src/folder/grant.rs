@@ -1,7 +1,7 @@
 //! A shared folder is `exarch::vm`'s admission; an office program refuses more on top.
 
 use exarch::vm::Folder;
-use ral_core::path::{Met, RealPath, Trace, settings_trees, shown, whereabouts};
+use ral_core::path::{RealPath, settings_trees, shown, whereabouts};
 use std::path::Path;
 
 /// Admit a folder of documents for the program `name`: no home, nor what holds one, nor settings.
@@ -9,9 +9,9 @@ use std::path::Path;
 /// # Errors
 /// [`Folder::admit`]'s, and why a folder is too much to share.
 pub fn admit_documents(path: &Path, name: &str) -> Result<Folder, String> {
-    Folder::admit_where(path, |root| {
-        refuse_too_much(root, &Territory::of_this_host(name)?)
-    })
+    let folder = Folder::admit(path)?;
+    refuse_too_much(folder.root(), &Territory::of_this_host(name)?)?;
+    Ok(folder)
 }
 
 /// Refuse home, its ancestors and settings trees, but for a tree's folder of documents, and
@@ -37,7 +37,7 @@ fn refuse_too_much(root: &RealPath, territory: &Territory) -> Result<(), String>
 
     let tmp = &territory.scratch;
     let in_scratch = tmp.contains(root) && root != tmp;
-    let spared = |tree: &Trace| in_scratch && tree.real().contains_folded(tmp);
+    let spared = |tree: &RealPath| in_scratch && tree.contains_folded(tmp);
     let settings_refusal = || {
         format!(
             "{} is where the programs on this computer keep their own settings, \
@@ -55,15 +55,13 @@ fn refuse_too_much(root: &RealPath, territory: &Territory) -> Result<(), String>
             .filter(|name| name.as_os_str().as_encoded_bytes().starts_with(b"."))
     };
     let hidden = dot(root).is_some_and(|name| !(in_scratch && dot(tmp) == Some(name)));
-    let in_settings = |(tree, documents): &(Trace, Option<RealPath>)| {
-        tree.met_by(root) == Some(Met::Within)
-            && !documents.as_ref().is_some_and(|d| d.contains(root))
+    let in_settings = |(tree, documents): &(RealPath, Option<RealPath>)| {
+        tree.contains_folded(root) && !documents.as_ref().is_some_and(|d| d.contains(root))
     };
     if trees().any(in_settings) || hidden {
         return Err(settings_refusal());
     }
-    if let Some((tree, _)) = trees().find(|(tree, _)| tree.met_by(root) == Some(Met::Around)) {
-        let tree = tree.real();
+    if let Some((tree, _)) = trees().find(|(tree, _)| root.contains_folded(tree)) {
         return Err(format!(
             "{root} holds {tree}, where the programs on this computer keep their own settings, \
              and some of what is kept there runs by itself the next time you sign in. \
@@ -76,7 +74,7 @@ fn refuse_too_much(root: &RealPath, territory: &Territory) -> Result<(), String>
 #[derive(Debug)]
 struct Territory {
     home: RealPath,
-    settings: Vec<(Trace, Option<RealPath>)>,
+    settings: Vec<(RealPath, Option<RealPath>)>,
     scratch: RealPath,
 }
 
@@ -106,24 +104,25 @@ impl Territory {
             )
         })?;
         Ok(Self {
-            home: position(home, product_name)?.real().clone(),
+            home: position(home, product_name)?,
             settings: settings_trees(os, home, env)
                 .into_iter()
                 .map(|(tree, documents)| {
                     // One that cannot be looked up spares nothing.
                     let documents = documents.and_then(|d| position(&d, product_name).ok());
-                    let documents = documents.map(|d| d.real().clone());
                     Ok::<_, String>((position(&tree, product_name)?, documents))
                 })
                 .collect::<Result<_, _>>()?,
-            scratch: position(temp, product_name)?.real().clone(),
+            scratch: position(temp, product_name)?,
         })
     }
 }
 
 /// Absent settings trees are protected too; lookup failure refuses the grant.
-fn position(path: &Path, product_name: &str) -> Result<Trace, String> {
-    whereabouts(path).map_err(|e| format!("{product_name} could not look up {}: {e}.", shown(path)))
+fn position(path: &Path, product_name: &str) -> Result<RealPath, String> {
+    whereabouts(path)
+        .map(|trace| trace.real().clone())
+        .map_err(|e| format!("{product_name} could not look up {}: {e}.", shown(path)))
 }
 
 #[cfg(test)]
@@ -132,11 +131,6 @@ mod tests {
     use super::*;
     use crate::test_fixture::{OFFICE, WORKSPACE, workshop};
     use std::path::PathBuf;
-
-    fn real(path: &Path) -> RealPath {
-        let at = position(path, "Synod").expect("a fixture resolves");
-        at.real().clone()
-    }
 
     struct Fake {
         _dir: tempfile::TempDir,
@@ -157,13 +151,13 @@ mod tests {
                 settings: ["Roaming", "Local"]
                     .map(|tree| (at(app_data.join(tree)), None))
                     .into(),
-                scratch: real(&app_data.join("Local").join("Temp")),
-                home: real(&self.home),
+                scratch: at(app_data.join("Local").join("Temp")),
+                home: at(self.home.clone()),
             }
         }
 
         fn judged(&self, root: &Path) -> Result<(), String> {
-            let root = real(root);
+            let root = position(root, "Synod").expect("a fixture resolves");
             refuse_too_much(&root, &self.territory())
         }
     }
@@ -183,7 +177,7 @@ mod tests {
         .expect("the territory resolves");
         let tree = home.join(".config");
         assert!(!tree.exists(), "the settings tree must be absent: {tree:?}");
-        let root = real(&tree.join("autostart"));
+        let root = position(&tree.join("autostart"), "Synod").expect("an absent folder resolves");
         let message = refuse_too_much(&root, &territory)
             .expect_err("a folder inside an absent settings tree must be refused");
         assert!(
@@ -238,7 +232,7 @@ mod tests {
             let territory =
                 Territory::of("linux", Some(&home), env, &dir.path().join("tmp"), "Synod")
                     .expect("the territory resolves");
-            let root = real(&moved.join("ral"));
+            let root = position(&moved.join("ral"), "Synod").expect("a fixture resolves");
             let why = refuse_too_much(&root, &territory).expect_err("a moved settings folder");
             assert!(why.contains("keep their own settings"), "{why}");
         }
@@ -251,7 +245,7 @@ mod tests {
         let territory =
             Territory::of("linux", Some(&home), |_| None, &home, "Synod").expect("it resolves");
         for folder in [".ssh", ".gnupg/private", ".config/autostart"] {
-            let root = real(&home.join(folder));
+            let root = position(&home.join(folder), "Synod").expect("a fixture resolves");
             refuse_too_much(&root, &territory).expect_err(folder);
         }
     }
@@ -265,7 +259,7 @@ mod tests {
         let territory = Territory::of("linux", Some(&home), env, &dir.path().join("tmp"), "Synod")
             .expect("the territory resolves");
         for outer in [".local", ".dots"] {
-            let root = real(&home.join(outer));
+            let root = position(&home.join(outer), "Synod").expect("a fixture resolves");
             let why = refuse_too_much(&root, &territory).expect_err("a settings folder");
             assert!(!why.contains("inside it"), "{outer}: {why}");
         }
@@ -285,7 +279,7 @@ mod tests {
             let temp = dir.path().join("tmp");
             let territory = Territory::of("macos", Some(&home), env, &temp, "Synod")
                 .expect("the territory resolves");
-            let root = real(root);
+            let root = position(root, "Synod").expect("a fixture resolves");
             refuse_too_much(&root, &territory)
         };
         for folder in [&drive, &drive.join("Documents"), &drive.join("job")] {
@@ -325,10 +319,18 @@ mod tests {
         let Some(roaming) = std::env::var_os("APPDATA").map(PathBuf::from) else {
             return;
         };
-        let startup = real(&roaming.join(r"Microsoft\Windows\Start Menu\Programs\Startup"));
+        let startup = position(
+            &roaming.join(r"Microsoft\Windows\Start Menu\Programs\Startup"),
+            "Synod",
+        )
+        .expect("the Startup folder resolves");
         refuse_too_much(&startup, &territory).expect_err("the real Startup folder");
         let dir = workshop("grant-real-temp");
-        refuse_too_much(&real(dir.path()), &territory).expect("a folder inside temp");
+        refuse_too_much(
+            &position(dir.path(), "Synod").expect("the workshop resolves"),
+            &territory,
+        )
+        .expect("a folder inside temp");
     }
 
     #[test]

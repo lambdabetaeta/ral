@@ -57,10 +57,10 @@ pub use handle::{
 };
 #[cfg(unix)]
 pub(crate) use handle::{Vetted, walk_with};
+pub use identity::MatchedBy;
 #[cfg(windows)]
 pub(crate) use identity::windows_collision_key;
 pub(crate) use identity::{Depth, Subject, command_name_key};
-pub use identity::{MatchedBy, Met};
 #[cfg(test)]
 pub(crate) use lex::fold_dots;
 pub use lex::{

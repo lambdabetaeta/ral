@@ -1108,8 +1108,7 @@ fn opening_shares(
     launch_cwd: &std::path::Path,
     profile: policy::Profile,
 ) -> Result<vm::Shared, String> {
-    let unnamed = chosen.is_empty();
-    let chosen: Vec<_> = if unnamed {
+    let chosen: Vec<_> = if chosen.is_empty() {
         vec![(launch_cwd, false)]
     } else {
         (chosen.iter())
@@ -1117,15 +1116,10 @@ fn opening_shares(
             .collect()
     };
     let read_only = profile.confines_writes();
-    vm::opening_folders(chosen, vm::Folder::admit, read_only)
+    let admit = |path: &Path| vm::Folder::admit(path)?.clear_of_apps();
+    vm::opening_folders(chosen, admit, read_only)
         .map(|opened| vm::shared_of(&opened))
-        .map_err(|why| {
-            if unnamed {
-                format!("{why} Without --folder, the folder that exarch starts in is shared.")
-            } else {
-                why
-            }
-        })
+        .map_err(|why| format!("{why} (Without --folder, the launch directory is shared.)"))
 }
 
 fn combine_failures(result: Result<(), String>, failures: &[String]) -> Result<(), String> {

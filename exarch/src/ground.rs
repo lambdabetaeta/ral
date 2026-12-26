@@ -26,13 +26,27 @@ pub struct House {
 }
 
 impl House {
-    /// Admit the folder that was chosen at `path`, which was its own then: since, an agent may
-    /// have put a link there.
+    /// Admit the folder at `path`, for a `machine` or else for shells here, whose sandbox keeps
+    /// them from what the apps keep.
     ///
     /// # Errors
-    /// `admit`'s, and where the link leads.
-    pub fn admit_chosen(&self, path: &Path) -> Result<Folder, String> {
+    /// [`Self::admit`]'s, and for a machine [`Folder::clear_of_apps`]'s.
+    pub fn open(&self, path: &Path, machine: bool) -> Result<Folder, String> {
         let folder = (self.admit)(path)?;
+        if machine {
+            folder.clear_of_apps()
+        } else {
+            Ok(folder)
+        }
+    }
+
+    /// [`Self::open`], of the folder that was chosen at `path`, which was its own then: since,
+    /// an agent may have put a link there.
+    ///
+    /// # Errors
+    /// [`Self::open`]'s, and where the link leads.
+    pub fn admit_chosen(&self, path: &Path, machine: bool) -> Result<Folder, String> {
+        let folder = self.open(path, machine)?;
         if folder.root().as_path() == path {
             return Ok(folder);
         }
@@ -152,7 +166,8 @@ impl Shares {
     fn judge(&self, path: &Path, read_only: bool) -> Result<Tenure, String> {
         let live = || (self.tenures.iter()).filter(|t| t.shared());
         crate::vm::room_for(live().count() + 1)?;
-        let folder = self.house.admit_chosen(path)?;
+        let machine = matches!(self.place, Place::Machine(_));
+        let folder = self.house.admit_chosen(path, machine)?;
         folder.clear_of(live().map(|t| (&t.name, &t.folder)))?;
         // A vacated mount may still pin its folder until the machine is confirmed stopped.
         let pinned = (self.tenures.iter())
@@ -506,7 +521,8 @@ mod tests {
         assert_eq!(proofs(&shares), [Some(Proof::Gone)]);
         // Nor is it when a conversation starts again with its folders.
         let recorded = [(sub.as_path(), false)];
-        let opened = crate::vm::opening_folders(recorded, |path| HOUSE.admit_chosen(path), false);
+        let opened =
+            crate::vm::opening_folders(recorded, |path| HOUSE.admit_chosen(path, false), false);
         assert!(opened.is_err_and(|why| why.contains("now leads to")));
     }
 }
