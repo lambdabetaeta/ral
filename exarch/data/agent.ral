@@ -173,7 +173,8 @@ let tasks-edit = { |id f|
 let exarch-tasks = { |cmd|
   case $cmd [
     `list:   { |_| !{tasks-list} },
-    `clear:  { |_| tasks-sync [] },
+    `clear:  { |_| let _ = !{tasks-list}
+                 tasks-sync [] },
     `add:    { |desc|
                  let ts = !{tasks-list}
                  tasks-sync [...$ts, !{task-new !{tasks-next-id $ts} $desc}] },

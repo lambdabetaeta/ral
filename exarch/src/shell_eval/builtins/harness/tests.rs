@@ -273,6 +273,18 @@ fn the_task_kit_keeps_every_field_until_it_is_cleared() {
 }
 
 #[test]
+fn clearing_tasks_leaves_a_card_the_kit_does_not_know() {
+    let (_feed, mut session) = trunk();
+    ok(
+        &mut session,
+        "exarch-pins `set [key: 'tasks', body: `card ['mine']]",
+    );
+    eval(&mut session, "exarch-tasks `clear");
+    let read = ok(&mut session, "exarch-pins `read 'tasks'");
+    assert_shows(&read, &["mine"]);
+}
+
+#[test]
 fn the_goal_is_a_pin_until_it_is_cleared() {
     let (_feed, mut session) = trunk();
     ok(&mut session, "exarch-goal `set 'ship it'");
