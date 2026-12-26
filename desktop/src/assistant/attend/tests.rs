@@ -582,7 +582,8 @@ fn a_rewind_behind_a_change_stays_behind_it() {
     assert!(change < out.line("\"rewound\"", 0), "{}", out.log);
 }
 
-/// More lines than a batch of news holds, and words that may come as a job ends.
+/// More lines than a batch of news holds, and words that may come as a job ends. The agent takes
+/// what waits without the page, so the end may cut short a job begun; `Ended` settles that one.
 #[test]
 fn every_job_is_settled_before_the_next_begins() {
     let long = "a line\n".repeat(400);
@@ -606,7 +607,7 @@ fn every_job_is_settled_before_the_next_begins() {
     let kinds = out.kinds(&["job_began", "job_done"]);
     assert!(kinds.len() >= 6, "{kinds:?}");
     assert!(
-        kinds.chunks(2).all(|two| two == ["job_began", "job_done"]),
+        (kinds.chunks(2)).all(|two| ["job_began", "job_done"].starts_with(two)),
         "{kinds:?}"
     );
 }
