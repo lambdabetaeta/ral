@@ -182,7 +182,7 @@ fn open_stdin_source(
     let reader = match stdin {
         StdinSource::File(path) => {
             let rp = shell.resolve(path);
-            let file = if rp.is_discard() {
+            let file = if rp.is_direct_discard() {
                 open_discard()
             } else {
                 shell.locate::<Reading>(&rp)?.read()
@@ -240,7 +240,7 @@ fn check_outputs(
 /// The object a write to `path` is judged on, `None` for the discard device.
 fn locate_output(path: &str, shell: &mut Shell) -> Settled<Option<Located<Writing>>> {
     let rp = shell.resolve(path);
-    if rp.is_discard() {
+    if rp.is_direct_discard() {
         return Ok(None);
     }
     shell.locate(&rp).map(Some)

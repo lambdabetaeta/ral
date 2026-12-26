@@ -282,7 +282,7 @@ mod tests {
         let ups: std::path::PathBuf = std::iter::repeat_n("..", depth + 2).collect();
         let spelling = root.join("work/l").join(ups).join("dev/null");
         let rp = LexicalPath::absolute(&spelling).unwrap();
-        assert!(rp.is_discard(), "{}", spelling.display());
+        assert!(!rp.is_direct_discard(), "{}", spelling.display());
         let layer = layer(Grant {
             fs: Some(FsTable {
                 read: vec![absolute(&root)],
@@ -328,7 +328,6 @@ mod tests {
             std::os::unix::fs::symlink(&target, &link).unwrap();
             let spelling = link.join(&ups).join("dev/null");
             let rp = LexicalPath::absolute(&spelling).unwrap();
-            assert!(rp.is_discard(), "{}", spelling.display());
             assert!(!rp.is_direct_discard(), "{}", spelling.display());
 
             let mut shell = crate::test_helper::core_shell();
@@ -348,7 +347,7 @@ mod tests {
         let open_link = work.join("open_link");
         std::os::unix::fs::symlink(work.join("missing"), &open_link).unwrap();
         let open_rp = LexicalPath::absolute(&open_link.join(&ups).join("dev/null")).unwrap();
-        assert!(open_rp.is_discard());
+        assert!(!open_rp.is_direct_discard());
         let mut shell = crate::test_helper::core_shell();
         let outcome = shell.with_layer(layer(policy), |sh| {
             sh.locate_existing::<Reading>(&open_rp, LeafMode::Follow)

@@ -142,6 +142,81 @@ fn two_files_take_a_stream_each_and_the_discard_device_takes_both() {
     assert!(writes.is_empty(), "{writes:?}");
 }
 
+/// A `..` after a link leaves where the link leads, whatever the spelling folds to.
+#[cfg(unix)]
+#[test]
+fn a_path_folding_to_the_discard_device_is_the_file_it_walks_to() {
+    use std::io::Read as _;
+
+    let (_dir, root) = scratch();
+    let depth = root.components().count() - 1;
+    let deep = root.join(std::iter::repeat_n("a", depth + 2).collect::<PathBuf>());
+    std::fs::create_dir_all(&deep).unwrap();
+    std::os::unix::fs::symlink(deep, root.join("link")).unwrap();
+    let file = root.join("dev/null");
+    std::fs::create_dir(root.join("dev")).unwrap();
+    std::fs::write(&file, "old\n").unwrap();
+    let ups: PathBuf = std::iter::repeat_n("..", depth + 2).collect();
+    let spelled = root.join("link").join(ups).join("dev/null");
+    let spelled = text(&spelled).to_owned();
+    let mut shell = core_shell();
+
+    let stdin = StdinSource::File(spelled.clone());
+    let Source::Reader(reader) = open_stdin_source(&stdin, &Mooring::adrift(), &mut shell).unwrap()
+    else {
+        panic!("a file is read through a reader");
+    };
+    let mut read = String::new();
+    reader
+        .interruptible(shell.scope.clone())
+        .read_to_string(&mut read)
+        .unwrap();
+    assert_eq!(read, "old\n");
+
+    let redirects = Redirects {
+        stdin: None,
+        stdout: Some((WriteMode::Write, spelled)),
+        stderr: None,
+    };
+    with_redirects(&redirects, None, &Mooring::adrift(), &mut shell, |shell| {
+        shell.write_stdout(b"new\n")?;
+        Ok(Value::UNIT)
+    })
+    .unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"new\n");
+
+    // Under a grant the walk's end is judged.
+    let grant = layer(Grant {
+        fs: Some(FsTable {
+            write: vec![absolute(text(&root))],
+            deny: vec![absolute(text(&file))],
+            ..FsTable::default()
+        }),
+        ..Grant::default()
+    });
+    let (result, _) = shell.with_layer(grant, |shell| {
+        let spelled = redirects
+            .stdout
+            .as_ref()
+            .map(|(_, path)| path.as_str())
+            .unwrap();
+        run(
+            shell,
+            &outputs((WriteMode::Write, spelled), (WriteMode::Stream, DISCARD)),
+        )
+    });
+    assert!(
+        matches!(&result, Err(Break::Error(e)) if matches!(e.reason, Reason::Denied(_))),
+        "{result:?}"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), b"new\n");
+
+    // With none, a walk that reaches the device writes it.
+    let device = "/dev/../dev/null";
+    let through = outputs((WriteMode::Write, device), (WriteMode::Stream, device));
+    run(&mut shell, &through).0.unwrap();
+}
+
 #[test]
 fn a_refused_stderr_leaves_stdouts_file_untouched() {
     let (_dir, root) = scratch();

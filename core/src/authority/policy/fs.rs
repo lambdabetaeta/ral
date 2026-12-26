@@ -813,7 +813,7 @@ mod tests {
         let ups: PathBuf = std::iter::repeat_n("..", depth + 2).collect();
         let indirect = LexicalPath::absolute(&link.join(ups).join("dev/null")).unwrap();
         let direct = LexicalPath::absolute_str("/dev/null").unwrap();
-        assert!(indirect.is_discard() && !indirect.is_direct_discard());
+        assert!(!indirect.is_direct_discard());
 
         let grants = reading_all_but(tree.root(), &["secret"]);
         let judged = |at| {

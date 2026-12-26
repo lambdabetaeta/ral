@@ -535,33 +535,6 @@ fn list_dir_judges_a_linked_entry_as_the_link() {
     assert_eq!(under("deep/link", "length !{list-dir deep}"), "1");
 }
 
-/// The discard device is opened by its fixed name, never by a spelling: a
-/// redirect to one that folds to `/dev/null` and leads, through a link, to a
-/// regular file writes the device and leaves the file be.
-#[cfg(unix)]
-#[test]
-fn a_redirect_through_a_link_spelling_that_folds_to_the_device_writes_the_device() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = std::fs::canonicalize(tmp.path()).unwrap();
-    // `link`, then enough `..` to fold away `link` and every name of `dir`,
-    // and, since the link leads that many levels below `p`, to climb back to
-    // `p` through it.
-    let ups = dir.components().count();
-    let mut deep = dir.join("p");
-    deep.extend((0..ups).map(|level| format!("c{level}")));
-    std::fs::create_dir_all(&deep).unwrap();
-    std::fs::create_dir_all(dir.join("p/dev")).unwrap();
-    std::fs::write(dir.join("p/dev/null"), b"").unwrap();
-    std::os::unix::fs::symlink(&deep, dir.join("link")).unwrap();
-    let mut spelling = dir.join("link");
-    spelling.extend(std::iter::repeat_n("..", ups));
-    spelling.push("dev/null");
-
-    let body = format!("echo swallowed > '{}'", spelling.display());
-    run_in(&dir, &body).expect("the device swallows the write");
-    assert_eq!(std::fs::read(dir.join("p/dev/null")).unwrap(), b"");
-}
-
 /// Under a grant that leaves files alone, no name leads to a process's memory.
 #[cfg(target_os = "linux")]
 #[test]

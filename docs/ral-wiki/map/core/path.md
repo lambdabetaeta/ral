@@ -12,7 +12,7 @@ covers_paths: [core/src/path/, core/src/path.rs]
 
 - `lex.rs`, `lex/` — the lexer: `head.rs` parses a head once (`parse_bytes`, `Parsed`, `HeadKind`, `HeadSpelling`) and every head predicate projects from it; `anchoring.rs`, `fold.rs` (the `.`/`..` fold), `join.rs`, `name.rs`, `eligibility.rs` (`grant_eligibility`, `classify_subpath`, `AbsolutePathRefusal`, `RelativeSubpathRefusal`), `command.rs` (`names_a_path`).
 - `rules.rs` — `PathRules`: which platform's rules a question is asked under.
-- `forms.rs` — `CwdPath`, `LexicalPath` (`is_discard`, `is_direct_discard`), and `GrantSpelling` (`from_path`, `from_surface`, `shown`, `slashed`).
+- `forms.rs` — `CwdPath`, `LexicalPath` (`is_direct_discard`), and `GrantSpelling` (`from_path`, `from_surface`, `shown`, `slashed`).
 - `resolver.rs` — `Resolver::{resolve, resolve_named, anchor}`, the only makers of a `LexicalPath`.
 - `abbrev.rs` — the written abbreviations `~` and `xdg:` (`Abbrev`), expanded once, never in a string (`expand_typed` alone, for what a person typed); `basedir.rs` — `XdgKind`, `resolve_xdg_in`, `settings_trees`, `app_dir` ([[invariants/an-xdg-directory-has-one-resolver|an-xdg-directory-has-one-resolver]]).
 - `device.rs` — the discard device and DOS reserved names; `namespace.rs` — `FarPath`, `EnginePath` (whose machine a path names, [[invariants/a-far-path-is-spelled-by-its-machine|a-far-path-is-spelled-by-its-machine]]).
