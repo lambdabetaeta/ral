@@ -50,7 +50,7 @@ The collector forgives thread stops by node identity and external deaths by the 
 
 ## A lone command
 
-`CollectState::lone` is a collector of one external. `settle_lone` reclaims the terminal against the leader's recorded death, since no anchor reports a key. It uses the same drain and domain settlement, releases the owned group handle, then classifies the ending and applies delivery and cleanup before returning. A confined command alone is collected the same way; inside a stage its group is a payload, killed as its end is filed.
+`CollectState::lone` is a collector of one external. `settle_lone` reclaims the terminal against the leader's recorded death, since no anchor reports a key. If the command died and a cause is then in force, it kills the group, as `join` does a pipeline's; a command that caught the key or ended by itself leaves its group alone. It uses the same drain and domain settlement, releases the owned group handle, then classifies the ending and applies delivery and cleanup before returning. A confined command alone is collected the same way; inside a stage its group is a payload, killed as its end is filed.
 
 ## Teardown
 

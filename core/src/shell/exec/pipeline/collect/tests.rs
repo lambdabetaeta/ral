@@ -1223,6 +1223,36 @@ fn a_lone_foreground_childs_terminal_cancellation_precedes_drain_joins() {
     );
 }
 
+/// A key ends what a lone command left in its group only if it ended the command.
+#[cfg(unix)]
+#[test]
+fn a_key_that_ends_a_lone_command_ends_its_group() {
+    crate::isolated!(a_key_that_ends_a_lone_command_ends_its_group, || {
+        for (then, stopped) in [
+            ("kill -INT $$", true),
+            ("trap 'exit 0' INT; kill -INT $$", false),
+            ("trap 'exit 130' INT; kill -INT $$", false),
+        ] {
+            let frame = SessionScope::default().child();
+            let (child, left) = spawn_stage_with_grandchild(Placement::NewSession, then);
+            let lone = Spawned {
+                child,
+                group: Group::Owns,
+                domain: None,
+                terminal: assumed_terminal(stand_in(), &frame),
+            };
+            let settled = unconfined(lone, "sh", Drains::default()).collect(&lone_shell(&frame));
+            assert_eq!(frame.is_cancelled(), stopped, "{then}: {settled:?}");
+            if stopped {
+                assert_dies(left);
+            } else {
+                let spared = unsafe { libc::kill(left, libc::SIGKILL) } == 0;
+                assert!(spared, "{then}");
+            }
+        }
+    });
+}
+
 /// A terminal interrupt after reclamation ends the remaining pipe holder.
 #[cfg(unix)]
 #[test]

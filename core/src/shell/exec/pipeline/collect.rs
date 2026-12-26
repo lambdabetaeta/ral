@@ -815,6 +815,10 @@ impl CollectState {
             std::panic::resume_unwind(Box::new(UNREPORTED.to_owned()));
         };
         std::mem::take(&mut self.terminal).reclaim(outcome.death());
+        // The key is told only now. As for a pipeline, what the command left ends.
+        if outcome.death().is_some() && self.scope.is_cancelled() {
+            self.owned.iter().for_each(GroupHandle::kill);
+        }
         let ExternalEnd {
             domain,
             drains,
