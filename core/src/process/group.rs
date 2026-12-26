@@ -12,7 +12,7 @@ use super::cancel::{CancelCause, Scope};
 use super::outcome::Signal;
 #[cfg(unix)]
 use super::signal::KILL;
-use super::{Lender, TerminalSnapshot};
+use super::{Ear, Lender, TerminalSnapshot};
 
 #[cfg(target_os = "linux")]
 pub(crate) mod pidfd;
@@ -195,8 +195,8 @@ impl std::fmt::Debug for GroupHandle {
 /// `execve`; Windows maps it onto a Job Object at the launch boundary.
 #[derive(Debug)]
 pub(crate) enum Placement {
-    /// Inherit the parent's pgid — no `setpgid` call.
-    Inherit,
+    /// Inherit the parent's pgid — no `setpgid` call. Its keys are ral's too.
+    Inherit(Ear),
     /// Lead a fresh session and process group with no controlling terminal.
     NewSession,
     /// Join a pipeline's group as a non-leader, under the stage scope its
@@ -207,6 +207,12 @@ pub(crate) enum Placement {
 }
 
 impl Placement {
+    #[cfg(test)]
+    pub(crate) fn inherit() -> Self {
+        let home = crate::process::SessionScope::default().child();
+        Self::Inherit(Ear::sharing(home))
+    }
+
     /// The loan that this placement makes a confined program, whose session is
     /// its own wherever it is placed.
     #[cfg(unix)]
@@ -219,14 +225,14 @@ impl Placement {
                 let lender = lender.filter(|lender| held(lender) == Ok(group.as_pid()));
                 lender.map(Lender::capture)
             }
-            Self::Inherit | Self::NewSession => None,
+            Self::Inherit(_) | Self::NewSession => None,
         }
     }
 
     /// The child-side group placement step.
     pub(super) fn step(&self) -> Step {
         match self {
-            Self::Inherit => Step::Inherit,
+            Self::Inherit(_) => Step::Inherit,
             #[cfg(unix)]
             Self::Tenant(snapshot) => Step::Foreground(snapshot.terminal()),
             #[cfg(windows)]

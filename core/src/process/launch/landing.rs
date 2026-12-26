@@ -33,7 +33,7 @@ impl Launch {
 impl Placement {
     fn land(self) -> (Group, TerminalGuard) {
         let group = match self {
-            Self::Inherit => Group::Shares,
+            Self::Inherit(ear) => return (Group::Shares, TerminalGuard::shared(ear)),
             Self::NewSession => Group::Owns,
             Self::Join(membership) => Group::Joins(membership),
             Self::Tenant(snapshot) => return (Group::Owns, snapshot.lent()),
@@ -152,7 +152,7 @@ mod tests {
                     .group()
                     .expect("a leader holds its Job");
                 for placement in [
-                    Placement::Inherit,
+                    Placement::inherit(),
                     Placement::NewSession,
                     Placement::Join(Membership::new(joined, Scope::clone(&scope))),
                 ] {

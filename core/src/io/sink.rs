@@ -722,7 +722,7 @@ mod tests {
         launch.arg("hi");
         let _drains = io.install(&mut launch);
         let scope = SessionScope::default().child();
-        let spawned = launch.spawn(crate::process::Placement::Inherit, &scope);
+        let spawned = launch.spawn(crate::process::Placement::inherit(), &scope);
         spawned.expect("spawn").child.reap().expect("reap");
 
         let mut said = [0; 3];

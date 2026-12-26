@@ -359,7 +359,7 @@ fn spawned(
         .expect("build confined launch");
     launch.launch_mut().stdin(StdioSpec::Null);
     streams(launch.launch_mut());
-    let spawned = launch.spawn(Placement::Inherit, scope).expect("spawn");
+    let spawned = launch.spawn(Placement::inherit(), scope).expect("spawn");
     assert!(
         spawned.group.wrapped_payload().is_some(),
         "a kept launch is wrapped"

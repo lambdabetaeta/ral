@@ -1,18 +1,21 @@
-//! Terminal signals reported by a foreground group.
+//! Terminal signals that reached a child's group.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::process::Signal;
-use crate::process::cancel::{CancelCause, ScopeNode};
+use crate::process::cancel::{CancelCause, ScopeNode, interrupt_epoch};
 use crate::process::signal::terminal_cancel_cause;
 
-/// Hears the keys of one loan. An anchor's reader shares it with the guard.
+/// Hears the keys of one loan, or of one child in ral's own group. An anchor's
+/// reader shares it with the guard.
 #[derive(Clone, Debug)]
 pub(crate) struct Ear {
     home: ScopeNode,
     /// The strongest cause already delivered to the foreground group, encoded.
     reported: Arc<AtomicU8>,
+    /// In ral's own group, the interrupts there were at the child's birth.
+    shared: Option<u64>,
 }
 
 impl Ear {
@@ -20,13 +23,27 @@ impl Ear {
         Self {
             home,
             reported: Arc::default(),
+            shared: None,
+        }
+    }
+
+    pub(crate) fn sharing(home: ScopeNode) -> Self {
+        Self {
+            shared: Some(interrupt_epoch()),
+            ..Self::new(home)
         }
     }
 
     /// Report the cause before striking: who sees the strike must know that the
     /// group has had its signal.
     pub(crate) fn hear(&self, signal: Signal) {
-        if let Some(cause) = terminal_cancel_cause(signal) {
+        // In ral's group a death is a key's only if ral was interrupted too. Its
+        // handler has run by then; the forwarder may not have struck yet.
+        let keyed = |&cause: &CancelCause| {
+            (self.shared)
+                .is_none_or(|born| cause == CancelCause::Interrupted && interrupt_epoch() > born)
+        };
+        if let Some(cause) = terminal_cancel_cause(signal).filter(keyed) {
             self.reported.fetch_max(cause as u8, Ordering::Release);
             self.home.cancel(cause);
         }

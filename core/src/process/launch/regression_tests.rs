@@ -73,7 +73,7 @@ fn a_wrappers_failed_exec_is_refused_kept_and_detached() {
         reported(cmd, report().0, Some(ownership))
     };
     for why in [
-        kept(launch(Ownership::Kept), Placement::Inherit, &scope),
+        kept(launch(Ownership::Kept), Placement::inherit(), &scope),
         detached(launch(Ownership::Surrendered), &scope),
     ] {
         assert!(matches!(
@@ -102,7 +102,7 @@ fn a_wrappers_unstarted_report_preserves_the_programs_errno_kept_and_detached() 
         Some(Ownership::Surrendered),
     );
     for why in [
-        kept(stand_in, Placement::Inherit, &scope),
+        kept(stand_in, Placement::inherit(), &scope),
         detached(surrendered, &scope),
     ] {
         assert!(
@@ -293,7 +293,7 @@ fn wrapped_startup_failure_kills_the_transferred_payload_group() {
                 let (finished, finish) = mpsc::channel();
                 let worker = std::thread::spawn(move || {
                     finished
-                        .send(kept(launch, Placement::Inherit, &worker_scope))
+                        .send(kept(launch, Placement::inherit(), &worker_scope))
                         .unwrap();
                 });
                 ours.expect(super::StandIn::HELD)
@@ -337,7 +337,7 @@ fn failed_wrapped_startup_kills_and_reaps_the_wrapper() {
                 let (finished, finish) = mpsc::channel();
                 let worker = std::thread::spawn(move || {
                     finished
-                        .send(kept(launch, Placement::Inherit, &worker_scope))
+                        .send(kept(launch, Placement::inherit(), &worker_scope))
                         .unwrap();
                 });
                 ready.expect(b'R').unwrap();
@@ -414,7 +414,7 @@ fn a_nonexistent_cwd_is_spawn_before_setup_not_stdio_or_program_failure() {
     command.current_dir(temp.path().join("absent"));
     let launch = ProgramLaunch::Direct(Launch::from_command(command));
     let scope = SessionScope::default().child();
-    let why = crate::test_helper::refusal(kept(launch, Placement::Inherit, &scope));
+    let why = crate::test_helper::refusal(kept(launch, Placement::inherit(), &scope));
     assert!(
         matches!(&why, LaunchFailure::Launcher(LauncherFailure::SpawnBeforeSetup {
             subject: LaunchImageSubject::File(image),

@@ -93,7 +93,7 @@ mod tests {
         cmd.limit_resources().unwrap();
         let mut child = cmd
             .spawn(
-                Placement::Inherit,
+                Placement::inherit(),
                 &crate::process::SessionScope::default().child(),
             )
             .unwrap()

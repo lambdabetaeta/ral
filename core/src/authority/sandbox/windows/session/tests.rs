@@ -145,7 +145,7 @@ fn a_contained_launch_started_under_a_stop_makes_no_child() {
         projection: Box::new(projection),
         image: None,
     };
-    let spawned = launch.spawn(Placement::Inherit, &stopped);
+    let spawned = launch.spawn(Placement::inherit(), &stopped);
     assert!(
         matches!(spawned, Err(Unstarted::Stopped(_))),
         "{:?}",
@@ -354,7 +354,7 @@ fn spawn_after_confinement<T: Send>(
         });
         test_phase::install(reached_tx, release_rx);
         let spawned = launch.spawn(
-            crate::process::Placement::Inherit,
+            crate::process::Placement::inherit(),
             &crate::process::SessionScope::default().child(),
         );
         (spawned, observer.join().expect("spawn observer"))
@@ -378,7 +378,7 @@ fn assert_reads(
 fn assert_launch_reads(launch: ProgramLaunch, relative: &str, readable: bool) {
     let child = launch
         .spawn(
-            crate::process::Placement::Inherit,
+            crate::process::Placement::inherit(),
             &crate::process::SessionScope::default().child(),
         )
         .unwrap()
@@ -634,7 +634,7 @@ fn an_image_is_granted_to_its_own_launch_alone() {
                 image: Some(image.clone()),
             }
             .spawn(
-                Placement::Inherit,
+                Placement::inherit(),
                 &crate::process::SessionScope::default().child(),
             )
             .unwrap()
@@ -677,7 +677,7 @@ fn a_read_write_folder_every_sandbox_may_write_admits_a_create() {
         let launch = confined(&writable, &w, "echo ok>made.txt").unwrap();
         let mut child = launch
             .spawn(
-                Placement::Inherit,
+                Placement::inherit(),
                 &crate::process::SessionScope::default().child(),
             )
             .unwrap()

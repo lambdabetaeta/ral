@@ -10,7 +10,7 @@ fn only_create_process_s_failure_is_the_program_s() {
     let refused = |launch: Launch| {
         matches!(
             launch.spawn(
-                Placement::Inherit,
+                Placement::inherit(),
                 &crate::process::SessionScope::default().child()
             ),
             Err(Unstarted::Refused(_))
@@ -22,7 +22,7 @@ fn only_create_process_s_failure_is_the_program_s() {
     assert!(refused(nul));
     assert!(matches!(
         Launch::new(r"C:\ral-no-such-dir\tool.exe").spawn(
-            Placement::Inherit,
+            Placement::inherit(),
             &crate::process::SessionScope::default().child()
         ),
         Err(Unstarted::Program(_))
@@ -103,7 +103,7 @@ fn a_child_reads_argument_zero_as_it_was_given() {
         launch.stdin(StdioSpec::Null);
         launch.stdout(StdioSpec::Null).stderr(StdioSpec::Null);
         let scope = crate::process::SessionScope::default().child();
-        let Ok(mut spawned) = launch.spawn(Placement::Inherit, &scope) else {
+        let Ok(mut spawned) = launch.spawn(Placement::inherit(), &scope) else {
             panic!("the test binary starts as {zero:?}");
         };
         assert!(spawned.child.reap().unwrap().success(), "{zero:?}");

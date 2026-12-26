@@ -135,7 +135,7 @@ fn start_granted<R>(
         let started = command
             .start(
                 Connection::new(&Source::Empty, &discard, &discard).unwrap(),
-                Placement::Inherit,
+                Placement::inherit(),
                 &shell.scope,
             )
             .unwrap_or_else(|broke| panic!("the confined sh must start: {broke:?}"));

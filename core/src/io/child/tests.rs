@@ -171,7 +171,7 @@ fn failed_spawn_releases_writers_without_starting_drains() {
         .unwrap()
         .install(&mut launch);
     let scope = SessionScope::default().child();
-    assert!(launch.spawn(Placement::Inherit, &scope).is_err());
+    assert!(launch.spawn(Placement::inherit(), &scope).is_err());
     let drains = pending.start(&scope).unwrap();
     drains.join_under(&scope, || panic!("not cancelled"));
     assert_eq!(bytes.take().bytes, b"");
@@ -197,7 +197,7 @@ fn merged_child_streams_reach_the_same_reader_on_each_platform() {
         .unwrap()
         .install(&mut launch);
     let scope = SessionScope::default().child();
-    let mut child = launch.spawn(Placement::Inherit, &scope).unwrap().child;
+    let mut child = launch.spawn(Placement::inherit(), &scope).unwrap().child;
     assert!(child.take_stdout().is_none());
     assert!(child.take_stderr().is_none());
     let drains = pending.start(&scope).unwrap();

@@ -127,7 +127,9 @@ A child's death passes through `command::ending`, which asks `WaitOutcome::cance
 - a pipeline's loan is held by its collector: the reader of its anchor's reports raises the cause of each terminal signal, during the wait for a program to start too, and the teardown follows from the scope read at the next slice, which lets a shield hold it off;
 - an external inside a stage body is the one case the loan cannot settle: its collector reads the scope as the reaper posts its death, racing the strike. If it loses, the stage reads `signaled 2`, a failure ranking under the stop the run's own poll then raises, so the run stops either way.
 
-Without a foreground loan (exarch, an event hook, a stage thread, a worker's pipeline), a reported signal raises no new cause. A child's self-inflicted SIGINT is then a failure unless there is already a matching cause in force. On Windows ral already hears Ctrl-C itself, so no loan attributes a key and a Windows teardown ends every process it kills with one fixed exit code.
+A command in ral's own group, as an event hook runs one, has an `Ear` but no loan (`Placement::Share`). A key signals it and ral together, so its death by SIGINT raises `Interrupted` if `interrupt_epoch` has moved since its birth, and nothing otherwise: the forwarder's strike may lag the death, but ral's handler has run by then.
+
+Elsewhere without a foreground loan (exarch, a stage thread, a worker's pipeline), a reported signal raises no new cause. A child's self-inflicted SIGINT is then a failure unless there is already a matching cause in force. On Windows ral already hears Ctrl-C itself, so no loan attributes a key and a Windows teardown ends every process it kills with one fixed exit code.
 
 ## See also
 

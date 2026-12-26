@@ -551,7 +551,7 @@ impl Launch {
         self.stdout(StdioSpec::Piped).stderr(StdioSpec::Piped);
         let unstopped = crate::process::SessionScope::default().child();
         Ok(output(
-            self.spawn(crate::process::Placement::Inherit, &unstopped)?,
+            self.spawn(crate::process::Placement::inherit(), &unstopped)?,
         ))
     }
 }
@@ -801,7 +801,7 @@ mod tests {
             let why = if detached {
                 launch.spawn_detached(&unstopped()).err()
             } else {
-                launch.spawn(Placement::Inherit, &unstopped()).err()
+                launch.spawn(Placement::inherit(), &unstopped()).err()
             };
             assert!(matches!(
                 refusal(why),
@@ -899,12 +899,12 @@ mod tests {
             assert!(said.contains("place the child in process group"), "{said}");
         }
         let missing = "ral-no-such-program-exists";
-        let own = Launch::new(missing).spawn(Placement::Inherit, &unstopped());
+        let own = Launch::new(missing).spawn(Placement::inherit(), &unstopped());
         assert!(matches!(
             own.err(),
             Some(Unstarted::Program(e)) if e.kind() == std::io::ErrorKind::NotFound
         ));
-        let launchers = confined(missing).spawn(Placement::Inherit, &unstopped());
+        let launchers = confined(missing).spawn(Placement::inherit(), &unstopped());
         assert!(matches!(
             refusal(launchers.err()),
             LaunchFailure::Launcher(crate::fact::LauncherFailure::Exec { .. })
@@ -936,8 +936,8 @@ mod tests {
     fn a_launch_started_under_a_stop_makes_no_child() {
         let stopped = unstopped();
         stopped.cancel(CancelCause::Cancelled);
-        let direct = Launch::new("/bin/sh").spawn(Placement::Inherit, &stopped);
-        let kept = confined("/bin/sh").spawn(Placement::Inherit, &stopped);
+        let direct = Launch::new("/bin/sh").spawn(Placement::inherit(), &stopped);
+        let kept = confined("/bin/sh").spawn(Placement::inherit(), &stopped);
         let survivor = confined("/bin/sh").spawn_detached(&stopped);
         for why in [direct.err(), kept.err(), survivor.err()] {
             assert!(matches!(why, Some(Unstarted::Stopped(_))), "{why:?}");

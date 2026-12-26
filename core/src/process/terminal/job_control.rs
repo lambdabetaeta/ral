@@ -1,5 +1,7 @@
 //! The group-owner decision and the terminal input each placement permits.
 
+use super::keys::Ear;
+use crate::process::cancel::ScopeNode;
 use crate::process::{Membership, Placement, TerminalPermit};
 
 /// Who owns the group a launch is about to land in.
@@ -9,6 +11,7 @@ pub(crate) enum GroupOwner<'a> {
     Session {
         permit: Option<TerminalPermit<'a>>,
         interactive: bool,
+        home: &'a ScopeNode,
     },
 }
 
@@ -29,17 +32,19 @@ impl Placement {
             GroupOwner::Session {
                 permit: None,
                 interactive: true,
-            } => Self::Inherit,
+                home,
+            } => Self::Inherit(Ear::sharing(home.clone())),
             GroupOwner::Session {
                 permit: None,
                 interactive: false,
+                ..
             } => Self::NewSession,
         }
     }
 
     pub(crate) fn input(&self) -> TerminalInput {
         match self {
-            Self::Inherit | Self::Join(_) | Self::Tenant(_) => TerminalInput::Readable,
+            Self::Inherit(_) | Self::Join(_) | Self::Tenant(_) => TerminalInput::Readable,
             Self::NewSession => TerminalInput::Withheld,
         }
     }

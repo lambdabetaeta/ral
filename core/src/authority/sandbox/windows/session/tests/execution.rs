@@ -38,7 +38,7 @@ fn run(projection: &SandboxProjection, cwd: &Path, line: &str) -> Output {
         confined(projection, cwd, line)
             .expect("confine the matrix probe")
             .spawn(
-                Placement::Inherit,
+                Placement::inherit(),
                 &crate::process::SessionScope::default().child(),
             ),
     )

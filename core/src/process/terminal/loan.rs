@@ -64,7 +64,7 @@ impl TerminalSnapshot {
     pub(crate) fn lent(self) -> TerminalGuard {
         #[cfg(unix)]
         self.saved.carry_keys();
-        TerminalGuard(Some(Box::new((self.ear, self.saved))))
+        TerminalGuard(Some(Box::new((self.ear, Some(self.saved)))))
     }
 }
 
@@ -84,12 +84,17 @@ impl Lender {
     }
 }
 
-/// A loan that is out, if there is one.
+/// Who hears a child's keys, if anyone, and the loan that is out, if one is.
 #[derive(Default)]
-pub(crate) struct TerminalGuard(Option<Box<(Ear, sys::Saved)>>);
+pub(crate) struct TerminalGuard(Option<Box<(Ear, Option<sys::Saved>)>>);
 
 impl TerminalGuard {
-    /// The strongest cause that a key has delivered to the group lent the terminal.
+    /// No loan: the child is in ral's own group.
+    pub(crate) fn shared(ear: Ear) -> Self {
+        Self(Some(Box::new((ear, None))))
+    }
+
+    /// The strongest cause that a key has delivered to the child's group.
     pub(crate) fn reported_cause(&self) -> Option<CancelCause> {
         self.0.as_ref()?.0.reported_cause()
     }
