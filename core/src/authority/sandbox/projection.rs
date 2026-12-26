@@ -1,14 +1,12 @@
 //! At spawn, fold the same filesystem and exec tables the guard judges.
 //! Launch support joins as allowances subject to all exclusions.
 
-#[cfg(unix)]
-use crate::authority::policy::Extent;
 use crate::authority::policy::{
     Admitted, Baseline, ExecRules, FsAllow, FsOp, FsRules, Gpu, GrantPath, GrantStack, Join,
     KernelRules, Net, region, rules,
 };
 #[cfg(seccomp)]
-use crate::authority::policy::{ExecDeny, KernelAllow, Meet};
+use crate::authority::policy::{ExecDeny, Extent, KernelAllow, Meet};
 #[cfg(unix)]
 use crate::authority::policy::{Subject, Withheld};
 #[cfg(unix)]

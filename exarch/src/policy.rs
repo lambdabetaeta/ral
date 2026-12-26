@@ -412,6 +412,16 @@ mod tests {
         GrantResolver::at(EnvVars::new(), cwd).with_scratch(Some(scratch()))
     }
 
+    /// `pairs`, and none of this host's `XDG_*_HOME`: an empty one is no override.
+    #[cfg(unix)]
+    fn alone<const N: usize>(pairs: [(&str, &str); N]) -> EnvVars {
+        let xdg = PathBase::all().filter_map(|anchor| match anchor {
+            PathBase::Xdg(kind) => Some((kind.env_var(), "")),
+            _ => None,
+        });
+        EnvVars::from_pairs(pairs.into_iter().chain(xdg)).unwrap()
+    }
+
     /// A carve-out the resolve refuses is refused in its words, hint and all.
     #[cfg(unix)]
     #[test]
@@ -560,17 +570,9 @@ mod tests {
             std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let path = ral_core::path::utf8(bin.path()).expect("a Unicode tempdir");
-        // An empty `XDG_*_HOME` is no override: the default under `HOME`.
-        let xdg = PathBase::all().filter_map(|anchor| match anchor {
-            PathBase::Xdg(kind) => Some((kind.env_var(), "")),
-            _ => None,
-        });
-        let env = [("HOME", "/fixture/home"), ("PATH", path)]
-            .into_iter()
-            .chain(xdg);
+        let env = [("HOME", "/fixture/home"), ("PATH", path)];
         let cwd = CwdPath::new(PathBuf::from("/fixture/work")).expect("an absolute cwd");
-        let resolver = GrantResolver::at(EnvVars::from_pairs(env).unwrap(), cwd)
-            .with_scratch(Some("/fixture/scratch"));
+        let resolver = GrantResolver::at(alone(env), cwd).with_scratch(Some("/fixture/scratch"));
         let credential = PathBuf::from("/fixture/home/.local/state/exarch/credentials.json");
         let own = Path::new("/fixture/bin/exarch");
         let Invocation { stack, .. } =
@@ -601,15 +603,13 @@ mod tests {
             std::fs::create_dir(dir).unwrap();
         }
         std::os::unix::fs::symlink(&secret, work.join("data")).unwrap();
-        let env = [("HOME", &home), ("PATH", &work.join("data"))]
-            .map(|(name, path)| (name, path.to_str().unwrap().to_owned()));
-        let resolver = GrantResolver::at(
-            EnvVars::from_pairs(env).unwrap(),
-            CwdPath::new(work).unwrap(),
-        )
-        .with_scratch(Some(scratch()))
-        .with_cwd_rewritable()
-        .unwrap();
+        let path = work.join("data");
+        let env =
+            [("HOME", &home), ("PATH", &path)].map(|(name, path)| (name, path.to_str().unwrap()));
+        let resolver = GrantResolver::at(alone(env), CwdPath::new(work).unwrap())
+            .with_scratch(Some(scratch()))
+            .with_cwd_rewritable()
+            .unwrap();
         let (extension, own) = (home.join("mine.ral"), home.join("exarch"));
         let open = |profile: &str, source: &str| {
             std::fs::write(&extension, format!("return {source}\n")).unwrap();
