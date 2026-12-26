@@ -131,10 +131,7 @@ fn a_link_planted_under_a_grant_is_no_grant_when_it_is_read_again() {
         );
         let out = common::run("reading", &body);
         assert!(
-            out.status != 0
-                && out
-                    .stderr
-                    .contains("lies where programs under this grant may write"),
+            out.status != 0 && out.stderr.contains("which a confined program could change"),
             "{out:?}"
         );
         assert!(!out.stdout.contains("secret"), "{out:?}");

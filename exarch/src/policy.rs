@@ -84,18 +84,17 @@ fn compose(
     let named = (extension.as_ref()).map_or_else(String::new, |path| {
         format!("--extend: capability file {}", shown(path))
     });
-    let widening = (extension.as_ref())
-        .map(|path| {
-            let mooring = ral_core::shell::runtime::Mooring::adrift();
-            load_capabilities_ral(&mooring, &mut load_shell, path, "--extend")
-        })
-        .transpose()?;
+    let (widening, used) = (extension.as_ref())
+        .map(|path| load_capabilities_ral(&mut load_shell, path, "--extend"))
+        .transpose()?
+        .unzip();
 
     let mut stack = GrantStack::default();
     stack.push(resolve(profile, widening, &named, resolver).map_err(with_the_file)?);
 
-    let restricts = push_restricts(&mut stack, &mut load_shell, restrict_files, resolver)?;
-    let files: Vec<_> = restricts.iter().cloned().chain(extension).collect();
+    let (restricts, mut files) =
+        push_restricts(&mut stack, &mut load_shell, restrict_files, resolver)?;
+    files.extend(extension.into_iter().chain(used.into_iter().flatten()));
     let stack = secure_host_stack_with(stack, &files, resolver, credentials, own)?;
 
     Ok(Invocation { stack, restricts })
@@ -116,33 +115,38 @@ fn led(error: &Error) -> Option<[&str; 3]> {
 fn with_the_file(error: Error) -> Error {
     let hint = led(&error).map(|[.., add]| {
         format!(
-            "Write `return [{add}]` in a file outside this folder and start exarch with `--extend` \
-             and that file, or add the line to the file that you extend it by already."
+            "Write `return [{add}]` in a file outside this folder and pass it with `--extend`. If \
+             you pass one already, add this to its lists."
         )
     });
     error.with_hints(hint)
 }
 
-/// Push what each of `files` says, as peers, and return their absolute paths.
+/// Push what each of `files` says, as peers, and return their absolute paths, and those again
+/// with the files that they `use`.
 fn push_restricts(
     stack: &mut GrantStack,
     load_shell: &mut ral_core::Shell,
     files: &[PathBuf],
     resolver: &GrantResolver,
-) -> Result<Vec<PathBuf>, LoadError> {
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>), LoadError> {
+    let resolver = &resolver.under(stack);
     let restricts: Vec<PathBuf> = (files.iter())
         .map(|path| absolute_in(resolver.cwd(), path))
         .collect();
+    let mut read = restricts.clone();
     let peers = (restricts.iter())
         .map(|path| {
-            let mooring = ral_core::shell::runtime::Mooring::adrift();
-            let grant = load_capabilities_ral(&mooring, load_shell, path, "--restrict")?;
-            let prefix = format!("--restrict: capability file {}", shown(path));
-            Ok::<_, LoadError>(grant.resolve(&prefix, resolver)?)
+            let (grant, used) = load_capabilities_ral(load_shell, path, "--restrict")?;
+            read.extend(used);
+            Ok::<_, LoadError>((
+                format!("--restrict: capability file {}", shown(path)),
+                grant,
+            ))
         })
         .collect::<Result<_, _>>()?;
-    stack.push_peers(peers);
-    Ok(restricts)
+    stack.push_peers(resolver.peers(peers)?);
+    Ok((restricts, read))
 }
 
 /// A place's own ceiling over every engine that it keeps: what `restrict_files` say, or
@@ -165,8 +169,8 @@ pub(crate) fn house(
     let mut load_shell = ral_core::HostSurface::default()
         .shell(TerminalState::default(), cwd)
         .map_err(|e| e.with_context("the capability loader cannot start"))?;
-    let restricts = push_restricts(&mut stack, &mut load_shell, restrict_files, &resolver)?;
-    Ok(secure_host_stack(stack, &restricts, &resolver)?)
+    let (_, files) = push_restricts(&mut stack, &mut load_shell, restrict_files, &resolver)?;
+    Ok(secure_host_stack(stack, &files, &resolver)?)
 }
 
 /// Seal a host-side [`GrantStack`] with capability-file, credential, and own-binary
@@ -193,6 +197,7 @@ fn secure_host_stack_with(
     credentials: &[PathBuf],
     own: Option<&Path>,
 ) -> Result<GrantStack, Error> {
+    let resolver = &resolver.under(&stack);
     // Our own credentials, the sockets that take the user's word and the
     // `--extend` and `--restrict` files are the authority a grant is *made of*, never something it
     // hands out, so they are carved out in their own layer, where no profile can
@@ -627,6 +632,90 @@ mod tests {
         let runtime = ral_core::test_helper::core_runtime();
         let read = ral_core::authority::policy::FsOp::Read;
         assert!(!stack.admits_fs(runtime.baseline(), read, &trace));
+    }
+
+    /// What an extension lets be written leads no restriction, neither what it says nor its file.
+    #[cfg(unix)]
+    #[test]
+    fn what_an_extension_writes_leads_no_restriction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let [work, stuff, tools] = ["work", "stuff", "tools"].map(|name| root.join(name));
+        for dir in [&work, &stuff, &tools] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        std::os::unix::fs::symlink(&tools, stuff.join("led")).unwrap();
+        let write = |path: PathBuf, source: String| {
+            std::fs::write(&path, source).unwrap();
+            path
+        };
+        let extension = write(
+            root.join("mine.ral"),
+            format!("return [fs: [write: [`absolute '{}']]]", stuff.display()),
+        );
+        let runs = |dir: &Path| {
+            format!(
+                "return [exec: [allow: [`dir `absolute '{}']]]",
+                dir.display()
+            )
+        };
+        let resolver = resolver_at(&work);
+        let refusal = |restrict: PathBuf| {
+            let (files, own) = ([restrict], root.join("exarch"));
+            compose(
+                &resolver,
+                "minimal",
+                Some(&extension),
+                &files,
+                &[],
+                Some(&own),
+            )
+            .map(|_| ())
+            .map_err(|refusal| refusal.plain())
+        };
+        let led = write(root.join("led.ral"), runs(&stuff.join("led")));
+        assert!(refusal(led).unwrap_err().contains("stuff/led"));
+        let plain = write(tools.join("plain.ral"), runs(&tools));
+        refusal(plain).unwrap();
+        assert!(
+            refusal(stuff.join("led/plain.ral"))
+                .unwrap_err()
+                .contains("exarch hides")
+        );
+    }
+
+    /// What a capability file `use`s is as much its word as the file is.
+    #[test]
+    fn a_file_that_an_extension_uses_is_hidden_with_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let (extension, used) = (root.join("mine.ral"), root.join("used.ral"));
+        std::fs::write(&used, "let net = `offline\n").unwrap();
+        std::fs::write(
+            &extension,
+            "let m = use './used.ral'\nreturn [net: $m[net]]\n",
+        )
+        .unwrap();
+        let own = root.join("exarch");
+        let resolver = resolver_at(&root);
+        let stack = compose(&resolver, "minimal", Some(&extension), &[], &[], Some(&own))
+            .unwrap_or_else(|refusal| panic!("{}", refusal.plain()))
+            .stack;
+        let runtime = ral_core::test_helper::core_runtime();
+        for (file, open) in [
+            (&extension, false),
+            (&used, false),
+            (&root.join("other"), true),
+        ] {
+            let trace = ral_core::test_helper::trace(file);
+            let read = ral_core::authority::policy::FsOp::Read;
+            assert_eq!(
+                stack.admits_fs(runtime.baseline(), read, &trace),
+                open,
+                "{}",
+                file.display()
+            );
+        }
     }
 
     /// The working directory is the first writable folder, else the first, else

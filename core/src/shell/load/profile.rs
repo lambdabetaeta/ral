@@ -99,15 +99,14 @@ pub fn apply_session_profiles(
         return Ok(());
     }
     let resolver = shell.grant_resolver();
-    let layers = (paths.iter())
+    let grants = (paths.iter())
         .map(|path| {
             let grant = load_capabilities_from_path(mooring, shell, path)?;
-            let prefix = format!("capability file {}", shown(path));
-            Ok::<_, LoadError>(grant.resolve(&prefix, &resolver)?)
+            Ok::<_, LoadError>((format!("capability file {}", shown(path)), grant))
         })
         .collect::<Result<_, _>>()?;
     let mut peers = GrantStack::default();
-    peers.push_peers(layers);
+    peers.push_peers(resolver.peers(grants)?);
     shell.push_session_stack(peers);
     Ok(())
 }

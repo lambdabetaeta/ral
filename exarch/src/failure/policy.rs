@@ -37,9 +37,9 @@ impl PolicyFailure {
                  speak as you to an agent: {why}"
             ),
             Self::HiddenThroughLink { link, target } => format!(
-                "exarch hides '{target}' from its agents but reaches it through '{link}', which an \
-                 agent that works in this folder may move. Name the file by '{target}', or start \
-                 exarch in another folder"
+                "exarch hides '{target}' from the agent, but reaches it through '{link}', which the \
+                 agent could change. Name the file as '{target}', or start exarch so that the agent \
+                 cannot write there"
             ),
             Self::UnknownProfile { name, offered } => {
                 let name = name.escape_debug();

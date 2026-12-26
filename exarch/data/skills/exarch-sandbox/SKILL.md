@@ -110,10 +110,11 @@ do not reach for `dangerous` to fix one denial.
   `~/.config/exarch/`, on every platform (`~` is `%USERPROFILE%` on Windows).
   Conventionally `personal.exarch.ral`.
 - Not in a project tree: exarch hides an `--extend` file from the agent it is
-  used for, but a launch that does not name it leaves it writable there.
-- A folder or program that a link in the project leads to is refused at launch,
-  since an agent could have moved that link; the message gives the line to add
-  here, which names where it leads.
+  used for, and what it `use`s, but a launch that does not name it leaves it
+  writable there. It should read no file of the project either.
+- A folder or program outside the project that a link in it leads to is refused
+  at launch, since an agent could have moved that link; the message gives the
+  line to add here, which names where it leads.
 - Name it at every launch, e.g. through the user's alias or launcher:
   `exarch --base reasonable --extend ~/.config/exarch/personal.exarch.ral`.
 

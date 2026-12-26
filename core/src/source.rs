@@ -362,6 +362,11 @@ impl SourceDb {
         self.sources.get(id.0 as usize)
     }
 
+    /// The files among the registered sources.
+    pub fn files(&self) -> impl Iterator<Item = &Path> {
+        (self.sources.iter()).filter_map(|source| source.origin().file())
+    }
+
     /// `span` resolved to a script name and line/column; `None` when its
     /// source is not registered here.
     pub fn site(&self, span: Span) -> Option<CallSite> {

@@ -99,8 +99,9 @@ fn named(layer: &Grant<Resolved>) -> Vec<Named> {
 }
 
 /// Refuse a path of `layer` that something [`replaceable`] in `places` led to,
-/// unless one that nothing there led to says as much.  To write a place is to
-/// choose what is read and run in it.  `Err` is the path's axis, and why.
+/// unless one that nothing there led to says as much.  What is read or run may
+/// lie in `places` itself, whose writer chooses it anyway.  `Err` is the path's
+/// axis, and why.
 pub(crate) fn refuse_led(
     layer: &Grant<Resolved>,
     places: &[RealPath],
@@ -109,17 +110,19 @@ pub(crate) fn refuse_led(
     let led = |at: &Extent| replaceable(&at.passed, places).map(ToString::to_string);
     for (axis, list, all, at) in &named {
         let says = |(on, said, whole, held): &Named| {
-            ((on, said) == (axis, list) || *said == "write" && *list != "deny")
+            (on, said) == (axis, list)
                 && held.contains(at.own())
                 && (*whole || !all && held.position == at.position)
                 && led(held).is_none()
         };
+        let inside = |at: &RealPath| places.iter().any(|place| place.contains(at));
+        let chosen = (*axis == "exec" || *list == "read") && at.real().is_some_and(inside);
         // A denied program is denied by its very name too.
         let vetoed = (*axis, *list, *all) == ("exec", "deny", false)
             && (layer.exec().into_iter().flat_map(|exec| exec.0.denies())).any(|deny| {
                 matches!(deny, ExecDeny::Name(_)) && deny.matches(Program(at.own())).is_some()
             });
-        let Some(link) = led(at).filter(|_| !vetoed && !named.iter().any(says)) else {
+        let Some(link) = led(at).filter(|_| !chosen && !vetoed && !named.iter().any(says)) else {
             continue;
         };
         let target = (at.real()).map_or_else(|| "/".into(), RealPath::to_string);

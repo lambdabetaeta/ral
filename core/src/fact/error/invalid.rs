@@ -259,7 +259,7 @@ pub enum GrantFailure {
     )]
     EmptyPathSelector,
     #[error(
-        "'{link}' lies where programs under this grant may write, so it cannot decide what the grant says of '{target}', where it leads. If that is meant, add {}",
+        "the grant reaches '{target}' through '{link}', which a confined program could change. Name the place itself: add {}",
         code(.add)
     )]
     Led {

@@ -30,11 +30,12 @@ impl ExtendedGrant {
         err_prefixes: [&str; 2],
         resolver: &GrantResolver,
     ) -> Result<Grant<Resolved>, Error> {
-        let within = |prefix, axis: &'static str| {
+        let within = |prefix: &str, axis: &'static str| {
+            let context = format!("{prefix} {axis}");
             move |error: Error| {
                 error
                     .at(Projection::Field(axis.into()))
-                    .with_context(format!("{prefix} {axis}"))
+                    .with_context(context)
             }
         };
         let written = || std::iter::once(&self.grant).chain(&self.extension);
@@ -51,8 +52,9 @@ impl ExtendedGrant {
         });
         let layer = layers.reduce(|base, more| Ok(base?.extend(Extension::of(more?))));
         let layer = layer.transpose()?.unwrap_or_default();
+        let whole = err_prefixes[..written().count()].join(" with ");
         refuse_led(&layer, &resolver.rewritable)
-            .map_err(|(axis, why)| within(&err_prefixes[0], axis)(grant_error(why)))?;
+            .map_err(|(axis, why)| within(&whole, axis)(grant_error(why)))?;
         Ok(layer)
     }
 }

@@ -640,3 +640,100 @@ fn an_absent_program_excuses_nothing_beneath_it() {
         }
     }
 }
+
+/// Out of the project by `..`, a denied `gitdir` is where the project's own `.git` puts it, so
+/// making or removing that one may not move it.
+#[test]
+fn a_denial_that_leaves_the_git_directory_does_not_follow_it() {
+    let world = World::new();
+    let reading = |deny| Grant {
+        fs: Some(fs(vec![absolute(world.tree.path("out"))], project(), deny)),
+        ..Grant::default()
+    };
+    let resolver = world.resolver(&[]);
+    let inside = reading(vec![PathBase::Gitdir.path("config")]);
+    let beside = reading(vec![PathBase::Gitdir.path("../out/x")]);
+    assert!(inside.resolve("test", &resolver).is_ok());
+    world.refused(&beside, &resolver, "work/.git", "out/x");
+    std::fs::create_dir(world.tree.path("work/.git")).unwrap();
+    assert!(inside.resolve("test", &resolver).is_ok());
+    assert!(beside.resolve("test", &resolver).is_ok());
+}
+
+/// A `.git` link outside what is written, that goes through a link there.
+#[cfg(unix)]
+#[test]
+fn a_denied_git_directory_keeps_the_route_of_its_link() {
+    let world = World::new();
+    let config = format!("[core]\n\tworktree = {}\n", world.tree.at("home"));
+    std::fs::create_dir(world.tree.path("out/store")).unwrap();
+    std::fs::write(world.tree.path("out/store/config"), config).unwrap();
+    world.link("work/way", "out/store");
+    world.link("home/.git", "work/way");
+    let home = CwdPath::new(world.tree.path("home")).unwrap();
+    let grant = Grant {
+        fs: Some(fs(
+            vec![],
+            vec![absolute(world.tree.path("work"))],
+            vec![PathBase::Gitdir.path("config")],
+        )),
+        ..Grant::default()
+    };
+    let resolver = GrantResolver::at(EnvVars::new(), home);
+    world.refused(&grant, &resolver, "work/way", "out/store/config");
+}
+
+/// A program of a denied name that the project links to within itself, as
+/// `node_modules/.bin` does, may be copied there anyway.
+#[test]
+fn a_denied_name_that_the_project_links_within_itself_refuses_nothing() {
+    let world = World::new();
+    let tool = format!("work/bin/jq{}", std::env::consts::EXE_SUFFIX);
+    std::fs::rename(world.tree.path("work/notes"), world.tree.path("work/js")).unwrap();
+    world.executable("work/js");
+    world.executable("work/sub/kept");
+    world.link(&tool, "work/js");
+    let mut grant = building(vec![Target::Dir(cwd("."))]);
+    grant.exec.as_mut().unwrap().deny = vec![jq()];
+    let resolver = world.resolver(&["work/bin", "out/sys"]);
+    let held = stack([grant.resolve("test", &resolver).unwrap()]);
+    assert!(!world.runs(&held, &tool) && world.runs(&held, "work/sub/kept"));
+}
+
+/// A grant that says nothing of writing writes what those above it let it.
+#[test]
+fn a_layer_is_led_by_what_the_layers_above_it_let_be_written() {
+    let world = World::new();
+    world.link("work/bin", "out/x");
+    let above = stack([world.resolve(&building(vec![])).unwrap()]);
+    let resolver = world.resolver(&[]);
+    let grant = Grant {
+        exec: Some(allow(vec![Target::Dir(cwd("bin"))])),
+        ..Grant::default()
+    };
+    assert!(grant.resolve("test", &resolver).is_ok());
+    world.refused(&grant, &resolver.under(&above), "work/bin", "out/x");
+}
+
+/// So is one of several that hold together, in either order.
+#[test]
+fn a_peer_is_led_by_what_its_peers_let_be_written() {
+    let world = World::new();
+    world.link("work/bin", "out/x");
+    let writes = building(vec![]);
+    let runs = |dir| Grant {
+        exec: Some(allow(vec![Target::Dir(dir)])),
+        ..Grant::default()
+    };
+    let resolver = world.resolver(&[]);
+    for flip in [false, true] {
+        let stand = |dir| {
+            let mut peers = vec![("a".into(), writes.clone()), ("b".into(), runs(dir))];
+            if flip {
+                peers.reverse();
+            }
+            resolver.peers(peers).is_ok()
+        };
+        assert!(!stand(cwd("bin")) && stand(absolute(world.tree.path("out/x"))));
+    }
+}

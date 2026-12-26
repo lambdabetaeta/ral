@@ -226,9 +226,10 @@ restricts. The file's allowances and exclusions join the base's before any
   exarch's own binary, and an extension with an exclusion yields "every
   request, less the exclusions";
 - what the agent may rewrite, the working folder included, decides nothing the
-  launch allows or denies: a folder, program or denial reached through a link
-  there stops the launch, which prints the line that says where it leads. Put
-  that line in the extension. A `` `name `` passes over such files;
+  launch allows or denies: a denial, or a folder or program outside it, that is
+  reached through a link there stops the launch, which prints the line that says
+  where it leads. Put that in the extension, or in the restriction that the
+  message names. A `` `name `` passes over such files;
 - verb lists join by union: an extension can add a `shell` or `editor` verb
   the base lacks, a base cannot withhold a verb (`detach` included) against
   an extension, and a base that omits a verb list keeps every verb.

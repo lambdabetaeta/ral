@@ -13,18 +13,21 @@ use std::path::{Path, PathBuf};
 use ral_core::environ::EnvVars;
 use ral_core::path;
 
-/// Read a capabilities profile from `path`, as it is written. An
-/// `exit` inside the profile flattens into an error: a profile is
+/// Read a capabilities profile from `path`, as it is written, and list the files that it `use`s.
+/// An `exit` inside the profile flattens into an error: a profile is
 /// configuration, not control flow.
 pub(super) fn load_capabilities_ral(
-    mooring: &Mooring,
     shell: &mut Shell,
     path: &Path,
     flag: &str,
-) -> Result<Grant, LoadError> {
-    load(flag, || {
-        ral_core::shell::load::profile::load_capabilities_from_path(mooring, shell, path)
-    })
+) -> Result<(Grant, Vec<PathBuf>), LoadError> {
+    let before = shell.sources().files().count();
+    let grant = load(flag, || {
+        ral_core::shell::load::profile::load_capabilities_from_path(&Mooring::adrift(), shell, path)
+    })?;
+    // The file itself is registered before what it uses.
+    let used = shell.sources().files().skip(before + 1);
+    Ok((grant, used.map(Path::to_path_buf).collect()))
 }
 
 /// `read`'s failure under `flag`: its words already name the file.

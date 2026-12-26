@@ -26,7 +26,9 @@
 
 use super::Polar;
 use super::toolchains::{self, Toolchain};
-use crate::authority::policy::{Extent, FsLayer, FsOp, GrantPath, Ungoverned, replaceable};
+use crate::authority::policy::{
+    Extent, FsLayer, FsOp, Grant, GrantPath, GrantStack, Resolved, Ungoverned, replaceable,
+};
 use crate::data::FOValue;
 use crate::data::datum::{Datum, bare, payload, tag, tagged, unknown_tag};
 use crate::environ::EnvVars;
@@ -335,6 +337,31 @@ impl GrantResolver {
         resolver
     }
 
+    /// This resolver, told also what the layers of `stack` let be written.
+    #[must_use]
+    pub fn under(&self, stack: &GrantStack) -> Self {
+        (stack.layers()).fold(self.clone(), |told, layer| {
+            told.writing(std::slice::from_ref(&layer.fs))
+        })
+    }
+
+    /// Resolve `grants`, each after its prefix in errors, that will hold together. One that says
+    /// nothing of `fs` writes what the others let it, so it comes after them.
+    ///
+    /// # Errors
+    /// As [`Grant::resolve`].
+    pub fn peers(&self, mut grants: Vec<(String, Grant)>) -> Result<Vec<Grant<Resolved>>, Error> {
+        grants.sort_by_key(|(_, grant)| grant.fs.is_none());
+        let mut resolver = self.clone();
+        (grants.iter())
+            .map(|(prefix, grant)| {
+                let layer = grant.resolve(prefix, &resolver)?;
+                resolver = resolver.writing(std::slice::from_ref(&layer.fs));
+                Ok(layer)
+            })
+            .collect()
+    }
+
     /// Use this session scratch directory for `scratch` paths.
     #[must_use]
     pub fn with_scratch(mut self, scratch: Option<impl Into<String>>) -> Self {
@@ -390,11 +417,12 @@ impl GrantResolver {
             }
             PathBase::Gitdir => {
                 let sub = sub()?;
-                let Some(dir) = self.git_dir()? else {
-                    return self.walked(&PathBase::Cwd.path(sub));
-                };
-                let GrantPath { written, real } = GrantPath::<W>::walked(join_sub(&dir, sub)?)?;
-                let real = real.chosen_by(&self.git_entries(&dir)?);
+                let base = self
+                    .git_dir()?
+                    .unwrap_or_else(|| self.cwd.as_path().to_path_buf());
+                let GrantPath { written, real } = GrantPath::<W>::walked(join_sub(base, sub)?)?;
+                let route = self.git_route(real.followed().real())?;
+                let real = real.chosen_by(&route);
                 return Ok(Some(Placed::Walked(GrantPath { written, real })));
             }
             PathBase::Home => {
@@ -408,14 +436,19 @@ impl GrantResolver {
             .map(Some)
     }
 
-    /// Every `.git` that says where the git directory `dir` is: each looked for
-    /// from `cwd` upwards, but `dir` itself.
-    fn git_entries(&self, dir: &Path) -> Result<Vec<RealPath>, Error> {
+    /// Every `.git` that led to `target`, and what a link there passed: each
+    /// looked for from `cwd` upwards, but in a folder that holds `target`.
+    fn git_route(&self, target: &RealPath) -> Result<Vec<RealPath>, Error> {
         let git = EntryName::parse(".git".as_ref()).expect("a plain name");
-        (work_tree_chain(self.cwd.as_path()).into_iter())
-            .filter(|above| above.join(".git") != dir)
-            .map(|above| Ok(position(above)?.child(&git)))
-            .collect()
+        let mut route = vec![];
+        for above in work_tree_chain(self.cwd.as_path()) {
+            let folder = position(above)?;
+            if !folder.contains(target) {
+                route.extend_from_slice(followed(above.join(".git"))?.passed());
+                route.push(folder.child(&git));
+            }
+        }
+        Ok(route)
     }
 
     /// The git directory of the repository `cwd` is in. A run's scratch is
@@ -624,10 +657,12 @@ fn scratch_unknown() -> Error {
 
 /// Where `path` lies once its links are followed.
 fn position(path: impl AsRef<Path>) -> Result<RealPath, Error> {
+    followed(path).map(|trace| trace.real().clone())
+}
+
+fn followed(path: impl AsRef<Path>) -> Result<Trace, Error> {
     let written = spelling(path)?;
-    walk_lenient(&written.lexical(), LeafMode::Follow)
-        .map(|trace| trace.real().clone())
-        .map_err(|e| unwalkable(&written, &e))
+    walk_lenient(&written.lexical(), LeafMode::Follow).map_err(|e| unwalkable(&written, &e))
 }
 
 fn join_sub(base: impl AsRef<Path>, sub: &str) -> Result<GrantSpelling, Error> {
