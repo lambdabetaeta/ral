@@ -111,7 +111,7 @@ impl Conversation {
         let options = product.normalize_options(options)?;
         let tenures = exarch::vm::opening_folders(
             folders.iter().map(|c| (c.path.as_ref(), c.read_only)),
-            product.house.admit,
+            |path| product.house.admit_chosen(path),
             options.read_only(),
         )?;
         let hypervisor = if options.runtime == RuntimeMode::Vm {
