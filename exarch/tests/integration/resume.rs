@@ -182,6 +182,32 @@ fn an_agent_that_could_move_a_link_to_the_logs_does_not_start() {
     quit(window);
 }
 
+/// Wherever `XDG_STATE_HOME` says that the logs are, that folder is the one denied: here a `..`
+/// follows a link.
+#[test]
+fn the_folder_that_the_logs_are_in_is_the_one_denied() {
+    let here = Here::new();
+    let home = here.home.path().canonicalize().unwrap();
+    std::fs::create_dir_all(home.join("disk/sub")).unwrap();
+    std::os::unix::fs::symlink(home.join("disk/sub"), home.join("link")).unwrap();
+    let extension = home.join("e.ral");
+    std::fs::write(
+        &extension,
+        "return [fs: [write: [`home disk, `home state]]]\n",
+    )
+    .unwrap();
+    std::fs::create_dir(home.join("state")).unwrap();
+    let words = ["--base", "minimal", "--extend", "../e.ral"];
+    let mut exarch = here.exarch(&[&FAKE[..], &words].concat());
+    let window = Pane::open(exarch.env("XDG_STATE_HOME", home.join("link/../state")));
+    window.shows("agents");
+    let logs = ["disk/state/exarch", "state/exarch"].map(|dir| home.join(dir));
+    let logs: Vec<_> = logs.iter().filter(|dir| dir.exists()).collect();
+    assert_eq!(logs.len(), 1);
+    assert!(!here.plants(&window, logs[0].join("thyme").to_str().unwrap()));
+    quit(window);
+}
+
 /// Tries to change, move, replace and link to the log `$1`, and to put a state folder of its own
 /// in place of the one that holds it.
 const FORGER: &str = r#"
@@ -244,7 +270,7 @@ fn a_resumed_one_works_in_its_own_folder_or_where_a_base_is_typed_once_that_is_g
     quit(window);
 
     std::fs::rename(&work, &moved).unwrap();
-    let typed = format!("exarch --resume \"{}\" --base dangerous", run.display());
+    let typed = format!("exarch --resume '{}' --base dangerous", run.display());
     let refused = |from: &Path| {
         let (well, told) = Pane::open(here.exarch(&resume).current_dir(from)).ended();
         assert!(!well && told.contains(&typed), "{told}");
@@ -425,7 +451,7 @@ fn a_window_whose_exarchate_is_killed_says_how_it_is_restored() {
     let pid = run.to_str().unwrap().rsplit('-').next().unwrap();
     kill_process(Pid::from_raw(pid.parse().unwrap()).unwrap(), Signal::KILL).unwrap();
     let (well, told) = window.ended();
-    let restore = format!("exarch --resume {}", run.display());
+    let restore = format!("exarch --resume '{}'", run.display());
     assert!(!well && told.contains(&restore), "{told}");
     let window = Pane::open(&mut here.exarch(&["--resume", run.to_str().unwrap()]));
     window.shows("marmalade");

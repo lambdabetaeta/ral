@@ -70,6 +70,7 @@ use ral_core::path::{CwdPath, spelled};
 use ral_core::process::{AmbientForward, Scope, SessionScope};
 use ral_core::protocol::RecordedGrants;
 use ral_core::sync::LockExt as _;
+use ral_core::syntax::quoted_any;
 use record::{AgentId, PostId, Resumed, recover};
 use runs::Resume;
 use std::{
@@ -546,7 +547,9 @@ fn watch(
     let (left, seen) = tui::run(screen, window, &ctx, vi, begin).map_err(|why| {
         let ended = match founder.map(|founder| &founder.launch) {
             Some(launch) if !launch.vm && !launch.chat => {
-                let at = (launch.at.as_ref()).map_or_default(|at| format!(" --at {at}"));
+                let at = launch.at.as_ref();
+                let at = at.map_or_default(|at| format!(" --at {}", quoted_any(at)));
+                let run = quoted_any(&run);
                 format!(". If it has ended: exarch{at} --resume {run}")
             }
             _ => String::new(),

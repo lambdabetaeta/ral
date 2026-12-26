@@ -264,7 +264,7 @@ fn a_headless_continue_with_nothing_interrupted_is_refused_by_the_planner() {
             let chosen = select(cwd, None, options(&c, Some(&Stage::Continue)), None).unwrap();
             // Its log says nothing of a sandbox, and none is made up.
             let refused = chosen.sandbox().unwrap_err();
-            let typed = format!("exarch --resume \"{run}\" --base reasonable");
+            let typed = format!("exarch --resume '{run}' --base reasonable");
             assert!(refused.contains(&typed), "{refused}");
             let ready = recover::Outcome::Ready {
                 selected: Box::new(Selected::for_test("test-model")),

@@ -5,7 +5,7 @@
 //! and grant resolution read through an [`EnvVars`](crate::environ::EnvVars)
 //! overlay.
 
-use super::lex::{is_absolute, join_slash};
+use super::lex::{fold_dots, is_absolute, join_slash};
 use crate::data::datum::Datum;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -64,6 +64,8 @@ impl XdgKind {
 ///
 /// `home` is supplied by the caller, so a shell-scoped `HOME=` applies here
 /// too. Returns `None` if both the absolute override and `home` are absent.
+/// A `..` is folded here, so that ral's own files and a grant's places, which
+/// hold none, are in one folder.
 pub(crate) fn resolve_xdg_in(
     env: impl Fn(&str) -> Option<String>,
     kind: XdgKind,
@@ -75,6 +77,7 @@ pub(crate) fn resolve_xdg_in(
         .filter(|p| is_absolute(p))
         // `default_suffix()` is spelled with the spec's `/`.
         .or_else(|| Some(join_slash(home?, kind.default_suffix())))
+        .map(|base| fold_dots(&base))
 }
 
 /// Every tree where programs keep settings: the defaults under `home`, and
@@ -149,6 +152,7 @@ mod tests {
             ),
             (Data, None, None, None),
             (Data, Some("/srv/data"), None, Some("/srv/data")),
+            (State, Some("/link/../state"), None, Some("/state")),
         ];
         for (kind, var, home, want) in cases {
             let env = |k: &str| var.filter(|_| k == kind.env_var()).map(String::from);

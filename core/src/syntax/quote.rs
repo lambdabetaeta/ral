@@ -90,6 +90,15 @@ pub fn quoted(s: &str, floor: usize) -> String {
     }
 }
 
+/// `s` as an argument that ral and the other shells read alike.
+///
+/// Double-quoted if it holds a `'` or a hidden character; only then does
+/// another shell read a `!`, a backtick or a `\u{…}` in it otherwise.
+pub fn quoted_any(s: &str) -> String {
+    let double = || format!("\"{}\"", escape_for_interpolation(s));
+    (s.contains('\'').then(double)).unwrap_or_else(|| quoted(s, 0))
+}
+
 /// A character a terminal acts on instead of showing.
 pub fn is_hidden(c: char) -> bool {
     is_bidi_control(c) || (c.is_control() && !matches!(c, '\n' | '\t'))
@@ -521,5 +530,29 @@ mod tests {
             }
         }
         assert_eq!(quoted("a#'b", 0), "##'a#'b'##");
+    }
+
+    /// ral and a POSIX shell read one word, and the same.
+    #[test]
+    fn a_word_quoted_any_shell_reads_back_in_each() {
+        for s in [
+            "",
+            "a b",
+            "/x$HOME",
+            r#"a"b"#,
+            "it's",
+            r#"it's $1 "\ "#,
+            "`a`!",
+            "#'",
+            "~/a",
+        ] {
+            let spelling = quoted_any(s);
+            lex_round_trip(&spelling, s);
+            assert_eq!(
+                shlex::split(&spelling),
+                Some(vec![s.to_owned()]),
+                "{spelling}"
+            );
+        }
     }
 }

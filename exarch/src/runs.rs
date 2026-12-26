@@ -7,6 +7,7 @@ use crate::window::socket;
 use crate::{agent, app, policy};
 use ral_core::own::{Entry as Stored, OwnDir};
 use ral_core::path::{XdgKind, file_name, shown, spelled, walk_dir};
+use ral_core::syntax::quoted_any;
 use std::cmp::Reverse;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -117,8 +118,9 @@ impl Resume {
         let (why, flags) = match replay.sandbox() {
             Some(had) if !gone(had.cwd.as_path()) => return Ok(had.clone()),
             Some(had) => {
-                let flag =
-                    |name, read: &policy::Read| format!(" --{name} \"{}\"", shown(&read.path));
+                let flag = |name, read: &policy::Read| {
+                    format!(" --{name} {}", quoted_any(&shown(&read.path)))
+                };
                 let extend = had.extend.iter().map(|read| flag("extend", read));
                 let restrict = had.restrict.iter().map(|read| flag("restrict", read));
                 let files: String = extend.chain(restrict).collect();
@@ -135,11 +137,11 @@ impl Resume {
                 "reasonable".into(),
             ),
         };
-        let at = (replay.place()).map_or_default(|place| format!(" --at \"{place}\""));
+        let at = (replay.place()).map_or_default(|place| format!(" --at {}", quoted_any(place)));
         Err(format!(
             "{why}. To go on with it, type in the folder where it is to work: \
-             exarch{at} --resume \"{}\" --base {flags}",
-            self.run
+             exarch{at} --resume {} --base {flags}",
+            quoted_any(&self.run.to_string())
         ))
     }
 
