@@ -213,8 +213,8 @@ fn recorded_account(store: &CredentialStore, saved: &Selected) -> Result<Account
 }
 
 /// The window `model` runs under via `via` on `account`: refused unless its
-/// service routes and the model's endpoints, fetched by `endpoints`, list every
-/// upstream `via` names; else the least its upstreams hold.
+/// service routes and the model's endpoints, fetched by `endpoints` if they can
+/// be, list every upstream `via` names; else the least its upstreams hold.
 fn window_via(
     account: &Account,
     label: &str,
@@ -228,8 +228,10 @@ fn window_via(
             "'{label}' does not route, so it cannot serve '{model}' via {via}"
         ));
     }
-    let endpoints =
-        endpoints().map_err(|why| format!("could not list the upstreams of '{model}': {why}"))?;
+    // Offline: no request goes past `via`, so a wrong one is refused by the service.
+    let Ok(endpoints) = endpoints() else {
+        return Ok(listed);
+    };
     via.window(&endpoints, listed)
         .map_err(|why| format!("'{model}' via {via}: {why}"))
 }

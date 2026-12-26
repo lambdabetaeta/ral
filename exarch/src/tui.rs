@@ -1,8 +1,7 @@
 //! The full-screen TUI frontend.
 //!
 //! [`enter`] takes the terminal — raw mode, alternate screen, bracketed paste,
-//! mouse capture — [`before()`] holds it until the first message begins a run,
-//! and [`run`] for the REPL loop the user types into.
+//! mouse capture — and [`run`] is the loop that the user types into.
 //!
 //! The frontend is a [`crate::window`] on the run: it takes the news on its
 //! render cadence, and owns its scrollback rather than the host terminal's,
@@ -10,7 +9,6 @@
 
 mod app;
 mod banner;
-mod before;
 mod block;
 mod commands;
 mod dial;
@@ -53,42 +51,17 @@ use std::time::Duration;
 
 pub(super) use app::App;
 pub(crate) use app::CommandCtx;
-pub(crate) use before::{Before, Went, before};
 pub(crate) use export::export_run;
-use terminal::TerminalGuard;
-#[cfg_attr(
-    not(unix),
-    allow(unused_imports, reason = "only Unix attaches a window")
-)]
-pub(crate) use tui_loop::Left;
-pub(crate) use tui_loop::{report, run};
+pub(crate) use terminal::TerminalGuard;
+pub(crate) use tui_loop::{Left, run};
 
 /// Take the terminal for the TUI — raw mode, the alternate screen, and fd 2
 /// redirected to `stderr.log` in `dir` — before the first thing it shows.
 ///
 /// # Errors
 /// If the terminal cannot be put into those modes, or the log not opened.
-pub(crate) fn enter(dir: &OwnDir) -> Result<Screen, String> {
-    let guard = TerminalGuard::enter(dir).map_err(|e| format!("ratatui init: {e}"))?;
-    let typed = String::new();
-    Ok(Screen { guard, typed })
-}
-
-/// The terminal as one window hands it to the next.
-pub(crate) struct Screen {
-    guard: TerminalGuard,
-    /// Typed, and not sent.
-    typed: String,
-}
-
-impl Screen {
-    /// Leave it, saying what was typed there.
-    pub(crate) fn keep(self) {
-        drop(self.guard);
-        if !self.typed.trim().is_empty() {
-            ral_core::errln!("Not sent: {}", self.typed);
-        }
-    }
+pub(crate) fn enter(dir: &OwnDir) -> Result<TerminalGuard, String> {
+    TerminalGuard::enter(dir).map_err(|e| format!("ratatui init: {e}"))
 }
 
 /// How long a dead subagent's tab survives in the bar, so its last frame is

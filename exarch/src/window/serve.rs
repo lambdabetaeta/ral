@@ -39,7 +39,7 @@ pub(crate) fn saving_in(project: Result<OwnDir, String>) -> Save {
 }
 
 /// Reads the accounts anew for the asking of this number, and says what could not be read.
-pub(crate) type Reread = Box<dyn Fn(&Holdings, u64) -> Option<String> + Send + Sync>;
+pub(crate) type Reread = Arc<dyn Fn(&Holdings, u64) -> Option<String> + Send + Sync>;
 
 pub(crate) struct Hub {
     port: Port,
@@ -109,7 +109,7 @@ impl Hub {
         about: About,
         save: Save,
         reread: Reread,
-    ) -> Self {
+    ) -> Arc<Self> {
         let state = State {
             reach: port.reach(),
             presents: Presents::default(),
@@ -118,7 +118,7 @@ impl Hub {
             served: 0,
             over: false,
         };
-        Self {
+        Arc::new(Self {
             port,
             reread,
             bureau,
@@ -126,12 +126,16 @@ impl Hub {
             save,
             state: Mutex::new(state),
             changed: Condvar::new(),
-        }
+        })
     }
 
     /// Follow `feed`, and serve every stream dialled, while `body` runs, which
     /// must drop its windows before it returns.
-    pub(crate) fn host<T>(&self, feed: &BusReceiver, body: impl FnOnce(&Dial<'_>) -> T) -> T {
+    pub(crate) fn host<T>(
+        self: &Arc<Self>,
+        feed: &BusReceiver,
+        body: impl FnOnce(&Dial<'_>) -> T,
+    ) -> T {
         thread::scope(|scope| {
             let _follower = scope.spawn(|| self.follow(feed));
             let _unfollow = Finally(|| feed.close());
@@ -279,7 +283,7 @@ impl Hub {
     /// The window sent what is not a word or not the word for now, or the log or
     /// `output` failed.
     pub(crate) fn serve(
-        &self,
+        self: &Arc<Self>,
         input: impl Read + Send,
         output: impl Write + Send,
     ) -> io::Result<()> {
@@ -321,7 +325,7 @@ impl Hub {
         thread::scope(|scope| {
             let reader = scope.spawn(move || {
                 let _left = left;
-                self.obey(scope, number, &window, input, &lines)
+                self.obey(number, &window, input, &lines)
             });
             let _certifier = scope.spawn(move || {
                 for line in certify {
@@ -357,9 +361,8 @@ impl Hub {
     }
 
     /// Do what window `number` asks until it has no more to say.
-    fn obey<'scope>(
-        &'scope self,
-        scope: &'scope thread::Scope<'scope, '_>,
+    fn obey(
+        self: &Arc<Self>,
         number: u64,
         window: &Token,
         mut input: impl BufRead,
@@ -383,7 +386,7 @@ impl Hub {
                 }
                 Up::Sync(line) => Some(line),
                 Up::Accounts { gone } => {
-                    self.reread_accounts(scope, gone.as_deref());
+                    self.reread_accounts(gone.as_deref());
                     None
                 }
                 Up::Quit {} => {
@@ -398,19 +401,18 @@ impl Hub {
     }
 
     /// `gone` is dropped before the next word is obeyed; the stores, which may hang, are read
-    /// on a thread of their own.
-    fn reread_accounts<'scope>(
-        &'scope self,
-        scope: &'scope thread::Scope<'scope, '_>,
-        gone: Option<&str>,
-    ) {
-        let Some(holdings) = self.bureau.holdings() else {
+    /// on a thread that nobody joins, and which holds neither the hub nor so the run's folder.
+    fn reread_accounts(self: &Arc<Self>, gone: Option<&str>) {
+        let Some(holdings) = self.bureau.holdings().cloned() else {
             return;
         };
         let asking = holdings.store.lock_ignore_poison().asked(gone);
-        let _reading = scope.spawn(move || {
-            if let Some(why) = (self.reread)(holdings, asking) {
-                self.change(|state| state.troubles.push(why));
+        let (reread, hub) = (Arc::clone(&self.reread), Arc::downgrade(self));
+        let _reading = thread::spawn(move || {
+            if let Some(why) = reread(&holdings, asking)
+                && let Some(hub) = hub.upgrade()
+            {
+                hub.change(|state| state.troubles.push(why));
             }
         });
     }
@@ -526,7 +528,7 @@ mod tests {
     use std::time::Instant;
 
     fn unread() -> Reread {
-        Box::new(|_, _| None)
+        Arc::new(|_, _| None)
     }
 
     /// How far a window that has read nothing is told.
@@ -555,7 +557,7 @@ mod tests {
                 let bureau = Arc::new(Bureau::scripted([]));
                 let about = About::for_test(BTreeMap::new());
                 let save = saving_in(Err("none".into()));
-                let hub = Arc::new(Hub::new(host.port(), bureau, about, save, unread()));
+                let hub = Hub::new(host.port(), bureau, about, save, unread());
                 let socket = Socket::bind(EXARCH, RUN).unwrap();
                 let mut hearing = None;
                 let come = |_: &Arc<Lent>| {
@@ -586,7 +588,7 @@ mod tests {
         let holdings = Holdings::offline_for_test(store);
         let (release, hung) = mpsc::channel::<()>();
         let hung = Mutex::new(hung);
-        let reread: Reread = Box::new(move |_, _| {
+        let reread: Reread = Arc::new(move |_, _| {
             let _ = hung.lock_ignore_poison().recv_timeout(WAIT);
             None
         });
@@ -596,8 +598,11 @@ mod tests {
         let save = saving_in(Err("none".into()));
         let hub = Hub::new(host.port(), bureau, about, save, reread);
         let began = Instant::now();
-        hub.host(host.feed(), |dial| {
-            let (from_run, mut to_run) = dial().unwrap();
+        hub.host(host.feed(), |_| {
+            let (from_window, mut to_run) = io::pipe().unwrap();
+            let (from_run, to_window) = io::pipe().unwrap();
+            let served = Arc::clone(&hub);
+            let serving = thread::spawn(move || served.serve(from_window, to_window));
             let words = [
                 Up::Hello {
                     shape: SHAPE,
@@ -618,9 +623,14 @@ mod tests {
             }
             assert!(account.credential().is_none());
             assert!(!String::from_utf8(told).unwrap().contains(KEY));
+            // Nor does the store hold up the end of the serving.
+            drop(to_run);
+            serving.join().unwrap().unwrap();
             assert!(began.elapsed() < WAIT, "the stores held up the words");
-            drop(release);
         });
+        // The reading still hangs, and must not hold the run's folder.
+        assert!(Arc::into_inner(hub).is_some());
+        drop(release);
     }
 
     #[test]

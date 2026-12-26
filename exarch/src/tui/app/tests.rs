@@ -40,7 +40,7 @@ pub(in crate::tui) fn serve(
         let about = About::for_test(resumed);
         let project = Err("no project in this fixture".into());
         let save = saving_in(project);
-        let hub = Hub::new(port, bureau, about, save, Box::new(|_, _| None));
+        let hub = Hub::new(port, bureau, about, save, Arc::new(|_, _| None));
         hub.host(feed.rx(), |dial| {
             for answer in asked {
                 let _ = answer.send(dial());
@@ -65,7 +65,7 @@ fn open(served: &Served) -> App {
         }
     };
     let (notes, _) = mpsc::channel();
-    let mut app = App::new(window, false, first, prompt(false), notes);
+    let mut app = App::new(window, first, prompt(false), notes);
     while !app.window.caught_up() {
         let news = app.window.within(WAIT).expect("the log is told");
         let _ = app.hear(news).expect("the run is not lost");
@@ -169,10 +169,9 @@ pub(in crate::tui) fn ctx() -> CommandCtx<'static> {
         std::sync::LazyLock::new(|| ral_core::host::cwd().expect("test process has a cwd"));
     CommandCtx {
         bureau: Ok(&BUREAU),
-        attached: false,
         cwd: &CWD,
         dial: &|| Err(io::Error::other("this fixture dials nothing")),
-        runs: Some(&|| Ok(Vec::new())),
+        founder: None,
     }
 }
 

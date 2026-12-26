@@ -11,11 +11,12 @@ use crate::record::AgentId;
 use crate::redirect::Standard;
 use crate::site::{Silent, site};
 use ral_core::own::OwnDir;
-use ral_core::process::{RootCause, SessionScope};
+use ral_core::process::{RootCause, SessionScope, forward_ambient};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, PipeReader, Read, Write as _};
 use std::process::{ChildStdout, Command, Stdio};
+use std::sync::mpsc;
 
 /// What the founder hears: the child's stdout.
 struct Founded {
@@ -58,15 +59,26 @@ pub(crate) fn found(flags: &[OsString], store: &CredentialStore) -> io::Result<E
     Ok((Box::new(Founded { stdout, kept }), Box::new(stdin)))
 }
 
+/// The first window on an exarchate founded by `flags`. A signal ends the wait for its greeting.
+pub(crate) fn opened(flags: &[OsString], store: &CredentialStore) -> Result<Window, String> {
+    let (tell, told) = mpsc::channel();
+    let greeted = tell.clone();
+    let _signals = forward_ambient(move |_| drop(tell.send(None)));
+    let ends = found(flags, store).map_err(|why| format!("could not begin an exarchate: {why}"))?;
+    std::thread::spawn(move || drop(greeted.send(Some(Window::on(ends, || {})))));
+    match told.recv() {
+        Ok(Some(window)) => window.map_err(|why| format!("the exarchate did not begin:\n{why}")),
+        _ => Err("stopped: the exarchate did not begin".into()),
+    }
+}
+
 /// `exarch --detach`: found an exarchate, say `words` to it, and end once they are in its log.
 pub(crate) fn detach(
     flags: &[OsString],
     store: &CredentialStore,
     words: Option<String>,
 ) -> Result<(), String> {
-    let ends = found(flags, store).map_err(|why| format!("could not begin an exarchate: {why}"))?;
-    let mut window =
-        Window::on(ends, || {}).map_err(|why| format!("the exarchate did not begin:\n{why}"))?;
+    let mut window = opened(flags, store)?;
     if let Some(why) = &window.about().alone {
         return Err(format!(
             "no window could ever come to a detached exarchate: {why}"
@@ -80,6 +92,12 @@ pub(crate) fn detach(
     writeln!(io::stdout(), "{folder} {run}").map_err(|why| {
         format!("the exarchate {run} lives, but could not be named on stdout: {why}")
     })?;
+    warn_of_logout();
+    Ok(())
+}
+
+/// Say so where logging out would end an exarchate that has been left.
+pub(crate) fn warn_of_logout() {
     #[cfg(target_os = "linux")]
     if logout_ends_processes() {
         ral_core::errln!(
@@ -88,11 +106,10 @@ pub(crate) fn detach(
              enable-linger` and `systemd-run --user --scope exarch --detach`"
         );
     }
-    Ok(())
 }
 
 /// The last name in `path`, as it is shown.
-fn named(path: &str) -> String {
+pub(crate) fn named(path: &str) -> String {
     one_line(ral_core::path::basename(path))
 }
 

@@ -5,7 +5,6 @@ use std::path::PathBuf;
 
 use super::App;
 use super::app::{CommandCtx, Handoff};
-use super::before;
 use super::block::Chrome;
 use super::export::export_to;
 use super::gesture::Toast;
@@ -16,6 +15,7 @@ use super::providers;
 use super::rewind;
 use super::runs;
 use crate::card::{Card, Field, FieldVal, Mark, Readout, Span};
+use crate::founder::NO_MODEL;
 use crate::provider::Bureau;
 use crate::provider::allowance::{Allowance, Consumption, Reading, Scope};
 use crate::record::Memory;
@@ -173,14 +173,14 @@ const COMMANDS: &[Spec] = &[
         name: "/detach",
         aliases: &[],
         arg: Arg::No,
-        help: "Leave the run to go on; `exarch attach` comes back to it.",
+        help: "Leave the exarchate to go on; `exarch attach` comes back to it.",
         command: |_| Command::Detach,
     },
     Spec {
         name: "/quit",
         aliases: &["/exit"],
         arg: Arg::No,
-        help: "End every session; --resume reopens them.",
+        help: "Dissolve the exarchate; `--resume` restores it.",
         command: |_| Command::Quit,
     },
 ];
@@ -219,15 +219,13 @@ pub(super) enum Accounts {
 
 impl Accounts {
     /// [`Self::show`] once the stores are read anew, here and by the exarchate.
-    fn run(self, app: &mut App, bureau: &Bureau) {
+    fn run(self, app: &mut App, bureau: &Bureau, ctx: &CommandCtx<'_>) {
         let Some(holdings) = bureau.holdings().cloned() else {
-            return self.show(app, bureau);
+            return self.show(app, bureau, ctx);
         };
         let (jobs, opened) = (app.jobs.clone(), app.overlay_gen);
         // The exarchate's own reading waits for none of this window's.
-        if app.attached {
-            app.window.accounts(None);
-        }
+        app.window.accounts(None);
         std::thread::spawn(move || {
             let asking = holdings.store.lock_ignore_poison().asked(None);
             let unread = crate::reread(&holdings, asking);
@@ -238,15 +236,15 @@ impl Accounts {
                 if let Ok(bureau) = ctx.bureau
                     && (self == Self::Limits || app.overlay_gen == opened)
                 {
-                    self.show(app, bureau);
+                    self.show(app, bureau, ctx);
                 }
             }));
         });
     }
 
-    fn show(self, app: &mut App, bureau: &Bureau) {
+    fn show(self, app: &mut App, bureau: &Bureau, ctx: &CommandCtx<'_>) {
         match self {
-            Self::Model => pick_model(app, bureau),
+            Self::Model => pick_model(app, bureau, ctx),
             Self::Login => login::login(app),
             Self::Providers => providers::providers(app, bureau),
             Self::Limits => cmd_limits(app, bureau),
@@ -528,9 +526,6 @@ fn allowance_field(a: &Allowance, now: Timestamp) -> Field {
 pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff> {
     let trimmed = text.trim();
     let focused = app.tabs.focused();
-    if app.before.as_ref().is_some_and(|before| before.gave(&text)) {
-        return Some(Handoff::Begin(text));
-    }
     match lookup_command(trimmed) {
         Some((spec, arg)) => match spec.arg {
             Arg::Required(hint) if arg.is_empty() => {
@@ -542,8 +537,11 @@ pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) ->
         // model as one.
         None => match unrecognized_command(trimmed) {
             Some(head) => app.push_error(focused, &format!("unknown command: {head} (see /help)")),
-            None if app.before.is_some() => {
-                return (!trimmed.is_empty()).then_some(Handoff::Begin(text));
+            None if !app.window.founded() => {
+                if !trimmed.is_empty() {
+                    app.push_error(focused, &format!("Your message waits. {NO_MODEL}"));
+                    app.waiting.push(text);
+                }
             }
             // The run refuses a line whose agent has ended, and it comes back.
             None => app.window.post(focused, text),
@@ -564,8 +562,8 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         command,
         Command::Accounts(_) | Command::Help | Command::Legend | Command::Resume | Command::Quit
     );
-    if app.before.is_some() && !sessionless {
-        app.push_error(app.tabs.focused(), before::NO_RUN);
+    if !app.window.founded() && !sessionless {
+        app.push_error(app.tabs.focused(), NO_MODEL);
         return None;
     }
     match command {
@@ -576,17 +574,20 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         Command::Copy => cmd_copy(app),
         Command::Export(path) => cmd_export(app, &path, ctx),
         Command::Accounts(command) => match ctx.bureau {
-            Ok(bureau) => command.run(app, bureau),
+            Ok(bureau) => command.run(app, bureau, ctx),
             Err(why) => app.push_error(app.tabs.focused(), why),
         },
         Command::Clear => app.post_rewrite(Rewrite::Clear),
         Command::Close => app.post_rewrite(Rewrite::Close),
-        Command::Detach if !app.attached => app.push_error(
-            app.tabs.focused(),
-            "this window is in the exarchate's own process and ends it: leave with /quit, and \
-             begin with `exarch --detach` one that goes on by itself",
-        ),
-        Command::Detach => return Some(Handoff::Detach),
+        Command::Detach => match &app.window.about().alone {
+            Some(why) => {
+                let refusal = format!(
+                    "no window could come back to this exarchate, so it is not left: {why}"
+                );
+                app.push_error(app.tabs.focused(), &refusal);
+            }
+            None => return Some(Handoff::Detach),
+        },
         Command::Quit => {
             app.window.quit();
             return Some(Handoff::Quit);

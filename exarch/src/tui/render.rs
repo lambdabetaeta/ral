@@ -16,7 +16,7 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Padding, Paragraph},
 };
 
-use crate::provider::{Tuning, effort_label, identity};
+use crate::provider::{Tuning, effort_label};
 
 use super::App;
 use super::app::Overlay;
@@ -191,13 +191,14 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
         .map_or((0, None), Scrollback::gauge);
     let total_usage = app.total_usage();
     let status_model = status_model(app);
+    // Whether `/detach` would leave an exarchate that goes on.
+    let leaves = app.window.founded() && app.window.about().alone.is_none();
     // Field-wise from here: the editor draws through `&mut prompt_state` while
     // the rest of the frame reads its siblings.
     let App {
         prompt_state,
         gesture,
         overlay,
-        attached,
         ..
     } = &mut *app;
 
@@ -268,7 +269,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
             }
         }
         let footer = prompt_status.map_or_else(
-            || footer_hint(navigating, *attached),
+            || footer_hint(navigating, leaves),
             |status| Line::from(Span::styled(status, Style::default().fg(SLATE))),
         );
         f.render_widget(Paragraph::new(footer), s.footer);
@@ -312,14 +313,8 @@ pub(super) fn status_model(app: &App) -> String {
         let effort = effort_label(&tuning.effort).unwrap_or("custom");
         format!("{label}/{model} ({effort})")
     };
-    if let Some(before) = &app.before {
-        return before.choice.as_ref().map_or_else(
-            |_| "no model".into(),
-            |choice| {
-                let label = identity::label(&choice.account, &[]);
-                shown(&label, &choice.model, &before.tuning)
-            },
-        );
+    if !app.window.founded() {
+        return "no model".into();
     }
     let focused = app.tabs.focused();
     (app.window.seen().selected(focused))
@@ -459,13 +454,13 @@ fn prompt_block(border: Style) -> Block<'static> {
         .padding(Padding::horizontal(PROMPT_PAD_H))
 }
 
-fn footer_hint(navigating: bool, attached: bool) -> Line<'static> {
+fn footer_hint(navigating: bool, leaves: bool) -> Line<'static> {
     let st = Style::default()
         .fg(SLATE)
         .add_modifier(Modifier::DIM | Modifier::ITALIC);
     let hint = if navigating {
         " ↑↓ select | Enter attach | Esc leave "
-    } else if attached {
+    } else if leaves {
         " Tab agents | drag copy (⇧ native) | Ctrl-G editor | Ctrl-C copy/cancel | /detach to leave | /quit to end "
     } else {
         " Tab agents | drag copy (⇧ native) | Ctrl-G editor | Ctrl-C copy/cancel | /quit to leave "

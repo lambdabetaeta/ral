@@ -56,11 +56,6 @@ fn export_refuses_to_overwrite() {
 fn an_attached_window_leaves_the_run_to_itself_and_has_none_of_its_accounts() {
     let agent = crate::agent::testkit::trunk(false);
     let (mut app, _served) = app_of(&agent);
-    let own = ctx();
-    assert_eq!(route_submit("/detach".into(), &mut app, &own), None);
-    assert!(text(&mut app, agent.id()).contains("exarch --detach"));
-
-    app.attached = true;
     let attached = CommandCtx {
         bureau: Err("the accounts are kept elsewhere"),
         ..ctx()

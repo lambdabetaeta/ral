@@ -23,14 +23,14 @@ fn account(name: &str) -> Account {
     Account::of_service(service.unwrap())
 }
 
-/// Counts the fetches no cache could absorb.
+/// Counts the fetches no cache could absorb, and fails them where it is offline.
 #[derive(Clone, Default)]
-struct FakeSource(Arc<AtomicUsize>);
+struct FakeSource(Arc<AtomicUsize>, bool);
 
 impl ModelSource for FakeSource {
     fn list(&self, _: &Account, _: &Credential, _: &Admission) -> Result<Vec<Listed>, String> {
         self.0.fetch_add(1, Ordering::Relaxed);
-        Ok(listed())
+        (!self.1).then(listed).ok_or_else(|| "offline".into())
     }
 
     fn endpoints(
@@ -108,6 +108,15 @@ fn disk_cache_serves_a_fresh_entry_and_refetches_a_stale_one() {
             let later = account("anthropic");
             let session = launch(slice::from_ref(&later));
             assert_eq!(later.listing(), Some(listed()), "shown however old");
+
+            // Offline it still answers for a model that it names, and for no other.
+            let offline = FakeSource(Arc::default(), true);
+            let offline = ModelCatalog::new(offline, App::new("exarch"), slice::from_ref(&later));
+            let ask = |ask| offline.listing(&later, ask, &unrecorded());
+            assert_eq!(ask(Ask::Naming("model-a")), Ok(listed()));
+            for other in [Ask::Known, Ask::Naming("model-c")] {
+                assert_eq!(ask(other), Err("offline".into()));
+            }
             assert_eq!(
                 session.listing(&later, Ask::Known, &unrecorded()),
                 Ok(listed())

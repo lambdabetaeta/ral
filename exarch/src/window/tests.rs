@@ -86,7 +86,7 @@ fn scratch(run: &OwnDir) -> Arc<Scratch> {
     Arc::new(Scratch::found(EXARCH, run, lock).unwrap())
 }
 
-fn hub(host: &Host, project: Result<OwnDir, String>) -> Hub {
+fn hub(host: &Host, project: Result<OwnDir, String>) -> Arc<Hub> {
     let bureau = Arc::new(Bureau::scripted([]));
     let resumed = host.resumed().clone();
     Hub::new(
@@ -94,7 +94,7 @@ fn hub(host: &Host, project: Result<OwnDir, String>) -> Hub {
         bureau,
         About::for_test(resumed),
         saving_in(project),
-        Box::new(|_, _| None),
+        Arc::new(|_, _| None),
     )
 }
 
@@ -396,7 +396,7 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
         bureau,
         about,
         saving_in(project),
-        Box::new(|_, _| None),
+        Arc::new(|_, _| None),
     );
     hub.host(feed.rx(), |dial| {
         let mut window = Window::open(dial).unwrap();
@@ -533,7 +533,7 @@ fn over_agent(body: impl FnOnce(&mut Agent, &Dial<'_>, Window, AgentId)) {
     let bureau = Arc::new(Bureau::scripted([]));
     let about = About::for_test(BTreeMap::new());
     let save = saving_in(Err("no project".into()));
-    let hub = Hub::new(port, bureau, about, save, Box::new(|_, _| None));
+    let hub = Hub::new(port, bureau, about, save, Arc::new(|_, _| None));
     hub.host(feed.rx(), |dial| {
         let mut window = Window::open(dial).unwrap();
         assert_eq!(born(&mut window), id);
@@ -699,7 +699,7 @@ fn what_waits_and_a_rewind_are_told_from_the_moment_they_are_sent() {
     let bureau = Arc::new(Bureau::scripted([]));
     let about = About::for_test(BTreeMap::new());
     let save = saving_in(Err("no project".into()));
-    let hub = Hub::new(port, bureau, about, save, Box::new(|_, _| None));
+    let hub = Hub::new(port, bureau, about, save, Arc::new(|_, _| None));
     hub.host(feed.rx(), |dial| {
         let mut window = Window::open(dial).unwrap();
         assert_eq!(born(&mut window), id);

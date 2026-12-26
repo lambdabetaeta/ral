@@ -15,7 +15,7 @@ use ral_core::own::OwnDir;
 use ral_core::path::Visibility;
 use serde::{Deserialize, Serialize};
 
-const STATE_FILE: &str = "state.json";
+pub(crate) const STATE_FILE: &str = "state.json";
 
 /// The persisted choice — account, model and via; tuning is never replayed.
 /// Unknown keys are ignored, so a file written by another version still loads.

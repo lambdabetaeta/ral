@@ -1,13 +1,16 @@
-//! The window before a run: it has no agent, and its first message begins one.
+//! Plain `exarch`: a window on an exarchate of its own, and what is there before there is a model.
 
 use crate::model::{Model, declare, soon};
-use crate::place::{EXARCH, log_in, running};
+use crate::place::{EXARCH, log_in, rows, running};
 use crate::window::{Pane, at_home, said};
 use rustix::process::{Signal, kill_process};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use tempfile::TempDir;
+
+/// The flags that name the scripted model.
+pub(crate) const FAKE: [&str; 4] = ["--provider", "fake", "--model", "scripted"];
 
 pub(crate) struct Here {
     pub(crate) home: TempDir,
@@ -95,6 +98,8 @@ impl Here {
             "work",
             "config.ral",
             "models.json",
+            "stderr.log",
+            "windows",
             "oauth.lock",
             ".scratch.lock",
             "prompt-history.json",
@@ -102,13 +107,6 @@ impl Here {
         ];
         left.retain(|path| !shared.iter().any(|name| path.ends_with(name)));
         left
-    }
-
-    /// How many runs have a log: the window's own folder has none before its first message.
-    fn logged(&self) -> usize {
-        (self.runs().iter())
-            .filter(|run| run.join("record.jsonl").exists())
-            .count()
     }
 
     /// The box holds `text` if what is typed after it is kept with it, as an unsent draft is.
@@ -132,12 +130,12 @@ pub(crate) fn quit(mut pane: Pane) {
 }
 
 #[test]
-fn a_message_waits_for_a_model_and_then_begins_the_one_run() {
+fn a_message_waits_for_a_model_and_is_back_in_the_box_once_there_is_one() {
     let here = Here::new();
     let window = here.open(&[]);
     window.shows("agents");
     window.enter("marmalade");
-    for word in ["waits:", "/model", "/login", "/providers"] {
+    for word in ["waits", "/model", "/login", "/providers"] {
         window.shows(word);
     }
     window.enter("/login");
@@ -147,16 +145,16 @@ fn a_message_waits_for_a_model_and_then_begins_the_one_run() {
     window.shows("scripted");
     window.press("\r");
     window.shows("fake/scripted");
-    assert_eq!(here.logged(), 0);
+    assert_eq!(here.model.heard(), "");
     window.press("\r");
     window.shows("answer0");
     assert_eq!(here.runs().len(), 1);
-    let staged = (log_in(here.home.path()).lines())
+    let posted = (log_in(here.home.path()).lines())
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .map(|line| line["commit"]["line"]["decision"]["stage"].to_string())
-        .map(|stage| stage.matches("marmalade").count())
-        .sum::<usize>();
-    assert_eq!(staged, 1);
+        .flat_map(|line| rows(&line["commit"]["line"], "posted"))
+        .filter(|post| post["text"] == "marmalade")
+        .count();
+    assert_eq!(posted, 1);
     soon("the answer in the log", || {
         log_in(here.home.path()).contains("answer0").then_some(())
     });
@@ -176,10 +174,11 @@ fn a_message_waits_for_a_model_and_then_begins_the_one_run() {
 #[test]
 fn a_window_left_without_a_word_leaves_nothing() {
     type Leave = fn(&mut Pane);
-    let ways: [Leave; 6] = [
+    let ways: [Leave; 7] = [
         |pane| pane.enter("/quit"),
         |pane| kill_process(pane.pid(), Signal::TERM).unwrap(),
         |pane| kill_process(pane.pid(), Signal::HUP).unwrap(),
+        |pane| kill_process(pane.pid(), Signal::KILL).unwrap(),
         |pane| pane.keys = None,
         |pane| {
             pane.enter("/model");
@@ -195,26 +194,31 @@ fn a_window_left_without_a_word_leaves_nothing() {
         },
     ];
     for (nth, leave) in ways.into_iter().enumerate() {
-        let here = Here::new();
-        let mut window = here.open(&[]);
-        window.shows("agents");
-        leave(&mut window);
-        let _ = window.ended();
-        assert_eq!(here.left(), Vec::<PathBuf>::new(), "{nth}");
+        for flags in [&[][..], &FAKE] {
+            let here = Here::new();
+            let mut window = here.open(flags);
+            window.shows("agents");
+            leave(&mut window);
+            let (_, screen) = window.ended();
+            assert!(!screen.contains("attach"), "{nth}: {screen}");
+            soon("nothing left", || here.left().is_empty().then_some(()));
+        }
     }
 }
 
+/// Its state folder is so long that no socket's path fits in it.
 #[test]
-fn a_stop_right_after_enter_is_heard() {
+fn without_a_socket_the_window_says_so_and_is_not_left() {
     let here = Here::new();
-    let window = here.open(&["--provider", "fake", "--model", "scripted"]);
-    window.shows("agents");
-    window.press("marmalade");
-    window.press("\r\x03");
-    window.shows("stopped");
-    here.holds(window, "marmalade");
-    assert_eq!(here.logged(), 0);
-    assert_eq!(here.model.heard(), "");
+    let state = here.home.path().join("s".repeat(100));
+    let words = [&["--base", "dangerous"][..], &FAKE].concat();
+    let window = Pane::open(here.exarch(&words).env("XDG_STATE_HOME", state));
+    window.shows("no other window can come");
+    window.enter("marmalade");
+    window.shows("answer0");
+    window.enter("/detach");
+    window.shows("is not left");
+    quit(window);
 }
 
 #[test]
@@ -223,35 +227,8 @@ fn words_that_wait_for_a_model_are_kept_on_leaving() {
     let words = here.home.path().join("words");
     std::fs::write(&words, "marmalade").unwrap();
     let window = here.open(&["--file", words.to_str().unwrap()]);
-    window.shows("waits:");
+    window.shows("/model");
     here.holds(window, "marmalade\\n\\n");
-}
-
-#[test]
-fn a_model_withdrawn_before_enter_is_told_then_and_no_run_is_made() {
-    let here = Here::new();
-    here.ran();
-    let mut window = here.open(&[]);
-    window.shows("fake/scripted");
-    window.enter("/providers");
-    window.shows("PROVIDERS");
-    // `fake` is the last account, above the two rows that add one.
-    for _ in 0..3 {
-        window.press("\x1b[A");
-    }
-    window.press("d");
-    window.shows("y/n");
-    window.press("y");
-    window.shows("removed");
-    window.press("\x1b");
-    window.enter("marmalade");
-    window.shows("credential,");
-    window.shows("waits:");
-    assert_eq!(here.logged(), 1);
-    // The box is empty here, where `/model` is typed.
-    kill_process(window.pid(), Signal::TERM).unwrap();
-    let _ = window.ended();
-    assert_eq!(here.runs().len(), 1);
 }
 
 #[test]
@@ -270,35 +247,28 @@ fn a_launch_with_no_screen_to_choose_on_names_login_and_makes_no_run() {
 
 /// A place that refuses, one whose engine cannot start in its `cwd`, and one that never answers.
 #[test]
-fn a_run_that_does_not_begin_gives_the_message_back() {
+fn a_place_that_is_not_reached_is_told_at_the_launch_and_nothing_is_left() {
     let refuses = ["/bin/sh", "-c", "echo the road is closed >&2; exit 3"];
     let mute = ["/bin/sh", "-c", "exec sleep 6789"];
     for (run, cwd, says) in [
         (&refuses[..], "/", "closed"),
-        (&[EXARCH], "/no/such/folder", "submission"),
+        (&[EXARCH], "/no/such/folder", "no directory"),
         (&mute, "/", "stopped"),
     ] {
         let here = Here::new();
         let run: Vec<String> = run.iter().copied().map(str::to_owned).collect();
         declare(here.home.path(), &run, cwd, &here.model);
-        let window = here.open(&["--provider", "fake", "--model", "scripted", "--at", "there"]);
-        window.shows("fake/scripted");
-        window.enter("marmalade");
+        let mut window = here.open(&[&FAKE[..], &["--at", "there"]].concat());
         window.shows("Reaching");
         if says == "stopped" {
-            window.press("jam");
             window.press("\x03");
         }
-        window.shows(says);
-        assert_eq!(here.logged(), 0, "{says}");
-        let left = if says == "stopped" {
-            "marmalade\\n\\njam"
-        } else {
-            "marmalade"
-        };
-        here.holds(window, left);
-        assert_eq!(here.runs(), Vec::<PathBuf>::new(), "{says}");
-        assert_eq!(running(&["sleep", "6789"]), []);
+        let (well, screen) = window.ended();
+        assert!(!well && screen.contains(says), "{screen}");
+        soon("nothing left", || here.runs().is_empty().then_some(()));
+        soon("the link's end", || {
+            running(&["sleep", "6789"]).is_empty().then_some(())
+        });
     }
 }
 
@@ -319,14 +289,16 @@ fn a_signal_ends_a_wait_for_a_place_and_leaves_nothing() {
         });
         kill_process(window.pid(), signal).unwrap();
         let _ = window.ended();
-        assert_eq!(here.runs(), Vec::<PathBuf>::new());
-        assert_eq!(running(&["sleep", "6798"]), []);
+        soon("nothing left", || here.runs().is_empty().then_some(()));
+        soon("the link's end", || {
+            running(&["sleep", "6798"]).is_empty().then_some(())
+        });
     }
 }
 
-/// Its endpoint does not answer, which may pass.
+/// Its endpoint does not answer.
 #[test]
-fn a_model_that_cannot_be_had_now_stays_chosen() {
+fn a_saved_model_that_cannot_be_had_leaves_one_to_be_picked() {
     let here = Here::new();
     here.ran();
     let config = here.home.path().join(".config/exarch/config.ral");
@@ -339,11 +311,11 @@ fn a_model_that_cannot_be_had_now_stays_chosen() {
     )
     .unwrap();
     let window = here.open(&[]);
-    window.shows("fake/scripted");
-    window.enter("marmalade");
     window.shows("list");
-    here.holds(window, "marmalade");
-    assert_eq!(here.logged(), 1);
+    window.enter("marmalade");
+    window.shows("waits");
+    here.holds(window, "marmalade\\n\\n");
+    assert_eq!(here.runs().len(), 1);
 }
 
 #[test]

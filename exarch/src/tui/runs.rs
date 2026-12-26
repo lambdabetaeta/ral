@@ -7,6 +7,7 @@ use super::overlay::Anchor;
 use super::palette::{CYAN, SLATE};
 use super::text::{span_run_width, truncate_spans};
 use crate::runs::Entry;
+use crate::window::found::named;
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
@@ -85,15 +86,10 @@ fn row(entry: &Entry, width: usize) -> Line<'static> {
 /// `/resume`: open the menu on what this window can list.
 pub(super) fn resume(app: &mut App, ctx: &CommandCtx<'_>) {
     let focused = app.tabs.focused();
-    let listed = ctx.runs.map_or_else(
-        || {
-            Err(
-                "this window has its exarchate: leave it (/quit ends it and keeps it in the list), \
-                 then `exarch` and /resume"
-                    .into(),
-            )
-        },
-        |list| list(),
+    let here = named(&app.window.about().run);
+    let listed = ctx.founder.map_or_else(
+        || Err("an attached window takes up no other: /detach, then `exarch` and /resume".into()),
+        |founder| founder.others(&here),
     );
     match listed.map(RunsOverlay::new) {
         Err(why) => app.push_error(focused, &why),

@@ -24,6 +24,7 @@ mod crash;
 pub(crate) mod enquiry;
 pub mod failure;
 mod file_lock;
+mod founder;
 #[cfg(feature = "vm")]
 pub mod ground;
 pub(crate) mod headless;
@@ -56,11 +57,12 @@ pub mod vm;
 pub mod wallet;
 pub mod window;
 
-use clap::{CommandFactory, FromArgMatches};
+use clap::{ArgMatches, CommandFactory, FromArgMatches};
+use founder::{Founder, Wanted};
 use host::{Host, Stage};
 use provider::models::Ask;
 use provider::state::{Opening, State, opening};
-use provider::{Bureau, Choice, Holdings, Provider, Tuning};
+use provider::{Bureau, Choice, Holdings, Pick, Provider, Tuning};
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
 use ral_core::path::CwdPath;
@@ -70,11 +72,12 @@ use ral_core::sync::LockExt as _;
 use record::{AgentId, PostId, Resumed, recover};
 use runs::Resume;
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     fs::File,
     io::{self, IsTerminal, PipeReader},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 /// Engine definitions for local and `--engine` sessions.
@@ -169,7 +172,7 @@ pub fn run() -> Result<(), String> {
     })
 }
 
-fn dispatch(matches: &clap::ArgMatches, mut c: cli::Cli) -> Result<(), String> {
+fn dispatch(matches: &ArgMatches, mut c: cli::Cli) -> Result<(), String> {
     if c.serve {
         // Before the keys that a founder hands on are read by anyone.
         ral_core::process::seal();
@@ -217,7 +220,65 @@ fn dispatch(matches: &clap::ArgMatches, mut c: cli::Cli) -> Result<(), String> {
         }
         return window::found::detach(&flags, &store, words);
     }
+    if !c.serve && !c.is_headless() {
+        return windowed(matches.clone(), c.launch, c.vi);
+    }
     launch(c.launch, mode, c.prompt)
+}
+
+/// Plain `exarch`: a window on an exarchate that it founds or takes up, and on each that he goes
+/// to from there.
+fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<(), String> {
+    let mut words = cli::load_seed(None, launch.file.take())?;
+    let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
+    let resume = launch.resume.take();
+    let holdings = holdings()?;
+    let opened = prepare_provider(&launch.on, &cwd, &holdings, resume.is_some())?;
+    let founder = Founder {
+        matches,
+        launch,
+        cwd,
+        holdings,
+        bureau: opened.bureau,
+        tuning: opened.tuning,
+    };
+    let mut wanted = match resume {
+        Some(target) => founder.resumed(target.as_deref())?,
+        None => founder.anew(opened.choice)?,
+    };
+    if !io::stdout().is_terminal() {
+        return Err("a window needs a terminal, and --prompt or --detach none".into());
+    }
+    // Until here a signal ends the process.
+    let (_mode, terminal, _warn) = TerminalState::probe_from_env();
+    boot::face_process_signals(&terminal);
+    let (mut picked, mut unsent) = (None::<Box<Pick>>, Vec::new());
+    loop {
+        let window = match wanted {
+            Wanted::Window(window) => *window,
+            Wanted::Flags(flags) => founder.found(&flags)?,
+        };
+        let begin = |window: &mut window::Window, root| {
+            if !window.founded() {
+                unsent.extend(words.take());
+            } else if let Some(pick) = picked.take() {
+                // No flag says all of it.
+                window.model(root, &pick);
+            } else if let Some(words) = words.take() {
+                window.post(root, words);
+            }
+            std::mem::take(&mut unsent)
+        };
+        let (here, bureau) = (window::attach::Machine::Here, Ok(&*founder.bureau));
+        match watch(&here, Some(&founder), window, bureau, vi, watching, begin)? {
+            tui::Left::For(next) => (wanted, picked) = (next, None),
+            tui::Left::Picked(pick, text) => {
+                wanted = founder.anew(Ok(pick.choice.clone()))?;
+                (picked, unsent) = (Some(pick), vec![text]);
+            }
+            tui::Left::Over | tui::Left::Quit | tui::Left::Detached => return Ok(()),
+        }
+    }
 }
 
 fn launch(mut c: cli::Launch, mode: Frontend, prompt: Option<String>) -> Result<(), String> {
@@ -253,23 +314,10 @@ fn launch(mut c: cli::Launch, mode: Frontend, prompt: Option<String>) -> Result<
     let (_mode, terminal, _warn) = TerminalState::probe_from_env();
     boot::face_process_signals(&terminal);
     let process = Process::take(mode)?;
-    let host = |c: &cli::Launch, stage, resume| match at.as_deref() {
+    match at.as_deref() {
         #[cfg(unix)]
-        Some(name) => run_at(c, mode, &cwd, &process, stage, resume, name),
-        _ => run_local(c, mode, &cwd, &process, terminal, stage, resume),
-    };
-    match host(&c, stage, resume)? {
-        None => Ok(()),
-        Some(Taken::Resume(resume)) => {
-            c.on = cli::ModelFlags::default();
-            host(&c, None, Some(*resume)).map(drop)
-        }
-        Some(Taken::Window(run, window)) => {
-            let vi = matches!(mode, Frontend::Terminal { vi: true });
-            let bureau = Bureau::Live(process.holdings.clone());
-            let here = window::attach::Machine::Here;
-            watch(&here, &run, *window, Ok(&bureau), vi, watching)
-        }
+        Some(name) => run_at(&c, mode, &cwd, &process, stage, resume, name),
+        _ => run_local(&c, mode, &cwd, &process, terminal, stage, resume),
     }
 }
 
@@ -279,7 +327,7 @@ struct Process {
     /// What the process's signals stop, until the run hears them.
     stop: (SessionScope, AmbientForward),
     /// A served one's founder, whose end of the stream cancels `stop`; taken as it is served.
-    founder: Mutex<Option<FounderStream>>,
+    founder: Cell<Option<FounderStream>>,
 }
 
 /// What a served one hears its founder by, and says to it by.
@@ -297,24 +345,16 @@ impl Process {
         Ok(Self {
             holdings,
             stop,
-            founder: Mutex::new(founder),
+            founder: Cell::new(founder),
         })
     }
 }
 
-/// What he took up in the window instead of founding one.
-enum Taken {
-    Resume(Box<Resume>),
-    Window(String, Box<window::Window>),
-}
-
+/// How a launch without a window of its own is attended.
 #[derive(Clone, Copy)]
 enum Frontend {
     Headless(headless::OutputFormat),
-    Terminal {
-        vi: bool,
-    },
-    /// No window of its own: the founder's is on stdin and stdout, others come by the socket.
+    /// The founder's window is on stdin and stdout, others come by the socket.
     Served {
         /// `--detach` founded it, so without a socket it is refused.
         detached: bool,
@@ -325,15 +365,13 @@ enum Frontend {
 
 impl Frontend {
     fn of(c: &cli::Cli) -> Self {
-        if c.serve {
+        if c.is_headless() {
+            Self::Headless(c.output_format)
+        } else {
             Self::Served {
                 detached: c.detach,
                 words_follow: c.words_follow,
             }
-        } else if c.is_headless() {
-            Self::Headless(c.output_format)
-        } else {
-            Self::Terminal { vi: c.vi }
         }
     }
 
@@ -350,7 +388,7 @@ fn run_local(
     terminal: TerminalState,
     stage: Option<Stage>,
     mut resume: Option<Resume>,
-) -> Result<Option<Taken>, String> {
+) -> Result<(), String> {
     let bound = resume.as_mut().and_then(|resume| resume.scratch.take());
     let disk_warn_bytes = config::disk_warn_bytes()?;
     let search = net_policy::load()?.search;
@@ -427,55 +465,83 @@ fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), Stri
     let window =
         window::Window::open(&dial).map_err(|why| format!("could not attach to {run}: {why}"))?;
     let bureau = bureau.as_ref().map_err(String::as_str);
-    watch(&machine, &run, window, bureau, vi, || {
+    let screen = || {
         // From here a terminal that closes ends the window, and not the process before it has
         // kept the draft.
         let (_mode, terminal, _warn) = TerminalState::probe_from_env();
         boot::face_process_signals(&terminal);
         watching()
-    })
+    };
+    let begin = |_: &mut window::Window, _| Vec::new();
+    watch(&machine, None, window, bureau, vi, screen, begin).map(drop)
 }
 
-/// The screen of a window that has no folder of its own.
-fn watching() -> Result<tui::Screen, String> {
+/// The screen of a window, which has no folder of its own.
+fn watching() -> Result<tui::TerminalGuard, String> {
     tui::enter(&app::EXARCH.own(ral_core::path::XdgKind::Cache)?)
 }
 
-/// Show `window`, on `run`, until he leaves it or the run is over.
+/// Show `window` until he leaves it or the exarchate is over, and say what becomes of that; for
+/// the rest as [`tui::run`].
 fn watch(
     machine: &window::attach::Machine,
-    run: &str,
+    founder: Option<&Founder>,
     window: window::Window,
     bureau: Result<&Bureau, &str>,
     vi: bool,
-    screen: impl FnOnce() -> Result<tui::Screen, String>,
-) -> Result<(), String> {
+    screen: impl FnOnce() -> Result<tui::TerminalGuard, String>,
+    begin: impl FnOnce(&mut window::Window, AgentId) -> Vec<String>,
+) -> Result<tui::Left, String> {
     use tui::Left;
-    let dial = || machine.dial(run);
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
+    let window::words::About { run, alone, .. } = window.about().clone();
+    let name = window::found::named(&run);
+    let founded = window.founded();
+    let dial = || match &alone {
+        Some(why) => Err(io::Error::other(why.clone())),
+        None => machine.dial(&name),
+    };
     let ctx = tui::CommandCtx {
         bureau,
-        attached: true,
         cwd: &cwd,
         dial: &dial,
-        runs: None,
+        founder,
     };
-    let again = machine.typed(&format!("attach {run}"));
-    match tui::run(screen, window, &ctx, vi, None) {
-        Ok(Left::Over) => ral_core::outln!("{run} is over."),
-        Ok(Left::Quit) => ral_core::outln!(
-            "{run} was told to end and has not said that it has: `{}` says whether it lives.",
-            machine.typed("list")
+    let list = machine.typed("list");
+    let again = machine.typed(&format!("attach {name}"));
+    let (left, seen) = tui::run(screen, window, &ctx, vi, begin).map_err(|why| {
+        format!("{why}\nWhether {name} lives, `{list}` says. To come back: {again}")
+    })?;
+    match left {
+        _ if !founded => {}
+        Left::Over => {
+            let restored = if seen.resumable() {
+                "; `--resume` restores it"
+            } else {
+                ""
+            };
+            if founder.is_some() && seen.said {
+                ral_core::outln!("Run log: {run}/{}\n{}", record::RECORD, seen.usage());
+            }
+            ral_core::outln!("The exarchate is dissolved{restored}.");
+            // So that whoever resumes it next finds it free.
+            if founder.is_some() && seen.said {
+                let _ = app::ManagedRun::named(run.as_ref()).map(|it| app::RunLock::held(&it.run));
+            }
+        }
+        Left::Quit => ral_core::outln!(
+            "{name} was told to end and has not said that it has: `{list}` says whether it lives."
         ),
-        Ok(Left::Detached) => ral_core::outln!("You have left {run}. To come back: {again}"),
-        Err(why) => {
-            return Err(format!(
-                "{why}\nWhether {run} lives, `{}` says. To come back: {again}",
-                machine.typed("list")
-            ));
+        // It ends with its founder.
+        _ if founder.is_some() && !seen.said || alone.is_some() => {}
+        _ => {
+            ral_core::outln!("You have left {name}. To come back: {again}");
+            if matches!(machine, window::attach::Machine::Here) {
+                window::found::warn_of_logout();
+            }
         }
     }
-    Ok(())
+    Ok(left)
 }
 
 fn resume_options(mode: Frontend, stage: Option<&Stage>) -> recover::ResumeOptions {
@@ -551,12 +617,6 @@ struct Launching<'a> {
 /// A frontend that is ready for the run's agents to begin.
 enum Entered {
     Headless(headless::OutputFormat),
-    Terminal {
-        vi: bool,
-        screen: tui::Screen,
-        /// Without one, why no other window can come.
-        socket: Result<window::socket::Socket, String>,
-    },
     Served {
         stderr: redirect::Stderr,
         /// Without one, why no window but the founder's can come.
@@ -573,24 +633,20 @@ impl Launching<'_> {
         stage: Option<Stage>,
         resumed: Option<ToResume>,
         system: String,
-        reach: impl Fn(&Scope) -> Result<agent::LaunchEngine, String> + Sync,
-    ) -> Result<Option<Taken>, String> {
+        reach: impl Fn(&Scope) -> Result<agent::LaunchEngine, String>,
+    ) -> Result<(), String> {
         let Some((tree, admitted, options)) = resumed else {
-            let reaching =
-                (self.info.at).map(|name| format!("Reaching the place '{name}' for your message…"));
             let start = |provider, stage, stop: &Scope| {
                 let (grants, engine) = (RecordedGrants::default(), reach(stop)?);
-                let system = system.clone();
                 Host::start(self.config(stop), system, engine, provider, grants, stage)
                     .map_err(|e| e.to_string())
             };
-            return self.first(stage, reaching.as_deref(), start, |entered, begun| {
-                self.stay(entered, begun)
-            });
+            let (entered, begun) = self.first(stage, start)?;
+            return self.stay(entered, begun);
         };
         let choice = self.opened.choice.as_ref().ok();
         let named = (choice.map(|choice| self.build(choice, &self.opened.tuning))).transpose()?;
-        let (engine, entered) = (reach(&self.process.stop.0)?, self.enter(None)?);
+        let (engine, entered) = (reach(&self.process.stop.0)?, self.enter()?);
         let resumed = Host::resume(
             self.config(&self.process.stop.0),
             system,
@@ -604,7 +660,7 @@ impl Launching<'_> {
         if let Some(provider) = named {
             self.remember(&provider);
         }
-        self.stay(entered, resumed).map(|()| None)
+        self.stay(entered, resumed)
     }
 
     fn uninitialized(&self, why: impl std::fmt::Display) -> String {
@@ -614,9 +670,7 @@ impl Launching<'_> {
     /// Attend the run until it is over.
     fn stay(&self, entered: Entered, (host, staged): Begun) -> Result<(), String> {
         let result = self.attend(entered, &host, &staged);
-        let port = host.port();
-        let failures = host.end();
-        self.report_and_combine(result, &port, &failures)
+        combine_failures(result, &host.end())
     }
 
     fn build(&self, choice: &Choice, tuning: &Tuning) -> Result<Arc<Provider>, String> {
@@ -624,124 +678,34 @@ impl Launching<'_> {
         self.opened.bureau.build(choice, tuning, cap, &admit)
     }
 
-    /// `start` a new run with its model and its first words, and `stay` until it is over. A
-    /// terminal has a window from the first: there he says what is lacking, has his words back
-    /// where the run does not begin, and may leave instead or take up another. `reaching` is said
-    /// there of a wait.
-    fn first<T: Send>(
+    /// Ready the frontend, and `start` a new run with its model and its first words.
+    fn first<T>(
         &self,
         stage: Option<Stage>,
-        reaching: Option<&str>,
-        start: impl Fn(Arc<Provider>, Option<Stage>, &Scope) -> Result<T, String> + Sync,
-        stay: impl FnOnce(Entered, T) -> Result<(), String>,
-    ) -> Result<Option<Taken>, String> {
-        let begin = |choice: &Choice, tuning: &Tuning, stage, stop: &Scope| {
-            let provider = self.build(choice, tuning)?;
-            let begun = start(Arc::clone(&provider), stage, stop)?;
-            self.remember(&provider);
-            Ok(begun)
-        };
-        let Frontend::Terminal { vi } = self.mode else {
-            let choice = (self.opened.choice.as_ref()).map_err(|why| {
-                unchosen(why.as_deref().unwrap_or("no model is chosen"), self.mode)
-            })?;
-            let entered = self.enter(None)?;
-            let begun = begin(choice, &self.opened.tuning, stage, &self.process.stop.0)?;
-            return stay(entered, begun).map(|()| None);
-        };
-        let window = window::Window::before(about(&self.info, self.run, BTreeMap::new(), None))
-            .map_err(|why| format!("the window cannot open: {why}"))?;
-        let ctx = tui::CommandCtx {
-            bureau: Ok(&self.opened.bureau),
-            attached: false,
-            cwd: self.info.cwd,
-            dial: &|| Err(io::Error::other("the run has not begun")),
-            runs: Some(&|| self.others()),
-        };
-        // With a log there is a run, though it failed: its words are not to be sent again.
-        let begin = |choice: &Choice, tuning: &Tuning, text, stop: &Scope| match begin(
-            choice,
-            tuning,
-            Some(Stage::Prompt(text)),
-            stop,
-        ) {
-            Err(why) if matches!(self.run.try_stat(record::RECORD), Ok(None)) => Err(why),
-            begun => Ok(begun),
-        };
-        let went = tui::before(
-            tui::enter(self.run)?,
-            window,
-            (&ctx, vi),
-            tui::Before::new(self.opened.choice.clone(), self.opened.tuning.clone()),
-            stage.map(|stage| stage.seed().1.to_owned()),
-            (reaching, begin),
-            |name| self.take(name),
-        )?;
-        match went {
-            tui::Went::Left => Ok(None),
-            tui::Went::Taken(another) => Ok(Some(another)),
-            tui::Went::Begun(screen, Ok(begun)) => {
-                stay(self.enter(Some(screen))?, begun).map(|()| None)
-            }
-            tui::Went::Begun(screen, Err(why)) => {
-                screen.keep();
-                Err(self.uninitialized(why))
-            }
-        }
+        start: impl FnOnce(Arc<Provider>, Option<Stage>, &Scope) -> Result<T, String>,
+    ) -> Result<(Entered, T), String> {
+        let choice = (self.opened.choice.as_ref())
+            .map_err(|why| unchosen(why.as_deref().unwrap_or("no model is chosen"), self.mode))?;
+        let entered = self.enter()?;
+        let provider = self.build(choice, &self.opened.tuning)?;
+        let begun = start(Arc::clone(&provider), stage, &self.process.stop.0)?;
+        self.remember(&provider);
+        Ok((entered, begun))
     }
 
-    /// What `/resume` lists: those of this folder that a terminal began.
-    fn others(&self) -> Result<Vec<runs::Entry>, String> {
-        if self.c.vm || self.c.chat {
-            return Err(
-                "this window is for a machine or a chat, and no earlier exarchate goes on there: \
-                 open a plain `exarch` for /resume"
-                    .into(),
-            );
-        }
-        let Some(project) = app::EXARCH.existing_project(self.info.cwd.as_path())? else {
-            return Ok(Vec::new());
-        };
-        let mut others = runs::list(&project, self.info.at)?;
-        others.retain(|entry| entry.folders.is_none());
-        Ok(others)
-    }
-
-    /// Take up the exarchate `name` of this folder: a window on it if it lives, or else its log.
-    fn take(&self, name: &str) -> Result<Taken, String> {
-        if let Some(window) = window::attach::living(name)? {
-            return Ok(Taken::Window(name.into(), Box::new(window)));
-        }
-        let project = app::EXARCH
-            .existing_project(self.info.cwd.as_path())?
-            .ok_or("it is gone")?;
-        let options = resume_options(self.mode, None);
-        let resume = runs::claim(app::EXARCH, project.dir(name)?, options, self.info.at)?;
-        resume.runnable(&self.opened.bureau)?;
-        Ok(Taken::Resume(Box::new(resume)))
-    }
-
-    /// Ready the frontend, on `screen` where there is one already.
-    fn enter(&self, screen: Option<tui::Screen>) -> Result<Entered, String> {
+    fn enter(&self) -> Result<Entered, String> {
         let run = self.run;
-        let socket = || {
-            window::socket::Socket::bind(app::EXARCH, &run_name(run)).map_err(|why| why.to_string())
-        };
         Ok(match self.mode {
             Frontend::Headless(format) => Entered::Headless(format),
-            Frontend::Terminal { vi } => Entered::Terminal {
-                vi,
-                screen: screen.map_or_else(|| tui::enter(run), Ok)?,
-                socket: socket(),
-            },
             Frontend::Served { .. } => {
                 let unredirected = |e| format!("could not redirect the output for {run}: {e}");
                 let stderr = redirect::stderr_to(run).map_err(unredirected)?;
                 window::found::console(run).map_err(unredirected)?;
-                let founder = self.process.founder.lock_ignore_poison().take();
+                let founder = self.process.founder.take();
+                let socket = window::socket::Socket::bind(app::EXARCH, &run_name(run));
                 Entered::Served {
                     stderr,
-                    socket: socket(),
+                    socket: socket.map_err(|why| why.to_string()),
                     founder: founder.expect("a served one is entered once"),
                 }
             }
@@ -779,26 +743,6 @@ impl Launching<'_> {
                     seed,
                     format,
                 )
-            }
-            Entered::Terminal { vi, screen, socket } => {
-                let alone = socket.as_ref().err().cloned();
-                let warning =
-                    (alone.as_ref()).map(|why| format!("no window can attach to this run: {why}"));
-                let hub = hub(host, info, run, bureau, alone);
-                hub.host(host.feed(), |dial| {
-                    let ctx = tui::CommandCtx {
-                        bureau: Ok(bureau),
-                        attached: false,
-                        cwd: info.cwd,
-                        dial,
-                        runs: None,
-                    };
-                    hub.open_to(socket.as_ref().ok(), |_| {
-                        let window = window::Window::open(dial)
-                            .map_err(|why| format!("the window cannot open: {why}"))?;
-                        tui::run(|| Ok(screen), window, &ctx, vi, warning).map(drop)
-                    })
-                })
             }
             Entered::Served {
                 stderr,
@@ -862,18 +806,6 @@ impl Launching<'_> {
             bureau: Arc::clone(&self.opened.bureau),
             roles: self.opened.roles.clone(),
         }
-    }
-
-    fn report_and_combine(
-        &self,
-        result: Result<(), String>,
-        port: &port::Port,
-        failures: &[String],
-    ) -> Result<(), String> {
-        if let Frontend::Terminal { .. } = self.mode {
-            tui::report(self.run, port.usage());
-        }
-        combine_failures(result, failures)
     }
 }
 
@@ -1017,8 +949,7 @@ fn hub(
     let project = (app::EXARCH.project(info.cwd.as_path())).map_err(|error| error.to_string());
     let save = window::serve::saving_in(project);
     let bureau = Arc::clone(bureau);
-    let hub = window::serve::Hub::new(host.port(), bureau, about, save, Box::new(reread));
-    Arc::new(hub)
+    window::serve::Hub::new(host.port(), bureau, about, save, Arc::new(reread))
 }
 
 /// Run with every engine at the place `name`. The run, its log and its keys stay here.
@@ -1031,7 +962,7 @@ fn run_at(
     stage: Option<Stage>,
     resume: Option<Resume>,
     name: &str,
-) -> Result<Option<Taken>, String> {
+) -> Result<(), String> {
     let profile = policy::parse_profile(&c.profile).map_err(|e| failure::told(e.plain()))?;
     let ceiling = policy::profile_grant(profile).map_err(|e| failure::told(e.plain()))?;
     let search = net_policy::for_profile(profile)?.search;
@@ -1136,18 +1067,9 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
             stage,
         )
     };
-    launching.first(
-        stage,
-        Some("Starting the machine for your message…"),
-        start,
-        |entered, (guest, staged)| {
-            let result = launching.attend(entered, guest.host(), &staged);
-            let port = guest.host().port();
-            let failures = guest.end().err();
-            launching.report_and_combine(result, &port, failures.as_slice())
-        },
-    )?;
-    Ok(())
+    let (entered, (guest, staged)) = launching.first(stage, start)?;
+    let result = launching.attend(entered, guest.host(), &staged);
+    combine_failures(result, guest.end().err().as_slice())
 }
 
 /// The folders a `--vm` launch opens with: each of `chosen`, else the launch directory, as
@@ -1246,7 +1168,7 @@ mod tests {
         let process = Process {
             holdings: Holdings::offline_for_test(CredentialStore::default()),
             stop: crate::signals::stop(),
-            founder: std::sync::Mutex::default(),
+            founder: std::cell::Cell::default(),
         };
         let found = |args: &[&str]| {
             let scratch = Arc::new(Scratch::for_test(app::EXARCH, "launch-config").unwrap());

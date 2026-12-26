@@ -242,7 +242,7 @@ pub struct Launch {
     /// `record.jsonl`. To start work immediately, use `--continue`, `--prompt`
     /// or `--file`. The run keeps its own model unless you name another with
     /// `--model`. A run whose shell was at a place needs its `--at` again. You
-    /// cannot resume in chat mode.
+    /// cannot resume in chat mode. A window attaches to a run that still lives.
     #[arg(long, value_name = "TARGET", num_args = 0..=1, conflicts_with = "chat")]
     #[allow(
         clippy::option_option,
@@ -332,6 +332,13 @@ impl Cli {
     pub(crate) fn is_headless(&self) -> bool {
         !self.detach && (self.headless || self.prompt.is_some())
     }
+}
+
+/// The ids of the arguments of [`ModelFlags`].
+pub(crate) fn model_flags() -> Vec<String> {
+    let flags = ModelFlags::augment_args(clap::Command::new("model"));
+    let ids = flags.get_arguments().map(clap::Arg::get_id);
+    ids.map(ToString::to_string).collect()
 }
 
 /// The command line that `matches` were made of, again, without the arguments `less`.

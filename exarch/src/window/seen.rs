@@ -19,6 +19,8 @@ pub struct Seen {
     ledger: Ledger,
     heads: BTreeMap<AgentId, Head>,
     usage: Usage,
+    /// Whether a human has said anything to an agent.
+    pub(crate) said: bool,
 }
 
 impl Seen {
@@ -27,6 +29,7 @@ impl Seen {
             ledger: Ledger::new(),
             heads: BTreeMap::new(),
             usage: Usage::default(),
+            said: false,
         }
     }
 
@@ -52,6 +55,10 @@ impl Seen {
         let has = |wanted: fn(&Record) -> bool| {
             commit.records().iter().any(|record| wanted(record.value()))
         };
+        self.said |= has(|row| {
+            matches!(row, Record::Control(Control::Posted(post))
+                if matches!(post.sender, Sender::Human | Sender::Seed(_)))
+        });
         if let Some(name) = commit
             .records()
             .iter()
@@ -77,6 +84,12 @@ impl Seen {
 
     pub(crate) fn written(&self) -> Cursor {
         self.ledger.written()
+    }
+
+    /// Whether `--resume` would open again what this has seen, once it is over.
+    pub(crate) fn resumable(&self) -> bool {
+        let forest = self.ledger.forest();
+        self.said && forest.resumable() && forest.answers()
     }
 
     pub(crate) fn is_open(&self, agent: AgentId) -> bool {

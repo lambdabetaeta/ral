@@ -9,16 +9,17 @@ use std::{
 use crossterm::event::{Event as CtEvent, KeyEventKind};
 
 use crate::{
-    provider::Usage,
-    record::{AgentId, RECORD},
-    window::{News, Window},
+    founder::Wanted,
+    provider::Pick,
+    record::AgentId,
+    window::{News, Seen, Window},
 };
 use ral_core::process::escalation_pending;
 
 use std::ops::ControlFlow;
 
 use super::{
-    App, Screen,
+    App,
     app::{CommandCtx, Handoff, Job, Overlay},
     paste_burst::{Input, PasteBurst},
     prompt::{History, PromptState},
@@ -29,56 +30,70 @@ use super::{
 /// Terminal and app, kept as two fields so the loop can borrow `guard.term()`
 /// and `&mut app` at once.  The guard goes first: the terminal is given back
 /// before the window's stream is closed.
-pub(super) struct Tui {
-    pub(super) guard: TerminalGuard,
-    pub(super) app: App,
+struct Tui {
+    guard: TerminalGuard,
+    app: App,
 }
 
 /// How a window was left that did not lose its run.
-#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Left {
     /// The run is over.
     Over,
     /// The run was told to end, and has not said that it has.
     Quit,
     Detached,
+    /// For a window on this.
+    For(Wanted),
+    /// There was none, and one is to be founded on this; with what is unsent.
+    Picked(Box<Pick>, String),
 }
 
 /// Show the run's agents in `window` until the run is over or the user leaves.
-/// The terminal is taken from `screen` once there is a conversation to show.
+/// The terminal is taken from `screen` once there is a conversation to show;
+/// `begin` then speaks to the first agent, and gives what is still unsent.
 ///
 /// # Errors
 /// Returns `Err` if the run is lost, or the terminal input/render loop fails.
 pub(crate) fn run(
-    screen: impl FnOnce() -> Result<Screen, String>,
+    screen: impl FnOnce() -> Result<TerminalGuard, String>,
     mut window: Window,
     ctx: &CommandCtx<'_>,
     vi: bool,
-    warning: Option<String>,
-) -> Result<Left, String> {
-    let first = loop {
+    begin: impl FnOnce(&mut Window, AgentId) -> Vec<String>,
+) -> Result<(Left, Seen), String> {
+    let mut first = AgentId::new(0);
+    while window.founded() {
         match window.wait() {
-            News::Born(id) => break id,
-            News::Over => return Ok(Left::Over),
+            News::Born(id) => {
+                first = id;
+                break;
+            }
+            News::Over => return Ok((Left::Over, window.into_seen())),
             News::Lost(why) | News::Trouble(why) => return Err(why),
             _ => {}
         }
-    };
-    let (mut app, inbox) = open(window, ctx.attached, first, vi);
-    if let Some(warning) = warning {
-        app.push_error(first, &warning);
+    }
+    let (mut app, inbox) = open(window, first, vi);
+    if let Some(why) = &app.window.about().alone {
+        let alone = format!("no other window can come to this exarchate: {why}");
+        app.push_error(first, &alone);
     }
     while !app.window.caught_up() {
         let news = app.window.wait();
         if app.hear(news).map_err(|e| e.to_string())?.is_break() {
-            return Ok(Left::Over);
+            return Ok((Left::Over, app.window.into_seen()));
         }
     }
-    let Screen { guard, typed } = screen()?;
-    app.prompt_state.set_prompt(&typed);
+    let guard = screen()?;
+    let unsent = begin(&mut app.window, first);
+    if app.window.founded() {
+        app.prompt_state.restore_stopped_prompts(unsent);
+    } else {
+        app.waiting = unsent;
+    }
     let mut tui = Tui { guard, app };
     let mut paste = PasteBurst::default();
-    let ended = ui_loop(&mut tui, &mut paste, &inbox, ctx, &|| false);
+    let ended = ui_loop(&mut tui, &mut paste, &inbox, ctx);
     // What was typed last may still wait to be told from a paste.
     let _ = deliver(&mut tui, paste.finish(), ctx);
     drop(tui.guard);
@@ -86,18 +101,13 @@ pub(crate) fn run(
 }
 
 /// The app on `first`, and where the work that it sends off comes back.
-pub(super) fn open(
-    window: Window,
-    attached: bool,
-    first: AgentId,
-    vi: bool,
-) -> (App, Receiver<Job>) {
+fn open(window: Window, first: AgentId, vi: bool) -> (App, Receiver<Job>) {
     let (jobs, inbox) = mpsc::channel();
     let (history, unshared) = match History::open() {
         Ok(history) => (history, None),
         Err(e) => (History::default(), Some(e)),
     };
-    let mut app = App::new(window, attached, first, PromptState::new(vi, history), jobs);
+    let mut app = App::new(window, first, PromptState::new(vi, history), jobs);
     if let Some(e) = unshared {
         let unsaved = format!("{e}; this session's prompts will not be saved");
         app.push_error(first, &unsaved);
@@ -109,20 +119,23 @@ pub(super) fn open(
 const PARTING: Duration = Duration::from_secs(5);
 
 /// Hear what becomes of what was asked, keep the draft, and say what is not known to be done.
-fn leave(mut app: App, ended: Result<(), Exit>) -> Result<Left, String> {
+fn leave(mut app: App, ended: Result<(), Exit>) -> Result<(Left, Seen), String> {
     let deadline = Instant::now() + PARTING;
+    let waited = std::mem::take(&mut app.waiting);
+    app.prompt_state.restore_stopped_prompts(waited);
     let mut left = match ended {
         Ok(()) => Ok(Left::Over),
         Err(Exit::Quit) => Ok(Left::Quit),
         Err(Exit::Detach) => Ok(Left::Detached),
         Err(Exit::Io(e)) => Err(e.to_string()),
-        Err(Exit::Begin(_) | Exit::Take(_)) => unreachable!("the run has begun"),
+        Err(Exit::For(wanted)) => Ok(Left::For(wanted)),
+        Err(Exit::Found(pick)) => Ok(Left::Picked(pick, app.prompt_state.prompt_text())),
     };
-    while left != Ok(Left::Over)
+    while !matches!(left, Ok(Left::Over))
         && let Some(patience) = deadline.checked_duration_since(Instant::now())
     {
         // What is settled may still have words to give back.
-        let settled = left != Ok(Left::Quit) && app.window.unsettled().is_empty();
+        let settled = !matches!(left, Ok(Left::Quit)) && app.window.unsettled().is_empty();
         let limit = if settled { Duration::ZERO } else { patience };
         let Some(news) = app.window.within(limit) else {
             break;
@@ -133,6 +146,8 @@ fn leave(mut app: App, ended: Result<(), Exit>) -> Result<Left, String> {
         }
         match app.hear(news) {
             Ok(ControlFlow::Continue(())) => {}
+            // The next is shown whatever becomes of this one.
+            Ok(ControlFlow::Break(())) | Err(_) if matches!(left, Ok(Left::For(_))) => break,
             Ok(ControlFlow::Break(())) => left = Ok(Left::Over),
             Err(e) => {
                 left = left.and_then(|_| Err(e.to_string()));
@@ -146,23 +161,13 @@ fn leave(mut app: App, ended: Result<(), Exit>) -> Result<Left, String> {
     for asked in app.window.unsettled() {
         ral_core::errln!("Not known to be done: {asked}");
     }
-    left
-}
-
-/// Report the log and total spend after the join.
-pub(crate) fn report(run_dir: &ral_core::own::OwnDir, spent: Usage) {
-    ral_core::outln!("Run log: {run_dir}/{RECORD}");
-    ral_core::outln!("Render with `exarch export <run>`.");
-    ral_core::outln!("{spent}");
+    left.map(|left| (left, app.window.into_seen()))
 }
 
 /// Why the loop returns early: `?` carries `/quit` out as it does a failure.
-#[derive(Debug)]
-pub(super) enum Exit {
-    /// Only a window before its run leaves so.
-    Begin(String),
-    /// Likewise: take up the earlier one of this name.
-    Take(String),
+enum Exit {
+    Found(Box<Pick>),
+    For(Wanted),
     Quit,
     Detach,
     Io(io::Error),
@@ -210,14 +215,13 @@ fn last_frame(tui: &mut Tui) -> io::Result<()> {
     Ok(())
 }
 
-/// The merged render + input loop, on the UI thread.  Returns once `until`
-/// holds, or the run is over, after one last frame with all of its news.
-pub(super) fn ui_loop(
+/// The merged render + input loop, on the UI thread.  Returns once the run is
+/// over, after one last frame with all of its news.
+fn ui_loop(
     tui: &mut Tui,
     paste: &mut PasteBurst,
     inbox: &Receiver<Job>,
     ctx: &CommandCtx<'_>,
-    until: &dyn Fn() -> bool,
 ) -> Result<(), Exit> {
     const BATCH: usize = 64;
     let frame = Duration::from_millis(16); // ~60 FPS max
@@ -231,12 +235,9 @@ pub(super) fn ui_loop(
     // of its own, so the transition has to be watched for here.
     let mut prev_waiting = tui.app.focused_waiting();
     loop {
-        // The signal ends a run of this process, and an attached window's nothing but the window.
+        // A signal ends nothing but the window.
         if escalation_pending() {
             return Err(Exit::Detach);
-        }
-        if until() {
-            return Ok(());
         }
         dirty |= flush_due_input(tui, paste, Instant::now(), ctx)?;
         let prev_focus = tui.app.tabs.focused();
@@ -394,17 +395,22 @@ fn flush_due_input(
 }
 
 /// Apply detector output through the same paths as terminal input.
-pub(super) fn deliver(
-    tui: &mut Tui,
-    inputs: Vec<Input>,
-    ctx: &CommandCtx<'_>,
-) -> Result<bool, Exit> {
+fn deliver(tui: &mut Tui, inputs: Vec<Input>, ctx: &CommandCtx<'_>) -> Result<bool, Exit> {
     let changed = !inputs.is_empty();
     for input in inputs {
         match input {
             Input::Key(k) => match tui.app.key(k, ctx) {
-                Some(Handoff::Begin(text)) => return Err(Exit::Begin(text)),
-                Some(Handoff::Take(name)) => return Err(Exit::Take(name)),
+                Some(Handoff::Found(pick)) => return Err(Exit::Found(pick)),
+                Some(Handoff::Take(name)) => {
+                    match ctx.founder.expect("it listed that one").take(&name) {
+                        Ok(wanted) => return Err(Exit::For(wanted)),
+                        Err(why) => {
+                            if let Some(Overlay::Runs(menu)) = &mut tui.app.overlay {
+                                menu.refuse(&why);
+                            }
+                        }
+                    }
+                }
                 Some(Handoff::Compose) => compose_in_editor(tui)?,
                 Some(Handoff::Quit) => return Err(Exit::Quit),
                 Some(Handoff::Detach) => return Err(Exit::Detach),

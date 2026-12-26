@@ -3,7 +3,6 @@
 //! holds is asked of the window and kept nowhere else.
 
 use super::DEMOTE_IDLE;
-use super::before::Before;
 use super::block::Chrome;
 use super::commands;
 use super::gesture::{Effect, GestureState, Toast};
@@ -18,12 +17,12 @@ use super::runs::{self, RunsOverlay};
 use super::scrollback::{RenderWindow, Scrollback, Update};
 use super::status::StateSpan;
 use super::tabs::{TabRow, Tabs};
-use crate::provider::{Bureau, Usage};
+use crate::founder::Founder;
+use crate::provider::{Bureau, Pick, Usage};
 use crate::record::{AgentId, Commit, Event, Resumed};
 use crate::window::{Dial, News, Read, Rewrite, Window};
 use clipboard::Clipboard;
 use ral_core::path::CwdPath;
-use ral_core::process::{RootCause, SessionScope};
 
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -39,14 +38,12 @@ const SCROLL_STEP: isize = 3;
 pub(crate) struct CommandCtx<'a> {
     /// This computer's accounts, or why the window has none.
     pub(crate) bureau: Result<&'a Bureau, &'a str>,
-    /// Whether the run is another process's, so that the window can leave it.
-    pub(crate) attached: bool,
     /// Where the window was opened.
     pub(crate) cwd: &'a CwdPath,
     /// A second stream to the run, for `/export`.
     pub(crate) dial: &'a Dial<'a>,
-    /// What `/resume` lists; `None` in a window that has its exarchate.
-    pub(crate) runs: Option<&'a dyn Fn() -> Result<Vec<crate::runs::Entry>, String>>,
+    /// What `/resume` takes up another exarchate by; `None` in a window of `exarch attach`.
+    pub(crate) founder: Option<&'a Founder>,
 }
 
 /// A copy of the transcript that waits for its line to be certified.
@@ -58,10 +55,10 @@ struct HeldCopy {
 }
 
 /// What a key asks of the UI loop, which alone owns the terminal.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Handoff {
-    /// Begin the run with this message.
-    Begin(String),
+    /// Found an exarchate on this.
+    Found(Box<Pick>),
     /// Take up the earlier exarchate of this name.
     Take(String),
     /// Compose the draft in `$EDITOR`.
@@ -174,12 +171,10 @@ enum Prefix {
 /// The frontend's whole state: every tab, the prompt, gestures and the open overlay.
 pub(crate) struct App {
     pub(super) window: Window,
-    /// The run is another process's, and goes on without this window.
-    pub(super) attached: bool,
-    /// What a window before its run has settled of it.
-    pub(super) before: Option<Before>,
     pub(super) tabs: Tabs,
     pub(super) prompt_state: PromptState,
+    /// What was said while there was no model, and so no agent.
+    pub(super) waiting: Vec<String>,
     /// At most one, a later one taking its place.
     held_copy: Option<HeldCopy>,
     /// Modal in behaviour — [`Self::key`] hands it every key — and in
@@ -211,7 +206,6 @@ impl App {
     /// under the session's card.
     pub(super) fn new(
         window: Window,
-        attached: bool,
         first: AgentId,
         prompt: PromptState,
         jobs: mpsc::Sender<Job>,
@@ -223,9 +217,8 @@ impl App {
         Self {
             tabs: Tabs::new(first, name, parent, Some(window.about().card.clone())),
             window,
-            attached,
-            before: None,
             prompt_state: prompt,
+            waiting: Vec::new(),
             held_copy: None,
             overlay: None,
             overlay_gen: 0,
@@ -367,7 +360,7 @@ impl App {
         let mut overlay = self.overlay.take()?;
         let mut handoff = None;
         let keep = match &mut overlay {
-            Overlay::Picker(s, tab) => model_picker::input(s, *tab, input, self, ctx),
+            Overlay::Picker(s, tab) => model_picker::input(s, *tab, input, self, &mut handoff),
             Overlay::Login(l) => login::input(l, input, self, ctx),
             Overlay::Rewind(r) => rewind::input(r, input, self),
             Overlay::Providers(p) => providers::input(p, input, self, ctx),
@@ -640,16 +633,12 @@ impl App {
         match action {
             KeyAction::Stop | KeyAction::Cancel => {
                 let focused = self.tabs.focused();
-                if let Some(stop) = self.starting() {
-                    stop.cancel(RootCause::Cancelled);
-                } else if self.window.lives(focused) && self.window.seen().job(focused).is_some() {
+                if self.window.lives(focused) && self.window.seen().job(focused).is_some() {
                     self.window.stop(focused);
                 } else if action == KeyAction::Cancel && can_edit {
                     self.prompt_state.edit_input(k);
                 }
             }
-            // The box keeps it while the message before it begins the run.
-            KeyAction::Submit if self.starting().is_some() => {}
             KeyAction::Submit => {
                 // Every tab funnels through the one path, which parses
                 // before it forks on the focused tab — so no slash line can
@@ -660,11 +649,6 @@ impl App {
             KeyAction::Edit => self.edit(k),
         }
         None
-    }
-
-    /// What stops the run that is being begun.
-    fn starting(&self) -> Option<&SessionScope> {
-        self.before.as_ref()?.starting.as_ref()
     }
 
     /// Matrix navigation is modal: while it owns the keyboard every key but

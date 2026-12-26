@@ -1,8 +1,8 @@
 //! The exarchates that a project's folder holds, for whoever lists them or takes one up.
 
 use crate::failure::one_line;
-use crate::provider::Bureau;
-use crate::record::{self, AgentId, SharedFolder, recover};
+use crate::provider::{Bureau, state::STATE_FILE};
+use crate::record::{self, SharedFolder, recover};
 use crate::{agent, app};
 use ral_core::own::{Entry as Stored, OwnDir};
 use ral_core::path::{XdgKind, file_name, shown};
@@ -232,14 +232,10 @@ pub(crate) type ScanSelection = Result<(app::RunLock, recover::ValidatedTree), R
 fn resumable(run: &OwnDir, at: Option<&str>) -> Result<ScanSelection, String> {
     Ok(locked_scan(run)?.and_then(|scanned| {
         let replay = &scanned.1.replay;
-        let founded = (replay.forest().get(AgentId::new(0)))
-            .is_some_and(|node| matches!(node.lineage, record::Lineage::Found { resumable: true }));
-        if let Some(why) = declined(founded, replay.place(), at) {
+        if let Some(why) = declined(replay.forest().resumable(), replay.place(), at) {
             return Err(why);
         }
-        let answers = (replay.forest().iter())
-            .any(|(_, node)| node.is_open() && node.lineage.parent().is_none());
-        if !answers {
+        if !replay.forest().answers() {
             Err(RunDeclined::NoOpenRoot)
         } else if recover::unsaid(run) {
             Err(RunDeclined::Unbegun)
@@ -247,6 +243,13 @@ fn resumable(run: &OwnDir, at: Option<&str>) -> Result<ScanSelection, String> {
             Ok(scanned)
         }
     }))
+}
+
+/// Whether a bare `--resume` at `at` passes over `run`: it was declined, and not for its lock, of
+/// which one that is just ending lets go in a moment. A fault is for the scan to tell.
+pub(crate) fn passed_over(run: &OwnDir, at: Option<&str>) -> bool {
+    !app::RunLock::held(run)
+        && matches!(resumable(run, at), Ok(Err(why)) if !matches!(why, RunDeclined::Held))
 }
 
 pub(crate) fn locked_scan(run: &OwnDir) -> Result<ScanSelection, String> {
@@ -353,6 +356,9 @@ impl Drop for Unbegun {
             return;
         };
         let cleared = clear_unbegun(&project, &self.run);
+        if cleared && app::resume_candidates(&project).is_ok_and(|runs| runs.is_empty()) {
+            let _ = project.remove(STATE_FILE);
+        }
         drop(project);
         if cleared && let Ok(Some(state)) = OwnDir::xdg_existing(app::EXARCH.name(), XdgKind::State)
         {

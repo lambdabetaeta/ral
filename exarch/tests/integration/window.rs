@@ -339,7 +339,7 @@ fn a_run_begun_over_ssh_is_worked_and_ended_from_windows_elsewhere() {
     two.enter("/quit");
     for window in [&mut one, &mut two] {
         let (well, screen) = window.ended();
-        assert!(well && screen.contains("is over"), "{screen}");
+        assert!(well && screen.contains("dissolved"), "{screen}");
     }
     assert!(there.runs().contains("no exarchate lives at 'there'"));
     let sockets = there.ssh.home().join(".local/state/exarch/windows");

@@ -234,6 +234,15 @@ impl Window {
         }
     }
 
+    /// Whether there is an exarchate, and not only a window before one.
+    pub(crate) fn founded(&self) -> bool {
+        !matches!(self.stream, Stream::None)
+    }
+
+    pub(crate) fn into_seen(self) -> Seen {
+        self.seen
+    }
+
     pub(crate) fn about(&self) -> &About {
         &self.greeting.about
     }
@@ -548,7 +557,7 @@ pub fn over(
     };
     let save = serve::saving_in(Ok(project));
     // A host with windows of its own keeps its accounts itself.
-    let reread: serve::Reread = Box::new(|_, _| None);
+    let reread: serve::Reread = Arc::new(|_, _| None);
     let hub = serve::Hub::new(host.port(), Arc::clone(host.bureau()), about, save, reread);
     hub.host(host.feed(), |dial| {
         dial().and_then(|ends| Window::on(ends, notify)).map(body)

@@ -15,7 +15,7 @@ use ral_core::path::{Kind, XdgKind, app_dir, file_name, shown, spelled_parent};
 use std::fs::{File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(crate) const RUN_LOCK: &str = "run.lock";
 /// The folder of an app's sockets, in its state directory.
@@ -47,6 +47,15 @@ impl RunLock {
     /// Lock an existing run without creating its lock file.
     pub(crate) fn try_existing(run: &OwnDir) -> io::Result<Self> {
         Self::acquire(run, run.open_update(RUN_LOCK)?)
+    }
+
+    /// Whether another exarch holds the lock of `run`, and has not let it go within a moment.
+    pub(crate) fn held(run: &OwnDir) -> bool {
+        let lock = run.open_update(RUN_LOCK);
+        lock.is_ok_and(|lock| {
+            let taken = FileLock::within(Duration::from_secs(5), lock);
+            matches!(taken, Err(TryLockError::WouldBlock))
+        })
     }
 
     fn acquire(run: &OwnDir, lock: File) -> io::Result<Self> {

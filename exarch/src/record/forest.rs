@@ -39,6 +39,17 @@ impl Forest {
         self.nodes.get(&agent)
     }
 
+    /// Whether the exarchate was founded so that it can be resumed.
+    pub(crate) fn resumable(&self) -> bool {
+        (self.get(AgentId::new(0)))
+            .is_some_and(|node| matches!(node.lineage, Lineage::Found { resumable: true }))
+    }
+
+    /// Whether an agent of the human's is open.
+    pub(crate) fn answers(&self) -> bool {
+        (self.iter()).any(|(_, node)| node.is_open() && node.lineage.parent().is_none())
+    }
+
     pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = (AgentId, &Node)> + Clone {
         self.nodes.iter().map(|(&id, node)| (id, node))
     }

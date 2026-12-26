@@ -13,7 +13,7 @@ use crate::provider::models::ProviderEndpoint;
 use crate::provider::{Bureau, Tuning, pricing, unrecorded};
 use crate::record::AgentId;
 
-use super::app::{App, CommandCtx, Input, Overlay};
+use super::app::{App, CommandCtx, Handoff, Input, Overlay};
 use super::picker::{self, Picker};
 
 /// An open picker with the listing that fills it and the endpoint fetches in
@@ -78,16 +78,14 @@ fn open(bureau: &Bureau, accounts: Vec<Account>, tuning: &Tuning) -> Option<Pick
     })
 }
 
-pub(super) fn pick_model(app: &mut App, bureau: &Bureau) {
-    // Open on the focused agent's live tuning; a settled one falls back to the
-    // defaults.
+pub(super) fn pick_model(app: &mut App, bureau: &Bureau, ctx: &CommandCtx<'_>) {
+    // Open on the focused agent's live tuning; without one, on the launch's or the defaults.
     let tab = app.tabs.focused();
-    let tuning = match &app.before {
-        Some(before) => before.tuning.clone(),
-        None => (app.window.seen().selected(tab))
-            .filter(|_| app.window.lives(tab))
-            .map_or_default(|selected| selected.tuning.clone()),
-    };
+    let live = (app.window.seen().selected(tab)).filter(|_| app.window.lives(tab));
+    let tuning = live
+        .map(|selected| &selected.tuning)
+        .or_else(|| ctx.founder.map(|founder| &founder.tuning));
+    let tuning = tuning.cloned().unwrap_or_default();
     let accounts = bureau.available();
     if accounts.is_empty() {
         let none =
@@ -100,22 +98,22 @@ pub(super) fn pick_model(app: &mut App, bureau: &Bureau) {
     app.open(Overlay::Picker(session, tab));
 }
 
-/// Cancel closes the picker; a pick switches the focused agent's model and closes it.
+/// Cancel closes the picker; a pick switches the focused agent's model or has an exarchate founded.
 pub(super) fn input(
     s: &mut PickerSession,
     tab: AgentId,
     input: &Input,
     app: &mut App,
-    _ctx: &CommandCtx<'_>,
+    handoff: &mut Option<Handoff>,
 ) -> bool {
     match input {
         Input::Cancel => false,
         Input::Key(code) => match s.picker.key(*code) {
             Some(pick) => {
-                if app.before.is_some() {
-                    app.choose(pick);
-                } else {
+                if app.window.founded() {
                     app.window.model(tab, &pick);
+                } else {
+                    *handoff = Some(Handoff::Found(Box::new(pick)));
                 }
                 false
             }

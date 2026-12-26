@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 1077f1371
-generated_at_date: 2026-12-25
+generated_at_commit: fd3d13c7cf56e78bae95e1b587e3a55beed0f14e
+generated_at_date: 2026-12-26
 covers_paths: [exarch/src/tui.rs, exarch/src/tui/, vendor/edtui/]
 ---
 
@@ -8,9 +8,8 @@ covers_paths: [exarch/src/tui.rs, exarch/src/tui/, vendor/edtui/]
 
 **The TUI is a window on the run, drawn on one UI thread with one `Scrollback` per agent.** The window is on [[map/exarch|exarch]] and its idea on [[design/window|window]]; see [[internals/session-record|session-record]] for what it reads.
 
-- `tui.rs`: `enter` and re-exports `before`, `run` and `report`; `LINGER` (90 s), `DEMOTE_IDLE` (5 min).
-- `tui/tui_loop.rs`: `run`, which says how the window was `Left`, `ui_loop`, `leave`, `take_news` and `report`; `tui/terminal.rs`: `TerminalGuard`, terminal modes, `next_event`, stderr capture and external-editor handoff ([[map/repl/frontend|repl frontend]]).
-- `tui/before.rs`: `before`, the same loop and `App` before there is a run, over `Window::before`, going on while the run is begun on another thread; `Before` is the model chosen so far, the message that waits for one, and what stops the start ([[design/window|window]]).
+- `tui.rs`: `enter` and the re-export of `run`; `LINGER` (90 s), `DEMOTE_IDLE` (5 min).
+- `tui/tui_loop.rs`: `run`, the one life of a window, with an exarchate or over `Window::before`: it says how the window was `Left`, to be followed by a model that was picked or by another exarchate or not at all, and gives back what was `Seen`; `ui_loop`, `leave` and `take_news`; `tui/terminal.rs`: `TerminalGuard`, terminal modes, `next_event`, stderr capture and external-editor handoff ([[map/repl/frontend|repl frontend]]).
 - `tui/app.rs`: `App::hear` takes the window's `News`; `App::{copy_line, copy_certified}` hold a copy until its line is certified; `key`, `KeyAction` and `Handoff` route input. `tui/commands.rs`: slash-command registry and `route_submit`; `Accounts` are the commands that an attached window refuses.
 - `tui/tabs.rs`: `Tabs`, `Tab` and its `Life`; `tui/matrix.rs`: the multi-agent strip.
 - `tui/scrollback.rs`: `Scrollback::{commit, render_window}`, the per-agent view over its slices, drawn under the unfinished text the window gives, thoughts and then prose. `tui/mirror.rs`: `Mirror` steps `Blocks<Face>`. `tui/export.rs`: `export_to` renders the slices of a stream of its own; `export_run` validates a run's record, living or not, and renders the selected agent.
@@ -19,7 +18,7 @@ covers_paths: [exarch/src/tui.rs, exarch/src/tui/, vendor/edtui/]
 - `tui/rail.rs`: `RailKind`, the margin mark. `tui/palette.rs`: colour and width constants, `AgentSlot`, `AGENT_HUES`. `tui/gauge.rs`, `tui/fidelity.rs`, `tui/status.rs`: magnitude glyphs, context-pressure and echo grading, the status rule. The visual rules are [[design/transcript-graphic|transcript-graphic]].
 - `tui/prompt.rs`, `tui/prompt/`: `PromptState` over `editor.rs` (the `edtui` wrapper), `history.rs` (`History`, persisted per user) and `search.rs`; `editor/` holds its completion popup, editing, geometry and navigation. `tui/paste_burst.rs`: `PasteBurst`, the unbracketed-paste heuristic. `vendor/edtui/` is the patched editor; its `PATCHES.md` lists the patches.
 - `tui/gesture.rs`, `tui/select.rs`: mouse gestures as `Effect`s over immutable views, and selection geometry.
-- `tui/overlay.rs`: the shared bezel. Overlays: `model_picker.rs` and `picker.rs` (`/model`), `login.rs`, `providers.rs` ([[map/exarch/provider|provider]]), `rewind.rs` (`/rewind`), `runs.rs` (`/resume`, the earlier exarchates of the folder; Enter hands over a name and the menu stays for a refusal). `tui/list.rs`: `List`, the highlight, the scrolling and the drawing that the last two share.
+- `tui/overlay.rs`: the shared bezel. Overlays: `model_picker.rs` and `picker.rs` (`/model`), `login.rs`, `providers.rs` ([[map/exarch/provider|provider]]), `rewind.rs` (`/rewind`), `runs.rs` (`/resume`, the earlier exarchates of the folder; Enter hands a name to the `Founder` and the menu stays for a refusal). `tui/list.rs`: `List`, the highlight, the scrolling and the drawing that the last two share.
 - `tui/banner.rs`: the opening art and the legend. `tui/resources.rs`: the TUI's own `/resources` rows.
 
 ## See also

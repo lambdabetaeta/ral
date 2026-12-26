@@ -357,7 +357,8 @@ impl<S: ModelSource> ModelCatalog<S> {
     }
 
     /// `account`'s listing: as its credential was told if that is fresh and will
-    /// do for `ask`, else [`Self::fetch`]ed.
+    /// do for `ask`, else [`Self::fetch`]ed. A model that it was told of before
+    /// is not lost because the service cannot be asked now.
     ///
     /// # Errors
     /// Why there is none to be had: no credential, or the fetch's own reason.
@@ -367,8 +368,12 @@ impl<S: ModelSource> ModelCatalog<S> {
         ask: Ask<'_>,
         admit: &Admission,
     ) -> Result<Vec<Listed>, String> {
-        match account.kept() {
-            Some(kept) if kept.is_fresh() && ask.accepts(&kept.models) => Ok(kept.models),
+        let kept = account.kept().filter(|kept| ask.accepts(&kept.models));
+        match kept {
+            Some(kept) if kept.is_fresh() => Ok(kept.models),
+            Some(kept) if matches!(ask, Ask::Naming(_)) => {
+                Ok(self.fetch(account, admit).unwrap_or(kept.models))
+            }
             _ => self.fetch(account, admit),
         }
     }

@@ -66,7 +66,8 @@ A REPL prompt (`▸`) opens. Each line is a new user message in the same
 conversation. All agents in a run share one `record.jsonl` under
 `$XDG_STATE_HOME/exarch/<project>/<run>/`; exarch prints its path at exit.
 `/export <path>` renders the focused agent's certified transcript without
-flushing the run. Type `/quit` (or send EOF) to exit.
+flushing the run. `/quit` dissolves the exarchate; `/detach`, or closing the
+terminal, leaves it to go on, and `exarch attach` comes back to it.
 
 `exarch export <run> [--agent <ID|NAME>] [--out <PATH>]` reads a run, active
 or not, up to the last whole line of its record. It accepts either the run
@@ -85,14 +86,14 @@ cargo run -p exarch -- --file task.md
 cargo run -p exarch -- --headless --file task.md
 ```
 
-Type `/resume` in a fresh window for the earlier exarchates of the folder, the last
-used first: Enter attaches to one that is alive, and goes on with one that has
-ended.
+Type `/resume` for the other exarchates of the folder, the last used first: Enter
+attaches to one that is alive, and goes on with one that has ended. The one you
+leave goes on too, unless nothing was said to it.
 
-Use `--resume [<run>]` to reopen a local run. With no path, exarch selects
-an eligible inactive run. Reopening does not replay commands or restart
-interrupted work. Use `--continue` to explicitly continue interrupted work,
-or `--prompt` or `--file` to give a new task. Headless resume requires one
+Use `--resume [<run>]` to reopen a local run. With no path, exarch takes the one
+used last, and attaches to it if it is alive; a living one keeps what it was
+founded with, so other flags are refused. Reopening does not replay commands or
+restart interrupted work. Use `--continue` to explicitly continue interrupted work, or `--prompt` or `--file` to give a new task. Headless resume requires one
 of these and waits for the staged task's certified reply. Programs left
 running by a crash are not stopped by resume; a process that reopens the
 scratch path may write into the fresh scratch directory. A resumed run keeps
@@ -194,8 +195,8 @@ and most preferred first; a request none of them can serve fails rather than
 falling back elsewhere.
 A model its provider does not list is never run. No provider is given a model
 of its own: with no `--model` and nothing saved — or a saved model that no
-longer stands — your first message waits until `/model` has picked one, with
-`/login` and `/providers` at hand if there is no account yet, and a headless run
+longer stands or cannot be had now — your message waits until `/model` has
+picked one, with `/login` and `/providers` at hand if there is no account yet, and a headless run
 must pass `--model`.
 
 Every path above goes through XDG with Linux-shaped defaults, even on
@@ -259,8 +260,8 @@ all of these mean this machine. Both ends need exarch, whose versions must agree
 `--detach` takes the flags of a launch (`--resume`, `--base`, `--at`), with
 `--prompt` or `--file` as the first message, and needs `--model` where none is
 saved for the folder. One to which nothing was said leaves no record once it ends.
-Where no socket can be made (a very long `XDG_STATE_HOME`, say), `--detach` is
-refused, and a plain `exarch` works with its own window alone.
+Where no socket can be made (a very long `XDG_STATE_HOME`, say), `--detach`
+and `/detach` are refused, and a plain `exarch` works with its own window alone.
 
 `/detach`, a closed terminal or a lost connection leave the exarchate alone;
 `/quit` ends it, from any window. Several windows may be open on one. `/model`, `/login`,
@@ -269,8 +270,8 @@ there alone: the accounts are kept on that machine. Each reads the saved keys an
 sign-ins anew, and so does the exarchate: a key withdrawn in one window is dropped
 at once by that window's exarchate, and by others when one of the four is next used
 in a window on them.
-One that plain `exarch` began can be attached to as well, and ends with its own
-terminal.
+One that plain `exarch` began is like any other. With `--vm` or `--at` it is founded,
+and so the machine started or the place reached, before the window opens.
 
 Nothing listens on a network: an exarchate has a socket under
 `$XDG_STATE_HOME/exarch/windows`, which only you may enter, and which no profile but

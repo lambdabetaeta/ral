@@ -1,22 +1,28 @@
-//! `/resume` in a window before its first message: an earlier exarchate of the folder, one Enter.
+//! `/resume` and `--resume`: another exarchate of the folder, one Enter away.
 
-use crate::before::{Here, quit};
+use crate::before::{FAKE, Here, quit};
 use crate::model::soon;
 use crate::window::{Pane, said};
 use std::path::PathBuf;
 
 const DOWN: &str = "\x1b[B";
-const SCRIPTED: [&str; 4] = ["--provider", "fake", "--model", "scripted"];
 
 impl Here {
     /// A window in which `words` were said and answered.
     fn talk(&self, words: &str) -> Pane {
-        let pane = self.open(&SCRIPTED);
+        let pane = self.open(&FAKE);
         pane.shows("agents");
         pane.enter(words);
         soon(words, || self.model.heard().contains(words).then_some(()));
         pane.shows("answer");
         pane
+    }
+
+    /// Wait until the folder has `count` exarchates: one that was left unspoken goes by itself.
+    fn has(&self, count: usize) {
+        soon("the exarchates", || {
+            (self.runs().len() == count).then_some(())
+        });
     }
 
     /// The folder of the one whose log says `words`.
@@ -49,7 +55,7 @@ fn an_ended_one_is_resumed_and_a_living_one_attached_to_by_enter_alone() {
     window.shows("open");
     window.press("\r");
     window.shows("answer1");
-    assert_eq!(here.runs().len(), 2);
+    here.has(2);
     window.enter("/detach");
     let (well, screen) = window.ended();
     assert!(well && screen.contains("left"), "{screen}");
@@ -67,11 +73,90 @@ fn an_ended_one_is_resumed_and_a_living_one_attached_to_by_enter_alone() {
     });
     assert_eq!(here.model.asked().as_deref(), Some("scripted"));
     window.shows("answer2");
-    assert_eq!(here.runs().len(), 2);
+    here.has(2);
     let log = std::fs::read_to_string(here.saying("thyme").join("record.jsonl")).unwrap();
     assert!(log.contains("marmalade") && !log.contains("model_changed"));
     quit(window);
-    assert_eq!(here.runs().len(), 2);
+    here.has(2);
+}
+
+#[test]
+fn a_window_goes_from_one_to_another_and_the_one_left_goes_on() {
+    let here = Here::new();
+    let mut first = here.talk("marmalade");
+    first.enter("/detach");
+    let (well, screen) = first.ended();
+    assert!(well && screen.contains("exarch attach"), "{screen}");
+
+    let marmalade = here.saying("marmalade");
+    let named = ["--resume", marmalade.to_str().unwrap(), "--at", "there"];
+    for (flags, word) in [
+        (&["--resume", "--base", "read-only"][..], "--base=read-only"),
+        (&named, "--at=there"),
+    ] {
+        let refused = here.done(flags);
+        let told = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success() && told.contains(word), "{told}");
+    }
+
+    let mut window = here.talk("parsley");
+    window.enter("/resume");
+    window.shows("marmalade");
+    window.press("\r");
+    window.shows("marmalade");
+    window.enter("thyme");
+    soon("thyme", || {
+        let log = std::fs::read_to_string(here.saying("marmalade").join("record.jsonl")).unwrap();
+        log.contains("thyme").then_some(())
+    });
+    window.enter("/detach");
+    let _ = window.ended();
+
+    // Both live, and the one that spoke last is meant.
+    let mut window = Pane::open(&mut here.exarch(&["--resume"]));
+    window.shows("thyme");
+    window.enter("/quit");
+    let (well, screen) = window.ended();
+    assert!(
+        well && screen.contains("`--resume` restores it"),
+        "{screen}"
+    );
+
+    let window = Pane::open(&mut here.exarch(&["attach"]));
+    window.shows("parsley");
+    quit(window);
+
+    // Neither lives: it is the one that spoke last, though it was founded first.
+    let window = Pane::open(&mut here.exarch(&["--resume"]));
+    window.shows("thyme");
+    quit(window);
+    here.has(2);
+}
+
+/// Its exarchate may be ending still, or live where no window can come to it.
+#[test]
+fn one_that_is_held_is_waited_for_or_named_and_no_older_one_is_taken() {
+    let here = Here::new();
+    quit(here.talk("marmalade"));
+    quit(here.talk("parsley"));
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(here.saying("parsley").join("run.lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let (well, told) = Pane::open(&mut here.exarch(&["--resume"])).ended();
+    assert!(!well && told.contains("holds its lock"), "{told}");
+
+    let window = Pane::open(&mut here.exarch(&["--resume"]));
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    lock.unlock().unwrap();
+    window.shows("parsley");
+    quit(window);
+
+    let log = here.saying("parsley").join("record.jsonl");
+    std::fs::write(log, "parsley").unwrap();
+    let (well, told) = Pane::open(&mut here.exarch(&["--resume"])).ended();
+    assert!(!well && told.contains("could not validate"), "{told}");
 }
 
 #[test]
@@ -85,11 +170,11 @@ fn a_refusal_leaves_the_menu_up_for_another_choice() {
     let window = here.menu();
     window.press("\r");
     window.shows("closed");
-    assert_eq!(here.runs().len(), 3);
+    here.has(3);
     window.press(DOWN);
     window.press("\r");
     window.shows("answer0");
-    assert_eq!(here.runs().len(), 2);
+    here.has(2);
     quit(window);
 }
 
@@ -103,5 +188,5 @@ fn a_headless_one_is_not_listed() {
     window.shows("earlier");
     assert!(!window.screen().contains("RESUME"));
     quit(window);
-    assert_eq!(here.runs().len(), 1);
+    here.has(1);
 }

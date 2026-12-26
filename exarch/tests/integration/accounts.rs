@@ -1,9 +1,7 @@
 //! What a window does to the accounts reaches the agents, though they are in another process.
 
-use crate::before::{Here, quit};
+use crate::before::{FAKE, Here, quit};
 use crate::window::Pane;
-
-const FAKE: [&str; 4] = ["--provider", "fake", "--model", "scripted"];
 
 /// Remove the endpoint `fake`, the last account, above the two rows that add one, when the
 /// sign-ins can be read no more.
@@ -27,6 +25,7 @@ fn an_endpoint_removed_in_any_window_is_used_no_more() {
     for attached in [false, true] {
         let here = Here::new();
         let first = here.open(&FAKE);
+        first.shows("agents");
         first.enter("marmalade");
         first.shows("answer0");
         let mut other = Pane::open(&mut here.exarch(&["attach"]));
@@ -46,6 +45,7 @@ fn an_endpoint_removed_in_any_window_is_used_no_more() {
 fn a_broken_configuration_stops_no_window_from_attaching() {
     let here = Here::new();
     let first = here.open(&FAKE);
+    first.shows("agents");
     first.enter("marmalade");
     first.shows("answer0");
     let config = here.home.path().join(".config/exarch/config.ral");
