@@ -1,6 +1,7 @@
 //! Commands are prepared before take-up and applied only after it commits.
 
 use crate::agent::arrival::join;
+use crate::agent::build::FIRST_ID;
 use crate::agent::engine::{Engine, failure};
 use crate::agent::fleet::Fleet;
 use crate::agent::{Body, EngineState, resources, spawn};
@@ -142,7 +143,8 @@ pub(super) fn take_front(
             return Ok(Some(Decision::Close));
         }
         Command::Folder(change) => {
-            if fleet.launch.policy.ground.is_some() && hand.address().parent().is_none() {
+            // One alone, so that the last to be told of the folders knows what was asked back.
+            if fleet.launch.policy.ground.is_some() && hand.address().id() == FIRST_ID {
                 return Ok(Some(Decision::Folder(post, change.clone())));
             }
             let why = "folders are shared with a whole exarchate that an app began: nothing \

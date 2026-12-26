@@ -46,7 +46,7 @@ pub(crate) use context::{Outline, OutlineRow};
 pub(crate) use context::{completion, fold_transcripts, quiesce_rows, transcript_witness};
 pub(crate) use control::{ControlState, Pins};
 pub use decision::Refusal;
-pub(crate) use decision::{Birth, BirthKind, Decision, Line, Pre};
+pub(crate) use decision::{Birth, BirthKind, Decision, Line, Pre, Setting};
 #[cfg(test)]
 pub(crate) use event::tests::table as event_table;
 pub use event::{Event, Sign};
@@ -309,7 +309,7 @@ pub struct Started {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lineage {
-    Found { resumable: bool },
+    Found,
     Helper { parent: AgentId },
     New { actor: AgentId },
     Branch { actor: AgentId },

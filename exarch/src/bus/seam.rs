@@ -186,7 +186,7 @@ impl Emitter {
                 grants: ral_core::protocol::RecordedGrants::default(),
                 began: None,
             },
-            resumable: false,
+            tools: false,
             place: None,
             returns: false,
             machine: false,

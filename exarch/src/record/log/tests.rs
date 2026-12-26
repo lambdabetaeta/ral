@@ -290,7 +290,7 @@ fn found_in(dir: &OwnDir) {
                 began: None,
             },
             system: String::new(),
-            resumable: true,
+            tools: true,
             place: None,
             returns: false,
             machine: false,
@@ -320,6 +320,7 @@ fn planned(dir: &OwnDir) -> Recovery {
         admitted,
         &options,
         &BTreeMap::from([(AgentId::new(0), ready)]),
+        None,
         None,
     )
     .unwrap()
@@ -439,7 +440,7 @@ impl Seeded {
         let mut push = |line| draft.push(line).unwrap();
         let _ = push(Line::Decision(Decision::Found {
             started: born(),
-            resumable: true,
+            tools: true,
             place: None,
             returns: false,
             machine: false,
@@ -621,7 +622,7 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
         (
             Decision::Found {
                 started: born(),
-                resumable: true,
+                tools: true,
                 place: None,
                 returns: false,
                 machine: false,
@@ -1135,7 +1136,7 @@ fn an_agent_was_last_active_at_its_latest_input_job_reply_or_dispatch() {
     let said = |row: LocalTranscript| local(ROOT, LocalRow::Authored(row.into()));
     let found = Line::Decision(Decision::Found {
         started: born(),
-        resumable: true,
+        tools: true,
         place: None,
         returns: false,
         machine: false,

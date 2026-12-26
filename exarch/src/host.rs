@@ -4,7 +4,7 @@ use crate::agent::fleet::Fleet;
 pub use crate::agent::fleet::HELPER_IDLE;
 use crate::agent::recover::{self as owners, Assembled, PreparedRun};
 #[cfg(feature = "vm")]
-pub(crate) use crate::agent::{Dialled, Engine, Factory, Files, Reaper, undialled};
+pub(crate) use crate::agent::{Dialled, Engine, Factory, Reaper, undialled};
 pub use crate::agent::{
     EngineLost, Ground, LaunchConfig, LaunchEngine, LocationError, ReapRefusal, Rebind,
     RebindOutcome, SPAWN_FUEL,
@@ -14,7 +14,7 @@ use crate::port::Port;
 use crate::provider::{Bureau, Provider};
 pub use crate::record::Stage;
 use crate::record::{
-    AgentId, Decision, Draft, Line, LocalControl, NonEmpty, PostId, Resumed, SeedKind,
+    AgentId, Brief, Decision, Draft, Line, LocalControl, NonEmpty, PostId, Resumed, SeedKind,
     recover::{self, Recovered, Unwritten},
 };
 use ral_core::own::OwnDir;
@@ -178,8 +178,7 @@ impl Launch {
         };
         let before = before_commit(prompt.is_some(), false);
         let (dir, stop) = (cfg.run_dir.clone(), cfg.stop.clone());
-        let briefed = (cfg.ground.as_ref()).map(|ground| ground.lock_ignore_poison().brief(None));
-        let briefed = briefed.map(LocalControl::Briefed);
+        let briefed = brief(&cfg).map(LocalControl::Briefed);
         let sandboxed = cfg.sandbox.clone().map(LocalControl::Sandboxed);
         let prepare = || {
             let (fleet, engine) = Fleet::prepare(cfg, system, engine, recorded)?;
@@ -228,12 +227,13 @@ impl Launch {
         options: &recover::ResumeOptions,
     ) -> io::Result<Self> {
         let before = before_commit(options.seed.is_some(), admitted.reserved());
-        let (stop, sandbox) = (cfg.stop.clone(), cfg.sandbox.clone());
+        let (stop, sandbox, brief) = (cfg.stop.clone(), cfg.sandbox.clone(), brief(&cfg));
         let prepare = || {
             let (prepared, outcomes) =
                 owners::preflight(cfg, system, engine, provider, &tree, options)?;
             prepared.publisher().meter().add(tree.usage);
-            let recovery = recover::plan(tree, admitted, options, &outcomes, sandbox.as_ref())?;
+            let (sandbox, brief) = (sandbox.as_ref(), brief.as_ref());
+            let recovery = recover::plan(tree, admitted, options, &outcomes, sandbox, brief)?;
             check_stop(stop.as_ref())?;
             Ok((prepared, recovery))
         };
@@ -300,6 +300,11 @@ impl Launch {
             staged,
         ))
     }
+}
+
+/// What is told of the folders that an exarchate begins with.
+fn brief(cfg: &LaunchConfig) -> Option<Brief> {
+    Some(cfg.ground.as_ref()?.lock_ignore_poison().brief(None))
 }
 
 /// Refuse to carry a launch past a stop; its forwarded cause may not have landed yet.

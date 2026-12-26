@@ -1,8 +1,9 @@
 //! A real engine on a local socket, shared by wire tests.
 
-use crate::agent::{Dialled, Engine, Factory, Files, Reaper, undialled};
+use crate::agent::{Dialled, Engine, Factory, Reaper, undialled};
 use crate::failure::{EngineFactoryFailure, LocationError, ReapRefusal};
 use crate::record::FarEngine;
+use crate::record::Setting;
 use ral_core::carrier::{Disconnect, WireTransport};
 use ral_core::process::Scope;
 use ral_core::protocol::Origin;
@@ -39,7 +40,7 @@ pub enum Guest {
 pub struct FakeFactory {
     /// Who answers each dial, the last from then on.
     guests: Vec<Guest>,
-    files: Files<'static>,
+    setting: Setting,
     dials: AtomicUsize,
     reaps: Arc<AtomicUsize>,
     before_reap: Hook,
@@ -48,19 +49,19 @@ pub struct FakeFactory {
 impl FakeFactory {
     #[must_use]
     pub fn new(guests: impl IntoIterator<Item = Guest>) -> Arc<Self> {
-        Self::answering(Files::Gone, guests)
+        Self::answering(Setting::Machine, guests)
     }
 
     /// As `new`, but the run's files are here to be resumed.
     #[must_use]
     pub fn here(guests: impl IntoIterator<Item = Guest>) -> Arc<Self> {
-        Self::answering(Files::Here, guests)
+        Self::answering(Setting::Here, guests)
     }
 
-    fn answering(files: Files<'static>, guests: impl IntoIterator<Item = Guest>) -> Arc<Self> {
+    fn answering(setting: Setting, guests: impl IntoIterator<Item = Guest>) -> Arc<Self> {
         Arc::new(Self {
             guests: guests.into_iter().collect(),
-            files,
+            setting,
             dials: AtomicUsize::new(0),
             reaps: Arc::default(),
             before_reap: Arc::default(),
@@ -124,8 +125,8 @@ impl Factory for FakeFactory {
             .attach(origin, within)
     }
 
-    fn files(&self) -> Files<'_> {
-        self.files
+    fn setting(&self) -> Setting {
+        self.setting.clone()
     }
 }
 

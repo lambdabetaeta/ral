@@ -51,7 +51,7 @@ fn journaled(label: &str) -> (TestDir, Recorder, AgentMailbox) {
         publisher,
         Decision::Found {
             started: started("root"),
-            resumable: false,
+            tools: false,
             place: None,
             returns: false,
             machine: false,

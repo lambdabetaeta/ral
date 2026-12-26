@@ -644,7 +644,7 @@ fn a_dead_keeper_proves_nothing_and_its_agent_ends() {
     assert!(!ended.success(), "{said}");
     assert!(
         said.contains("its keeper ended before it could tell")
-            && said.contains("exarch --at there --resume"),
+            && said.contains("exarch --at 'there' --resume"),
         "{said}"
     );
 }

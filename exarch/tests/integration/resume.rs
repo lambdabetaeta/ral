@@ -491,3 +491,38 @@ fn a_headless_one_is_not_listed() {
     assert!(well && told.contains("ends with this window"), "{told}");
     here.has(1);
 }
+
+#[test]
+fn a_chat_is_resumed_as_a_chat_by_its_flag_and_from_the_menu_of_another() {
+    let here = Here::new();
+    let chat = |words: &[&str]| Pane::open(&mut here.exarch(words));
+    let begin = [&["--chat"][..], &FAKE].concat();
+    let window = chat(&begin);
+    window.shows("agents");
+    window.enter("marmalade");
+    window.shows("answer0");
+    quit(window);
+
+    let run = here.saying("marmalade");
+    let refused = here.done(&["--resume", run.to_str().unwrap(), "--detach"]);
+    let told = String::from_utf8_lossy(&refused.stderr);
+    assert!(told.contains("it is a chat"), "{told}");
+    assert!(told.contains("resume it with --chat"), "{told}");
+
+    let window = chat(&["--chat", "--resume"]);
+    window.shows("answer0");
+    window.enter("quince");
+    window.shows("answer1");
+    quit(window);
+
+    let window = chat(&begin);
+    window.shows("agents");
+    window.enter("/resume");
+    window.shows("RESUME");
+    window.press("\r");
+    window.shows("answer1");
+    window.enter("parsley");
+    window.shows("answer2");
+    quit(window);
+    assert_eq!(here.home.folders().len(), 1);
+}

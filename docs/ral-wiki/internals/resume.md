@@ -1,7 +1,7 @@
 ---
 verified_at_commit: 7dc6ce83c
 verified_at_date: 2026-12-26
-anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, Bureau::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingOwner::activate, Headless::run, runs::list, runs::claim, runs::select, Resume::runnable, Resume::sandbox, Sandbox, recover::head, Bureau::account_for]
+anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, Bureau::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingOwner::activate, Headless::run, runs::list, runs::claim, runs::select, Resume::runnable, Resume::sandbox, Sandbox, Setting, Replay::shared, ground::share_again, recover::head, Bureau::account_for]
 ---
 
 # Resume
@@ -13,7 +13,8 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 ## List and claim
 
 - The list is every one of the project's that has a record, the last written first. It takes no lock and writes nothing. Each is read to the first words said to it, and no further. One lives if somebody answers at its socket.
-- Left out: headless runs, and runs without words that do not live. One whose first line cannot be read is listed as unfit. The first line also tells the other unfit: one in a machine or without tools, or whose shells are elsewhere than the launch is.
+- Left out: headless runs, and runs without words that do not live. One whose first line cannot be read is listed as unfit. The first line also tells the other unfit: one of another `Setting` than the launch.
+- **The `Setting` is where the agents work: here, at a place, in a machine, or, in a chat, nowhere.** The founding line tells it, and a resume needs a launch of the same one: `--at`, `--vm`, `--chat` or none of them. `/resume` offers those of its own window's setting, and shows the others with the flag that they need.
 - A claim locks, scans, admits and, for local shells, checks the scratch binding. It writes nothing, and a refusal releases the lock. Whether each open human root's recorded selection has an account is asked apart, by the check that reopening makes.
 - **One taken up from the menu runs on what its own log says.** The launch's `ModelFlags` (model, account, upstreams, roles, effort, output limit) were for the exarchate that the window did not found, and go with it. `--resume --model` names another in the same breath, and that is kept.
 - Its sandbox and folder are its own too, whatever the window has.
@@ -27,11 +28,22 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 - Whoever types `--base` says the whole sandbox, with `--extend` and `--restrict`, which are refused without it; and that is recorded, so that the next resume gives it back.
 - It works in the recorded folder, wherever `--resume` is typed. If that is gone, if a link has taken its place (which would lead the grants' `cwd` elsewhere; not seen on Windows, where a folder may have been typed through one), or if the log says no sandbox (an older exarch wrote it, or an app), it is refused with the command to type, its names quoted (`quoted_any`) so that ral and the other shells read them alike: with `--base` it works in the folder where that is typed. At a place it works where `config.ral` has the place begin, as before.
 
+## The folders of a machine
+
+**An exarchate that had a machine gets a new one, with the folders that it last shared: what was asked back is not among them** ([[invariants/what-was-asked-back-is-never-shared-again|what-was-asked-back-is-never-shared-again]]).
+
+- They come from the last `Briefed` line (`Replay::shared`), each under the name and with the access that it had, read-only where the sandbox now confines writes. So `/work/<name>` still means what the transcript says. A `--folder` that is typed gives others instead of them all; an access is loosened in no other way.
+- Each is admitted anew by the program's house (`ground::share_again`). **One that is gone, that a link has replaced or that is no longer admitted is left out, and the person is told which and why;** the agent reads the list.
+- The line that begins the new life says the folders again, since a place in the list before may be another's now.
+- Agent and person are told that what was installed or saved outside the shared folders is gone (`Shells::NewMachine`).
+- **The run's lock is held until its machine has stopped** (`Guest::end`). Where that is not certain, the lock is held for as long as the process lives, so that no second machine has the folders meanwhile.
+- The log of an older exarch may have no such line. Then no folder is shared but those of `--folder`.
+
 ## Select and admit
 
-- A target names a managed run or its `record.jsonl`. Without a target, discovery visits the current project's candidates, the last used first, skipping unpublished, non-resumable, all-closed and wordless runs; an interactive launch also skips headless runs and those with a brief, which are apps'. A lock that is not let go within 5 s, damage, I/O failure and admission refusal stop the search rather than selecting an older run.
+- A target names a managed run or its `record.jsonl`. Without a target, discovery visits the current project's candidates, the last used first, skipping unpublished, all-closed and wordless runs and those of another setting; an interactive launch also skips headless runs and apps', which have a brief and no recorded sandbox. A lock that is not let go within 5 s, damage, I/O failure and admission refusal stop the search rather than selecting an older run.
 - With the existing run lock held, scan the measured extent on the handle that will become the writer. The scan accepts each line into a `Replay` (forest, control state, open contexts, each agent's start and last live activity) and sums usage, without buffering the log; recovery's planner drafts its lines onto that same replay. Only a final unterminated fragment or a final syntax or sum failure after the founding line is a tear. Foreign shape or records, damage inside the prefix, a refused line and short reads are errors, not tears.
-- An admissible run was founded in process or at a [[design/places|place]], with harness tools, has an open human root and was said something. It resumes where its shells were: `--at` must name the founding line's place, or be absent if that has none, and discovery skips the runs that are elsewhere. Admission checks open names, that every open root is reopenable (recorded grants open, a complete model selection, parsable bookings) and the scratch binding. Headless requires exactly one open root and a nonblank prompt or an eligible `--continue` ([[invariants/resume-admission-is-read-only|read-only admission]]). One bounded read obtains the [[internals/context-fold|interrupted-call evidence]].
+- An admissible run is of the launch's setting, has an open human root and was said something. Admission checks open names, that every open root is reopenable (recorded grants open, a complete model selection, parsable bookings) and the scratch binding. Headless requires exactly one open root and a nonblank prompt or an eligible `--continue` ([[invariants/resume-admission-is-read-only|read-only admission]]). One bounded read obtains the [[internals/context-fold|interrupted-call evidence]].
 
 ## Reopen or close
 
@@ -52,7 +64,7 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 The planner does no I/O. It seals into a draft, under the same checks as a live append:
 
 1. a close for each lost helper, highest ID first;
-2. for each surviving agent, highest ID first, so that a parent's opening imports its helpers' reports: retirement of provider-reset bookings and their wakeups if disallowed, settlement of unanswered calls, due fires, an opening if one is due, then a changed system prompt, for a root a changed model, and once the sandbox if `--base` changed it;
+2. for each surviving agent, highest ID first, so that a parent's opening imports its helpers' reports: retirement of provider-reset bookings and their wakeups if disallowed, settlement of unanswered calls, due fires, an opening if one is due, then a changed system prompt, for a root a changed model, once the sandbox if `--base` changed it, and the folders of a machine;
 3. one staging line for the new seeds, if any.
 
 - Each due booking yields at most one pending wakeup: a one-shot is consumed, a recurring one advances past the resume time.
@@ -65,7 +77,7 @@ The planner does no I/O. It seals into a draft, under the same checks as a live 
 
 Commit checks that the file still has its scanned length, truncates any tear in place and syncs, syncs the run directory, writes the whole batch once and syncs the data. An empty batch still syncs, since the scanned prefix may be uncertified ([[invariants/the-record-only-grows|the record only grows]]).
 
-Founding a run uses the same draft: the founding line, the sandbox and any opening prompt are published as one file, whole or not at all.
+Founding a run uses the same draft: the founding line, any folders, the sandbox and any opening prompt are published as one file, whole or not at all.
 
 A launch that fails says what became of its submission:
 

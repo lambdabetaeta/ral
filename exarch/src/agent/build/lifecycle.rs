@@ -8,7 +8,7 @@ use crate::agent::{
 };
 use crate::bus::panic_msg;
 use crate::failure::{EngineStep, LocationError};
-use crate::record::{Cause, Forensic, NonEmpty, Presentation, Survivors, Unavailable};
+use crate::record::{Cause, Forensic, NonEmpty, Presentation, Setting, Survivors, Unavailable};
 use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::Disconnect;
 use ral_core::path::{CwdPath, EnginePath};
@@ -79,10 +79,11 @@ impl Agent {
             "agent '{}' ended without certified engine teardown: {why}",
             self.address().name()
         );
-        if let Some(place) = self.fleet.launch.factory.files().place() {
+        if let setting @ Setting::At(_) = self.fleet.launch.factory.setting() {
             let _ = write!(
                 failure,
-                ". `exarch --at {place} --resume` goes on in a fresh shell, once the place answers"
+                ". `exarch{} --resume` goes on in a fresh shell, once the place answers",
+                setting.flag()
             );
         }
         if self.address().is_live() {

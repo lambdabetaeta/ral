@@ -80,11 +80,7 @@ impl Runtime {
 
     fn end(self) -> Result<(), String> {
         match self {
-            Self::Vm(guest, lock) => {
-                let ended = guest.end();
-                drop(lock);
-                ended
-            }
+            Self::Vm(guest, lock) => guest.end(lock),
             Self::Host(host) => {
                 let failures = host.end();
                 if failures.is_empty() {
@@ -231,7 +227,7 @@ fn start_vm(
     options: StartOptions,
     opened: impl FnOnce() -> Result<Vec<Tenure>, String>,
     booted: (vm_manager::Booted, netgate::Gate),
-    config: LaunchConfig,
+    mut config: LaunchConfig,
     provider: Arc<provider::Provider>,
 ) -> Result<Guest, String> {
     let setup = || {
@@ -255,11 +251,12 @@ fn start_vm(
         }
     };
     let shared = shared_of(&tenures);
-    let ground = |mounts| Some(ground(product, options, Place::Machine(mounts), tenures));
-    Guest::start(
-        booted, config, system, ceiling, provider, &shared, ground, None,
-    )
-    .map(|(guest, _)| guest)
+    let begin = |mounts, engine| {
+        config.ground = Some(ground(product, options, Place::Machine(mounts), tenures));
+        let grants = ral_core::protocol::RecordedGrants::default();
+        Host::start(config, system, engine, provider, grants, None)
+    };
+    Guest::start(booted, ceiling, &shared, begin).map(|(guest, _)| guest)
 }
 
 /// The opening tenures, refused once the attempt has stood down so that nothing is shared.

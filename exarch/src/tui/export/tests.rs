@@ -34,7 +34,7 @@ fn started(name: &str) -> Started {
 fn head() -> Line {
     Line::Decision(Decision::Found {
         started: started("main"),
-        resumable: false,
+        tools: false,
         place: None,
         returns: false,
         machine: false,

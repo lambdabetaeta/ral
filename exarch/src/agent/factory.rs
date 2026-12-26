@@ -8,7 +8,7 @@ use crate::agent::EngineLost;
 use crate::agent::engine::Engine;
 use crate::app::Scratch;
 use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, LocationError};
-use crate::record::FarEngine;
+use crate::record::{FarEngine, Setting};
 use crate::shell_eval::builtins::ENGINE_TAG;
 use ral_core::Runtime;
 use ral_core::carrier::{Disconnect, IdentityTransport, Unanswered, WireTransport};
@@ -28,29 +28,11 @@ pub(crate) trait Factory: Send + Sync {
     /// Why no engine came up.
     fn make(&self, origin: Origin, within: Option<&Scope>) -> Result<Engine, Disconnect>;
 
-    /// Where a resume finds the run's files again.
-    fn files(&self) -> Files<'_>;
+    /// Where a resume needs its engines again.
+    fn setting(&self) -> Setting;
 
     /// Hears an agent's engine loss, whether replaced or terminal.
     fn lost(&self, _lost: &EngineLost) {}
-}
-
-/// Where the files of a run are when it is resumed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Files<'a> {
-    Here,
-    At(&'a str),
-    /// They go with the run.
-    Gone,
-}
-
-impl<'a> Files<'a> {
-    pub(crate) fn place(self) -> Option<&'a str> {
-        match self {
-            Self::At(place) => Some(place),
-            Self::Here | Self::Gone => None,
-        }
-    }
 }
 
 /// Certifies that one wire engine and every process in its session have ended.
@@ -153,7 +135,7 @@ impl Factory for Home {
             .map_err(|refused| Disconnect::Refused(refused.into()))
     }
 
-    fn files(&self) -> Files<'_> {
-        Files::Here
+    fn setting(&self) -> Setting {
+        Setting::Here
     }
 }

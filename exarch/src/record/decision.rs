@@ -13,6 +13,7 @@ use super::{
     Sender, Seq, Started, Status, Token, Transcript, Verb,
 };
 use ral_core::data::FOValue;
+use ral_core::syntax::quoted_any;
 use serde::{Deserialize, Serialize};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -123,6 +124,38 @@ impl Birth {
     }
 }
 
+/// Where the agents of an exarchate work. A launch with the same [`flag`](Self::flag) resumes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Setting {
+    Here,
+    At(String),
+    /// In a virtual machine, which ends with the exarchate.
+    Machine,
+    /// Nowhere, since they have no tools.
+    Chat,
+}
+
+impl Setting {
+    /// What a founding line says of it, or a command line.
+    pub(crate) fn of(place: Option<&String>, machine: bool, tools: bool) -> Self {
+        match place {
+            Some(place) => Self::At(place.clone()),
+            None if machine => Self::Machine,
+            None if tools => Self::Here,
+            None => Self::Chat,
+        }
+    }
+
+    pub(crate) fn flag(&self) -> String {
+        match self {
+            Self::Here => String::new(),
+            Self::At(place) => format!(" --at {}", quoted_any(place)),
+            Self::Machine => " --vm".into(),
+            Self::Chat => " --chat".into(),
+        }
+    }
+}
+
 /// One act of the run. `closed` holds the proper open descendants of the
 /// closing agent, deepest first.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -130,7 +163,9 @@ impl Birth {
 pub(crate) enum Decision {
     Found {
         started: Started,
-        resumable: bool,
+        /// Whether its agents have tools; a chat's have none.
+        #[serde(rename = "resumable")]
+        tools: bool,
         /// The place where the run's shells are, if not here.
         #[serde(skip_serializing_if = "Option::is_none")]
         place: Option<String>,
@@ -291,17 +326,14 @@ impl Decision {
         match self {
             Self::Found {
                 started,
-                resumable,
+                tools: _,
                 place: _,
                 returns: _,
                 machine: _,
                 system,
             } => {
-                let lineage = Lineage::Found {
-                    resumable: *resumable,
-                };
                 vec![
-                    (AgentId::new(0), started_row(lineage, started)),
+                    (AgentId::new(0), started_row(Lineage::Found, started)),
                     (AgentId::new(0), system_row(system)),
                 ]
             }
@@ -837,14 +869,9 @@ impl Stepped {
 
     fn decide(&mut self, pre: &Pre<'_>, decision: &Decision) -> Result<(), Refusal> {
         match decision {
-            Decision::Found {
-                started, resumable, ..
-            } => {
-                let lineage = Lineage::Found {
-                    resumable: *resumable,
-                };
+            Decision::Found { started, .. } => {
                 let root = AgentId::new(0);
-                self.newborn(pre, root, lineage, started, root)
+                self.newborn(pre, root, Lineage::Found, started, root)
             }
             Decision::Birth(birth) => self.birth(pre, birth),
             Decision::Message {

@@ -88,8 +88,7 @@ impl Seen {
 
     /// Whether `--resume` would open again what this has seen, once it is over.
     pub(crate) fn resumable(&self) -> bool {
-        let forest = self.ledger.forest();
-        self.said && forest.resumable() && forest.answers()
+        self.said && self.ledger.forest().answers()
     }
 
     pub(crate) fn is_open(&self, agent: AgentId) -> bool {

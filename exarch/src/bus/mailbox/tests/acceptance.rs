@@ -86,7 +86,7 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
         publisher,
         Decision::Found {
             started: started("root"),
-            resumable: false,
+            tools: false,
             place: None,
             returns: false,
             machine: false,

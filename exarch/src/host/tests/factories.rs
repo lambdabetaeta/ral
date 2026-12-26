@@ -167,3 +167,149 @@ fn a_root_on_another_machine_is_not_rebound() {
     );
     assert_eq!(factory.dialled(), 1);
 }
+
+/// Whether the asking to take a folder back was answered, or the exarchate cut before.
+#[cfg(feature = "vm")]
+#[test]
+fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back() {
+    use crate::bus::{Command, Deed, Read};
+    use crate::ground::{IN_MACHINES, Place, Shares, share_again};
+    use crate::host::Ground;
+    use crate::record::{Memory, Setting, SharedFolder};
+    use crate::vm::{Folder, Mounts, Tenure, opening_folders};
+    use std::sync::Mutex;
+
+    let dir = OwnDir::for_test("machine-folders").unwrap();
+    let paths = ["asked", "a/kept", "b/kept"].map(|name| dir.path().join(name));
+    for path in &paths {
+        std::fs::create_dir_all(path).unwrap();
+    }
+    let ground = |tenures: Vec<Tenure>| {
+        let mounts = Mounts::for_test(|_| Ok(()), |_, _| Ok(vm_manager::Withdrawn::Removed));
+        let place = Place::Machine(mounts);
+        let shares = Shares::new(&IN_MACHINES, Some(Profile::Reasonable), place, tenures);
+        Some(Mutex::new(Box::new(shares) as Box<dyn Ground>))
+    };
+    let config = |run: &OwnDir, tenures| LaunchConfig {
+        tools: Toolset::offered(false),
+        ground: ground(tenures),
+        ..LaunchConfig::for_test(run)
+    };
+    let engine = || {
+        let at = FarPath::from_static("/tmp");
+        let env = Scratch::far_env(&at);
+        LaunchEngine::far(FakeFactory::new([Guest::Spawns]), at, env, Grant::default())
+    };
+    let system = || "system".to_owned();
+    let done = || Reply::text("done");
+    let model = || scripted("test-model", Script::new().then(done()).then(done()));
+    let says = |host: &Host, words: &str| {
+        let root = host.children()[0];
+        host.fleet().log.address(root).unwrap().say(words).unwrap();
+        until_settled(host)
+    };
+    let names = |folders: &[SharedFolder]| -> Vec<(String, bool)> {
+        let named = |folder: &SharedFolder| (folder.name.clone(), folder.read_only);
+        folders.iter().map(named).collect()
+    };
+    let kept = [("kept".to_owned(), false), ("kept 2".to_owned(), true)];
+
+    let run = OwnDir::for_test("machine-run").unwrap();
+    let chosen = [(&*paths[0], false), (&*paths[1], false), (&*paths[2], true)];
+    let tenures = opening_folders(chosen, Folder::admit, false).unwrap();
+    let grants = ral_core::protocol::RecordedGrants::default();
+    let (host, _) = Host::start(
+        config(&run, tenures),
+        system(),
+        engine(),
+        model(),
+        grants,
+        None,
+    )
+    .unwrap();
+    let root = host.fleet().log.address(host.children()[0]).unwrap();
+    let hatch = Read::Hatch {
+        memory: Memory::Amnemon,
+        name: Some("second".into()),
+    };
+    root.act(Deed::Command(Command::Read(hatch))).unwrap();
+    let _ = says(&host, "hello");
+    // Only the first agent changes the folders.
+    let second = host.fleet().log.address(host.children()[1]).unwrap();
+    let _ = testkit::withdraw(&second, Survivors::Stop).unwrap();
+    super::await_signal(&host, |signal| {
+        let refused = matches!(signal, crate::port::Signal::Commit(commits)
+            if format!("{commits:?}").contains("Ask its first agent"));
+        refused.then_some(())
+    });
+    let _ = testkit::withdraw(&root, Survivors::Stop).unwrap();
+    let _ = says(&host, "hello again");
+    assert_eq!(host.end(), [""; 0]);
+
+    let log = run.read(RECORD).unwrap();
+    let lines: Vec<_> = log.split_inclusive(|&byte| byte == b'\n').collect();
+    let asking = lines
+        .iter()
+        .rposition(|line| String::from_utf8_lossy(line).contains("\"withdraw\""));
+    let cut = lines[..=asking.expect("the asking is in the log")].concat();
+    for (tag, log, gone) in [
+        ("machine-whole", &log, false),
+        ("machine-cut", &cut, false),
+        ("machine-gone", &cut, true),
+    ] {
+        let run = OwnDir::for_test(tag).unwrap();
+        run.publish(RECORD, log, ral_core::path::Visibility::Private)
+            .unwrap();
+        let scan = || recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
+        let mut tree = scan();
+        assert_eq!(*tree.replay.setting(), Setting::Machine);
+        let had = tree.replay.shared();
+        assert_eq!(names(&had), kept, "{tag}");
+        if gone {
+            std::fs::rename(&paths[2], dir.path().join("moved")).unwrap();
+        }
+        let (tenures, left) = share_again(&IN_MACHINES, had, false);
+        let kept = &kept[..tenures.len()];
+        assert_eq!((kept.len(), left.len()), if gone { (1, 1) } else { (2, 0) });
+        let options = ResumeOptions {
+            now: crate::app::now_unix_ms(),
+            headless: false,
+            resume_on_reset: false,
+            seed: None,
+            shells: Shells::NewMachine { left },
+        };
+        let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
+        let (host, _) = Host::resume(
+            config(&run, tenures),
+            system(),
+            engine(),
+            Some(&model()),
+            tree,
+            admitted,
+            &options,
+        )
+        .unwrap();
+        let told = says(&host, "again");
+        let briefed = told.iter().find_map(|row| match row {
+            Record::Transcript(Transcript::Briefed { text }) => Some(text),
+            _ => None,
+        });
+        let briefed = briefed.expect("the agent is told of its folders");
+        assert!(
+            briefed.contains("/work/kept 2`, read-only") != gone && !briefed.contains("asked"),
+            "{tag}: {briefed}"
+        );
+        assert_eq!(host.end(), [""; 0]);
+        let tree = scan();
+        assert_eq!(names(&tree.replay.shared()), kept, "{tag}");
+        let log = String::from_utf8(run.read(RECORD).unwrap()).unwrap();
+        assert!(log.contains("The machine is a new one"), "{tag}");
+        assert_eq!(log.contains("There is nothing at"), gone, "{tag}");
+    }
+
+    // Where another folder is now, that is not shared.
+    let tree = recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("moved"), &paths[2]).unwrap();
+    let (_, left) = share_again(&IN_MACHINES, tree.replay.shared(), false);
+    assert!(left[0].contains("now leads to"), "{left:?}");
+}

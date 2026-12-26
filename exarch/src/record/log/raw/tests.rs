@@ -147,7 +147,7 @@ fn an_empty_field_is_not_written() {
     let found = decisions().swap_remove(0);
     let Decision::Found {
         started,
-        resumable,
+        tools,
         place,
         system,
         ..
@@ -157,7 +157,7 @@ fn an_empty_field_is_not_written() {
     };
     let found = Line::Decision(Decision::Found {
         started,
-        resumable,
+        tools,
         place,
         returns: false,
         machine: false,
@@ -707,7 +707,7 @@ fn decisions() -> Vec<Decision> {
     let mut decisions = vec![
         Decision::Found {
             started: started.clone(),
-            resumable: true,
+            tools: true,
             place: None,
             returns: true,
             machine: true,

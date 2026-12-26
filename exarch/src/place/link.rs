@@ -2,11 +2,11 @@
 
 use super::words::{Greeting, Mark, Verdict, heard};
 use super::{LIVENESS, Place};
-use crate::agent::{Dialled, Engine, Factory, Files, LaunchEngine, Reaper, undialled};
+use crate::agent::{Dialled, Engine, Factory, LaunchEngine, Reaper, undialled};
 use crate::app::Scratch;
 use crate::failure::{LocationError, PlaceFailure, one_line};
 use crate::kept::Kept;
-use crate::record::{FarEngine, Here, Token};
+use crate::record::{FarEngine, Here, Setting, Token};
 use crate::site::{Silent, site};
 use ral_core::authority::grant::value::Grant;
 use ral_core::carrier::Disconnect;
@@ -138,8 +138,8 @@ impl Drop for Dialler {
 }
 
 impl Factory for Dialler {
-    fn files(&self) -> Files<'_> {
-        Files::At(&self.route.name)
+    fn setting(&self) -> Setting {
+        Setting::At(self.route.name.clone())
     }
 
     fn make(&self, origin: Origin, within: Option<&Scope>) -> Result<Engine, Disconnect> {

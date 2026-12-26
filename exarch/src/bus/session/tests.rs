@@ -57,7 +57,7 @@ fn founding(dir: &OwnDir, system: &str, grants: RecordedGrants) -> AgentLog {
         FleetBus::session().0,
         Decision::Found {
             started: started.clone(),
-            resumable: true,
+            tools: true,
             place: None,
             returns: false,
             machine: false,
@@ -123,7 +123,7 @@ fn recover_with(
     let admitted = admit(&mut tree, options, |_, _| Ok(())).unwrap();
     let mut outcomes = ready(&tree, options);
     adjust(&mut outcomes);
-    let recovery = plan(tree, admitted, options, &outcomes, None).unwrap();
+    let recovery = plan(tree, admitted, options, &outcomes, None, None).unwrap();
     let seeds = recovery.seeds().to_vec();
     let recovered = recovery.commit().unwrap();
     let run = Run::new(
@@ -940,7 +940,7 @@ fn recorded_grants_persist_across_founding_and_scan() {
     };
     assert_eq!(head.agent(), log.id());
     assert!(
-        matches!(head.values().as_slice(), [Record::Control(Control::SessionStarted { lineage: Lineage::Found { resumable: true }, started }), Record::Transcript(Transcript::System { text })]
+        matches!(head.values().as_slice(), [Record::Control(Control::SessionStarted { lineage: Lineage::Found, started }), Record::Transcript(Transcript::System { text })]
         if started.grants == grants && text == "sys")
     );
     let back = scanned(&run);

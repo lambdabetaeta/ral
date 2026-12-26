@@ -5,13 +5,13 @@ mod brief;
 use crate::app::Scratch;
 use crate::host::{Ground, Rebind, RebindOutcome};
 use crate::policy::Profile;
-use crate::record::{Brief, FolderChange, FolderOutcome, Proof, Survivors};
+use crate::record::{Brief, FolderChange, FolderOutcome, Proof, SharedFolder, Survivors};
 use crate::vm::{Folder, Mounts, Shared, Tenure, shared_of};
 use ral_core::authority::policy::{Baseline, GrantStack};
 use ral_core::path::{CwdPath, FarPath, shown, whereabouts};
 use std::path::Path;
 use std::sync::Arc;
-use vm_manager::{MountError, StopEvidence, UnmountError, Withdrawn};
+use vm_manager::{FolderName, MountError, StopEvidence, UnmountError, Withdrawn};
 
 /// What a program decides of its folders.
 pub struct House {
@@ -51,12 +51,41 @@ impl House {
             return Ok(folder);
         }
         Err(format!(
-            "`{}` now leads to `{}`, which is not the folder that was chosen, so nothing was \
+            "`{}` now leads to `{}`, which is not the folder that was chosen, so it was not \
              shared. Choose the folder again.",
             shown(path),
             folder.root()
         ))
     }
+}
+
+/// The house of a program that shares folders with machines alone.
+pub(crate) const IN_MACHINES: House = House {
+    admit: Folder::admit,
+    host_workspace: |_, _, _| Err("folders are shared here with a machine only".into()),
+    host_prompt: |_, _, _, _| Err("folders are shared here with a machine only".into()),
+};
+
+/// The folders `had` of a machine that is gone, each under its name, for the one in its place; and
+/// why any that is gone too, is elsewhere now or is no longer admitted is left out.
+pub(crate) fn share_again(
+    house: &House,
+    had: Vec<SharedFolder>,
+    read_only: bool,
+) -> (Vec<Tenure>, Vec<String>) {
+    let again = |had: SharedFolder| -> Result<Tenure, String> {
+        let folder = house.admit_chosen(had.folder.as_ref(), true)?;
+        let name = FolderName::new(had.name)?;
+        Ok(Tenure::new(name, folder, had.read_only || read_only))
+    };
+    let (mut tenures, mut left) = (Vec::new(), Vec::new());
+    for had in had {
+        match again(had) {
+            Ok(tenure) => tenures.push(tenure),
+            Err(why) => left.push(format!("A folder is no longer shared. {why}")),
+        }
+    }
+    (tenures, left)
 }
 
 pub enum Place {
@@ -333,7 +362,22 @@ mod tests {
     use crate::agent::testkit::tmp as workshop;
     use crate::app::EXARCH;
     use crate::policy::for_workspace;
-    use vm_manager::FolderName;
+
+    #[test]
+    fn a_folder_into_which_what_the_apps_keep_has_come_is_not_shared_again() {
+        let test =
+            "ground::tests::a_folder_into_which_what_the_apps_keep_has_come_is_not_shared_again";
+        crate::tests::with_xdg_home(test, |home| {
+            let had = SharedFolder {
+                name: "home".into(),
+                folder: Folder::admit(home).unwrap().root().to_string(),
+                read_only: true,
+                withdrawn: None,
+            };
+            let (tenures, left) = share_again(&IN_MACHINES, vec![had], false);
+            assert!(tenures.is_empty() && left[0].contains("a machine may not reach"));
+        });
+    }
 
     #[test]
     fn a_withdrawn_folder_is_unread_only_where_the_new_stack_says_so() {
@@ -358,12 +402,6 @@ mod tests {
             "it holds one that is read"
         );
     }
-
-    const HOUSE: House = House {
-        admit: Folder::admit,
-        host_workspace: |_, _, _| Err("no shell is here".into()),
-        host_prompt: |_, _, _, _| Err("no shell is here".into()),
-    };
 
     fn share(folder: &Path) -> FolderChange {
         FolderChange::Share {
@@ -390,7 +428,12 @@ mod tests {
             real(&folder)
         });
         let place = Place::Machine(Mounts::for_test(mount, unmount));
-        let shares = Shares::new(&HOUSE, None, place, vec![Tenure::for_test(&folders[0])]);
+        let shares = Shares::new(
+            &IN_MACHINES,
+            None,
+            place,
+            vec![Tenure::for_test(&folders[0])],
+        );
         (dir, folders, shares)
     }
 
@@ -521,8 +564,11 @@ mod tests {
         assert_eq!(proofs(&shares), [Some(Proof::Gone)]);
         // Nor is it when a conversation starts again with its folders.
         let recorded = [(sub.as_path(), false)];
-        let opened =
-            crate::vm::opening_folders(recorded, |path| HOUSE.admit_chosen(path, false), false);
+        let opened = crate::vm::opening_folders(
+            recorded,
+            |path| IN_MACHINES.admit_chosen(path, false),
+            false,
+        );
         assert!(opened.is_err_and(|why| why.contains("now leads to")));
     }
 }

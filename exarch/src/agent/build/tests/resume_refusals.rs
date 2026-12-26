@@ -34,9 +34,11 @@ fn chat_preflight_refuses_before_truncating_the_torn_tail() {
         &options,
     )
     .err()
-    .expect("chat lacks the tools needed to resume");
+    .expect("a chat is not where its agents worked");
     assert!(
-        refused.to_string().contains("with harness tools"),
+        refused
+            .to_string()
+            .contains("where the run's agents worked"),
         "{refused}"
     );
     assert_eq!(dir.read(RECORD).unwrap(), before);
@@ -64,7 +66,9 @@ fn wire_preflight_refuses_before_attaching_and_leaves_the_prefix_alone() {
     .err()
     .expect("the run's shells were in this process");
     assert!(
-        refused.to_string().contains("where the run's shells were"),
+        refused
+            .to_string()
+            .contains("where the run's agents worked"),
         "{refused}"
     );
     assert_eq!(factory.dialled(), 0);

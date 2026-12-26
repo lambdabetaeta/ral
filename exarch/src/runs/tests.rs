@@ -5,7 +5,7 @@ use crate::provider::credential::CredentialStore;
 use crate::provider::{Bureau, Holdings};
 use crate::record::{
     AgentId, Brief, Decision, Line, LocalControl, LocalPost, LocalSender, NonEmpty, SeedKind,
-    Selected, SharedFolder, Started, commit_line, recover,
+    Selected, Setting, SharedFolder, Started, commit_line, recover,
 };
 use crate::tests::with_xdg_home;
 use clap::Parser;
@@ -26,11 +26,15 @@ fn append_line(run: &OwnDir, line: &Line) {
     run.append(app::RECORD).unwrap().write_all(&bytes).unwrap();
 }
 
-fn found(run: &OwnDir, resumable: bool) {
-    found_as(run, resumable, None, false, "test-model");
+fn found(run: &OwnDir) {
+    found_as(run, &Setting::Here, false, "test-model");
 }
 
-fn found_as(run: &OwnDir, resumable: bool, place: Option<&str>, returns: bool, model: &str) {
+fn at(place: &str) -> Setting {
+    Setting::At(place.into())
+}
+
+fn found_as(run: &OwnDir, setting: &Setting, returns: bool, model: &str) {
     drop(app::RunLock::try_acquire(run).unwrap());
     append_line(
         run,
@@ -41,10 +45,13 @@ fn found_as(run: &OwnDir, resumable: bool, place: Option<&str>, returns: bool, m
                 grants: ral_core::protocol::RecordedGrants::default(),
                 began: None,
             },
-            resumable,
-            place: place.map(str::to_owned),
+            tools: *setting != Setting::Chat,
+            place: match setting {
+                Setting::At(place) => Some(place.clone()),
+                Setting::Here | Setting::Machine | Setting::Chat => None,
+            },
             returns,
-            machine: false,
+            machine: *setting == Setting::Machine,
             system: "system".into(),
         }),
     );
@@ -62,7 +69,7 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
                     .unwrap()
             };
             let older = new(0);
-            found(&older, true);
+            found(&older);
             said(&older, "an older one");
             let scratch = Scratch::found(
                 app::EXARCH,
@@ -73,7 +80,7 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
             let scratch_path = scratch.path().to_owned();
             drop(scratch);
             let closed = new(1);
-            found(&closed, true);
+            found(&closed);
             append_line(
                 &closed,
                 &Line::Decision(Decision::Close {
@@ -85,10 +92,13 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
                 }),
             );
             let placed = new(5);
-            found_as(&placed, true, Some("box"), false, "test-model");
+            found_as(&placed, &at("box"), false, "test-model");
             said(&placed, "at a place");
-            let nonresumable = new(2);
-            found(&nonresumable, false);
+            let chat = new(2);
+            found_as(&chat, &Setting::Chat, false, "test-model");
+            let machine = new(6);
+            found_as(&machine, &Setting::Machine, false, "test-model");
+            said(&machine, "in a machine");
             let unpublished = new(3);
             let held = new(4);
             let lock = app::RunLock::try_acquire(&held).unwrap();
@@ -96,10 +106,13 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
                 .unwrap();
 
             let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
-            let select = |target: Option<&Path>, at| select(cwd, target, options(&c, None), at);
+            let select = |target: Option<&Path>, setting: &Setting| {
+                select(cwd, target, options(&c, None), setting)
+            };
             for (run, message) in [
                 (&closed, "every agent in it was closed"),
-                (&nonresumable, "without tools"),
+                (&chat, "resume it with --chat"),
+                (&machine, "resume it with --vm"),
                 (&unpublished, "it has no log yet"),
                 (&held, "another exarch holds its lock"),
                 (&placed, "resume it with --at 'box'"),
@@ -110,7 +123,7 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
                     .into_iter()
                     .map(|entry| entry.name)
                     .collect::<Vec<_>>();
-                let reason = select(Some(&run.path().join(app::RECORD)), None)
+                let reason = select(Some(&run.path().join(app::RECORD)), &Setting::Here)
                     .err()
                     .unwrap();
                 assert!(reason.contains(message), "{reason}");
@@ -123,19 +136,18 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
                     before
                 );
             }
-            for (at, message) in [
-                (Some("jail"), "resume it with --at 'box'"),
-                (Some("box"), ""),
-            ] {
-                let reason = select(Some(placed.path()), at).err();
+            for (setting, message) in [(at("jail"), "resume it with --at 'box'"), (at("box"), "")] {
+                let reason = select(Some(placed.path()), &setting).err();
                 assert_eq!(reason.is_none(), message.is_empty());
                 assert!(reason.is_none_or(|reason| reason.contains(message)));
             }
-            let reason = select(Some(older.path()), Some("box")).err().unwrap();
+            let reason = select(Some(older.path()), &at("box")).err().unwrap();
             assert!(reason.contains("resume it without --at"), "{reason}");
 
             let stopped = |message: &str| {
-                let reason = select(None, None).err().expect("no older one is taken");
+                let reason = select(None, &Setting::Here)
+                    .err()
+                    .expect("no older one is taken");
                 assert!(
                     reason.contains(message) && reason.contains("120004-42"),
                     "{reason}"
@@ -149,9 +161,13 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
 
             held.remove(app::RECORD).unwrap();
             // One that would not be taken anyway stops nothing by its lock.
-            let _busy = app::RunLock::try_acquire(&nonresumable).unwrap();
-            for (at, run) in [(None, &older), (Some("box"), &placed)] {
-                let chosen = select(None, at).unwrap();
+            let _busy = app::RunLock::try_acquire(&chat).unwrap();
+            for (setting, run) in [
+                (Setting::Here, &older),
+                (at("box"), &placed),
+                (Setting::Machine, &machine),
+            ] {
+                let chosen = select(None, &setting).unwrap();
                 assert!(chosen.run.same_directory(run));
             }
             assert!(!scratch_path.exists(), "selection must not make scratch");
@@ -166,7 +182,7 @@ fn headless_admission_refusals_leave_the_run_and_scratch_alone() {
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
             let older = project.create_dir("2026-08-13-120000-42").unwrap();
-            found(&older, true);
+            found(&older);
             append_line(
                 &older,
                 &Line::Local {
@@ -189,7 +205,7 @@ fn headless_admission_refusals_leave_the_run_and_scratch_alone() {
                 .unwrap(),
             );
             let run = project.create_dir("2026-08-13-120001-42").unwrap();
-            found(&run, true);
+            found(&run);
             let scratch =
                 Scratch::found(app::EXARCH, &run, app::RunLock::try_existing(&run).unwrap())
                     .unwrap();
@@ -219,7 +235,9 @@ fn headless_admission_refusals_leave_the_run_and_scratch_alone() {
             let c = crate::cli::Cli::try_parse_from(["exarch", "--headless", "--resume"]).unwrap();
             let bytes = run.read(app::RECORD).unwrap();
             for target in [None, Some(run.path())] {
-                let reason = select(cwd, target, options(&c, None), None).err().unwrap();
+                let reason = select(cwd, target, options(&c, None), &Setting::Here)
+                    .err()
+                    .unwrap();
                 assert!(
                     reason.contains(
                         "headless resume requires --prompt, --file, or an eligible --continue"
@@ -249,7 +267,7 @@ fn a_headless_continue_with_nothing_interrupted_is_refused_by_the_planner() {
                 .unwrap()
                 .create_dir("2026-08-13-120000-42")
                 .unwrap();
-            found(&run, true);
+            found(&run);
             said(&run, "done with");
             let posts = NonEmpty::one(serde_json::from_str("2").unwrap());
             control(&run, LocalControl::Withdrawn { posts });
@@ -261,7 +279,13 @@ fn a_headless_continue_with_nothing_interrupted_is_refused_by_the_planner() {
             let c =
                 crate::cli::Cli::try_parse_from(["exarch", "--headless", "--resume", "--continue"])
                     .unwrap();
-            let chosen = select(cwd, None, options(&c, Some(&Stage::Continue)), None).unwrap();
+            let chosen = select(
+                cwd,
+                None,
+                options(&c, Some(&Stage::Continue)),
+                &Setting::Here,
+            )
+            .unwrap();
             // Its log says nothing of a sandbox, and none is made up.
             let refused = chosen.sandbox().unwrap_err();
             let typed = format!("exarch --resume '{run}' --base reasonable");
@@ -276,6 +300,7 @@ fn a_headless_continue_with_nothing_interrupted_is_refused_by_the_planner() {
                 chosen.admitted,
                 &chosen.options,
                 &BTreeMap::from([(AgentId::new(0), ready)]),
+                None,
                 None,
             )
             .err()
@@ -297,12 +322,14 @@ fn a_root_that_cannot_reopen_leaves_the_file_unchanged() {
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
             let run = project.create_dir("2026-08-13-120000-42").unwrap();
-            found_as(&run, true, None, false, "");
+            found_as(&run, &Setting::Here, false, "");
             run.append(app::RECORD).unwrap().write_all(b"{").unwrap();
             let bytes = run.read(app::RECORD).unwrap();
             let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
             for target in [None, Some(run.path())] {
-                let reason = select(cwd, target, options(&c, None), None).err().unwrap();
+                let reason = select(cwd, target, options(&c, None), &Setting::Here)
+                    .err()
+                    .unwrap();
                 assert!(
                     reason.contains("without an account, service or model"),
                     "{reason}"
@@ -402,15 +429,15 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
                 std::env::set_var("XDG_STATE_HOME", state.path());
             }
             let project = app::EXARCH.project(cwd).unwrap();
-            let new = |second, resumable, place, returns, words: Option<&str>| {
+            let new = |second, setting: &Setting, returns, words: Option<&str>| {
                 let run = nth(&project, second);
-                found_as(&run, resumable, place, returns, "test-model");
+                found_as(&run, setting, returns, "test-model");
                 words.inspect(|words| said(&run, words));
                 run
             };
-            let plain = new(0, true, None, false, Some("alpha"));
+            let plain = new(0, &Setting::Here, false, Some("alpha"));
             said(&plain, "later");
-            let apps = new(1, true, None, false, None);
+            let apps = new(1, &Setting::Here, false, None);
             let folder = SharedFolder {
                 name: "letters".into(),
                 folder: "/letters".into(),
@@ -423,35 +450,41 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
                 &apps,
                 &Line::Decision(Decision::Stage(NonEmpty::one(staged))),
             );
-            let toolless = new(2, false, None, false, Some("without tools"));
-            let placed = new(3, true, Some("jail"), false, Some("at a place"));
+            let toolless = new(2, &Setting::Chat, false, Some("without tools"));
+            let placed = new(3, &at("jail"), false, Some("at a place"));
             let damaged = nth(&project, 4);
             damaged
                 .publish(app::RECORD, b"torn", Visibility::Private)
                 .unwrap();
-            let living = new(5, true, None, false, None);
+            let living = new(5, &Setting::Here, false, None);
             let _socket = crate::window::socket::Socket::bind(app::EXARCH, &name(&living)).unwrap();
+            let machine = new(9, &Setting::Machine, false, None);
+            shared(&machine, vec![folder.clone()]);
+            let sandbox = crate::policy::Sandbox::for_test("reasonable");
+            control(&machine, LocalControl::Sandboxed(sandbox));
+            said(&machine, "in a machine");
             // Not listed: a headless one, one without words, one without a log.
-            new(6, true, None, true, Some("headless"));
-            new(7, true, None, false, None);
+            new(6, &Setting::Here, true, Some("headless"));
+            new(7, &Setting::Here, false, None);
             nth(&project, 8);
 
             let here = "resume it without --at";
             let expected = [
                 (&damaged, "", None, "older exarch, or damaged"),
                 (&placed, "at a place", None, "--at 'jail'"),
-                (&toolless, "without tools", None, "without tools"),
+                (&toolless, "without tools", None, "resume it with --chat"),
                 (&apps, "beta", Some(vec![folder]), ""),
                 (&plain, "alpha", None, ""),
                 (&living, "", None, ""),
+                (&machine, "in a machine", None, "resume it with --vm"),
             ];
             for (nth, (run, ..)) in expected.iter().enumerate() {
                 let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1000 - nth as u64);
                 run.append(app::RECORD).unwrap().set_modified(at).unwrap();
             }
             let _held = app::RunLock::try_existing(&apps).unwrap();
-            let listed = list(&project, false, None).unwrap();
-            assert_eq!(listed.len(), 6);
+            let listed = list(&project, false, &Setting::Here).unwrap();
+            assert_eq!(listed.len(), 7);
             for (entry, (run, words, folders, unfit)) in listed.iter().zip(expected) {
                 assert_eq!(entry.name, name(run));
                 assert_eq!(entry.words.as_deref().unwrap_or_default(), words);
@@ -460,7 +493,7 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
                 let why = entry.unfit.as_deref().unwrap_or_default();
                 assert!(why.contains(unfit) && why.is_empty() == unfit.is_empty());
             }
-            let at_place = list(&project, false, Some("jail")).unwrap();
+            let at_place = list(&project, false, &at("jail")).unwrap();
             assert_eq!(at_place[1].unfit, None);
             assert!(at_place[4].unfit.as_ref().unwrap().contains(here));
         },
@@ -474,10 +507,11 @@ fn a_claim_holds_the_lock_and_a_refused_one_lets_it_go() {
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
             let c = crate::cli::Cli::try_parse_from(["exarch"]).unwrap();
-            let claimed = |run: &OwnDir| claim(app::EXARCH, run.clone(), options(&c, None), None);
+            let claimed =
+                |run: &OwnDir| claim(app::EXARCH, run.clone(), options(&c, None), &Setting::Here);
             let [good, unbound] = [0, 1].map(|second| {
                 let run = nth(&project, second);
-                found(&run, true);
+                found(&run);
                 said(&run, "hi");
                 run
             });
@@ -504,7 +538,7 @@ fn a_bare_interactive_resume_passes_over_headless_and_apps_runs() {
             let project = app::EXARCH.project(cwd).unwrap();
             let [plain, apps, headless] = [0, 1, 2].map(|second| {
                 let run = nth(&project, second);
-                found_as(&run, true, None, second == 2, "test-model");
+                found_as(&run, &Setting::Here, second == 2, "test-model");
                 scratch(&run);
                 run
             });
@@ -514,7 +548,9 @@ fn a_bare_interactive_resume_passes_over_headless_and_apps_runs() {
             }
             let chosen = |args: &[&str], stage| {
                 let c = crate::cli::Cli::try_parse_from(args).unwrap();
-                select(cwd, None, options(&c, stage), None).unwrap().run
+                select(cwd, None, options(&c, stage), &Setting::Here)
+                    .unwrap()
+                    .run
             };
             assert!(chosen(&["exarch", "--resume"], None).same_directory(&plain));
             let stage = Stage::Prompt("go".into());
@@ -543,13 +579,13 @@ fn a_sweep_clears_the_folders_in_which_nothing_was_said() {
             let dead = name(&begun(0));
             let unsaid = {
                 let run = begun(4);
-                found(&run, true);
+                found(&run);
                 name(&run)
             };
             let [held, more, logged] = [1, 2, 3].map(begun);
             let _lock = app::RunLock::try_existing(&held).unwrap();
             more.publish("notes", b"", Visibility::Private).unwrap();
-            found(&logged, true);
+            found(&logged);
             let words = (AgentId::new(0), SeedKind::Prompt, "hi".into());
             let staged = Decision::Stage(NonEmpty::one(words));
             append_line(&logged, &Line::Decision(staged));

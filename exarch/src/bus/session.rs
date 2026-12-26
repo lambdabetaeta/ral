@@ -107,7 +107,7 @@ impl AgentLog {
             FleetBus::session().0,
             Decision::Found {
                 started: started.clone(),
-                resumable: true,
+                tools: true,
                 place: None,
                 returns: false,
                 machine: false,

@@ -9,10 +9,11 @@ use super::decision::build::{opening_mail, opens};
 use super::inflight::evidence;
 use super::log::{PhysicalLine, read_lines, write_through};
 use super::{
-    AgentId, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Life, Line, LocalControl,
-    LocalPost, LocalRow, LocalSender, LocalTranscript, Log, NonEmpty, Post, PostId, Presentation,
-    QuiesceReason, RECORD, Replay, Sandbox, ScheduleOrigin, SeedKind, Selected, Sender,
-    SharedFolder, Snapshot, Status, Unavailable, notice, quiesce_rows, wakeup_text,
+    AgentId, Brief, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Life, Line,
+    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Log, NonEmpty, Post, PostId,
+    Presentation, QuiesceReason, RECORD, Replay, Sandbox, ScheduleOrigin, SeedKind, Selected,
+    Sender, Setting, SharedFolder, Snapshot, Status, Unavailable, notice, quiesce_rows,
+    wakeup_text,
 };
 use crate::failure::RecordingStage;
 use crate::provider::Usage;
@@ -68,10 +69,9 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
 
 /// What the beginning of a log tells.
 pub(crate) struct Head {
-    pub(crate) resumable: bool,
+    pub(crate) setting: Setting,
     pub(crate) returns: bool,
-    pub(crate) place: Option<String>,
-    /// What the latest brief before the words shared; `None` without a brief.
+    /// What an app shared, by the latest brief before the words; `None` of one that no app began.
     pub(crate) folders: Option<Vec<SharedFolder>>,
     /// The first words said to an agent.
     pub(crate) words: Option<String>,
@@ -100,9 +100,10 @@ pub(crate) fn head(run_dir: &OwnDir) -> io::Result<Head> {
     let mut lines = read_lines(&mut file, &path, Cursor::start(), len)?;
     let first = lines.next().transpose()?;
     let Some(Line::Decision(Decision::Found {
-        resumable,
+        tools,
         returns,
         place,
+        machine,
         ..
     })) = first.as_ref().map(PhysicalLine::line)
     else {
@@ -112,9 +113,8 @@ pub(crate) fn head(run_dir: &OwnDir) -> io::Result<Head> {
         )));
     };
     let mut head = Head {
-        resumable: *resumable,
+        setting: Setting::of(place.as_ref(), *machine, *tools),
         returns: *returns,
-        place: place.clone(),
         folders: None,
         words: None,
         cut: false,
@@ -139,6 +139,8 @@ pub(crate) fn head(run_dir: &OwnDir) -> io::Result<Head> {
                             folders.retain(|folder| folder.withdrawn.is_none());
                             head.folders = Some(folders);
                         }
+                        // No app's says so, and the terminal's say so after the folders.
+                        LocalRow::Control(LocalControl::Sandboxed(_)) => head.folders = None,
                         LocalRow::Control(LocalControl::Posted(LocalPost {
                             sender: LocalSender::Human,
                             text,
@@ -186,8 +188,11 @@ impl ValidatedTree {
 
 /// What became of the shells that the run had.
 #[cfg_attr(
-    not(unix),
-    allow(dead_code, reason = "no place is reached from Windows")
+    not(all(unix, feature = "vm")),
+    allow(
+        dead_code,
+        reason = "Windows reaches no place, and a build may have no machine"
+    )
 )]
 pub(crate) enum Shells {
     /// They were this machine's, which has not looked.
@@ -196,7 +201,14 @@ pub(crate) enum Shells {
     Ended { place: String },
     /// The place cannot say so, for the reason given.
     Unsaid { place: String, why: String },
+    /// They were in a virtual machine; the new one is without the folders `left` out, and why.
+    NewMachine { left: Vec<String> },
+    /// A chat has none.
+    None,
 }
+
+const NEW_MACHINE: &str = "The machine is a new one: what was installed or saved in the old one \
+                           outside the shared folders is gone.";
 
 impl Shells {
     /// What an agent that goes on is told of its new shell.
@@ -217,18 +229,23 @@ impl Shells {
                 "{fresh} {scratch}. {} Look at what is there before you repeat anything.",
                 self.warning().unwrap_or_default()
             ),
+            Self::NewMachine { .. } => format!("{fresh} {scratch}. {NEW_MACHINE}"),
+            Self::None => String::new(),
         }
     }
 
-    /// What the user must know of processes that may be left.
+    /// What the user must know of what may be left, or is gone.
     pub(crate) fn warning(&self) -> Option<String> {
-        let Self::Unsaid { place, why } = self else {
-            return None;
-        };
-        Some(format!(
-            "Nobody can say whether the run's old shells at '{place}' have ended, so what they \
-             started may still run there: {why}."
-        ))
+        match self {
+            Self::Unsaid { place, why } => Some(format!(
+                "Nobody can say whether the run's old shells at '{place}' have ended, so what \
+                 they started may still run there: {why}."
+            )),
+            Self::NewMachine { left } => {
+                Some([&[NEW_MACHINE.to_owned()], &left[..]].concat().join("\n"))
+            }
+            Self::Here | Self::Ended { .. } | Self::None => None,
+        }
     }
 }
 
@@ -263,12 +280,6 @@ pub(crate) fn admit(
     root: impl Fn(AgentId, &Replay) -> io::Result<()>,
 ) -> io::Result<Admitted> {
     let replay = &tree.replay;
-    if !replay.forest().resumable() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "the run was founded in a machine that ended with it, or without tools",
-        ));
-    }
     let roots: Vec<_> = replay
         .open()
         .filter(|&id| parent_of(replay, id).is_none())
@@ -373,6 +384,7 @@ pub(crate) fn plan(
     options: &ResumeOptions,
     outcomes: &BTreeMap<AgentId, Outcome>,
     sandbox: Option<&Sandbox>,
+    brief: Option<&Brief>,
 ) -> io::Result<Recovery> {
     let ValidatedTree {
         file,
@@ -428,7 +440,7 @@ pub(crate) fn plan(
             let rows = NonEmpty::one(told);
             let _ = push(&mut draft, Line::Local { agent: id, rows })?;
         }
-        configure(&mut draft, id, selected, system, sandbox)?;
+        configure(&mut draft, id, selected, system, sandbox, brief)?;
     }
 
     let mut seeds = Vec::new();
@@ -656,14 +668,15 @@ fn fire_due(draft: &mut Draft, now: u64, id: AgentId, due: &Due) -> io::Result<(
     Ok(())
 }
 
-/// Record a changed system prompt, and with a root its changed model and the exarchate's changed
-/// sandbox: a helper keeps the model it was recorded with.
+/// Record a changed system prompt, and with a root its changed model, the exarchate's changed
+/// sandbox and its folders: a helper keeps the model it was recorded with.
 fn configure(
     draft: &mut Draft,
     id: AgentId,
     selected: &Selected,
     system: &str,
     sandbox: Option<&Sandbox>,
+    brief: Option<&Brief>,
 ) -> io::Result<()> {
     let root = parent_of(&draft.replay, id).is_none();
     let model = (root && draft.replay.control(id).model().selected() != selected).then(|| {
@@ -682,7 +695,11 @@ fn configure(
     let sandbox = sandbox
         .filter(|&sandbox| root && draft.replay.sandbox() != Some(sandbox))
         .map(|sandbox| LocalRow::Control(LocalControl::Sandboxed(sandbox.clone())));
-    let rows = NonEmpty::collect(model.into_iter().chain(system).chain(sandbox));
+    // Changed or not: the places in the list before may be others.
+    let brief = (brief.filter(|_| root))
+        .map(|brief| LocalRow::Control(LocalControl::Briefed(brief.clone())));
+    let rows = model.into_iter().chain(system).chain(sandbox).chain(brief);
+    let rows = NonEmpty::collect(rows);
     rows.map_or(Ok(()), |rows| {
         push(draft, Line::Local { agent: id, rows }).map(drop)
     })

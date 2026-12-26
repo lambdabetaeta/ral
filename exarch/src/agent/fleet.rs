@@ -191,7 +191,7 @@ impl Fleet {
                     grants: RecordedGrants::default(),
                     began: None,
                 },
-                resumable: false,
+                tools: false,
                 place: None,
                 returns: false,
                 machine: false,

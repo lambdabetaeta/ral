@@ -14,7 +14,7 @@ anchors: [converse, Page, Verb::Folder, poll, State::barred, Agent::change_folde
 - The page's side sends a change through the window, and it is posted in the root's mailbox (`Verb::Folder`). It keeps the number of each unanswered request (`RequestId`); changes are done in order, so each outcome takes the oldest.
 - What is asked during the start is held, and sent in order once the run has begun.
 - Stop and Edit give waiting words back, and leave the changes.
-- Where no app began the exarchate, or for a helper, the command is refused and nothing changes.
+- Where the exarchate shares no folders (in a terminal, without `--vm`), or for any agent but the first, the command is refused and nothing changes.
 
 ## 2. When it is taken up
 
@@ -40,7 +40,7 @@ anchors: [converse, Page, Verb::Folder, poll, State::barred, Agent::change_folde
 
 ## 5. Write, then tell
 
-- `AgentMailbox::briefed` takes the command and briefs in one certified line: the brief's text, every sharing so far with what is proved of it, and the outcome. An exarchate with folders to change is founded with such a line, without an outcome.
+- `AgentMailbox::briefed` takes the command and briefs in one certified line: the brief's text, every sharing so far with what is proved of it, and the outcome. An exarchate with folders to change is founded with such a line, without an outcome, and resumed with one.
 - Before each request the agent adds the brief unless its context still shows it ([[invariants/the-agent-is-never-told-less-than-is-shared|the-agent-is-never-told-less-than-is-shared]]).
 - The page draws the folders and then `FolderChanged` from that line, once it is certified, and nothing after the line before ([[invariants/no-outside-action-outruns-its-sync|no-outside-action-outruns-its-sync]]). An `Ended` outcome ends the conversation.
 

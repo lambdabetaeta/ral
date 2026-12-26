@@ -622,7 +622,7 @@ fn with_surface_feed<T>(observe: impl FnOnce(Emitter, &FleetBus) -> T) -> T {
     };
     let founding = Decision::Found {
         started,
-        resumable: false,
+        tools: false,
         place: None,
         returns: false,
         machine: false,

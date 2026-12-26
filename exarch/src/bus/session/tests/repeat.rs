@@ -58,7 +58,7 @@ fn resume(
     let mut tree = scanned(dir);
     let admitted = admit(&mut tree, options, |_, _| Ok(())).unwrap();
     let sandbox = crate::policy::Sandbox::for_test("read-only");
-    let recovery = plan(tree, admitted, options, outcomes, Some(&sandbox)).unwrap();
+    let recovery = plan(tree, admitted, options, outcomes, Some(&sandbox), None).unwrap();
     assert_eq!(dir.read(RECORD).unwrap(), before, "planning does not write");
     let seeds = recovery.seeds().to_vec();
     let recovered = recovery.commit().unwrap();

@@ -37,7 +37,7 @@ pub(crate) use build::TestLaunch;
 pub use build::{LaunchConfig, LaunchEngine};
 pub(crate) use engine::Engine;
 pub use engine_lost::EngineLost;
-pub(crate) use factory::{Dialled, Factory, Files, Reaper, undialled};
+pub(crate) use factory::{Dialled, Factory, Reaper, undialled};
 pub use ground::{Ground, Rebind, RebindOutcome};
 pub(crate) use shell::Evaluated;
 

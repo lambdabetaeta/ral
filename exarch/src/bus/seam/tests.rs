@@ -67,7 +67,7 @@ fn found(name: &str) -> (TestDir, SessionScope, Capture, Arc<Run>, Commit) {
         capture.publisher.clone(),
         Decision::Found {
             started: head("root"),
-            resumable: true,
+            tools: true,
             place: None,
             returns: false,
             machine: false,

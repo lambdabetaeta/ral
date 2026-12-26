@@ -1,17 +1,19 @@
 //! Preflight reads and boots; assembly wires owners without releasing them.
 
 use super::build::{FIRST_ID, PreparedAgent, unstarted};
-use super::factory::Files;
+use super::factory::Factory;
 use super::fleet::{Fleet, PreparedFleet};
 use super::nursery::Joined;
 use super::spawn::PendingOwner;
 use super::{LaunchConfig, LaunchEngine};
 use crate::bus::{AgentAddress, AgentLog, AgentMailbox, FleetBus, Publisher, Run};
 use crate::failure::{check_name, describe_invalid_agent_name};
-use crate::provider::Provider;
+use crate::provider::{Provider, Toolset};
 use crate::record::context::Context;
 use crate::record::recover::{Due, Outcome, ResumeOptions, ValidatedTree, instant};
-use crate::record::{AgentId, Cause, Decision, Replay, Resumed, ScheduleOrigin, Unavailable};
+use crate::record::{
+    AgentId, Cause, Decision, Replay, Resumed, ScheduleOrigin, Setting, Unavailable,
+};
 use crate::schedule::{CronSchedule, Trigger};
 use ral_core::process::{RootCause, SessionScope};
 #[cfg(test)]
@@ -49,8 +51,8 @@ pub(crate) fn reopenable(id: AgentId, replay: &Replay, options: &ResumeOptions) 
             format!("agent {id} ({}) {what}", started.name),
         )
     };
-    // A place's grants are for its own engine to judge.
-    if replay.place().is_none() {
+    // A place's grants, and a machine's, are for its own engine to judge.
+    if matches!(replay.setting(), Setting::Here | Setting::Chat) {
         (started.grants.open()).map_err(|why| {
             unusable(format!(
                 "has grants this exarch does not read ({}); was this session recorded by an older exarch?",
@@ -135,10 +137,9 @@ pub(crate) fn preflight(
     options: &ResumeOptions,
 ) -> io::Result<(PreparedRun, BTreeMap<AgentId, Outcome>)> {
     let replay = &tree.replay;
-    let were = replay.place().map_or(Files::Here, Files::At);
-    if engine.factory.files() != were || cfg.tools.is_empty() {
+    if setting(&*engine.factory, &cfg.tools) != *replay.setting() {
         return Err(io::Error::other(
-            "resume needs a launch with harness tools, where the run's shells were",
+            "resume needs a launch for where the run's agents worked",
         ));
     }
     let open = || replay.forest().iter().filter(|(_, node)| node.is_open());
@@ -232,6 +233,15 @@ pub(crate) fn preflight(
     ))
 }
 
+/// Where agents with the engines of `factory` and with `tools` work.
+fn setting(factory: &dyn Factory, tools: &Toolset) -> Setting {
+    if tools.is_empty() {
+        Setting::Chat
+    } else {
+        factory.setting()
+    }
+}
+
 impl PreparedRun {
     pub(super) fn found(fleet: PreparedFleet, root: PreparedAgent) -> Self {
         Self {
@@ -252,13 +262,16 @@ impl PreparedRun {
     pub(crate) fn founding(&self) -> Decision {
         let root = &self.owners[&FIRST_ID];
         let launch = &self.fleet.launch;
-        let files = launch.factory.files();
+        let setting = setting(&*launch.factory, &launch.policy.tools);
         Decision::Found {
             started: root.started.clone(),
-            resumable: files != Files::Gone && !launch.policy.tools.is_empty(),
-            place: files.place().map(str::to_owned),
+            tools: setting != Setting::Chat,
             returns: launch.policy.returns,
-            machine: files == Files::Gone,
+            machine: setting == Setting::Machine,
+            place: match setting {
+                Setting::At(place) => Some(place),
+                Setting::Here | Setting::Machine | Setting::Chat => None,
+            },
             system: root.system.clone(),
         }
     }

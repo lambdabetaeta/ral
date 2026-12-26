@@ -85,16 +85,17 @@ impl Founder {
 
     /// The exarchate that `--resume` names, or the last used that is fit; attached to if it lives.
     pub(crate) fn resumed(&self, target: Option<&Path>) -> Result<Wanted, String> {
-        let at = self.launch.at.as_deref();
-        let (_, run) = runs::chosen(self.cwd.as_path(), target, false, at)?;
+        let setting = self.launch.setting();
+        let (_, run) = runs::chosen(self.cwd.as_path(), target, false, &setting)?;
         let name = crate::run_name(&run);
         let Some(window) = attach::living(&name)? else {
             return Ok(self.restored(&run, &["resume", "file", "vi"]));
         };
         let mut less = vec!["resume", "file", "vi"];
-        // Its shells are there.
-        let there = recover::head(&run).is_ok_and(|head| head.place.as_deref() == at);
-        less.extend(there.then_some("at"));
+        // Its agents work there.
+        if recover::head(&run).is_ok_and(|head| head.setting == setting) {
+            less.extend(["at", "vm", "chat"]);
+        }
         let flags = cli::again(&self.matches, &less);
         if flags.is_empty() {
             return Ok(Wanted::Window(Box::new(window)));
@@ -116,17 +117,10 @@ impl Founder {
 
     /// Those of this folder that a terminal began, but for `but`.
     pub(crate) fn others(&self, but: &str) -> Result<Vec<runs::Entry>, String> {
-        if self.launch.vm || self.launch.chat {
-            return Err(
-                "this window is for a machine or a chat, and no earlier exarchate goes on there: \
-                 open a plain `exarch` for /resume"
-                    .into(),
-            );
-        }
         let Some(project) = app::EXARCH.existing_project(self.cwd.as_path())? else {
             return Ok(Vec::new());
         };
-        let mut others = runs::list(&project, false, self.launch.at.as_deref())?;
+        let mut others = runs::list(&project, false, &self.launch.setting())?;
         others.retain(|entry| entry.folders.is_none() && entry.name != but);
         Ok(others)
     }
@@ -146,13 +140,13 @@ impl Founder {
             words_follow: false,
         };
         let options = crate::resume_options(served, None);
-        let (run, at) = (self.folder(name)?, self.launch.at.as_deref());
-        let claimed = runs::claim(app::EXARCH, run, options, at)?;
+        let (run, setting) = (self.folder(name)?, self.launch.setting());
+        let claimed = runs::claim(app::EXARCH, run, options, &setting)?;
         claimed.runnable(&self.bureau)?;
         let _ = claimed.sandbox()?;
         let model = cli::model_flags();
         let mut less = vec!["resume", "carry_on", "file", "vi"];
-        less.extend(["base", "extend", "restrict"]);
+        less.extend(["base", "extend", "restrict", "folders"]);
         less.extend(model.iter().map(String::as_str));
         Ok(self.restored(&claimed.run, &less))
     }

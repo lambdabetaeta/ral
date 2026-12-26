@@ -100,6 +100,12 @@ scratch path may write into the fresh scratch directory. A resumed run keeps
 its own model unless `--model` names another, and works in its own folder with
 the permissions that it had, unless `--base` names others.
 
+One that had a virtual machine is resumed with `--vm` again, in a new machine with
+the folders that it last shared, unless `--folder` names others. What was installed or
+saved outside them is gone, and you are told of a folder that could not be shared
+again. A chat is resumed with `--chat`. `/resume` offers those that match the flags of
+the window.
+
 ## Providers and models
 
 Every provider with a key is auto-discovered and available; no flag names a

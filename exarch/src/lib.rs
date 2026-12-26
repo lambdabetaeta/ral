@@ -71,7 +71,7 @@ use ral_core::process::{AmbientForward, Scope, SessionScope};
 use ral_core::protocol::RecordedGrants;
 use ral_core::sync::LockExt as _;
 use ral_core::syntax::quoted_any;
-use record::{AgentId, PostId, Resumed, recover};
+use record::{AgentId, PostId, Resumed, Setting, recover};
 use runs::Resume;
 use std::{
     cell::Cell,
@@ -297,38 +297,46 @@ fn launch(mut c: cli::Launch, mode: Frontend, prompt: Option<String>) -> Result<
     if mode.is_headless() && stage.is_none() {
         return Err("headless mode needs a nonblank --prompt or --file, or --resume --continue on an interrupted root".into());
     }
-    if c.vm {
+    let setting = c.setting();
+    if setting == Setting::Machine {
+        // First, so a host that cannot run a machine refuses before anything is set up.
         #[cfg(feature = "vm")]
-        return run_vm(&c, mode, stage);
+        vm::available(app::EXARCH, ROOTFS)?;
         #[cfg(not(feature = "vm"))]
         return Err(
             "--vm is unavailable: this exarch binary was built without the `vm` feature".into(),
         );
     }
-    let at = c.at.take();
     #[cfg(not(unix))]
-    if let Some(name) = at {
-        return config::place(&name).map(drop);
+    if let Setting::At(name) = &setting {
+        return config::place(name).map(drop);
     }
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
     // Before the accounts are looked for, and without making anything.
     let resume = (c.resume.take())
         .map(|target| {
-            let options = resume_options(mode, stage.as_ref());
-            runs::select(cwd.as_path(), target.as_deref(), options, at.as_deref())
+            let mut options = resume_options(mode, stage.as_ref());
+            if setting == Setting::Chat {
+                options.shells = recover::Shells::None;
+            }
+            runs::select(cwd.as_path(), target.as_deref(), options, &setting)
         })
         .transpose()?;
     let swept = wallet()?.swept()?;
     let (_mode, terminal, _warn) = TerminalState::probe_from_env();
-    boot::face_process_signals(&terminal);
+    if setting != Setting::Machine {
+        boot::face_process_signals(&terminal);
+    }
     let process = Process::take(mode, swept)?;
     for file in &mut c.system_files {
         *file = spelled(file).map_err(|why| why.to_string())?.into_inner();
     }
     let sandbox = sandbox(&c, cwd, resume.as_ref())?;
-    match at.as_deref() {
+    match setting {
         #[cfg(unix)]
-        Some(name) => run_at(&c, mode, &sandbox, &process, stage, resume, name),
+        Setting::At(name) => run_at(&c, mode, &sandbox, &process, stage, resume, &name),
+        #[cfg(feature = "vm")]
+        Setting::Machine => run_vm(&c, mode, &sandbox, &process, terminal, stage, resume),
         _ => run_local(&c, mode, &sandbox, &process, terminal, stage, resume),
     }
 }
@@ -474,7 +482,7 @@ fn run_local(
     let engine = agent::LaunchEngine::home(Arc::clone(&scratch), cwd.clone(), stack, terminal)
         .map_err(|e| e.with_context("exarch cannot start").plain())?;
     let launching = Launching {
-        info: session_info(c, sandbox, None, &system),
+        info: session_info(c, sandbox, &system),
         c,
         mode,
         run: &run,
@@ -545,15 +553,11 @@ fn watch(
     let list = machine.typed("list");
     let again = machine.typed(&format!("attach {name}"));
     let (left, seen) = tui::run(screen, window, &ctx, vi, begin).map_err(|why| {
-        let ended = match founder.map(|founder| &founder.launch) {
-            Some(launch) if !launch.vm && !launch.chat => {
-                let at = launch.at.as_ref();
-                let at = at.map_or_default(|at| format!(" --at {}", quoted_any(at)));
-                let run = quoted_any(&run);
-                format!(". If it has ended: exarch{at} --resume {run}")
-            }
-            _ => String::new(),
-        };
+        let ended = founder.map_or_default(|founder| {
+            let flag = founder.launch.setting().flag();
+            let run = quoted_any(&run);
+            format!(". If it has ended: exarch{flag} --resume {run}")
+        });
         format!("{why}\nWhether {name} lives, `{list}` says. To come back: {again}{ended}")
     })?;
     let restored = if seen.resumable() {
@@ -601,6 +605,11 @@ fn resume_options(mode: Frontend, stage: Option<&Stage>) -> recover::ResumeOptio
         shells: recover::Shells::Here,
     }
 }
+
+/// [`Host::start`] or [`Host::resume`], short of the configuration, the prompt and the engine.
+type Begin<'a> =
+    Box<dyn FnOnce(agent::LaunchConfig, String, agent::LaunchEngine) -> io::Result<Begun> + 'a>;
+type Begun = (Host, Vec<(AgentId, PostId)>);
 
 /// What a claimed run is resumed from.
 type ToResume = (
@@ -677,32 +686,10 @@ impl Launching<'_> {
         system: String,
         reach: impl FnOnce(&Scope) -> Result<agent::LaunchEngine, String>,
     ) -> Result<(), String> {
-        let (entered, (host, staged)) = if let Some((tree, admitted, options)) = resumed {
-            let choice = self.opened.choice.as_ref().ok();
-            let named =
-                (choice.map(|choice| self.build(choice, &self.opened.tuning))).transpose()?;
-            let (engine, entered) = (reach(&self.process.stop.0)?, self.enter()?);
-            let resumed = Host::resume(
-                self.config(&self.process.stop.0),
-                system,
-                engine,
-                named.as_ref(),
-                tree,
-                admitted,
-                &options,
-            )
-            .map_err(|why| format!("run initialization of {}: {why}", self.run))?;
-            if let Some(provider) = named {
-                self.remember(&provider);
-            }
-            (entered, resumed)
-        } else {
-            self.first(stage, |provider, stage, stop| {
-                let (grants, engine) = (RecordedGrants::default(), reach(stop)?);
-                Host::start(self.config(stop), system, engine, provider, grants, stage)
-                    .map_err(|e| e.to_string())
-            })?
-        };
+        let (entered, (host, staged)) = self.begin(stage, resumed, |config, begin| {
+            let engine = reach(&self.process.stop.0)?;
+            begin(config, system, engine).map_err(|why| why.to_string())
+        })?;
         let result = self.attend(entered, &host, &staged);
         combine_failures(result, &host.end())
     }
@@ -712,18 +699,42 @@ impl Launching<'_> {
         self.opened.bureau.build(choice, tuning, cap, &admit)
     }
 
-    /// Ready the frontend, and `start` a new run with its model and its first words.
-    fn first<T>(
+    /// Ready the frontend, and `open` a new run with its model and its first words, or the one
+    /// `resumed`.
+    fn begin<T>(
         &self,
         stage: Option<Stage>,
-        start: impl FnOnce(Arc<Provider>, Option<Stage>, &Scope) -> Result<T, String>,
+        resumed: Option<ToResume>,
+        open: impl FnOnce(agent::LaunchConfig, Begin<'_>) -> Result<T, String>,
     ) -> Result<(Entered, T), String> {
-        let choice = (self.opened.choice.as_ref())
-            .map_err(|why| unchosen(why.as_deref().unwrap_or("no model is chosen"), self.mode))?;
+        let named = match &self.opened.choice {
+            Ok(choice) => Ok(self.build(choice, &self.opened.tuning)?),
+            Err(why) => Err(why.as_deref().unwrap_or("no model is chosen")),
+        };
+        let provider = named.clone();
+        let begin: Begin<'_> = if let Some((tree, admitted, options)) = resumed {
+            // A window shows it from the log.
+            if self.mode.is_headless()
+                && let Some(warning) = options.shells.warning()
+            {
+                ral_core::errln!("exarch: {warning}");
+            }
+            Box::new(move |cfg, system, engine| {
+                let named = provider.as_ref().ok();
+                Host::resume(cfg, system, engine, named, tree, admitted, &options)
+            })
+        } else {
+            let provider = provider.map_err(|why| unchosen(why, self.mode))?;
+            Box::new(move |config, system, engine| {
+                let grants = RecordedGrants::default();
+                Host::start(config, system, engine, provider, grants, stage)
+            })
+        };
         let entered = self.enter()?;
-        let provider = self.build(choice, &self.opened.tuning)?;
-        let begun = start(Arc::clone(&provider), stage, &self.process.stop.0)?;
-        self.remember(&provider);
+        let begun = open(self.config(&self.process.stop.0), begin)?;
+        if let Ok(provider) = named {
+            self.remember(&provider);
+        }
         Ok((entered, begun))
     }
 
@@ -936,14 +947,13 @@ fn unchosen(why: &str, mode: Frontend) -> String {
 fn session_info<'a>(
     c: &'a cli::Launch,
     sandbox: &'a policy::Sandbox,
-    at: Option<&'a str>,
     system: &str,
 ) -> SessionInfo<'a> {
     SessionInfo {
         system_size: system.len(),
         system_files: &c.system_files,
         sandbox,
-        at,
+        at: c.at.as_deref(),
     }
 }
 
@@ -1010,15 +1020,9 @@ fn run_at(
                 why: why.to_string(),
             },
         };
-        // The window shows it from the log.
-        if mode.is_headless()
-            && let Some(warning) = options.shells.warning()
-        {
-            ral_core::errln!("exarch: {warning}");
-        }
     }
     let launching = Launching {
-        info: session_info(c, sandbox, Some(name), &system),
+        info: session_info(c, sandbox, &system),
         c,
         mode,
         run: &run,
@@ -1036,30 +1040,42 @@ fn run_at(
     launching.host(stage, resumed, system, reach)
 }
 
+/// What exarch's machine boots.
 #[cfg(feature = "vm")]
-fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), String> {
-    let shown: vm_manager::Spelling = |path| ral_core::path::shown(path);
-    let launch_cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
-    let sandbox = sandbox(c, launch_cwd.clone(), None)?;
+const ROOTFS: vm_manager::RootfsFlavor = vm_manager::RootfsFlavor::Dev;
+
+/// Run with every engine in a machine of the run's own, a new one where it is resumed.
+#[cfg(feature = "vm")]
+fn run_vm(
+    c: &cli::Launch,
+    mode: Frontend,
+    sandbox: &policy::Sandbox,
+    process: &Process,
+    terminal: TerminalState,
+    stage: Option<Stage>,
+    mut resume: Option<Resume>,
+) -> Result<(), String> {
+    let cwd = &sandbox.cwd;
     let profile = policy::parse_profile(&sandbox.base).map_err(|e| e.plain())?;
-    let flavor = vm_manager::RootfsFlavor::Dev;
-    // First, so a host that cannot run a machine refuses before anything is set up.
-    vm::available(app::EXARCH, flavor)?;
-    let folders = opening_shares(&c.folders, launch_cwd.as_path(), profile)?;
+    let (house, read_only) = (&ground::IN_MACHINES, profile.confines_writes());
+    let (tenures, left) = match resume.as_ref().filter(|_| c.folders.is_empty()) {
+        Some(resume) => ground::share_again(house, resume.tree.replay.shared(), read_only),
+        None => (opening_shares(&c.folders, cwd.as_path(), profile)?, vec![]),
+    };
+    if let Some(resume) = &mut resume {
+        resume.options.shells = recover::Shells::NewMachine { left };
+    }
     let ceiling = policy::profile_grant(profile).map_err(|e| e.plain())?;
     let net_policy = net_policy::for_profile(profile)?;
-    let process = Process::take(mode, wallet()?.swept()?)?;
-    let opened = prepare_provider(&c.on, &launch_cwd, &process.holdings, false)?;
+    let opened = prepare_provider(&c.on, cwd, &process.holdings, resume.is_some())?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
     // Last of the checks: detection may inflate and hash the boot media.
-    let hypervisor = vm_manager::detect(vm::boot_media(app::EXARCH, flavor)?)
-        .map_err(|e| e.worded(shown).to_string())?;
-    let (_mode, terminal, _warn) = TerminalState::probe_from_env();
+    let hypervisor = vm_manager::detect(vm::boot_media(app::EXARCH, ROOTFS)?)
+        .map_err(|e| e.worded(|path| ral_core::path::shown(path)).to_string())?;
+    // Until here a signal ends the process.
     boot::face_process_signals(&terminal);
-    // `--vm` conflicts with `--resume`, so the run is a new one.
-    let (_unbegun, run, _lock, _) = run_of(None, launch_cwd.as_path(), mode)?;
-    let host_folders: Vec<std::path::PathBuf> =
-        folders.values().map(|share| share.folder.clone()).collect();
+    let (_unbegun, run, lock, resumed) = run_of(resume, cwd.as_path(), mode)?;
+    let host_folders: Vec<_> = tenures.iter().map(|had| had.share().folder).collect();
     let system = prompt::assemble_guest(
         &c.system_files,
         &host_folders,
@@ -1068,33 +1084,28 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
         profile,
     )?;
     let launching = Launching {
-        info: session_info(c, &sandbox, None, &system),
+        info: session_info(c, sandbox, &system),
         c,
         mode,
         run: &run,
         opened,
         disk_warn_bytes,
         search: net_policy.search,
-        process: &process,
+        process,
     };
-    let start = |provider, stage, stop: &Scope| {
-        let booted = vm::boot(app::EXARCH, &*hypervisor, net_policy.clone())?;
+    let shared = vm::shared_of(&tenures);
+    let (entered, (guest, staged)) = launching.begin(stage, resumed, |mut config, begin| {
         // Nothing stops a boot, so the start asks once that is over.
-        let (config, system, ceiling) = (launching.config(stop), system.clone(), ceiling.clone());
-        vm::Guest::start(
-            booted,
-            config,
-            system,
-            ceiling,
-            provider,
-            &folders,
-            |_| None,
-            stage,
-        )
-    };
-    let (entered, (guest, staged)) = launching.first(stage, start)?;
+        let booted = vm::boot(app::EXARCH, &*hypervisor, net_policy)?;
+        vm::Guest::start(booted, ceiling, &shared, |mounts, engine| {
+            let place = ground::Place::Machine(mounts);
+            let shares = ground::Shares::new(house, Some(profile), place, tenures);
+            config.ground = Some(std::sync::Mutex::new(Box::new(shares)));
+            begin(config, system, engine)
+        })
+    })?;
     let result = launching.attend(entered, guest.host(), &staged);
-    combine_failures(result, guest.end().err().as_slice())
+    combine_failures(result, guest.end(lock).err().as_slice())
 }
 
 /// The folders a `--vm` launch opens with: each of `chosen`, else the launch directory, as
@@ -1105,9 +1116,9 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
 #[cfg(feature = "vm")]
 fn opening_shares(
     chosen: &[(std::path::PathBuf, bool)],
-    launch_cwd: &std::path::Path,
+    launch_cwd: &Path,
     profile: policy::Profile,
-) -> Result<vm::Shared, String> {
+) -> Result<Vec<vm::Tenure>, String> {
     let chosen: Vec<_> = if chosen.is_empty() {
         vec![(launch_cwd, false)]
     } else {
@@ -1116,9 +1127,8 @@ fn opening_shares(
             .collect()
     };
     let read_only = profile.confines_writes();
-    let admit = |path: &Path| vm::Folder::admit(path)?.clear_of_apps();
+    let admit = |path: &Path| ground::IN_MACHINES.open(path, true);
     vm::opening_folders(chosen, admit, read_only)
-        .map(|opened| vm::shared_of(&opened))
         .map_err(|why| format!("{why} (Without --folder, the launch directory is shared.)"))
 }
 
@@ -1210,7 +1220,7 @@ mod tests {
                 c: &c.launch,
                 mode: Frontend::of(&c),
                 run: &scratch.test_sibling("run").unwrap(),
-                info: session_info(&c.launch, &sandbox, None, ""),
+                info: session_info(&c.launch, &sandbox, ""),
                 opened: Opened {
                     bureau: Arc::new(Bureau::scripted([])),
                     choice: Err(None),
@@ -1260,7 +1270,7 @@ mod tests {
         let named = |chosen: &[(std::path::PathBuf, bool)], launch: &std::path::Path, profile| {
             opening_shares(chosen, launch, profile).map(|folders| {
                 (folders.iter())
-                    .map(|(name, share)| (name.as_str().to_owned(), share.read_only))
+                    .map(|tenure| (tenure.name.as_str().to_owned(), tenure.share().read_only))
                     .collect::<Vec<_>>()
             })
         };

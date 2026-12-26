@@ -6,6 +6,7 @@ use crate::headless::OutputFormat;
 use crate::place;
 use crate::prompt::EditScheme;
 use crate::provider::identity::Login;
+use crate::record::Setting;
 use crate::site::{Silent, site};
 use clap::parser::ValueSource;
 use clap::{ArgGroup, ArgMatches, Args, CommandFactory, Parser, Subcommand};
@@ -243,10 +244,10 @@ pub struct Launch {
     /// or `--file`. The run keeps its own model unless you name another with
     /// `--model`. It works in its own folder with the permissions that it had,
     /// whatever its `--extend` and `--restrict` files say by now, unless you name
-    /// others with `--base`. A run whose shell was at a place needs its `--at`
-    /// again. You cannot resume in chat mode. A window attaches to a run that still
-    /// lives.
-    #[arg(long, value_name = "TARGET", num_args = 0..=1, conflicts_with = "chat")]
+    /// others with `--base`. A run whose shell was at a place, a run in a virtual
+    /// machine and a chat need their `--at`, `--vm` or `--chat` again. A window
+    /// attaches to a run that still lives.
+    #[arg(long, value_name = "TARGET", num_args = 0..=1)]
     #[allow(
         clippy::option_option,
         reason = "clap distinguishes absent, bare, and targeted resume"
@@ -256,7 +257,7 @@ pub struct Launch {
     ///
     /// A headless resume must have exactly one open root, and with this option
     /// that root must be interrupted. This never retries shell calls.
-    #[arg(long = "continue", requires = "resume", conflicts_with_all = ["file", "chat", "vm"])]
+    #[arg(long = "continue", requires = "resume", conflicts_with = "file")]
     pub carry_on: bool,
     /// How long a helper agent rests, with nothing from its parent, before it ends.
     #[arg(
@@ -280,8 +281,7 @@ pub struct Launch {
     ///
     /// Chat mode gives the model no tools and none of Exarch's normal agent
     /// instructions. Exarch still records the conversation. You cannot combine
-    /// chat mode with `--headless`, `--prompt`, `--system`, `--resume` or
-    /// `--edit`.
+    /// chat mode with `--headless`, `--prompt`, `--system` or `--edit`.
     #[arg(long = "chat", conflicts_with = "system_files")]
     pub chat: bool,
 
@@ -293,9 +293,10 @@ pub struct Launch {
     ///
     /// Exarch shares each `--folder` into the machine, or the launch directory
     /// when none is given. Inside the machine the agent holds the `--base`
-    /// permission set. You cannot combine this option with `--resume`,
+    /// permission set. With `--resume` the machine is a new one, and only what
+    /// lies in the shared folders is kept. You cannot combine this option with
     /// `--chat`, `--extend` or `--restrict`.
-    #[arg(long = "vm", conflicts_with_all = ["resume", "chat", "extend", "restrict"])]
+    #[arg(long = "vm", conflicts_with_all = ["chat", "extend", "restrict"])]
     pub vm: bool,
 
     /// Run the agent's shell at a place that `config.ral` declares.
@@ -319,8 +320,9 @@ pub struct Launch {
     /// Share a host folder into the virtual machine.
     ///
     /// Give a path, optionally suffixed with `:ro` to share it read-only. Repeat
-    /// this option to share several folders; none may hold another. This
-    /// option requires `--vm`.
+    /// this option to share several folders; none may hold another. A resumed
+    /// run has the folders that it had, unless you name others. This option
+    /// requires `--vm`.
     #[arg(
         long = "folder",
         value_name = "PATH[:ro]",
@@ -328,6 +330,12 @@ pub struct Launch {
         requires = "vm"
     )]
     pub folders: Vec<(std::path::PathBuf, bool)>,
+}
+
+impl Launch {
+    pub(crate) fn setting(&self) -> Setting {
+        Setting::of(self.at.as_ref(), self.vm, !self.chat)
+    }
 }
 
 impl Cli {
@@ -545,8 +553,6 @@ mod tests {
             &["--continue"],
             &["--resume", "--continue", "--prompt", "do it"],
             &["--resume", "--continue", "--file", "prompt.ral"],
-            &["--resume", "--continue", "--chat"],
-            &["--resume", "--continue", "--vm"],
             &["login"],
             &["login", "openai"],
             &["logout", "person@example.test", "--all"],
@@ -554,7 +560,6 @@ mod tests {
             &["--folder", "/a"],
             // What a guest session cannot honour.
             &["--vm", "--folder", ":ro"],
-            &["--vm", "--resume"],
             &["--vm", "--chat"],
             &["--vm", "--extend", "policy.ral"],
             &["--vm", "--restrict", "policy.ral"],
@@ -567,7 +572,10 @@ mod tests {
         assert!(parse(&["--prompt", "do it"]).unwrap().is_headless());
         let resumed = parse(&["--resume", "--continue", "--headless"]).unwrap();
         assert!(resumed.launch.carry_on && resumed.is_headless());
-        assert!(parse(&["--at", "box", "--resume"]).is_ok());
+        for setting in [&["--at", "box"][..], &["--vm"], &["--chat"], &[]] {
+            let resumed = [setting, &["--resume", "--continue"]].concat();
+            assert!(parse(&resumed).is_ok(), "{setting:?}");
+        }
     }
 
     #[test]

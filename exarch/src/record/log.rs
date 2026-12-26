@@ -5,8 +5,8 @@ use super::decision::{Decision, Pre, Stepped};
 use super::recover::{Recovered, Unwritten, failed};
 use super::{
     AgentId, Cause, Commit, Control, ControlState, Cursor, FarEngine, Forest, Line, Locus, Node,
-    NonEmpty, Post, PostId, RECORD, Record, Recorded, Refusal, Sandbox, Seq, Started, Sum, Token,
-    Transcript, fold_transcripts, transcript_witness,
+    NonEmpty, Post, PostId, RECORD, Record, Recorded, Refusal, Sandbox, Seq, Setting, SharedFolder,
+    Started, Sum, Token, Transcript, fold_transcripts, transcript_witness,
 };
 use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage};
 use ral_core::data::json::decode_structural;
@@ -480,8 +480,10 @@ pub(crate) struct Replay {
     /// The transcripts of the open agents.
     contexts: BTreeMap<AgentId, Context>,
     heads: BTreeMap<AgentId, Head>,
-    place: Option<String>,
+    setting: Setting,
     sandbox: Option<Sandbox>,
+    /// The agent that was last told of the folders, all of them.
+    briefed: Option<AgentId>,
     engines: Vec<FarEngine>,
     run_dir: OwnDir,
 }
@@ -493,8 +495,9 @@ impl Replay {
             ledger: Ledger::new(),
             contexts: BTreeMap::new(),
             heads: BTreeMap::new(),
-            place: None,
+            setting: Setting::Here,
             sandbox: None,
+            briefed: None,
             engines: Vec::new(),
             run_dir,
         }
@@ -521,8 +524,14 @@ impl Replay {
             };
             let _ = self.heads.insert(id, head);
         }
-        if let Line::Decision(Decision::Found { place, .. }) = act {
-            self.place.clone_from(place);
+        if let Line::Decision(Decision::Found {
+            place,
+            machine,
+            tools,
+            ..
+        }) = act
+        {
+            self.setting = Setting::of(place.as_ref(), *machine, *tools);
         }
         for commit in &commits {
             for row in commit.records() {
@@ -533,6 +542,9 @@ impl Replay {
                 }
                 if let Record::Control(Control::Sandboxed(sandbox)) = row.value() {
                     self.sandbox = Some(sandbox.clone());
+                }
+                if let Record::Control(Control::Briefed(_)) = row.value() {
+                    self.briefed = Some(commit.agent());
                 }
             }
             let id = commit.agent();
@@ -570,9 +582,15 @@ impl Replay {
         &self.run_dir
     }
 
-    /// The place where the run's shells are, if not here.
-    pub(crate) fn place(&self) -> Option<&str> {
-        self.place.as_deref()
+    pub(crate) fn setting(&self) -> &Setting {
+        &self.setting
+    }
+
+    /// The folders that a resume may share: of an older log, which does not say, none.
+    #[cfg_attr(not(feature = "vm"), allow(dead_code, reason = "no machine"))]
+    pub(crate) fn shared(&self) -> Vec<SharedFolder> {
+        let briefed = (self.briefed).map(|agent| self.control(agent).shared().cloned());
+        briefed.into_iter().flatten().collect()
     }
 
     /// What the exarchate's sandbox was last made of; `None` where nobody recorded it.
@@ -673,8 +691,9 @@ impl Draft {
             contexts,
             run_dir,
             heads: _,
-            place: _,
+            setting: _,
             sandbox: _,
+            briefed: _,
             engines: _,
         } = self.replay;
         crate::crash::certified(&run_dir, written.commit, written.end);

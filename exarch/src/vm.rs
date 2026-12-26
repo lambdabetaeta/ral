@@ -9,14 +9,13 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
-use crate::app::{App, SCRATCH_VAR};
+use crate::app::{App, RunLock, SCRATCH_VAR};
 use crate::failure::{EngineFactoryFailure, FactoryBackend};
 use crate::host::{
-    Dialled, Engine, EngineLost, Factory, Files, Ground, Host, LaunchConfig, LaunchEngine,
-    LocationError, ReapRefusal, Reaper, Stage, undialled,
+    Dialled, Engine, EngineLost, Factory, Host, LaunchEngine, LocationError, ReapRefusal, Reaper,
+    undialled,
 };
-use crate::provider::Provider;
-use crate::record::{AgentId, PostId, Proof, SharedFolder};
+use crate::record::{AgentId, Proof, Setting, SharedFolder};
 use crate::site::{Silent, site};
 use guest_abi::init::{
     Answer, HOST_REAP_TIMEOUT, NotReaped, ReadError, Request, Serial, read_answer, write_request,
@@ -138,10 +137,7 @@ impl Folder {
 
     /// Refuse to a machine a root that meets the logs, settings or keys of an app, which decide
     /// what later agents may do: no exclusion holds in a guest.
-    ///
-    /// # Errors
-    /// Names what it meets, or what could not be looked up.
-    pub fn clear_of_apps(self) -> Result<Self, String> {
+    pub(crate) fn clear_of_apps(self) -> Result<Self, String> {
         let kept = |app: &App| [XdgKind::State, XdgKind::Config].map(|kind| app.xdg_dir(kind));
         for dir in crate::app::APPS.iter().flat_map(kept).flatten() {
             let (root, kept) = (&self.root, shown(&dir));
@@ -512,8 +508,8 @@ impl Factory for MachineFactory {
             .attach(origin, within)
     }
 
-    fn files(&self) -> Files<'_> {
-        Files::Gone
+    fn setting(&self) -> Setting {
+        Setting::Machine
     }
 
     /// Appends the guest's console to the run's `engine.log`, headed by `lost`, for the first
@@ -639,58 +635,40 @@ pub struct Guest {
 }
 
 impl Guest {
-    /// Make the machine and gate of [`boot`] ready with `folders`, then launch the root, whose
-    /// changes of them go to `ground`, and stage any opening prompt.
+    /// Make the machine and gate of [`boot`] ready with the folders `shared`, and `begin` the
+    /// exarchate with its mounts and its engine.
     ///
     /// # Errors
     /// Fails if the control prologue, shares or root cannot be
     /// set up. Also reports any failures while shutting the machine down.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "guest boot and host launch supply distinct resources"
-    )]
-    pub fn start(
+    pub fn start<T>(
         (booted, net): (Booted, Gate),
-        mut config: LaunchConfig,
-        system: String,
         ceiling: Grant,
-        provider: Arc<Provider>,
-        folders: &Shared,
-        ground: impl FnOnce(Mounts) -> Option<Mutex<Box<dyn Ground>>>,
-        stage: Option<Stage>,
-    ) -> Result<(Self, Vec<(AgentId, PostId)>), String> {
+        shared: &Shared,
+        begin: impl FnOnce(Mounts, LaunchEngine) -> std::io::Result<(Host, T)>,
+    ) -> Result<(Self, T), String> {
         let Booted { machine, control } = booted;
         let (control, first_serial) = match read_prologue(WireStream::from(control)) {
             Ok(pair) => pair,
-            Err(why) => {
-                return Err(amid(not_staged(why, stage.as_ref()), finish(machine, &net)));
-            }
+            Err(why) => return Err(amid(why.to_string(), finish(machine, &net))),
         };
         let factory = MachineFactory::new(machine);
         let mounts = Mounts(Arc::clone(&factory.machine));
-        for (name, share) in folders {
+        for (name, share) in shared {
             if let Err(error) = mounts.mount(name, share) {
                 drop(mounts);
                 drop(control);
-                let why = not_staged(unshared(name, share, error), stage.as_ref());
+                let why = unshared(name, share, error);
                 return Err(amid(why, finish_guest(factory, &net)));
             }
         }
-        config.ground = ground(mounts);
         *factory.first.lock_ignore_poison() = Some((control, first_serial));
         let launch_engine = LaunchEngine {
             factory: Arc::clone(&factory) as Arc<dyn Factory>,
             session: root_session(ceiling),
         };
-        match Host::start(
-            config,
-            system,
-            launch_engine,
-            provider,
-            ral_core::protocol::RecordedGrants::default(),
-            stage,
-        ) {
-            Ok((host, staged)) => Ok((Self { factory, host, net }, staged)),
+        match begin(mounts, launch_engine) {
+            Ok((host, begun)) => Ok((Self { factory, host, net }, begun)),
             Err(why) => {
                 let why = start_failed(&factory, &why);
                 Err(amid(why, finish_guest(factory, &net)))
@@ -708,14 +686,15 @@ impl Guest {
         &self.host
     }
 
-    /// Shut down the host fleet, hypervisor, and network proxy in order.
+    /// Shut down the host fleet, hypervisor, and network proxy in order, and then let go the run's
+    /// `lock`.
     ///
     /// # Errors
     /// Returns every host, machine, and network shutdown failure, one per line.
     ///
     /// # Panics
     /// Panics if internal teardown failed to release every factory reference.
-    pub fn end(self) -> Result<(), String> {
+    pub fn end(self, lock: RunLock) -> Result<(), String> {
         let Self { factory, host, net } = self;
         // Agent joins precede machine recovery, shutdown, and net join.
         let mut failures = host.end();
@@ -723,16 +702,10 @@ impl Guest {
         if failures.is_empty() {
             Ok(())
         } else {
+            // The machine may still reach the folders, for as long as this process lives.
+            std::mem::forget(lock);
             Err(failures.join("\n"))
         }
-    }
-}
-
-fn not_staged(why: impl std::fmt::Display, stage: Option<&Stage>) -> String {
-    if stage.is_some() {
-        format!("{why}; submission not staged")
-    } else {
-        why.to_string()
     }
 }
 
@@ -819,7 +792,6 @@ fn capture(run_dir: &OwnDir, why: &str, console: &GuestConsole) -> Option<()> {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::provider::scripted::{Reply, Script};
     use guest_abi::init::{read_request, write_answer};
     use std::io::{Read, Write};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -854,6 +826,8 @@ mod tests {
         /// The guest's end of a tunnel, if any, which must outlast the machine.
         tunnel: Arc<Mutex<Option<GuestEnd>>>,
         shutdown: Arc<AtomicBool>,
+        /// Nothing answers its stop.
+        stuck: Arc<AtomicBool>,
     }
 
     impl vm_manager::Machine for FakeMachine {
@@ -895,6 +869,9 @@ mod tests {
                 assert_eq!(ended, Err(std::io::ErrorKind::WouldBlock));
                 tunnel.set_nonblocking(false).expect("a socket");
             }
+            if self.stuck.load(Ordering::SeqCst) {
+                return Err(vm_manager::Error::TooManyFolders { max: MAX_FOLDERS });
+            }
             Ok(())
         }
     }
@@ -908,21 +885,29 @@ mod tests {
         }
     }
 
-    fn provider() -> Arc<Provider> {
-        let script = Script::new().then(Reply::text("done"));
-        Arc::new(Provider::scripted("test-model", script))
-    }
-
     /// Ending the guest reaps its engine, joins every owner of the factory and
     /// then stops the machine.
     #[cfg(unix)]
     #[test]
     fn ending_the_guest_recovers_and_shuts_down_the_machine() {
+        end_a_guest(false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_machine_not_seen_to_stop_keeps_the_lock_of_its_run() {
+        end_a_guest(true);
+    }
+
+    #[cfg(unix)]
+    fn end_a_guest(stuck: bool) {
         use crate::app::{EXARCH, Scratch};
+        use crate::provider::{Provider, scripted::Script};
         use ral_core::path::EnginePath;
 
         let run_dir = OwnDir::for_test("guest-end").expect("run directory");
         let machine = FakeMachine::default();
+        machine.stuck.store(stuck, Ordering::SeqCst);
         let factory = MachineFactory::new(Box::new(machine.clone()));
         let weak_factory = Arc::downgrade(&factory);
         let scratch = Scratch::for_test(EXARCH, "vm-host").expect("engine scratch");
@@ -941,10 +926,10 @@ mod tests {
             },
         };
         let (host, _) = Host::start(
-            LaunchConfig::for_test(&run_dir),
+            crate::host::LaunchConfig::for_test(&run_dir),
             "system".into(),
             engine,
-            provider(),
+            Arc::new(Provider::scripted("test-model", Script::new())),
             ral_core::protocol::RecordedGrants::default(),
             None,
         )
@@ -954,11 +939,13 @@ mod tests {
         let (port, root) = (guest.host().port(), guest.root());
         assert!(port.selected(root).is_some() && !machine.shutdown.load(Ordering::SeqCst));
 
-        guest.end().expect("joined host permits machine recovery");
+        let lock = RunLock::try_acquire(&run_dir).expect("the run's lock");
+        assert_eq!(guest.end(lock).is_err(), stuck);
         assert_eq!(port.selected(root), None);
         assert_eq!(*machine.reap_requests.lock_ignore_poison(), [Serial(1)]);
         assert!(weak_factory.upgrade().is_none());
         assert!(machine.shutdown.load(Ordering::SeqCst));
+        assert_eq!(RunLock::try_existing(&run_dir).is_err(), stuck);
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -1023,13 +1010,9 @@ mod tests {
         };
         let started = Guest::start(
             (booted, Gate::new(net_config(&run_dir))),
-            LaunchConfig::for_test(&run_dir),
-            "system".into(),
             Grant::default(),
-            provider(),
             &Shared::new(),
-            |_| None,
-            None,
+            |_, _| Err::<(_, ()), _>(std::io::Error::other("no log")),
         );
         assert!(started.is_err());
         assert!(machine.shutdown.load(Ordering::SeqCst));

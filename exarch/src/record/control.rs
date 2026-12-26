@@ -91,10 +91,6 @@ impl ControlState {
     }
 
     /// What a restoring may share: nothing asked back, unless the answer was that nothing changed.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no app's exarchate is restored yet")
-    )]
     pub(crate) fn shared(&self) -> impl Iterator<Item = &SharedFolder> {
         (self.folders.iter().enumerate())
             .filter(|(at, folder)| {

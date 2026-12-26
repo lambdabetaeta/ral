@@ -360,7 +360,7 @@ fn a_booked_helper_is_not_at_rest() {
     };
     let founding = Line::Decision(Decision::Found {
         started: started("main"),
-        resumable: true,
+        tools: true,
         place: None,
         returns: false,
         machine: false,

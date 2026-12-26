@@ -2,7 +2,7 @@
 
 use crate::failure::one_line;
 use crate::provider::{Bureau, state::STATE_FILE};
-use crate::record::{self, Sandbox, SharedFolder, recover};
+use crate::record::{self, Sandbox, Setting, SharedFolder, recover};
 use crate::window::socket;
 use crate::{agent, app, policy};
 use ral_core::own::{Entry as Stored, OwnDir};
@@ -34,7 +34,7 @@ pub struct Entry {
 pub(crate) struct Resume {
     pub(crate) run: OwnDir,
     pub(crate) lock: app::RunLock,
-    /// `None` of one at a place, whose scratch is there.
+    /// `None` of one at a place or in a machine, whose scratch is there.
     pub(crate) scratch: Option<app::CheckedScratch>,
     pub(crate) tree: recover::ValidatedTree,
     pub(crate) admitted: recover::Admitted,
@@ -44,11 +44,15 @@ pub(crate) struct Resume {
 /// Every one of `project`'s that the human may take up, the last used first; with `headless` those
 /// too that had no window.
 ///
-/// `at` is the place that the launch names. It takes no lock and writes nothing there.
+/// `launched` is the setting of the launch. It takes no lock and writes nothing there.
 ///
 /// # Errors
 /// The project cannot be listed.
-pub fn list(project: &OwnDir, headless: bool, at: Option<&str>) -> Result<Vec<Entry>, String> {
+pub(crate) fn list(
+    project: &OwnDir,
+    headless: bool,
+    launched: &Setting,
+) -> Result<Vec<Entry>, String> {
     let entry = |name: String| {
         let run = project.dir(&name).ok()?;
         let used = (run.stat(record::RECORD)?.mtime).unwrap_or(SystemTime::UNIX_EPOCH);
@@ -56,7 +60,7 @@ pub fn list(project: &OwnDir, headless: bool, at: Option<&str>) -> Result<Vec<En
         let (words, folders, unfit) = match recover::head(&run) {
             Ok(head) if head.returns && !headless || head.unsaid() && !lives => return None,
             Ok(head) => {
-                let declined = declined(head.resumable, head.place.as_deref(), at);
+                let declined = declined(&head.setting, launched);
                 (
                     head.words,
                     head.folders,
@@ -88,17 +92,18 @@ fn lives(run: &str) -> bool {
     socket::reach(app::EXARCH, run).is_ok()
 }
 
-/// Lock, scan and admit `run`, whose shells are to be at the place `at`, or here. Nothing is
-/// written, and a refusal releases the lock.
+/// Lock, scan and admit `run` for a launch of the setting `launched`. Nothing is written, and a
+/// refusal releases the lock.
 pub(crate) fn claim(
     app: app::App,
     run: OwnDir,
     options: recover::ResumeOptions,
-    at: Option<&str>,
+    launched: &Setting,
 ) -> Result<Resume, String> {
-    let (lock, mut tree) = resumable(&run, at)?.map_err(|why| why.to_string())?;
+    let (lock, mut tree) = resumable(&run, launched)?.map_err(|why| why.to_string())?;
     let admitted = admit_resume(&mut tree, &options).map_err(|e| e.to_string())?;
-    let scratch = (at.is_none().then(|| app::Scratch::check_resume(app, &run)))
+    let scratch = matches!(launched, Setting::Here | Setting::Chat)
+        .then(|| app::Scratch::check_resume(app, &run))
         .transpose()
         .map_err(|e| format!("its scratch directory cannot be used: {e}"))?;
     Ok(Resume {
@@ -137,10 +142,10 @@ impl Resume {
                 "reasonable".into(),
             ),
         };
-        let at = (replay.place()).map_or_default(|place| format!(" --at {}", quoted_any(place)));
         Err(format!(
             "{why}. To go on with it, type in the folder where it is to work: \
-             exarch{at} --resume {} --base {flags}",
+             exarch{} --resume {} --base {flags}",
+            replay.setting().flag(),
             quoted_any(&self.run.to_string())
         ))
     }
@@ -157,14 +162,14 @@ impl Resume {
     }
 }
 
-/// The run that `--resume` means: `target`, or the last used that is fit for the place `at`, or for
-/// here. One that is held or damaged is not passed over for an older one, but refused when it is
+/// The run that `--resume` means: `target`, or the last used that is fit for the setting
+/// `launched`. One that is held or damaged is not passed over for an older one, but refused when it is
 /// opened. Without a target, an interactive launch passes over headless runs and apps'.
 pub(crate) fn chosen(
     cwd: &Path,
     target: Option<&Path>,
     headless: bool,
-    at: Option<&str>,
+    launched: &Setting,
 ) -> Result<(app::App, OwnDir), String> {
     if let Some(target) = target {
         let managed = app::ManagedRun::named(target)?;
@@ -173,7 +178,7 @@ pub(crate) fn chosen(
     let project = app::EXARCH
         .existing_project(cwd)?
         .ok_or("--resume found no state directory for this project")?;
-    for entry in list(&project, headless, at)? {
+    for entry in list(&project, headless, launched)? {
         if !headless && entry.folders.is_some() {
             continue;
         }
@@ -185,15 +190,15 @@ pub(crate) fn chosen(
             entry.unfit.is_some() || entry.words.is_none()
         } else {
             drop(app::RunLock::soon(&run));
-            matches!(resumable(&run, at), Ok(Err(why)) if !matches!(why, RunDeclined::Held))
+            matches!(resumable(&run, launched), Ok(Err(why)) if !matches!(why, RunDeclined::Held))
         };
         if !unfit {
             return Ok((app::EXARCH, run));
         }
     }
-    let there = at.map_or_else(String::new, |place| format!(" at the place '{place}'"));
     Err(format!(
-        "--resume found no published, resumable run with an open root{there} under {project}"
+        "exarch{} --resume found no published, resumable run with an open root under {project}",
+        launched.flag()
     ))
 }
 
@@ -202,12 +207,12 @@ pub(crate) fn select(
     cwd: &Path,
     target: Option<&Path>,
     options: recover::ResumeOptions,
-    at: Option<&str>,
+    launched: &Setting,
 ) -> Result<Resume, String> {
-    let (app, run) = chosen(cwd, target, options.headless, at)?;
+    let (app, run) = chosen(cwd, target, options.headless, launched)?;
     let shown = run.to_string();
     drop(app::RunLock::soon(&run));
-    claim(app, run, options, at).map_err(|why| format!("cannot resume {shown}: {why}"))
+    claim(app, run, options, launched).map_err(|why| format!("cannot resume {shown}: {why}"))
 }
 
 /// Admit `tree` for a resume: every open root must be reopenable.
@@ -226,46 +231,39 @@ pub(crate) enum RunDeclined {
     /// Nothing was said in it.
     Unbegun,
     Held,
-    NonResumable,
-    /// Its shells were at the place given, or here.
-    Elsewhere(Option<String>),
+    /// The launch is for another setting than this, its own.
+    Elsewhere(Setting),
     NoOpenRoot,
 }
 
 impl std::fmt::Display for RunDeclined {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Elsewhere(None) => {
-                "its shells were on this machine, not at a place: resume it without --at"
-            }
-            Self::Elsewhere(Some(place)) => {
-                return write!(
-                    f,
-                    "its shells were at the place '{place}': resume it with --at '{place}'"
-                );
+            Self::Elsewhere(setting) => {
+                let (worked, with) = match setting {
+                    Setting::Here => (
+                        "its shells were on this machine",
+                        "out --at, --vm or --chat",
+                    ),
+                    Setting::At(_) => ("its shells were at a place", &*setting.flag()),
+                    Setting::Machine => ("its shells were in a virtual machine", " --vm"),
+                    Setting::Chat => ("it is a chat, without shells", " --chat"),
+                };
+                return write!(f, "{worked}: resume it with{with}");
             }
             Self::Unpublished => "it has no log yet",
             Self::Unbegun => "nothing was ever said to it",
             Self::Held => {
                 "another exarch holds its lock: if `exarch list` names it, `exarch attach` opens it"
             }
-            Self::NonResumable => {
-                "it ran in a virtual machine or without tools, so it cannot be resumed"
-            }
             Self::NoOpenRoot => "every agent in it was closed",
         })
     }
 }
 
-/// Why one that was founded so, at the place `place` or here, is not to be resumed at `at`.
-fn declined(resumable: bool, place: Option<&str>, at: Option<&str>) -> Option<RunDeclined> {
-    if !resumable {
-        Some(RunDeclined::NonResumable)
-    } else if place != at {
-        Some(RunDeclined::Elsewhere(place.map(str::to_owned)))
-    } else {
-        None
-    }
+/// Why one that worked in the setting `was` is not to be resumed by a launch of `launched`.
+fn declined(was: &Setting, launched: &Setting) -> Option<RunDeclined> {
+    (was != launched).then(|| RunDeclined::Elsewhere(was.clone()))
 }
 
 /// Whether no folder is at `folder`, or a link now leads to it. One that may not be looked at may
@@ -280,10 +278,10 @@ fn gone(folder: &Path) -> bool {
 
 pub(crate) type ScanSelection = Result<(app::RunLock, recover::ValidatedTree), RunDeclined>;
 
-fn resumable(run: &OwnDir, at: Option<&str>) -> Result<ScanSelection, String> {
+fn resumable(run: &OwnDir, launched: &Setting) -> Result<ScanSelection, String> {
     // Before the lock, which one that is not wanted may hold for long.
     if let Ok(head) = recover::head(run)
-        && let Some(why) = declined(head.resumable, head.place.as_deref(), at)
+        && let Some(why) = declined(&head.setting, launched)
     {
         return Ok(Err(why));
     }
