@@ -1,6 +1,7 @@
 //! `exarch --detach`, `attach` and `list` as they are used: a run on a machine behind an `sshd`, or
 //! here, and windows on it, each on a terminal of its own. The model is a script.
 
+use crate::founding::Home;
 use crate::model::{Model, declare, soon};
 use crate::place::{EXARCH, Ssh, log_in, rows, running};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -474,10 +475,10 @@ fn no_confined_command_connects_to_the_socket_of_a_run_here() {
     if !python() {
         return;
     }
-    let home = tempfile::tempdir().unwrap();
+    let home = Home::new();
     let work = home.path().join("work");
     let kept = home.path().join("kept");
-    for dir in [&work, &kept, &home.path().join(".local")] {
+    for dir in [&kept, &home.path().join(".local")] {
         std::fs::create_dir_all(dir).unwrap();
     }
     let state = home.path().join(".local/state");

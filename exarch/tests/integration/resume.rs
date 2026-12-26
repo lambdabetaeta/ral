@@ -23,7 +23,7 @@ impl Here {
     /// Wait until the folder has `count` exarchates: one that was left unspoken goes by itself.
     fn has(&self, count: usize) {
         soon("the exarchates", || {
-            (self.runs().len() == count).then_some(())
+            (self.home.folders().len() == count).then_some(())
         });
     }
 
@@ -32,7 +32,7 @@ impl Here {
         let says = |run: &PathBuf| {
             std::fs::read_to_string(run.join("record.jsonl")).is_ok_and(|log| log.contains(words))
         };
-        self.runs().into_iter().find(says).expect("a log")
+        self.home.folders().into_iter().find(says).expect("a log")
     }
 
     /// A new window with the menu open, launched for a model that no earlier one has.

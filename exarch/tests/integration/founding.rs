@@ -26,10 +26,10 @@ const KEY: &str = "key-that-must-not-show-7f3a";
 const GONE: &str = "key-of-a-service-gone-91bc";
 
 /// A home of the test's own; whatever still lives there ends with it.
-struct Home(TempDir);
+pub(crate) struct Home(TempDir);
 
 impl Home {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         // A socket's path is short, and macOS's temporary folder is not.
         let home = if cfg!(unix) {
             tempfile::tempdir_in("/tmp")
@@ -41,8 +41,12 @@ impl Home {
         Self(home)
     }
 
+    pub(crate) fn path(&self) -> &Path {
+        self.0.path()
+    }
+
     fn at(&self, sub: &str) -> PathBuf {
-        self.0.path().join(sub)
+        self.path().join(sub)
     }
 
     fn exarch(&self, args: &[&str]) -> Command {
@@ -55,7 +59,7 @@ impl Home {
                 .filter_map(|&var| Some((var, std::env::var_os(var)?))),
         );
         for var in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"] {
-            exarch.env(var, self.0.path());
+            exarch.env(var, self.path());
         }
         exarch
             .env("XDG_CONFIG_HOME", self.at(".config"))
@@ -72,7 +76,7 @@ impl Home {
     }
 
     /// The folders of the exarchates of every project.
-    fn folders(&self) -> Vec<PathBuf> {
+    pub(crate) fn folders(&self) -> Vec<PathBuf> {
         self.folders_in(".local/state")
     }
 
@@ -254,7 +258,7 @@ fn model(home: &Home) -> Model {
             "SAY parsnip".into()
         }
     });
-    declare(home.0.path(), &["none".into()], "/", &model);
+    declare(home.path(), &["none".into()], "/", &model);
     model
 }
 
@@ -270,7 +274,7 @@ fn an_exarchate_with_words_outlives_its_founder_and_is_quit_from_another_window(
             "SAY parsnip".into()
         }
     });
-    declare(home.0.path(), &["none".into()], "/", &model);
+    declare(home.path(), &["none".into()], "/", &model);
     let mut founder = Stream::serve(&home);
     let run = name(&founder.greeted());
     founder.post("marmalade");
@@ -444,7 +448,7 @@ fn a_detached_exarchate_is_named_once_the_prompt_is_in_its_log() {
 fn a_founder_that_stops_reading_holds_up_no_quit_from_another_window() {
     let home = Home::new();
     let model = Model::new(|_, _| format!("SAY {}", "long ".repeat(1 << 18)));
-    declare(home.0.path(), &["none".into()], "/", &model);
+    declare(home.path(), &["none".into()], "/", &model);
     let mut command = home.exarch(&["--serve"]);
     command
         .args(FLAGS)
@@ -570,7 +574,7 @@ fn a_detached_exarchate_without_a_socket_is_refused_before_it_is_resumed() {
     let state = deep();
     let home = Home::new();
     let model = Model::new(|_, _| "sleep 60".into());
-    declare(home.0.path(), &["none".into()], "/", &model);
+    declare(home.path(), &["none".into()], "/", &model);
     let exarch = |args: &[&str]| {
         let mut exarch = home.exarch(args);
         exarch.env("XDG_STATE_HOME", home.at(&state));

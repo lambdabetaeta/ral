@@ -1,5 +1,6 @@
 //! Plain `exarch`: a window on an exarchate of its own, and what is there before there is a model.
 
+use crate::founding::Home;
 use crate::model::{Model, declare, soon};
 use crate::place::{EXARCH, log_in, rows, running};
 use crate::window::{Pane, at_home, said};
@@ -7,13 +8,12 @@ use rustix::process::{Signal, kill_process};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use tempfile::TempDir;
 
 /// The flags that name the scripted model.
 pub(crate) const FAKE: [&str; 4] = ["--provider", "fake", "--model", "scripted"];
 
 pub(crate) struct Here {
-    pub(crate) home: TempDir,
+    pub(crate) home: Home,
     pub(crate) model: Model,
 }
 
@@ -31,8 +31,7 @@ impl Here {
                 format!("SAY answer{before}")
             }
         });
-        let home = tempfile::tempdir().unwrap();
-        std::fs::create_dir(home.path().join("work")).unwrap();
+        let home = Home::new();
         declare(home.path(), &["none".into()], "/", &model);
         Self { home, model }
     }
@@ -66,23 +65,9 @@ impl Here {
             "--prompt",
             "headless",
         ]));
-        let mut runs = self.runs();
+        let mut runs = self.home.folders();
         assert_eq!(runs.len(), 1);
         runs.remove(0)
-    }
-
-    /// The folders of the runs of every project.
-    pub(crate) fn runs(&self) -> Vec<PathBuf> {
-        let state = self.home.path().join(".local/state/exarch");
-        let dirs = |of: &Path| -> Vec<PathBuf> {
-            let entries = std::fs::read_dir(of).into_iter().flatten().flatten();
-            let paths = entries.map(|entry| entry.path());
-            paths.filter(|path| path.is_dir()).collect()
-        };
-        (dirs(&state).iter())
-            .filter(|project| !project.ends_with("windows"))
-            .flat_map(|project| dirs(project))
-            .collect()
     }
 
     /// The files and empty folders in the home, less those that every exarch shares.
@@ -152,7 +137,7 @@ fn a_message_waits_for_a_model_and_is_back_in_the_box_once_there_is_one() {
     assert_eq!(here.model.heard(), "");
     window.press("\r");
     window.shows("answer0");
-    assert_eq!(here.runs().len(), 1);
+    assert_eq!(here.home.folders().len(), 1);
     let posted = (log_in(here.home.path()).lines())
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .flat_map(|line| rows(&line["commit"]["line"], "posted"))
@@ -259,7 +244,7 @@ fn a_launch_with_no_screen_to_choose_on_names_login_and_makes_no_run() {
             !done.status.success() && told.contains("exarch login"),
             "{words:?}: {told}"
         );
-        assert_eq!(here.runs(), Vec::<PathBuf>::new(), "{words:?}");
+        assert_eq!(here.home.folders(), Vec::<PathBuf>::new(), "{words:?}");
     }
 }
 
@@ -283,7 +268,9 @@ fn a_place_that_is_not_reached_is_told_at_the_launch_and_nothing_is_left() {
         }
         let (well, screen) = window.ended();
         assert!(!well && screen.contains(says), "{screen}");
-        soon("nothing left", || here.runs().is_empty().then_some(()));
+        soon("nothing left", || {
+            here.home.folders().is_empty().then_some(())
+        });
         soon("the link's end", || {
             running(&["sleep", "6789"]).is_empty().then_some(())
         });
@@ -300,7 +287,9 @@ fn a_founding_that_fails_leaves_the_saved_model() {
     declare(here.home.path(), &refuses, "/", &here.model);
     let (well, _) = here.open(&["--at", "there"]).ended();
     assert!(!well);
-    soon("nothing left", || here.runs().is_empty().then_some(()));
+    soon("nothing left", || {
+        here.home.folders().is_empty().then_some(())
+    });
     assert!(saved.exists());
 }
 
@@ -321,7 +310,9 @@ fn a_signal_ends_a_wait_for_a_place_and_leaves_nothing() {
         });
         kill_process(window.pid(), signal).unwrap();
         let _ = window.ended();
-        soon("nothing left", || here.runs().is_empty().then_some(()));
+        soon("nothing left", || {
+            here.home.folders().is_empty().then_some(())
+        });
         soon("the link's end", || {
             running(&["sleep", "6798"]).is_empty().then_some(())
         });
@@ -347,7 +338,7 @@ fn a_saved_model_that_cannot_be_had_leaves_one_to_be_picked() {
     window.enter("marmalade");
     window.shows("waits");
     here.holds(window, "marmalade\\n\\n");
-    assert_eq!(here.runs().len(), 1);
+    assert_eq!(here.home.folders().len(), 1);
 }
 
 #[test]
