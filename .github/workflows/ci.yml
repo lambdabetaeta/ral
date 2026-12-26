@@ -82,7 +82,13 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-about@0.9.3
-      - run: just third-party synod x86_64-pc-windows-msvc "$RUNNER_TEMP/THIRDPARTY-SYNOD"
+      # It fetches licence texts from GitHub, which at times answers 503.
+      - run: |
+          for wait in 60 180 0; do
+            just third-party synod x86_64-pc-windows-msvc "$RUNNER_TEMP/THIRDPARTY-SYNOD" && exit
+            sleep "$wait"
+          done
+          exit 1
 
   common:
     runs-on: ubuntu-latest
