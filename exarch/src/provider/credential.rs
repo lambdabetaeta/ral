@@ -314,7 +314,8 @@ impl CredentialStore {
             }
         }
         // Also what the configuration no longer declares.
-        if let Some(handed) = ral_core::host::var(HANDED) {
+        let handed = ral_core::host::var(HANDED);
+        if let Some(handed) = &handed {
             let named = handed
                 .split(',')
                 .filter(|var| !var.is_empty() && !var.contains('='));
@@ -333,9 +334,11 @@ impl CredentialStore {
                     let _ = store.add_login(&login);
                 }
             }
-            Err(error) => ral_core::errln!(
+            // A founder has read the same store, and said so.
+            Err(error) if handed.is_none() => ral_core::errln!(
                 "warning: no signed-in accounts were loaded, so none are offered: {error}"
             ),
+            Err(_) => {}
         }
         store
     }
@@ -352,9 +355,8 @@ impl CredentialStore {
                 vars.insert(var.as_str());
             }
         }
-        if !vars.is_empty() {
-            command.env(HANDED, Vec::from_iter(vars).join(","));
-        }
+        // Set even when empty: it also says that a founder came first.
+        command.env(HANDED, Vec::from_iter(vars).join(","));
     }
 
     /// The available accounts, in [`Self::known`]'s order.

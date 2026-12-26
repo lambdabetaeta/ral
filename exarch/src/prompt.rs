@@ -344,7 +344,16 @@ fn read_files(files: &[PathBuf], reader: &Boot<'_>) -> Result<String, String> {
     let texts: Result<Vec<_>, _> = files
         .iter()
         .map(|path| {
-            (reader.read(path)).map_err(|e| format!("{}: {e}", ral_core::path::shown(path)))
+            let refused = |why: String| format!("{}: {why}", ral_core::path::shown(path));
+            let text = reader.read(path).map_err(|e| refused(e.to_string()))?;
+            if text.trim().is_empty() {
+                return Err(refused(
+                    "this --system file holds no text: name one that does. An exarchate in a \
+                     process of its own has no stdin to read it from"
+                        .into(),
+                ));
+            }
+            Ok(text)
         })
         .collect();
     Ok(texts?.join("\n\n"))

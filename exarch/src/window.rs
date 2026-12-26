@@ -59,7 +59,7 @@ fn heard(line: Vec<u8>) -> io::Result<Heard> {
         .map(Heard::Word)
         .map_err(|why| {
             broken(format!(
-                "the run sent what is neither a line of its log nor a word: {}",
+                "the exarchate sent what is neither a line of its log nor a word: {}",
                 one_line(&why.to_string())
             ))
         })
@@ -82,7 +82,7 @@ fn greeted(line: Vec<u8>) -> io::Result<Greeting> {
     }
     match heard(line)? {
         Heard::Word(Down::Greeting(greeting)) => Ok(greeting),
-        _ => Err(broken("the run did not begin with a greeting")),
+        _ => Err(broken("the exarchate did not begin with a greeting")),
     }
 }
 
@@ -96,8 +96,12 @@ fn connect(ends: Ends, window: Token) -> io::Result<(Input, Box<dyn Write + Send
     // A stream that is already gone says why when it is read.
     let _ = say(&mut out, &hello).and_then(|()| out.flush());
     let mut input = BufReader::new(input);
-    let line = next_line(&mut input)?
-        .ok_or_else(|| broken("the exarchate ended the stream without a greeting"))?;
+    let line = next_line(&mut input)?.ok_or_else(|| {
+        broken(
+            "the exarchate ended the stream without a greeting: it ended or was killed first, \
+                 perhaps for want of memory. `exarch list` says which ones live",
+        )
+    })?;
     Ok((input, out, greeted(line)?))
 }
 
@@ -255,7 +259,7 @@ impl Window {
                 Ok(heard) => heard,
                 Err(RecvTimeoutError::Timeout) => return None,
                 Err(RecvTimeoutError::Disconnected) => {
-                    Err(broken("the stream ended before the run was over"))
+                    Err(broken("the stream ended before the exarchate was over"))
                 }
             };
             if let Err(why) = heard.and_then(|heard| self.apply(heard)) {

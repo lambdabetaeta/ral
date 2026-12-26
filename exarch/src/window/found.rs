@@ -204,6 +204,13 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_that_ends_ungreeted_says_where_to_look() {
+        let ends: Ends = (Box::new(io::empty()), Box::new(io::sink()));
+        let why = Window::on(ends, || {}).map(drop).unwrap_err();
+        assert!(why.to_string().contains("exarch list"), "{why}");
+    }
+
+    #[test]
     fn an_exarchate_that_does_not_take_the_first_words_is_ended() {
         let (from_window, out) = io::pipe().unwrap();
         let (input, mut to_window) = io::pipe().unwrap();

@@ -72,6 +72,13 @@ pub(crate) enum ExarchFailure {
     Picture(PictureFailure),
 }
 
+/// A failure's `plain` words as a launch says them, without the `exarch: ` that the model reads
+/// before a host's failure.
+pub(crate) fn told(plain: String) -> String {
+    let bare = plain.strip_prefix("exarch: ").map(str::to_owned);
+    bare.unwrap_or(plain)
+}
+
 /// Why an act was refused, as its row says it: the failure's own words, without
 /// context, hints, or the `exarch: <family>: ` the model reads before them.
 /// Every exarch failure an act raises is an [`ExarchFailure`], so has a family.

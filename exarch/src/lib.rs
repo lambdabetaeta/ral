@@ -154,10 +154,22 @@ pub struct SessionInfo<'a> {
 /// Returns `Err` if the CLI is misused, if a launch without a window has no model, or if
 /// loading the provider config, resolving the model selection, building the
 /// capability policy, setting up the scratch/log directories, or the chosen
-/// frontend fails.
+/// frontend fails. The error is the line to print.
 pub fn run() -> Result<(), String> {
     let matches = cli::Cli::command().get_matches();
-    let mut c = cli::Cli::from_arg_matches(&matches).unwrap_or_else(|why| why.exit());
+    let c = cli::Cli::from_arg_matches(&matches).unwrap_or_else(|why| why.exit());
+    // A served one's founder names the program when it prints the failure.
+    let served = c.serve;
+    dispatch(&matches, c).map_err(|why| {
+        if served {
+            why
+        } else {
+            format!("exarch: {why}")
+        }
+    })
+}
+
+fn dispatch(matches: &clap::ArgMatches, mut c: cli::Cli) -> Result<(), String> {
     if c.serve {
         // Before the keys that a founder hands on are read by anyone.
         ral_core::process::seal();
@@ -204,7 +216,7 @@ pub fn run() -> Result<(), String> {
         } else {
             &["prompt", "file"]
         };
-        let flags = cli::again(&matches, less);
+        let flags = cli::again(matches, less);
         return window::found::detach(&flags, &store, words);
     }
     launch(c.launch, mode, c.prompt)
@@ -354,7 +366,7 @@ fn run_local(
         &c.restrict,
         ral_core::authority::sandbox::pinned_arg0(),
     )
-    .map_err(|e| e.plain())?;
+    .map_err(|e| failure::told(e.plain()))?;
     let boot_floor = ral_core::Runtime::bare(terminal)
         .map_err(|e| e.with_context("exarch cannot start").plain())?;
     // Chat registers no tools, so there is nothing for a system prompt to say.
@@ -977,8 +989,8 @@ fn run_at(
     resume: Option<Resume>,
     name: &str,
 ) -> Result<Option<Taken>, String> {
-    let profile = policy::parse_profile(&c.profile).map_err(|e| e.plain())?;
-    let ceiling = policy::profile_grant(profile).map_err(|e| e.plain())?;
+    let profile = policy::parse_profile(&c.profile).map_err(|e| failure::told(e.plain()))?;
+    let ceiling = policy::profile_grant(profile).map_err(|e| failure::told(e.plain()))?;
     let search = net_policy::for_profile(profile)?.search;
     let place = config::place(name)?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
@@ -1029,13 +1041,13 @@ fn run_at(
 #[cfg(feature = "vm")]
 fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), String> {
     let shown: vm_manager::Spelling = |path| ral_core::path::shown(path);
-    let profile = policy::parse_profile(&c.profile).map_err(|e| e.plain())?;
+    let profile = policy::parse_profile(&c.profile).map_err(|e| failure::told(e.plain()))?;
     let flavor = vm_manager::RootfsFlavor::Dev;
     // First, so a host that cannot run a machine refuses before anything is set up.
     vm::available(app::EXARCH, flavor)?;
     let launch_cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
     let folders = opening_shares(&c.folders, launch_cwd.as_path(), profile)?;
-    let ceiling = policy::profile_grant(profile).map_err(|e| e.plain())?;
+    let ceiling = policy::profile_grant(profile).map_err(|e| failure::told(e.plain()))?;
     let net_policy = net_policy::for_profile(profile)?;
     let process = Process::take(mode)?;
     let opened = prepare_provider(&c.on, &launch_cwd, &process.holdings, false)?;

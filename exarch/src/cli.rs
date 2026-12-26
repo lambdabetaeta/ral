@@ -196,7 +196,7 @@ pub struct Launch {
     /// Repeat this option to join files in command-line order, with a blank
     /// line between them. This replaces only the opening persona; Exarch still
     /// adds its ral, editing, tool, task, workspace and skill instructions. You
-    /// cannot use this option in chat mode.
+    /// cannot use this option in chat mode. A file with no text is refused.
     #[arg(long = "system", value_name = "FILE")]
     pub system_files: Vec<std::path::PathBuf>,
     /// Choose the starting permission set for the agent.

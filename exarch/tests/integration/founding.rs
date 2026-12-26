@@ -89,42 +89,41 @@ impl Home {
     }
 }
 
-impl Home {
-    /// The processes of the exarchates that live: each holds its folder's lock, and the folder's
-    /// name ends in it, after a date and a time. A sealed one tells no more.
-    fn living(&self) -> Vec<String> {
-        let folders = [".local/state", &deep()].map(|state| self.folders_in(state));
-        let held = |folder: &PathBuf| {
-            let lock = std::fs::File::options()
-                .write(true)
-                .open(folder.join("run.lock"));
-            lock.is_ok_and(|lock| lock.try_lock().is_err())
-        };
-        let pid = |folder: PathBuf| name(&folder).split('-').nth(4).map(str::to_owned);
-        folders
-            .concat()
-            .into_iter()
-            .filter(held)
-            .filter_map(pid)
-            .collect()
+/// Told to quit through a window of its own, which holds for a resumed one too.
+impl Drop for Home {
+    fn drop(&mut self) {
+        for state in [".local/state", &deep()] {
+            for folder in self.folders_in(state).iter().filter(|folder| held(folder)) {
+                self.quit(state, folder);
+            }
+        }
     }
 }
 
-impl Drop for Home {
-    fn drop(&mut self) {
-        for pid in self.living() {
-            let mut kill = if cfg!(windows) {
-                let mut kill = Command::new("taskkill");
-                kill.args(["/F", "/PID", &pid]);
-                kill
-            } else {
-                let mut kill = Command::new("kill");
-                kill.args(["-KILL", &pid]);
-                kill
-            };
-            let _ = kill.status();
+impl Home {
+    fn quit(&self, state: &str, folder: &Path) {
+        let window = self
+            .exarch(&["window", &name(folder)])
+            .env("XDG_STATE_HOME", self.at(state))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn();
+        let Ok(mut window) = window else { return };
+        if let Some(out) = window.stdin.as_mut() {
+            let _ = writeln!(out, "{}\n{{\"quit\":{{}}}}", hello());
         }
+        let _ = eventually(Duration::from_secs(10), || (!held(folder)).then_some(()));
+        let _ = window.kill();
+        let _ = window.wait();
     }
+}
+
+/// Whether the exarchate of `folder` lives.
+fn held(folder: &Path) -> bool {
+    let lock = std::fs::File::options()
+        .write(true)
+        .open(folder.join("run.lock"));
+    lock.is_ok_and(|lock| lock.try_lock().is_err())
 }
 
 /// A state folder so long that no socket's path fits in it.
@@ -398,7 +397,9 @@ fn a_detached_exarchate_is_named_once_the_prompt_is_in_its_log() {
     assert!(home.listed().contains(run));
     #[cfg(target_os = "linux")]
     {
-        let lines: Vec<_> = (home.living().iter())
+        // A fresh exarchate's folder is named after its own process.
+        let pid = run.split('-').nth(4).expect("a pid in the name");
+        let lines: Vec<_> = (std::iter::once(pid))
             .filter_map(|pid| std::fs::read(format!("/proc/{pid}/cmdline")).ok())
             .map(|line| String::from_utf8_lossy(&line).into_owned())
             .collect();
@@ -531,11 +532,6 @@ fn the_words_for_a_resumed_exarchate_go_to_the_first_agent_still_open() {
         .output()
         .unwrap();
     assert!(done.status.success(), "{done:?}");
-    // First, since `Home` knows a process by its folder's name, and this is another.
-    let mut other = Stream::open(&mut home.exarch(&["window", &name(&run)]));
-    other.greeted();
-    other.say(r#"{"quit":{}}"#);
-    other.until(r#"{"over""#);
     let log = std::fs::read_to_string(run.join("record.jsonl")).unwrap();
     assert!(log.contains("quince-7c1d"), "{log}");
 }
@@ -557,4 +553,47 @@ fn a_name_that_cannot_be_printed_is_told_on_stderr() {
     let told = String::from_utf8_lossy(&done.stderr);
     let folders = home.folders();
     assert!(told.contains(&name(&folders[0])), "{told}");
+}
+
+#[test]
+fn a_refused_founding_names_exarch_once_on_each_line() {
+    let home = Home::new();
+    let _model = model(&home);
+    let done = home
+        .exarch(&["--detach", "--provider", "fake", "--model", "scripted"])
+        .args(["--base", "nope"])
+        .output()
+        .unwrap();
+    let told = String::from_utf8_lossy(&done.stderr);
+    assert!(told.contains("unknown profile"), "{told}");
+    assert_eq!(told.matches("exarch:").count(), 1, "{told}");
+}
+
+#[test]
+fn an_unreadable_sign_in_store_is_told_once_by_a_founder() {
+    let home = Home::new();
+    let state = home.at(".local/state/exarch");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("oauth.json"), "garbage").unwrap();
+    let done = home.exarch(&["--detach"]).output().unwrap();
+    let told = String::from_utf8_lossy(&done.stderr);
+    assert_eq!(told.matches("no signed-in accounts").count(), 1, "{told}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_persona_on_the_founders_stdin_is_refused_and_not_dropped() {
+    let home = Home::new();
+    let _model = model(&home);
+    let persona = home.at("persona");
+    std::fs::write(&persona, "Be terse.").unwrap();
+    let done = home
+        .exarch(&["--detach", "--system", "/dev/stdin"])
+        .args(FLAGS)
+        .stdin(std::fs::File::open(&persona).unwrap())
+        .output()
+        .unwrap();
+    assert!(!done.status.success(), "{done:?}");
+    let told = String::from_utf8_lossy(&done.stderr);
+    assert!(told.contains("holds no text"), "{told}");
 }
