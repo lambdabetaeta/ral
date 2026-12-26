@@ -168,7 +168,15 @@ fn a_loss_reaches_a_program_that_stopped_reading_for_a_while() {
     program.write_all(&[7; 1000]).unwrap();
     program.shutdown(Shutdown::Write).unwrap();
     thread::sleep(GRACE + pause);
-    assert_reset(&program);
+    let (got, end) = rest(&program);
+    // Guest finished: its reset was sent, and TCP did not deliver it.
+    assert!(
+        is_reset(&end),
+        "{end:?} after {} bytes; sides finished: guest {}, host {}",
+        got.len(),
+        guest.is_finished(),
+        host.is_finished()
+    );
     over(guest);
     over(host);
 }
