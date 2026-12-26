@@ -33,7 +33,8 @@ async function accountCommand(call) {
 }
 
 /** @param {import("./bindings/AccountList.ts").AccountList} list */
-function renderAccounts({ accounts, vault, protocols }) {
+function renderAccounts({ accounts, vault, protocols, unread }) {
+  if (unread.length > 0) showError("accounts-error", unread.join("; "));
   renderLogins(accounts);
   $("accounts-vault").textContent = vault
     ? "Keys are stored in " + vault + " and not shown again."

@@ -17,7 +17,8 @@
 //! - if a grant is active, the dynamic-loader variables (`LD_PRELOAD`,
 //!   `LD_AUDIT`, `LD_LIBRARY_PATH`, `DYLD_*`) are removed. Any of them could
 //!   make the admitted program load code the grant never admitted; on macOS
-//!   they would reach the re-exec before it enters Seatbelt.
+//!   they would reach the re-exec before it enters Seatbelt;
+//! - what [`host::withhold`] was told of is removed, unless an override sets it.
 
 use crate::data::FOValue;
 use crate::data::datum::Datum;
@@ -125,7 +126,8 @@ impl EnvVars {
         if Reserved::of(key).is_some() {
             return None;
         }
-        self.get(key).map(str::to_owned).or_else(|| host::var(key))
+        let seen = |_: &String| !host::is_withheld(OsStr::new(key));
+        (self.get(key).map(str::to_owned)).or_else(|| host::var(key).filter(seen))
     }
 
     /// `HOME`, on Windows then `USERPROFILE`: each key overlay first, then the
@@ -168,6 +170,7 @@ impl EnvVars {
     /// [`Reserved`] ones.
     pub fn visible(&self) -> impl Iterator<Item = (String, String)> + '_ {
         let inherited = host::vars_os()
+            .filter(|(k, _)| !host::is_withheld(k))
             .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
             .filter(|(k, _)| Reserved::of(k).is_none() && !self.0.contains_key(k));
         inherited.chain(self.iter().map(|(k, v)| (k.clone(), v.clone())))
@@ -182,16 +185,14 @@ impl EnvVars {
             .filter(|(k, _)| !(restricted && is_loader_var(k)))
             .collect();
         set.push((OsStr::new(Reserved::Pwd.name()), cwd.as_path().as_os_str()));
-        // Host loader variables would be inherited.
+        // These would be inherited.
         let mut unset = vec![Cow::Borrowed(OsStr::new(Reserved::Oldpwd.name()))];
-        if restricted {
-            unset.extend(
-                host::vars_os()
-                    .map(|(k, _)| k)
-                    .filter(|k| is_loader_var(k))
-                    .map(Cow::Owned),
-            );
-        }
+        unset.extend(
+            host::vars_os()
+                .map(|(k, _)| k)
+                .filter(|k| restricted && is_loader_var(k) || host::is_withheld(k))
+                .map(Cow::Owned),
+        );
         ChildEnv {
             cwd: cwd.as_path(),
             set,
@@ -200,7 +201,7 @@ impl EnvVars {
     }
 }
 
-/// The child's cwd (also `PWD`) and its disjoint `set` and `unset` lists.
+/// The child's cwd (also `PWD`), and what is `unset` before the rest is `set`.
 #[derive(Debug)]
 pub(crate) struct ChildEnv<'a> {
     cwd: &'a Path,
@@ -298,6 +299,18 @@ mod tests {
                 .filter(|(k, _)| k == "RAL_ENV_TEST_VISIBLE")
                 .collect();
             assert_eq!(shown, [("RAL_ENV_TEST_VISIBLE".into(), "overlay".into())]);
+        });
+    }
+
+    #[test]
+    fn a_withheld_variable_is_seen_by_no_shell_and_given_to_no_child() {
+        const NAME: &str = "RAL_ENV_TEST_WITHHELD";
+        with_var(NAME, Some("host"), || {
+            host::withhold(NAME);
+            let (cwd, bare) = (process_cwd(), EnvVars::new());
+            assert_eq!(bare.get_or_host(NAME), None);
+            assert!(bare.visible().all(|(name, _)| name != NAME));
+            assert!(unsets(&bare.for_child(&cwd, false), NAME));
         });
     }
 

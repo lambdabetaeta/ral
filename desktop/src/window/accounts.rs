@@ -4,13 +4,12 @@ use super::state::{Accounts, SignIn};
 use crate::assistant::accounts;
 use crate::product::Product;
 use crate::wire::{AccountList, SignInStep};
-use exarch::provider::credential::CredentialStore;
 use exarch::provider::identity::Login;
 use exarch::provider::{self, Holdings, oauth};
-use exarch::wallet::Wallet;
+use exarch::wallet::{Unread, Writing};
 use ral_core::sync::LockExt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter as _, Manager, State};
 
 #[tauri::command]
@@ -19,7 +18,7 @@ pub(crate) fn list_accounts(
     product: State<'_, &'static Product>,
 ) -> Result<AccountList, String> {
     let holdings = accounts_state.resolved()?;
-    Ok(accounts::list(&holdings.store, *product))
+    Ok(accounts::list(&holdings.store, *product, Unread::new()))
 }
 
 #[tauri::command]
@@ -31,8 +30,8 @@ pub(crate) async fn save_key(
     endpoint: String,
     key: String,
 ) -> Result<AccountList, String> {
-    changed(app, accounts_state, *product, move |wallet, store| {
-        wallet.set_key(store, &account, &endpoint, &key)
+    changed(app, accounts_state, *product, move |stores| {
+        stores.set_key(&account, &endpoint, &key)
     })
     .await
 }
@@ -44,8 +43,8 @@ pub(crate) async fn forget_key(
     product: State<'_, &'static Product>,
     account: String,
 ) -> Result<AccountList, String> {
-    changed(app, accounts_state, *product, move |wallet, store| {
-        wallet.forget_key(store, &account)
+    changed(app, accounts_state, *product, move |stores| {
+        stores.forget_key(&account)
     })
     .await
 }
@@ -60,8 +59,8 @@ pub(crate) async fn save_endpoint(
     protocol: String,
     key: String,
 ) -> Result<AccountList, String> {
-    changed(app, accounts_state, *product, move |wallet, store| {
-        wallet.add_endpoint(store, &name, &endpoint, &protocol, &key)
+    changed(app, accounts_state, *product, move |stores| {
+        stores.add_endpoint(&name, &endpoint, &protocol, &key)
     })
     .await
 }
@@ -73,9 +72,9 @@ pub(crate) async fn forget_endpoint(
     product: State<'_, &'static Product>,
     account: String,
 ) -> Result<AccountList, String> {
-    changed(app, accounts_state, *product, move |wallet, store| {
-        wallet.undeclare(store, &account)?;
-        wallet.forget_key(store, &account)
+    changed(app, accounts_state, *product, move |stores| {
+        stores.undeclare(&account)?;
+        stores.forget_key(&account)
     })
     .await
 }
@@ -85,14 +84,12 @@ async fn changed(
     app: AppHandle,
     accounts_state: State<'_, Accounts>,
     product: &'static Product,
-    change: impl FnOnce(&Wallet, &Mutex<CredentialStore>) -> Result<(), String> + Send + 'static,
+    change: impl FnOnce(&Writing<'_>) -> Result<(), String> + Send + 'static,
 ) -> Result<AccountList, String> {
     let holdings = accounts_state.resolved()?.clone();
     let made = tauri::async_runtime::spawn_blocking(move || {
-        let wallet = accounts::wallet(product)?;
-        let done = change(&wallet, &holdings.store);
-        wallet.refresh(&holdings.store);
-        let list = accounts::list(&holdings.store, product);
+        let (done, unread) = accounts::wallet(product)?.change(&holdings.store, change);
+        let list = accounts::list(&holdings.store, product, unread);
         refresh_menu_async(&app, holdings);
         done.map(|()| list)
     });

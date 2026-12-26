@@ -12,12 +12,15 @@ mod site;
 #[allow(clippy::disallowed_methods, reason = "test code")]
 pub(crate) mod test_support;
 
-use std::ffi::OsString;
+use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use self::site::Silent;
 use crate::path::{CwdPath, XdgKind, is_absolute, resolve_xdg_in};
 use crate::site::site;
+use crate::sync::LockExt as _;
 
 pub(crate) const HOME_VARS: &[&str] = if cfg!(windows) {
     &["HOME", "USERPROFILE"]
@@ -52,6 +55,22 @@ pub fn var_os(key: &str) -> Option<OsString> {
 /// Every variable of the host process, as the OS holds them.
 pub fn vars_os() -> std::env::VarsOs {
     site!(Silent::HostVars, std::env::vars_os())
+}
+
+/// Variables that a process of many threads can no longer unset.
+static WITHHELD: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Have no shell see the variable `name` of this process from now on, nor a shell's child have it.
+pub fn withhold(name: &str) {
+    WITHHELD.lock_ignore_poison().insert(name.to_owned());
+}
+
+/// Whether [`withhold`] was told of `name`, as the OS compares names.
+pub(crate) fn is_withheld(name: &OsStr) -> bool {
+    let withheld = WITHHELD.lock_ignore_poison();
+    withheld
+        .iter()
+        .any(|held| name == held.as_str() || cfg!(windows) && name.eq_ignore_ascii_case(held))
 }
 
 /// The temp directory of the host process: [`TEMP_VARS`], else the OS's

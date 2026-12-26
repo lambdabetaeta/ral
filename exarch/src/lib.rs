@@ -239,7 +239,7 @@ fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<()
     let mut words = cli::load_seed(None, launch.file.take())?;
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
     let resume = launch.resume.take();
-    let holdings = holdings()?;
+    let holdings = Holdings::new(wallet()?.prepare()?, app::EXARCH);
     let opened = prepare_provider(&launch.on, &cwd, &holdings, resume.is_some())?;
     let founder = Founder {
         matches,
@@ -320,11 +320,10 @@ fn launch(mut c: cli::Launch, mode: Frontend, prompt: Option<String>) -> Result<
             runs::select(cwd.as_path(), target.as_deref(), options, at.as_deref())
         })
         .transpose()?;
-    // First, since a vault may hang, and until the next line a signal ends the process.
-    let holdings = holdings()?;
+    let swept = wallet()?.swept()?;
     let (_mode, terminal, _warn) = TerminalState::probe_from_env();
     boot::face_process_signals(&terminal);
-    let process = Process::take(mode, holdings)?;
+    let process = Process::take(mode, swept)?;
     match at.as_deref() {
         #[cfg(unix)]
         Some(name) => run_at(&c, mode, &cwd, &process, stage, resume, name),
@@ -345,14 +344,18 @@ struct Process {
 type FounderStream = (PipeReader, File);
 
 impl Process {
-    fn take(mode: Frontend, holdings: Holdings) -> Result<Self, String> {
+    /// Reads the vault, which may hang, only once a signal or the founder's going ends the wait.
+    fn take(mode: Frontend, swept: CredentialStore) -> Result<Self, String> {
         let stop = signals::stop();
         let founder = matches!(mode, Frontend::Served { .. })
             .then(|| window::found::aside(stop.0.clone()))
             .transpose()
             .map_err(|why| format!("could not take the founder's stream: {why}"))?;
+        let wallet = wallet()?;
+        let store = boot::unless_stopped(&stop.0, move || wallet.read(swept))
+            .ok_or("stopped while the accounts were read")?;
         Ok(Self {
-            holdings,
+            holdings: Holdings::new(store, app::EXARCH),
             stop,
             founder: Cell::new(founder),
         })
@@ -870,12 +873,6 @@ fn prepare_provider(
     })
 }
 
-/// The accounts there are. It takes the providers' keys out of the environment, so it comes once,
-/// and before any link is started.
-fn holdings() -> Result<Holdings, String> {
-    Ok(Holdings::new(wallet()?.prepare()?, app::EXARCH))
-}
-
 /// [`wallet::Wallet::refresh`] from exarch's own stores.
 fn reread(store: &Mutex<CredentialStore>) -> wallet::Unread {
     wallet().map_or_else(|why| [why].into(), |wallet| wallet.refresh(store))
@@ -1020,7 +1017,7 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
     let folders = opening_shares(&c.folders, launch_cwd.as_path(), profile)?;
     let ceiling = policy::profile_grant(profile).map_err(|e| e.plain())?;
     let net_policy = net_policy::for_profile(profile)?;
-    let process = Process::take(mode, holdings()?)?;
+    let process = Process::take(mode, wallet()?.swept()?)?;
     let opened = prepare_provider(&c.on, &launch_cwd, &process.holdings, false)?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
     // Last of the checks: detection may inflate and hash the boot media.

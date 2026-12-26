@@ -8,7 +8,7 @@ use exarch::provider::identity;
 use exarch::provider::keychain::Keychain;
 use exarch::provider::models::resolve_account;
 use exarch::provider::{self, Pick, Tuning};
-use exarch::wallet::Wallet;
+use exarch::wallet::{Unread, Wallet};
 use ral_core::sync::LockExt;
 use std::sync::Mutex;
 
@@ -22,7 +22,11 @@ pub(crate) fn prepare(product: &'static Product) -> Result<CredentialStore, Stri
     wallet(product)?.prepare()
 }
 
-pub(crate) fn list(store: &Mutex<CredentialStore>, product: &'static Product) -> AccountList {
+pub(crate) fn list(
+    store: &Mutex<CredentialStore>,
+    product: &'static Product,
+    unread: Unread,
+) -> AccountList {
     let mut entries = accounts::entries(&store.lock_ignore_poison());
     // The signed-in accounts first; the sort is stable.
     entries.sort_by_key(|entry| entry.login.is_none());
@@ -33,6 +37,7 @@ pub(crate) fn list(store: &Mutex<CredentialStore>, product: &'static Product) ->
             .into_iter()
             .map(str::to_string)
             .collect(),
+        unread: unread.into_iter().collect(),
     }
 }
 

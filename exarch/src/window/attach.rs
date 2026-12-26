@@ -7,7 +7,6 @@ use super::{Ends, Window, greeted, socket};
 use crate::app::{EXARCH, parse_run_name};
 use crate::failure::one_line;
 use crate::place::{Link, Place, carry};
-use crate::wallet::Wallet;
 use crate::{clock, config};
 use std::io::{self, BufRead, BufReader};
 use std::net::Shutdown;
@@ -62,9 +61,7 @@ impl Machine {
         };
         let place = config::place(&name)?;
         // An ssh client told to send them would send the providers' keys.
-        Wallet::of(EXARCH, config::CONFIG_FILE, config::LABEL)
-            .map_err(|why| why.to_string())?
-            .swept()?;
+        crate::wallet()?.swept()?;
         Ok(Self::At { name, place })
     }
 

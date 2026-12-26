@@ -340,6 +340,32 @@ fn a_founder_that_goes_before_the_greeting_stops_the_founding() {
     assert_eq!(home.folders(), Vec::<PathBuf>::new());
 }
 
+/// Its process goes, and with it whatever lock that holds.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_exarchate_that_waits_for_the_vault_ends_with_its_founder() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let home = Home::new();
+    let _model = model(&home);
+    let state = home.at(".local/state/exarch");
+    std::fs::create_dir_all(&state).unwrap();
+    let keys = state.join("keys.json");
+    let made = Command::new("mkfifo").arg(&keys).status();
+    assert!(made.unwrap().success());
+    // No password manager, so the keys are looked for in that file.
+    let mut command = home.exarch(&["--serve"]);
+    command
+        .args(FLAGS)
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere");
+    let mut founder = Stream::open(&mut command);
+    let mut options = std::fs::File::options();
+    options.write(true).custom_flags(libc::O_NONBLOCK);
+    // It opens once somebody reads.
+    let _hung = soon("reading of the vault", || options.open(&keys).ok());
+    founder.close();
+    assert!(!founder.ended());
+}
+
 #[test]
 fn no_key_is_in_the_stream_the_log_or_the_environment_of_the_served_one() {
     let home = Home::new();

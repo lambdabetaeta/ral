@@ -402,13 +402,9 @@ impl Hub {
             return;
         };
         let store = Arc::clone(&holdings.store);
-        // Not on the thread, which may begin late.
-        let mut known = store.lock_ignore_poison();
-        known.begin();
         if let Some(gone) = gone {
-            known.suspend(gone);
+            store.lock_ignore_poison().suspend(gone);
         }
-        drop(known);
         let (reread, hub) = (Arc::clone(&self.reread), Arc::downgrade(self));
         let _reading = thread::spawn(move || {
             let unread = reread(&store);

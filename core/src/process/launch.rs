@@ -267,17 +267,17 @@ impl StdioSpec {
 impl Launch {
     /// Apply the cwd and environment prepared by
     /// [`EnvVars::for_child`](crate::environ::EnvVars::for_child): set the cwd,
-    /// install assignments, then remove unset variables.
+    /// remove unset variables, then install assignments.
     pub(crate) fn situate(&mut self, env: &ChildEnv<'_>) -> Result<&mut Self, Error> {
         self.current_dir(env.cwd());
+        for key in env.unset() {
+            self.env_remove(key);
+        }
         for (key, value) in env.set() {
             let name = || crate::text::quote_native(key);
             nul_free(key, PrepareStep::EnvironmentKey(name()))?;
             nul_free(value, PrepareStep::EnvironmentValue(name()))?;
             self.env(key, value);
-        }
-        for key in env.unset() {
-            self.env_remove(key);
         }
         Ok(self)
     }
@@ -783,6 +783,23 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn a_withheld_variable_that_the_shell_sets_reaches_its_child() {
+        const NAME: &str = "RAL_LAUNCH_TEST_WITHHELD";
+        crate::host::test_support::with_var(NAME, Some("host"), || {
+            crate::host::withhold(NAME);
+            let cwd = crate::test_helper::process_cwd();
+            for (set, had) in [(None, None), (Some("mine"), Some("mine"))] {
+                let env = EnvVars::from_pairs(set.map(|value| (NAME, value))).unwrap();
+                let mut launch = Launch::new("/bin/true");
+                launch.situate(&env.for_child(&cwd, false)).unwrap();
+                let mut told = launch.cmd.get_envs();
+                let (_, value) = told.find(|(name, _)| *name == NAME).unwrap();
+                assert_eq!(value, had.map(std::ffi::OsStr::new));
+            }
+        });
     }
 
     /// Kept or detached.

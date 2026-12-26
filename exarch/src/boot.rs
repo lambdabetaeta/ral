@@ -11,6 +11,7 @@ use ral_core::environ::EnvVars;
 use ral_core::error::Error;
 use ral_core::fact::Reason;
 use ral_core::io::terminal::TerminalState;
+use ral_core::process::Scope;
 use ral_core::protocol::{EngineSpec, FreshSession};
 use ral_core::shell::boot::boot_runtime;
 use ral_core::shell::grant::read_grant;
@@ -37,6 +38,22 @@ pub(crate) fn unless_soon(word: String) -> mpsc::Sender<Infallible> {
         }
     });
     waits
+}
+
+/// What `work` comes to, unless `stop` is cancelled first: its thread, which may hang, is then left.
+pub(crate) fn unless_stopped<T: Send + 'static>(
+    stop: &Scope,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tell, told) = mpsc::channel();
+    std::thread::spawn(move || drop(tell.send(work())));
+    while !stop.is_cancelled() {
+        match told.recv_timeout(Duration::from_millis(20)) {
+            Err(RecvTimeoutError::Timeout) => {}
+            done => return done.ok().filter(|_| !stop.is_cancelled()),
+        }
+    }
+    None
 }
 
 /// Exarch's process half, under either carrier: [`place_runtime`], and `detach`
@@ -484,5 +501,21 @@ mod tests {
         );
         assert!(why.describe().contains(SCRATCH_VAR), "{why}");
         assert!(!why.describe().contains("helper engine"), "{why}");
+    }
+
+    #[test]
+    fn what_ends_as_it_is_stopped_was_stopped() {
+        use ral_core::process::{RootCause, SessionScope};
+        let stop = SessionScope::default();
+        let heard = stop.clone();
+        let work = move || {
+            heard.cancel(RootCause::Cancelled);
+            1
+        };
+        assert_eq!(super::unless_stopped(&stop, work), None);
+        assert_eq!(
+            super::unless_stopped(&SessionScope::default(), || 1),
+            Some(1)
+        );
     }
 }

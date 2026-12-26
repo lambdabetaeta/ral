@@ -3,21 +3,22 @@
 
 use super::{Ends, News, Window};
 use crate::app::STDOUT_LOG;
+use crate::boot;
 use crate::failure::one_line;
 use crate::kept::{Kept, ended};
 use crate::place::carry;
 use crate::provider::credential::CredentialStore;
 use crate::record::AgentId;
 use crate::redirect::Standard;
+use crate::signals;
 use crate::site::{Silent, site};
 use ral_core::own::OwnDir;
 use ral_core::path::open_discard;
-use ral_core::process::{RootCause, SessionScope, forward_ambient};
+use ral_core::process::{RootCause, SessionScope};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, PipeReader, Read, Write as _};
 use std::process::{ChildStdout, Command, Stdio};
-use std::sync::mpsc;
 
 /// What the founder hears: the child's stdout.
 struct Founded {
@@ -62,16 +63,12 @@ pub(crate) fn found(flags: &[OsString], store: &CredentialStore) -> io::Result<E
 
 /// The first window on an exarchate founded by `flags`. A signal ends the wait for its greeting.
 pub(crate) fn opened(flags: &[OsString], store: &CredentialStore) -> Result<Window, String> {
-    let (tell, told) = mpsc::channel();
-    let greeted = tell.clone();
-    let _signals = forward_ambient(move |_| drop(tell.send(None)));
-    let _slow = crate::boot::unless_soon("still waiting for the exarchate to begin".into());
+    let (stop, _signals) = signals::stop();
+    let _slow = boot::unless_soon("still waiting for the exarchate to begin".into());
     let ends = found(flags, store).map_err(|why| format!("could not begin an exarchate: {why}"))?;
-    std::thread::spawn(move || drop(greeted.send(Some(Window::on(ends, || {})))));
-    match told.recv() {
-        Ok(Some(window)) => window.map_err(|why| format!("the exarchate did not begin:\n{why}")),
-        _ => Err("stopped: the exarchate did not begin".into()),
-    }
+    boot::unless_stopped(&stop, move || Window::on(ends, || {}))
+        .ok_or("stopped: the exarchate did not begin")?
+        .map_err(|why| format!("the exarchate did not begin:\n{why}"))
 }
 
 /// `exarch --detach`: found an exarchate, say `words` to it, and end once they are in its log.

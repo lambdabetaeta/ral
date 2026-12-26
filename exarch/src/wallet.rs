@@ -3,7 +3,7 @@
 //! and [`crate::provider`].
 //!
 //! A change checks everything before it writes anything, and writes its store: it is in force once
-//! [`Wallet::refresh`] has read the stores after it. The vault is touched with the
+//! the stores are read again, as [`Wallet::change`] does after it. The vault is touched with the
 //! [`CredentialStore`] unlocked: a keychain may stop to ask the user.
 
 use crate::app::App;
@@ -32,6 +32,12 @@ pub struct Wallet {
     label: &'static str,
 }
 
+/// The stores while [`Wallet::change`] has them written.
+pub struct Writing<'a> {
+    wallet: &'a Wallet,
+    store: &'a Mutex<CredentialStore>,
+}
+
 impl Wallet {
     /// One app's vault and declarations file in its config home.
     ///
@@ -45,8 +51,7 @@ impl Wallet {
         })
     }
 
-    /// Take the environment's keys out of it, then read the stores. What a store does not say, and
-    /// that one keeps this waiting, is told on stderr.
+    /// [`Self::swept`], and then read.
     ///
     /// # Errors
     /// Returns a sentence if declarations cannot be read or decoded.
@@ -55,16 +60,22 @@ impl Wallet {
     /// Must be called while the process is still single-threaded:
     /// the credential scrub mutates the environment.
     pub fn prepare(&self) -> Result<CredentialStore, String> {
-        let store = Mutex::new(self.swept()?);
+        Ok(self.read(self.swept()?))
+    }
+
+    /// `swept` with what the stores say. What one does not, and that one keeps this waiting, is told
+    /// on stderr.
+    pub(crate) fn read(&self, swept: CredentialStore) -> CredentialStore {
+        let store = Mutex::new(swept);
         let _slow = boot::unless_soon(format!("waiting for {OS_VAULT_NAME}, which holds the keys"));
         for why in self.refresh(&store) {
             ral_core::errln!("warning: {why}");
         }
-        Ok(store.into_inner_ignore_poison())
+        store.into_inner_ignore_poison()
     }
 
-    /// The environment's keys, which this takes out of it as [`Self::prepare`] does, and the
-    /// sign-ins that can be read: no vault is asked.
+    /// The environment's keys, which this takes out of it, and the sign-ins that can be read: no
+    /// vault is asked.
     ///
     /// # Errors
     /// As [`Self::prepare`], once every variable is out that may hold a key.
@@ -88,6 +99,12 @@ impl Wallet {
         // Each at once, since the next may hang.
         let declared = match self.declared() {
             Ok(declared) => {
+                // One declared since the launch may have its key in the environment still.
+                for service in &declared {
+                    if let Auth::Key(var) = &service.auth {
+                        ral_core::host::withhold(var);
+                    }
+                }
                 store().renew(reading, Some(&declared), None);
                 declared
             }
@@ -116,38 +133,45 @@ impl Wallet {
         unread
     }
 
+    /// Make `change`, and then have `store` hold what the stores say, as [`Self::refresh`] does.
+    pub fn change<T>(
+        &self,
+        store: &Mutex<CredentialStore>,
+        change: impl FnOnce(&Writing<'_>) -> T,
+    ) -> (T, Unread) {
+        let wallet = self;
+        let made = change(&Writing { wallet, store });
+        (made, self.refresh(store))
+    }
+}
+
+impl Writing<'_> {
     /// Save `key` for the account named `id` at `address`, which is the one that the person was
     /// shown. Where a key is optional, a blank one leaves the service without.
     ///
     /// # Errors
     /// Returns a plain sentence if no such account is known, if it takes no
     /// key, if the key is malformed, or if the vault would not keep it.
-    pub fn set_key(
-        &self,
-        store: &Mutex<CredentialStore>,
-        id: &str,
-        address: &str,
-        key: &str,
-    ) -> Result<(), String> {
-        let service = find(&store.lock_ignore_poison(), id)?.service;
+    pub fn set_key(&self, id: &str, address: &str, key: &str) -> Result<(), String> {
+        let service = find(&self.store.lock_ignore_poison(), id)?.service;
         if !matches!(service.auth, Auth::Key(_)) {
             return Err(format!("{id} takes no key: is it the service you meant?"));
         }
         if key.trim().is_empty() && service.key_optional {
-            return self.forget_key(store, id);
+            return self.forget_key(id);
         }
         // A key-bearing account's label is its service's name.
-        self.keychain.store(id, address, &checked_key(id, key)?)
+        (self.wallet.keychain).store(id, address, &checked_key(id, key)?)
     }
 
-    /// Forget the key saved for the account named `id`, which `store` then uses no more. Total: an
+    /// Forget the key saved for the account named `id`, which is then used no more. Total: an
     /// account with no saved key is not an error.
     ///
     /// # Errors
     /// Returns a plain sentence if the vault would not give the key up.
-    pub fn forget_key(&self, store: &Mutex<CredentialStore>, id: &str) -> Result<(), String> {
-        self.keychain.forget(id)?;
-        store.lock_ignore_poison().suspend(id);
+    pub fn forget_key(&self, id: &str) -> Result<(), String> {
+        self.wallet.keychain.forget(id)?;
+        self.store.lock_ignore_poison().suspend(id);
         Ok(())
     }
 
@@ -160,20 +184,19 @@ impl Wallet {
     /// malformed, or the declarations file or vault refused the write.
     pub fn add_endpoint(
         &self,
-        store: &Mutex<CredentialStore>,
         name: &str,
         endpoint: &str,
         protocol: &str,
         key: &str,
     ) -> Result<(), String> {
-        let service = declare_endpoint(name, endpoint, protocol, self.label)?;
+        let service = declare_endpoint(name, endpoint, protocol, self.wallet.label)?;
         let name = service.name.as_str();
         let typed = Some(key)
             .filter(|k| !k.trim().is_empty())
             .map(|k| checked_key(name, k))
             .transpose()?;
 
-        self.redeclare(store, |declared| {
+        self.redeclare(|declared| {
             if declared.iter().any(|known| known.name.as_str() == name) {
                 return Err(format!("There is already a service called {name}."));
             }
@@ -183,47 +206,43 @@ impl Wallet {
         })?;
         // Declared now, whatever the vault says.
         typed.map_or(Ok(()), |key| {
-            self.keychain.store(name, &service.endpoint, &key)
+            (self.wallet.keychain).store(name, &service.endpoint, &key)
         })
     }
 
-    /// Withdraw the declared endpoint `name`. Its key is [`Self::forget_key`]'s, whose vault may
-    /// hang or refuse.
+    /// Withdraw the declared endpoint `name`, which is then used no more. Its key is
+    /// [`Self::forget_key`]'s, whose vault may hang or refuse.
     ///
     /// # Errors
     /// Returns a plain sentence if `name` is not declared, as no built-in service is, or if the
     /// file refused the write.
-    pub fn undeclare(&self, store: &Mutex<CredentialStore>, name: &str) -> Result<(), String> {
-        self.redeclare(store, |declared| {
+    pub fn undeclare(&self, name: &str) -> Result<(), String> {
+        self.redeclare(|declared| {
             let before = declared.len();
             declared.retain(|known| known.name.as_str() != name);
             if declared.len() < before {
                 return Ok(());
             }
-            let label = self.label;
+            let label = self.wallet.label;
             Err(format!(
                 "{name} is not declared in {label}, so it cannot be removed."
             ))
-        })
+        })?;
+        self.store.lock_ignore_poison().suspend(name);
+        Ok(())
     }
 
     /// Change the declarations as the file has them now: another process may
-    /// have written it since this one read it. What is written is itself a reading for `store`.
+    /// have written it since this one read it.
     fn redeclare(
         &self,
-        store: &Mutex<CredentialStore>,
         change: impl FnOnce(&mut Vec<Service>) -> Result<(), String>,
     ) -> Result<(), String> {
-        let _lock = self.keychain.lock()?;
-        let mut declared = config::load_declared(&self.declarations, self.label)?;
+        let wallet = self.wallet;
+        let _lock = wallet.keychain.lock()?;
+        let mut declared = config::load_declared(&wallet.declarations, wallet.label)?;
         change(&mut declared.services)?;
-        let services = declared.services.clone();
-        config::save_declared(&self.declarations, declared, self.label)?;
-        let mut store = store.lock_ignore_poison();
-        let reading = store.begin();
-        store.renew(reading, Some(&services), None);
-        drop(store);
-        Ok(())
+        config::save_declared(&wallet.declarations, declared, wallet.label)
     }
 }
 
@@ -251,11 +270,21 @@ mod tests {
     impl Wallet {
         fn add(&self, name: &str, at: &str, key: &str) -> Result<(), String> {
             let endpoint = format!("http://localhost/{at}/");
-            self.add_endpoint(&Mutex::default(), name, &endpoint, "completions", key)
+            let add =
+                |stores: &Writing<'_>| stores.add_endpoint(name, &endpoint, "completions", key);
+            self.change(&Mutex::default(), add).0
+        }
+
+        fn undeclare(&self, store: &Mutex<CredentialStore>, name: &str) -> Result<(), String> {
+            self.change(store, |stores| stores.undeclare(name)).0
+        }
+
+        fn forget_key(&self, store: &Mutex<CredentialStore>, id: &str) -> Result<(), String> {
+            self.change(store, |stores| stores.forget_key(id)).0
         }
 
         /// The key held for `local`, once the stores are read anew, and what they did not say.
-        fn read(&self, store: &Mutex<CredentialStore>) -> (Option<String>, String) {
+        fn reread(&self, store: &Mutex<CredentialStore>) -> (Option<String>, String) {
             let unread = Vec::from_iter(self.refresh(store)).join("\n");
             let local = find(&store.lock_ignore_poison(), "local").unwrap();
             (local.tails().1, unread)
@@ -265,8 +294,8 @@ mod tests {
         fn type_key(&self, store: &Mutex<CredentialStore>, key: &str) {
             let rows = entries(&store.lock_ignore_poison());
             let shown = rows.iter().find(|entry| entry.id == "local").unwrap();
-            self.set_key(store, &shown.id, &shown.endpoint, key)
-                .unwrap();
+            let set = |stores: &Writing<'_>| stores.set_key(&shown.id, &shown.endpoint, key);
+            self.change(store, set).0.unwrap();
         }
 
         fn edit(&self, from: &str, to: &str) {
@@ -286,12 +315,12 @@ mod tests {
             |wallet| {
                 let store = Mutex::default();
                 wallet.add("local", "old", OLD).unwrap();
-                assert_eq!(wallet.read(&store), (Some("-old".into()), String::new()));
+                assert_eq!(wallet.reread(&store), (Some("-old".into()), String::new()));
                 let running = find(&store.lock_ignore_poison(), "local").unwrap();
 
                 // Edited by hand.
                 wallet.edit("/old/", "/new/");
-                let (key, why) = wallet.read(&store);
+                let (key, why) = wallet.reread(&store);
                 assert_eq!((key, running.tails()), (None, (None, None)));
                 assert!(
                     why.contains("localhost/new/") && why.contains("again"),
@@ -300,15 +329,15 @@ mod tests {
                 assert!(!why.contains("sk-"), "{why}");
 
                 wallet.type_key(&store, "sk-typed");
-                assert_eq!(wallet.read(&store), (Some("yped".into()), String::new()));
+                assert_eq!(wallet.reread(&store), (Some("yped".into()), String::new()));
 
                 // By a window that has not read the edit; and what was saved before is no more.
                 let stale = Mutex::default();
                 wallet.edit("/new/", "/old/");
-                wallet.read(&stale);
+                wallet.reread(&stale);
                 wallet.edit("/old/", "/new/");
                 wallet.type_key(&stale, "sk-stale");
-                assert_eq!(wallet.read(&store).0, None);
+                assert_eq!(wallet.reread(&store).0, None);
             }
         ));
     }
@@ -320,7 +349,7 @@ mod tests {
             || alone(|wallet| {
                 let store = Mutex::default();
                 wallet.add("local", "old", OLD).unwrap();
-                wallet.read(&store);
+                wallet.reread(&store);
                 let running = find(&store.lock_ignore_poison(), "local").unwrap();
                 let kept = std::fs::read(wallet.keys()).unwrap();
                 std::fs::write(wallet.keys(), "{").unwrap();
@@ -331,11 +360,11 @@ mod tests {
                 // Nor to one that uses it still, where the declarations cannot be read.
                 let config = std::fs::read(wallet.declarations.path()).unwrap();
                 std::fs::write(wallet.declarations.path(), "return [").unwrap();
-                wallet.read(&store);
+                wallet.refresh(&store);
                 assert!(running.credential().is_none());
                 std::fs::write(wallet.declarations.path(), config).unwrap();
                 wallet.add("local", "new", "").unwrap();
-                assert_eq!(wallet.read(&store).0, None);
+                assert_eq!(wallet.reread(&store).0, None);
             })
         );
     }
@@ -348,14 +377,14 @@ mod tests {
                 let store = Mutex::default();
                 wallet.add("local", "old", OLD).unwrap();
                 std::fs::write(wallet.keys(), format!(r#"{{"local": "{OLD}"}}"#)).unwrap();
-                let (key, why) = wallet.read(&store);
+                let (key, why) = wallet.reread(&store);
                 assert_eq!(key, None);
                 assert!(
                     why.contains("the key saved for local") && !why.contains(OLD),
                     "{why}"
                 );
                 wallet.forget_key(&store, "local").unwrap();
-                assert_eq!(wallet.read(&store), (None, String::new()));
+                assert_eq!(wallet.reread(&store), (None, String::new()));
             })
         );
     }
@@ -382,18 +411,18 @@ mod tests {
                 std::fs::remove_file(config).unwrap();
                 let store = Mutex::default();
                 wallet.add("local", "old", OLD).unwrap();
-                wallet.read(&store);
+                wallet.reread(&store);
                 std::fs::write(config, half).unwrap();
-                let (key, why) = wallet.read(&store);
+                let (key, why) = wallet.reread(&store);
                 assert_eq!(key.as_deref(), Some("-old"));
                 assert!(why.starts_with("the services stay as they were: "), "{why}");
                 wallet.type_key(&store, "sk-typed");
-                assert_eq!(wallet.read(&store).0.as_deref(), Some("-old"));
+                assert_eq!(wallet.reread(&store).0.as_deref(), Some("-old"));
 
                 std::fs::remove_file(config).unwrap();
                 wallet.add("local", "old", "").unwrap();
                 std::fs::write(wallet.keys(), "{").unwrap();
-                let (key, why) = wallet.read(&store);
+                let (key, why) = wallet.reread(&store);
                 assert_eq!(key.as_deref(), Some("-old"));
                 assert_eq!(why.lines().count(), 1, "one vault, one complaint: {why}");
             });
@@ -428,6 +457,25 @@ mod tests {
                 let _held = wallet.keychain.lock().unwrap();
                 let refusal = wallet.add("third", "old", "").unwrap_err();
                 assert!(refusal.contains("another program"), "{refusal}");
+            })
+        );
+    }
+
+    #[test]
+    fn the_variable_of_a_service_declared_after_the_launch_is_hidden_from_shells() {
+        ral_core::isolated!(
+            the_variable_of_a_service_declared_after_the_launch_is_hidden_from_shells,
+            || alone(|wallet| {
+                // SAFETY: as above.
+                unsafe { std::env::set_var("LOCAL_API_KEY", "sk-planted") };
+                let seen = || {
+                    let shell = ral_core::environ::EnvVars::new();
+                    shell.visible().any(|(name, _)| name == "LOCAL_API_KEY")
+                };
+                drop(wallet.swept().unwrap());
+                assert!(seen(), "it is no key yet");
+                wallet.add("local", "old", "").unwrap();
+                assert!(!seen());
             })
         );
     }

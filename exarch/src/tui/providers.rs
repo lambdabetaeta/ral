@@ -12,10 +12,9 @@ use super::palette::{CYAN, Col, LIME, ORANGE, PURPLE, RED, SLATE};
 use super::text;
 use crate::provider::Bureau;
 use crate::provider::accounts::{Entry, Source, entries};
-use crate::provider::credential::CredentialStore;
 use crate::provider::identity;
 use crate::provider::oauth;
-use crate::wallet::Wallet;
+use crate::wallet::{Wallet, Writing};
 use ral_core::sync::LockExt;
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
@@ -23,7 +22,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 
 const BODY_W: u16 = 94;
@@ -178,17 +177,16 @@ impl Change {
     /// no more: whatever comes after may hang. Returns what else is to be said.
     fn apply(
         &self,
-        wallet: &Wallet,
-        store: &Mutex<CredentialStore>,
+        stores: &Writing<'_>,
         tell: impl Fn(Option<&str>),
     ) -> Result<&'static str, String> {
         match self {
             Self::SetKey { entry, key } => {
-                wallet.set_key(store, &entry.id, &entry.endpoint, key)?;
+                stores.set_key(&entry.id, &entry.endpoint, key)?;
                 tell(key.trim().is_empty().then_some(&entry.id));
             }
             Self::ForgetKey(id) => {
-                wallet.forget_key(store, id)?;
+                stores.forget_key(id)?;
                 tell(Some(id));
             }
             Self::AddEndpoint {
@@ -197,14 +195,14 @@ impl Change {
                 protocol,
                 key,
             } => {
-                let added = wallet.add_endpoint(store, name, address, protocol, key);
+                let added = stores.add_endpoint(name, address, protocol, key);
                 tell(None);
                 added?;
             }
             Self::Remove(id) => {
-                wallet.undeclare(store, id)?;
+                stores.undeclare(id)?;
                 tell(Some(id));
-                wallet.forget_key(store, id)?;
+                stores.forget_key(id)?;
             }
             Self::SignOut(id) => {
                 let token = oauth::sign_out(id)?.ok_or_else(|| format!("{id} is not signed in"))?;
@@ -562,15 +560,11 @@ pub(super) fn providers(app: &mut App, bureau: &Bureau) {
         return;
     };
     let table = entries(&holdings.store.lock_ignore_poison());
-    match Wallet::of(
-        crate::app::EXARCH,
-        crate::config::CONFIG_FILE,
-        crate::config::LABEL,
-    ) {
+    match crate::wallet() {
         Ok(wallet) => app.open(Overlay::Providers(ProvidersOverlay::new(table, wallet))),
         Err(e) => {
             let focused = app.tabs.focused();
-            app.push_error(focused, &e.to_string());
+            app.push_error(focused, &e);
         }
     }
 }
@@ -614,11 +608,11 @@ pub(super) fn input(
     o.status = Some(Ok(format!("waiting for {}…", o.vault)));
     // Not the UI thread's to wait for: a vault may hang.
     thread::spawn(move || {
-        let result = change.apply(&wallet, &store, |gone| {
+        let tell = |gone: Option<&str>| {
             let gone = gone.map(str::to_owned);
             drop(jobs.send(Box::new(move |app, _| app.window.accounts(gone))));
-        });
-        let unread = wallet.refresh(&store);
+        };
+        let (result, unread) = wallet.change(&store, |stores| change.apply(stores, tell));
         let fresh = entries(&store.lock_ignore_poison());
         drop(jobs.send(Box::new(move |app, _| {
             app.tell_unread(unread);
@@ -686,6 +680,7 @@ fn note_if_running(app: &mut App, id: &str, text: &str) {
 mod tests {
     use super::*;
     use crate::provider::Holdings;
+    use crate::provider::credential::CredentialStore;
     use crate::tui::app::tests::{app_for_host, ctx};
     use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
 

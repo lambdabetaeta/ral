@@ -206,6 +206,8 @@ struct Layers {
     saved: Option<Arc<Credential>>,
     /// What a service whose key is optional is asked with when neither layer has one.
     unkeyed: Option<Arc<Credential>>,
+    /// The first reading that may fill these.
+    since: u64,
 }
 
 impl std::fmt::Debug for Access {
@@ -248,9 +250,11 @@ impl Account {
 
     /// Hold what the vault has. A key that says the same stays, and with it its signer and what its
     /// service has said.
-    fn hold(&self, key: Option<Secret>) {
+    fn hold(&self, reading: u64, key: Option<Secret>) {
         let mut layers = self.access.layers();
-        if layers.saved.as_ref().and_then(|held| held.key()) != key.as_ref() {
+        if reading >= layers.since
+            && layers.saved.as_ref().and_then(|held| held.key()) != key.as_ref()
+        {
             layers.saved = key.map(|key| Credential::of(Kind::Key(key)));
         }
     }
@@ -371,16 +375,17 @@ impl CredentialStore {
 
     /// Use `id`'s saved credential no more, nor a declared service at all, unless a reading begun
     /// after this finds it. The store that had it is to be written before.
-    pub(crate) fn suspend(&mut self, id: &str) {
-        self.begin();
+    pub(crate) fn suspend(&self, id: &str) {
         let Some(account) = self.accounts.iter().find(|a| a.id.as_str() == id) else {
             return;
         };
+        let mut layers = account.access.layers();
         if identity::built_in(&account.service.name).is_some() {
-            account.access.layers().saved = None;
+            layers.saved = None;
         } else {
-            account.withdraw();
+            *layers = Layers::default();
         }
+        layers.since = self.readings + 1;
     }
 
     /// Take on the `declared` services and the sign-ins; of `None`, not read, the accounts stay.
@@ -409,8 +414,10 @@ impl CredentialStore {
                 .map(|login| oauth::to_account(&login.snapshot()));
             signed_in = succeed(signed_in, fresh);
             for (account, login) in signed_in.iter().zip(logins) {
-                (account.access.layers().saved)
-                    .get_or_insert_with(|| Credential::of(Kind::SignIn(login)));
+                let mut layers = account.access.layers();
+                if reading >= layers.since {
+                    (layers.saved).get_or_insert_with(|| Credential::of(Kind::SignIn(login)));
+                }
             }
         }
         if let Some(declared) = declared {
@@ -418,6 +425,9 @@ impl CredentialStore {
             keyed = succeed(keyed, services.map(Account::of_service));
             for account in &keyed {
                 let mut layers = account.access.layers();
+                if reading < layers.since {
+                    continue;
+                }
                 layers.environment = self.environment.get(&account.id).cloned();
                 if account.service.key_optional {
                     (layers.unkeyed).get_or_insert_with(|| Credential::of(Kind::Keyless));
@@ -433,7 +443,7 @@ impl CredentialStore {
     pub(crate) fn keep(&self, reading: u64, service: &Service, key: Option<Secret>) -> bool {
         let latest = reading == self.readings;
         if latest && let Some(account) = self.accounts.iter().find(|a| a.service == *service) {
-            account.hold(key);
+            account.hold(reading, key);
         }
         latest
     }
@@ -517,11 +527,11 @@ mod tests {
 
     impl Account {
         pub(crate) fn save(&self, key: Secret) {
-            self.hold(Some(key));
+            self.hold(u64::MAX, Some(key));
         }
 
         fn forget(&self) {
-            self.hold(None);
+            self.hold(u64::MAX, None);
         }
     }
 
@@ -550,8 +560,19 @@ mod tests {
         let openrouter = known(&store, "openrouter").clone();
         let stale = store.begin();
         assert!(store.keep(stale, &openrouter.service, Some("sk-first".into())));
+        // Which says nothing of the others that it reads.
         store.suspend("openrouter");
-        assert!(!store.keep(stale, &openrouter.service, Some("sk-first".into())));
+        let deepseek = known(&store, "deepseek").clone();
+        for account in [&openrouter, &deepseek] {
+            assert!(store.keep(stale, &account.service, Some("sk-first".into())));
+        }
+        assert_eq!(
+            [sent(&openrouter), sent(&deepseek)],
+            [None, Some("sk-first".into())]
+        );
+        store.begin();
+        assert!(!store.keep(stale, &deepseek.service, Some("sk-stale".into())));
+        assert_eq!(sent(&deepseek).as_deref(), Some("sk-first"));
         store.renew(stale, Some(&[service]), Some(Vec::new()));
         assert_eq!(sent(&openrouter), None);
         assert!(store.known().eq(CredentialStore::of(&[]).known()));

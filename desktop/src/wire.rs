@@ -79,6 +79,8 @@ pub(crate) struct AccountList {
     pub(crate) accounts: Vec<Account>,
     pub(crate) vault: String,
     pub(crate) protocols: Vec<String>,
+    /// Why any store did not say what it holds, where it was just read.
+    pub(crate) unread: Vec<String>,
 }
 
 /// Unknown model capabilities admit reasoning; gray out only on positive absence.
