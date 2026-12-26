@@ -44,9 +44,11 @@ fn kept(launch: ProgramLaunch, placement: Placement, scope: &Scope) -> Unstarted
 
 fn detached(launch: ProgramLaunch, scope: &Scope) -> Unstarted {
     // With streams, which `ProgramLaunch::spawn_detached` would take away.
-    #[allow(clippy::match_same_arms, reason = "of one type on macOS alone")]
     match launch {
         ProgramLaunch::Direct(launch) => launch.spawn_detached(scope),
+        #[cfg(target_os = "linux")]
+        ProgramLaunch::Wrapped(launch) => launch.spawn_detached(scope),
+        #[cfg(target_os = "macos")]
         ProgramLaunch::Wrapped(launch) => launch.spawn_detached(scope),
     }
     .expect_err("the report must prevent a detached spawn from succeeding")

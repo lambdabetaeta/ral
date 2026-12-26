@@ -143,10 +143,12 @@ impl ProgramLaunch {
         scope: &crate::process::Scope,
     ) -> Result<crate::process::group::Survivor, crate::process::Unstarted> {
         use crate::process::StdioSpec::Null;
-        #[allow(clippy::match_same_arms, reason = "of one type on macOS alone")]
         self.launch_mut().stdin(Null).stdout(Null).stderr(Null);
         match self {
             Self::Direct(launch) => launch.spawn_detached(scope),
+            #[cfg(target_os = "linux")]
+            Self::Wrapped(launch) => launch.spawn_detached(scope),
+            #[cfg(target_os = "macos")]
             Self::Wrapped(launch) => launch.spawn_detached(scope),
         }
     }
@@ -167,9 +169,11 @@ impl ProgramLaunch {
 
     #[cfg(all(test, unix))]
     pub(crate) fn output(self) -> Result<std::process::Output, crate::process::Unstarted> {
-        #[allow(clippy::match_same_arms, reason = "of one type on macOS alone")]
         match self {
             Self::Direct(launch) => launch.output(),
+            #[cfg(target_os = "linux")]
+            Self::Wrapped(launch) => launch.output(),
+            #[cfg(target_os = "macos")]
             Self::Wrapped(launch) => launch.output(),
         }
     }

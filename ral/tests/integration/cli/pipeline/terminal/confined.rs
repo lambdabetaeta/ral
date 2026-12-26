@@ -231,25 +231,29 @@ fn a_key_ends_a_confined_line_and_not_the_shell() {
 #[test]
 fn a_confined_shell_has_job_control() {
     let _proof = ral_core::require_confinement!();
-    const READ: &str = r#"$| = 1; $SIG{CONT} = sub { print "back", 6 * 7, "\n" };
+    // `%SIG` would defer the handler to the end of a read that the signal came just before.
+    const READ: &str = r#"use POSIX qw(SIGCONT sigaction); $| = 1;
+        sigaction SIGCONT, POSIX::SigAction->new(sub { print "back", 6 * 7, "\n" });
         print "go", 6 * 7, "\n"; while (<>) { print "in:$_" }"#;
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("read.pl"), READ).unwrap();
     let line = confined("^bash --norc --noprofile -i");
     at_a_prompt_and_in_a_script(dir.path(), &line, |mut session, interactive| {
         for (keys, answer) in [
-            ("PS1=; echo up$((6*7))\r", "up42"),
+            ("PS1=ready; echo up$((6*7))\r", "up42"),
             ("perl read.pl\r", "go42"),
             ("typed\r", "in:typed"),
             ("\x1a", "Stopped"),
             ("echo jobs$((6*7))\r", "jobs42"),
             ("fg\r", "back42"),
             ("again\r", "in:again"),
-            ("\x03", "^C"),
+            // Bash loses a line typed before it prompts again.
+            ("\x03", "ready"),
             ("echo lives$((6*7))\r", "lives42"),
         ] {
+            let sent = session.text().len();
             session.send(keys);
-            let said = session.wait_until(WAIT, |t| t.contains(answer));
+            let said = session.wait_until(WAIT, |t| t[sent..].contains(answer));
             assert!(said, "{keys:?}, {interactive}: {}", session.text());
         }
         session.resize(33, 101);
