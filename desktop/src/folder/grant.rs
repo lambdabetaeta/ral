@@ -14,8 +14,8 @@ pub fn admit_documents(path: &Path, name: &str) -> Result<Folder, String> {
     Ok(folder)
 }
 
-/// Refuse home, its ancestors and settings trees, but for a strict descendant of a temp
-/// folder that such a tree holds.
+/// Refuse home, its ancestors and settings trees, but for a tree's folder of documents, and
+/// a strict descendant of a temp folder that such a tree holds.
 fn refuse_too_much(root: &RealPath, territory: &Territory) -> Result<(), String> {
     let home = &territory.home;
     if root.contains_folded(home) {
@@ -48,13 +48,16 @@ fn refuse_too_much(root: &RealPath, territory: &Territory) -> Result<(), String>
         )
     };
     // Refuse a root that lies in a tree before advising a folder inside one that holds a tree.
-    let trees = || territory.settings.iter().filter(|tree| !spared(tree));
+    let trees = || territory.settings.iter().filter(|(tree, _)| !spared(tree));
     let hidden = (root.relative_to(home).unwrap_or_default().first())
         .is_some_and(|first| first.as_os_str().as_encoded_bytes().starts_with(b"."));
-    if trees().any(|tree| tree.contains_folded(root)) || hidden && !spared(home) {
+    let in_settings = |(tree, documents): &(RealPath, Option<RealPath>)| {
+        tree.contains_folded(root) && !documents.as_ref().is_some_and(|d| d.contains(root))
+    };
+    if trees().any(in_settings) || hidden && !spared(home) {
         return Err(settings_refusal());
     }
-    if let Some(tree) = trees().find(|tree| root.contains_folded(tree)) {
+    if let Some((tree, _)) = trees().find(|(tree, _)| root.contains_folded(tree)) {
         return Err(format!(
             "{root} holds {tree}, where the programs on this computer keep their own settings, \
              and some of what is kept there runs by itself the next time you sign in. \
@@ -67,13 +70,14 @@ fn refuse_too_much(root: &RealPath, territory: &Territory) -> Result<(), String>
 #[derive(Debug)]
 struct Territory {
     home: RealPath,
-    settings: Vec<RealPath>,
+    settings: Vec<(RealPath, Option<RealPath>)>,
     scratch: RealPath,
 }
 
 impl Territory {
     fn of_this_host(product_name: &str) -> Result<Self, String> {
         Self::of(
+            std::env::consts::OS,
             ral_core::host::layout_home().as_deref(),
             ral_core::host::var_os,
             &ral_core::host::temp_dir(),
@@ -82,6 +86,7 @@ impl Territory {
     }
 
     fn of(
+        os: &str,
         home: Option<&Path>,
         env: impl Fn(&str) -> Option<std::ffi::OsString>,
         temp: &Path,
@@ -96,9 +101,13 @@ impl Territory {
         })?;
         Ok(Self {
             home: position(home, product_name)?,
-            settings: settings_trees(home, env)
-                .iter()
-                .map(|p| position(p, product_name))
+            settings: settings_trees(os, home, env)
+                .into_iter()
+                .map(|(tree, documents)| {
+                    // One that cannot be looked up spares nothing.
+                    let documents = documents.and_then(|d| position(&d, product_name).ok());
+                    Ok::<_, String>((position(&tree, product_name)?, documents))
+                })
                 .collect::<Result<_, _>>()?,
             scratch: position(temp, product_name)?,
         })
@@ -138,7 +147,9 @@ mod tests {
             let app_data = self.home.join("AppData");
             let at = |path: PathBuf| position(&path, "Synod").expect("a fixture resolves");
             Territory {
-                settings: vec![at(app_data.join("Roaming")), at(app_data.join("Local"))],
+                settings: ["Roaming", "Local"]
+                    .map(|tree| (at(app_data.join(tree)), None))
+                    .into(),
                 scratch: at(app_data.join("Local").join("Temp")),
                 home: at(self.home.clone()),
             }
@@ -155,8 +166,14 @@ mod tests {
         let dir = workshop("grant-absent-settings");
         let home = dir.path().join("ada");
         std::fs::create_dir(&home).expect("home fixture");
-        let territory = Territory::of(Some(&home), |_| None, &dir.path().join("tmp"), "Synod")
-            .expect("the territory resolves");
+        let territory = Territory::of(
+            "linux",
+            Some(&home),
+            |_| None,
+            &dir.path().join("tmp"),
+            "Synod",
+        )
+        .expect("the territory resolves");
         let tree = home.join(".config");
         assert!(!tree.exists(), "the settings tree must be absent: {tree:?}");
         let root = position(&tree.join("autostart"), "Synod").expect("an absent folder resolves");
@@ -211,8 +228,9 @@ mod tests {
         let home = dir.path().join("ada");
         for moved in ["ada/cfg", "cfg", "tmp/cfg"].map(|at| dir.path().join(at)) {
             let env = |name: &str| (name == "XDG_CONFIG_HOME").then(|| moved.clone().into());
-            let territory = Territory::of(Some(&home), env, &dir.path().join("tmp"), "Synod")
-                .expect("the territory resolves");
+            let territory =
+                Territory::of("linux", Some(&home), env, &dir.path().join("tmp"), "Synod")
+                    .expect("the territory resolves");
             let root = position(&moved.join("ral"), "Synod").expect("a fixture resolves");
             let why = refuse_too_much(&root, &territory).expect_err("a moved settings folder");
             assert!(why.contains("keep their own settings"), "{why}");
@@ -225,7 +243,7 @@ mod tests {
         let home = dir.path().join("ada");
         let moved = home.join(".dots").join("config");
         let env = |name: &str| (name == "XDG_CONFIG_HOME").then(|| moved.clone().into());
-        let territory = Territory::of(Some(&home), env, &dir.path().join("tmp"), "Synod")
+        let territory = Territory::of("linux", Some(&home), env, &dir.path().join("tmp"), "Synod")
             .expect("the territory resolves");
         for outer in [".local", ".dots"] {
             let root = position(&home.join(outer), "Synod").expect("a fixture resolves");
@@ -235,8 +253,50 @@ mod tests {
     }
 
     #[test]
+    fn of_a_macs_library_only_icloud_drive_may_be_shared() {
+        let dir = workshop("grant-icloud");
+        let home = dir.path().join("ada");
+        let mobile = home.join("Library/Mobile Documents");
+        let drive = mobile.join("com~apple~CloudDocs");
+        std::fs::create_dir_all(drive.join("Documents")).expect("iCloud Drive fixture");
+        std::fs::create_dir_all(home.join("Library/Preferences")).expect("Library fixture");
+        let moved = drive.join("dots");
+        let judged = |root: &Path, config: Option<&Path>| {
+            let env = |name: &str| config.filter(|_| name == "XDG_CONFIG_HOME").map(Into::into);
+            let temp = dir.path().join("tmp");
+            let territory = Territory::of("macos", Some(&home), env, &temp, "Synod")
+                .expect("the territory resolves");
+            let root = position(root, "Synod").expect("a fixture resolves");
+            refuse_too_much(&root, &territory)
+        };
+        for folder in [&drive, &drive.join("Documents"), &drive.join("job")] {
+            judged(folder, None).unwrap();
+        }
+        for folder in [
+            "Library",
+            "Library/Preferences",
+            "Library/Mobile Documents",
+            "Library/Mobile Documents/com~apple~Pages/Documents",
+            "Library/Mobile Documents/com~apple~CloudDocs-not",
+        ] {
+            judged(&home.join(folder), None).expect_err(folder);
+        }
+        judged(&moved, Some(&moved)).expect_err("settings moved into iCloud Drive");
+        judged(&drive, Some(&moved)).expect_err("iCloud Drive holding moved settings");
+        #[cfg(unix)]
+        {
+            let documents = home.join("Documents");
+            std::os::unix::fs::symlink(drive.join("Documents"), &documents).expect("a link in");
+            judged(&documents, None).unwrap();
+            let out = drive.join("out");
+            std::os::unix::fs::symlink(home.join("Library/Preferences"), &out).expect("a link out");
+            judged(&out, None).expect_err("a link out of iCloud Drive");
+        }
+    }
+
+    #[test]
     fn without_a_home_nothing_can_be_judged() {
-        Territory::of(None, |_| None, Path::new("/tmp"), "Synod").expect_err("no home");
+        Territory::of("linux", None, |_| None, Path::new("/tmp"), "Synod").expect_err("no home");
     }
 
     #[cfg(windows)]

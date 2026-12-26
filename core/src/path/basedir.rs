@@ -78,28 +78,41 @@ pub(crate) fn resolve_xdg_in(
 }
 
 /// Every tree where programs keep settings: the defaults under `home`, and
-/// wherever `env` moves them.
+/// wherever `env` moves them. Each comes with the one folder in it that holds documents, if any.
 ///
 /// `~/.local` is listed besides the three defaults it holds, as it may be a link.
-pub fn settings_trees(home: &Path, env: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
-    let (vars, dirs): (&[_], &[_]) = if cfg!(windows) {
-        (&["APPDATA", "LOCALAPPDATA"], &[".local", "AppData"])
-    } else if cfg!(target_os = "macos") {
-        (&[], &[".local", "Library"])
+pub fn settings_trees(
+    os: &str,
+    home: &Path,
+    env: impl Fn(&str) -> Option<OsString>,
+) -> Vec<(PathBuf, Option<PathBuf>)> {
+    let (vars, dirs): (&[_], &[_]) = if os == "windows" {
+        (
+            &["APPDATA", "LOCALAPPDATA"],
+            &[(".local", None), ("AppData", None)],
+        )
+    } else if os == "macos" {
+        let icloud_drive = Some("Mobile Documents/com~apple~CloudDocs");
+        (&[], &[(".local", None), ("Library", icloud_drive)])
     } else {
-        (&[], &[".local"])
+        (&[], &[(".local", None)])
     };
     let kinds = XdgKind::VARIANTS.iter();
-    let defaults = kinds.clone().map(|kind| kind.default_suffix());
+    let defaults = kinds.clone().map(|kind| (kind.default_suffix(), None));
     let moved = kinds.map(|kind| kind.env_var()).chain(vars.iter().copied());
     defaults
         .chain(dirs.iter().copied())
-        .map(|sub| join_slash(home, sub))
+        .map(|(sub, documents)| {
+            let tree = join_slash(home, sub);
+            let documents = documents.map(|sub| join_slash(&tree, sub));
+            (tree, documents)
+        })
         .chain(
             moved
                 .filter_map(env)
                 .map(PathBuf::from)
-                .filter(|dir| is_absolute(dir)),
+                .filter(|dir| is_absolute(dir))
+                .map(|dir| (dir, None)),
         )
         .collect()
 }

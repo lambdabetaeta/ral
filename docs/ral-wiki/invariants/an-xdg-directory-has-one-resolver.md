@@ -9,7 +9,7 @@ A grant's `xdg-config` place and the directory ral and exarch read their own fil
 ## Where
 
 - `resolve_xdg_in` and `XdgKind::default_suffix` (`core/src/path/basedir.rs`), closed over their environment by `host::xdg` (`core/src/host.rs`), the `xdg:` prefix (`core/src/path/abbrev.rs`), the freeze (`core/src/authority/grant/freeze.rs`) and the toolchain defaults (`core/src/authority/grant/toolchains.rs`).
-- `settings_trees` (`core/src/path/basedir.rs`) resolves none: it lists every default and override at once, with `AppData` on Windows and `Library` on macOS, for a refusal that must miss none (`desktop/src/folder/grant.rs`).
+- `settings_trees` (`core/src/path/basedir.rs`) resolves none: it lists every default and override at once, with `AppData` on Windows and `Library` on macOS, the latter but for iCloud Drive (`Mobile Documents/com~apple~CloudDocs`), for a refusal that must miss none (`desktop/src/folder/grant.rs`).
 - A completer resolves none itself: it asks the engine (`Probe::BaseDir`), which answers as evaluation does.
 - Pinned by `resolution_follows_the_override_then_the_home_default` (`core/src/path/basedir.rs`).
 
