@@ -4,7 +4,7 @@
 
 use super::fault::{self, Remedy};
 use super::mail::{read_message, read_wakeup};
-use super::{Author, Display, EnquiryAction, Forensic, Record, Status, Transcript, Voice};
+use super::{Display, EnquiryAction, Forensic, Record, Status, Transcript, Voice};
 use crate::card::{self, Landed, Mark, Role, Span, elapsed_phrase};
 use crate::provider::{PATIENCE, StopReason, notable_stop};
 use ral_core::fact::Done;
@@ -126,18 +126,6 @@ impl Event {
                 ..
             } if notable_stop(&StopReason::from(raw.clone())) => {
                 Self::new(Sign::Note, "turn", None, &format!("stopped: {raw}"))
-            }
-            Transcript::Gisted { gists } if gists.iter().all(|gist| gist.by == Author::Copied) => {
-                let span = gists
-                    .iter()
-                    .fold(gists.first.span, |all, gist| all.hull(gist.span));
-                let name = span.to_string();
-                Self::new(
-                    Sign::Note,
-                    "gist",
-                    Some(&name),
-                    "opening lines copied by exarch",
-                )
             }
             Transcript::Rewound { anchor } => {
                 let name = format!("turn {anchor}");

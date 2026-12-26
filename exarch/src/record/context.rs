@@ -35,6 +35,7 @@ pub use tree::{Author, Stretch};
 use super::{AgentId, Locus, Record, Recorded, Refusal, Transcript, Voice};
 use crate::failure::ContextFailure;
 use crate::provider::{Thinker, keep_thoughts};
+use crate::record::recover::instant;
 use genai::chat::{ChatMessage, ContentPart, ToolResponse};
 use ral_core::own::OwnDir;
 use serde::{Deserialize, Serialize};
@@ -94,6 +95,8 @@ struct Turn {
     /// The agent that recorded it.
     agent: AgentId,
     kind: Kind,
+    /// Its first and last record's times, in Unix milliseconds.
+    ran: (u64, u64),
     /// A prompt, clipped to [`COPIED_BYTES`]; else the reply's opening line.
     opening: String,
     /// Serialised bytes of its messages without thoughts.
@@ -251,6 +254,15 @@ impl Context {
             .map(|turn| turn.id)
     }
 
+    /// When the turns of `of` ran: the one line a gist carries. In UTC, so
+    /// that it is a function of the record and never changes once sent.
+    pub(crate) fn when(&self, of: Span) -> String {
+        let ran = self.tree.within(of).map(|turn| turn.ran);
+        let ran = ran.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+        ran.and_then(|(from, to)| Some(crate::clock::range(instant(from)?, instant(to)?)))
+            .unwrap_or_else(|| "at unrecorded times".into())
+    }
+
     /// The id the next prompt or assistant message takes, minted here and
     /// never chosen by a caller.
     pub(crate) fn next_id(&self) -> u64 {
@@ -286,9 +298,10 @@ impl Context {
                     Node::Turn(turn) => (turn.kind.into(), opening_line(&turn.opening), turn.bytes),
                     Node::Gist(span, gist) => {
                         let text = gist.showing(folded);
+                        let line = opening_line(text.map_or("", |words| &words.text));
                         (
                             NodeKind::Gist,
-                            opening_line(text.map_or("", |words| &words.text)),
+                            format!("{} · {line}", self.when(span)),
                             message_bytes(&[self.gist_message(span, gist, folded)]),
                         )
                     }

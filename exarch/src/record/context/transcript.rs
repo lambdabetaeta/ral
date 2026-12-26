@@ -50,6 +50,8 @@ impl From<Kind> for NodeKind {
 pub struct Entry {
     pub span: Span,
     pub kind: NodeKind,
+    /// When its turns ran.
+    pub when: String,
     /// An estimate, of the turns the node stands for.
     pub tokens: UnsignedInt<u64>,
     /// The gist, or the start of the turn's first line.
@@ -237,6 +239,7 @@ impl Context {
         Entry {
             span: node.span(),
             kind,
+            when: self.when(node.span()),
             tokens: UnsignedInt(tokens(node.bytes())),
             text,
         }

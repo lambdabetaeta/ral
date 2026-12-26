@@ -91,6 +91,7 @@ impl Context {
     pub(crate) fn step_transcript(&mut self, record: Recorded<Transcript>) -> Result<(), String> {
         let (mut state, gisted) = self.check(&record)?;
         let index = self.len;
+        let at = record.at_unix_ms();
         let protocol = record.value();
         match protocol {
             Transcript::System { text } => {
@@ -126,7 +127,7 @@ impl Context {
             | Transcript::ToolDispatched { .. }
             | Transcript::ToolResult(_)
             | Transcript::Looked(_) => {}
-            Transcript::AssistantMessage { .. } => self.answered_at = Some(record.at_unix_ms()),
+            Transcript::AssistantMessage { .. } => self.answered_at = Some(at),
         }
         self.len = index + 1;
         self.state = state;
@@ -140,6 +141,7 @@ impl Context {
                 agent: self.agent,
                 kind,
                 opening,
+                ran: (at, at),
                 bytes: 0,
                 body: Body::Here {
                     records: Vec::new(),
@@ -152,6 +154,7 @@ impl Context {
             .growable_mut()
             .expect("a checked record lands on a turn that grows");
         turn.bytes = turn.bytes.saturating_add(bytes);
+        turn.ran.1 = turn.ran.1.max(at);
         match &mut turn.body {
             Body::Here { records } => records.push(record),
             Body::Gone { .. } => unreachable!("a turn under no gist is here"),

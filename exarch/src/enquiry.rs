@@ -532,6 +532,7 @@ impl Datum for Entry {
             self.span,
             [
                 ("kind", self.kind.encode()),
+                ("when", self.when.encode()),
                 ("tokens", self.tokens.encode()),
                 ("text", self.text.encode()),
             ],
@@ -539,10 +540,11 @@ impl Datum for Entry {
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        exact_keys(v, &["from", "to", "kind", "tokens", "text"])?;
+        exact_keys(v, &["from", "to", "kind", "when", "tokens", "text"])?;
         Ok(Self {
             span: ends(v)?,
             kind: field(v, "kind")?,
+            when: field(v, "when")?,
             tokens: field(v, "tokens")?,
             text: field(v, "text")?,
         })

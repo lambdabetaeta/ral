@@ -68,15 +68,16 @@ impl Dispatch<'_> {
         let all = gists
             .iter()
             .fold(gists.first.span, |all, gist| all.hull(gist.span));
-        let subject = all.to_string();
-        let subject = Some(subject.as_str());
+        let turns = all.to_string();
         // Past the brink one gist over everything is enough.
         let fill = self.reading()?.past_brink();
         let filled = self.body.log.context().gistable(&gists, fill);
         let filled = filled.map_err(|cause| {
             let error = refused("exarch-context `gist", cause);
-            refuse(&mut self.body.log, act, subject, error)
+            refuse(&mut self.body.log, act, Some(&turns), error)
         })?;
+        let subject = format!("{turns}, {}", self.body.log.context().when(all));
+        let subject = Some(subject.as_str());
         let count = gists.iter().count();
         let taken = if count == 1 {
             "1 gist taken".into()

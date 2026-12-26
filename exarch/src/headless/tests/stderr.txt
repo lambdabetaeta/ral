@@ -40,7 +40,6 @@
 ▪ turn stopped: content_filter
 ▪ rewind [turn 3]
 ▪ clear
-▪ gist [turns 4–18] opening lines copied by exarch
 ▪ note restart withdrew one message from you
   read a
 [turn 5]

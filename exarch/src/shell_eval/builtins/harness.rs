@@ -488,13 +488,14 @@ Look underneath
 
 Both answer rows, oldest first:
 
-    [[from: Int, to: Int, kind: <…>, tokens: Int, text: Str]]
+    [[from: Int, to: Int, kind: <…>, when: Str, tokens: Int, text: Str]]
 
 list gives the outermost gists and turns; open gives what the gist over exactly
 this stretch stands for. kind is `gist; `waits, a gist not yet shown in your
 context; `person, a prompt that a person wrote; `message, what another agent, a
 worker or exarch sent; or `own, a turn of yours. text is the gist, or the first 50
-characters of the turn's first line. tokens is an estimate.
+characters of the turn's first line. tokens is an estimate. when says when its
+turns ran, in UTC.
 
     exarch-context `read $[[from: 51, to: 54]]
 

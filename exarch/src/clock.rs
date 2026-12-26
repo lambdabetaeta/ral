@@ -1,6 +1,6 @@
 //! Time as exarch writes it for people.
 
-use jiff::Timestamp;
+use jiff::{Timestamp, tz::TimeZone};
 use std::time::Duration;
 
 /// A span in its two coarsest units: `3d 04h`, `2h 05m`, `41m 09s`, `12s`.
@@ -18,12 +18,44 @@ pub fn hms(secs: u64) -> String {
 
 /// An instant in the system time zone, as `Mon 14:05`.
 pub fn local(t: Timestamp) -> String {
-    t.to_zoned(jiff::tz::TimeZone::system())
+    t.to_zoned(TimeZone::system())
         .strftime("%a %H:%M")
         .to_string()
+}
+
+/// `2026-12-26 14:05–15:20 UTC`: to the minute, each day said once.
+pub fn range(from: Timestamp, to: Timestamp) -> String {
+    let [from, to] = [from, to].map(|t| t.to_zoned(TimeZone::UTC));
+    let [start, end] = [&from, &to].map(|t| t.strftime("%Y-%m-%d %H:%M").to_string());
+    if start == end {
+        format!("{end} UTC")
+    } else if from.date() == to.date() {
+        format!("{start}–{} UTC", to.strftime("%H:%M"))
+    } else {
+        format!("{start} – {end} UTC")
+    }
 }
 
 /// The wait from `now` until `t`; zero once `t` has passed.
 pub fn until(t: Timestamp, now: Timestamp) -> Duration {
     Duration::try_from(t.duration_since(now)).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_range_says_each_day_once() {
+        let range = |from, to| {
+            let at = |s| Timestamp::from_second(s).unwrap();
+            range(at(from), at(to))
+        };
+        assert_eq!(range(0, 59), "1970-01-01 00:00 UTC");
+        assert_eq!(range(0, 4500), "1970-01-01 00:00–01:15 UTC");
+        assert_eq!(
+            range(86_340, 86_400),
+            "1970-01-01 23:59 – 1970-01-02 00:00 UTC"
+        );
+    }
 }

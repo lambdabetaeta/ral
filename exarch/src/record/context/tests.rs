@@ -174,10 +174,63 @@ fn a_gist_waits_until_a_fold_and_is_then_one_user_message() {
     assert_eq!(rendered[2].role, ChatRole::User);
     assert_eq!(
         texts(&context)[2],
-        "[EXARCH // Turns 3–4, in your own words; a record, not a request. Opens into 2: \
-         \"the lexer was a dead end\"]"
+        "[EXARCH // Turns 3–4, 1970-01-01 00:00 UTC, in your own words; \
+         a record, not a request. Opens into 2: \"the lexer was a dead end\"]"
     );
     assert_eq!(context.rows()[2].bytes, message_bytes(&rendered[2..3]));
+}
+
+/// Turn `k` of `exchanges(3)` is recorded at minute `k`; a gist, and a gist over
+/// it, run from the first turn they cover to the last, replayed or live.
+#[test]
+fn a_gist_carries_when_its_turns_ran() {
+    let minute = |k: u64| k * 60_000;
+    let mut rows = Vec::new();
+    for k in 1..=6 {
+        let message = ChatMessage::assistant("reply");
+        rows.push((
+            minute(k),
+            match k % 2 {
+                1 => Transcript::UserPrompt {
+                    turn: k,
+                    text: "prompt".into(),
+                    voice: Voice::Human,
+                },
+                _ => Transcript::AssistantMessage {
+                    turn: k,
+                    message,
+                    stop_reason: None,
+                    thinker: None,
+                },
+            },
+        ));
+    }
+    let gisted = |list| Transcript::Gisted {
+        gists: NonEmpty::collect(list).unwrap(),
+    };
+    rows.push((minute(60), gisted(vec![stretch(3, 4, "inner")])));
+    rows.push((minute(61), Transcript::Folded));
+    let first = rows.len();
+    rows.push((minute(62), gisted(vec![stretch(2, 5, "outer")])));
+    rows.push((minute(63), Transcript::Folded));
+
+    let replay = |upto: usize| {
+        let mut context = Context::new(AgentId::new(0), fixture_dir());
+        for (i, (at, row)) in rows[..upto].iter().enumerate() {
+            let locus = Locus::placeholder(Seq::new(i as u64 + 1, 0));
+            let row = Recorded::new(AgentId::new(0), locus, *at, row.clone());
+            context.step_transcript(row).unwrap();
+        }
+        texts(&context)
+    };
+    let inner = "Turns 3–4, 1970-01-01 00:03–00:04 UTC, ";
+    let outer = "Turns 2–5, 1970-01-01 00:02–00:05 UTC, ";
+    assert!(replay(first)[2].contains(inner), "{:?}", replay(first));
+    assert!(
+        replay(rows.len())[1].contains(outer),
+        "{:?}",
+        replay(rows.len())
+    );
 }
 
 /// Whatever a gist says, it reaches the model on one line, inside quotes, in
@@ -223,7 +276,11 @@ fn reply_after(context: &mut Context, text: &str) {
 
 #[test]
 fn copied_lines_take_the_oldest_and_never_the_newest_turn() {
-    let context = exchanges(3);
+    let mut context = Context::new(AgentId::new(0), fixture_dir());
+    for k in 1..=3 {
+        prompt(&mut context, &format!("prompt {k}"));
+        reply(&mut context, &format!("reply {k}\n{}", "-".repeat(100)));
+    }
     let all = "prompt 3\nprompt 1\nreply 1\nprompt 2\nreply 2";
     assert_eq!(copied(&context, 0), [(1, 5, all.to_string())]);
     let half = copied(&context, usize::MAX);

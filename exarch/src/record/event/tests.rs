@@ -70,11 +70,11 @@ fn stopped(reason: &str) -> Record {
     .into()
 }
 
-fn gist(by: Author) -> Record {
+fn gist() -> Record {
     let stretch = |from, to| Stretch {
         span: Turns::new(from, to).expect("an ordered span"),
         text: "opening".into(),
-        by,
+        by: crate::record::Author::Copied,
     };
     Transcript::Gisted {
         gists: NonEmpty {
@@ -172,13 +172,12 @@ pub(crate) fn table() -> Vec<Record> {
         stopped("content_filter"),
         Transcript::Rewound { anchor: 3 }.into(),
         Transcript::Cleared.into(),
-        gist(Author::Copied),
         Forensic::SystemNote {
             text: "restart withdrew one message from you".into(),
         }
         .into(),
         // None of these is an event.
-        gist(Author::Agent),
+        gist(),
         stopped("end_turn"),
         prompt(Voice::Human, "hello".into()),
         observed(Observed::Read(Read { path: "a".into() })),

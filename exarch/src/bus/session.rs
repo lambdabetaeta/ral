@@ -6,7 +6,7 @@ use crate::provider::tools::RAL_TOOL;
 use crate::provider::{Provider, Thinker};
 use crate::record::context::{Context, checked_call_ids};
 use crate::record::{
-    AgentId, Authored, Commit, Display, LocalTranscript, Locus, NonEmpty, Presentation,
+    AgentId, Authored, Commit, Display, Forensic, LocalTranscript, Locus, NonEmpty, Presentation,
     QuiesceReason, RECORD, Started, Stretch, ToolResult, Unavailable, completion, evidence,
     quiesce_rows,
 };
@@ -372,15 +372,21 @@ impl AgentLog {
     /// # Errors
     /// The writer failed.
     pub(crate) fn fold(&mut self, copied: Option<NonEmpty<Stretch>>) -> Result<(), Unavailable> {
-        let folded = NonEmpty::one(LocalTranscript::Folded);
+        let folded = Authored::from(LocalTranscript::Folded);
         let rows = match copied {
-            Some(gists) => NonEmpty {
-                first: LocalTranscript::Gisted { gists },
-                rest: vec![LocalTranscript::Folded],
-            },
-            None => folded,
+            Some(gists) => {
+                let all = (gists.iter()).fold(gists.first.span, |all, gist| all.hull(gist.span));
+                let when = self.context.when(all);
+                let text = format!("gist of {all}, {when}: opening lines copied by exarch");
+                let note = Authored::Present(Forensic::SystemNote { text }.into());
+                NonEmpty {
+                    first: LocalTranscript::Gisted { gists }.into(),
+                    rest: vec![folded, note],
+                }
+            }
+            None => NonEmpty::one(folded),
         };
-        self.record_line(rows.map(Authored::from)).map(drop)
+        self.record_line(rows).map(drop)
     }
 
     /// The agent's own gists, `(from, to, text)`, as its command will give them.

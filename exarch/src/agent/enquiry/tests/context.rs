@@ -87,12 +87,11 @@ fn a_refused_list_changes_nothing_and_names_every_fault_with_its_cure() {
         ));
         let list = Request::Context(Context::List);
         assert_eq!(entries(enquiries.ask(list)), before);
-        assert_eq!(
-            enquiries.audit().as_deref(),
-            Some(
-                "audit: this call had already given gists over 'turns 3–6'; that work stands; \
-                 do not repeat it.\n"
-            )
+        let audit = enquiries.audit().expect("the list was given");
+        assert!(
+            audit.starts_with("audit: this call had already given gists over 'turns 3–6, 2")
+                && audit.ends_with(" UTC'; that work stands; do not repeat it.\n"),
+            "{audit}"
         );
     });
 }

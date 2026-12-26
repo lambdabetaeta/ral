@@ -1,6 +1,5 @@
 //! Lines `exarch` copies over old turns when no gist of the agent's waits.
 
-use super::render::framed;
 use super::tree::{Author, Node, Stretch, Tree, WIDEST};
 use super::{Context, Kind, Span, message_bytes, opening_line};
 use crate::provider::Provider;
@@ -36,7 +35,7 @@ impl Context {
         let list = self.tree.grouped(taken, 1);
         let Stretch { span, text, by } = list.last()?;
         // It opens into no more than `WIDEST`, so it weighs no more than this.
-        let copy = message_bytes(&[framed(*span, *by, WIDEST, text)]);
+        let copy = message_bytes(&[self.framed(*span, *by, WIDEST, text)]);
         let folded = self.bytes_folded(provider);
         let left = folded - weights[..=through].iter().sum::<usize>() + copy;
         let saves = left < folded.min(self.bytes_now(provider));

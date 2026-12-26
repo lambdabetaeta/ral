@@ -32,6 +32,7 @@
 - **A gist opens into 1 to 20 things.** Opening goes one level at a time, so each step costs a page, and four levels reach over 100,000 turns. Over a longer stretch the model gives gists for its parts in the same list.
 - A list is taken whole or not at all, and its order means nothing.
 - The same stretch given again replaces the words.
+- **A gist says when its turns ran**, from the first record of the earliest to the last record of the latest, so a gist of gists covers all that it replaces. exarch reads the times off the record and never asks the model, which would invent them. They are absolute and in UTC, so that a resume, on whatever machine, sends the same words. A row of `list` or `open` says them too, as do a person's `/context` and the call's own line.
 - A gist reaches the model as a user message that quotes it on one line and calls it a record, not a request: it is the model's words, and may carry a file's ([[invariants/only-exarchs-own-words-take-the-system-voice|only-exarchs-own-words-take-the-system-voice]]).
 - A gist is no evidence. What it omits is still there to be read, which is what tells it from a summary.
 

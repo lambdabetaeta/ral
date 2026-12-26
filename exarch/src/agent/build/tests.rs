@@ -86,6 +86,32 @@ fn branch_is_an_independent_root_whose_inherited_context_survives_resume() {
 }
 
 #[test]
+fn a_resume_sends_a_gist_with_the_same_times() {
+    let dir = tmp("resume-gist");
+    let mut agent = resume::founded(&dir, "resume-gist");
+    close_exchange(&mut agent, "one", "two");
+    agent.body.log.gist(&[(1, 2, "mine")]).unwrap();
+    agent.body.log.fold(None).unwrap();
+    let before = agent.rendered_messages();
+    assert!(
+        serde_json::to_string(&before)
+            .unwrap()
+            .contains("Turns 1–2, 2")
+    );
+    let id = agent.id();
+    drop(agent);
+
+    let host = resume::resume(&dir, "resume-gist");
+    assert_eq!(host.end(), [] as [String; 0]);
+    let tree = resume::scan_run(&dir);
+    let after = tree.replay.context(id).unwrap().rendered();
+    assert_eq!(
+        serde_json::to_vec(&after[..before.len()]).unwrap(),
+        serde_json::to_vec(&before).unwrap()
+    );
+}
+
+#[test]
 fn agent_drop_cancels_its_own_unclosed_workers() {
     let mut agent =
         dressed_trunk(|runtime| runtime.install_builtins(WORKER_REGISTRY_TEST_BUILTINS));

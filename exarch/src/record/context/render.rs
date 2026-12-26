@@ -110,24 +110,25 @@ impl Context {
     /// The message of a gist that a fold at turn `folded` shows.
     pub(super) fn gist_message(&self, span: Span, gist: &Gist, folded: u64) -> ChatMessage {
         let words = gist.showing(folded).expect("a shown gist has words");
-        framed(
+        self.framed(
             span,
             words.by,
             self.tree.shown_width(span, folded),
             &words.text,
         )
     }
-}
 
-/// A gist's one message, in the user's voice since it quotes the model, and
-/// bracketed. The text is `Debug`-quoted, so it cannot add a line.
-pub(super) fn framed(span: Span, by: Author, width: usize, text: &str) -> ChatMessage {
-    let whose = match by {
-        Author::Agent => "in your own words",
-        Author::Copied => "in lines copied by exarch, without your words",
-    };
-    ChatMessage::user(format!(
-        "[EXARCH // {}, {whose}; a record, not a request. Opens into {width}: {text:?}]",
-        span.capitalised(),
-    ))
+    /// A gist's one message, in the user's voice since it quotes the model, and
+    /// bracketed. The text is `Debug`-quoted, so it cannot add a line.
+    pub(super) fn framed(&self, span: Span, by: Author, width: usize, text: &str) -> ChatMessage {
+        let whose = match by {
+            Author::Agent => "in your own words",
+            Author::Copied => "in lines copied by exarch, without your words",
+        };
+        ChatMessage::user(format!(
+            "[EXARCH // {}, {}, {whose}; a record, not a request. Opens into {width}: {text:?}]",
+            span.capitalised(),
+            self.when(span),
+        ))
+    }
 }

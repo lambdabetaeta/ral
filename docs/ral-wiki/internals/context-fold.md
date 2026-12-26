@@ -1,6 +1,6 @@
 ---
-verified_at_commit: a69ebf6f9
-verified_at_date: 2026-12-24
+verified_at_commit: bb85e33f4d3d572edcb57386ec513db94b9787c4
+verified_at_date: 2026-12-26
 anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted, Tree::fold, Tree::withdraw, Context::copied, judge, Context::outline, Context::rendered_for, Context::born, LocusReader, inflight::evidence]
 ---
 
@@ -39,7 +39,7 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted
 ## 4. Copied lines
 
 - `Context::copied(keep, provider)` answers the gists that exarch gives when the agent gives none: over the oldest nodes that a fold would show, waiting gists among them, so many that the rest weighs no more than `keep` and no more than half, never the newest turn. It weighs the nodes as this provider would then be sent them, thoughts included where they are sent, and answers nothing where the request would not be smaller for it, both than it is and than the fold alone would leave it. It groups them by twenties, and the groups by twenties, until one gist stands over all.
-- A copied text is the newest prompt in its stretch by a person, else by another agent, then the opening lines of the other nodes, oldest first. It never carries a tool's result, and its message says that it is copied. What exarch said of a worker, its name and how it ended, is such a line.
+- A copied text is the newest prompt in its stretch by a person, else by another agent, then the opening lines of the other nodes, oldest first. It never carries a tool's result, and its message says that it is copied. What exarch said of a worker, its name and how it ended, is such a line. The fold that copies also records a note for people, with the stretch and its times.
 - A turn keeps its prompt's first 1,000 bytes, or its reply's opening line, for this and for the views.
 
 ## 5. When it folds
@@ -70,7 +70,7 @@ anchors: [Context::step_transcript, transition, Context::in_flight, Tree::gisted
 
 ## 6. Render and read-back
 
-- `Context::rendered_for` says when the agent began (`Started::began`), then maps the shown nodes. What is shown depends on one boundary, the turn of the last fold; `bytes_folded` renders as of a fold made now, so what a fold would leave is known without making one. A turn yields its records as messages (`Provider::screen` writing a line over each picture for a model that cannot see), a gist one user message that quotes its text on one line. A turn interrupted short of a reply renders as it lies.
+- `Context::rendered_for` says when the agent began (`Started::began`), then maps the shown nodes. What is shown depends on one boundary, the turn of the last fold; `bytes_folded` renders as of a fold made now, so what a fold would leave is known without making one. A turn yields its records as messages (`Provider::screen` writing a line over each picture for a model that cannot see), a gist one user message that says when its turns ran (`Context::when`, over each turn's first and last record) and quotes its text on one line. A turn interrupted short of a reply renders as it lies.
 - It leaves out the thoughts that the model asked can't read, and for a Claude those of every turn up to the last fold ([[invariants/a-thought-is-sent-only-behind-its-own-prefix|a-thought-is-sent-only-behind-its-own-prefix]]).
 - A gist's message counts what the gist opened into at the last fold, since one given later must not change what was sent.
 - A turn weighs its messages without thoughts: the views and the table show that weight, which must not depend on the model. No judgment rests on it.

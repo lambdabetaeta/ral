@@ -9,6 +9,7 @@ fn turn(id: u64) -> Turn {
         id,
         agent: AgentId::new(0),
         kind: Kind::Person,
+        ran: (0, 0),
         opening: String::new(),
         bytes: 10 + usize::try_from(id % 7).expect("small"),
         body: Body::Here {

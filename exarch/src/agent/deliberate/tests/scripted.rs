@@ -164,7 +164,8 @@ fn copied_lines_stand_for_the_oldest_turns_until_a_gist_does() {
     };
     assert!(!sent.contains(&first));
     assert!(
-        copied.starts_with("[EXARCH // Turns 1–2, in lines copied by exarch"),
+        copied.starts_with("[EXARCH // Turns 1–2, 2")
+            && copied.contains(" UTC, in lines copied by exarch"),
         "{copied:.400}"
     );
     assert_eq!((kept, ack.as_str()), (&second, "ack"));
