@@ -726,6 +726,10 @@ impl<F: Filter> Entries<F> {
 }
 
 fn slurp(file: &Located<Reading>) -> io::Result<Vec<u8>> {
+    // A FIFO's open waits for a writer, and a device may never end.
+    if file.stat().is_some_and(|stat| stat.kind == Kind::Other) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let mut bytes = Vec::new();
     file.read()?.read_to_end(&mut bytes)?;
     Ok(bytes)

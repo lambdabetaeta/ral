@@ -438,3 +438,42 @@ fn range_refusals_use_generic_one_sided_and_half_open_wording() {
         "explore-dir: field \"depth\": must be at least 0, got -1"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_file_tool_refuses_a_fifo_without_opening_it() {
+    let root = tempfile::tempdir().unwrap();
+    let fifo = root.path().join("fifo");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let path = ral_core::path::shown(&fifo);
+    let args = [path.as_str(), "a", "b"].map(Value::string);
+    let error = refusal(&mut dressed_shell(), builtin_edit_replace, &args);
+    assert!(error.plain().contains("not a regular file"), "{error:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_walk_opens_no_fifo_for_its_ignore_rules() {
+    let root = tempfile::tempdir().unwrap();
+    let fifo = root.path().join(".ignore");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    std::fs::write(root.path().join("file"), "").unwrap();
+    let args = [
+        Value::string("file"),
+        Value::string(ral_core::path::shown(root.path())),
+    ];
+    let found = builtin_find_files(&args, &Mooring::adrift(), &mut dressed_shell());
+    assert!(found.is_ok(), "the walk returns");
+}
