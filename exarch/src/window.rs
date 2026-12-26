@@ -17,7 +17,7 @@ use crate::failure::one_line;
 use crate::host::Host;
 pub use crate::port::{Read, Rewrite};
 use crate::provider::{Named, Pick};
-use crate::record::{AgentId, Commit, Cursor, Ledger, Resumed, Token};
+use crate::record::{AgentId, Commit, Cursor, FolderChange, Ledger, Resumed, Token};
 use ral_core::own::OwnDir;
 pub use seen::Seen;
 use send::Acts;
@@ -313,6 +313,11 @@ impl Window {
 
     pub fn model(&mut self, agent: AgentId, pick: &Pick) {
         self.send(agent, Asking::Model(Named::of(pick)));
+    }
+
+    /// [`Control::Briefed`](crate::record::Control::Briefed) says what came of it.
+    pub fn folder(&mut self, agent: AgentId, change: FolderChange) {
+        self.send(agent, Asking::Folder(change));
     }
 
     /// Take back the queued prompts.

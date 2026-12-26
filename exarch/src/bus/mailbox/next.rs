@@ -5,11 +5,11 @@ use super::super::desk::Desk;
 use super::super::run::{Guard, State};
 use super::super::seam::rows_of;
 use super::queue::waiting;
-use super::{Admission, AgentIdentity, AgentMailbox, Answers, Hand, RebindRequest, Unit};
+use super::{AgentIdentity, AgentMailbox, Answers, Command, Hand, Unit};
 use crate::record::context::Context;
 use crate::record::{
     AgentId, Authored, Cause, JobId, LocalControl, LocalRow, LocalTranscript, Mail, NonEmpty, Post,
-    Sender, Unavailable, grouped,
+    Sender, Unavailable, Verb, grouped,
 };
 use ral_core::process::CancelCause;
 use std::collections::VecDeque;
@@ -31,12 +31,10 @@ pub(crate) enum Next<'a> {
         owes: bool,
     },
     Ended,
-    Rebind(RebindRequest),
 }
 
 enum Step {
     Ended,
-    Rebind,
     Lend(Box<Unit>),
     Rung,
     Settle {
@@ -52,29 +50,13 @@ enum Step {
     Park(Option<Duration>),
 }
 
-/// Whether an open job, a command, or `me`'s admission lets `post` be taken up.
-fn admits(me: &AgentIdentity, mail: &Mail, released: bool, post: &Post) -> bool {
-    if mail.job().is_some() {
-        return true;
-    }
-    match post.sender {
-        Sender::Command(_) | Sender::Report { .. } | Sender::Seed(_) => true,
-        Sender::Human | Sender::Agent { .. } | Sender::Wakeup { .. } | Sender::Surface => {
-            match &me.answers {
-                Answers::Human {
-                    admission: Admission::Free,
-                    ..
-                } => true,
-                Answers::Human {
-                    admission: Admission::Gated,
-                    ..
-                } => released,
-                Answers::Parent { parent, .. } => {
-                    matches!(post.sender, Sender::Human | Sender::Wakeup { .. })
-                        || Mail::by_parent(Some(parent.id), post)
-                }
-            }
+/// Whether `me` takes `post` up: a helper at rest hears only the human, its parent and its clock.
+fn admits(me: &AgentIdentity, mail: &Mail, post: &Post) -> bool {
+    match (&me.answers, &post.sender) {
+        (Answers::Parent { parent, .. }, Sender::Agent { .. } | Sender::Surface) => {
+            mail.job().is_some() || Mail::by_parent(Some(parent.id), post)
         }
+        _ => true,
     }
 }
 
@@ -85,13 +67,16 @@ fn poll(state: &State, me: &AgentIdentity, desk: Option<&Desk>) -> Step {
     else {
         return Step::Ended;
     };
-    if desk.rebind.is_some() {
-        return Step::Rebind;
-    }
     let mail = control.mail();
-    let run =
-        grouped(waiting(mail, desk).skip_while(|(_, post)| !admits(me, mail, desk.released, post)))
-            .next();
+    let run = grouped(waiting(mail, desk).skip_while(|(_, post)| !admits(me, mail, post))).next();
+    // A root's change of folders waits until the job is over and nobody else works, and bars its
+    // queue; a helper's is refused at once.
+    let waits = (run.as_ref()).is_some_and(|run| {
+        matches!(run.first.1.sender, Sender::Command(Verb::Folder(_)))
+            && me.parent().is_none()
+            && (mail.job().is_some() || state.others_work(me.id))
+    });
+    let run = run.filter(|_| !waits);
     // A seed precedes a ring, and so does a join served ahead of it.
     let seed = run
         .as_ref()
@@ -106,7 +91,7 @@ fn poll(state: &State, me: &AgentIdentity, desk: Option<&Desk>) -> Step {
     let rung = !desk.rung.is_empty();
     if let Some(front) = front
         && (seed || !rung)
-        && !state.held
+        && !state.barred()
     {
         return if desk.attached {
             Step::Lend(Box::new(front))
@@ -117,7 +102,7 @@ fn poll(state: &State, me: &AgentIdentity, desk: Option<&Desk>) -> Step {
     if rung {
         return Step::Rung;
     }
-    // Nothing is queued behind a hold, and no helper is owed.
+    // Nothing is queued behind a bar, and no helper is owed.
     let idle = !queued && !state.log.waits(me.id);
     // Schedules hold a returning agent's job open.
     let scheduled = !control.schedules().is_empty()
@@ -129,12 +114,7 @@ fn poll(state: &State, me: &AgentIdentity, desk: Option<&Desk>) -> Step {
     let mut rested = false;
     match (mail.job(), &me.answers) {
         // An exchange of exarch's own needs what any job does to open.
-        (None, &Answers::Human { admission, .. })
-            if idle
-                && desk.attached
-                && !state.held
-                && (admission == Admission::Free || desk.released) =>
-        {
+        (None, Answers::Human { .. }) if idle && !waits && desk.attached && !state.barred() => {
             timeout = (desk.wake).map(|at| at.saturating_duration_since(Instant::now()));
             rested = timeout.is_some_and(|left| left.is_zero());
         }
@@ -173,6 +153,7 @@ impl Guard<'_> {
         {
             let desk = self.desks.get_mut(&owner).expect("read above");
             desk.active = false;
+            desk.bars = false;
             desk.exchange = None;
         }
     }
@@ -186,6 +167,7 @@ impl Guard<'_> {
         desk.lent.extend(unit.posts());
         let exchange = matches!(unit, Unit::Input { .. }).then(|| Lease::under(&me.home));
         desk.begin(exchange.as_ref());
+        desk.bars = matches!(unit, Unit::Command(_, Command::Folder(_)));
         exchange
     }
 }
@@ -202,17 +184,7 @@ impl AgentMailbox {
         guard.rest(me.id);
         loop {
             match poll(&guard, me, guard.desk(me.id).ok()) {
-                Step::Ended => {
-                    // Dropping the request tells its sender the agent ended.
-                    if guard.desks.get(&me.id).is_some_and(|d| d.rebind.is_some()) {
-                        guard.desks.get_mut(&me.id).expect("read above").rebind = None;
-                    }
-                    return Next::Ended;
-                }
-                Step::Rebind => {
-                    let desk = guard.desks.get_mut(&me.id).expect("polled");
-                    return Next::Rebind(desk.rebind.take().expect("polled"));
-                }
+                Step::Ended => return Next::Ended,
                 Step::Lend(unit) => {
                     let exchange = guard.lend(me, &unit);
                     drop(guard);
@@ -294,7 +266,7 @@ impl AgentMailbox {
         let _ = guard.local(me.id, rows, Some(context), None)?;
         let exchange = Lease::under(&me.home);
         let desk = guard.desk_mut(me.id)?;
-        desk.job_opened();
+        desk.stopped = false;
         desk.begin(Some(&exchange));
         desk.yields = true;
         drop(guard);

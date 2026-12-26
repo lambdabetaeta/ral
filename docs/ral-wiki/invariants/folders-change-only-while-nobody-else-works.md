@@ -1,0 +1,17 @@
+# Folders change only while nobody else works
+
+**Folders change, and a root is rebound, only while nobody else works: the root makes the change itself once its job is over and no other agent has an item in hand, and until it is done nobody takes up another.**
+
+## Why
+
+A change replaces what the agents can reach, and on this computer the root's engine and grants. A running exchange or command borrows the old ones, so a change is safe only between items.
+
+## Where
+
+- `poll` lends a `Verb::Folder` command only with no job open and `State::others_work` false, and lends nothing behind it meanwhile; while `State::barred`, no owner is lent an input, command or join (`exarch/src/bus/mailbox/next.rs`, `exarch/src/bus/run.rs`).
+- `Agent::change_folders` alone calls `Agent::rebind`, which refuses a fleet with more than one root (`exarch/src/agent/ground.rs`, `exarch/src/agent/build/lifecycle.rs`); `take_front` refuses the command of a helper (`exarch/src/agent/command.rs`).
+- Pinned by `a_change_waits_for_the_open_job_without_keeping_it_open`, `a_change_waits_until_every_other_agent_rests` and `a_change_in_hand_bars_everybody_until_its_owner_asks_for_more` (`exarch/src/bus/mailbox/tests/folders.rs`), `a_change_of_folders_is_refused_a_helper` (`exarch/src/agent/command/tests.rs`) and `rebind_engine_refuses_multi_root_fleet` (`exarch/src/host/tests.rs`).
+
+## See also
+
+[[one-lock-surrounds-the-run]], [[internals/a-folder-change|a-folder-change]], [[internals/agent-lifecycle|agent-lifecycle]] (the rebind order), [[decisions/261125_hot-shared-folders|hot-shared-folders]], [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]], [[map/exarch/agent|agent]].

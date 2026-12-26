@@ -1,13 +1,14 @@
 use crate::agent::spawn::attend_test;
 use crate::agent::testkit::{self, set_provider};
-use crate::agent::{Admission, Agent, TestLaunch};
+use crate::agent::{Agent, TestLaunch};
 use crate::bus::Deed;
 use crate::bus::{Command, Next, Read, Rewrite, commits_after};
 use crate::port::Signal;
 use crate::provider::scripted::Script;
 use crate::provider::{Account, Bureau, Choice, Login, Pick, Tuning, Via, unrecorded};
 use crate::record::{
-    Commit, Control, Cursor, Display, Forensic, PostId, RECORD, Record, Transcript,
+    Commit, Control, Cursor, Display, FolderChange, Forensic, PostId, RECORD, Record, Survivors,
+    Transcript,
 };
 use ral_core::process::RootCause;
 use std::sync::Arc;
@@ -132,9 +133,8 @@ fn clear_and_close_commit_each_take_with_its_effect() {
 }
 
 #[test]
-fn resources_command_runs_at_gated_rest_once_without_opening_a_job() {
-    let mut launch = TestLaunch::new("system");
-    launch.policy.admission = Admission::Gated;
+fn resources_command_runs_at_rest_once_without_opening_a_job() {
+    let launch = TestLaunch::new("system");
     let session = Agent::for_test_with(launch).unwrap();
     let handle = session.address();
     let post = handle
@@ -192,6 +192,43 @@ fn a_lost_resources_probe_is_a_note_on_the_take_line() {
     assert!(matches!(commit.values().as_slice(), [
         Record::Control(Control::Taken { posts }), Record::Forensic(Forensic::SystemNote { .. }),
     ] if posts.iter().copied().eq([post])));
+}
+
+/// What a change of folders is answered with, where `session` may not make it.
+fn refused_change(session: &mut Agent) {
+    let change = FolderChange::Withdraw {
+        folder: 0,
+        survivors: Survivors::Spare,
+    };
+    let (post, _, commits) = take(session, Command::Folder(change));
+    let [commit] = commits.as_slice() else {
+        panic!("one take line: {commits:?}");
+    };
+    assert!(
+        matches!(commit.values().as_slice(), [
+            Record::Control(Control::Taken { posts }),
+            Record::Forensic(Forensic::Error { text }),
+        ] if posts.iter().copied().eq([post]) && text.contains("nothing changed")),
+        "{commit:?}"
+    );
+}
+
+#[test]
+fn a_change_of_folders_is_refused_where_there_is_no_ground() {
+    let mut session = Agent::for_test("system").unwrap();
+    refused_change(&mut session);
+}
+
+#[test]
+fn a_change_of_folders_is_refused_a_helper() {
+    let (ground, told) = testkit::plain_ground();
+    let mut launch = TestLaunch::new("system");
+    launch.policy.ground = ground;
+    let root = Agent::for_test_with(launch).unwrap();
+    let mut helper = testkit::marshalled_child(&root, "helper", "`inherit");
+    testkit::take_task(&mut helper.mailbox);
+    refused_change(&mut helper);
+    assert!(told.try_recv().is_err(), "nothing was rebound");
 }
 
 mod rewrite;

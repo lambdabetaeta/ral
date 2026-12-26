@@ -11,7 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 #[test]
 fn recall_during_steering_preparation_leaves_only_the_peers_line() {
-    let (dir, journal, mut mailbox) = journaled(Admission::Free, "recall-lent-steering");
+    let (dir, journal, mut mailbox) = journaled("recall-lent-steering");
     let mut log = owner_log(&dir, &journal);
     let address = mailbox.address().clone();
     let exchange = start(&mut mailbox);
@@ -76,7 +76,7 @@ fn recall_during_steering_preparation_leaves_only_the_peers_line() {
 
 #[test]
 fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
-    let (dir, journal, mut mailbox) = journaled(Admission::Free, "stop-lent-steering");
+    let (dir, journal, mut mailbox) = journaled("stop-lent-steering");
     let mut log = owner_log(&dir, &journal);
     let address = mailbox.address().clone();
     let exchange = start(&mut mailbox);
@@ -135,7 +135,7 @@ fn stop_during_steering_preparation_returns_the_peer_input_without_taking_it() {
 #[test]
 fn dropping_or_unwinding_a_partial_hand_restores_only_pending_payloads_in_place() {
     for unwind in [false, true] {
-        let (_dir, journal, mut mailbox) = journaled(Admission::Free, "partial-hand");
+        let (_dir, journal, mut mailbox) = journaled("partial-hand");
         let address = mailbox.address().clone();
         let _exchange = start(&mut mailbox);
         address.say("taken").unwrap();

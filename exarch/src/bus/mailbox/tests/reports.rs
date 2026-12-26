@@ -3,7 +3,7 @@ use crate::record::SeedKind;
 
 #[test]
 fn a_helper_pays_its_parent_in_the_same_line_and_syncs_once() {
-    let (_dir, mut parent) = mailbox(Admission::Free);
+    let (_dir, mut parent) = mailbox();
     let actor = parent.address().clone();
     let mut helper = helper_of(&parent, "do the work", WAIT);
     let address = helper.address().clone();
@@ -36,7 +36,7 @@ fn a_helper_pays_its_parent_in_the_same_line_and_syncs_once() {
 
 #[test]
 fn a_second_parent_post_remains_owed_after_the_first_reply() {
-    let (_dir, mut parent) = mailbox(Admission::Free);
+    let (_dir, mut parent) = mailbox();
     let mut helper = helper_of(&parent, "first", WAIT);
     let address = helper.address().clone();
     let _task = take_with(&mut helper, Then::Job);
@@ -82,7 +82,7 @@ fn a_second_parent_post_remains_owed_after_the_first_reply() {
 
 #[test]
 fn one_report_answers_every_parent_post_taken_up() {
-    let (_dir, parent) = mailbox(Admission::Free);
+    let (_dir, parent) = mailbox();
     let actor = parent.address();
     let mut helper = helper_of(&parent, "first", WAIT);
     let address = helper.address().clone();
@@ -104,7 +104,7 @@ fn one_report_answers_every_parent_post_taken_up() {
 
 #[test]
 fn close_pays_a_taken_task_and_does_not_accept_an_extra_report() {
-    let (_dir, mut parent) = mailbox(Admission::Free);
+    let (_dir, mut parent) = mailbox();
     let mut helper = helper_of(&parent, "owed", WAIT);
     let _task = take(&mut helper);
     helper.close(Cause::Ended, None).unwrap();
@@ -129,7 +129,7 @@ fn close_pays_a_taken_task_and_does_not_accept_an_extra_report() {
 
 #[test]
 fn a_root_reply_requires_a_taken_seed_but_never_creates_helper_debt() {
-    let (_dir, mut root) = mailbox(Admission::Free);
+    let (_dir, mut root) = mailbox();
     let address = root.address().clone();
     let written = || address.run().written().unwrap().commit;
     let before = written();
@@ -159,7 +159,7 @@ fn a_root_reply_requires_a_taken_seed_but_never_creates_helper_debt() {
 
 #[test]
 fn a_cut_leaves_reply_debt_on_disk_without_a_fallback_report() {
-    let (_dir, parent) = mailbox(Admission::Free);
+    let (_dir, parent) = mailbox();
     let mut helper = helper_of(&parent, "left unanswered", WAIT);
     let address = helper.address().clone();
     let _task = take(&mut helper);

@@ -4,7 +4,7 @@ use crate::record::{LocalTranscript, Transcript, Voice};
 
 #[test]
 fn opening_and_taking_the_prompt_name_one_job_before_the_transcript() {
-    let (dir, journal, mut mailbox) = journaled(Admission::Free, "mailbox-job-records");
+    let (dir, journal, mut mailbox) = journaled("mailbox-job-records");
     let first = commits(&journal).remove(0);
     let mut log = AgentLog::born(journal.clone(), &dir, &started("root"), &first, None);
     let address = mailbox.address().clone();
@@ -41,7 +41,7 @@ fn opening_and_taking_the_prompt_name_one_job_before_the_transcript() {
 
 #[test]
 fn a_stale_job_id_neither_stops_nor_withdraws_input() {
-    let (_dir, mut mailbox) = mailbox(Admission::Free);
+    let (_dir, mut mailbox) = mailbox();
     let exchange = start(&mut mailbox);
     let address = mailbox.address();
     let post = address.say("keep").unwrap();
@@ -53,7 +53,7 @@ fn a_stale_job_id_neither_stops_nor_withdraws_input() {
 #[test]
 fn a_stop_before_or_after_a_take_preserves_the_recorded_race() {
     for stop_first in [false, true] {
-        let (_dir, journal, mut mailbox) = journaled(Admission::Free, "stop-versus-take");
+        let (_dir, journal, mut mailbox) = journaled("stop-versus-take");
         let _ = start(&mut mailbox);
         let address = mailbox.address().clone();
         let job = address.inspect(|view| view.mail().job()).unwrap().unwrap();
@@ -87,7 +87,7 @@ fn a_stop_before_or_after_a_take_preserves_the_recorded_race() {
 
 #[test]
 fn lending_a_prompt_does_not_open_a_stoppable_job() {
-    let (_dir, mut root) = mailbox(Admission::Free);
+    let (_dir, mut root) = mailbox();
     let address = root.address().clone();
     address.say("first").unwrap();
     let Next::Take { hand, .. } = root.next() else {
@@ -100,7 +100,7 @@ fn lending_a_prompt_does_not_open_a_stoppable_job() {
 
 #[test]
 fn a_failed_job_open_cuts_the_run_without_installing_the_fold() {
-    let (_dir, journal, mut root) = journaled(Admission::Free, "job-append-failed");
+    let (_dir, journal, mut root) = journaled("job-append-failed");
     let address = root.address().clone();
     address.say("first").unwrap();
     let Next::Take {

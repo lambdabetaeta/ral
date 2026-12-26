@@ -1,12 +1,13 @@
 //! The page's side: owns the window on the run, the picture and what waits, and never blocks.
-//! Hears the user's asks, the host's `Done` and the window's news; says `Chore`s to the host's
-//! side and `ConversationUpdate`s to the page.
+//! Hears the user's asks, the host's `Done` and the window's news; says `ConversationUpdate`s to
+//! the page.
 
-use super::words::{Ask, Begun, Chore, Done, End, FINISHED, Heard};
+use super::words::{Ask, Begun, Done, End, FINISHED, Heard};
+use crate::product::{Product, RuntimeMode};
 use crate::seam::narration::Picture;
 use crate::wire::{
     ConversationUpdate, DesktopEvent, FolderChange, FolderOutcome, JobId, Opening, RequestId,
-    TenureDto,
+    tenures,
 };
 use exarch::host::EngineLost;
 use exarch::provider::Pick;
@@ -14,12 +15,11 @@ use exarch::record::{AgentId, Commit, Control, Event, Forensic, Record};
 use exarch::window::{News, Rewrite, Window};
 use ral_core::own::OwnDir;
 use std::collections::VecDeque;
+use std::convert::Infallible;
 use std::mem;
 use std::sync::mpsc::{Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-/// How long until a change that found an agent at work is asked again.
-const AGAIN: Duration = Duration::from_millis(100);
 /// The news taken in before the inbox is looked at again.
 const BATCH: usize = 64;
 
@@ -38,55 +38,36 @@ const UNSURE: &str = "The conversation broke off, so whether the assistant has r
                       cannot be confirmed. Review what happened before you send it again.";
 
 enum Run {
-    Starting(Sender<Chore>),
+    Starting(Sender<Infallible>),
     Live(Box<Live>),
     Over,
 }
 
-/// The window is declared before the chores' sender, whose loss lets the host end.
+/// The window is declared before `_stay`, whose loss lets the host end.
 struct Live {
     window: Window,
     root: AgentId,
     run_dir: OwnDir,
+    product: &'static Product,
+    mode: RuntimeMode,
     picture: Picture,
-    chores: Sender<Chore>,
-}
-
-enum Host {
-    Idle,
-    Busy,
-    /// A change is to be asked again.
-    At(Instant),
-}
-
-enum Job {
-    /// None may begin.
-    Shut,
-    Admitted,
-    /// Settled at this line, and not yet certified and closed.
-    Settled {
-        line: u64,
-        job: JobId,
-        stopped: bool,
-    },
-}
-
-/// What must keep its order: during the start all of it, and later all from a change on.
-enum Held {
-    Say(String),
-    Change(RequestId, FolderChange),
-    Rewind(u64),
+    _stay: Sender<Infallible>,
 }
 
 pub(super) struct Page<P> {
     publish: P,
     run: Run,
-    host: Host,
-    job: Job,
     ending: Option<End>,
     /// The host has said its last word.
     over: bool,
-    held: VecDeque<Held>,
+    held: Vec<Ask>,
+    /// Changes are answered in the order asked.
+    requests: VecDeque<RequestId>,
+    /// Said once the log is certified through this line.
+    due: Option<(u64, Vec<ConversationUpdate>)>,
+    behind: VecDeque<News>,
+    /// The window has no more news, and what is due will not be certified.
+    heard_out: bool,
     /// The queue as last published.
     queue: Vec<String>,
     /// Drawn, and published with the next thing said.
@@ -96,15 +77,17 @@ pub(super) struct Page<P> {
 }
 
 impl<P: FnMut(ConversationUpdate)> Page<P> {
-    pub(super) fn new(publish: P, chores: Sender<Chore>) -> Self {
+    pub(super) fn new(publish: P, stay: Sender<Infallible>) -> Self {
         Self {
             publish,
-            run: Run::Starting(chores),
-            host: Host::Busy,
-            job: Job::Shut,
+            run: Run::Starting(stay),
             ending: None,
             over: false,
-            held: VecDeque::new(),
+            held: Vec::new(),
+            requests: VecDeque::new(),
+            due: None,
+            behind: VecDeque::new(),
+            heard_out: false,
             queue: Vec::new(),
             events: Vec::new(),
             more: false,
@@ -120,24 +103,19 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                 return end;
             }
             self.take_in(heard);
-            // What was heard decides what is next.
             self.news();
-            self.tend();
             self.show_queue();
         }
     }
 
-    /// Wait until something is heard or due, and take in all that lies there.
+    /// Wait until something is heard, unless there is more news, and take in all that lies there.
     fn take_in(&mut self, heard: &Receiver<Heard>) {
-        let patience = match self.host {
-            _ if self.more => Duration::ZERO,
-            Host::At(at) => at.saturating_duration_since(Instant::now()),
-            Host::Idle | Host::Busy => Duration::MAX,
+        let patience = if self.more {
+            Duration::ZERO
+        } else {
+            Duration::MAX
         };
         let first = heard.recv_timeout(patience).ok();
-        if matches!(self.host, Host::At(at) if at <= Instant::now()) {
-            self.host = Host::Idle;
-        }
         for heard in first.into_iter().chain(heard.try_iter()) {
             match heard {
                 Heard::Ask(ask) => self.ask(ask),
@@ -174,11 +152,12 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             }
             return;
         }
-        // Nothing overtakes what may go already.
-        self.forward();
         match ask {
+            Ask::Say(_) | Ask::Change(..) if matches!(self.run, Run::Starting(_)) => {
+                self.held.push(ask);
+            }
             Ask::Say(text) => self.message(text),
-            Ask::Change(request, change) => self.held.push_back(Held::Change(request, change)),
+            Ask::Change(request, change) => self.change(request, change),
             Ask::Recall => self.recall(),
             Ask::Stop(job) => self.stop(job),
             Ask::Rewind(turn) => self.rewind(turn),
@@ -188,12 +167,20 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
     }
 
     fn message(&mut self, text: String) {
-        let held = (self.held.iter()).any(|held| matches!(held, Held::Rewind(_)));
-        let posted = matches!(&self.run, Run::Live(live) if live.window.rewinding(live.root));
-        if held || posted {
+        let Run::Live(live) = &mut self.run else {
+            return;
+        };
+        if live.window.rewinding(live.root) {
             self.back(vec![text], Some(REWINDING));
         } else {
-            self.held.push_back(Held::Say(text));
+            live.window.post(live.root, text);
+        }
+    }
+
+    fn change(&mut self, request: RequestId, change: FolderChange) {
+        if let Run::Live(live) = &mut self.run {
+            self.requests.push_back(request);
+            live.window.folder(live.root, change.into());
         }
     }
 
@@ -211,21 +198,19 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         };
         if live.window.seen().job(live.root) == Some(job.into()) {
             live.window.stop(live.root);
-            self.take_back();
         }
     }
 
     fn rewind(&mut self, turn: u64) {
-        let refused = match &self.run {
-            Run::Live(_) if !self.waiting().is_empty() => Some(WAITING),
-            Run::Live(live) if !live.window.seen().at_rest(live.root) => Some(WORKING),
-            Run::Live(_) => None,
-            Run::Starting(_) | Run::Over => Some(STARTING),
+        let refused = match &mut self.run {
+            Run::Live(live) if !live.window.waiting(live.root).is_empty() => WAITING,
+            Run::Live(live) if !live.window.seen().at_rest(live.root) => WORKING,
+            Run::Live(live) => {
+                return live.window.rewrite(live.root, Rewrite::Rewind(turn));
+            }
+            Run::Starting(_) | Run::Over => STARTING,
         };
-        match refused {
-            Some(why) => self.back(Vec::new(), Some(why)),
-            None => self.held.push_back(Held::Rewind(turn)),
-        }
+        self.back(Vec::new(), Some(refused));
     }
 
     fn model(&mut self, pick: &Pick) {
@@ -235,37 +220,24 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         }
     }
 
-    /// Give the held words back; the orders stay.
+    /// Give the held words back; the changes stay.
     fn take_back(&mut self) {
-        let mut texts = Vec::new();
-        self.held.retain_mut(|held| match held {
-            Held::Say(text) => {
-                texts.push(mem::take(text));
-                false
-            }
-            Held::Change(..) | Held::Rewind(_) => true,
-        });
+        let said = |held: &mut Ask| matches!(held, Ask::Say(_));
+        let texts = (self.held.extract_if(.., said))
+            .filter_map(Ask::into_words)
+            .collect();
         self.back(texts, None);
     }
 
     fn done(&mut self, done: Done) {
-        self.host = Host::Idle;
         match done {
             Done::Begun(begun) => self.begun(*begun),
-            Done::Released => {}
-            Done::NotYet => self.host = Host::At(Instant::now() + AGAIN),
-            // The conversation has failed or been ended.
-            Done::Settled if self.ending.is_some() => {}
-            Done::Settled => self.settled(),
-            Done::Changed(request, outcome, tenures) => self.changed(request, outcome, tenures),
-            Done::Failed(why) => self.fail(why),
-            Done::Left(tenures) => self.say(ConversationUpdate::Folders { tenures }),
             Done::Over(ended) => self.over(ended),
         }
     }
 
     fn begun(&mut self, begun: Begun) {
-        let Run::Starting(chores) = mem::replace(&mut self.run, Run::Over) else {
+        let Run::Starting(stay) = mem::replace(&mut self.run, Run::Over) else {
             return;
         };
         let Begun {
@@ -273,41 +245,47 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             root,
             run_dir,
             opening,
-            folders,
+            product,
+            mode,
         } = begun;
         let live = Live {
             window,
             root,
             run_dir,
+            product,
+            mode,
             picture: Picture::new(root),
-            chores,
+            _stay: stay,
         };
         // One ended while it started is dropped here, for the host waits for its window.
         if self.ending.is_none() {
             self.run = Run::Live(Box::new(live));
             self.say(ConversationUpdate::Opening { opening });
-            self.say(ConversationUpdate::Folders { tenures: folders });
+            // Words in a row are one prompt.
+            let mut asks = Vec::new();
+            for ask in mem::take(&mut self.held) {
+                match (asks.last_mut(), ask) {
+                    (Some(Ask::Say(words)), Ask::Say(more)) => {
+                        words.push('\n');
+                        words.push_str(&more);
+                    }
+                    (_, ask) => asks.push(ask),
+                }
+            }
+            for ask in asks {
+                self.ask(ask);
+            }
         }
     }
 
-    fn settled(&mut self) {
-        if let Job::Settled { job, stopped, .. } = mem::replace(&mut self.job, Job::Shut) {
-            self.say(ConversationUpdate::JobDone { job, stopped });
-        }
-    }
-
-    fn changed(&mut self, request: RequestId, outcome: FolderOutcome, tenures: Vec<TenureDto>) {
-        // The host withdrew the release to make it.
-        self.job = Job::Shut;
-        let _made = self.held.pop_front();
-        let ends = outcome.ends();
-        self.say(ConversationUpdate::Folders { tenures });
-        self.say(ConversationUpdate::FolderChanged {
-            request: Some(request),
-            outcome,
-        });
-        if ends {
-            self.end(End::Failed);
+    fn tell(&mut self, due: Vec<ConversationUpdate>) {
+        for update in due {
+            let ends = matches!(&update, ConversationUpdate::FolderChanged { outcome, .. }
+                if outcome.ends());
+            self.say(update);
+            if ends {
+                self.end(End::Failed);
+            }
         }
     }
 
@@ -325,52 +303,6 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         self.flush();
     }
 
-    /// Send what waits ahead of any change.
-    fn forward(&mut self) {
-        let Run::Live(live) = &mut self.run else {
-            return;
-        };
-        while let Some(held) = self.held.pop_front() {
-            match held {
-                Held::Say(text) => live.window.post(live.root, text),
-                Held::Rewind(turn) => live.window.rewrite(live.root, Rewrite::Rewind(turn)),
-                Held::Change(..) => return self.held.push_front(held),
-            }
-        }
-    }
-
-    /// Give the host its next chore, if it has none and there is one.
-    fn tend(&mut self) {
-        self.forward();
-        if self.ending.is_some() || matches!(self.host, Host::Busy) {
-            return;
-        }
-        let Run::Live(live) = &self.run else { return };
-        let (window, root) = (&live.window, live.root);
-        let chore = match (&self.job, self.held.front()) {
-            (Job::Settled { line, .. }, _) => window.certified(*line).then_some(Chore::Settle),
-            _ if window.moving(root)
-                || window.rewinding(root)
-                || window.seen().job(root).is_some() =>
-            {
-                None
-            }
-            // Words sent before a change are a job's, which goes first.
-            (_, Some(Held::Change(request, change))) if window.waiting(root).is_empty() => {
-                matches!(self.host, Host::Idle).then(|| Chore::Change(*request, change.clone()))
-            }
-            (Job::Shut, _) => Some(Chore::Release),
-            (Job::Admitted, _) => None,
-        };
-        let Some(chore) = chore else { return };
-        if matches!(chore, Chore::Release) {
-            self.job = Job::Admitted;
-        }
-        self.host = Host::Busy;
-        // One that is not heard is answered by the host's end.
-        let _ = live.chores.send(chore);
-    }
-
     /// The messages not yet taken up, oldest first.
     fn waiting(&self) -> Vec<String> {
         let mut messages = match &self.run {
@@ -378,8 +310,8 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             Run::Starting(_) | Run::Over => Vec::new(),
         };
         messages.extend(self.held.iter().filter_map(|held| match held {
-            Held::Say(text) => Some(text.clone()),
-            Held::Change(..) | Held::Rewind(_) => None,
+            Ask::Say(text) => Some(text.clone()),
+            _ => None,
         }));
         messages
     }
@@ -392,13 +324,36 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         }
     }
 
+    /// The next news. What follows a line that is due waits for its certificate, or the last news.
+    fn next(&mut self) -> Option<News> {
+        loop {
+            let Run::Live(live) = &mut self.run else {
+                return None;
+            };
+            let window = &mut live.window;
+            if let Some((_, due)) = self.due.take_if(|(line, _)| window.certified(*line)) {
+                self.tell(due);
+                continue;
+            }
+            let free = self.due.is_none() || self.heard_out;
+            if free && let Some(news) = self.behind.pop_front() {
+                return Some(news);
+            }
+            match window.within(Duration::ZERO)? {
+                news if free => return Some(news),
+                // It says so again, after what else it has.
+                News::Over | News::Lost(_) => self.heard_out = true,
+                news => self.behind.push_back(news),
+            }
+        }
+    }
+
     /// The news there is, up to a batch, on the page at once.
     fn news(&mut self) {
         let cut = self.more;
         let mut heard = 0;
         while heard < BATCH
-            && let Run::Live(live) = &mut self.run
-            && let Some(news) = live.window.within(Duration::ZERO)
+            && let Some(news) = self.next()
         {
             self.hear(news);
             heard += 1;
@@ -407,6 +362,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         // Only of a drained window: it hides unfinished text whose slice may yet be to draw.
         if (heard > 0 || cut)
             && !self.more
+            && self.behind.is_empty()
             && let Run::Live(live) = &mut self.run
         {
             let now = live.picture.present(&live.window);
@@ -435,7 +391,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             News::Gone(_, why) if !why.is_empty() => self.fail(why.join("\n")),
             News::Gone(..) | News::Certified | News::Present | News::Resumed(..) => {}
             News::Over => {
-                if matches!(self.job, Job::Settled { line, .. } if !live.window.certified(line)) {
+                if self.due.take().is_some() {
                     // Said though the run's own failure has ended the conversation.
                     let message = UNCERTIFIED.into();
                     self.events.push(DesktopEvent::Failure { message });
@@ -456,21 +412,35 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             return;
         };
         let drawn = live.picture.slice(commit);
-        let (mut updates, mut failed) = (Vec::new(), None);
+        let (mut updates, mut due, mut failed) = (Vec::new(), None, None);
         for row in commit.records() {
             match row.value() {
+                // The outcome of the change says it, and the run must not end before that.
+                Record::Forensic(Forensic::TeardownFailed { .. })
+                    if commit.agent() == live.root && !self.requests.is_empty() => {}
                 Record::Forensic(Forensic::TeardownFailed { failure }) => {
                     failed = Some(failure.clone());
                 }
                 _ if commit.agent() != live.root => {}
-                Record::Control(Control::JobOpened) => {
+                // Behind a settlement that is not certified it is not told.
+                Record::Control(Control::JobOpened) if self.due.is_none() => {
                     let job = exarch::record::JobId::from(commit.number()).into();
                     updates.push(ConversationUpdate::JobBegan { job });
                 }
                 Record::Control(Control::JobSettled { job, stopped }) => {
-                    let (line, job, stopped) = (commit.number(), (*job).into(), *stopped);
-                    self.job = Job::Settled { line, job, stopped };
-                    live.window.sync(line);
+                    let (job, stopped) = ((*job).into(), *stopped);
+                    due = Some(vec![ConversationUpdate::JobDone { job, stopped }]);
+                }
+                Record::Control(Control::Briefed(brief)) => {
+                    let tenures = tenures(brief, live.mode);
+                    let mut said = vec![ConversationUpdate::Folders { tenures }];
+                    if let Some(outcome) = &brief.outcome {
+                        said.push(ConversationUpdate::FolderChanged {
+                            request: self.requests.pop_front(),
+                            outcome: FolderOutcome::of(outcome, brief, live.product, live.mode),
+                        });
+                    }
+                    due = Some(said);
                 }
                 Record::Control(Control::ModelChanged { selected }) => {
                     let opening = Opening::from(selected);
@@ -481,6 +451,10 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                 }
                 _ => {}
             }
+        }
+        if let Some(due) = due {
+            live.window.sync(commit.number());
+            self.due = Some((commit.number(), due));
         }
         for update in updates {
             self.say(update);
@@ -511,7 +485,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         }
     }
 
-    /// Drop the window and the chores' sender, so that the host may end, and give back what still
+    /// Drop the window and `_stay`, so that the host may end, and give back what still
     /// waits. If the window was not `heard_out`, the agent may have read any of it. What was taken
     /// back and never certified goes last, so that it stands first in the composer.
     pub(super) fn leave(&mut self, heard_out: bool) {

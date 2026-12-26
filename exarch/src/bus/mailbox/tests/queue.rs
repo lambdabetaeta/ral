@@ -5,7 +5,7 @@ use crate::record::SeedKind;
 
 #[test]
 fn recall_preserves_peer_and_command_posts_in_order() {
-    let (_dir, mut root) = mailbox(Admission::Free);
+    let (_dir, mut root) = mailbox();
     let address = root.address().clone();
     address.say("one").unwrap();
     address.say("two").unwrap();
@@ -27,7 +27,7 @@ fn recall_preserves_peer_and_command_posts_in_order() {
 
 #[test]
 fn the_initial_task_is_not_a_human_prompt_and_cannot_be_recalled() {
-    let (_dir, parent) = mailbox(Admission::Free);
+    let (_dir, parent) = mailbox();
     let mut child = helper_of(&parent, "first line\nsecond line", WAIT);
     assert_eq!(child.address().queued(), [] as [std::string::String; 0]);
     assert_eq!(
@@ -42,7 +42,7 @@ fn the_initial_task_is_not_a_human_prompt_and_cannot_be_recalled() {
 
 #[test]
 fn a_seed_occupies_its_own_slot_and_is_not_recallable() {
-    let (_dir, mut root) = mailbox(Admission::Free);
+    let (_dir, mut root) = mailbox();
     let address = root.address().clone();
     address
         .stage_for_test(SeedKind::Prompt, "initial".into())
@@ -58,7 +58,7 @@ fn a_seed_occupies_its_own_slot_and_is_not_recallable() {
 
 #[test]
 fn a_repair_fences_surface_delivery_without_withdrawing_human_input() {
-    let (_dir, mut root) = mailbox(Admission::Free);
+    let (_dir, mut root) = mailbox();
     let address = root.address().clone();
     address.post_surface(0, None, Vec::new());
     assert_eq!(depth(&root, Source::Surface), 1);
@@ -86,7 +86,7 @@ fn a_repair_fences_surface_delivery_without_withdrawing_human_input() {
 
 #[test]
 fn a_clear_closes_descendants_and_preserves_human_input_and_later_commands() {
-    let (dir, journal, mut root) = journaled(Admission::Gated, "clear-cell");
+    let (dir, journal, mut root) = journaled("clear-cell");
     let address = root.address().clone();
     let mut log = AgentLog::born(
         journal.clone(),
@@ -97,11 +97,11 @@ fn a_clear_closes_descendants_and_preserves_human_input_and_later_commands() {
     );
     let child = helper_of(&root, "never taken", WAIT);
     let child_address = child.address().clone();
-    address.post_surface(0, None, Vec::new());
-    address.say("human").unwrap();
     let clear = address
         .act(Deed::Command(Command::Rewrite(Rewrite::Clear)))
         .unwrap();
+    address.post_surface(0, None, Vec::new());
+    address.say("human").unwrap();
     address
         .act(Deed::Command(Command::Read(Read::Resources)))
         .unwrap();
@@ -123,7 +123,7 @@ fn a_clear_closes_descendants_and_preserves_human_input_and_later_commands() {
 
 #[test]
 fn a_cancelled_exchange_does_not_take_steering() {
-    let (_dir, mut root) = mailbox(Admission::Free);
+    let (_dir, mut root) = mailbox();
     let exchange = start(&mut root);
     let address = root.address().clone();
     address.post_surface(0, None, Vec::new());
@@ -149,7 +149,7 @@ fn unread_surfaces_are_bounded_but_never_an_ending() {
     use crate::record::{Forensic, Presentation, Record};
     use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
 
-    let (_dir, journal, mut root) = journaled(Admission::Free, "unread");
+    let (_dir, journal, mut root) = journaled("unread");
     let address = root.address().clone();
     let row = |text: String| -> Vec<Presentation> { vec![Forensic::SystemNote { text }.into()] };
     let small = || row("small".into());

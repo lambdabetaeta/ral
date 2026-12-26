@@ -34,8 +34,10 @@ mod test_fixture;
 mod window;
 mod wire;
 
+pub use assistant::ground::House;
+pub use exarch::vm::Shared;
 pub use folder::grant::admit_documents;
-pub use product::{House, Product, RuntimeMode, Runtimes, Shared, StartOptions};
+pub use product::{Product, RuntimeMode, Runtimes, StartOptions};
 
 #[cfg(any(
     target_os = "macos",

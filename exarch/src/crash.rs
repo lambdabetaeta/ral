@@ -54,6 +54,10 @@ pub(crate) enum Point {
     ClearCommitted,
     #[strum(serialize = "rebind.committed")]
     RebindCommitted,
+    #[strum(serialize = "folders.asked")]
+    FoldersAsked,
+    #[strum(serialize = "folders.changed")]
+    FoldersChanged,
     #[strum(serialize = "fire.committed")]
     FireCommitted,
     #[strum(serialize = "resume.truncated")]

@@ -5,7 +5,7 @@ use std::time::Instant;
 
 #[test]
 fn parking_certifies_the_dirty_local_prefix_but_not_a_clean_siblings_stream() {
-    let (_dir, journal, mut root) = journaled(Admission::Free, "park-prefix");
+    let (_dir, journal, mut root) = journaled("park-prefix");
     let address = root.address().clone();
     let child = helper_of(&root, "sibling", WAIT);
     let local = journal
@@ -32,7 +32,7 @@ fn parking_certifies_the_dirty_local_prefix_but_not_a_clean_siblings_stream() {
 
 #[test]
 fn pending_immediate_work_does_not_pay_a_park_boundary() {
-    let (_dir, journal, mut root) = journaled(Admission::Free, "dirty-immediate");
+    let (_dir, journal, mut root) = journaled("dirty-immediate");
     let address = root.address().clone();
     let _ = journal
         .emit(Forensic::SystemNote {
@@ -47,7 +47,7 @@ fn pending_immediate_work_does_not_pay_a_park_boundary() {
 
 #[test]
 fn a_failed_park_sync_ends_without_another_line_or_retry() {
-    let (dir, journal, mut root) = journaled(Admission::Free, "park-sync-failed");
+    let (dir, journal, mut root) = journaled("park-sync-failed");
     let _ = journal
         .emit(Forensic::SystemNote {
             text: "dirty".into(),
@@ -61,11 +61,10 @@ fn a_failed_park_sync_ends_without_another_line_or_retry() {
     assert_eq!(dir.read(crate::record::RECORD).unwrap(), before);
 }
 
-/// An exchange of exarch's own needs the release and the free fleet that any
-/// job does.
+/// An exchange of exarch's own needs what any job does.
 #[test]
 fn a_rest_ends_by_itself_only_where_a_job_may_open() {
-    let (dir, journal, mut root) = journaled(Admission::Gated, "rested");
+    let (dir, journal, mut root) = journaled("rested");
     let mut log = owner_log(&dir, &journal);
     let mut open = |root: &AgentMailbox| {
         let notice = NonEmpty::one(LocalTranscript::UserPrompt {
@@ -76,8 +75,9 @@ fn a_rest_ends_by_itself_only_where_a_job_may_open() {
         root.open_own(notice, log.context_mut()).unwrap().is_some()
     };
     root.wake_at(Some(Instant::now()));
-    assert!(!open(&root), "not released");
-    assert!(root.address().release());
+    let bar = root.address().run().bar(root.id());
+    assert!(!open(&root), "barred");
+    drop(bar);
     assert!(matches!(root.next(), Next::Rested));
     assert!(open(&root));
     assert!(!open(&root), "a job is open");

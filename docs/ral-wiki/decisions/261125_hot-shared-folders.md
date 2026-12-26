@@ -1,8 +1,8 @@
 ---
 status: active
-verified_at_commit: 7e3e0408c
-verified_at_date: 2026-12-25
-anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEvidence, Withdrawn, MAX_FOLDERS, Survivors, Mark, FROZEN_BUDGET, REQUEST_PATIENCE, PLUG_PATIENCE, instance_id, Hold, Hold::rebind, Tenure, Withdrawal, Proof]
+verified_at_commit: 044fc1dd4
+verified_at_date: 2026-12-26
+anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEvidence, Withdrawn, MAX_FOLDERS, Survivors, Mark, FROZEN_BUDGET, REQUEST_PATIENCE, PLUG_PATIENCE, instance_id, Tenure, Withdrawal, Proof]
 ---
 
 # Folders are shared and withdrawn while the machine runs
@@ -20,17 +20,17 @@ anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEviden
 1. **One path.** No boot word names a folder; every folder arrives by `mount` and leaves by `unmount` on the running machine.
 2. **Ordered changes; uncertainty ends the machine.** Expose on the host, then mount in the guest; certify the guest's unmount, then withdraw on the host; report success only after both. A definite refusal leaves the sharing as it was, rollback included. An exposure or withdrawal that may or may not have happened, a passed deadline, a malformed or unexpected reply, or a failed host withdrawal ends the machine at once, and every later call returns the same refusal with its stop evidence. There is no watchdog ([[invariants/an-unconfirmed-sharing-change-ends-the-machine|an-unconfirmed-sharing-change-ends-the-machine]]).
 3. **Fence the producers; let the kernel certify.**
-   - On the host a change runs under the fleet hold, while no agent takes up an item: no exchange or command runs and no engine is dialled ([[invariants/a-root-is-rebound-only-under-the-hold|a-root-is-rebound-only-under-the-hold]]).
+   - The root itself makes a change, while no other agent takes up an item: no exchange or command runs and no engine is dialled ([[invariants/folders-change-only-while-nobody-else-works|folders-change-only-while-nobody-else-works]]).
    - In the guest, engines live in their own cgroup, which maintenance freezes; an engine spawned during the freeze joins it before exec and stops there.
    - The certificate is a non-lazy unmount of `/work/<name>`, which succeeds only if nothing in the mount namespace references the mount. It covers the whole guest, which has one mount namespace: jailed commands run unprivileged under `no_new_privs`, user namespaces are off, and engines never unshare it. Engines never pin a folder, since their working directory is `/work`.
    - The window is bounded: the engines' frozen time is checked against `FROZEN_BUDGET` (10 s), under the engine liveness deadline (25 s), and the host's request deadline (60 s) ends the machine. Liveness is never suspended and no reply is manufactured, so a window that outlasts the liveness deadline reads as the engines' loss.
 4. **Disjoint roots, plain names.** A new root may not equal, contain or lie inside a live root under any spelling. This is load-bearing for authority: no component of a new root's path is then guest-writable when the hypervisor opens it by path, so the guest cannot redirect a share with a symlink ([[invariants/shared-folders-are-disjoint|shared-folders-are-disjoint]]). A folder's name is one path component, unique among live folders; device tags never leave the machine layer.
 5. **`/work` is a read-only directory of mountpoints**, made through a root-only writable alias; a write to `/work` itself fails.
 6. **One tenure per sharing.** A *tenure* is one sharing, from addition to withdrawal, and keeps what its withdrawal proved. The host keeps no account of what changed in a folder; the assistant is told to name the files it changed.
-7. **One ordered ingress.** Human messages and folder changes enter one queue; a change waits until the work ahead of it has settled and been certified and the hold is granted. Stop and recall withdraw messages, never changes.
+7. **One ordered ingress.** Human messages and folder changes enter one queue; a change waits until the work ahead of it has settled and nobody else works. Stop and recall withdraw messages, never changes.
 8. **The filesystem is the authority; the brief is a courtesy.** Only a human gesture in the window changes folders; no path open to the agent does, and the system prompt names no folder. What is shared is one brief, which the agent is sent whenever its context does not show it ([[invariants/the-agent-is-never-told-less-than-is-shared|the-agent-is-never-told-less-than-is-shared]]).
 9. **Survivors.** A withdrawal blocked by detached commands names them and changes nothing. Withdrawing again with *stop* stops every command in the machine's exec tree, not only those named, and says so first. Engines are never stopped to free a folder.
-10. **The host runtime rebinds.** Run on the host, a session boots once with its opening folders; a later change rebinds the root's engine under the hold, with the new grant stack, working directory and system prompt, and keeps the transcript. Host stacks withhold `detach` (all but `dangerous`), so a rebind reaches every command the session started.
+10. **The host runtime rebinds.** Run on the host, a session boots once with its opening folders; a later change rebinds the root's engine, with the new grant stack, working directory and system prompt, and keeps the transcript. Host stacks withhold `detach` (all but `dangerous`), so a rebind reaches every command the session started.
 
 ### Transports
 
@@ -70,7 +70,7 @@ anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEviden
 - `vm-manager`'s public boundary carries the share request, the folder limit, the mount and unmount errors, stop evidence, `Withdrawn`, and the folder name and survivor policy from `guest-abi`.
 - VZ's forced stop is observed: a graceful stop whose force is unconfirmed refuses.
 - The session directory holds VZ's idle share, which teardown and the sweep recognise ([[design/guest-machine#What the host leaves behind|guest-machine]]).
-- Exarch has a run-wide hold, a revocable gate, and a brief of the host's that the agent is always shown ([[design/agents|agents]], [[internals/session-record|session-record]]).
+- A change is a command in the root's mailbox, and its outcome a line that briefs the agent, which is always shown the newest ([[design/agents|agents]], [[internals/session-record|session-record]]).
 
 ## Where
 
@@ -78,6 +78,6 @@ anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEviden
 - `ral-guest/src/folders.rs` (staging, the mark, `Vacated`, certified unmount, holder scan), `maintenance.rs` (freeze, thaw, survivors, `FROZEN_BUDGET`), `init/mounts.rs` (the `ral-mounts` thread), `mount.rs` (`/run/ral`, the alias, `/work`).
 - `vm-manager/src/shares.rs` (`Shares`, `Exposure`, `Outcome`, `numbered`, `REQUEST_PATIENCE`, `PLUG_PATIENCE`); `machine.rs` (`MAX_FOLDERS`, `MountError`, `UnmountError`, `StopEvidence`, `Withdrawn`); `spec.rs` (`Share`); `lifecycle.rs` (`SessionDisk::idle`).
 - `vm-manager/src/vz/` (slots, `setShare`, forced stop); `vm-manager/src/openvmm/hypervisor.rs` (`Devices`), `proto.rs` (`add_vpci_virtio_fs`, `remove_vpci`, `instance_id`).
-- `exarch/src/bus/hold.rs` (`Hold`, `Hold::rebind`), `bus/mailbox.rs` (`Gate`, `RebindMode`, `RebindOutcome`), `host.rs` (`try_hold`, `revoke`), `vm.rs` (`Folder::{admit, clear_of, meets, mint}`).
-- `desktop/src/assistant/{attend,conversation,runtime,prompt}.rs` (`converse`, `Tenure`, `judge`, `Proof`, `brief`); `desktop/src/wire.rs` (`Withdrawal`, `RequestId`).
+- `exarch/src/agent/ground.rs` (`Ground`, `Agent::change_folders`), `bus/mailbox/next.rs` (`poll`), `record.rs` (`FolderChange`, `FolderOutcome`, `Proof`), `vm.rs` (`Folder::{admit, clear_of, meets, mint}`, `Tenure`, `Mounts`).
+- `desktop/src/assistant/ground.rs` (`Shares`, `judge`), `desktop/src/assistant/ground/brief.rs` (`brief`); `desktop/src/wire.rs` (`Withdrawal`, `RequestId`).
 - `synod/src/grant.rs` (`vm_ceiling`, `host_stack`).

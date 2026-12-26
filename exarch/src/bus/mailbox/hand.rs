@@ -154,7 +154,8 @@ impl Hand<'_> {
             };
             let commit = guard.local(owner, rows_of(line, tail), context, None)?;
             if opens && let Some(desk) = guard.desks.get_mut(&owner) {
-                desk.job_opened();
+                // A stop was of the job before.
+                desk.stopped = false;
             }
             Ok(units.pop_front().map(|unit| (commit, unit)))
         })

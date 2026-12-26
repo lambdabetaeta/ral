@@ -116,7 +116,9 @@ pub(crate) fn head(run_dir: &OwnDir) -> io::Result<Head> {
                 for row in rows {
                     match row {
                         LocalRow::Control(LocalControl::Briefed(brief)) => {
-                            head.folders = Some(brief.folders.clone());
+                            let mut folders = brief.folders.clone();
+                            folders.retain(|folder| folder.withdrawn.is_none());
+                            head.folders = Some(folders);
                         }
                         LocalRow::Control(LocalControl::Posted(LocalPost {
                             sender: LocalSender::Human,

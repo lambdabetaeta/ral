@@ -23,8 +23,10 @@ export const kept = (tenures, pending) => {
     .map(({ path, read_only, label }) => ({ folder: { path, read_only }, label }));
 };
 
-/** @param {Pending[]} pending @param {RequestId} request */
-export const settle = (pending, request) => pending.filter((p) => p.request !== request);
+/** A folder asked back stays so if the session ended over it. @param {Pending[]} pending
+ * @param {RequestId} request @param {FolderOutcome["outcome"]} outcome */
+export const settle = (pending, request, outcome) =>
+  pending.filter((p) => p.request !== request || (outcome === "ended" && p.change.change === "withdraw"));
 
 /** A withdrawn folder the session can still read, unless a later tenure of it says so or shares it.
  * @param {TenureDto[]} tenures @returns {Chip[]} */

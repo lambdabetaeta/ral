@@ -47,10 +47,10 @@ Deno.test("an outcome settles only its own request, and a busy one clears the wa
     { request: 1, change: { change: "withdraw", tenure: 0, survivors: "spare" }, label: "/home/u/Letters" },
     { request: 2, change: { change: "add", folder: { path: "/native/b", read_only: false } }, label: "/home/u/b" },
   ];
-  const left = settle(pending, 1);
+  const left = settle(pending, 1, "busy");
   equal(left.map((p) => p.request), [2]);
   equal(chips(tenures, left, []).map((c) => c.kind === "shared" && c.leaving), [false, false]);
-  equal(settle(left, 3), left);
+  equal(settle(left, 3, "added"), left);
 });
 
 Deno.test("starting again keeps every folder still shared, with its access, and nothing else", () => {
@@ -70,6 +70,8 @@ Deno.test("starting again never shares a folder whose withdrawal still waits", (
   ];
   equal(kept(tenures, pending), [{ folder: { path: "/native/Refs", read_only: true }, label: "/home/u/Refs" }]);
   equal(kept([tenures[0]], pending), []);
+  equal(kept([tenures[0]], settle(pending, 3, "ended")), []);
+  equal(kept([tenures[0]], settle(pending, 3, "refused")).length, 1);
 });
 
 Deno.test("a withdrawn folder the session can still read keeps a chip until it is shared again", () => {

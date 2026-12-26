@@ -7,7 +7,9 @@ use crate::agent::{Body, EngineState, resources, spawn};
 use crate::bus::{AgentLog, Command, Hand, Read, Rewrite, Then, Unit};
 use crate::failure::{ContextFailure, EngineStep};
 use crate::provider::Pick;
-use crate::record::{Authored, Cause, Display, Forensic, LocalTranscript, Unavailable};
+use crate::record::{
+    Authored, Cause, Display, FolderChange, Forensic, LocalTranscript, PostId, Unavailable,
+};
 use ral_core::process::Scope;
 use std::sync::Arc;
 
@@ -15,6 +17,7 @@ use std::sync::Arc;
 pub(super) enum Decision {
     Clear { fresh: Engine, generation: u64 },
     Close,
+    Folder(PostId, FolderChange),
 }
 
 /// Take the command or join at the front of a hand; inputs are the caller's. `within` stops a
@@ -26,8 +29,8 @@ pub(super) fn take_front(
     fleet: &Arc<Fleet>,
     within: Option<&Scope>,
 ) -> Result<Option<Decision>, Unavailable> {
-    let command = match hand.front() {
-        Some(Unit::Command(_, command)) => command,
+    let (post, command) = match hand.front() {
+        Some(Unit::Command(post, command)) => (*post, command),
         Some(Unit::Join(_)) => {
             if let Some(id) = hand.join()? {
                 join(body, id);
@@ -137,6 +140,15 @@ pub(super) fn take_front(
         Command::Rewrite(Rewrite::Close) => {
             hand.take_by(|owner, post| owner.close(Cause::Ended, Some(post)))?;
             return Ok(Some(Decision::Close));
+        }
+        Command::Folder(change) => {
+            if fleet.launch.policy.ground.is_some() && hand.address().parent().is_none() {
+                return Ok(Some(Decision::Folder(post, change.clone())));
+            }
+            let why = "folders are shared with a whole exarchate that an app began: nothing \
+                       changed. Ask its first agent there; elsewhere, begin a new one with \
+                       `--folder`";
+            refuse(hand, &mut body.log, why.into())?;
         }
     }
     Ok(None)

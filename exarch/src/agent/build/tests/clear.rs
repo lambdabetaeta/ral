@@ -101,7 +101,9 @@ fn drive_clear(
     match decision {
         Some(Decision::Clear { fresh, generation }) => agent.apply_clear(fresh, generation),
         None => Err("the clear command was refused".into()),
-        Some(Decision::Close) => unreachable!("only the clear command was lent"),
+        Some(Decision::Close | Decision::Folder(..)) => {
+            unreachable!("only the clear command was lent")
+        }
     }
 }
 
@@ -294,9 +296,9 @@ fn worker_delivery_is_fenced_by_clear_rebind_and_replacement() {
             Fence::Rebind => assert_eq!(
                 agent.rebind(
                     GrantStack::default(),
-                    None,
-                    Some("rebound".into()),
-                    crate::host::RebindMode::DismissAll
+                    ral_core::host::cwd().unwrap(),
+                    "rebound".into(),
+                    crate::record::Survivors::Stop
                 ),
                 crate::host::RebindOutcome::Rebound
             ),

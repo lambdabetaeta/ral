@@ -1,8 +1,8 @@
 ---
 status: active
 amended_by: [decisions/261221_one-log-per-run]
-verified_at_commit: 6601860dc
-verified_at_date: 2026-12-25
+verified_at_commit: 044fc1dd4
+verified_at_date: 2026-12-26
 anchors: [Port, Port::act, Port::certify, Run, Host::end, Selected, take_front, Window, Hub, tui_loop::run]
 ---
 
@@ -42,4 +42,4 @@ exarch's frontends, the TUI, headless and Synod, outlive individual agents. A fr
 - `exarch/src/{lib,host,port}.rs`, `exarch/src/bus/run.rs`: `Port`, `Run`, `Host::end` and the joined-end reporting order.
 - `exarch/src/agent/{command,recover}.rs`: `take_front`, `preflight`; `exarch/src/provider/bureau.rs`: `Bureau::reopen`.
 - `exarch/src/window.rs`, `exarch/src/window/serve.rs`: `Window`, `Hub`. `exarch/src/tui/{app,tui_loop}.rs`: `App::hear`, `tui_loop::{run, report}`.
-- `desktop/src/assistant/runtime.rs`, `desktop/src/assistant/attend/`: the desktop's window and its host. `lint/tests/arch/exarch_layering.rs`: frontend reach checks.
+- `desktop/src/assistant/conversation.rs`, `desktop/src/assistant/attend/`: the desktop's window and its host. `lint/tests/arch/exarch_layering.rs`: frontend reach checks.

@@ -1,6 +1,7 @@
 //! All that crosses between the two sides of a conversation.
 
-use crate::wire::{FolderChange, FolderOutcome, JobId, Opening, RequestId, TenureDto};
+use crate::product::{Product, RuntimeMode};
+use crate::wire::{FolderChange, JobId, Opening, RequestId};
 use exarch::provider::Pick;
 use exarch::record::AgentId;
 use exarch::window::Window;
@@ -18,25 +19,17 @@ pub(crate) enum Ask {
     End,
 }
 
-/// What the page's side has the host's do, one at a time.
-pub(crate) enum Chore {
-    /// Note that the admitted job has settled.
-    Settle,
-    Change(RequestId, FolderChange),
-    Release,
+impl Ask {
+    pub(super) fn into_words(self) -> Option<String> {
+        match self {
+            Self::Say(text) => Some(text),
+            _ => None,
+        }
+    }
 }
 
-/// What came of the start or of a chore.
 pub(crate) enum Done {
     Begun(Box<Begun>),
-    Released,
-    /// The change must wait: a job may be coming, or an agent is at work.
-    NotYet,
-    Settled,
-    Changed(RequestId, FolderOutcome, Vec<TenureDto>),
-    Failed(String),
-    /// No more chores; the folders as they are left.
-    Left(Vec<TenureDto>),
     /// The last word: the host has ended.
     Over(Result<(), String>),
 }
@@ -46,7 +39,8 @@ pub(crate) struct Begun {
     pub(super) root: AgentId,
     pub(super) run_dir: OwnDir,
     pub(super) opening: Opening,
-    pub(super) folders: Vec<TenureDto>,
+    pub(super) product: &'static Product,
+    pub(super) mode: RuntimeMode,
 }
 
 /// All that the page's side hears.
@@ -62,7 +56,7 @@ pub(crate) fn words_in(heard: &Receiver<Heard>) -> Vec<String> {
     heard
         .try_iter()
         .filter_map(|heard| match heard {
-            Heard::Ask(Ask::Say(text)) => Some(text),
+            Heard::Ask(ask) => ask.into_words(),
             _ => None,
         })
         .collect()

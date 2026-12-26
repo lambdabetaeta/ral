@@ -3,6 +3,7 @@
 //! The factory and its reapers share the machine until the host has joined every agent; folder
 //! changes, engine dials and reaps share its lock.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Mutex, Once};
@@ -11,11 +12,11 @@ use std::time::Duration;
 use crate::app::{App, SCRATCH_VAR};
 use crate::failure::{EngineFactoryFailure, FactoryBackend};
 use crate::host::{
-    Dialled, Engine, EngineLost, Factory, Files, Host, LaunchConfig, LaunchEngine, LocationError,
-    ReapRefusal, Reaper, Stage, undialled,
+    Dialled, Engine, EngineLost, Factory, Files, Ground, Host, LaunchConfig, LaunchEngine,
+    LocationError, ReapRefusal, Reaper, Stage, undialled,
 };
 use crate::provider::Provider;
-use crate::record::{AgentId, PostId};
+use crate::record::{AgentId, PostId, Proof, SharedFolder};
 use crate::site::{Silent, site};
 use guest_abi::init::{
     Answer, HOST_REAP_TIMEOUT, NotReaped, ReadError, Request, Serial, read_answer, write_request,
@@ -27,7 +28,7 @@ use ral_core::carrier::Disconnect;
 use ral_core::egress::NetPolicy;
 use ral_core::environ::EnvVars;
 use ral_core::own::OwnDir;
-use ral_core::path::{FarPath, RealPath, XdgKind, shown, spelled, walk_dir};
+use ral_core::path::{FarPath, RealPath, XdgKind, shown, spelled, to_text, walk_dir};
 use ral_core::process::Scope;
 use ral_core::protocol::channel::{Liveness, WireStream};
 use ral_core::protocol::{EngineSpec, FreshSession, Origin};
@@ -105,6 +106,12 @@ impl Folder {
             },
         )?;
         let root = dir.real().clone();
+        let _ = to_text(root.as_path()).map_err(|_| {
+            format!(
+                "The path of {root} is not written in Unicode, so it cannot be recorded. Rename \
+                 the folder, or choose another."
+            )
+        })?;
         if root.is_root() {
             return Err(if cfg!(windows) {
                 format!(
@@ -198,6 +205,72 @@ impl Folder {
     }
 }
 
+/// One sharing of a folder, from its addition to its withdrawal.
+#[derive(Debug)]
+pub struct Tenure {
+    pub name: FolderName,
+    pub folder: Folder,
+    read_only: bool,
+    /// `None` while it is shared.
+    pub withdrawn: Option<Proof>,
+}
+
+impl Tenure {
+    #[must_use]
+    pub fn new(name: FolderName, folder: Folder, read_only: bool) -> Self {
+        Self {
+            name,
+            folder,
+            read_only,
+            withdrawn: None,
+        }
+    }
+
+    /// Of the writable folder `dir`, as a start makes it.
+    ///
+    /// # Panics
+    /// If `dir` cannot be shared.
+    #[cfg(any(test, feature = "test-util"))]
+    #[must_use]
+    pub fn for_test(dir: &Path) -> Self {
+        let folder = Folder::admit(dir).expect("an admissible folder");
+        Self::new(folder.mint(&[]), folder, false)
+    }
+
+    pub fn shared(&self) -> bool {
+        self.withdrawn.is_none()
+    }
+
+    #[must_use]
+    pub fn share(&self) -> Share {
+        Share {
+            folder: self.folder.root().as_path().to_path_buf(),
+            read_only: self.read_only,
+        }
+    }
+
+    /// Admission has seen that the path is text, so the log has it exactly.
+    #[must_use]
+    pub fn recorded(&self) -> SharedFolder {
+        SharedFolder {
+            name: self.name.as_str().to_owned(),
+            folder: self.folder.root().to_string(),
+            read_only: self.read_only,
+            withdrawn: self.withdrawn,
+        }
+    }
+}
+
+pub type Shared = BTreeMap<FolderName, Share>;
+
+#[must_use]
+pub fn shared_of(tenures: &[Tenure]) -> Shared {
+    (tenures.iter())
+        .filter(|tenure| tenure.shared())
+        .map(|tenure| (tenure.name.clone(), tenure.share()))
+        .collect()
+}
+
 /// Room for a ` n` suffix within a folder name's 255 bytes.
 const NAME_BASE: usize = 200;
 
@@ -226,15 +299,15 @@ pub fn opening_folders<'a>(
     chosen: impl IntoIterator<Item = (&'a Path, bool), IntoIter: ExactSizeIterator>,
     admit: impl Fn(&Path) -> Result<Folder, String>,
     read_only: bool,
-) -> Result<Vec<(FolderName, Folder, bool)>, String> {
+) -> Result<Vec<Tenure>, String> {
     let chosen = chosen.into_iter();
     room_for(chosen.len())?;
-    let mut admitted: Vec<(FolderName, Folder, bool)> = Vec::with_capacity(chosen.len());
+    let mut admitted: Vec<Tenure> = Vec::with_capacity(chosen.len());
     for (path, chosen_read_only) in chosen {
         let folder = admit(path)?;
-        folder.clear_of(admitted.iter().map(|(name, folder, _)| (name, folder)))?;
-        let name = folder.mint(&admitted.iter().map(|(name, ..)| name).collect::<Vec<_>>());
-        admitted.push((name, folder, chosen_read_only || read_only));
+        folder.clear_of(admitted.iter().map(|a| (&a.name, &a.folder)))?;
+        let name = folder.mint(&admitted.iter().map(|a| &a.name).collect::<Vec<_>>());
+        admitted.push(Tenure::new(name, folder, chosen_read_only || read_only));
     }
     Ok(admitted)
 }
@@ -260,6 +333,69 @@ fn read_prologue(mut stream: WireStream) -> Result<(WireStream, Serial), Locatio
     };
     let serial = read().map_err(|e| LocationError::Prologue(ral_core::io::failure(&e)))?;
     Ok((stream, serial))
+}
+
+#[derive(Clone)]
+pub struct Mounts(Arc<Mutex<Box<dyn Machine>>>);
+
+impl Mounts {
+    /// # Errors
+    /// The machine's refusal, or its end.
+    pub fn mount(&self, name: &FolderName, share: &Share) -> Result<(), MountError> {
+        self.0.lock_ignore_poison().mount(name, share)
+    }
+
+    /// # Errors
+    /// The commands that may hold the folder, the machine's refusal, or its end.
+    pub fn unmount(
+        &self,
+        name: &FolderName,
+        survivors: Survivors,
+    ) -> Result<Withdrawn, UnmountError> {
+        self.0.lock_ignore_poison().unmount(name, survivors)
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl Mounts {
+    /// Of a machine that runs nothing, for which the two answer.
+    pub fn for_test(
+        mount: impl FnMut(&FolderName) -> Result<(), MountError> + Send + 'static,
+        unmount: impl FnMut(&FolderName, Survivors) -> Result<Withdrawn, UnmountError> + Send + 'static,
+    ) -> Self {
+        struct Answers<M, U>(M, U);
+
+        impl<M, U> Machine for Answers<M, U>
+        where
+            M: FnMut(&FolderName) -> Result<(), MountError> + Send,
+            U: FnMut(&FolderName, Survivors) -> Result<Withdrawn, UnmountError> + Send,
+        {
+            fn dial_engine(&self) -> Result<vm_manager::Socket, DialError> {
+                Err(DialError::MachineThreadStopped)
+            }
+            fn connect_guest(&self, port: u32) -> Result<vm_manager::Socket, DialError> {
+                Err(DialError::Unanswered { port })
+            }
+            fn console(&self) -> GuestConsole {
+                GuestConsole::Unkept
+            }
+            fn mount(&mut self, name: &FolderName, _: &Share) -> Result<(), MountError> {
+                (self.0)(name)
+            }
+            fn unmount(
+                &mut self,
+                name: &FolderName,
+                survivors: Survivors,
+            ) -> Result<Withdrawn, UnmountError> {
+                (self.1)(name, survivors)
+            }
+            fn shutdown(self: Box<Self>) -> Result<(), vm_manager::Error> {
+                Ok(())
+            }
+        }
+
+        Self(Arc::new(Mutex::new(Box::new(Answers(mount, unmount)))))
+    }
 }
 
 /// Every reaper shares the machine, so it outlives every engine it made.
@@ -481,8 +617,8 @@ pub struct Guest {
 }
 
 impl Guest {
-    /// Make the machine and gate of [`boot`] ready, then launch the root and stage any opening
-    /// prompt.
+    /// Make the machine and gate of [`boot`] ready with `folders`, then launch the root, whose
+    /// changes of them go to `ground`, and stage any opening prompt.
     ///
     /// # Errors
     /// Fails if the control prologue, shares or root cannot be
@@ -491,13 +627,14 @@ impl Guest {
         clippy::too_many_arguments,
         reason = "guest boot and host launch supply distinct resources"
     )]
-    pub fn start<'a>(
+    pub fn start(
         (booted, net): (Booted, Gate),
-        config: LaunchConfig,
+        mut config: LaunchConfig,
         system: String,
         ceiling: Grant,
         provider: Arc<Provider>,
-        folders: impl IntoIterator<Item = (&'a FolderName, &'a Share)>,
+        folders: &Shared,
+        ground: impl FnOnce(Mounts) -> Option<Mutex<Box<dyn Ground>>>,
         stage: Option<Stage>,
     ) -> Result<(Self, Vec<(AgentId, PostId)>), String> {
         let Booted { machine, control } = booted;
@@ -508,14 +645,16 @@ impl Guest {
             }
         };
         let factory = MachineFactory::new(machine);
+        let mounts = Mounts(Arc::clone(&factory.machine));
         for (name, share) in folders {
-            let mounted = factory.machine.lock_ignore_poison().mount(name, share);
-            if let Err(error) = mounted {
+            if let Err(error) = mounts.mount(name, share) {
+                drop(mounts);
                 drop(control);
                 let why = not_staged(unshared(name, share, error), stage.as_ref());
                 return Err(amid(why, finish_guest(factory, &net)));
             }
         }
+        config.ground = ground(mounts);
         *factory.first.lock_ignore_poison() = Some((control, first_serial));
         let launch_engine = LaunchEngine {
             factory: Arc::clone(&factory) as Arc<dyn Factory>,
@@ -545,29 +684,6 @@ impl Guest {
     /// The host fleet the root and its helpers run in; ending it belongs to [`Self::end`].
     pub fn host(&self) -> &Host {
         &self.host
-    }
-
-    /// Mount `share` into the guest as `name`.
-    ///
-    /// # Errors
-    /// Propagates VM mount refusals or connection loss.
-    pub fn mount(&self, name: &FolderName, share: &Share) -> Result<(), MountError> {
-        self.factory.machine.lock_ignore_poison().mount(name, share)
-    }
-
-    /// Withdraw `name` from the guest under `survivors` semantics.
-    ///
-    /// # Errors
-    /// Reports busy survivor processes, refusals, or connection loss.
-    pub fn unmount(
-        &self,
-        name: &FolderName,
-        survivors: Survivors,
-    ) -> Result<Withdrawn, UnmountError> {
-        self.factory
-            .machine
-            .lock_ignore_poison()
-            .unmount(name, survivors)
     }
 
     /// Shut down the host fleet, hypervisor, and network proxy in order.
@@ -889,7 +1005,8 @@ mod tests {
             "system".into(),
             Grant::default(),
             provider(),
-            [],
+            &Shared::new(),
+            |_| None,
             None,
         );
         assert!(started.is_err());
@@ -1006,11 +1123,11 @@ mod tests {
         let opened = opening_folders(chosen, Folder::admit, false).expect("two folders");
         let named: Vec<_> = opened
             .iter()
-            .map(|(name, _, read_only)| (name.as_str(), *read_only))
+            .map(|tenure| (tenure.name.as_str(), tenure.read_only))
             .collect();
         assert_eq!(named, [("Work", false), ("Work 2", true)]);
         let forced = opening_folders(chosen, Folder::admit, true).expect("two folders");
-        assert!(forced.iter().all(|(.., read_only)| *read_only));
+        assert!(forced.iter().all(|tenure| tenure.read_only));
 
         let why = opening_folders(
             [(one.as_path(), false), (dir.path(), false)],

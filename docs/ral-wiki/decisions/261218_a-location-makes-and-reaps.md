@@ -1,8 +1,8 @@
 ---
 status: active
 amended_by: [decisions/261221_one-log-per-run]
-verified_at_commit: 597bc9cf243b1b081ab475a8360755751d6bff84
-verified_at_date: 2026-12-24
+verified_at_commit: 044fc1dd4
+verified_at_date: 2026-12-26
 anchors: [Origin::Fresh, RecordedGrants, GrantStack::slice_from, chain_region, Shell::fresh, Recipe::fresh, Factory, Files, Reaper, Agent::replace_engine, Serial, Request::Reap, Request::Halt]
 ---
 
@@ -49,7 +49,7 @@ Four laws, each with the pieces that serve it; together they extend every lifecy
   - The model is told where it can hear. A loss that met a command is told in that command's result: it did not run, its effects are unknown, or it ran and the loss followed. Any other loss is told as a harness steering line, at deliberation entry or after a batch, the two points where a turn is open for one ([[invariants/steering-lands-between-batches|steering-lands-between-batches]]). An idle probe never replaces; its failure stays latched on the transport for the next turn.
   - Once a call replaces the engine, the rest of its batch answers unrun: those calls were written against bindings and a cwd the fresh shell lacks.
   - A shell call that returns an engine report resets the loss count; repeated losses without one exhaust the replacement budget. On terminal loss, the owner can finish recording the interrupted work before it closes a helper or cuts a human-root tree.
-- **Every location gets every lifecycle verb.** `/clear` boots its successor under the agent's recorded narrowings, on any location. `/new` and `/branch` boot a child of the human under the launch ceiling alone: the human is its parent, so no narrowing of the tab that typed the command passes to it. A rebind stays on this machine, where its grants were resolved, is a method of the hold on its own run, and refuses a fleet with more than one root, since a launch's grants belong to the whole fleet.
+- **Every location gets every lifecycle verb.** `/clear` boots its successor under the agent's recorded narrowings, on any location. `/new` and `/branch` boot a child of the human under the launch ceiling alone: the human is its parent, so no narrowing of the tab that typed the command passes to it. A rebind stays on this machine, where its grants were resolved, is made by the root's own thread while nobody else works, and refuses a fleet with more than one root, since a launch's grants belong to the whole fleet.
 
 ## Rejected
 
@@ -80,4 +80,4 @@ Four laws, each with the pieces that serve it; together they extend every lifecy
 - `core/src/carrier.rs`, `core/src/carrier/{identity,wire/front}.rs`: disconnection bound to no life, `DispatchLoss`, `IdentityTransport::end`.
 - `guest-abi/src/{ports,codec,init}.rs`, `ral-guest/src/init/{serve,fleet,halt,mounts,requests}.rs`: `ports::INIT`, `Serial`, `Request::{Reap, Halt}`, the perpetual `attend`, `reap_serial`. `vm-manager/src/machine.rs`, `vm-manager/src/vz/mod.rs`, `vm-manager/src/openvmm/hypervisor.rs`: `send_halt`.
 - `exarch/src/agent/{engine,factory}.rs`: `Engine`, `Factory`, `Home`, `Dialled`, `Files`, `Reaper`. `exarch/src/agent/fleet.rs`: `Recipe::fresh`; `exarch/src/agent/recover.rs`: engine preparation on resume. `exarch/src/agent/build/lifecycle.rs`: `Agent::replace_engine`, `Agent::lose`, `Agent::rebind`; `exarch/src/agent/attend.rs`: `Agent::end_after_work`; `exarch/src/agent/shell.rs`: `Agent::ral`. `exarch/src/agent.rs`, `exarch/src/agent/{shell,deliberate}.rs`: `EngineState`, the loss count and notices. `exarch/src/vm.rs`: `MachineFactory`, `GuestReaper`. `exarch/src/place/link.rs`: `Dialler`, `FarReaper`. `exarch/src/record.rs`: `Started.grants`, `Forensic::EngineReplacing`.
-- See also [[decisions/261029_an-agent-is-a-thread|an-agent-is-a-thread]], [[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]], [[decisions/261124_windows-runs-openvmm|windows-runs-openvmm]], [[invariants/a-root-is-rebound-only-under-the-hold|a-root-is-rebound-only-under-the-hold]], [[internals/agent-lifecycle|agent-lifecycle]], [[design/engine-protocol|engine-protocol]], [[design/agents|agents]].
+- See also [[decisions/261029_an-agent-is-a-thread|an-agent-is-a-thread]], [[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]], [[decisions/261124_windows-runs-openvmm|windows-runs-openvmm]], [[invariants/folders-change-only-while-nobody-else-works|folders-change-only-while-nobody-else-works]], [[internals/agent-lifecycle|agent-lifecycle]], [[design/engine-protocol|engine-protocol]], [[design/agents|agents]].

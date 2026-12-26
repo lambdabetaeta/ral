@@ -349,6 +349,7 @@ fn shared(run: &OwnDir, folders: Vec<SharedFolder>) {
         LocalControl::Briefed(Brief {
             brief: "brief".into(),
             folders,
+            outcome: None,
         }),
     );
 }
@@ -398,6 +399,7 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
                 name: "letters".into(),
                 folder: "/letters".into(),
                 read_only: true,
+                withdrawn: None,
             };
             shared(&apps, vec![folder.clone()]);
             let staged = (AgentId::new(0), SeedKind::Prompt, "beta".into());

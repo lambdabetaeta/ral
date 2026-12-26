@@ -2,7 +2,7 @@
 
 use super::{WAIT, until_settled};
 use crate::agent::testkit::{self, ral_call};
-use crate::agent::{Admission, Agent, LaunchConfig, LaunchEngine};
+use crate::agent::{Agent, LaunchConfig, LaunchEngine};
 use crate::app::{EXARCH, RunLock, Scratch};
 use crate::host::{Host, Stage};
 use crate::provider::scripted::{Reply, Script};
@@ -99,10 +99,7 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
     };
     let admitted = crate::runs::admit_resume(&mut tree, &options).unwrap();
     let (host, staged) = Host::resume(
-        LaunchConfig {
-            admission: Admission::Free,
-            ..launch_config(&run)
-        },
+        launch_config(&run),
         "system".into(),
         identity("resume-host"),
         Some(&scripted(Script::new().then(Reply::text("continued")))),
@@ -261,10 +258,7 @@ fn root_rows(run: &OwnDir) -> Vec<String> {
 fn a_lost_helper_without_a_debt_leaves_no_word_and_stays_readable() {
     let run = OwnDir::for_test("lost-helper").unwrap();
     let lock = RunLock::try_acquire(&run).unwrap();
-    let config = || LaunchConfig {
-        admission: Admission::Free,
-        ..launch_config(&run)
-    };
+    let config = || launch_config(&run);
     let mut root = Agent::born_for_test(
         config(),
         "system".into(),
@@ -375,9 +369,10 @@ fn resume_child() {
         .unwrap()
         .say("before the kill")
         .unwrap();
-    assert!(host.release(root));
     let _ = until_settled(&host);
-    super::open_unnamed(&host, "agent-1");
+    let second = super::open_unnamed(&host, "agent-1");
+    // A bar in the idle second root's hand keeps the next prompt pending.
+    let _bar = host.fleet().log.bar(second.id());
     host.fleet()
         .log
         .address(root)

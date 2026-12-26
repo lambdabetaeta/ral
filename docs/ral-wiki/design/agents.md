@@ -6,7 +6,7 @@
 
 - A *location* makes and reaps the agent's engine, whether in-process or across a wire. Conversation and engine belong to the attending thread, but the engine's lifetime does not define the agent's ([[decisions/261218_a-location-makes-and-reaps|a location makes and reaps]]). All engines of a run live at one location; at a [[design/places|place]] a helper is born beside its parent.
 - An address admits messages and publishes status; holding one holds neither the thread nor the engine. A frontend holds only addresses, through a port ([[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]).
-- A human root answers to the human, not to another agent; a helper answers to the agent that launched it. Birth assigns an admission rule, a spawn budget and whether the agent returns.
+- A human root answers to the human, not to another agent; a helper answers to the agent that launched it. Birth assigns a spawn budget and whether the agent returns.
 - Lives nest: the fleet contains the human roots, a parent's life contains its helpers', and a life contains its exchanges.
 
 ## Enduring facts

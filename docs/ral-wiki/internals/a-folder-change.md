@@ -1,56 +1,57 @@
 ---
-verified_at_commit: 7e3e0408c
-verified_at_date: 2026-12-25
-anchors: [converse, Page, Ask, Chore, Done, Shares::change, Shares::settled, Shares::tell, Host::brief, Tenure, Proof]
+verified_at_commit: 044fc1dd4
+verified_at_date: 2026-12-26
+anchors: [converse, Page, Verb::Folder, poll, State::barred, Agent::change_folders, Ground::change, Shares, Tenure, AgentMailbox::briefed, FolderOutcome, Proof]
 ---
 
 # A folder change
 
-**A change to the shared folders is one job: prepared once, applied under the fleet hold, certified by the guest, and told to the agent before its next prompt.** Adding and withdrawing take the same path through the page's side of the conversation, its host's side, the runtime and the machine. Why folders are hot: [[decisions/261125_hot-shared-folders|hot-shared-folders]]; files: [[map/desktop|desktop]], [[map/vm|vm]].
+**A change to the shared folders is an act of the exarchate: a command in the root's mailbox, made by the root's own thread while nobody else works, and written with what the agent is told of it in one line.** Adding and withdrawing take the same path. Why folders are hot: [[decisions/261125_hot-shared-folders|hot-shared-folders]]; files: [[map/desktop|desktop]], [[map/exarch/agent|agent]], [[map/vm|vm]].
 
-## 1. What is asked waits its turn
+## 1. What is asked is a command
 
-- A conversation has two sides, each a thread ([[map/desktop|desktop]]). The page's side holds the window on the run and takes what the user asks; the host's side does one chore at a time and says what came of it.
-- *What is asked waits behind what the host has still to do that was asked before it.* During the start everything waits, and later everything from the oldest unmade change on; the rest goes to the run at once. Stop and Edit give the waiting words back, and leave the changes.
-- The window numbers a change (`RequestId`), and its outcome echoes the number.
+- A conversation has two sides, each a thread ([[map/desktop|desktop]]). The page's side holds the window on the run and takes what the user asks; the host's side begins the run and ends it.
+- The page's side sends a change through the window, and it is posted in the root's mailbox (`Verb::Folder`). It keeps the number of each unanswered request (`RequestId`); changes are done in order, so each outcome takes the oldest.
+- What is asked during the start is held, and sent in order once the run has begun.
+- Stop and Edit give waiting words back, and leave the changes.
+- Where no app began the exarchate, or for a helper, the command is refused and nothing changes.
 
-## 2. The gate
+## 2. When it is taken up
 
-The root is gated: no job opens unless one is admitted.
+- `poll` lends a change to the root only once its job is over and no other agent has an item in hand. Until then nothing behind it is taken up either, so a message sent after a change is read after it. A waiting change does not hold the job open.
+- While the change is in hand nobody takes up an item (`State::barred`), until its owner asks for the next ([[invariants/folders-change-only-while-nobody-else-works|folders-change-only-while-nobody-else-works]]).
 
-- A job is admitted once the one before it is settled and certified, nothing sent is on its way, and no change is next. That admission stands until a settlement or a change ends it: the window's fold is ahead of the news that the page's side has heard, so nothing is concluded from the fold about a job not yet heard of.
-- A job is done only when the line of its settlement is certified ([[internals/session-record|session record]]). A run that dies before that says that the job's record could not be saved.
-- A change lets the messages sent before it go first. The host's side then withdraws an unused admission; if a job may be coming, or an agent is at work, the change waits and is tried again.
+## 3. The root makes it
 
-## 3. Prepare, then make
-
-- `Shares::ready` needs no hold. It checks the count, admits the folder, clears it against every live tenure ([[invariants/shared-folders-are-disjoint|shared-folders-are-disjoint]]), refuses a root that meets a machine tenure left `Vacated` until the machine is confirmed stopped, and mints the name. A prepared change is kept while the hold is refused.
-- `Shares::change` runs under the `Hold` and only exposes or withdraws ([[invariants/a-root-is-rebound-only-under-the-hold|a-root-is-rebound-only-under-the-hold]]).
-- In a machine, `Runtime::share` and `withdraw` are `Guest::mount` and `unmount`. On the host they rebind the root's engine under the product's new stack through `Hold::rebind`, whose order is [[internals/agent-lifecycle|agent-lifecycle]]'s; a rebind that ends the root (`RebindOutcome::Ended`) is `Unmade::Ended` and restarts no shell. A host withdrawal's `Proof` is whether the rebound stack still admits reading the folder.
-- A withdrawal records its `Proof`; an ending records its stop evidence ([[invariants/a-withdrawal-never-says-more-than-it-proves|a-withdrawal-never-says-more-than-it-proves]]).
+- `Agent::change_folders` certifies the asking first, so that a folder asked back is known to have been ([[invariants/what-was-asked-back-is-never-shared-again|what-was-asked-back-is-never-shared-again]]), then calls `Ground::change`, which the app's `Shares` implement.
+- A sharing is judged: the count, the product's admission, disjointness from every live tenure ([[invariants/shared-folders-are-disjoint|shared-folders-are-disjoint]]), no meeting with a tenure left `Vacated`, and a minted name.
+- In a machine `Shares` mounts and unmounts. On this computer they reboot the root's engine under the product's new stack and prompt, by `Agent::rebind`, whose order is [[internals/agent-lifecycle|agent-lifecycle]]'s; a withdrawal's `Proof` is whether that stack still admits reading the folder.
+- The `FolderOutcome` is `Shared`, `Withdrawn`, `Refused`, `Busy` (commands left running may hold the folder) or `Ended` (the change could not be confirmed, so the root ends).
+- A withdrawal records its `Proof`; an ending records whether the shells were seen to stop ([[invariants/a-withdrawal-never-says-more-than-it-proves|a-withdrawal-never-says-more-than-it-proves]]).
 
 ## 4. The machine
 
-`Shares` orders every change ([[invariants/an-unconfirmed-sharing-change-ends-the-machine|an-unconfirmed-sharing-change-ends-the-machine]]).
+`vm-manager`'s `Shares` orders every change in a machine ([[invariants/an-unconfirmed-sharing-change-ends-the-machine|an-unconfirmed-sharing-change-ends-the-machine]]).
 
 - **Mount.** Expose on the host, then ask the guest. The guest waits up to 10 s for the tag, mounts it at the root-only stage, on VZ refuses it if it shows the idle mark, moves it onto `/work/<name>`, and checks the other live folders. `Failed` retracts the exposure and refuses; `Done` makes the folder live.
 - **Unmount, in the guest.** Flush the folder; under the fleet lock, and only while the fleet is open, freeze `ral-engine` (2 s to settle), which pauses engine admission until a thaw succeeds ([[internals/the-guest|the-guest]]); under *stop*, `cgroup.kill` `ral-exec` (5 s to empty); flush again; refuse if the engines have been frozen past `FROZEN_BUDGET`; unmount with no flags. On `EBUSY` the guest scans `/proc` for holders: a holder outside `ral-exec`, such as an engine, is `Failed`, naming it; with no survivor running, `Failed` says a memory mapping may hold it; otherwise `Busy` lists the survivors. Any other error is `InDoubt`. The engines are thawed on every path, and a failed thaw is `InDoubt`.
 - **Unmount, on the host.** Only on `Done` does the host withdraw; on VZ it then asks the guest to confirm `Vacated`. `Busy` under *spare* changes nothing.
 - `InDoubt` is terminal: PID 1 replies and powers off. Anything not definitely refused or done ends the machine, and every later call returns the same refusal.
 
-## 5. Publish and tell
+## 5. Write, then tell
 
-- The window receives the folders and then `FolderChanged`; the words that waited for the change follow.
-- Under the same hold the host briefs the agent (`Shares::tell`, `Host::brief`): the folders shared now, those shared no longer, and how many changes there were, so that no two briefs are alike. Before each request the agent adds the brief unless its context still shows it ([[invariants/the-agent-is-never-told-less-than-is-shared|the-agent-is-never-told-less-than-is-shared]]).
+- `AgentMailbox::briefed` takes the command and briefs in one certified line: the brief's text, every sharing so far with what is proved of it, and the outcome. An exarchate with folders to change is founded with such a line, without an outcome.
+- Before each request the agent adds the brief unless its context still shows it ([[invariants/the-agent-is-never-told-less-than-is-shared|the-agent-is-never-told-less-than-is-shared]]).
+- The page draws the folders and then `FolderChanged` from that line, once it is certified, and nothing after the line before ([[invariants/no-outside-action-outruns-its-sync|no-outside-action-outruns-its-sync]]). An `Ended` outcome ends the conversation.
 
 ## 6. A rewind
 
-A rewind is an act of the window. It waits behind a change like a word. Until the line that takes it up, which also makes or refuses it, words are refused and given back, and no job is admitted, so none meets a context its sender did not see.
+A rewind is an act of the window. It is refused while a job is open or words wait, and one sent behind a change is made after it. Until it is made or refused, words are refused and given back.
 
 ## 7. Ending
 
-- The page's side ends the run, on the user's word or on a failure (`TeardownFailed`, an agent whose end went wrong, `EngineDisconnected`), and hears the window out, for words may still come back. What waits then returns to the composer. It lets the window and the chores go, and that is the host's sign to end: it publishes the folders as they are left, and run and machine are ended. A panic on either side takes the same way.
+The page's side ends the run, on the user's word or on a failure (a `TeardownFailed` that no change's outcome will tell of, an agent whose end went wrong, a lost engine or run, an `Ended` outcome), and hears the window out, for words may still come back. What waits then returns to the composer. It drops the window, which is the host's sign to end run and machine. A panic on either side takes the same way.
 
 ## See also
 
-[[internals/agent-lifecycle|agent-lifecycle]] for the fleet's barrier; [[invariants/no-guest-process-learns-the-idle-mark|no-guest-process-learns-the-idle-mark]].
+[[internals/agent-lifecycle|agent-lifecycle]] for the owner's loop; [[invariants/no-guest-process-learns-the-idle-mark|no-guest-process-learns-the-idle-mark]].

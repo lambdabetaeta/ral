@@ -3,16 +3,14 @@
 use exarch::card::{Card, Diff, Field, Hunk, Mark, Measure, Span};
 use exarch::provider::accounts::{self, Entry};
 use exarch::record::fault::Remedy;
-use exarch::record::{AgentState, Event};
+use exarch::record::{AgentState, Brief, Event, FolderOutcome as Outcome, Proof};
 use serde::Serialize;
 use std::path::PathBuf;
 use ts_rs::TS;
 
-use crate::assistant::runtime::Proof;
 use crate::product::{Product, RuntimeMode};
 use exarch::policy::Profile as PolicyProfile;
 use exarch::provider::{self, Selected, Via};
-use vm_manager::{StopEvidence, Withdrawn};
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
@@ -604,7 +602,7 @@ pub(crate) struct PickedFolder {
 #[ts(export, export_to = "../ui/js/bindings/")]
 pub(crate) struct ChosenFolder {
     /// As `PickedFolder` or `TenureDto` gave it.
-    pub(crate) path: PathBuf,
+    pub(crate) path: String,
     pub(crate) read_only: bool,
 }
 
@@ -612,18 +610,6 @@ pub(crate) struct ChosenFolder {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, serde::Deserialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
 pub(crate) struct TenureId(#[ts(type = "number")] usize);
-
-impl From<usize> for TenureId {
-    fn from(index: usize) -> Self {
-        Self(index)
-    }
-}
-
-impl From<TenureId> for usize {
-    fn from(id: TenureId) -> Self {
-        id.0
-    }
-}
 
 /// The largest integer a JavaScript number holds exactly.
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -679,11 +665,20 @@ pub(crate) enum Survivors {
     Stop,
 }
 
-impl From<Survivors> for guest_abi::mounts::Survivors {
-    fn from(survivors: Survivors) -> Self {
-        match survivors {
-            Survivors::Spare => Self::Spare,
-            Survivors::Stop => Self::Stop,
+impl From<FolderChange> for exarch::record::FolderChange {
+    fn from(change: FolderChange) -> Self {
+        match change {
+            FolderChange::Add { folder } => Self::Share {
+                folder: folder.path,
+                read_only: folder.read_only,
+            },
+            FolderChange::Withdraw { tenure, survivors } => Self::Withdraw {
+                folder: tenure.0,
+                survivors: match survivors {
+                    Survivors::Spare => exarch::record::Survivors::Spare,
+                    Survivors::Stop => exarch::record::Survivors::Stop,
+                },
+            },
         }
     }
 }
@@ -697,10 +692,25 @@ pub(crate) struct TenureDto {
     /// The host folder as the user knows it.
     pub(crate) label: String,
     /// Returned in a `ChosenFolder` to start again with this folder, never shown.
-    pub(crate) path: PathBuf,
+    pub(crate) path: String,
     pub(crate) read_only: bool,
     /// `None` while shared.
     pub(crate) withdrawn: Option<Withdrawal>,
+}
+
+pub(crate) fn tenures(brief: &Brief, runtime: RuntimeMode) -> Vec<TenureDto> {
+    let stopped = matches!(&brief.outcome, Some(Outcome::Ended { unseen: None, .. }));
+    (brief.folders.iter().enumerate())
+        .map(|(at, folder)| TenureDto {
+            id: TenureId(at),
+            name: folder.name.clone(),
+            label: folder.folder.clone(),
+            path: folder.folder.clone(),
+            read_only: folder.read_only,
+            withdrawn: (folder.withdrawn)
+                .map(|proof| Withdrawal::of(proof, &folder.name, runtime, stopped)),
+        })
+        .collect()
 }
 
 /// What a withdrawal proves; `say` never claims more.
@@ -719,35 +729,27 @@ pub(crate) enum Withdrawal {
 
 impl Withdrawal {
     /// `stopped` once the runtime is confirmed stopped, which completes any withdrawal.
-    pub(crate) fn of(proof: Proof, name: &str, stopped: bool) -> Self {
+    fn of(proof: Proof, name: &str, runtime: RuntimeMode, stopped: bool) -> Self {
         let gone = format!("\u{201c}{name}\u{201d} is no longer shared");
+        let noun = runtime.noun();
         match (proof, stopped) {
-            (Proof::Vm(Withdrawn::Removed), _) => Self::Revoked {
-                say: format!("{gone}: the machine can no longer reach it."),
+            (Proof::Gone, _) => Self::Revoked {
+                say: format!("{gone}: {noun} can no longer reach it."),
             },
-            (Proof::Host { readable: false }, _) => Self::Revoked {
-                say: format!("{gone}: this session can no longer reach it."),
-            },
-            (Proof::Vm(Withdrawn::Vacated), true) => Self::Revoked {
+            (Proof::Vacated | Proof::Readable, true) => Self::Revoked {
                 say: format!(
-                    "{gone}, and the machine has since been confirmed stopped, so nothing in it \
-                     can reach the folder."
+                    "{gone}, and {noun} has since been confirmed stopped, so nothing in it can \
+                     reach the folder."
                 ),
             },
-            (Proof::Host { readable: true }, true) => Self::Revoked {
-                say: format!(
-                    "{gone}, and this session has since been confirmed stopped, so nothing in it \
-                     can reach the folder."
-                ),
-            },
-            (Proof::Vm(Withdrawn::Vacated), false) => Self::Vacated {
+            (Proof::Vacated, false) => Self::Vacated {
                 say: format!(
                     "{gone}: no program in the machine holds it, and the machine cannot reach it \
                      afresh. While the machine runs, macOS gives no confirmation that it has let \
                      go of the folder completely."
                 ),
             },
-            (Proof::Host { readable: true }, false) => Self::Reachable {
+            (Proof::Readable, false) => Self::Reachable {
                 say: format!(
                     "{gone}, but this session's capability profile still lets it read the \
                      folder, so it can still reach it."
@@ -787,8 +789,36 @@ pub(crate) enum FolderOutcome {
 }
 
 impl FolderOutcome {
+    pub(crate) fn of(
+        outcome: &Outcome,
+        brief: &Brief,
+        product: &Product,
+        runtime: RuntimeMode,
+    ) -> Self {
+        match outcome {
+            Outcome::Shared(at) => Self::Added {
+                tenure: TenureId(*at),
+            },
+            Outcome::Withdrawn(at) => Self::Withdrawn {
+                tenure: TenureId(*at),
+            },
+            Outcome::Refused(why) => Self::Refused {
+                message: why.clone(),
+            },
+            Outcome::Busy { folder, by } => {
+                let name = brief.folders.get(*folder).map_or("", |folder| &folder.name);
+                Self::busy(TenureId(*folder), name, by, product, runtime)
+            }
+            Outcome::Ended {
+                why,
+                unseen,
+                adding,
+            } => Self::ended(why, unseen.as_deref(), adding.as_deref(), product, runtime),
+        }
+    }
+
     /// `survivors`, from the guest, lists the commands left running and what each holds.
-    pub(crate) fn busy(
+    fn busy(
         tenure: TenureId,
         name: &str,
         survivors: &str,
@@ -802,10 +832,9 @@ impl FolderOutcome {
         Self::Busy { tenure, message }
     }
 
-    /// `adding` is the folder, as the user knows it, whose sharing ended the machine.
-    pub(crate) fn ended(
+    fn ended(
         why: &str,
-        stop: &StopEvidence,
+        unseen: Option<&str>,
         adding: Option<&str>,
         product: &Product,
         runtime: RuntimeMode,
@@ -815,13 +844,13 @@ impl FolderOutcome {
             adding.map_or_default(|label| format!(", including `{label}`, which it was adding"));
         let noun = runtime.noun();
         let subject = runtime.subject();
-        let message = match stop {
-            StopEvidence::Confirmed => format!(
+        let message = match unseen {
+            None => format!(
                 "{product_name} could not confirm a change to the shared folders ({why}), so it \
                  stopped {noun}. {subject} is confirmed stopped: nothing in it can reach your \
                  folders{adding}. Start again to continue."
             ),
-            StopEvidence::Unconfirmed { why: unseen } => format!(
+            Some(unseen) => format!(
                 "{product_name} could not confirm a change to the shared folders ({why}), so it \
                  tried to stop {noun}, but could not confirm that it stopped ({unseen}). Until it \
                  has, treat every folder it shared as still within its reach{adding}. Quitting \
@@ -829,7 +858,7 @@ impl FolderOutcome {
             ),
         };
         Self::Ended {
-            confirmed: matches!(stop, StopEvidence::Confirmed),
+            confirmed: unseen.is_none(),
             message,
         }
     }
@@ -893,32 +922,34 @@ mod tests {
 
     #[test]
     fn a_withdrawal_never_says_more_than_it_proves() {
-        let say = |proof, stopped| match Withdrawal::of(proof, "Letters", stopped) {
+        let (vm, host) = (RuntimeMode::Vm, RuntimeMode::Host);
+        let say = |proof, runtime, stopped| match Withdrawal::of(proof, "Letters", runtime, stopped)
+        {
             Withdrawal::Revoked { say } => ("revoked", say),
             Withdrawal::Vacated { say } => ("vacated", say),
             Withdrawal::Reachable { say } => ("reachable", say),
         };
-        let (proved, vacated) = say(Proof::Vm(Withdrawn::Vacated), false);
+        let (proved, vacated) = say(Proof::Vacated, vm, false);
         assert!(
             proved == "vacated"
                 && vacated.contains("gives no confirmation")
                 && !vacated.contains("ends"),
             "{vacated}"
         );
-        assert_eq!(say(Proof::Vm(Withdrawn::Vacated), true).0, "revoked");
-        assert_eq!(say(Proof::Vm(Withdrawn::Removed), false).0, "revoked");
+        assert_eq!(say(Proof::Vacated, vm, true).0, "revoked");
+        assert_eq!(say(Proof::Gone, vm, false).0, "revoked");
 
-        let (proved, gone) = say(Proof::Host { readable: false }, false);
+        let (proved, gone) = say(Proof::Gone, host, false);
         assert!(
             proved == "revoked" && gone.contains("this session can no longer reach it"),
             "{gone}"
         );
-        let (proved, kept) = say(Proof::Host { readable: true }, false);
+        let (proved, kept) = say(Proof::Readable, host, false);
         assert!(
             proved == "reachable" && kept.contains("still lets it read the folder"),
             "{kept}"
         );
-        assert_eq!(say(Proof::Host { readable: true }, true).0, "revoked");
+        assert_eq!(say(Proof::Readable, host, true).0, "revoked");
     }
 
     #[test]
@@ -944,10 +975,10 @@ mod tests {
 
     #[test]
     fn an_ending_says_whether_the_machine_was_seen_to_stop() {
-        let ended = |stop| {
+        let ended = |unseen| {
             let FolderOutcome::Ended { confirmed, message } = FolderOutcome::ended(
                 "no answer",
-                &stop,
+                unseen,
                 Some("/u/Letters"),
                 &crate::test_fixture::OFFICE,
                 RuntimeMode::Vm,
@@ -956,14 +987,12 @@ mod tests {
             };
             (confirmed, message)
         };
-        let (confirmed, message) = ended(StopEvidence::Confirmed);
+        let (confirmed, message) = ended(None);
         assert!(
             confirmed && message.contains("confirmed stopped"),
             "{message}"
         );
-        let (confirmed, message) = ended(StopEvidence::Unconfirmed {
-            why: "no reply".into(),
-        });
+        let (confirmed, message) = ended(Some("no reply"));
         assert!(!confirmed && message.contains("no reply") && message.contains("Quitting Synod"));
         assert!(
             message.contains("including `/u/Letters`, which it was adding"),

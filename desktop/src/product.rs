@@ -1,18 +1,15 @@
 //! Static product configuration linking `synod` and `exarch-gui` to the shared shell.
 
-use exarch::app::{App, Scratch};
+use crate::assistant::ground::House;
+use exarch::app::App;
 use exarch::policy::Profile;
 use exarch::provider::identity::Login;
-use exarch::vm::Folder;
+use exarch::vm::Shared;
 use ral_core::authority::grant::value::Grant;
-use ral_core::authority::policy::GrantStack;
 use ral_core::egress::NetPolicy;
-use ral_core::path::CwdPath;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::path::Path;
 use ts_rs::TS;
-use vm_manager::{FolderName, RootfsFlavor, Share};
+use vm_manager::RootfsFlavor;
 
 /// Execution substrate for a desktop conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
@@ -74,22 +71,6 @@ impl StartOptions {
     pub fn read_only(&self) -> bool {
         self.profile.is_some_and(Profile::confines_writes)
     }
-}
-
-/// Active shared folders keyed by guest mount name.
-pub type Shared = BTreeMap<FolderName, Share>;
-
-/// What a program decides of its folders: which may be shared and, on this computer, the grants
-/// and the prompt that a profile and those shared give.
-pub struct House {
-    pub admit: fn(&Path) -> Result<Folder, String>,
-    #[expect(
-        clippy::type_complexity,
-        reason = "every function field is spelled out alike, none behind an alias"
-    )]
-    pub host_workspace:
-        fn(Option<Profile>, &Shared, &Scratch) -> Result<(GrantStack, CwdPath), String>,
-    pub host_prompt: fn(Option<Profile>, &Shared, &GrantStack, &CwdPath) -> Result<String, String>,
 }
 
 /// A product's static description, handed to the shared shell.

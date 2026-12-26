@@ -2,14 +2,14 @@
 
 use super::until_settled;
 use crate::agent::testkit::{self, dropped, ral_call, scope_has, scripted, view_text};
-use crate::agent::{Agent, LaunchConfig, LaunchEngine, RebindMode, RebindOutcome};
+use crate::agent::{Agent, LaunchConfig, LaunchEngine, RebindOutcome};
 use crate::app::{EXARCH, RunLock, Scratch};
 use crate::host::Host;
 use crate::policy::{Profile, for_workspace};
 use crate::provider::Toolset;
 use crate::provider::scripted::{Reply, Script};
 use crate::record::recover::{self, ResumeOptions, Shells};
-use crate::record::{Cause, RECORD, Record, Transcript};
+use crate::record::{Cause, RECORD, Record, Survivors, Transcript};
 use crate::test_helper::{FakeFactory, Guest};
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
@@ -74,12 +74,7 @@ fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
             .contains("in the first")
     );
 
-    let rebound = root.rebind(
-        regrants.clone(),
-        Some(recwd.clone()),
-        None,
-        RebindMode::SpareBusy,
-    );
+    let rebound = root.rebind(regrants.clone(), recwd.clone(), system(), Survivors::Spare);
     assert_eq!(rebound, RebindOutcome::Rebound, "{over}");
     let bounded = |root: &mut Agent| {
         assert!(view_text(root, &second).unwrap().contains("in the second"));
@@ -128,7 +123,6 @@ fn lives(over: &str, made: impl Fn(LaunchEngine) -> LaunchEngine) {
     .unwrap();
     let root = host.children()[0];
     host.fleet().log.address(root).unwrap().say("look").unwrap();
-    assert!(host.release(root));
     let told = until_settled(&host);
     assert!(
         told.iter().any(
@@ -160,7 +154,13 @@ fn a_root_on_another_machine_is_not_rebound() {
     let quiet = scripted("test-model", Script::new());
     let mut root =
         Agent::born_for_test(LaunchConfig::for_test(&run), "system".into(), engine, quiet).unwrap();
-    let refused = root.rebind(GrantStack::default(), None, None, RebindMode::SpareBusy);
+    let cwd = ral_core::host::cwd().unwrap();
+    let refused = root.rebind(
+        GrantStack::default(),
+        cwd,
+        "system".into(),
+        Survivors::Spare,
+    );
     assert!(
         matches!(&refused, RebindOutcome::Failed(why) if why.contains("another machine")),
         "{refused:?}"

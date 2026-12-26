@@ -4,12 +4,12 @@ use crate::agent::{Agent, LaunchConfig, LaunchEngine, TestLaunch};
 use crate::app::{EXARCH, RunLock, Scratch};
 use crate::bus::Deed;
 use crate::crash::{self, AT, POWER_LOSS, Point, RELEASE, WAIT};
-use crate::host::{Hold, Host, Launch, RebindMode, RebindOutcome, Stage};
+use crate::host::{Host, Launch, Stage};
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Provider, Toolset};
 use crate::record::{
-    Cause, Control, Forensic, Post, Presentation, RECORD, Record, ScheduleOrigin, Sender, Status,
-    recover,
+    Cause, Control, FolderOutcome, Forensic, Post, Presentation, RECORD, Record, ScheduleOrigin,
+    Sender, Status, Survivors, recover,
 };
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::io::terminal::TerminalState;
@@ -53,7 +53,7 @@ pub(super) enum Action {
     Tree,
     Spawn,
     Clear,
-    Rebind,
+    Withdraw,
     RootCut,
     Timer,
 }
@@ -247,9 +247,9 @@ pub(super) fn scripted_child() {
         .dir(&name)
         .unwrap();
     crate::boot::face_process_signals(&TerminalState::default());
-    // Held, a root takes no seed; taken before any owner starts, the hold is
+    // Barred, a root takes no seed; set before any owner starts, the bar is
     // there first. It lasts until the child ends.
-    let (host, _hold) = match action {
+    let (host, _bar) = match action {
         Action::Rest | Action::Resume => held(resume(&run, matches!(action, Action::Resume))),
         Action::Post | Action::RetrySource => held(found(&run, action)),
         Action::DressedBatch => (dressed_batch(&run), None),
@@ -283,7 +283,7 @@ pub(super) fn scripted_child() {
         Action::Clear => {
             // The root takes the command only after its post is certified, so no
             // sync of the post can also certify the epoch.
-            let hold = host.try_hold().expect("the root is resting without input");
+            let bar = host.fleet().log.bar(ROOT);
             host.fleet()
                 .log
                 .address(ROOT)
@@ -292,23 +292,22 @@ pub(super) fn scripted_child() {
                     crate::port::Rewrite::Clear,
                 )))
                 .unwrap();
-            drop(hold);
+            drop(bar);
             await_control(&host, |control| matches!(control, Control::Cleared));
         }
-        Action::Rebind => {
-            let mut hold = host.try_hold().expect("the root is resting without input");
-            let rebind = hold
-                .rebind(
-                    ROOT,
-                    ral_core::authority::policy::GrantStack::default(),
-                    None,
-                    Some("system after rebind".into()),
-                    RebindMode::DismissAll,
-                )
-                .unwrap();
-            assert_eq!(rebind, RebindOutcome::Rebound);
+        Action::Withdraw => {
+            let bar = host.fleet().log.bar(ROOT);
+            let root = host.fleet().log.address(ROOT).unwrap();
+            testkit::withdraw(&root, Survivors::Stop).unwrap();
+            drop(bar);
+            await_control(&host, |control| {
+                matches!(control, Control::Briefed(brief)
+                    if brief.outcome == Some(FolderOutcome::Withdrawn(0)))
+            });
         }
         Action::RootCut => {
+            // The post stays pending.
+            let _bar = host.fleet().log.bar(ROOT);
             host.fleet().log.address(ROOT).unwrap().say(POST).unwrap();
             host.fleet().log.exit_root(ROOT, Cause::Cancelled);
         }
@@ -373,9 +372,9 @@ fn released(launch: Launch) -> Host {
     launch.activate().unwrap().0
 }
 
-fn held(launch: Launch) -> (Host, Option<Hold>) {
-    let hold = launch.try_hold().expect("no owner has started");
-    (released(launch), Some(hold))
+fn held(launch: Launch) -> (Host, Option<impl Drop>) {
+    let bar = launch.assembled.fleet().log.bar(ROOT);
+    (released(launch), Some(bar))
 }
 
 fn found(run: &OwnDir, action: Action) -> Launch {
@@ -394,6 +393,10 @@ fn found(run: &OwnDir, action: Action) -> Launch {
         // The root's one `start` needs fuel.
         Action::Spawn => LaunchConfig {
             fuel: 1,
+            ..config(run)
+        },
+        Action::Withdraw => LaunchConfig {
+            ground: testkit::plain_ground().0,
             ..config(run)
         },
         _ => config(run),
@@ -493,6 +496,8 @@ fn timer(run: &OwnDir) -> Host {
             Vec::new(),
         )
         .unwrap();
+    // The child dies barred, so that nothing follows the fire.
+    std::mem::forget(owner.address().run().bar(owner.id()));
     testkit::host(owner)
 }
 

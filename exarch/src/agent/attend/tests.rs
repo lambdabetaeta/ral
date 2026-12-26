@@ -408,8 +408,6 @@ fn full(script: impl FnOnce(AgentAddress) -> Script) -> Agent {
     agent.seam().certify().unwrap();
     assert!(agent.asks_at().is_none(), "whoever opens a run is there");
     agent.body.nudges.rest = Rest::Due(now_unix_ms());
-    // A gated root's next job is released by its gate.
-    let _ = agent.address().release();
     agent.mailbox.wake_at(Some(Instant::now()));
     agent
 }
@@ -768,7 +766,6 @@ fn the_question_after_a_stop_says_so() {
         let outcome = human_exchange(&mut agent, "drop the table");
         settle(&mut agent, outcome);
         agent.seam().certify().unwrap();
-        let _ = agent.address().release();
         agent.mailbox.wake_at(Some(Instant::now()));
         let question = agent.ask_at_rest().unwrap().expect("worth asking");
         let messages = agent.rendered_messages();

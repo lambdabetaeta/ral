@@ -1,7 +1,7 @@
 //! The volatile part of one living agent, and a borrowed view of the whole of it.
 
 use super::Lease;
-use super::mailbox::{AgentIdentity, Extra, RebindRequest, waiting};
+use super::mailbox::{AgentIdentity, Extra, waiting};
 use super::post::{ScheduleId, Source};
 use crate::provider::Selected;
 use crate::record::{
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 #[allow(
     clippy::struct_excessive_bools,
-    reason = "independent loop observations and stop/release marks, not a shared phase"
+    reason = "independent loop observations and marks, not a shared phase"
 )]
 pub(super) struct Desk {
     /// The pending posts a `Hand` holds.
@@ -34,12 +34,12 @@ pub(super) struct Desk {
     /// That exchange is exarch's own, and ends for whoever comes.
     pub(super) yields: bool,
     pub(super) rung: BTreeMap<String, ScheduleId>,
-    pub(super) rebind: Option<RebindRequest>,
     pub(super) generation: u64,
     /// Held from taking up an item until the owner asks for the next.
     pub(super) active: bool,
+    /// It has a change of folders in hand: nobody else takes up an item.
+    pub(super) bars: bool,
     pub(super) stopped: bool,
-    pub(super) released: bool,
     /// When a rest is to end by itself.
     pub(super) wake: Option<Instant>,
     pub(super) since: Instant,
@@ -58,21 +58,14 @@ impl Desk {
             exchange: None,
             yields: false,
             rung: BTreeMap::new(),
-            rebind: None,
             generation: 0,
             active: false,
+            bars: false,
             stopped: false,
-            released: false,
             wake: None,
             since: Instant::now(),
             started: Instant::now(),
         }
-    }
-
-    /// A stop was of the job before, and a release is for one job.
-    pub(super) fn job_opened(&mut self) {
-        self.stopped = false;
-        self.released = false;
     }
 
     /// Work is in hand, under `exchange` if it is one.

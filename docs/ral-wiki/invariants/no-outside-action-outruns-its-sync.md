@@ -8,11 +8,12 @@
 - New effects check writer health, openness, attachment, seals and scope after any blocking sync. Agent-initiated refreshes, catalog requests and meter reads need admission but no certification.
 - Drawing may show provisional lines. A front end asks for the line it needs where it releases it: printing a headless reply, saving a model choice, copying, exporting, declaring a desktop job done.
 - A close, dismiss, clear or rebind is certified before any scope it ends is cancelled.
+- Taking a folder back waits twice: the asking is certified before anything is done, and the line that answers it before anyone is told.
 
 ## Where
 
-- `Run::{certify, with_admission}` (`exarch/src/bus/run.rs`); `Agent::round_trip` (`exarch/src/agent/deliberate.rs`); `AgentLog::begin_tool_call` (`exarch/src/bus/session.rs`); `Dispatch::agent_read` (`exarch/src/agent/enquiry/agents.rs`); `Port::certify` (`exarch/src/port.rs`); `AgentAddress::finish_close` (`exarch/src/bus/mailbox/decision.rs`).
-- Tests: `certification_ignores_appends_during_a_flush_and_covered_joins_add_no_boundary` (`exarch/src/bus/seam/tests.rs`), `a_cut_during_dispatch_certification_does_not_admit_the_shell_effect` (`exarch/src/agent/shell/tests.rs`), `post_sync_failure_is_queued_possibly_read_and_never_safe_to_resend` (`exarch/src/bus/mailbox/tests/sync.rs`), `a_headless_reply_is_not_printed_when_its_line_cannot_be_certified` (`exarch/src/headless/tests.rs`), `the_run_saves_a_landed_switch_and_says_when_it_cannot` (`exarch/src/window/tests.rs`), `a_job_whose_settlement_is_not_certified_is_not_done_and_says_so` (`desktop/src/assistant/attend/tests.rs`).
+- `Run::{certify, with_admission}` (`exarch/src/bus/run.rs`); `Agent::round_trip` (`exarch/src/agent/deliberate.rs`); `AgentLog::begin_tool_call` (`exarch/src/bus/session.rs`); `Dispatch::agent_read` (`exarch/src/agent/enquiry/agents.rs`); `Port::certify` (`exarch/src/port.rs`); `AgentAddress::finish_close` (`exarch/src/bus/mailbox/decision.rs`); `Agent::change_folders` (`exarch/src/agent/ground.rs`); `AgentMailbox::briefed` (`exarch/src/bus/mailbox/ops.rs`).
+- Tests: `certification_ignores_appends_during_a_flush_and_covered_joins_add_no_boundary` (`exarch/src/bus/seam/tests.rs`), `a_cut_during_dispatch_certification_does_not_admit_the_shell_effect` (`exarch/src/agent/shell/tests.rs`), `a_post_that_cannot_be_certified_fails_and_stays_queued` (`exarch/src/bus/mailbox/tests/sync.rs`), `a_headless_reply_is_not_printed_when_its_line_cannot_be_certified` (`exarch/src/headless/tests.rs`), `the_run_saves_a_landed_switch_and_says_when_it_cannot` (`exarch/src/window/tests.rs`), `a_job_whose_settlement_is_not_certified_is_not_done_and_says_so` `a_disk_that_fails_leaves_the_folder_shown_as_shared` (`desktop/src/assistant/attend/tests.rs`), `a_folder_asked_back_is_not_shared_after_any_cut` (`exarch/src/host/tests/crash.rs`).
 
 ## See also
 

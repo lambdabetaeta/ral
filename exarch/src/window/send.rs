@@ -118,7 +118,7 @@ impl Acts {
         let (agent, deed) = self.unsettled.remove(&act)?;
         let back = match deed {
             Asking::Post(text) => Some(text),
-            Asking::Read(_) | Asking::Rewrite(_) | Asking::Model(_) => None,
+            Asking::Read(_) | Asking::Rewrite(_) | Asking::Model(_) | Asking::Folder(_) => None,
             Asking::Recall | Asking::Stop(_) => return None,
         };
         Some(News::Declined { agent, why, back })

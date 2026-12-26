@@ -7,10 +7,7 @@ use crate::agent::nudge::{Rest, ask_at_rest};
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Agent, Body, EngineState, Loss, nudge};
 use crate::app::now_unix_ms;
-use crate::bus::{
-    AgentOutcome, Hand, Lease, Next, RebindOutcome, RebindRequest, Then, Unit, WORKER_PANIC_PREFIX,
-    panic_msg,
-};
+use crate::bus::{AgentOutcome, Hand, Lease, Next, Then, Unit, WORKER_PANIC_PREFIX, panic_msg};
 use crate::clock;
 use crate::failure::ScheduleFailure;
 use crate::provider::{Limit, ProviderError};
@@ -34,7 +31,6 @@ enum Work {
     },
     Exchange(Lease),
     Command(Decision),
-    Rebind(RebindRequest),
 }
 
 pub(super) fn take_input(
@@ -112,7 +108,6 @@ impl Agent {
                 Next::Rung => Work::Fire,
                 Next::Rested => Work::Ask,
                 Next::Settled { stopped, owes } => Work::Settle { stopped, owes },
-                Next::Rebind(request) => Work::Rebind(request),
             };
             match work {
                 Work::Exchange(exchange) => {
@@ -124,6 +119,12 @@ impl Agent {
                     }
                 }
                 Work::Command(Decision::Close) => return Cause::Ended,
+                Work::Command(Decision::Folder(post, change)) => {
+                    let goes_on = self.change_folders(post, &change).unwrap_or(false);
+                    if !goes_on && !matches!(self.state, EngineState::Lost(_)) {
+                        break;
+                    }
+                }
                 Work::Fire => {
                     if self.fire_schedules().is_err() {
                         break;
@@ -137,23 +138,6 @@ impl Agent {
                     Err(_) => break,
                 },
                 Work::Settle { stopped, owes } => self.settled(stopped, owes, last.take()),
-                Work::Rebind(RebindRequest {
-                    grants,
-                    cwd,
-                    system,
-                    mode,
-                    reply,
-                }) => {
-                    let outcome = self.rebind(grants, cwd, system, mode);
-                    let ended = matches!(
-                        outcome,
-                        RebindOutcome::LogRefused(_) | RebindOutcome::Ended { .. }
-                    );
-                    let _ = reply.send(outcome);
-                    if ended && !matches!(self.state, EngineState::Lost(_)) {
-                        break;
-                    }
-                }
             }
             if let EngineState::Lost(loss) = &self.state {
                 let reason = match loss {

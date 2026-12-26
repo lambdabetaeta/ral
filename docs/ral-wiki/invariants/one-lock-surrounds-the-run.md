@@ -4,7 +4,7 @@
 
 - The run lock is a leaf but for the failure latch, the publisher's channel and the usage meter, which take no other lock.
 - A line is written under the lock. A sync, engine work, provider work and a join never run under it.
-- Nothing that relocks is dropped under it: no `Hold`, `AgentMailbox`, `Hand` or `Name`, nor the signal guard, which joins a thread that may be waiting for the lock.
+- Nothing that relocks is dropped under it: no `AgentMailbox`, `Hand` or `Name`, nor the signal guard, which joins a thread that may be waiting for the lock.
 - A closure run under it (an `inspect`, a `survey`, an admission, the rows of an operation) never calls back into `bus`.
 - A borrow that mutates marks the guard changed, and dropping or waiting on a marked guard wakes every waiter; nothing notifies by hand.
 - A cancellation a parked owner must see is made under the lock, or followed by `Run::wake`.

@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 1077f1371
-verified_at_date: 2026-12-25
+verified_at_commit: 044fc1dd4
+verified_at_date: 2026-12-26
 anchors: [Run, Run::certify, Log::append, Line, Decision, Line::apply, Line::project, Forest, Emitter::attach, Emitter::with_admission, Port::act, Window, Hub]
 ---
 
@@ -19,9 +19,9 @@ Its *projection* is a function of the line alone: the rows each agent's readers 
 
 A local batch may carry `Asked`, the number of a window's act: each must be above the last that window wrote, on whichever agent it fell. The row moves no agent's state and no view shows it, so a line of it alone is legal.
 
-`Control` rows determine mail, schedules, pins, the host's brief (`Briefed`, the newest standing), model and lineage; `Transcript` rows determine model context, a picture's bytes included (`Looked`), so nothing the model is sent lies outside the file. `Display` supplies presentation and `Forensic` supplies observations such as errors, usage and engine events. Neither of the last two supplies authority for a decision.
+`Control` rows determine mail, schedules, pins, the brief on the folders (`Briefed`, the newest standing), model and lineage; `Transcript` rows determine model context, a picture's bytes included (`Looked`), so nothing the model is sent lies outside the file. `Display` supplies presentation and `Forensic` supplies observations such as errors, usage and engine events. Neither of the last two supplies authority for a decision.
 
-The founding line also says if the run is headless (`returns`) and if its shells were in a virtual machine (`machine`). A `Briefed` line of an app carries the `folders` shared at that moment, each with its name, path as shown and whether it is read-only. Readers see none of the three, and each is left out where it says nothing.
+The founding line also says if the run is headless (`returns`) and if its shells were in a virtual machine (`machine`); readers see neither, and each is left out where it says nothing. A `Briefed` line of an app carries, with its text, every sharing of a folder so far (name, path as shown, whether it is read-only, and what is proved of it once taken back) and, where it answers a change, the `FolderOutcome`; the app's page draws it. What a restoring may share again is not that list alone ([[invariants/what-was-asked-back-is-never-shared-again|what-was-asked-back-is-never-shared-again]]).
 
 ## An answer
 
@@ -40,7 +40,7 @@ The founding line also says if the run is headless (`returns`) and if its shells
 ## The log and its lock
 
 - The log is a plain value: the written cursor, the forest, every agent's control state (mail, schedules, [[design/pins|pins]], the brief and model), the last act of each window, and the file. All but the file is a `Ledger`, which folds any log from its stored lines alone, without transcripts. The forest records each lineage, human root, current epoch, last line that touched it and any close, and allocates identities even when births leave gaps.
-- One lock holds the log, the volatile desk of every living agent, and the volatile marks: cut roots, attachments, the certified cursor, the hold and the run's end. The file never states them ([[invariants/one-lock-surrounds-the-run|one lock surrounds the run]]).
+- One lock holds the log, the volatile desk of every living agent, and the volatile marks: cut roots, attachments, the certified cursor and the run's end. The file never states them ([[invariants/one-lock-surrounds-the-run|one lock surrounds the run]]).
 - `Log::append` applies the line to the folds, encodes it, checks its transcript rows against the writer's context (an opening's turn among them: it is the next), writes, then installs the folds and the context. A refusal at any step before the write changes nothing. Live decisions take their fields from the builders that recovery's planner also uses. The builders hold the policy and `apply` only the laws the folds and readers rely on, so an older line stays readable after a choice changes ([[invariants/a-line-is-a-checked-decision-or-local-batch|a line is checked]]).
 - A window's act is judged under the same lock (`Port::act`). A number at or below the window's last is dropped. An act that cannot be done (the agent has ended, the job to stop is over, or nothing is queued to take back) is refused and writes nothing. Otherwise one line bears `Asked` and what the act does, written before the lock is let go and certified by the caller, so a stop waits for no sync.
 - A failed run returns its failure. A line that names a closed agent returns `Ended`, and one that names a cut agent the cut's cause. Neither cuts anything, since a thread may still write before its scope is cancelled. A refused line is an authorship bug and cuts the human-root trees it names. A failed write, sync or interrupted-call evidence read latches the run's failure and cuts the run, as does a panic under the lock ([[internals/cancellation|cancellation]]). The latch is set under the run lock and checked before every append, so no line follows a partial one.

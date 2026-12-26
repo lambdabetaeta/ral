@@ -8,7 +8,7 @@ use crate::agent::fleet::{Fleet, Launch, PreparedFleet, Recipe};
 use crate::agent::index::BuiltinIndex;
 use crate::agent::nursery::{Joined, Nursery};
 use crate::agent::spawn::{PendingOwner, park};
-use crate::agent::{Admission, Agent, Body, EngineState, gauge, nudge};
+use crate::agent::{Agent, Body, EngineState, Ground, gauge, nudge};
 use crate::app::{SCRATCH_VAR, Scratch};
 use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
 use crate::failure::EngineStep;
@@ -45,7 +45,8 @@ pub struct LaunchConfig {
     pub stop: Option<Scope>,
     pub run_dir: OwnDir,
     pub returns: bool,
-    pub admission: Admission,
+    /// `None` where the folders cannot be changed.
+    pub ground: Option<Mutex<Box<dyn Ground>>>,
     pub helper_idle: Duration,
     pub tools: Toolset,
     pub max_tokens: Option<u32>,
@@ -59,14 +60,14 @@ pub struct LaunchConfig {
 
 #[cfg(any(test, feature = "test-util"))]
 impl LaunchConfig {
-    /// A gated root without tools or spawn fuel, logging under `run_dir`.
+    /// A root without tools or spawn fuel, logging under `run_dir`.
     #[must_use]
     pub fn for_test(run_dir: &OwnDir) -> Self {
         Self {
             stop: None,
             run_dir: run_dir.clone(),
             returns: false,
-            admission: Admission::Gated,
+            ground: None,
             helper_idle: crate::agent::fleet::HELPER_IDLE,
             tools: Toolset::default(),
             max_tokens: None,
@@ -302,7 +303,6 @@ impl TestLaunch {
             policy: LaunchConfig {
                 search: true,
                 returns: true,
-                admission: Admission::Free,
                 tools: Toolset::offered(false),
                 fuel: crate::agent::SPAWN_FUEL,
                 ..LaunchConfig::for_test(&run_dir)

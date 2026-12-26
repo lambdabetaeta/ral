@@ -2,25 +2,28 @@
 //! from the updates that come out.
 
 use super::*;
-use crate::assistant::conversation::{Shares, opened_for_test};
-use crate::assistant::runtime::{HostRuntime, Runtime};
-use crate::product::{House, Product, RuntimeMode, StartOptions};
+use crate::assistant::conversation::Runtime;
+use crate::assistant::ground::{House, Place, Shares};
+use crate::product::Product;
 use crate::test_fixture::{WORKSPACE, workshop};
 use crate::wire::{FolderChange, JobId, RequestId};
 use exarch::app::{EXARCH, RunLock, Scratch};
-use exarch::host::{Hold, Host, LaunchConfig, LaunchEngine};
+use exarch::host::{Host, LaunchConfig, LaunchEngine};
 use exarch::policy::Profile;
 use exarch::provider::scripted::{Reply, Script};
 use exarch::provider::state::State;
 use exarch::provider::{Bureau, Pick, Provider, ToolCall, Toolset, Via};
+use exarch::vm::{Mounts, Shared, Tenure};
+use ral_core::authority::policy::Baseline;
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
 use serde_json::{Value, json};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tempfile::TempDir;
+use vm_manager::{StopEvidence, UnmountError, Withdrawn};
 
 const HOUSE: House = House {
     host_workspace: |_, shared, scratch| {
@@ -40,7 +43,7 @@ static SOUND: Product = Product {
 /// Every folder change panics.
 static BROKEN: Product = Product {
     house: House {
-        host_prompt: |_, _, _, _| panic!("a chore panics"),
+        host_prompt: |_, _, _, _| panic!("a change panics"),
         ..HOUSE
     },
     ..WORKSPACE
@@ -61,37 +64,30 @@ fn begin(
     script: Script,
     spare: Vec<Script>,
     before: Before,
+    mounts: Option<Mounts>,
 ) -> Result<(Conversation, Opening), String> {
     let lock = RunLock::try_acquire(run).unwrap();
     let scratch = Arc::new(Scratch::found(EXARCH, run, lock).unwrap());
-    let options = StartOptions {
-        runtime: RuntimeMode::Host,
-        profile: None,
+    let (grants, cwd) = (product.house.host_workspace)(None, &Shared::new(), &scratch)?;
+    let here = Place::Here {
+        scratch: Arc::clone(&scratch),
+        baseline: Baseline::default(),
     };
-    let tenure = opened_for_test(dir);
-    let (grants, cwd) = (product.house.host_workspace)(None, &[].into(), &scratch)?;
+    let place = mounts.map_or(here, Place::Machine);
+    let shares = Shares::new(&product.house, None, place, vec![Tenure::for_test(dir)]);
     let config = LaunchConfig {
         tools: Toolset::offered(false),
         bureau: Arc::new(Bureau::scripted(spare)),
+        ground: Some(Mutex::new(Box::new(shares))),
         ..LaunchConfig::for_test(run)
     };
-    let engine = LaunchEngine::home(Arc::clone(&scratch), cwd, grants, TerminalState::default())
+    let engine = LaunchEngine::home(scratch, cwd, grants, TerminalState::default())
         .map_err(|e| e.plain())?;
     let provider = Arc::new(Provider::scripted("test-model", script));
     let recorded = ral_core::protocol::RecordedGrants::default();
     let (host, _) = Host::start(config, "system".into(), engine, provider, recorded, None)
         .map_err(|e| e.to_string())?;
     before(&host);
-    let root = host.children()[0];
-    let runtime = Runtime::Host(HostRuntime {
-        host,
-        root,
-        scratch,
-        product,
-        options,
-        baseline: ral_core::authority::policy::Baseline::default(),
-    });
-    let shares = Shares::new(product, options, vec![tenure]);
     let opening = Opening {
         account: "a".into(),
         label: "a".into(),
@@ -100,9 +96,9 @@ fn begin(
         via: None,
     };
     let conversation = Conversation {
-        runtime,
+        runtime: Runtime::Host(host),
         project: run.clone(),
-        shares,
+        product,
     };
     Ok((conversation, opening))
 }
@@ -114,6 +110,8 @@ struct Play {
     spare: Vec<Script>,
     first: Vec<Ask>,
     before: Before,
+    /// The machine that has the folders, though the shell is here.
+    mounts: Option<Mounts>,
 }
 
 struct Outcome {
@@ -131,6 +129,7 @@ fn play(script: Script) -> Play {
         spare: Vec::new(),
         first: Vec::new(),
         before: Box::new(|_| {}),
+        mounts: None,
     }
 }
 
@@ -159,6 +158,7 @@ impl Play {
                 self.script,
                 self.spare,
                 self.before,
+                self.mounts,
             )
         };
         let end = converse(start, &Stop::default(), &page, &heard, |update| {
@@ -222,9 +222,17 @@ impl Outcome {
             .0
     }
 
-    /// Whether the log shows the user's words `text`.
+    /// The line by which the agent read the user's words `text`.
+    fn reading(&self, text: &str) -> Option<usize> {
+        let text = format!("\"text\":\"{text}\"");
+        (self.log.lines()).position(|line| {
+            line.contains(&text)
+                && (line.contains("\"user_prompt\"") || line.contains("\"steering\""))
+        })
+    }
+
     fn read(&self, text: &str) -> bool {
-        self.log.contains(&format!("\"text\":\"{text}\""))
+        self.reading(text).is_some()
     }
 
     /// Of each prompt, whether the agent was told its brief before the next.
@@ -252,6 +260,13 @@ fn add(number: u64, dir: &TempDir) -> Ask {
     let change: FolderChange = serde_json::from_value(folder).unwrap();
     let request: RequestId = serde_json::from_value(json!(number)).unwrap();
     Ask::Change(request, change)
+}
+
+/// Take back the folder that the conversation began with, as request `number`.
+fn take_back(number: u64) -> Ask {
+    let change = json!({"change": "withdraw", "tenure": 0, "survivors": "spare"});
+    let change: FolderChange = serde_json::from_value(change).unwrap();
+    Ask::Change(serde_json::from_value(json!(number)).unwrap(), change)
 }
 
 fn switch(model: &str) -> Ask {
@@ -348,7 +363,7 @@ fn a_change_and_a_message_sent_during_a_job_wait_for_it_in_that_order() {
     );
     let settled = out.line("job_settled", 0);
     let briefed = out.line(BRIEF, settled);
-    assert!(briefed < out.line("\"text\":\"after\"", 0));
+    assert!(Some(briefed) < out.reading("after"));
     let told = out.log.lines().nth(briefed);
     assert!(told.is_some_and(|line| line.contains("\"read_only\":true")));
     assert_eq!(out.told(), [true, true]);
@@ -371,7 +386,7 @@ fn a_change_and_a_message_sent_during_the_start_are_made_and_read_in_that_order(
         ["folder_changed", "job_began"]
     );
     let change = out.line(BRIEF, out.line(BRIEF, 0) + 1);
-    assert!(change < out.line("\"text\":\"after\"", 0));
+    assert!(Some(change) < out.reading("after"));
 }
 
 #[test]
@@ -388,9 +403,8 @@ fn words_taken_back_during_the_start_never_run_and_the_rest_make_one_prompt() {
     assert!(!out.read("a") && out.read("c\\nd"), "{}", out.log);
 }
 
-/// The composer puts each `Back` ahead of the last, so the newer words come first.
 #[test]
-fn a_stop_takes_back_what_the_run_holds_and_what_waits_here() {
+fn a_stop_takes_back_the_words_and_leaves_the_change() {
     let extra = workshop("attend-stop-extra");
     let (first, go) = gated("one");
     let script = Script::new().then(first).then(Reply::text("two"));
@@ -406,19 +420,14 @@ fn a_stop_takes_back_what_the_run_holds_and_what_waits_here() {
                 "queue" if update["messages"] == json!(["x", "y"]) => {
                     ask(page, Ask::Stop(serde_json::from_value(json!(4)).unwrap()));
                 }
-                "back" if update["texts"] == json!(["x"]) => {
+                "back" => {
                     let _ = go.send(());
                 }
                 "folder_changed" => ask(page, Ask::End),
                 _ => {}
             }
         });
-    assert_eq!(
-        out.backs(),
-        [json!(["y"]), json!(["x"])],
-        "{:?}",
-        out.updates
-    );
+    assert_eq!(out.backs(), [json!(["x", "y"])], "{:?}", out.updates);
     assert!(!out.read("y"));
     assert_eq!(out.of("folder_changed").len(), 1, "the order stays");
 }
@@ -599,25 +608,135 @@ fn every_job_is_settled_before_the_next_begins() {
     );
 }
 
+/// The outcomes, and the proof that the last list has of the first folder.
+fn outcomes(out: &Outcome) -> (Vec<&str>, &Value) {
+    let outcomes = (out.of("folder_changed").iter())
+        .filter_map(|update| update["outcome"]["outcome"].as_str())
+        .collect();
+    let list = out.of("folders").pop().expect("a list");
+    (outcomes, &list["tenures"][0]["withdrawn"]["proof"])
+}
+
 #[test]
-fn a_change_that_finds_the_run_held_is_asked_again() {
-    let extra = workshop("attend-held-extra");
-    let (to, held) = mpsc::channel::<Hold>();
-    let mut play = play(Script::new()).asking([add(1, &extra)]);
-    play.before = Box::new(move |host| to.send(host.try_hold().expect("an idle run")).unwrap());
-    let lets_go = thread::spawn(move || {
-        let hold = held.recv().unwrap();
-        // Long enough for several tries, of which no update tells.
-        thread::sleep(Duration::from_millis(350));
-        drop(hold);
-    });
-    let out = play.run("attend-held", |update, page| {
-        if update["type"] == "folder_changed" {
-            ask(page, Ask::End);
+fn a_folder_taken_back_in_a_job_goes_when_it_is_over_and_the_agent_is_told() {
+    let (first, go) = gated("one");
+    let script = Script::new().then(first).then(Reply::text("two"));
+    let mut go = Some(go);
+    let out = play(script)
+        .asking([say("go")])
+        .run("attend-withdraw", |update, page| {
+            match update["type"].as_str().unwrap() {
+                "job_began" if go.is_some() => {
+                    ask(page, take_back(1));
+                    ask(page, say("after"));
+                }
+                "queue" if update["messages"] == json!(["after"]) => drop(go.take()),
+                "folder_changed" => ask(page, Ask::Rewind(9)),
+                "job_done" if go.is_none() && update["job"] != json!(4) => ask(page, Ask::End),
+                _ => {}
+            }
+        });
+    let kinds = out.kinds(&["job_done", "folder_changed", "job_began"]);
+    assert_eq!(
+        kinds[1..4],
+        ["job_done", "folder_changed", "job_began"],
+        "{kinds:?}"
+    );
+    // The profile of these tests reads everything.
+    assert_eq!(outcomes(&out), (vec!["withdrawn"], &json!("reachable")));
+    let brief = (out.log.split("\"briefed\":{\"text\"").last()).expect("told");
+    assert!(brief.contains("No longer shared, and gone"), "{brief}");
+}
+
+/// A machine that answers `unmount` so, and counts how often it is asked.
+fn machine(
+    mut unmount: impl FnMut() -> Result<Withdrawn, UnmountError> + Send + 'static,
+) -> (Mounts, Arc<Mutex<u32>>) {
+    let asked = Arc::new(Mutex::new(0));
+    let count = Arc::clone(&asked);
+    let mounts = Mounts::for_test(
+        |_| Ok(()),
+        move |_, _| {
+            *count.lock().unwrap() += 1;
+            unmount()
+        },
+    );
+    (mounts, asked)
+}
+
+#[test]
+fn what_a_machine_proves_is_shown_once_and_its_refusals_leave_the_folder() {
+    let mut answers = vec![
+        Ok(Withdrawn::Vacated),
+        Err(UnmountError::Busy("sleep".into())),
+    ];
+    let (mounts, asked) = machine(move || answers.pop().expect("asked twice"));
+    let mut play = play(Script::new()).asking([take_back(1), take_back(2)]);
+    play.mounts = Some(mounts);
+    let mut lists = Vec::new();
+    let out = play.run("attend-proof", |update, page| {
+        match update["type"].as_str().unwrap() {
+            "folders" => lists.push(update["tenures"][0]["withdrawn"]["proof"].clone()),
+            "folder_changed" if update["request"] == json!(2) => ask(page, Ask::End),
+            _ => {}
         }
     });
-    lets_go.join().unwrap();
-    assert_eq!(out.of("folder_changed")[0]["outcome"]["outcome"], "added");
+    assert_eq!(*asked.lock().unwrap(), 2);
+    assert_eq!(
+        outcomes(&out),
+        (vec!["busy", "withdrawn"], &json!("vacated"))
+    );
+    assert_eq!(lists, [Value::Null, Value::Null, json!("vacated")]);
+}
+
+#[test]
+fn a_change_that_a_machine_cannot_confirm_ends_the_conversation_and_says_so() {
+    let (mounts, _) = machine(|| {
+        Err(UnmountError::Ended {
+            why: "no answer".into(),
+            stop: StopEvidence::Unconfirmed {
+                why: "no reply".into(),
+            },
+        })
+    });
+    let mut play = play(Script::new()).asking([take_back(1), say("after")]);
+    play.mounts = Some(mounts);
+    let out = play.run("attend-unconfirmed", |_, _| {});
+    assert_eq!(outcomes(&out), (vec!["ended"], &Value::Null));
+    assert_eq!(
+        out.of("folder_changed")[0]["outcome"]["confirmed"],
+        json!(false)
+    );
+    assert!(out.says("still within its reach"), "{:?}", out.updates);
+    assert_eq!(out.backs(), [json!(["after"])]);
+    assert_eq!(out.end, End::Failed);
+}
+
+/// Neither is the machine asked before the asking is certified, nor its answer shown before that is.
+#[test]
+fn a_disk_that_fails_leaves_the_folder_shown_as_shared() {
+    for late in [false, true] {
+        let (to, breaker) = mpsc::channel::<Box<dyn Fn() + Send>>();
+        let (mounts, asked) = machine(move || {
+            breaker.recv().unwrap()();
+            Ok(Withdrawn::Removed)
+        });
+        let mut play = play(Script::new()).asking([take_back(1)]);
+        play.mounts = Some(mounts);
+        play.before = Box::new(move |host| {
+            let fails = host.sync_breaker();
+            if late {
+                to.send(Box::new(fails)).unwrap();
+            } else {
+                fails();
+            }
+        });
+        let out = play.run("attend-disk", |_, _| {});
+        assert_eq!(*asked.lock().unwrap(), u32::from(late));
+        assert_eq!(out.of("folder_changed"), Vec::<&Value>::new());
+        assert_eq!(outcomes(&out).1, &Value::Null, "{:?}", out.updates);
+        assert_eq!(out.end, End::Failed);
+    }
 }
 
 #[test]
@@ -693,12 +812,12 @@ fn words_on_their_way_back_come_before_the_end() {
 }
 
 #[test]
-fn a_panic_in_a_chore_ends_the_conversation_and_lists_the_folders_left() {
-    let extra = workshop("attend-chore-extra");
+fn a_panic_in_a_change_ends_the_conversation_and_leaves_the_folders_as_they_were() {
+    let extra = workshop("attend-panic-extra");
     let mut play = play(Script::new()).asking([add(1, &extra), say("after")]);
     play.product = &BROKEN;
-    let out = play.run("attend-chore", |_, _| {});
-    assert!(out.says("host stopped unexpectedly"), "{:?}", out.updates);
+    let out = play.run("attend-panic", |_, _| {});
+    assert!(out.says("a change panics"), "{:?}", out.updates);
     let folders = out.of("folders");
     let left = folders.last().unwrap()["tenures"].as_array().unwrap();
     assert_eq!(left.len(), 1, "{left:?}");

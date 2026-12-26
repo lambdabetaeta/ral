@@ -1,12 +1,12 @@
 ---
-generated_at_commit: 1077f1371
-generated_at_date: 2026-12-25
+generated_at_commit: 044fc1dd4
+generated_at_date: 2026-12-26
 covers_paths: [exarch/src/bus.rs, exarch/src/bus/act.rs, exarch/src/bus/act/, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/post.rs, exarch/src/bus/run.rs, exarch/src/bus/seam.rs, exarch/src/bus/seam/, exarch/src/bus/session.rs, exarch/src/bus/session/, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
 
 # Map: exarch / frontend
 
-**A frontend reaches agents through the run and never holds one; these files are the bus, the record and the headless frontend.** Headless holds a `Port` and a `BusReceiver`, never an agent or a launch; the TUI and the desktop are windows ([[design/window|window]]) ([[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]). `port.rs` and `lib.rs` are on [[map/exarch|exarch]]; `host.rs`, the mailbox and the hold are on [[map/exarch/agent|agent]].
+**A frontend reaches agents through the run and never holds one; these files are the bus, the record and the headless frontend.** Headless holds a `Port` and a `BusReceiver`, never an agent or a launch; the TUI and the desktop are windows ([[design/window|window]]) ([[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]). `port.rs` and `lib.rs` are on [[map/exarch|exarch]]; `host.rs` and the mailbox are on [[map/exarch/agent|agent]].
 
 ## Bus
 
@@ -25,7 +25,7 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 
 ## Record
 
-- `record.rs`: `Record` (`Control`, `Transcript`, `Display`, `Forensic`), the rows one agent writes (`LocalRow`, `Authored`, `Presentation`, `LocalControl`, `LocalTranscript`), `Lineage`, `Life`, `Sender`, `EnquiryAction`, `Transient`, `Recorded` with `Seq` and `Locus`, `Cursor` and `Commit`.
+- `record.rs`: `Record` (`Control`, `Transcript`, `Display`, `Forensic`), the rows one agent writes (`LocalRow`, `Authored`, `Presentation`, `LocalControl`, `LocalTranscript`), `Lineage`, `Life`, `Sender`, `EnquiryAction`, `Transient`, `Recorded` with `Seq` and `Locus`, `Cursor` and `Commit`; of the folders, `Brief`, `SharedFolder`, `Proof`, `FolderChange`, `Survivors` and `FolderOutcome`. `record/control.rs`: `ControlState`, whose `shared` is what a restoring may share again.
 - `record/decision.rs`: `Line` (a `Decision` or one agent's local rows), `Birth` and `BirthKind`, `Line::{apply, project}`, `Pre` and `Refusal`.
 - `record/decision/build.rs`: the builders on `Pre` and the opening policy, `opening_mail` and `opens`.
 - `record/log.rs`: `Log`, `Ledger` (the folds, from stored lines alone), `Replay`, `Draft`, the physical lines, `Snapshot`, `LocusReader` and `Unavailable`; `record/log/raw.rs` seals and opens lines. A line is read and written by its serde; `record/message.rs` is the one hand-written form, a model's message.

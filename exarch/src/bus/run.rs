@@ -58,8 +58,6 @@ pub(super) struct State {
     cuts: BTreeMap<AgentId, Arc<Failure>>,
     pub(super) certified: Cursor,
     syncing: bool,
-    /// A [`super::Hold`] lives: no owner takes up an item.
-    pub(super) held: bool,
     #[cfg(any(test, feature = "test-util"))]
     before_sync: Option<Box<dyn FnOnce() -> io::Result<()> + Send>>,
     /// What the live run said as each line landed, once a test listens.
@@ -87,6 +85,14 @@ pub(crate) struct SaidOf {
 impl State {
     fn cut_of(&self, agent: AgentId) -> Option<&Arc<Failure>> {
         self.cuts.get(&self.log.node(agent)?.root)
+    }
+
+    pub(super) fn barred(&self) -> bool {
+        self.desks.values().any(|desk| desk.bars)
+    }
+
+    pub(super) fn others_work(&self, agent: AgentId) -> bool {
+        (self.desks.iter()).any(|(&id, desk)| id != agent && desk.active)
     }
 
     /// Posts that left the mail take their marks and extras with them.
@@ -481,7 +487,6 @@ impl Run {
                 cuts: BTreeMap::new(),
                 certified,
                 syncing: false,
-                held: false,
                 #[cfg(any(test, feature = "test-util"))]
                 before_sync: None,
                 #[cfg(test)]
@@ -822,6 +827,21 @@ impl Run {
     }
 }
 
+/// Lifts [`Run::bar`] as it falls.
+#[cfg(test)]
+pub(crate) struct Bar(Arc<Run>, AgentId);
+
+#[cfg(test)]
+impl Drop for Bar {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.0.lock()
+            && let Some(desk) = guard.desks.get_mut(&self.1)
+        {
+            desk.bars = false;
+        }
+    }
+}
+
 #[cfg(test)]
 impl Run {
     /// From now on, one [`Said`] a line.
@@ -896,8 +916,13 @@ impl Run {
         self.notifications.load(Ordering::Relaxed)
     }
 
-    pub(super) fn is_held(&self) -> bool {
-        self.lock().expect("run lock intact").held
+    /// Bar everybody, as a change of folders in `agent`'s hand does. The agent must be at rest,
+    /// lest its own rest lift the bar.
+    pub(crate) fn bar(self: &Arc<Self>, agent: AgentId) -> Bar {
+        let mut guard = self.lock().expect("run lock intact");
+        guard.desk_mut(agent).expect("a live agent").bars = true;
+        drop(guard);
+        Bar(Arc::clone(self), agent)
     }
 
     /// `agent`'s state as replaying the run's lines gives it.

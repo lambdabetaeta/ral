@@ -9,7 +9,7 @@ fn last(journal: &Recorder) -> u64 {
 
 #[test]
 fn external_posts_commands_and_nonempty_withdrawals_sync_outside_the_cell() {
-    let (_dir, journal, mut mailbox) = journaled(Admission::Free, "mailbox-sync-boundaries");
+    let (_dir, journal, mut mailbox) = journaled("mailbox-sync-boundaries");
     let address = mailbox.address().clone();
     let witness = || {
         let observing = address.clone();
@@ -48,7 +48,7 @@ fn external_posts_commands_and_nonempty_withdrawals_sync_outside_the_cell() {
 
 #[test]
 fn a_post_that_cannot_be_certified_fails_and_stays_queued() {
-    let (_dir, journal, mailbox) = journaled(Admission::Free, "post-unsynced");
+    let (_dir, journal, mailbox) = journaled("post-unsynced");
     let address = mailbox.address();
     journal.before_sync(|| Err(std::io::Error::other("injected sync failure")));
     let error = address.say("accepted").unwrap_err();
@@ -63,7 +63,7 @@ fn a_post_that_cannot_be_certified_fails_and_stays_queued() {
 #[test]
 fn recall_and_stop_do_not_swallow_failed_withdrawal_sync() {
     for stop in [false, true] {
-        let (_dir, journal, mut mailbox) = journaled(Admission::Free, "withdraw-unsynced");
+        let (_dir, journal, mut mailbox) = journaled("withdraw-unsynced");
         let exchange = start(&mut mailbox);
         let address = mailbox.address();
         address.say("queued").unwrap();
@@ -81,7 +81,7 @@ fn recall_and_stop_do_not_swallow_failed_withdrawal_sync() {
 
 #[test]
 fn payment_has_installed_both_sides_before_its_single_sync() {
-    let (_dir, journal, parent) = journaled(Admission::Free, "payment-sync");
+    let (_dir, journal, parent) = journaled("payment-sync");
     let mut helper = helper_of(&parent, "report", WAIT);
     let _task = take(&mut helper);
     let addressed_parent = parent.address().clone();
@@ -107,7 +107,7 @@ fn payment_has_installed_both_sides_before_its_single_sync() {
 
 #[test]
 fn failed_payment_sync_neither_reverses_nor_duplicates_the_notice() {
-    let (_dir, journal, parent) = journaled(Admission::Free, "payment-unsynced");
+    let (_dir, journal, parent) = journaled("payment-unsynced");
     let mut helper = helper_of(&parent, "report", WAIT);
     let _task = take(&mut helper);
     journal.before_sync(|| Err(std::io::Error::other("payment sync failed")));
@@ -123,7 +123,7 @@ fn failed_payment_sync_neither_reverses_nor_duplicates_the_notice() {
 
 #[test]
 fn a_panic_during_a_sync_wakes_every_waiter_with_the_failure() {
-    let (_dir, journal, root) = journaled(Admission::Free, "sync-panic");
+    let (_dir, journal, root) = journaled("sync-panic");
     // Longer than `WAIT`, so that no expiry stands in for a wake.
     let mut helper = helper_of(&root, "parked", Duration::from_secs(3600));
     drop(take(&mut helper));

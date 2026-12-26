@@ -9,6 +9,7 @@ A withdrawal is a claim that nothing in the machine holds the folder. Only the g
 ## Where
 
 - `Shares::mount` exposes, then asks the guest to mount; `Shares::unmount` asks the guest, and only on `Done` withdraws on the host. An unknown outcome, deadline, malformed reply or failed host withdrawal calls `end`, which latches `Ended` for every later call (`vm-manager/src/shares.rs`; `MountError::Ended`, `UnmountError::Ended` in `machine.rs`).
+- An app's change that ends so is a `FolderOutcome::Ended`, and the root that made it ends (`Agent::change_folders`, `exarch/src/agent/ground.rs`).
 - The guest unmounts with empty flags, never `MNT_DETACH`, and answers `InDoubt` to anything unexpected (`ral-guest/src/folders.rs`).
 - Pinned by `openvmm_exposes_before_mounting_and_unmounts_before_withdrawing`, `in_doubt_ends_the_machine_and_every_later_call_refuses_untouched` and `a_guest_that_hangs_up_ends_the_machine` (`shares.rs`).
 

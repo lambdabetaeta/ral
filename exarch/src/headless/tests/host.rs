@@ -1,6 +1,6 @@
 use super::*;
+use crate::agent::TestLaunch;
 use crate::agent::testkit::{launch_child, marshalled_child, replying, take_task};
-use crate::agent::{Admission, TestLaunch};
 use crate::bus::AgentAddress;
 use crate::record::AgentState;
 
@@ -305,8 +305,7 @@ fn stop_keeps_helpers_working_and_their_report_in_the_same_job() {
 
 #[test]
 fn a_stale_stop_leaves_the_next_jobs_queue_untouched() {
-    let mut launch = TestLaunch::new("system");
-    launch.policy.admission = Admission::Gated;
+    let launch = TestLaunch::new("system");
     let mut root = Agent::for_test_with(launch).unwrap();
     let script = Script::new()
         .then(Reply::text("done"))
@@ -315,7 +314,6 @@ fn a_stale_stop_leaves_the_next_jobs_queue_untouched() {
     let host = testkit::host(root);
     let root = root_of(&host);
     root.say("first").unwrap();
-    assert!(root.release());
     let first = wait_settled(&host);
     let settled = first
         .iter()
@@ -330,10 +328,11 @@ fn a_stale_stop_leaves_the_next_jobs_queue_untouched() {
             _ => None,
         })
         .expect("the first job settled");
+    let bar = host.fleet().log.bar(root.id());
     root.say("next").unwrap();
     assert_eq!(root.stop(settled).unwrap(), None);
     assert_eq!(root.queued(), ["next"]);
-    assert!(root.release());
+    drop(bar);
     let next = wait_settled(&host);
     assert!(wrote(&next, &root, |record| matches!(record,
         Record::Control(Control::JobSettled { job, stopped: false }) if job.get() > settled.get())));

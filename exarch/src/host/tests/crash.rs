@@ -9,7 +9,7 @@ use crate::app::RunLock;
 use crate::crash::{Point, SIDECAR};
 use crate::record::{
     AgentId, Cause, Control, Cursor, Decision, Life, Line, RECORD, Record, Recorded, SeedKind,
-    Sender, Status, ToolResult, Transcript, read_last_line, recover,
+    Sender, Status, ToolResult, Transcript, Verb, read_last_line, recover,
 };
 use ral_core::own::OwnDir;
 use ral_core::path::{Kind, Visibility};
@@ -556,7 +556,7 @@ fn epochs_and_fires_are_single_written_decisions_but_a_root_cut_is_not() {
     let fixture = Fixture::new();
     for (action, point) in [
         (Action::Clear, Point::ClearCommitted),
-        (Action::Rebind, Point::RebindCommitted),
+        (Action::Withdraw, Point::RebindCommitted),
         (Action::Timer, Point::FireCommitted),
         (Action::RootCut, Point::RootCut),
     ] {
@@ -603,6 +603,40 @@ fn epochs_and_fires_are_single_written_decisions_but_a_root_cut_is_not() {
             };
             assert!(holds, "{point:?}: {line:?}");
         }
+    }
+}
+
+#[test]
+fn a_folder_asked_back_is_not_shared_after_any_cut() {
+    let fixture = Fixture::new();
+    for point in [
+        Point::ActCommitted,
+        Point::TakeLent,
+        Point::FoldersAsked,
+        Point::FoldersChanged,
+        Point::RebindCommitted,
+    ] {
+        let name = point.as_ref();
+        let run = fixture.make_run(name);
+        cut(&fixture, name, Action::Withdraw, point, true);
+        // Whether the asking is in the log, with the folder shared exactly if not.
+        let asked = || {
+            let tree = scan(&run);
+            let asked = records(&tree).iter().any(|row| {
+                matches!(row, Record::Control(Control::Posted(post))
+                    if matches!(post.sender, Sender::Command(Verb::Folder(_))))
+            });
+            let shared = tree.replay.control(ROOT).shared().count();
+            assert_eq!(shared, usize::from(!asked), "{point:?}");
+            asked
+        };
+        let cut_at = asked();
+        assert!(
+            cut_at || matches!(point, Point::ActCommitted | Point::TakeLent),
+            "the asking is certified before anything is done: {point:?}"
+        );
+        finish(&fixture, name, Action::Rest);
+        assert_eq!(asked(), cut_at, "{point:?}");
     }
 }
 

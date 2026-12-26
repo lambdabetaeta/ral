@@ -122,7 +122,7 @@ Six layers, each with a different relationship to staleness:
 ### Synod
 
 - [[internals/the-guest|the-guest]] — In the synod guest `ral-guest` is PID 1: one engine per session in its own cgroup, every command jailed in a budgeted leaf, whatever outlives a command reaped.
-- [[internals/a-folder-change|a-folder-change]] — A shared-folder change is one job: prepared once, applied under the fleet hold, certified by the guest, and told to the agent before its next prompt.
+- [[internals/a-folder-change|a-folder-change]] — A change to the shared folders is an act of the exarchate: a command in the root's mailbox, made while nobody else works.
 
 ### exarch
 
@@ -276,8 +276,9 @@ Six layers, each with a different relationship to staleness:
 
 - [[invariants/a-boot-image-is-published-only-verified|a-boot-image-is-published-only-verified]] — A guest image enters the cache only as a complete, synced file whose SHA-256 matches, so a failed or concurrent preparation never leaves a partial image visible.
 - [[invariants/a-far-path-is-spelled-by-its-machine|a-far-path-is-spelled-by-its-machine]] — A path on another machine is a far path under POSIX rules on every host; the host never joins it, judges absoluteness by its own rules, or opens it.
-- [[invariants/a-root-is-rebound-only-under-the-hold|a-root-is-rebound-only-under-the-hold]] — A root's engine is rebound only while the caller holds the fleet's hold, granted only when no agent has an item in hand.
+- [[invariants/folders-change-only-while-nobody-else-works|folders-change-only-while-nobody-else-works]] — Folders change, and a root is rebound, only while nobody else works.
 - [[invariants/a-tunnels-end-is-a-message|a-tunnels-end-is-a-message]] — Between PID 1 and the gate every end of a tunnel is bytes in its stream, never a shutdown or a close, so a carrier that loses either loses no end.
+- [[invariants/what-was-asked-back-is-never-shared-again|what-was-asked-back-is-never-shared-again]] — A folder asked back is never shared again on the word of a list older than the asking.
 - [[invariants/a-withdrawal-never-says-more-than-it-proves|a-withdrawal-never-says-more-than-it-proves]] — The user is told a folder is revoked only when that is proved; every weaker proof is reported with its limit.
 - [[invariants/an-unconfirmed-sharing-change-ends-the-machine|an-unconfirmed-sharing-change-ends-the-machine]] — A share is exposed before the guest mounts it and withdrawn only after the guest certifies a non-lazy unmount; an unconfirmable change ends the machine.
 - [[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]] — Boot media whose recorded contract or protocol version differs from the host being packaged is refused at bundle time, never discovered at boot.

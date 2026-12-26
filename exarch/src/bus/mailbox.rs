@@ -7,12 +7,10 @@ use super::seam::{Emitter, rows_of};
 use super::{Read, Rewrite};
 use crate::provider::Pick;
 use crate::record::{
-    AgentId, Authored, Cause, Commit, LocalControl, LocalRow, Memory, NonEmpty, Presentation,
-    Sender, Status, Unavailable, Verb,
+    AgentId, Authored, Cause, Commit, FolderChange, LocalControl, LocalRow, Memory, NonEmpty,
+    Presentation, Sender, Status, Unavailable, Verb,
 };
-use ral_core::authority::policy::GrantStack;
 use ral_core::data::FOValue;
-use ral_core::path::CwdPath;
 use ral_core::process::{Scope, ScopeNode};
 use ral_core::shell::runtime::DoneEvent;
 use std::fmt;
@@ -55,6 +53,7 @@ pub enum Command {
     Read(Read),
     Rewrite(Rewrite),
     Model(Pick),
+    Folder(FolderChange),
 }
 
 impl Command {
@@ -74,6 +73,7 @@ impl Command {
             Self::Rewrite(Rewrite::Rewind(turn)) => Verb::Rewind(*turn),
             Self::Rewrite(Rewrite::Close) => Verb::Close,
             Self::Model(_) => Verb::Model,
+            Self::Folder(change) => Verb::Folder(change.clone()),
         }
     }
 }
@@ -84,6 +84,7 @@ impl fmt::Display for Command {
             Self::Read(read) => fmt::Display::fmt(read, f),
             Self::Rewrite(rewrite) => fmt::Display::fmt(rewrite, f),
             Self::Model(pick) => write!(f, "/model {}", pick.choice.model),
+            Self::Folder(change) => change.fmt(f),
         }
     }
 }
@@ -123,7 +124,6 @@ pub(crate) struct AgentIdentity {
 /// Whom an agent answers.
 pub(crate) enum Answers {
     Human {
-        admission: Admission,
         returns: bool,
     },
     /// A helper: it always returns.
@@ -168,7 +168,7 @@ impl AgentIdentity {
 
     pub(crate) fn returns(&self) -> bool {
         match self.answers {
-            Answers::Human { returns, .. } => returns,
+            Answers::Human { returns } => returns,
             Answers::Parent { .. } => true,
         }
     }
@@ -182,69 +182,6 @@ impl AgentIdentity {
             .is_some_and(|parent| parent.id == above || parent.is_below(above))
     }
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RebindMode {
-    /// Refuse while a worker or helper runs.
-    SpareBusy,
-    /// Dismiss every helper, and end the old engine's workers with it.
-    DismissAll,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RebindOutcome {
-    /// The new engine is in place, and every prior helper and outgoing engine
-    /// retirement was certified.
-    Rebound,
-    /// Nothing changed: these workers and helpers still run.
-    Busy { workers: Vec<String> },
-    /// Nothing changed, and the root lives on.
-    Failed(String),
-    /// The session log refused the new system prompt: nothing was rebound,
-    /// and the root ends, as on any log failure.
-    LogRefused(String),
-    /// Something the root ran could not be certified stopped, so it has
-    /// ended unrebound.
-    Ended { teardown_failures: Vec<String> },
-}
-
-pub(crate) struct RebindRequest {
-    pub grants: GrantStack,
-    pub cwd: Option<CwdPath>,
-    /// The new system template, unrendered; `None` keeps the launch's.
-    pub system: Option<String>,
-    pub mode: RebindMode,
-    pub reply: std::sync::mpsc::SyncSender<RebindOutcome>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Admission {
-    Free,
-    Gated,
-}
-
-/// A gated root's release, as revoking it found it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Gate {
-    /// An unused release was withdrawn: no job opened on it.
-    Revoked,
-    /// No release was pending; nothing changed.
-    Shut,
-    /// An input that may open a job is in hand, or a job is open; nothing changed.
-    Busy,
-}
-
-/// The agent's life has ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Ended(pub AgentId);
-
-impl fmt::Display for Ended {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "agent {} has ended", self.0)
-    }
-}
-
-impl std::error::Error for Ended {}
 
 #[derive(Debug)]
 pub enum Refused {
@@ -322,10 +259,7 @@ impl Run {
             })
         };
         let root = |id, name| {
-            let answers = Answers::Human {
-                admission: Admission::Free,
-                returns: false,
-            };
+            let answers = Answers::Human { returns: false };
             identity(id, name, answers)
         };
         let who = match parent {

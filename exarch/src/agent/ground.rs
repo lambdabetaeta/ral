@@ -1,0 +1,62 @@
+//! A change of the folders shared, which the root makes and writes down.
+
+use crate::agent::Agent;
+use crate::record::{Brief, FolderChange, FolderOutcome, PostId, Survivors, Unavailable};
+use ral_core::authority::policy::GrantStack;
+use ral_core::path::CwdPath;
+use ral_core::sync::LockExt;
+use std::sync::Arc;
+
+pub type Rebind<'a> = dyn FnMut(GrantStack, CwdPath, String, Survivors) -> RebindOutcome + 'a;
+
+/// The folders that a run's shells have.
+pub trait Ground: Send {
+    fn brief(&self, outcome: Option<FolderOutcome>) -> Brief;
+
+    /// `rebind` is for a shell on this computer.
+    fn change(&mut self, change: &FolderChange, rebind: &mut Rebind<'_>) -> FolderOutcome;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RebindOutcome {
+    /// The new engine is in place, and every prior helper and outgoing engine
+    /// retirement was certified.
+    Rebound,
+    /// Nothing changed: these workers and helpers still run.
+    Busy { workers: Vec<String> },
+    /// Nothing changed, and the root lives on.
+    Failed(String),
+    /// The session log refused the new system prompt: nothing was rebound,
+    /// and the root ends, as on any log failure.
+    LogRefused(String),
+    /// Something the root ran could not be certified stopped, so it has
+    /// ended unrebound.
+    Ended { teardown_failures: Vec<String> },
+}
+
+impl Agent {
+    /// `false` once the agent is to end.
+    pub(super) fn change_folders(
+        &mut self,
+        post: PostId,
+        change: &FolderChange,
+    ) -> Result<bool, Unavailable> {
+        let fleet = Arc::clone(&self.fleet);
+        let ground = fleet.launch.policy.ground.as_ref();
+        let mut ground = ground
+            .expect("taken up where there is a ground")
+            .lock_ignore_poison();
+        // What was asked back is never shared again, whatever happens now.
+        fleet.log.certify(post.get())?;
+        crate::crash::hit(crate::crash::Point::FoldersAsked);
+        let outcome = ground.change(change, &mut |grants, cwd, system, survivors| {
+            self.rebind(grants, cwd, system, survivors)
+        });
+        crate::crash::hit(crate::crash::Point::FoldersChanged);
+        let ends = matches!(outcome, FolderOutcome::Ended { .. });
+        let brief = ground.brief(Some(outcome));
+        drop(ground);
+        self.mailbox.briefed(post, brief)?;
+        Ok(!ends)
+    }
+}

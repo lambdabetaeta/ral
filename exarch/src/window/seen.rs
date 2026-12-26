@@ -133,13 +133,15 @@ impl Seen {
         })
     }
 
-    /// No open job, nothing pending, no reply awaited, and no helper's booking.
+    /// No open job, nothing pending but changes of folders, no reply awaited, and no helper's
+    /// booking.
     #[must_use]
     pub fn at_rest(&self, agent: AgentId) -> bool {
         self.ledger.control(agent).is_some_and(|control| {
             let mail = control.mail();
             mail.job().is_none()
-                && mail.pending().next().is_none()
+                && (mail.pending())
+                    .all(|(_, post)| matches!(post.sender, Sender::Command(Verb::Folder(_))))
                 && !self.ledger.waits(agent)
                 && (self.parent(agent).is_none() || control.schedules().is_empty())
         })

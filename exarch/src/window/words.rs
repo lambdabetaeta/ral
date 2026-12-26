@@ -5,14 +5,14 @@
 use crate::card::Card;
 use crate::port::{Read, Rewrite};
 use crate::provider::Named;
-use crate::record::{AgentId, AgentState, Cursor, JobId, Resumed, Token};
+use crate::record::{AgentId, AgentState, Cursor, FolderChange, JobId, Resumed, Token};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Write};
 
 /// Of the log's lines and of these words.
-pub(crate) const SHAPE: u32 = 7;
+pub(crate) const SHAPE: u32 = 8;
 
 /// How every line of the log begins.
 pub(super) const LOG_LINE: &[u8] = b"{\"sum\":";
@@ -46,6 +46,7 @@ pub(crate) enum Asking {
     Read(Read),
     Rewrite(Rewrite),
     Model(Named),
+    Folder(FolderChange),
     Recall,
     Stop(JobId),
 }
@@ -57,6 +58,7 @@ impl fmt::Display for Asking {
             Self::Read(read) => read.fmt(f),
             Self::Rewrite(rewrite) => rewrite.fmt(f),
             Self::Model(named) => write!(f, "/model {}", named.model),
+            Self::Folder(change) => change.fmt(f),
             Self::Recall => f.write_str("taking queued prompts back"),
             Self::Stop(_) => f.write_str("a Stop, which takes queued prompts back"),
         }

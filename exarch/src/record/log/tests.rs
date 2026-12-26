@@ -4,9 +4,9 @@ use crate::record::decision::build::{opening_mail, opens};
 use crate::record::recover::{Outcome, Recovery, ResumeOptions, Unwritten, admit, plan, scan};
 use crate::record::tests::{DEEP, on_a_tiny_stack};
 use crate::record::{
-    Birth, BirthKind, Control, Decision, Forensic, LocalControl, LocalPost, LocalRow, LocalSender,
-    LocalTranscript, Presentation, Row, Schedule, ScheduleOrigin, SeedKind, Selected, Sender,
-    Started, Status, Verb,
+    Birth, BirthKind, Brief, Control, Decision, FolderChange, FolderOutcome, Forensic,
+    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Presentation, Row, Schedule,
+    ScheduleOrigin, SeedKind, Selected, Sender, SharedFolder, Started, Status, Survivors, Verb,
 };
 use genai::chat::ChatMessage;
 use ral_core::protocol::RecordedGrants;
@@ -957,6 +957,81 @@ fn what_an_opening_makes_of_each_pending_post_and_job() {
     let request = reopened.mail.pending().next().unwrap().0;
     reopened.mail.take_one(request, Some(id)).unwrap();
     assert!(opens(&reopened, Some(id), &[], &[]));
+}
+
+/// A folder asked back is shared again only once an answer says that nothing changed.
+#[test]
+fn what_an_asking_and_its_answer_leave_shared() {
+    let told = |outcome| {
+        let folder = SharedFolder {
+            name: "work".into(),
+            folder: "/work".into(),
+            read_only: false,
+            withdrawn: None,
+        };
+        LocalControl::Briefed(Brief {
+            brief: "b".into(),
+            folders: vec![folder],
+            outcome,
+        })
+    };
+    let ask = LocalControl::Posted(LocalPost {
+        sender: LocalSender::Command(Verb::Folder(FolderChange::Withdraw {
+            folder: 0,
+            survivors: Survivors::Spare,
+        })),
+        text: "take back".into(),
+    });
+    let take = |post| LocalControl::Taken {
+        posts: NonEmpty::one(post),
+    };
+    let step = |state: &mut ControlState, line, row| state.step_local(line, None, &row).unwrap();
+    let shared = |state: &ControlState| state.shared().count();
+    let asked = || {
+        let mut state = ControlState::open(born().selected);
+        step(&mut state, 1, told(None));
+        assert_eq!(shared(&state), 1);
+        step(&mut state, 2, ask.clone());
+        assert_eq!(shared(&state), 0, "asked and not answered");
+        let post = state.mail.pending().next().unwrap().0;
+        (state, post)
+    };
+
+    let (mut reopened, post) = asked();
+    reopened.mail.reopen(3, None, false, &[], &[post]).unwrap();
+    assert_eq!(shared(&reopened), 0, "discarded by an opening");
+
+    let refused = FolderOutcome::Refused("no".into());
+    let busy = FolderOutcome::Busy {
+        folder: 0,
+        by: "worker".into(),
+    };
+    for outcome in [refused, busy] {
+        let (mut state, post) = asked();
+        step(&mut state, 3, take(post));
+        step(&mut state, 3, told(Some(outcome)));
+        assert_eq!(shared(&state), 1);
+    }
+
+    let (mut state, post) = asked();
+    step(&mut state, 3, take(post));
+    let ended = FolderOutcome::Ended {
+        why: "unconfirmed".into(),
+        unseen: None,
+        adding: None,
+    };
+    step(&mut state, 3, told(Some(ended)));
+    assert_eq!(shared(&state), 0, "an end proves nothing of the folder");
+
+    let (mut state, first) = asked();
+    step(&mut state, 3, ask.clone());
+    step(&mut state, 4, take(first));
+    step(
+        &mut state,
+        4,
+        told(Some(FolderOutcome::Refused("no".into()))),
+    );
+    assert_eq!(shared(&state), 0, "the other asking is pending");
 }
 
 /// Which posts and bookings outlive an epoch, a payment and a close.

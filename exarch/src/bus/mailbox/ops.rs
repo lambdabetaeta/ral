@@ -3,7 +3,7 @@
 use super::super::run::Guard;
 use super::super::seam::rows_of;
 use super::super::{ScheduleId, surface_notice};
-use super::{Admission, AgentAddress, AgentMailbox, Answers, Command, Extra, Gate};
+use super::{AgentAddress, AgentMailbox, Command, Extra};
 use crate::card::Card;
 use crate::record::{
     AgentId, Authored, Brief, FarEngine, Forensic, JobId, LocalControl, LocalPost, LocalRow,
@@ -208,52 +208,6 @@ impl AgentAddress {
         }
         stopped
     }
-
-    /// Record what the host has to tell the agent.
-    pub(crate) fn brief(&self, brief: Brief) -> Result<(), Unavailable> {
-        let mut guard = self.run().lock()?;
-        let _ = guard.desk(self.id())?;
-        let row = line(LocalControl::Briefed(brief), Vec::new());
-        guard.local(self.id(), row, None, None).map(drop)
-    }
-
-    /// Open a gated root's gate for one job; `false` once it has ended.
-    pub(crate) fn release(&self) -> bool {
-        let Ok(mut guard) = self.run().lock() else {
-            return false;
-        };
-        if guard.desk(self.id()).is_err() {
-            return false;
-        }
-        if matches!(
-            self.who.answers,
-            Answers::Human {
-                admission: Admission::Gated,
-                ..
-            }
-        ) && guard.job(self.id()).is_none()
-            && let Ok(desk) = guard.desk_mut(self.id())
-        {
-            desk.released = true;
-        }
-        true
-    }
-
-    /// Withdraws a gated root's unused release; `None` once it has ended.
-    pub(crate) fn revoke(&self) -> Option<Gate> {
-        let mut guard = self.run().lock().ok()?;
-        let desk = guard.desk(self.id()).ok()?;
-        let gate = if desk.exchange.is_some() || guard.job(self.id()).is_some() {
-            Gate::Busy
-        } else if desk.released {
-            guard.desks.get_mut(&self.id())?.released = false;
-            Gate::Revoked
-        } else {
-            Gate::Shut
-        };
-        drop(guard);
-        Some(gate)
-    }
 }
 
 impl AgentMailbox {
@@ -270,6 +224,20 @@ impl AgentMailbox {
         let rung = std::mem::take(&mut desk.rung);
         drop(guard);
         Ok(rung)
+    }
+
+    /// Answer the change of folders `post`, certified.
+    pub(crate) fn briefed(&self, post: PostId, brief: Brief) -> Result<(), Unavailable> {
+        let mut guard = self.run().lock()?;
+        let rows = NonEmpty {
+            first: LocalControl::Taken {
+                posts: NonEmpty::one(post),
+            },
+            rest: vec![LocalControl::Briefed(brief)],
+        };
+        let commit = guard.local(self.id(), rows.map(LocalRow::Control), None, None)?;
+        drop(guard);
+        self.run().certify(commit.number())
     }
 
     /// Stop `target`'s current exchange, recording `row` as this agent's in the

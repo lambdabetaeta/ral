@@ -61,7 +61,6 @@ impl Launch {
 
     pub(crate) fn root(&self, id: AgentId, name: Arc<str>, scope: &Scope) -> Arc<AgentIdentity> {
         let answers = Answers::Human {
-            admission: self.policy.admission,
             returns: self.policy.returns,
         };
         AgentIdentity::new(id, name, self.policy.fuel, scope, answers)
@@ -161,15 +160,12 @@ impl Fleet {
     #[cfg(test)]
     pub(crate) fn for_test() -> Arc<Self> {
         use super::LaunchEngine;
-        use crate::bus::{Admission, AgentMailbox};
+        use crate::bus::AgentMailbox;
         use crate::record::{Decision, Selected, Started};
         let scratch = OwnDir::for_test("fixture-fleet").expect("fixture run directory");
         let cwd = ral_core::host::cwd().expect("fixture cwd");
         let prepared = PreparedFleet::new(Launch {
-            policy: LaunchConfig {
-                admission: Admission::Free,
-                ..LaunchConfig::for_test(&scratch)
-            },
+            policy: LaunchConfig::for_test(&scratch),
             factory: LaunchEngine::for_test(Arc::new(
                 crate::app::Scratch::for_test(crate::app::EXARCH, "fleet").expect("a test scratch"),
             ))

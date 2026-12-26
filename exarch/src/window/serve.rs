@@ -5,7 +5,9 @@
 
 use super::present::{self, Presents};
 use super::socket::{Half, Socket, UnixListener};
-use super::words::{About, Act, Asking, Down, Greeting, SHAPE, Session, Up, say, shape_of};
+use super::words::{
+    About, Act, Asking, Down, Greeting, Present, SHAPE, Session, Up, say, shape_of,
+};
 use super::{Dial, Ends, broken, next_line};
 use crate::app::now_unix_ms;
 use crate::port::{Asked, BusReceiver, Command, Deed, Port, Reach, Signal};
@@ -286,6 +288,8 @@ impl Hub {
             presents: present::Told::default(),
             troubles: state.troubles.len(),
         };
+        // Before this window can act, and so end an agent.
+        let gone = state.presents.gone();
         drop(state);
         let left = Finally(|| drop(self.change(|state| state.declined.remove(&number))));
         // Certification has a thread of its own, so that a Stop waits for no sync.
@@ -301,7 +305,7 @@ impl Hub {
                     drop(self.port.certify(line));
                 }
             });
-            self.tell(number, told, output)?;
+            self.tell(number, gone, told, output)?;
             reader.join().unwrap_or_else(|panic| resume_unwind(panic))
         })
     }
@@ -375,6 +379,7 @@ impl Hub {
             Asking::Read(read) => Deed::Command(Command::Read(read)),
             Asking::Rewrite(rewrite) => Deed::Command(Command::Rewrite(rewrite)),
             Asking::Model(named) => Deed::Command(Command::Model(self.bureau.pick(named)?)),
+            Asking::Folder(change) => Deed::Command(Command::Folder(change)),
             Asking::Recall => Deed::Recall,
             Asking::Stop(job) => Deed::Stop(job),
         };
@@ -383,9 +388,15 @@ impl Hub {
             .map_err(|why| why.to_string())
     }
 
-    /// Write window `number` what there is to tell, until it has gone or has
+    /// Write window `number` who had `gone` as it came, and then what there is to tell, until it has gone or has
     /// heard [`Down::Over`].
-    fn tell(&self, number: u64, mut told: Told, mut out: impl Write) -> io::Result<()> {
+    fn tell(
+        &self,
+        number: u64,
+        gone: Vec<Present>,
+        mut told: Told,
+        mut out: impl Write,
+    ) -> io::Result<()> {
         let mut log = match self.port.record() {
             Ok(log) => log,
             Err(why) => {
@@ -394,7 +405,6 @@ impl Hub {
             }
         };
         // Before any birth: no line says that a root was cut.
-        let gone = self.state().presents.gone();
         for present in gone {
             say(&mut out, &Down::Present(present))?;
         }

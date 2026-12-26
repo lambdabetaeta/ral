@@ -1,6 +1,9 @@
 //! One agent's folds, stepped on copies when a line is applied.
 
-use super::{AgentId, LocalControl, Mail, Model, ScheduleOrigin, Schedules, Selected};
+use super::{
+    AgentId, FolderChange, FolderOutcome, LocalControl, LocalPost, LocalSender, Mail, Model,
+    PostId, ScheduleOrigin, Schedules, Selected, SharedFolder, Verb,
+};
 use crate::card::Card;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -14,6 +17,9 @@ pub(crate) struct ControlState {
     pub(super) schedules: Schedules,
     pub(super) pins: Pins,
     brief: Option<Arc<str>>,
+    folders: Vec<SharedFolder>,
+    /// The places there of folders asked back, by the asking.
+    asked_back: BTreeMap<PostId, usize>,
     model: Model,
 }
 
@@ -24,6 +30,8 @@ impl ControlState {
             schedules: Schedules::new(),
             pins: Pins::new(),
             brief: None,
+            folders: Vec::new(),
+            asked_back: BTreeMap::new(),
             model: Model::new(selected),
         }
     }
@@ -45,10 +53,23 @@ impl ControlState {
                 None => drop(self.pins.remove(key)),
             }
         }
+        self.mail.step_local(line, parent, control)?;
         if let LocalControl::Briefed(told) = control {
             self.brief = Some(told.brief.as_str().into());
+            self.folders.clone_from(&told.folders);
+            // An end answers nothing.
+            if !matches!(told.outcome, Some(FolderOutcome::Ended { .. })) {
+                let mail = &self.mail;
+                self.asked_back.retain(|&post, _| mail.post(post).is_some());
+            }
         }
-        self.mail.step_local(line, parent, control)?;
+        if let LocalControl::Posted(LocalPost {
+            sender: LocalSender::Command(Verb::Folder(FolderChange::Withdraw { folder, .. })),
+            ..
+        }) = control
+        {
+            let _ = self.asked_back.insert(PostId(line), *folder);
+        }
         self.schedules.step_local(line, control)?;
         self.model.step_local(control)
     }
@@ -67,6 +88,19 @@ impl ControlState {
 
     pub(crate) fn brief(&self) -> Option<&Arc<str>> {
         self.brief.as_ref()
+    }
+
+    /// What a restoring may share: nothing asked back, unless the answer was that nothing changed.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no app's exarchate is restored yet")
+    )]
+    pub(crate) fn shared(&self) -> impl Iterator<Item = &SharedFolder> {
+        (self.folders.iter().enumerate())
+            .filter(|(at, folder)| {
+                folder.withdrawn.is_none() && !self.asked_back.values().any(|back| back == at)
+            })
+            .map(|(_, folder)| folder)
     }
 
     pub(crate) fn model(&self) -> &Model {

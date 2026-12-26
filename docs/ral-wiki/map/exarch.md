@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 1a05dbbd7
+generated_at_commit: 044fc1dd4
 generated_at_date: 2026-12-26
 covers_paths: [exarch/src/lib.rs, exarch/src/runs.rs, exarch/src/runs/, exarch/src/main.rs, exarch/src/cli.rs, exarch/src/app.rs, exarch/src/app/, exarch/src/boot.rs, exarch/src/clock.rs, exarch/src/config.rs, exarch/src/crash.rs, exarch/src/crash/, exarch/src/failure.rs, exarch/src/failure/, exarch/src/file_lock.rs, exarch/src/latch.rs, exarch/src/signals.rs, exarch/src/site.rs, exarch/src/net_policy.rs, exarch/src/net_policy/, exarch/src/place.rs, exarch/src/place/, exarch/src/port.rs, exarch/src/port/, exarch/src/prompt.rs, exarch/src/prompt/, exarch/src/vm.rs, exarch/src/test_helper.rs, exarch/src/window.rs, exarch/src/window/, exarch/data/system.md, exarch/data/ral.md, exarch/data/context.md, exarch/data/tasks.md, exarch/data/surface.md, exarch/data/grant-legend.md, exarch/data/edit-hash.md, exarch/data/edit-replace.md, exarch/data/agents.md, exarch/data/spawned.md, exarch/data/reply.md, exarch/data/roles.md, exarch/data/place.ral, exarch/data/skills/, exarch-gui/]
 ---
@@ -21,7 +21,7 @@ covers_paths: [exarch/src/lib.rs, exarch/src/runs.rs, exarch/src/runs/, exarch/s
 
 - `host.rs`: `Host` and launch types on [[map/exarch/agent|agent]].
 - `port.rs`, private to the crate: `Port::{act, reach, record, model, end_run, certify, usage}` and the feed re-exports. `act` is the one way to act on an agent.
-- `vm.rs` (feature `vm`): the VM harness for the CLI and [[map/desktop|desktop]]: `boot_media`, `boot` (opens the app's network audit ledger and boots), `root_engine`, `Folder`, `room_for`, `opening_folders`, `Guest::{start, end}`, `MachineFactory` and `GuestReaper` ([[map/vm|vm]], [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
+- `vm.rs` (feature `vm`): the VM harness for the CLI and [[map/desktop|desktop]]: `boot_media`, `boot` (opens the app's network audit ledger and boots), `root_engine`, `Folder`, `Tenure`, `Shared` and `shared_of`, `room_for`, `opening_folders`, `Mounts` (a machine as its folders are changed), `Guest::{start, end}`, `MachineFactory` and `GuestReaper` ([[map/vm|vm]], [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
 - `exarch-gui/`: the companion desktop product over [[map/desktop|desktop]], using `policy::for_workspace` and `prompt::{assemble_guest, assemble_workspace}`.
 
 ## Modules and layers

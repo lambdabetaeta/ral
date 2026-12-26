@@ -3,12 +3,12 @@
 use crate::agent::engine::{Engine, failure};
 use crate::agent::fleet::Recipe;
 use crate::agent::{
-    Agent, ENGINE_ENDED, EngineLost, EngineState, Loss, MAX_CONSECUTIVE_LOSSES, RebindMode,
-    RebindOutcome, Successor, gauge,
+    Agent, ENGINE_ENDED, EngineLost, EngineState, Loss, MAX_CONSECUTIVE_LOSSES, RebindOutcome,
+    Successor, gauge,
 };
 use crate::bus::panic_msg;
 use crate::failure::{EngineStep, LocationError};
-use crate::record::{Cause, Forensic, NonEmpty, Presentation, Unavailable};
+use crate::record::{Cause, Forensic, NonEmpty, Presentation, Survivors, Unavailable};
 use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::Disconnect;
 use ral_core::path::{CwdPath, EnginePath};
@@ -219,19 +219,26 @@ impl Agent {
     }
 
     /// Reboot this root's engine under `grants` and `cwd`, its prompt rendered
-    /// from `template` (else the launch's), and swap it in only once every
-    /// helper and the outgoing engine are certified stopped.
+    /// from `template`, and swap it in only once every helper and the outgoing
+    /// engine are certified stopped. The caller ends the agent, for it still has a line to write.
     pub(crate) fn rebind(
         &mut self,
         grants: GrantStack,
-        cwd: Option<CwdPath>,
-        template: Option<String>,
-        mode: RebindMode,
+        cwd: CwdPath,
+        template: String,
+        survivors: Survivors,
     ) -> RebindOutcome {
+        let roots = self.fleet.log.roots().len();
+        if roots > 1 {
+            return RebindOutcome::Failed(format!(
+                "cannot rebind agent '{}': {roots} roots share this fleet, and launch grants belong to the whole fleet",
+                self.address().name()
+            ));
+        }
         let EngineState::Live { engine } = &self.state else {
             return self.ended();
         };
-        if mode == RebindMode::SpareBusy {
+        if survivors == Survivors::Spare {
             let workers = match engine.read(None, |t| t.workers()) {
                 Ok(workers) => workers,
                 Err(lost) => {
@@ -251,10 +258,7 @@ impl Agent {
         }
         let fleet = Arc::clone(&self.fleet);
         let launch = &fleet.launch;
-        let Recipe {
-            template: launched,
-            engine: mut session,
-        } = launch.recipe();
+        let mut session = launch.recipe().engine;
         if let EnginePath::Far(_) = session.cwd {
             return RebindOutcome::Failed(
                 "this root's engine is on another machine, where grants that were resolved on this one mean nothing"
@@ -264,15 +268,12 @@ impl Agent {
         // No withdrawal can certify that nothing survives an earlier uncertified teardown.
         if !self.body.failures.is_empty() {
             self.lose(Loss::Uncertified);
-            self.end_after_work(Cause::Ended);
             return self.ended();
         }
         session.ceiling = grants;
-        if let Some(cwd) = cwd {
-            session.cwd = EnginePath::Host(cwd.into_inner());
-        }
+        session.cwd = EnginePath::Host(cwd.into_inner());
         let recipe = Recipe {
-            template: template.map_or(launched, Arc::from),
+            template: Arc::from(template),
             engine: session,
         };
         let fresh = match launch.factory.make(
@@ -306,7 +307,6 @@ impl Agent {
         self.join_helpers();
         if !self.body.failures.is_empty() {
             self.lose(Loss::Uncertified);
-            self.end_after_work(Cause::Ended);
             return self.ended();
         }
         let home = self.address().home().clone();
@@ -314,7 +314,6 @@ impl Agent {
             .swap_engine(fresh, generation, Loss::Uncertified, &home)
             .is_err()
         {
-            self.end_after_work(Cause::Ended);
             return self.ended();
         }
         *launch.recipe.lock_ignore_poison() = recipe;

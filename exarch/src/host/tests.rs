@@ -6,12 +6,12 @@ mod resume;
 use super::*;
 use crate::agent::nursery::Joined;
 use crate::agent::testkit::{self, ral_call, scripted, set_provider, trunk};
-use crate::agent::{Admission, Agent, TestLaunch};
-use crate::bus::Deed;
+use crate::agent::{Agent, TestLaunch};
 use crate::bus::{Command, Read, Rewrite, Signal};
+use crate::bus::{Declined, Deed};
 use crate::provider::Usage;
 use crate::provider::scripted::{Reply, Script};
-use crate::record::{Control, Forensic, Memory, Record, Sender, Transcript, Voice};
+use crate::record::{Control, Forensic, Memory, Record, Sender, Survivors, Transcript, Voice};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -50,21 +50,26 @@ fn await_signal<T>(host: &Host, mut pick: impl FnMut(Signal) -> Option<T>) -> T 
     }
 }
 
-fn rebind(root: AgentId, hold: &mut Hold, mode: RebindMode) -> RebindOutcome {
-    let grants = ral_core::authority::policy::GrantStack::default();
-    hold.rebind(root, grants, None, None, mode).unwrap()
+/// Ask `root` to take a folder back, and hear what its rebinding said.
+fn rebind(
+    root: &AgentAddress,
+    told: &mpsc::Receiver<RebindOutcome>,
+    survivors: Survivors,
+) -> RebindOutcome {
+    testkit::withdraw(root, survivors).unwrap();
+    told.recv_timeout(WAIT).expect("the root makes the change")
 }
 
-/// A lent hand's activity clears only when its actor next calls `next`, so idleness is awaited.
-fn idle_hold(host: &Host) -> crate::bus::Hold {
-    let deadline = Instant::now() + WAIT;
-    loop {
-        if let Some(hold) = host.try_hold() {
-            return hold;
-        }
-        assert!(Instant::now() < deadline, "the host never went idle");
-        std::thread::sleep(Duration::from_millis(2));
-    }
+fn root_of(host: &Host) -> AgentAddress {
+    host.fleet().log.address(host.children()[0]).unwrap()
+}
+
+/// [`trunk`], its folder changed by [`testkit::plain_ground`].
+fn grounded(mut launch: TestLaunch) -> (Agent, mpsc::Receiver<RebindOutcome>) {
+    let (ground, told) = testkit::plain_ground();
+    launch.policy.ground = ground;
+    launch.policy.returns = false;
+    (Agent::for_test_with(launch).unwrap(), told)
 }
 
 fn open_unnamed(host: &Host, expected_name: &str) -> AgentAddress {
@@ -274,8 +279,7 @@ fn host_end_returns_a_latched_recording_failure_without_appending_on_teardown() 
 
 #[test]
 fn a_due_wakeup_opens_a_job_at_rest() {
-    let mut launch = TestLaunch::new("system");
-    launch.policy.admission = Admission::Free;
+    let launch = TestLaunch::new("system");
     let mut root = Agent::for_test_with(launch).unwrap();
     set_provider(
         &mut root,
@@ -308,7 +312,6 @@ fn a_due_wakeup_opens_a_job_at_rest() {
 fn clear_through_the_host_ends_helpers_drops_reports_and_keeps_human_text() {
     let mut launch = TestLaunch::new("system");
     launch.policy.returns = false;
-    launch.policy.admission = Admission::Gated;
     let mut root = Agent::for_test_with(launch).unwrap();
     set_provider(
         &mut root,
@@ -327,10 +330,10 @@ fn clear_through_the_host_ends_helpers_drops_reports_and_keeps_human_text() {
                 .then(Reply::text("reported")),
         ),
     );
-    root.address().say("human before clear").unwrap();
     root.address()
         .act(Deed::Command(Command::Rewrite(Rewrite::Clear)))
         .unwrap();
+    root.address().say("human text").unwrap();
     let helper = testkit::launch_child(&mut root, child, None);
     let deadline = Instant::now() + WAIT;
     while !root
@@ -377,8 +380,6 @@ fn clear_through_the_host_ends_helpers_drops_reports_and_keeps_human_text() {
         }
     }
     assert!(!helper.is_live());
-    assert_eq!(root.queued(), ["human before clear"]);
-    assert!(root.release());
     let records = until_settled(&host);
     let prompts: Vec<_> = records
         .iter()
@@ -389,7 +390,7 @@ fn clear_through_the_host_ends_helpers_drops_reports_and_keeps_human_text() {
             _ => None,
         })
         .collect();
-    assert_eq!(prompts, [("human before clear", Voice::Human)]);
+    assert_eq!(prompts, [("human text", Voice::Human)]);
     assert_eq!(host.end(), [] as [String; 0]);
 }
 
@@ -418,8 +419,10 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
     .unwrap();
 
     let run_dir = scratch.test_sibling("run").unwrap();
+    let updated_system = format!("rebound-system\n{}", crate::prompt::GRANT_PLACEHOLDER);
+    let (ground, told) = testkit::test_ground(grants_b.clone(), cwd_b, &updated_system);
     let cfg = LaunchConfig {
-        admission: Admission::Free,
+        ground,
         tools: crate::provider::Toolset::offered(false),
         ..LaunchConfig::for_test(&run_dir)
     };
@@ -467,18 +470,7 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
     let first = until_settled(&host);
     assert!(first.iter().any(|r| testkit::answers(r, "turn one ok")));
 
-    let updated_system = format!("rebound-system\n{}", crate::prompt::GRANT_PLACEHOLDER);
-    let outcome = {
-        let mut hold = idle_hold(&host);
-        hold.rebind(
-            root,
-            grants_b.clone(),
-            Some(cwd_b),
-            Some(updated_system),
-            RebindMode::SpareBusy,
-        )
-        .unwrap()
-    };
+    let outcome = rebind(&root_of(&host), &told, Survivors::Spare);
     assert_eq!(outcome, RebindOutcome::Rebound);
     let recipe = host.fleet().launch.recipe();
     assert!(recipe.template.starts_with("rebound-system"));
@@ -544,8 +536,11 @@ fn rebind_engine_preserves_transcript_enforces_new_grants_and_switches_cwd() {
 
 #[test]
 fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
-    let mut root = testkit::dressed_trunk(|rt| {
-        rt.install_builtins(testkit::WORKER_REGISTRY_TEST_BUILTINS);
+    let (mut root, told) = grounded(TestLaunch {
+        definition: testkit::dressed(|rt| {
+            rt.install_builtins(testkit::WORKER_REGISTRY_TEST_BUILTINS);
+        }),
+        ..TestLaunch::new("system")
     });
     set_provider(
         &mut root,
@@ -560,41 +555,30 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
         ),
     );
     let host = testkit::host(root);
-    let root_id = host.children()[0];
-    host.fleet()
-        .log
-        .address(root_id)
-        .unwrap()
-        .say("start worker")
-        .unwrap();
+    let root = root_of(&host);
+    root.say("start worker").unwrap();
     let _ = until_settled(&host);
 
-    {
-        let mut hold = idle_hold(&host);
-        let busy = rebind(root_id, &mut hold, RebindMode::SpareBusy);
-        assert!(
-            matches!(busy, RebindOutcome::Busy { ref workers } if workers.iter().any(|w| w.contains("busy-worker"))),
-            "expected Busy naming live worker, got {busy:?}"
-        );
-        let rebound = rebind(root_id, &mut hold, RebindMode::DismissAll);
-        assert_eq!(rebound, RebindOutcome::Rebound);
-    }
+    let busy = rebind(&root, &told, Survivors::Spare);
+    assert!(
+        matches!(busy, RebindOutcome::Busy { ref workers } if workers.iter().any(|w| w.contains("busy-worker"))),
+        "expected Busy naming live worker, got {busy:?}"
+    );
+    let rebound = rebind(&root, &told, Survivors::Stop);
+    assert_eq!(rebound, RebindOutcome::Rebound);
     assert_eq!(host.end(), Vec::<String>::new());
 
     // Helper case: unjoined helper triggers Busy; settled/joined helper is ignored.
-    let mut root = trunk(false);
+    let (mut root, told) = grounded(TestLaunch::new("system"));
     let child = testkit::marshalled_child(&root, "busy-helper", "`inherit");
     let helper = testkit::launch_child(&mut root, child, None);
     let host = testkit::host(root);
-    let root_id = host.children()[0];
-    {
-        let mut hold = idle_hold(&host);
-        let busy = rebind(root_id, &mut hold, RebindMode::SpareBusy);
-        assert!(
-            matches!(busy, RebindOutcome::Busy { ref workers } if workers == &["busy-helper"]),
-            "expected Busy naming unjoined helper, got {busy:?}"
-        );
-    }
+    let root = root_of(&host);
+    let busy = rebind(&root, &told, Survivors::Spare);
+    assert!(
+        matches!(busy, RebindOutcome::Busy { ref workers } if workers == &["busy-helper"]),
+        "expected Busy naming unjoined helper, got {busy:?}"
+    );
 
     host.fleet()
         .log
@@ -604,13 +588,10 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
         .unwrap();
     let deadline = Instant::now() + WAIT;
     loop {
-        // Both Close and Gone can keep the fleet leased until the helper is joined.
-        if let Some(mut hold) = host.try_hold() {
-            let outcome = rebind(root_id, &mut hold, RebindMode::SpareBusy);
-            if !matches!(outcome, RebindOutcome::Busy { .. }) {
-                assert_eq!(outcome, RebindOutcome::Rebound);
-                break;
-            }
+        let outcome = rebind(&root, &told, Survivors::Spare);
+        if !matches!(outcome, RebindOutcome::Busy { .. }) {
+            assert_eq!(outcome, RebindOutcome::Rebound);
+            break;
         }
         assert!(Instant::now() < deadline, "root did not join the helper");
         std::thread::sleep(Duration::from_millis(5));
@@ -620,75 +601,43 @@ fn rebind_engine_spare_busy_checks_workers_and_unjoined_helpers() {
 
 #[test]
 fn rebind_engine_on_ended_root_returns_ended() {
-    let host = testkit::host(trunk(false));
-    let root_id = host.children()[0];
-    let handle = host.fleet().log.address(root_id).unwrap();
-    host.fleet()
-        .log
-        .address(root_id)
-        .unwrap()
-        .act(Deed::Command(Command::Rewrite(Rewrite::Close)))
+    let (root, told) = grounded(TestLaunch::new("system"));
+    let host = testkit::host(root);
+    let root = root_of(&host);
+    root.act(Deed::Command(Command::Rewrite(Rewrite::Close)))
         .unwrap();
     let deadline = Instant::now() + WAIT;
-    let mut hold = loop {
-        if !handle.is_live()
-            && let Some(hold) = host.try_hold()
-        {
-            break hold;
-        }
+    while root.is_live() {
         assert!(Instant::now() < deadline, "root did not finish closing");
         std::thread::sleep(Duration::from_millis(5));
-    };
-    let err = hold
-        .rebind(
-            root_id,
-            ral_core::authority::policy::GrantStack::default(),
-            None,
-            None,
-            RebindMode::DismissAll,
-        )
-        .unwrap_err();
-    assert_eq!(err, Ended(root_id));
-    drop(hold);
-    assert_eq!(host.end(), Vec::<String>::new());
-}
-
-#[test]
-fn rebind_engine_refuses_a_helper() {
-    let mut root = trunk(false);
-    let child = testkit::marshalled_child(&root, "rebound-helper", "`inherit");
-    let helper = testkit::launch_child(&mut root, child, None);
-    let host = testkit::host(root);
-    let outcome = {
-        let mut hold = idle_hold(&host);
-        rebind(helper.id(), &mut hold, RebindMode::DismissAll)
-    };
+    }
+    let refused = testkit::withdraw(&root, Survivors::Stop);
     assert!(
-        matches!(&outcome, RebindOutcome::Failed(why) if why.contains("'rebound-helper' is a helper")),
-        "expected a helper to be refused, got {outcome:?}"
+        matches!(refused, Err(Declined::Ended(id)) if id == root.id()),
+        "{refused:?}"
     );
-    assert!(helper.is_live(), "a refused rebind leaves the helper alone");
+    assert!(told.try_recv().is_err(), "nothing was rebound");
     assert_eq!(host.end(), Vec::<String>::new());
 }
 
 #[test]
 fn rebind_engine_ends_a_root_whose_log_refuses_the_new_prompt() {
-    let root = trunk(false);
+    let (root, told) = grounded(TestLaunch::new("system"));
     let recorder = root.seam().clone();
     let host = testkit::host(root);
-    let root_id = host.children()[0];
-    let handle = host.fleet().log.address(root_id).unwrap();
-    let outcome = {
-        let mut hold = idle_hold(&host);
-        recorder.fail_after(0);
-        rebind(root_id, &mut hold, RebindMode::DismissAll)
-    };
+    let root = root_of(&host);
+    // The asking is committed and certified before the log starts refusing.
+    let bar = host.fleet().log.bar(root.id());
+    testkit::withdraw(&root, Survivors::Stop).unwrap();
+    recorder.fail_after(0);
+    drop(bar);
+    let outcome = told.recv_timeout(WAIT).expect("the root makes the change");
     assert!(
         matches!(&outcome, RebindOutcome::LogRefused(why) if why.contains("injected record write failure")),
         "expected the log failure to be reported as such, got {outcome:?}"
     );
     let deadline = Instant::now() + WAIT;
-    while handle.is_live() {
+    while root.is_live() {
         assert!(
             Instant::now() < deadline,
             "a root whose log refused did not end"
@@ -700,45 +649,51 @@ fn rebind_engine_ends_a_root_whose_log_refuses_the_new_prompt() {
 
 #[test]
 fn rebind_engine_refuses_multi_root_fleet() {
-    let host = testkit::host(trunk(false));
+    let (root, told) = grounded(TestLaunch::new("system"));
+    let host = testkit::host(root);
     let _second = open_unnamed(&host, "agent-1");
-    let first = host.children()[0];
-    let outcome = {
-        let mut hold = idle_hold(&host);
-        rebind(first, &mut hold, RebindMode::DismissAll)
-    };
+    let first = root_of(&host);
+    let outcome = rebind(&first, &told, Survivors::Stop);
     assert!(
         matches!(&outcome, RebindOutcome::Failed(why) if why.contains("2 roots share this fleet")),
         "expected multi-root refusal, got {outcome:?}"
     );
-    assert!(host.port().selected(first).is_some());
+    assert!(host.port().selected(first.id()).is_some());
     assert_eq!(host.end(), Vec::<String>::new());
 }
 
 #[test]
 fn rebind_returns_ended_when_prior_helper_already_recorded_uncertified_teardown() {
     const PRIOR: &str = "agent 'prior-helper' ended without certified engine teardown: survived";
-    let mut root = trunk(false);
+    let (mut root, told) = grounded(TestLaunch::new("system"));
     root.body.failures.push(PRIOR.into());
     let system = root.body.log.context().system().clone();
-    let outcome = root.rebind(
-        ral_core::authority::policy::GrantStack::default(),
-        None,
-        Some("rebound".into()),
-        RebindMode::SpareBusy,
-    );
+    let recorder = root.seam().clone();
+    let host = testkit::host(root);
+    let root = root_of(&host);
     assert_eq!(
-        outcome,
+        rebind(&root, &told, Survivors::Spare),
         RebindOutcome::Ended {
             teardown_failures: vec![PRIOR.into()],
         }
     );
-    assert!(!root.address().is_live());
-    assert_eq!(
-        root.body.log.context().system(),
-        &system,
+    let deadline = Instant::now() + WAIT;
+    while root.is_live() {
+        assert!(Instant::now() < deadline, "the root did not end");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let records = crate::bus::commits(&recorder);
+    let prompts = records.iter().flat_map(crate::record::Commit::values);
+    assert!(
+        prompts
+            .filter_map(|record| match record {
+                Record::Transcript(Transcript::System { text }) => Some(text),
+                _ => None,
+            })
+            .all(|text| *text == *system),
         "a refused rebind records no new prompt"
     );
+    let _failures = host.end();
 }
 
 #[test]

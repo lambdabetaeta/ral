@@ -1,5 +1,4 @@
 use super::*;
-use crate::agent::Admission;
 use crate::agent::nursery::Joined;
 use crate::agent::testkit::{torn_down, until_died};
 use crate::bus::Deed;
@@ -102,7 +101,6 @@ fn joining_roots_also_joins_a_root_adopted_during_the_join() {
 #[test]
 fn a_launched_root_announces_birth_input_and_death_on_the_original_feed() {
     let mut launch = TestLaunch::new("system");
-    launch.policy.admission = Admission::Gated;
     launch.policy.returns = false;
     let root = Agent::for_test_with(launch).unwrap();
     let handle = root.address().clone();

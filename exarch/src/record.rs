@@ -276,10 +276,8 @@ pub enum Control {
         key: String,
         card: Option<Card>,
     },
-    /// What the host has to tell the agent, in place of what it had before.
-    Briefed {
-        brief: String,
-    },
+    /// What the agent is told of its folders, in place of what it was before.
+    Briefed(Brief),
     /// `model` is the model in force.
     WindowNarrowed {
         model: String,
@@ -400,6 +398,40 @@ pub enum Verb {
     Rewind(u64),
     Close,
     Model,
+    Folder(FolderChange),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum FolderChange {
+    Share {
+        folder: String,
+        read_only: bool,
+    },
+    /// Take back the folder at this place of [`Brief::folders`].
+    Withdraw {
+        folder: usize,
+        survivors: Survivors,
+    },
+}
+
+impl fmt::Display for FolderChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Share { folder, .. } => write!(f, "sharing {folder}"),
+            Self::Withdraw { .. } => f.write_str("taking a folder back"),
+        }
+    }
+}
+
+/// What a change of folders does to the commands that agents left running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Survivors {
+    /// Leave them; where any may hold the folder, nothing changes.
+    Spare,
+    /// Stop every one of them, whether it holds the folder or not.
+    Stop,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -738,23 +770,60 @@ pub struct LocalPost {
     pub text: String,
 }
 
-/// A folder that an app shares with an agent.
+/// One sharing of a folder, from its beginning on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SharedFolder {
     pub name: String,
-    /// The path as shown: text, so that writing the line cannot fail.
+    /// Its path, as [`ral_core::path::to_text`] gives it.
     pub folder: String,
     pub read_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn: Option<Proof>,
 }
 
-/// What the host has to tell the agent, and the folders that it shares at that moment.
+/// What is proved of a folder that was taken back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Proof {
+    /// Nothing of the exarchate reaches it.
+    Gone,
+    /// No program reaches it; the machine's own system may hold it until the machine stops.
+    Vacated,
+    Readable,
+}
+
+/// What came of a [`FolderChange`]; a folder is its place in [`Brief::folders`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum FolderOutcome {
+    Shared(usize),
+    Withdrawn(usize),
+    Refused(String),
+    /// Nothing changed: `by`, left running, may hold it.
+    Busy {
+        folder: usize,
+        by: String,
+    },
+    /// The change is not confirmed, so the exarchate ends.
+    Ended {
+        why: String,
+        /// Why its shells were not seen to stop; `None` if they were.
+        unseen: Option<String>,
+        adding: Option<String>,
+    },
+}
+
+/// What an agent is told of its folders, with every sharing so far, in order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Brief {
     pub brief: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<SharedFolder>,
+    /// Of the change that this line takes; `None` where the exarchate begins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<FolderOutcome>,
 }
 
 /// The control rows one agent writes alone; see [`Control`].
@@ -886,7 +955,7 @@ impl From<LocalControl> for Control {
             LocalControl::Unscheduled { label } => Self::Unscheduled { label },
             LocalControl::ModelChanged { selected } => Self::ModelChanged { selected },
             LocalControl::Pinned { key, card } => Self::Pinned { key, card },
-            LocalControl::Briefed(Brief { brief, folders: _ }) => Self::Briefed { brief },
+            LocalControl::Briefed(brief) => Self::Briefed(brief),
             LocalControl::WindowNarrowed {
                 model,
                 context_window,

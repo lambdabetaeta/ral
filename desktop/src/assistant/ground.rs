@@ -1,0 +1,459 @@
+//! Where an exarchate's shells are, and the folders that it shares with them.
+
+mod brief;
+
+use exarch::app::Scratch;
+use exarch::host::{Ground, Rebind, RebindOutcome};
+use exarch::policy::Profile;
+use exarch::record::{Brief, FolderChange, FolderOutcome, Proof, Survivors};
+use exarch::vm::{Folder, Mounts, Shared, Tenure, shared_of};
+use ral_core::authority::policy::{Baseline, FsOp, GrantStack};
+use ral_core::path::{CwdPath, LeafMode, shown, spelled, walk_lenient};
+use std::path::Path;
+use std::sync::Arc;
+use vm_manager::{MountError, StopEvidence, UnmountError, Withdrawn};
+
+/// What a program decides of its folders.
+pub struct House {
+    pub admit: fn(&Path) -> Result<Folder, String>,
+    #[expect(
+        clippy::type_complexity,
+        reason = "every function field is spelled out alike, none behind an alias"
+    )]
+    pub host_workspace:
+        fn(Option<Profile>, &Shared, &Scratch) -> Result<(GrantStack, CwdPath), String>,
+    pub host_prompt: fn(Option<Profile>, &Shared, &GrantStack, &CwdPath) -> Result<String, String>,
+}
+
+pub enum Place {
+    Machine(Mounts),
+    Here {
+        scratch: Arc<Scratch>,
+        /// The host's system reads, beside the stack in judging what the shells can read.
+        baseline: Baseline,
+    },
+}
+
+pub struct Shares {
+    house: &'static House,
+    profile: Option<Profile>,
+    place: Place,
+    /// Append-only: places here are the log's.
+    tenures: Vec<Tenure>,
+    changes: u32,
+}
+
+enum Unmade {
+    /// Commands left running may hold the folder; nothing changed. Names them.
+    Busy(String),
+    /// Nothing changed.
+    Refused(String),
+    /// The shells ended for `why`; `stop` is what is known of their stopping.
+    Ended { why: String, stop: StopEvidence },
+}
+
+impl Unmade {
+    fn refused(error: &vm_manager::Error) -> Self {
+        Self::Refused(format!("{}.", error.worded(|path| shown(path))))
+    }
+
+    fn outcome(
+        self,
+        busy: impl FnOnce(String) -> FolderOutcome,
+        adding: Option<String>,
+    ) -> FolderOutcome {
+        match self {
+            Self::Busy(by) => busy(by),
+            Self::Refused(why) => FolderOutcome::Refused(why),
+            Self::Ended { why, stop } => FolderOutcome::Ended {
+                why,
+                unseen: match stop {
+                    StopEvidence::Confirmed => None,
+                    StopEvidence::Unconfirmed { why } => Some(why),
+                },
+                adding,
+            },
+        }
+    }
+}
+
+impl Ground for Shares {
+    fn brief(&self, outcome: Option<FolderOutcome>) -> Brief {
+        let sharings = (self.tenures.iter()).map(|t| (self.path_of(t), t.share(), t.shared()));
+        let restarts = matches!(self.place, Place::Here { .. });
+        Brief {
+            brief: brief::brief(sharings, self.changes, restarts),
+            folders: self.tenures.iter().map(Tenure::recorded).collect(),
+            outcome,
+        }
+    }
+
+    fn change(&mut self, change: &FolderChange, rebind: &mut Rebind<'_>) -> FolderOutcome {
+        match change {
+            FolderChange::Share { folder, read_only } => {
+                match self.judge(folder.as_ref(), *read_only) {
+                    Ok(tenure) => self.share(tenure, rebind),
+                    Err(why) => FolderOutcome::Refused(why),
+                }
+            }
+            FolderChange::Withdraw { folder, survivors } => {
+                self.withdraw(*folder, *survivors, rebind)
+            }
+        }
+    }
+}
+
+impl Shares {
+    #[must_use]
+    pub fn new(
+        house: &'static House,
+        profile: Option<Profile>,
+        place: Place,
+        tenures: Vec<Tenure>,
+    ) -> Self {
+        Self {
+            house,
+            profile,
+            place,
+            tenures,
+            changes: 0,
+        }
+    }
+
+    fn path_of(&self, tenure: &Tenure) -> String {
+        match self.place {
+            Place::Machine(_) => format!("{}/{}", guest_abi::layout::WORK, tenure.name.as_str()),
+            Place::Here { .. } => tenure.folder.root().to_string(),
+        }
+    }
+
+    fn judge(&self, path: &Path, read_only: bool) -> Result<Tenure, String> {
+        let live = || (self.tenures.iter()).filter(|t| t.shared());
+        exarch::vm::room_for(live().count() + 1)?;
+        let folder = (self.house.admit)(path)?;
+        folder.clear_of(live().map(|t| (&t.name, &t.folder)))?;
+        // A vacated mount may still pin its folder until the machine is confirmed stopped.
+        let pinned = (self.tenures.iter())
+            .find(|t| t.withdrawn == Some(Proof::Vacated) && folder.meets(&t.folder));
+        if let Some(vacated) = pinned {
+            return Err(format!(
+                "`{}` was not shared: \u{201c}{}\u{201d} was shared earlier in this session; on \
+                 macOS, that folder or one inside or around it can be shared again only in a new \
+                 session.",
+                folder.root(),
+                vacated.name.as_str()
+            ));
+        }
+        let name = folder.mint(&live().map(|t| &t.name).collect::<Vec<_>>());
+        let read_only = read_only || self.profile.is_some_and(Profile::confines_writes);
+        Ok(Tenure::new(name, folder, read_only))
+    }
+
+    fn share(&mut self, tenure: Tenure, rebind: &mut Rebind<'_>) -> FolderOutcome {
+        let label = tenure.folder.root().to_string();
+        let share = tenure.share();
+        let made = match &self.place {
+            Place::Machine(mounts) => {
+                (mounts.mount(&tenure.name, &share)).map_err(|error| match error {
+                    MountError::Refused(error) => Unmade::refused(&error),
+                    MountError::Ended { why, stop } => Unmade::Ended { why, stop },
+                })
+            }
+            Place::Here { scratch, .. } => {
+                let mut next = shared_of(&self.tenures);
+                next.insert(tenure.name.clone(), share);
+                (self.rebind(scratch, &next, Survivors::Spare, rebind)).map(drop)
+            }
+        };
+        match made {
+            Ok(()) => {
+                self.tenures.push(tenure);
+                self.changes += 1;
+                FolderOutcome::Shared(self.tenures.len() - 1)
+            }
+            Err(unmade) => {
+                let busy = |by| {
+                    FolderOutcome::Refused(format!(
+                        "`{label}` was not shared: commands or helpers the assistant left running \
+                         ({by}) must finish first."
+                    ))
+                };
+                unmade.outcome(busy, Some(label.clone()))
+            }
+        }
+    }
+
+    fn withdraw(
+        &mut self,
+        at: usize,
+        survivors: Survivors,
+        rebind: &mut Rebind<'_>,
+    ) -> FolderOutcome {
+        let Some(current) = self.tenures.get(at) else {
+            return FolderOutcome::Refused(
+                "There is no record of that folder here, so nothing changed. Look at the shared \
+                 folders again."
+                    .into(),
+            );
+        };
+        if !current.shared() {
+            return FolderOutcome::Refused(format!(
+                "\u{201c}{}\u{201d} is no longer shared; nothing changed.",
+                current.name.as_str()
+            ));
+        }
+        let made = match &self.place {
+            Place::Machine(mounts) => {
+                let survivors = match survivors {
+                    Survivors::Spare => vm_manager::Survivors::Spare,
+                    Survivors::Stop => vm_manager::Survivors::Stop,
+                };
+                (mounts.unmount(&current.name, survivors))
+                    .map(|proof| match proof {
+                        Withdrawn::Removed => Proof::Gone,
+                        Withdrawn::Vacated => Proof::Vacated,
+                    })
+                    .map_err(|error| match error {
+                        UnmountError::Busy(by) => Unmade::Busy(by),
+                        UnmountError::Refused(error) => Unmade::refused(&error),
+                        UnmountError::Ended { why, stop } => Unmade::Ended { why, stop },
+                    })
+            }
+            Place::Here { scratch, baseline } => {
+                let mut rest = shared_of(&self.tenures);
+                rest.remove(&current.name);
+                (self.rebind(scratch, &rest, survivors, rebind)).map(|stack| {
+                    if reads(&stack, baseline, current.folder.root().as_path()) {
+                        Proof::Readable
+                    } else {
+                        Proof::Gone
+                    }
+                })
+            }
+        };
+        match made {
+            Ok(proof) => {
+                self.tenures[at].withdrawn = Some(proof);
+                self.changes += 1;
+                FolderOutcome::Withdrawn(at)
+            }
+            Err(unmade) => unmade.outcome(|by| FolderOutcome::Busy { folder: at, by }, None),
+        }
+    }
+
+    /// Reboot the root's shell over `shared`, returning the stack it now runs under.
+    fn rebind(
+        &self,
+        scratch: &Scratch,
+        shared: &Shared,
+        survivors: Survivors,
+        rebind: &mut Rebind<'_>,
+    ) -> Result<GrantStack, Unmade> {
+        let (house, profile) = (self.house, self.profile);
+        let (stack, cwd) =
+            (house.host_workspace)(profile, shared, scratch).map_err(Unmade::Refused)?;
+        let system = (house.host_prompt)(profile, shared, &stack, &cwd).map_err(Unmade::Refused)?;
+        rebound(rebind(stack.clone(), cwd, system, survivors), stack)
+    }
+}
+
+fn rebound(outcome: RebindOutcome, stack: GrantStack) -> Result<GrantStack, Unmade> {
+    // Only the end of the host certifies a root's teardown, and it comes after this is told.
+    let unconfirmed = || StopEvidence::Unconfirmed {
+        why: "nothing has yet confirmed that the commands it started have stopped".into(),
+    };
+    match outcome {
+        RebindOutcome::Rebound => Ok(stack),
+        RebindOutcome::Ended { teardown_failures } => Err(Unmade::Ended {
+            why: "commands from before the change could not be confirmed stopped".into(),
+            stop: if teardown_failures.is_empty() {
+                unconfirmed()
+            } else {
+                StopEvidence::Unconfirmed {
+                    why: teardown_failures.join("; "),
+                }
+            },
+        }),
+        RebindOutcome::Busy { workers } => Err(Unmade::Busy(workers.join(", "))),
+        RebindOutcome::Failed(why) => Err(Unmade::Refused(why)),
+        RebindOutcome::LogRefused(why) => Err(Unmade::Ended {
+            why: format!("the conversation's log refused the new instructions: {why}"),
+            stop: unconfirmed(),
+        }),
+    }
+}
+
+/// Whether `stack` admits reading `folder`; a folder that cannot be walked is not proved unread.
+fn reads(stack: &GrantStack, baseline: &Baseline, folder: &Path) -> bool {
+    spelled(folder)
+        .ok()
+        .and_then(|at| walk_lenient(&at, LeafMode::Follow).ok())
+        .is_none_or(|trace| stack.admits_fs(baseline, FsOp::Read, &trace))
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+mod tests {
+    use super::*;
+    use crate::test_fixture::workshop;
+    use exarch::app::EXARCH;
+    use exarch::policy::for_workspace;
+    use vm_manager::FolderName;
+
+    #[test]
+    fn a_withdrawn_folder_is_unread_only_where_the_new_stack_says_so() {
+        let dir = workshop("runtime-reads");
+        let (kept, gone) = (dir.path().join("kept"), dir.path().join("gone"));
+        for folder in [&kept, &gone] {
+            std::fs::create_dir(folder).expect("fixture folder");
+        }
+        let scratch = Scratch::for_test(EXARCH, "runtime-reads").expect("scratch");
+        let stack = |profile| {
+            for_workspace(profile, &[(kept.clone(), false)], &scratch)
+                .expect("a workspace stack")
+                .0
+        };
+        let baseline = Baseline::default();
+        let confined = stack(Profile::Confined);
+        assert!(reads(&confined, &baseline, &kept));
+        assert!(!reads(&confined, &baseline, &gone));
+        assert!(reads(&stack(Profile::Dangerous), &baseline, &gone));
+    }
+
+    const HOUSE: House = House {
+        admit: Folder::admit,
+        host_workspace: |_, _, _| Err("no shell is here".into()),
+        host_prompt: |_, _, _, _| Err("no shell is here".into()),
+    };
+
+    fn share(folder: &Path) -> FolderChange {
+        FolderChange::Share {
+            folder: shown(folder),
+            read_only: false,
+        }
+    }
+
+    fn withdraw(folder: usize, survivors: Survivors) -> FolderChange {
+        FolderChange::Withdraw { folder, survivors }
+    }
+
+    fn in_a_machine(
+        tag: &str,
+        mount: impl FnMut(&FolderName) -> Result<(), MountError> + Send + 'static,
+        unmount: impl FnMut(&FolderName, vm_manager::Survivors) -> Result<Withdrawn, UnmountError>
+        + Send
+        + 'static,
+    ) -> (tempfile::TempDir, [std::path::PathBuf; 2], Shares) {
+        let dir = workshop(tag);
+        let folders = ["one", "two"].map(|name| dir.path().join(name));
+        for folder in &folders {
+            std::fs::create_dir(folder).expect("fixture folder");
+        }
+        let place = Place::Machine(Mounts::for_test(mount, unmount));
+        let shares = Shares::new(&HOUSE, None, place, vec![Tenure::for_test(&folders[0])]);
+        (dir, folders, shares)
+    }
+
+    fn made(shares: &mut Shares, change: &FolderChange) -> FolderOutcome {
+        shares.change(change, &mut |_, _, _, _| panic!("a machine's shells stay"))
+    }
+
+    fn proofs(shares: &Shares) -> Vec<Option<Proof>> {
+        let brief = shares.brief(None);
+        brief
+            .folders
+            .iter()
+            .map(|folder| folder.withdrawn)
+            .collect()
+    }
+
+    #[test]
+    fn a_folder_is_taken_back_only_on_the_machines_word() {
+        let mut answers = vec![
+            Ok(Withdrawn::Removed),
+            Err(UnmountError::Busy("sleep (pid 7)".into())),
+        ];
+        let unmount = move |_: &FolderName, _| answers.pop().expect("asked twice");
+        let (_dir, [one, _], mut shares) = in_a_machine("ground-word", |_| Ok(()), unmount);
+        let busy = made(&mut shares, &withdraw(0, Survivors::Spare));
+        assert!(matches!(busy, FolderOutcome::Busy { folder: 0, by } if by.contains("pid 7")));
+        assert_eq!(proofs(&shares), [None]);
+
+        let gone = made(&mut shares, &withdraw(0, Survivors::Stop));
+        assert_eq!(gone, FolderOutcome::Withdrawn(0));
+        assert_eq!(proofs(&shares), [Some(Proof::Gone)]);
+        assert!(shares.brief(None).brief.contains("No longer shared"));
+        for at in [0, 9] {
+            let again = made(&mut shares, &withdraw(at, Survivors::Stop));
+            assert!(matches!(again, FolderOutcome::Refused(_)), "{again:?}");
+        }
+        assert_eq!(made(&mut shares, &share(&one)), FolderOutcome::Shared(1));
+        assert_eq!(proofs(&shares), [Some(Proof::Gone), None]);
+    }
+
+    #[test]
+    fn a_vacated_folder_is_not_shared_again_with_that_machine() {
+        let vacate = |_: &FolderName, _| Ok(Withdrawn::Vacated);
+        let (dir, [one, two], mut shares) = in_a_machine("ground-vacated", |_| Ok(()), vacate);
+        assert_eq!(
+            made(&mut shares, &withdraw(0, Survivors::Spare)),
+            FolderOutcome::Withdrawn(0)
+        );
+        assert_eq!(proofs(&shares), [Some(Proof::Vacated)]);
+        for folder in [&one, &dir.path().to_path_buf()] {
+            let refused = made(&mut shares, &share(folder));
+            assert!(
+                matches!(&refused, FolderOutcome::Refused(why) if why.contains("only in a new")),
+                "{refused:?}"
+            );
+        }
+        assert_eq!(made(&mut shares, &share(&two)), FolderOutcome::Shared(1));
+    }
+
+    #[test]
+    fn a_change_that_the_machine_cannot_confirm_ends_it_and_says_if_it_was_seen_to_stop() {
+        let mount = |_: &FolderName| {
+            Err(MountError::Ended {
+                why: "no answer".into(),
+                stop: StopEvidence::Confirmed,
+            })
+        };
+        let unmount = |_: &FolderName, _| {
+            Err(UnmountError::Ended {
+                why: "no answer".into(),
+                stop: StopEvidence::Unconfirmed {
+                    why: "no reply".into(),
+                },
+            })
+        };
+        let (_dir, [_, two], mut shares) = in_a_machine("ground-ended", mount, unmount);
+        let ended = |unseen: Option<&str>, adding| FolderOutcome::Ended {
+            why: "no answer".into(),
+            unseen: unseen.map(str::to_owned),
+            adding,
+        };
+        assert_eq!(
+            made(&mut shares, &share(&two)),
+            ended(None, Some(shown(&two)))
+        );
+        assert_eq!(
+            made(&mut shares, &withdraw(0, Survivors::Stop)),
+            ended(Some("no reply"), None)
+        );
+        assert_eq!(proofs(&shares), [None], "nothing was proved of it");
+    }
+
+    #[test]
+    fn an_uncertified_retirement_is_an_ended_change() {
+        let teardown_failures = vec!["worker survived".into()];
+        let outcome = RebindOutcome::Ended { teardown_failures };
+        let ended = rebound(outcome, GrantStack::default());
+        assert!(matches!(
+            ended,
+            Err(Unmade::Ended {
+                stop: StopEvidence::Unconfirmed { ref why },
+                ..
+            }) if why == "worker survived"
+        ));
+    }
+}

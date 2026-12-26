@@ -6,8 +6,9 @@ use crate::card::{Card, Mark};
 use crate::port::{Read, Rewrite};
 use crate::provider::{Named, Tuning, Via};
 use crate::record::{
-    AgentId, AgentState, Authored, Cursor, Decision, Display, Forensic, JobId, Line, LocalControl,
-    LocalRow, LocalTranscript, Memory, Presentation, Resumed, Token, commit_line, sample_lines,
+    AgentId, AgentState, Authored, Cursor, Decision, Display, FolderChange, Forensic, JobId, Line,
+    LocalControl, LocalRow, LocalTranscript, Memory, Presentation, Resumed, Survivors, Token,
+    commit_line, sample_lines,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -45,7 +46,7 @@ kinds! {
         Error, Nudge, ProviderError, Retried, SystemNote, Reap, Prune,
     }
     up: Up { Hello, Act, Sync, Quit }
-    asking: Asking { Post, Read, Rewrite, Model, Recall, Stop }
+    asking: Asking { Post, Read, Rewrite, Model, Folder, Recall, Stop }
     down: Down { Greeting, Present, Certified, Declined, Trouble, Over }
 }
 
@@ -117,7 +118,19 @@ fn ups() -> Vec<Up> {
     ];
     let reads = [Read::Context, Read::Resources].map(Asking::Read);
     let rewrites = [Rewrite::Clear, Rewrite::Close].map(Asking::Rewrite);
-    let deeds: Vec<_> = deeds.into_iter().chain(reads).chain(rewrites).collect();
+    let changes = [
+        FolderChange::Share {
+            folder: "/w".into(),
+            read_only: true,
+        },
+        FolderChange::Withdraw {
+            folder: 0,
+            survivors: Survivors::Stop,
+        },
+    ]
+    .map(Asking::Folder);
+    let deeds = deeds.into_iter().chain(reads).chain(rewrites);
+    let deeds: Vec<_> = deeds.chain(changes).collect();
     all_sampled(&deeds, |deed| ("asking", asking(deed)));
     let mut ups = vec![
         Up::Hello {

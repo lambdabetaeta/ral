@@ -6,10 +6,13 @@ use crate::agent::engine::failure;
 use crate::agent::fleet::Fleet;
 use crate::agent::nursery::Joined;
 use crate::agent::outcome::{Fault, Outcome};
-use crate::agent::{Agent, LaunchConfig, LaunchEngine, Prompt, TestLaunch};
+use crate::agent::{
+    Agent, Ground, LaunchConfig, LaunchEngine, Prompt, Rebind, RebindOutcome, TestLaunch,
+};
 use crate::bus::Deed;
 use crate::bus::{
-    AgentAddress, AgentLog, AgentMailbox, Extra, FleetBus, Lease, Name, Next, Signal, Then, Unit,
+    AgentAddress, AgentLog, AgentMailbox, Command, Declined, Extra, FleetBus, Lease, Name, Next,
+    Signal, Then, Unit,
 };
 use crate::card::{Card, Mark};
 use crate::failure::{AgentFailure, EngineStep};
@@ -18,25 +21,27 @@ use crate::provider::Toolset;
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Provider, ToolCall};
 use crate::record::{
-    AgentId, BirthKind, Cause, Forensic, Memory, Post, Record, Sender, Started, Transcript,
-    Transient, Voice,
+    AgentId, BirthKind, Brief, Cause, FolderChange, FolderOutcome, Forensic, Memory, Post, PostId,
+    Proof, Record, Sender, SharedFolder, Started, Survivors, Transcript, Transient, Voice,
 };
 use ral_core::Runtime;
 use ral_core::Shell;
 use ral_core::Value;
+use ral_core::authority::policy::GrantStack;
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::carrier::Disconnect;
 use ral_core::engine::EngineDefinition;
 use ral_core::fact::{ConnectionClosed, ConnectionFailure};
 use ral_core::own::{OwnDir, TestDir};
+use ral_core::path::CwdPath;
 use ral_core::process::Scope;
 use ral_core::protocol::RecordedGrants;
 use ral_core::shell::runtime::{Mooring, Settled};
 use ral_core::sync::LockExt;
 use ral_core::ty::{Binders, Ty};
 use ral_core::typecheck::builtins::{pure, thunk};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use std::{borrow::Cow, io};
 
@@ -461,6 +466,105 @@ pub(crate) fn attach(agent: &Agent) {
     if agent.seam().admit().is_err() {
         agent.seam().attach().expect("test owner attaches");
     }
+}
+
+/// One shared folder, whose taking back reboots the root to fixed bounds.
+struct TestGround {
+    grants: GrantStack,
+    cwd: CwdPath,
+    system: String,
+    withdrawn: Option<Proof>,
+    told: mpsc::Sender<RebindOutcome>,
+}
+
+impl Ground for TestGround {
+    fn brief(&self, outcome: Option<FolderOutcome>) -> Brief {
+        let folder = SharedFolder {
+            name: "work".into(),
+            folder: "/work".into(),
+            read_only: false,
+            withdrawn: self.withdrawn,
+        };
+        Brief {
+            brief: "one folder is shared".into(),
+            folders: vec![folder],
+            outcome,
+        }
+    }
+
+    fn change(&mut self, change: &FolderChange, rebind: &mut Rebind<'_>) -> FolderOutcome {
+        let &FolderChange::Withdraw { folder, survivors } = change else {
+            return FolderOutcome::Refused("the test ground only takes back".into());
+        };
+        let outcome = rebind(
+            self.grants.clone(),
+            self.cwd.clone(),
+            self.system.clone(),
+            survivors,
+        );
+        let ended = |why: String, unseen| FolderOutcome::Ended {
+            why,
+            unseen,
+            adding: None,
+        };
+        let came = match &outcome {
+            RebindOutcome::Rebound => {
+                self.withdrawn = Some(Proof::Gone);
+                FolderOutcome::Withdrawn(folder)
+            }
+            RebindOutcome::Busy { workers } => FolderOutcome::Busy {
+                folder,
+                by: workers.join(", "),
+            },
+            RebindOutcome::Failed(why) => FolderOutcome::Refused(why.clone()),
+            RebindOutcome::LogRefused(why) => ended(why.clone(), None),
+            RebindOutcome::Ended { teardown_failures } => ended(
+                "teardown uncertified".into(),
+                Some(teardown_failures.join("\n")),
+            ),
+        };
+        // A child that awaits the log's line instead has dropped the receiver.
+        let _ = self.told.send(outcome);
+        came
+    }
+}
+
+/// A ground for [`LaunchConfig::ground`], and what each rebinding it makes says.
+pub(crate) fn test_ground(
+    grants: GrantStack,
+    cwd: CwdPath,
+    system: &str,
+) -> (
+    Option<Mutex<Box<dyn Ground>>>,
+    mpsc::Receiver<RebindOutcome>,
+) {
+    let (told, outcomes) = mpsc::channel();
+    let ground = TestGround {
+        grants,
+        cwd,
+        system: system.into(),
+        withdrawn: None,
+        told,
+    };
+    (Some(Mutex::new(Box::new(ground))), outcomes)
+}
+
+/// [`test_ground`], rebinding to no grants where the test stands.
+pub(crate) fn plain_ground() -> (
+    Option<Mutex<Box<dyn Ground>>>,
+    mpsc::Receiver<RebindOutcome>,
+) {
+    let cwd = ral_core::host::cwd().expect("a test cwd");
+    test_ground(GrantStack::default(), cwd, "system after rebind")
+}
+
+/// Ask `root` to take the folder back.
+pub(crate) fn withdraw(root: &AgentAddress, survivors: Survivors) -> Result<PostId, Declined> {
+    let change = FolderChange::Withdraw {
+        folder: 0,
+        survivors,
+    };
+    root.act(Deed::Command(Command::Folder(change)))
 }
 
 /// The toolless, conversing `--chat` root.

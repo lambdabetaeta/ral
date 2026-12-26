@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::outcome::Fault;
-use crate::agent::{Admission, LaunchConfig, LaunchEngine, Prompt};
+use crate::agent::{LaunchConfig, LaunchEngine, Prompt};
 use crate::app::{EXARCH, RunLock, Scratch};
 use crate::host::Stage;
 use crate::provider::{Billing, Delta, Pool, Prices, ProviderError, Toolset};
@@ -276,7 +276,6 @@ fn failed(content: FailedContent) -> String {
 pub(super) fn config(run_dir: &OwnDir) -> LaunchConfig {
     LaunchConfig {
         returns: true,
-        admission: Admission::Free,
         tools: Toolset::offered(false),
         ..LaunchConfig::for_test(run_dir)
     }

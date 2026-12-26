@@ -12,7 +12,6 @@ mod act;
 mod channel;
 mod desk;
 mod emitter;
-mod hold;
 mod lease;
 mod mailbox;
 mod name;
@@ -26,10 +25,7 @@ mod sink;
 pub use channel::BusReceiver;
 #[cfg(test)]
 pub use channel::channel;
-pub use hold::Hold;
-pub use mailbox::{
-    Admission, AgentAddress, Command, Ended, Gate, RebindMode, RebindOutcome, Refused,
-};
+pub use mailbox::{AgentAddress, Command, Refused};
 pub use post::{AgentOutcome, ScheduleId};
 pub use post::{Read, Rewrite};
 pub use seam::Emitter;
@@ -42,8 +38,8 @@ pub(crate) use desk::View;
 pub(crate) use emitter::{FleetBus, Publisher};
 pub(crate) use lease::Lease;
 pub(crate) use mailbox::{
-    AgentIdentity, AgentMailbox, Answers, DismissError, Extra, Hand, Next, RebindRequest,
-    ScheduleBookError, StopAttempt, Then, Unit,
+    AgentIdentity, AgentMailbox, Answers, DismissError, Extra, Hand, Next, ScheduleBookError,
+    StopAttempt, Then, Unit,
 };
 pub(crate) use name::Name;
 pub(crate) use post::surface_notice;

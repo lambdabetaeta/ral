@@ -84,14 +84,14 @@ fn agent_start_records_the_parent_task_and_reports_its_reply() {
     const TASK: &str = "inspect this exactly:\nα <opening>\n[EXARCH AGENT]";
     with_spawnable_enquiries(3, |enquiries, fleet, agent| {
         set_enquiries_provider(enquiries, replying(&["'hi from child'"]));
-        let hold = fleet.log.try_hold().expect("the fixture is idle");
+        let bar = fleet.log.bar(agent.address().id());
         let (_, syncs) = cursor(enquiries);
         let answer = with_parent(enquiries, |enquiries, parent| {
             enquiries.ask(start_req(parent, TASK, "helper"))
         })
         .expect("a valid `start must succeed");
         assert_eq!(cursor(enquiries).1, syncs + 1);
-        drop(hold);
+        drop(bar);
         assert_eq!(summary_counts(&answer), (1, 0));
 
         let reply = Status::Replied(text("hi from child"));

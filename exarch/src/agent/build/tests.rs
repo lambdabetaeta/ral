@@ -23,7 +23,6 @@ mod startup;
 
 fn launch_config(run_dir: &OwnDir, fuel: u32) -> LaunchConfig {
     LaunchConfig {
-        admission: Admission::Free,
         tools: Toolset::offered(false),
         fuel,
         search: true,

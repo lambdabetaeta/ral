@@ -668,8 +668,7 @@ mod tests {
         drain_one, host, ral_call, scripted, set_provider, take_job, take_task, trunk,
     };
     use crate::bus::{
-        Admission, AgentIdentity, AgentLog, AgentMailbox, Answers, Command, Extra, Next, Rewrite,
-        Signal,
+        AgentIdentity, AgentLog, AgentMailbox, Answers, Command, Extra, Next, Rewrite, Signal,
     };
     use crate::provider::scripted::{Reply, Script};
     use crate::record::{
@@ -683,10 +682,7 @@ mod tests {
         let id = AgentId::new(0);
         let log = AgentLog::for_test(id, "test-model").unwrap();
         let journal = log.seam().clone();
-        let answers = Answers::Human {
-            admission: Admission::Free,
-            returns: false,
-        };
+        let answers = Answers::Human { returns: false };
         let who = AgentIdentity::new(id, "test".into(), 0, &SessionScope::default(), answers);
         let mailbox = AgentMailbox::new(who, journal.run().clone());
         // The mailbox's desk replaces the fixture log's.

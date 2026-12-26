@@ -116,7 +116,9 @@ impl Source {
             Sender::Command(
                 Verb::New { .. } | Verb::Branch { .. } | Verb::Context | Verb::Resources,
             ) => Self::Read,
-            Sender::Command(Verb::Clear | Verb::Rewind(_) | Verb::Close) => Self::Rewrite,
+            Sender::Command(Verb::Clear | Verb::Rewind(_) | Verb::Close | Verb::Folder(_)) => {
+                Self::Rewrite
+            }
         }
     }
     pub(crate) fn coalesces(self) -> bool {

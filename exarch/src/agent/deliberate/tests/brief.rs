@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::bus::Deed;
-use crate::bus::Rewrite;
+use crate::bus::{Command, Rewrite};
+use crate::record::FolderChange;
 
 fn told(session: &Agent) -> Vec<String> {
     let texts = records(session)
@@ -14,12 +15,21 @@ fn told(session: &Agent) -> Vec<String> {
     texts.collect()
 }
 
+/// The brief that answers a change of folders.
 fn brief(session: &Agent, text: &str) {
+    let change = FolderChange::Share {
+        folder: "/work".into(),
+        read_only: false,
+    };
+    let post = session
+        .address()
+        .act(Deed::Command(Command::Folder(change)));
     let brief = crate::record::Brief {
         brief: text.into(),
         folders: Vec::new(),
+        outcome: None,
     };
-    session.address().brief(brief).unwrap();
+    session.mailbox.briefed(post.unwrap(), brief).unwrap();
 }
 
 /// One exchange, answered.

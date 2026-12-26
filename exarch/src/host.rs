@@ -3,21 +3,20 @@
 use crate::agent::fleet::Fleet;
 pub use crate::agent::fleet::HELPER_IDLE;
 use crate::agent::recover::{self as owners, Assembled, PreparedRun};
-pub use crate::agent::{
-    Admission, EngineLost, LaunchConfig, LaunchEngine, LocationError, ReapRefusal, RebindMode,
-    RebindOutcome, SPAWN_FUEL,
-};
 #[cfg(feature = "vm")]
 pub(crate) use crate::agent::{Dialled, Engine, Factory, Files, Reaper, undialled};
+pub use crate::agent::{
+    EngineLost, Ground, LaunchConfig, LaunchEngine, LocationError, ReapRefusal, Rebind,
+    RebindOutcome, SPAWN_FUEL,
+};
 use crate::bus::{AgentAddress, BusReceiver, FleetBus, Run};
-pub use crate::bus::{Ended, Gate, Hold};
 use crate::port::Port;
 use crate::provider::{Bureau, Provider};
+pub use crate::record::Stage;
 use crate::record::{
-    AgentId, Decision, Draft, Line, NonEmpty, PostId, Resumed, SeedKind,
+    AgentId, Decision, Draft, Line, LocalControl, NonEmpty, PostId, Resumed, SeedKind,
     recover::{self, Recovered, Unwritten},
 };
-pub use crate::record::{Brief, SharedFolder, Stage};
 use ral_core::own::OwnDir;
 use ral_core::process::{AmbientForward, RootCause, Scope};
 use ral_core::protocol::RecordedGrants;
@@ -104,44 +103,6 @@ impl Host {
         Port::new(Arc::clone(&self.fleet.log))
     }
 
-    /// Admit one job on a gated child of the human; `false` once it has ended.
-    pub fn release(&self, root: AgentId) -> bool {
-        self.fleet
-            .log
-            .address(root)
-            .is_ok_and(|handle| handle.release())
-    }
-
-    /// Have `agent` read `brief` before its next request to the provider, and again whenever
-    /// its context no longer shows it; it replaces any brief before it.
-    ///
-    /// # Errors
-    /// The agent has ended, or the run could not record it.
-    pub fn brief(&self, agent: AgentId, brief: Brief) -> Result<(), crate::record::Unavailable> {
-        self.fleet.log.address(agent)?.brief(brief)
-    }
-
-    /// Withdraw a gated root's unused release, unless an input that may open a
-    /// job is in hand or a job is open: then `Busy`, and nothing changes.
-    ///
-    /// # Errors
-    /// Returns `Ended` once the root has ended.
-    pub fn revoke(&self, root: AgentId) -> Result<Gate, Ended> {
-        self.fleet
-            .log
-            .address(root)
-            .ok()
-            .and_then(|handle| handle.revoke())
-            .ok_or(Ended(root))
-    }
-
-    /// Hold every agent of the fleet between items, unless one has an item in hand.
-    /// While held no agent takes up an item, so no exchange or command runs and no
-    /// engine is dialled; an open job may still settle. Dropping the hold ends it.
-    pub fn try_hold(&self) -> Option<Hold> {
-        self.fleet.log.try_hold()
-    }
-
     pub fn run_dir(&self) -> &OwnDir {
         self.fleet.launch.run_dir()
     }
@@ -217,6 +178,7 @@ impl Launch {
         };
         let before = before_commit(prompt.is_some(), false);
         let (dir, stop) = (cfg.run_dir.clone(), cfg.stop.clone());
+        let briefed = (cfg.ground.as_ref()).map(|ground| ground.lock_ignore_poison().brief(None));
         let prepare = || {
             let (fleet, engine) = Fleet::prepare(cfg, system, engine, recorded)?;
             let prepared = fleet.found(engine, provider)?;
@@ -225,6 +187,15 @@ impl Launch {
             let _ = draft
                 .push(Line::Decision(prepared.founding()))
                 .map_err(io::Error::other)?;
+            if let Some(brief) = briefed {
+                let rows = NonEmpty::one(LocalControl::Briefed(brief).into());
+                let _ = draft
+                    .push(Line::Local {
+                        agent: founder,
+                        rows,
+                    })
+                    .map_err(io::Error::other)?;
+            }
             let mut seeds = Vec::new();
             if let Some(text) = prompt {
                 let commits = draft
@@ -292,11 +263,6 @@ impl Launch {
             resumed,
             staged,
         }
-    }
-
-    #[cfg(all(test, unix))]
-    fn try_hold(&self) -> Option<Hold> {
-        self.assembled.fleet().log.try_hold()
     }
 
     /// Start the owners.

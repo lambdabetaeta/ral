@@ -744,7 +744,7 @@ impl Launching<'_> {
             stop: Some(stop.clone()),
             run_dir: self.run.clone(),
             returns: headless,
-            admission: agent::Admission::Free,
+            ground: None,
             helper_idle: c.helper_idle,
             max_tokens: c.on.max_tokens,
             tools: if c.chat {
@@ -996,7 +996,16 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
         let booted = vm::boot(app::EXARCH, &*hypervisor, net_policy.clone())?;
         // Nothing stops a boot, so the start asks once that is over.
         let (config, system, ceiling) = (launching.config(stop), system.clone(), ceiling.clone());
-        vm::Guest::start(booted, config, system, ceiling, provider, &folders, stage)
+        vm::Guest::start(
+            booted,
+            config,
+            system,
+            ceiling,
+            provider,
+            &folders,
+            |_| None,
+            stage,
+        )
     };
     launching.first(
         stage,
@@ -1022,7 +1031,7 @@ fn opening_shares(
     chosen: &[(std::path::PathBuf, bool)],
     launch_cwd: &std::path::Path,
     profile: policy::Profile,
-) -> Result<std::collections::BTreeMap<vm_manager::FolderName, vm_manager::Share>, String> {
+) -> Result<vm::Shared, String> {
     let chosen: Vec<_> = if chosen.is_empty() {
         vec![(launch_cwd, false)]
     } else {
@@ -1030,18 +1039,8 @@ fn opening_shares(
             .map(|(path, read_only)| (path.as_path(), *read_only))
             .collect()
     };
-    Ok(
-        vm::opening_folders(chosen, vm::Folder::admit, profile.confines_writes())?
-            .into_iter()
-            .map(|(name, folder, read_only)| {
-                let share = vm_manager::Share {
-                    folder: folder.root().as_path().to_path_buf(),
-                    read_only,
-                };
-                (name, share)
-            })
-            .collect(),
-    )
+    let read_only = profile.confines_writes();
+    vm::opening_folders(chosen, vm::Folder::admit, read_only).map(|opened| vm::shared_of(&opened))
 }
 
 fn combine_failures(result: Result<(), String>, failures: &[String]) -> Result<(), String> {

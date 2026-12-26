@@ -1,46 +1,22 @@
 use super::*;
 use crate::bus::Declined;
-use crate::bus::Deed;
 use crate::record::SeedKind;
 
 #[test]
-fn a_gated_root_holds_text_but_runs_commands_before_release() {
-    let (_dir, mut root) = mailbox(Admission::Gated);
-    let address = root.address().clone();
-    address.say("wait for release").unwrap();
-    address
-        .act(Deed::Command(Command::Read(Read::Resources)))
-        .unwrap();
-    assert!(matches!(
-        next_command(&mut root),
-        Command::Read(Read::Resources)
-    ));
-    assert_eq!(address.queued(), ["wait for release"]);
-    assert!(address.release());
-    assert!(
-        matches!(take_with(&mut root, Then::Job).0, (Post { sender: Sender::Human, text }, _) if text == "wait for release")
-    );
-    settled(&mut root, false);
-    assert_eq!(address.revoke(), Some(Gate::Shut));
-    cut(&address);
-    assert!(!address.release());
-}
-
-#[test]
-fn a_staged_seed_precedes_a_ring_but_a_hold_still_allows_draining_the_ring() {
-    for held in [false, true] {
-        let (_dir, mut root) = mailbox(Admission::Gated);
+fn a_staged_seed_precedes_a_ring_but_a_bar_still_allows_draining_the_ring() {
+    for barred in [false, true] {
+        let (_dir, mut root) = mailbox();
         let address = root.address().clone();
         address
             .stage_for_test(SeedKind::Continue, "continue".into())
             .unwrap();
-        let hold = held.then(|| address.run().try_hold().unwrap());
+        let bar = barred.then(|| address.run().bar(address.id()));
         address.ring("timer".into(), ScheduleId::new(1));
-        if hold.is_some() {
+        if bar.is_some() {
             assert!(matches!(root.next(), Next::Rung));
             assert_eq!(root.take_rung().unwrap().len(), 1);
         }
-        drop(hold);
+        drop(bar);
         assert!(matches!(
             take_with(&mut root, Then::Job).0,
             (
@@ -51,7 +27,7 @@ fn a_staged_seed_precedes_a_ring_but_a_hold_still_allows_draining_the_ring() {
                 _
             )
         ));
-        if !held {
+        if !barred {
             assert!(matches!(root.next(), Next::Rung));
         }
     }
@@ -59,7 +35,7 @@ fn a_staged_seed_precedes_a_ring_but_a_hold_still_allows_draining_the_ring() {
 
 #[test]
 fn resting_helpers_refuse_peers_but_take_a_parent_message() {
-    let (_dir, root) = mailbox(Admission::Free);
+    let (_dir, root) = mailbox();
     let mut helper = helper_of(&root, "first", WAIT);
     let peer = helper_of(&root, "peer", WAIT);
     let address = helper.address().clone();
@@ -82,7 +58,7 @@ fn resting_helpers_refuse_peers_but_take_a_parent_message() {
 
 #[test]
 fn idle_expiry_decides_after_settlement_and_refuses_later_input() {
-    let (_dir, parent) = mailbox(Admission::Free);
+    let (_dir, parent) = mailbox();
     let mut helper = helper_of(&parent, "owed", Duration::ZERO);
     let address = helper.address().clone();
     let _task = take_with(&mut helper, Then::Job);
@@ -97,7 +73,7 @@ fn idle_expiry_decides_after_settlement_and_refuses_later_input() {
 #[test]
 fn a_parent_message_racing_expiry_is_taken_or_refused() {
     for _ in 0..8 {
-        let (_dir, root) = mailbox(Admission::Free);
+        let (_dir, root) = mailbox();
         let mut helper = helper_of(&root, "initial", Duration::ZERO);
         let address = helper.address().clone();
         let _task = take(&mut helper);

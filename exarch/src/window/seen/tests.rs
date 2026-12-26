@@ -2,7 +2,7 @@
 
 use super::Seen;
 use crate::agent::testkit::{ral_call, scripted};
-use crate::agent::{Admission, LaunchConfig, LaunchEngine};
+use crate::agent::{LaunchConfig, LaunchEngine};
 use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
 use crate::bus::Deed;
 use crate::bus::{Command, Read, Rewrite, Said};
@@ -104,7 +104,6 @@ pub(in crate::window) fn held(reply: Reply) -> (Reply, mpsc::Receiver<()>, mpsc:
 
 pub(in crate::window) fn config(run: &OwnDir, roles: Roles, bureau: Vec<Script>) -> LaunchConfig {
     LaunchConfig {
-        admission: Admission::Free,
         tools: Toolset::offered(false),
         fuel: 1,
         roles,

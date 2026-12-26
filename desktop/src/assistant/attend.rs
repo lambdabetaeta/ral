@@ -1,5 +1,5 @@
 //! One conversation on two threads, each of which waits on its own inbox alone: the page's side,
-//! which never waits on work, and the host's side, which does one chore at a time.
+//! which never waits on work, and the host's side, which begins the run and ends it.
 
 mod host;
 mod page;
@@ -22,10 +22,10 @@ pub(crate) fn converse(
     heard: &Receiver<Heard>,
     publish: impl FnMut(ConversationUpdate),
 ) -> End {
-    let (chores, todo) = mpsc::channel();
+    let (stay, stays) = mpsc::channel();
     thread::scope(|scope| {
-        let host = scope.spawn(move || host::serve(begin, stop, page, &todo));
-        let mut side = page::Page::new(publish, chores);
+        let host = scope.spawn(move || host::serve(begin, stop, page, &stays));
+        let mut side = page::Page::new(publish, stay);
         // Asserted: after a panic the run is only quit and heard out.
         let run = panic::catch_unwind(panic::AssertUnwindSafe(|| side.run(heard)));
         let end = run.unwrap_or_else(|_| {

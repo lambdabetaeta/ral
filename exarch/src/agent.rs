@@ -14,6 +14,7 @@ pub(crate) mod enquiry;
 mod factory;
 pub mod fleet;
 pub(crate) mod gauge;
+mod ground;
 pub(crate) mod index;
 pub mod nudge;
 pub(crate) mod nursery;
@@ -28,7 +29,6 @@ pub(crate) mod spawn;
 pub(crate) mod testkit;
 pub(crate) mod tools;
 
-pub use crate::bus::{Admission, RebindMode, RebindOutcome};
 pub use crate::failure::{LocationError, ReapRefusal};
 #[cfg(test)]
 pub(crate) use arrival::Prompt;
@@ -38,6 +38,7 @@ pub use build::{LaunchConfig, LaunchEngine};
 pub(crate) use engine::Engine;
 pub use engine_lost::EngineLost;
 pub(crate) use factory::{Dialled, Factory, Files, Reaper, undialled};
+pub use ground::{Ground, Rebind, RebindOutcome};
 pub(crate) use shell::Evaluated;
 
 use crate::agent::fleet::Fleet;

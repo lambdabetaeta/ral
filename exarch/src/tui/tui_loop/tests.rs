@@ -1,6 +1,6 @@
 use crate::agent::testkit::{self, scripted};
 use crate::bus::Deed;
-use crate::host::{Admission, Host, LaunchConfig, LaunchEngine};
+use crate::host::{Host, LaunchConfig, LaunchEngine};
 use crate::port::{Command, Read};
 use crate::provider::{Toolset, scripted::Script};
 use crate::record::{AgentId, Memory};
@@ -95,7 +95,6 @@ fn over_waits_for_the_last_root_including_a_new_root_born_before_its_creator_die
 fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
     let run = OwnDir::for_test("tui-resumed-roots").unwrap();
     let config = || LaunchConfig {
-        admission: Admission::Free,
         tools: Toolset::offered(false),
         ..LaunchConfig::for_test(&run)
     };

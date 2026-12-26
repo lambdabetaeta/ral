@@ -1,0 +1,114 @@
+use super::*;
+use crate::bus::Deed;
+use crate::record::{FolderChange, Survivors};
+
+fn ask(address: &AgentAddress) -> PostId {
+    let change = FolderChange::Withdraw {
+        folder: 0,
+        survivors: Survivors::Spare,
+    };
+    address.act(Deed::Command(Command::Folder(change))).unwrap()
+}
+
+/// Wait for `mailbox`'s next unit on a thread, and return once that has parked.
+fn parked<T: Send + 'static>(
+    mut mailbox: AgentMailbox,
+    lent: impl FnOnce(&mut AgentMailbox) -> T + Send + 'static,
+) -> std::thread::JoinHandle<(AgentMailbox, T)> {
+    let run = mailbox.address().run().clone();
+    let before = run.waits();
+    let waiting = std::thread::spawn(move || {
+        let unit = lent(&mut mailbox);
+        (mailbox, unit)
+    });
+    assert!(wait_until(|| run.waits() > before));
+    waiting
+}
+
+#[test]
+fn a_change_waits_for_the_open_job_without_keeping_it_open() {
+    let (_dir, mut root) = mailbox();
+    let address = root.address().clone();
+    let exchange = start(&mut root);
+    let change = ask(&address);
+    address.say("behind").unwrap();
+    assert!(drain(&mut root).is_empty());
+    drop(exchange);
+    settled(&mut root, false);
+    assert_eq!(address.queued_posts()[0], change);
+    assert!(matches!(next_command(&mut root), Command::Folder(_)));
+    assert_eq!(take(&mut root).0.0.text, "behind");
+}
+
+#[test]
+fn a_change_waits_until_every_other_agent_rests() {
+    let (_dir, root) = mailbox();
+    let address = root.address().clone();
+    let mut helper = helper_of(&root, "task", WAIT);
+    let (_, exchange) = take_with(&mut helper, Then::Job);
+    let change = ask(&address);
+    let waiting = parked(root, next_command);
+    assert_eq!(address.queued_posts(), [change]);
+    drop(exchange);
+    settled(&mut helper, false);
+    let (_root, lent) = waiting.join().unwrap();
+    assert!(matches!(lent, Command::Folder(_)));
+}
+
+/// It would else keep the wakeups out that hold the job open.
+#[test]
+fn a_helpers_change_does_not_wait_to_be_refused() {
+    let (_dir, root) = mailbox();
+    let mut helper = helper_of(&root, "task", WAIT);
+    let (_, exchange) = take_with(&mut helper, Then::Job);
+    ask(helper.address());
+    drop(exchange);
+    assert!(matches!(next_command(&mut helper), Command::Folder(_)));
+}
+
+#[test]
+fn a_change_in_hand_bars_everybody_until_its_owner_asks_for_more() {
+    let (_dir, mut root) = mailbox();
+    let address = root.address().clone();
+    let helper = helper_of(&root, "task", WAIT);
+    let helped = helper.address().clone();
+    let pending = helped.queued_posts();
+    ask(&address);
+    assert!(matches!(next_command(&mut root), Command::Folder(_)));
+    let waiting = parked(helper, |helper| take(helper).0.0.sender);
+    assert_eq!(helped.queued_posts(), pending);
+    address.say("after").unwrap();
+    assert_eq!(take(&mut root).0.0.text, "after");
+    let (_helper, sender) = waiting.join().unwrap();
+    assert!(matches!(sender, Sender::Agent { .. }));
+}
+
+#[test]
+fn a_cut_during_barred_park_certification_refuses_the_first_lend() {
+    let (_dir, journal, mut root) = journaled("seal-barred-park");
+    let address = root.address().clone();
+    let run = address.run().clone();
+    let bar = run.bar(address.id());
+    let post = address.say("not lent").unwrap();
+    let dirty = journal.commit(rows("dirty before park")).unwrap().number();
+    let cutting = address.clone();
+    journal.before_sync(move || {
+        cutting
+            .inspect(|view| {
+                let desk = view.desk.expect("the owner is parked");
+                assert!(!desk.lent.contains(&post));
+            })
+            .unwrap();
+        cut(&cutting);
+        drop(bar);
+        Ok(())
+    });
+    let watchdog = address.clone();
+    let _timeout = ral_core::process::arm_callback(WAIT, move || cut(&watchdog));
+    let boundaries = journal.sync_count();
+    assert!(matches!(root.next(), Next::Ended));
+    assert_eq!(address.queued_posts(), [post]);
+    assert_eq!(journal.run().written().unwrap().commit, dirty);
+    journal.assert_synced_through(dirty);
+    assert_eq!(journal.sync_count(), boundaries + 1);
+}

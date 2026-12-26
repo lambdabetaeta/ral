@@ -97,6 +97,15 @@ fn an_empty_field_is_not_written() {
         LocalControl::Briefed(Brief {
             brief: "b".into(),
             folders: Vec::new(),
+            outcome: None,
+        })
+        .into(),
+    );
+    let lasting = line_of(
+        LocalControl::Briefed(Brief {
+            brief: "b".into(),
+            folders: vec![shared_folder(None)],
+            outcome: None,
         })
         .into(),
     );
@@ -119,10 +128,15 @@ fn an_empty_field_is_not_written() {
         machine: false,
         system,
     });
-    for line in [briefed, found] {
+    let empty: [(Line, &[&str]); 3] = [
+        (briefed, &["folders", "outcome"]),
+        (lasting, &["withdrawn", "outcome"]),
+        (found, &["returns", "machine"]),
+    ];
+    for (line, fields) in empty {
         let (_, bytes) = seal(0, &line);
         let text = String::from_utf8_lossy(&bytes);
-        for field in ["folders", "returns", "machine"] {
+        for field in fields {
             assert!(!text.contains(&format!("\"{field}\":")), "{text}");
         }
         reads_back(&line);
@@ -198,6 +212,14 @@ fn local_rows() -> Vec<LocalRow> {
         Verb::Rewind(3),
         Verb::Close,
         Verb::Model,
+        Verb::Folder(FolderChange::Share {
+            folder: "/f".into(),
+            read_only: true,
+        }),
+        Verb::Folder(FolderChange::Withdraw {
+            folder: 0,
+            survivors: Survivors::Spare,
+        }),
     ];
     let senders = [LocalSender::Human, LocalSender::Surface]
         .into_iter()
@@ -252,18 +274,6 @@ fn local_rows() -> Vec<LocalRow> {
                 key: "tasks".into(),
                 card: None,
             },
-            LocalControl::Briefed(Brief {
-                brief: "b".into(),
-                folders: vec![SharedFolder {
-                    name: "f".into(),
-                    folder: "/f".into(),
-                    read_only: true,
-                }],
-            }),
-            LocalControl::Briefed(Brief {
-                brief: "b".into(),
-                folders: Vec::new(),
-            }),
             LocalControl::WindowNarrowed {
                 model: "m".into(),
                 context_window: u64::MAX,
@@ -275,6 +285,7 @@ fn local_rows() -> Vec<LocalRow> {
             },
         ],
     );
+    add(&mut all, briefs().map(LocalControl::Briefed));
     add(
         &mut all,
         displays()
@@ -290,6 +301,49 @@ fn local_rows() -> Vec<LocalRow> {
             .map(Authored::Present),
     );
     all
+}
+
+fn shared_folder(withdrawn: Option<Proof>) -> SharedFolder {
+    SharedFolder {
+        name: "f".into(),
+        folder: "/f".into(),
+        read_only: true,
+        withdrawn,
+    }
+}
+
+/// One with no outcome, and one of each outcome; the first, with each proof, is stored.
+fn briefs() -> [Brief; 8] {
+    let ended = |unseen: Option<&str>, adding: Option<&str>| FolderOutcome::Ended {
+        why: "w".into(),
+        unseen: unseen.map(Into::into),
+        adding: adding.map(Into::into),
+    };
+    let proofs = [Proof::Gone, Proof::Vacated, Proof::Readable].map(Some);
+    [
+        (
+            proofs.map(shared_folder).to_vec(),
+            Some(FolderOutcome::Withdrawn(0)),
+        ),
+        (vec![shared_folder(None)], None),
+        (Vec::new(), Some(FolderOutcome::Shared(0))),
+        (Vec::new(), Some(FolderOutcome::Refused("r".into()))),
+        (
+            Vec::new(),
+            Some(FolderOutcome::Busy {
+                folder: 0,
+                by: "b".into(),
+            }),
+        ),
+        (Vec::new(), Some(ended(None, None))),
+        (Vec::new(), Some(ended(Some("u"), Some("/a")))),
+        (Vec::new(), None),
+    ]
+    .map(|(folders, outcome)| Brief {
+        brief: "b".into(),
+        folders,
+        outcome,
+    })
 }
 
 /// A stored picture, not one decoded from a file, so that no encoder is in the sample.

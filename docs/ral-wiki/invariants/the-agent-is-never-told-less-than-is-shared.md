@@ -1,6 +1,6 @@
 # The agent is never told less than is shared
 
-**What the agent is to know of the shared folders is one brief, set under the hold of each change, and the agent adds it before any request whose context does not show it, so the agent may be told more than necessary but never less.**
+**What the agent is to know of the shared folders is one brief, written by the line that takes each change, and the agent adds it before any request whose context does not show it, so the agent may be told more than necessary but never less.**
 
 ## Why
 
@@ -8,9 +8,9 @@ The brief is the agent's only word of the shared folders. A rewind can cut the v
 
 ## Where
 
-- `Host::brief` writes the control row `Briefed`, the newest of which stands; `Agent::deliberation` compares it with `Context::briefed` before each request, after every fold and before a retry (`exarch/src/agent/deliberate.rs`, `exarch/src/record/context.rs`).
-- `Shares::tell` sets it at the start and with each change, before the hold is let go (`desktop/src/assistant/conversation.rs`); `prompt::brief` gives no two changes the same words (`desktop/src/assistant/prompt.rs`).
-- Pinned by the tests of `exarch/src/agent/deliberate/tests/brief.rs`, and by those of `desktop/src/assistant/attend/tests.rs` for a change and a rewind.
+- An exarchate with folders to change is founded with the control row `Briefed` (`Launch::founding`, `exarch/src/host.rs`), and each change writes another as it is taken (`AgentMailbox::briefed`); the newest stands. `Agent::deliberation` compares it with `Context::briefed` before each request, after every fold and before a retry (`exarch/src/agent/deliberate.rs`, `exarch/src/record/context.rs`).
+- The text is the app's: `Shares::brief` implements `Ground::brief` (`desktop/src/assistant/ground.rs`), and `brief` gives no two changes the same words (`desktop/src/assistant/ground/brief.rs`).
+- Pinned by the tests of `exarch/src/agent/deliberate/tests/brief.rs`, by `no_two_changes_give_the_same_text_and_a_restart_is_said_once_there_is_one` (`desktop/src/assistant/ground/brief.rs`), and by those of `desktop/src/assistant/attend/tests.rs` for a change and a rewind.
 
 ## See also
 

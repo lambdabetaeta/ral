@@ -351,7 +351,7 @@ onConversationEvent(({ attempt, update }) => {
       renderFolders();
       break;
     case "folder_changed":
-      if (update.request !== null) pending = settle(pending, update.request);
+      if (update.request !== null) pending = settle(pending, update.request, update.outcome.outcome);
       renderFolders();
       answered(update.outcome);
       break;
@@ -423,7 +423,7 @@ async function request(change, label) {
     await changeFolder(attempt, number, change);
   } catch (err) {
     if (assistant.attempt !== attempt) return;
-    pending = settle(pending, number);
+    pending = settle(pending, number, "refused");
     renderFolders();
     addSystemMessage(String(err));
   }

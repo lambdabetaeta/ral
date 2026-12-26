@@ -16,8 +16,8 @@ use std::sync::{Barrier, mpsc};
 
 mod acceptance;
 mod admission;
+mod folders;
 mod hands;
-mod hold;
 mod jobs;
 mod queue;
 mod reports;
@@ -36,12 +36,12 @@ fn started(name: &str) -> Started {
     }
 }
 
-fn mailbox(admission: Admission) -> (TestDir, AgentMailbox) {
-    let (dir, _, mailbox) = journaled(admission, "mailbox");
+fn mailbox() -> (TestDir, AgentMailbox) {
+    let (dir, _, mailbox) = journaled("mailbox");
     (dir, mailbox)
 }
 
-fn journaled(admission: Admission, label: &str) -> (TestDir, Recorder, AgentMailbox) {
+fn journaled(label: &str) -> (TestDir, Recorder, AgentMailbox) {
     let (publisher, _feed) = FleetBus::session();
     let dir = OwnDir::for_test(label).unwrap();
     let scope = SessionScope::default();
@@ -60,13 +60,13 @@ fn journaled(admission: Admission, label: &str) -> (TestDir, Recorder, AgentMail
     )
     .unwrap();
     let journal = run.emitter(AgentId::new(0));
-    let mailbox = attach(&journal, admission, scope.child());
+    let mailbox = attach(&journal, scope.child());
     (dir, journal, mailbox)
 }
 
-fn attach(journal: &Recorder, admission: Admission, home: ScopeNode) -> AgentMailbox {
+fn attach(journal: &Recorder, home: ScopeNode) -> AgentMailbox {
     let returns = false;
-    let answers = Answers::Human { admission, returns };
+    let answers = Answers::Human { returns };
     let who = identity(AgentId::new(0), "root", home, answers);
     let mailbox = AgentMailbox::new(who, journal.run().clone());
     journal.attach().unwrap();
