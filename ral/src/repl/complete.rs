@@ -17,7 +17,6 @@ use ral_core::io::ansi;
 use ral_core::shell::runtime::{BufferChange, Candidate, Keymap, Line, Mark, Paint};
 use ral_core::syntax::is_hidden;
 use ral_core::syntax::lexer::lex_open;
-use ral_core::syntax::parser::needs_continuation;
 use rustyline::completion::{Completer, longest_common_prefix};
 use rustyline::highlight::{CmdKind, Highlighter};
 use rustyline::hint::Hinter;
@@ -244,7 +243,7 @@ impl Highlighter for RalHelper {
 /// An incomplete buffer gets a newline in place of a submit.
 impl Validator for RalHelper {
     fn validate(&self, ctx: &mut ValidationContext) -> rustyline::Result<ValidationResult> {
-        Ok(if needs_continuation(ctx.input()) {
+        Ok(if super::frontend::continues(ctx.input()) {
             ValidationResult::Incomplete
         } else {
             ValidationResult::Valid(None)

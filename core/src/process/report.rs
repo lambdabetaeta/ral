@@ -296,8 +296,8 @@ impl ReportReader {
     /// The launch is reaped after its supervisor ended, so all report bytes are
     /// already buffered. Without a report, bwrap's exit `128 + n` denotes the
     /// supervisor's death by signal `n`.
-    /// On macOS, which has no parent-death signal, ral then kills `program`, whose pid
-    /// XNU cannot have given out again so soon.
+    /// On macOS, which has no parent-death signal, ral then kills `program` and the
+    /// group it may lead; XNU cannot have given its pid out again so soon.
     #[cfg_attr(not(target_os = "macos"), expect(unused_variables))]
     pub(crate) fn amend(mut self, program: u32, end: super::WaitOutcome) -> super::WaitOutcome {
         use super::WaitOutcome;
@@ -314,6 +314,7 @@ impl ReportReader {
             #[cfg(target_os = "macos")]
             Ok(None) => {
                 super::signal::send(program.cast_signed(), super::signal::KILL);
+                super::signal::send(-program.cast_signed(), super::signal::KILL);
                 end
             }
             #[cfg(target_os = "linux")]

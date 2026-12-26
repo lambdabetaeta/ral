@@ -2,11 +2,10 @@
 
 use ral_core::io::without_terminator;
 use ral_core::process::interrupt_epoch;
-use ral_core::syntax::parser::needs_continuation;
 use std::io::{self, Write as _};
 
 use super::super::prompt::PromptText;
-use super::{Frontend, Read, entered, failed};
+use super::{Frontend, Read, continues, entered, failed};
 
 pub(in crate::repl) struct MinimalFrontend;
 
@@ -52,7 +51,7 @@ fn joined(mut next: impl FnMut() -> io::Result<String>) -> io::Result<Read> {
             });
         }
         input.push_str(&line[..without_terminator(line.as_bytes()).len()]);
-        if !needs_continuation(&input) {
+        if !continues(&input) {
             return Ok(Read::Line(input));
         }
         input.push('\n');

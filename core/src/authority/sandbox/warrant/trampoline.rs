@@ -24,6 +24,7 @@ use {
     rustix::process::Pid,
     std::io::{self, Read},
     std::os::fd::{AsFd, BorrowedFd},
+    std::sync::atomic::{AtomicI32, Ordering},
 };
 
 /// Fallback exit status when the program did not start.
@@ -345,6 +346,7 @@ fn supervise(startup_report: StartupReporter, pid: Pid) -> u8 {
     for signal in [libc::SIGPIPE, libc::SIGTTOU] {
         let _ = crate::process::install(signal, crate::process::Disposition::Ignore);
     }
+    PROGRAM.store(pid.as_raw_pid(), Ordering::Relaxed);
     let exit_report = startup_report.started(pid);
     let Ok(ended) = crate::process::reap(pid) else {
         // Unreachable: the program is this process's own child.
@@ -420,11 +422,30 @@ fn die_with(supervisor: Pid) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A no-op handler for each group signal not ignored, which resets to its
+static PROGRAM: AtomicI32 = AtomicI32::new(0);
+
+/// Tell a program that left the group, and any of a `SIGHUP`, which a closed terminal
+/// sends its session's leader alone. Only this thread reaps, so the peek pins the pid.
+extern "C" fn heard(signal: c_int) {
+    use rustix::process::{WaitId, WaitIdOptions as Wait, getpgid, getpgrp, waitid};
+    let errno = nix::errno::Errno::last_raw();
+    let peek = Wait::EXITED | Wait::NOHANG | Wait::NOWAIT;
+    if let Some(program) = Pid::from_raw(PROGRAM.load(Ordering::Relaxed))
+        && waitid(WaitId::Pid(program), peek).is_ok()
+        && let Ok(group) = getpgid(Some(program))
+        && (signal == libc::SIGHUP || group != getpgrp())
+    {
+        let pid = program.as_raw_pid();
+        // SAFETY: integer arguments.
+        unsafe { libc::kill(if group == program { -pid } else { pid }, signal) };
+    }
+    nix::errno::Errno::set_raw(errno);
+}
+
+/// A handler for each group signal not ignored, which resets to its
 /// default at the program's `execve`; a signal ignored stays so, for the
 /// program to inherit.  The signals given the handler.
 fn outlive_group_signals() -> Vec<c_int> {
-    extern "C" fn heard(_: c_int) {}
     [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT]
         .into_iter()
         .filter(|&signal| {

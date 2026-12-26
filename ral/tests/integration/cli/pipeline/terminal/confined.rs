@@ -359,12 +359,17 @@ fn a_ral_that_is_ended_leaves_the_terminal_as_it_found_it() {
     }
 }
 
-/// Not even one that leads a session of its own and ignores what it may.
+/// Not even one that leads a session of its own and dies of no signal; but it is asked
+/// to end before, and hears of a hang-up, which its supervisor alone is told.
 #[test]
 fn a_cancelled_program_does_not_outlive_ral() {
     let _proof = ral_core::require_confinement!();
-    const LEAVE: &str = r#"use POSIX qw(setsid); $SIG{$_} = "IGNORE" for qw(INT TERM HUP);
-        setsid; $| = 1;
+    const LEAVE: &str = r#"use POSIX qw(setsid); $| = 1;
+        for my $name (qw(INT TERM HUP)) {
+            $SIG{$name} = sub { open(my $f, ">>", "heard"); print $f "$name "; close $f }
+        }
+        until (-e "heard") { kill HUP => getppid; select(undef, undef, undef, 0.05) }
+        setsid;
         while (1) { open(my $f, ">>", "beats"); print $f "."; close $f;
             print "up\n"; select(undef, undef, undef, 0.02) }"#;
     let dir = tempfile::tempdir().unwrap();
@@ -379,6 +384,11 @@ fn a_cancelled_program_does_not_outlive_ral() {
     let last = beats();
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(beats(), last, "the program lives on: {}", session.text());
+    let heard = std::fs::read_to_string(dir.path().join("heard")).unwrap();
+    assert!(
+        heard.starts_with("HUP ") && heard.ends_with(" TERM "),
+        "{heard}"
+    );
 }
 
 /// A shell that stops ral has its terminal back, keeps it while ral runs on in
@@ -425,51 +435,61 @@ fn a_stopped_ral_gives_the_terminal_up() {
     assert!(back, "{}", shell.finish());
 }
 
+const WAITS: &str = "echo up$((6*7)); until [ -e go ]; do sleep 0.02; done";
+
+/// A prompt in `dir` again after `line`, which awaited `go` while each of `keys` was
+/// typed and taken.
+fn typed_over(dir: &Path, surface: &str, line: &str, keys: &[&[u8]]) -> PtySession {
+    let mut ral = ral_command();
+    ral.args(["-i", "--norc"])
+        .current_dir(dir)
+        .env("HOME", dir)
+        .env("XDG_STATE_HOME", dir)
+        .env("TERM", "xterm")
+        .env("RAL_INTERACTIVE_MODE", surface);
+    let mut session = PtySession::spawn_command(ral);
+    let prompted = session.wait_until(WAIT, |t| t.contains('❯'));
+    assert!(prompted, "{}", session.text());
+    session.send_line(&confined(line));
+    let up = session.wait_until(WAIT, |t| t.contains("up42"));
+    assert!(up, "{}", session.text());
+    session.wait_for_carried_keys(WAIT);
+    for keys in keys {
+        session.send(keys);
+        session.wait_for_taken_keys(WAIT);
+    }
+    let ended = session.text().len();
+    std::fs::write(dir.join("go"), "").unwrap();
+    let back = session.wait_until(WAIT, |t| t[ended..].contains('❯'));
+    assert!(back, "{}", session.text());
+    session
+}
+
 /// A line typed over a confined command's end is whole at the next prompt, or it is
 /// refused there: its end alone never runs.
 #[test]
 fn a_line_typed_over_the_end_is_never_cut() {
     let _proof = ral_core::require_confinement!();
-    let dir = tempfile::tempdir().unwrap();
-    let go = dir.path().join("go");
+    // The terminal gives a character in halves, too.
+    let begun: [&[u8]; 2] = [b"echo '\xc3", b"\xa9' $[12"];
     for (surface, modes, whole) in [
         ("full", "", true),
         ("full", "stty -echo;", false),
         ("minimal", "", false),
         ("full", "stty raw -echo;", false),
     ] {
-        let mut ral = ral_command();
-        ral.args(["-i", "--norc"])
-            .current_dir(dir.path())
-            .env("TERM", "xterm")
-            .env("RAL_INTERACTIVE_MODE", surface);
-        let mut session = PtySession::spawn_command(ral);
-        assert!(
-            session.wait_until(WAIT, |t| t.contains("❯")),
-            "{}",
-            session.text()
-        );
-        let run =
-            format!("sh -c #'{modes} echo up$((6*7)); until [ -e go ]; do sleep 0.02; done'#");
-        session.send_line(&confined(&run));
-        assert!(
-            session.wait_until(WAIT, |t| t.contains("up42")),
-            "{}",
-            session.text()
-        );
-        session.wait_for_carried_keys(WAIT);
-        session.send("echo $[12");
-        session.wait_for_taken_keys(WAIT);
-        std::fs::write(&go, "").unwrap();
-        let ended = session.text().len();
-        let back = session.wait_until(WAIT, |t| t[ended..].contains('❯'));
-        assert!(back, "{}", session.text());
+        let dir = tempfile::tempdir().unwrap();
+        let line = format!("sh -c #'{modes} {WAITS}'#");
+        let mut session = typed_over(dir.path(), surface, &line, &begun);
         session.send_line("34*2]");
-        let settled = session.wait_until(WAIT, |t| printed(t, "2468") || t.contains("not run"));
+        let settled = session.wait_until(WAIT, |t| printed(t, "é 2468") || t.contains("not run"));
         let text = session.finish();
-        std::fs::remove_file(&go).unwrap();
         assert!(settled, "{surface}, {modes}: {text}");
-        assert_eq!(printed(&text, "2468"), whole, "{surface}, {modes}: {text}");
+        assert_eq!(
+            printed(&text, "é 2468"),
+            whole,
+            "{surface}, {modes}: {text}"
+        );
     }
 }
 
@@ -478,7 +498,6 @@ fn a_line_typed_over_the_end_is_never_cut() {
 #[test]
 fn a_line_that_no_command_read_refuses_the_next_once() {
     let _proof = ral_core::require_confinement!();
-    const WAITS: &str = "echo up$((6*7)); until [ -e go ]; do sleep 0.02; done";
     let reads = |body: &str| format!("sh -c #'{body}'#");
     let waits = reads(WAITS);
     for (line, typed, refused) in [
@@ -525,26 +544,7 @@ fn a_line_that_no_command_read_refuses_the_next_once() {
     ] {
         for surface in ["full", "minimal"] {
             let dir = tempfile::tempdir().unwrap();
-            let mut ral = ral_command();
-            ral.args(["-i", "--norc"])
-                .current_dir(dir.path())
-                .env("HOME", dir.path())
-                .env("XDG_STATE_HOME", dir.path())
-                .env("TERM", "xterm")
-                .env("RAL_INTERACTIVE_MODE", surface);
-            let mut session = PtySession::spawn_command(ral);
-            let prompted = session.wait_until(WAIT, |t| t.contains('❯'));
-            assert!(prompted, "{}", session.text());
-            session.send_line(&confined(&line));
-            let up = session.wait_until(WAIT, |t| t.contains("up42"));
-            assert!(up, "{}", session.text());
-            session.wait_for_carried_keys(WAIT);
-            session.send(typed);
-            session.wait_for_taken_keys(WAIT);
-            let ended = session.text().len();
-            std::fs::write(dir.path().join("go"), "").unwrap();
-            let back = session.wait_until(WAIT, |t| t[ended..].contains('❯'));
-            assert!(back, "{}", session.text());
+            let mut session = typed_over(dir.path(), surface, &line, &[typed.as_bytes()]);
             let told = "typed; type it again";
             let first = if refused { told } else { "2468" };
             for (run, says) in [("echo $[1234*2]", first), ("echo $[1234*3]", "3702")] {
@@ -563,6 +563,42 @@ fn a_line_that_no_command_read_refuses_the_next_once() {
             assert_eq!(kept.contains("1234*2"), !refused, "{case}: {kept}");
         }
     }
+}
+
+/// Neither a Ctrl-C at the prompt nor an open quote puts the refusal off.
+#[test]
+fn a_refusal_is_neither_forgotten_nor_late() {
+    let _proof = ral_core::require_confinement!();
+    let line = format!("sh -c #'{WAITS}'#");
+    for surface in ["full", "minimal"] {
+        for (keys, next) in [("\x03", "echo $[1234*2]"), ("", "echo \"open")] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut session = typed_over(dir.path(), surface, &line, &[b"mkdir lost\r"]);
+            let prompts = session.text().matches('❯').count();
+            session.send(keys);
+            let again = |t: &str| keys.is_empty() || t.matches('❯').count() > prompts;
+            assert!(session.wait_until(WAIT, again), "{}", session.text());
+            session.send_line(next);
+            let told = session.wait_until(WAIT, |t| t.contains("typed; type it again"));
+            let text = session.finish();
+            assert!(told && !printed(&text, "2468"), "{surface}, {next}: {text}");
+        }
+    }
+}
+
+/// A Ctrl-D typed before a command has its terminal ends its input there too.
+#[test]
+fn an_early_end_of_input_reaches_the_command() {
+    let _proof = ral_core::require_confinement!();
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = under_sh(
+        dir.path(),
+        r#"sleep 0.3; exec "$0" "$1""#,
+        &confined("^cat"),
+    );
+    session.send("typed\r\x04");
+    let ended = session.wait_for_exit(WAIT);
+    assert!(ended.success(), "{ended}: {}", session.text());
 }
 
 /// A line that a key queued is not the person's: it runs, and what they typed over

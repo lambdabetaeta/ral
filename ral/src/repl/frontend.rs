@@ -10,6 +10,7 @@ pub(super) use minimal::MinimalFrontend;
 use ral_core::fact::OWN_FAILURE;
 use ral_core::io::terminal;
 use ral_core::sync::LockExt as _;
+use ral_core::syntax::parser::needs_continuation;
 use std::io;
 
 use super::prompt::PromptText;
@@ -26,6 +27,11 @@ pub(super) enum Read {
 pub(super) trait Frontend {
     /// `interrupted` is whether there was a Ctrl-C since the last read.
     fn read(&mut self, prompt: &PromptText, interrupted: bool) -> Read;
+}
+
+/// Whether `line` is to be continued; one that will be refused is not.
+pub(super) fn continues(line: &str) -> bool {
+    needs_continuation(line) && terminal::UNENDED.lock_ignore_poison().as_deref() == Some("")
 }
 
 /// `line` as it was entered, unless a confined command left unread what was typed
@@ -46,8 +52,10 @@ fn entered(line: String) -> Read {
 fn failed(error: &io::Error) -> Read {
     match error.kind() {
         io::ErrorKind::Interrupted => {
-            // The line's start goes with it.
-            *terminal::UNENDED.lock_ignore_poison() = Some(String::new());
+            // The line's start goes with it; a refusal that is owed does not.
+            if let Some(begun) = terminal::UNENDED.lock_ignore_poison().as_mut() {
+                begun.clear();
+            }
             Read::Again
         }
         io::ErrorKind::InvalidData => {

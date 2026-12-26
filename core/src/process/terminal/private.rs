@@ -97,10 +97,11 @@ impl Carrier {
     fn run(mut self, control: &os_pipe::PipeReader, slave: &OwnedFd) {
         // Out of the foreground a read is refused, and stops nobody.
         let _ = SigSet::all().thread_block();
-        let mut line = UNENDED.lock_ignore_poison().replace(String::new());
+        let line = UNENDED.lock_ignore_poison().replace(String::new());
         // An earlier command left keys unread, and nobody has been told.
         let owed = line.is_none();
-        let mut keys = line.clone().unwrap_or_default().into_bytes();
+        let mut line = line.map(String::into_bytes);
+        let mut keys = line.clone().unwrap_or_default();
         // Line ends that ended nothing more, before the line begun.
         let mut bare = 0;
         // What the command has not read, by the last look and what went in since.
@@ -115,6 +116,7 @@ impl Carrier {
         let (mut keyed, mut end, mut left) = (false, None::<Instant>, LAST);
         loop {
             let front = keyed && self.person.in_foreground();
+            let cooked = self.raw.is_none();
             self.follow(front);
             // Whoever answers what is shown must be heard by the command.
             let shows = keyed || end.is_some();
@@ -152,6 +154,11 @@ impl Carrier {
             {
                 std::thread::sleep(POLL_SLICE);
             }
+            // So Linux keeps a Ctrl-D that was typed in line mode.
+            if cfg!(target_os = "linux") && typed && cooked {
+                let ends = keys.iter_mut().filter(|key| **key == 0);
+                ends.for_each(|key| *key = 0x04);
+            }
             // A supervisor's last, sent for the look above.
             if shown == b"\0" {
                 shown.clear();
@@ -161,20 +168,19 @@ impl Carrier {
                     .map_or(LocalModes::empty(), |modes| modes.local_modes);
                 // In raw mode the command has the last key already, if none is left.
                 if raw && unread == 0 {
-                    (line, bare) = (Some(String::new()), 0);
+                    (line, bare) = (Some(Vec::new()), 0);
                 }
                 for keys in keys.split_inclusive(|key| LINE_ENDED.contains(key)) {
                     if let Some((last, more)) = keys.split_last()
                         && LINE_ENDED.contains(last)
                     {
-                        let alone = more.is_empty() && line.as_deref() == Some("");
+                        let alone = more.is_empty() && line.as_deref() == Some(&[]);
                         bare = if alone { bare + 1 } else { 0 };
-                        line = Some(String::new());
+                        line = Some(Vec::new());
                     } else {
-                        let text = str::from_utf8(keys).ok().filter(|text| {
-                            modes.contains(LocalModes::ECHO) && !text.contains(char::is_control)
-                        });
-                        line = line.zip(text).map(|(line, text)| line + text);
+                        line = line
+                            .filter(|_| modes.contains(LocalModes::ECHO))
+                            .map(|line| [&line, keys].concat());
                         raw = !modes.contains(LocalModes::ICANON);
                     }
                 }
@@ -191,12 +197,15 @@ impl Carrier {
         }
         let _ = leave_line_mode(slave);
         unread = look().unwrap_or(unread) + keys.len() as u64;
-        let begun = line.as_ref().map_or(0, String::len) as u64;
+        let begun = line.as_ref().map_or(0, Vec::len) as u64;
         // Whole at the prompt only if the command read none of it, and all before it.
         *UNENDED.lock_ignore_poison() = match unread {
             _ if owed => None,
             0 => Some(String::new()),
-            _ => line.filter(|_| (begun..=begun + bare).contains(&unread)),
+            _ => line
+                .filter(|_| (begun..=begun + bare).contains(&unread))
+                .and_then(|line| String::from_utf8(line).ok())
+                .filter(|line| !line.contains(char::is_control)),
         };
     }
 

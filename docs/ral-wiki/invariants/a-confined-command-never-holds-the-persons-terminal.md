@@ -34,12 +34,15 @@ The relay takes keys as they come, or no Ctrl-C would be heard. What it took and
 - **The relay looks itself, on Linux and macOS alike**, by `FIONREAD` on the slave it holds, so no count is reported that could reach another command, or that the command could forge. Line mode would not count the start of a line, so it is left first (`leave_line_mode`). What is unread is compared with ral's own record of the last keys: the line begun, and the bare Returns before it.
 - **On XNU the last look falls between the command's end and the terminal's.** XNU revokes a terminal and flushes its input when the leader of its session exits, but the exit first waits until the output is taken. So the command does not lead: ral's supervisor does ([[invariants/a-supervisor-never-execs|a-supervisor-never-execs]]). It outlives the command, sends the foreground group the `SIGHUP` that XNU would send at the exit, lest one that writes on hold ral up, lets go of an output that Ctrl-S holds, leaves line mode, waits until all output so far is taken, and writes a NUL. The relay looks in each round before it takes output, so the round that takes the NUL has looked since line mode was left; it shows no NUL that comes alone. Without it the last look could be a round old, and a line read in that time would be called unread.
 - With echo off they may be a secret, and with a control character among them they are no plain text. Then nothing is kept, and the next line entered is refused (`frontend::entered`). The minimal frontend cannot show a text to edit, and refuses too. A line that a key queued is not the person's, and is not checked.
+- **A refusal that is owed stays owed** until a line is entered: a Ctrl-C at the prompt drops the start of a line, but nobody has been told yet. And it comes at the first Return: a line that will be refused is not continued for an open quote or bracket (`frontend::continues`).
+- What was typed before the relay had the terminal comes as line mode left it. Linux keeps a Ctrl-D there as a NUL, so the relay's first read turns it back.
 - In raw mode the command has each key, unless some are left at its end: then the same rule applies.
 - The person's terminal cannot stay in line mode instead. The private one would echo each line a second time, and turning its echo off for that races with a password prompt that does the same.
 
 ## What it does not hold
 
 - **A key that comes in the last instant may be taken for read**: on macOS between the last look and ral's hearing of the end, on Linux while the kernel still delivers it behind an unread Return. On macOS so may the start of a line if the supervisor is killed with the command's group, since nobody then leaves line mode.
+- **A command that has its terminal drop Returns (`stty igncr`) can lose a short line untold**: ral counts the Returns pressed after it as unread, and takes the line's bytes for them. The line is lost, never run.
 - **A line typed over the end of a script's last confined command is still cut at the parent shell's prompt**, and so is one that an unconfined program reads next: ral has no way to give the keys back.
 - **ral can take a line for ended, or for read, when it is not.** A program in raw mode that reads greedily, or flushes its input as it ends, may leave the tail of a line to run. `^V^M`, and `^D` in mid-line, count as a line's end.
 - **Terminals by name are the `fs` axis's** ([[design/sandbox-limits|sandbox-limits]]).
@@ -52,7 +55,7 @@ The relay takes keys as they come, or no Ctrl-C would be heard. What it took and
 ## Where
 
 - `core/src/io/child/enclosed.rs`, `core/src/authority/sandbox/launch.rs`, `core/src/authority/sandbox/warrant/trampoline.rs`, `core/src/shell/exec/pipeline/launch.rs` (`PipelineLaunch::membership`).
-- Pinned by `only_a_command_alone_or_last_has_a_terminal_and_never_the_persons`, `what_a_confined_command_leaves_reads_nothing`, `a_free_pager_loses_no_key_to_a_confined_command`, `a_line_typed_over_the_end_is_never_cut`, `a_line_that_no_command_read_refuses_the_next_once` and their neighbours (`ral/tests/integration/cli/pipeline/terminal/confined.rs`), and `a_confined_program_that_is_lent_nothing_holds_no_terminal` (`core/src/io/child/tests.rs`).
+- Pinned by `only_a_command_alone_or_last_has_a_terminal_and_never_the_persons`, `what_a_confined_command_leaves_reads_nothing`, `a_free_pager_loses_no_key_to_a_confined_command`, `a_line_typed_over_the_end_is_never_cut`, `a_line_that_no_command_read_refuses_the_next_once`, `a_refusal_is_neither_forgotten_nor_late`, `an_early_end_of_input_reaches_the_command` and their neighbours (`ral/tests/integration/cli/pipeline/terminal/confined.rs`), and `a_confined_program_that_is_lent_nothing_holds_no_terminal` (`core/src/io/child/tests.rs`).
 
 ## See also
 
