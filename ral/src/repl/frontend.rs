@@ -9,6 +9,7 @@ pub(super) use minimal::MinimalFrontend;
 
 use ral_core::fact::OWN_FAILURE;
 use ral_core::io::terminal;
+use ral_core::sync::LockExt as _;
 use std::io;
 
 use super::prompt::PromptText;
@@ -16,7 +17,7 @@ use super::prompt::PromptText;
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) enum Read {
     Line(String),
-    /// Prompt again: Ctrl-C, input that is not UTF-8, or a key that ran a hook.
+    /// Prompt again: Ctrl-C, input that is not UTF-8, a refused line, or a key that ran a hook.
     Again,
     /// The session ends with this status.
     End(u8),
@@ -27,10 +28,28 @@ pub(super) trait Frontend {
     fn read(&mut self, prompt: &PromptText, interrupted: bool) -> Read;
 }
 
+/// `line` as it was entered, unless a confined command took a start of it that no
+/// editor has shown.
+fn entered(line: String) -> Read {
+    let begun = terminal::UNENDED
+        .lock_ignore_poison()
+        .replace(String::new());
+    if begun.is_some_and(|begun| begun.is_empty()) {
+        return Read::Line(line);
+    }
+    let why = "not run: the command before took the start of this line; type it again";
+    terminal::cmd_error("ral", why);
+    Read::Again
+}
+
 /// What a failed read comes to.
 fn failed(error: &io::Error) -> Read {
     match error.kind() {
-        io::ErrorKind::Interrupted => Read::Again,
+        io::ErrorKind::Interrupted => {
+            // The line's start goes with it.
+            *terminal::UNENDED.lock_ignore_poison() = Some(String::new());
+            Read::Again
+        }
         io::ErrorKind::InvalidData => {
             terminal::cmd_error(
                 "ral",

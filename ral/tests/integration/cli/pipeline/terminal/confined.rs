@@ -2,6 +2,10 @@
 //! confined pipeline it has a private one, and elsewhere none.
 
 use super::*;
+use crate::common::plugins_ral;
+use ral_core::io::ansi::strip;
+use ral_core::syntax::quote_word;
+use ral_core::test_helper::plugins_source;
 use std::os::unix::fs::MetadataExt as _;
 
 /// `body` under a grant that writes in the working directory alone.
@@ -446,6 +450,83 @@ fn a_line_typed_over_the_end_is_never_cut() {
         assert!(settled, "{surface}, {modes}: {text}");
         assert_eq!(printed(&text, "2468"), whole, "{surface}, {modes}: {text}");
     }
+}
+
+/// A line that a key queued is not the person's: it runs, and what they typed over
+/// the command before it is still theirs.
+#[test]
+fn a_queued_line_is_not_refused_for_what_was_typed() {
+    let _proof = ral_core::require_confinement!();
+    let dir = tempfile::tempdir().unwrap();
+    let (go, queued) = (dir.path().join("go"), dir.path().join("queued"));
+    let first = confined("sh -c #'echo up$((6*7)); until [ -e go ]; do sleep 0.02; done'#");
+    let adds = format!(
+        "`key [key: 'ctrl-t', guard: `always, handler: {{ |_| [`run {}, `run 'echo b > queued'] }}]",
+        quote_word(&first)
+    );
+    plugins_ral(
+        dir.path(),
+        &plugins_source(&format!("[[name: p, adds: [{adds}]]]")),
+    );
+    let mut ral = ral_command();
+    ral.args(["-i", "--surface", "readline"])
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .env("TERM", "xterm");
+    let mut session = PtySession::spawn_command(ral);
+    let prompted = session.wait_until(WAIT, |t| t.contains('❯'));
+    assert!(prompted, "{}", session.text());
+    session.send([20]);
+    let up = session.wait_until(WAIT, |t| t.contains("up42"));
+    assert!(up, "{}", session.text());
+    session.wait_for_carried_keys(WAIT);
+    session.send("echo $[12");
+    // The private terminal's echo: waited for here, it is not taken for the editor's.
+    let echoed = session.wait_until(WAIT, |t| t.contains("echo $[12"));
+    assert!(echoed, "{}", session.text());
+    let ended = session.text().len();
+    std::fs::write(go, "").unwrap();
+    let shown = session.wait_until(WAIT, |t| {
+        let after = strip(&t[ended..]);
+        after.contains("echo $[12") || after.contains("not run")
+    });
+    assert!(shown, "{}", session.text());
+    session.send_line("34*2]");
+    let ran = session.wait_until(WAIT, |t| printed(&strip(t), "2468"));
+    assert!(ran && queued.exists(), "{}", session.finish());
+}
+
+/// Ctrl-C at the prompt discards the start of a line, so the next line runs.
+#[test]
+fn a_ctrl_c_drops_the_start_of_a_line() {
+    let _proof = ral_core::require_confinement!();
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = PtySession::spawn_command({
+        let mut ral = ral_command();
+        ral.args(["-i", "--norc"])
+            .current_dir(dir.path())
+            .env("RAL_INTERACTIVE_MODE", "minimal");
+        ral
+    });
+    session.send_line(&confined(
+        "sh -c #'echo up$((6*7)); until [ -e go ]; do sleep 0.02; done'#",
+    ));
+    let up = session.wait_until(WAIT, |t| t.contains("up42"));
+    assert!(up, "{}", session.text());
+    session.wait_for_carried_keys(WAIT);
+    session.send("echo $[12");
+    session.wait_for_taken_keys(WAIT);
+    std::fs::write(dir.path().join("go"), "").unwrap();
+    assert!(prompted_again(&mut session), "{}", session.text());
+    session.send([CTRL_C]);
+    let again = session.wait_until(WAIT, |t| t.matches('❯').count() >= 3);
+    assert!(again, "{}", session.text());
+    session.send_line("echo $[1234*2]");
+    let ran = session.wait_until(WAIT, |t| printed(t, "2468") || t.contains("not run"));
+    let text = session.finish();
+    assert!(ran && printed(&text, "2468"), "{text}");
 }
 
 /// A ral that its shell stopped and sent to the background takes no terminal for

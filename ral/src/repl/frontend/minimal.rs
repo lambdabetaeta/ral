@@ -6,13 +6,17 @@ use ral_core::syntax::parser::needs_continuation;
 use std::io::{self, Write as _};
 
 use super::super::prompt::PromptText;
-use super::{Frontend, Read, failed};
+use super::{Frontend, Read, entered, failed};
 
 pub(in crate::repl) struct MinimalFrontend;
 
 impl Frontend for MinimalFrontend {
     fn read(&mut self, prompt: &PromptText, _: bool) -> Read {
-        read(prompt.shown()).unwrap_or_else(|e| failed(&e))
+        match read(prompt.shown()) {
+            Ok(Read::Line(line)) => entered(line),
+            Ok(read) => read,
+            Err(e) => failed(&e),
+        }
     }
 }
 

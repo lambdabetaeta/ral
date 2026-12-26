@@ -27,17 +27,17 @@ A terminal once given cannot be taken back: no call closes another process's des
 
 ## A line typed over a command's end
 
-The relay takes keys as they come, or no Ctrl-C would be heard. What it took and the command did not read is gone from the person's terminal, and no call puts it back (Linux refuses `TIOCSTI`). So the rule is that **a line is never cut at ral's prompt: it is whole there, or it does not run.**
+The relay takes keys as they come, or no Ctrl-C would be heard. What it took and the command did not read is gone from the person's terminal, and no call puts it back (Linux refuses `TIOCSTI`). So the rule is that **a line is never cut at ral's prompt: it is whole there, or it does not run**, save as under [[#What it does not hold]].
 
 - By lines nobody can read one before its end, so the keys since the last line end are known to be unread. `UNENDED` (`core/src/io/terminal.rs`) carries them to the next prompt as text to edit, or to the next private terminal as keys. Whole lines typed ahead are dropped.
-- With echo off they may be a secret, and with a control character among them they are no plain text. Then nothing is kept, and the next line entered is refused (`Session::iterate`). The minimal frontend cannot show a text to edit, and refuses too.
+- With echo off they may be a secret, and with a control character among them they are no plain text. Then nothing is kept, and the next line entered is refused (`frontend::entered`). The minimal frontend cannot show a text to edit, and refuses too. A line that a key queued is not the person's, and is not checked.
 - In raw mode the command has each key, unless the slave still holds some when it has ended: then the same rule applies. XNU has revoked the slave by then, so there a key typed between the command's last read and its end is not missed. With `less` that is under 5 ms.
 - The person's terminal cannot stay in line mode instead. The private one would echo each line a second time, and turning its echo off for that races with a password prompt that does the same.
 
 ## What it does not hold
 
 - **A line typed over the end of a script's last confined command is still cut at the parent shell's prompt**, and so is one that an unconfined program reads next: ral has no way to give the keys back.
-
+- **ral can take a line for ended, or for read, when it is not.** A program in raw mode that reads greedily, or flushes its input as it ends, may leave the tail of a line to run. `^V^M`, and `^D` in mid-line, count as a line's end.
 - **Terminals by name are the `fs` axis's** ([[design/sandbox-limits|sandbox-limits]]).
 - **`kill -9` of ral during a loan leaves the person's terminal raw**, whatever the command. During an unconfined command, and before private terminals, it stayed as the command had set it. No process is left to put it back.
 - Until a lone command's first word a key is ral's own, so Ctrl-\ then ends the session and not the job, as between two commands. In a pipeline the anchor hears it.

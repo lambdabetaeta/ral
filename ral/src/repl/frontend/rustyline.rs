@@ -24,7 +24,7 @@ use super::super::complete::{RalHelper, painted};
 use super::super::cursor::{erase_drawn, partial_line_marker};
 use super::super::host::ReplHost;
 use super::super::prompt::PromptText;
-use super::{Frontend, Read, failed};
+use super::{Frontend, Read, entered, failed};
 use crate::protocol::EDITOR_HOOK;
 use keys::{Key, Pressed};
 
@@ -129,8 +129,7 @@ impl RustylineFrontend {
                 // A signal that cuts a second key short comes as a `Signal`.
                 Err(ReadlineError::Interrupted | ReadlineError::Signal(_)) => {
                     drop_runs(&mut self.queue);
-                    *terminal::UNENDED.lock_ignore_poison() = Some(String::new());
-                    return Read::Again;
+                    return failed(&std::io::ErrorKind::Interrupted.into());
                 }
                 Err(ReadlineError::Io(e)) => return failed(&e),
                 #[cfg(unix)]
@@ -139,7 +138,7 @@ impl RustylineFrontend {
             };
             // A key submits via `AcceptLine`, so `text` is what stands drawn.
             let Some(Pressed { line, key }) = pressed else {
-                return Read::Line(text);
+                return entered(text);
             };
             let next = match key {
                 Key::ExternalEditor => {
