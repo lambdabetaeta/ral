@@ -12,7 +12,7 @@ use std::fmt;
 use std::io::{self, Write};
 
 /// Of the log's lines and of these words.
-pub(crate) const SHAPE: u32 = 9;
+pub(crate) const SHAPE: u32 = 10;
 
 /// How every line of the log begins.
 pub(super) const LOG_LINE: &[u8] = b"{\"sum\":";
@@ -27,6 +27,10 @@ pub(crate) enum Up {
     Act(Act),
     /// Certify the log up to this line.
     Sync(u64),
+    /// Read the accounts anew, and use `gone` no more from now on.
+    Accounts {
+        gone: Option<String>,
+    },
     /// End the run.
     Quit {},
 }

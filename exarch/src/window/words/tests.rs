@@ -45,7 +45,7 @@ kinds! {
         EngineDisconnected, EngineReplacing, TeardownFailed, TurnStarted, UsageDelta, Cancelled,
         Error, Nudge, ProviderError, Retried, SystemNote, Reap, Prune,
     }
-    up: Up { Hello, Act, Sync, Quit }
+    up: Up { Hello, Act, Sync, Accounts, Quit }
     asking: Asking { Post, Read, Rewrite, Model, Folder, Recall, Stop }
     down: Down { Greeting, Present, Certified, Declined, Trouble, Over }
 }
@@ -138,6 +138,9 @@ fn ups() -> Vec<Up> {
             window: token(),
         },
         Up::Sync(4),
+        Up::Accounts {
+            gone: Some("openai".into()),
+        },
         Up::Quit {},
     ];
     ups.extend(deeds.into_iter().map(|deed| {

@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 1077f1371
-generated_at_date: 2026-12-25
+generated_at_commit: f0e2b8448
+generated_at_date: 2026-12-26
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.rs]
 ---
 
@@ -17,10 +17,10 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 ## Identity and credentials
 
 - `identity.rs`: `Service`, `Account`, `AccountId`, `ServiceName`, `Login`, `Auth`, `Billing`, `Prices`, `Meter`, `ModelProtocol`, `HostedSearch`; `built_in_services` (ten key-bearing services and the three `Login::ALL` sign-ins); `label` and `label_in_service`; `key_var`; `adapter_for_protocol`.
-- `credential.rs`: `Credential` (a key, a sign-in or none; `prepare`, `auth_data`) and `Access`, the environment's, the saved one and a declared service's fall-back to none, which every clone of an `Account` shares; `Account::{credential, is_available, save, forget, withdraw, tails}`; `CredentialStore`, the known accounts (`resolve_and_scrub`, `read_vault`, `add_login`, `declare`, `retire`); `Secret` and `redacted`; the `seal` and `erase` scrub.
+- `credential.rs`: `Credential` (a key, a sign-in or none; `prepare`, `auth_data`) and `Access`, the environment's, the saved one and a declared service's fall-back to none, which every clone of an `Account` shares; `Account::{credential, is_available, save, forget, withdraw, tails}`; `CredentialStore`, the known accounts (`resolve_and_scrub`, `of`, `add_sign_ins`, `read_vault`, `add_login`, `declare`, `retire`, and `asked` with `renew`, which take on a fresh reading unless a later one was asked for); `Secret` and `redacted`; the `seal` and `erase` scrub.
 - `keychain.rs`: `Keychain::for_app`, the platform credential manager behind one `keyring` entry per `(app, account id)`, with an owner-only `keys.json` fallback; `Vault` says where secrets land.
 - `accounts.rs`: the rows an accounts screen draws (`Entry`, `Source`), `declare_endpoint`, `withdrawable`, `checked_key`, `find`.
-- `../wallet.rs`: `Wallet` (`of`, `prepare`, `set_key`, `forget_key`, `add_endpoint`, `forget_endpoint`), the one route by which a product changes its keys and declarations.
+- `../wallet.rs`: `Wallet` (`of`, `prepare`, `refresh`, `set_key`, `forget_key`, `add_endpoint`, `forget_endpoint`), the one route by which a product changes its keys and declarations.
 - `oauth/`: `mod.rs` (`OAuthToken`, `Grant`, `SignIn`, `Method`, `login_flow`, `token_path`, `Revocation`, the flat store schema, `RefreshError`); `chatgpt.rs`, `codex.rs`, `grok.rs` (issuer-specific flows); `session.rs` (`CredentialHandle`, `StoreLease`, the process-lived refresh executor, `DEADLINE`, `EXCHANGE_BUDGET`); `loopback.rs` (the browser-callback listener, `CALLBACK_PATH`).
 
 ## Catalogs and selection

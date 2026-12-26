@@ -64,7 +64,7 @@ pub(crate) fn run(
             _ => {}
         }
     };
-    let (mut app, inbox) = open(window, ctx.bureau.is_none(), first, vi);
+    let (mut app, inbox) = open(window, ctx.attached, first, vi);
     if let Some(warning) = warning {
         app.push_error(first, &warning);
     }
@@ -255,7 +255,7 @@ pub(super) fn ui_loop(
             })?;
             dirty = true;
         }
-        if let (Some(Overlay::Picker(s, _)), Some(bureau)) = (&mut tui.app.overlay, ctx.bureau) {
+        if let (Some(Overlay::Picker(s, _)), Ok(bureau)) = (&mut tui.app.overlay, ctx.bureau) {
             s.poll(bureau);
         }
         dirty |= taken > 0;

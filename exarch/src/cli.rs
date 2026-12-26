@@ -409,9 +409,9 @@ pub enum Command {
     },
     /// Open a window on a run that lives.
     ///
-    /// Everything is there that its own window shows, except `/model`,
-    /// `/login`, `/providers` and `/limits`. `/detach`, or closing the terminal,
-    /// leaves the run alone; `/quit` ends it.
+    /// Everything is there that its own window shows, except that on another
+    /// machine there is no `/model`, `/login`, `/providers` or `/limits`.
+    /// `/detach`, or closing the terminal, leaves the run alone; `/quit` ends it.
     Attach {
         /// The name of the run's folder, or the beginning of the run's own name.
         /// Not needed where only one lives.

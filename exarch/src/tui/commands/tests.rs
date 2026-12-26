@@ -62,12 +62,12 @@ fn an_attached_window_leaves_the_run_to_itself_and_has_none_of_its_accounts() {
 
     app.attached = true;
     let attached = CommandCtx {
-        bureau: None,
+        bureau: Err("the accounts are kept elsewhere"),
         ..ctx()
     };
     assert_eq!(route_submit("/login".into(), &mut app, &attached), None);
     assert!(app.overlay.is_none());
-    assert!(text(&mut app, agent.id()).contains("exarch login"));
+    assert!(text(&mut app, agent.id()).contains("the accounts are kept elsewhere"));
     let left = route_submit("/detach".into(), &mut app, &attached);
     assert_eq!(left, Some(Handoff::Detach));
 }

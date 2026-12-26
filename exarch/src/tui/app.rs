@@ -37,9 +37,10 @@ const SCROLL_STEP: isize = 3;
 /// The handles a submitted line is serviced against, bundled so the command
 /// path — `route_submit` into `pick_model` / `login` — threads one context.
 pub(crate) struct CommandCtx<'a> {
-    /// The run's accounts, in the window of its own process; an attached window
-    /// has none.
-    pub(crate) bureau: Option<&'a Bureau>,
+    /// This computer's accounts, or why the window has none.
+    pub(crate) bureau: Result<&'a Bureau, &'a str>,
+    /// Whether the run is another process's, so that the window can leave it.
+    pub(crate) attached: bool,
     /// Where the window was opened.
     pub(crate) cwd: &'a CwdPath,
     /// A second stream to the run, for `/export`.

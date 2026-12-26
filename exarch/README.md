@@ -263,8 +263,12 @@ Where no socket can be made (a very long `XDG_STATE_HOME`, say), `--detach` is
 refused, and a plain `exarch` works with its own window alone.
 
 `/detach`, a closed terminal or a lost connection leave the exarchate alone;
-`/quit` ends it, from any window. Several windows may be open on one. In an
-attached window `/model`, `/login`, `/providers` and `/limits` are missing for now.
+`/quit` ends it, from any window. Several windows may be open on one. `/model`, `/login`,
+`/providers` and `/limits` work in every window on the exarchate's own computer, and
+there alone: the accounts are kept on that machine. Each reads the saved keys and
+sign-ins anew, and so does the exarchate: a key withdrawn in one window is dropped
+at once by that window's exarchate, and by others when one of the four is next used
+in a window on them.
 One that plain `exarch` began can be attached to as well, and ends with its own
 terminal.
 

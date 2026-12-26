@@ -320,7 +320,7 @@ fn a_run_begun_over_ssh_is_worked_and_ended_from_windows_elsewhere() {
     assert_eq!((there.posts("marmalade"), withdrawn()), (2, 1));
 
     two.enter("/model");
-    two.shows("--resume");
+    two.shows("accounts are kept");
     one.enter("/rewind");
     one.press("\r");
     let rewound = |line: &Value| !rows(line, "rewound").is_empty();

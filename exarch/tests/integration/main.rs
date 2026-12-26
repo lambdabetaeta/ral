@@ -3,6 +3,8 @@
 #![allow(clippy::disallowed_methods, reason = "test code")]
 
 #[cfg(target_os = "linux")]
+mod accounts;
+#[cfg(target_os = "linux")]
 mod before;
 mod credentials;
 mod founding;

@@ -22,6 +22,7 @@ use crate::record::Memory;
 use crate::window::{Read, Rewrite};
 use jiff::Timestamp;
 use ral_core::environ::EnvVars;
+use ral_core::sync::LockExt as _;
 
 /// A command's trailing argument.
 pub(super) enum Arg {
@@ -207,8 +208,7 @@ pub(super) enum Command {
     Quit,
 }
 
-/// The commands that need the run's accounts, which only the window of its own
-/// process has.
+/// The commands that need the accounts.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Accounts {
     Model,
@@ -218,31 +218,36 @@ pub(super) enum Accounts {
 }
 
 impl Accounts {
+    /// [`Self::show`] once the stores are read anew, here and by the exarchate.
     fn run(self, app: &mut App, bureau: &Bureau) {
+        let Some(holdings) = bureau.holdings().cloned() else {
+            return self.show(app, bureau);
+        };
+        let (jobs, opened) = (app.jobs.clone(), app.overlay_gen);
+        std::thread::spawn(move || {
+            let asking = holdings.store.lock_ignore_poison().asked(None);
+            let unread = crate::reread(&holdings, asking);
+            let _ = jobs.send(Box::new(move |app, ctx| {
+                // Said after the reading here: in one process a later asking would void it.
+                app.window.accounts(None);
+                if let Some(why) = unread.filter(|_| app.attached) {
+                    app.push_error(app.tabs.focused(), &why);
+                }
+                if let Ok(bureau) = ctx.bureau
+                    && (self == Self::Limits || app.overlay_gen == opened)
+                {
+                    self.show(app, bureau);
+                }
+            }));
+        });
+    }
+
+    fn show(self, app: &mut App, bureau: &Bureau) {
         match self {
             Self::Model => pick_model(app, bureau),
             Self::Login => login::login(app),
             Self::Providers => providers::providers(app, bureau),
             Self::Limits => cmd_limits(app, bureau),
-        }
-    }
-
-    /// What an attached window says instead.
-    fn refusal(self) -> &'static str {
-        match self {
-            Self::Model => {
-                "an attached window cannot switch the model yet: /quit, and `exarch --detach \
-                 --resume --model NAME` on the exarchate's machine goes on with another"
-            }
-            Self::Login => "keys are kept on the run's machine: sign in there, with `exarch login`",
-            Self::Providers => {
-                "keys are kept on the run's machine: manage them there, with /providers in a \
-                 plain `exarch`"
-            }
-            Self::Limits => {
-                "an attached window cannot ask for the limits yet: /limits in a plain `exarch` \
-                 on the run's machine shows them"
-            }
         }
     }
 }
@@ -569,8 +574,8 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         Command::Copy => cmd_copy(app),
         Command::Export(path) => cmd_export(app, &path, ctx),
         Command::Accounts(command) => match ctx.bureau {
-            Some(bureau) => command.run(app, bureau),
-            None => app.push_error(app.tabs.focused(), command.refusal()),
+            Ok(bureau) => command.run(app, bureau),
+            Err(why) => app.push_error(app.tabs.focused(), why),
         },
         Command::Clear => app.post_rewrite(Rewrite::Clear),
         Command::Close => app.post_rewrite(Rewrite::Close),

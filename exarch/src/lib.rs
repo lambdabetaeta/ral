@@ -268,7 +268,9 @@ fn launch(mut c: cli::Launch, mode: Frontend, prompt: Option<String>) -> Result<
         }
         Some(Taken::Window(run, window)) => {
             let vi = matches!(mode, Frontend::Terminal { vi: true });
-            watch(&window::attach::Machine::Here, &run, *window, vi, watching)
+            let bureau = Bureau::Live(process.holdings.clone());
+            let here = window::attach::Machine::Here;
+            watch(&here, &run, *window, Ok(&bureau), vi, watching)
         }
     }
 }
@@ -411,11 +413,18 @@ fn run_name(run: &OwnDir) -> String {
 /// `exarch attach`: a window on a run, until he leaves it or the run is over.
 fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), String> {
     let machine = window::attach::Machine::named(at)?;
+    let bureau = match machine {
+        // Before any thread; a keychain is asked only once a command needs it.
+        window::attach::Machine::Here => (wallet().and_then(|wallet| wallet.swept()))
+            .map(|store| Bureau::Live(Holdings::new(store, app::EXARCH))),
+        window::attach::Machine::At { .. } => Err(ELSEWHERE.into()),
+    };
     let run = machine.chosen(wanted)?;
     let dial = || machine.dial(&run);
     let window =
         window::Window::open(&dial).map_err(|why| format!("could not attach to {run}: {why}"))?;
-    watch(&machine, &run, window, vi, || {
+    let bureau = bureau.as_ref().map_err(String::as_str);
+    watch(&machine, &run, window, bureau, vi, || {
         // From here a terminal that closes ends the window, and not the process before it has
         // kept the draft.
         let (_mode, terminal, _warn) = TerminalState::probe_from_env();
@@ -434,6 +443,7 @@ fn watch(
     machine: &window::attach::Machine,
     run: &str,
     window: window::Window,
+    bureau: Result<&Bureau, &str>,
     vi: bool,
     screen: impl FnOnce() -> Result<tui::Screen, String>,
 ) -> Result<(), String> {
@@ -441,7 +451,8 @@ fn watch(
     let dial = || machine.dial(run);
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
     let ctx = tui::CommandCtx {
-        bureau: None,
+        bureau,
+        attached: true,
         cwd: &cwd,
         dial: &dial,
         runs: None,
@@ -630,7 +641,8 @@ impl Launching<'_> {
         let window = window::Window::before(about(&self.info, self.run, BTreeMap::new(), None))
             .map_err(|why| format!("the window cannot open: {why}"))?;
         let ctx = tui::CommandCtx {
-            bureau: Some(&self.opened.bureau),
+            bureau: Ok(&self.opened.bureau),
+            attached: false,
             cwd: self.info.cwd,
             dial: &|| Err(io::Error::other("the run has not begun")),
             runs: Some(&|| self.others()),
@@ -764,7 +776,8 @@ impl Launching<'_> {
                 let hub = hub(host, info, run, bureau, alone);
                 hub.host(host.feed(), |dial| {
                     let ctx = tui::CommandCtx {
-                        bureau: Some(bureau),
+                        bureau: Ok(bureau),
+                        attached: false,
                         cwd: info.cwd,
                         dial,
                         runs: None,
@@ -911,6 +924,15 @@ fn holdings() -> Result<Holdings, String> {
     Ok(Holdings::new(wallet()?.prepare()?, app::EXARCH))
 }
 
+/// [`wallet::Wallet::refresh`] from exarch's own stores.
+fn reread(holdings: &Holdings, asking: u64) -> Option<String> {
+    wallet().map_or_else(Some, |wallet| wallet.refresh(holdings, asking))
+}
+
+/// What a window says of the accounts of an exarchate on another machine.
+const ELSEWHERE: &str = "the accounts are kept on the exarchate's machine: use /model, /login, \
+                         /providers and /limits in a window there";
+
 fn wallet() -> Result<wallet::Wallet, String> {
     wallet::Wallet::of(app::EXARCH, config::CONFIG_FILE, config::LABEL)
         .map_err(|error| error.to_string())
@@ -974,7 +996,8 @@ fn hub(
     let about = about(info, run, host.resumed().clone(), alone);
     let project = (app::EXARCH.project(info.cwd.as_path())).map_err(|error| error.to_string());
     let save = window::serve::saving_in(project);
-    let hub = window::serve::Hub::new(host.port(), Arc::clone(bureau), about, save);
+    let bureau = Arc::clone(bureau);
+    let hub = window::serve::Hub::new(host.port(), bureau, about, save, Box::new(reread));
     Arc::new(hub)
 }
 

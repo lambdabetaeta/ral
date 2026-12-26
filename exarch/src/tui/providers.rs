@@ -162,6 +162,15 @@ pub(super) enum Action {
 }
 
 impl Change {
+    /// The account whose saved credential this drops.
+    fn removes(&self) -> Option<&str> {
+        match self {
+            Self::ForgetKey(id) | Self::Remove(id) => Some(id),
+            Self::SetKey { id, key } => key.trim().is_empty().then_some(id),
+            Self::AddEndpoint { .. } => None,
+        }
+    }
+
     /// What was done, to whom, and how it went.
     fn apply(
         self,
@@ -554,7 +563,7 @@ pub(super) fn input(
     app: &mut App,
     ctx: &CommandCtx<'_>,
 ) -> bool {
-    let Some(holdings) = ctx.bureau.and_then(Bureau::holdings) else {
+    let Some(holdings) = ctx.bureau.ok().and_then(Bureau::holdings) else {
         return false;
     };
     if o.signing_out && !matches!(input, Input::Cancel) {
@@ -592,6 +601,7 @@ pub(super) fn input(
                     "signed out of {label}; choose an account with /model before the next request"
                 );
                 drop(jobs.send(Box::new(move |app, _| {
+                    app.window.accounts(succeeded.then_some(id.as_str()));
                     if app.overlay_gen == opened
                         && let Some(Overlay::Providers(p)) = &mut app.overlay
                     {
@@ -615,7 +625,13 @@ pub(super) fn input(
             });
             return true;
         }
-        Action::Change(change) => change.apply(&o.wallet, holdings),
+        Action::Change(change) => {
+            let gone = change.removes().map(str::to_owned);
+            let applied = change.apply(&o.wallet, holdings);
+            app.window
+                .accounts(gone.as_deref().filter(|_| applied.2.is_ok()));
+            applied
+        }
     };
     let label = o.label(&id);
     let fresh = entries(&holdings.store.lock_ignore_poison());

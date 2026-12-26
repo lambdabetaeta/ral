@@ -507,7 +507,7 @@ pub(super) fn input(
                 flow.store(true, Ordering::Relaxed);
             }
             if l.back
-                && let Some(bureau) = ctx.bureau
+                && let Ok(bureau) = ctx.bureau
             {
                 providers::providers(app, bureau);
             }
@@ -540,7 +540,7 @@ pub(super) fn input(
                             if cancel.load(Ordering::Relaxed) {
                                 return;
                             }
-                            let Some(bureau) = ctx.bureau else { return };
+                            let Ok(bureau) = ctx.bureau else { return };
                             match result {
                                 Ok((token, replaced)) => {
                                     let back =
@@ -585,6 +585,7 @@ fn apply_login(app: &mut App, bureau: &Bureau, login: &oauth::CredentialHandle, 
             return;
         }
     };
+    app.window.accounts(None);
     note_login(app, &id, &label, replaced);
 }
 

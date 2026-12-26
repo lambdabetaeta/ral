@@ -94,6 +94,7 @@ fn hub(host: &Host, project: Result<OwnDir, String>) -> Hub {
         bureau,
         About::for_test(resumed),
         saving_in(project),
+        Box::new(|_, _| None),
     )
 }
 
@@ -390,7 +391,13 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
     let bureau = Arc::new(Bureau::scripted([]));
     let project = Err("no project".into());
     let about = About::for_test(BTreeMap::new());
-    let hub = Hub::new(port, bureau, about, saving_in(project));
+    let hub = Hub::new(
+        port,
+        bureau,
+        about,
+        saving_in(project),
+        Box::new(|_, _| None),
+    );
     hub.host(feed.rx(), |dial| {
         let mut window = Window::open(dial).unwrap();
         assert_eq!(born(&mut window), id);
@@ -525,7 +532,8 @@ fn over_agent(body: impl FnOnce(&mut Agent, &Dial<'_>, Window, AgentId)) {
     let port = crate::port::Port::new(agent.fleet.log.clone());
     let bureau = Arc::new(Bureau::scripted([]));
     let about = About::for_test(BTreeMap::new());
-    let hub = Hub::new(port, bureau, about, saving_in(Err("no project".into())));
+    let save = saving_in(Err("no project".into()));
+    let hub = Hub::new(port, bureau, about, save, Box::new(|_, _| None));
     hub.host(feed.rx(), |dial| {
         let mut window = Window::open(dial).unwrap();
         assert_eq!(born(&mut window), id);
@@ -690,7 +698,8 @@ fn what_waits_and_a_rewind_are_told_from_the_moment_they_are_sent() {
     let port = crate::port::Port::new(agent.fleet.log.clone());
     let bureau = Arc::new(Bureau::scripted([]));
     let about = About::for_test(BTreeMap::new());
-    let hub = Hub::new(port, bureau, about, saving_in(Err("no project".into())));
+    let save = saving_in(Err("no project".into()));
+    let hub = Hub::new(port, bureau, about, save, Box::new(|_, _| None));
     hub.host(feed.rx(), |dial| {
         let mut window = Window::open(dial).unwrap();
         assert_eq!(born(&mut window), id);

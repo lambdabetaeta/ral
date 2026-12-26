@@ -45,7 +45,8 @@
 - On Windows a window reaches that computer's own exarchates alone: places are not there yet.
 - An agent's command is the same user, so the folder is denied like the keys, wherever a grant confines files ([[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]]). Without such a grant nothing tells the agent's shell from the user: [[design/sandbox-limits|sandbox-limits]].
 - No act of a window changes a grant.
-- An attached window has none of the run's accounts: keys are typed where they are kept.
+- **The accounts are read by each process from the stores of its machine, and no key is sent.** A window that changes them, or that opens one of `/model`, `/login`, `/providers` and `/limits`, tells the exarchate to read them anew, naming an account that is to be used no more; the exarchate drops that account's saved key before it obeys the window's next word, and reads the stores on a thread of its own, since a keychain may hang. A reading overtaken by a later asking is thrown away, so a late one revives nothing. An exarchate that another window's change does not reach learns of it at the next of the four commands used on it.
+- A window on another machine has no accounts to show: keys are typed where they are kept.
 
 ## Rejected
 

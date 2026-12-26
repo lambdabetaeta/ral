@@ -11,7 +11,7 @@ use super::words::{
 use super::{Dial, Ends, broken, next_line};
 use crate::app::now_unix_ms;
 use crate::port::{Asked, BusReceiver, Command, Deed, Port, Reach, Signal};
-use crate::provider::{Bureau, state};
+use crate::provider::{Bureau, Holdings, state};
 use crate::record::{Commit, Cursor, Record, Token};
 use ral_core::own::OwnDir;
 use ral_core::sync::{CondvarExt as _, LockExt as _};
@@ -37,8 +37,12 @@ pub(crate) fn saving_in(project: Result<OwnDir, String>) -> Save {
     })
 }
 
+/// Reads the accounts anew for the asking of this number, and says what could not be read.
+pub(crate) type Reread = Box<dyn Fn(&Holdings, u64) -> Option<String> + Send + Sync>;
+
 pub(crate) struct Hub {
     port: Port,
+    reread: Reread,
     bureau: Arc<Bureau>,
     about: About,
     save: Save,
@@ -75,7 +79,13 @@ impl<F: FnMut()> Drop for Finally<F> {
 }
 
 impl Hub {
-    pub(crate) fn new(port: Port, bureau: Arc<Bureau>, about: About, save: Save) -> Self {
+    pub(crate) fn new(
+        port: Port,
+        bureau: Arc<Bureau>,
+        about: About,
+        save: Save,
+        reread: Reread,
+    ) -> Self {
         let state = State {
             reach: port.reach(),
             presents: Presents::default(),
@@ -86,6 +96,7 @@ impl Hub {
         };
         Self {
             port,
+            reread,
             bureau,
             about,
             save,
@@ -303,7 +314,7 @@ impl Hub {
         thread::scope(|scope| {
             let reader = scope.spawn(move || {
                 let _left = left;
-                self.obey(number, &window, input, &lines)
+                self.obey(scope, number, &window, input, &lines)
             });
             let _certifier = scope.spawn(move || {
                 for line in certify {
@@ -339,8 +350,9 @@ impl Hub {
     }
 
     /// Do what window `number` asks until it has no more to say.
-    fn obey(
-        &self,
+    fn obey<'scope>(
+        &'scope self,
+        scope: &'scope thread::Scope<'scope, '_>,
         number: u64,
         window: &Token,
         mut input: impl BufRead,
@@ -363,6 +375,10 @@ impl Hub {
                     }
                 }
                 Up::Sync(line) => Some(line),
+                Up::Accounts { gone } => {
+                    self.reread_accounts(scope, gone.as_deref());
+                    None
+                }
                 Up::Quit {} => {
                     self.port.end_run();
                     None
@@ -372,6 +388,24 @@ impl Hub {
             line.map(|line| certify.send(line));
         }
         Ok(())
+    }
+
+    /// `gone` is dropped before the next word is obeyed; the stores, which may hang, are read
+    /// on a thread of their own.
+    fn reread_accounts<'scope>(
+        &'scope self,
+        scope: &'scope thread::Scope<'scope, '_>,
+        gone: Option<&str>,
+    ) {
+        let Some(holdings) = self.bureau.holdings() else {
+            return;
+        };
+        let asking = holdings.store.lock_ignore_poison().asked(gone);
+        let _reading = scope.spawn(move || {
+            if let Some(why) = (self.reread)(holdings, asking) {
+                self.change(|state| state.troubles.push(why));
+            }
+        });
     }
 
     fn act(&self, window: Token, act: Act) -> Result<Option<u64>, String> {
@@ -478,7 +512,14 @@ mod tests {
     use super::*;
     use crate::agent::testkit;
     use crate::app::EXARCH;
+    use crate::provider::accounts::find;
+    use crate::provider::credential::CredentialStore;
     use crate::record::{AgentId, NonEmpty, Record, Transient};
+    use crate::window::seen::tests::WAIT;
+
+    fn unread() -> Reread {
+        Box::new(|_, _| None)
+    }
 
     /// How far a window that has read nothing is told.
     fn untold() -> Told {
@@ -497,7 +538,7 @@ mod tests {
         ral_core::isolated!(
             a_window_comes_by_the_socket_and_hears_the_end_of_the_run,
             || {
-                use crate::window::{News, attach, seen::tests::WAIT};
+                use crate::window::{News, attach};
                 const RUN: &str = "2026-12-24-101502-4711";
                 let state = tempfile::tempdir().unwrap();
                 // SAFETY: the test has a process of its own.
@@ -506,7 +547,7 @@ mod tests {
                 let bureau = Arc::new(Bureau::scripted([]));
                 let about = About::for_test(BTreeMap::new());
                 let save = saving_in(Err("none".into()));
-                let hub = Arc::new(Hub::new(host.port(), bureau, about, save));
+                let hub = Arc::new(Hub::new(host.port(), bureau, about, save, unread()));
                 let socket = Socket::bind(EXARCH, RUN).unwrap();
                 let mut hearing = None;
                 let come = || {
@@ -527,11 +568,58 @@ mod tests {
     }
 
     #[test]
+    fn a_withdrawal_is_obeyed_at_once_though_the_stores_hang() {
+        const KEY: &str = "sk-planted-in-the-store";
+        let store = CredentialStore::of(Vec::new());
+        let account = find(&store, "openrouter").unwrap();
+        account.save(KEY.into());
+        let holdings = Holdings::offline_for_test(store);
+        let (release, hung) = mpsc::channel::<()>();
+        let hung = Mutex::new(hung);
+        let reread: Reread = Box::new(move |_, _| {
+            let _ = hung.lock_ignore_poison().recv_timeout(WAIT);
+            None
+        });
+        let host = testkit::host(testkit::trunk(false));
+        let bureau = Arc::new(Bureau::Live(holdings));
+        let about = About::for_test(BTreeMap::new());
+        let save = saving_in(Err("none".into()));
+        let hub = Hub::new(host.port(), bureau, about, save, reread);
+        let began = Instant::now();
+        hub.host(host.feed(), |dial| {
+            let (from_run, mut to_run) = dial().unwrap();
+            let words = [
+                Up::Hello {
+                    shape: SHAPE,
+                    window: Token::mint().unwrap(),
+                },
+                Up::Accounts {
+                    gone: Some("openrouter".into()),
+                },
+                Up::Quit {},
+            ];
+            for word in &words {
+                say(&mut to_run, word).unwrap();
+            }
+            let mut from_run = BufReader::new(from_run);
+            let mut told = Vec::new();
+            while !told.ends_with(b"{\"over\":{}}\n") {
+                told.extend(next_line(&mut from_run).unwrap().expect("a word"));
+            }
+            assert!(account.credential().is_none());
+            assert!(!String::from_utf8(told).unwrap().contains(KEY));
+            assert!(began.elapsed() < WAIT, "the stores held up the words");
+            drop(release);
+        });
+    }
+
+    #[test]
     fn a_delta_and_its_line_in_one_round_leave_nothing_unfinished() {
         let host = testkit::host(testkit::trunk(false));
         let bureau = Arc::new(Bureau::scripted([]));
         let about = About::for_test(BTreeMap::new());
-        let hub = Hub::new(host.port(), bureau, about, saving_in(Err("none".into())));
+        let save = saving_in(Err("none".into()));
+        let hub = Hub::new(host.port(), bureau, about, save, unread());
         let _ = hub.change(|state| state.declined.insert(1, Vec::new()));
         let id = AgentId::new(0);
         hub.hear(Signal::Born(id, None));
@@ -558,6 +646,7 @@ mod tests {
             bureau,
             About::for_test(BTreeMap::new()),
             saving_in(project),
+            unread(),
         );
         let declined = vec![(1, "no".into())];
         let _ = hub.change(|state| state.declined.insert(1, declined));

@@ -80,13 +80,22 @@ impl Keychain {
     /// A blank or control-bearing entry reads as `None`: it authenticates
     /// nothing, and a provider bound to it would fail in the middle of a
     /// conversation rather than here.
-    pub fn read(self, id: &str) -> Option<Secret> {
-        let raw = match self.entry(id).ok()? {
-            Some(entry) => entry.get_password().ok()?,
-            // A query: a fallback file that cannot be read holds no key.
-            None => self.read_fallback().ok()?.remove(id)?,
+    ///
+    /// # Errors
+    /// A sentence naming the vault that cannot say whether it holds one.
+    pub fn read(self, id: &str) -> Result<Option<Secret>, String> {
+        let raw = match self.entry(id)? {
+            Some(entry) => match entry.get_password() {
+                Ok(raw) => Some(raw),
+                Err(keyring::Error::NoEntry) => None,
+                Err(e) => {
+                    let vault = self.vault();
+                    return Err(format!("could not read the {id} key in {vault}: {e}"));
+                }
+            },
+            None => self.read_fallback()?.remove(id),
         };
-        Secret::key(&raw)
+        Ok(raw.and_then(|raw| Secret::key(&raw)))
     }
 
     /// Keep `key` under `id`, replacing whatever was there.
@@ -206,7 +215,7 @@ impl SecretVault for Keychain {
     /// service name, so this is the same entry [`Keychain::store`] filed a
     /// typed key under. [`super::credential::CredentialStore::read_vault`]
     /// asks only for the accounts that take a key.
-    fn read(&self, account: &Account) -> Option<Secret> {
+    fn read(&self, account: &Account) -> Result<Option<Secret>, String> {
         Self::read(*self, account.id.as_str())
     }
 }

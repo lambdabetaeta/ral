@@ -39,7 +39,8 @@ pub(in crate::tui) fn serve(
         let bureau = Arc::new(Bureau::scripted([]));
         let about = About::for_test(resumed);
         let project = Err("no project in this fixture".into());
-        let hub = Hub::new(port, bureau, about, saving_in(project));
+        let save = saving_in(project);
+        let hub = Hub::new(port, bureau, about, save, Box::new(|_, _| None));
         hub.host(feed.rx(), |dial| {
             for answer in asked {
                 let _ = answer.send(dial());
@@ -167,7 +168,8 @@ pub(in crate::tui) fn ctx() -> CommandCtx<'static> {
     static CWD: std::sync::LazyLock<ral_core::path::CwdPath> =
         std::sync::LazyLock::new(|| ral_core::host::cwd().expect("test process has a cwd"));
     CommandCtx {
-        bureau: Some(&BUREAU),
+        bureau: Ok(&BUREAU),
+        attached: false,
         cwd: &CWD,
         dial: &|| Err(io::Error::other("this fixture dials nothing")),
         runs: Some(&|| Ok(Vec::new())),

@@ -10,7 +10,7 @@ use crate::config;
 use crate::provider::Holdings;
 use crate::provider::accounts::{checked_key, declare_endpoint, find, withdrawable};
 use crate::provider::credential::CredentialStore;
-use crate::provider::identity::{Account, Auth, Service};
+use crate::provider::identity::{Account, AccountId, Auth, Service};
 use crate::provider::keychain::Keychain;
 use ral_core::own::{OwnError, UserFile};
 use ral_core::path::XdgKind;
@@ -49,7 +49,8 @@ impl Wallet {
     /// the credential scrub mutates the environment.
     pub fn prepare(&self) -> Result<CredentialStore, String> {
         let store = self.swept()?;
-        store.read_vault(&self.keychain);
+        // At launch, what cannot be read is not offered.
+        let _ = store.read_vault(&self.keychain);
         Ok(store)
     }
 
@@ -65,6 +66,33 @@ impl Wallet {
     pub(crate) fn swept(&self) -> Result<CredentialStore, String> {
         let declared = config::load_declared(&self.declarations, self.label)?.services;
         Ok(CredentialStore::resolve_and_scrub(declared))
+    }
+
+    /// The accounts that the declarations and the sign-ins name, with no keychain asked.
+    fn listed(&self) -> Result<CredentialStore, String> {
+        let declared = config::load_declared(&self.declarations, self.label)?.services;
+        let mut listed = CredentialStore::of(declared);
+        (listed.add_sign_ins()).map_err(|why| format!("could not read the sign-ins: {why}"))?;
+        Ok(listed)
+    }
+
+    /// Have `holdings` take on what the stores hold now, for the `asking` that
+    /// [`CredentialStore::asked`] numbered; it blocks on them. Returns what could not be read.
+    pub(crate) fn refresh(&self, holdings: &Holdings, asking: u64) -> Option<String> {
+        let renew = |fresh, unread: &[AccountId]| {
+            (holdings.store.lock_ignore_poison()).renew(fresh, unread, asking);
+        };
+        let unread = self.listed().and_then(|listed| {
+            // First with the keys as they are: a keychain that hangs delays no withdrawal.
+            let every: Vec<_> = listed.known().map(|account| account.id.clone()).collect();
+            renew(listed, &every);
+            let fresh = self.listed()?;
+            let (ids, whys): (Vec<_>, Vec<_>) =
+                fresh.read_vault(&self.keychain).into_iter().unzip();
+            renew(fresh, &ids);
+            whys.into_iter().next().map_or(Ok(()), Err)
+        });
+        (unread.err()).map(|why| format!("the accounts stay as they were: {why}"))
     }
 
     /// Save `key` for the account named `id`, in force at once unless the
@@ -227,6 +255,14 @@ mod tests {
             let half = "return [providers: [";
             std::fs::write(wallet.declarations.path(), half).unwrap();
             assert!(add(&one, "third").is_err());
+            // A reading of it fails too, and so does what `attach` makes of it.
+            let known = |holdings: &Holdings| holdings.store.lock_ignore_poison().known().len();
+            let before = known(&one);
+            let asking = one.store.lock_ignore_poison().asked(None);
+            let why = wallet.refresh(&one, asking).expect("it says why");
+            assert!(why.starts_with("the accounts stay as they were: "), "{why}");
+            assert_eq!(known(&one), before);
+            assert!(wallet.swept().is_err());
             let left = std::fs::read_to_string(wallet.declarations.path()).unwrap();
             assert_eq!(left, half);
         });

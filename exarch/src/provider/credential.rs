@@ -260,6 +260,25 @@ impl Account {
         *self.access.layers() = Layers::default();
     }
 
+    /// Take on `fresh`'s saved credential. The one held stays where it says the same, and with
+    /// it its signer and what its service has said.
+    fn adopt(&self, fresh: &Self) {
+        let read = fresh.access.layers().saved.take();
+        let mut layers = self.access.layers();
+        let kinds = (layers.saved.iter())
+            .zip(&read)
+            .next()
+            .map(|(held, read)| (&held.kind, &read.kind));
+        let same = match kinds {
+            Some((Kind::Key(held), Kind::Key(read))) => held == read,
+            Some((Kind::SignIn(held), Kind::SignIn(_))) => !held.is_retired(),
+            _ => false,
+        };
+        if !same {
+            layers.saved = read;
+        }
+    }
+
     /// The tails of the environment's key and of the saved one.
     pub fn tails(&self) -> (Option<String>, Option<String>) {
         let layers = self.access.layers();
@@ -276,13 +295,17 @@ impl Account {
 /// The platform credential manager, implemented by
 /// [`crate::provider::keychain::Keychain`].
 pub trait SecretVault {
-    fn read(&self, account: &Account) -> Option<Secret>;
+    /// # Errors
+    /// Why it cannot say whether it holds a key.
+    fn read(&self, account: &Account) -> Result<Option<Secret>, String>;
 }
 
 /// Every known account.
 #[derive(Default)]
 pub struct CredentialStore {
     accounts: Vec<Account>,
+    /// How often the accounts were to be read anew.
+    askings: u64,
 }
 
 impl CredentialStore {
@@ -297,14 +320,9 @@ impl CredentialStore {
     /// session worker thread exists), so the env scrub races nothing.
     pub fn resolve_and_scrub(declared: Vec<Service>) -> Self {
         ral_core::process::seal();
-        let accounts: Vec<Account> = identity::built_in_services()
-            .into_iter()
-            .filter(|service| !matches!(service.auth, Auth::OAuth(_)))
-            .chain(declared)
-            .map(Account::of_service)
-            .collect();
+        let mut store = Self::of(declared);
         let mut scrub = BTreeSet::new();
-        for account in &accounts {
+        for account in &store.accounts {
             if let Auth::Key(var) = &account.service.auth
                 && let Some(raw) = ral_core::host::var(var)
             {
@@ -327,20 +345,41 @@ impl CredentialStore {
             unsafe { erase(var) };
         }
 
-        let mut store = Self { accounts };
-        match oauth::credentials() {
-            Ok(logins) => {
-                for login in logins {
-                    let _ = store.add_login(&login);
-                }
-            }
-            // A founder has read the same store, and said so.
-            Err(error) if handed.is_none() => ral_core::errln!(
+        // A founder has read the same store, and said so.
+        if let Err(error) = store.add_sign_ins()
+            && handed.is_none()
+        {
+            ral_core::errln!(
                 "warning: no signed-in accounts were loaded, so none are offered: {error}"
-            ),
-            Err(_) => {}
+            );
         }
         store
+    }
+
+    /// The key-bearing accounts, built in and `declared`, none with a key yet.
+    pub(crate) fn of(declared: Vec<Service>) -> Self {
+        let accounts = identity::built_in_services()
+            .into_iter()
+            .filter(|service| !matches!(service.auth, Auth::OAuth(_)))
+            .chain(declared)
+            .map(Account::of_service)
+            .collect();
+        Self {
+            accounts,
+            askings: 0,
+        }
+    }
+
+    /// Add the accounts of the token store.
+    ///
+    /// # Errors
+    /// The store cannot be read.
+    pub(crate) fn add_sign_ins(&mut self) -> Result<(), String> {
+        for login in oauth::credentials()? {
+            // One signed out since the reading is none of ours.
+            let _ = self.add_login(&login);
+        }
+        Ok(())
     }
 
     /// Give `command` the keys that were taken out of this process's environment.
@@ -426,16 +465,52 @@ impl CredentialStore {
         self.accounts.retain(|account| &account.id != id);
     }
 
-    /// Read `vault`'s key for every account that takes one. An ordinary second
-    /// call after [`Self::resolve_and_scrub`], which keeps that function's
-    /// SAFETY contract its own.
-    pub(crate) fn read_vault(&self, vault: &impl SecretVault) {
+    /// Hold `vault`'s key for every account that takes one. Returns those it could not say of,
+    /// with why.
+    pub(crate) fn read_vault(&self, vault: &impl SecretVault) -> Vec<(AccountId, String)> {
+        let mut unread = Vec::new();
         for account in &self.accounts {
-            if let Auth::Key(_) = account.service.auth
-                && let Some(key) = vault.read(account)
-            {
-                account.save(key);
+            if let Auth::Key(_) = account.service.auth {
+                match vault.read(account) {
+                    Ok(Some(key)) => account.save(key),
+                    Ok(None) => {}
+                    Err(why) => unread.push((account.id.clone(), why)),
+                }
             }
+        }
+        unread
+    }
+
+    /// The accounts are to be read anew; `gone`'s saved credential is used no more from now on.
+    /// Returns the number of this asking.
+    pub(crate) fn asked(&mut self, gone: Option<&str>) -> u64 {
+        if let Some(account) = (self.accounts.iter()).find(|a| Some(a.id.as_str()) == gone) {
+            account.access.layers().saved = None;
+        }
+        self.askings += 1;
+        self.askings
+    }
+
+    /// Take on `fresh`, unless there was a later asking. An account that stays, on the same
+    /// service, keeps its [`Access`], so that a running provider sees the change; one that
+    /// left holds nothing. One that is `unread` keeps its saved credential too.
+    pub(crate) fn renew(&mut self, mut fresh: Self, unread: &[AccountId], asking: u64) {
+        if asking != self.askings {
+            return;
+        }
+        for account in &mut fresh.accounts {
+            let stays = (self.accounts.iter())
+                .position(|held| held.id == account.id && held.service == account.service);
+            if let Some(at) = stays {
+                let held = self.accounts.remove(at);
+                if !unread.contains(&account.id) {
+                    held.adopt(account);
+                }
+                account.access = held.access;
+            }
+        }
+        for left in std::mem::replace(&mut self.accounts, fresh.accounts) {
+            left.withdraw();
         }
     }
 
@@ -521,9 +596,84 @@ mod tests {
     struct StickyVault;
 
     impl SecretVault for StickyVault {
-        fn read(&self, _: &Account) -> Option<Secret> {
-            Some("from-vault".into())
+        fn read(&self, _: &Account) -> Result<Option<Secret>, String> {
+            Ok(Some("from-vault".into()))
         }
+    }
+
+    /// A vault that says the same of every account.
+    struct Says(Result<&'static str, &'static str>);
+
+    impl SecretVault for Says {
+        fn read(&self, _: &Account) -> Result<Option<Secret>, String> {
+            (self.0.map(|key| Some(key.into()))).map_err(Into::into)
+        }
+    }
+
+    /// A store of the built-in services and `declared`, keyed as `vault` says, and what it
+    /// could not say.
+    fn reading(declared: &[Service], vault: &Says) -> (CredentialStore, Vec<AccountId>) {
+        let store = CredentialStore::of(declared.to_vec());
+        let unread = store.read_vault(vault);
+        (store, unread.into_iter().map(|(id, _)| id).collect())
+    }
+
+    fn known<'a>(store: &'a CredentialStore, id: &str) -> &'a Account {
+        store.known().find(|a| a.id.as_str() == id).unwrap()
+    }
+
+    #[test]
+    fn a_reading_begun_before_a_withdrawal_revives_nothing() {
+        let (mut store, _) = reading(&[], &Says(Ok("sk-first")));
+        let asked_before = store.asked(None);
+        let (stale, unread) = reading(&[], &Says(Ok("sk-first")));
+        let asked_after = store.asked(Some("openrouter"));
+        assert_eq!(sent(known(&store, "openrouter")), None);
+        store.renew(stale, &unread, asked_before);
+        assert_eq!(sent(known(&store, "openrouter")), None);
+        let (fresh, unread) = reading(&[], &Says(Ok("sk-next")));
+        store.renew(fresh, &unread, asked_after);
+        let now = sent(known(&store, "openrouter"));
+        assert_eq!(now.as_deref(), Some("sk-next"));
+    }
+
+    #[test]
+    fn a_new_reading_reaches_every_copy_of_an_account_and_keeps_what_says_the_same() {
+        let local = [Account::declared("local").service];
+        let (mut store, _) = reading(&local, &Says(Ok("sk-first")));
+        let held = known(&store, "openrouter").clone();
+        let endpoint = known(&store, "local").clone();
+        let signer = |account: &Account| account.credential().unwrap().signer.clone();
+        let first = signer(&held);
+        let mut renew = |declared: &[Service], vault| {
+            let asking = store.asked(None);
+            let (fresh, unread) = reading(declared, &vault);
+            store.renew(fresh, &unread, asking);
+        };
+        renew(&local, Says(Ok("sk-first")));
+        assert_eq!(signer(&held), first);
+        renew(&local, Says(Err("locked")));
+        assert_eq!(signer(&held), first);
+        renew(&local, Says(Ok("sk-next")));
+        assert_eq!(sent(&held).as_deref(), Some("sk-next"));
+        assert_ne!(signer(&held), first);
+        renew(&[], Says(Ok("sk-next")));
+        assert!(endpoint.credential().is_none());
+    }
+
+    #[test]
+    fn an_endpoint_removed_is_withdrawn_before_any_vault_is_asked() {
+        let gone = keyed(Account::declared("local"));
+        let stays = keyed(Account::declared("other"));
+        let mut store = CredentialStore::of(Vec::new());
+        store.declare(gone.clone());
+        store.declare(stays.clone());
+        let asking = store.asked(Some("local"));
+        let listed = CredentialStore::of(vec![stays.service.clone()]);
+        let every: Vec<_> = listed.known().map(|account| account.id.clone()).collect();
+        store.renew(listed, &every, asking);
+        assert_eq!(sent(&gone), None);
+        assert_eq!(sent(&stays).as_deref(), Some("from-env"));
     }
 
     /// The `authorization` of the request `peer` heard next.
