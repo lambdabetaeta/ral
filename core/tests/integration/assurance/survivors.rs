@@ -242,6 +242,26 @@ fn rmdir_of_a_pinned_exclusion_directory_is_denied() {
     assert!(!refused.stderr.is_empty(), "{refused:?}");
 }
 
+/// Else a link could take its place, and the next grant would follow it.
+#[test]
+fn a_written_place_itself_cannot_be_removed() {
+    let proof = ral_core::require_confinement!();
+    let tree = tempfile::tempdir().unwrap();
+    let place = tree.path().join("place");
+    let inner = place.join("inner");
+    std::fs::create_dir_all(&inner).unwrap();
+    let grants = stack([layer(writable(&place, &[]))]);
+    let rmdir = |path: &Path| {
+        run(
+            grants.clone(),
+            &source(&["rmdir", path.to_str().unwrap()], false),
+        )
+    };
+    let (control, refused) = (rmdir(&inner), rmdir(&place));
+    denied(&proof, &control, &refused, MARKER);
+    assert!(place.is_dir(), "{refused:?}");
+}
+
 fn fifo(path: &Path) -> File {
     use std::os::unix::ffi::OsStrExt;
     let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();

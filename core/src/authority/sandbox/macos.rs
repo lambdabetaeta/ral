@@ -175,7 +175,17 @@ pub(super) fn build_profile(policy: &SandboxProjection) -> Result<String, Launch
     // grant: a swap between the parent's check and the re-exec would never
     // enter Seatbelt.
     let own_ancestors = rendered_ancestors(&own);
-    emit_pins(&mut profile.pins, pinned.iter().chain(&own_ancestors));
+    // A child may write what a prefix's own name holds, and so could put a link there.
+    let written: Vec<&Rendered> = (fs.lists().into_iter())
+        .flat_map(|lists| &lists.write)
+        .flat_map(Object::names)
+        .collect();
+    let frozen = (pinned.iter().chain(&own_ancestors)).chain(written.iter().copied());
+    emit_pins(&mut profile.pins, frozen);
+    profile.pins.extend(
+        (written.iter())
+            .map(|name| Clause::deny("file-write-create", Filter::Symlink(name)).to_string()),
+    );
     profile.pins.extend(
         own.iter()
             .map(|path| Clause::deny("file-write*", Filter::Literal(path)).to_string()),
@@ -1416,6 +1426,27 @@ mod tests {
             "pins must be literal, not subpath: subpath would also block \
              unlinking every entry inside the pinned directory"
         );
+    }
+
+    /// With no deny beneath it too: the next grant would follow what replaced it.
+    #[test]
+    fn mac_profile_keeps_a_written_place_from_becoming_a_link() {
+        let policy = SandboxProjection {
+            fs: FsProjection::Restricted(FsLists {
+                write: vec![prefix("/ral-test/w")],
+                ..FsLists::default()
+            }),
+            ..SandboxProjection::default()
+        };
+        let profile = build_profile(&policy).unwrap();
+        for line in [
+            "(deny file-write-unlink (literal \"/ral-test/w\"))",
+            "(deny file-write-create (require-all (literal \"/ral-test/w\") (vnode-type SYMLINK)))",
+        ] {
+            assert!(
+                at(&profile, line) > at(&profile, "(allow file-write* (subpath \"/ral-test/w\"))")
+            );
+        }
     }
 
     /// A deny reached only through a symlinked ancestor must still pin the
