@@ -2,13 +2,17 @@
 
 //! Landlock judges aliases encountered during subtraction by inode.
 
+use ral_core::authority::grant::freeze::Selector;
+use ral_core::authority::grant::toolchains::Toolchain;
 use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
-use ral_core::test_helper::confinement::{admitted, denied, run};
+use ral_core::test_helper::confinement::{Output, admitted, denied, run};
 use ral_core::test_helper::{absolute, layer, stack};
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Command;
+
+const SYSTEM: Target = Target::Select(Selector::Toolchain(Toolchain::System));
 
 const NAMESPACE: &str = "RAL_TEST_LANDLOCK_ALIASES";
 const TEST: &str = "assurance::landlock::encountered_bind_aliases_preserve_exec_exclusions";
@@ -98,6 +102,93 @@ fn exercise(root: &Path) {
         "listed/file-alias",
     ] {
         denied(&proof, &listed, &launch(name), "ok");
+    }
+}
+
+const HELPER: &str = "/usr/lib/systemd/systemd";
+const GITS: [&str; 2] = ["/usr/bin/git", "/usr/lib/git-core/git"];
+
+fn running(allow: &[Target], deny: &[&str]) -> Grant {
+    Grant {
+        exec: Some(ExecTable {
+            allow: allow.to_vec(),
+            deny: (deny.iter())
+                .map(|name| Target::Name((*name).into()))
+                .collect(),
+        }),
+        ..Grant::default()
+    }
+}
+
+/// `program --version`, started by ral and by a child, under `grants`.
+fn versions(grants: &[Grant], program: &str) -> [Output; 2] {
+    let child = format!("/bin/sh -c '{program} --version; exit 0'");
+    [format!("{program} --version"), child]
+        .map(|line| run(stack(grants.iter().cloned().map(layer)), &line))
+}
+
+/// Whether this host keeps the programs these tests run where Debian does.
+fn as_debian() -> bool {
+    let found = GITS
+        .iter()
+        .chain([&HELPER])
+        .all(|at| Path::new(at).is_file());
+    if !found {
+        ral_core::errln!("skip: no systemd or git where Debian installs them");
+    }
+    found
+}
+
+/// What the system installed runs from its own folder, and a denied name in a
+/// folder that is searched does not, whether ral starts it or a child does.
+#[test]
+fn a_helper_of_the_system_runs_and_a_denied_name_does_not() {
+    let proof = ral_core::require_confinement!();
+    ral_core::require_landlock!(1);
+    if !as_debian() {
+        return;
+    }
+    let grants = [running(&[SYSTEM], &["git"])];
+    for ran in versions(&grants, HELPER) {
+        admitted(&proof, &ran, "systemd 2");
+    }
+    for git in GITS {
+        let [control, _] = versions(&[running(&[SYSTEM], &[])], git);
+        for refused in versions(&grants, git) {
+            denied(&proof, &control, &refused, "git version");
+        }
+    }
+}
+
+/// A grant that names a library folder, or one in it, keeps a child from a
+/// denied name there, whatever `system` is beside, above or beneath it.
+#[test]
+fn a_library_folder_named_by_a_grant_is_searched() {
+    let proof = ral_core::require_confinement!();
+    ral_core::require_landlock!(1);
+    if !as_debian() {
+        return;
+    }
+    let deny = &["systemd"];
+    let [_, control] = versions(&[running(&[SYSTEM], &[])], HELPER);
+    let [ral, child] = versions(&[running(&[SYSTEM], deny)], HELPER);
+    denied(&proof, &control, &ral, "systemd 2");
+    admitted(&proof, &child, "systemd 2");
+    for at in ["/lib", "/usr/lib/systemd"] {
+        let bin = ["/usr/bin", "/bin"].map(|at| Target::Dir(absolute(at)));
+        let named = [&[Target::Dir(absolute(at))], &bin[..]].concat();
+        let both = [&[SYSTEM], &named[..]].concat();
+        for grants in [
+            vec![running(&named, deny)],
+            vec![running(&both, deny)],
+            vec![running(&named, deny), running(&[SYSTEM], &[])],
+            vec![running(&[SYSTEM], &[]), running(&named, deny)],
+            vec![running(&named, &[]), running(&[SYSTEM], deny)],
+            vec![running(&both, &[]), running(&[SYSTEM], deny)],
+        ] {
+            let [_, refused] = versions(&grants, HELPER);
+            denied(&proof, &control, &refused, "systemd 2");
+        }
     }
 }
 

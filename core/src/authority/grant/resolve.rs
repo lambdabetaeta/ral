@@ -1,7 +1,8 @@
 //! How a grant's axes become the layer they denote.
 
-use super::freeze::{GrantResolver, Placed, WrittenPath, grant_error, root_program};
+use super::freeze::{GrantResolver, Placed, Selector, WrittenPath, grant_error, root_program};
 use super::paths::Polar;
+use super::toolchains::{LIBRARIES, Toolchain};
 use super::value::{ExecTable, FsTable, Grant, Target};
 use crate::authority::policy::{
     ExecAllow, ExecDeny, ExecRules, Extension, Extent, FsLayer, GrantPath, Resolved, Rule, Veto,
@@ -116,7 +117,18 @@ impl Target {
             Self::Bundled => Ok(vec![W::bundled()]),
             Self::File(path) => file_rules::<W>(path, resolver),
             Self::Dir(path) => dir_rules::<W>(granted::<W>(path, resolver).map(Vec::from_iter)),
-            Self::Select(selector) => dir_rules::<W>(resolver.selector::<W>(*selector)),
+            Self::Select(selector) => {
+                let system = *selector == Selector::Toolchain(Toolchain::System);
+                let library = |dir: &GrantPath<_>| LIBRARIES.contains(&dir.written.as_str());
+                let rules = dir_rules::<W>(resolver.selector::<W>(*selector))?.into_iter();
+                let marked = rules.map(|rule| match rule {
+                    Rule::Allow(ExecAllow::Dir(dir)) if system && library(&dir) => {
+                        Rule::Allow(ExecAllow::Library(dir))
+                    }
+                    rule => rule,
+                });
+                Ok(marked.collect())
+            }
         }
     }
 }

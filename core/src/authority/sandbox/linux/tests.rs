@@ -267,5 +267,6 @@ fn exec_policy(exec: ExecProjection) -> SandboxProjection {
         net: None,
         gpu: None,
         exec,
+        unsearched: Vec::new(),
     }
 }

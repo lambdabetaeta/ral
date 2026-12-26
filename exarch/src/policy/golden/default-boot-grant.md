@@ -93,7 +93,8 @@ grant [
       `name 'zip',
       `dir `absolute '/fixture/home/.local/bin',
       `dir `absolute '/fixture/scratch',
-      `dir `absolute '/fixture/work'
+      `dir `absolute '/fixture/work',
+      `dir `system
     ]
   ],
   fs: [

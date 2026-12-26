@@ -5,6 +5,8 @@ use super::fs::{Baseline, FsAllow};
 use super::lattice::{Extent, GrantPath};
 use super::table::{Allows, Denies, Table, Withheld};
 use super::{Grant, GrantStack, Join, Meet, Resolved};
+use crate::authority::grant::freeze::Selector;
+use crate::authority::grant::toolchains::Toolchain;
 use crate::authority::grant::value::{ExecTable, Target};
 use crate::data::FOValue;
 use crate::data::datum::Datum;
@@ -156,6 +158,9 @@ pub(crate) enum ExecAllow {
     /// Every program.
     Any,
     Dir(GrantPath<Extent>),
+    /// A [`Dir`](Self::Dir) of `` `system ``'s, too large to be searched for
+    /// denied names at each launch.
+    Library(GrantPath<Extent>),
     /// One file, at one position, never everywhere.  `found_as` is the bare
     /// name it was found under: provenance, never consulted by judgement.
     /// Entries differing only in `found_as` hold the same subjects, each
@@ -175,7 +180,7 @@ impl ExecAllow {
     fn kernel(&self) -> Option<KernelAllow> {
         match self {
             Self::Any => Some(KernelAllow::Any),
-            Self::Dir(dir) => Some(KernelAllow::Dir(dir.real.clone())),
+            Self::Dir(dir) | Self::Library(dir) => Some(KernelAllow::Dir(dir.real.clone())),
             Self::File { real, .. } => Some(KernelAllow::File(real.clone())),
             Self::Tool(_) | Self::Bundled => None,
         }
@@ -187,6 +192,7 @@ impl ExecAllow {
         match self {
             Self::Any => None,
             Self::Dir(dir) => Some(Key::Dir(&dir.written)),
+            Self::Library(_) => Some(Key::System),
             Self::File {
                 found_as: Some(name),
                 ..
@@ -286,6 +292,7 @@ enum Key<'a> {
     Bundled,
     File(&'a GrantSpelling),
     Dir(&'a GrantSpelling),
+    System,
 }
 
 impl Key<'_> {
@@ -295,6 +302,7 @@ impl Key<'_> {
             Self::Bundled => Target::Bundled,
             Self::File(written) => Target::File(written.into()),
             Self::Dir(written) => Target::Dir(written.into()),
+            Self::System => Target::Select(Selector::Toolchain(Toolchain::System)),
         }
     }
 }
@@ -313,7 +321,9 @@ impl Allows for ExecAllow {
     fn contains(&self, subject: Subject<'_>) -> bool {
         match (self, subject) {
             (Self::Any, _) | (Self::Bundled, Subject::Tool(_) | Subject::Bundled) => true,
-            (Self::Dir(dir), Subject::Program(at) | Subject::Dir(at)) => dir.real.contains(at),
+            (Self::Dir(dir) | Self::Library(dir), Subject::Program(at) | Subject::Dir(at)) => {
+                dir.real.contains(at)
+            }
             (Self::File { real, .. }, Subject::Program(at)) => holds_file(real, at),
             (Self::Tool(tool), Subject::Tool(name)) => tool == name,
             _ => false,
@@ -323,7 +333,7 @@ impl Allows for ExecAllow {
     fn own(&self) -> Subject<'_> {
         match self {
             Self::Any => Subject::Any,
-            Self::Dir(dir) => inside(&dir.real),
+            Self::Dir(dir) | Self::Library(dir) => inside(&dir.real),
             Self::File { real, .. } => Subject::Program(path::Subject::Position(real)),
             Self::Tool(name) => Subject::Tool(name),
             Self::Bundled => Subject::Bundled,
@@ -420,7 +430,8 @@ impl Join for ExecRules {
 
 impl Meet for ExecRules {
     fn meet(self, other: Self) -> Self {
-        Self(self.0.meet(other.0))
+        let (ours, theirs) = (self.searched_as(&other), other.searched_as(&self));
+        Self(ours.0.meet(theirs.0))
     }
 }
 
@@ -450,6 +461,19 @@ impl FromIterator<Rule> for ExecRules {
 }
 
 impl ExecRules {
+    /// This table, a library that `other` holds by a [`Dir`](ExecAllow::Dir) being one here.
+    fn searched_as(&self, other: &Self) -> Self {
+        let held = |at: &GrantPath<Extent>| {
+            (other.0.allows())
+                .any(|allow| matches!(allow, ExecAllow::Dir(_)) && allow.contains(inside(&at.real)))
+        };
+        let allows = self.0.allows().cloned().map(|allow| match allow {
+            ExecAllow::Library(at) if held(&at) => ExecAllow::Dir(at),
+            allow => allow,
+        });
+        Self::new(allows, self.0.denies().cloned())
+    }
+
     pub(crate) fn new(
         allows: impl IntoIterator<Item = ExecAllow>,
         denies: impl IntoIterator<Item = ExecDeny>,
@@ -473,7 +497,7 @@ impl ExecRules {
     /// authored `dir /` does.
     pub(crate) fn places(&self) -> impl Iterator<Item = FsAllow> + '_ {
         self.0.allows().filter_map(|scope| match scope {
-            ExecAllow::Dir(dir) => Some(dir.real.real().map_or_else(
+            ExecAllow::Dir(dir) | ExecAllow::Library(dir) => Some(dir.real.real().map_or_else(
                 || FsAllow::Prefix(dir.clone()),
                 |place| FsAllow::RunPlace(place.clone()),
             )),
@@ -554,6 +578,22 @@ pub(crate) fn rules<'a>(
         .filter_map(Grant::<Resolved>::exec)
         .cloned()
         .reduce(Meet::meet)
+}
+
+/// The libraries of `stack` that none of its layers holds by a [`Dir`](ExecAllow::Dir).
+#[cfg(target_os = "linux")]
+pub(crate) fn unsearched(stack: &GrantStack) -> Vec<RealPath> {
+    let tables = stack.layers().filter_map(Grant::<Resolved>::exec);
+    let (mut libraries, mut searched) = (Vec::new(), Vec::new());
+    for allow in tables.flat_map(|table| table.0.allows()) {
+        match allow {
+            ExecAllow::Library(dir) => libraries.extend(dir.real.real().cloned()),
+            ExecAllow::Dir(dir) => searched.push(&dir.real),
+            _ => {}
+        }
+    }
+    libraries.retain(|at| !(searched.iter()).any(|dir| dir.contains(path::Subject::Position(at))));
+    libraries
 }
 
 /// Each of `peers` over each exec meet in `beneath`, with the meet it makes

@@ -501,6 +501,7 @@ pub(super) fn wrapped(
     let mut fds = FdPlan::default();
     let confinement = landlock::build(
         &projection.exec,
+        &projection.unsearched,
         &projection.fs,
         View::Wrapper {
             shown: &shown,
@@ -539,6 +540,7 @@ pub(super) fn guest_trampolined(
     let mut fds = FdPlan::default();
     let confinement = landlock::build(
         &exec,
+        &projection.unsearched,
         &projection.fs,
         View::Guest,
         landlock::Landlock::probe(),

@@ -246,14 +246,21 @@ mod tests {
 
     #[test]
     fn every_exec_profile_admits_live_system_tool_roots() {
+        use ral_core::authority::grant::freeze::Selector;
         use ral_core::authority::grant::toolchains::{Toolchain, expand};
         let resolver = resolver_at(std::env::temp_dir());
         let roots = expand(Toolchain::System, Some(&host_home())).unwrap();
         for profile in exec_profiles() {
             let exec = exec_of(&layer(profile, &resolver));
             for root in &roots {
-                let key = dir_key(ral_core::path::utf8(root).unwrap());
-                assert!(exec.allow.contains(&key), "{profile}: {key}");
+                let key = match ral_core::path::utf8(root).unwrap() {
+                    // Written as the selector that allows them.
+                    "/usr/lib" | "/usr/lib64" | "/usr/share" => {
+                        Target::Select(Selector::Toolchain(Toolchain::System))
+                    }
+                    root => dir_key(root),
+                };
+                assert!(exec.allow.contains(&key), "{profile}: {root:?}");
             }
         }
     }

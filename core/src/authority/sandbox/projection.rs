@@ -218,6 +218,10 @@ pub struct SandboxProjection {
     /// leaves it in reach.
     pub gpu: Option<Gpu>,
     pub(crate) exec: ExecProjection,
+    /// Where Landlock looks for no denied name but in the table's other
+    /// directories.
+    #[cfg(target_os = "linux")]
+    pub(crate) unsearched: Vec<RealPath>,
 }
 
 impl SandboxProjection {
@@ -314,7 +318,14 @@ impl SandboxProjection {
             }
             None => FsProjection::Unrestricted,
         };
-        Some(Self { fs, net, gpu, exec })
+        Some(Self {
+            fs,
+            net,
+            gpu,
+            exec,
+            #[cfg(target_os = "linux")]
+            unsearched: crate::authority::policy::unsearched(grants),
+        })
     }
 }
 
@@ -507,6 +518,7 @@ mod rendered_tests {
 }
 
 #[cfg(all(test, unix))]
+#[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::ExecProjection;
     use crate::authority::grant::value::{ExecTable, FsTable, Grant, Target};
@@ -540,6 +552,70 @@ mod tests {
     ) -> super::SandboxProjection {
         crate::test_helper::core_shell()
             .with_layer(base, |sh| sh.sandbox_projection().expect("restricted"))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn running(
+        allow: &[Target],
+    ) -> crate::authority::policy::Grant<crate::authority::policy::Resolved> {
+        layer(Grant {
+            exec: Some(ExecTable {
+                allow: allow.to_vec(),
+                ..ExecTable::default()
+            }),
+            ..Grant::default()
+        })
+    }
+
+    /// `system` alone leaves its libraries unsearched; a folder that holds one,
+    /// however it is written and wherever in the stack, has it searched.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_library_is_unsearched_only_where_no_grant_names_it() {
+        use crate::authority::grant::freeze::Selector;
+        use crate::authority::grant::toolchains::Toolchain;
+        use crate::authority::policy::unsearched;
+        use crate::test_helper::real;
+        let lib = real("/usr/lib");
+        let unread = |layers: Vec<_>| unsearched(&stack(layers)).contains(&lib);
+        let dir = |at: &str| Target::Dir(absolute(at));
+        let system = Target::Select(Selector::Toolchain(Toolchain::System));
+        let alone = running(std::slice::from_ref(&system));
+        assert!(unread(vec![alone.clone()]));
+        assert!(unread(vec![running(&[system.clone(), dir("/usr/lib/x")])]));
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink("/usr/lib", &link).unwrap();
+        let link = utf8(&link).unwrap();
+        for at in ["/usr/lib/", "/usr/share/../lib", link, "/usr", "/"] {
+            let named = running(&[dir(at)]);
+            assert!(!unread(vec![running(&[system.clone(), dir(at)])]), "{at}");
+            assert!(!unread(vec![alone.clone(), named.clone()]), "{at}");
+            assert!(!unread(vec![named, alone.clone()]), "{at}");
+        }
+    }
+
+    /// A session resumed without the restriction that named a folder still
+    /// has it searched.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sliced_ceiling_keeps_a_library_searched() {
+        use crate::authority::grant::freeze::Selector;
+        use crate::authority::grant::toolchains::Toolchain;
+        use crate::authority::policy::{Meet, Net, unsearched};
+        use crate::test_helper::real;
+        let system = running(&[Target::Select(Selector::Toolchain(Toolchain::System))]);
+        let named = running(&[Target::Dir(absolute("/usr"))]);
+        let narrowing = layer(Grant {
+            net: Some(Net::Offline),
+            ..Grant::default()
+        });
+        for [first, second] in [[named.clone(), system.clone()], [system.clone(), named]] {
+            let whole = stack([first, second, narrowing.clone()]);
+            let recorded = whole.slice_from(whole.len() - 1);
+            let resumed = stack([system.clone()]).meet(recorded);
+            assert!(!unsearched(&resumed).contains(&real("/usr/lib")));
+        }
     }
 
     /// The run place joins the read region, and nothing becomes writable.

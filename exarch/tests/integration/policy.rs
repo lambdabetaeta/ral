@@ -125,6 +125,33 @@ fn an_extension_adds_to_the_profile_but_never_survives_a_restriction() {
     }
 }
 
+/// `cargo` may be a link into a package's own folder: whatever a system command
+/// links to beneath `/usr` runs, and `/usr/local` is not the system's.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_command_that_links_into_its_package_runs() {
+    let dir = dir("system-links");
+    let commands = ["/usr/bin", "/usr/sbin", "/usr/local"];
+    let installed: std::collections::BTreeSet<_> = (["/usr/bin", "/usr/sbin"].iter())
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten()
+        .filter_map(|entry| std::fs::canonicalize(entry.unwrap().path()).ok())
+        .filter(|real| real.starts_with("/usr") && !commands.iter().any(|c| real.starts_with(c)))
+        .collect();
+    for profile in ["read-only", "edit-only"] {
+        let mut session = compose(&dir, profile, None, &[]).unwrap();
+        for real in &installed {
+            let refusal = session.runs(&shown(real)).err();
+            let named = refusal.as_ref().is_some_and(|why| why.contains("`name "));
+            assert!(
+                refusal.is_none() || named,
+                "{profile}: {real:?}: {refusal:?}"
+            );
+        }
+        session.runs("/usr/local/lib/tool").unwrap_err();
+    }
+}
+
 #[test]
 fn two_restrictions_meet_in_either_order() {
     let dir = dir("restrict-commutes");

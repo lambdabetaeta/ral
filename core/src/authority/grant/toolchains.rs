@@ -82,6 +82,10 @@ const SYSTEM_READS: [Toolchain; 4] = [
     Toolchain::Pkgsrc,
 ];
 
+/// The folders of `system` that are too large to search for denied names at
+/// each launch.
+pub(super) const LIBRARIES: [&str; 3] = ["/usr/lib", "/usr/lib64", "/usr/share"];
+
 /// One place a toolchain keeps what runs: tried overrides, then defaults.
 pub struct Location {
     pub overrides: &'static [Override],
@@ -125,7 +129,16 @@ impl Toolchain {
                     [
                         Abs("/usr/bin"),
                         Abs("/bin"),
+                        Abs("/usr/sbin"),
+                        Abs("/sbin"),
                         Abs("/usr/libexec"),
+                        Abs("/usr/lib"),
+                        Abs("/usr/lib32"),
+                        Abs("/usr/lib64"),
+                        Abs("/usr/libx32"),
+                        Abs("/usr/share"),
+                        Abs("/usr/games"),
+                        // Named again, to be searched for denied names.
                         Abs("/usr/lib/git-core"),
                         Abs("/usr/lib/gcc"),
                         Abs("/usr/lib/cargo/bin"),

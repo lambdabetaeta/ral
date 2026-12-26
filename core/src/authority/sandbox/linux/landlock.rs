@@ -6,6 +6,7 @@
 //! Name vetoes never walk beneath an every-program table and stop where the
 //! payload can write or make writable. [`expand`] admits a directory whole only
 //! outside exclusions and masks and after proving any walked subtree clean.
+//! An unsearched directory is walked only in the table's other directories.
 //! Rules follow inode ancestry, so directory admissions are mapped to bind roots.
 //!
 //! ABI 9 also restricts pathname socket connections: only stated filesystem
@@ -286,6 +287,7 @@ impl View<'_> {
 /// lend the descriptor limit refuses.
 pub(crate) fn build(
     exec: &ExecProjection,
+    unsearched: &[RealPath],
     fs: &FsProjection,
     view: View<'_>,
     landlock: Landlock,
@@ -297,7 +299,7 @@ pub(crate) fn build(
     let ruleset = Ruleset::create(handled, scoped)
         .map_err(|e| refused(RulesetFailure::Create(OsFailure::from(&e))))?;
     if let Some(table) = kernel_table(exec) {
-        admit_exec(&ruleset, table, view).map_err(refused)?;
+        admit_exec(&ruleset, table, unsearched, view).map_err(refused)?;
     }
     if handled.contains(Rights::RESOLVE_UNIX) {
         admit_sockets(fs, view, &mut |_, fd| {
@@ -392,11 +394,12 @@ fn admit_sockets(
 fn admit_exec(
     ruleset: &Ruleset,
     table: &KernelRules,
+    unsearched: &[RealPath],
     view: View<'_>,
 ) -> Result<(), RulesetFailure> {
     let sink = &mut |_: &RealPath, fd: BorrowedFd<'_>| ruleset.admit(fd, Rights::EXECUTE);
     admit_files(table, sink)?;
-    expand(table, view, &vetoes_walk(table, view), sink)
+    expand(table, unsearched, view, &vetoes_walk(table, view), sink)
 }
 
 /// Each file `table` allows, as itself, into `sink`.
@@ -454,6 +457,7 @@ fn lowered(dirs: impl IntoIterator<Item = RealPath>, roots: &[RealPath]) -> BTre
 /// scratch mounts from ancestor rules: the payload can `chmod` them writable.
 fn expand(
     table: &KernelRules,
+    unsearched: &[RealPath],
     view: View<'_>,
     walks: &dyn Fn(&Dir<Installing>) -> io::Result<bool>,
     sink: &mut Sink<'_>,
@@ -473,6 +477,10 @@ fn expand(
     }
     let mut walk = Walk {
         table,
+        unsearched,
+        searched: (table.allowed_dirs())
+            .filter(|dir| !unsearched.contains(dir))
+            .collect(),
         walks,
         masks: &view.masks(),
         sink,
@@ -511,6 +519,9 @@ fn listed(table: &KernelRules, masks: &[RealPath], d: &RealPath) -> bool {
 /// Expansion opens no-follow handles relative to held parents.
 struct Walk<'w> {
     table: &'w KernelRules,
+    unsearched: &'w [RealPath],
+    // The table's other directories, where names are looked for.
+    searched: Vec<RealPath>,
     walks: &'w dyn Fn(&Dir<Installing>) -> io::Result<bool>,
     masks: &'w [RealPath],
     sink: &'w mut Sink<'w>,
@@ -549,8 +560,12 @@ impl Walk<'_> {
     }
 
     fn vetoes_clear(&mut self, d: &Dir<Installing>) -> bool {
+        let holds = |dirs: &[RealPath]| dirs.iter().any(|at| at.contains(d.real()));
         match (self.walks)(d) {
             Ok(false) => true,
+            Ok(true) if holds(self.unsearched) && !holds(&self.searched) => {
+                !self.searched.iter().any(|at| d.real().contains(at))
+            }
             Ok(true) => self.clean(d),
             Err(_) => false,
         }

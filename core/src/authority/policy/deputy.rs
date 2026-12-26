@@ -42,7 +42,7 @@ pub fn deputy_prefixes(stack: &GrantStack, baseline: &Baseline) -> Vec<GrantSpel
 fn runnable(exec: &ExecRules) -> FsRules {
     let allows = exec.0.allows().filter_map(|allow| match allow {
         ExecAllow::Any => Some(GrantPath::everywhere()),
-        ExecAllow::Dir(dir) => Some(dir.clone()),
+        ExecAllow::Dir(dir) | ExecAllow::Library(dir) => Some(dir.clone()),
         ExecAllow::File { .. } | ExecAllow::Tool(_) | ExecAllow::Bundled => None,
     });
     let denies = exec.0.denies().filter_map(|deny| match deny {

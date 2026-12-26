@@ -24,6 +24,8 @@ pub use deputy::deputy_prefixes;
 pub(crate) use exec::KernelAllow;
 #[cfg(unix)]
 pub(crate) use exec::Subject;
+#[cfg(target_os = "linux")]
+pub(crate) use exec::unsearched;
 pub(crate) use exec::{Admitted, ExecDenial, ExecRules, Program, Rule, rules};
 pub(crate) use exec::{ExecAllow, ExecDeny, KernelRules, Veto};
 pub(crate) use fs::Verdict;

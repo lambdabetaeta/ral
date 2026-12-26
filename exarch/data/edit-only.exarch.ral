@@ -100,8 +100,6 @@ return [
       `dir `homebrew,  # the Homebrew prefixes present (same table)
       `dir `absolute /usr/local/bin,
       `dir `absolute /usr/local/sbin,
-      `dir `absolute /usr/sbin,
-      `dir `absolute /sbin,
 
       # Coreutils
       `name base64,

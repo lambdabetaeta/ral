@@ -157,8 +157,6 @@ return [
       `dir `homebrew,   # the Homebrew prefixes present (same table)
       `dir `absolute /usr/local/bin,
       `dir `absolute /usr/local/sbin,
-      `dir `absolute /usr/sbin,
-      `dir `absolute /sbin,
       # These three are writable as well as admitted — a general agent
       # builds and runs what it built.  The fs and net grants are what
       # confine this profile; use `edit-only` or `read-only`, where no

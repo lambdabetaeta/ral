@@ -32,7 +32,7 @@ covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/aut
 - `freeze.rs` — path resolution: `GrantResolver`, `WrittenPath { base, payload }`, `PathBase`, `Selector` (`Path | Toolchain(Toolchain)`), `host_absolute`, `refuse_the_world` ([[design/capability-freeze|capability-freeze]]).
 - `paths.rs` — `Polar`: an allowance keeps a position, an exclusion the objects its walk held.
 - `resolve.rs` — `Grant::{resolve, resolve_extension}`; `Keyed` and `name_rules` resolve exec targets, including `PATH` lookup. `Error::at` adds `Projection::{Field, Index, Payload}` to locate a refusal in the grant ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
-- `toolchains.rs` — `Toolchain`, `Location`, `LISTED`, `SYSTEM_READS`; `chosen`, `walked`, `expand_in`, `system_reads_in` ([[design/grant|grant]] §Selectors states the rules).
+- `toolchains.rs` — `Toolchain`, `Location`, `LISTED`, `SYSTEM_READS`, `LIBRARIES`; `chosen`, `walked`, `expand_in`, `system_reads_in` ([[design/grant|grant]] §Selectors states the rules).
 - `host.rs` — `Baseline::of_env` / `of_home`: the system reads as prefixes.
 
 ## `core/src/shell/`

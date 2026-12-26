@@ -207,6 +207,16 @@ fn expanded_masking(
     walks: bool,
     masks: &[RealPath],
 ) -> Result<BTreeSet<(PathBuf, bool)>, RulesetFailure> {
+    expanded_in(rules, &[], roots, walks, masks)
+}
+
+fn expanded_in(
+    rules: &[Rule],
+    unsearched: &[RealPath],
+    roots: &[RealPath],
+    walks: bool,
+    masks: &[RealPath],
+) -> Result<BTreeSet<(PathBuf, bool)>, RulesetFailure> {
     use super::super::shown::{Deny, DenyMask};
     use std::os::unix::fs::MetadataExt;
     let shown = Shown {
@@ -224,6 +234,7 @@ fn expanded_masking(
     let mut seen = BTreeSet::new();
     expand(
         &table_of(rules),
+        unsearched,
         wrapper_view(&shown),
         &|_| Ok(walks),
         &mut |real, fd| {
@@ -375,6 +386,20 @@ fn a_recreated_excluded_directory_is_still_denied_by_name() {
     std::fs::write(d.join("s/new"), "").unwrap();
     let want = [("a", false), ("x", false), ("n", false), ("sub", true)];
     assert_eq!(expanded(&rules, true).unwrap(), admits(&d, &want));
+}
+
+/// A vetoed name in an unsearched directory is admitted with it, but never one
+/// in another allowed directory within.
+#[test]
+fn an_unsearched_directory_is_walked_only_in_the_others_within() {
+    let (_tmp, d) = tree();
+    let of = |rules: &[Rule]| expanded_in(rules, &[real(&d)], &whole(), true, &[]).unwrap();
+    let mut rules = vec![allow(&d, true), veto("n")];
+    assert_eq!(of(&rules), admits(&d, &[("", true)]));
+    rules.push(allow(&d.join("s/t"), true));
+    let within = [("a", false), ("x", false), ("s/f", false), ("s/t/g", false)];
+    let within = [&within[..], &[("sub", true)]].concat();
+    assert_eq!(of(&rules), admits(&d, &within));
 }
 
 /// Where vetoes do not walk, a vetoed name costs no listing; where they
