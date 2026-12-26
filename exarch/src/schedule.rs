@@ -69,7 +69,7 @@ const WEEKDAYS: &[(&str, u8)] = &[
 const MAX_STEPS: usize = 366 * 100 + 1_440;
 
 /// A parsed five-field cron: one allowed-value bitmask per field, plus
-/// whether each day field was `*`, which selects the day-matching rule.
+/// whether a day field began with `*`, which selects the day-matching rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CronSchedule {
     minute: u64, // 0..=59
@@ -77,8 +77,7 @@ pub struct CronSchedule {
     dom: u64,    // 1..=31
     month: u64,  // 1..=12
     dow: u64,    // 0..=6 (Sun = 0)
-    dom_star: bool,
-    dow_star: bool,
+    day_star: bool,
 }
 
 impl CronSchedule {
@@ -122,48 +121,33 @@ impl CronSchedule {
             dom,
             month,
             dow,
-            dom_star: fields[2].trim() == "*",
-            dow_star: fields[4].trim() == "*",
+            day_star: fields[2].starts_with('*') || fields[4].starts_with('*'),
         })
     }
 
-    /// The next firing instant strictly after `from`, in `from`'s timezone,
-    /// or `None` if the expression never fires within the search horizon.
+    /// The first instant strictly after `from` whose reading on `from`'s clock
+    /// matches, or `None` if the expression never fires within the search
+    /// horizon. Instants are stepped, so a repeated hour fires both times and a
+    /// skipped one not at all.
     pub fn next_after(&self, from: &Zoned) -> Option<Zoned> {
-        let tz = from.time_zone().clone();
-        // Cron fires on minute boundaries; the current partial minute is past.
-        let mut cand = from
-            .datetime()
-            .with()
-            .second(0)
-            .subsec_nanosecond(0)
-            .build()
+        let minute = from.timestamp().as_second() / 60 + 1;
+        let mut cand = Timestamp::from_second(minute * 60)
             .ok()?
-            .checked_add(1.minute())
-            .ok()?;
+            .to_zoned(from.time_zone().clone());
         for _ in 0..MAX_STEPS {
-            if !self.date_matches(&cand) {
-                // No time on a non-matching date can fire, so skip the day
-                // rather than its 1,440 minutes — the skip `MAX_STEPS` counts on.
-                cand = cand
-                    .with()
-                    .hour(0)
-                    .minute(0)
-                    .second(0)
-                    .subsec_nanosecond(0)
-                    .build()
-                    .ok()?
-                    .checked_add(1.day())
-                    .ok()?;
-                continue;
-            }
-            if self.time_matches(&cand)
-                && let Ok(z) = cand.to_zoned(tz.clone())
-                && z.timestamp().duration_since(from.timestamp()).as_secs() > 0
-            {
-                return Some(z);
-            }
-            cand = cand.checked_add(1.minute()).ok()?;
+            let reading = cand.datetime();
+            let minute = cand.checked_add(1.minute()).ok()?;
+            cand = if !self.date_matches(&reading) {
+                // Skip the day, which `MAX_STEPS` counts on. The date is advanced, not the
+                // instant, whose reading tomorrow may not exist. A clock set back over
+                // midnight has already begun tomorrow once, so never go back.
+                let tz = cand.time_zone().clone();
+                (reading.date().tomorrow().ok()?.to_zoned(tz).ok()?).max(minute)
+            } else if self.time_matches(&reading) {
+                return Some(cand);
+            } else {
+                minute
+            };
         }
         None
     }
@@ -178,13 +162,12 @@ impl CronSchedule {
         }
         let dom_ok = bit(self.dom, dt.day());
         let dow_ok = bit(self.dow, dt.weekday().to_sunday_zero_offset());
-        // Vixie-cron OR semantics: with both day fields restricted, either
-        // one matching is enough.
-        match (self.dom_star, self.dow_star) {
-            (true, true) => true,
-            (false, true) => dom_ok,
-            (true, false) => dow_ok,
-            (false, false) => dom_ok || dow_ok,
+        // Vixie cron: a day field beginning with `*` narrows the other; else
+        // either one matching is enough.
+        if self.day_star {
+            dom_ok && dow_ok
+        } else {
+            dom_ok || dow_ok
         }
     }
 }
@@ -768,7 +751,7 @@ mod tests {
     #[test]
     fn parses_stars_lists_ranges_steps_and_names() {
         let s = sched("* * * * *");
-        assert!(s.dom_star && s.dow_star);
+        assert!(s.day_star);
         assert_eq!(sched("0 9 * * 1-5"), sched("0 9 * * mon-fri"));
         let half = sched("*/30 * * * *");
         assert!(bit(half.minute, 0) && bit(half.minute, 30) && !bit(half.minute, 15));
@@ -836,12 +819,49 @@ mod tests {
             ("0 0 13 * fri", june(12, 0, 0), june(13, 0, 0)),
             ("0 0 13 * *", june(14, 0, 0), utc(2026, 7, 13, 0, 0)),
             ("0 0 * * fri", june(14, 0, 0), june(19, 0, 0)),
+            ("0 9 */1 * mon", june(20, 10, 0), june(22, 9, 0)),
+            ("0 9 */2 * mon", june(20, 10, 0), june(29, 9, 0)),
         ] {
             let got = sched(expr).next_after(&from).unwrap();
             assert_eq!(got.datetime(), want.datetime(), "`{expr}` after {from}");
         }
         let never = sched("0 0 30 2 *").next_after(&june(1, 0, 0));
         assert!(never.is_none(), "no date bears Feb 30");
+    }
+
+    #[test]
+    fn an_occurrence_under_a_second_away_is_not_skipped() {
+        let due = utc(2026, 6, 20, 9, 0);
+        let just_before = due
+            .checked_sub(jiff::SignedDuration::from_millis(500))
+            .unwrap();
+        assert_eq!(sched("0 9 * * *").next_after(&just_before), Some(due));
+    }
+
+    /// New York repeats 01:00-02:00 on 1 November 2026 and skips 02:00-03:00
+    /// on 8 March.
+    #[test]
+    fn a_repeated_hour_fires_twice_and_a_skipped_one_not_at_all() {
+        let tz = jiff::tz::TimeZone::get("America/New_York").unwrap();
+        let at = |text: &str| text.parse::<Timestamp>().unwrap().to_zoned(tz.clone());
+        for (expr, from, want) in [
+            ("* * * * *", "2026-11-01T05:59:00Z", "2026-11-01T06:00:00Z"),
+            ("30 1 * * *", "2026-11-01T05:30:00Z", "2026-11-01T06:30:00Z"),
+            ("30 2 * * *", "2026-03-08T06:00:00Z", "2026-03-09T06:30:00Z"),
+            ("* * * * *", "2026-03-08T06:59:00Z", "2026-03-08T07:00:00Z"),
+        ] {
+            assert_eq!(sched(expr).next_after(&at(from)), Some(at(want)), "{expr}");
+        }
+        // Nuuk skips Saturday's 23:00: a day skip from Friday 23:15 must not pass it.
+        let nuuk = jiff::tz::TimeZone::get("America/Nuuk").unwrap();
+        let friday = date(2026, 3, 27).at(23, 15, 0, 0).to_zoned(nuuk).unwrap();
+        let next = sched("0 9 * * sat").next_after(&friday).unwrap();
+        assert_eq!(next.datetime(), date(2026, 3, 28).at(9, 0, 0, 0));
+        // St John's went back from 00:01 on Sunday to 23:01 on Saturday.
+        let st_johns = jiff::tz::TimeZone::get("America/St_Johns").unwrap();
+        let sunday = date(2009, 11, 1).at(0, 0, 0, 0).to_zoned(st_johns).unwrap();
+        let next = sched("15 0 1 * *").next_after(&sunday).unwrap();
+        assert_eq!(next.datetime(), date(2009, 11, 1).at(0, 15, 0, 0));
     }
 
     /// `fmt_duration` inverts `parse_duration`.
