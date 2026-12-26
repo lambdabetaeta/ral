@@ -10,9 +10,9 @@ use super::overlay::{self, Anchor};
 use super::palette::{CYAN, Col, RED, SLATE};
 use super::providers;
 use super::text;
-use crate::provider::Bureau;
 use crate::provider::identity::{self, Login};
 use crate::provider::oauth::{self, LoginPhase, Method, OAuthToken, SignIn};
+use crate::provider::{self, Bureau};
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
@@ -516,9 +516,14 @@ pub(super) fn input(
         Input::Key(code) => {
             match l.key(*code) {
                 LoginAction::Start(sign_in) => {
+                    let Some(holdings) = ctx.bureau.ok().and_then(Bureau::holdings) else {
+                        l.set_failed("a scripted session keeps no credentials".into());
+                        return true;
+                    };
                     let cancel = Arc::new(AtomicBool::new(false));
                     l.flow = Some(Arc::clone(&cancel));
                     let jobs = app.jobs.clone();
+                    let store = Arc::clone(&holdings.store);
                     std::thread::spawn(move || {
                         let (phase_jobs, flag) = (jobs.clone(), Arc::clone(&cancel));
                         let result = oauth::login_flow(
@@ -536,16 +541,23 @@ pub(super) fn input(
                             },
                             &cancel,
                         );
+                        let result = result.and_then(|(login, replaced)| {
+                            // At once, since this window's own reading may hang.
+                            drop(jobs.send(Box::new(|app, _| app.window.accounts(None))));
+                            let unread = crate::reread(&store);
+                            Ok((provider::named(&store, &login)?, replaced, unread))
+                        });
                         let _ = jobs.send(Box::new(move |app, ctx| {
                             if cancel.load(Ordering::Relaxed) {
                                 return;
                             }
                             let Ok(bureau) = ctx.bureau else { return };
                             match result {
-                                Ok((token, replaced)) => {
+                                Ok(((id, label), replaced, unread)) => {
                                     let back =
                                         matches!(app.overlay.take(), Some(Overlay::Login(l)) if l.back);
-                                    apply_login(app, bureau, &token, replaced);
+                                    app.tell_unread(unread);
+                                    note_login(app, &id, &label, replaced);
                                     if back {
                                         providers::providers(app, bureau);
                                     }
@@ -573,20 +585,6 @@ pub(super) fn input(
         }
         Input::Save | Input::Paste(_) => true,
     }
-}
-
-/// Attach the committed owner; a delayed UI job cannot restore an old token.
-fn apply_login(app: &mut App, bureau: &Bureau, login: &oauth::CredentialHandle, replaced: bool) {
-    let admitted = bureau.admit(login);
-    let (id, label) = match admitted {
-        Ok(admitted) => admitted,
-        Err(e) => {
-            app.push_error(app.tabs.focused(), &e);
-            return;
-        }
-    };
-    app.window.accounts(None);
-    note_login(app, &id, &label, replaced);
 }
 
 fn note_login(app: &mut App, id: &identity::AccountId, label: &str, replaced: bool) {

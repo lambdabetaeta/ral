@@ -64,7 +64,7 @@ impl Machine {
         // An ssh client told to send them would send the providers' keys.
         Wallet::of(EXARCH, config::CONFIG_FILE, config::LABEL)
             .map_err(|why| why.to_string())?
-            .scrub()?;
+            .swept()?;
         Ok(Self::At { name, place })
     }
 

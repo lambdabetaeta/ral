@@ -22,7 +22,6 @@ use crate::record::Memory;
 use crate::window::{Read, Rewrite};
 use jiff::Timestamp;
 use ral_core::environ::EnvVars;
-use ral_core::sync::LockExt as _;
 
 /// A command's trailing argument.
 pub(super) enum Arg {
@@ -227,12 +226,9 @@ impl Accounts {
         // The exarchate's own reading waits for none of this window's.
         app.window.accounts(None);
         std::thread::spawn(move || {
-            let asking = holdings.store.lock_ignore_poison().asked(None);
-            let unread = crate::reread(&holdings, asking);
+            let unread = crate::reread(&holdings.store);
             let _ = jobs.send(Box::new(move |app, ctx| {
-                if let Some(why) = unread {
-                    app.push_error(app.tabs.focused(), &why);
-                }
+                app.tell_unread(unread);
                 if let Ok(bureau) = ctx.bureau
                     && (self == Self::Limits || app.overlay_gen == opened)
                 {

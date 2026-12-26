@@ -64,6 +64,7 @@ pub(crate) fn opened(flags: &[OsString], store: &CredentialStore) -> Result<Wind
     let (tell, told) = mpsc::channel();
     let greeted = tell.clone();
     let _signals = forward_ambient(move |_| drop(tell.send(None)));
+    let _slow = crate::boot::unless_soon("still waiting for the exarchate to begin".into());
     let ends = found(flags, store).map_err(|why| format!("could not begin an exarchate: {why}"))?;
     std::thread::spawn(move || drop(greeted.send(Some(Window::on(ends, || {})))));
     match told.recv() {

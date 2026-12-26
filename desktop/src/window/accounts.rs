@@ -4,11 +4,13 @@ use super::state::{Accounts, SignIn};
 use crate::assistant::accounts;
 use crate::product::Product;
 use crate::wire::{AccountList, SignInStep};
+use exarch::provider::credential::CredentialStore;
 use exarch::provider::identity::Login;
 use exarch::provider::{self, Holdings, oauth};
+use exarch::wallet::Wallet;
 use ral_core::sync::LockExt;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter as _, Manager, State};
 
 #[tauri::command]
@@ -21,32 +23,35 @@ pub(crate) fn list_accounts(
 }
 
 #[tauri::command]
-pub(crate) fn save_key(
+pub(crate) async fn save_key(
     app: AppHandle,
     accounts_state: State<'_, Accounts>,
     product: State<'_, &'static Product>,
     account: String,
+    endpoint: String,
     key: String,
 ) -> Result<AccountList, String> {
-    let holdings = accounts_state.resolved()?;
-    accounts::wallet(*product)?.set_key(holdings, &account, &key)?;
-    Ok(settled(&app, holdings, *product))
+    changed(app, accounts_state, *product, move |wallet, store| {
+        wallet.set_key(store, &account, &endpoint, &key)
+    })
+    .await
 }
 
 #[tauri::command]
-pub(crate) fn forget_key(
+pub(crate) async fn forget_key(
     app: AppHandle,
     accounts_state: State<'_, Accounts>,
     product: State<'_, &'static Product>,
     account: String,
 ) -> Result<AccountList, String> {
-    let holdings = accounts_state.resolved()?;
-    accounts::wallet(*product)?.forget_key(holdings, &account)?;
-    Ok(settled(&app, holdings, *product))
+    changed(app, accounts_state, *product, move |wallet, store| {
+        wallet.forget_key(store, &account)
+    })
+    .await
 }
 
 #[tauri::command]
-pub(crate) fn save_endpoint(
+pub(crate) async fn save_endpoint(
     app: AppHandle,
     accounts_state: State<'_, Accounts>,
     product: State<'_, &'static Product>,
@@ -55,27 +60,43 @@ pub(crate) fn save_endpoint(
     protocol: String,
     key: String,
 ) -> Result<AccountList, String> {
-    let holdings = accounts_state.resolved()?;
-    accounts::wallet(*product)?.add_endpoint(holdings, &name, &endpoint, &protocol, &key)?;
-    Ok(settled(&app, holdings, *product))
+    changed(app, accounts_state, *product, move |wallet, store| {
+        wallet.add_endpoint(store, &name, &endpoint, &protocol, &key)
+    })
+    .await
 }
 
 #[tauri::command]
-pub(crate) fn forget_endpoint(
+pub(crate) async fn forget_endpoint(
     app: AppHandle,
     accounts_state: State<'_, Accounts>,
     product: State<'_, &'static Product>,
     account: String,
 ) -> Result<AccountList, String> {
-    let holdings = accounts_state.resolved()?;
-    accounts::wallet(*product)?.forget_endpoint(holdings, &account)?;
-    Ok(settled(&app, holdings, *product))
+    changed(app, accounts_state, *product, move |wallet, store| {
+        wallet.undeclare(store, &account)?;
+        wallet.forget_key(store, &account)
+    })
+    .await
 }
 
-fn settled(app: &AppHandle, holdings: &Holdings, product: &'static Product) -> AccountList {
-    let list = accounts::list(&holdings.store, product);
-    refresh_menu_async(app, holdings.clone());
-    list
+/// Make `change` and read the stores again, on a thread that may wait for a vault.
+async fn changed(
+    app: AppHandle,
+    accounts_state: State<'_, Accounts>,
+    product: &'static Product,
+    change: impl FnOnce(&Wallet, &Mutex<CredentialStore>) -> Result<(), String> + Send + 'static,
+) -> Result<AccountList, String> {
+    let holdings = accounts_state.resolved()?.clone();
+    let made = tauri::async_runtime::spawn_blocking(move || {
+        let wallet = accounts::wallet(product)?;
+        let done = change(&wallet, &holdings.store);
+        wallet.refresh(&holdings.store);
+        let list = accounts::list(&holdings.store, product);
+        refresh_menu_async(&app, holdings);
+        done.map(|()| list)
+    });
+    made.await.map_err(|why| why.to_string())?
 }
 
 #[tauri::command]
@@ -113,6 +134,7 @@ pub(crate) fn sign_in(
         ),
     };
 
+    let product = *product;
     let cancel = {
         let mut held = state.0.lock_ignore_poison();
         if held.is_some() {
@@ -125,29 +147,26 @@ pub(crate) fn sign_in(
 
     std::thread::spawn(move || {
         let stepping = app.clone();
-        let outcome = (|| {
-            let (token, replaced) = oauth::login_flow(
-                &sign_in,
-                |phase| {
-                    let _ = stepping.emit(crate::seam::ipc::SIGN_IN_STEP, SignInStep::from(phase));
-                },
-                &cancel,
-            )?;
-            let (_, label) = provider::admit_login(&holdings, &token)?;
-            Ok(crate::wire::SignInDone::SignedIn { label, replaced })
-        })();
+        let outcome = oauth::login_flow(
+            &sign_in,
+            |phase| {
+                let _ = stepping.emit(crate::seam::ipc::SIGN_IN_STEP, SignInStep::from(phase));
+            },
+            &cancel,
+        );
 
-        // Release before announcing so a retry cannot collide with its predecessor's flag.
+        // Before the vault, which may hang, and before announcing, so that a retry cannot collide
+        // with its predecessor's flag.
         release(&app.state::<SignIn>(), &cancel);
 
-        let done = match outcome {
-            Ok(signed_in) => {
-                // Publish the live model listing before announcing sign-in completion.
-                refresh_menu_now(&app, &holdings);
-                signed_in
-            }
-            Err(reason) => crate::wire::SignInDone::Failed { reason },
-        };
+        let admitted = outcome.and_then(|(token, replaced)| {
+            accounts::wallet(product)?.refresh(&holdings.store);
+            let (_, label) = provider::named(&holdings.store, &token)?;
+            // Publish the live model listing before announcing sign-in completion.
+            refresh_menu_now(&app, &holdings);
+            Ok(crate::wire::SignInDone::SignedIn { label, replaced })
+        });
+        let done = admitted.unwrap_or_else(|reason| crate::wire::SignInDone::Failed { reason });
         let _ = app.emit(crate::seam::ipc::SIGN_IN_DONE, done);
     });
 

@@ -399,8 +399,7 @@ impl Window {
     }
 
     /// Have the exarchate read the accounts anew; `gone` is used no more from now on.
-    pub(crate) fn accounts(&mut self, gone: Option<&str>) {
-        let gone = gone.map(str::to_owned);
+    pub(crate) fn accounts(&mut self, gone: Option<String>) {
         let _ = self.acts.say(&Up::Accounts { gone });
     }
 
@@ -557,7 +556,7 @@ pub fn over(
     };
     let save = serve::saving_in(Ok(project));
     // A host with windows of its own keeps its accounts itself.
-    let reread: serve::Reread = Arc::new(|_, _| None);
+    let reread: serve::Reread = Arc::new(|_| crate::wallet::Unread::new());
     let hub = serve::Hub::new(host.port(), Arc::clone(host.bureau()), about, save, reread);
     hub.host(host.feed(), |dial| {
         dial().and_then(|ends| Window::on(ends, notify)).map(body)

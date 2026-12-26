@@ -16,13 +16,16 @@
 //! [`Visibility::Secret`] [`OwnDir::store`]: it is made again owner-only
 //! whatever was there, and a crash leaves the old file or the new.
 //!
+//! An entry holds the address that its key was saved for, a line break and the
+//! key, so no key can be read for another address, and the two change as one.
+//!
 //! Nothing here reads or writes the environment: a key from the
 //! environment is [`super::credential`]'s business, and outranks this one.
 
 use crate::app::App;
 use crate::file_lock::FileLock;
-use crate::provider::credential::{Secret, SecretVault};
-use crate::provider::identity::Account;
+use crate::provider::credential::Secret;
+use crate::provider::identity::Service;
 use ral_core::own::{OwnDir, OwnError};
 use ral_core::path::{Visibility, XdgKind, shown};
 use std::collections::BTreeMap;
@@ -75,44 +78,52 @@ impl Keychain {
         }
     }
 
-    /// The key stored for `id`, or `None` when none is.
-    ///
-    /// A blank or control-bearing entry reads as `None`: it authenticates
-    /// nothing, and a provider bound to it would fail in the middle of a
-    /// conversation rather than here.
+    /// The key saved for `service`, or `None` when none is. One that was not saved for this
+    /// address is an error within, saying what to do.
     ///
     /// # Errors
     /// A sentence naming the vault that cannot say whether it holds one.
-    pub fn read(self, id: &str) -> Result<Option<Secret>, String> {
-        let raw = match self.entry(id)? {
+    pub fn read(self, service: &Service) -> Result<Option<Result<Secret, String>>, String> {
+        let id = service.name.as_str();
+        let kept = match self.entry(id)? {
             Some(entry) => match entry.get_password() {
-                Ok(raw) => Some(raw),
                 Err(keyring::Error::NoEntry) => None,
-                Err(e) => {
-                    let vault = self.vault();
-                    return Err(format!("could not read the {id} key in {vault}: {e}"));
-                }
+                kept => Some(
+                    kept.map_err(|e| format!("could not read a key in {}: {e}", self.vault()))?,
+                ),
             },
             None => self.read_fallback()?.remove(id),
         };
-        Ok(raw.and_then(|raw| Secret::key(&raw)))
+        Ok(kept.map(|kept| {
+            kept.rsplit_once('\n')
+                .filter(|(address, _)| *address == service.endpoint)
+                .and_then(|(_, key)| Secret::key(key))
+                .ok_or_else(|| {
+                    format!(
+                        "the key saved for {id} is not used, since it was not saved for {}: type \
+                         it again, or clear it, where the accounts are listed",
+                        service.endpoint
+                    )
+                })
+        }))
     }
 
-    /// Keep `key` under `id`, replacing whatever was there.
+    /// Keep `key` for the service `id` at `address`, replacing whatever was there.
     ///
     /// # Errors
     /// Returns a plain sentence naming the vault that refused it — a locked
     /// keychain, a read-only state directory, a fallback file that cannot be
     /// read and so is not written over — never a bare error code.
-    pub fn store(self, id: &str, key: &Secret) -> Result<(), String> {
+    pub fn store(self, id: &str, address: &str, key: &Secret) -> Result<(), String> {
+        let kept = format!("{address}\n{}", key.expose());
         let Some(entry) = self.entry(id)? else {
             let _lock = self.lock()?;
             let mut keys = self.read_fallback()?;
-            keys.insert(id.to_string(), key.expose().to_string());
+            keys.insert(id.to_string(), kept);
             return self.write_fallback(&keys);
         };
         entry
-            .set_password(key.expose())
+            .set_password(&kept)
             .map_err(|e| format!("could not keep the {id} key in {}: {e}", self.vault()))
     }
 
@@ -159,7 +170,8 @@ impl Keychain {
     }
 
     fn has_credential_manager() -> bool {
-        keyring::Entry::store_status().is_ok()
+        // No test asks the vault of whoever runs it.
+        !cfg!(test) && keyring::Entry::store_status().is_ok()
     }
 
     /// Where this app's keys land with no credential manager to hold them,
@@ -210,19 +222,9 @@ impl Keychain {
     }
 }
 
-impl SecretVault for Keychain {
-    /// Read `account`'s key by its id — a key-bearing service's id *is* its
-    /// service name, so this is the same entry [`Keychain::store`] filed a
-    /// typed key under. [`super::credential::CredentialStore::read_vault`]
-    /// asks only for the accounts that take a key.
-    fn read(&self, account: &Account) -> Result<Option<Secret>, String> {
-        Self::read(*self, account.id.as_str())
-    }
-}
-
 #[cfg(target_os = "macos")]
-const OS_VAULT_NAME: &str = "the macOS Keychain";
+pub(crate) const OS_VAULT_NAME: &str = "the macOS Keychain";
 #[cfg(target_os = "windows")]
-const OS_VAULT_NAME: &str = "the Windows Credential Manager";
+pub(crate) const OS_VAULT_NAME: &str = "the Windows Credential Manager";
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-const OS_VAULT_NAME: &str = "this computer's password manager";
+pub(crate) const OS_VAULT_NAME: &str = "this computer's password manager";

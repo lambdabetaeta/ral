@@ -188,7 +188,9 @@ async fn a_logout_queued_behind_a_rotation_wins_and_no_holder_resurrects_it() {
     assert!(handle.is_retired());
     assert_eq!(withheld(&handle, SOON).await, CredentialCause::Removed);
     assert_eq!(read_at(&state).unwrap().1, []);
-    assert!(CredentialStore::default().add_login(&handle).is_err());
+    let mut store = CredentialStore::default();
+    store.renew(0, None, Some(vec![handle]));
+    assert_eq!(store.known().len(), 0);
 }
 
 #[tokio::test]

@@ -143,17 +143,12 @@ impl ModelSource for LiveSource {
     ) -> Result<Vec<ProviderEndpoint>, String> {
         let url = format!("{}models/{model}/endpoints", account.service.endpoint);
         let credential = account.credential();
-        let key = credential.as_ref().and_then(|held| match &held.kind {
-            Kind::Key(key) => Some(key),
-            Kind::SignIn(_) | Kind::Keyless => None,
-        });
-        let mut request = self.0.http().get(&url);
-        if let Some(key) = key {
-            request = request.bearer_auth(key.expose());
-        }
+        let key = (credential.as_ref().and_then(|held| held.key()))
+            .ok_or("the account has no key now")?;
+        let request = self.0.http().get(&url).bearer_auth(key.expose());
         let body: EndpointsResponse = self
             .0
-            .block_on(fetch_json(request, key.as_slice(), admit))
+            .block_on(fetch_json(request, &[key], admit))
             .map_err(|e| format!("list providers for {model}: {e}"))?;
         Ok(body
             .data
@@ -850,5 +845,21 @@ mod tests {
         let head = peer.request().await.head;
         assert!(head.starts_with("get /v1/models http/1.1\r\n"));
         assert!(head.contains("authorization: bearer at"));
+    }
+
+    #[test]
+    fn a_withdrawn_account_asks_for_no_upstreams() {
+        use crate::provider::fixture::Peer;
+        let engine = Pool::direct_for_test();
+        let peer = engine.block_on(Peer::start());
+        let mut account = Account::built_in("openrouter");
+        account.service.endpoint = format!("{}/v1/", peer.url);
+        account.save("sk-test".into());
+        let mut store = crate::provider::credential::CredentialStore::default();
+        store.declare(account.clone());
+        store.suspend("openrouter");
+        let asked = LiveSource(engine).endpoints(&account, "m", &unrecorded());
+        assert!(asked.unwrap_err().contains("no key"));
+        assert_eq!(peer.waiting(), 0);
     }
 }

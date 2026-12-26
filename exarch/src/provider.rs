@@ -58,14 +58,14 @@ pub use genai::chat::{ReasoningEffort, StopReason, ToolCall};
 
 use crate::failure::{RecordingFailure, response};
 use allowance::Allowance;
-use credential::{Secret, redacted};
+use credential::{CredentialStore, Secret, redacted};
 use genai::adapter::AdapterKind;
 use genai::chat::CacheControl;
 use ral_core::data::json;
 use ral_core::sync::LockExt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// What is about to be sent: the model's own request, or an errand beside it.
@@ -391,25 +391,20 @@ impl Provider {
     }
 }
 
-/// Admit a freshly committed login to the live store.
-///
-/// Returns who it now is and what it is now called — the same order for every
-/// front-end, since which store an account lands in and its label are provider
-/// facts. The id comes back as well as the label because a label answers only
-/// *which of the accounts on offer*, and a caller asking whether this is the
-/// account it already holds is asking about identity, not about display.
+/// Who `login` is, and what it is called among the accounts of `store`, which says which account
+/// when two share an email. The id tells whether it is one that the caller already has.
 ///
 /// # Errors
-/// The committed account has since been signed out.
-pub fn admit_login(
-    holdings: &Holdings,
+/// It has been signed out since.
+pub fn named(
+    store: &Mutex<CredentialStore>,
     login: &oauth::CredentialHandle,
 ) -> Result<(AccountId, String), String> {
-    let mut store = holdings.store.lock_ignore_poison();
-    let account = store.add_login(login)?;
-    // The store's name for it, which says which account when two share an email.
-    let label = identity::label(&account, &store.available());
-    drop(store);
+    if login.is_retired() {
+        return Err("this login was signed out meanwhile; sign in again".into());
+    }
+    let account = oauth::to_account(&login.snapshot());
+    let label = identity::label(&account, &store.lock_ignore_poison().available());
     Ok((account.id, label))
 }
 

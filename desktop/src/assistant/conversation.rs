@@ -282,7 +282,7 @@ mod tests {
     use super::*;
     use crate::test_fixture::{WORKSPACE, workshop};
     use exarch::provider::credential::CredentialStore;
-    use exarch::provider::identity::{self, Account};
+    use exarch::provider::identity;
     use exarch::provider::scripted::Script;
     use std::sync::Mutex;
 
@@ -302,8 +302,7 @@ mod tests {
         let mut service = identity::built_in(&name).unwrap();
         // A credential from the start, there being no key to save here.
         service.key_optional = true;
-        let mut store = CredentialStore::default();
-        store.declare(Account::of_service(service));
+        let store = CredentialStore::of(&[service]);
         let choice = recalled(&before).unwrap();
         let pick = select_account(&Mutex::new(store), choice, &WORKSPACE).unwrap();
         let provider = Bureau::scripted([Script::new()])

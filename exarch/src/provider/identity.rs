@@ -638,6 +638,11 @@ pub fn built_in_services() -> Vec<Service> {
     services
 }
 
+/// The built-in services that take a key.
+pub(crate) fn key_services() -> impl Iterator<Item = Service> {
+    (built_in_services().into_iter()).filter(|service| matches!(service.auth, Auth::Key(_)))
+}
+
 pub fn built_in(name: &ServiceName) -> Option<Service> {
     built_in_services().into_iter().find(|s| &s.name == name)
 }

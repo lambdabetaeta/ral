@@ -40,7 +40,13 @@ pub(in crate::tui) fn serve(
         let about = About::for_test(resumed);
         let project = Err("no project in this fixture".into());
         let save = saving_in(project);
-        let hub = Hub::new(port, bureau, about, save, Arc::new(|_, _| None));
+        let hub = Hub::new(
+            port,
+            bureau,
+            about,
+            save,
+            Arc::new(|_| crate::wallet::Unread::new()),
+        );
         hub.host(feed.rx(), |dial| {
             for answer in asked {
                 let _ = answer.send(dial());

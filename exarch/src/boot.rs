@@ -15,6 +15,9 @@ use ral_core::protocol::{EngineSpec, FreshSession};
 use ral_core::shell::boot::boot_runtime;
 use ral_core::shell::grant::read_grant;
 use ral_core::{Runtime, Shell};
+use std::convert::Infallible;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 
 /// The process-level signal ceremony, once at each entry point that hosts an
 /// identity engine: exarch's cancel chain layers over ral's handlers.
@@ -23,6 +26,17 @@ pub fn face_process_signals(terminal: &TerminalState) {
     ral_core::process::install_handlers();
     crate::signals::install();
     terminal.seat();
+}
+
+/// Say `word` on stderr, unless what this returns is dropped soon.
+pub(crate) fn unless_soon(word: String) -> mpsc::Sender<Infallible> {
+    let (waits, over) = mpsc::channel();
+    std::thread::spawn(move || {
+        if over.recv_timeout(Duration::from_secs(3)) == Err(RecvTimeoutError::Timeout) {
+            ral_core::errln!("{word}");
+        }
+    });
+    waits
 }
 
 /// Exarch's process half, under either carrier: [`place_runtime`], and `detach`

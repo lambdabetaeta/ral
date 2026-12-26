@@ -11,8 +11,10 @@ use super::words::{
 use super::{Dial, Ends, broken, next_line};
 use crate::app::now_unix_ms;
 use crate::port::{Asked, BusReceiver, Command, Deed, Port, Reach, Signal};
-use crate::provider::{Bureau, Holdings, state};
+use crate::provider::credential::CredentialStore;
+use crate::provider::{Bureau, state};
 use crate::record::{Commit, Cursor, Record, Token};
+use crate::wallet::Unread;
 use ral_core::own::OwnDir;
 use ral_core::sync::{CondvarExt as _, LockExt as _};
 use std::collections::BTreeMap;
@@ -38,8 +40,8 @@ pub(crate) fn saving_in(project: Result<OwnDir, String>) -> Save {
     })
 }
 
-/// Reads the accounts anew for the asking of this number, and says what could not be read.
-pub(crate) type Reread = Arc<dyn Fn(&Holdings, u64) -> Option<String> + Send + Sync>;
+/// Reads the accounts anew, and says what could not be read.
+pub(crate) type Reread = Arc<dyn Fn(&Mutex<CredentialStore>) -> Unread + Send + Sync>;
 
 pub(crate) struct Hub {
     port: Port,
@@ -403,16 +405,22 @@ impl Hub {
     /// `gone` is dropped before the next word is obeyed; the stores, which may hang, are read
     /// on a thread that nobody joins, and which holds neither the hub nor so the run's folder.
     fn reread_accounts(self: &Arc<Self>, gone: Option<&str>) {
-        let Some(holdings) = self.bureau.holdings().cloned() else {
+        let Some(holdings) = self.bureau.holdings() else {
             return;
         };
-        let asking = holdings.store.lock_ignore_poison().asked(gone);
+        let store = Arc::clone(&holdings.store);
+        // Not on the thread, which may begin late.
+        let mut known = store.lock_ignore_poison();
+        known.begin();
+        if let Some(gone) = gone {
+            known.suspend(gone);
+        }
+        drop(known);
         let (reread, hub) = (Arc::clone(&self.reread), Arc::downgrade(self));
         let _reading = thread::spawn(move || {
-            if let Some(why) = reread(&holdings, asking)
-                && let Some(hub) = hub.upgrade()
-            {
-                hub.change(|state| state.troubles.push(why));
+            let unread = reread(&store);
+            if let Some(hub) = hub.upgrade() {
+                hub.change(|state| state.troubles.extend(unread));
             }
         });
     }
@@ -521,14 +529,14 @@ mod tests {
     use super::*;
     use crate::agent::testkit;
     use crate::app::EXARCH;
+    use crate::provider::Holdings;
     use crate::provider::accounts::find;
-    use crate::provider::credential::CredentialStore;
     use crate::record::{AgentId, NonEmpty, Record, Transient};
     use crate::window::seen::tests::WAIT;
     use std::time::Instant;
 
     fn unread() -> Reread {
-        Arc::new(|_, _| None)
+        Arc::new(|_| Unread::new())
     }
 
     /// How far a window that has read nothing is told.
@@ -582,15 +590,15 @@ mod tests {
     #[test]
     fn a_withdrawal_is_obeyed_at_once_though_the_stores_hang() {
         const KEY: &str = "sk-planted-in-the-store";
-        let store = CredentialStore::of(Vec::new());
+        let store = CredentialStore::of(&[]);
         let account = find(&store, "openrouter").unwrap();
         account.save(KEY.into());
         let holdings = Holdings::offline_for_test(store);
         let (release, hung) = mpsc::channel::<()>();
         let hung = Mutex::new(hung);
-        let reread: Reread = Arc::new(move |_, _| {
+        let reread: Reread = Arc::new(move |_| {
             let _ = hung.lock_ignore_poison().recv_timeout(WAIT);
-            None
+            Unread::new()
         });
         let host = testkit::host(testkit::trunk(false));
         let bureau = Arc::new(Bureau::Live(holdings));

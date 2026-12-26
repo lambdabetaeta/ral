@@ -3,34 +3,25 @@
 
 use exarch::provider::Account;
 use exarch::provider::credential::CredentialStore;
-use exarch::provider::identity::{AccountId, Auth, Login, Service, ServiceName, built_in_services};
-use exarch::provider::oauth::{self, Grant, OAuthToken};
+use exarch::provider::identity::{AccountId, Auth, Service, ServiceName, built_in_services};
 
 fn service(name: &str) -> AccountId {
     AccountId::of_service(&ServiceName::declared(name).unwrap())
 }
 
-/// The store resolved from an environment of just these keys, and a state
-/// directory that `sign_in` has filled.
-fn resolve(
-    keys: &[(&str, &str)],
-    declared: Vec<Service>,
-    sign_in: impl FnOnce(),
-) -> CredentialStore {
-    let state = tempfile::tempdir().unwrap();
+/// The store resolved from an environment of just these keys.
+fn resolve(keys: &[(&str, &str)], declared: &[Service]) -> CredentialStore {
     unsafe {
         for service in built_in_services() {
             if let Auth::Key(var) = service.auth {
                 std::env::remove_var(var);
             }
         }
-        std::env::set_var("XDG_STATE_HOME", state.path());
         for (key, value) in keys {
             std::env::set_var(key, value);
         }
     }
-    sign_in();
-    let store = CredentialStore::resolve_and_scrub(declared);
+    let store = CredentialStore::resolve_and_scrub(Some(declared));
     for (key, _) in keys {
         assert!(std::env::var(key).is_err(), "{key} is scrubbed");
     }
@@ -65,7 +56,7 @@ fn every_key_is_captured_trimmed_and_scrubbed() {
             )
             .unwrap()
         };
-        let declared = ["local-llama", "ollama", "unset"].map(endpoint).to_vec();
+        let declared = ["local-llama", "ollama", "unset"].map(endpoint);
         let keys = [
             ("ANTHROPIC_API_KEY", "  sk-anthropic-anth  "),
             ("OPENAI_API_KEY", "sk-secret\nwith-newline"),
@@ -73,7 +64,7 @@ fn every_key_is_captured_trimmed_and_scrubbed() {
             ("META_API_KEY", "sk-meta-meta"),
             ("LOCAL_LLAMA_API_KEY", " sk-llama-lama "),
         ];
-        let store = resolve(&keys, declared, || ());
+        let store = resolve(&keys, &declared);
         let resolved = [
             ("anthropic", Some("anth")),
             ("opencode-zen", Some("open")),
@@ -90,54 +81,6 @@ fn every_key_is_captured_trimmed_and_scrubbed() {
     });
 }
 
-/// A sign-in is an account of its own beside a keyed service, and no variable
-/// spells one.
-#[test]
-fn stored_sign_ins_load_beside_keys_and_no_variable_makes_one() {
-    ral_core::isolated!(
-        stored_sign_ins_load_beside_keys_and_no_variable_makes_one,
-        || {
-            let sign_ins = [
-                (
-                    Login::Chatgpt,
-                    Grant::Chatgpt {
-                        id_token: "id".into(),
-                        client_id: "client".into(),
-                    },
-                ),
-                (Login::Grok, Grant::Grok),
-            ];
-            let token = |login: Login, grant: Grant| OAuthToken {
-                access_token: format!("{login:?}").into(),
-                refresh_token: "rt".into(),
-                issued: "same".into(),
-                email: Some("same@work".into()),
-                expires_at: u64::MAX,
-                grant,
-            };
-            let tokens = sign_ins.map(|(login, grant)| token(login, grant));
-            let store = resolve(&[("OPENAI_API_KEY", "sk-openai-oaik")], vec![], || {
-                unsafe { std::env::set_var("OPENAI_CODEX_API_KEY", "not-a-login") };
-                for token in &tokens {
-                    assert!(!oauth::save_one(token).unwrap());
-                }
-            });
-            let ids = tokens
-                .each_ref()
-                .map(|token| AccountId::of_login(&token.login().service().name, &token.issued));
-            let mut expected = vec![service("openai")];
-            expected.extend(ids.clone());
-            assert_eq!(available(&store), expected);
-            assert_eq!(tail(&store, &expected[0]).as_deref(), Some("oaik"));
-            for (id, token) in ids.iter().zip(&tokens) {
-                let credential = account(&store, id).credential().unwrap();
-                let cell = credential.sign_in().expect("a sign-in");
-                assert_eq!(cell.snapshot(), *token);
-            }
-        }
-    );
-}
-
 /// Not even the process itself can read its launch environment back.
 #[cfg(target_os = "linux")]
 #[test]
@@ -149,7 +92,7 @@ fn resolution_seals_proc_environ() {
             ral_core::errln!("skipped: root can read a sealed process");
             return;
         }
-        let _store = resolve(&[], vec![], || ());
+        let _store = resolve(&[], &[]);
         let sealed = std::fs::read("/proc/self/environ").unwrap_err();
         assert_eq!(sealed.kind(), std::io::ErrorKind::PermissionDenied);
     });

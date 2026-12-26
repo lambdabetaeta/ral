@@ -118,18 +118,16 @@ fn entry(account: &Account, available: &[Account]) -> Entry {
 ///
 /// # Errors
 /// Returns a plain sentence if the name is empty, colon-bearing, or
-/// control-bearing ([`ServiceName::declared`]), if it is already taken by a
-/// built-in or another declared endpoint, if the address does not look like
-/// one, or if `protocol` names no adapter.
+/// control-bearing ([`ServiceName::declared`]), if it is taken by a built-in, if the address does
+/// not look like one, or if `protocol` names no adapter.
 pub fn declare_endpoint(
-    store: &CredentialStore,
     name: &str,
     endpoint: &str,
     protocol: &str,
     label: &str,
 ) -> Result<Service, String> {
     let name = ServiceName::declared(name.trim())?;
-    if taken(store.known(), &name) {
+    if identity::built_in(&name).is_some() {
         return Err(format!("There is already a service called {name}."));
     }
     let adapter = identity::adapter_for_protocol(protocol, label)?;
@@ -137,35 +135,6 @@ pub fn declare_endpoint(
         let endpoint = endpoint.trim();
         format!("'{endpoint}' does not look like an address: should it begin with https://?")
     })
-}
-
-/// Whether `name` is already spoken for — by the built-in table or by an
-/// account already known under it — and so refused to a fresh declaration.
-fn taken<'a>(mut known: impl Iterator<Item = &'a Account>, name: &ServiceName) -> bool {
-    identity::built_in(name).is_some() || known.any(|account| &account.service.name == name)
-}
-
-/// The declared endpoint `id` names, refusing a built-in service, whose key
-/// can be taken back but never the service itself.
-///
-/// # Errors
-/// Returns a plain sentence if `id` names no known account, or one whose
-/// service is a built-in rather than a declared endpoint.
-pub fn withdrawable(store: &CredentialStore, id: &str) -> Result<Account, String> {
-    let account = find(store, id)?;
-    refuse_built_in(&account)?;
-    Ok(account)
-}
-
-fn refuse_built_in(account: &Account) -> Result<(), String> {
-    if identity::built_in(&account.service.name).is_some() {
-        return Err(format!(
-            "{} is a built-in service: its key can be taken back, but the \
-             service itself cannot be removed.",
-            account.service.name
-        ));
-    }
-    Ok(())
 }
 
 /// A typed-in key as it will be kept, or a question about what was pasted.
@@ -199,11 +168,7 @@ pub fn checked_key(label: &str, key: &str) -> Result<Secret, String> {
 /// # Errors
 /// Returns a plain sentence if no known account's id renders as `id`.
 pub fn find(store: &CredentialStore, id: &str) -> Result<Account, String> {
-    find_in(store.known(), id)
-}
-
-fn find_in<'a>(mut known: impl Iterator<Item = &'a Account>, id: &str) -> Result<Account, String> {
-    known
+    (store.known())
         .find(|account| account.id.as_str() == id)
         .cloned()
         .ok_or_else(|| format!("no account '{id}' is known on this computer"))
@@ -215,12 +180,9 @@ mod tests {
 
     #[test]
     fn every_signed_out_login_name_is_reserved() {
-        let store = CredentialStore::default();
         for login in identity::Login::ALL {
             let service = login.service();
-            assert!(taken(std::iter::empty(), &service.name));
             let error = declare_endpoint(
-                &store,
                 service.name.as_str(),
                 "https://example.invalid/v1/",
                 "openai",

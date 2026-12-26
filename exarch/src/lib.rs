@@ -60,6 +60,7 @@ pub mod window;
 use clap::{ArgMatches, CommandFactory, FromArgMatches};
 use founder::{Founder, Wanted};
 use host::{Host, Stage};
+use provider::credential::CredentialStore;
 use provider::models::Ask;
 use provider::state::{Opening, State, opening};
 use provider::{Bureau, Choice, Holdings, Pick, Provider, Tuning};
@@ -77,7 +78,7 @@ use std::{
     fs::File,
     io::{self, IsTerminal, PipeReader},
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 /// Engine definitions for local and `--engine` sessions.
@@ -186,7 +187,11 @@ fn dispatch(matches: &ArgMatches, mut c: cli::Cli) -> Result<(), String> {
                 service,
                 account,
                 device_auth,
-            } => provider::oauth::login(service, account, device_auth),
+            } => {
+                // A browser started here is not to have the keys.
+                let _ = CredentialStore::resolve_and_scrub(None);
+                provider::oauth::login(service, account, device_auth)
+            }
             cli::Command::Logout { account, all } => provider::oauth::logout(account, all),
             cli::Command::Accounts => {
                 let accounts = provider::oauth::accounts();
@@ -313,9 +318,11 @@ fn launch(mut c: cli::Launch, mode: Frontend, prompt: Option<String>) -> Result<
             runs::select(cwd.as_path(), target.as_deref(), options, at.as_deref())
         })
         .transpose()?;
+    // First, since a vault may hang, and until the next line a signal ends the process.
+    let holdings = holdings()?;
     let (_mode, terminal, _warn) = TerminalState::probe_from_env();
     boot::face_process_signals(&terminal);
-    let process = Process::take(mode)?;
+    let process = Process::take(mode, holdings)?;
     match at.as_deref() {
         #[cfg(unix)]
         Some(name) => run_at(&c, mode, &cwd, &process, stage, resume, name),
@@ -336,9 +343,7 @@ struct Process {
 type FounderStream = (PipeReader, File);
 
 impl Process {
-    /// Call while the process has one thread.
-    fn take(mode: Frontend) -> Result<Self, String> {
-        let holdings = holdings()?;
+    fn take(mode: Frontend, holdings: Holdings) -> Result<Self, String> {
         let stop = signals::stop();
         let founder = matches!(mode, Frontend::Served { .. })
             .then(|| window::found::aside(stop.0.clone()))
@@ -870,8 +875,8 @@ fn holdings() -> Result<Holdings, String> {
 }
 
 /// [`wallet::Wallet::refresh`] from exarch's own stores.
-fn reread(holdings: &Holdings, asking: u64) -> Option<String> {
-    wallet().map_or_else(Some, |wallet| wallet.refresh(holdings, asking))
+fn reread(store: &Mutex<CredentialStore>) -> wallet::Unread {
+    wallet().map_or_else(|why| [why].into(), |wallet| wallet.refresh(store))
 }
 
 /// What a window says of the accounts of an exarchate on another machine.
@@ -1014,7 +1019,7 @@ fn run_vm(c: &cli::Launch, mode: Frontend, stage: Option<Stage>) -> Result<(), S
     let folders = opening_shares(&c.folders, launch_cwd.as_path(), profile)?;
     let ceiling = policy::profile_grant(profile).map_err(|e| failure::told(e.plain()))?;
     let net_policy = net_policy::for_profile(profile)?;
-    let process = Process::take(mode)?;
+    let process = Process::take(mode, holdings()?)?;
     let opened = prepare_provider(&c.on, &launch_cwd, &process.holdings, false)?;
     let disk_warn_bytes = config::disk_warn_bytes()?;
     // Last of the checks: detection may inflate and hash the boot media.

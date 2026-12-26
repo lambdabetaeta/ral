@@ -647,7 +647,7 @@ fn an_unreadable_sign_in_store_is_told_once_by_a_founder() {
     std::fs::write(state.join("oauth.json"), "garbage").unwrap();
     let done = home.exarch(&["--detach"]).output().unwrap();
     let told = String::from_utf8_lossy(&done.stderr);
-    assert_eq!(told.matches("no signed-in accounts").count(), 1, "{told}");
+    assert_eq!(told.matches("no sign-in was read").count(), 1, "{told}");
 }
 
 #[cfg(unix)]

@@ -20,6 +20,7 @@ use super::tabs::{TabRow, Tabs};
 use crate::founder::Founder;
 use crate::provider::{Bureau, Pick, Usage};
 use crate::record::{AgentId, Commit, Event, Resumed};
+use crate::wallet::Unread;
 use crate::window::{Dial, News, Read, Rewrite, Window};
 use clipboard::Clipboard;
 use ral_core::path::CwdPath;
@@ -175,6 +176,8 @@ pub(crate) struct App {
     pub(super) prompt_state: PromptState,
     /// What was said while there was no model, and so no agent.
     pub(super) waiting: Vec<String>,
+    /// Told already, and still so at the last reading of the accounts.
+    unread: Unread,
     /// At most one, a later one taking its place.
     held_copy: Option<HeldCopy>,
     /// Modal in behaviour — [`Self::key`] hands it every key — and in
@@ -219,6 +222,7 @@ impl App {
             window,
             prompt_state: prompt,
             waiting: Vec::new(),
+            unread: Unread::new(),
             held_copy: None,
             overlay: None,
             overlay_gen: 0,
@@ -439,7 +443,7 @@ impl App {
                     .restore_stopped_prompts(back.into_iter().collect());
             }
             News::Certified => self.release_copy(),
-            News::Trouble(why) => self.push_error(self.tabs.focused(), &why),
+            News::Trouble(why) => self.trouble(&why),
             News::Over => {
                 if let Some(held) = self.held_copy.take() {
                     self.push_error(
@@ -583,6 +587,21 @@ impl App {
     /// surface their own failures. Drawn, not recorded.
     pub(super) fn push_error(&mut self, id: AgentId, message: &str) {
         self.push_chrome(id, Chrome::Event(Event::error(message)));
+    }
+
+    /// What the exarchate says, unless this window has said it of the accounts, or the reverse.
+    fn trouble(&mut self, why: &str) {
+        if self.unread.insert(why.to_owned()) {
+            self.push_error(self.tabs.focused(), why);
+        }
+    }
+
+    /// What a reading of the accounts did not learn, where the one before it did.
+    pub(super) fn tell_unread(&mut self, unread: Unread) {
+        for why in &unread {
+            self.trouble(why);
+        }
+        self.unread = unread;
     }
 
     pub(super) fn post_read(&mut self, read: Read) {

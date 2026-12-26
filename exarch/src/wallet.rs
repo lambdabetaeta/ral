@@ -1,23 +1,30 @@
 //! One product's persisted account holdings: keys in its vault, declared
-//! endpoints in its declarations file, each change applied live as well.
-//! It sits above both [`crate::config`] and [`crate::provider`].
+//! endpoints in its declarations file. It sits above both [`crate::config`]
+//! and [`crate::provider`].
 //!
-//! Each method checks everything before it writes anything, and touches the
-//! vault with the store unlocked: a keychain may stop to ask the user.
+//! A change checks everything before it writes anything, and writes its store: it is in force once
+//! [`Wallet::refresh`] has read the stores after it. The vault is touched with the
+//! [`CredentialStore`] unlocked: a keychain may stop to ask the user.
 
 use crate::app::App;
-use crate::config;
-use crate::provider::Holdings;
-use crate::provider::accounts::{checked_key, declare_endpoint, find, withdrawable};
+use crate::provider::accounts::{checked_key, declare_endpoint, find};
 use crate::provider::credential::CredentialStore;
-use crate::provider::identity::{Account, Auth, Service};
-use crate::provider::keychain::Keychain;
+use crate::provider::identity::{Auth, Service, key_services};
+use crate::provider::keychain::{Keychain, OS_VAULT_NAME};
+use crate::provider::oauth;
+use crate::{boot, config};
 use ral_core::own::{OwnError, UserFile};
 use ral_core::path::XdgKind;
 use ral_core::sync::LockExt;
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+
+/// Why any of the stores did not say what it holds.
+pub type Unread = BTreeSet<String>;
 
 /// Where one product keeps what its accounts screen changes: keys in its
 /// vault, declared endpoints in its declarations file.
+#[derive(Clone)]
 pub struct Wallet {
     pub(crate) keychain: Keychain,
     declarations: UserFile,
@@ -38,36 +45,33 @@ impl Wallet {
         })
     }
 
-    /// Load declarations, resolve and scrub environment keys, then read the vault.
+    /// Take the environment's keys out of it, then read the stores. What a store does not say, and
+    /// that one keeps this waiting, is told on stderr.
     ///
     /// # Errors
     /// Returns a sentence if declarations cannot be read or decoded.
-    /// An unreachable vault only reduces the available accounts.
     ///
     /// # Panics
     /// Must be called while the process is still single-threaded:
     /// the credential scrub mutates the environment.
     pub fn prepare(&self) -> Result<CredentialStore, String> {
-        let store = self.swept()?;
-        // At launch, what cannot be read is not offered.
-        let _ = store.read_vault(&self.keychain);
-        Ok(store)
+        let store = Mutex::new(self.swept()?);
+        let _slow = boot::unless_soon(format!("waiting for {OS_VAULT_NAME}, which holds the keys"));
+        for why in self.refresh(&store) {
+            ral_core::errln!("warning: {why}");
+        }
+        Ok(store.into_inner_ignore_poison())
     }
 
-    /// Take the keys out of the environment, for a process that calls no provider.
+    /// The environment's keys, which this takes out of it as [`Self::prepare`] does, and the
+    /// sign-ins that can be read: no vault is asked.
     ///
     /// # Errors
-    /// As [`Self::prepare`], and called as early.
-    pub(crate) fn scrub(&self) -> Result<(), String> {
-        self.swept().map(drop)
-    }
-
-    /// The environment's keys alone, which this takes out of it, as [`Self::prepare`] does.
+    /// As [`Self::prepare`], once every variable is out that may hold a key.
     pub(crate) fn swept(&self) -> Result<CredentialStore, String> {
         let declared = self.declared();
-        // The built-in services' keys go even where the file is broken.
-        let services = declared.as_ref().map_or_else(|_| Vec::new(), Clone::clone);
-        let store = CredentialStore::resolve_and_scrub(services);
+        let mut store = CredentialStore::resolve_and_scrub(declared.as_deref().ok());
+        store.renew(0, None, oauth::credentials().ok());
         declared.map(|_| store)
     }
 
@@ -75,76 +79,75 @@ impl Wallet {
         Ok(config::load_declared(&self.declarations, self.label)?.services)
     }
 
-    /// The accounts of the `declared` services and of the sign-ins, with no keychain asked.
-    fn listed(declared: &[Service]) -> Result<CredentialStore, String> {
-        let mut listed = CredentialStore::of(declared.to_vec());
-        (listed.add_sign_ins()).map_err(|why| format!("could not read the sign-ins: {why}"))?;
-        Ok(listed)
-    }
-
-    /// Have `holdings` take on what the stores hold now, for the `asking` that
-    /// [`CredentialStore::asked`] numbered; it blocks on them. Returns what could not be read.
-    pub(crate) fn refresh(&self, holdings: &Holdings, asking: u64) -> Option<String> {
-        let store = || holdings.store.lock_ignore_poison();
-        // What was changed meanwhile, here or in the declarations, is read again.
-        let read = || loop {
-            let since = store().changes();
-            let declared = self.declared()?;
-            // What hangs or cannot be read delays no withdrawal.
-            if !store().redeclare(&declared, asking, since) {
-                continue;
+    /// Have `store` hold what the stores say from now on, unless this is called again meanwhile; it
+    /// blocks on them. A store that does not say leaves its accounts as they were, and why is told.
+    pub fn refresh(&self, store: &Mutex<CredentialStore>) -> Unread {
+        let store = || store.lock_ignore_poison();
+        let mut unread = Unread::new();
+        let reading = store().begin();
+        // Each at once, since the next may hang.
+        let declared = match self.declared() {
+            Ok(declared) => {
+                store().renew(reading, Some(&declared), None);
+                declared
             }
-            let listed = Self::listed(&declared)?;
-            let every: Vec<_> = listed.known().map(|account| account.id.clone()).collect();
-            if !store().renew(listed, &every, asking, since) {
-                continue;
-            }
-            let fresh = Self::listed(&declared)?;
-            let (ids, whys): (Vec<_>, Vec<_>) =
-                fresh.read_vault(&self.keychain).into_iter().unzip();
-            // A key is saved after its service is declared: one read for a service that is
-            // still declared alike is for that address.
-            if self.declared()? == declared && store().renew(fresh, &ids, asking, since) {
-                return whys.into_iter().next().map_or(Ok(()), Err);
+            Err(why) => {
+                unread.insert(format!("the services stay as they were: {why}"));
+                Vec::new()
             }
         };
-        (read().err()).map(|why: String| format!("the accounts stay as they were: {why}"))
+        match oauth::credentials() {
+            Ok(logins) => store().renew(reading, None, Some(logins)),
+            Err(why) => drop(unread.insert(format!("no sign-in was read: {why}"))),
+        }
+        for service in key_services().chain(declared) {
+            let key = match self.keychain.read(&service) {
+                Ok(kept) => kept.and_then(|own| own.map_err(|why| unread.insert(why)).ok()),
+                Err(why) => {
+                    unread.insert(why);
+                    continue;
+                }
+            };
+            if !store().keep(reading, &service, key) {
+                // The later reading says what there is to say.
+                return Unread::new();
+            }
+        }
+        unread
     }
 
-    /// Save `key` for the account named `id`, in force at once unless the
-    /// launch environment's key outranks it. Where a key is optional, a blank
-    /// one leaves the service without.
+    /// Save `key` for the account named `id` at `address`, which is the one that the person was
+    /// shown. Where a key is optional, a blank one leaves the service without.
     ///
     /// # Errors
     /// Returns a plain sentence if no such account is known, if it takes no
     /// key, if the key is malformed, or if the vault would not keep it.
-    pub fn set_key(&self, holdings: &Holdings, id: &str, key: &str) -> Result<(), String> {
-        let account = find(&holdings.store.lock_ignore_poison(), id)?;
+    pub fn set_key(
+        &self,
+        store: &Mutex<CredentialStore>,
+        id: &str,
+        address: &str,
+        key: &str,
+    ) -> Result<(), String> {
+        let service = find(&store.lock_ignore_poison(), id)?.service;
+        if !matches!(service.auth, Auth::Key(_)) {
+            return Err(format!("{id} takes no key: is it the service you meant?"));
+        }
+        if key.trim().is_empty() && service.key_optional {
+            return self.forget_key(store, id);
+        }
         // A key-bearing account's label is its service's name.
-        let name = account.service.name.as_str();
-        if !matches!(account.service.auth, Auth::Key(_)) {
-            return Err(format!("{name} takes no key: is it the service you meant?"));
-        }
-        if key.trim().is_empty() && account.service.key_optional {
-            return self.forget_key(holdings, id);
-        }
-        let key = checked_key(name, key)?;
-        self.keychain.store(account.id.as_str(), &key)?;
-        publish(holdings, &account, |held| held.save(key));
-        Ok(())
+        self.keychain.store(id, address, &checked_key(id, key)?)
     }
 
-    /// Forget the key saved for the account named `id`. The account stays
-    /// known, on the environment's key if it has one. Total: an account with
-    /// no saved key is not an error.
+    /// Forget the key saved for the account named `id`, which `store` then uses no more. Total: an
+    /// account with no saved key is not an error.
     ///
     /// # Errors
-    /// Returns a plain sentence if no such account is known, or if the vault
-    /// would not give the key up.
-    pub fn forget_key(&self, holdings: &Holdings, id: &str) -> Result<(), String> {
-        let account = find(&holdings.store.lock_ignore_poison(), id)?;
-        self.keychain.forget(account.id.as_str())?;
-        publish(holdings, &account, Account::forget);
+    /// Returns a plain sentence if the vault would not give the key up.
+    pub fn forget_key(&self, store: &Mutex<CredentialStore>, id: &str) -> Result<(), String> {
+        self.keychain.forget(id)?;
+        store.lock_ignore_poison().suspend(id);
         Ok(())
     }
 
@@ -157,211 +160,301 @@ impl Wallet {
     /// malformed, or the declarations file or vault refused the write.
     pub fn add_endpoint(
         &self,
-        holdings: &Holdings,
+        store: &Mutex<CredentialStore>,
         name: &str,
         endpoint: &str,
         protocol: &str,
         key: &str,
     ) -> Result<(), String> {
-        let service = declare_endpoint(
-            &holdings.store.lock_ignore_poison(),
-            name,
-            endpoint,
-            protocol,
-            self.label,
-        )?;
+        let service = declare_endpoint(name, endpoint, protocol, self.label)?;
+        let name = service.name.as_str();
         let typed = Some(key)
             .filter(|k| !k.trim().is_empty())
-            .map(|k| checked_key(service.name.as_str(), k))
+            .map(|k| checked_key(name, k))
             .transpose()?;
 
-        self.redeclare(|declared| {
-            if declared.iter().any(|known| known.name == service.name) {
-                return Err(format!(
-                    "There is already a service called {}: another window or terminal added it.",
-                    service.name
-                ));
+        self.redeclare(store, |declared| {
+            if declared.iter().any(|known| known.name.as_str() == name) {
+                return Err(format!("There is already a service called {name}."));
             }
             declared.push(service.clone());
             declared.sort_by(|a, b| a.name.cmp(&b.name));
             Ok(())
         })?;
-        let account = Account::of_service(service);
-        holdings.store.lock_ignore_poison().declare(account.clone());
-        // Declared now, whether or not the vault keeps the key.
-        if let Some(key) = typed {
-            self.keychain.store(account.id.as_str(), &key)?;
-            publish(holdings, &account, |held| held.save(key));
-        }
-        Ok(())
+        // Declared now, whatever the vault says.
+        typed.map_or(Ok(()), |key| {
+            self.keychain.store(name, &service.endpoint, &key)
+        })
     }
 
-    /// Withdraw a declared endpoint: out of the file, the vault, and the live
-    /// store.
+    /// Withdraw the declared endpoint `name`. Its key is [`Self::forget_key`]'s, whose vault may
+    /// hang or refuse.
     ///
     /// # Errors
-    /// Returns a plain sentence if `id` names no known account, if it names a
-    /// built-in service rather than a declared endpoint, or if the file or
-    /// vault refused the write.
-    pub fn forget_endpoint(&self, holdings: &Holdings, id: &str) -> Result<(), String> {
-        let account = withdrawable(&holdings.store.lock_ignore_poison(), id)?;
-        self.redeclare(|declared| {
-            declared.retain(|known| known.name != account.service.name);
-            Ok(())
-        })?;
-        // Before the keychain, which may hang or refuse.
-        account.withdraw();
-        holdings.store.lock_ignore_poison().retire(&account.id);
-        self.keychain.forget(account.id.as_str())
+    /// Returns a plain sentence if `name` is not declared, as no built-in service is, or if the
+    /// file refused the write.
+    pub fn undeclare(&self, store: &Mutex<CredentialStore>, name: &str) -> Result<(), String> {
+        self.redeclare(store, |declared| {
+            let before = declared.len();
+            declared.retain(|known| known.name.as_str() != name);
+            if declared.len() < before {
+                return Ok(());
+            }
+            let label = self.label;
+            Err(format!(
+                "{name} is not declared in {label}, so it cannot be removed."
+            ))
+        })
     }
 
     /// Change the declarations as the file has them now: another process may
-    /// have written it since this one read it.
+    /// have written it since this one read it. What is written is itself a reading for `store`.
     fn redeclare(
         &self,
+        store: &Mutex<CredentialStore>,
         change: impl FnOnce(&mut Vec<Service>) -> Result<(), String>,
     ) -> Result<(), String> {
         let _lock = self.keychain.lock()?;
         let mut declared = config::load_declared(&self.declarations, self.label)?;
         change(&mut declared.services)?;
-        config::save_declared(&self.declarations, declared, self.label)
+        let services = declared.services.clone();
+        config::save_declared(&self.declarations, declared, self.label)?;
+        let mut store = store.lock_ignore_poison();
+        let reading = store.begin();
+        store.renew(reading, Some(&services), None);
+        drop(store);
+        Ok(())
     }
-}
-
-/// `change` the keys of `account`, unless it has left the store since it was found there,
-/// and have no reading begun before this undo it.
-fn publish(holdings: &Holdings, account: &Account, change: impl FnOnce(&Account)) {
-    let mut store = holdings.store.lock_ignore_poison();
-    store.changed();
-    if let Ok(held) = find(&store, account.id.as_str())
-        && held.service == account.service
-    {
-        change(&held);
-    }
-    drop(store);
 }
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::provider::accounts::entries;
+    use crate::provider::fixture::token;
+    use crate::provider::identity::Login;
+
+    const OLD: &str = "sk-of-the-old";
+
+    /// A wallet over files of its own, in a process of its own.
+    fn alone(body: impl FnOnce(&Wallet)) {
+        let dir = tempfile::tempdir().unwrap();
+        for base in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
+            // SAFETY: the isolated test has one thread.
+            unsafe { std::env::set_var(base, dir.path()) };
+        }
+        let app = App::new("exarch");
+        body(&Wallet::of(app, config::CONFIG_FILE, config::LABEL).unwrap());
+    }
+
+    impl Wallet {
+        fn add(&self, name: &str, at: &str, key: &str) -> Result<(), String> {
+            let endpoint = format!("http://localhost/{at}/");
+            self.add_endpoint(&Mutex::default(), name, &endpoint, "completions", key)
+        }
+
+        /// The key held for `local`, once the stores are read anew, and what they did not say.
+        fn read(&self, store: &Mutex<CredentialStore>) -> (Option<String>, String) {
+            let unread = Vec::from_iter(self.refresh(store)).join("\n");
+            let local = find(&store.lock_ignore_poison(), "local").unwrap();
+            (local.tails().1, unread)
+        }
+
+        /// `key` typed at the row that `store` has now.
+        fn type_key(&self, store: &Mutex<CredentialStore>, key: &str) {
+            let rows = entries(&store.lock_ignore_poison());
+            let shown = rows.iter().find(|entry| entry.id == "local").unwrap();
+            self.set_key(store, &shown.id, &shown.endpoint, key)
+                .unwrap();
+        }
+
+        fn edit(&self, from: &str, to: &str) {
+            let path = self.declarations.path();
+            let text = std::fs::read_to_string(path).unwrap();
+            std::fs::write(path, text.replace(from, to)).unwrap();
+        }
+
+        fn keys(&self) -> std::path::PathBuf {
+            self.keychain.fallback_path().unwrap()
+        }
+    }
 
     #[test]
-    fn a_change_is_made_to_the_declarations_as_they_stand() {
-        ral_core::isolated!(a_change_is_made_to_the_declarations_as_they_stand, || {
-            let dir = tempfile::tempdir().unwrap();
-            for base in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
-                // SAFETY: the isolated test has one thread.
-                unsafe { std::env::set_var(base, dir.path()) };
+    fn a_saved_key_is_of_no_use_at_another_address() {
+        ral_core::isolated!(a_saved_key_is_of_no_use_at_another_address, || alone(
+            |wallet| {
+                let store = Mutex::default();
+                wallet.add("local", "old", OLD).unwrap();
+                assert_eq!(wallet.read(&store), (Some("-old".into()), String::new()));
+                let running = find(&store.lock_ignore_poison(), "local").unwrap();
+
+                // Edited by hand.
+                wallet.edit("/old/", "/new/");
+                let (key, why) = wallet.read(&store);
+                assert_eq!((key, running.tails()), (None, (None, None)));
+                assert!(
+                    why.contains("localhost/new/") && why.contains("again"),
+                    "{why}"
+                );
+                assert!(!why.contains("sk-"), "{why}");
+
+                wallet.type_key(&store, "sk-typed");
+                assert_eq!(wallet.read(&store), (Some("yped".into()), String::new()));
+
+                // By a window that has not read the edit; and what was saved before is no more.
+                let stale = Mutex::default();
+                wallet.edit("/new/", "/old/");
+                wallet.read(&stale);
+                wallet.edit("/old/", "/new/");
+                wallet.type_key(&stale, "sk-stale");
+                assert_eq!(wallet.read(&store).0, None);
             }
-            let app = App::new("exarch");
-            let wallet = Wallet::of(app, config::CONFIG_FILE, config::LABEL).unwrap();
-            let add = |holdings: &Holdings, name| {
-                wallet.add_endpoint(holdings, name, "http://localhost/v1/", "completions", "")
-            };
-            let [one, other] =
-                [(); 2].map(|()| Holdings::offline_for_test(CredentialStore::default()));
-            add(&one, "first").unwrap();
-            add(&other, "second").unwrap();
-            let refusal = add(&other, "first").unwrap_err();
-            assert!(
-                refusal.contains("already a service called first"),
-                "{refusal}"
-            );
-            let kept = config::load_declared(&wallet.declarations, config::LABEL).unwrap();
-            let names: Vec<_> = kept
-                .services
-                .iter()
-                .map(|service| service.name.as_str())
-                .collect();
-            assert_eq!(names, ["first", "second"]);
+        ));
+    }
 
-            let (begun, since) = {
-                let mut store = other.store.lock_ignore_poison();
-                (store.asked(None), store.changes())
-            };
-            add(&other, "fourth").unwrap();
-            let mut store = other.store.lock_ignore_poison();
-            assert!(!store.renew(CredentialStore::default(), &[], begun, since));
-            assert!(find(&store, "fourth").is_ok());
-            drop(store);
+    #[test]
+    fn a_key_that_the_vault_would_not_forget_serves_no_later_service_of_its_name() {
+        ral_core::isolated!(
+            a_key_that_the_vault_would_not_forget_serves_no_later_service_of_its_name,
+            || alone(|wallet| {
+                let store = Mutex::default();
+                wallet.add("local", "old", OLD).unwrap();
+                wallet.read(&store);
+                let running = find(&store.lock_ignore_poison(), "local").unwrap();
+                let kept = std::fs::read(wallet.keys()).unwrap();
+                std::fs::write(wallet.keys(), "{").unwrap();
+                wallet.undeclare(&store, "local").unwrap();
+                assert!(wallet.forget_key(&store, "local").is_err());
+                assert!(running.credential().is_none());
+                std::fs::write(wallet.keys(), &kept).unwrap();
+                // Nor to one that uses it still, where the declarations cannot be read.
+                let config = std::fs::read(wallet.declarations.path()).unwrap();
+                std::fs::write(wallet.declarations.path(), "return [").unwrap();
+                wallet.read(&store);
+                assert!(running.credential().is_none());
+                std::fs::write(wallet.declarations.path(), config).unwrap();
+                wallet.add("local", "new", "").unwrap();
+                assert_eq!(wallet.read(&store).0, None);
+            })
+        );
+    }
 
-            let held = wallet.keychain.lock().unwrap();
-            let refusal = add(&one, "third").unwrap_err();
-            assert!(refusal.contains("another program"), "{refusal}");
-            drop(held);
+    #[test]
+    fn a_key_saved_without_its_address_counts_as_none_and_can_be_cleared() {
+        ral_core::isolated!(
+            a_key_saved_without_its_address_counts_as_none_and_can_be_cleared,
+            || alone(|wallet| {
+                let store = Mutex::default();
+                wallet.add("local", "old", OLD).unwrap();
+                std::fs::write(wallet.keys(), format!(r#"{{"local": "{OLD}"}}"#)).unwrap();
+                let (key, why) = wallet.read(&store);
+                assert_eq!(key, None);
+                assert!(
+                    why.contains("the key saved for local") && !why.contains(OLD),
+                    "{why}"
+                );
+                wallet.forget_key(&store, "local").unwrap();
+                assert_eq!(wallet.read(&store), (None, String::new()));
+            })
+        );
+    }
 
-            let half = "return [providers: [";
-            std::fs::write(wallet.declarations.path(), half).unwrap();
-            assert!(add(&one, "third").is_err());
-            // A reading of it fails too, and so does what `attach` makes of it.
-            let known = |holdings: &Holdings| holdings.store.lock_ignore_poison().known().len();
-            let before = known(&one);
-            let asking = one.store.lock_ignore_poison().asked(None);
-            let why = wallet.refresh(&one, asking).expect("it says why");
-            assert!(why.starts_with("the accounts stay as they were: "), "{why}");
-            assert_eq!(known(&one), before);
-            // SAFETY: as above.
-            unsafe { std::env::set_var("OPENAI_API_KEY", "sk-planted") };
-            assert!(wallet.swept().is_err());
-            assert!(std::env::var_os("OPENAI_API_KEY").is_none());
-            let left = std::fs::read_to_string(wallet.declarations.path()).unwrap();
-            assert_eq!(left, half);
+    #[test]
+    fn what_cannot_be_read_leaves_its_accounts_as_they_were() {
+        ral_core::isolated!(what_cannot_be_read_leaves_its_accounts_as_they_were, || {
+            alone(|wallet| {
+                let config = wallet.declarations.path();
+                let half = "return [providers: [";
+                std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+                std::fs::write(config, half).unwrap();
+                // The names of its services are not known, so every name may be one.
+                let vars = ["OPENAI_API_KEY", "HOUSE_API_KEY"];
+                for var in vars {
+                    // SAFETY: as above.
+                    unsafe { std::env::set_var(var, "sk-planted") };
+                }
+                assert!(wallet.swept().is_err());
+                assert_eq!(vars.map(std::env::var_os), [None, None]);
+                assert!(wallet.add("local", "old", "").is_err());
+                assert_eq!(std::fs::read_to_string(config).unwrap(), half);
+
+                std::fs::remove_file(config).unwrap();
+                let store = Mutex::default();
+                wallet.add("local", "old", OLD).unwrap();
+                wallet.read(&store);
+                std::fs::write(config, half).unwrap();
+                let (key, why) = wallet.read(&store);
+                assert_eq!(key.as_deref(), Some("-old"));
+                assert!(why.starts_with("the services stay as they were: "), "{why}");
+                wallet.type_key(&store, "sk-typed");
+                assert_eq!(wallet.read(&store).0.as_deref(), Some("-old"));
+
+                std::fs::remove_file(config).unwrap();
+                wallet.add("local", "old", "").unwrap();
+                std::fs::write(wallet.keys(), "{").unwrap();
+                let (key, why) = wallet.read(&store);
+                assert_eq!(key.as_deref(), Some("-old"));
+                assert_eq!(why.lines().count(), 1, "one vault, one complaint: {why}");
+            });
         });
     }
 
-    /// Each reading of the declarations is given its own text by a pipe.
-    #[cfg(target_os = "linux")]
     #[test]
-    fn no_key_goes_to_the_address_that_its_service_had_before() {
+    fn a_change_is_made_to_the_declarations_as_they_stand() {
         ral_core::isolated!(
-            no_key_goes_to_the_address_that_its_service_had_before,
-            || {
-                let dir = tempfile::tempdir().unwrap();
-                for base in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
-                    // SAFETY: the isolated test has one thread.
-                    unsafe { std::env::set_var(base, dir.path()) };
-                }
-                for bus in ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"] {
-                    // SAFETY: as above.
-                    unsafe { std::env::remove_var(bus) };
-                }
-                let app = App::new("exarch");
-                let wallet = Wallet::of(app, config::CONFIG_FILE, config::LABEL).unwrap();
-                let holdings = Holdings::offline_for_test(CredentialStore::default());
-                let add = |at| wallet.add_endpoint(&holdings, "local", at, "completions", "");
-                add("http://localhost/old/").unwrap();
-                let config = wallet.declarations.path().to_owned();
-                let old = std::fs::read_to_string(&config).unwrap();
-                let new = old.replace("/old/", "/new/");
-                let held = find(&holdings.store.lock_ignore_poison(), "local").unwrap();
-                wallet
-                    .keychain
-                    .store("local", &"sk-of-the-new".into())
-                    .unwrap();
-
-                // A new pipe for each text, in place before the last one is closed.
-                let pipe = move |config: &std::path::Path| {
-                    let next = config.with_extension("next");
-                    let made = std::process::Command::new("mkfifo").arg(&next).status();
-                    assert!(made.unwrap().success());
-                    std::fs::rename(next, config).unwrap();
+            a_change_is_made_to_the_declarations_as_they_stand,
+            || alone(|wallet| {
+                let store = Mutex::default();
+                wallet.add("second", "old", "").unwrap();
+                wallet.add("first", "old", "").unwrap();
+                let refusal = wallet.add("first", "new", "").unwrap_err();
+                assert!(
+                    refusal.contains("already a service called first"),
+                    "{refusal}"
+                );
+                let names = || -> Vec<String> {
+                    let services = wallet.declared().unwrap().into_iter();
+                    services
+                        .map(|service| service.name.as_str().into())
+                        .collect()
                 };
-                pipe(&config);
-                std::thread::spawn(move || {
-                    for text in std::iter::once(&old).chain(std::iter::repeat(&new)) {
-                        let mut end = std::fs::File::options().write(true).open(&config).unwrap();
-                        std::io::Write::write_all(&mut end, text.as_bytes()).unwrap();
-                        pipe(&config);
-                    }
-                });
-                let asking = holdings.store.lock_ignore_poison().asked(None);
-                assert_eq!(wallet.refresh(&holdings, asking), None);
-                assert_eq!(held.tails(), (None, None));
-                let now = find(&holdings.store.lock_ignore_poison(), "local").unwrap();
-                assert!(now.service.endpoint.ends_with("/new/"));
-                assert_eq!(now.tails(), (None, Some("-new".into())));
-            }
+                assert_eq!(names(), ["first", "second"]);
+                let refusal = wallet.undeclare(&store, "anthropic").unwrap_err();
+                assert!(refusal.contains("cannot be removed"), "{refusal}");
+                wallet.undeclare(&store, "first").unwrap();
+                assert_eq!(names(), ["second"]);
+
+                let _held = wallet.keychain.lock().unwrap();
+                let refusal = wallet.add("third", "old", "").unwrap_err();
+                assert!(refusal.contains("another program"), "{refusal}");
+            })
+        );
+    }
+
+    #[test]
+    fn a_launch_has_the_keys_and_beside_them_the_sign_ins() {
+        ral_core::isolated!(
+            a_launch_has_the_keys_and_beside_them_the_sign_ins,
+            || alone(|wallet| {
+                // SAFETY: as above.
+                unsafe { std::env::set_var("OPENAI_API_KEY", "sk-planted") };
+                wallet.add("local", "old", OLD).unwrap();
+                let tokens = [Login::Chatgpt, Login::Grok].map(|login| token(login, "same", None));
+                for token in &tokens {
+                    assert!(!oauth::save_one(token).unwrap());
+                }
+                let store = wallet.prepare().unwrap();
+                assert!(std::env::var_os("OPENAI_API_KEY").is_none());
+                let held = |id: &str| find(&store, id).unwrap();
+                assert_eq!(held("openai").tails(), (Some("nted".into()), None));
+                assert_eq!(held("local").tails(), (None, Some("-old".into())));
+                for token in tokens {
+                    let id = oauth::to_account(&token).id;
+                    let credential = held(id.as_str()).credential().unwrap();
+                    assert_eq!(credential.sign_in().unwrap().snapshot(), token);
+                }
+            })
         );
     }
 }

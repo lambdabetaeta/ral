@@ -22,7 +22,7 @@ use super::models::{Ask, Listed, LiveSource, ModelCatalog, ProviderEndpoint};
 use super::pricing::ModelCaps;
 use super::{
     Account, Admission, Backend, Pool, Provider, ReasoningEffort, Selected, Tuning, Via, accounts,
-    oauth, pricing, unrecorded,
+    pricing, unrecorded,
 };
 use crate::app::App;
 
@@ -68,27 +68,6 @@ impl Holdings {
             store: Arc::new(Mutex::new(store)),
             catalog: Arc::new(catalog),
         }
-    }
-
-    /// Sign out of the login named `id`: delete its stored token and retire
-    /// the account, returning the token for the caller to revoke. Blocking
-    /// store work belongs on a frontend's background job boundary.
-    ///
-    /// # Errors
-    /// If `id` names no known account or no signed-in login, or if the token
-    /// store could not be rewritten.
-    pub(crate) fn sign_out(&self, id: &str) -> Result<oauth::OAuthToken, String> {
-        let (account, label) = {
-            let store = self.store.lock_ignore_poison();
-            let account = accounts::find(&store, id)?;
-            let label = identity::label(&account, &store.available());
-            drop(store);
-            (account, label)
-        };
-        let token = oauth::sign_out(account.id.as_str())?
-            .ok_or_else(|| format!("{label} is not signed in"))?;
-        self.store.lock_ignore_poison().retire_login(&account.id);
-        Ok(token)
     }
 }
 
@@ -411,22 +390,6 @@ impl Bureau {
             Self::Live(holdings) => recorded_account(&holdings.store.lock_ignore_poison(), saved),
             Self::Scripted(_) => Ok(Account::of_service(scripted_service())),
         }
-    }
-
-    /// Admit a freshly committed login, returning who it now is and what it
-    /// is now called.
-    ///
-    /// # Errors
-    /// If the bureau is scripted, which has no store to admit into, or the
-    /// login has since been signed out.
-    pub fn admit(
-        &self,
-        login: &oauth::CredentialHandle,
-    ) -> Result<(super::AccountId, String), String> {
-        let Self::Live(holdings) = self else {
-            return Err("a scripted session keeps no credentials to admit a login into".into());
-        };
-        super::admit_login(holdings, login)
     }
 
     /// The shared credentials and catalog; `None` when the bureau is scripted

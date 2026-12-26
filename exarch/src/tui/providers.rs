@@ -10,10 +10,11 @@ use super::login::LoginOverlay;
 use super::overlay::{self, Anchor};
 use super::palette::{CYAN, Col, LIME, ORANGE, PURPLE, RED, SLATE};
 use super::text;
+use crate::provider::Bureau;
 use crate::provider::accounts::{Entry, Source, entries};
+use crate::provider::credential::CredentialStore;
 use crate::provider::identity;
 use crate::provider::oauth;
-use crate::provider::{Bureau, Holdings};
 use crate::wallet::Wallet;
 use ral_core::sync::LockExt;
 use ratatui::Frame;
@@ -22,6 +23,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 const BODY_W: u16 = 94;
@@ -125,22 +127,15 @@ impl Form {
 
 enum Mode {
     List,
-    Key {
-        id: String,
-        label: String,
-        field: Field,
-    },
+    Key { entry: Entry, field: Field },
     Form(Form),
-    Confirm {
-        ask: String,
-        then: Action,
-    },
+    Confirm { ask: String, then: Action },
 }
 
 /// A change to the wallet's holdings.
 pub(super) enum Change {
     SetKey {
-        id: String,
+        entry: Entry,
         key: String,
     },
     ForgetKey(String),
@@ -151,45 +146,50 @@ pub(super) enum Change {
         key: String,
     },
     Remove(String),
+    SignOut(String),
 }
 
 /// What a key press asks the overlay to do.
 pub(super) enum Action {
     None,
     Change(Change),
-    SignOut(String),
     SignIn,
 }
 
 impl Change {
-    /// The account whose saved credential this drops.
-    fn removes(&self) -> Option<&str> {
+    /// What is done, and to whom.
+    fn told(&self) -> (&'static str, &str) {
         match self {
-            Self::ForgetKey(id) | Self::Remove(id) => Some(id),
-            Self::SetKey { id, key } => key.trim().is_empty().then_some(id),
-            Self::AddEndpoint { .. } => None,
+            Self::SetKey { entry, key } if !key.trim().is_empty() => {
+                ("saved the key for", &entry.id)
+            }
+            Self::SetKey {
+                entry: Entry { id, .. },
+                ..
+            }
+            | Self::ForgetKey(id) => ("cleared the saved key for", id),
+            Self::AddEndpoint { name, .. } => ("added", name.trim()),
+            Self::Remove(id) => ("removed", id),
+            Self::SignOut(id) => ("signed out of", id),
         }
     }
 
-    /// What was done, to whom, and how it went.
+    /// Write it to its store, and `tell` the exarchate at once, with the account that it is to use
+    /// no more: whatever comes after may hang. Returns what else is to be said.
     fn apply(
-        self,
+        &self,
         wallet: &Wallet,
-        holdings: &Holdings,
-    ) -> (&'static str, String, Result<(), String>) {
+        store: &Mutex<CredentialStore>,
+        tell: impl Fn(Option<&str>),
+    ) -> Result<&'static str, String> {
         match self {
-            Self::SetKey { id, key } => {
-                let result = wallet.set_key(holdings, &id, &key);
-                let done = if key.trim().is_empty() {
-                    "cleared the saved key for"
-                } else {
-                    "saved the key for"
-                };
-                (done, id, result)
+            Self::SetKey { entry, key } => {
+                wallet.set_key(store, &entry.id, &entry.endpoint, key)?;
+                tell(key.trim().is_empty().then_some(&entry.id));
             }
             Self::ForgetKey(id) => {
-                let result = wallet.forget_key(holdings, &id);
-                ("cleared the saved key for", id, result)
+                wallet.forget_key(store, id)?;
+                tell(Some(id));
             }
             Self::AddEndpoint {
                 name,
@@ -197,14 +197,30 @@ impl Change {
                 protocol,
                 key,
             } => {
-                let result = wallet.add_endpoint(holdings, &name, &address, &protocol, &key);
-                ("added", name, result)
+                let added = wallet.add_endpoint(store, name, address, protocol, key);
+                tell(None);
+                added?;
             }
             Self::Remove(id) => {
-                let result = wallet.forget_endpoint(holdings, &id);
-                ("removed", id, result)
+                wallet.undeclare(store, id)?;
+                tell(Some(id));
+                wallet.forget_key(store, id)?;
+            }
+            Self::SignOut(id) => {
+                let token = oauth::sign_out(id)?.ok_or_else(|| format!("{id} is not signed in"))?;
+                tell(Some(id));
+                return match oauth::revoke_blocking(&token) {
+                    Ok(oauth::Revocation::AtIssuer) => Ok("; the issuer accepted token revocation"),
+                    Ok(oauth::Revocation::LocalOnly) => Ok(
+                        " here only; exarch does not revoke this login remotely, so its credentials may still be usable",
+                    ),
+                    Err(error) => Err(format!(
+                        "signed out of {id} here, but revocation at the issuer failed: {error}"
+                    )),
+                };
             }
         }
+        Ok("")
     }
 }
 
@@ -215,7 +231,8 @@ pub(super) struct ProvidersOverlay {
     cursor: usize,
     mode: Mode,
     status: Option<Result<String, String>>,
-    signing_out: bool,
+    /// A change is being made, and only a cancel is heard.
+    changing: bool,
     wallet: Wallet,
 }
 
@@ -227,7 +244,7 @@ impl ProvidersOverlay {
             cursor: 0,
             mode: Mode::List,
             status: None,
-            signing_out: false,
+            changing: false,
             wallet,
         }
     }
@@ -268,12 +285,14 @@ impl ProvidersOverlay {
         }
     }
 
-    /// Show `result`, and on success return to the list over the `fresh` table.
+    /// Show `result` over the `fresh` table; a form that was refused stays.
     fn settled(&mut self, result: Result<String, String>, fresh: Vec<Entry>) {
-        if result.is_ok() {
+        self.changing = false;
+        self.entries = fresh;
+        self.cursor = self.cursor.min(self.entries.len() + 1);
+        // A key is typed for the address of its row, which may have changed.
+        if result.is_ok() || matches!(self.mode, Mode::Key { .. }) {
             self.mode = Mode::List;
-            self.entries = fresh;
-            self.cursor = self.cursor.min(self.entries.len() + 1);
         }
         self.status = Some(result);
     }
@@ -300,9 +319,9 @@ impl ProvidersOverlay {
         }
         match &mut self.mode {
             Mode::List => self.list_key(code),
-            Mode::Key { id, field, .. } if code == KeyCode::Enter => {
+            Mode::Key { entry, field } if code == KeyCode::Enter => {
                 Action::Change(Change::SetKey {
-                    id: id.clone(),
+                    entry: entry.clone(),
                     key: field.text.clone(),
                 })
             }
@@ -326,15 +345,17 @@ impl ProvidersOverlay {
             (KeyCode::Enter, Some(e)) if plan(&e) => return Action::SignIn,
             (KeyCode::Enter | KeyCode::Char('k'), Some(e)) if !plan(&e) => {
                 self.mode = Mode::Key {
-                    id: e.id,
-                    label: e.label,
+                    entry: e,
                     field: Field {
                         masked: true,
                         ..Field::default()
                     },
                 };
             }
-            (KeyCode::Char('x'), Some(e)) if e.source == Source::Vault || e.shadowed.is_some() => {
+            // A saved key that is not used shows as none.
+            (KeyCode::Char('x'), Some(e))
+                if !plan(&e) && (e.source != Source::Environment || e.shadowed.is_some()) =>
+            {
                 return Action::Change(Change::ForgetKey(e.id));
             }
             (KeyCode::Char('x'), Some(e)) => {
@@ -348,7 +369,7 @@ impl ProvidersOverlay {
             }
             (KeyCode::Char('d'), Some(e)) if plan(&e) || e.withdrawable => {
                 let (verb, then) = if plan(&e) {
-                    ("sign out of", Action::SignOut(e.id))
+                    ("sign out of", Action::Change(Change::SignOut(e.id)))
                 } else {
                     ("remove", Action::Change(Change::Remove(e.id)))
                 };
@@ -397,13 +418,12 @@ impl ProvidersOverlay {
         lines.push(Line::default());
         match &self.mode {
             Mode::List => {}
-            Mode::Key { id, label, field } => {
+            Mode::Key { entry, field } => {
                 lines.push(Line::from(vec![
-                    Span::styled(format!("▸ key for {label}  "), HOT),
+                    Span::styled(format!("▸ key for {}  ", entry.label), HOT),
                     Span::styled(format!("{}▏", field.shown()), HOT),
                 ]));
-                let entry = self.entries.iter().find(|e| &e.id == id);
-                if let Some(note) = entry.and_then(Entry::environment_note) {
+                if let Some(note) = entry.environment_note() {
                     lines.extend(text::hang(
                         &[Span::raw("  ")],
                         vec![Span::styled(note, DIM)],
@@ -566,11 +586,11 @@ pub(super) fn input(
     let Some(holdings) = ctx.bureau.ok().and_then(Bureau::holdings) else {
         return false;
     };
-    if o.signing_out && !matches!(input, Input::Cancel) {
+    if o.changing && !matches!(input, Input::Cancel) {
         return true;
     }
     let action = match input {
-        Input::Cancel => return !o.cancel(),
+        Input::Cancel => return !(o.cancel() || o.changing),
         Input::Paste(text) => {
             o.paste(text);
             return true;
@@ -578,87 +598,73 @@ pub(super) fn input(
         Input::Save => o.save(),
         Input::Key(code) => o.key(*code),
     };
-    let (done, id, result) = match action {
+    let change = match action {
         Action::None => return true,
         Action::SignIn => {
             app.open(Overlay::Login(LoginOverlay::new(true)));
             return false;
         }
-        Action::SignOut(id) => {
-            let (label, jobs, opened) = (o.label(&id), app.jobs.clone(), app.overlay_gen);
-            let holdings = holdings.clone();
-            o.signing_out = true;
-            o.status = Some(Ok(format!("signing out of {label}…")));
-            thread::spawn(move || {
-                let result = holdings.sign_out(&id);
-                let fresh = entries(&holdings.store.lock_ignore_poison());
-                let outcome = result
-                    .as_ref()
-                    .map(|_| format!("signed out of {label}"))
-                    .map_err(Clone::clone);
-                let succeeded = result.is_ok();
-                let note = format!(
-                    "signed out of {label}; choose an account with /model before the next request"
-                );
-                drop(jobs.send(Box::new(move |app, _| {
-                    app.window.accounts(succeeded.then_some(id.as_str()));
-                    if app.overlay_gen == opened
-                        && let Some(Overlay::Providers(p)) = &mut app.overlay
-                    {
-                        p.signing_out = false;
-                        p.settled(outcome, fresh);
-                    }
-                    if succeeded {
-                        note_if_running(app, &id, &note);
-                    }
-                })));
-                if let Ok(token) = result {
-                    let revoked = oauth::revoke_blocking(&token);
-                    drop(jobs.send(Box::new(move |app, _| {
-                        if app.overlay_gen == opened
-                            && let Some(Overlay::Providers(p)) = &mut app.overlay
-                        {
-                            p.status = Some(revocation_status(&label, revoked));
-                        }
-                    })));
-                }
-            });
-            return true;
-        }
-        Action::Change(change) => {
-            let gone = change.removes().map(str::to_owned);
-            let applied = change.apply(&o.wallet, holdings);
-            app.window
-                .accounts(gone.as_deref().filter(|_| applied.2.is_ok()));
-            applied
-        }
+        Action::Change(change) => change,
     };
-    let label = o.label(&id);
-    let fresh = entries(&holdings.store.lock_ignore_poison());
+    let (done, id) = change.told();
+    let (id, label) = (id.to_owned(), o.label(id));
+    let (wallet, store) = (o.wallet.clone(), Arc::clone(&holdings.store));
+    let (jobs, opened) = (app.jobs.clone(), app.overlay_gen);
+    o.changing = true;
+    o.status = Some(Ok(format!("waiting for {}…", o.vault)));
+    // Not the UI thread's to wait for: a vault may hang.
+    thread::spawn(move || {
+        let result = change.apply(&wallet, &store, |gone| {
+            let gone = gone.map(str::to_owned);
+            drop(jobs.send(Box::new(move |app, _| app.window.accounts(gone))));
+        });
+        let unread = wallet.refresh(&store);
+        let fresh = entries(&store.lock_ignore_poison());
+        drop(jobs.send(Box::new(move |app, _| {
+            app.tell_unread(unread);
+            settle(app, opened, (done, &label, &id), result, fresh);
+        })));
+    });
+    true
+}
+
+/// What was `done`, to whom, and how it went, over the `fresh` table if the overlay is `opened` still.
+fn settle(
+    app: &mut App,
+    opened: u64,
+    (done, label, id): (&str, &str, &str),
+    result: Result<&str, String>,
+    fresh: Vec<Entry>,
+) {
     let now = fresh.iter().find(|e| e.id == id);
     let remedy = match now {
-        _ if result.is_err() => None,
         None => Some("choose another model with /model"),
-        Some(e) if e.source == Source::None => {
+        Some(e) if result.is_ok() && e.source == Source::None => {
             Some("set a key, or choose another model with /model")
         }
         Some(_) => None,
     };
-    let outranked = now
-        .filter(|e| e.source == Source::Environment)
-        .and_then(|e| e.env_var.clone());
-    let outcome = result.map(|()| match outranked {
-        Some(var) => format!("{done} {label}; {var} from your environment stays in force"),
-        None => format!("{done} {label}"),
-    });
-    o.settled(outcome, fresh);
     if let Some(remedy) = remedy {
         let text = format!(
             "{done} {label}; an agent running on it is refused at its next request: {remedy}"
         );
-        note_if_running(app, &id, &text);
+        note_if_running(app, id, &text);
     }
-    true
+    let outranked = now
+        .filter(|e| e.source == Source::Environment)
+        .and_then(|e| e.env_var.as_ref());
+    let outcome = result.map(|more| match outranked {
+        Some(var) => format!("{done} {label}; {var} from your environment stays in force"),
+        None => format!("{done} {label}{more}"),
+    });
+    match &mut app.overlay {
+        Some(Overlay::Providers(p)) if app.overlay_gen == opened => p.settled(outcome, fresh),
+        _ => {
+            if let Err(why) = outcome {
+                app.push_error(app.tabs.focused(), &why);
+            }
+        }
+    }
 }
 
 /// Note credential changes as chrome when a live agent uses the account.
@@ -675,19 +681,53 @@ fn note_if_running(app: &mut App, id: &str, text: &str) {
     }
 }
 
-fn revocation_status(
-    label: &str,
-    revoked: Result<oauth::Revocation, String>,
-) -> Result<String, String> {
-    match revoked {
-        Ok(oauth::Revocation::AtIssuer) => Ok(format!(
-            "signed out of {label}; the issuer accepted token revocation"
-        )),
-        Ok(oauth::Revocation::LocalOnly) => Ok(format!(
-            "signed out of {label} here only; exarch does not revoke this login remotely, so its credentials may still be usable"
-        )),
-        Err(error) => Err(format!(
-            "signed out of {label} here, but revocation at the issuer failed: {error}"
-        )),
+#[cfg(all(test, unix))]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+mod tests {
+    use super::*;
+    use crate::provider::Holdings;
+    use crate::tui::app::tests::{app_for_host, ctx};
+    use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
+
+    #[test]
+    fn a_store_that_hangs_holds_up_no_key() {
+        ral_core::isolated!(a_store_that_hangs_holds_up_no_key, || {
+            let dir = tempfile::tempdir().unwrap();
+            for base in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
+                // SAFETY: the isolated test has one thread.
+                unsafe { std::env::set_var(base, dir.path()) };
+            }
+            let mut host = crate::agent::testkit::host(crate::agent::testkit::trunk(false));
+            let (mut app, _served) = app_for_host(&mut host);
+            let bureau = Bureau::Live(Holdings::offline_for_test(CredentialStore::default()));
+            let ctx = CommandCtx {
+                bureau: Ok(&bureau),
+                ..ctx()
+            };
+            providers(&mut app, &bureau);
+            // Nobody writes to it, so that whoever reads it waits.
+            let config = dir.path().join("exarch");
+            std::fs::create_dir_all(&config).unwrap();
+            let made = std::process::Command::new("mkfifo")
+                .arg(config.join(crate::config::CONFIG_FILE))
+                .status();
+            assert!(made.unwrap().success());
+            let Some(Overlay::Providers(o)) = &mut app.overlay else {
+                panic!("it opened")
+            };
+            let then = Action::Change(Change::Remove("local".into()));
+            let ask = String::new();
+            o.mode = Mode::Confirm { ask, then };
+            let press = |app: &mut App, code| {
+                app.key(KeyEvent::new(code, KeyModifiers::NONE), &ctx);
+            };
+            press(&mut app, KeyCode::Char('y'));
+            let Some(Overlay::Providers(o)) = &app.overlay else {
+                panic!("it stays")
+            };
+            assert!(matches!(&o.status, Some(Ok(told)) if told.starts_with("waiting for")));
+            press(&mut app, KeyCode::Esc);
+            assert!(app.overlay.is_none());
+        });
     }
 }

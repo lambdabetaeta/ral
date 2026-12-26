@@ -85,9 +85,9 @@ export function listAccounts() {
   return invoke("list_accounts");
 }
 
-/** @param {string} account @param {string} key @returns {Promise<import("./bindings/AccountList.ts").AccountList>} */
-export function saveKey(account, key) {
-  return invoke("save_key", { account, key });
+/** @param {string} account @param {string} endpoint @param {string} key @returns {Promise<import("./bindings/AccountList.ts").AccountList>} */
+export function saveKey(account, endpoint, key) {
+  return invoke("save_key", { account, endpoint, key });
 }
 
 /** @param {string} account @returns {Promise<import("./bindings/AccountList.ts").AccountList>} */

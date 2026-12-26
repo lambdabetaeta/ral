@@ -156,7 +156,7 @@ function keyForm(account, i) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     save.disabled = true;
-    const saved = await accountCommand(() => saveKey(account.id, input.value));
+    const saved = await accountCommand(() => saveKey(account.id, account.endpoint, input.value));
     // Save redraws the list; a refusal keeps the typed key available for correction.
     if (!saved) save.disabled = false;
   });

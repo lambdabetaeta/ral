@@ -117,35 +117,22 @@ mod tests {
         }
     }
 
-    fn accounts() -> [Account; 2] {
-        let named = |name: &str| identity::ServiceName::declared(name).unwrap();
+    fn holding() -> Arc<Mutex<CredentialStore>> {
         let adapter = identity::adapter_for_protocol("completions", "test").unwrap();
         // Declared, so each has a credential from the start.
-        ["anthropic", "deepseek"].map(|name| {
-            let service = identity::Service::declared(named(name), "http://localhost/", adapter);
-            Account::of_service(service.unwrap())
-        })
+        let services = ["anthropic", "deepseek"].map(|name| {
+            let name = identity::ServiceName::declared(name).unwrap();
+            identity::Service::declared(name, "http://localhost/", adapter).unwrap()
+        });
+        Arc::new(Mutex::new(CredentialStore::of(&services)))
     }
 
-    fn holding(accounts: &[Account]) -> Arc<Mutex<CredentialStore>> {
-        let mut store = CredentialStore::default();
-        for account in accounts {
-            store.declare(account.clone());
-        }
-        Arc::new(Mutex::new(store))
-    }
-
-    /// Removes each account while it is being listed.
+    /// Removes the accounts while one is being listed.
     struct Removing(Arc<Mutex<CredentialStore>>);
 
     impl ModelSource for Removing {
-        fn list(
-            &self,
-            account: &Account,
-            _: &Credential,
-            _: &Admission,
-        ) -> Result<Vec<Listed>, String> {
-            self.0.lock_ignore_poison().retire(&account.id);
+        fn list(&self, _: &Account, _: &Credential, _: &Admission) -> Result<Vec<Listed>, String> {
+            *self.0.lock_ignore_poison() = CredentialStore::of(&[]);
             Ok(vec![Listed::bare("model-a")])
         }
 
@@ -161,7 +148,7 @@ mod tests {
 
     #[test]
     fn an_account_removed_during_a_refresh_stays_off_the_menu() {
-        let store = holding(&accounts());
+        let store = holding();
         let catalog = Arc::new(ModelCatalog::memo_only(Removing(Arc::clone(&store))));
         assert!(refresh_menu(&store, &catalog).providers.is_empty());
     }
@@ -184,14 +171,15 @@ mod tests {
 
     #[test]
     fn a_menu_loads_until_a_refresh_lists_or_says_why_not() {
-        let accounts = accounts();
+        let store = holding();
+        let accounts = store.lock_ignore_poison().available();
         let menu = menu_from(&accounts, &BTreeMap::new());
         let loading = |choice: &ProviderChoice| matches!(choice.models, Models::Loading);
         assert_eq!(menu.providers.len(), 2);
         assert!(menu.providers.iter().all(loading));
 
         let catalog = Arc::new(ModelCatalog::memo_only(Anthropic));
-        let menu = refresh_menu(&holding(&accounts), &catalog);
+        let menu = refresh_menu(&store, &catalog);
         let [listed, failed] = &menu.providers[..] else {
             panic!("a choice for each account")
         };
@@ -203,7 +191,7 @@ mod tests {
             &failed.models,
             Models::Failed { reason } if reason == "network down"
         ));
-        let cached = accounts.each_ref().map(Account::listing);
+        let cached: Vec<_> = accounts.iter().map(Account::listing).collect();
         assert_eq!(cached, [Some(vec![Listed::bare("model-a")]), None]);
     }
 }
