@@ -790,12 +790,14 @@ fn a_start_that_fails_says_why_and_one_that_was_stopped_says_nothing() {
 #[test]
 fn words_on_their_way_back_come_before_the_end() {
     let (first, go) = gated("one");
+    let mut word = Some(say("x"));
     let out =
         play(Script::new().then(first))
             .asking([say("go")])
             .run("attend-back", |update, page| {
                 match update["type"].as_str().unwrap() {
-                    "job_began" => ask(page, say("x")),
+                    // Once: an "x" read in time begins a job of its own.
+                    "job_began" => word.take().into_iter().for_each(|x| ask(page, x)),
                     "queue" if update["messages"] == json!(["x"]) => {
                         ask(page, Ask::Recall);
                         ask(page, Ask::End);
