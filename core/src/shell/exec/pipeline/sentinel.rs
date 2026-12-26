@@ -5,11 +5,16 @@ use crate::io::pending_bytes;
 use std::io::Read;
 use std::sync::{Arc, Weak};
 
-/// Upgrade the weak hold for each read; return EOF once it expires.
+/// Upgrade the weak hold for each read; return EOF once it expires, though a
+/// descendant keep the write end. On Windows the job's end closes that.
 struct WhileHeld(Weak<os_pipe::PipeReader>);
 
 impl Read for WhileHeld {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        #[cfg(unix)]
+        while let Some(reader) = self.0.upgrade()
+            && crate::io::poll_slice(&*reader, rustix::event::PollFlags::IN)?.is_none()
+        {}
         self.0.upgrade().map_or(Ok(0), |r| (&*r).read(buf))
     }
 }
@@ -41,6 +46,7 @@ pub(super) fn listen(reader: &Arc<os_pipe::PipeReader>, slot: Slot) {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::test_helper::eventually;
     use std::io::Write;
     use std::sync::mpsc::{RecvTimeoutError, channel};
     use std::time::{Duration, Instant};
@@ -61,6 +67,24 @@ mod tests {
             "expected EOF without a cue for the pending prefix"
         );
         assert_eq!(pending_bytes(&hold).expect("count at EOF"), 0);
+    }
+
+    /// A descendant that outlives its stage can keep the write end for good.
+    #[test]
+    fn a_dropped_hold_ends_the_sentinel_though_a_writer_stays() {
+        let (r, mut w) = crate::process::cloexec_pipe().expect("a pipe");
+        let hold = Arc::new(r);
+        w.write_all(b"prefix").expect("write before arming");
+        let (tx, rx) = channel();
+        listen(&hold, Slot { ix: 0, tx });
+        let taken = || (pending_bytes(&hold).expect("count") == 0).then_some(());
+        eventually(Duration::from_secs(5), taken).expect("the sentinel takes the prefix");
+        drop(hold);
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(5)),
+            Err(RecvTimeoutError::Disconnected)
+        ));
+        drop(w);
     }
 
     #[test]

@@ -213,7 +213,17 @@ impl Shell {
 
         match req.run.program {
             Program::Source(ref src) | Program::Check(ref src) => {
-                let (top, root) = match compile_run(self, src, &req.run.origin) {
+                let compiled = compile_run(self, src, &req.run.origin);
+                // A stop in force outranks a check's answer and a refusal.
+                if let Err(stop) = foreground.poll() {
+                    return RunReport::Ran {
+                        ending: End::settled(Err(stop.into())),
+                        compact: None,
+                        captured: None,
+                        trail: Vec::new(),
+                    };
+                }
+                let (top, root) = match compiled {
                     Ok(parts) => parts,
                     Err(diagnostics) => {
                         return RunReport::Static {

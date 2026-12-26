@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 1a05dbbd7
+verified_at_commit: 62cdb3b3b
 verified_at_date: 2026-12-26
 anchors: [pipeline::run, resolve_pipeline, StageLaunch, open_stage_routes, spawn_stage, launch_thread_stage, HeldEdge, PipelineGroup::prepare, PipelineGroup::joining, Source::offered, Connection, PendingDrains]
 ---
@@ -37,7 +37,7 @@ The parent keeps a duplicate of each interior read end (`HeldEdge`), so the read
 
 - **Managed writes.** Clones and tees of a stage's pipe sink retain the writing stage's node. The sink polls the current scope but strikes that node only when a nonempty write attempt reaches the dead-edge check, including a full Unix pipe where no byte landed. A pre-existing stop, an empty write, a broken pipe, or an aborted write of unknown extent is not that evidence. The strike survives a caller discarding the write result; its ownership is described in [[internals/cancellation|cancellation]].
 - **Raw writes.** Both a direct stage and a child launched inside a thread stage can inherit a descriptor that bypasses the sink. The sentinel discards one sampled prefix, using zero if the probe fails. Unix counts at arming, after marking a cuttable edge dead and before starting the listener; Windows counts in the listener because the probe can block. A racing write can enter that prefix. The first byte past it is a cue, not exact detection of the first dead write or a latency bound.
-- The sentinel keeps draining after the cue while it can borrow the hold. The hold is released when the writer is filed, or before a forced drop can join a blocked writer. A surviving writer can then encounter a broken pipe.
+- The sentinel keeps draining after the cue while it can borrow the hold. The hold is released when the writer is filed, or before a forced drop can join a blocked writer. The sentinel then ends within a slice, though a descendant keep the write end (on Windows the end of the job closes that). A surviving writer can then encounter a broken pipe.
 
 ## Anchor
 

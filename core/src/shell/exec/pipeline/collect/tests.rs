@@ -128,21 +128,24 @@ fn owning_pipeline() -> (PipelineGroup, CollectState, Sender<Event>) {
     (group, collect, tx)
 }
 
-/// A stage in `group` running `sleep 30 & echo $!; {then}`, and the pid of
-/// the grandchild that sleeps.
+/// A stage running `sleep 30 & echo $!; {then}`, and the pid of the
+/// grandchild that sleeps, deaf to SIGTERM.
 #[cfg(unix)]
 fn spawn_stage_with_grandchild(
-    group: &PipelineGroup,
+    placement: Placement,
     then: &str,
 ) -> (crate::process::ChildHandle, i32) {
     use std::io::BufRead as _;
     let mut launch = Launch::new("/bin/sh");
     launch
-        .args(["-c", &format!("sleep 30 & echo $!; {then}")])
+        .args([
+            "-c",
+            &format!("trap '' TERM; sleep 30 & trap - TERM; echo $!; {then}"),
+        ])
         .stdout(StdioSpec::Piped);
     let mut child = launch
-        .spawn(joining(group), &SessionScope::default().child())
-        .expect("spawn /bin/sh under the group's pgid")
+        .spawn(placement, &SessionScope::default().child())
+        .expect("spawn /bin/sh")
         .child;
     let mut line = String::new();
     std::io::BufReader::new(child.take_stdout().expect("stdout piped"))
@@ -167,7 +170,7 @@ fn assert_dies(pid: i32) {
 #[test]
 fn a_collector_dropped_short_of_observation_kills_thegroup() {
     let (group, mut collect, tx) = owning_pipeline();
-    let (child, pid) = spawn_stage_with_grandchild(&group, "wait");
+    let (child, pid) = spawn_stage_with_grandchild(joining(&group), "wait");
     collect.push(StageHandle::for_test(Slot { ix: 0, tx }, child));
     drop(collect);
     assert_dies(pid);
@@ -177,12 +180,28 @@ fn a_collector_dropped_short_of_observation_kills_thegroup() {
 #[test]
 fn a_collector_that_observed_every_stage_kills_nothing() {
     let (group, mut collect, tx) = owning_pipeline();
-    let (child, pid) = spawn_stage_with_grandchild(&group, "exit 0");
+    let (child, pid) = spawn_stage_with_grandchild(joining(&group), "exit 0");
     collect.push(StageHandle::for_test(Slot { ix: 0, tx }, child));
     collect.drive();
     drop(collect);
     let survived = unsafe { libc::kill(pid, libc::SIGKILL) } == 0;
     assert!(survived, "ordinary settlement killed a group member");
+}
+
+/// A stage that moved to a group of its own ends with it, killed or dead of its
+/// grace signal.
+#[cfg(unix)]
+#[test]
+fn a_stage_that_left_the_group_is_killed_with_the_group_it_leads() {
+    for cause in [CancelCause::Aborted, CancelCause::TimedOut] {
+        let (_group, mut collect, tx) = owning_pipeline();
+        let (child, grandchild) = spawn_stage_with_grandchild(Placement::NewSession, "wait");
+        collect.push(StageHandle::for_test(Slot { ix: 0, tx }, child));
+        let started = Instant::now();
+        collect.cancel_all(cause);
+        assert!(started.elapsed() < Duration::from_secs(5), "{cause:?}");
+        assert_dies(grandchild);
+    }
 }
 
 /// A joining collector addresses its stage by PID, sparing the owner's group.
@@ -194,7 +213,7 @@ fn a_joining_collector_kills_its_externals_and_stops_as_torn_down() {
     let (mut collect, tx) = CollectState::for_step_test();
     collect.group = joiner.group();
     collect.owned = joiner.owned();
-    let (child, grandchild) = spawn_stage_with_grandchild(&owner, "wait");
+    let (child, grandchild) = spawn_stage_with_grandchild(joining(&owner), "wait");
     collect.push(StageHandle::for_test(Slot { ix: 0, tx }, child));
     collect.cancel_all(CancelCause::Aborted);
     assert_eq!(told(fold_of(collect)), "Aborted");
@@ -1045,23 +1064,33 @@ fn heard_alone(
 }
 
 /// The member waiter sends grace signals for causes below its stage scope.
-/// A cause on the stage scope belongs to the group owner.
+/// A cause on the stage scope belongs to the group owner, which cannot reach
+/// a child that left.
 #[cfg(unix)]
 #[test]
 fn a_members_waiter_signals_only_what_its_owner_does_not_deliver() {
-    for (strike_stage, expected) in [(false, &["TERM"][..]), (true, &[])] {
+    let (elsewhere, ..) = owning_pipeline();
+    for (left, strike_stage, expected) in [
+        (false, false, &["TERM"][..]),
+        (false, true, &[]),
+        (true, false, &["TERM"]),
+        (true, true, &["TERM"]),
+    ] {
         let trapper = Trapper::new();
-        // The child's own group stands in for a pipeline's.
         let mut lone = spawned(trapper.launch());
-        let label = crate::process::Pgid::from_raw(lone.child.id().cast_signed()).expect("a pid");
         let stage = SessionScope::default().child();
         let own = stage.child();
-        lone.group = Group::Joins(Membership::new(label, Scope::clone(&stage)));
+        lone.group = Group::Joins(if left {
+            elsewhere.membership(&stage)
+        } else {
+            // The child's own group stands in for a pipeline's.
+            Membership::new(lone.child.leader_group().label(), Scope::clone(&stage))
+        });
         let heard = heard_alone(&trapper, lone, &own, expected.len(), |_| {
             let struck = if strike_stage { &stage } else { &own };
             struck.cancel(CancelCause::TimedOut);
         });
-        assert_eq!(heard, expected, "strike_stage={strike_stage}");
+        assert_eq!(heard, expected, "left={left} strike_stage={strike_stage}");
     }
 }
 
@@ -1086,21 +1115,29 @@ fn a_child_sharing_rals_group_is_sent_no_second_interrupt() {
 }
 
 /// A stopped member resumes to hear the grace signal, and dies of the
-/// group's kill though its leader is what the collector watches.
+/// group's kill though its leader is what the collector watches, also where
+/// the leader left a pipeline's group.
 #[cfg(unix)]
 #[test]
-fn a_stopped_member_of_a_lone_group_hears_its_grace_signal_and_dies_with_it() {
-    let trapper = Trapper::new();
-    let leader = "trap : TERM; /bin/sh -c \"$1\" & while :; do sleep 0.02; done";
-    let mut cmd = Launch::new("/bin/sh");
-    cmd.args(["-c", leader, "sh", &trapper.script()]);
-    let own = SessionScope::default().child();
-    let heard = heard_alone(&trapper, spawned(cmd), &own, 1, |member| {
-        unsafe { libc::kill(member, libc::SIGSTOP) };
-        own.cancel(CancelCause::TimedOut);
-    });
-    assert_eq!(heard, ["TERM"]);
-    assert_dies(trapper.pid());
+fn a_stopped_member_of_a_childs_group_hears_its_grace_signal_and_dies_with_it() {
+    let (pipeline, ..) = owning_pipeline();
+    for left in [false, true] {
+        let trapper = Trapper::new();
+        let leader = "trap : TERM; /bin/sh -c \"$1\" & while :; do sleep 0.02; done";
+        let mut cmd = Launch::new("/bin/sh");
+        cmd.args(["-c", leader, "sh", &trapper.script()]);
+        let own = SessionScope::default().child();
+        let mut lone = spawned(cmd);
+        if left {
+            lone.group = Group::Joins(pipeline.membership(&SessionScope::default().child()));
+        }
+        let heard = heard_alone(&trapper, lone, &own, 1, |member| {
+            unsafe { libc::kill(member, libc::SIGSTOP) };
+            own.cancel(CancelCause::TimedOut);
+        });
+        assert_eq!(heard, ["TERM"], "left={left}");
+        assert_dies(trapper.pid());
+    }
 }
 
 /// On drop, a PID kill can leave a descendant holding the pipe; pumps detach.
@@ -1117,6 +1154,29 @@ fn a_dropped_lone_collector_never_joins_its_pumps() {
     let started = Instant::now();
     drop(collect);
     assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+/// An `exit` in a stage puts no cause on the scope, yet its teardown is over.
+#[cfg(unix)]
+#[test]
+fn a_teardown_waits_for_no_descendant_that_holds_a_pipe() {
+    let scope = SessionScope::default().child();
+    let (mut lone, drains, mut holder) = captured_descendant("exit 0", &scope, |launch| {
+        launch.spawn(Placement::inherit(), &scope).expect("spawn")
+    });
+    holder.expect(b'R').expect("the descendant holds stdout");
+    lone.child.reap().expect("reap");
+    let window = Window {
+        teardown: Some(CancelCause::Cancelled),
+        ..window(&scope)
+    };
+    std::thread::scope(|threads| {
+        let settled = threads.spawn(|| drained(None, drains, None, window));
+        let done = || settled.is_finished().then_some(());
+        let done = eventually(Duration::from_secs(5), done);
+        drop(holder);
+        assert!(done.is_some(), "the drain waited for the descendant");
+    });
 }
 
 /// Keep a standalone leader unreaped while settlement can still signal its group.

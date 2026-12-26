@@ -148,6 +148,19 @@ impl GroupHandle {
         }
     }
 
+    /// The leader's pid, where ral knows it: not a wrapped payload's.
+    #[cfg_attr(windows, allow(clippy::unnecessary_wraps))]
+    pub(crate) fn label(&self) -> Option<Pgid> {
+        match &self.0 {
+            #[cfg(unix)]
+            Identity::Leader(watch) => Some(watch.leader_group().label()),
+            #[cfg(target_os = "linux")]
+            Identity::Payload(_) => None,
+            #[cfg(windows)]
+            Identity::Job(job) => Some(job.label()),
+        }
+    }
+
     /// `CTRL_BREAK_EVENT` to every member.
     #[cfg(windows)]
     pub(crate) fn interrupt(&self) {
@@ -177,15 +190,7 @@ impl GroupHandle {
 
 impl std::fmt::Debug for GroupHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let label = match &self.0 {
-            #[cfg(unix)]
-            Identity::Leader(watch) => watch.leader_group().label(),
-            #[cfg(target_os = "linux")]
-            Identity::Payload(_) => return f.write_str("GroupHandle(payload)"),
-            #[cfg(windows)]
-            Identity::Job(job) => job.label(),
-        };
-        f.debug_tuple("GroupHandle").field(&label).finish()
+        f.debug_tuple("GroupHandle").field(&self.label()).finish()
     }
 }
 

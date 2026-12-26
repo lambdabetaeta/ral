@@ -85,6 +85,8 @@ fn spawn_reaper_thread(reader: os_pipe::PipeReader) {
 
 /// Restart after a scan panic. Abort if the wake pipe read fails.
 fn run_with_restart(mut reader: os_pipe::PipeReader) -> ! {
+    // ral's parent may have left it blocked in every thread.
+    let _ = SigSet::from(NixSignal::SIGCHLD).thread_unblock();
     let failure = loop {
         let run = std::panic::AssertUnwindSafe(|| reaper_loop(&mut reader));
         if let Ok(failure) = std::panic::catch_unwind(run) {
@@ -206,9 +208,20 @@ impl Watch {
         LeaderGroup::pinned(Pgid::of_child(self.pid), self)
     }
 
-    /// Signal the watched child while its pid is pinned.
+    /// The group the child is in now.
+    pub(crate) fn group_now(&self) -> Option<RawPid> {
+        rustix::process::getpgid(Some(self.leader_group().label().as_pid())).ok()
+    }
+
+    /// Signal the watched child while its pid is pinned, with the group it leads
+    /// if it leads one.
     pub(crate) fn signal(&self, sig: Signal) {
-        crate::process::signal::send(self.pid.cast_signed(), sig);
+        let led = self.leader_group();
+        if self.group_now() == Some(led.label().as_pid()) {
+            led.signal(sig);
+        } else {
+            crate::process::signal::send(self.pid.cast_signed(), sig);
+        }
     }
 
     /// `SIGKILL` — the terminal escalation, on both platforms.
@@ -281,6 +294,26 @@ mod tests {
             0
         );
         assert_eq!(now.sa_flags & libc::SA_RESTART, 0);
+    }
+
+    /// The helper's every thread starts with this thread's mask.
+    #[test]
+    fn an_exit_is_heard_though_the_parent_blocked_sigchld() {
+        let sigchld = SigSet::from(NixSignal::SIGCHLD);
+        sigchld.thread_block().expect("block SIGCHLD");
+        crate::isolated!(an_exit_is_heard_though_the_parent_blocked_sigchld, || {
+            // Ends once it is watched, so that only the signal can tell.
+            let mut child = std::process::Command::new("cat")
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .expect("spawn cat");
+            let (tx, rx) = channel();
+            let watch = watch(child.id(), tx, std::convert::identity);
+            drop(child.stdin.take());
+            assert!(recv_timeout(&rx).is_success());
+            watch.reap().expect("reap");
+        });
+        sigchld.thread_unblock().expect("unblock SIGCHLD");
     }
 
     /// A stop is resumed and only the exit reaches the subscriber.

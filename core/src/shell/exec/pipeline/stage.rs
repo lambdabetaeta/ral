@@ -149,6 +149,11 @@ impl StageHandle {
         else {
             panic!("Event::Ended named a stage that was not spawned as an external");
         };
+        // A torn-down child may die before the group it made, or have left it.
+        #[cfg(unix)]
+        if sent.is_some() {
+            watch.leader_group().kill();
+        }
         if let Ok(watch) = Arc::try_unwrap(watch) {
             let _ = watch.reap();
         }

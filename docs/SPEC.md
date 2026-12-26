@@ -4087,6 +4087,8 @@ On Unix, Ctrl-C is a foreground interrupt (§7.5); at an idle prompt it discards
 
 ral does not suspend (§11.6): a child stopped by `SIGTSTP`, `SIGTTIN`, `SIGTTOU` or `kill -STOP` is resumed at once by whoever waits on it, so Ctrl-Z in `vim` does nothing visible.
 
+**What a teardown reaches.** When ral ends a command (§7.5, §9.2), it signals and then kills the process group that the command runs in and the programs that it started itself, one that moved to a group of its own included, with that group: so `timeout 60 make` ends as `make` does. A process that such a program sent to another group or session lives on, unless a pid namespace (§29.2) or a guest (§30.2) holds it, and ral does not wait for it.
+
 A detached program (§11.7) keeps the filesystem, network and executable restrictions in force at its birth, for its whole life. On Linux it also keeps its envelope's namespaces, so the receipt's `pid` names the envelope and not the program, the program's own `getpid()` is local to its namespace, and later grants cannot see it; it is reached only through what it serves. `detach` itself decides only whether it may be born.
 
 ## 30. The Linux guest

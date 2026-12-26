@@ -1,5 +1,5 @@
 ---
-verified_at_commit: 1a05dbbd7
+verified_at_commit: 62cdb3b3b
 verified_at_date: 2026-12-26
 anchors: [Event, Effect, step, CollectState, CollectState::fold, CollectState::vacate, CollectState::settle_lone, CollectState::cancel_all, CollectState::kill_live, StageObservation, ExternalEnd::observe, drained]
 ---
@@ -44,7 +44,7 @@ A stop is not an event: both wait paths — the reaper's scan for a watched chil
 The collector forgives thread stops by node identity and external deaths by the cause it sent ([[invariants/a-collector-forgives-only-what-it-caused|a-collector-forgives-only-what-it-caused]]):
 
 - A thread report is filed with the stage's node identity, not a sent cause. Its named stop is forgiven regardless of which permitted writer raised the cause; the audit is kept. A stop naming another node is forwarded.
-- An external death is attributed once, using the sent cause and the scope resampled after drain settlement. A reader-gone cause on the scope alone does not establish attribution or select a finite finish. For an external, the ordinary drain operation is an EOF join; `sent == ReaderGone` selects a finite finish, regardless of the raw death or eventual verdict. Domain disposition can require hand-off instead ([[internals/output-capture-and-detachment|output capture and detachment]]).
+- An external death is attributed once, using the sent cause and the scope resampled after drain settlement. A reader-gone cause on the scope alone does not establish attribution or select a finite finish. For an external, the ordinary drain operation is an EOF join; `sent == ReaderGone`, or a teardown with no cause on the scope, selects a finite finish, regardless of the raw death or eventual verdict. Domain disposition can require hand-off instead ([[internals/output-capture-and-detachment|output capture and detachment]]).
 - Before constructing records, run output that found no reader becomes an unowned reader-gone stop, unless a stronger break stands; any other finite delivery failure replaces success (including a forgiven reader-gone death) or a named reader-gone stop. It becomes a pipe-read error with command context and provenance. A program error keeps its reason and exit status, with delivery failure as context; an exit or stronger stop wins, even if subsequently forgiven.
 - Domain cleanup is separate and applied after delivery. Its failure displaces success or an error, which it keeps as context; beside an exit or a stop it goes to the session's notices ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]]).
 
@@ -57,9 +57,9 @@ The collector forgives thread stops by node identity and external deaths by the 
 `CollectState::cancel_all(cause)` is a teardown, the order of [[invariants/a-teardown-cancels-before-it-joins|a-teardown-cancels-before-it-joins]]:
 
 1. `escalate` writes the cause on every live stage in one sweep, monotonically, so cleanups share one strike. An external is untouched: a process hears a cancellation only as a signal.
-2. The grace signal (`send_grace_signal`), once per address of a live stage, where `signal_before_kill(cause)` has one (none for `ReaderGone` and `Aborted`), then a wait of at most `TEARDOWN_GRACE`, filing events as they arrive. If a stronger cause arrives during a teardown wait, `drain_while` escalates, and sends the new cause's grace signal where it differs from the one sent. A key the tty already delivered leaves out the pipeline's own addresses, while the terminal is lent: in the `cancel_all` that `join` runs after `vacate` the guard is gone, so what the stages left hears a Ctrl-C again, with `SIGKILL` right behind it.
+2. The grace signal (`send_grace_signal`), once per address of a live stage, where `signal_before_kill(cause)` has one (none for `ReaderGone` and `Aborted`), then a wait of at most `TEARDOWN_GRACE`, filing events as they arrive. If a stronger cause arrives during a teardown wait, `drain_while` escalates, and sends the new cause's grace signal where it differs from the one sent. A key the tty already delivered leaves out the pipeline's own addresses but not a child that left the group, while the terminal is lent: in the `cancel_all` that `join` runs after `vacate` the guard is gone, so what the stages left hears a Ctrl-C again, with `SIGKILL` right behind it.
 3. Unless the cause is `Aborted`, a wait for live thread stages, bounded by the run's cleanup grace, since one may be in a shielded cleanup whose children share the group.
-4. `kill_live`: `SIGKILL` through the owned group handle, else by pid; each live wrapped stage's payload group through its handle; and every guest domain, a filed stage's included.
+4. `kill_live`: `SIGKILL` at the same addresses, the owned group included: a live child that left that group is killed with the group it leads ([[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]); each live wrapped stage's payload group through its handle; and every guest domain, a filed stage's included.
 5. An unbounded drain of the remaining events.
 
 - Teardown arms sentinels without marking new dead edges and ignores their kill requests, so a shielded cleanup can still write on an edge abandoned during teardown.

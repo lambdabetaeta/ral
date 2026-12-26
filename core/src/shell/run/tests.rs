@@ -228,6 +228,22 @@ fn check(shell: &mut Shell, src: &str) -> RunReport {
     shell.run(captured(Program::Check(src.into())))
 }
 
+/// A stop outranks the answer of a source that never reached evaluation.
+#[test]
+fn a_struck_check_or_refusal_is_a_stop() {
+    let under = crate::process::SessionScope::default().child();
+    under.cancel(CancelCause::TimedOut);
+    for program in [
+        Program::Check("return 1".into()),
+        Program::Check("$[1 + true]".into()),
+        Program::Source("$[1 + true]".into()),
+    ] {
+        let run = captured(program.clone());
+        let ending = core_shell().run_under(&under, run.into()).expect_ran();
+        assert_eq!(verdict(&ending), "TimedOut", "{program:?}");
+    }
+}
+
 #[test]
 fn a_check_registers_its_source_and_binds_nothing() {
     let mut shell = core_shell();

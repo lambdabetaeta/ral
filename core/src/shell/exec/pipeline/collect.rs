@@ -192,8 +192,8 @@ fn outranked(cleanup: Cleanup) {
 
 /// Kill a cancelled domain before joining its pumps: surviving members may
 /// hold pipe ends. Without cancellation, release an empty domain or adopt a
-/// populated one with its pumps. A sent cut needs only finite delivery;
-/// cancellation during an EOF join kills the owned group.
+/// populated one with its pumps. A sent cut and a teardown need only finite
+/// delivery; cancellation during an EOF join kills the owned group.
 fn drained(
     domain: Option<Domain>,
     drains: Drains,
@@ -205,7 +205,9 @@ fn drained(
     }: Window<'_>,
 ) -> (Option<CancelCause>, Cleanup, io::Result<()>) {
     let join = |drains: Drains| {
-        if sent == Some(CancelCause::ReaderGone) {
+        // A cause on the scope cuts the join by itself.
+        if sent == Some(CancelCause::ReaderGone) || (teardown.is_some() && scope.cause().is_none())
+        {
             drains.finish_cut()
         } else {
             drains.join_under(scope, || owned.into_iter().for_each(GroupHandle::kill))
@@ -277,12 +279,11 @@ impl Address<'_> {
     /// Resume the group after signalling so stopped members can act on it.
     #[cfg(unix)]
     fn signal(&self, signal: crate::process::Signal) {
-        match self {
-            Self::Group(group) => {
-                group.signal(signal);
-                group.signal(crate::process::Signal::new(libc::SIGCONT));
+        for signal in [signal, crate::process::Signal::new(libc::SIGCONT)] {
+            match self {
+                Self::Group(group) => group.signal(signal),
+                Self::Pid(watch) => watch.signal(signal),
             }
-            Self::Pid(watch) => watch.signal(signal),
         }
     }
 
@@ -650,24 +651,39 @@ impl CollectState {
             .filter_map(StageHandle::external)
     }
 
-    /// Include payload groups in separate sessions regardless of `own`. With
-    /// `own`, also address the owned group, or by PID the externals without one.
+    /// Whether `child` has left the group it was placed in, and so hears
+    /// nothing sent there. Nothing leaves a Windows job.
+    #[cfg_attr(windows, allow(unused_variables, clippy::unused_self))]
+    fn strayed(&self, child: &Watch) -> bool {
+        #[cfg(unix)]
+        {
+            let placed = match &self.group {
+                Group::Joins(membership) => Some(membership.group().as_pid()),
+                Group::Shares => Some(rustix::process::getpgrp()),
+                _ => (self.owned.as_ref())
+                    .and_then(GroupHandle::label)
+                    .map(crate::process::Pgid::as_pid),
+            };
+            child.group_now() != placed
+        }
+        #[cfg(windows)]
+        false
+    }
+
+    /// Every payload group in a separate session, and by PID the externals that
+    /// strayed. With `own`, also the owned group, or by PID all the externals
+    /// without one. The group comes first: who is not in it by then has left it.
     fn addresses(&self, own: bool) -> impl Iterator<Item = Address<'_>> {
         let group = self.owned.as_ref().filter(|_| own).map(Address::Group);
-        let by_pid = matches!(self.group, Group::Joins(_) | Group::Shares);
-        let pids = (own && by_pid).then(|| {
-            self.live_externals()
-                .filter(|external| external.payload.is_none())
-                .map(|external| Address::Pid(&external.watch))
-        });
-        let payload_groups = self
+        let by_pid = own && self.owned.is_none();
+        let stages = self
             .live_externals()
-            .filter_map(|external| external.payload.as_ref())
-            .map(Address::Group);
-        group
-            .into_iter()
-            .chain(pids.into_iter().flatten())
-            .chain(payload_groups)
+            .filter_map(move |external| match &external.payload {
+                Some(payload) => Some(Address::Group(payload)),
+                None => (by_pid || self.strayed(&external.watch))
+                    .then_some(Address::Pid(&external.watch)),
+            });
+        group.into_iter().chain(stages)
     }
 
     /// Kill live stages and every command domain, a filed stage's included.

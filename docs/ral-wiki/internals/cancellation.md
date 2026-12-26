@@ -1,6 +1,6 @@
 ---
-verified_at_commit: 70b8311d3
-verified_at_date: 2026-12-25
+verified_at_commit: 62cdb3b3b
+verified_at_date: 2026-12-26
 anchors: [Scope::poll, ScopeNode::cancel, SessionScope, CancelCause, POLL_SLICE, Shell::shield, Interrupter::interrupt, final_poll, signal_before_kill, WaitOutcome::cancelled_by, FirstFailure::bind_root, Run::cut_open, Run::exit_run]
 ---
 
@@ -71,7 +71,7 @@ The owner's node is run-invariant and lives on `Mooring::home`, a `ScopeNode`; w
 - the machine's loop, once before each computation, and before a builtin's body, so any loop of ral calls is preemptible and a call opens no redirect under a stop ([[internals/evaluator-machine|the machine]]);
 - the native loops in `fold-lines` and `range` ([[invariants/an-iterating-builtin-polls-per-element|iteration polls]]);
 - pipeline launch, before each stage's spawn;
-- a base's **closing poll** (`final_poll`), the first half of its return clause: a run, a worker and a stage read their node once more after the body settled, so a stop that landed after the last poll is not lost. The join supersedes the body's ending unless that ending outranks it in the one order of endings (`Break::rank`, the pipeline fold's) or is the join itself, located; an `exit` has already left. A run's wall is disarmed first, and a firing already claimed is waited for, so nothing fires after this poll.
+- a base's **closing poll** (`final_poll`), the first half of its return clause: a run, a worker and a stage read their node once more after the body settled, so a stop that landed after the last poll is not lost. The join supersedes the body's ending unless that ending outranks it in the one order of endings (`Break::rank`, the pipeline fold's) or is the join itself, located; an `exit` has already left. A run's wall is disarmed first, and a firing already claimed is waited for, so nothing fires after this poll. A run's node is read as well once its source is compiled: a stop then in force outranks a check's answer and a refusal, and the program does not start.
 
 Returning a value is not a poll boundary: delivering a returned value to a frame polls nothing, and a successful acquiring guard restores its scope and installs release before its body's first poll ([[decisions/261216_runtime-values-are-evaluated-data|runtime-values-are-evaluated-data]]).
 
@@ -108,6 +108,8 @@ A computation that reaches neither a step nor a slice, a tight Rust loop inside 
 
 ## External children: teardown by cause
 
+**A teardown ends the children that ral started, wherever they went, and the groups they were placed in; it neither hunts nor waits for a process that one of them sent elsewhere.** A child that left its group hears the same signal and the same kill as one that stayed, with the group it leads. The grace ends with ral's own children, so what one of them left in the background is killed with its group and may be cut short in tidying up. What was sent elsewhere may keep a pipe of ral's: ral closes its own end and goes on ([[internals/output-capture-and-detachment|output-capture-and-detachment]]). In a guest the command's domain holds these too, and is killed.
+
 The process-wide reaper posts a child's exit onto its collector's channel, a lone command's included; the collector receives a slice at a time, reading the current scope between slices. A cause in force starts the teardown, and the grace wait inside it is sliced too, ending at once under `Aborted`. `signal_before_kill(cause)` determines whether teardown first delivers a signal and waits:
 
 - **`Interrupted`** opens with SIGINT, waits `TEARDOWN_GRACE` (500 ms), then kills the group (or, ungrouped, the pid): a child that traps SIGINT still dies, with its grandchildren.
@@ -115,7 +117,7 @@ The process-wide reaper posts a child's exit onto its collector's channel, a lon
 - **`ReaderGone`, `Aborted`** have no grace signal: a reader-gone cut must not hand the verdict back to the producer's own disposition, and an abort has none to offer. When a sink strikes a stage, the collector polling that stage's scope still owns any child signal and records what it sent.
 - **On Windows** every graceful cause opens with Ctrl-Break, which only an owned console group takes; a pid is killed at once in the grace's place.
 
-A collector signals only the group it owns and addresses every other child by pid ([[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]); a teardown cancels before it joins ([[invariants/a-teardown-cancels-before-it-joins|a-teardown-cancels-before-it-joins]]). Every external wait, a lone command's included, is this one receive-and-teardown shape; ral does not suspend, so a stop never reaches the channel ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]], [[internals/pipeline-execution|pipeline-execution]]). A SIGTERM delivered to ral preempts even a foreground wait through the root cause, read at the next slice. Each process is sent each signal at most once, through the teardown of the scope that owns it ([[decisions/260905_one-delivery-path|one-delivery-path]]).
+A collector signals the group it owns and addresses every other child by pid ([[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]); a teardown cancels before it joins ([[invariants/a-teardown-cancels-before-it-joins|a-teardown-cancels-before-it-joins]]). Every external wait, a lone command's included, is this one receive-and-teardown shape; ral does not suspend, so a stop never reaches the channel ([[decisions/260903_ral-does-not-suspend|ral-does-not-suspend]], [[internals/pipeline-execution|pipeline-execution]]). A SIGTERM delivered to ral preempts even a foreground wait through the root cause, read at the next slice. Each process is sent each signal at most once, through the teardown of the scope that owns it ([[decisions/260905_one-delivery-path|one-delivery-path]]).
 
 ### Attribution
 
