@@ -4,6 +4,7 @@ use super::decode::{DecodeFailure, JsonInputFailure};
 use super::io::IoCause;
 use super::shared::Count;
 use crate::data::datum::Datum;
+use crate::path::Base;
 use crate::text::{plural, precise_seconds};
 use std::time::Duration;
 use thiserror::Error;
@@ -147,8 +148,9 @@ pub enum Probe {
     EnvVar(String),
     #[error("cwd")]
     Cwd,
-    #[error("home")]
-    Home,
+    /// The directory a `~` or `xdg:` stands for.
+    #[error("directory of {0:?}")]
+    BaseDir(Base),
     #[error("builtin names")]
     BuiltinNames,
     /// The recursive byte size of a path.

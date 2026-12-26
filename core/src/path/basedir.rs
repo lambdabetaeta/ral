@@ -7,7 +7,8 @@
 
 use super::lex::{is_absolute, join_slash};
 use crate::data::datum::Datum;
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
 /// An XDG basedir role.  `Bin` is outside the spec, but `XDG_BIN_HOME` is
@@ -74,6 +75,33 @@ pub(crate) fn resolve_xdg_in(
         .filter(|p| is_absolute(p))
         // `default_suffix()` is spelled with the spec's `/`.
         .or_else(|| Some(join_slash(home?, kind.default_suffix())))
+}
+
+/// Every tree where programs keep settings: the defaults under `home`, and
+/// wherever `env` moves them.
+///
+/// `~/.local` is listed besides the three defaults it holds, as it may be a link.
+pub fn settings_trees(home: &Path, env: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+    let (vars, dirs): (&[_], &[_]) = if cfg!(windows) {
+        (&["APPDATA", "LOCALAPPDATA"], &[".local", "AppData"])
+    } else if cfg!(target_os = "macos") {
+        (&[], &[".local", "Library"])
+    } else {
+        (&[], &[".local"])
+    };
+    let kinds = XdgKind::VARIANTS.iter();
+    let defaults = kinds.clone().map(|kind| kind.default_suffix());
+    let moved = kinds.map(|kind| kind.env_var()).chain(vars.iter().copied());
+    defaults
+        .chain(dirs.iter().copied())
+        .map(|sub| join_slash(home, sub))
+        .chain(
+            moved
+                .filter_map(env)
+                .map(PathBuf::from)
+                .filter(|dir| is_absolute(dir)),
+        )
+        .collect()
 }
 
 /// `app`'s own directory under the host's `kind` base:

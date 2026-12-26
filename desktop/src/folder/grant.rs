@@ -1,9 +1,8 @@
 //! A shared folder is `exarch::vm`'s admission; an office program refuses more on top.
 
-use crate::site::{Silent, site};
 use exarch::vm::Folder;
-use ral_core::path::{LeafMode, RealPath, shown, spelled, walk_lenient};
-use std::path::{Path, PathBuf};
+use ral_core::path::{LeafMode, RealPath, settings_trees, shown, spelled, walk_lenient};
+use std::path::Path;
 
 /// Admit a folder of documents for the program `name`: no home, nor what holds one, nor settings.
 ///
@@ -15,11 +14,10 @@ pub fn admit_documents(path: &Path, name: &str) -> Result<Folder, String> {
     Ok(folder)
 }
 
-/// Refuse home, its ancestors and settings trees; only strict temp descendants are exempt.
+/// Refuse home, its ancestors and settings trees, but for a strict descendant of a temp
+/// folder that such a tree holds.
 fn refuse_too_much(root: &RealPath, territory: &Territory) -> Result<(), String> {
-    let Some(home) = territory.home.as_ref() else {
-        return Ok(());
-    };
+    let home = &territory.home;
     if root.contains_folded(home) {
         return Err(if home.contains_folded(root) {
             format!(
@@ -37,13 +35,9 @@ fn refuse_too_much(root: &RealPath, territory: &Territory) -> Result<(), String>
         });
     }
 
-    let in_scratch = territory
-        .scratch
-        .as_ref()
-        .is_some_and(|tmp| tmp.contains(root) && root != tmp);
-    if in_scratch {
-        return Ok(());
-    }
+    let tmp = &territory.scratch;
+    let in_scratch = tmp.contains(root) && root != tmp;
+    let spared = |tree: &RealPath| in_scratch && tree.contains_folded(tmp);
     let settings_refusal = || {
         format!(
             "{} is where the programs on this computer keep their own settings, \
@@ -53,7 +47,7 @@ fn refuse_too_much(root: &RealPath, territory: &Territory) -> Result<(), String>
             shown(home.as_path().join("Documents"))
         )
     };
-    for tree in &territory.settings {
+    for tree in territory.settings.iter().filter(|tree| !spared(tree)) {
         if tree.contains_folded(root) {
             return Err(settings_refusal());
         }
@@ -67,25 +61,23 @@ fn refuse_too_much(root: &RealPath, territory: &Territory) -> Result<(), String>
     }
     let hidden = (root.relative_to(home).unwrap_or_default().first())
         .is_some_and(|first| first.as_os_str().as_encoded_bytes().starts_with(b"."));
-    if hidden {
+    if hidden && !spared(home) {
         return Err(settings_refusal());
     }
     Ok(())
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Territory {
-    home: Option<RealPath>,
+    home: RealPath,
     settings: Vec<RealPath>,
-    /// Strict descendants are allowed even when temp lies in a settings tree.
-    scratch: Option<RealPath>,
+    scratch: RealPath,
 }
 
 impl Territory {
     fn of_this_host(product_name: &str) -> Result<Self, String> {
-        let home = site!(Silent::HostTerritory, ral_core::host::home()).map(PathBuf::from);
         Self::of(
-            home.as_deref(),
+            ral_core::host::layout_home().as_deref(),
             ral_core::host::var_os,
             &ral_core::host::temp_dir(),
             product_name,
@@ -98,13 +90,20 @@ impl Territory {
         temp: &Path,
         product_name: &str,
     ) -> Result<Self, String> {
+        let home = home.ok_or_else(|| {
+            format!(
+                "{product_name} could not find your home folder, so it cannot tell which folders \
+                 are safe to share, and shared nothing. Set HOME to the full path of your home \
+                 folder and start {product_name} again."
+            )
+        })?;
         Ok(Self {
-            home: home.map(|h| position(h, product_name)).transpose()?,
+            home: position(home, product_name)?,
             settings: settings_trees(home, env)
                 .iter()
                 .map(|p| position(p, product_name))
                 .collect::<Result<_, _>>()?,
-            scratch: Some(position(temp, product_name)?),
+            scratch: position(temp, product_name)?,
         })
     }
 }
@@ -119,32 +118,12 @@ fn position(path: &Path, product_name: &str) -> Result<RealPath, String> {
     .map_err(|e| format!("{product_name} could not look up {}: {e}.", shown(path)))
 }
 
-fn settings_trees(
-    home: Option<&Path>,
-    env: impl Fn(&str) -> Option<std::ffi::OsString>,
-) -> Vec<PathBuf> {
-    let mut trees = Vec::new();
-    if cfg!(windows) {
-        trees.extend(
-            ["APPDATA", "LOCALAPPDATA"]
-                .into_iter()
-                .filter_map(|name| env(name).map(PathBuf::from))
-                .filter(|p| ral_core::path::is_absolute(p)),
-        );
-        trees.extend(home.map(|h| h.join("AppData")));
-    } else if cfg!(target_os = "macos") {
-        trees.extend(home.map(|h| h.join("Library")));
-    } else if let Some(h) = home {
-        trees.extend([h.join(".config"), h.join(".local")]);
-    }
-    trees
-}
-
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
     use crate::test_fixture::{OFFICE, WORKSPACE, workshop};
+    use std::path::PathBuf;
 
     struct Fake {
         _dir: tempfile::TempDir,
@@ -163,8 +142,8 @@ mod tests {
             let at = |path: PathBuf| position(&path, "Synod").expect("a fixture resolves");
             Territory {
                 settings: vec![at(app_data.join("Roaming")), at(app_data.join("Local"))],
-                scratch: Some(at(app_data.join("Local").join("Temp"))),
-                home: Some(at(self.home.clone())),
+                scratch: at(app_data.join("Local").join("Temp")),
+                home: at(self.home.clone()),
             }
         }
 
@@ -181,7 +160,7 @@ mod tests {
         std::fs::create_dir(&home).expect("home fixture");
         let territory = Territory::of(Some(&home), |_| None, &dir.path().join("tmp"), "Synod")
             .expect("the territory resolves");
-        let tree = settings_trees(Some(&home), |_| None).remove(0);
+        let tree = home.join(".config");
         assert!(!tree.exists(), "the settings tree must be absent: {tree:?}");
         let root = position(&tree.join("autostart"), "Synod").expect("an absent folder resolves");
         let message = refuse_too_much(&root, &territory)
@@ -227,6 +206,25 @@ mod tests {
         ] {
             fake.judged(&fake.home.join(folder)).unwrap();
         }
+    }
+
+    #[test]
+    fn a_moved_settings_folder_is_refused() {
+        let dir = workshop("grant-moved-settings");
+        let home = dir.path().join("ada");
+        for moved in ["ada/cfg", "cfg", "tmp/cfg"].map(|at| dir.path().join(at)) {
+            let env = |name: &str| (name == "XDG_CONFIG_HOME").then(|| moved.clone().into());
+            let territory = Territory::of(Some(&home), env, &dir.path().join("tmp"), "Synod")
+                .expect("the territory resolves");
+            let root = position(&moved.join("ral"), "Synod").expect("a fixture resolves");
+            let why = refuse_too_much(&root, &territory).expect_err("a moved settings folder");
+            assert!(why.contains("keep their own settings"), "{why}");
+        }
+    }
+
+    #[test]
+    fn without_a_home_nothing_can_be_judged() {
+        Territory::of(None, |_| None, Path::new("/tmp"), "Synod").expect_err("no home");
     }
 
     #[cfg(windows)]

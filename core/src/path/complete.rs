@@ -11,36 +11,22 @@
 
 use std::path::PathBuf;
 
-use super::PathRules;
-use super::{Abbrev, Base};
-use crate::environ::EnvVars;
+use super::{Abbrev, Base, PathRules};
 
 /// A typed word as a path being completed: its directory part, as typed, and
 /// the needle after it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PartialPath<'a> {
     dir: &'a str,
     needle: &'a str,
-    reading: TildeReading<'a>,
-}
-
-/// What a leading `~` of the word means.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TildeReading<'a> {
-    /// The home directory, if one is known.
-    Home(Option<&'a str>),
-    /// A plain character, as inside quotes.
-    Literal,
+    /// What the `~` or `xdg:` that opens `dir` stands for, where one does.
+    base: Option<String>,
 }
 
 impl<'a> PartialPath<'a> {
-    /// Split `word` after its last separator.  Under [`TildeReading::Home`] a lone
-    /// `~` is home as a directory, `~/`.
-    pub fn of(word: &'a str, reading: TildeReading<'a>) -> Self {
-        let word = match reading {
-            TildeReading::Home(_) if word == "~" => "~/",
-            _ => word,
-        };
+    /// Split `word` after its last separator, every character plain, as inside
+    /// quotes.
+    pub fn literal(word: &'a str) -> Self {
         let cut = word
             .rfind(|c| PathRules::HOST.is_separator(c))
             .map_or(0, |at| at + 1);
@@ -48,8 +34,20 @@ impl<'a> PartialPath<'a> {
         Self {
             dir,
             needle,
-            reading,
+            base: None,
         }
+    }
+
+    /// [`literal`](Self::literal), but that a `~` or `xdg:` opening the
+    /// directory stands for what `base_dir` says, and a lone `~` is `~/`.
+    /// `None` where `base_dir` knows no such directory.
+    pub fn of(word: &'a str, base_dir: impl FnOnce(Base) -> Option<String>) -> Option<Self> {
+        let split = Self::literal(if word == "~" { "~/" } else { word });
+        let base = match Abbrev::parse(split.dir) {
+            Some(abbrev) => Some(base_dir(abbrev.base)?),
+            None => None,
+        };
+        Some(Self { base, ..split })
     }
 
     /// What the directory's entries are matched against.
@@ -62,10 +60,9 @@ impl<'a> PartialPath<'a> {
         self.dir.is_empty()
     }
 
-    /// `./` for a bare word; otherwise the typed directory with `~` expanded
-    /// natively. The lister anchors relative directories. Returns `None` if
-    /// `~` names an unknown home.
-    pub fn listing(&self) -> Option<PathBuf> {
+    /// `./` for a bare word; otherwise the typed directory with its `~` or
+    /// `xdg:` expanded natively. The lister anchors relative directories.
+    pub fn listing(&self) -> PathBuf {
         let dir = if self.is_bare() { "./" } else { self.dir };
         self.expand_by(dir, PathBuf::from, Abbrev::expand)
     }
@@ -84,32 +81,22 @@ impl<'a> PartialPath<'a> {
     }
 
     /// `word`, a spelling this partial path [`completed`](Self::completed),
-    /// with its `~` expanded as ral shows the expansion.  Itself when it has
-    /// no `~` to expand, a bare word's being part of an entry's name; `None`
-    /// when its `~` names an unknown home.
-    pub fn expand(&self, word: &str) -> Option<String> {
-        if self.is_bare() {
-            return Some(word.to_owned());
-        }
+    /// with its `~` or `xdg:` expanded as ral shows the expansion.
+    pub fn expand(&self, word: &str) -> String {
         self.expand_by(word, str::to_owned, Abbrev::shown)
     }
 
-    /// `word` with its `~` expanded by `expand` against the home, or taken
-    /// `as_typed` when it has no `~` to expand; `None` when its `~` names an
-    /// unknown home.
+    /// `word` with its `~` or `xdg:` expanded by `expand`, or taken `as_typed`
+    /// when it has none to expand, a bare word's being part of an entry's name.
     fn expand_by<'w, T>(
         &self,
         word: &'w str,
         as_typed: impl FnOnce(&'w str) -> T,
         expand: impl FnOnce(&Abbrev, &str) -> T,
-    ) -> Option<T> {
-        match (self.reading, Abbrev::parse(word)) {
-            (TildeReading::Home(home), Some(abbrev)) => match abbrev.base {
-                Base::Home => home.map(str::to_owned),
-                Base::Xdg(_) => abbrev.dir(&EnvVars::new()),
-            }
-            .map(|dir| expand(&abbrev, &dir)),
-            _ => Some(as_typed(word)),
+    ) -> T {
+        match (&self.base, Abbrev::parse(word)) {
+            (Some(dir), Some(abbrev)) => expand(&abbrev, dir),
+            _ => as_typed(word),
         }
     }
 }
@@ -128,43 +115,41 @@ pub fn spell_entry(name: &str, is_dir: bool) -> String {
 mod tests {
     use super::*;
 
-    const HOME: TildeReading<'static> = TildeReading::Home(Some("/home/al"));
+    fn typed(word: &str) -> PartialPath<'_> {
+        PartialPath::of(word, |_| Some("/home/al".into())).unwrap()
+    }
 
     #[test]
     fn the_word_splits_after_its_last_separator() {
-        let p = PartialPath::of("src/path/wa", HOME);
+        let p = typed("src/path/wa");
         assert_eq!((p.needle(), p.is_bare()), ("wa", false));
-        assert_eq!(p.listing(), Some(PathBuf::from("src/path/")));
+        assert_eq!(p.listing(), PathBuf::from("src/path/"));
         assert_eq!(
             p.completed(&spell_entry("walk.rs", false)),
             "src/path/walk.rs"
         );
-        let bare = PartialPath::of("wa", HOME);
+        let bare = typed("wa");
         assert_eq!((bare.needle(), bare.is_bare()), ("wa", true));
-        assert_eq!(bare.listing(), Some(PathBuf::from("./")));
+        assert_eq!(bare.listing(), PathBuf::from("./"));
     }
 
     #[test]
     fn a_lone_tilde_is_home_as_a_directory_unless_literal() {
-        let p = PartialPath::of("~", HOME);
-        assert_eq!(
-            (p.needle(), p.listing()),
-            ("", Some(PathBuf::from("/home/al/")))
-        );
+        let p = typed("~");
+        assert_eq!((p.needle(), p.listing()), ("", PathBuf::from("/home/al/")));
         assert_eq!(p.completed(&spell_entry("src", true)), "~/src/");
-        let literal = PartialPath::of("~", TildeReading::Literal);
+        let literal = PartialPath::literal("~");
         assert_eq!((literal.needle(), literal.is_bare()), ("~", true));
     }
 
     #[test]
     fn a_tilde_expands_only_against_a_known_home() {
-        let p = PartialPath::of("~/a b", HOME);
-        assert_eq!(p.expand("~/a b.txt").as_deref(), Some("/home/al/a b.txt"));
-        let bare = PartialPath::of("", HOME);
-        assert_eq!(bare.expand("~").as_deref(), Some("~"), "an entry's name");
-        let homeless = PartialPath::of("~/x", TildeReading::Home(None));
-        assert_eq!(homeless.listing(), None);
-        let quoted = PartialPath::of("~/x", TildeReading::Literal);
-        assert_eq!(quoted.listing(), Some(PathBuf::from("~/")));
+        let p = typed("~/a b");
+        assert_eq!(p.expand("~/a b.txt"), "/home/al/a b.txt");
+        assert_eq!(typed("").expand("~"), "~", "an entry's name");
+        assert_eq!(PartialPath::of("~/x", |_| None), None);
+        assert!(PartialPath::of("x", |_| None).is_some());
+        let quoted = PartialPath::literal("~/x");
+        assert_eq!(quoted.listing(), PathBuf::from("~/"));
     }
 }

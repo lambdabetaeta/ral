@@ -43,7 +43,7 @@ impl DynamicEnv {
     /// # Errors
     /// `HOME` is unset.
     pub(crate) fn expand(&self, abbrev: &Abbrev) -> Result<String, crate::shell::runtime::Error> {
-        let dir = abbrev.dir(&self.env_overrides).ok_or_else(no_home)?;
+        let dir = abbrev.base.dir(&self.env_overrides).ok_or_else(no_home)?;
         Ok(abbrev.shown(&dir))
     }
 

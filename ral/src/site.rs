@@ -15,10 +15,6 @@ pub(crate) enum Silent {
     /// destructors to leave behind.  It raises no card.
     #[cfg(unix)]
     SetuidExit,
-    /// The launching user's home, read to complete a typed `~`: completion
-    /// completes for the launching user, outside any shell overlay.  It raises
-    /// no card: it reads a variable, not an object.
-    CompletionHome,
     /// The script the user named as a command-line argument, read to run it.
     /// It raises no card: no model named it, and the user's own argument is
     /// nothing a grant judges.

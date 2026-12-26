@@ -18,7 +18,6 @@ mod assistant;
 mod folder;
 mod product;
 mod seam;
-mod site;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod test_fixture;

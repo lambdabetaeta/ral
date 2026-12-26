@@ -172,7 +172,7 @@ impl Command<Request> {
                 path.clone(),
                 Request::Path(dynamic_env.resolver().for_launch(path)),
             ),
-            CommandName::Abbrev(path) => match path.dir(dynamic_env.env_overrides()) {
+            CommandName::Abbrev(path) => match path.base.dir(dynamic_env.env_overrides()) {
                 Some(dir) => (
                     path.shown(&dir),
                     Request::Path(dynamic_env.resolver().for_launch(path.expand(&dir))),

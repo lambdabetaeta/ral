@@ -30,7 +30,7 @@ pub(crate) fn answer(shell: &Shell, probe: &Probe) -> FOValue {
             .ok()
             .map(str::to_owned)
             .encode(),
-        Probe::Home => shell.dynamic_env.home().encode(),
+        Probe::BaseDir(base) => base.dir(shell.dynamic_env.env_overrides()).encode(),
         Probe::BuiltinNames => shell
             .builtin_names()
             .map(str::to_string)

@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::lex::verbatim_joined;
 use super::show::fold_for;
 use super::{PathRules, XdgKind, resolve_xdg_in};
+use crate::data::datum::Datum;
 use crate::environ::EnvVars;
 
 /// `~` or `xdg:NAME`, alone or with a subpath, the suffix stored with the
@@ -26,16 +27,30 @@ pub struct Abbrev {
 }
 
 /// The directory an [`Abbrev`] stands for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Datum)]
 pub enum Base {
     Home,
     Xdg(XdgKind),
 }
 
+impl Base {
+    /// The directory, as `env`, then the host, has it.
+    pub(crate) fn dir(self, env: &EnvVars) -> Option<String> {
+        let home = env.home();
+        match self {
+            Self::Home => home,
+            Self::Xdg(kind) => resolve_xdg_in(|k| env.get_or_host(k), kind, home.as_deref())?
+                .into_os_string()
+                .into_string()
+                .ok(),
+        }
+    }
+}
+
 /// `typed`, a path a person typed and no shell read, its abbreviation expanded.
 pub fn expand_typed(typed: &str, env: &EnvVars) -> PathBuf {
     Abbrev::parse(typed)
-        .and_then(|abbrev| Some(abbrev.expand(&abbrev.dir(env)?)))
+        .and_then(|abbrev| Some(abbrev.expand(&abbrev.base.dir(env)?)))
         .unwrap_or_else(|| typed.into())
 }
 
@@ -58,18 +73,6 @@ impl Abbrev {
             base,
             suffix: (!rest.is_empty()).then(|| rest.to_owned()),
         })
-    }
-
-    /// The directory abbreviated, as `env`, then the host, has it.
-    pub(crate) fn dir(&self, env: &EnvVars) -> Option<String> {
-        let home = env.home();
-        match self.base {
-            Base::Home => home,
-            Base::Xdg(kind) => resolve_xdg_in(|k| env.get_or_host(k), kind, home.as_deref())?
-                .into_os_string()
-                .into_string()
-                .ok(),
-        }
     }
 
     /// The native expansion, as the OS takes it: exactly one separator stands

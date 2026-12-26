@@ -44,7 +44,7 @@ A review of structural bug classes set the discipline: **make the bad state unco
 
 ## Where
 
-- `lint/site.rs`: the `Site` trait and `site!`. Each crate's `src/site.rs`: its `Surface` and `Silent`; `core/src/path/site.rs` for the path module; `desktop/src/site.rs` for the product shells.
+- `lint/site.rs`: the `Site` trait and `site!`. Each crate's `src/site.rs`: its `Surface` and `Silent`; `core/src/path/site.rs` for the path module.
 - `lint/tests/arch/sites.rs`: `no_other_exemption_exists`, `every_member_inherits_the_workspace_lints`.
 - `clippy.toml`: the bans and the header stating the discipline.
 - `spelled_parent` and `utf8` in `core/src/path/lex/name.rs`; `shown` in `core/src/path/show.rs`.

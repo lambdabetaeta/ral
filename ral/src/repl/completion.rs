@@ -10,7 +10,7 @@
 
 use ral_core::carrier::Transport;
 use ral_core::path::CwdPath;
-use ral_core::path::complete::{PartialPath, TildeReading, spell_entry};
+use ral_core::path::complete::{PartialPath, spell_entry};
 use ral_core::protocol::probe::PathEntry;
 use ral_core::shell::runtime::Candidate;
 use ral_core::source::Spanned;
@@ -24,7 +24,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::command_at::separates;
-use crate::site::{Silent, site};
 
 // ── Commands ─────────────────────────────────────────────────────────────────
 
@@ -133,23 +132,22 @@ pub(super) fn complete(
     let (atom, before) =
         innermost(seen, pos).map_or((None, seen), |(atom, before)| (Some(atom), before));
     let at_command = before.last().is_none_or(|l| separates(&l.token));
-    let home = home();
     let quoted =
         atom.is_some_and(|l| matches!(l.token, Token::SingleQuoted(_) | Token::DoubleQuoted(_)));
     // A quoted `~` is itself.
     let (start, partial) = match atom.map(|l| (&l.token, l.span)) {
-        None => (pos, PartialPath::of("", TildeReading::Literal)),
-        Some((Token::Word(_), span)) => (
-            span.start as usize,
-            PartialPath::of(
-                &line[span.start as usize..span.end as usize],
-                TildeReading::Home(home.as_deref()),
-            ),
-        ),
-        Some((Token::SingleQuoted(body), span)) => (
-            span.start as usize,
-            PartialPath::of(body, TildeReading::Literal),
-        ),
+        None => (pos, PartialPath::literal("")),
+        Some((Token::Word(_), span)) => {
+            let word = &line[span.start as usize..span.end as usize];
+            let base_dir = |base| engine.base_dir(base).ok().flatten();
+            let Some(partial) = PartialPath::of(word, base_dir) else {
+                return nothing;
+            };
+            (span.start as usize, partial)
+        }
+        Some((Token::SingleQuoted(body), span)) => {
+            (span.start as usize, PartialPath::literal(body))
+        }
         // A splice's value is not known here.
         Some((Token::DoubleQuoted(parts), span)) => {
             let body = match &parts[..] {
@@ -162,18 +160,12 @@ pub(super) fn complete(
                 ] => body,
                 _ => return nothing,
             };
-            (
-                span.start as usize,
-                PartialPath::of(body, TildeReading::Literal),
-            )
+            (span.start as usize, PartialPath::literal(body))
         }
         Some(_) => return nothing,
     };
-    let Some(listing) = partial.listing() else {
-        return (start, vec![]);
-    };
     // The engine anchors a relative directory against its logical cwd.
-    let found = entries(engine, &listing);
+    let found = entries(engine, &partial.listing());
     let command = at_command && partial.is_bare();
     // At command position, only a directory: it may lead to an executable (`dir/cmd`).
     let paths = found
@@ -232,11 +224,6 @@ fn variable_at(text: &str) -> Option<usize> {
     .then(|| atom.span.start as usize + 1)
 }
 
-/// The launching user's home, for a typed `~`.
-fn home() -> Option<String> {
-    site!(Silent::CompletionHome, ral_core::host::home())
-}
-
 /// One offerable name, borrowed from the pool it was gathered from.
 enum Item<'a> {
     Name(&'a str),
@@ -276,7 +263,7 @@ impl Item<'_> {
                 let display = spell_entry(&entry.name, entry.dir);
                 let full = partial.completed(&display);
                 let full = if matches!(quote_word(&full), Cow::Owned(_)) {
-                    partial.expand(&full).unwrap_or(full)
+                    partial.expand(&full)
                 } else {
                     full
                 };
@@ -340,10 +327,14 @@ mod tests {
 
     /// An engine whose `PATH` is exactly `path` and whose logical cwd is `cwd`.
     fn engine_at(path: &str, cwd: &Path) -> IdentityTransport {
+        engine_with([("PATH", path)], cwd)
+    }
+
+    fn engine_with<const N: usize>(env: [(&str, &str); N], cwd: &Path) -> IdentityTransport {
         let attach = Attach::fresh(
             EngineSpec::new(crate::testkit::TEST_TAG),
             FreshSession {
-                env: EnvVars::from_pairs([("PATH", path)]).unwrap(),
+                env: EnvVars::from_pairs(env).unwrap(),
                 ..FreshSession::new(EnginePath::Host(cwd.into()))
             },
         );
@@ -433,6 +424,27 @@ mod tests {
     }
 
     // ── What is offered, and where it is spliced ────────────────────────
+
+    /// `~` and `xdg:` are the engine's, as evaluation reads them.
+    #[test]
+    fn an_abbreviation_lists_the_directory_the_engine_reads_it_as() {
+        let tmp = tempfile::tempdir().unwrap();
+        plant(&tmp.path().join("home"), "from-rc-home");
+        plant(&tmp.path().join("data"), "from-rc-data");
+        let [home, data] = ["home", "data"].map(|d| tmp.path().join(d));
+        let env = [
+            ("HOME", home.to_str().unwrap()),
+            ("XDG_DATA_HOME", data.to_str().unwrap()),
+        ];
+        let engine = engine_with(env, tmp.path());
+        for (line, offered) in [
+            ("echo ~/from", "from-rc-home"),
+            ("echo xdg:data/from", "from-rc-data"),
+        ] {
+            let (_, found) = complete(line, line.len(), &engine, &PathScan::default());
+            assert_eq!(displays(&found), [offered], "{line:?}");
+        }
+    }
 
     // The engine's own names are offered too, so those of a test begin `zz`,
     // as none of them does.

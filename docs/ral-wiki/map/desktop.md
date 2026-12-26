@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 044fc1dd4
+generated_at_commit: f0e2b8448f11e1d09726cbd095ca15c2ebf6501c
 generated_at_date: 2026-12-26
 covers_paths: [desktop/]
 ---
@@ -8,7 +8,7 @@ covers_paths: [desktop/]
 
 **`desktop` is the GUI shell both `synod` and `exarch-gui` run: a product value over five layers — folder, wire, assistant, seam, window — plus `desktop/ui/`; this page names their files and entry symbols.** A product is a `&'static Product` of plain data and function pointers; the shell runs one assistant, in a machine or on the host, over the folders a person shares. Products are mapped on [[map/synod|synod]] and [[map/exarch|exarch]].
 
-The layers depend downward only: folder < wire < assistant < seam < window. `site.rs` holds the layers' typed I/O sites; `test_fixture.rs` holds the `OFFICE` and `WORKSPACE` products tests run.
+The layers depend downward only: folder < wire < assistant < seam < window. `test_fixture.rs` holds the `OFFICE` and `WORKSPACE` products tests run.
 
 ## Product
 
@@ -17,7 +17,7 @@ The layers depend downward only: folder < wire < assistant < seam < window. `sit
 
 ## Folder
 
-- `folder/grant.rs`: `admit_documents`, which Synod's house admits by: `exarch::vm::Folder::admit`, and besides it refuses home, what holds it, and settings trees.
+- `folder/grant.rs`: `admit_documents`, which Synod's house admits by: `exarch::vm::Folder::admit`, and besides it refuses home, what holds it, and settings trees (`ral_core::path::settings_trees`); where no home is found it refuses every folder.
 
 ## Wire
 

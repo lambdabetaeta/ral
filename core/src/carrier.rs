@@ -10,6 +10,7 @@ use crate::data::datum::Datum;
 use crate::engine::Scopes;
 use crate::error::Error;
 use crate::fact::{ConnectionFailure, ConnectionFault, Probe, ProbeFailure, WorkerRow};
+use crate::path::Base;
 use crate::process::domain::RetainedCgroupRow;
 use crate::process::{Ambient, CancelCause, FirstFailure, RootCause, Scope, interrupt_epoch};
 use crate::protocol::probe::{CompletionNames, Grants, PathEntry};
@@ -241,12 +242,13 @@ pub trait Transport: Send + Sync {
         read::<Option<String>>(self, &Probe::Cwd).map(|cwd| cwd.map(PathBuf::from))
     }
 
-    /// The engine's `HOME`, through its own env overlay.
+    /// The directory a `~` or `xdg:` stands for in the engine, as its
+    /// evaluation reads it.
     ///
     /// # Errors
     /// As [`Self::cwd`].
-    fn home(&self) -> Result<Option<PathBuf>, ProbeError> {
-        read::<Option<String>>(self, &Probe::Home).map(|home| home.map(PathBuf::from))
+    fn base_dir(&self, base: Base) -> Result<Option<String>, ProbeError> {
+        read(self, &Probe::BaseDir(base))
     }
 
     /// Read a variable from the engine's overlay, then its process environment.
