@@ -47,22 +47,19 @@ fn refuse_too_much(root: &RealPath, territory: &Territory) -> Result<(), String>
             shown(home.as_path().join("Documents"))
         )
     };
-    for tree in territory.settings.iter().filter(|tree| !spared(tree)) {
-        if tree.contains_folded(root) {
-            return Err(settings_refusal());
-        }
-        if root.contains_folded(tree) {
-            return Err(format!(
-                "{root} holds {tree}, where the programs on this computer keep their own settings, \
-                 and some of what is kept there runs by itself the next time you sign in. \
-                 Choose the one folder inside it that holds the documents for this job."
-            ));
-        }
-    }
+    // Refuse a root that lies in a tree before advising a folder inside one that holds a tree.
+    let trees = || territory.settings.iter().filter(|tree| !spared(tree));
     let hidden = (root.relative_to(home).unwrap_or_default().first())
         .is_some_and(|first| first.as_os_str().as_encoded_bytes().starts_with(b"."));
-    if hidden && !spared(home) {
+    if trees().any(|tree| tree.contains_folded(root)) || hidden && !spared(home) {
         return Err(settings_refusal());
+    }
+    if let Some(tree) = trees().find(|tree| root.contains_folded(tree)) {
+        return Err(format!(
+            "{root} holds {tree}, where the programs on this computer keep their own settings, \
+             and some of what is kept there runs by itself the next time you sign in. \
+             Choose the one folder inside it that holds the documents for this job."
+        ));
     }
     Ok(())
 }
@@ -219,6 +216,21 @@ mod tests {
             let root = position(&moved.join("ral"), "Synod").expect("a fixture resolves");
             let why = refuse_too_much(&root, &territory).expect_err("a moved settings folder");
             assert!(why.contains("keep their own settings"), "{why}");
+        }
+    }
+
+    #[test]
+    fn no_refusal_advises_a_folder_inside_one_that_is_refused() {
+        let dir = workshop("grant-nested-settings");
+        let home = dir.path().join("ada");
+        let moved = home.join(".dots").join("config");
+        let env = |name: &str| (name == "XDG_CONFIG_HOME").then(|| moved.clone().into());
+        let territory = Territory::of(Some(&home), env, &dir.path().join("tmp"), "Synod")
+            .expect("the territory resolves");
+        for outer in [".local", ".dots"] {
+            let root = position(&home.join(outer), "Synod").expect("a fixture resolves");
+            let why = refuse_too_much(&root, &territory).expect_err("a settings folder");
+            assert!(!why.contains("inside it"), "{outer}: {why}");
         }
     }
 
