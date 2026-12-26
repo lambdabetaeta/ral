@@ -96,7 +96,8 @@ impl<'a> Resolver<'a> {
         let Some(dir) = lex::spelled_parent(script) else {
             return Ok(self.resolve(raw));
         };
-        let dir = self.anchor(dir).into_cwd()?;
+        // Not folded: a `..` after a link is the walk's to read.
+        let dir = CwdPath::new(self.anchor(dir).into_inner())?;
         Ok(Resolver::at(self.env, &dir).resolve(raw))
     }
 }
@@ -238,6 +239,17 @@ mod tests {
                 "{raw:?} -> {text:?}"
             );
         }
+    }
+
+    /// `link/..` is wherever the link leads, so only a walk can read it.
+    #[cfg(unix)]
+    #[test]
+    fn a_script_path_keeps_the_dots_of_the_scripts_directory() {
+        let (elsewhere, env) = (elsewhere(), EnvVars::new());
+        let beside = Resolver::at(&env, &elsewhere)
+            .resolve_in_script("lib.ral", Path::new("/r/link/../ral/rc"))
+            .expect("the directory is a cwd");
+        assert_eq!(beside.as_path().as_os_str(), "/r/link/../ral/lib.ral");
     }
 
     /// A script's path is read beside the script, not the cwd; an absolute
