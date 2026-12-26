@@ -2,15 +2,16 @@
 
 //! Landlock judges aliases encountered during subtraction by inode.
 
-use ral_core::authority::grant::freeze::Selector;
-use ral_core::authority::grant::toolchains::{Toolchain, expand};
+use ral_core::authority::grant::freeze::{GrantResolver, Selector};
+use ral_core::authority::grant::toolchains::Toolchain;
 use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
+use ral_core::authority::policy::GrantStack;
+use ral_core::environ::EnvVars;
 use ral_core::test_helper::confinement::{Output, admitted, denied, run};
-use ral_core::test_helper::{absolute, layer, stack};
+use ral_core::test_helper::{absolute, layer, process_cwd, stack};
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 const SYSTEM: Target = Target::Select(Selector::Toolchain(Toolchain::System));
@@ -123,9 +124,22 @@ fn running(allow: &[Target], deny: &[&str]) -> Grant {
 
 /// `program --version`, started by ral and by a child, under `grants`.
 fn versions(grants: &[Grant], program: &str) -> [Output; 2] {
+    started(&stack(grants.iter().cloned().map(layer)), program)
+}
+
+/// [`versions`], `grants` having been read where `PATH` was `search`.
+fn versions_on(search: &str, grants: &[Grant], program: &str) -> [Output; 2] {
+    let env = EnvVars::from_pairs([("PATH", search)]).expect("`PATH` is not reserved");
+    let reader = GrantResolver::at(env, process_cwd());
+    let read = |grant: &Grant| {
+        (grant.clone().resolve("test grant", &reader)).expect("a test grant resolves")
+    };
+    started(&stack(grants.iter().map(read)), program)
+}
+
+fn started(grants: &GrantStack, program: &str) -> [Output; 2] {
     let child = format!("/bin/sh -c '{program} --version; exit 0'");
-    [format!("{program} --version"), child]
-        .map(|line| run(stack(grants.iter().cloned().map(layer)), &line))
+    [format!("{program} --version"), child].map(|line| run(grants.clone(), &line))
 }
 
 /// Whether this host keeps the programs these tests run where Debian does.
@@ -161,42 +175,9 @@ fn a_helper_of_the_system_runs_and_a_denied_name_does_not() {
     }
 }
 
-/// The folders of `system` other than its libraries that hold [`HELPER`]'s or
-/// lie in it, and so have it searched; and what this host makes of each.
-fn helper_searched() -> (Vec<PathBuf>, String) {
-    let folder = Path::new(HELPER).parent().expect("a file has a folder");
-    let rows = expand(Toolchain::System, None).expect("`system` expands");
-    let searched = (rows.iter())
-        .filter(|at| {
-            !["/usr/lib", "/usr/lib64", "/usr/share"]
-                .map(Path::new)
-                .contains(&at.as_path())
-        })
-        .filter(|at| {
-            std::fs::canonicalize(at)
-                .is_ok_and(|real| folder.starts_with(&real) || real.starts_with(folder))
-        })
-        .cloned()
-        .collect();
-    let at = (rows.iter().map(PathBuf::as_path))
-        .chain([folder, Path::new(HELPER), Path::new("/proc/self")])
-        .map(|at| {
-            let held = std::fs::metadata(at)
-                .map(|m| format!("uid {} mode {:o} links {}", m.uid(), m.mode(), m.nlink()));
-            format!(
-                "{} -> {:?}, {held:?}",
-                at.display(),
-                std::fs::canonicalize(at)
-            )
-        });
-    let mounts = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
-    let beneath = mounts.lines().filter(|line| line.contains(" /usr"));
-    let host = at.chain(beneath.map(str::to_owned)).collect::<Vec<_>>();
-    (searched, host.join("\n"))
-}
-
-/// A grant that names a library folder, or one in it, keeps a child from a
-/// denied name there, whatever `system` is beside, above or beneath it.
+/// A child finds a denied name in a library folder only if the grant names that
+/// folder, or one in it, whatever `system` is beside, above or beneath it; a
+/// file that `PATH` finds for the name is denied wherever it is.
 #[test]
 fn a_library_folder_named_by_a_grant_is_searched() {
     let proof = ral_core::require_confinement!();
@@ -204,19 +185,22 @@ fn a_library_folder_named_by_a_grant_is_searched() {
     if !as_debian() {
         return;
     }
-    let (searched, host) = helper_searched();
-    assert!(
-        searched.is_empty(),
-        "`system` searches {HELPER}'s folder by {searched:?}\n{host}"
-    );
     let deny = &["systemd"];
-    let [_, control] = versions(&[running(&[SYSTEM], &[])], HELPER);
-    let [ral, child] = versions(&[running(&[SYSTEM], deny)], HELPER);
+    // No file is found for the name, which leaves the name alone to deny.
+    let unfound = "";
+    let [_, control] = versions_on(unfound, &[running(&[SYSTEM], &[])], HELPER);
+    let [ral, child] = versions_on(unfound, &[running(&[SYSTEM], deny)], HELPER);
     denied(&proof, &control, &ral, "systemd 2");
-    assert!(
-        child.status == 0 && child.stdout.contains("systemd 2"),
-        "a child was refused what `system` alone does not search: {child:?}\n{host}"
-    );
+    // A host that links `libexec` to `lib` has `system` search its libraries.
+    if std::fs::canonicalize("/usr/libexec").is_ok_and(|at| at == Path::new("/usr/lib")) {
+        denied(&proof, &control, &child, "systemd 2");
+    } else {
+        admitted(&proof, &child, "systemd 2");
+    }
+    let holding = "/usr/lib/systemd";
+    for refused in versions_on(holding, &[running(&[SYSTEM], deny)], HELPER) {
+        denied(&proof, &control, &refused, "systemd 2");
+    }
     for at in ["/lib", "/usr/lib/systemd"] {
         let bin = ["/usr/bin", "/bin"].map(|at| Target::Dir(absolute(at)));
         let named = [&[Target::Dir(absolute(at))], &bin[..]].concat();
@@ -229,7 +213,7 @@ fn a_library_folder_named_by_a_grant_is_searched() {
             vec![running(&named, &[]), running(&[SYSTEM], deny)],
             vec![running(&both, &[]), running(&[SYSTEM], deny)],
         ] {
-            let [_, refused] = versions(&grants, HELPER);
+            let [_, refused] = versions_on(unfound, &grants, HELPER);
             denied(&proof, &control, &refused, "systemd 2");
         }
     }
