@@ -470,12 +470,14 @@ const IMAGE_CAP: usize = 64 * 1024;
 /// All of `file` from its start, or `None` if it exceeds [`IMAGE_CAP`], even
 /// while another process writes it.
 fn read_image(file: &mut File) -> Option<Vec<u8>> {
-    // A writer may share the offset: leave it be where the size already tells.
+    // A writer may share the offset: leave it be, or at the end.
     if file.metadata().ok()?.len() > IMAGE_CAP as u64 {
         return None;
     }
     file.rewind().ok()?;
-    crate::io::read_bounded(file, IMAGE_CAP).ok()?
+    let image = crate::io::read_bounded(&mut *file, IMAGE_CAP);
+    let _ = file.seek(io::SeekFrom::End(0));
+    image.ok()?
 }
 
 // ── Host writes ─────────────────────────────────────────────────────────

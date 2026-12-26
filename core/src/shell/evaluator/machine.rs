@@ -892,9 +892,10 @@ impl<'m> Stack<'m> {
                     None => drop(check_argv(&entry.name, &argv)?),
                 }
                 let args = render_handler_args(&entry.name, entry.arity, &argv);
-                // Room for all that (Arm) pushes, before a file is opened.
-                let redirect = usize::from(!redirs.is_empty());
-                self.room(redirect + 1 + args.len(), shell)?;
+                if !redirs.is_empty() {
+                    // Room for all that (Arm) pushes, before a file is opened.
+                    self.room(2 + args.len(), shell)?;
+                }
                 self.push_redirect(&redirs, span, shell)?;
                 let slot = self.reserve(shell)?;
                 let hidden = shell.dynamic_env.handlers.strip_matched(depth);
