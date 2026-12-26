@@ -2,7 +2,6 @@
 //! the scrollback come in as `&Scrollback`, writes go out as an [`Effect`] for
 //! `App` to apply.  Nothing here touches a scrollback mutably or the terminal.
 
-use std::cmp::Ordering;
 use std::time::{Duration, Instant};
 
 use clipboard::Copied;
@@ -11,18 +10,17 @@ use ratatui::layout::{Position, Rect};
 
 use crate::record::AgentId;
 
-use super::scrollback::{Hit, Scrollback};
+use super::scrollback::{Hit, Place, Scrollback};
 use super::select::Cell;
 
 pub(super) const COPY_TOAST_TTL: Duration = Duration::from_secs(2);
 
 /// Where the content area sat in the last drawn frame; the only place mouse
 /// coordinates become buffer cells.
-#[derive(Clone, Copy)]
 pub(super) struct FrameGeom {
     pub(super) text: Rect,
-    /// First visible buffer row.
-    pub(super) offset: usize,
+    /// Where each row drawn stands.
+    pub(super) places: Vec<Place>,
     /// The tab this frame drew.
     pub(super) tab: AgentId,
 }
@@ -33,34 +31,25 @@ impl FrameGeom {
         self.text
             .contains(Position::new(me.column, me.row))
             .then(|| self.clamped_cell(me))
+            .flatten()
     }
 
-    /// The nearest visible cell to the pointer.
-    fn clamped_cell(&self, me: MouseEvent) -> Cell {
-        let rel = me
-            .row
-            .saturating_sub(self.text.y)
-            .min(self.text.height.saturating_sub(1));
-        Cell {
-            row: self.offset + rel as usize,
-            col: me.column.saturating_sub(self.text.x),
-        }
-    }
-
-    /// Where the pointer sits against the content area's rows: `Less` above,
-    /// `Greater` below, `Equal` within.
-    fn overshoot(&self, me: MouseEvent) -> Ordering {
-        if me.row < self.text.y {
-            Ordering::Less
-        } else if me.row >= self.text.bottom() {
-            Ordering::Greater
-        } else {
-            Ordering::Equal
+    /// The nearest drawn cell to the pointer: below the last row, its end.
+    fn clamped_cell(&self, me: MouseEvent) -> Option<Cell> {
+        let rel = usize::from(
+            me.row
+                .saturating_sub(self.text.y)
+                .min(self.text.height.saturating_sub(1)),
+        );
+        let col = me.column.saturating_sub(self.text.x);
+        match self.places.get(rel) {
+            Some(&at) => Some(Cell { at, col }),
+            None => self.places.last().map(|&at| Cell { at, col: u16::MAX }),
         }
     }
 
     /// One page: the content height less a row of overlap.
-    fn page(self) -> usize {
+    fn page(&self) -> usize {
         usize::from(self.text.height.saturating_sub(1).max(1))
     }
 }
@@ -129,7 +118,7 @@ impl GestureState {
     }
 
     pub(super) fn record_frame(&mut self, frame: FrameGeom) {
-        if self.frame.is_some_and(|f| f.tab != frame.tab) {
+        if self.frame.as_ref().is_some_and(|f| f.tab != frame.tab) {
             self.clear();
         }
         self.frame = Some(frame);
@@ -137,16 +126,16 @@ impl GestureState {
 
     /// Whether the last drawn frame was `tab`'s.
     pub(super) fn drawn_for(&self, tab: AgentId) -> bool {
-        self.frame.is_some_and(|f| f.tab == tab)
+        self.frame.as_ref().is_some_and(|f| f.tab == tab)
     }
 
     /// The dialable part under the pointer.  Its whole vertical extent claims
     /// the pointer, not just the rail glyph, but each row reaches only as far
     /// right as its own text — the margin beside a short line is dead.
     fn hover_block(&self, me: MouseEvent, sb: &Scrollback) -> Option<Hit> {
-        let cell = self.frame?.cell(me)?;
-        let hit = sb.block_at(cell.row)?;
-        (sb.block_dialable(hit) && usize::from(cell.col) < sb.row_width(cell.row)?).then_some(hit)
+        let cell = self.frame.as_ref()?.cell(me)?;
+        let hit = sb.block_at(cell.at)?;
+        (sb.block_dialable(hit) && usize::from(cell.col) < sb.row_width(cell.at)?).then_some(hit)
     }
 
     pub(super) fn hover(&self) -> Option<Hit> {
@@ -162,7 +151,7 @@ impl GestureState {
     /// Begin a left-button gesture: drop any prior selection and anchor at the
     /// pressed cell.  Outside the content area the click only clears.
     pub(super) fn press(&mut self, me: MouseEvent) {
-        self.phase = match self.frame.and_then(|f| f.cell(me)) {
+        self.phase = match self.frame.as_ref().and_then(|f| f.cell(me)) {
             Some(anchor) => Phase::Pressed {
                 anchor,
                 block: self.hover,
@@ -176,19 +165,20 @@ impl GestureState {
     /// there keeps reaching further content rather than stalling at the
     /// frame's rim.
     pub(super) fn drag(&mut self, me: MouseEvent, step: isize) -> Option<Effect> {
-        let frame = self.frame?;
+        let frame = self.frame.as_ref()?;
         let anchor = match self.phase {
             Phase::Pressed { anchor, .. } | Phase::Dragging { anchor, .. } => anchor,
             Phase::Idle | Phase::Selected { .. } => return None,
         };
-        self.phase = Phase::Dragging {
-            anchor,
-            head: frame.clamped_cell(me),
-        };
-        match frame.overshoot(me) {
-            Ordering::Less => Some(Effect::Scroll(-step)),
-            Ordering::Greater => Some(Effect::Scroll(step)),
-            Ordering::Equal => None,
+        let head = frame.clamped_cell(me)?;
+        self.phase = Phase::Dragging { anchor, head };
+        // The screen may have no row above the first, so that one scrolls too.
+        if me.row <= frame.text.y && head.at < anchor.at {
+            Some(Effect::Scroll(-step))
+        } else if me.row >= frame.text.bottom() {
+            Some(Effect::Scroll(step))
+        } else {
+            None
         }
     }
 
@@ -212,7 +202,7 @@ impl GestureState {
     /// Scroll by one page in `dir`, or ten rows before the first frame has
     /// fixed a geometry.
     pub(super) fn scroll_page(&self, dir: isize) -> Effect {
-        let page = self.frame.map_or(10, FrameGeom::page);
+        let page = self.frame.as_ref().map_or(10, FrameGeom::page);
         #[allow(
             clippy::cast_possible_wrap,
             reason = "a page is at most a terminal height (u16)"

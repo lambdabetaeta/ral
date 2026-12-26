@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 044fc1dd4
+generated_at_commit: 3a45d62fd7f5d249619295817949ef2bfdf856d3
 generated_at_date: 2026-12-26
 covers_paths: [exarch/src/bus.rs, exarch/src/bus/act.rs, exarch/src/bus/act/, exarch/src/bus/channel.rs, exarch/src/bus/channel/, exarch/src/bus/emitter.rs, exarch/src/bus/post.rs, exarch/src/bus/run.rs, exarch/src/bus/seam.rs, exarch/src/bus/seam/, exarch/src/bus/session.rs, exarch/src/bus/session/, exarch/src/bus/signal.rs, exarch/src/bus/sink.rs, exarch/src/bus/sink/, exarch/src/record.rs, exarch/src/record/, exarch/src/headless.rs, exarch/src/headless/]
 ---
@@ -37,7 +37,7 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 - `record/inflight.rs`: `evidence`, `act_line` and `WITNESS_LIMIT` (40 observation or change rows).
 - `record/mail.rs`: the texts of a message and a wakeup, each made and read back in one place.
 - `record/event.rs`: `Event::of` and `Sign` ([[design/transcript-graphic|transcript-graphic]]).
-- `record/view.rs`: `Blocks`, `BlockKind`, `Delta` and `BLOCKS_WINDOW` (10,000 blocks). The view fold alone decides what a block is, what a call owns and how long a block lives; a printer keeps only what it derives, in the block's slot, so its cache lives and dies with the block. A rewind and its preview share one cut rule, `rewind_at`, which may cut inside a burst (`a_rewind_cuts_inside_a_burst`). `record/fault.rs`: a provider failure as an `Event`, and its `Remedy`. `record/non_empty.rs`: `NonEmpty`.
+- `record/view.rs`: `Blocks`, `BlockKind`, `Delta`, with no cap on blocks: only a clear or a rewind drops one, and memory grows by about 0.8 kB a block (75 MB at 100,000, measured Dec 2026). The view fold alone decides what a block is, what a call owns and how long a block lives; a printer keeps only what it derives, in the block's slot, so its cache lives and dies with the block. A rewind and its preview share one cut rule, `rewind_at`, which may cut inside a burst (`a_rewind_cuts_inside_a_burst`). `record/fault.rs`: a provider failure as an `Event`, and its `Remedy`. `record/non_empty.rs`: `NonEmpty`.
 
 ## Headless
 

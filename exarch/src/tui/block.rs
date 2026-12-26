@@ -9,9 +9,8 @@
 //! rather than process to reduce, and chrome is already a line or two, so both
 //! render whole.
 //!
-//! A face memoises the rows it last produced, keyed by the width, its dials
-//! and the fold's revision of its block, so a dial re-renders one block and a
-//! resize the screen.
+//! A face holds no rows: it draws them afresh, and the screen keeps those near
+//! the reader.
 
 use super::banner;
 use super::dial::{Detail, Dial, Part};
@@ -281,7 +280,7 @@ fn thinking_lines(burst: &Burst, open: &str) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// Nothing unfinished: see [`Face::live`].
+/// Nothing unfinished: see [`Face::draw`].
 const UNSAID: (&str, u32) = ("", 0);
 
 /// Rows for what the human has typed and is still waiting on — prompts and the
@@ -381,10 +380,10 @@ impl Above {
         }
     }
 
-    /// What stands once `rows`, a block's of `stance`, are laid; none change
-    /// nothing.
-    pub(super) fn after(self, stance: Stance, rows: &[Row]) -> Self {
-        rows.last().map_or(self, |last| match stance {
+    /// What a block of `stance` leaves below it, whatever the seam took from
+    /// `rows`; `None` if it has none.
+    pub(super) fn foot(stance: Stance, rows: &[Row]) -> Option<Self> {
+        rows.last().map(|last| match stance {
             _ if last.is_blank() => Self::Blank,
             Stance::Script | Stance::Event => Self::Work,
             Stance::Apart | Stance::Line => Self::Other,
@@ -393,18 +392,12 @@ impl Above {
 }
 
 /// A block's rendering at one width, and where its two parts divide.
-struct Memo {
-    width: u16,
-    rows: Vec<Row>,
+pub(super) struct Drawn {
+    pub(super) rows: Vec<Row>,
     /// Visual rows the `∴` part holds; the rest are the `▸` part's.  `0` for
     /// every block that has only the one part.
-    thinking: usize,
-    stance: Stance,
-    /// The dials it was built under: a dial moved is a memo stale.
-    dials: [Option<Dial>; 2],
-    /// The fold's revision of the block it drew: a block changed is a memo
-    /// stale.
-    rev: u64,
+    pub(super) thinking: usize,
+    pub(super) stance: Stance,
 }
 
 /// How one fold block faces the reader — the slot this frontend keeps in it.
@@ -413,7 +406,6 @@ pub(super) struct Face {
     gloss: Gloss,
     /// A dial per [`Part`], by `part as usize`; `None` where the kind has none.
     dials: [Option<Dial>; 2],
-    memo: Option<Memo>,
 }
 
 impl Face {
@@ -435,11 +427,7 @@ impl Face {
             }
             _ => [None, None],
         };
-        Self {
-            gloss,
-            dials,
-            memo: None,
-        }
+        Self { gloss, dials }
     }
 
     pub(super) fn aside(chrome: Chrome) -> Self {
@@ -457,9 +445,6 @@ impl Face {
         };
         let moved = *answer_chars != chars;
         *answer_chars = chars;
-        if moved {
-            self.memo = None;
-        }
         moved
     }
 
@@ -504,79 +489,34 @@ impl Face {
         }
     }
 
-    /// Fill the render memo at `width`, so one walk of the screen sees the
-    /// whole of it.  A face whose memo already stands renders nothing again.
-    pub(super) fn fill(&mut self, kind: &BlockKind, rev: u64, width: u16, agent: AgentSlot) {
-        if self
-            .memo
-            .as_ref()
-            .is_some_and(|m| m.width == width && m.dials == self.dials && m.rev == rev)
-        {
-            return;
-        }
-        self.memo = Some(self.wrapped(kind, rev, width, agent, None, UNSAID));
-    }
-
-    /// The rows the last [`Self::fill`] left behind — empty for a block no
-    /// render pass has reached yet.  Every row index the frontend hands
-    /// around is measured against these.
-    pub(super) fn rendered(&self) -> &[Row] {
-        self.memo.as_ref().map_or(&[], |m| m.rows.as_slice())
-    }
-
-    /// How the block last filled sits against the one above it.
-    pub(super) fn stance(&self) -> Stance {
-        self.memo.as_ref().map_or_default(|m| m.stance)
-    }
-
-    /// This block's rows while an answer streams, how many of them its `∴`
-    /// part holds, and its stance.  `unfinished` is the thought no record
+    /// The block's rows at `width`.  `unfinished` is the thought no record
     /// holds yet and the length of the prose beside it (0 for none), which
-    /// only a burst draws.  Never memoised.
-    pub(super) fn live(
+    /// only a burst draws.
+    pub(super) fn draw(
         &self,
         kind: &BlockKind,
         width: u16,
         agent: AgentSlot,
         unfinished: (&str, u32),
-    ) -> (Vec<Row>, usize, Stance) {
-        let memo = self.wrapped(kind, 0, width, agent, None, unfinished);
-        (memo.rows, memo.thinking, memo.stance)
+    ) -> Drawn {
+        self.wrapped(kind, width, agent, None, unfinished)
     }
 
     /// The block as it belongs in the session log: at the readable width and
     /// forced whole, so the script, diff or prose is on the record even while
     /// reduced on screen.
-    pub(super) fn log_rows(&self, kind: &BlockKind, agent: AgentSlot) -> (Vec<Row>, Stance) {
-        let memo = self.wrapped(kind, 0, READ_W, agent, Some(Detail::Full), UNSAID);
-        (memo.rows, memo.stance)
-    }
-
-    /// The part visual row `i` of this block belongs to — which dial a click
-    /// there moves.
-    pub(super) fn part_at(&self, i: usize) -> Part {
-        Part::at(i, self.thinking())
-    }
-
-    /// The first visual row of `part`.
-    pub(super) fn part_start(&self, part: Part) -> usize {
-        part.start(self.thinking())
-    }
-
-    /// The rows of the `∴` part in the memo, `0` with none.
-    fn thinking(&self) -> usize {
-        self.memo.as_ref().map_or(0, |m| m.thinking)
+    pub(super) fn log_rows(&self, kind: &BlockKind, agent: AgentSlot) -> Drawn {
+        self.wrapped(kind, READ_W, agent, Some(Detail::Full), UNSAID)
     }
 
     fn wrapped(
         &self,
         kind: &BlockKind,
-        rev: u64,
         width: u16,
         agent: AgentSlot,
         at: Option<Detail>,
         unfinished: (&str, u32),
-    ) -> Memo {
+    ) -> Drawn {
         let (mut head, split) = self.railed(kind, width, agent, at, unfinished);
         let tail = head.split_off(split);
         let mut rows = Vec::new();
@@ -584,20 +524,17 @@ impl Face {
         let shape = Shape::of(kind, &self.gloss);
         let prompt = matches!(shape, Shape::Prompt(_));
         let _ = lay_rows(&mut rows, tail, width, prompt, None);
-        Memo {
-            width,
+        Drawn {
             rows,
             thinking,
             stance: shape.stance(),
-            dials: self.dials,
-            rev,
         }
     }
 
     /// Build each part's body in content space with its rail glyph on the
     /// part's first content row, returning the rows and where the `∴` part
     /// ends.  `at` overrides every part's own rung; `unfinished` is as for
-    /// [`Self::live`].
+    /// [`Self::draw`].
     fn railed(
         &self,
         kind: &BlockKind,
@@ -641,7 +578,7 @@ impl Face {
                 // The two parts meet under the one seam rule, so the run's
                 // leading blank never doubles the deliberation's.
                 let run = Row::rail(body, Some(glyph));
-                let above = Above::Other.after(Stance::Apart, &rows);
+                let above = Above::foot(Stance::Apart, &rows).unwrap_or(Above::Other);
                 rows.extend_from_slice(above.seam(Stance::Apart, &run));
             }
             return (rows, split);

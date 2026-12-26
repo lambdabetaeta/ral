@@ -5,20 +5,15 @@
 use super::DEMOTE_IDLE;
 use crate::card::resources::{Policy, ProbeRow};
 
-/// The probed agent's scrollback: its figures beside the one window that bounds
-/// them all, in one struct so a figure cannot drift from its bound.
+/// The probed agent's scrollback.
 #[derive(Clone, Copy)]
 pub(super) struct ScrollbackFigures {
     /// Blocks the view fold holds, chrome set aside among them included.
     pub blocks: u64,
-    /// Rendered rows those blocks put on screen, as of the last paint.
+    /// Rendered rows kept of the blocks round the view.
     pub rows: u64,
     /// Those rows' summed text bytes.
     pub bytes: u64,
-    /// `record::BLOCKS_WINDOW` — the view fold's block window, which is the
-    /// only thing that bounds the three figures above: a block leaves the
-    /// screen when it leaves the fold.
-    pub window: u64,
 }
 
 /// The fleet's view counts: per-agent views the frontend holds, split
@@ -40,27 +35,22 @@ pub(super) fn frontend_rows(scrollback: ScrollbackFigures, views: ViewFigures) -
             "scrollback.blocks",
             scrollback.blocks,
             None,
-            Policy::Fold,
-            Some(format!(
-                "the view fold's blocks; bounded by its {}-block window",
-                scrollback.window
-            )),
+            Policy::Unbounded,
+            Some("the view fold's blocks, all since the last clear".to_string()),
         ),
         ProbeRow::new(
             "scrollback.rows",
             scrollback.rows,
             None,
             Policy::Fold,
-            Some("what those blocks render to at the readable width".to_string()),
+            Some("rows kept of the blocks round the view".to_string()),
         ),
         ProbeRow::new(
             "scrollback.bytes",
             scrollback.bytes,
             None,
             Policy::Fold,
-            Some(
-                "no byte cap of its own; bounded indirectly by the fold's block window".to_string(),
-            ),
+            Some("those rows' text".to_string()),
         ),
         ProbeRow::new(
             "views.live",

@@ -1,4 +1,4 @@
-use super::super::scrollback::Scrollback;
+use super::super::scrollback::{Place, Scrollback};
 use super::*;
 use crate::card::Mark;
 use crate::record::{
@@ -102,7 +102,7 @@ fn an_acts_text_opens_on_its_dial() {
     let dial = |outcome| {
         let mut sb = session(vec![act(EnquiryAction::Spawn, "hunter", outcome)]);
         let shut = screen(&mut sb);
-        let hit = sb.block_at(1).expect("the head");
+        let hit = sb.block_at(Place { block: 0, row: 1 }).expect("the head");
         let dialled = sb.block_dialable(hit) && sb.cycle_block(hit);
         (dialled, shut, screen(&mut sb))
     };
@@ -113,7 +113,7 @@ fn an_acts_text_opens_on_its_dial() {
 
     let fold = faced(act(EnquiryAction::Spawn, "hunter", Ok(&long)), Gloss::Bare);
     let (kind, face) = (fold.blocks()[0].kind(), fold.blocks()[0].slot());
-    let (rows, _) = face.log_rows(kind, AgentSlot(0));
+    let rows = face.log_rows(kind, AgentSlot(0)).rows;
     assert!(
         rows.iter().all(|row| !row.plain().contains('…')),
         "{rows:?}"
@@ -149,13 +149,11 @@ fn an_unfinished_thought_reads_inside_the_burst_it_joins() {
         answer_chars: 0,
         floors: HashMap::new(),
     };
-    let mut group = faced(thinking.into(), gloss);
-    for (kind, rev, face) in group.slots_mut(0) {
-        face.fill(kind, rev, READ_W, AgentSlot(0));
-    }
+    let group = faced(thinking.into(), gloss);
     let (kind, face) = (group.blocks()[0].kind(), group.blocks()[0].slot());
-    let committed = face.rendered().len();
-    let (live, ..) = face.live(kind, READ_W, AgentSlot(0), ("and a second", 0));
-    assert_eq!(face.rendered().len(), committed);
+    let rows = |open| face.draw(kind, READ_W, AgentSlot(0), (open, 0)).rows;
+    let committed = rows("").len();
+    let live = rows("and a second");
+    assert_eq!(rows("").len(), committed);
     assert!(live.iter().any(|row| row.plain().contains("and a second")));
 }

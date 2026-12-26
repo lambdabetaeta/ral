@@ -235,37 +235,18 @@ fn a_verdict_patches_the_call_it_names() {
     );
 }
 
+/// No block leaves the fold for the number that follow it; a clear hands back
+/// every one.
 #[test]
-fn the_window_bounds_the_fold_as_blocks_land() {
+fn only_a_clear_drops_blocks() {
     let mut memo = Blocks::default();
-    let mut gone = 0;
-    for i in 1..=BLOCKS_WINDOW + 50 {
-        gone += step(&mut memo, i as u64, note(&format!("block {i}")))
-            .1
-            .len();
+    for i in 1..=10_050 {
+        assert!(step(&mut memo, i, note(&format!("block {i}"))).1.is_empty());
     }
-    assert_eq!(memo.blocks().len(), BLOCKS_WINDOW);
-    assert_eq!(gone, 50, "every block that left was handed back");
-    assert_eq!(
-        head(&memo.blocks()[0]),
-        "note block 51",
-        "the oldest blocks go first"
-    );
-}
-
-/// The window counts blocks, never their members.
-#[test]
-fn a_burst_never_evicts_itself() {
-    let mut memo = Blocks::default();
-    let _ = step(&mut memo, 1, call("read everything"));
-    let _ = step(&mut memo, 2, read("f"));
-    for seq in (3..).take(BLOCKS_WINDOW + 1) {
-        let _ = step(&mut memo, seq, call("and more"));
-    }
+    assert_eq!(head(&memo.blocks()[0]), "note block 1");
+    let (_, gone) = step(&mut memo, 10_051, Transcript::Cleared);
+    assert_eq!(gone.len(), 10_050);
     assert_eq!(memo.blocks().len(), 1);
-    let first = burst(&memo.blocks()[0]).calls().next().unwrap();
-    assert_eq!(first.id(), BlockId::new(Seq::new(1, 0)));
-    assert_eq!(reads(first), ["f"]);
 }
 
 /// An effect belongs to the call it was made under, past whatever landed

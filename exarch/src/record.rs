@@ -66,7 +66,7 @@ pub use message::prose;
 pub use model::Model;
 pub use non_empty::NonEmpty;
 pub use schedules::Schedules;
-pub(crate) use view::{BLOCKS_WINDOW, Block, BlockKind, Blocks, Burst, Call, Delta, Member};
+pub(crate) use view::{Block, BlockKind, Blocks, Burst, Call, Delta, Member};
 pub use view::{Verdict, context_rows_card};
 
 // Defined in `app`, the layer below, whose `resume_candidates` tells a recorded
@@ -1337,7 +1337,7 @@ impl<R> Recorded<R> {
 /// made it.
 ///
 /// A result patch carries its call's `BlockId`, and the fold tolerates a
-/// patch whose target it has already evicted.
+/// patch whose target it does not hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BlockId(Seq);
 

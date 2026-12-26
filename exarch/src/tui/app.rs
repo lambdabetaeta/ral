@@ -285,7 +285,7 @@ impl App {
     }
 
     /// `id`'s transcript as a frame `width` by `height` draws it, with its
-    /// unfinished answer, and the row of the rewind `cut` previewed; `None` once
+    /// unfinished answer, and the block of the rewind `cut` previewed; `None` once
     /// the tab has left the bar.
     pub(super) fn view(
         &mut self,
@@ -479,16 +479,12 @@ impl App {
             return;
         };
         match update {
-            Update::Quiet => {}
-            Update::Epoch => {
-                self.tabs.retire_subtree(id);
-                self.gesture.clear();
-            }
-            Update::Closed => {
-                self.tabs.freeze(id);
-                self.gesture.clear();
-            }
+            Update::Quiet => return,
+            Update::Rewound => {}
+            Update::Epoch => self.tabs.retire_subtree(id),
+            Update::Closed => self.tabs.freeze(id),
         }
+        self.gesture.clear();
     }
 
     /// The line a copy of the focused transcript rests on.
@@ -544,7 +540,6 @@ impl App {
                 blocks,
                 rows,
                 bytes,
-                window: crate::record::BLOCKS_WINDOW as u64,
             },
             self.tabs.census(),
         );

@@ -26,7 +26,7 @@ use super::line;
 use super::matrix::strip;
 use super::palette::{LIME_HOT, PROMPT_FRAME, READ_W, SLATE};
 use super::row::Row;
-use super::scrollback::Scrollback;
+use super::scrollback::{Place, Scrollback};
 use super::select::highlight_range;
 use super::status::{StateSpan, rule_line};
 use super::terminal::Term;
@@ -161,21 +161,25 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
         _ => None,
     };
     let height = usize::from(s.text.height);
-    let (mut rows, offset, scroll_pct, cut_row) = app
+    let (mut rows, places, scroll_pct, cut) = app
         .view(focused, s.text.width, height, cut)
-        .map_or((Vec::new(), 0, None, None), |(w, cut_row)| {
-            (w.lines, w.offset, w.scroll_pct, cut_row)
+        .map_or((Vec::new(), Vec::new(), None, None), |(w, cut)| {
+            (w.lines, w.places, w.scroll_pct, cut)
         });
     app.gesture.record_frame(FrameGeom {
         text: s.text,
-        offset,
+        places: places.clone(),
         tab: focused,
     });
-    paint_selection(app, &mut rows, offset);
-    paint_hover(app, &mut rows, offset);
+    paint_selection(app, &mut rows, &places);
+    paint_hover(app, &mut rows, &places);
     // Ghost every row from the cut: the preview of what Enter would undo.
-    if let Some(cut) = cut_row {
-        for row in rows.iter_mut().skip(cut.saturating_sub(offset)) {
+    if let Some(cut) = cut {
+        for (row, _) in rows
+            .iter_mut()
+            .zip(&places)
+            .filter(|(_, at)| at.block >= cut)
+        {
             row.ghost();
         }
     }
@@ -394,38 +398,36 @@ pub(super) fn emit_tab_title(app: &mut App) {
 }
 
 /// Reverse-video the part of the active selection inside the visible window.
-fn paint_selection(app: &App, rows: &mut [Row], offset: usize) {
+fn paint_selection(app: &App, rows: &mut [Row], places: &[Place]) {
     let Some((lo, hi)) = app.gesture.selection() else {
         return;
     };
-    for (i, row) in rows.iter_mut().enumerate() {
-        let n = offset + i;
-        if !(lo.row..=hi.row).contains(&n) {
+    for (row, &at) in rows.iter_mut().zip(places) {
+        if !(lo.at..=hi.at).contains(&at) {
             continue;
         }
         // Every row goes through `highlight_range`, interior ones included: it
         // is the only thing that knows where content starts, and an interior
         // row painted span-wise would light the margin.
-        let from = if n == lo.row { lo.col } else { 0 };
-        let to = if n == hi.row { hi.col } else { u16::MAX };
+        let from = if at == lo.at { lo.col } else { 0 };
+        let to = if at == hi.at { hi.col } else { u16::MAX };
         highlight_range(row, from, to);
     }
 }
 
 /// Light the rail glyph of the hovered dialable part.  Only its first row
 /// carries a glyph, so a part scrolled past its header shows no mark.
-fn paint_hover(app: &App, rows: &mut [Row], offset: usize) {
+fn paint_hover(app: &App, rows: &mut [Row], places: &[Place]) {
     let Some(target) = app.gesture.hover() else {
         return;
     };
     let Some(sb) = app.tabs.focused_scrollback() else {
         return;
     };
-    if let Some(row) = sb
-        .block_head(target)
-        .and_then(|head| head.checked_sub(offset))
-        .and_then(|i| rows.get_mut(i))
-    {
+    let Some(head) = sb.block_head(target) else {
+        return;
+    };
+    if let Some((row, _)) = rows.iter_mut().zip(places).find(|&(_, &at)| at == head) {
         row.hover();
     }
 }

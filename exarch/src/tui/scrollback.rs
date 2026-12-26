@@ -1,7 +1,7 @@
 //! Per-session collapsible scrollback.
 //!
 //! A [`Scrollback`] holds a [`Mirror`] of the view fold — the fold's own
-//! blocks, each drawn by the [`Face`](super::block::Face) in its slot — and draws it: the visual
+//! blocks, each drawn by the [`Face`] in its slot — and draws it: the visual
 //! rows of the screen, the viewport, and the live tail.  The whole alt-screen frame
 //! is redrawn each tick, so scrollback is ours, not the host terminal's, and
 //! every tab keeps its own scroll position.
@@ -11,7 +11,7 @@
 //! what is the view's own, and the unfinished answer, which no record holds yet,
 //! is given to [`Scrollback::render_window`].
 
-use super::block::{Above, Chrome};
+use super::block::{Above, Chrome, Drawn, Face};
 use super::dial::{Detail, Part};
 use super::mirror::Mirror;
 use super::palette::{AgentSlot, READ_W};
@@ -21,9 +21,48 @@ use crate::card::Card;
 use crate::provider::Usage;
 use crate::record::{
     self, Block, BlockKind, Burst, Commit, Control, Delta, Event, INVALID_INPUT, Member, Record,
-    Recorded,
+    Recorded, Transcript,
 };
-use std::collections::VecDeque;
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
+/// How many blocks' rows are kept: well past what one screen holds.
+const KEPT: usize = 256;
+
+/// A row of the transcript: the `row`th that block `block` puts on screen.
+/// Ordered as read, and not moved by what happens to other blocks.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(super) struct Place {
+    pub(super) block: usize,
+    pub(super) row: usize,
+}
+
+/// A block as it stands on screen: its rows under the seam, how many of them
+/// its `∴` part holds, and what it leaves below it, `None` with no rows.
+#[derive(Clone)]
+struct Laid {
+    rows: Vec<Row>,
+    thinking: usize,
+    foot: Option<Above>,
+}
+
+impl Laid {
+    fn under(above: Above, drawn: Drawn) -> Self {
+        let Drawn {
+            mut rows,
+            thinking,
+            stance,
+        } = drawn;
+        let foot = Above::foot(stance, &rows);
+        let trimmed = rows.len() - above.seam(stance, &rows).len();
+        rows.drain(..trimmed);
+        Self {
+            foot,
+            thinking: thinking.saturating_sub(trimmed),
+            rows,
+        }
+    }
+}
 
 /// A dialable part of one block, as a hover or a click names it.  Minted by
 /// [`Scrollback::block_at`] alone, so no caller can invent a row-to-part
@@ -41,58 +80,49 @@ pub(super) struct Scrollback {
     last: u64,
     /// The chrome a view, and each clear of it, opens under: a root's session card.
     opening: Option<Card>,
-    /// Top visible absolute row, per-scrollback so each tab keeps its place.
-    offset: usize,
-    /// The screen as laid out at `laid_width`: for each of the fold's first
-    /// `laid.len()` blocks, the absolute row its rows end at and what stands
-    /// there.  A block stays laid until it, or one before it,
-    /// changes ([`Self::relay`]), so a frame lays out only what changed.
-    laid: VecDeque<(usize, Above)>,
-    laid_width: u16,
-    /// Blocks retired from the head since this mirror began; every block
-    /// index the API hands out counts from the mirror's origin, not from the
-    /// fold's head.
-    head: usize,
-    /// The absolute row the head block's rows start at, and what stands above
-    /// it: what retired blocks leave behind.
-    head_rows: usize,
-    head_above: Above,
-    /// The unfinished answer's rows as the last render drew them, which every
-    /// row lookup reads ahead of the laid block they redraw.
+    /// For some recorded blocks, exactly what laying out the whole transcript at
+    /// `width` would give them: a cache, whose loss changes nothing on screen.
+    kept: BTreeMap<usize, Laid>,
+    cap: usize,
+    width: u16,
+    /// The top row on screen, per-scrollback so each tab keeps its place.
+    top: Place,
+    /// The unfinished answer as the last render drew it, dropped by whatever
+    /// changes a block.
     tail: Tail,
     /// Follow the tail.  Cleared by a scroll either way, re-armed at the bottom.
     sticky: bool,
 }
 
-/// A window's place in the buffer, saved and restored around a preview.
+/// A window's place in the transcript, saved and restored around a preview.
 #[derive(Clone, Copy)]
 pub(super) struct Viewport {
-    offset: usize,
+    top: Place,
     sticky: bool,
 }
 
 pub(super) struct RenderWindow {
     pub(super) lines: Vec<Row>,
-    pub(super) offset: usize,
-    /// Progress through the buffer in `0..=100`, or `None` when it all fits.
+    /// Where each of `lines` stands.
+    pub(super) places: Vec<Place>,
+    /// Progress through the blocks in `0..=100`, or `None` when it all fits.
     /// The rule line shows it in place of a right-margin scrollbar.
     pub(super) scroll_pct: Option<u16>,
 }
 
-/// The rows from absolute row `from` on that are drawn afresh, not laid: the
-/// unfinished thought and prose.  `redraws` is the resident block they begin
-/// by redrawing, counted from the mirror's origin, with the rows of its `∴`
-/// part and of the whole.
+/// The blocks from `from` on that are drawn afresh: the unfinished thought and
+/// prose, the first of them redrawing the burst it joins.
 #[derive(Default)]
 struct Tail {
     from: usize,
-    live: Vec<Row>,
-    redraws: Option<(usize, usize, usize)>,
+    blocks: Vec<Laid>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Update {
     Quiet,
+    /// Blocks may stand where others did.
+    Rewound,
     Epoch,
     Closed,
 }
@@ -106,12 +136,10 @@ impl Scrollback {
             mirror: Mirror::new(agent, thinking),
             last: 0,
             opening,
-            offset: 0,
-            laid: VecDeque::new(),
-            laid_width: 0,
-            head: 0,
-            head_rows: 0,
-            head_above: Above::Other,
+            kept: BTreeMap::new(),
+            cap: KEPT,
+            width: 0,
+            top: Place::default(),
             tail: Tail::default(),
             sticky: true,
         };
@@ -145,7 +173,7 @@ impl Scrollback {
 
     /// The last `n` turns' "had a tool call" flags, oldest first, which the
     /// matrix renders `●` or `○`.  Walked back from the tail, so it costs the
-    /// turns shown, not the window.
+    /// turns shown, not the transcript.
     pub(super) fn turns(&self, n: usize) -> Vec<bool> {
         // `true` a turn rule, `false` a call, newest first.
         let marks = self.mirror.fold.blocks().iter().rev().flat_map(|b| {
@@ -204,97 +232,74 @@ impl Scrollback {
             .filter(|kind| !matches!(kind, BlockKind::Aside))
     }
 
-    /// `(blocks, rows, bytes)` for the `/resources` fold, read off the render
-    /// memos as of the last paint — a read of display state, never a
-    /// re-render.
+    /// `(blocks, rows, bytes)` for the `/resources` fold: the rows and bytes
+    /// are those kept, never a re-render.
     pub(super) fn probe_figures(&self) -> (u64, u64, u64) {
-        let rows = self.before(self.laid.len()).0 - self.head_rows;
-        let bytes: usize = self
-            .rows_from(self.head_rows, self.laid.len())
-            .map(Row::bytes)
-            .sum();
+        let rows = self.kept.values().flat_map(|laid| &laid.rows);
         (
             self.mirror.fold.blocks().len() as u64,
-            rows as u64,
-            bytes as u64,
+            rows.clone().count() as u64,
+            rows.map(Row::bytes).sum::<usize>() as u64,
         )
     }
 
     /// Append chrome at the tail.  A chrome block is a block like any
     /// other, so it ends whatever burst the tail held.
     pub(super) fn push_chrome(&mut self, chrome: Chrome) {
-        let gone = self.mirror.push_chrome(chrome);
-        self.retire(gone.len());
+        self.mirror.push_chrome(chrome);
         self.relay();
     }
 
     // ── interaction ──────────────────────────────────────────────────────
 
-    /// The block and part owning absolute row `row` — valid only against the
-    /// most recent [`Self::render_window`].
-    pub(super) fn block_at(&self, row: usize) -> Option<Hit> {
-        if let Some(at) = self.live_at(row) {
-            let (block, thinking, rows) = self.tail.redraws?;
-            return (at < rows).then(|| Hit {
-                block,
-                part: Part::at(at, thinking),
-            });
+    /// The block and part owning the row at `at`; `None` past the recorded
+    /// blocks or their rows.
+    pub(super) fn block_at(&self, at: Place) -> Option<Hit> {
+        if at.block >= self.mirror.fold.blocks().len() {
+            return None;
         }
-        let (block, at) = self.drawn(row)?;
-        let face = self.mirror.fold.blocks()[block].slot();
-        let trimmed = face.rendered().len() - self.seg(block).len();
-        Some(Hit {
-            block: self.head + block,
-            part: face.part_at(at + trimmed),
+        let laid = self.laid(at.block)?;
+        (at.row < laid.rows.len()).then(|| Hit {
+            block: at.block,
+            part: Part::at(at.row, laid.thinking),
         })
     }
 
-    /// The first absolute row of `hit`'s part — the one carrying its rail glyph.
-    pub(super) fn block_head(&self, hit: Hit) -> Option<usize> {
-        if let Some((block, thinking, rows)) = self.tail.redraws
-            && block == hit.block
-        {
-            let start = hit.part.start(thinking);
-            return (start < rows).then_some(self.tail.from + start);
-        }
-        let block = hit.block.checked_sub(self.head)?;
-        if block >= self.laid.len() {
-            return None;
-        }
-        let face = self.mirror.fold.blocks()[block].slot();
-        let rows = self.seg(block).len();
-        let trimmed = face.rendered().len() - rows;
-        let start = face.part_start(hit.part).saturating_sub(trimmed);
-        (start < rows).then(|| self.before(block).0 + start)
+    /// The first row of `hit`'s part — the one carrying its rail glyph.
+    pub(super) fn block_head(&self, hit: Hit) -> Option<Place> {
+        let laid = self.laid(hit.block)?;
+        let row = hit.part.start(laid.thinking);
+        (row < laid.rows.len()).then_some(Place {
+            block: hit.block,
+            row,
+        })
     }
 
-    /// Rendered cell width of absolute row `row` — its content's extent, not the
+    /// Rendered cell width of the row at `at` — its content's extent, not the
     /// pane's, so a gesture binds tight to the text and ignores the dead margin.
-    pub(super) fn row_width(&self, row: usize) -> Option<usize> {
-        self.row(row).map(Row::width)
+    pub(super) fn row_width(&self, at: Place) -> Option<usize> {
+        self.laid(at.block)?.rows.get(at.row).map(Row::width)
     }
 
     /// Whether `hit` names a dialable part — a property of its kind, not its
     /// rung, so a click on it claims the gesture even at the ceiling.
     pub(super) fn block_dialable(&self, hit: Hit) -> bool {
-        hit.block
-            .checked_sub(self.head)
-            .and_then(|i| self.mirror.fold.blocks().get(i))
+        self.mirror
+            .fold
+            .blocks()
+            .get(hit.block)
             .is_some_and(|b| b.slot().dialable(b.kind(), hit.part))
     }
 
     /// Cycle `hit`'s part a rung on — the click-on-rail affordance.
     pub(super) fn cycle_block(&mut self, hit: Hit) -> bool {
-        let Some(block) = hit.block.checked_sub(self.head) else {
-            return false;
-        };
         let cycled = self
             .mirror
             .fold
-            .slot_mut(block)
+            .slot_mut(hit.block)
             .is_some_and(|(kind, face)| face.cycle(kind, hit.part));
         if cycled {
-            self.mirror.touch(block);
+            self.mirror.touch(hit.block);
             self.relay();
         }
         cycled
@@ -309,11 +314,12 @@ impl Scrollback {
 
     pub(super) fn scroll_up(&mut self, n: usize) {
         self.sticky = false;
-        self.offset = self.offset.saturating_sub(n);
+        self.top = self.up(self.top.min(self.end()), n);
     }
+    /// The next render follows the tail again if this reaches the bottom.
     pub(super) fn scroll_down(&mut self, n: usize) {
         self.sticky = false;
-        self.offset = self.offset.saturating_add(n);
+        self.top = self.down(self.top, n);
     }
     /// Scroll by `delta` rows, negative for up.
     pub(super) fn scroll_by(&mut self, delta: isize) {
@@ -327,20 +333,14 @@ impl Scrollback {
     /// Where the window stands, to put it back after a preview moved it.
     pub(super) fn viewport(&self) -> Viewport {
         Viewport {
-            offset: self.offset,
+            top: self.top,
             sticky: self.sticky,
         }
     }
 
     pub(super) fn set_viewport(&mut self, viewport: Viewport) {
-        self.offset = viewport.offset;
+        self.top = viewport.top;
         self.sticky = viewport.sticky;
-    }
-
-    /// Scroll so absolute row `row` is the top one; the next render clamps.
-    pub(super) fn scroll_to(&mut self, row: usize) {
-        self.sticky = false;
-        self.offset = row;
     }
 
     // ── rewind ───────────────────────────────────────────────────────────
@@ -354,29 +354,27 @@ impl Scrollback {
             .collect()
     }
 
-    /// The first absolute row of the block `/rewind anchor` would cut in —
-    /// valid against the most recent [`Self::render_window`].
-    pub(super) fn cut_row(&self, anchor: u64) -> Option<usize> {
-        let cut = self.mirror.fold.rewind_point(anchor)?;
-        (cut < self.laid.len()).then(|| self.before(cut).0)
-    }
-
-    /// Plain text a drag selection copies, `lo <= hi` in buffer order; the rail
+    /// Plain text a drag selection copies, `lo <= hi` in reading order; the rail
     /// glyph is stripped automatically.
     pub(super) fn selection_text(&self, lo: Cell, hi: Cell) -> String {
-        let slice = |row: usize, a, b| self.row(row).map(|r| plain_slice(r, a, b));
-        if lo.row == hi.row {
-            return slice(lo.row, lo.col, hi.col).unwrap_or_default();
+        let mut lines = Vec::new();
+        let blocks = lo.at.block..=hi.at.block;
+        for (block, laid) in blocks.map_while(|b| Some((b, self.laid(b)?))) {
+            for (row, line) in laid.rows.iter().enumerate() {
+                let at = Place { block, row };
+                if (lo.at..=hi.at).contains(&at) {
+                    let from = if at == lo.at { lo.col } else { 0 };
+                    let to = if at == hi.at { hi.col } else { u16::MAX };
+                    // A slice drops a leading tab, which an inner row keeps.
+                    lines.push(if lo.at < at && at < hi.at {
+                        line.plain()
+                    } else {
+                        plain_slice(line, from, to)
+                    });
+                }
+            }
         }
-        let interior = (lo.row + 1..hi.row)
-            .filter_map(|row| self.row(row))
-            .map(Row::plain);
-        slice(lo.row, lo.col, u16::MAX)
-            .into_iter()
-            .chain(interior)
-            .chain(slice(hi.row, 0, hi.col))
-            .collect::<Vec<_>>()
-            .join("\n")
+        lines.join("\n")
     }
 
     /// The assistant's latest reply as raw markdown — what `/copy` copies.
@@ -393,134 +391,197 @@ impl Scrollback {
         }
     }
 
+    // ── layout ───────────────────────────────────────────────────────────
+
+    /// The blocks on screen, the tail's counted.
+    fn total(&self) -> usize {
+        self.tail.from + self.tail.blocks.len()
+    }
+
+    /// Past the last row.
+    fn end(&self) -> Place {
+        Place {
+            block: self.total(),
+            row: 0,
+        }
+    }
+
+    /// Recorded block `block`, drawn afresh.
+    fn draw(&self, block: usize) -> Drawn {
+        let b = &self.mirror.fold.blocks()[block];
+        b.slot()
+            .draw(b.kind(), self.width, self.mirror.agent, ("", 0))
+    }
+
+    /// What stands above block `block`: the foot of the nearest block over it
+    /// that has rows.
+    fn above(&self, block: usize) -> Above {
+        let foot = |b| {
+            let drawn = || {
+                let drawn = self.draw(b);
+                Above::foot(drawn.stance, &drawn.rows)
+            };
+            self.kept.get(&b).map_or_else(drawn, |laid| laid.foot)
+        };
+        (0..block).rev().find_map(foot).unwrap_or(Above::Other)
+    }
+
+    /// Block `block` where it need not be drawn: the tail's, or one kept.
+    fn held(&self, block: usize) -> Option<&Laid> {
+        match block.checked_sub(self.tail.from) {
+            Some(i) => self.tail.blocks.get(i),
+            None => self.kept.get(&block),
+        }
+    }
+
+    /// Recorded block `block`, laid out afresh.
+    fn lay(&self, block: usize) -> Laid {
+        let drawn = self.draw(block);
+        // Without rows it needs no look above, which in a long stretch of such
+        // blocks would be a look through all of them for each.
+        let above = if drawn.rows.is_empty() {
+            Above::Other
+        } else {
+            self.above(block)
+        };
+        Laid::under(above, drawn)
+    }
+
+    /// Block `block` as on screen; `None` past the last.
+    fn laid(&self, block: usize) -> Option<Cow<'_, Laid>> {
+        self.held(block)
+            .map(Cow::Borrowed)
+            .or_else(|| (block < self.tail.from).then(|| Cow::Owned(self.lay(block))))
+    }
+
+    /// [`Self::laid`], kept from now on.
+    fn keep(&mut self, block: usize) -> Option<&Laid> {
+        if block < self.tail.from && !self.kept.contains_key(&block) {
+            let laid = self.lay(block);
+            if self.kept.len() >= self.cap {
+                self.kept.clear();
+            }
+            let _ = self.kept.insert(block, laid);
+        }
+        self.held(block)
+    }
+
+    /// How many rows block `block` puts on screen.
+    fn height_of(&mut self, block: usize) -> usize {
+        self.keep(block).map_or(0, |laid| laid.rows.len())
+    }
+
+    /// The place `n` rows before `at`, or the first.
+    fn up(&mut self, mut at: Place, mut n: usize) -> Place {
+        while n > at.row {
+            n -= at.row;
+            let Some(block) = at.block.checked_sub(1) else {
+                return Place::default();
+            };
+            at = Place {
+                block,
+                row: self.height_of(block),
+            };
+        }
+        at.row -= n;
+        at
+    }
+
+    /// The place `n` rows after `at`, or past the last.
+    fn down(&mut self, at: Place, n: usize) -> Place {
+        let mut row = at.row.saturating_add(n);
+        for block in at.block..self.total() {
+            let height = self.height_of(block);
+            if row < height {
+                return Place { block, row };
+            }
+            row -= height;
+        }
+        self.end()
+    }
+
+    /// Up to `n` rows from `top` down, and where each stands.
+    fn screen(&mut self, top: Place, n: usize) -> (Vec<Row>, Vec<Place>) {
+        let (mut lines, mut places) = (Vec::new(), Vec::new());
+        let mut skip = top.row;
+        for block in top.block..self.total() {
+            if lines.len() >= n {
+                break;
+            }
+            if let Some(laid) = self.keep(block) {
+                let rows = laid.rows.iter().enumerate().skip(skip);
+                for (row, line) in rows.take(n - lines.len()) {
+                    lines.push(line.clone());
+                    places.push(Place { block, row });
+                }
+            }
+            skip = 0;
+        }
+        (lines, places)
+    }
+
+    /// Unlay every block from the first the mirror has changed since.
+    fn relay(&mut self) {
+        let _ = self.kept.split_off(&self.mirror.take_stale());
+        self.tail = Tail {
+            from: self.mirror.fold.blocks().len(),
+            blocks: Vec::new(),
+        };
+    }
+
     // ── rendering ────────────────────────────────────────────────────────
 
-    /// Lay out every block not yet laid at `width`: fill its memo and set its
-    /// rows after the last laid block's.
-    fn lay(&mut self, width: u16) {
-        if width != self.laid_width {
-            self.laid.clear();
-            self.laid_width = width;
+    fn set_width(&mut self, width: u16) {
+        if width != self.width {
+            // Rewrapped, the reader's line is about as far down his block.
+            let was = (!self.sticky).then(|| self.height_of(self.top.block).max(1));
+            self.kept.clear();
+            self.width = width;
+            if let Some(was) = was {
+                self.top.row = self.top.row * self.height_of(self.top.block) / was;
+            }
         }
-        let agent = self.mirror.agent;
-        let (mut end, mut above) = self.before(self.laid.len());
-        for (kind, rev, face) in self.mirror.fold.slots_mut(self.laid.len()) {
-            face.fill(kind, rev, width, agent);
-            let rows = above.seam(face.stance(), face.rendered());
-            end += rows.len();
-            above = above.after(face.stance(), rows);
-            self.laid.push_back((end, above));
-        }
-    }
-
-    /// Unlay every block from the first the mirror has changed since: its
-    /// rows, and so every later block's place, are to be laid again.
-    fn relay(&mut self) {
-        let stale = self.mirror.take_stale();
-        self.laid.truncate(stale);
-    }
-
-    /// Where laid block `block`'s rows start, and what stands above them.
-    fn before(&self, block: usize) -> (usize, Above) {
-        block
-            .checked_sub(1)
-            .and_then(|i| self.laid.get(i).copied())
-            .unwrap_or((self.head_rows, self.head_above))
-    }
-
-    /// Laid block `block`'s rows on screen: its memo, less what the seam
-    /// collapses.
-    fn seg(&self, block: usize) -> &[Row] {
-        let face = self.mirror.fold.blocks()[block].slot();
-        self.before(block).1.seam(face.stance(), face.rendered())
-    }
-
-    /// The laid block holding absolute row `row`, and the row's place among
-    /// its rows on screen.
-    fn find(&self, row: usize) -> Option<(usize, usize)> {
-        let block = self.laid.partition_point(|&(end, _)| end <= row);
-        let start = self.before(block).0;
-        (block < self.laid.len() && row >= start).then(|| (block, row - start))
-    }
-
-    /// [`Self::find`] among the rows the last render drew from memos: those
-    /// above the tail's.
-    fn drawn(&self, row: usize) -> Option<(usize, usize)> {
-        (row < self.tail.from).then(|| self.find(row)).flatten()
-    }
-
-    /// Absolute row `row`'s place among the tail's rows as last drawn.
-    fn live_at(&self, row: usize) -> Option<usize> {
-        row.checked_sub(self.tail.from)
-            .filter(|&at| at < self.tail.live.len())
-    }
-
-    /// Absolute row `row` as the last render drew it.
-    fn row(&self, row: usize) -> Option<&Row> {
-        if let Some(at) = self.live_at(row) {
-            return self.tail.live.get(at);
-        }
-        let (block, at) = self.drawn(row)?;
-        self.seg(block).get(at)
-    }
-
-    /// The rows on screen from absolute row `from` to the end of the block
-    /// before `upto`.
-    fn rows_from(&self, from: usize, upto: usize) -> impl Iterator<Item = &Row> {
-        let (block, skip) = self.find(from).unwrap_or((upto, 0));
-        (block..upto.min(self.laid.len()))
-            .flat_map(|b| self.seg(b))
-            .skip(skip)
     }
 
     /// The tail while an answer streams: its thought where the record will put
     /// it, in the burst at the tail or a fresh one, then its prose as a block of
     /// its own.  The landing record changes only what it alone can tell.
-    fn live_tail(&self, width: u16, (answer, thought): (&str, &str)) -> Tail {
+    fn live_tail(&self, (answer, thought): (&str, &str)) -> Tail {
         let (said, thought) = (unless_blank(answer), unless_blank(thought));
         let all = self.mirror.fold.blocks().len();
         if said.is_empty() && thought.is_empty() {
             return Tail {
-                from: self.before(all).0,
-                ..Tail::default()
+                from: all,
+                blocks: Vec::new(),
             };
         }
         // Prose alone redraws a burst at the tail too, for its grain.
         let joins = self.mirror.fold.takes_thinking();
-        let blocks = all - usize::from(joins);
-        let (from, mut above) = self.before(blocks);
+        let from = all - usize::from(joins);
         let opened = (!joins && !thought.is_empty())
             .then(|| self.mirror.fresh(BlockKind::Burst(Burst::default())));
         let prose =
             (!said.is_empty()).then(|| self.mirror.fresh(BlockKind::Answer { text: said.into() }));
         let resident = joins.then(|| {
-            let tail = &self.mirror.fold.blocks()[blocks];
+            let tail = &self.mirror.fold.blocks()[from];
             (tail.kind(), tail.slot())
         });
         let fresh = opened.iter().chain(&prose).map(|(kind, face)| (kind, face));
         let said = u32::try_from(said.chars().count()).unwrap_or(u32::MAX);
-        let (mut live, mut redraws) = (Vec::new(), None);
-        for (kind, face) in resident.into_iter().chain(fresh) {
-            let (rows, thinking, stance) =
-                face.live(kind, width, self.mirror.agent, (thought, said));
-            let seen = above.seam(stance, &rows);
-            above = above.after(stance, seen);
-            if joins && redraws.is_none() {
-                let trimmed = rows.len() - seen.len();
-                let thinking = thinking.saturating_sub(trimmed);
-                redraws = Some((self.head + blocks, thinking, seen.len()));
-            }
-            live.extend_from_slice(seen);
-        }
-        Tail {
-            from,
-            live,
-            redraws,
-        }
+        let mut above = self.above(from);
+        let blocks = (resident.into_iter().chain(fresh))
+            .map(|(kind, face): (&BlockKind, &Face)| {
+                let drawn = face.draw(kind, self.width, self.mirror.agent, (thought, said));
+                let laid = Laid::under(above, drawn);
+                above = laid.foot.unwrap_or(above);
+                laid
+            })
+            .collect();
+        Tail { from, blocks }
     }
 
     /// Preview the cut a third down the viewport, clamped at either end, and
-    /// return its row.  Re-pins the offset every frame, so the wheel is inert.
+    /// return its block.  Re-pins the top every frame, so the wheel is inert.
     pub(super) fn render_cut_window(
         &mut self,
         width: u16,
@@ -528,53 +589,53 @@ impl Scrollback {
         anchor: u64,
         open: (&str, &str),
     ) -> (RenderWindow, Option<usize>) {
-        self.lay(width.min(READ_W));
-        let cut = self.cut_row(anchor);
-        if let Some(row) = cut {
-            self.scroll_to(row.saturating_sub(height / 3));
+        self.set_width(width.min(READ_W));
+        let cut = self.mirror.fold.rewind_point(anchor);
+        if let Some(block) = cut {
+            self.sticky = false;
+            self.top = self.up(Place { block, row: 0 }, height / 3);
         }
         (self.render_window(width, height, open), cut)
     }
 
-    /// The visible slice at `width` × `height`.  While `sticky`, `offset` is
-    /// pinned to the tail; otherwise it is clamped to `max_off` and `sticky`
-    /// re-arms once it reaches the bottom.  `open` is the unfinished prose and
-    /// thought of the answer in hand.
+    /// The visible slice at `width` × `height`.  While `sticky`, the window is
+    /// pinned to the tail; otherwise it holds its top row, and `sticky` re-arms
+    /// once it reaches the bottom.  `open` is the unfinished prose and thought
+    /// of the answer in hand.
     pub(super) fn render_window(
         &mut self,
         width: u16,
         height: usize,
         open: (&str, &str),
     ) -> RenderWindow {
-        let content = width.min(READ_W);
-        self.lay(content);
-        self.tail = self.live_tail(content, open);
-        let above = self.tail.from - self.head_rows;
-        let total = above + self.tail.live.len();
-        let max_off = total.saturating_sub(height);
-        let rel = if self.sticky {
-            max_off
-        } else {
-            let rel = self.offset.saturating_sub(self.head_rows).min(max_off);
-            self.sticky = rel >= max_off;
-            rel
-        };
-        self.offset = self.head_rows + rel;
+        self.set_width(width.min(READ_W));
+        self.tail = self.live_tail(open);
+        let (mut lines, mut places) = (Vec::new(), Vec::new());
+        let mut pct = 100;
+        if !self.sticky {
+            // A block that shrank keeps the reader inside it.
+            let rows = self.height_of(self.top.block).max(1);
+            self.top.row = self.top.row.min(rows - 1);
+            pct =
+                ((self.top.block * 100 + self.top.row * 100 / rows) / self.total().max(1)).min(99);
+            (lines, places) = self.screen(self.top, height + 1);
+        }
+        if lines.len() <= height {
+            self.sticky = true;
+            pct = 100;
+            self.top = self.up(self.end(), height);
+            (lines, places) = self.screen(self.top, height);
+        }
+        lines.truncate(height);
+        places.truncate(height);
         #[allow(
             clippy::cast_possible_truncation,
             reason = "scroll percentage already clamped to 0..=100"
         )]
-        let scroll_pct = (max_off > 0).then(|| (rel * 100 / max_off).min(100) as u16);
-        let lines: Vec<Row> = self
-            .rows_from(self.offset, self.laid.len())
-            .take(self.tail.from.saturating_sub(self.offset))
-            .chain(self.tail.live.iter().skip(rel.saturating_sub(above)))
-            .take(height)
-            .cloned()
-            .collect();
+        let scroll_pct = (!self.sticky || self.top != Place::default()).then_some(pct as u16);
         RenderWindow {
             lines,
-            offset: self.offset,
+            places,
             scroll_pct,
         }
     }
@@ -599,6 +660,9 @@ impl Scrollback {
                 break;
             }
             match rec.value() {
+                Record::Transcript(Transcript::Rewound { .. }) => {
+                    update = update.max(Update::Rewound);
+                }
                 Record::Control(Control::Cleared | Control::Rebound) => {
                     update = update.max(Update::Epoch);
                 }
@@ -610,11 +674,10 @@ impl Scrollback {
         update
     }
 
-    /// Step the mirror and account for what left it — and, on a clear, the
-    /// scroll state, under the opening again.
+    /// Step the mirror — and, on a clear, follow the tail again, under the
+    /// opening.
     fn absorb(&mut self, rec: &Recorded<Record>) -> Result<(), record::Refusal> {
-        let (delta, gone) = self.mirror.try_step(rec)?;
-        self.retire(gone.len());
+        let (delta, _) = self.mirror.try_step(rec)?;
         self.relay();
         if delta == Delta::Cleared {
             self.sticky = true;
@@ -623,19 +686,6 @@ impl Scrollback {
             }
         }
         Ok(())
-    }
-
-    /// Count `gone` blocks, which just left the fold's head, into the indices
-    /// every row and block is measured from.  The screen keeps its seams as
-    /// laid: the new head's rows stand where they stood.
-    fn retire(&mut self, gone: usize) {
-        let laid = gone.min(self.laid.len());
-        if let Some(&(end, above)) = laid.checked_sub(1).and_then(|i| self.laid.get(i)) {
-            self.head_rows = end;
-            self.head_above = above;
-        }
-        self.laid.drain(..laid);
-        self.head += gone;
     }
 }
 

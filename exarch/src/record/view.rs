@@ -6,9 +6,9 @@
 //! The fold decides, in one place, everything a printer would otherwise
 //! re-derive: what a block is (a [`Burst`] of deliberation and the calls it
 //! ordered, a run of changes, a barrier), what each call owns (its effects and
-//! its verdict), and how long a block lives ([`BLOCKS_WINDOW`]).  A printer
-//! keeps what it derives for a block in that block's slot, so its cache lives
-//! and dies with the block.
+//! its verdict), and how long a block lives (until a clear or a rewind drops
+//! it).  A printer keeps what it derives for a block in that block's slot, so
+//! that lives and dies with the block.
 //!
 //! [`Block`]'s constructor is private to this module: a printer draws a
 //! block, it cannot mint one.  [`Blocks::step`] is one exhaustive match over
@@ -216,8 +216,6 @@ impl Verdict {
 #[derive(Debug)]
 pub struct Block<S = ()> {
     kind: BlockKind,
-    /// Bumped by every change the fold makes to `kind` in place.
-    rev: u64,
     slot: S,
 }
 
@@ -246,11 +244,9 @@ pub enum Delta {
     /// rule its burst, a change its run.
     Joined,
     /// An effect joined the last call of the burst at this index, as its
-    /// last effect.  The step opened nothing, so evicted nothing: the index
-    /// stands after it.
+    /// last effect.
     Observed(usize),
-    /// A verdict settled a call of the burst at this index, which stands as
-    /// [`Self::Observed`]'s does.
+    /// A verdict settled a call of the burst at this index.
     Patched(usize),
     /// The tail was cut back to before a turn, and a block opened there.
     Rewound,
@@ -261,25 +257,14 @@ pub enum Delta {
     Quiet,
 }
 
-/// Past this many resident blocks, the oldest are dropped.
-///
-/// The one window, for every printer: what leaves the fold leaves the screen,
-/// and no printer keeps a second trim of its own.  It counts blocks, never
-/// their members, so no burst crowds itself out.  Sized for memory alone —
-/// map/exarch/frontend has the measured bound — since no printer's step or
-/// frame may cost in proportion to it.
-pub const BLOCKS_WINDOW: usize = 10_000;
-
-/// The view fold's memo: the last [`BLOCKS_WINDOW`] blocks this session has
-/// recorded or a printer has set aside, in order, each with its slot `S`.
+/// The view fold's memo: the blocks this session has recorded or a printer has
+/// set aside since the last clear, in order, each with its slot `S`.
 #[allow(
     clippy::struct_field_names,
     reason = "the memo is the blocks; the field can only be called that"
 )]
 pub struct Blocks<S = ()> {
     blocks: VecDeque<Block<S>>,
-    /// What left the head during the step in hand, handed back as it ends.
-    retired: Vec<Block<S>>,
     /// Cumulative usage this session has billed, per the forensic usage trail
     /// — one of the fidelity inputs this fold admits Forensic for.
     usage: Usage,
@@ -308,14 +293,9 @@ impl<S: Default> Blocks<S> {
         self.blocks.get_mut(at).map(Block::slot_mut)
     }
 
-    /// Each block's kind from the `from`th on, its revision — bumped by
-    /// every change the fold makes to it in place, which is what a printer's
-    /// cache of it is keyed by — and its slot.
-    pub fn slots_mut(&mut self, from: usize) -> impl Iterator<Item = (&BlockKind, u64, &mut S)> {
-        let from = from.min(self.blocks.len());
-        self.blocks
-            .range_mut(from..)
-            .map(|b| (&b.kind, b.rev, &mut b.slot))
+    /// Every block's slot.
+    pub fn slots_mut(&mut self) -> impl Iterator<Item = &mut S> {
+        self.blocks.iter_mut().map(|b| &mut b.slot)
     }
 
     /// Cumulative usage billed so far, per the forensic usage trail — the
@@ -356,7 +336,7 @@ impl<S: Default> Blocks<S> {
     }
 
     /// Fold one witnessed fact in, reporting what it moved and handing back
-    /// the blocks that left the window.  A record the memo has already folded
+    /// the blocks a clear dropped.  A record the memo has already folded
     /// moves nothing, so the same log stepped twice and stepped once are the
     /// same memo.
     /// # Panics
@@ -377,6 +357,9 @@ impl<S: Default> Blocks<S> {
         if self.seen.is_some_and(|folded| seq <= folded) {
             return Ok((Delta::Quiet, Vec::new()));
         }
+        let cleared = matches!(record.value(), Record::Transcript(Transcript::Cleared))
+            .then(|| std::mem::take(&mut self.blocks))
+            .unwrap_or_default();
         let delta = match (Event::of(record.value()), record.value()) {
             (event, Record::Transcript(p)) => self.step_transcript(p, event),
             (Some(event), _) => self.open(BlockKind::Event(event)),
@@ -398,33 +381,21 @@ impl<S: Default> Blocks<S> {
             );
         }
         self.seen = Some(seq);
-        Ok((delta, self.evict()))
+        Ok((delta, cleared.into()))
     }
 
-    /// Set a printer's own block at the tail — chrome drawn between records —
-    /// handing back what it pushed out of the window.  It is a block like any
-    /// other: it closes the tail and leaves with the window.
-    pub fn aside(&mut self, slot: S) -> Vec<Block<S>> {
+    /// Set a printer's own block at the tail — chrome drawn between records.
+    /// It is a block like any other: it closes the tail.
+    pub fn aside(&mut self, slot: S) {
         self.blocks.push_back(Block {
             kind: BlockKind::Aside,
-            rev: 0,
             slot,
         });
-        self.evict()
-    }
-
-    /// Drop the oldest resident blocks past [`BLOCKS_WINDOW`] and hand back
-    /// everything that left during the step.
-    fn evict(&mut self) -> Vec<Block<S>> {
-        let excess = self.blocks.len().saturating_sub(BLOCKS_WINDOW);
-        self.retired.extend(self.blocks.drain(..excess));
-        std::mem::take(&mut self.retired)
     }
 
     fn open(&mut self, kind: BlockKind) -> Delta {
         self.blocks.push_back(Block {
             kind,
-            rev: 0,
             slot: S::default(),
         });
         Delta::Opened(1)
@@ -451,12 +422,10 @@ impl<S: Default> Blocks<S> {
     fn join(&mut self, member: Member) -> Delta {
         if let Some(Block {
             kind: BlockKind::Burst(burst),
-            rev,
             ..
         }) = self.blocks.back_mut()
         {
             burst.members.push(member);
-            *rev += 1;
             return Delta::Joined;
         }
         match member {
@@ -476,13 +445,11 @@ impl<S: Default> Blocks<S> {
                     changes,
                     deferred: tail_deferred,
                 },
-            rev,
             ..
         }) = self.blocks.back_mut()
             && *tail_deferred == deferred
         {
             changes.push(change);
-            *rev += 1;
             return Delta::Joined;
         }
         self.open(BlockKind::Changes {
@@ -492,14 +459,13 @@ impl<S: Default> Blocks<S> {
     }
 
     /// Attach a verdict to the call it names.  A target this fold cannot
-    /// find — evicted, or never resident — is [`Delta::Quiet`].
+    /// find is [`Delta::Quiet`].
     fn settle(&mut self, call: BlockId, verdict: Verdict) -> Delta {
         for (at, block) in self.blocks.iter_mut().enumerate().rev() {
             if let BlockKind::Burst(burst) = &mut block.kind
                 && let Some(c) = burst.call_mut(call.seq())
             {
                 c.verdict = Some(verdict);
-                block.rev += 1;
                 return Delta::Patched(at);
             }
         }
@@ -516,9 +482,8 @@ impl<S: Default> Blocks<S> {
             return self.open(BlockKind::Effect(effect));
         }
         match self.foreground_call() {
-            Some((at, call, rev)) => {
+            Some((at, call)) => {
                 if call.absorb(effect) {
-                    *rev += 1;
                     Delta::Observed(at)
                 } else {
                     Delta::Quiet
@@ -528,7 +493,7 @@ impl<S: Default> Blocks<S> {
         }
     }
 
-    fn foreground_call(&mut self) -> Option<(usize, &mut Call, &mut u64)> {
+    fn foreground_call(&mut self) -> Option<(usize, &mut Call)> {
         self.blocks
             .iter_mut()
             .enumerate()
@@ -542,7 +507,7 @@ impl<S: Default> Blocks<S> {
                 };
                 burst
                     .last_call_mut()
-                    .map(|call| call.verdict.is_none().then_some((at, call, &mut block.rev)))
+                    .map(|call| call.verdict.is_none().then_some((at, call)))
             })
             .flatten()
     }
@@ -573,19 +538,16 @@ impl<S: Default> Blocks<S> {
                     self.blocks.truncate(at + usize::from(keep > 0));
                     if let Some(Block {
                         kind: BlockKind::Burst(burst),
-                        rev,
                         ..
                     }) = self.blocks.get_mut(at)
                     {
                         burst.members.truncate(keep);
-                        *rev += 1;
                     }
                 }
                 let _ = self.announce(event);
                 Delta::Rewound
             }
             Transcript::Cleared => {
-                self.retired.extend(self.blocks.drain(..));
                 self.last_input = 0;
                 let _ = self.announce(event);
                 Delta::Cleared
@@ -638,9 +600,8 @@ impl<S: Default> Blocks<S> {
     fn step_control(&mut self, record: &Recorded<&Control>) -> Result<Delta, String> {
         if matches!(record.value(), Control::SessionClosed) {
             return Ok(match self.foreground_call() {
-                Some((at, call, rev)) => {
+                Some((at, call)) => {
                     call.verdict = Some(Verdict::of("", true));
-                    *rev += 1;
                     Delta::Patched(at)
                 }
                 None => Delta::Quiet,
@@ -685,7 +646,6 @@ impl<S> Blocks<S> {
     pub fn new() -> Self {
         Self {
             blocks: VecDeque::new(),
-            retired: Vec::new(),
             usage: Usage::default(),
             last_input: 0,
             model: None,
@@ -694,7 +654,7 @@ impl<S> Blocks<S> {
         }
     }
 
-    /// The prompts resident in the window that opened a turn, oldest first,
+    /// The resident prompts that opened a turn, oldest first,
     /// each with the turn it opened — what `/rewind` offers.
     pub fn prompts(&self) -> impl Iterator<Item = (u64, &str)> {
         self.blocks.iter().filter_map(|b| {

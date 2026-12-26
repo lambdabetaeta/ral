@@ -10,14 +10,15 @@
 //! row".
 use super::palette::RAIL_W;
 use super::row::Row;
+use super::scrollback::Place;
 use ratatui::{style::Modifier, text::Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-/// A buffer cell: a scrolled buffer row and a text-area column (0 = left
-/// edge).  The derived order is row-major, so `min`/`max` sort a selection.
+/// A buffer cell: a transcript row and a text-area column (0 = left edge).
+/// The derived order is row-major, so `min`/`max` sort a selection.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Cell {
-    pub(super) row: usize,
+    pub(super) at: Place,
     pub(super) col: u16,
 }
 

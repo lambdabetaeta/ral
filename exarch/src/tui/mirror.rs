@@ -1,7 +1,7 @@
 //! The record-to-screen half of the scrollback: a [`Mirror`] steps the view
 //! fold and glosses each block as it lands with what only the stream around
 //! it can tell — prose's ink, a burst's grain and per-call context floors —
-//! in the block's own [`Face`].  Grouping, ownership and the window are the
+//! in the block's own [`Face`].  Grouping and ownership are the
 //! fold's; the live scrollback and the `exarch export` renderer both read the
 //! fold's blocks through their faces.
 
@@ -27,8 +27,8 @@ pub(super) struct Mirror {
     /// took this mark ([`Self::take_stale`]); `usize::MAX` for none.
     stale: usize,
     /// Changed lines summed over every change and diff card that has landed:
-    /// the session's code footprint, which neither a rewind nor the window
-    /// takes back, since neither reverts the code.
+    /// the session's code footprint, which a rewind does not take back, since
+    /// it reverts no code.
     touched: u32,
 }
 
@@ -44,15 +44,14 @@ impl Mirror {
         }
     }
 
-    /// Step the fold and gloss what the step changed, returning the blocks
-    /// that left the window.  A record moves the tail, or one call's block,
-    /// so the work here is that block's and not the window's around it.
+    /// Step the fold and gloss what the step changed, returning the blocks a
+    /// clear dropped.  A record moves the tail, or one call's block, so the
+    /// work here is that block's and not the transcript's around it.
     pub(super) fn try_step(
         &mut self,
         rec: &Recorded<Record>,
     ) -> Result<(Delta, Vec<Block<Face>>), Refusal> {
         let (delta, gone) = self.fold.try_step(rec)?;
-        self.stale = self.stale.saturating_sub(gone.len());
         let tail = self.fold.blocks().len().saturating_sub(1);
         match delta {
             Delta::Opened(n) => {
@@ -88,20 +87,17 @@ impl Mirror {
         Ok((delta, gone))
     }
 
-    /// Set chrome aside at the tail, returning the blocks it pushed out of
-    /// the window.
-    pub(super) fn push_chrome(&mut self, chrome: Chrome) -> Vec<Block<Face>> {
-        let gone = self.fold.aside(Face::aside(chrome));
-        self.stale = self.stale.saturating_sub(gone.len());
+    /// Set chrome aside at the tail.
+    pub(super) fn push_chrome(&mut self, chrome: Chrome) {
+        self.fold.aside(Face::aside(chrome));
         self.touch(self.fold.blocks().len().saturating_sub(1));
-        gone
     }
 
     /// Set the rung every burst's deliberation reads at: the bursts on
     /// screen move now, and the ones still to come are born there.
     pub(super) fn set_thinking_level(&mut self, level: Detail) {
         self.thinking = level;
-        for (_, _, face) in self.fold.slots_mut(0) {
+        for face in self.fold.slots_mut() {
             face.set_thinking(level);
         }
         self.touch(0);

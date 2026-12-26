@@ -72,7 +72,7 @@ fn the_message_that_completes_an_answer_does_not_change_the_picture() {
         let rows: Vec<String> = live.lines.iter().map(Row::plain).collect();
         let at = |what| rows.iter().position(|row| row.contains(what)).expect(what);
         assert!(at(thought) < at("let x = 1"), "{rows:?}");
-        assert!(sb.block_at(live.offset + at("let x = 1")).is_none());
+        assert!(sb.block_at(live.places[at("let x = 1")]).is_none());
 
         let message = ChatMessage::assistant(vec![
             ContentPart::ReasoningContent(thought.into()),
@@ -104,45 +104,6 @@ fn fill(sb: &mut Scrollback, log: &mut Stream, n: usize) {
     }
 }
 
-/// Rows and blocks count from the mirror's origin, so a click held across a
-/// head trim still names the block it landed on.
-#[test]
-fn a_hit_survives_the_head_being_trimmed() {
-    let mut sb = scrollback();
-    let mut log = Stream::new();
-    fill(&mut sb, &mut log, record::BLOCKS_WINDOW);
-    let _ = sb.render_window(READ_W, 10, ("", ""));
-    let row = sb.before(sb.laid.len()).0 / 2;
-    let hit = sb.block_at(row).expect("the row is on screen");
-    let head = sb.block_head(hit);
-    fill(&mut sb, &mut log, 3);
-    let _ = sb.render_window(READ_W, 10, ("", ""));
-    assert!(sb.block_at(row) == Some(hit));
-    assert_eq!(sb.block_head(hit), head);
-    assert!(sb.block_at(0).is_none(), "a retired row");
-    assert_eq!(sb.block_head(Hit { block: 0, ..hit }), None);
-}
-
-/// A drag whose start has left the head still copies the interior that
-/// stands.
-#[test]
-fn a_selection_keeps_its_interior_when_its_start_is_retired() {
-    let mut sb = scrollback();
-    let mut log = Stream::new();
-    fill(&mut sb, &mut log, record::BLOCKS_WINDOW);
-    let _ = sb.render_window(READ_W, 10, ("", ""));
-    fill(&mut sb, &mut log, 3);
-    let _ = sb.render_window(READ_W, 10, ("", ""));
-    let (lo, hi) = (sb.head_rows - 1, sb.head_rows + 4);
-    // The end cell's column 0 selects none of its row.
-    let standing: Vec<String> = (sb.head_rows..hi)
-        .map(|row| sb.row(row).expect("a standing row").plain())
-        .chain([String::new()])
-        .collect();
-    let copied = sb.selection_text(Cell { row: lo, col: 0 }, Cell { row: hi, col: 0 });
-    assert_eq!(copied, standing.join("\n"));
-}
-
 /// While an unfinished thought redraws the tail burst, a row reads as the part the
 /// screen draws there, not the part its committed rows held.
 #[test]
@@ -162,7 +123,7 @@ fn a_hit_on_the_unfinished_thought_names_the_part_drawn_there() {
         .iter()
         .position(|row| row.plain().contains("second thought"))
         .expect("the unfinished thought is drawn");
-    let hit = sb.block_at(window.offset + at).expect("a part");
+    let hit = sb.block_at(window.places[at]).expect("a part");
     assert_eq!(hit.part, Part::Thinking);
 }
 
@@ -287,26 +248,25 @@ fn an_incremental_layout_is_the_whole_one() {
             .collect::<Vec<_>>()
     };
     assert_eq!(rows(&mut stepped), rows(&mut whole));
-    assert_eq!(stepped.laid, whole.laid);
 }
 
 /// A record unlays the blocks it changed and nothing before them, so a
-/// frame's layout costs what changed rather than the window.
+/// frame's layout costs what changed rather than the screen.
 #[test]
 fn a_record_unlays_only_what_it_changed() {
     let mut sb = scrollback();
     let mut log = Stream::new();
     let call = log.call(&mut sb, "read", "read 'a'");
     fill(&mut sb, &mut log, 50);
-    let _ = sb.render_window(READ_W, 10, ("", ""));
-    assert_eq!(sb.laid.len(), 51);
+    let _ = sb.render_window(READ_W, 1000, ("", ""));
+    assert_eq!(sb.kept.len(), 51);
     // An answer opens a block, and unlays the one before it for its grain.
     log.say(&mut sb, "more\n");
-    assert_eq!(sb.laid.len(), 50);
-    let _ = sb.render_window(READ_W, 10, ("", ""));
+    assert_eq!(sb.kept.len(), 50);
+    let _ = sb.render_window(READ_W, 1000, ("", ""));
     log.say(&mut sb, "and more\n");
-    assert_eq!(sb.laid.len(), 51);
-    let _ = sb.render_window(READ_W, 10, ("", ""));
+    assert_eq!(sb.kept.len(), 51);
+    let _ = sb.render_window(READ_W, 1000, ("", ""));
     let _ = log.land(
         &mut sb,
         Record::Display(Display::Verdict {
@@ -314,7 +274,7 @@ fn a_record_unlays_only_what_it_changed() {
             verdict: Verdict::of("a line\n", false),
         }),
     );
-    assert_eq!(sb.laid.len(), 0, "a verdict, from its call's block on");
+    assert_eq!(sb.kept.len(), 0, "a verdict, from its call's block on");
 }
 
 fn prompt(text: &str) -> Transcript {
@@ -360,3 +320,5 @@ fn a_cleared_record_starts_the_mirror_over() {
     assert_eq!(drawn, [true, true, false], "{all:?}");
     assert_eq!(sb.last_line(), 3);
 }
+
+mod kept;

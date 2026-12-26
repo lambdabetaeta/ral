@@ -838,6 +838,13 @@ const DRAG: MouseEventKind = MouseEventKind::Drag(MouseButton::Left);
 const UP: MouseEventKind = MouseEventKind::Up(MouseButton::Left);
 const RIGHT: MouseEventKind = MouseEventKind::Down(MouseButton::Right);
 
+/// The places of a frame showing the first `n` rows of one block.
+fn rows(n: usize) -> Vec<crate::tui::scrollback::Place> {
+    (0..n)
+        .map(|row| crate::tui::scrollback::Place { block: 0, row })
+        .collect()
+}
+
 /// Draws a frame with the transcript above row 8 and the prompt from row 10.
 fn mouse_frame(app: &mut App) {
     use ratatui::{Terminal, backend::TestBackend, layout::Rect};
@@ -848,7 +855,7 @@ fn mouse_frame(app: &mut App) {
         .unwrap();
     app.gesture.record_frame(super::super::gesture::FrameGeom {
         text: Rect::new(0, 0, 40, 8),
-        offset: 0,
+        places: rows(8),
         tab: app.tabs.focused(),
     });
 }
@@ -1101,7 +1108,7 @@ fn a_frame_of_another_tab_clears_the_selection() {
     };
     let frame = |tab| FrameGeom {
         text: Rect::new(0, 0, 20, 5),
-        offset: 0,
+        places: rows(5),
         tab,
     };
     let (a, b) = (AgentId::new(1), AgentId::new(2));
@@ -1116,6 +1123,40 @@ fn a_frame_of_another_tab_clears_the_selection() {
     gesture.record_frame(frame(b));
     assert!(gesture.selection().is_none(), "another tab drops it");
     assert!(gesture.drawn_for(b) && !gesture.drawn_for(a));
+}
+
+/// The screen has no row above its first for a drag to reach.
+#[test]
+fn a_drag_up_to_the_first_row_scrolls() {
+    use crate::tui::gesture::Effect;
+    let (mut app, _served, _root) = app();
+    mouse_frame(&mut app);
+    let mut drag = |from, to| {
+        mouse(&mut app, [(DOWN, 2, from)]);
+        let me = MouseEvent {
+            kind: DRAG,
+            column: 8,
+            row: to,
+            modifiers: KeyModifiers::NONE,
+        };
+        matches!(app.gesture.drag(me, 3), Some(Effect::Scroll(-3)))
+    };
+    assert!(drag(3, 0));
+    assert!(!drag(3, 1));
+    assert!(!drag(0, 0), "a selection within the first row stays there");
+}
+
+/// After a rewind other blocks may stand where the selection was made.
+#[test]
+fn a_rewind_drops_the_selection() {
+    use crate::record::{Commit, NonEmpty, Record, Transcript};
+    let (mut app, _served, root) = app();
+    mouse_frame(&mut app);
+    mouse(&mut app, [(DOWN, 2, 1), (DRAG, 8, 3)]);
+    assert!(app.gesture.selection().is_some());
+    let rewound = Record::Transcript(Transcript::Rewound { anchor: 1 });
+    app.commit(&Commit::placeholder(root.id(), 1, NonEmpty::one(rewound)));
+    assert!(app.gesture.selection().is_none());
 }
 
 #[test]
