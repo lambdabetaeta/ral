@@ -27,19 +27,15 @@ impl Mode {
     /// Parse argv (without the leading program name) and distil it to a mode.
     /// What asks for no session, `--help` or a usage error, is printed here.
     pub(crate) fn from_argv(args: &[String]) -> Result<Self, ExitCode> {
-        use clap::Parser as _;
-        let argv = std::iter::once("ral").chain(args.iter().map(String::as_str));
-        Cli::try_parse_from(argv)
-            .and_then(Cli::into_mode)
-            .map_err(|said| {
-                // Nobody is left to tell of a closed stream.
-                let _ = said.print();
-                if said.use_stderr() {
-                    crate::own_failure()
-                } else {
-                    ExitCode::SUCCESS
-                }
-            })
+        Cli::mode(args).map_err(|said| {
+            // Nobody is left to tell of a closed stream.
+            let _ = said.print();
+            if said.use_stderr() {
+                crate::own_failure()
+            } else {
+                ExitCode::SUCCESS
+            }
+        })
     }
 }
 
@@ -262,6 +258,27 @@ struct Cli {
 }
 
 impl Cli {
+    /// Parse `args`, `-cSRC` as `-c SRC`: only then does clap give the source
+    /// every later word. It is an option where those before it are options alone.
+    fn mode(args: &[impl AsRef<str>]) -> Result<Mode, clap::Error> {
+        use clap::Parser as _;
+        let mut argv = vec!["ral"];
+        argv.extend(args.iter().map(AsRef::as_ref));
+        let attached = argv.iter().enumerate().find_map(|(at, word)| {
+            let flags = word.strip_prefix('-').filter(|w| !w.starts_with('-'))?;
+            let (flag, source) = word.split_at(flags.find('c')? + 2);
+            (!source.is_empty()).then_some((at, [flag, source]))
+        });
+        if let Some((at, split)) = attached
+            && argv[at - 1] != "--"
+            && Self::try_parse_from(&argv[..at])
+                .is_ok_and(|before| before.code.is_empty() && before.rest.is_empty())
+        {
+            argv.splice(at..=at, split);
+        }
+        Self::try_parse_from(argv).and_then(Self::into_mode)
+    }
+
     /// Distil the parsed flags into the right [`Mode`] variant.
     ///
     /// The login bit (`-l` or a `-`-prefixed `argv[0]`) does not short-circuit: a
@@ -350,14 +367,9 @@ fn is_login_shell_argv0() -> bool {
 mod tests {
     use super::*;
 
-    fn parsed(args: &[&str]) -> Result<Mode, clap::Error> {
-        use clap::Parser as _;
-        Cli::try_parse_from([&["ral"], args].concat()).and_then(Cli::into_mode)
-    }
-
     /// The mode, with the options and arguments that are its own.
     fn shown(args: &[&str]) -> String {
-        match parsed(args).unwrap_or_else(|e| panic!("{args:?}: {e}")) {
+        match Cli::mode(args).unwrap_or_else(|e| panic!("{args:?}: {e}")) {
             Mode::Interactive(o) => {
                 let mut on = vec!["interactive"];
                 on.extend(o.login.then_some("login"));
@@ -392,25 +404,38 @@ mod tests {
             (&["-lc", "echo hi"], "command echo hi []"),
             // The code is the cluster's rest, not another flag.
             (&["-ce", "extra"], r#"command e ["extra"]"#),
+            (&["-cx", "--version"], r#"command x ["--version"]"#),
+            (&["-c=x"], "command =x []"),
+            (&["-ecx", "-c", "-cy"], r#"command x ["-c", "-cy"]"#),
+            (&["--capabilities", "c", "-cx", "-i"], r#"command x ["-i"]"#),
+            (
+                &["--audit", "--capabilities=c", "-cx", "-i"],
+                r#"command x ["-i"]"#,
+            ),
+            (&["-c", "x", "--version"], r#"command x ["--version"]"#),
+            (&["-c", "x", "-cy"], r#"command x ["-cy"]"#),
+            (&["script.ral", "-cx"], r#"script script.ral ["-cx"]"#),
+            (&["--", "-cx"], "script -cx []"),
         ] {
             assert_eq!(shown(args), mode, "{args:?}");
         }
         for args in [&["-c"][..], &["--unknown"]] {
-            assert!(parsed(args).is_err(), "{args:?}");
+            assert!(Cli::mode(args).is_err(), "{args:?}");
         }
     }
 
     #[test]
     fn options_with_values_reach_their_mode() {
         let args = "--check --audit --recursion-limit 2048 --capabilities p.ral -c x";
-        let Ok(Mode::Command { batch, .. }) = parsed(&args.split(' ').collect::<Vec<_>>()) else {
+        let Ok(Mode::Command { batch, .. }) = Cli::mode(&args.split(' ').collect::<Vec<_>>())
+        else {
             panic!("expected a command")
         };
         assert_eq!(batch.check, Some(CheckAgainst::Batch));
         assert!(batch.audit);
         assert_eq!(batch.run.recursion_limit, Some(2048));
         assert_eq!(batch.run.capabilities, [std::path::PathBuf::from("p.ral")]);
-        let Ok(Mode::Interactive(o)) = parsed(&["--surface", "readline"]) else {
+        let Ok(Mode::Interactive(o)) = Cli::mode(&["--surface", "readline"]) else {
             panic!("expected a session")
         };
         assert_eq!(o.surface, Some(crate::protocol::rc::Surface::Readline));
