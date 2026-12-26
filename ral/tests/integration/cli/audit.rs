@@ -63,6 +63,20 @@ fn an_audit_dumps_the_outcome_and_the_trail_with_what_each_command_wrote() {
 }
 
 #[test]
+fn an_audited_failure_is_the_record_a_program_reads() {
+    let out = ral(&["--audit", "-c", "fail [status: 64, message: nope]"]);
+    assert_eq!(
+        report(&out)["outcome"]["payload"],
+        json!({
+            "frame": "fail",
+            "message": "nope",
+            "site": {"col": 1, "line": 1, "script": "-c"},
+            "status": 64,
+        })
+    );
+}
+
+#[test]
 fn an_audit_names_how_the_run_ended() {
     for (script, status, outcome) in [
         ("echo hi", 0, json!({"tag": "ok"})),

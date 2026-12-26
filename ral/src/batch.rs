@@ -255,7 +255,9 @@ fn dispatch(transport: &IdentityTransport, run: Run, audit: Option<bool>) -> u8 
             ..
         }) => {
             if let Some(pretty) = audit {
-                emit_audit_report(ending.encode(), trail, pretty);
+                // A program reads the record of a failure, not the facts behind it.
+                let outcome = ending.map(|v| v, |fact| fact.record(), |cause| cause);
+                emit_audit_report(outcome.encode(), trail, pretty);
             } else if !rendered.is_empty() {
                 err!("{rendered}");
             }
