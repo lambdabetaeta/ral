@@ -579,15 +579,17 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         },
         Command::Clear => app.post_rewrite(Rewrite::Clear),
         Command::Close => app.post_rewrite(Rewrite::Close),
-        Command::Detach => match &app.window.about().alone {
-            Some(why) => {
-                let refusal = format!(
-                    "no window could come back to this exarchate, so it is not left: {why}"
-                );
-                app.push_error(app.tabs.focused(), &refusal);
-            }
-            None => return Some(Handoff::Detach),
-        },
+        Command::Detach | Command::Resume
+            if app.window.seen().said
+                && let Some(why) = &app.window.about().alone =>
+        {
+            let refusal = format!(
+                "no window could come back to this exarchate, so it is not left ({why}): /quit \
+                 ends it"
+            );
+            app.push_error(app.tabs.focused(), &refusal);
+        }
+        Command::Detach => return Some(Handoff::Detach),
         Command::Quit => {
             app.window.quit();
             return Some(Handoff::Quit);

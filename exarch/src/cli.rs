@@ -237,8 +237,8 @@ pub struct Launch {
     pub restrict: Vec<std::path::PathBuf>,
     /// Reopen a recorded run without automatically starting work.
     ///
-    /// With no TARGET, Exarch chooses the newest eligible unlocked run for the
-    /// current project. You can instead name a run directory or its
+    /// With no TARGET, Exarch chooses the run of the current project that was
+    /// used last and can be resumed. You can instead name a run directory or its
     /// `record.jsonl`. To start work immediately, use `--continue`, `--prompt`
     /// or `--file`. The run keeps its own model unless you name another with
     /// `--model`. A run whose shell was at a place needs its `--at` again. You

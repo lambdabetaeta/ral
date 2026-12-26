@@ -1,8 +1,10 @@
 //! `/resume` and `--resume`: another exarchate of the folder, one Enter away.
 
 use crate::before::{FAKE, Here, quit};
-use crate::model::soon;
+use crate::model::{declare, soon};
+use crate::place::{EXARCH, log_in};
 use crate::window::{Pane, said};
+use rustix::process::{Pid, Signal, kill_process};
 use std::path::PathBuf;
 
 const DOWN: &str = "\x1b[B";
@@ -160,6 +162,57 @@ fn one_that_is_held_is_waited_for_or_named_and_no_older_one_is_taken() {
 }
 
 #[test]
+fn without_a_window_too_the_last_used_is_resumed_and_no_older_one_while_that_lives() {
+    let here = Here::new();
+    quit(here.talk("marmalade"));
+    let living = here.talk("parsley");
+    let refused = here.done(&["--detach", "--resume", "--prompt", "thyme"]);
+    let told = String::from_utf8_lossy(&refused.stderr);
+    assert!(told.contains("holds its lock"), "{told}");
+    assert!(!log_in(here.home.path()).contains("thyme"));
+    quit(living);
+
+    let older = here.saying("marmalade");
+    let window = here.open(&["--resume", older.to_str().unwrap()]);
+    window.shows("marmalade");
+    window.enter("sage");
+    window.shows("answer2");
+    quit(window);
+    let begun = said(here.done(&["--base", "dangerous", "--detach", "--resume"]));
+    quit(Pane::open(&mut here.exarch(&["attach"])));
+    let name = older.file_name().unwrap().to_str().unwrap();
+    assert!(begun.contains(name), "{begun}");
+}
+
+#[test]
+fn one_that_lives_at_a_place_is_resumed_by_the_flags_that_a_dead_one_needs() {
+    let here = Here::new();
+    declare(here.home.path(), &[EXARCH.to_owned()], "/", &here.model);
+    let at = ["--at", "there"];
+    said(here.done(&[&at[..], &FAKE, &["--detach", "--prompt", "marmalade"]].concat()));
+    let run = here.saying("marmalade");
+    let window = &["--resume", run.to_str().unwrap()];
+    let window = Pane::open(&mut here.exarch(&[&at[..], window].concat()));
+    window.shows("marmalade");
+    quit(window);
+}
+
+#[test]
+fn a_window_whose_exarchate_is_killed_says_how_it_is_restored() {
+    let here = Here::new();
+    let mut window = here.talk("marmalade");
+    let run = here.saying("marmalade");
+    let pid = run.to_str().unwrap().rsplit('-').next().unwrap();
+    kill_process(Pid::from_raw(pid.parse().unwrap()).unwrap(), Signal::KILL).unwrap();
+    let (well, told) = window.ended();
+    let restore = format!("exarch --resume {}", run.display());
+    assert!(!well && told.contains(&restore), "{told}");
+    let window = Pane::open(&mut here.exarch(&["--resume", run.to_str().unwrap()]));
+    window.shows("marmalade");
+    quit(window);
+}
+
+#[test]
 fn a_refusal_leaves_the_menu_up_for_another_choice() {
     let here = Here::new();
     quit(here.talk("marmalade"));
@@ -182,11 +235,13 @@ fn a_refusal_leaves_the_menu_up_for_another_choice() {
 fn a_headless_one_is_not_listed() {
     let here = Here::new();
     here.ran();
-    let window = here.open(&[]);
+    let mut window = here.open(&[]);
     window.shows("agents");
     window.enter("/resume");
     window.shows("earlier");
     assert!(!window.screen().contains("RESUME"));
-    quit(window);
+    window.enter("/detach");
+    let (well, told) = window.ended();
+    assert!(well && told.contains("ends with this window"), "{told}");
     here.has(1);
 }

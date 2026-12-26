@@ -2,7 +2,7 @@
 //! that no grant over files reaches.
 
 use super::words::{SHAPE, Up, say};
-use crate::app::{App, parse_run_name};
+use crate::app::{App, WINDOWS, parse_run_name};
 use crate::failure::one_line;
 use crate::kept::ended;
 use crate::place::Link;
@@ -10,6 +10,7 @@ use crate::record::Token;
 #[cfg(unix)]
 use crate::site::{Silent, site};
 use ral_core::own::OwnDir;
+use ral_core::path::XdgKind;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::Shutdown;
 use std::path::{Path, PathBuf};
@@ -104,6 +105,15 @@ impl Socket {
 impl Drop for Socket {
     fn drop(&mut self) {
         let _ = self.folder.remove(&self.name);
+    }
+}
+
+/// Remove what a dead `run` of `app`, whose folder has gone, left where it listened.
+pub(crate) fn forget(app: App, run: &str) {
+    if let Ok(Some(state)) = OwnDir::xdg_existing(app.name(), XdgKind::State)
+        && let Ok(folder) = state.dir(WINDOWS)
+    {
+        let _ = folder.remove(&format!("{run}{SUFFIX}"));
     }
 }
 

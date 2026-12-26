@@ -3,6 +3,7 @@
 use crate::failure::one_line;
 use crate::provider::{Bureau, state::STATE_FILE};
 use crate::record::{self, SharedFolder, recover};
+use crate::window::socket;
 use crate::{agent, app};
 use ral_core::own::{Entry as Stored, OwnDir};
 use ral_core::path::{XdgKind, file_name, shown};
@@ -39,18 +40,20 @@ pub(crate) struct Resume {
     pub(crate) options: recover::ResumeOptions,
 }
 
-/// Every one of `project`'s that the human may take up, the last used first, `at` being the
-/// place that the launch names. It takes no lock and writes nothing there.
+/// Every one of `project`'s that the human may take up, the last used first; with `headless` those
+/// too that had no window.
+///
+/// `at` is the place that the launch names. It takes no lock and writes nothing there.
 ///
 /// # Errors
 /// The project cannot be listed.
-pub fn list(project: &OwnDir, at: Option<&str>) -> Result<Vec<Entry>, String> {
+pub fn list(project: &OwnDir, headless: bool, at: Option<&str>) -> Result<Vec<Entry>, String> {
     let entry = |name: String| {
         let run = project.dir(&name).ok()?;
         let used = (run.stat(record::RECORD)?.mtime).unwrap_or(SystemTime::UNIX_EPOCH);
         let lives = lives(&name);
         let (words, folders, unfit) = match recover::head(&run) {
-            Ok(head) if head.returns || (head.unsaid() && !lives) => return None,
+            Ok(head) if head.returns && !headless || head.unsaid() && !lives => return None,
             Ok(head) => {
                 let declined = declined(head.resumable, head.place.as_deref(), at);
                 (
@@ -81,7 +84,7 @@ pub fn list(project: &OwnDir, at: Option<&str>) -> Result<Vec<Entry>, String> {
 }
 
 fn lives(run: &str) -> bool {
-    crate::window::socket::reach(app::EXARCH, run).is_ok()
+    socket::reach(app::EXARCH, run).is_ok()
 }
 
 /// Lock, scan and admit `run`, whose shells are to be at the place `at`, or here. Nothing is
@@ -92,17 +95,7 @@ pub(crate) fn claim(
     options: recover::ResumeOptions,
     at: Option<&str>,
 ) -> Result<Resume, String> {
-    let scanned = resumable(&run, at)?.map_err(|why| why.to_string())?;
-    admit(app, run, scanned, options, at)
-}
-
-fn admit(
-    app: app::App,
-    run: OwnDir,
-    (lock, mut tree): (app::RunLock, recover::ValidatedTree),
-    options: recover::ResumeOptions,
-    at: Option<&str>,
-) -> Result<Resume, String> {
+    let (lock, mut tree) = resumable(&run, at)?.map_err(|why| why.to_string())?;
     let admitted = admit_resume(&mut tree, &options).map_err(|e| e.to_string())?;
     let scratch = (at.is_none().then(|| app::Scratch::check_resume(app, &run)))
         .transpose()
@@ -130,45 +123,57 @@ impl Resume {
     }
 }
 
-/// The run to resume whose shells were at the place `at`, or here. Without a target, an
-/// interactive launch passes over headless runs and apps'.
+/// The run that `--resume` means: `target`, or the last used that is fit for the place `at`, or for
+/// here. One that is held or damaged is not passed over for an older one, but refused when it is
+/// opened. Without a target, an interactive launch passes over headless runs and apps'.
+pub(crate) fn chosen(
+    cwd: &Path,
+    target: Option<&Path>,
+    headless: bool,
+    at: Option<&str>,
+) -> Result<(app::App, OwnDir), String> {
+    if let Some(target) = target {
+        let managed = app::ManagedRun::named(target)?;
+        return Ok((managed.app, managed.run));
+    }
+    let project = app::EXARCH
+        .existing_project(cwd)?
+        .ok_or("--resume found no state directory for this project")?;
+    for entry in list(&project, headless, at)? {
+        if !headless && entry.folders.is_some() {
+            continue;
+        }
+        // It may have gone since.
+        let Ok(run) = project.dir(&entry.name) else {
+            continue;
+        };
+        let unfit = if entry.lives {
+            entry.unfit.is_some() || entry.words.is_none()
+        } else {
+            drop(app::RunLock::soon(&run));
+            matches!(resumable(&run, at), Ok(Err(why)) if !matches!(why, RunDeclined::Held))
+        };
+        if !unfit {
+            return Ok((app::EXARCH, run));
+        }
+    }
+    let there = at.map_or_else(String::new, |place| format!(" at the place '{place}'"));
+    Err(format!(
+        "--resume found no published, resumable run with an open root{there} under {project}"
+    ))
+}
+
+/// Claim the run that `--resume` means.
 pub(crate) fn select(
     cwd: &Path,
     target: Option<&Path>,
     options: recover::ResumeOptions,
     at: Option<&str>,
 ) -> Result<Resume, String> {
-    if let Some(target) = target {
-        let managed = app::ManagedRun::named(target)?;
-        let shown = managed.run.to_string();
-        return claim(managed.app, managed.run, options, at)
-            .map_err(|why| format!("cannot resume {shown}: {why}"));
-    }
-    let project = app::EXARCH
-        .existing_project(cwd)?
-        .ok_or("--resume found no state directory for this project")?;
-    for name in app::resume_candidates(&project)? {
-        let run = match project.dir(&name) {
-            Ok(run) => run,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        };
-        // An unreadable head is left to the scan, which says what is wrong.
-        if !options.headless
-            && recover::head(&run).is_ok_and(|head| head.returns || head.folders.is_some())
-        {
-            continue;
-        }
-        if let Ok(scanned) = resumable(&run, at)? {
-            let shown = run.to_string();
-            return admit(app::EXARCH, run, scanned, options, at)
-                .map_err(|why| format!("cannot resume {shown}: {why}"));
-        }
-    }
-    let there = at.map_or_else(String::new, |place| format!(" at the place '{place}'"));
-    Err(format!(
-        "--resume found no published, unlocked, resumable run with an open root{there} under {project}"
-    ))
+    let (app, run) = chosen(cwd, target, options.headless, at)?;
+    let shown = run.to_string();
+    drop(app::RunLock::soon(&run));
+    claim(app, run, options, at).map_err(|why| format!("cannot resume {shown}: {why}"))
 }
 
 /// Admit `tree` for a resume: every open root must be reopenable.
@@ -207,7 +212,9 @@ impl std::fmt::Display for RunDeclined {
             }
             Self::Unpublished => "it has no log yet",
             Self::Unbegun => "nothing was ever said to it",
-            Self::Held => "another exarch holds its lock",
+            Self::Held => {
+                "another exarch holds its lock: if `exarch list` names it, `exarch attach` opens it"
+            }
             Self::NonResumable => {
                 "it ran in a virtual machine or without tools, so it cannot be resumed"
             }
@@ -230,11 +237,14 @@ fn declined(resumable: bool, place: Option<&str>, at: Option<&str>) -> Option<Ru
 pub(crate) type ScanSelection = Result<(app::RunLock, recover::ValidatedTree), RunDeclined>;
 
 fn resumable(run: &OwnDir, at: Option<&str>) -> Result<ScanSelection, String> {
+    // Before the lock, which one that is not wanted may hold for long.
+    if let Ok(head) = recover::head(run)
+        && let Some(why) = declined(head.resumable, head.place.as_deref(), at)
+    {
+        return Ok(Err(why));
+    }
     Ok(locked_scan(run)?.and_then(|scanned| {
         let replay = &scanned.1.replay;
-        if let Some(why) = declined(replay.forest().resumable(), replay.place(), at) {
-            return Err(why);
-        }
         if !replay.forest().answers() {
             Err(RunDeclined::NoOpenRoot)
         } else if recover::unsaid(run) {
@@ -243,13 +253,6 @@ fn resumable(run: &OwnDir, at: Option<&str>) -> Result<ScanSelection, String> {
             Ok(scanned)
         }
     }))
-}
-
-/// Whether a bare `--resume` at `at` passes over `run`: it was declined, and not for its lock, of
-/// which one that is just ending lets go in a moment. A fault is for the scan to tell.
-pub(crate) fn passed_over(run: &OwnDir, at: Option<&str>) -> bool {
-    !app::RunLock::held(run)
-        && matches!(resumable(run, at), Ok(Err(why)) if !matches!(why, RunDeclined::Held))
 }
 
 pub(crate) fn locked_scan(run: &OwnDir) -> Result<ScanSelection, String> {
@@ -295,7 +298,8 @@ fn clear_unbegun(project: &OwnDir, run: &str) -> bool {
     if !unsaid() {
         return false;
     }
-    let Ok(lock) = app::RunLock::try_existing(&folder) else {
+    // On Windows a folder that was held is left without its lock.
+    let Ok(lock) = app::RunLock::try_acquire(&folder) else {
         return false;
     };
     if !unsaid() {
@@ -329,8 +333,8 @@ pub fn sweep_unbegun(app: app::App, cwd: &Path) {
     let now = app::now_secs();
     for name in app::resume_candidates(&project).into_iter().flatten() {
         let old = app::parse_run_name(&name).is_some_and(|(made, ..)| made + YOUNG < now);
-        if old {
-            clear_unbegun(&project, &name);
+        if old && clear_unbegun(&project, &name) {
+            socket::forget(app, &name);
         }
     }
 }
@@ -355,8 +359,12 @@ impl Drop for Unbegun {
         let Ok(Some(project)) = app::EXARCH.existing_project(&self.cwd) else {
             return;
         };
+        // One that was never founded has not chosen the model that is saved.
+        let founded = (project.dir(&self.run))
+            .is_ok_and(|run| matches!(run.try_stat(record::RECORD), Ok(Some(_))));
         let cleared = clear_unbegun(&project, &self.run);
-        if cleared && app::resume_candidates(&project).is_ok_and(|runs| runs.is_empty()) {
+        if cleared && founded && app::resume_candidates(&project).is_ok_and(|runs| runs.is_empty())
+        {
             let _ = project.remove(STATE_FILE);
         }
         drop(project);

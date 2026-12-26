@@ -150,7 +150,11 @@ pub(crate) fn living(run: &str) -> Result<Option<Window>, String> {
     (socket::greeting(stream))
         .and_then(|_| Window::open(&|| Machine::Here.dial(run)))
         .map(Some)
-        .map_err(|why| format!("it lives, but no window opens on it: {why}"))
+        .or_else(|why| match socket::reach(EXARCH, run) {
+            // It was just ending.
+            Err(gone) if gone.kind() == io::ErrorKind::NotFound => Ok(None),
+            _ => Err(format!("{run} lives, but no window opens on it: {why}")),
+        })
 }
 
 /// What `exarch window` lists at `place`.

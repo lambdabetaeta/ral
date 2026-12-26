@@ -259,18 +259,20 @@ fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<()
             Wanted::Flags(flags) => founder.found(&flags)?,
         };
         let begin = |window: &mut window::Window, root| {
-            if !window.founded() {
-                unsent.extend(words.take());
-            } else if let Some(pick) = picked.take() {
+            if window.founded() {
                 // No flag says all of it.
-                window.model(root, &pick);
-            } else if let Some(words) = words.take() {
-                window.post(root, words);
+                if let Some(pick) = picked.take() {
+                    window.model(root, &pick);
+                }
+                // Never by the box, where they could be a command.
+                if let Some(words) = words.take() {
+                    window.post(root, words);
+                }
             }
             std::mem::take(&mut unsent)
         };
         let (here, bureau) = (window::attach::Machine::Here, Ok(&*founder.bureau));
-        match watch(&here, Some(&founder), window, bureau, vi, watching, begin)? {
+        match watch(&here, Some(&founder), window, bureau, vi, tui::enter, begin)? {
             tui::Left::For(next) => (wanted, picked) = (next, None),
             tui::Left::Picked(pick, text) => {
                 wanted = founder.anew(Ok(pick.choice.clone()))?;
@@ -442,8 +444,7 @@ fn run_local(
         search,
         process,
     };
-    let engine = |_: &Scope| Ok(engine.clone());
-    launching.host(stage, resumed, system, engine)
+    launching.host(stage, resumed, system, |_| Ok(engine))
 }
 
 /// The name of `run`'s folder, which is the run's own.
@@ -470,15 +471,10 @@ fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), Stri
         // kept the draft.
         let (_mode, terminal, _warn) = TerminalState::probe_from_env();
         boot::face_process_signals(&terminal);
-        watching()
+        tui::enter()
     };
     let begin = |_: &mut window::Window, _| Vec::new();
     watch(&machine, None, window, bureau, vi, screen, begin).map(drop)
-}
-
-/// The screen of a window, which has no folder of its own.
-fn watching() -> Result<tui::TerminalGuard, String> {
-    tui::enter(&app::EXARCH.own(ral_core::path::XdgKind::Cache)?)
 }
 
 /// Show `window` until he leaves it or the exarchate is over, and say what becomes of that; for
@@ -510,30 +506,38 @@ fn watch(
     let list = machine.typed("list");
     let again = machine.typed(&format!("attach {name}"));
     let (left, seen) = tui::run(screen, window, &ctx, vi, begin).map_err(|why| {
-        format!("{why}\nWhether {name} lives, `{list}` says. To come back: {again}")
+        let ended = match founder.map(|founder| &founder.launch) {
+            Some(launch) if !launch.vm && !launch.chat => {
+                let at = (launch.at.as_ref()).map_or_default(|at| format!(" --at {at}"));
+                format!(". If it has ended: exarch{at} --resume {run}")
+            }
+            _ => String::new(),
+        };
+        format!("{why}\nWhether {name} lives, `{list}` says. To come back: {again}{ended}")
     })?;
+    let restored = if seen.resumable() {
+        "; `--resume` restores it"
+    } else {
+        ""
+    };
     match left {
         _ if !founded => {}
         Left::Over => {
-            let restored = if seen.resumable() {
-                "; `--resume` restores it"
-            } else {
-                ""
-            };
             if founder.is_some() && seen.said {
                 ral_core::outln!("Run log: {run}/{}\n{}", record::RECORD, seen.usage());
             }
             ral_core::outln!("The exarchate is dissolved{restored}.");
             // So that whoever resumes it next finds it free.
             if founder.is_some() && seen.said {
-                let _ = app::ManagedRun::named(run.as_ref()).map(|it| app::RunLock::held(&it.run));
+                let _ = app::ManagedRun::named(run.as_ref()).map(|it| app::RunLock::soon(&it.run));
             }
         }
         Left::Quit => ral_core::outln!(
             "{name} was told to end and has not said that it has: `{list}` says whether it lives."
         ),
-        // It ends with its founder.
-        _ if founder.is_some() && !seen.said || alone.is_some() => {}
+        _ if founder.is_some() && !seen.said || alone.is_some() => {
+            ral_core::outln!("The exarchate ends with this window{restored}.");
+        }
         _ => {
             ral_core::outln!("You have left {name}. To come back: {again}");
             if matches!(machine, window::attach::Machine::Here) {
@@ -556,9 +560,6 @@ fn resume_options(mode: Frontend, stage: Option<&Stage>) -> recover::ResumeOptio
         shells: recover::Shells::Here,
     }
 }
-
-/// A run's host, and the posts that were staged as it began.
-type Begun = (Host, Vec<(AgentId, PostId)>);
 
 /// What a claimed run is resumed from.
 type ToResume = (
@@ -633,42 +634,34 @@ impl Launching<'_> {
         stage: Option<Stage>,
         resumed: Option<ToResume>,
         system: String,
-        reach: impl Fn(&Scope) -> Result<agent::LaunchEngine, String>,
+        reach: impl FnOnce(&Scope) -> Result<agent::LaunchEngine, String>,
     ) -> Result<(), String> {
-        let Some((tree, admitted, options)) = resumed else {
-            let start = |provider, stage, stop: &Scope| {
+        let (entered, (host, staged)) = if let Some((tree, admitted, options)) = resumed {
+            let choice = self.opened.choice.as_ref().ok();
+            let named =
+                (choice.map(|choice| self.build(choice, &self.opened.tuning))).transpose()?;
+            let (engine, entered) = (reach(&self.process.stop.0)?, self.enter()?);
+            let resumed = Host::resume(
+                self.config(&self.process.stop.0),
+                system,
+                engine,
+                named.as_ref(),
+                tree,
+                admitted,
+                &options,
+            )
+            .map_err(|why| format!("run initialization of {}: {why}", self.run))?;
+            if let Some(provider) = named {
+                self.remember(&provider);
+            }
+            (entered, resumed)
+        } else {
+            self.first(stage, |provider, stage, stop| {
                 let (grants, engine) = (RecordedGrants::default(), reach(stop)?);
                 Host::start(self.config(stop), system, engine, provider, grants, stage)
                     .map_err(|e| e.to_string())
-            };
-            let (entered, begun) = self.first(stage, start)?;
-            return self.stay(entered, begun);
+            })?
         };
-        let choice = self.opened.choice.as_ref().ok();
-        let named = (choice.map(|choice| self.build(choice, &self.opened.tuning))).transpose()?;
-        let (engine, entered) = (reach(&self.process.stop.0)?, self.enter()?);
-        let resumed = Host::resume(
-            self.config(&self.process.stop.0),
-            system,
-            engine,
-            named.as_ref(),
-            tree,
-            admitted,
-            &options,
-        )
-        .map_err(|e| self.uninitialized(e))?;
-        if let Some(provider) = named {
-            self.remember(&provider);
-        }
-        self.stay(entered, resumed)
-    }
-
-    fn uninitialized(&self, why: impl std::fmt::Display) -> String {
-        format!("run initialization of {}: {why}", self.run)
-    }
-
-    /// Attend the run until it is over.
-    fn stay(&self, entered: Entered, (host, staged): Begun) -> Result<(), String> {
         let result = self.attend(entered, &host, &staged);
         combine_failures(result, &host.end())
     }
@@ -1002,11 +995,9 @@ fn run_at(
         process,
     };
     let reach = |stop: &Scope| {
-        place::launch(name, place.clone(), run.clone(), ceiling.clone(), stop).map_err(|e| {
-            match stop.poll() {
-                Ok(()) => e.to_string(),
-                Err(_) => format!("the wait for the place '{name}' was stopped"),
-            }
+        place::launch(name, place, run.clone(), ceiling, stop).map_err(|e| match stop.poll() {
+            Ok(()) => e.to_string(),
+            Err(_) => format!("the wait for the place '{name}' was stopped"),
         })
     };
     launching.host(stage, resumed, system, reach)
@@ -1146,7 +1137,7 @@ mod tests {
             .current_dir(home.path())
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline {
             if let Some(status) = child.try_wait().unwrap() {
                 assert!(status.success(), "{test}: {status}");

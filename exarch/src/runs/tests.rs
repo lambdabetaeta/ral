@@ -123,11 +123,6 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
                     before
                 );
             }
-            for (at, run) in [(None, &older), (Some("box"), &placed)] {
-                let chosen = select(None, at).unwrap();
-                assert!(chosen.run.same_directory(run));
-            }
-            assert!(!scratch_path.exists(), "selection must not make scratch");
             for (at, message) in [
                 (Some("jail"), "resume it with --at 'box'"),
                 (Some("box"), ""),
@@ -139,16 +134,27 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
             let reason = select(Some(older.path()), Some("box")).err().unwrap();
             assert!(reason.contains("resume it without --at"), "{reason}");
 
+            let stopped = |message: &str| {
+                let reason = select(None, None).err().expect("no older one is taken");
+                assert!(
+                    reason.contains(message) && reason.contains("120004-42"),
+                    "{reason}"
+                );
+            };
+            stopped("holds its lock");
             drop(lock);
-            let reason = select(None, None)
-                .err()
-                .expect("damage must stop discovery");
-            assert!(
-                reason.contains("could not validate") && reason.contains("120004-42"),
-                "{reason}"
-            );
+            stopped("could not validate");
             assert_eq!(held.read(app::RECORD).unwrap(), b"torn head");
             assert!(app::RunLock::try_existing(&held).is_ok());
+
+            held.remove(app::RECORD).unwrap();
+            // One that would not be taken anyway stops nothing by its lock.
+            let _busy = app::RunLock::try_acquire(&nonresumable).unwrap();
+            for (at, run) in [(None, &older), (Some("box"), &placed)] {
+                let chosen = select(None, at).unwrap();
+                assert!(chosen.run.same_directory(run));
+            }
+            assert!(!scratch_path.exists(), "selection must not make scratch");
         },
     );
 }
@@ -439,7 +445,7 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
                 run.append(app::RECORD).unwrap().set_modified(at).unwrap();
             }
             let _held = app::RunLock::try_existing(&apps).unwrap();
-            let listed = list(&project, None).unwrap();
+            let listed = list(&project, false, None).unwrap();
             assert_eq!(listed.len(), 6);
             for (entry, (run, words, folders, unfit)) in listed.iter().zip(expected) {
                 assert_eq!(entry.name, name(run));
@@ -449,7 +455,7 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
                 let why = entry.unfit.as_deref().unwrap_or_default();
                 assert!(why.contains(unfit) && why.is_empty() == unfit.is_empty());
             }
-            let at_place = list(&project, Some("jail")).unwrap();
+            let at_place = list(&project, false, Some("jail")).unwrap();
             assert_eq!(at_place[1].unfit, None);
             assert!(at_place[4].unfit.as_ref().unwrap().contains(here));
         },
@@ -477,7 +483,7 @@ fn a_claim_holds_the_lock_and_a_refused_one_lets_it_go() {
 
             let resume = claimed(&good).unwrap();
             let why = claimed(&good).err().unwrap();
-            assert_eq!(why, "another exarch holds its lock");
+            assert!(why.contains("another exarch holds its lock"), "{why}");
             assert_eq!(resume.runnable(&Bureau::scripted([])), Ok(()));
             let holdings = Holdings::offline_for_test(CredentialStore::default());
             resume.runnable(&Bureau::Live(holdings)).unwrap_err();
@@ -542,13 +548,24 @@ fn a_sweep_clears_the_folders_in_which_nothing_was_said() {
             let words = (AgentId::new(0), SeedKind::Prompt, "hi".into());
             let staged = Decision::Stage(NonEmpty::one(words));
             append_line(&logged, &Line::Decision(staged));
+            let unlocked = name(&nth(&project, 5));
             let young = name(&app::EXARCH.new_run(cwd).unwrap().0);
+            let windows = app::EXARCH.windows().unwrap();
+            for run in [&dead, &young] {
+                (windows.publish(&format!("{run}.sock"), b"", Visibility::Private)).unwrap();
+            }
             sweep_unbegun(app::EXARCH, cwd);
+            let listened: Vec<_> = (windows.list().unwrap().into_iter())
+                .map(|entry| entry.name)
+                .collect();
+            assert_eq!(listened, [format!("{young}.sock")]);
             let new = name(&app::EXARCH.new_run(cwd).unwrap().0);
             let left: Vec<_> = (project.list().unwrap().into_iter())
                 .map(|entry| entry.name)
                 .collect();
-            assert!(!left.contains(&dead) && !left.contains(&unsaid));
+            for run in [dead, unsaid, unlocked] {
+                assert!(!left.contains(&run), "{run}");
+            }
             for run in [name(&held), name(&more), name(&logged), young, new] {
                 assert!(left.contains(&run), "{run}");
             }

@@ -1,6 +1,7 @@
 //! What a window gets exarchates by: the command line that it was opened with.
 
 use crate::provider::{self, Bureau, Choice, Holdings, Tuning};
+use crate::record::recover;
 use crate::window::{Window, attach, found, words::About};
 use crate::{Frontend, app, card, cli, runs};
 use clap::ArgMatches;
@@ -41,7 +42,12 @@ impl Founder {
             Ok(flags) => return Ok(Wanted::Flags(flags)),
             Err(why) => why.unwrap_or_else(|| "no model is chosen".into()),
         };
-        let why = card::Span::plain(format!("{why}. {NO_MODEL}"));
+        let wait = if self.matches.contains_id("file") {
+            ". What --file says waits, and is said to the first agent there is"
+        } else {
+            ""
+        };
+        let why = card::Span::plain(format!("{why}. {NO_MODEL}{wait}"));
         let model = card::Field {
             label: "model".into(),
             value: card::FieldVal::Inline(vec![why]),
@@ -80,26 +86,15 @@ impl Founder {
     /// The exarchate that `--resume` names, or the last used that is fit; attached to if it lives.
     pub(crate) fn resumed(&self, target: Option<&Path>) -> Result<Wanted, String> {
         let at = self.launch.at.as_deref();
-        let run = if let Some(target) = target {
-            app::ManagedRun::named(target)?.run
-        } else if let Some(entry) = (self.others("")?.into_iter()).find(|entry| {
-            if entry.lives {
-                entry.unfit.is_none() && entry.words.is_some()
-            } else {
-                (self.folder(&entry.name)).is_ok_and(|run| !runs::passed_over(&run, at))
-            }
-        }) {
-            self.folder(&entry.name)?
-        } else {
-            return Ok(Wanted::Flags(cli::again(&self.matches, &["file", "vi"])));
-        };
+        let (_, run) = runs::chosen(self.cwd.as_path(), target, false, at)?;
         let name = crate::run_name(&run);
         let Some(window) = attach::living(&name)? else {
             return Ok(self.restored(&run, &["resume", "file", "vi"]));
         };
         let mut less = vec!["resume", "file", "vi"];
-        // One that is not named was looked for at that place.
-        less.extend(target.is_none().then_some("at"));
+        // Its shells are there.
+        let there = recover::head(&run).is_ok_and(|head| head.place.as_deref() == at);
+        less.extend(there.then_some("at"));
         let flags = cli::again(&self.matches, &less);
         if flags.is_empty() {
             return Ok(Wanted::Window(Box::new(window)));
@@ -131,7 +126,7 @@ impl Founder {
         let Some(project) = app::EXARCH.existing_project(self.cwd.as_path())? else {
             return Ok(Vec::new());
         };
-        let mut others = runs::list(&project, self.launch.at.as_deref())?;
+        let mut others = runs::list(&project, false, self.launch.at.as_deref())?;
         others.retain(|entry| entry.folders.is_none() && entry.name != but);
         Ok(others)
     }

@@ -9,10 +9,10 @@ use super::decision::build::{opening_mail, opens};
 use super::inflight::evidence;
 use super::log::{PhysicalLine, read_lines, write_through};
 use super::{
-    AgentId, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Life, Line, Lineage,
-    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Log, NonEmpty, Post, PostId,
-    Presentation, QuiesceReason, RECORD, Replay, ScheduleOrigin, SeedKind, Selected, Sender,
-    SharedFolder, Snapshot, Status, Unavailable, notice, quiesce_rows, wakeup_text,
+    AgentId, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Life, Line, LocalControl,
+    LocalPost, LocalRow, LocalSender, LocalTranscript, Log, NonEmpty, Post, PostId, Presentation,
+    QuiesceReason, RECORD, Replay, ScheduleOrigin, SeedKind, Selected, Sender, SharedFolder,
+    Snapshot, Status, Unavailable, notice, quiesce_rows, wakeup_text,
 };
 use crate::failure::RecordingStage;
 use crate::provider::Usage;
@@ -263,11 +263,7 @@ pub(crate) fn admit(
     root: impl Fn(AgentId, &Replay) -> io::Result<()>,
 ) -> io::Result<Admitted> {
     let replay = &tree.replay;
-    let founded = replay
-        .forest()
-        .get(AgentId::new(0))
-        .map(|node| node.lineage);
-    if founded != Some(Lineage::Found { resumable: true }) {
+    if !replay.forest().resumable() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "the run was founded in a machine that ended with it, or without tools",

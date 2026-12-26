@@ -86,11 +86,7 @@ pub(crate) fn run(
     }
     let guard = screen()?;
     let unsent = begin(&mut app.window, first);
-    if app.window.founded() {
-        app.prompt_state.restore_stopped_prompts(unsent);
-    } else {
-        app.waiting = unsent;
-    }
+    app.prompt_state.restore_stopped_prompts(unsent);
     let mut tui = Tui { guard, app };
     let mut paste = PasteBurst::default();
     let ended = ui_loop(&mut tui, &mut paste, &inbox, ctx);

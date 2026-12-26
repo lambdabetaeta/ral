@@ -46,7 +46,6 @@ mod terminal;
 mod text;
 mod tui_loop;
 
-use ral_core::own::OwnDir;
 use std::time::Duration;
 
 pub(super) use app::App;
@@ -56,12 +55,13 @@ pub(crate) use terminal::TerminalGuard;
 pub(crate) use tui_loop::{Left, run};
 
 /// Take the terminal for the TUI — raw mode, the alternate screen, and fd 2
-/// redirected to `stderr.log` in `dir` — before the first thing it shows.
+/// redirected to `stderr.log` in the cache — before the first thing it shows.
 ///
 /// # Errors
 /// If the terminal cannot be put into those modes, or the log not opened.
-pub(crate) fn enter(dir: &OwnDir) -> Result<TerminalGuard, String> {
-    TerminalGuard::enter(dir).map_err(|e| format!("ratatui init: {e}"))
+pub(crate) fn enter() -> Result<TerminalGuard, String> {
+    let cache = crate::app::EXARCH.own(ral_core::path::XdgKind::Cache)?;
+    TerminalGuard::enter(&cache).map_err(|e| format!("ratatui init: {e}"))
 }
 
 /// How long a dead subagent's tab survives in the bar, so its last frame is

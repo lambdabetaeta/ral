@@ -212,23 +212,37 @@ fn without_a_socket_the_window_says_so_and_is_not_left() {
     let here = Here::new();
     let state = here.home.path().join("s".repeat(100));
     let words = [&["--base", "dangerous"][..], &FAKE].concat();
-    let window = Pane::open(here.exarch(&words).env("XDG_STATE_HOME", state));
+    let mut window = Pane::open(here.exarch(&words).env("XDG_STATE_HOME", state));
     window.shows("no other window can come");
     window.enter("marmalade");
     window.shows("answer0");
-    window.enter("/detach");
-    window.shows("is not left");
-    quit(window);
+    for command in ["/resume", "/detach"] {
+        window.enter(command);
+        window.shows("is not left");
+    }
+    window.enter("/quit");
+    let (well, screen) = window.ended();
+    assert!(well && screen.contains("dissolved"), "{screen}");
 }
 
 #[test]
-fn words_that_wait_for_a_model_are_kept_on_leaving() {
+fn what_a_file_says_is_no_command_though_it_waited_for_a_model() {
     let here = Here::new();
     let words = here.home.path().join("words");
-    std::fs::write(&words, "marmalade").unwrap();
+    std::fs::write(&words, "/quit").unwrap();
     let window = here.open(&["--file", words.to_str().unwrap()]);
-    window.shows("/model");
-    here.holds(window, "marmalade\\n\\n");
+    window.shows("--file");
+    window.enter("marmalade");
+    window.shows("waits");
+    window.enter("/model");
+    window.shows("scripted");
+    window.press("\r");
+    window.shows("answer0");
+    assert_eq!(here.model.heard(), "/quit");
+    window.press("\r");
+    window.shows("answer1");
+    assert_eq!(here.model.heard(), "/quit\nmarmalade");
+    quit(window);
 }
 
 #[test]
@@ -270,6 +284,20 @@ fn a_place_that_is_not_reached_is_told_at_the_launch_and_nothing_is_left() {
             running(&["sleep", "6789"]).is_empty().then_some(())
         });
     }
+}
+
+#[test]
+fn a_founding_that_fails_leaves_the_saved_model() {
+    let here = Here::new();
+    let run = here.ran();
+    let saved = run.with_file_name("state.json");
+    std::fs::remove_dir_all(run).unwrap();
+    let refuses = ["/bin/sh", "-c", "exit 3"].map(str::to_owned);
+    declare(here.home.path(), &refuses, "/", &here.model);
+    let (well, _) = here.open(&["--at", "there"]).ended();
+    assert!(!well);
+    soon("nothing left", || here.runs().is_empty().then_some(()));
+    assert!(saved.exists());
 }
 
 /// The signal comes while a mute place is waited for, with the window or without one.

@@ -19,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub(crate) const RUN_LOCK: &str = "run.lock";
 /// The folder of an app's sockets, in its state directory.
-const WINDOWS: &str = "windows";
+pub(crate) const WINDOWS: &str = "windows";
 
 /// The one published record of a run.
 pub const RECORD: &str = "record.jsonl";
@@ -49,17 +49,18 @@ impl RunLock {
         Self::acquire(run, run.open_update(RUN_LOCK)?)
     }
 
-    /// Whether another exarch holds the lock of `run`, and has not let it go within a moment.
-    pub(crate) fn held(run: &OwnDir) -> bool {
-        let lock = run.open_update(RUN_LOCK);
-        lock.is_ok_and(|lock| {
-            let taken = FileLock::within(Duration::from_secs(5), lock);
-            matches!(taken, Err(TryLockError::WouldBlock))
-        })
+    /// As [`Self::try_existing`], but an exarch that is just ending has a moment to let it go.
+    pub(crate) fn soon(run: &OwnDir) -> io::Result<Self> {
+        let lock = run.open_update(RUN_LOCK)?;
+        Self::taken(run, FileLock::within(Duration::from_secs(5), lock))
     }
 
     fn acquire(run: &OwnDir, lock: File) -> io::Result<Self> {
-        match FileLock::attempt(lock) {
+        Self::taken(run, FileLock::attempt(lock))
+    }
+
+    fn taken(run: &OwnDir, lock: Result<FileLock, TryLockError>) -> io::Result<Self> {
+        match lock {
             Ok(lock) => Ok(Self { _lock: lock }),
             Err(TryLockError::WouldBlock) => Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
