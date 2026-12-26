@@ -205,6 +205,10 @@ fn declarations_source(declared: Declared, label: &str) -> Result<String, String
         );
         let _ = writeln!(declarations, "  {PLACES}: {places},");
     }
+    if declarations.is_empty() {
+        // `[]` would be a list.
+        declarations.push(':');
+    }
     Ok(format!("{PREAMBLE}return [\n{declarations}]\n"))
 }
 
@@ -441,6 +445,8 @@ mod tests {
         };
         let source = declarations_source(written(), LABEL).expect("write");
         assert_eq!(read(&source), Ok(written()));
+        let none = declarations_source(Declared::default(), LABEL).unwrap();
+        assert_eq!(read(&none), Ok(Declared::default()));
     }
 
     #[test]
