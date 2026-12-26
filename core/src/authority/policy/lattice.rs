@@ -385,7 +385,9 @@ impl GrantStack {
         Self::of_chain(vec![vec![Grant::<Resolved>::root()]])
     }
 
-    pub(crate) fn of_chain(peers: Vec<Peers>) -> Self {
+    /// One chain, less the depths at which nothing stands.
+    pub(crate) fn of_chain(mut peers: Vec<Peers>) -> Self {
+        peers.retain(|peers| !peers.is_empty());
         Self(if peers.is_empty() {
             vec![]
         } else {
@@ -422,9 +424,7 @@ impl GrantStack {
 
     /// Push `layers` onto the last chain side by side.
     pub fn push_peers(&mut self, layers: Vec<Grant<Resolved>>) {
-        if !layers.is_empty() {
-            self.push_stack(Self::of_chain(vec![layers]));
-        }
+        self.push_stack(Self::of_chain(vec![layers]));
     }
 
     /// Push `above`: its first chain continues the last one here, the rest
@@ -555,9 +555,9 @@ impl Datum for GrantStack {
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let mut chains: Vec<Vec<Peers>> = Datum::decode(v)?;
-        chains.retain(|chain| !chain.is_empty());
-        Ok(Self(chains))
+        let chains: Vec<Vec<Peers>> = Datum::decode(v)?;
+        let chains = chains.into_iter().map(Self::of_chain);
+        Ok(chains.fold(Self::default(), Meet::meet))
     }
 }
 

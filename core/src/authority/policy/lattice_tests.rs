@@ -697,6 +697,18 @@ mod datum {
         }
     }
 
+    /// No layers pushed at once are nothing pushed: what stands above them
+    /// still narrows.
+    #[test]
+    fn a_stack_received_with_no_peers_at_a_depth_keeps_the_layers_above() {
+        let nothing = with_fs(FsLayer::new([], [], []));
+        let wire = vec![vec![vec![], vec![nothing.clone()]], vec![vec![]]].encode();
+        let received = GrantStack::decode(&wire).unwrap();
+        assert_eq!(received, GrantStack::of_chain(vec![vec![nothing]]));
+        let access = trace(at("/secret"));
+        assert!(received.read(&Baseline::default(), &access).is_err());
+    }
+
     /// Every axis of a chain, two peers above it, a second chain, and the grant's own words.
     #[test]
     fn a_fresh_sessions_ceiling_round_trips() {
