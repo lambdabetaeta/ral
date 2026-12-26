@@ -2,7 +2,8 @@
 //! tunnel is a shutdown or a close.
 //!
 //! A frame is a little-endian `u16` and that many bytes. The length 0 is End: this direction is
-//! whole. `u16::MAX` is Gone: the sender's last word, and it wants nothing more.
+//! whole. `u16::MAX` is Gone: the sender's last word, and it wants nothing more. After a frame that
+//! fails nothing is sent, since it would be read as that frame's bytes.
 //!
 //! 1. Only End is an end. Gone before it, or an end of the carrier, is a loss.
 //! 2. Each side says Gone once both directions have ended, or as soon as either is lost.
@@ -10,7 +11,7 @@
 //!    no room waits, since the other side's application may only have paused.
 
 use std::io::ErrorKind::{ConnectionReset, Interrupted, TimedOut, UnexpectedEof, WouldBlock};
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::panic::resume_unwind;
 use std::sync::Arc;
@@ -32,6 +33,8 @@ const DATA: usize = 16 * 1024;
 const GRACE: Duration = Duration::from_secs(5);
 /// How often a wait asks whether it is still wanted.
 const LOOK: Duration = Duration::from_millis(500);
+/// After a poll that said ready in vain: Windows may say so for as long as the peer has ended.
+const PAUSE: Duration = Duration::from_millis(10);
 
 /// A socket on which no thread blocks: Windows wakes none for a shutdown, and only a shutdown that
 /// also sends an end wakes a write.
@@ -84,7 +87,7 @@ impl Socket {
             match poll(&mut [PollFd::new(&self.stream, ready)], Some(&wait)) {
                 Ok(0) | Err(Errno::INTR) => {}
                 Ok(_) => match act(&self.stream) {
-                    Err(e) if matches!(e.kind(), WouldBlock | Interrupted) => {}
+                    Err(e) if matches!(e.kind(), WouldBlock | Interrupted) => thread::sleep(PAUSE),
                     done => return done,
                 },
                 Err(e) => return Err(e.into()),
@@ -124,15 +127,28 @@ pub fn split(
 ) -> io::Result<(Inbound, Outbound)> {
     let socket = Arc::new(Socket::new(carrier.into().into(), stopped)?);
     let inbound = Inbound {
-        socket: Arc::clone(&socket),
+        carrier: BufReader::with_capacity(DATA + 2, Carrier(Arc::clone(&socket))),
         left: 0,
     };
-    Ok((inbound, Outbound(socket)))
+    let outbound = Outbound {
+        socket,
+        torn: false,
+    };
+    Ok((inbound, outbound))
+}
+
+struct Carrier(Arc<Socket>);
+
+impl Read for Carrier {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(buf)
+    }
 }
 
 /// What the other side says. A read gives 0 at its End alone, and fails for good once it is Gone.
 pub struct Inbound {
-    socket: Arc<Socket>,
+    /// Holds a whole frame: a small one costs no poll of its own, and a full one leaves no tail.
+    carrier: BufReader<Carrier>,
     /// Of the frame begun, or `GONE`.
     left: u16,
 }
@@ -140,12 +156,16 @@ pub struct Inbound {
 impl Inbound {
     /// Fails with `TimedOut` whatever waits for the carrier, either way, longer than this from now.
     pub fn limit(&self, limit: Option<Duration>) {
-        self.socket.limit(limit);
+        self.socket().limit(limit);
     }
 
     #[must_use]
     pub fn is_stopped(&self) -> bool {
-        self.socket.stopped.load(SeqCst)
+        self.socket().stopped.load(SeqCst)
+    }
+
+    fn socket(&self) -> &Arc<Socket> {
+        &self.carrier.get_ref().0
     }
 }
 
@@ -153,7 +173,7 @@ impl Read for Inbound {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.left == END {
             let mut length = [0; 2];
-            (&*self.socket).read_exact(&mut length)?;
+            self.carrier.read_exact(&mut length)?;
             self.left = u16::from_le_bytes(length);
             if self.left == END {
                 return Ok(0);
@@ -163,7 +183,7 @@ impl Read for Inbound {
             return Err(ConnectionReset.into());
         }
         let most = buf.len().min(self.left.into());
-        let n = (&*self.socket).read(&mut buf[..most])?;
+        let n = self.carrier.read(&mut buf[..most])?;
         if n == 0 {
             return Err(UnexpectedEof.into());
         }
@@ -173,7 +193,11 @@ impl Read for Inbound {
 }
 
 /// What this side says. Dropping it says Gone, on every way out.
-pub struct Outbound(Arc<Socket>);
+pub struct Outbound {
+    socket: Arc<Socket>,
+    /// A frame failed, perhaps half written.
+    torn: bool,
+}
 
 impl Outbound {
     /// # Errors
@@ -193,9 +217,14 @@ impl Outbound {
         self.frame(END, &[])
     }
 
-    fn frame(&self, length: u16, data: &[u8]) -> io::Result<()> {
+    fn frame(&mut self, length: u16, data: &[u8]) -> io::Result<()> {
+        if self.torn {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
         let frame = [&length.to_le_bytes(), data].concat();
-        (&*self.0).write_all(&frame)
+        let said = (&*self.socket).write_all(&frame);
+        self.torn = said.is_err();
+        said
     }
 }
 
@@ -203,7 +232,7 @@ impl Drop for Outbound {
     fn drop(&mut self) {
         let _ = self.frame(GONE, &[]);
         // `OpenVMM`'s relay does not see a close alone.
-        let _ = self.0.stream.shutdown(Shutdown::Write);
+        let _ = self.socket.stream.shutdown(Shutdown::Write);
     }
 }
 
@@ -218,7 +247,7 @@ pub fn carry(
     local: TcpStream,
     farewell: Option<Duration>,
 ) -> (u64, u64) {
-    let carrier = Arc::clone(&inbound.socket);
+    let carrier = Arc::clone(inbound.socket());
     let doomed = set_socket_linger(&local, Some(Duration::ZERO)).map_err(io::Error::from);
     let Ok(local) = doomed.and_then(|()| Socket::new(local, Arc::clone(&carrier.stopped))) else {
         return (0, 0);

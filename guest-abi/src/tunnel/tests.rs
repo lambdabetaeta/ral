@@ -229,6 +229,34 @@ fn a_carrier_that_breaks_is_a_loss() {
     }
 }
 
+#[test]
+fn frames_that_came_together_cost_no_further_poll() {
+    let (mut peer, carrier) = pair().unwrap();
+    peer.write_all(&[0; 2000]).unwrap();
+    while carrier.peek(&mut [0; 2000]).unwrap() < 2000 {}
+    let (mut inbound, _outbound) = split(carrier, Arc::default()).unwrap();
+    assert_eq!(inbound.read(&mut [0]).unwrap(), 0);
+    // Any poll fails from here on.
+    inbound.limit(Some(Duration::ZERO));
+    for _ in 1..1000 {
+        assert_eq!(inbound.read(&mut [0]).unwrap(), 0);
+    }
+}
+
+#[test]
+fn nothing_follows_a_frame_that_failed() {
+    let (peer, carrier) = pair().unwrap();
+    let (inbound, mut outbound) = split(carrier, Arc::default()).unwrap();
+    inbound.limit(Some(Duration::from_millis(100)));
+    while outbound.send(&[7; DATA]).is_ok() {}
+    // There is time and, as the peer reads, room for a last word.
+    inbound.limit(None);
+    let reading = thread::spawn(move || rest(&peer).0);
+    drop(outbound);
+    let said = over(reading);
+    assert!(!said.ends_with(&GONE.to_le_bytes()));
+}
+
 /// The peer reads nothing, or says nothing: what is lost is let go all the same.
 #[test]
 fn a_silent_peer_holds_no_lost_tunnel() {
