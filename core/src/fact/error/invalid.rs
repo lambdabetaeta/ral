@@ -593,7 +593,7 @@ fn git_pointer(path: &str, cause: &GitPointerFailure) -> String {
             "the .git entry at '{path}' is a file with no `gitdir:` line, so there is no git directory for `` `gitdir `` to name."
         ),
         GitPointerFailure::Unreadable(cause) => format!(
-            "the .git file at '{path}' cannot be read ({cause}), so `` `gitdir `` cannot say which git directory the grant covers."
+            "the .git file or link at '{path}', or what it names, cannot be read ({cause}), so `` `gitdir `` cannot say which git directory the grant covers."
         ),
     }
 }
@@ -1024,7 +1024,7 @@ impl GrantFailure {
                 GitPointerFailure::NoGitdirLine => format!(
                     "A worktree's or submodule's `.git` file holds one line, `gitdir: <path>`.  Is this file something else?  If the tree is not a repository, drop {} from the policy or replace it with an explicit path.", code("`gitdir")
                 ),
-                GitPointerFailure::Unreadable(_) => format!("Check that the user launching the session can read the pointer, or replace {} in the policy with an explicit path.", code("`gitdir")),
+                GitPointerFailure::Unreadable(_) => format!("Check that the user launching the session, and any grant around this one, can read the pointer and the git directory it names, or replace {} in the policy with an explicit path.", code("`gitdir")),
             }],
             Self::AbsolutePath { raw, cause } => {
                 let abs = |rest: &str| code(&format!("`absolute {rest}"));

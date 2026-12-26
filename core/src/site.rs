@@ -4,7 +4,7 @@ include!("../../lint/site.rs");
 /// Sites that raise no card.
 #[derive(Clone, Copy)]
 pub(crate) enum Silent {
-    /// Read `.git` and its reciprocal `gitdir` while resolving the session grant.
+    /// Read `.git` and its reciprocal `gitdir` while resolving a grant that no other governs.
     GitDiscoveryRead,
     /// The enumeration of the host's dynamic linkers: the files matching the
     /// `ld*.so*` globs under the system library directories, walked so that

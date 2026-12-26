@@ -14,8 +14,8 @@ use crate::authority::grant::value::FsTable;
 use crate::data::datum::Datum;
 use crate::error::Error;
 use crate::path::{
-    Depth, DirEntry, Excluded, GrantSpelling, Handle, LexicalPath, MatchedBy, ObjectId, Op,
-    Reading, RealPath, Subject, Trace, Writing, failure_trace,
+    Depth, DirEntry, Excluded, GrantSpelling, Handle, LexicalPath, Located, MatchedBy, ObjectId,
+    Op, Reading, RealPath, Subject, Trace, Writing, failure_trace,
 };
 use std::collections::BTreeSet;
 use std::io;
@@ -339,6 +339,21 @@ impl ReadRegion {
             return Err(Withheld::MissingAllowance);
         }
         Ok(h.judged(Verdict(PhantomData)))
+    }
+
+    /// The object at `rp`.
+    ///
+    /// # Errors
+    /// `PermissionDenied` where the region refuses it, or the name of a walk
+    /// that failed; else the walk's.
+    pub(crate) fn locate(&self, rp: &LexicalPath) -> io::Result<Located<Reading>> {
+        let denied = |_| io::Error::from(io::ErrorKind::PermissionDenied);
+        let located = Located::walk(rp).or_else(|e| {
+            self.withheld(Subject::Access(&failure_trace(rp, &e)?))
+                .map_err(denied)?;
+            Err(e)
+        })?;
+        self.judge(located).map_err(denied)
     }
 
     /// Whether `folder`, or anything that an allowance places inside it, may be read.  An

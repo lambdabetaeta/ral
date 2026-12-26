@@ -27,7 +27,8 @@
 use super::Polar;
 use super::toolchains::{self, Toolchain};
 use crate::authority::policy::{
-    Extent, FsLayer, FsOp, Grant, GrantPath, GrantStack, Resolved, Ungoverned, replaceable,
+    Extent, FsLayer, FsOp, Grant, GrantPath, GrantStack, ReadRegion, Resolved, Ungoverned,
+    replaceable,
 };
 use crate::data::FOValue;
 use crate::data::datum::{Datum, bare, payload, tag, tagged, unknown_tag};
@@ -38,10 +39,11 @@ use crate::fact::{
     MissingGrantBase, PathFailure, RuntimeSigilFailure, WorldRelation,
 };
 use crate::path::git::{BadPointer, Pointer, discover_git_dir, work_tree_chain};
+use crate::path::tree::read_text;
 use crate::path::{
-    Abbrev, AbsolutePathRefusal, Base, CwdPath, EntryName, GrantSpelling, LeafMode, LexicalPath,
-    PathRules, RealPath, Trace, XdgKind, classify_subpath, grant_eligibility, resolve_xdg_in,
-    shown, walk, walk_lenient, windows_components,
+    Abbrev, AbsolutePathRefusal, Base, CwdPath, EntryName, GrantSpelling, LeafMode, PathRules,
+    RealPath, Trace, XdgKind, classify_subpath, grant_eligibility, resolve_xdg_in, shown,
+    walk_lenient, windows_components,
 };
 use crate::site::{Silent, site};
 use crate::text::code;
@@ -237,16 +239,6 @@ fn bad_pointer(BadPointer { dot_git, why }: BadPointer) -> Error {
     })
 }
 
-/// The file at `path`, read under no grant: what git discovery reads at
-/// session start, before any grant governs.
-fn ungoverned(path: &LexicalPath) -> std::io::Result<String> {
-    let file = site!(
-        Silent::GitDiscoveryRead,
-        Ungoverned::read(walk(path, LeafMode::Follow)?)
-    );
-    std::io::read_to_string(file.read()?)
-}
-
 /// A resolved path, or `/` interpreted without a host walk ([`Polar::root`]).
 pub(crate) enum Placed<W: Polar> {
     Root,
@@ -300,18 +292,28 @@ pub struct GrantResolver {
     env: EnvVars,
     cwd: CwdPath,
     scratch: Option<String>,
+    /// What git discovery may read.
+    reads: ReadRegion,
     /// The places that programs may rewrite.
     pub(super) rewritable: Vec<RealPath>,
 }
 
 impl GrantResolver {
+    /// A resolver that no grant governs.
     pub fn at(env: EnvVars, cwd: CwdPath) -> Self {
         Self {
             env,
             cwd,
             scratch: None,
+            reads: site!(Silent::GitDiscoveryRead, Ungoverned::region()),
             rewritable: vec![],
         }
+    }
+
+    /// This resolver, reading only what `reads` admits.
+    #[must_use]
+    pub(crate) fn reading(self, reads: ReadRegion) -> Self {
+        Self { reads, ..self }
     }
 
     /// An earlier run may have written the working folder, whatever this grant
@@ -458,7 +460,7 @@ impl GrantResolver {
     /// lies within it is found.
     fn git_dir(&self) -> Result<Option<PathBuf>, Error> {
         let cwd = self.cwd.as_path();
-        let found = discover_git_dir(cwd, ungoverned).map_err(bad_pointer);
+        let found = discover_git_dir(cwd, |p| read_text(&self.reads, p)).map_err(bad_pointer);
         let Some(scratch) = self.scratch() else {
             return found;
         };

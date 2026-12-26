@@ -640,7 +640,7 @@ impl<F: Filter> Entries<F> {
         };
         let read = |name: &str| {
             let at = LexicalPath::absolute(&real.join(name))?;
-            self.read_named(&at).ok().map(ignore::text)
+            read_named(&self.region, &at).ok().map(ignore::text)
         };
         self.assemble(normals(real).len(), &marks, dot_git, within, read)
     }
@@ -658,8 +658,8 @@ impl<F: Filter> Entries<F> {
             .then(|| read(".gitignore"))
             .flatten();
         let exclude = dot_git.and_then(|(at, is_dir)| {
-            let file = git::info_exclude(at.as_path(), *is_dir, |p| self.read_text(p))?;
-            self.read_named(&file).ok().map(ignore::text)
+            let file = git::info_exclude(at.as_path(), *is_dir, |p| read_text(&self.region, p))?;
+            read_named(&self.region, &file).ok().map(ignore::text)
         });
         Layer::new(
             depth,
@@ -711,24 +711,23 @@ impl<F: Filter> Entries<F> {
         let is_dir = self.region.judge(found).ok()?.trace().kind()? == Kind::Dir;
         Some((at, is_dir))
     }
-
-    /// The file at `path`, walked and judged: a file the region refuses is
-    /// not read.
-    fn read_named(&self, path: &LexicalPath) -> io::Result<Vec<u8>> {
-        let located = walk(path, LeafMode::Follow)?;
-        slurp(&self.region.judge(located).map_err(|_| denied())?)
-    }
-
-    /// [`read_named`](Self::read_named) as the text git discovery reads.
-    fn read_text(&self, path: &LexicalPath) -> io::Result<String> {
-        String::from_utf8(self.read_named(path)?).map_err(io::Error::other)
-    }
 }
 
+/// The file at `path`: a file `region` refuses is not read.
+fn read_named(region: &ReadRegion, path: &LexicalPath) -> io::Result<Vec<u8>> {
+    slurp(&region.locate(path)?)
+}
+
+/// [`read_named`] as the text git discovery reads.
+pub(crate) fn read_text(region: &ReadRegion, path: &LexicalPath) -> io::Result<String> {
+    String::from_utf8(read_named(region, path)?).map_err(io::Error::other)
+}
+
+/// A regular file whole: a pipe or a device, read unasked, need never end, nor
+/// a file with holes fit in memory.
 fn slurp(file: &Located<Reading>) -> io::Result<Vec<u8>> {
-    // A FIFO's open waits for a writer, and a device may never end.
-    if file.stat().is_some_and(|stat| stat.kind == Kind::Other) {
-        return Err(io::ErrorKind::InvalidInput.into());
+    if (file.stat()).is_some_and(|stat| stat.kind != Kind::File || stat.len >= 64 << 20) {
+        return Err(io::Error::other("it is not a regular file under 64 MiB"));
     }
     let mut bytes = Vec::new();
     file.read()?.read_to_end(&mut bytes)?;

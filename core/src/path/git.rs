@@ -80,13 +80,12 @@ pub(crate) fn discover_git_dir(
             why,
         })?,
     };
-    if claims(&target, &dot_git, &mut read) {
-        return Ok(Some(target));
-    }
-    Err(BadPointer {
-        dot_git,
-        why: Pointer::Unclaimed(target),
-    })
+    let why = match claims(&target, &dot_git, &mut read) {
+        Ok(true) => return Ok(Some(target)),
+        Ok(false) => Pointer::Unclaimed(target),
+        Err(refused) => Pointer::Unreadable(refused),
+    };
+    Err(BadPointer { dot_git, why })
 }
 
 /// The shared repository directory holding `info/exclude`: the target of a
@@ -158,20 +157,28 @@ fn read_pointer(
 /// `config`, which `git init --separate-git-dir` and an absorbed submodule write
 /// instead.  A back-pointer that exists is the answer, whether it names this tree
 /// or another one.
+///
+/// # Errors
+/// A record that is there and cannot be read, or may not be.
 fn claims(
     gitdir: &Path,
     dot_git: &Path,
     read: &mut impl FnMut(&LexicalPath) -> io::Result<String>,
-) -> bool {
+) -> io::Result<bool> {
     let tree = parent_or_cwd(dot_git);
+    let mut record = |name| match read_at(read, &gitdir.join(name)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        found => found.map(Some),
+    };
     // Trees are compared, not `.git` entries, which may be links to one another.
-    if let Ok(back) = read_at(read, &gitdir.join("gitdir")) {
-        return against(gitdir, back.trim()).is_some_and(|named| {
+    if let Some(back) = record("gitdir")? {
+        return Ok(against(gitdir, back.trim()).is_some_and(|named| {
             file_name(&named) == file_name(dot_git) && same_path(parent_or_cwd(&named), tree)
-        });
+        }));
     }
-    core_worktree(&gitdir.join("config"), read)
-        .is_some_and(|named| against(gitdir, &named).is_some_and(|named| same_path(&named, tree)))
+    Ok(record("config")?
+        .and_then(|config| against(gitdir, &core_worktree(&config)?))
+        .is_some_and(|named| same_path(&named, tree)))
 }
 
 /// `path`, written relative to the directory `dir` (a git pointer or
@@ -201,16 +208,9 @@ fn reached(path: &Path, leaf: LeafMode) -> Option<(Kind, RealPath)> {
     Some((located.trace().kind()?, located.real().clone()))
 }
 
-fn core_worktree(
-    config: &Path,
-    read: &mut impl FnMut(&LexicalPath) -> io::Result<String>,
-) -> Option<String> {
-    core_worktree_of(&read_at(read, config).ok()?)
-}
-
 /// Reads `worktree` in `[core]`, ignoring comments. A missing or unreadable
 /// value does not claim the working tree.
-fn core_worktree_of(text: &str) -> Option<String> {
+fn core_worktree(text: &str) -> Option<String> {
     let mut in_core = false;
     for line in text.lines() {
         let line = line
@@ -253,7 +253,7 @@ mod tests {
             ("[core]\n[submodule \"s\"]\n\tworktree = /elsewhere\n", None),
             ("[core]\n\t# worktree = /a\n\t; worktree = /b\n", None),
         ] {
-            assert_eq!(core_worktree_of(text).as_deref(), tree, "{text}");
+            assert_eq!(core_worktree(text).as_deref(), tree, "{text}");
         }
     }
 

@@ -428,6 +428,23 @@ fn the_ignore_rules_apply_by_reach_and_precedence() {
     }
 }
 
+/// A device, a pipe or a file larger than memory, offered as a tree's rules, is
+/// not read.
+#[cfg(unix)]
+#[test]
+fn what_is_read_unasked_is_a_regular_file_of_some_size() {
+    let (_tmp, root) = tmp();
+    lay(&root, &[(".ignore", "x"), ("huge", "")]);
+    let huge = std::fs::File::options().write(true).open(root.join("huge"));
+    huge.unwrap().set_len(1 << 40).unwrap();
+    let read = |path: &Path| read_text(&open(), &lexical(path)).map_err(|e| e.to_string());
+    assert_eq!(read(&root.join(".ignore")).unwrap(), "x");
+    for refused in [Path::new("/dev/null"), &root.join("huge")] {
+        let why = read(refused).unwrap_err();
+        assert!(why.contains("not a regular file"), "{why}");
+    }
+}
+
 /// The work tree keeps what the ignore rules leave, hidden or not, and no
 /// `.git`, which no whitelist reopens.
 #[cfg(windows)]
