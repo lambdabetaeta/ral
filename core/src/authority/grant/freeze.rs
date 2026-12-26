@@ -312,6 +312,16 @@ impl GrantResolver {
         }
     }
 
+    /// An earlier run may have written the working folder, whatever this grant
+    /// says of it.
+    ///
+    /// # Errors
+    /// A working folder whose walk fails.
+    pub fn with_cwd_rewritable(mut self) -> Result<Self, Error> {
+        self.rewritable.push(position(self.cwd.as_path())?);
+        Ok(self)
+    }
+
     /// This resolver, told the places that a grant's `fs`, base first, lets be
     /// written: none where writing is unrestricted, as no folder is then safer.
     pub(crate) fn writing(&self, fs: &[Option<FsLayer>]) -> Self {

@@ -109,9 +109,11 @@ do not reach for `dangerous` to fix one denial.
 - Put it in exarch's config directory: `$XDG_CONFIG_HOME/exarch/`, else
   `~/.config/exarch/`, on every platform (`~` is `%USERPROFILE%` on Windows).
   Conventionally `personal.exarch.ral`.
-- Never in a project tree or any directory the grant makes writable: exarch
-  does not shield an `--extend` file from the agent, so a writable one would
-  let the agent widen its own next session.
+- Not in a project tree: exarch hides an `--extend` file from the agent it is
+  used for, but a launch that does not name it leaves it writable there.
+- A folder or program that a link in the project leads to is refused at launch,
+  since an agent could have moved that link; the message gives the line to add
+  here, which names where it leads.
 - Name it at every launch, e.g. through the user's alias or launcher:
   `exarch --base reasonable --extend ~/.config/exarch/personal.exarch.ral`.
 

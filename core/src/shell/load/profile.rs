@@ -1,23 +1,22 @@
 //! Load a capability profile — a `.ral` script ending in `grant`'s options
 //! written out, nested tables included (SPEC §21.5).
 //!
-//! Profiles are evaluated closed and resolved before they enter the grant stack.
+//! Profiles are evaluated closed, and loaded as they are written: an extension
+//! is resolved with what it extends.
 
 use std::path::Path;
 
 use super::LoadError;
-use crate::authority::grant::freeze::GrantResolver;
-use crate::authority::policy::{Extension, Grant, GrantStack, Resolved};
+use crate::authority::policy::{Grant, GrantStack};
 use crate::data::FOValue;
 use crate::fact::{InvalidCause, IoOperation, IoSubject};
-use crate::path::Reading;
+use crate::path::{Reading, shown};
 use crate::shell::grant::read_profile;
 use crate::shell::runtime::{Error, Mooring, Shell};
 use crate::source::{SourceFile, SourceOrigin};
 use crate::text::quote_native;
 
-/// Evaluate `source` and decode its terminal value into a resolved
-/// [`Grant<Resolved>`], walking paths against `resolver`.
+/// Evaluate `source` and decode its terminal value into the grant it writes.
 ///
 /// `origin` names the file in errors and anchors its imports; embedded
 /// profiles have a virtual origin (`<built-in:NAME>`).
@@ -30,8 +29,7 @@ pub fn load_capabilities_from_str(
     shell: &mut Shell,
     source: &str,
     origin: &SourceOrigin,
-    resolver: &GrantResolver,
-) -> Result<Grant<Resolved>, LoadError> {
+) -> Result<Grant, LoadError> {
     let options = crate::typecheck::table::declared(crate::typecheck::Form::Grant);
     let prefix = format!("capability file {origin}");
     let value = super::evaluate_closed(mooring, shell, source, origin, Some(options))
@@ -39,7 +37,7 @@ pub fn load_capabilities_from_str(
     let data = FOValue::try_from(&value).map_err(|opaque| {
         Error::invalid("grant", InvalidCause::NonData(opaque)).with_context(&prefix)
     })?;
-    Ok(read_profile(&data, &prefix)?.resolve(&prefix, resolver)?)
+    Ok(read_profile(&data, &prefix)?)
 }
 
 /// Load a profile relative to the shell cwd. Read through the handle that supplies
@@ -52,8 +50,7 @@ pub fn load_capabilities_from_path(
     mooring: &Mooring,
     shell: &mut Shell,
     path: &Path,
-    resolver: &GrantResolver,
-) -> Result<Grant<Resolved>, LoadError> {
+) -> Result<Grant, LoadError> {
     let rp = shell.anchor(path);
     let located = (shell.locate::<Reading>(&rp))
         .map_err(|b| LoadError::from(b).with_context("capability file"))?;
@@ -78,35 +75,7 @@ pub fn load_capabilities_from_path(
         .with_context("capability file")
     })?;
     let source = crate::source::normalize_source_text(source);
-    load_capabilities_from_str(mooring, shell, &source, &SourceOrigin::File(file), resolver)
-}
-
-/// [`load_capabilities_from_str`] for an extension file: what the source states
-/// is an [`Extension`], in which an omitted axis states nothing.
-///
-/// # Errors
-/// As [`load_capabilities_from_str`].
-pub fn load_extension_from_str(
-    mooring: &Mooring,
-    shell: &mut Shell,
-    source: &str,
-    origin: &SourceOrigin,
-    resolver: &GrantResolver,
-) -> Result<Extension, LoadError> {
-    load_capabilities_from_str(mooring, shell, source, origin, resolver).map(Extension::of)
-}
-
-/// [`load_capabilities_from_path`] for an extension file.
-///
-/// # Errors
-/// As [`load_capabilities_from_path`].
-pub fn load_extension_from_path(
-    mooring: &Mooring,
-    shell: &mut Shell,
-    path: &Path,
-    resolver: &GrantResolver,
-) -> Result<Extension, LoadError> {
-    load_capabilities_from_path(mooring, shell, path, resolver).map(Extension::of)
+    load_capabilities_from_str(mooring, shell, &source, &SourceOrigin::File(file))
 }
 
 /// Load each profile in `paths` and push them as permanent, session-wide
@@ -131,7 +100,11 @@ pub fn apply_session_profiles(
     }
     let resolver = shell.grant_resolver();
     let layers = (paths.iter())
-        .map(|path| load_capabilities_from_path(mooring, shell, path, &resolver))
+        .map(|path| {
+            let grant = load_capabilities_from_path(mooring, shell, path)?;
+            let prefix = format!("capability file {}", shown(path));
+            Ok::<_, LoadError>(grant.resolve(&prefix, &resolver)?)
+        })
         .collect::<Result<_, _>>()?;
     let mut peers = GrantStack::default();
     peers.push_peers(layers);
@@ -143,7 +116,8 @@ pub fn apply_session_profiles(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::authority::policy::{ExecAllow, FsOp};
+    use crate::authority::grant::freeze::GrantResolver;
+    use crate::authority::policy::{ExecAllow, FsOp, Resolved};
     use crate::environ::EnvVars;
 
     fn shell() -> Shell {
@@ -166,8 +140,9 @@ mod tests {
             &mut shell,
             "return [exec: [allow: [`name ls]]]",
             &SourceOrigin::named("<test:minimal>"),
-            &resolver(),
         )
+        .unwrap()
+        .resolve("test", &resolver())
         .unwrap();
         let exec = layer.exec().expect("exec dimension present");
         assert!(
@@ -198,7 +173,6 @@ mod tests {
             &mut shell,
             "cd ..\nlet _worker = spawn { return () }\nreturn ()",
             &SourceOrigin::named("<test:wanders>"),
-            &resolver(),
         )
         .unwrap();
         assert_eq!(shell.cwd(), before);
@@ -215,7 +189,6 @@ mod tests {
             &mut shell,
             "let read = !{from-string}\nif $[$read != ''] { fail [status: 1, message: $read] }\nreturn ()",
             &SourceOrigin::named("<test:reads>"),
-            &resolver(),
         )
         .unwrap();
     }
@@ -224,14 +197,11 @@ mod tests {
     fn an_extension_can_exclude_from_an_unrestricted_axis() {
         let mut shell = shell();
         let mut load = |source: &str| {
-            load_extension_from_str(
-                &Mooring::adrift(),
-                &mut shell,
-                source,
-                &SourceOrigin::named("<test:extension>"),
-                &resolver(),
-            )
-            .unwrap()
+            let origin = SourceOrigin::named("<test:extension>");
+            load_capabilities_from_str(&Mooring::adrift(), &mut shell, source, &origin)
+                .unwrap()
+                .resolve_extension("test", &resolver())
+                .unwrap()
         };
         let positive = Grant::<Resolved>::root().extend(load("return [exec: [allow: [`name ls]]]"));
         assert!(!positive.is_restrictive(), "{positive:?}");
@@ -247,14 +217,8 @@ mod tests {
     fn load_compile_report(source: &str, label: &str) -> String {
         let mut shell = shell();
         let origin = SourceOrigin::named(label);
-        let err = load_capabilities_from_str(
-            &Mooring::adrift(),
-            &mut shell,
-            source,
-            &origin,
-            &resolver(),
-        )
-        .unwrap_err();
+        let err = load_capabilities_from_str(&Mooring::adrift(), &mut shell, source, &origin)
+            .unwrap_err();
         match err {
             LoadError::Compile { rejection, .. } => rejection.render(),
             other @ LoadError::Run(_) => panic!("unexpected: {other:?}"),
@@ -269,7 +233,7 @@ mod tests {
         assert!(msg.contains("'fss'"), "{msg}");
     }
 
-    /// `()` is a profile with nothing to set: the lattice top.
+    /// `()` is a profile with nothing to set.
     #[test]
     fn a_profile_returning_unit_is_the_empty_profile() {
         let mut shell = shell();
@@ -278,10 +242,9 @@ mod tests {
             &mut shell,
             "return ()",
             &SourceOrigin::named("<test:unit>"),
-            &resolver(),
         )
         .unwrap();
-        assert_eq!(layer, Grant::<Resolved>::root());
+        assert_eq!(layer, Grant::default());
     }
 
     #[test]
@@ -292,7 +255,6 @@ mod tests {
                 &mut shell(),
                 source,
                 &SourceOrigin::named("<test:empty>"),
-                &resolver(),
             )
             .unwrap_err();
             let plain = error.plain();
@@ -322,7 +284,7 @@ mod tests {
         });
         let load = |shell: &mut Shell, name: &str| {
             let path = root.join(name);
-            match load_capabilities_from_path(&Mooring::adrift(), shell, &path, &resolver()) {
+            match load_capabilities_from_path(&Mooring::adrift(), shell, &path) {
                 Err(LoadError::Run(crate::shell::runtime::Break::Error(e))) => e.describe(),
                 other => panic!("{name} must not load, got {other:?}"),
             }

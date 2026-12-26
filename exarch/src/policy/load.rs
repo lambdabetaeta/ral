@@ -3,8 +3,7 @@
 //! `super::for_invocation` calls around it.
 
 use crate::failure::{EscapedLoad, ExarchFailure, PolicyFailure};
-use ral_core::authority::grant::freeze::GrantResolver;
-use ral_core::authority::policy::{Extension, Grant, Resolved};
+use ral_core::authority::grant::value::Grant;
 use ral_core::error::Error;
 use ral_core::fact::Reason;
 use ral_core::shell::load::LoadError;
@@ -14,10 +13,7 @@ use std::path::{Path, PathBuf};
 use ral_core::environ::EnvVars;
 use ral_core::path;
 
-/// Read a capabilities profile from `path` as a resolved [`Grant<Resolved>`].
-///
-/// Sigils resolve against `resolver` here, so a bad `xdg:` fails at the profile that
-/// names it even where a later `meet` would have discarded the grant, and an
+/// Read a capabilities profile from `path`, as it is written. An
 /// `exit` inside the profile flattens into an error: a profile is
 /// configuration, not control flow.
 pub(super) fn load_capabilities_ral(
@@ -25,24 +21,9 @@ pub(super) fn load_capabilities_ral(
     shell: &mut Shell,
     path: &Path,
     flag: &str,
-    resolver: &GrantResolver,
-) -> Result<Grant<Resolved>, LoadError> {
+) -> Result<Grant, LoadError> {
     load(flag, || {
-        ral_core::shell::load::profile::load_capabilities_from_path(mooring, shell, path, resolver)
-    })
-}
-
-/// [`load_capabilities_ral`] for an extension file, which only
-/// [`Grant::<Resolved>::extend`] may consume.
-pub(super) fn load_extension_ral(
-    mooring: &Mooring,
-    shell: &mut Shell,
-    path: &Path,
-    flag: &str,
-    resolver: &GrantResolver,
-) -> Result<Extension, LoadError> {
-    load(flag, || {
-        ral_core::shell::load::profile::load_extension_from_path(mooring, shell, path, resolver)
+        ral_core::shell::load::profile::load_capabilities_from_path(mooring, shell, path)
     })
 }
 
@@ -102,7 +83,6 @@ mod tests {
     #[test]
     fn policy_source_failure_keeps_its_compile_report_through_plain() {
         let mut shell = ral_core::test_helper::core_shell();
-        let resolver = GrantResolver::at(EnvVars::new(), ral_core::test_helper::process_cwd());
         let origin = SourceOrigin::named("<broken-policy>");
         for (source, code) in [("let = ", "P0001"), ("return [net: 1]", "T0010")] {
             let error = load("--restrict", || {
@@ -111,7 +91,6 @@ mod tests {
                     &mut shell,
                     source,
                     &origin,
-                    &resolver,
                 )
             })
             .unwrap_err();

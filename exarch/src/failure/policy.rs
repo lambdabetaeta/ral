@@ -7,6 +7,11 @@ pub(crate) enum PolicyFailure {
     OwnBinaryUnpinned,
     /// Why there is no folder of the runs' sockets to exclude.
     WindowsUnmade(String),
+    /// What exarch hides from its agents, reached through a link that they may move.
+    HiddenThroughLink {
+        link: String,
+        target: String,
+    },
     UnknownProfile {
         name: String,
         offered: Vec<String>,
@@ -30,6 +35,11 @@ impl PolicyFailure {
             Self::WindowsUnmade(why) => format!(
                 "could not exclude the folder that runs listen in, through which a command could \
                  speak as you to an agent: {why}"
+            ),
+            Self::HiddenThroughLink { link, target } => format!(
+                "exarch hides '{target}' from its agents but reaches it through '{link}', which an \
+                 agent that works in this folder may move. Name the file by '{target}', or start \
+                 exarch in another folder"
             ),
             Self::UnknownProfile { name, offered } => {
                 let name = name.escape_debug();

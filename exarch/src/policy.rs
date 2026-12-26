@@ -2,7 +2,7 @@
 //!
 //! ```text
 //!   ceiling = profile ◁ extend?
-//!   stack   = [ceiling, {restrict₁, restrict₂, ...}, deny(restricts)?, deny(credentials)?, self?]
+//!   stack   = [ceiling, {restrict₁, restrict₂, ...}, deny(files)?, deny(credentials)?, self?]
 //! ```
 //!
 //! The optional extension widens the ceiling. Restrictions are peers under it, in no order;
@@ -12,7 +12,7 @@ mod load;
 mod profile;
 
 use crate::failure::{ExarchFailure, PolicyFailure};
-use load::{absolute_in, load_capabilities_ral, load_extension_ral};
+use load::{absolute_in, load_capabilities_ral};
 use profile::resolve;
 pub(crate) use profile::spawn_profiles;
 pub use profile::{Profile, parse_profile, profile_grant};
@@ -21,9 +21,9 @@ use ral_core::authority::grant::value::{ExecTable, FsTable, Grant, Target};
 use ral_core::authority::policy::{GrantStack, Resolved, ShellVerb};
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
-use ral_core::fact::{InvalidCause, InvalidFailure, Reason};
+use ral_core::fact::{GrantFailure, InvalidCause, InvalidFailure, Reason};
 use ral_core::io::terminal::TerminalState;
-use ral_core::path::CwdPath;
+use ral_core::path::{CwdPath, shown};
 use ral_core::shell::load::LoadError;
 use std::path::{Path, PathBuf};
 
@@ -45,7 +45,7 @@ pub fn for_invocation(
     restrict_files: &[PathBuf],
     own: Option<&Path>,
 ) -> Result<Invocation, LoadError> {
-    let resolver = GrantResolver::at(EnvVars::new(), cwd.clone()).with_scratch(Some(scratch));
+    let resolver = resolver(cwd, Some(scratch))?;
     let credentials = crate::provider::credential_files();
     compose(
         &resolver,
@@ -55,6 +55,14 @@ pub fn for_invocation(
         &credentials,
         own,
     )
+}
+
+/// What a session's grants resolve against. An agent of an earlier launch may have written `cwd`,
+/// where this one only reads it.
+fn resolver(cwd: &CwdPath, scratch: Option<&str>) -> Result<GrantResolver, Error> {
+    GrantResolver::at(EnvVars::new(), cwd.clone())
+        .with_scratch(scratch)
+        .with_cwd_rewritable()
 }
 
 /// [`for_invocation`] against `resolver`, carving out `credentials`.
@@ -71,25 +79,48 @@ fn compose(
         .shell(TerminalState::default(), cwd.clone())
         .map_err(|e| e.with_context("the capability loader cannot start"))?;
 
-    let mut ceiling: Grant<Resolved> = resolve(parse_profile(profile_name)?, resolver)?;
-    if let Some(path) = extension {
-        let abs = absolute_in(cwd, path);
-        ceiling = ceiling.extend(load_extension_ral(
-            &ral_core::shell::runtime::Mooring::adrift(),
-            &mut load_shell,
-            &abs,
-            "--extend",
-            resolver,
-        )?);
-    }
+    let profile = parse_profile(profile_name)?;
+    let extension = extension.map(|path| absolute_in(cwd, path));
+    let named = (extension.as_ref()).map_or_else(String::new, |path| {
+        format!("--extend: capability file {}", shown(path))
+    });
+    let widening = (extension.as_ref())
+        .map(|path| {
+            let mooring = ral_core::shell::runtime::Mooring::adrift();
+            load_capabilities_ral(&mooring, &mut load_shell, path, "--extend")
+        })
+        .transpose()?;
 
     let mut stack = GrantStack::default();
-    stack.push(ceiling);
+    stack.push(resolve(profile, widening, &named, resolver).map_err(with_the_file)?);
 
     let restricts = push_restricts(&mut stack, &mut load_shell, restrict_files, resolver)?;
-    let stack = secure_host_stack_with(stack, &restricts, resolver, credentials, own)?;
+    let files: Vec<_> = restricts.iter().cloned().chain(extension).collect();
+    let stack = secure_host_stack_with(stack, &files, resolver, credentials, own)?;
 
     Ok(Invocation { stack, restricts })
+}
+
+/// The link, where it leads and the line to add, where `error` refuses a grant for a link that an
+/// agent may move.
+fn led(error: &Error) -> Option<[&str; 3]> {
+    if let Reason::Invalid(failure) = &error.reason
+        && let InvalidCause::Grant(GrantFailure::Led { link, target, add }) = &failure.detail.cause
+    {
+        return Some([link, target, add]);
+    }
+    None
+}
+
+/// `error`, with where a person writes the line that it asks for.
+fn with_the_file(error: Error) -> Error {
+    let hint = led(&error).map(|[.., add]| {
+        format!(
+            "Write `return [{add}]` in a file outside this folder and start exarch with `--extend` \
+             and that file, or add the line to the file that you extend it by already."
+        )
+    });
+    error.with_hints(hint)
 }
 
 /// Push what each of `files` says, as peers, and return their absolute paths.
@@ -104,13 +135,10 @@ fn push_restricts(
         .collect();
     let peers = (restricts.iter())
         .map(|path| {
-            load_capabilities_ral(
-                &ral_core::shell::runtime::Mooring::adrift(),
-                load_shell,
-                path,
-                "--restrict",
-                resolver,
-            )
+            let mooring = ral_core::shell::runtime::Mooring::adrift();
+            let grant = load_capabilities_ral(&mooring, load_shell, path, "--restrict")?;
+            let prefix = format!("--restrict: capability file {}", shown(path));
+            Ok::<_, LoadError>(grant.resolve(&prefix, resolver)?)
         })
         .collect::<Result<_, _>>()?;
     stack.push_peers(peers);
@@ -133,7 +161,7 @@ pub(crate) fn house(
     if restrict_files.is_empty() {
         return Ok(stack);
     }
-    let resolver = GrantResolver::at(EnvVars::new(), cwd.clone()).with_scratch(Some(scratch));
+    let resolver = resolver(&cwd, Some(scratch))?;
     let mut load_shell = ral_core::HostSurface::default()
         .shell(TerminalState::default(), cwd)
         .map_err(|e| e.with_context("the capability loader cannot start"))?;
@@ -141,41 +169,41 @@ pub(crate) fn house(
     Ok(secure_host_stack(stack, &restricts, &resolver)?)
 }
 
-/// Seal a host-side [`GrantStack`] with restrict-file, credential, and own-binary
+/// Seal a host-side [`GrantStack`] with capability-file, credential, and own-binary
 /// exclusions wherever filesystem or exec is restricted.
 ///
 /// # Errors
-/// Fails if any restrict, credential, or binary path cannot be resolved or excluded.
+/// Fails if any file, credential, or binary path cannot be resolved or excluded.
 pub fn secure_host_stack(
     stack: GrantStack,
-    restricts: &[PathBuf],
+    files: &[PathBuf],
     resolver: &GrantResolver,
 ) -> Result<GrantStack, Error> {
     let credentials = crate::provider::credential_files();
     let own = ral_core::authority::sandbox::pinned_arg0()
         .map(Path::to_path_buf)
         .or_else(|| std::env::current_exe().ok());
-    secure_host_stack_with(stack, restricts, resolver, &credentials, own.as_deref())
+    secure_host_stack_with(stack, files, resolver, &credentials, own.as_deref())
 }
 
 fn secure_host_stack_with(
     mut stack: GrantStack,
-    restricts: &[PathBuf],
+    files: &[PathBuf],
     resolver: &GrantResolver,
     credentials: &[PathBuf],
     own: Option<&Path>,
 ) -> Result<GrantStack, Error> {
     // Our own credentials, the sockets that take the user's word and the
-    // restrict files are the authority a grant is *made of*, never something it
+    // `--extend` and `--restrict` files are the authority a grant is *made of*, never something it
     // hands out, so they are carved out in their own layer, where no profile can
     // forget them and no `--extend` can widen them back.  Only where some
     // layer's fs restricts: an unrestricted session asked not to be confined,
     // and a layer holding these exclusions would confine its fs (on Windows, to
-    // "every path less some", which refuses every launch).  An fs-silent
-    // restrict file is thus editable by the agent, as an `--extend` file is.
+    // "every path less some", which refuses every launch).  Under an
+    // unrestricted fs both kinds of file are thus editable by the agent.
     if !stack.fs_is_top() {
-        if !restricts.is_empty() {
-            stack.push(deny_layer(restricts, resolver)?);
+        if !files.is_empty() {
+            stack.push(deny_layer(files, resolver)?);
         }
         // On Linux a mask covers only what is there when a command starts.
         for app in crate::app::APPS
@@ -227,10 +255,9 @@ pub fn for_workspace(
             InvalidCause::Path((&e).into()),
         ))))
     })?;
-    let resolver =
-        GrantResolver::at(EnvVars::new(), cwd.clone()).with_scratch(Some(scratch.spelling()));
+    let resolver = resolver(&cwd, Some(scratch.spelling()))?;
 
-    let mut ceiling = resolve(profile, &resolver)?;
+    let mut widening = None;
     if !matches!(profile, Profile::Dangerous) {
         let mut fs_read = Vec::new();
         let mut fs_write = Vec::new();
@@ -249,7 +276,7 @@ pub fn for_workspace(
             }
         }
         if !fs_read.is_empty() || !fs_write.is_empty() || !exec_allow.is_empty() {
-            let extension = Grant {
+            widening = Some(Grant {
                 fs: Some(FsTable {
                     read: fs_read,
                     write: fs_write,
@@ -260,14 +287,12 @@ pub fn for_workspace(
                     ..ExecTable::default()
                 }),
                 ..Grant::default()
-            }
-            .resolve_extension("workspace", &resolver)?;
-            ceiling = ceiling.extend(extension);
+            });
         }
     }
 
     let mut stack = GrantStack::default();
-    stack.push(ceiling);
+    stack.push(resolve(profile, widening, "workspace", &resolver)?);
     // Withhold `Detach` so host folder withdrawal accounts for every child process.
     if !matches!(profile, Profile::Dangerous) {
         let shell_layer = Grant {
@@ -297,18 +322,13 @@ pub struct Invocation {
 ///
 /// # Errors
 /// The profile is unknown or its grant cannot be resolved.
-pub fn resolve_profile(
-    profile_name: &str,
-    resolver: &GrantResolver,
-) -> Result<Grant<Resolved>, Error> {
-    let anchor = GrantResolver::at(EnvVars::new(), resolver.cwd().clone());
-    resolve(
-        parse_profile(profile_name)?,
-        &anchor.with_scratch(resolver.scratch()),
-    )
+pub fn resolve_profile(profile_name: &str, at: &GrantResolver) -> Result<Grant<Resolved>, Error> {
+    let resolver = resolver(at.cwd(), at.scratch())?;
+    resolve(parse_profile(profile_name)?, None, "", &resolver)
 }
 
-/// Deny every path in `paths`; fail the layer if any path cannot be resolved.
+/// Deny every path in `paths`; fail the layer if any path cannot be resolved, or is reached
+/// through a link that an agent may move.
 fn deny_layer(paths: &[PathBuf], resolver: &GrantResolver) -> Result<Grant<Resolved>, Error> {
     let deny = paths
         .iter()
@@ -325,6 +345,14 @@ fn deny_layer(paths: &[PathBuf], resolver: &GrantResolver) -> Result<Grant<Resol
         },
         resolver,
     )
+    .map_err(|error| match led(&error) {
+        Some([link, target, _]) => {
+            let [link, target] = [link, target].map(str::to_owned);
+            let moved = PolicyFailure::HiddenThroughLink { link, target };
+            Error::new(Reason::host(&ExarchFailure::Policy(moved)))
+        }
+        None => error,
+    })
 }
 
 /// Exclude the boot-pinned binary `own` from exec. Called only when exec is
@@ -340,12 +368,13 @@ fn self_layer(own: Option<&Path>, resolver: &GrantResolver) -> Result<Grant<Reso
         deny: vec![Target::File(WrittenPath::from(&host_absolute(exe)?))],
         ..ExecTable::default()
     };
+    // Whoever may move a link to exarch has the next launch already.
     carve_out(
         &Grant {
             exec: Some(exec),
             ..Grant::default()
         },
-        resolver,
+        &GrantResolver::at(EnvVars::new(), resolver.cwd().clone()),
     )
 }
 
@@ -553,6 +582,51 @@ mod tests {
                 exec_spawn_only: false,
             },
         );
+    }
+
+    /// A project's links open nothing, whether this launch writes there or only reads; the line
+    /// that the refusal gives, written in an extension, does.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_the_project_links_to_opens_once_an_extension_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let [work, home, secret] = ["work", "home", "secret"].map(|name| root.join(name));
+        for dir in [&work, &home, &secret] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        std::os::unix::fs::symlink(&secret, work.join("data")).unwrap();
+        let env = [("HOME", &home), ("PATH", &work.join("data"))]
+            .map(|(name, path)| (name, path.to_str().unwrap().to_owned()));
+        let resolver = GrantResolver::at(
+            EnvVars::from_pairs(env).unwrap(),
+            CwdPath::new(work).unwrap(),
+        )
+        .with_scratch(Some(scratch()))
+        .with_cwd_rewritable()
+        .unwrap();
+        let (extension, own) = (home.join("mine.ral"), home.join("exarch"));
+        let open = |profile: &str, source: &str| {
+            std::fs::write(&extension, format!("return {source}\n")).unwrap();
+            compose(&resolver, profile, Some(&extension), &[], &[], Some(&own))
+                .map(|invocation| invocation.stack)
+                .map_err(|refusal| refusal.plain())
+        };
+        let read = "[fs: [read: [`cwd data]]]";
+        for (profile, asked) in [("reasonable", "()"), ("read-only", read), ("minimal", read)] {
+            let refusal = open(profile, asked).unwrap_err();
+            let line = refusal.split_once("add `` ").expect(&refusal).1;
+            let line = line.split_once(" ``").expect(&refusal).0;
+            open(profile, &format!("[{line}]"))
+                .unwrap_or_else(|why| panic!("{profile}: {line}: {why}"));
+        }
+        // What only this launch reads, an earlier one may have written.
+        assert!(open("read-only", "()").is_ok());
+        let stack = open("minimal", "()").unwrap();
+        let trace = ral_core::test_helper::trace(&extension);
+        let runtime = ral_core::test_helper::core_runtime();
+        let read = ral_core::authority::policy::FsOp::Read;
+        assert!(!stack.admits_fs(runtime.baseline(), read, &trace));
     }
 
     /// The working directory is the first writable folder, else the first, else

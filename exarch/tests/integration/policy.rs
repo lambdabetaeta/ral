@@ -232,6 +232,11 @@ fn only_a_restriction_of_fs_puts_its_own_file_out_of_reach() {
     }
     session.writes(&sibling).unwrap();
 
+    // So too the file of an extension, though it opens the folder.
+    let mut session = compose(&dir, "minimal", Some(&restrict), &[]).unwrap();
+    session.writes(&restrict).unwrap_err();
+    session.writes(&sibling).unwrap();
+
     let exec_only = file(&dir, "exec.ral", "return [exec: [allow: [`name ls]]]\n");
     assert!(dangerous(&dir, None, &[exec_only]).stack.fs_is_top());
 }

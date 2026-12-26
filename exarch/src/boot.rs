@@ -80,7 +80,9 @@ pub fn boot_engine(
         let what = "the root's ceiling";
         Some(
             read_grant(&session.host_config, what)
-                .and_then(|grant| shell.resolve_grant(&grant, what))
+                .and_then(|grant| {
+                    grant.resolve(what, &shell.grant_resolver().with_cwd_rewritable()?)
+                })
                 .map_err(|e| e.with_context("exarch engine"))?,
         )
     };
@@ -332,7 +334,7 @@ mod tests {
             // outward grant value deliberately preserves a `name` spelling.
             let layer = ceiling.clone().expect("the fixture carries a ceiling");
             shell.with_layer(layer, |shell| {
-                let program = cwd.join("root-bin").join("root-ceiling-tool");
+                let program = cwd.join("../root-bin/root-ceiling-tool");
                 assert!(
                     shell.admits_fs(FsOp::Read, &ral_core::test_helper::trace(program)),
                     "the root PATH's program is granted"
@@ -350,7 +352,12 @@ mod tests {
         let tmp = tempfile::tempdir().expect("a temp dir");
         let tree = Tree::lay(
             tmp.path(),
-            ["/root-home/", "/root-bin/root-ceiling-tool", "/scratch/"],
+            [
+                "/work/",
+                "/root-home/",
+                "/root-bin/root-ceiling-tool",
+                "/scratch/",
+            ],
         );
         std::fs::set_permissions(
             tree.path("/root-bin/root-ceiling-tool"),
@@ -369,7 +376,7 @@ mod tests {
             }),
             ..Grant::default()
         };
-        let at = EnginePath::Host(tree.root().to_path_buf());
+        let at = EnginePath::Host(tree.path("/work"));
         let session = FreshSession {
             env: EnvVars::from_pairs([
                 (SCRATCH_VAR, tree.at("/scratch")),

@@ -434,7 +434,10 @@ mod lookup {
                 (error, shell.local.audit.close(scope))
             });
             assert!(matches!(error.reason, Reason::Denied(_)), "{error:?}");
-            let unfound = format!("'{name}' is not in any PATH directory the grant allows");
+            let unfound = format!(
+                "'{name}' is not in any PATH directory the grant allows; a link there is judged by \
+                 where it leads, so a grant names that file: `` `absolute '/path/to/it' ``"
+            );
             assert_eq!(error.hints(), [unfound.as_str().into()]);
             let [remedy] = &error.reason.advice()[..] else {
                 panic!("the denial supplies its remedy");

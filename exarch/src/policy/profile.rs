@@ -12,11 +12,10 @@
 
 use crate::failure::{ExarchFailure, PolicyFailure};
 use ral_core::authority::grant::freeze::GrantResolver;
-use ral_core::authority::grant::value::Grant;
+use ral_core::authority::grant::value::{ExtendedGrant, Grant};
 use ral_core::authority::policy::Resolved;
-use ral_core::data::FOValue;
 use ral_core::error::Error;
-use ral_core::fact::{InvalidCause, InvalidFailure, Reason};
+use ral_core::fact::Reason;
 use ral_core::io::terminal::TerminalState;
 use ral_core::path::CwdPath;
 use ral_core::source::SourceOrigin;
@@ -136,39 +135,34 @@ pub fn profile_grant(profile: Profile) -> Result<Grant, Error> {
         .shell(TerminalState::default(), root)
         .map_err(|e| e.with_context(format!("{what} cannot load")))?;
     let origin = SourceOrigin::named(format!("<built-in:{profile}>"));
-    let val = super::load::load(&what, || {
-        ral_core::shell::load::evaluate_closed(
+    let loaded = super::load::load(&what, || {
+        ral_core::shell::load::profile::load_capabilities_from_str(
             &ral_core::shell::runtime::Mooring::adrift(),
             &mut shell,
             profile.source(),
             &origin,
-            Some(ral_core::typecheck::table::declared(
-                ral_core::typecheck::Form::Grant,
-            )),
         )
-    })
-    .map_err(|e| match e {
+    });
+    loaded.map_err(|e| match e {
         ral_core::shell::load::LoadError::Run(ral_core::shell::runtime::Break::Error(err)) => err,
         other => unreachable!(
             "built-in profile '{profile}' must compile and settle:\n{}",
             other.plain()
         ),
-    })?;
-    let data = FOValue::try_from(&val).map_err(|e| {
-        Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
-            what,
-            InvalidCause::NonData(e),
-        ))))
-    })?;
-    ral_core::shell::grant::read_profile(&data, &format!("capability file <built-in:{profile}>"))
+    })
 }
 
-/// Resolve `profile` to a [`Grant<Resolved>`], every spelling walked against `resolver`.
+/// Resolve `profile` and what extends it, `named` in errors, as one, every spelling walked
+/// against `resolver`.
 pub(super) fn resolve(
     profile: Profile,
+    extension: Option<Grant>,
+    named: &str,
     resolver: &GrantResolver,
 ) -> Result<Grant<Resolved>, Error> {
-    profile_grant(profile)?.resolve(&format!("capability file <built-in:{profile}>"), resolver)
+    let grant = profile_grant(profile)?;
+    let prefix = format!("capability file <built-in:{profile}>");
+    ExtendedGrant { grant, extension }.resolve([&prefix, named], resolver)
 }
 
 #[cfg(test)]
@@ -214,7 +208,7 @@ mod tests {
     }
 
     fn layer(profile: Profile, resolver: &GrantResolver) -> Grant<Resolved> {
-        resolve(profile, resolver).unwrap_or_else(|e| panic!("{profile}: {e:?}"))
+        resolve(profile, None, "", resolver).unwrap_or_else(|e| panic!("{profile}: {e:?}"))
     }
 
     fn exec_profiles() -> impl Iterator<Item = Profile> {
@@ -311,14 +305,15 @@ mod tests {
         }
 
         fn extend(profile: Grant<Resolved>, source: &str) -> Grant<Resolved> {
-            let extension = ral_core::shell::load::profile::load_extension_from_str(
+            let extension = ral_core::shell::load::profile::load_capabilities_from_str(
                 &ral_core::shell::runtime::Mooring::adrift(),
                 &mut core_shell(),
                 source,
                 &SourceOrigin::named("<test-extension>"),
-                &resolver_at("/work"),
             );
-            profile.extend(extension.unwrap_or_else(|e| panic!("{source}: {e:?}")))
+            let extension = extension.unwrap_or_else(|e| panic!("{source}: {e:?}"));
+            let resolver = resolver_at("/work");
+            profile.extend(extension.resolve_extension("test", &resolver).unwrap())
         }
 
         /// What `place` resolves to, as a grant writes it.

@@ -225,6 +225,10 @@ restricts. The file's allowances and exclusions join the base's before any
   `--base dangerous --extend git.exarch.ral` stays unrestricted, apart from
   exarch's own binary, and an extension with an exclusion yields "every
   request, less the exclusions";
+- what the agent may rewrite, the working folder included, decides nothing the
+  launch allows or denies: a folder, program or denial reached through a link
+  there stops the launch, which prints the line that says where it leads. Put
+  that line in the extension. A `` `name `` passes over such files;
 - verb lists join by union: an extension can add a `shell` or `editor` verb
   the base lacks, a base cannot withhold a verb (`detach` included) against
   an extension, and a base that omits a verb list keeps every verb.
@@ -427,10 +431,10 @@ git dependencies at all.
 - **Activation reads what a policy means.** A layer that restricts nothing,
   such as a filesystem that writes the root and excludes nothing, activates no
   launch hardening. exarch pushes its credential layer, and the exclusion of
-  each `--restrict` file, only where some filesystem restricts: `--base
+  each `--extend` and `--restrict` file, only where some filesystem restricts: `--base
   dangerous --extend` with a positive-only `fs` gets none, and with an `fs`
-  exclusion it does. A restriction file that leaves `fs` silent is therefore
-  editable by the agent, as an `--extend` file is.
+  exclusion it does. Under an unrestricted `fs` both kinds of file are therefore
+  editable by the agent.
 
 ## What exclusions cannot do
 

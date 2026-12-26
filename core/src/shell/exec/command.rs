@@ -422,7 +422,9 @@ impl Command<Lookup> {
                 return Err(if no_allowed_directory {
                     refusal.map_error(|error| {
                         error.with_hint(format!(
-                            "'{shown}' is not in any PATH directory the grant allows"
+                            "'{shown}' is not in any PATH directory the grant allows; a link there is \
+                             judged by where it leads, so a grant names that file: \
+                             `` `absolute '/path/to/it' ``"
                         ))
                     })
                 } else {
