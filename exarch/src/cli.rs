@@ -279,9 +279,11 @@ pub struct Launch {
 
     /// Start a simple interactive conversation with the model.
     ///
-    /// Chat mode gives the model no tools and none of Exarch's normal agent
-    /// instructions. Exarch still records the conversation. You cannot combine
-    /// chat mode with `--headless`, `--prompt`, `--system` or `--edit`.
+    /// Chat mode gives the model none of Exarch's tools or normal agent
+    /// instructions. The provider's own web search stays, unless `--base` or
+    /// `--restrict` withholds the network. Exarch still records the
+    /// conversation. You cannot combine chat mode with `--headless`, `--prompt`,
+    /// `--system` or `--edit`.
     #[arg(long = "chat", conflicts_with = "system_files")]
     pub chat: bool,
 

@@ -282,6 +282,20 @@ fn a_child_gets_parent_meet_narrowing_without_replay_at_any_depth() {
 }
 
 #[test]
+fn a_helper_kept_off_the_network_is_offered_no_hosted_search() {
+    for (grant, offered) in [
+        ("`inherit", true),
+        ("`confined", false),
+        ("`restrict [net: `offline]", false),
+    ] {
+        let parent = Agent::for_test_with(TestLaunch::new("system")).unwrap();
+        assert!(parent.may_search());
+        let child = marshalled_child(&parent, "child", grant);
+        assert_eq!(child.may_search(), offered, "{grant}");
+    }
+}
+
+#[test]
 fn a_fork_inherits_from_memory_without_reading_the_record() {
     use crate::bus::{Command, Read};
 

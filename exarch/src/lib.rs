@@ -451,7 +451,6 @@ fn run_local(
     );
     let bound = resume.as_mut().and_then(|resume| resume.scratch.take());
     let disk_warn_bytes = config::disk_warn_bytes()?;
-    let search = net_policy::load()?.search;
     let opened = prepare_provider(&c.on, cwd, &process.holdings, resume.is_some())?;
     // Bound first, so that it goes last.
     let (_unbegun, run, lock, resumed) = run_of(resume, cwd.as_path(), mode)?;
@@ -464,6 +463,7 @@ fn run_local(
     let own = ral_core::authority::sandbox::pinned_arg0();
     let stack = policy::for_invocation(scratch.spelling(), sandbox, own)
         .map_err(|e| e.with_hints(kept).plain())?;
+    let search = stack.net().is_none() && net_policy::load()?.search;
     let boot_floor = ral_core::Runtime::bare(terminal)
         .map_err(|e| e.with_context("exarch cannot start").plain())?;
     // Chat registers no tools, so there is nothing for a system prompt to say.

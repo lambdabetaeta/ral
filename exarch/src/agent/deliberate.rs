@@ -149,7 +149,7 @@ impl Agent {
                 system: self.body.log.context().system(),
                 transcript: &messages,
                 tools: self.fleet.launch.policy.tools,
-                search: self.fleet.launch.policy.search,
+                search: self.may_search(),
                 lasting: self.lasting(),
                 cache_key: &self.cache_key(),
             },
@@ -473,12 +473,18 @@ impl Agent {
         Ok(body.sent() < before)
     }
 
+    /// Whether the provider's web search is offered: not to a helper whose grant withholds the
+    /// network.
+    pub(super) fn may_search(&self) -> bool {
+        self.fleet.launch.policy.search
+            && (self.body.log.grants().open()).is_ok_and(|held| held.net().is_none())
+    }
+
     /// A Claude refuses a thought signed under other tools than the request
     /// carries, so a fold first leaves those behind.
     fn fold_on_changed_tools(&mut self) -> Result<(), Unavailable> {
         let provider = &self.body.client;
-        let policy = &self.fleet.launch.policy;
-        let tools = provider.tools_digest(policy.tools, policy.search);
+        let tools = provider.tools_digest(self.fleet.launch.policy.tools, self.may_search());
         if (self.body.log.context()).thought_under_other_tools(provider, &tools) {
             self.body.fold(None)?;
         }
