@@ -210,7 +210,11 @@ fn a_locally_struck_stage_is_interrupted_without_a_sentinel() {
             assert_eq!(home.cause(), Some(CancelCause::ReaderGone));
             collect.drive();
             collect
-                .fold(&Mooring::adrift(), &mut crate::test_helper::core_shell())
+                .fold(
+                    None,
+                    &Mooring::adrift(),
+                    &mut crate::test_helper::core_shell(),
+                )
                 .expect("the collector forgives the stage's own stop");
         }
     );

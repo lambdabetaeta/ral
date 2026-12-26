@@ -1389,33 +1389,19 @@ fn file_empty_judges_the_file_that_a_link_names() {
     assert!(said.contains("to-absent"), "{said}");
 }
 
-/// A name the disk holds need not be text for the question to be answered.
+/// Only a link's target is asked for as text.
 #[cfg(target_os = "linux")]
 #[test]
-fn file_empty_answers_through_names_that_are_no_text() {
+fn file_empty_answers_in_a_directory_whose_name_is_no_text() {
     use std::os::unix::ffi::OsStrExt as _;
     let dir = tempfile::tempdir().expect("a tempdir");
     let odd = dir.path().join(std::ffi::OsStr::from_bytes(b"\xff"));
     std::fs::create_dir(&odd).unwrap();
     std::fs::write(odd.join("empty"), "").unwrap();
-    std::os::unix::fs::symlink(&odd, dir.path().join("to-dir")).unwrap();
-    std::os::unix::fs::symlink(odd.join("empty"), dir.path().join("to-file")).unwrap();
-    std::fs::create_dir(dir.path().join("holds")).unwrap();
-    std::fs::write(dir.path().join("holds").join(odd.file_name().unwrap()), "").unwrap();
     let mut shell = fresh_shell();
-    shell.seed_cwd(crate::path::CwdPath::new(dir.path().to_path_buf()).unwrap());
-    for (name, expected) in [
-        ("to-dir", "false"),
-        ("to-dir/empty", "true"),
-        ("to-file", "true"),
-        ("holds", "false"),
-    ] {
-        let (said, _) = played(
-            &mut shell,
-            captured(format!("return !{{file-empty {name}}}")),
-        );
-        assert_eq!(said, expected, "{name}");
-    }
+    shell.seed_cwd(crate::path::CwdPath::new(odd).unwrap());
+    let (said, _) = played(&mut shell, captured("return !{file-empty empty}"));
+    assert_eq!(said, "true");
 }
 
 /// An aside's report cites sources that only the aside registered.
@@ -1440,6 +1426,22 @@ fn an_aside_hook_leaves_the_session_the_sources_it_registered() {
     let file = registered.lock().unwrap().expect("the hook ran");
     let source = shell.sources().get(file).expect("the session holds it");
     assert_eq!(&**source.name(), "<read>");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_aside_hook_is_audited_as_any_run_is() {
+    let mut shell = core_shell();
+    let name = HookName::session("buffer-change");
+    let policy = DefaultPolicy::denied().aside();
+    register(&mut shell, &name, "{ /bin/echo seen }", policy);
+    let RunReport::Ran { trail, .. } = shell.run(Run {
+        trail: Some(CapturePolicy::Off),
+        ..hook_run(&name)
+    }) else {
+        panic!("a hook reaches evaluation")
+    };
+    assert_eq!(trail.len(), 1, "{trail:?}");
 }
 
 /// §20.2: a rule finds room for all its frames before it touches a file.

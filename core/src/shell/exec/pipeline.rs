@@ -95,15 +95,17 @@ fn finish(
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
-    if let Err(failure) = &launched {
+    let failed = launched.err().map(|failure| {
         // Argument order keeps the group alive if rollback unwinds.
-        collect.roll_back(Break::clone(&failure.reason));
-    }
-    let value = join(collect, group, mooring, shell);
+        collect.roll_back();
+        (*failure.reason, failure.drains)
+    });
+    let (unstarted, drains) = failed.unzip();
+    let value = join(collect, group, unstarted, mooring, shell);
     // A failed joined launch may leave descendants holding its streams.
     // The owner must finish rollback before we wait for those drains.
-    if let Err(failure) = launched {
-        failure.settle(&shell.scope);
+    if let Some(drains) = drains {
+        drains.join_under(&shell.scope, || {});
     }
     value
 }
@@ -114,6 +116,7 @@ fn finish(
 fn join(
     mut collect: CollectState,
     mut group: PipelineGroup,
+    unstarted: Option<Break>,
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Value> {
@@ -123,7 +126,7 @@ fn join(
     if let Some(cause) = shell.scope.cause() {
         collect.cancel_all(cause);
     }
-    let value = collect.fold(mooring, shell);
+    let value = collect.fold(unstarted, mooring, shell);
     drop(group);
     value
 }
@@ -259,10 +262,10 @@ mod tests {
         assert_eq!(bytes.take().bytes, MARKER);
     }
 
-    /// §9.2: an `exit` outranks a later stage's failure to start, and of two
-    /// errors the earlier stage's wins.
+    /// §20.8: an `exit` outranks a later stage's failure to start; an error,
+    /// which may be a stage's answer to the teardown, doesn't.
     #[test]
-    fn a_failed_start_is_ranked_after_the_stages_that_ran() {
+    fn a_failed_start_is_ranked_before_the_stages_that_ran() {
         use crate::shell::runtime::{Error, Escape};
         let failure = |said: &str| {
             Break::from(Error::new(crate::fact::Reason::raised(
@@ -273,7 +276,7 @@ mod tests {
         let stop = || Break::stopped(CancelCause::Interrupted, None);
         for (ran, unstarted, expected) in [
             (Err(Escape::Exit(7).into()), failure("later"), "exit 7"),
-            (Err(failure("earlier")), failure("later"), "earlier"),
+            (Err(failure("earlier")), failure("later"), "later"),
             (Err(failure("earlier")), stop(), "interrupted"),
         ] {
             let mut shell = crate::test_helper::core_shell();

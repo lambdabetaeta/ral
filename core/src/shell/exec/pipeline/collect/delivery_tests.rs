@@ -81,7 +81,9 @@ fn both_settlement_paths_finish_a_sent_cut_without_rewriting_the_filed_exit() {
             let settled = if lone {
                 collect.settle_lone()
             } else {
-                collect.fold(&Mooring::adrift(), &mut shell).map(|_| ())
+                collect
+                    .fold(None, &Mooring::adrift(), &mut shell)
+                    .map(|_| ())
             };
             let _ = publish.send(settled);
         });

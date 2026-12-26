@@ -1222,7 +1222,7 @@ ral starts all stages and waits for all of them. A failure in any stage fails th
 
 An `exit` in a stage, or a stop reaching a stage from outside the pipeline, ends the pipeline at once: the other stages are torn down, and the pipeline forgives what that teardown stops.
 
-Before any stage starts, the program of every stage that is a call to a program is looked up, as things then stand, and judged by the grant; if one is missing or refused, no stage runs and no argument is computed. A stage that fails to start for another reason fails the pipeline, and which other stages have run by then is not promised.
+Before any stage starts, the program of every stage that is a call to a program is looked up, as things then stand, and judged by the grant; if one is missing or refused, no stage runs and no argument is computed. A stage that fails to start for another reason ends the pipeline at once in the same way, and which other stages have run by then is not promised. Its failure ranks as if its stage came first, since a plain failure of another may only be that stage's answer to the teardown.
 
 **The departed reader.** A reader often stops before its producer has finished:
 
@@ -2294,7 +2294,7 @@ A relative path is read against the working directory, which is always absolute.
 
 `glob` matches `?`, `*`, `[…]`, `[!…]` and `{a,b}` within one name and `**` across names. A wildcard never matches a name starting with `.`: a dotfile is matched only by a component naming it literally, and a wildcard component that could match only such names (`.h*`, `[.]env`, `{.env,.git}`) is refused. A directory the pattern reaches that cannot be entered, an entry that cannot be examined or a matching name that is not UTF-8 fails the glob; an entry removed while it runs is absent, and one the grant withholds is not listed. A `~/*` pattern is expanded as any word, so a `*`, `[` or `{` in the home's path is read as a wildcard. A relative match beginning with `-` is returned as `./-…`.
 
-`file-empty path` is true of a file with no bytes and of a directory with no entries that `list-dir` would show, links followed. `line-count` and `extension` come from the prelude. `extension` is the Option of what follows the last dot of a path's last component, when a non-dot precedes it: `a.tar.gz` has `gz`, `foo.` the empty extension, and `Makefile`, `.bashrc`, `..hidden` and `..` none. `line-count` counts lines by the line rule in bounded memory.
+`file-empty`, `line-count` and `extension` come from the prelude. `file-empty` follows links. `extension` is the Option of what follows the last dot of a path's last component, when a non-dot precedes it: `a.tar.gz` has `gz`, `foo.` the empty extension, and `Makefile`, `.bashrc`, `..hidden` and `..` none. `line-count` counts lines by the line rule in bounded memory.
 
 Changes to the filesystem use programs such as `cp`, `mv`, `rm`, `mkdir` and `ln`; there are no duplicate builtins.
 
@@ -3414,7 +3414,7 @@ A worker stopped by a cancel or a deadline from inside the session ends in an *e
 ⟨M1 | ... | Mn, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ error e
      if some Mi, past the binds of its arguments, is a call of a program that is missing or refused, which S' notes;
      no stage starts, and none of its arguments is computed
-⟨M1 | ... | Mn, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ verdict(o1, ..., oi, X)
+⟨M1 | ... | Mn, γ | κ ; S⟩ ⟶ ⟨κ ; S'⟩ ⊳ verdict(X, o1, ..., oi)
      if stage i+1 can't be started, for X: those that were started are torn down, to their ends o1 … oi,
      and those after it never start
 ```

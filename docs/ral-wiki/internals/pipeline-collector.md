@@ -63,7 +63,7 @@ The collector forgives thread stops by node identity and external deaths by the 
 5. An unbounded drain of the remaining events.
 
 - Teardown arms sentinels without marking new dead edges and ignores their kill requests, so a shielded cleanup can still write on an edge abandoned during teardown.
-- A launch that fails part-way is `roll_back`: `cancel_all` under the cause in force, else `Cancelled`, then the join as for any pipeline. The launch's failure is ranked in the verdict as the ending of the stage after the last one started.
+- A launch that fails part-way is `roll_back`: `cancel_all` under the cause in force, else `Cancelled`, then the join as for any pipeline. The launch's failure is ranked first in the verdict: an exit or a stop of a stage outranks it, but an error, which may be a stage's answer to the teardown, does not hide it.
 - A dropped collector with a stage unobserved writes `Terminated` on every live thread stage, runs `kill_live` and joins no pump; each unobserved thread stage cancels and joins itself in its own `Drop`. A stage handle drops its edge hold before it joins, so a writer blocked on that edge fails on the broken pipe instead of holding the join.
 - The anchor is reaped last, when the last handle on its group drops ([[invariants/a-group-id-is-held-until-its-last-kill|a-group-id-is-held-until-its-last-kill]]).
 

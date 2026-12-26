@@ -665,7 +665,7 @@ pub(crate) struct Started {
 #[must_use = "settle failed-start drains after owner teardown"]
 pub(crate) struct StartFailure {
     pub(super) reason: Box<Break>,
-    drains: Drains,
+    pub(super) drains: Drains,
 }
 
 impl From<Break> for StartFailure {

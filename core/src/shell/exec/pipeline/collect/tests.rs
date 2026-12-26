@@ -227,7 +227,7 @@ fn returned(ix: usize, settled: Settled<()>) -> Event {
 
 fn fold_of(state: CollectState) -> Settled<Value> {
     let mut shell = crate::test_helper::core_shell();
-    state.fold(&Mooring::adrift(), &mut shell)
+    state.fold(None, &Mooring::adrift(), &mut shell)
 }
 
 #[test]

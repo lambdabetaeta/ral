@@ -131,11 +131,16 @@ impl Shell {
         })
     }
 
-    /// Run `body` on a join of the session, keeping the sources it registers:
-    /// its report cites them.
+    /// Run `body` on a join of the session, keeping its trail and the sources
+    /// it registers: its report cites them.
     fn beside(&mut self, body: impl FnOnce(&mut Self) -> RunReport) -> RunReport {
         let mut aside = self.join_session();
+        let policy = self.local.audit.active_policy();
+        aside.local.audit.install_active_policy(policy);
         let report = body(&mut aside);
+        for fact in aside.local.audit.take_trail() {
+            self.local.audit.push(fact);
+        }
         self.session.sources.rejoin(&aside.session.sources);
         report
     }

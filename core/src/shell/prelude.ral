@@ -264,6 +264,16 @@ let with-temp-file = { |body| guard { temp-file } $body { |f _| rm -f $f } }
 # wrappers they replaced did not.
 ## Count a file's lines by `from-lines`' rule, in bounded memory.
 let line-count  = { |p| fold-lines { |n _| return $[$n + 1] } $[0] < $p }
+## true if a file has zero bytes or a directory has no entries.
+let file-empty  = { |p|
+    if !{is-dir $p} {
+        is-empty !{list-dir $p}
+    } else {
+        let file = if !{is-link $p} { resolve-path $p } else { return $p }
+        $[!{file-info $file}[size] == 0]
+    }
+}
+
 # Map utilities
 ## Map keys to [key, value] pairs.
 let entries = { |m| map { |k| return [$k, $m[$k]] } !{keys $m} }
