@@ -43,7 +43,7 @@ A deny that would hide `/proc`, through which bwrap execs the trampoline, is ref
 
 ## Where the host refuses a mount
 
-`Wrapper::of_process` probes `SandboxFeatures` once from the boot pins. Unavailable mounts may require a substitute or limit the isolation available on the host.
+`SandboxFeatures::of` probes each pinned bwrap when a launch first wants it, and keeps what it answers. A bwrap that builds no envelope refuses the launch in its own words; a probe that was cut short, for want of a process or a descriptor or by a signal, refuses it too, for to take that for an answer would give up an isolation the host can build. Neither is kept, so the next launch asks again. Unavailable mounts may require a substitute or limit the isolation available on the host.
 
 - **A fresh devpts.** A rootless container's mount layer refuses it, so `--dev` fails; `render_dev` lays out the same shape by hand: a tmpfs, the device nodes bound in and a fresh `/dev/shm`, with no devpts. The child keeps the terminals it inherits as descriptors and allocates none, since the host's devpts is shared and any view of it leaks host terminals.
 - **A fresh procfs.** A runtime that masks `/proc` makes the kernel refuse the procfs a pid namespace needs; `--unshare-pid` is emitted only where the table can be hidden.

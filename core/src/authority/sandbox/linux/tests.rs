@@ -1,8 +1,8 @@
 use super::landlock::{Abi, Landlock, Landlocked};
 use super::shown::{Bind, CGROUP, open_object, own_cgroup};
 use super::{
-    Binds, Builds, GpuNodes, Layer, Pinned, SandboxFeatures, Shown, Wrapper, bwrap_argv,
-    bwrap_command, pin_bwrap,
+    Binds, GpuNodes, Layer, Pinned, SandboxFeatures, Shown, Wrapper, bwrap_argv, bwrap_command,
+    pin_bwrap,
 };
 use crate::Role;
 use crate::authority::grant::value::{FsTable, Grant};
@@ -40,7 +40,6 @@ const WHOLE: SandboxFeatures = SandboxFeatures {
     virtual_dev: true,
     private_cgroup: true,
     landlock: Landlock::At(Abi::SCOPES),
-    builds: Builds::ByFd,
 };
 
 /// A tempdir and the real path of its root.

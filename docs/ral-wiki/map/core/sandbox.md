@@ -31,7 +31,7 @@ covers_paths: [core/src/authority/sandbox/, core/src/authority/sandbox.rs]
 - `linux/shown.rs` — `Shown`, `Bind`, `Binds`, `Layer`, `Deny`: the mount plan. `DenyMask` is one of `EmptyDir`, `UnopenableNode`, `OnItsTarget`, `LeftAbsent`.
 - `linux/landlock.rs` — `plan`, `build`, `View`, `Landlocked`, `Walk::clean`, `Walk::whole`, `admit_sockets`, `BASELINE_ABI`, `RENDERS_EXEC`: the exec, scope and socket ruleset ([[decisions/260906_landlock-exec-layer|landlock-exec-layer]]).
 - `linux/seccomp.rs` — `DENY_RULES`, `confinement_programs`, `killed`: the typed syscall deny-set ([[decisions/260906_seccomp-is-a-typed-deny-set|seccomp-is-a-typed-deny-set]]).
-- `linux/host.rs` — `SandboxFeatures`, probed once per process by `Wrapper::of_process`; `linux/gpu.rs` — `GpuNodes`.
+- `linux/host.rs` — `SandboxFeatures`, what each pinned bwrap builds here, kept once it has answered (`SandboxFeatures::of`); `linux/gpu.rs` — `GpuNodes`.
 
 ## macOS — [[internals/seatbelt-profile|seatbelt-profile]]
 

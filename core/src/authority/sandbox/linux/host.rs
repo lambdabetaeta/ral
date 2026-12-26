@@ -2,13 +2,14 @@
 //! masks `/proc` can prevent fresh procfs and devpts mounts. Report unavailable
 //! isolation; its absence does not reject a grant.
 
+use super::Bwrap;
 use super::landlock::Landlock;
 use crate::Role;
 use crate::authority::sandbox::reexec::Pinned;
 use crate::authority::sandbox::warrant::FdPlan;
 use crate::fact::{
     BwrapProbeFailure, LaunchFailure, NativeStatus, OsFailure, ParcelRole, PrepareCause,
-    PrepareFailure, PrepareStep,
+    PrepareFailure, PrepareStep, UnavailableFailure,
 };
 use crate::path::RealPath;
 use crate::site::{Silent, site};
@@ -30,86 +31,93 @@ pub(crate) struct SandboxFeatures {
     pub(crate) private_cgroup: bool,
     /// What the kernel's Landlock version probe answered.
     pub(crate) landlock: Landlock,
-    pub(crate) builds: Builds,
-}
-
-/// What the pinned bwrap builds on this host.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Builds {
-    /// Accepts descriptor binds (`--ro-bind-fd`, bwrap 0.8.0) and rejects
-    /// symlinked destinations (bwrap 0.10.0).
-    ByFd,
-    /// No envelope at all, for the reason bwrap gave.
-    Nothing(BwrapProbeFailure),
 }
 
 impl SandboxFeatures {
-    pub(super) fn probe(bwrap: &Pinned, trampoline: &Pinned) -> Self {
-        let builds =
-            |pieces: &[&str]| bwrap_builds(bwrap, trampoline, pieces, FdPlan::default()).is_ok();
-        Self {
-            private_pids: builds(&["--unshare-pid", "--proc", "/proc"]),
-            virtual_dev: builds(&["--dev", "/dev"]),
-            private_cgroup: builds(&["--unshare-cgroup"]),
-            landlock: Landlock::probe(),
-            builds: Builds::probe(bwrap, trampoline),
+    /// What `bwrap` builds here, probed until it has answered.
+    ///
+    /// # Errors
+    /// No envelope at all, or no answer: neither is kept, so the next launch
+    /// asks again.
+    pub(super) fn of(
+        (pin, known): &Bwrap,
+        trampoline: &Pinned,
+    ) -> Result<Self, UnavailableFailure> {
+        if let Some(features) = known.get() {
+            return Ok(features.clone());
         }
+        let probed = Self::probe(pin, trampoline).map_err(|cause| {
+            let binary = crate::path::shown(pin.arg0());
+            UnavailableFailure::BwrapProbe { binary, cause }
+        })?;
+        Ok(known.get_or_init(|| probed).clone())
+    }
+
+    fn probe(bwrap: &Pinned, trampoline: &Pinned) -> Result<Self, BwrapProbeFailure> {
+        binds_by_fd(bwrap, trampoline)?;
+        let builds =
+            |pieces: &[&str]| built(bwrap_builds(bwrap, trampoline, pieces, FdPlan::default()));
+        Ok(Self {
+            private_pids: builds(&["--unshare-pid", "--proc", "/proc"])?,
+            virtual_dev: builds(&["--dev", "/dev"])?,
+            private_cgroup: builds(&["--unshare-cgroup"])?,
+            landlock: Landlock::probe(),
+        })
     }
 }
 
-impl Builds {
-    /// Check a bare sandbox first, then require a descriptor bind to succeed
-    /// at a directory and fail at a symlink to that directory.
-    fn probe(bwrap: &Pinned, trampoline: &Pinned) -> Self {
-        if let Err(why) = bwrap_builds(bwrap, trampoline, &[], FdPlan::default()) {
-            return Self::Nothing(why);
-        }
-        let root = match super::shown::open_dir_nofollow(&RealPath::universal()) {
-            Ok(Some(root)) => root,
-            Ok(None) => return Self::Nothing(BwrapProbeFailure::RootAbsent),
-            Err(e) => return Self::Nothing(BwrapProbeFailure::RootOpen(e)),
-        };
-        // Distinguish failure to lend `/` from failure to mount it at `dest`.
-        let mount_root_at =
-            |dest: &str| -> Result<Result<(), BwrapProbeFailure>, BwrapProbeFailure> {
-                let mut fds = FdPlan::default();
-                let at = fds
-                    .lend(root.as_fd(), ParcelRole::Bind("/".into()))
-                    .map_err(BwrapProbeFailure::Lend)?
-                    .to_string();
-                let pieces = [
-                    "--tmpfs",
-                    "/tmp",
-                    "--dir",
-                    "/tmp/real",
-                    "--symlink",
-                    "real",
-                    "/tmp/link",
-                    "--ro-bind-fd",
-                    &at,
-                    dest,
-                ];
-                Ok(bwrap_builds(bwrap, trampoline, &pieces, fds))
-            };
-        match mount_root_at("/tmp/real") {
-            Ok(Ok(())) => {}
-            Ok(Err(why)) | Err(why) => return Self::Nothing(why),
-        }
-        Self::after_redirect_probe(mount_root_at("/tmp/link"))
+/// Whether a probe built what it asked for.
+///
+/// # Errors
+/// Anything but bwrap's own refusal, an exit with 1: a signal, in the sandbox
+/// or out of it, or a want of processes, memory or descriptors, which only its
+/// words tell, says nothing of the host.
+fn built(probe: Result<(), BwrapProbeFailure>) -> Result<bool, BwrapProbeFailure> {
+    const WANT: [&str; 3] = ["temporarily unavailable", "memory", "open files"];
+    let wanting = |said: &String| WANT.iter().any(|word| said.contains(word));
+    match probe {
+        Ok(()) => Ok(true),
+        Err(BwrapProbeFailure::Exited {
+            status: NativeStatus::Exited(1),
+            stderr,
+        }) if !stderr.as_ref().is_some_and(wanting) => Ok(false),
+        Err(why) => Err(why),
     }
+}
 
-    fn after_redirect_probe(
-        result: Result<Result<(), BwrapProbeFailure>, BwrapProbeFailure>,
-    ) -> Self {
-        match result {
-            Ok(Err(BwrapProbeFailure::Exited {
-                status: NativeStatus::Exited(code),
-                ..
-            })) if code != 0 => Self::ByFd,
-            Ok(Ok(())) => Self::Nothing(BwrapProbeFailure::RedirectedDestinationAccepted),
-            Ok(Err(why)) | Err(why) => Self::Nothing(why),
-        }
+/// Check a bare sandbox first, then require a descriptor bind (`--ro-bind-fd`,
+/// bwrap 0.8.0) to succeed at a directory and fail at a symlink to that
+/// directory (bwrap 0.10.0).
+fn binds_by_fd(bwrap: &Pinned, trampoline: &Pinned) -> Result<(), BwrapProbeFailure> {
+    bwrap_builds(bwrap, trampoline, &[], FdPlan::default())?;
+    let root = super::shown::open_dir_nofollow(&RealPath::universal())
+        .map_err(BwrapProbeFailure::RootOpen)?
+        .ok_or(BwrapProbeFailure::RootAbsent)?;
+    let mount_root_at = |dest: &str| {
+        let mut fds = FdPlan::default();
+        let at = fds
+            .lend(root.as_fd(), ParcelRole::Bind("/".into()))
+            .map_err(BwrapProbeFailure::Lend)?
+            .to_string();
+        let pieces = [
+            "--tmpfs",
+            "/tmp",
+            "--dir",
+            "/tmp/real",
+            "--symlink",
+            "real",
+            "/tmp/link",
+            "--ro-bind-fd",
+            &at,
+            dest,
+        ];
+        bwrap_builds(bwrap, trampoline, &pieces, fds)
+    };
+    mount_root_at("/tmp/real")?;
+    if built(mount_root_at("/tmp/link"))? {
+        return Err(BwrapProbeFailure::RedirectedDestinationAccepted);
     }
+    Ok(())
 }
 
 /// Probe bwrap with `pieces`, running the pinned trampoline as an anchor.
@@ -175,6 +183,7 @@ fn probe_spawn_error(
 mod tests {
     use super::*;
     use std::os::fd::AsRawFd;
+    use std::sync::OnceLock;
 
     #[test]
     fn probe_preparation_is_not_spawn_or_capability_evidence() {
@@ -187,10 +196,7 @@ mod tests {
             })
         ));
         assert_eq!(failure.advice(), [] as [String; 0]);
-        assert_eq!(
-            Builds::after_redirect_probe(Ok(Err(failure.clone()))),
-            Builds::Nothing(failure)
-        );
+        assert_eq!(built(Err(failure.clone())), Err(failure));
     }
 
     #[test]
@@ -213,10 +219,7 @@ mod tests {
                 ))),
             })
         );
-        assert_eq!(
-            Builds::after_redirect_probe(Ok(Err(failure.clone()))),
-            Builds::Nothing(failure)
-        );
+        assert_eq!(built(Err(failure.clone())), Err(failure));
         let native = probe_spawn_error(
             &std::io::Error::from_raw_os_error(libc::ENOENT),
             Evidence::new().unwrap(),
@@ -267,7 +270,7 @@ mod tests {
                     "case \"$*\" in\n*--ro-bind-fd*) printf '%s\\n' '{reason}' >&2; exit 1;;\nesac\nexit 0\n"
                 ),
             );
-            let Builds::Nothing(why) = Builds::probe(&bwrap, &trampoline()) else {
+            let Err(why) = binds_by_fd(&bwrap, &trampoline()) else {
                 panic!("a failed descriptor mount must refuse the envelope");
             };
             assert!(
@@ -286,17 +289,59 @@ mod tests {
     #[test]
     fn the_probe_answers_for_the_bwrap_it_is_given() {
         let dir = tempfile::tempdir().unwrap();
-        let builds = fake_bwrap(dir.path(), "builds", "exit 0\n");
+        let refuses = "case \"$*\" in\n*'--ro-bind-fd '*' /tmp/link '*) exit 1;;\nesac\n";
+        let builds = fake_bwrap(dir.path(), "builds", refuses);
         let no_pid_namespace = fake_bwrap(
             dir.path(),
             "no-pid-namespace",
-            "case \"$*\" in\n*--unshare-pid*) exit 1;;\nesac\nexit 0\n",
+            &format!("{refuses}case \"$*\" in\n*--unshare-pid*) exit 1;;\nesac\nexit 0\n"),
         );
         let trampoline = trampoline();
-        let answer = |bwrap: &Pinned| SandboxFeatures::probe(bwrap, &trampoline).private_pids;
+        let answer = |bwrap: &Pinned| {
+            let probed = SandboxFeatures::probe(bwrap, &trampoline);
+            probed.unwrap().private_pids
+        };
         assert!(answer(&builds));
         assert!(!answer(&no_pid_namespace));
         assert!(answer(&builds));
+    }
+
+    /// A probe that did not run to its end says nothing of the host: it
+    /// refuses its launch, naming the bwrap, and the next one asks again.
+    #[test]
+    fn a_probe_cut_short_is_no_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let starved =
+            "echo \"bwrap: Can't fork for pid 1: Resource temporarily unavailable\" >&2; exit 1";
+        for (i, (piece, cut)) in [
+            ("--unshare-pid", "kill -9 $$"),
+            ("--unshare-pid", "exit 137"),
+            ("--unshare-pid", starved),
+            ("/tmp/real --", "kill -9 $$"),
+            ("/tmp/link --", starved),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let once = dir.path().join(format!("{i}.once"));
+            let script = format!(
+                "case \"$*\" in\n*'{piece}'*) [ -e '{0}' ] || {{ : > '{0}'; {cut}; }};;\n\
+                 esac\ncase \"$*\" in\n*'--ro-bind-fd '*' /tmp/link '*) exit 1;;\nesac\nexit 0\n",
+                once.display()
+            );
+            let bwrap = (
+                fake_bwrap(dir.path(), &format!("cut{i}"), &script),
+                OnceLock::new(),
+            );
+            let of = || SandboxFeatures::of(&bwrap, &trampoline());
+            let refused = of().unwrap_err().to_string();
+            assert!(
+                refused.contains(&crate::path::shown(bwrap.0.arg0())),
+                "{refused}"
+            );
+            assert!(of().unwrap().private_pids, "{piece}: {cut}");
+            assert!(bwrap.1.get().is_some());
+        }
     }
 
     /// Only the refusal of the symlinked destination admits a bwrap.
@@ -305,14 +350,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let follows = fake_bwrap(dir.path(), "follows", "exit 0\n");
         assert_eq!(
-            Builds::probe(&follows, &trampoline()),
-            Builds::Nothing(BwrapProbeFailure::RedirectedDestinationAccepted)
+            binds_by_fd(&follows, &trampoline()),
+            Err(BwrapProbeFailure::RedirectedDestinationAccepted)
         );
         let refuses = fake_bwrap(
             dir.path(),
             "refuses",
             "case \"$*\" in\n*'--ro-bind-fd '*' /tmp/link '*) exit 1;;\nesac\nexit 0\n",
         );
-        assert_eq!(Builds::probe(&refuses, &trampoline()), Builds::ByFd);
+        assert_eq!(binds_by_fd(&refuses, &trampoline()), Ok(()));
     }
 }

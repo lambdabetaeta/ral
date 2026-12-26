@@ -21,7 +21,7 @@ anchors: [Binds::open, Bind, render_objects, bwrap_argv, bwrap_command, SandboxF
 - **Coverage.** A read-only bind within another bind is dropped; a writable one only within a writable one, since a read-only mount inside a writable prefix would deny writes the grant admits.
 - **Absent and raced.** A missing object drops its bind, the open deciding with no window before the mount. A permission refusal drops a system default no grant names and refuses a prefix the grant names. A name that now reaches another object, or a walk that meets a symlink, refuses the launch and names it.
 - **The trampoline is lent by descriptor too:** bwrap's payload is `/proc/self/fd/<slot>` of ral's boot pin, so every envelope shape execs the same inode.
-- **No by-name fallback.** A once-per-process probe checks that this bwrap builds an envelope, mounts a lent descriptor, and refuses a destination redirected by a symlink; a bwrap that fails any refuses every confined launch in its own words.
+- **No by-name fallback.** A probe, kept once it has answered, checks that this bwrap builds an envelope, mounts a lent descriptor, and refuses a destination redirected by a symlink; a bwrap that fails any refuses every confined launch in its own words.
 - **Still by name,** having no host source to hold: the tmpfs mounts, `/proc`, `/dev`, `--dev-bind / /` under an unrestricted fs, the GPU nodes (kernel-owned trees no unprivileged process renames into), and the deny masks, whose source is `/dev/null` ([[internals/holding-a-deny|holding-a-deny]]).
 
 ## Rejected

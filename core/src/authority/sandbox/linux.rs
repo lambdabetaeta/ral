@@ -19,7 +19,6 @@ pub(crate) mod seccomp;
 mod shown;
 
 use gpu::GpuNodes;
-use host::Builds;
 pub(crate) use host::SandboxFeatures;
 use shown::Layer;
 pub(crate) use shown::{Binds, Shown};
@@ -125,15 +124,15 @@ pub(crate) struct Wrapper<'a> {
 }
 
 impl Wrapper<'static> {
-    /// The boot pins for a launch under `fs`, each bwrap probed once.
+    /// The boot pins for a launch under `fs`.
     pub(crate) fn of_process(fs: &FsProjection) -> Result<Self, LaunchFailure> {
-        let (bwrap, host) = bwrap_for(fs).map_err(LaunchFailure::Unavailable)?;
+        let bwrap = bwrap_for(fs).map_err(LaunchFailure::Unavailable)?;
         let trampoline = super::reexec::own().map_err(LaunchFailure::Pin)?;
-        let host = host.get_or_init(|| SandboxFeatures::probe(bwrap, trampoline));
+        let host = SandboxFeatures::of(bwrap, trampoline).map_err(LaunchFailure::Unavailable)?;
         Ok(Self {
-            bwrap,
+            bwrap: &bwrap.0,
             trampoline,
-            host: host.clone(),
+            host,
         })
     }
 }
@@ -163,14 +162,6 @@ pub(crate) fn bwrap_command(
     ),
     Error,
 > {
-    if let Builds::Nothing(why) = &wrapper.host.builds {
-        return Err(refused(LaunchFailure::Unavailable(
-            UnavailableFailure::BwrapProbe {
-                binary: crate::path::shown(wrapper.bwrap.arg0()),
-                cause: why.clone(),
-            },
-        )));
-    }
     let (streams, diagnostics, stream_slots) = fds
         .streams()
         .map_err(|e| refused(LaunchFailure::Parcel(e)))?;

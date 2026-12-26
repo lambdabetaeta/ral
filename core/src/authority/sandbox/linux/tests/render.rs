@@ -506,36 +506,6 @@ fn a_denys_spine_is_bound_onto_itself_between_the_binds_and_the_masks() {
     assert!(!absent.exists());
 }
 
-/// A bwrap that builds no envelope is refused in its own words.
-#[test]
-fn a_bwrap_that_builds_nothing_launches_nothing() {
-    let (pin, policy) = (stand_in(), unrestricted());
-    let (fds, slots) = null_warrant();
-    let host = SandboxFeatures {
-        builds: Builds::Nothing(crate::fact::BwrapProbeFailure::Exited {
-            status: crate::fact::NativeStatus::Exited(1),
-            stderr: Some("No permissions to create a new namespace".into()),
-        }),
-        ..WHOLE
-    };
-    let launch = bwrap_command(
-        &on(&pin, host),
-        plan(&policy),
-        fds,
-        slots,
-        None,
-        &policy,
-        None,
-        Ownership::Kept,
-    );
-    let why = launch.err().expect("a launch it cannot mount").to_string();
-    assert!(why.contains(&crate::path::shown(pin.arg0())), "{why}");
-    assert!(
-        why.contains("No permissions") && !why.contains("0.8.0"),
-        "{why}"
-    );
-}
-
 #[test]
 fn cgroup_masks_follow_the_tree_shown_by_the_overlaid_bind() {
     use crate::path::render_real;
@@ -643,7 +613,7 @@ fn a_restricted_wrapper_shows_the_gpu_only_where_left_on() {
     );
 }
 
-/// Over the host's `/dev`, a withheld GPU is masked; left on, it is untouched.
+/// Over the host's `/dev` and `/sys`, a withheld GPU is masked; left on, it is untouched.
 #[test]
 fn an_unrestricted_wrapper_masks_a_withheld_gpu() {
     let on = with_gpu(unrestricted(), None);

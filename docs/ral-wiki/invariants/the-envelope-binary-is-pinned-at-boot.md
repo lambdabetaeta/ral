@@ -5,7 +5,7 @@
 - Only the absolute entries of the `PATH` ral started with are searched, as directories, before any shell exists.
 - Those the starting folder did not choose (neither found in it nor reached through it) rank first, then `PATH` order. A launch takes the first whose position, and every position its walk passed, lie in no write prefix of its grant. A grant that writes everywhere confines nothing by paths and takes the first. Where every one is passed over the launch is refused, naming them (`UnavailableFailure::WritableBwrap`).
 - A launch judges by its own grant's writes alone: one found in the starting folder, under a grant that does not write there, is taken when none ranks before it.
-- Each pin is probed once, when a launch first takes it.
+- Each pin is probed when a launch first takes it, and its answer is kept.
 - The pin is a close-on-exec descriptor on the boot inode; a `PATH` override or a replace-by-rename at the pinned path cannot reach it.
 - Inside every envelope each pinned bwrap, chosen or not, is read-only at the name it holds now and at every other name the envelope shows that object, so that a grant's spelling does not matter: a write meets `EROFS`, a hard link `EXDEV`, a rename or unlink `EBUSY`. ral's own writes to any of them are refused by the guard ([[invariants/no-write-reaches-a-pinned-binary|no-write-reaches-a-pinned-binary]]).
 - A host with no bwrap refuses every launch that needs one (`UnavailableFailure::MissingBootPin`).
