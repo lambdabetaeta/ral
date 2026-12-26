@@ -9,8 +9,8 @@ The brief is the agent's only word of the shared folders. A rewind can cut the v
 ## Where
 
 - An exarchate with folders to change is founded with the control row `Briefed` (`Launch::founding`, `exarch/src/host.rs`), and each change writes another as it is taken (`AgentMailbox::briefed`); the newest stands. `Agent::deliberation` compares it with `Context::briefed` before each request, after every fold and before a retry (`exarch/src/agent/deliberate.rs`, `exarch/src/record/context.rs`).
-- The text is the app's: `Shares::brief` implements `Ground::brief` (`desktop/src/assistant/ground.rs`), and `brief` gives no two changes the same words (`desktop/src/assistant/ground/brief.rs`).
-- Pinned by the tests of `exarch/src/agent/deliberate/tests/brief.rs`, by `no_two_changes_give_the_same_text_and_a_restart_is_said_once_there_is_one` (`desktop/src/assistant/ground/brief.rs`), and by those of `desktop/src/assistant/attend/tests.rs` for a change and a rewind.
+- The text is the app's: `Shares::brief` implements `Ground::brief` (`exarch/src/ground.rs`), and `brief` gives no two changes the same words (`exarch/src/ground/brief.rs`).
+- Pinned by the tests of `exarch/src/agent/deliberate/tests/brief.rs`, by `no_two_changes_give_the_same_text_and_a_restart_is_said_once_there_is_one` (`exarch/src/ground/brief.rs`), and by those of `desktop/src/assistant/attend/tests.rs` for a change and a rewind.
 
 ## See also
 

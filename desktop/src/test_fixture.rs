@@ -1,6 +1,6 @@
-use crate::assistant::ground::House;
 use crate::folder::grant::admit_documents;
 use crate::product::{Product, RuntimeMode, Runtimes};
+use exarch::ground::House;
 
 /// An office product, as Synod is: stat-only accounts and no capability profiles.
 pub(crate) const OFFICE: Product = Product {

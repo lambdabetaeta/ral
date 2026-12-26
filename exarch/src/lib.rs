@@ -24,6 +24,8 @@ mod crash;
 pub(crate) mod enquiry;
 pub mod failure;
 mod file_lock;
+#[cfg(feature = "vm")]
+pub mod ground;
 pub(crate) mod headless;
 pub mod host;
 pub(crate) mod latch;

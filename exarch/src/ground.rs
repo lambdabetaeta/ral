@@ -2,11 +2,11 @@
 
 mod brief;
 
-use exarch::app::Scratch;
-use exarch::host::{Ground, Rebind, RebindOutcome};
-use exarch::policy::Profile;
-use exarch::record::{Brief, FolderChange, FolderOutcome, Proof, Survivors};
-use exarch::vm::{Folder, Mounts, Shared, Tenure, shared_of};
+use crate::app::Scratch;
+use crate::host::{Ground, Rebind, RebindOutcome};
+use crate::policy::Profile;
+use crate::record::{Brief, FolderChange, FolderOutcome, Proof, Survivors};
+use crate::vm::{Folder, Mounts, Shared, Tenure, shared_of};
 use ral_core::authority::policy::{Baseline, FsOp, GrantStack};
 use ral_core::path::{CwdPath, LeafMode, shown, spelled, walk_lenient};
 use std::path::Path;
@@ -129,7 +129,7 @@ impl Shares {
 
     fn judge(&self, path: &Path, read_only: bool) -> Result<Tenure, String> {
         let live = || (self.tenures.iter()).filter(|t| t.shared());
-        exarch::vm::room_for(live().count() + 1)?;
+        crate::vm::room_for(live().count() + 1)?;
         let folder = (self.house.admit)(path)?;
         folder.clear_of(live().map(|t| (&t.name, &t.folder)))?;
         // A vacated mount may still pin its folder until the machine is confirmed stopped.
@@ -295,9 +295,9 @@ fn reads(stack: &GrantStack, baseline: &Baseline, folder: &Path) -> bool {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::test_fixture::workshop;
-    use exarch::app::EXARCH;
-    use exarch::policy::for_workspace;
+    use crate::agent::testkit::tmp as workshop;
+    use crate::app::EXARCH;
+    use crate::policy::for_workspace;
     use vm_manager::FolderName;
 
     #[test]
@@ -343,7 +343,7 @@ mod tests {
         unmount: impl FnMut(&FolderName, vm_manager::Survivors) -> Result<Withdrawn, UnmountError>
         + Send
         + 'static,
-    ) -> (tempfile::TempDir, [std::path::PathBuf; 2], Shares) {
+    ) -> (ral_core::own::TestDir, [std::path::PathBuf; 2], Shares) {
         let dir = workshop(tag);
         let folders = ["one", "two"].map(|name| dir.path().join(name));
         for folder in &folders {

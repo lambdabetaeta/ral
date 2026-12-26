@@ -34,7 +34,7 @@ mod test_fixture;
 mod window;
 mod wire;
 
-pub use assistant::ground::House;
+pub use exarch::ground::House;
 pub use exarch::vm::Shared;
 pub use folder::grant::admit_documents;
 pub use product::{Product, RuntimeMode, Runtimes, StartOptions};

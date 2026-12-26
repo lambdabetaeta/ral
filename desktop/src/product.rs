@@ -1,7 +1,7 @@
 //! Static product configuration linking `synod` and `exarch-gui` to the shared shell.
 
-use crate::assistant::ground::House;
 use exarch::app::App;
+use exarch::ground::House;
 use exarch::policy::Profile;
 use exarch::provider::identity::Login;
 use exarch::vm::Shared;

@@ -9,8 +9,8 @@ On macOS the hypervisor gives no evidence about handles the guest kernel obtaine
 ## Where
 
 - A withdrawn folder that is still `Reachable` keeps a chip of its own, marked "still reachable" with the whole `say` as its title (`chips` in `desktop/ui/js/folders.js`); `a withdrawn folder the session can still read keeps a chip until it is shared again` pins it (`ui/tests/folders_test.ts`).
-- `Proof::{Gone, Vacated, Readable}` is recorded with each sharing (`exarch/src/record.rs`); `Shares::withdraw` takes it from the machine's `Withdrawn::{Removed, Vacated}`, or from the rebound stack (`desktop/src/assistant/ground.rs`). `Withdrawal::of` is exhaustive over `(Proof, stopped)` and yields `Revoked`, `Vacated` (no program holds it, macOS gives no confirmation) or `Reachable` (the stack still reads it) (`desktop/src/wire.rs`).
-- Pinned by `a_withdrawal_never_says_more_than_it_proves` and `an_ending_says_whether_the_machine_was_seen_to_stop` (`wire.rs`), and `a_withdrawn_folder_is_unread_only_where_the_new_stack_says_so` and `a_folder_is_taken_back_only_on_the_machines_word` (`desktop/src/assistant/ground.rs`).
+- `Proof::{Gone, Vacated, Readable}` is recorded with each sharing (`exarch/src/record.rs`); `Shares::withdraw` takes it from the machine's `Withdrawn::{Removed, Vacated}`, or from the rebound stack (`exarch/src/ground.rs`). `Withdrawal::of` is exhaustive over `(Proof, stopped)` and yields `Revoked`, `Vacated` (no program holds it, macOS gives no confirmation) or `Reachable` (the stack still reads it) (`desktop/src/wire.rs`).
+- Pinned by `a_withdrawal_never_says_more_than_it_proves` and `an_ending_says_whether_the_machine_was_seen_to_stop` (`wire.rs`), and `a_withdrawn_folder_is_unread_only_where_the_new_stack_says_so` and `a_folder_is_taken_back_only_on_the_machines_word` (`exarch/src/ground.rs`).
 
 ## See also
 

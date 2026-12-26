@@ -3,11 +3,11 @@
 
 use super::*;
 use crate::assistant::conversation::Runtime;
-use crate::assistant::ground::{House, Place, Shares};
 use crate::product::Product;
 use crate::test_fixture::{WORKSPACE, workshop};
 use crate::wire::{FolderChange, JobId, RequestId};
 use exarch::app::{EXARCH, RunLock, Scratch};
+use exarch::ground::{House, Place, Shares};
 use exarch::host::{Host, LaunchConfig, LaunchEngine};
 use exarch::policy::Profile;
 use exarch::provider::scripted::{Reply, Script};

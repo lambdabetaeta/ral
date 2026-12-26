@@ -79,5 +79,5 @@ anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEviden
 - `vm-manager/src/shares.rs` (`Shares`, `Exposure`, `Outcome`, `numbered`, `REQUEST_PATIENCE`, `PLUG_PATIENCE`); `machine.rs` (`MAX_FOLDERS`, `MountError`, `UnmountError`, `StopEvidence`, `Withdrawn`); `spec.rs` (`Share`); `lifecycle.rs` (`SessionDisk::idle`).
 - `vm-manager/src/vz/` (slots, `setShare`, forced stop); `vm-manager/src/openvmm/hypervisor.rs` (`Devices`), `proto.rs` (`add_vpci_virtio_fs`, `remove_vpci`, `instance_id`).
 - `exarch/src/agent/ground.rs` (`Ground`, `Agent::change_folders`), `bus/mailbox/next.rs` (`poll`), `record.rs` (`FolderChange`, `FolderOutcome`, `Proof`), `vm.rs` (`Folder::{admit, clear_of, meets, mint}`, `Tenure`, `Mounts`).
-- `desktop/src/assistant/ground.rs` (`Shares`, `judge`), `desktop/src/assistant/ground/brief.rs` (`brief`); `desktop/src/wire.rs` (`Withdrawal`, `RequestId`).
+- `exarch/src/ground.rs` (`Shares`, `judge`), `exarch/src/ground/brief.rs` (`brief`); `desktop/src/wire.rs` (`Withdrawal`, `RequestId`).
 - `synod/src/grant.rs` (`vm_ceiling`, `host_stack`).
