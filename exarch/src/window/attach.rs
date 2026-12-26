@@ -20,14 +20,14 @@ const END: &str = ".";
 /// `exarch window`: carry a window's bytes to `run`'s socket and back, or list what runs here.
 pub(crate) fn window(run: Option<&str>) -> Result<(), String> {
     let Some(run) = run else {
-        let runs = socket::survey().map_err(|why| why.to_string())?;
+        let runs = socket::survey(EXARCH).map_err(|why| why.to_string())?;
         for (run, greeting) in runs {
             ral_core::outln!("{run} {}", greeting.unwrap_or_default());
         }
         ral_core::outln!("{END}");
         return Ok(());
     };
-    let down = Arc::new(socket::reach(run).map_err(|why| why.to_string())?);
+    let down = Arc::new(socket::reach(EXARCH, run).map_err(|why| why.to_string())?);
     let up = Arc::clone(&down);
     let _upward = thread::spawn(move || {
         carry(io::stdin(), &*up);
@@ -51,8 +51,7 @@ struct Living {
 
 /// `words` for the exarch at `place`, over a link of their own.
 fn linked(place: &Place, words: &[&str]) -> io::Result<Half> {
-    let (near, far) = ral_core::process::cloexec_socketpair()?;
-    let link = Link::open(&place.run, words, far)?;
+    let (near, link) = Link::open(&place.run, words)?;
     Ok(Half::new(near, Some(link)))
 }
 
@@ -71,7 +70,7 @@ impl Machine {
 
     pub(crate) fn dial(&self, run: &str) -> io::Result<Ends> {
         let half = match self {
-            Self::Here => Half::new(socket::reach(run)?, None),
+            Self::Here => Half::new(socket::reach(EXARCH, run)?, None),
             Self::At { place, .. } => linked(place, &["window", run])?,
         };
         Ok((Box::new(half.clone()), Box::new(half)))
@@ -79,7 +78,7 @@ impl Machine {
 
     fn runs(&self) -> Result<Vec<Living>, String> {
         let runs = match self {
-            Self::Here => socket::survey().map_err(|why| why.to_string())?,
+            Self::Here => socket::survey(EXARCH).map_err(|why| why.to_string())?,
             Self::At { name, place } => {
                 listed(place).map_err(|why| format!("the place '{name}': {why}"))?
             }
@@ -144,7 +143,7 @@ impl Machine {
 
 /// A window on `run`, if it is to be reached here.
 pub(crate) fn living(run: &str) -> Result<Option<Window>, String> {
-    let Ok(stream) = socket::reach(run) else {
+    let Ok(stream) = socket::reach(EXARCH, run) else {
         return Ok(None);
     };
     // Its greeting has a limit in time, and a window's has none.

@@ -18,7 +18,7 @@
 
 - `read-only` writes only the session scratch; `edit-only`, `confined` and `minimal` add the working directory; `reasonable` adds the git directory too. None writes under `$XDG_CONFIG_HOME`, so no deny-list entry has to be remembered.
 - The protection is the profile's. `dangerous` is unrestricted, an `--extend` file can add write prefixes, and a session whose working tree lies inside the config home can write it; a `--restrict` file only narrows.
-- The cover is for writes only. Most profiles read the XDG config and state homes whole so tools find their configuration, which is why the credential files and the folder of the sockets are denied by name in a layer of their own ([[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]]). The agent may read the rest; the global `AGENTS.md` and the skills are addressed to it.
+- The cover is for writes only. Most profiles read the XDG config and state homes whole so tools find their configuration, which is why the credential files and the folders of the sockets are denied by name in a layer of their own ([[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]]). The agent may read the rest; the global `AGENTS.md` and the skills are addressed to it.
 - A repository's own `AGENTS.md` is untrusted text and widens nothing ([[design/agents-md-injection|agents-md-injection]]).
 
 ## See also

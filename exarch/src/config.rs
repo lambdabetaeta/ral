@@ -66,9 +66,13 @@ const PLACES: &str = "places";
 /// file declares one.
 ///
 /// # Errors
-/// [`load_declared`]'s, or a `name` that is not declared.
-#[cfg(unix)]
+/// [`load_declared`]'s, or a `name` that is not declared; on Windows, always.
 pub(crate) fn place(name: &str) -> Result<Place, String> {
+    if cfg!(windows) {
+        return Err(format!(
+            "--at {name} is unavailable: exarch reaches no place from Windows yet"
+        ));
+    }
     let file = UserFile::xdg(
         crate::app::EXARCH.name(),
         ral_core::path::XdgKind::Config,

@@ -265,7 +265,8 @@ it, from any window. Several windows may be open on one run. In an attached wind
 
 Nothing listens on a network: a run has a socket under
 `$XDG_STATE_HOME/exarch/windows`, which only you may enter, and which no profile but
-`dangerous` lets an agent's commands reach. Windows has none of this yet.
+`dangerous` lets an agent's commands reach. On Windows `exarch attach` and
+`exarch runs` work for this computer; `start` and `--at` do not yet.
 
 ## Prompt editing
 

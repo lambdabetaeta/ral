@@ -178,9 +178,11 @@ fn secure_host_stack_with(
             stack.push(deny_layer(restricts, resolver)?);
         }
         // On Linux a mask covers only what is there when a command starts.
-        #[cfg(unix)]
-        if crate::app::EXARCH.windows_dir().is_some() {
-            crate::app::EXARCH.windows().map_err(|why| {
+        for app in crate::app::APPS
+            .iter()
+            .filter(|app| app.windows_dir().is_some())
+        {
+            app.windows().map_err(|why| {
                 let unmade = PolicyFailure::WindowsUnmade(why.to_string());
                 Error::new(Reason::host(&ExarchFailure::Policy(unmade)))
             })?;

@@ -69,6 +69,13 @@ impl<A: Vouched> Dir<A> {
         })
     }
 
+    /// # Errors
+    /// `PermissionDenied` unless it is this user's and nobody else may enter: on Windows, by a
+    /// protected DACL that names him alone.
+    pub(crate) fn validate_private(&self) -> io::Result<()> {
+        host::validate_scoped_directory(&self.node.directory.file)
+    }
+
     /// Opens `name` with directory sharing. The child carries the authority
     /// specified by [`Vouched::Child`].
     ///

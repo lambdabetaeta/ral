@@ -184,19 +184,14 @@ pub fn run() -> Result<(), String> {
             cli::Command::Start(_) => window::start::start(),
             #[cfg(unix)]
             cli::Command::Serve(flags) => launch(*flags, Frontend::Served, None),
-            #[cfg(unix)]
             cli::Command::Attach { run, at, vi } => attach(at, run.as_deref(), vi),
-            #[cfg(unix)]
             cli::Command::Runs { at } => window::attach::runs(at),
-            #[cfg(unix)]
             cli::Command::Window { run } => window::attach::window(run.as_deref()),
             #[cfg(not(unix))]
-            cli::Command::Start(_)
-            | cli::Command::Serve(_)
-            | cli::Command::Attach { .. }
-            | cli::Command::Runs { .. }
-            | cli::Command::Window { .. } => Err(
-                "on Windows a run has only its own window yet, and that window no other run".into(),
+            cli::Command::Start(_) | cli::Command::Serve(_) => Err(
+                "Windows has no exarchate without a window of its own yet: `exarch` begins one in \
+                 this terminal, and `exarch attach` opens another window on it"
+                    .into(),
             ),
         };
     }
@@ -223,9 +218,7 @@ fn launch(mut c: cli::Launch, mode: Frontend, prompt: Option<String>) -> Result<
     let at = c.at.take();
     #[cfg(not(unix))]
     if let Some(name) = at {
-        return Err(format!(
-            "--at {name} is unavailable: exarch reaches no place from Windows yet"
-        ));
+        return config::place(&name).map(drop);
     }
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
     // Before the accounts are looked for, and without making anything.
@@ -249,7 +242,6 @@ fn launch(mut c: cli::Launch, mode: Frontend, prompt: Option<String>) -> Result<
             c.on = cli::ModelFlags::default();
             host(&c, None, Some(*resume)).map(drop)
         }
-        #[cfg(unix)]
         Some(Taken::Window(run, window)) => {
             let vi = matches!(mode, Frontend::Terminal { vi: true });
             watch(&window::attach::Machine::Here, &run, *window, vi, watching)
@@ -260,7 +252,6 @@ fn launch(mut c: cli::Launch, mode: Frontend, prompt: Option<String>) -> Result<
 /// What he took up in the window instead of founding one.
 enum Taken {
     Resume(Box<Resume>),
-    #[cfg(unix)]
     Window(String, Box<window::Window>),
 }
 
@@ -361,7 +352,6 @@ fn run_name(run: &OwnDir) -> String {
 }
 
 /// `exarch attach`: a window on a run, until he leaves it or the run is over.
-#[cfg(unix)]
 fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), String> {
     let machine = window::attach::Machine::named(at)?;
     let run = machine.chosen(wanted)?;
@@ -378,13 +368,11 @@ fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), Stri
 }
 
 /// The screen of a window that has no folder of its own.
-#[cfg(unix)]
 fn watching() -> Result<tui::Screen, String> {
     tui::enter(&app::EXARCH.own(ral_core::path::XdgKind::Cache)?)
 }
 
 /// Show `window`, on `run`, until he leaves it or the run is over.
-#[cfg(unix)]
 fn watch(
     machine: &window::attach::Machine,
     run: &str,
@@ -477,13 +465,16 @@ struct Launching<'a> {
 }
 
 /// A frontend that is ready for the run's agents to begin.
+#[cfg_attr(
+    windows,
+    expect(clippy::large_enum_variant, reason = "one is made at each launch")
+)]
 enum Entered {
     Headless(headless::OutputFormat),
     Terminal {
         vi: bool,
         screen: tui::Screen,
         /// Without one, why no other window can come.
-        #[cfg(unix)]
         socket: Result<window::socket::Socket, String>,
     },
     #[cfg(unix)]
@@ -636,7 +627,6 @@ impl Launching<'_> {
 
     /// Take up the exarchate `name` of this folder: a window on it if it lives, or else its log.
     fn take(&self, name: &str) -> Result<Taken, String> {
-        #[cfg(unix)]
         if let Some(window) = window::attach::living(name)? {
             return Ok(Taken::Window(name.into(), Box::new(window)));
         }
@@ -652,9 +642,8 @@ impl Launching<'_> {
     /// Ready the frontend, on `screen` where there is one already.
     fn enter(&self, screen: Option<tui::Screen>) -> Result<Entered, String> {
         let run = self.run;
-        #[cfg(unix)]
         let socket = || {
-            window::socket::Socket::bind(&run_name(run))
+            window::socket::Socket::bind(app::EXARCH, &run_name(run))
                 .map_err(|why| format!("no window can attach to this run: {why}"))
         };
         Ok(match self.mode {
@@ -662,7 +651,6 @@ impl Launching<'_> {
             Frontend::Terminal { vi } => Entered::Terminal {
                 vi,
                 screen: screen.map_or_else(|| tui::enter(run), Ok)?,
-                #[cfg(unix)]
                 socket: socket(),
             },
             #[cfg(unix)]
@@ -706,16 +694,8 @@ impl Launching<'_> {
                     format,
                 )
             }
-            Entered::Terminal {
-                vi,
-                screen,
-                #[cfg(unix)]
-                socket,
-            } => {
-                #[cfg(unix)]
+            Entered::Terminal { vi, screen, socket } => {
                 let warning = socket.as_ref().err().cloned();
-                #[cfg(not(unix))]
-                let warning = None;
                 let hub = hub(host, info, bureau);
                 hub.host(host.feed(), |dial| {
                     let ctx = tui::CommandCtx {
@@ -729,7 +709,6 @@ impl Launching<'_> {
                             .map_err(|why| format!("the window cannot open: {why}"))?;
                         tui::run(|| Ok(screen), window, &ctx, vi, warning).map(drop)
                     };
-                    #[cfg(unix)]
                     if let Ok(socket) = &socket {
                         return hub.open_to(socket, shown);
                     }

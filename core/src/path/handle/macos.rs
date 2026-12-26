@@ -46,10 +46,11 @@ const O_SEARCH: OFlags = OFlags::from_bits_retain(libc::O_SEARCH.cast_unsigned()
 /// object.
 const O_EVTONLY: OFlags = OFlags::from_bits_retain(libc::O_EVTONLY.cast_unsigned());
 
-/// `fsobj_type_t`'s `VREG`, `VDIR` and `VLNK`.
+/// `fsobj_type_t`'s `VREG`, `VDIR`, `VLNK` and `VSOCK`.
 const VREG: u32 = 1;
 const VDIR: u32 = 2;
 const VLNK: u32 = 5;
+const VSOCK: u32 = 6;
 
 #[cfg(test)]
 thread_local! {
@@ -367,7 +368,8 @@ pub(super) fn parse_lookup(buf: &[u8]) -> io::Result<(ObjectStat, OsString)> {
     }
     let name = reply.name()?;
     let dev = reply.u32()?;
-    let kind = match reply.u32()? {
+    let object_type = reply.u32()?;
+    let kind = match object_type {
         VREG => Kind::File,
         VDIR => Kind::Dir,
         VLNK => Kind::Symlink,
@@ -397,6 +399,7 @@ pub(super) fn parse_lookup(buf: &[u8]) -> io::Result<(ObjectStat, OsString)> {
         },
         stat: Stat {
             kind,
+            socket: object_type == VSOCK,
             len,
             readonly: mode & 0o222 == 0,
             mtime,
@@ -411,7 +414,8 @@ pub(super) fn parse_lookup(buf: &[u8]) -> io::Result<(ObjectStat, OsString)> {
 /// What `f` is, by `fstat` of the descriptor itself.
 pub(super) fn stat(f: &File) -> io::Result<ObjectStat> {
     let st = rustix::fs::fstat(f)?;
-    let kind = match FileType::from_raw_mode(st.st_mode) {
+    let file_type = FileType::from_raw_mode(st.st_mode);
+    let kind = match file_type {
         FileType::Symlink => Kind::Symlink,
         FileType::Directory => Kind::Dir,
         FileType::RegularFile => Kind::File,
@@ -422,6 +426,7 @@ pub(super) fn stat(f: &File) -> io::Result<ObjectStat> {
         id: ObjectId::from(&st),
         stat: Stat {
             kind,
+            socket: file_type == FileType::Socket,
             len: u64::try_from(st.st_size).unwrap_or_default(),
             readonly: mode & 0o222 == 0,
             mtime: stamp(st.st_mtime, st.st_mtime_nsec),

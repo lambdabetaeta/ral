@@ -483,7 +483,18 @@ impl OwnDir {
     /// # Errors
     /// [`OwnError::Linked`]; `NotADirectory`; the make's.
     pub fn make_dir(&self, name: &str) -> Result<Self, OwnError> {
-        self.make_entry(&self.entry(OwnAct::Make, name)?)
+        self.make_entry(&self.entry(OwnAct::Make, name)?, Visibility::Private)
+    }
+
+    /// The directory `name`, which this user alone may enter, made so where absent.
+    ///
+    /// # Errors
+    /// [`Self::make_dir`]'s; `PermissionDenied` where others may enter it.
+    pub fn secret_dir(&self, name: &str) -> Result<Self, OwnError> {
+        let name = self.entry(OwnAct::Make, name)?;
+        let dir = self.make_entry(&name, Visibility::Secret)?;
+        (dir.0.dir.validate_private()).map_err(|e| self.failed(OwnAct::Open, &name, e))?;
+        Ok(dir)
     }
 
     /// Create the directory `name` exclusively with private visibility. Does not sync.
@@ -491,7 +502,7 @@ impl OwnDir {
     /// # Errors
     /// `AlreadyExists` if anything is at `name`; the make's or the open's.
     pub fn create_dir(&self, name: &str) -> Result<Self, OwnError> {
-        self.create_entry(&self.entry(OwnAct::Make, name)?)
+        self.create_entry(&self.entry(OwnAct::Make, name)?, Visibility::Private)
     }
 
     /// List entries in name order, skipping non-Unicode names and vanished entries.
@@ -790,7 +801,7 @@ impl OwnDir {
         loop {
             let name = EntryName::fresh(prefix)
                 .map_err(|e| io_at(OwnAct::Make, &self.path().join(prefix), e.into()))?;
-            match self.create_entry(&name) {
+            match self.create_entry(&name, Visibility::Private) {
                 Ok(dir) => return Ok((name, dir)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && tries + 1 < MAKE_TRIES => {
                     tries += 1;
@@ -831,21 +842,21 @@ impl OwnDir {
     }
 
     /// [`descend`](Self::descend), the directory made where absent.
-    fn make_entry(&self, name: &EntryName) -> Result<Self, OwnError> {
+    fn make_entry(&self, name: &EntryName, visibility: Visibility) -> Result<Self, OwnError> {
         match self.descend(name) {
             Err(OwnError::Io { error, .. }) if error.kind() == io::ErrorKind::NotFound => {}
             found => return found,
         }
-        match self.create_entry(name) {
+        match self.create_entry(name, visibility) {
             // Another process made it first: it is there now.
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => self.descend(name),
             made => made,
         }
     }
 
-    fn create_entry(&self, name: &EntryName) -> Result<Self, OwnError> {
+    fn create_entry(&self, name: &EntryName, visibility: Visibility) -> Result<Self, OwnError> {
         writing(self.0.dir.absent(name.clone()))
-            .create_dir(Visibility::Private)
+            .create_dir(visibility)
             .map(|dir| Self::new(writing(dir), self.0.path.join(name)))
             .map_err(|error| self.failed(OwnAct::Make, name, error))
     }

@@ -6,7 +6,6 @@ use ral_core::process::CancelCause;
 pub(crate) enum PolicyFailure {
     OwnBinaryUnpinned,
     /// Why there is no folder of the runs' sockets to exclude.
-    #[cfg(unix)]
     WindowsUnmade(String),
     UnknownProfile {
         name: String,
@@ -28,7 +27,6 @@ impl PolicyFailure {
     pub(super) fn describe(&self) -> String {
         match self {
             Self::OwnBinaryUnpinned => "could not pin exarch's own binary at startup (is it missing or unreadable?), so cannot exclude it from exec".into(),
-            #[cfg(unix)]
             Self::WindowsUnmade(why) => format!(
                 "could not exclude the folder that runs listen in, through which a command could \
                  speak as you to an agent: {why}"

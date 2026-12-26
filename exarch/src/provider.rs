@@ -134,7 +134,7 @@ pub fn notable_stop(reason: &StopReason) -> bool {
 
 /// Every path on this computer that lets its reader act as the user, as
 /// spellings: each product's keychain fallback ([`keychain`]), the
-/// sign-in tokens ([`oauth`]) and the folder of the runs' sockets, all in a
+/// sign-in tokens ([`oauth`]) and each product's folder of sockets, all in a
 /// state directory; none where the host names no state base.
 ///
 /// [`crate::policy::for_invocation`] denies these to every session whose grant
@@ -147,9 +147,8 @@ pub(crate) fn credential_files() -> Vec<std::path::PathBuf> {
     let files = (crate::app::APPS.iter())
         .filter_map(|app| keychain::Keychain::for_app(*app).fallback_path())
         .chain(oauth::token_path());
-    #[cfg(unix)]
-    let files = files.chain(crate::app::EXARCH.windows_dir());
-    files.collect()
+    let sockets = (crate::app::APPS.iter()).filter_map(|app| app.windows_dir());
+    files.chain(sockets).collect()
 }
 
 /// A model as chosen, recorded: what requests go out under.

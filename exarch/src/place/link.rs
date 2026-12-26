@@ -238,14 +238,9 @@ impl Route {
         let words: Vec<&str> = (["place", verb, self.run.as_str()].into_iter())
             .chain(ids.iter().map(|id| id.as_str()))
             .collect();
-        let open = || {
-            let (near, far) = ral_core::process::cloexec_socketpair()?;
-            Ok((
-                Link::open(&self.place.run, &words, far)?,
-                WireStream::from(near),
-            ))
-        };
-        let (link, mut stream) = open().map_err(|e| self.failed(unstarted(&e)))?;
+        let (near, link) =
+            Link::open(&self.place.run, &words).map_err(|e| self.failed(unstarted(&e)))?;
+        let mut stream = WireStream::from(near);
         if let Some(secret) = secret {
             // A link that is already gone shows in the read.
             let _ = stream.write_all(secret.as_str().as_bytes());
@@ -331,9 +326,10 @@ pub(crate) struct Link {
 }
 
 impl Link {
-    /// Start `run` with `words` added, its stdin and stdout on `far`.
-    pub(crate) fn open(run: &[String], words: &[&str], far: UnixStream) -> io::Result<Self> {
+    /// Start `run` with `words` added, its stdin and stdout on the far end of the stream.
+    pub(crate) fn open(run: &[String], words: &[&str]) -> io::Result<(UnixStream, Self)> {
         let (program, args) = run.split_first().ok_or(io::ErrorKind::InvalidInput)?;
+        let (near, far) = ral_core::process::cloexec_socketpair()?;
         let far = OwnedFd::from(far);
         let mut command = site!(Silent::PlaceLink, Command::new(program));
         command
@@ -361,11 +357,12 @@ impl Link {
                 kept.drain(..excess);
             }
         });
-        Ok(Self {
+        let link = Self {
             child,
             said,
             done: Mutex::new(done),
-        })
+        };
+        Ok((near, link))
     }
 
     /// The end of what it said on stderr. A helper that it left behind may hold stderr open, so

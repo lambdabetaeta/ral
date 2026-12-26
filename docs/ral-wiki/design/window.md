@@ -36,6 +36,8 @@
 
 **Nothing listens on a network, and whoever reaches the socket is the user.** ssh proves who comes from afar; here the folder admits its user alone.
 
+- The socket is a Unix socket on Windows too, in a folder of the program's own state. Unix makes the folder `0700` and the socket `0600`; Windows gives the folder a protected ACL naming the user alone, which the socket inherits and which stops what a grant over an ancestor gives. A folder that others may enter, or that another user made, is refused.
+- On Windows the window of an exarchate's own terminal is so far the only way to begin one, and a window there reaches that computer's own alone: `start` and places are not there yet.
 - An agent's command is the same user, so the folder is denied like the keys, wherever a grant confines files ([[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]]). Without such a grant nothing tells the agent's shell from the user: [[design/sandbox-limits|sandbox-limits]].
 - No act of a window changes a grant.
 - An attached window has none of the run's accounts: keys are typed where they are kept.

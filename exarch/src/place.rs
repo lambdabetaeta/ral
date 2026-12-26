@@ -9,18 +9,21 @@
 pub(crate) mod keeper;
 #[cfg(unix)]
 mod link;
+#[cfg(windows)]
+mod nowhere;
 #[cfg(unix)]
 mod words;
 
 #[cfg(unix)]
 pub(crate) use link::{Link, launch, retire};
+#[cfg(windows)]
+pub(crate) use nowhere::Link;
 
 use crate::record::Token;
 use clap::Subcommand;
 use ral_core::data::datum::Datum;
 #[cfg(unix)]
 use ral_core::protocol::channel::Liveness;
-#[cfg(unix)]
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 #[cfg(unix)]
@@ -43,7 +46,6 @@ pub struct Place {
 }
 
 /// Copy until either side ends. `std::io::copy` may splice, which held frames back for seconds.
-#[cfg(unix)]
 pub(crate) fn carry(mut from: impl Read, mut to: impl Write) {
     let mut buffer = vec![0; 1 << 16];
     loop {

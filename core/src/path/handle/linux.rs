@@ -160,7 +160,7 @@ fn kind(file_type: FileType) -> Option<Kind> {
 }
 
 fn from_statx(sx: &Statx) -> ObjectStat {
-    let kind = kind(FileType::from_raw_mode(RawMode::from(sx.stx_mode))).unwrap_or(Kind::Other);
+    let file_type = FileType::from_raw_mode(RawMode::from(sx.stx_mode));
     let mode = u32::from(sx.stx_mode) & 0o7777;
     let btime = (sx.stx_mask & StatxFlags::BTIME.bits() != 0).then_some(&sx.stx_btime);
     ObjectStat {
@@ -169,7 +169,8 @@ fn from_statx(sx: &Statx) -> ObjectStat {
             id: sx.stx_ino.into(),
         },
         stat: Stat {
-            kind,
+            kind: kind(file_type).unwrap_or(Kind::Other),
+            socket: file_type == FileType::Socket,
             len: sx.stx_size,
             readonly: mode & 0o222 == 0,
             mtime: time(&sx.stx_mtime),

@@ -373,11 +373,14 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
     with_xdg_home(
         "runs::tests::the_list_is_by_last_use_and_says_what_cannot_be_resumed",
         |cwd| {
-            // macOS takes 103 bytes of socket path, fewer than a state home in its TMPDIR needs.
-            #[cfg(unix)]
-            let state = tempfile::tempdir_in("/tmp").unwrap();
+            // A socket's path is short, and macOS's TMPDIR is too deep for one.
+            let short = if cfg!(windows) {
+                std::env::temp_dir()
+            } else {
+                "/tmp".into()
+            };
+            let state = tempfile::tempdir_in(short).unwrap();
             // SAFETY: the test has a process of its own.
-            #[cfg(unix)]
             unsafe {
                 std::env::set_var("XDG_STATE_HOME", state.path());
             }
@@ -409,8 +412,7 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
                 .publish(app::RECORD, b"torn", Visibility::Private)
                 .unwrap();
             let living = new(5, true, None, false, None);
-            #[cfg(unix)]
-            let _socket = crate::window::socket::Socket::bind(&name(&living)).unwrap();
+            let _socket = crate::window::socket::Socket::bind(app::EXARCH, &name(&living)).unwrap();
             // Not listed: a headless one, one without words, one without a log.
             new(6, true, None, true, Some("headless"));
             new(7, true, None, false, None);
@@ -431,8 +433,7 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
             }
             let _held = app::RunLock::try_existing(&apps).unwrap();
             let listed = list(&project, None).unwrap();
-            let shown = if cfg!(unix) { 6 } else { 5 };
-            assert_eq!(listed.len(), shown);
+            assert_eq!(listed.len(), 6);
             for (entry, (run, words, folders, unfit)) in listed.iter().zip(expected) {
                 assert_eq!(entry.name, name(run));
                 assert_eq!(entry.words.as_deref().unwrap_or_default(), words);

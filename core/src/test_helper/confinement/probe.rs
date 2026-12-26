@@ -90,8 +90,13 @@ fn run(args: &[String]) -> io::Result<()> {
             .write(true)
             .open(path)
             .map(drop),
-        #[cfg(unix)]
-        [cmd, path] if cmd == "unix" => std::os::unix::net::UnixStream::connect(path).map(drop),
+        [cmd, path] if cmd == "unix" => {
+            #[cfg(unix)]
+            use std::os::unix::net::UnixStream;
+            #[cfg(windows)]
+            use uds_windows::UnixStream;
+            UnixStream::connect(path).map(drop)
+        }
         #[cfg(target_os = "linux")]
         [cmd, name] if cmd == "abstract" => {
             use std::os::linux::net::SocketAddrExt;

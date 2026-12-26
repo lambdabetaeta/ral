@@ -153,10 +153,9 @@ fn a_far_end_that_is_no_exarch_of_this_version_is_refused_by_its_first_line() {
 
 #[test]
 fn a_link_has_no_terminal_and_its_group_ends_with_it() {
-    let (near, far) = ral_core::process::cloexec_socketpair().unwrap();
     let script = "sleep 1000 & echo $!; (: < /dev/tty) 2> /dev/null && echo terminal; wait";
     let run = ["/bin/sh", "-c", script].map(String::from);
-    let link = Link::open(&run, &[], far).unwrap();
+    let (near, link) = Link::open(&run, &[]).unwrap();
     let mut near = WireStream::from(near);
     let mut line = || first_line(&mut near, ROOM, PATIENCE, None).unwrap();
     let helper = Pid::from_raw(line().trim().parse().unwrap()).unwrap();

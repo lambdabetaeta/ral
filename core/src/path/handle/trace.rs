@@ -72,6 +72,8 @@ pub enum Kind {
 #[derive(Clone, Debug)]
 pub struct Stat {
     pub kind: Kind,
+    /// Whether it is a Unix socket, which on Windows is a `File`.
+    pub socket: bool,
     pub len: u64,
     pub readonly: bool,
     pub mtime: Option<SystemTime>,

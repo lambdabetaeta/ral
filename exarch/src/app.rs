@@ -18,8 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const RUN_LOCK: &str = "run.lock";
-/// The folder of the runs' sockets, in the state directory.
-#[cfg(unix)]
+/// The folder of an app's sockets, in its state directory.
 const WINDOWS: &str = "windows";
 
 /// The one published record of a run.
@@ -123,7 +122,6 @@ impl App {
     }
 
     /// Where the sockets are that windows reach this application's runs by.
-    #[cfg(unix)]
     pub(crate) fn windows_dir(self) -> Option<PathBuf> {
         self.xdg_dir(XdgKind::State)
             .map(|state| state.join(WINDOWS))
@@ -133,17 +131,18 @@ impl App {
     ///
     /// # Errors
     /// The walk's or the make's; a link in its place; or one that others may enter.
-    #[cfg(unix)]
     pub(crate) fn windows(self) -> io::Result<OwnDir> {
         let state = self.own(XdgKind::State)?;
-        let windows = state.make_dir(WINDOWS)?;
-        if (state.try_stat(WINDOWS)?).is_some_and(|stat| stat.mode & 0o777 == stat.mode & 0o700) {
-            return Ok(windows);
-        }
-        Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("other users may enter {windows}, where the runs listen: chmod it to 700"),
-        ))
+        state.secret_dir(WINDOWS).map_err(|why| match why.kind() {
+            io::ErrorKind::PermissionDenied => io::Error::new(
+                why.kind(),
+                format!(
+                    "{why}. Windows come to the exarchates through this folder, which must be \
+                     yours alone: remove it, and it is made anew"
+                ),
+            ),
+            _ => why.into(),
+        })
     }
 
     /// Create a run with a vacant name, sync the held project directory, and take the run's lock.

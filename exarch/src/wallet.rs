@@ -57,7 +57,6 @@ impl Wallet {
     ///
     /// # Errors
     /// As [`Self::prepare`], and called as early.
-    #[cfg(unix)]
     pub(crate) fn scrub(&self) -> Result<(), String> {
         self.swept().map(drop)
     }

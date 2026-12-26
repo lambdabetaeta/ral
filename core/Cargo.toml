@@ -43,7 +43,7 @@ ripgrep   = ["dep:ral-ripgrep-core"]
 # tests assert on.  Off for a host build — that is the point, since an item
 # only a test reaches is then `pub(crate)` and `dead_code` can see it — and
 # on for every dev target of this package, via the self-dev-dependency below.
-test-util = []
+test-util = ["dep:uds_windows"]
 
 [dependencies]
 guest-abi = { path = "../guest-abi" }
@@ -157,6 +157,8 @@ seccompiler = "0.5"
 
 [target.'cfg(windows)'.dependencies]
 ctrlc        = "3"
+# The enforcement probe connects to a socket as a confined child would.
+uds_windows = { workspace = true, optional = true }
 cap-primitives = { workspace = true }
 cap-fs-ext   = { workspace = true }
 # Path digests for the Windows sandbox's persistent DACL capability names.

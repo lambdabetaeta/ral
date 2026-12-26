@@ -4,8 +4,7 @@
 //! costs its own marks alone.
 
 use super::present::{self, Presents};
-#[cfg(unix)]
-use super::socket::{Half, Socket};
+use super::socket::{Half, Socket, UnixListener};
 use super::words::{About, Act, Asking, Down, Greeting, SHAPE, Session, Up, say, shape_of};
 use super::{Dial, Ends, broken, next_line};
 use crate::app::now_unix_ms;
@@ -16,17 +15,13 @@ use ral_core::own::OwnDir;
 use ral_core::sync::{CondvarExt as _, LockExt as _};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
-#[cfg(unix)]
-use std::os::unix::net::UnixListener;
 use std::panic::resume_unwind;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-#[cfg(unix)]
 use std::time::{Duration, Instant};
 use std::{mem, thread};
 
 /// How long a run that is over waits for its windows to hang up.
-#[cfg(unix)]
 const PARTING: Duration = Duration::from_secs(5);
 
 /// What is done with a switched model.
@@ -119,7 +114,6 @@ impl Hub {
     ///
     /// # Errors
     /// The run cannot listen, or `body`'s.
-    #[cfg(unix)]
     pub(crate) fn open_to(
         self: &Arc<Self>,
         socket: &Socket,
@@ -147,7 +141,6 @@ impl Hub {
 
     /// It ends with the process, as do the threads of a window that does not
     /// read: nobody could join them.
-    #[cfg(unix)]
     fn listen(self: &Arc<Self>, listener: &UnixListener) {
         loop {
             let served = listener.accept().and_then(|(stream, _)| {
@@ -162,7 +155,6 @@ impl Hub {
     }
 
     /// Wait until the run is over.
-    #[cfg(unix)]
     pub(crate) fn wait_over(&self) {
         drop((self.changed).wait_while_ignore_poison(self.state(), |state| !state.over));
     }
@@ -469,6 +461,7 @@ fn read_up(input: &mut impl BufRead) -> io::Result<Option<Up>> {
 mod tests {
     use super::*;
     use crate::agent::testkit;
+    use crate::app::EXARCH;
     use crate::record::{AgentId, NonEmpty, Record, Transient};
 
     /// How far a window that has read nothing is told.
@@ -481,6 +474,40 @@ mod tests {
             presents: present::Told::default(),
             troubles: 0,
         }
+    }
+
+    #[test]
+    fn a_window_comes_by_the_socket_and_hears_the_end_of_the_run() {
+        ral_core::isolated!(
+            a_window_comes_by_the_socket_and_hears_the_end_of_the_run,
+            || {
+                use crate::window::{News, attach, seen::tests::WAIT};
+                const RUN: &str = "2026-12-24-101502-4711";
+                let state = tempfile::tempdir().unwrap();
+                // SAFETY: the test has a process of its own.
+                unsafe { std::env::set_var("XDG_STATE_HOME", state.path()) };
+                let host = testkit::host(testkit::trunk(false));
+                let bureau = Arc::new(Bureau::scripted([]));
+                let about = About::for_test(BTreeMap::new());
+                let save = saving_in(Err("none".into()));
+                let hub = Arc::new(Hub::new(host.port(), bureau, about, save));
+                let socket = Socket::bind(EXARCH, RUN).unwrap();
+                let mut hearing = None;
+                let come = || {
+                    let mut window = attach::living(RUN)?.expect("it lives");
+                    assert!(matches!(window.within(WAIT), Some(News::Born(_))));
+                    hearing = Some(thread::spawn(move || {
+                        std::iter::from_fn(|| window.within(WAIT))
+                            .find(|news| matches!(news, News::Over | News::Lost(_)))
+                    }));
+                    Ok(())
+                };
+                hub.host(host.feed(), |_| hub.open_to(&socket, come))
+                    .unwrap();
+                let end = hearing.expect("it came").join().unwrap();
+                assert!(matches!(end, Some(News::Over)));
+            }
+        );
     }
 
     #[test]

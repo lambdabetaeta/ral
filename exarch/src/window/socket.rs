@@ -2,21 +2,23 @@
 //! that no grant over files reaches.
 
 use super::words::{SHAPE, Up, say};
-use crate::app::{EXARCH, parse_run_name};
+use crate::app::{App, parse_run_name};
 use crate::failure::one_line;
 use crate::place::Link;
 use crate::record::Token;
+#[cfg(unix)]
 use crate::site::{Silent, site};
 use ral_core::own::OwnDir;
-use ral_core::path::Kind;
-use std::fs::Permissions;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+
+#[cfg(unix)]
+pub(super) use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(windows)]
+pub(super) use uds_windows::{UnixListener, UnixStream};
 
 const SUFFIX: &str = ".sock";
 /// How long a run may take over its greeting before it is listed without one.
@@ -29,38 +31,42 @@ pub(crate) struct Socket {
     listener: UnixListener,
 }
 
-/// `run`'s place in `folder`, as the system takes it.
-fn address(folder: &OwnDir, run: &str) -> io::Result<(PathBuf, SocketAddr)> {
+/// `run`'s place in `folder`.
+fn path_in(folder: &OwnDir, run: &str) -> io::Result<PathBuf> {
     if parse_run_name(run).is_none() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
             format!("{run:?} is not a name that exarch gives a run"),
         ));
     }
-    let path = folder.path().join(format!("{run}{SUFFIX}"));
-    let address = SocketAddr::from_pathname(&path).map_err(|why| {
-        io::Error::new(
-            why.kind(),
-            format!(
-                "{} is no path for a socket ({why}): give XDG_STATE_HOME a shorter one",
-                ral_core::path::shown(&path)
-            ),
-        )
-    })?;
-    Ok((path, address))
+    Ok(folder.path().join(format!("{run}{SUFFIX}")))
+}
+
+/// `why`, which is of `path` itself if it is not the system's: it is too long for a socket.
+fn unfit(path: &Path, why: io::Error) -> io::Error {
+    if why.raw_os_error().is_some() {
+        return why;
+    }
+    io::Error::new(
+        why.kind(),
+        format!(
+            "{} is no path for a socket ({why}): give XDG_STATE_HOME a shorter one",
+            ral_core::path::shown(path)
+        ),
+    )
 }
 
 impl Socket {
-    /// Listen as `run`, whose lock the caller holds: so a socket of that name at which nobody
-    /// answers is a dead life's, and is replaced.
-    pub(crate) fn bind(run: &str) -> io::Result<Self> {
-        let folder = EXARCH.windows()?;
-        let (path, address) = address(&folder, run)?;
+    /// Listen as `run` of `app`, whose lock the caller holds: so a socket of that name at which
+    /// nobody answers is a dead life's, and is replaced.
+    pub(crate) fn bind(app: App, run: &str) -> io::Result<Self> {
+        let folder = app.windows()?;
+        let path = path_in(&folder, run)?;
         let name = format!("{run}{SUFFIX}");
         // Looked at first, since macOS binds through a link where Linux refuses.
         if let Some(stat) = folder.try_stat(&name)? {
-            let dead = stat.kind == Kind::Other
-                && UnixStream::connect_addr(&address)
+            let dead = stat.socket
+                && UnixStream::connect(&path)
                     .is_err_and(|why| why.kind() == ErrorKind::ConnectionRefused);
             if !dead {
                 return Err(io::Error::new(
@@ -73,16 +79,18 @@ impl Socket {
             }
             folder.remove(&name)?;
         }
-        let listener = UnixListener::bind_addr(&address)?;
+        let listener = UnixListener::bind(&path).map_err(|why| unfit(&path, why))?;
         let socket = Self {
             folder,
             name,
             listener,
         };
-        // The folder has kept everybody else out since before the socket was there.
+        // The folder has kept everybody else out since before the socket was there, which on
+        // Windows inherits its ACL.
+        #[cfg(unix)]
         site!(
             Silent::SocketMode,
-            std::fs::set_permissions(path, Permissions::from_mode(0o600))
+            std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
         )?;
         Ok(socket)
     }
@@ -98,31 +106,31 @@ impl Drop for Socket {
     }
 }
 
-/// Reach the run of that name on this machine.
+/// Reach `app`'s run of that name on this machine.
 ///
 /// # Errors
 /// It is no run's name, or no such run lives.
-pub(crate) fn reach(run: &str) -> io::Result<UnixStream> {
-    let (_, address) = address(&EXARCH.windows()?, run)?;
-    UnixStream::connect_addr(&address).map_err(|why| match why.kind() {
+pub(crate) fn reach(app: App, run: &str) -> io::Result<UnixStream> {
+    let path = path_in(&app.windows()?, run)?;
+    UnixStream::connect(&path).map_err(|why| match why.kind() {
         ErrorKind::NotFound | ErrorKind::ConnectionRefused => io::Error::new(
             ErrorKind::NotFound,
             format!("no run {run} lives here; `exarch runs` lists those that do"),
         ),
-        _ => why,
+        _ => unfit(&path, why),
     })
 }
 
-/// Every run on this machine that is not known to be dead, with the line of its greeting, if it gave
-/// one in time.
-pub(super) fn survey() -> io::Result<Vec<(String, Option<String>)>> {
+/// Every run of `app` on this machine that is not known to be dead, with the line of its greeting,
+/// if it gave one in time.
+pub(super) fn survey(app: App) -> io::Result<Vec<(String, Option<String>)>> {
     let mut runs = Vec::new();
-    for entry in EXARCH.windows()?.list()? {
+    for entry in app.windows()?.list()? {
         let run = entry.name.strip_suffix(SUFFIX);
         let Some(run) = run.filter(|run| parse_run_name(run).is_some()) else {
             continue;
         };
-        match reach(run) {
+        match reach(app, run) {
             Err(dead) if dead.kind() == ErrorKind::NotFound => {}
             reached => runs.push((run.to_owned(), reached.and_then(greeting).ok())),
         }
@@ -197,7 +205,8 @@ pub(super) fn greeting(mut stream: UnixStream) -> io::Result<String> {
     let mut line = String::new();
     let read = BufReader::new(stream).read_line(&mut line);
     read.map_err(|why| match why.kind() {
-        ErrorKind::WouldBlock => {
+        // A read that outlasts its time is `TimedOut` on Windows.
+        ErrorKind::WouldBlock | ErrorKind::TimedOut => {
             let why = format!("no greeting in {} s", PATIENCE.as_secs());
             io::Error::new(ErrorKind::TimedOut, why)
         }
@@ -213,7 +222,9 @@ pub(super) fn greeting(mut stream: UnixStream) -> io::Result<String> {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use crate::app::EXARCH;
+    #[cfg(unix)]
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     const RUN: &str = "2026-12-24-101502-4711";
 
@@ -232,49 +243,63 @@ mod tests {
                 let state = tempfile::tempdir().unwrap();
                 let folder = with_folder(state.path());
                 let at = folder.join(format!("{RUN}.sock"));
-                let socket = Socket::bind(RUN).unwrap();
+                let socket = Socket::bind(EXARCH, RUN).unwrap();
+                #[cfg(unix)]
                 for (path, mode) in [(&folder, 0o700), (&at, 0o600)] {
                     let found = std::fs::metadata(path).unwrap().permissions().mode();
                     assert_eq!(found & 0o777, mode, "{}", path.display());
                 }
-                let taken = Socket::bind(RUN).err().unwrap();
+                let taken = Socket::bind(EXARCH, RUN).err().unwrap();
                 assert_eq!(taken.kind(), ErrorKind::AddrInUse);
-                reach(RUN).unwrap();
+                reach(EXARCH, RUN).unwrap();
                 drop(socket);
-                assert!(!at.exists());
-                reach(RUN).unwrap_err();
+                assert!(at.symlink_metadata().is_err());
+                reach(EXARCH, RUN).unwrap_err();
 
                 std::fs::write(folder.join("notes.sock"), "").unwrap();
                 drop(UnixListener::bind(&at).unwrap());
-                assert!(at.exists());
-                assert!(reach(RUN).unwrap_err().to_string().contains("no run"));
-                assert_eq!(survey().unwrap(), []);
-                drop(Socket::bind(RUN).unwrap());
+                // `exists` follows reparse points, and a socket is one on Windows.
+                assert!(at.symlink_metadata().is_ok());
+                assert!(
+                    reach(EXARCH, RUN)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("no run")
+                );
+                assert_eq!(survey(EXARCH).unwrap(), []);
+                drop(Socket::bind(EXARCH, RUN).unwrap());
 
-                // Neither a link nor a folder is a dead run's.
-                symlink("elsewhere", &at).unwrap();
-                let taken = Socket::bind(RUN).err().unwrap().to_string();
-                assert!(taken.contains("no socket"), "{taken}");
-                assert!(!folder.join("elsewhere").exists());
-                std::fs::remove_file(&at).unwrap();
+                // Neither a link, a FIFO nor a folder is a dead run's.
+                #[cfg(unix)]
+                {
+                    symlink("elsewhere", &at).unwrap();
+                    let taken = Socket::bind(EXARCH, RUN).err().unwrap().to_string();
+                    assert!(taken.contains("no socket"), "{taken}");
+                    assert!(!folder.join("elsewhere").exists());
+                    std::fs::remove_file(&at).unwrap();
+                    let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
+                    rustix::fs::mkfifoat(rustix::fs::CWD, &at, mode).unwrap();
+                    Socket::bind(EXARCH, RUN).err().unwrap();
+                    std::fs::remove_file(&at).unwrap();
+                }
                 std::fs::create_dir(&at).unwrap();
-                Socket::bind(RUN).err().unwrap();
+                Socket::bind(EXARCH, RUN).err().unwrap();
                 std::fs::remove_dir(&at).unwrap();
-                reach("../elsewhere").unwrap_err();
+                reach(EXARCH, "../elsewhere").unwrap_err();
             }
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_that_dies_unread_says_why() {
-        let (near, far) = UnixStream::pair().unwrap();
         let ssh = [
             "sh",
             "-c",
             "sleep 0.2; echo no route to box >&2; exit 255",
             "ssh",
         ];
-        let link = Link::open(&ssh.map(str::to_owned), &["window"], far).unwrap();
+        let (near, link) = Link::open(&ssh.map(str::to_owned), &["window"]).unwrap();
         let mut half = Half::new(near, Some(link));
         half.write_all(b"hello\n").unwrap();
         let why = half.read_to_end(&mut Vec::new()).unwrap_err().to_string();
@@ -289,17 +314,78 @@ mod tests {
                 let state = tempfile::tempdir().unwrap();
                 let folder = with_folder(state.path());
                 std::fs::create_dir_all(&folder).unwrap();
-                let refused = || Socket::bind(RUN).err().unwrap().to_string();
-                std::fs::set_permissions(&folder, Permissions::from_mode(0o755)).unwrap();
-                assert!(refused().contains("chmod it to 700"), "{}", refused());
+                let refused = || Socket::bind(EXARCH, RUN).err().unwrap().to_string();
+                // On Windows what `create_dir_all` made already inherits its parent's ACL.
+                #[cfg(unix)]
+                std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o755)).unwrap();
+                assert!(refused().contains("remove it"), "{}", refused());
                 std::fs::remove_dir(&folder).unwrap();
-                symlink(state.path(), &folder).unwrap();
-                assert!(refused().contains("windows"), "{}", refused());
+                #[cfg(unix)]
+                {
+                    symlink(state.path(), &folder).unwrap();
+                    assert!(refused().contains("windows"), "{}", refused());
+                }
 
                 let long = state.path().join("l".repeat(100));
                 let _ = with_folder(&long);
                 assert!(refused().contains("give XDG_STATE_HOME a shorter one"));
             }
         );
+    }
+
+    /// Under a grant over the whole state home, sealed by exarch or not.
+    #[cfg(windows)]
+    #[test]
+    fn no_confined_command_connects_to_the_socket() {
+        use ral_core::authority::grant::freeze::GrantResolver;
+        use ral_core::authority::grant::value::{FsTable, Grant};
+        use ral_core::test_helper::confinement::{self, Output, denied, probe};
+        use ral_core::test_helper::{absolute, layer, stack};
+
+        ral_core::isolated!(no_confined_command_connects_to_the_socket, || {
+            let proof = ral_core::require_confinement!();
+            let state = tempfile::tempdir().unwrap();
+            let at = with_folder(state.path()).join(format!("{RUN}.sock"));
+            let _socket = Socket::bind(EXARCH, RUN).unwrap();
+
+            let exe = std::env::current_exe().unwrap();
+            let connect = probe::request(&["unix", at.to_str().unwrap()]);
+            let resolve = probe::request(&["resolve", "localhost"]);
+            let ambient = std::process::Command::new(&exe)
+                .env("RAL_TEST_PROBE", &connect)
+                .output()
+                .unwrap();
+            let control = Output::from(ambient);
+
+            let everything = Grant {
+                fs: Some(FsTable {
+                    read: vec![absolute(state.path()), absolute(&exe)],
+                    write: vec![absolute(state.path())],
+                    ..FsTable::default()
+                }),
+                ..Grant::default()
+            };
+            let granted = stack([layer(everything)]);
+            let cwd = ral_core::path::CwdPath::new(state.path().to_path_buf()).unwrap();
+            let resolver = GrantResolver::at(ral_core::environ::EnvVars::new(), cwd);
+            let sealed = crate::policy::secure_host_stack(granted.clone(), &[], &resolver).unwrap();
+
+            let here = ral_core::path::shown(state.path());
+            let probing = |request: &str| {
+                format!(
+                    "within [dir: '{here}', env: [:, RAL_TEST_PROBE: #'{request}'#]] {{ {} }}",
+                    ral_core::path::shown(&exe)
+                )
+            };
+            for grants in [granted, sealed] {
+                // These grants do launch the probe: what follows is not ral's refusal.
+                let ran = confinement::run(grants.clone(), &probing(&resolve));
+                confinement::admitted(&proof, &ran, "ok\n");
+                let out = confinement::run(grants, &probing(&connect));
+                denied(&proof, &control, &out, "ok\n");
+                // The probe ran, and it was the connection that the system refused.
+                assert!(out.stderr.contains("os error"), "{out:?}");
+            }
+        });
     }
 }

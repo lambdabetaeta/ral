@@ -78,14 +78,8 @@ pub fn list(project: &OwnDir, at: Option<&str>) -> Result<Vec<Entry>, String> {
     Ok(entries)
 }
 
-#[cfg(unix)]
 fn lives(run: &str) -> bool {
-    crate::window::socket::reach(run).is_ok()
-}
-
-#[cfg(not(unix))]
-fn lives(_: &str) -> bool {
-    false
+    crate::window::socket::reach(app::EXARCH, run).is_ok()
 }
 
 /// Lock, scan and admit `run`, whose shells are to be at the place `at`, or here. Nothing is

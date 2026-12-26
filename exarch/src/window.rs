@@ -1,13 +1,11 @@
 //! A window on a run: a fold of the run's log and a sender of acts, over a
 //! stream of bytes. It asks the run nothing and reads no transcript.
 
-#[cfg(unix)]
 pub(crate) mod attach;
 mod present;
 mod seen;
 mod send;
 pub(crate) mod serve;
-#[cfg(unix)]
 pub(crate) mod socket;
 #[cfg(unix)]
 pub(crate) mod start;
@@ -27,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 pub use words::Vitals;
 use words::{About, Asking, Down, Greeting, LOG_LINE, Present, SHAPE, Up, say, shape_of};
@@ -157,7 +155,6 @@ pub struct Window {
     now: BTreeMap<AgentId, Now>,
     news: VecDeque<News>,
     stream: Stream,
-    reading: Option<JoinHandle<()>>,
 }
 
 enum Stream {
@@ -197,9 +194,10 @@ impl Window {
         let window = Token::mint()?;
         let (input, out, greeting) = connect(dial, window.clone())?;
         let (sender, heard) = mpsc::sync_channel(16);
-        let reading = thread::Builder::new().spawn(move || read(input, sender, notify))?;
+        // Nobody waits for it: on Windows a shutdown wakes no read, so a run that hangs keeps it.
+        let _reading = thread::Builder::new().spawn(move || read(input, sender, notify))?;
         let acts = Acts::new(window, Some(out));
-        Ok(Self::on(greeting, acts, Stream::Open(heard), Some(reading)))
+        Ok(Self::on(greeting, acts, Stream::Open(heard)))
     }
 
     /// A window before there is a run: it has seen nothing and hears nothing.
@@ -215,10 +213,10 @@ impl Window {
             written: Cursor::start(),
         };
         let acts = Acts::new(Token::mint()?, None);
-        Ok(Self::on(greeting, acts, Stream::None, None))
+        Ok(Self::on(greeting, acts, Stream::None))
     }
 
-    fn on(greeting: Greeting, acts: Acts, stream: Stream, reading: Option<JoinHandle<()>>) -> Self {
+    fn on(greeting: Greeting, acts: Acts, stream: Stream) -> Self {
         Self {
             seen: Seen::new(),
             acts,
@@ -230,7 +228,6 @@ impl Window {
             now: BTreeMap::new(),
             news: VecDeque::new(),
             stream,
-            reading,
         }
     }
 
@@ -514,23 +511,11 @@ impl Window {
     }
 }
 
-impl Drop for Window {
-    fn drop(&mut self) {
-        // Both ends go, so that the run and the reading thread each see it.
-        self.end(Stream::Over);
-        if let Some(reading) = self.reading.take() {
-            // A panic there has already ended the news.
-            drop(reading.join());
-        }
-    }
-}
-
 /// A window on the run of `host`, for as long as `body` runs. A model switch
 /// that lands is saved in `project`.
 ///
 /// `body` must drop it, or have it dropped, before it returns. `notify` is called by the window's
-/// reading thread whenever there is more to hear, and at the end; it must not
-/// wait for the thread that holds the window.
+/// reading thread whenever there is more to hear, and at the end.
 ///
 /// # Errors
 /// The window cannot open.

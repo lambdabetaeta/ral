@@ -53,7 +53,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows_sys::Win32::System::Ioctl::FSCTL_GET_REPARSE_POINT;
 use windows_sys::Win32::System::SystemServices::{
-    IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
+    IO_REPARSE_TAG_AF_UNIX, IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
 };
 use windows_sys::Win32::System::WindowsProgramming::{
     DRIVE_FIXED, FILE_RENAME_FLAG_POSIX_SEMANTICS, FILE_RENAME_FLAG_REPLACE_IF_EXISTS,
@@ -545,6 +545,7 @@ pub(super) fn stat(f: &File) -> io::Result<ObjectStat> {
     Ok(ObjectStat {
         stat: Stat {
             kind: kind_of(attributes, tag),
+            socket: tag == IO_REPARSE_TAG_AF_UNIX,
             len: u64::try_from(standard.EndOfFile).unwrap_or_default(),
             readonly: attributes & FILE_ATTRIBUTE_READONLY != 0,
             mtime: time(basic.LastWriteTime),

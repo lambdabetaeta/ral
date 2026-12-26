@@ -75,6 +75,7 @@ mod tests {
     fn file_size_clamps_only_at_the_written_int_boundary() {
         let stat = Stat {
             kind: Kind::File,
+            socket: false,
             len: u64::MAX,
             readonly: false,
             mtime: None,
