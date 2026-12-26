@@ -167,9 +167,9 @@ impl ValDesc {
 }
 
 impl RowDesc {
-    /// A deep free row, which carries a witness.
+    /// A link, a closed end or a deep free row, which carries a witness.
     const fn narrowed(&self) -> bool {
-        matches!(self, Self::Free { deep: true })
+        !matches!(self, Self::Free { deep: false })
     }
 }
 
@@ -292,11 +292,16 @@ impl Unifier {
     }
 
     pub(crate) fn empty_row(&mut self) -> RowId {
-        self.alloc(RowDesc::Empty)
+        self.asked_row(self.at, RowDesc::Empty)
     }
 
     pub(crate) fn extend_row(&mut self, label: Label, ty: TyId, rest: RowId) -> RowId {
-        self.alloc(RowDesc::Extend(label, ty, rest))
+        self.asked_row(self.at, RowDesc::Extend(label, ty, rest))
+    }
+
+    /// A link or the end of a row, which `witness` asked for.
+    fn asked_row(&mut self, witness: Option<Span>, desc: RowDesc) -> RowId {
+        self.alloc_raw(Rank::Region(self.rank), witness, desc)
     }
 
     pub(crate) fn value_grade(&mut self) -> GradeId {
@@ -839,7 +844,7 @@ impl Unifier {
             return ControlFlow::Break(r);
         }
         let desc = root.desc.clone();
-        // A declared kind is witnessed by the use.
+        // What a declared type asks for is witnessed by the use.
         let witness = root.witness.or_else(|| self.at.filter(|_| narrowed(&desc)));
         let copy = self.alloc_raw(Rank::Region(self.rank), witness, desc.clone());
         copies.insert(r, copy);
@@ -1056,7 +1061,7 @@ impl Unifier {
         self.refuse_data_free_cycle(free.into(), structure.into())?;
         self.check_depth(structure.into(), depth)?;
         self.admit(free, structure)?;
-        self.bind(free, structure);
+        self.bind(free, structure, self.at);
         if self.excludes_unit(free) {
             self.fire_grade_watches(free)?;
         } else {
@@ -1117,7 +1122,7 @@ impl Unifier {
     fn bind_comp(&mut self, free: CompId, structure: CompId, depth: u32) -> UnifyResult {
         self.refuse_data_free_cycle(free.into(), structure.into())?;
         self.check_depth(structure.into(), depth)?;
-        self.bind(free, structure);
+        self.bind(free, structure, self.at);
         Ok(())
     }
 
@@ -1558,7 +1563,7 @@ impl Unifier {
 
     // --- Scoped-label row unification (Leijen, one pass) ---
 
-    fn row_spine(&self, start: RowId) -> (Vec<(RowId, Label, TyId)>, Option<RowId>) {
+    fn row_spine(&self, start: RowId) -> (Vec<(RowId, Label, TyId)>, RowId) {
         let mut links = Vec::new();
         let mut cur = self.root(start);
         loop {
@@ -1567,8 +1572,7 @@ impl Unifier {
                     links.push((cur, label.clone(), *ty));
                     cur = self.root(*rest);
                 }
-                RowDesc::Free { .. } => return (links, Some(cur)),
-                RowDesc::Empty => return (links, None),
+                RowDesc::Free { .. } | RowDesc::Empty => return (links, cur),
             }
         }
     }
@@ -1582,8 +1586,10 @@ impl Unifier {
         self.lower(ra, &target_rank);
         self.lower(rb, &target_rank);
 
-        let (links_a, tail_a) = self.row_spine(ra);
-        let (links_b, tail_b) = self.row_spine(rb);
+        let (links_a, end_a) = self.row_spine(ra);
+        let (links_b, end_b) = self.row_spine(rb);
+        let [tail_a, tail_b] =
+            [end_a, end_b].map(|end| matches!(self.desc(end), RowDesc::Free { .. }).then_some(end));
 
         let mut labels = links_a.iter().chain(&links_b);
         if let Some((_, first_l, first_ty)) = labels.next()
@@ -1633,14 +1639,15 @@ impl Unifier {
                 (Some(_), Some(v)) if left.is_empty() => v,
                 (Some(v), Some(_)) if right.is_empty() => v,
                 (Some(_), Some(_)) => self.fresh_row(),
-                _ => self.empty_row(),
+                (None, _) => end_a,
+                (_, None) => end_b,
             };
             if let Some(v) = tail_a {
-                let row = self.leftover(&links_b, tail_b, &right, rest);
+                let row = self.leftover(&links_b, end_b, &right, rest);
                 self.equate_tail(v, row, depth)?;
             }
             if let Some(v) = tail_b {
-                let row = self.leftover(&links_a, tail_a, &left, rest);
+                let row = self.leftover(&links_a, end_a, &left, rest);
                 self.equate_tail(v, row, depth)?;
             }
         }
@@ -1653,22 +1660,18 @@ impl Unifier {
     fn leftover(
         &mut self,
         links: &[(RowId, Label, TyId)],
-        tail: Option<RowId>,
+        end: RowId,
         picks: &[usize],
         rest: RowId,
     ) -> RowId {
         let start = links.len() - picks.len();
-        let rest_root = self.root(rest);
-        let rest_matches_tail = match tail {
-            Some(t) => rest_root == t,
-            None => matches!(self.root_slot(rest_root).desc, RowDesc::Empty),
-        };
-        if rest_matches_tail && picks.first().is_none_or(|&k| k == start) {
+        if self.root(rest) == self.root(end) && picks.first().is_none_or(|&k| k == start) {
             return links.get(start).map_or(rest, |&(id, ..)| id);
         }
         picks.iter().rev().fold(rest, |acc, &k| {
-            let (_, label, ty) = &links[k];
-            self.extend_row(label.clone(), *ty, acc)
+            let (link, label, ty) = &links[k];
+            let witness = self.root_slot(self.root(*link)).witness;
+            self.asked_row(witness, RowDesc::Extend(label.clone(), *ty, acc))
         })
     }
 
@@ -1712,7 +1715,9 @@ impl Unifier {
         }
         self.check_depth(rb.into(), depth)?;
         self.admit_row(va, rb)?;
-        self.bind(va, rb);
+        // One use asked for this part of both rows.
+        let asked = self.root_slot(rb).witness.or(self.at);
+        self.bind(va, rb, asked);
         Ok(())
     }
 }
@@ -2037,13 +2042,13 @@ mod tests {
             fields
                 .labels
                 .iter()
-                .any(|(l, id)| l == "a" && *id == site.root())
+                .any(|(l, id)| l == "a" && id.item == site.root())
         );
         assert!(
             fields
                 .labels
                 .iter()
-                .any(|(l, id)| l == "b" && site[*id].shape == ValShape::Bool)
+                .any(|(l, id)| l == "b" && site[id.item].shape == ValShape::Bool)
         );
     }
 
@@ -2225,7 +2230,15 @@ mod tests {
         let ValShape::Record(fields) = &site[site.root()].shape else {
             panic!("record");
         };
-        let id_of = |name: &str| fields.labels.iter().find(|(l, _)| l == name).unwrap().1;
+        let id_of = |name: &str| {
+            fields
+                .labels
+                .iter()
+                .find(|(l, _)| l == name)
+                .unwrap()
+                .1
+                .item
+        };
         assert_eq!(id_of("k1"), id_of("k2"));
         assert_eq!(site[id_of("k1")].witness, Some(narrowed));
         assert_eq!(site[id_of("b1")].witness, Some(fixed1));

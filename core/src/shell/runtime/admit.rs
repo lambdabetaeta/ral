@@ -159,10 +159,11 @@ impl<'a> Walk<'a> {
                             .find(|(name, _)| name == label.as_ref())
                         {
                             self.path.push(Step::Payload);
-                            id = *next;
+                            id = next.item;
                             continue;
                         }
-                        match fields.tail {
+                        at = fields.tail.span.or(at);
+                        match fields.tail.item {
                             Tail::Closed => {
                                 return Err(self.uses_found(
                                     Found::Variant(label.to_string()),
@@ -241,16 +242,18 @@ impl<'a> Walk<'a> {
             if !seen.insert(name.as_str()) {
                 continue;
             }
+            let at = id.span.or(at);
             let Some(item) = entries.get(name) else {
                 return Err(self.mismatch(at, DecodeCause::MissingField(name.clone())));
             };
-            self.below(Step::Key(name), |w| w.run(*id, item, at))?;
+            self.below(Step::Key(name), |w| w.run(id.item, item, at))?;
         }
+        let at = fields.tail.span.or(at);
         for (key, item) in entries.iter() {
             if seen.contains(key) {
                 continue;
             }
-            match fields.tail {
+            match fields.tail.item {
                 Tail::Closed => {
                     return Err(self.mismatch(
                         at,

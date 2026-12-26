@@ -6,7 +6,7 @@ use super::{
     CompDesc, CompId, GradeDesc, GradeHead, GradeId, Rank, RowDesc, RowId, SchemeId, Sort, TyId,
     Unifier, ValDesc, WeakSource,
 };
-use crate::source::Span;
+use crate::source::{Span, Spanned};
 use crate::ty::{
     CompIx, CompShape, CompTy, CompTyNode, CompTyVar, Fields, Grade, GradeShape, GradeVar, Graph,
     Label, Node, Nodes, RawGraph, Roots, Row, RowNode, RowVar, Scheme, Site, Tail, Ty, TyNode,
@@ -274,7 +274,7 @@ impl Unifier {
         is_variant: bool,
         env: &mut ImportEnv,
     ) -> RowId {
-        let tail = match fields.tail {
+        let tail = match fields.tail.item {
             Tail::Closed => self.alloc_raw(Rank::Generic, None, RowDesc::Empty),
             Tail::Open { var, deep, weak } => *env
                 .rows
@@ -287,7 +287,7 @@ impl Unifier {
             } else {
                 Label::Field(name.as_str().into())
             };
-            let ty = self.import_val(graph, *id, env);
+            let ty = self.import_val(graph, id.item, env);
             self.alloc_raw(Rank::Generic, None, RowDesc::Extend(label, ty, rest))
         })
     }
@@ -493,7 +493,8 @@ impl GraphBuilder<'_> {
             match &self.u.root_slot(cur).desc {
                 RowDesc::Extend(label, ty, rest) => {
                     let ty_id = self.ty(*ty);
-                    labels.push((label.name().to_owned(), ty_id));
+                    let ty = Spanned::with_span(self.witness(cur), ty_id);
+                    labels.push((label.name().to_owned(), ty));
                     cur = self.u.root(*rest);
                 }
                 RowDesc::Free { deep } => {
@@ -506,7 +507,10 @@ impl GraphBuilder<'_> {
                 RowDesc::Empty => break Tail::Closed,
             }
         };
-        Fields { labels, tail }
+        Fields {
+            labels,
+            tail: Spanned::with_span(self.witness(cur), tail),
+        }
     }
 }
 

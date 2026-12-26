@@ -677,6 +677,8 @@ impl Generator {
                 (self.produces(string), CompKind::Abbrev(path.clone()))
             }
             CompKind::Use(module) => {
+                // What a definition asks for is asked where it is used, not here.
+                let at = self.u.at.take();
                 let mut row = self.u.empty_row();
                 for (name, (scheme, _)) in public_exports(&module.top.phrases).into_iter().rev() {
                     let imported = self.u.import_scheme(scheme);
@@ -684,6 +686,7 @@ impl Generator {
                     row = self.u.extend_row(Label::Field(name.clone()), ty, row);
                 }
                 let rec = self.u.record(row);
+                self.u.at = at;
                 (self.produces(rec), CompKind::Use(Arc::clone(module)))
             }
             CompKind::Audit { body } => self.audit(body),

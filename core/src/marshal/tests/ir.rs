@@ -200,10 +200,10 @@ fn linked(scheme: &Arc<Scheme>) -> Arc<Comp> {
 
 /// `[a: μα. [{Returns α}], b: μα. [{Returns α}]]`, both fields one node.
 fn cyclic() -> RawGraph {
-    let record = ValShape::Record(Fields {
-        labels: vec![("a".into(), ValIx(1)), ("b".into(), ValIx(1))],
-        tail: Tail::Closed,
-    });
+    let record = ValShape::Record(Fields::new(
+        vec![("a".into(), ValIx(1)), ("b".into(), ValIx(1))],
+        Tail::Closed,
+    ));
     let returns = CompShape::Return(GradeShape::Value, ValIx(1));
     RawGraph {
         vals: vec![

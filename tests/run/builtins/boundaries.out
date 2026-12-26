@@ -21,4 +21,11 @@ from-json-at: `/a` is a number, which has nothing at `b`
 from-json: the value at `/n` is the string "four", but this script uses it as an integer, line 81
 3
 [1, 2]
+from-json: the value has no field "b", which this script reads, line 104
+from-json: the value has a field "extra", but this script uses it as a record with exactly the fields "a", line 110
+from-json: the value has no field "message", which this script reads, line 119
+from-json: the value at `/message` is the integer 9, but this script uses it as a string, line 124
+from-json: the value has no field "b", which this script reads, line 129
+from-json: the value has no field "b", which this script reads, line 138
+from-json: the value has a field "extra", but this script uses it as a record with exactly the fields "a", line 145
 boundary tests done

@@ -1306,7 +1306,7 @@ let n = $[$doc[size] + 1]             # fails at the decode
 from-json: the value at `/size` is the string "12kB", but this script uses it as an integer, line 2
 ```
 
-A mismatch names an RFC 6901 pointer into the value, what was found, what the program uses it as and the line of that use. An open record (the fields the program reads) admits extra fields; a closed record literal refuses them. A JSON number keeps its kind, so a position used as a `Float` refuses `3`, and `float` at the use accepts both. A decoder never converts a value to fit its type.
+A mismatch names an RFC 6901 pointer into the value, what was found, what the program uses it as and the line of that use: of a field that is missing, the line that reads it. An open record (the fields the program reads) admits extra fields; a closed record literal refuses them. A JSON number keeps its kind, so a position used as a `Float` refuses `3`, and `float` at the use accepts both. A decoder never converts a value to fit its type.
 
 The checked boundaries are `from-json`, `from-jsonl`, `from-json-at`, `from-csv` and `env`, and the hosts' `exarch-agents`, `exarch-pins`, `exarch-context` and `_ed-state`. Each call admits its own result; `from-csv` checks rows against their use, `env` checks the environment as a record or a map, and neither converts text to numbers. A boundary returns first-order data only, so using decoded data as a block or a handle is refused before the program runs (§18.7).
 

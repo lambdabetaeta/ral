@@ -6,7 +6,7 @@
 
 use super::{CompTyVar, GradeVar, Head, RowVar, TyVar, Var};
 use crate::fact::{DecodeCause, DecodeFailure, NodeSort, VarSort};
-use crate::source::Span;
+use crate::source::{Span, Spanned};
 use crate::syntax::Name;
 use crate::ty::Kind;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -84,16 +84,26 @@ pub enum GradeShape {
     Free(u32),
 }
 
-/// A row's labels in spine order, and how it ends.
+/// A row's labels in spine order, and how it ends, each with the use that
+/// asked for it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fields {
-    pub(crate) labels: Vec<(String, ValIx)>,
-    pub(crate) tail: Tail,
+    pub(crate) labels: Vec<(String, Spanned<ValIx>)>,
+    pub(crate) tail: Spanned<Tail>,
 }
 
 impl Fields {
+    /// A row that no use is known to have asked for.
+    pub(crate) fn new(labels: Vec<(String, ValIx)>, tail: Tail) -> Self {
+        let labels = labels.into_iter();
+        Self {
+            labels: labels.map(|(l, ty)| (l, Spanned::synthetic(ty))).collect(),
+            tail: Spanned::synthetic(tail),
+        }
+    }
+
     /// Each label once, sorted; a repeated one keeps its first in the spine.
-    pub(crate) fn unique_labels(&self) -> Vec<&(String, ValIx)> {
+    pub(crate) fn unique_labels(&self) -> Vec<&(String, Spanned<ValIx>)> {
         let mut labels: Vec<_> = self.labels.iter().collect();
         labels.sort_by(|(a, _), (b, _)| a.cmp(b));
         labels.dedup_by(|(a, _), (b, _)| a == b);
@@ -113,14 +123,14 @@ pub enum Tail {
 }
 
 /// A node's direct edges: at most two, then a row's labels.
-type Edges<'a> = (Option<Ix>, Option<Ix>, &'a [(String, ValIx)]);
+type Edges<'a> = (Option<Ix>, Option<Ix>, &'a [(String, Spanned<ValIx>)]);
 
 fn children(edges: Edges<'_>) -> impl Iterator<Item = Ix> + '_ {
     let (first, second, labels) = edges;
     first
         .into_iter()
         .chain(second)
-        .chain(labels.iter().map(|&(_, child)| Ix::Val(child)))
+        .chain(labels.iter().map(|(_, child)| Ix::Val(child.item)))
 }
 
 impl ValShape {
@@ -393,7 +403,7 @@ impl Nodes {
                 ValShape::Free { var, weak, .. } => Some((Var::Ty(TyVar(*var)), *weak)),
                 // A grade is always quantified.
                 ValShape::Handle(grade, _) => grade.var().map(|var| (var, false)),
-                ValShape::Record(fields) | ValShape::Variant(fields) => fields.tail.var(),
+                ValShape::Record(fields) | ValShape::Variant(fields) => fields.tail.item.var(),
                 ValShape::Unit
                 | ValShape::Bytes
                 | ValShape::Bool
@@ -499,7 +509,7 @@ impl Nodes {
             let deep = match ix {
                 Ix::Val(v) => match &self[v].shape {
                     ValShape::Record(fields) | ValShape::Variant(fields) => {
-                        matches!(fields.tail, Tail::Open { deep: true, .. })
+                        matches!(fields.tail.item, Tail::Open { deep: true, .. })
                     }
                     _ => false,
                 },
@@ -585,13 +595,13 @@ fn align_rows(x: &Fields, y: &Fields, pending: &mut Vec<(Ix, Ix)>) -> bool {
         let mut pairs: Vec<_> = fields
             .labels
             .iter()
-            .map(|(label, ix)| (label.as_str(), *ix))
+            .map(|(label, ix)| (label.as_str(), ix.item))
             .collect();
         pairs.sort_by_key(|&(label, _)| label);
         pairs
     }
 
-    if x.tail != y.tail || x.labels.len() != y.labels.len() {
+    if x.tail.item != y.tail.item || x.labels.len() != y.labels.len() {
         return false;
     }
     for ((lx, ix), (ly, iy)) in by_label(x).into_iter().zip(by_label(y)) {
@@ -805,19 +815,16 @@ mod tests {
             other => panic!("expected a variable conflict, got {other:?}"),
         };
         let pair = |a, b| {
-            let record = ValShape::Record(Fields {
-                labels: vec![("a".into(), ValIx(1)), ("b".into(), ValIx(2))],
-                tail: Tail::Closed,
-            });
+            let record = ValShape::Record(Fields::new(
+                vec![("a".into(), ValIx(1)), ("b".into(), ValIx(2))],
+                Tail::Closed,
+            ));
             raw(vec![record, a, b], Vec::new())
         };
         assert_eq!(conflict(pair(free(3), free(3))), VarSort::Value);
 
         let open = |deep, weak| {
-            ValShape::Record(Fields {
-                labels: Vec::new(),
-                tail: Tail::Open { var: 0, deep, weak },
-            })
+            ValShape::Record(Fields::new(Vec::new(), Tail::Open { var: 0, deep, weak }))
         };
         assert_eq!(
             conflict(pair(open(true, false), open(false, false))),
@@ -848,12 +855,14 @@ mod tests {
 
     #[test]
     fn bisimilar_rows_ignore_distinct_label_order() {
-        let fields = |labels: &[(&str, usize)], tail| Fields {
-            labels: labels
-                .iter()
-                .map(|(l, ix)| ((*l).to_owned(), ValIx(*ix)))
-                .collect(),
-            tail,
+        let fields = |labels: &[(&str, usize)], tail| {
+            Fields::new(
+                labels
+                    .iter()
+                    .map(|(l, ix)| ((*l).to_owned(), ValIx(*ix)))
+                    .collect(),
+                tail,
+            )
         };
         let rec = |labels, tail| ValShape::Record(fields(labels, tail));
         let var = |labels, tail| ValShape::Variant(fields(labels, tail));

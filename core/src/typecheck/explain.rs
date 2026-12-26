@@ -1534,7 +1534,7 @@ fn argument_hint(kind: &TypeErrorKind) -> Option<String> {
                 ),
                 (ValShape::Record(fields), ValShape::String) => {
                     let (text, _) = (fields.unique_labels().into_iter())
-                        .find(|&&(_, ty)| nodes[ty].shape == ValShape::String)?;
+                        .find(|(_, ty)| nodes[ty.item].shape == ValShape::String)?;
                     Some(format!(
                         "this is a record {}: did you mean one of its fields, \
                      as in `$x[{text}]`?",
@@ -1629,12 +1629,12 @@ fn is_declared(nodes: &Nodes, found: ValIx, declared: &Ty) -> bool {
         | (ValShape::Map(found), TyNode::Map(declared)) => is_declared(nodes, *found, declared),
         (ValShape::Record(found), TyNode::Record(row))
         | (ValShape::Variant(found), TyNode::Variant(row)) => {
-            found.tail == Tail::Closed
+            found.tail.item == Tail::Closed
                 && !row.is_open()
                 && found.unique_names().len() == row.fields().count()
                 && row.fields().all(|(label, declared)| {
                     (found.labels.iter()).any(|(name, payload)| {
-                        name == label.name() && is_declared(nodes, *payload, declared)
+                        name == label.name() && is_declared(nodes, payload.item, declared)
                     })
                 })
         }
@@ -2379,7 +2379,7 @@ pub(super) fn decider(slot: &Slot, types: &Graph<[ValIx; 2]>) -> Option<(Span, S
             (ValShape::Record(a), ValShape::Record(b)) => {
                 let (label, a, b) = a.unique_labels().into_iter().find_map(|(label, a)| {
                     let (_, b) = b.labels.iter().find(|(other, _)| other == label)?;
-                    differ(nodes, *a, *b).then_some((label, *a, *b))
+                    differ(nodes, a.item, b.item).then_some((label, a.item, b.item))
                 })?;
                 (wanted, found, many) = (a, b, false);
                 subject = format!("the field `{label}` of {subject}");

@@ -96,4 +96,55 @@ let partial = { from-json-at }
 let piece = !{to-string '{"a": [1, 2]}' | !$partial ['a']}
 echo $piece
 
+# A field is cited at its own read, and a field too many where the record was
+# closed
+refusal {
+    let d = !{to-string '{"a": 1}' | from-json}
+    let n = $d[a]
+    let m = $d[b]
+    return ()
+}
+refusal {
+    let d = !{to-string '{"a": 1, "extra": 2}' | from-json}
+    let n = $d[a]
+    let r = if true { return $d } else { return [a: $n] }
+    return ()
+}
+
+# What a builtin declares or a module defines asks for it at the call
+let m = use '../../lib/modules/functions.ral'
+refusal {
+    let d = !{to-string '{"status": 1}' | from-json}
+    let s = $d[status]
+    fail $d
+}
+refusal {
+    let d = !{to-string '{"status": 1, "message": 9}' | from-json}
+    let s = $d[status]
+    fail $d
+}
+refusal {
+    let d = !{to-string '{"a": 1}' | from-json}
+    let n = $d[a]
+    let b = $m[b-of] $d
+    return ()
+}
+
+# A use that asks for no more takes none of the blame
+let read-a = { |r| return $r[a] }
+refusal {
+    let d = !{to-string '{"a": 1}' | from-json}
+    let n = $d[a]
+    let m = $d[b]
+    let _ = read-a $d
+    return ()
+}
+refusal {
+    let d = !{to-string '{"a": 1, "extra": 2}' | from-json}
+    let n = $d[a]
+    let r = if true { return $d } else { return [a: $n] }
+    let _ = read-a $d
+    return ()
+}
+
 echo 'boundary tests done'

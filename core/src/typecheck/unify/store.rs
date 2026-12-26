@@ -249,15 +249,15 @@ impl Unifier {
         self.union(other, kept, merged);
     }
 
-    /// Gives free class `free` `structure`'s description, witnessed by the
-    /// span in force. They stay two classes, so each variable keeps what fixed
-    /// it; whatever is unified with either next meets the same children.
-    pub(super) fn bind<I: Sort>(&mut self, free: I, structure: I) {
+    /// Gives free class `free` `structure`'s description, and `witness`. They
+    /// stay two classes, so each variable keeps what fixed it; whatever is
+    /// unified with either next meets the same children.
+    pub(super) fn bind<I: Sort>(&mut self, free: I, structure: I, witness: Option<Span>) {
         let (from, to) = (self.root_slot(free), self.root_slot(structure));
         let rank = from.rank.meet(&to.rank);
         let bound = Root {
             rank: rank.clone(),
-            witness: self.at,
+            witness,
             desc: to.desc.clone(),
         };
         let size = self.class(free).0;

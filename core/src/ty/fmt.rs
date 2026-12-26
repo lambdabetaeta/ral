@@ -133,10 +133,10 @@ impl<'a> Scan<'a> {
                         self.edge(Ix::Val(*a));
                     }
                     ValShape::Record(fields) | ValShape::Variant(fields) => {
-                        for &(_, field) in fields.unique_labels() {
-                            self.edge(Ix::Val(field));
+                        for (_, field) in fields.unique_labels() {
+                            self.edge(Ix::Val(field.item));
                         }
-                        if let Tail::Open { var, deep, weak } = fields.tail {
+                        if let Tail::Open { var, deep, weak } = fields.tail.item {
                             let annotation = if deep { "^d" } else { "" };
                             self.meet(Var::Row(RowVar(var)), weak, annotation.into());
                         }
@@ -351,8 +351,8 @@ impl<'a> Renderer<'a> {
             (", ", String::new())
         };
         let parts = (fields.unique_labels().into_iter())
-            .map(|(label, ty)| format!("{sigil}{label}: {}", self.val(*ty, open)));
-        let tail = match fields.tail {
+            .map(|(label, ty)| format!("{sigil}{label}: {}", self.val(ty.item, open)));
+        let tail = match fields.tail.item {
             Tail::Closed => None,
             Tail::Open { var, .. } => {
                 Some(format!("{sigil}...{}", self.names[&Var::Row(RowVar(var))]))
@@ -444,10 +444,10 @@ mod tests {
     fn fmt_scheme_names_a_weak_residual_after_the_binders() {
         let s = scheme(
             vec![
-                ValShape::Record(Fields {
-                    labels: vec![("a".into(), ValIx(1)), ("b".into(), ValIx(2))],
-                    tail: Tail::Closed,
-                }),
+                ValShape::Record(Fields::new(
+                    vec![("a".into(), ValIx(1)), ("b".into(), ValIx(2))],
+                    Tail::Closed,
+                )),
                 free(3, Kind::Any, false),
                 free(4, Kind::Any, true),
             ],
@@ -463,14 +463,14 @@ mod tests {
         let s = scheme(
             vec![
                 ValShape::Thunk(CompIx(0)),
-                ValShape::Variant(Fields {
-                    labels: vec![("tag".into(), ValIx(2))],
-                    tail: Tail::Open {
+                ValShape::Variant(Fields::new(
+                    vec![("tag".into(), ValIx(2))],
+                    Tail::Open {
                         var: 0,
                         deep: true,
                         weak: false,
                     },
-                }),
+                )),
                 free(1, Kind::Numeric, false),
                 ValShape::Handle(GradeShape::Free(0), ValIx(2)),
                 free(2, Kind::Any, false),
@@ -528,10 +528,10 @@ mod tests {
         let graph = Graph::new(RawGraph {
             vals: [
                 ValShape::List(ValIx(2)),
-                ValShape::Record(Fields {
-                    labels: vec![("a".into(), ValIx(2)), ("b".into(), ValIx(3))],
-                    tail: Tail::Closed,
-                }),
+                ValShape::Record(Fields::new(
+                    vec![("a".into(), ValIx(2)), ("b".into(), ValIx(3))],
+                    Tail::Closed,
+                )),
                 free(5, Kind::Any, true),
                 ValShape::List(ValIx(3)),
             ]

@@ -115,11 +115,13 @@ impl Scheme {
                 | ValShape::String => true,
                 ValShape::List(elem) | ValShape::Map(elem) => is_data(scheme, *elem, seen),
                 ValShape::Record(fields) | ValShape::Variant(fields) => {
-                    matches!(fields.tail, Tail::Closed | Tail::Open { deep: true, .. })
-                        && fields
-                            .labels
-                            .iter()
-                            .all(|&(_, field)| is_data(scheme, field, seen))
+                    matches!(
+                        fields.tail.item,
+                        Tail::Closed | Tail::Open { deep: true, .. }
+                    ) && fields
+                        .labels
+                        .iter()
+                        .all(|(_, field)| is_data(scheme, field.item, seen))
                 }
                 ValShape::Free { kind, .. } => *kind <= Kind::Data,
                 ValShape::Thunk(_) | ValShape::Handle(..) => false,
@@ -333,7 +335,7 @@ impl Lower<'_> {
                 }
             }
         };
-        Fields { labels, tail }
+        Fields::new(labels, tail)
     }
 
     fn grade(&self, grade: Grade) -> GradeShape {
@@ -399,13 +401,13 @@ mod tests {
     }
 
     fn record(labels: &[(&str, usize)]) -> ValShape {
-        ValShape::Record(Fields {
-            labels: labels
+        ValShape::Record(Fields::new(
+            labels
                 .iter()
                 .map(|&(name, id)| (name.into(), ValIx(id)))
                 .collect(),
-            tail: Tail::Closed,
-        })
+            Tail::Closed,
+        ))
     }
 
     #[test]
@@ -450,10 +452,7 @@ mod tests {
     fn boundary_data_check_requires_deep_rows_and_checks_their_fields() {
         for deep in [false, true] {
             for weak in [false, true] {
-                let fields = || Fields {
-                    labels: Vec::new(),
-                    tail: Tail::Open { var: 0, deep, weak },
-                };
+                let fields = || Fields::new(Vec::new(), Tail::Open { var: 0, deep, weak });
                 for shape in [ValShape::Record(fields()), ValShape::Variant(fields())] {
                     let s = result_scheme(vec![shape], 0);
                     assert_eq!(s.boundary_result_is_data(), deep, "{s:?}");
@@ -604,14 +603,14 @@ mod tests {
     #[test]
     fn delays_weak_includes_row_and_computation_residuals() {
         let open_weak = || {
-            ValShape::Record(Fields {
-                labels: Vec::new(),
-                tail: Tail::Open {
+            ValShape::Record(Fields::new(
+                Vec::new(),
+                Tail::Open {
                     var: 0,
                     deep: true,
                     weak: true,
                 },
-            })
+            ))
         };
         assert!(result_scheme(vec![open_weak()], 0).delays_weak());
         assert!(!scheme(vec![open_weak()], Vec::new(), 0).delays_weak());
@@ -677,8 +676,8 @@ mod tests {
         assert_eq!(fields.labels.len(), 2);
         assert_eq!(fields.labels[0].0, "x");
         assert_eq!(fields.labels[1].0, "x");
-        assert_eq!(dup[fields.labels[0].1].shape, ValShape::Int);
-        assert_eq!(dup[fields.labels[1].1].shape, ValShape::String);
+        assert_eq!(dup[fields.labels[0].1.item].shape, ValShape::Int);
+        assert_eq!(dup[fields.labels[1].1.item].shape, ValShape::String);
 
         let empty = RawGraph {
             vals: Vec::new(),

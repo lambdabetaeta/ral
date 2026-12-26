@@ -1,3 +1,4 @@
 let id = { |x| return $x }
 let inc = { |n| return $[$n + 1] }
 let label = 'lib'
+let b-of = { |r| return $r[b] }
