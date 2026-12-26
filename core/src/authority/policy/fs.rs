@@ -320,6 +320,14 @@ impl ReadRegion {
         Ok(h.judged(Verdict(PhantomData)))
     }
 
+    /// Whether `folder`, or anything that an allowance places inside it, may be read.  An
+    /// exclusion inside it is not looked at, so this may say yes too often, never no.
+    pub fn reaches(&self, folder: &Trace) -> bool {
+        self.withheld(Subject::Access(folder)).is_ok()
+            || (self.0.iter().flat_map(FsRules::live))
+                .any(|allow| allow.real().is_some_and(|at| folder.real().contains(at)))
+    }
+
     /// A listing entry, judged by what the listing saw of it; one it did not
     /// see by its position alone.  Takes the entry, not a position, so no
     /// caller can judge an object it holds by position alone.

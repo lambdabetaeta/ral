@@ -1,18 +1,19 @@
 //! What the agent is told of the folders, in a machine and on the host alike.
 
-use std::collections::BTreeSet;
+use crate::record::Proof;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use vm_manager::Share;
 
-/// The brief on every sharing so far, as (its path, itself, whether it lasts). `changes` counts
-/// what was shared and withdrawn since the start, so that no two changes give the same text;
-/// `restarts` says that each took a new shell.
+/// The brief on every sharing so far, as (its path, itself, what a withdrawal proved).
+/// `changes` counts what was shared and withdrawn since the start, so that no two changes give the
+/// same text; `restarts` says that each took a new shell.
 pub(crate) fn brief(
-    sharings: impl Iterator<Item = (String, Share, bool)>,
+    sharings: impl Iterator<Item = (String, Share, Option<Proof>)>,
     changes: u32,
     restarts: bool,
 ) -> String {
-    let (shared, gone): (Vec<_>, Vec<_>) = sharings.partition(|(.., lasts)| *lasts);
+    let (shared, gone): (Vec<_>, Vec<_>) = sharings.partition(|(.., proof)| proof.is_none());
     let mut brief = match changes {
         0 => String::from("The folders shared with you:\n"),
         n => format!("The folders shared with you, as of change {n}:\n"),
@@ -37,13 +38,26 @@ pub(crate) fn brief(
              the folder that holds them.\n",
         );
     }
-    let left: BTreeSet<_> = (gone.iter())
+    // The latest withdrawal of a path says how it stands.
+    let left: BTreeMap<_, _> = (gone.iter())
         .filter(|(path, ..)| !shared.iter().any(|(now, ..)| now == path))
-        .map(|(path, ..)| format!("`{path}`"))
+        .map(|(path, _, proof)| (path, *proof == Some(Proof::Readable)))
         .collect();
-    if !left.is_empty() {
-        let left = Vec::from_iter(left).join(", ");
-        let _ = writeln!(brief, "No longer shared, and gone: {left}.");
+    for (readable, said) in [
+        (false, "No longer shared, and gone"),
+        (
+            true,
+            "No longer shared, but your capability profile still lets you read these or \
+             something in them",
+        ),
+    ] {
+        let paths: Vec<_> = (left.iter())
+            .filter(|(_, is)| **is == readable)
+            .map(|(path, _)| format!("`{path}`"))
+            .collect();
+        if !paths.is_empty() {
+            let _ = writeln!(brief, "{said}: {}.", paths.join(", "));
+        }
     }
     if restarts && changes > 0 {
         brief.push_str(
@@ -58,9 +72,15 @@ pub(crate) fn brief(
 mod tests {
     use super::*;
 
-    fn sharing(path: &str, folder: &str, read_only: bool, lasts: bool) -> (String, Share, bool) {
+    fn sharing(
+        path: &str,
+        folder: &str,
+        read_only: bool,
+        lasts: bool,
+    ) -> (String, Share, Option<Proof>) {
         let folder = folder.into();
-        (path.into(), Share { folder, read_only }, lasts)
+        let proof = (!lasts).then_some(Proof::Gone);
+        (path.into(), Share { folder, read_only }, proof)
     }
 
     #[test]
@@ -85,6 +105,15 @@ mod tests {
             "no host path reaches the agent: {brief}"
         );
         assert!(!brief.contains("restarts"), "{brief}");
+    }
+
+    #[test]
+    fn what_can_still_be_read_is_not_called_gone() {
+        let mut kept = sharing("/u/Kept", "/u/Kept", false, false);
+        kept.2 = Some(Proof::Readable);
+        let brief = brief([kept].into_iter(), 1, true);
+        assert!(brief.contains("still lets you read"), "{brief}");
+        assert!(!brief.contains("gone"), "{brief}");
     }
 
     #[test]

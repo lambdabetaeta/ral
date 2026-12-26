@@ -112,3 +112,25 @@ fn a_cut_during_barred_park_certification_refuses_the_first_lend() {
     journal.assert_synced_through(dirty);
     assert_eq!(journal.sync_count(), boundaries + 1);
 }
+
+#[test]
+fn a_job_hears_the_report_that_it_is_owed_before_a_change_that_waits() {
+    let (_dir, mut root) = mailbox();
+    let address = root.address().clone();
+    let exchange = start(&mut root);
+    let mut helper = helper_of(&root, "task", WAIT);
+    let (_, helping) = take_with(&mut helper, Then::Job);
+    drop(exchange);
+    let change = ask(&address);
+    let done = crate::record::Status::Replied(ral_core::data::FOValue::Unit);
+    helper.deliver_report(done).unwrap();
+    drop(helping);
+    settled(&mut helper, false);
+    address.say("behind").unwrap();
+    let (read, exchange) = take(&mut root);
+    assert!(matches!(read.0.sender, Sender::Report { .. }));
+    drop(exchange);
+    settled(&mut root, false);
+    assert_eq!(address.queued_posts()[0], change);
+    assert!(matches!(next_command(&mut root), Command::Folder(_)));
+}

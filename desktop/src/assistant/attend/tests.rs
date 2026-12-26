@@ -256,7 +256,10 @@ fn say(text: &str) -> Ask {
 
 /// Share `dir`, read-only, as request `number`.
 fn add(number: u64, dir: &TempDir) -> Ask {
-    let folder = json!({"change": "add", "folder": {"path": dir.path(), "read_only": true}});
+    // As the chooser gives it.
+    let path = exarch::vm::Folder::admit(dir.path()).unwrap();
+    let path = path.root().as_path();
+    let folder = json!({"change": "add", "folder": {"path": path, "read_only": true}});
     let change: FolderChange = serde_json::from_value(folder).unwrap();
     let request: RequestId = serde_json::from_value(json!(number)).unwrap();
     Ask::Change(request, change)
@@ -645,7 +648,7 @@ fn a_folder_taken_back_in_a_job_goes_when_it_is_over_and_the_agent_is_told() {
     // The profile of these tests reads everything.
     assert_eq!(outcomes(&out), (vec!["withdrawn"], &json!("reachable")));
     let brief = (out.log.split("\"briefed\":{\"text\"").last()).expect("told");
-    assert!(brief.contains("No longer shared, and gone"), "{brief}");
+    assert!(brief.contains("still lets you read"), "{brief}");
 }
 
 /// A machine that answers `unmount` so, and counts how often it is asked.

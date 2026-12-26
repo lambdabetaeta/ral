@@ -18,14 +18,14 @@ anchors: [converse, Page, Verb::Folder, poll, State::barred, Agent::change_folde
 
 ## 2. When it is taken up
 
-- `poll` lends a change to the root only once its job is over and no other agent has an item in hand. Until then nothing behind it is taken up either, so a message sent after a change is read after it. A waiting change does not hold the job open.
+- `poll` lends a change to the root only once its job is over and no other agent has an item in hand. Until then nothing behind it is taken up either, save a report that the open job is owed, so a message sent after a change is read after it. A waiting change does not hold the job open.
 - While the change is in hand nobody takes up an item (`State::barred`), until its owner asks for the next ([[invariants/folders-change-only-while-nobody-else-works|folders-change-only-while-nobody-else-works]]).
 
 ## 3. The root makes it
 
 - `Agent::change_folders` certifies the asking first, so that a folder asked back is known to have been ([[invariants/what-was-asked-back-is-never-shared-again|what-was-asked-back-is-never-shared-again]]), then calls `Ground::change`, which the app's `Shares` implement.
-- A sharing is judged: the count, the product's admission, disjointness from every live tenure ([[invariants/shared-folders-are-disjoint|shared-folders-are-disjoint]]), no meeting with a tenure left `Vacated`, and a minted name.
-- In a machine `Shares` mounts and unmounts. On this computer they reboot the root's engine under the product's new stack and prompt, by `Agent::rebind`, whose order is [[internals/agent-lifecycle|agent-lifecycle]]'s; a withdrawal's `Proof` is whether that stack still admits reading the folder.
+- A sharing is judged: the count, the product's admission, that the path still leads where it was chosen, disjointness from every live tenure ([[invariants/shared-folders-are-disjoint|shared-folders-are-disjoint]]), no meeting with a tenure left `Vacated`, and a minted name.
+- In a machine `Shares` mounts and unmounts. On this computer they reboot the root's engine under the product's new stack and prompt, by `Agent::rebind`, whose order is [[internals/agent-lifecycle|agent-lifecycle]]'s; a withdrawal's `Proof` is whether that stack still admits reading the folder or anything in it.
 - The `FolderOutcome` is `Shared`, `Withdrawn`, `Refused`, `Busy` (commands left running may hold the folder) or `Ended` (the change could not be confirmed, so the root ends).
 - A withdrawal records its `Proof`; an ending records whether the shells were seen to stop ([[invariants/a-withdrawal-never-says-more-than-it-proves|a-withdrawal-never-says-more-than-it-proves]]).
 

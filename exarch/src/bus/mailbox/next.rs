@@ -68,15 +68,17 @@ fn poll(state: &State, me: &AgentIdentity, desk: Option<&Desk>) -> Step {
         return Step::Ended;
     };
     let mail = control.mail();
-    let run = grouped(waiting(mail, desk).skip_while(|(_, post)| !admits(me, mail, post))).next();
     // A root's change of folders waits until the job is over and nobody else works, and bars its
-    // queue; a helper's is refused at once.
-    let waits = (run.as_ref()).is_some_and(|run| {
-        matches!(run.first.1.sender, Sender::Command(Verb::Folder(_)))
-            && me.parent().is_none()
-            && (mail.job().is_some() || state.others_work(me.id))
-    });
-    let run = run.filter(|_| !waits);
+    // queue but for the reports that the job is owed; a helper's is refused at once.
+    let working = mail.job().is_some();
+    let early = me.parent().is_none() && (working || state.others_work(me.id));
+    let mut waits = false;
+    let posts = waiting(mail, desk).skip_while(|(_, post)| !admits(me, mail, post));
+    let run = grouped(posts.filter(|(_, post)| {
+        waits |= early && matches!(post.sender, Sender::Command(Verb::Folder(_)));
+        !waits || working && matches!(post.sender, Sender::Report { .. })
+    }))
+    .next();
     // A seed precedes a ring, and so does a join served ahead of it.
     let seed = run
         .as_ref()

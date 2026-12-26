@@ -654,6 +654,16 @@ pub(crate) enum FolderChange {
     },
 }
 
+impl FolderChange {
+    /// The folder it is about, as `brief` knows the one to be taken back.
+    pub(crate) fn folder<'a>(&'a self, brief: &'a Brief) -> Option<&'a str> {
+        match self {
+            Self::Add { folder } => Some(&folder.path),
+            Self::Withdraw { tenure, .. } => brief.folders.get(tenure.0).map(|f| &*f.folder),
+        }
+    }
+}
+
 /// What withdrawing a folder does to the commands the assistant left running.
 #[derive(Clone, Copy, Debug, serde::Deserialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
@@ -752,7 +762,7 @@ impl Withdrawal {
             (Proof::Readable, false) => Self::Reachable {
                 say: format!(
                     "{gone}, but this session's capability profile still lets it read the \
-                     folder, so it can still reach it."
+                     folder or something in it, so it can still reach that."
                 ),
             },
         }
@@ -946,7 +956,8 @@ mod tests {
         );
         let (proved, kept) = say(Proof::Readable, host, false);
         assert!(
-            proved == "reachable" && kept.contains("still lets it read the folder"),
+            proved == "reachable"
+                && kept.contains("still lets it read the folder or something in it"),
             "{kept}"
         );
         assert_eq!(say(Proof::Readable, host, true).0, "revoked");

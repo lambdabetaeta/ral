@@ -23,8 +23,6 @@ use std::time::Duration;
 /// The news taken in before the inbox is looked at again.
 const BATCH: usize = 64;
 
-const UNCERTIFIED: &str = "The job's record could not be saved safely to disk, so the \
-                           conversation has ended.";
 const REWINDING: &str = "The conversation is being rewound, so this message was not sent. \
                          Send it again once the rewind is made or refused.";
 const STARTING: &str = "The assistant is still starting up; nothing was rewound.";
@@ -36,6 +34,10 @@ const UNREADY: &str = "The assistant is still starting up; try switching models 
 const UNREAD: &str = "The assistant ended before it had read this message.";
 const UNSURE: &str = "The conversation broke off, so whether the assistant has read this message \
                       cannot be confirmed. Review what happened before you send it again.";
+
+fn uncertified(what: &str) -> String {
+    format!("{what} could not be saved safely to disk, so the conversation has ended.")
+}
 
 enum Run {
     Starting(Sender<Infallible>),
@@ -62,9 +64,9 @@ pub(super) struct Page<P> {
     over: bool,
     held: Vec<Ask>,
     /// Changes are answered in the order asked.
-    requests: VecDeque<RequestId>,
-    /// Said once the log is certified through this line.
-    due: Option<(u64, Vec<ConversationUpdate>)>,
+    requests: VecDeque<(RequestId, FolderChange)>,
+    /// Said once the log is certified through this line; the text, if it never is.
+    due: Option<(u64, Vec<ConversationUpdate>, String)>,
     behind: VecDeque<News>,
     /// The window has no more news, and what is due will not be certified.
     heard_out: bool,
@@ -179,7 +181,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
 
     fn change(&mut self, request: RequestId, change: FolderChange) {
         if let Run::Live(live) = &mut self.run {
-            self.requests.push_back(request);
+            self.requests.push_back((request, change.clone()));
             live.window.folder(live.root, change.into());
         }
     }
@@ -331,7 +333,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                 return None;
             };
             let window = &mut live.window;
-            if let Some((_, due)) = self.due.take_if(|(line, _)| window.certified(*line)) {
+            if let Some((_, due, _)) = self.due.take_if(|(line, ..)| window.certified(*line)) {
                 self.tell(due);
                 continue;
             }
@@ -391,9 +393,8 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             News::Gone(_, why) if !why.is_empty() => self.fail(why.join("\n")),
             News::Gone(..) | News::Certified | News::Present | News::Resumed(..) => {}
             News::Over => {
-                if self.due.take().is_some() {
+                if let Some((.., message)) = self.due.take() {
                     // Said though the run's own failure has ended the conversation.
-                    let message = UNCERTIFIED.into();
                     self.events.push(DesktopEvent::Failure { message });
                     self.end(End::Failed);
                 }
@@ -429,18 +430,24 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                 }
                 Record::Control(Control::JobSettled { job, stopped }) => {
                     let (job, stopped) = ((*job).into(), *stopped);
-                    due = Some(vec![ConversationUpdate::JobDone { job, stopped }]);
+                    let said = vec![ConversationUpdate::JobDone { job, stopped }];
+                    due = Some((said, uncertified("The job's record")));
                 }
                 Record::Control(Control::Briefed(brief)) => {
                     let tenures = tenures(brief, live.mode);
                     let mut said = vec![ConversationUpdate::Folders { tenures }];
+                    let mut what = String::from("The record of the shared folders");
                     if let Some(outcome) = &brief.outcome {
+                        let (request, change) = self.requests.pop_front().unzip();
+                        if let Some(folder) = change.as_ref().and_then(|c| c.folder(brief)) {
+                            what = format!("The record of the change to `{folder}`");
+                        }
                         said.push(ConversationUpdate::FolderChanged {
-                            request: self.requests.pop_front(),
+                            request,
                             outcome: FolderOutcome::of(outcome, brief, live.product, live.mode),
                         });
                     }
-                    due = Some(said);
+                    due = Some((said, uncertified(&what)));
                 }
                 Record::Control(Control::ModelChanged { selected }) => {
                     let opening = Opening::from(selected);
@@ -452,9 +459,9 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                 _ => {}
             }
         }
-        if let Some(due) = due {
+        if let Some((said, unsaved)) = due {
             live.window.sync(commit.number());
-            self.due = Some((commit.number(), due));
+            self.due = Some((commit.number(), said, unsaved));
         }
         for update in updates {
             self.say(update);

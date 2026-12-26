@@ -8,9 +8,9 @@ A change replaces what the agents can reach, and on this computer the root's eng
 
 ## Where
 
-- `poll` lends a `Verb::Folder` command only with no job open and `State::others_work` false, and lends nothing behind it meanwhile; while `State::barred`, no owner is lent an input, command or join (`exarch/src/bus/mailbox/next.rs`, `exarch/src/bus/run.rs`).
+- `poll` lends a `Verb::Folder` command only with no job open and `State::others_work` false, and meanwhile lends nothing behind it but the reports that an open job is owed; while `State::barred`, no owner is lent an input, command or join (`exarch/src/bus/mailbox/next.rs`, `exarch/src/bus/run.rs`).
 - `Agent::change_folders` alone calls `Agent::rebind`, which refuses a fleet with more than one root (`exarch/src/agent/ground.rs`, `exarch/src/agent/build/lifecycle.rs`); `take_front` refuses the command of a helper (`exarch/src/agent/command.rs`).
-- Pinned by `a_change_waits_for_the_open_job_without_keeping_it_open`, `a_change_waits_until_every_other_agent_rests` and `a_change_in_hand_bars_everybody_until_its_owner_asks_for_more` (`exarch/src/bus/mailbox/tests/folders.rs`), `a_change_of_folders_is_refused_a_helper` (`exarch/src/agent/command/tests.rs`) and `rebind_engine_refuses_multi_root_fleet` (`exarch/src/host/tests.rs`).
+- Pinned by `a_change_waits_for_the_open_job_without_keeping_it_open`, `a_change_waits_until_every_other_agent_rests`, `a_job_hears_the_report_that_it_is_owed_before_a_change_that_waits` and `a_change_in_hand_bars_everybody_until_its_owner_asks_for_more` (`exarch/src/bus/mailbox/tests/folders.rs`), `a_change_of_folders_is_refused_a_helper` (`exarch/src/agent/command/tests.rs`) and `rebind_engine_refuses_multi_root_fleet` (`exarch/src/host/tests.rs`).
 
 ## See also
 

@@ -1,6 +1,6 @@
 //! Workers join their predecessors before opening; publication requires generation ownership.
 
-use ral_core::path::shown;
+use ral_core::path::{shown, spelled, walk_dir};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
@@ -97,9 +97,15 @@ pub(crate) async fn choose_folders(app: AppHandle) -> Vec<PickedFolder> {
         .unwrap_or_default()
         .into_iter()
         .filter_map(|picked| picked.into_path().ok())
-        .map(|path| PickedFolder {
-            label: shown(&path),
-            path,
+        .map(|picked| {
+            // What is shown is what is shared: the folder itself, and no link to it.
+            let path = (spelled(&picked).ok())
+                .and_then(|at| walk_dir(&at).ok())
+                .map_or(picked, |dir| dir.real().as_path().to_path_buf());
+            PickedFolder {
+                label: shown(&path),
+                path,
+            }
         })
         .collect()
 }

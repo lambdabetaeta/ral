@@ -43,7 +43,7 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 
 - `window/app.rs`: `run`, `open_main_window`, `navigation_guard`, `is_own_page`, `is_live_frame`, `is_dev_server`; registers every command and the single close.
 - `window/state.rs`: `Running`, `Owner`, `Handle` and `Accounts`; a `Handle` leads to the page's side of its conversation.
-- `window/conversation.rs`: the commands (`bootstrap`, `start_conversation`, `send_message`, `change_folder`, `rewind`, `stop_job`, ...), each of which puts one `Ask` there, and `Emitter`, which publishes only while its generation owns the slot, words that come back excepted.
+- `window/conversation.rs`: the commands (`bootstrap`, `start_conversation`, `send_message`, `change_folder`, `rewind`, `stop_job`, ...), each of which puts one `Ask` there, and `Emitter`, which publishes only while its generation owns the slot, words that come back excepted. `choose_folders` gives each folder's resolved path, so what is shown is what is shared.
 - `window/links.rs`: `open_url`, `link_to_follow`.
 - `window/accounts.rs`: key, endpoint and sign-in commands; `window/highlight.rs`: ral highlighting in UTF-16 offsets.
 - `window/live.rs`: the `ral-live` scheme (`serve`, `route`, `may_serve_shell`, `POLICY`); `window/seal.rs`: macOS only, `Sealed`, `configuration`.

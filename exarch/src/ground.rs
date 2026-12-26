@@ -7,7 +7,7 @@ use crate::host::{Ground, Rebind, RebindOutcome};
 use crate::policy::Profile;
 use crate::record::{Brief, FolderChange, FolderOutcome, Proof, Survivors};
 use crate::vm::{Folder, Mounts, Shared, Tenure, shared_of};
-use ral_core::authority::policy::{Baseline, FsOp, GrantStack};
+use ral_core::authority::policy::{Baseline, GrantStack};
 use ral_core::path::{CwdPath, LeafMode, shown, spelled, walk_lenient};
 use std::path::Path;
 use std::sync::Arc;
@@ -79,7 +79,7 @@ impl Unmade {
 
 impl Ground for Shares {
     fn brief(&self, outcome: Option<FolderOutcome>) -> Brief {
-        let sharings = (self.tenures.iter()).map(|t| (self.path_of(t), t.share(), t.shared()));
+        let sharings = (self.tenures.iter()).map(|t| (self.path_of(t), t.share(), t.withdrawn));
         let restarts = matches!(self.place, Place::Here { .. });
         Brief {
             brief: brief::brief(sharings, self.changes, restarts),
@@ -131,6 +131,15 @@ impl Shares {
         let live = || (self.tenures.iter()).filter(|t| t.shared());
         crate::vm::room_for(live().count() + 1)?;
         let folder = (self.house.admit)(path)?;
+        // The asking may have waited, and an agent may have put a link where the folder was.
+        if folder.root().as_path() != path {
+            return Err(format!(
+                "`{}` now leads to `{}`, which is not the folder that was chosen, so nothing was \
+                 shared. Choose the folder again.",
+                shown(path),
+                folder.root()
+            ));
+        }
         folder.clear_of(live().map(|t| (&t.name, &t.folder)))?;
         // A vacated mount may still pin its folder until the machine is confirmed stopped.
         let pinned = (self.tenures.iter())
@@ -283,12 +292,13 @@ fn rebound(outcome: RebindOutcome, stack: GrantStack) -> Result<GrantStack, Unma
     }
 }
 
-/// Whether `stack` admits reading `folder`; a folder that cannot be walked is not proved unread.
+/// Whether `stack` admits reading `folder` or anything in it; a folder that cannot be walked is not
+/// proved unread.
 fn reads(stack: &GrantStack, baseline: &Baseline, folder: &Path) -> bool {
     spelled(folder)
         .ok()
         .and_then(|at| walk_lenient(&at, LeafMode::Follow).ok())
-        .is_none_or(|trace| stack.admits_fs(baseline, FsOp::Read, &trace))
+        .is_none_or(|trace| stack.read_region(baseline).reaches(&trace))
 }
 
 #[cfg(test)]
@@ -318,6 +328,10 @@ mod tests {
         assert!(reads(&confined, &baseline, &kept));
         assert!(!reads(&confined, &baseline, &gone));
         assert!(reads(&stack(Profile::Dangerous), &baseline, &gone));
+        assert!(
+            reads(&confined, &baseline, dir.path()),
+            "it holds one that is read"
+        );
     }
 
     const HOUSE: House = House {
@@ -345,13 +359,19 @@ mod tests {
         + 'static,
     ) -> (ral_core::own::TestDir, [std::path::PathBuf; 2], Shares) {
         let dir = workshop(tag);
-        let folders = ["one", "two"].map(|name| dir.path().join(name));
-        for folder in &folders {
-            std::fs::create_dir(folder).expect("fixture folder");
-        }
+        let folders = ["one", "two"].map(|name| {
+            let folder = dir.path().join(name);
+            std::fs::create_dir(&folder).expect("fixture folder");
+            real(&folder)
+        });
         let place = Place::Machine(Mounts::for_test(mount, unmount));
         let shares = Shares::new(&HOUSE, None, place, vec![Tenure::for_test(&folders[0])]);
         (dir, folders, shares)
+    }
+
+    fn real(folder: &Path) -> std::path::PathBuf {
+        let admitted = Folder::admit(folder).expect("an admissible folder");
+        admitted.root().as_path().to_path_buf()
     }
 
     fn made(shares: &mut Shares, change: &FolderChange) -> FolderOutcome {
@@ -400,7 +420,7 @@ mod tests {
             FolderOutcome::Withdrawn(0)
         );
         assert_eq!(proofs(&shares), [Some(Proof::Vacated)]);
-        for folder in [&one, &dir.path().to_path_buf()] {
+        for folder in [&one, &real(dir.path())] {
             let refused = made(&mut shares, &share(folder));
             assert!(
                 matches!(&refused, FolderOutcome::Refused(why) if why.contains("only in a new")),
@@ -455,5 +475,24 @@ mod tests {
                 ..
             }) if why == "worker survived"
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_put_where_the_chosen_folder_was_is_not_shared() {
+        let remove = |_: &FolderName, _| Ok(Withdrawn::Removed);
+        let (_dir, [one, private], mut shares) = in_a_machine("ground-link", |_| Ok(()), remove);
+        let sub = one.join("sub");
+        std::fs::create_dir(&sub).expect("fixture folder");
+        let asked = [withdraw(0, Survivors::Spare), share(&sub)];
+        std::fs::remove_dir(&sub).expect("the agent removes it");
+        std::os::unix::fs::symlink(&private, &sub).expect("and links elsewhere");
+        let [gone, refused] = asked.map(|change| made(&mut shares, &change));
+        assert_eq!(gone, FolderOutcome::Withdrawn(0));
+        assert!(
+            matches!(&refused, FolderOutcome::Refused(why) if why.contains("now leads to")),
+            "{refused:?}"
+        );
+        assert_eq!(proofs(&shares), [Some(Proof::Gone)]);
     }
 }
