@@ -198,7 +198,13 @@ pub fn run() -> Result<(), String> {
     if c.detach && !c.serve {
         let words = cli::load_seed(c.prompt, c.launch.file)?;
         let store = wallet()?.swept()?;
-        let flags = cli::again(&matches, &["prompt", "file"]);
+        // One that waits for words is not to outlive a founder who goes before they are heard.
+        let less: &[_] = if words.is_some() {
+            &["prompt", "file", "detach"]
+        } else {
+            &["prompt", "file"]
+        };
+        let flags = cli::again(&matches, less);
         return window::found::detach(&flags, &store, words);
     }
     launch(c.launch, mode, c.prompt)

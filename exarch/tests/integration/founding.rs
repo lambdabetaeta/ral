@@ -477,3 +477,84 @@ fn without_a_socket_an_exarchate_is_its_founders_alone() {
         (home.folders_in(&state).len() == 1).then_some(())
     });
 }
+
+#[test]
+fn an_exarchate_whose_first_words_never_came_ends_with_its_founder() {
+    let home = Home::new();
+    let _model = model(&home);
+    let words = home.at("words");
+    std::fs::write(&words, "long ".repeat(1 << 22)).unwrap();
+    let mut founder = home
+        .exarch(&["--detach", "--file"])
+        .arg(&words)
+        .args(FLAGS)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    soon("log", || {
+        (home
+            .folders()
+            .iter()
+            .any(|run| run.join("record.jsonl").exists()))
+        .then_some(())
+    });
+    founder.kill().unwrap();
+    founder.wait().unwrap();
+    soon("end of what nobody was told of", || {
+        home.folders().is_empty().then_some(())
+    });
+}
+
+#[test]
+fn the_words_for_a_resumed_exarchate_go_to_the_first_agent_still_open() {
+    let home = Home::new();
+    let _model = model(&home);
+    let mut founder = Stream::serve(&home);
+    let run = founder.greeted();
+    founder.post("marmalade");
+    founder.until("parsnip");
+    founder.say(
+        r#"{"act":{"number":2,"agent":0,"deed":{"read":{"hatch":{"memory":"amnemon","name":"zweite"}}}}}"#,
+    );
+    founder.until("zweite");
+    founder.say(r#"{"act":{"number":3,"agent":0,"deed":{"rewrite":"close"}}}"#);
+    founder.until(r#""close":{"target":0"#);
+    founder.say(r#"{"quit":{}}"#);
+    founder.until(r#"{"over""#);
+    founder.close();
+    assert!(founder.ended());
+    let done = home
+        .exarch(&["--detach", "--prompt", "quince-7c1d", "--resume"])
+        .arg(&run)
+        .args(["--base", "dangerous"])
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+    // First, since `Home` knows a process by its folder's name, and this is another.
+    let mut other = Stream::open(&mut home.exarch(&["window", &name(&run)]));
+    other.greeted();
+    other.say(r#"{"quit":{}}"#);
+    other.until(r#"{"over""#);
+    let log = std::fs::read_to_string(run.join("record.jsonl")).unwrap();
+    assert!(log.contains("quince-7c1d"), "{log}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_cannot_be_printed_is_told_on_stderr() {
+    let home = Home::new();
+    let _model = model(&home);
+    let full = std::fs::File::options().write(true).open("/dev/full");
+    let done = home
+        .exarch(&["--detach"])
+        .args(FLAGS)
+        .stdout(full.unwrap())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(!done.status.success());
+    let told = String::from_utf8_lossy(&done.stderr);
+    let folders = home.folders();
+    assert!(told.contains(&name(&folders[0])), "{told}");
+}

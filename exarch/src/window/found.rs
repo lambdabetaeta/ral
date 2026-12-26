@@ -14,7 +14,7 @@ use ral_core::own::OwnDir;
 use ral_core::process::{RootCause, SessionScope};
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, PipeReader, Read};
+use std::io::{self, PipeReader, Read, Write as _};
 use std::process::{ChildStdout, Command, Stdio};
 
 /// What the founder hears: the child's stdout.
@@ -76,7 +76,10 @@ pub(crate) fn detach(
         first_words(&mut window, words)?;
     }
     let about = window.about();
-    ral_core::outln!("{} {}", named(&about.folder), named(&about.run));
+    let (folder, run) = (named(&about.folder), named(&about.run));
+    writeln!(io::stdout(), "{folder} {run}").map_err(|why| {
+        format!("the exarchate {run} lives, but could not be named on stdout: {why}")
+    })?;
     #[cfg(target_os = "linux")]
     if logout_ends_processes() {
         ral_core::errln!(
@@ -94,12 +97,14 @@ fn named(path: &str) -> String {
     one_line(&name.map_or_default(ral_core::path::shown))
 }
 
-/// Say `words` to the first agent, and wait until they are in the log. Where they are refused,
+/// Say `words` to the first open agent, and wait until they are in the log. Where they are refused,
 /// the exarchate is ended, since nothing would come of it.
 fn first_words(window: &mut Window, words: String) -> Result<(), String> {
     let name = named(&window.about().run);
+    // Of one resumed, the first that is still open: an agent comes after those above it.
+    let first = window.about().resumed.keys().next().copied();
     let mut refused = None;
-    window.post(AgentId::new(0), words);
+    window.post(first.unwrap_or(AgentId::new(0)), words);
     loop {
         match window.wait() {
             News::Declined { why, .. } => {
