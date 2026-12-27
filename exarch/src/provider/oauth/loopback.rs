@@ -104,8 +104,23 @@ fn launch_browser(url: &str) {
     } else {
         "xdg-open"
     };
-    let mut cmd = site!(Silent::BrowserLaunch, std::process::Command::new(OPENER));
-    let _ = ral_core::process::spawn(cmd.arg(url));
+    open_with(OPENER, url);
+}
+
+/// The terminal is the overlay's: a browser neither reads from it nor writes to it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn open_with(opener: &str, url: &str) {
+    use std::process::{Command, Stdio};
+
+    let mut cmd = site!(Silent::BrowserLaunch, Command::new(opener));
+    cmd.arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Ok(browser) = ral_core::process::spawn(&mut cmd) {
+        // To reap it.
+        let _ = std::thread::spawn(move || ral_core::process::wait(browser));
+    }
 }
 
 #[cfg(target_os = "windows")]

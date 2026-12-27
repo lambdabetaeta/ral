@@ -74,7 +74,10 @@ pub fn spawn(cmd: &mut std::process::Command) -> std::io::Result<std::process::C
 ///
 /// # Errors
 /// Returns the platform wait error.
-pub(crate) fn wait(child: std::process::Child) -> std::io::Result<std::process::ExitStatus> {
+///
+/// # Panics
+/// The child has no positive pid, which no spawn gives.
+pub fn wait(child: std::process::Child) -> std::io::Result<std::process::ExitStatus> {
     #[cfg(unix)]
     {
         let pid = i32::try_from(child.id())

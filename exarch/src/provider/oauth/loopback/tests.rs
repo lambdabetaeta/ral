@@ -272,3 +272,27 @@ fn cancelling_closes_open_connections_and_precedes_any_accept() {
     );
     assert!(error.is_err());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_browser_is_kept_off_the_terminal_and_reaped() {
+    const REPORT: &str = r#"told=$(for fd in 0 1 2; do readlink /proc/$$/fd/$fd; done; echo $$)
+echo "$told" > "$0.part"
+mv "$0.part" "$0.told""#;
+    let dir = ral_core::own::OwnDir::for_test("browser").unwrap();
+    let script = dir.path().join("report");
+    std::fs::write(&script, REPORT).unwrap();
+    open_with("sh", script.to_str().unwrap());
+    let within = Duration::from_secs(10);
+    let told = ral_core::test_helper::eventually(within, || {
+        std::fs::read_to_string(script.with_extension("told")).ok()
+    });
+    let told = told.expect("the script reports");
+    let [stdin, stdout, stderr, pid] = told.lines().collect::<Vec<_>>()[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!([stdin, stdout, stderr], ["/dev/null"; 3]);
+    let zombie = std::path::Path::new("/proc").join(pid);
+    ral_core::test_helper::eventually(within, || (!zombie.exists()).then_some(()))
+        .expect("nothing of it is left");
+}

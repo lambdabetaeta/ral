@@ -64,7 +64,7 @@ pub(crate) use signal::{signal_before_kill, signals_of};
 
 #[cfg(unix)]
 pub use spawn_lock::cloexec_socketpair;
-pub use spawn_lock::{cloexec_pipe, output, spawn, status};
+pub use spawn_lock::{cloexec_pipe, output, spawn, status, wait};
 
 #[cfg(unix)]
 pub(crate) use fork::{Forked, fork, reap};
