@@ -75,8 +75,7 @@ impl Session {
         let (interactive_mode, terminal) = crate::platform::probe_terminal(true);
         boot::setup_panic_hook();
 
-        let attach = crate::platform::local_attach(REPL, terminal, ral_core::data::FOValue::Unit)
-            .map_err(|why| {
+        let attach = crate::platform::local_attach(REPL, terminal).map_err(|why| {
             errln!("ral: {why}");
             own_failure()
         })?;
@@ -91,6 +90,7 @@ impl Session {
         transport.set_deferred_sink(host.clone());
 
         let boot = Boot {
+            args: Vec::new(),
             no_rc: opts.no_rc,
             recursion_limit: opts.run.recursion_limit,
             capabilities: Boot::profiles(&opts.run.capabilities).map_err(|e| {

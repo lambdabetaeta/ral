@@ -16,12 +16,6 @@ use std::path::PathBuf;
 pub(crate) const REPL: &str = "repl";
 pub(crate) const BATCH: &str = "batch";
 
-/// The `batch` definition's `FreshSession.host_config`.
-#[derive(Datum)]
-pub(crate) struct BatchConfig {
-    pub(crate) args: Vec<String>,
-}
-
 /// What the boot hook answers: the rc's settings, or a refused capability
 /// profile.
 #[derive(Datum, Typed)]
@@ -33,6 +27,8 @@ pub(crate) enum BootAnswer {
 /// What a front-end asks of its boot. Batch sources no startup files.
 #[derive(Datum)]
 pub(crate) struct Boot {
+    /// What the `args` builtin gives, in a profile too.
+    pub(crate) args: Vec<String>,
     pub(crate) no_rc: bool,
     pub(crate) recursion_limit: Option<usize>,
     /// The `--capabilities` profiles, each the native spelling of an

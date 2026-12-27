@@ -14,9 +14,8 @@ mod rc;
 #[cfg(test)]
 pub(crate) use {ed_builtins::ED_BUILTINS, plugins::source_plugins, rc::source::source_rc};
 
-use crate::protocol::boot::{BATCH, BatchConfig, REPL};
+use crate::protocol::boot::{BATCH, REPL};
 use ral_core::Runtime;
-use ral_core::data::datum::Datum as _;
 use ral_core::engine::EngineDefinition;
 use ral_core::error::Error;
 use ral_core::protocol::{EngineSpec, FreshSession};
@@ -87,20 +86,10 @@ fn batch_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
 
 /// Everything a script's session is before its boot dispatch.
 fn boot_batch(
-    session: &FreshSession,
+    _: &FreshSession,
     shell: &mut ral_core::Shell,
 ) -> Result<Option<ral_core::authority::policy::Layer>, Error> {
-    let config = BatchConfig::decode(&session.host_config).map_err(|cause| {
-        Error::new(ral_core::fact::Reason::Protocol(Box::new(
-            ral_core::fact::ProtocolFailure::Decode {
-                kind: ral_core::fact::ProtocolData::HostConfig,
-                operation: "batch".into(),
-                cause,
-            },
-        )))
-    })?;
     shell.set_exit_hints(crate::platform::load_exit_hints());
-    shell.set_args(config.args);
     boot::register(shell)?;
     Ok(None)
 }
@@ -210,6 +199,7 @@ mod tests {
         shell
             .run(Run::captured(
                 Boot {
+                    args: Vec::new(),
                     no_rc: true,
                     recursion_limit: None,
                     capabilities: Vec::new(),

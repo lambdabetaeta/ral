@@ -21,7 +21,7 @@ use crate::cli::{BatchOpts, CheckAgainst, RunOpts};
 use crate::engine::ENGINE_DEFINITIONS;
 use crate::own_failure;
 use crate::platform::{local_attach, probe_terminal};
-use crate::protocol::boot::{BATCH, BatchConfig, Boot, REPL, settle};
+use crate::protocol::boot::{BATCH, Boot, REPL, settle};
 use crate::site::{Silent, site};
 
 /// Batch's session sink: a watched worker's lines on stdout.
@@ -147,11 +147,11 @@ pub(crate) fn run_source(
         }
     };
 
-    let (definition, host_config) = match check {
-        Some(CheckAgainst::Interactive) => (REPL, FOValue::Unit),
-        Some(CheckAgainst::Batch) | None => (BATCH, BatchConfig { args: script_args }.encode()),
+    let definition = match check {
+        Some(CheckAgainst::Interactive) => REPL,
+        Some(CheckAgainst::Batch) | None => BATCH,
     };
-    let attach = match local_attach(definition, terminal, host_config) {
+    let attach = match local_attach(definition, terminal) {
         Ok(attach) => attach,
         Err(why) => {
             errln!("ral: {why}");
@@ -172,6 +172,7 @@ pub(crate) fn run_source(
         ..Run::foreground(program, origin.clone())
     };
     let boot = Boot {
+        args: script_args,
         no_rc: true,
         recursion_limit,
         capabilities,

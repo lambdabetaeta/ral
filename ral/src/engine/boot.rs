@@ -90,6 +90,7 @@ fn boot(args: &[Value], mooring: &Mooring, shell: &mut Shell) -> Settled<Value> 
         )))
         .into());
     }
+    shell.set_args(boot.args);
     let mut settings = if boot.no_rc {
         RcSettings::default()
     } else {
@@ -148,6 +149,7 @@ mod tests {
 
     fn under_profile(profile: String) -> FOValue {
         Boot {
+            args: Vec::new(),
             no_rc: true,
             recursion_limit: None,
             capabilities: vec![profile],

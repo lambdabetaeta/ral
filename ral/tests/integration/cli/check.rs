@@ -211,3 +211,18 @@ fn a_profile_is_evaluated_even_for_a_check_and_under_the_recursion_limit() {
         );
     }
 }
+
+/// A profile that reads `args` is given them under either check.
+#[test]
+fn both_checks_give_a_profile_the_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("profile.ral");
+    let source = "let [name] = args\nreturn [allow: [read: [`cwd $name]]]\n";
+    std::fs::write(&profile, source).unwrap();
+    let profile = profile.to_str().unwrap();
+    for as_which in [&["--check"][..], &["-i", "--check"]] {
+        let rest = ["--capabilities", profile, "-c", "echo hi", "abc"];
+        let checked = ral(&[as_which, &rest].concat());
+        assert_eq!(checked.status, 0, "{as_which:?}: {checked:?}");
+    }
+}

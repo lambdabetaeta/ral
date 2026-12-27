@@ -6,7 +6,6 @@
 //! other's module.  Both Unix and Windows env-var fallbacks are encoded
 //! explicitly.
 
-use ral_core::data::FOValue;
 use ral_core::io::terminal;
 use ral_core::io::terminal::{InteractiveMode, TerminalState};
 use ral_core::own::UserFile;
@@ -32,11 +31,7 @@ pub(crate) fn probe_terminal(warn: bool) -> (InteractiveMode, TerminalState) {
 /// # Errors
 /// When the process has no working directory, which a session cannot start
 /// without: every relative path it reads is read against one.
-pub(crate) fn local_attach(
-    definition: &str,
-    terminal: TerminalState,
-    host_config: FOValue,
-) -> Result<Attach, String> {
+pub(crate) fn local_attach(definition: &str, terminal: TerminalState) -> Result<Attach, String> {
     let cwd = ral_core::host::cwd()
         .ok_or("the working directory is unavailable, so no relative path could be read")?;
     Ok(Attach::fresh(
@@ -44,10 +39,7 @@ pub(crate) fn local_attach(
             terminal,
             ..EngineSpec::new(definition)
         },
-        FreshSession {
-            host_config,
-            ..FreshSession::new(EnginePath::Host(cwd.into_inner()))
-        },
+        FreshSession::new(EnginePath::Host(cwd.into_inner())),
     ))
 }
 
