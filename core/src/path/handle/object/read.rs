@@ -150,6 +150,19 @@ impl<O: Op> Located<O> {
         self.open(Access::Read, Visibility::Public)
     }
 
+    /// [`Self::read`] for a caller that needs an end: a FIFO's open waits for
+    /// a writer, and a device may never end.
+    ///
+    /// # Errors
+    /// The open's; `InvalidInput` for a FIFO, a socket or a device.
+    pub fn read_regular(&self) -> io::Result<File> {
+        if self.stat().is_some_and(|stat| stat.kind == Kind::Other) {
+            let why = crate::fact::PathIoLeaf::NotRegular;
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
+        self.read()
+    }
+
     /// The interpreter of the leaf's `#!` line, read through its own handle:
     /// the object judged, whatever its name holds by now.
     #[cfg(unix)]

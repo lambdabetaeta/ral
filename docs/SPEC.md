@@ -2131,7 +2131,7 @@ A module cannot export an undecided shape (§18.7). The refusal (T0082) names th
 
 Resolution uses the session's environment, directory and filesystem grant at check time. A surrounding `within` or `grant`, or an earlier `cd` in the same unit, cannot change which file is read or authorise the read. The module's body still runs in the caller's dynamic context, with its environment, handlers, directory and grants: a `cd` in it moves the importer, and a lexical `grant` governs what it does when it runs.
 
-An error in the module's body is a runtime error, which `try` around `use` catches. A refusal to load is a compile failure, which `try` cannot catch and which refuses before any phrase of the unit runs: a missing or unreadable file or a denied read (U0001), a module that does not parse or typecheck (U0002), a cycle (U0003), a chain that is too deep (U0004), a path that is not UTF-8, and an undecided export. Read authority is checked before the module is read, and a denied read names only the path. A module's compile errors are reported against its own text, with the importer's `use` marking the load. A check-time filesystem refusal stays in the dispatch's audit trail, stamped at that `use`, even when compilation fails (§21.4).
+An error in the module's body is a runtime error, which `try` around `use` catches. A refusal to load is a compile failure, which `try` cannot catch and which refuses before any phrase of the unit runs: a missing or unreadable file, one that is not regular (a pipe may never end) or a denied read (U0001), a module that does not parse or typecheck (U0002), a cycle (U0003), a chain that is too deep (U0004), a path that is not UTF-8, and an undecided export. Read authority is checked before the module is read, and a denied read names only the path. A module's compile errors are reported against its own text, with the importer's `use` marking the load. A check-time filesystem refusal stays in the dispatch's audit trail, stamped at that `use`, even when compilation fails (§21.4).
 
 Rules: §19.10, §20.9.
 
@@ -3579,7 +3579,7 @@ ral --capabilities read-only.ral script.ral
 ral --capabilities base.ral,offline.ral script.ral
 ```
 
-Each profile is parsed, checked, run and decoded. It is checked against the builtins and the prelude, and runs under them: it sees no rc or session bindings. Its `let`s stay its own; its value is its last phrase. A `cd` in it, or a worker it spawns, ends with it, and it reads none of the program's input. It may `use` modules.
+Each profile is a regular file, which is parsed, checked, run and decoded. It is checked against the builtins and the prelude, and runs under them: it sees no rc or session bindings. Its `let`s stay its own; its value is its last phrase. A `cd` in it, or a worker it spawns, ends with it, and it reads none of the program's input. It may `use` modules.
 
 The options are those of `grant`, each optional, under the rule for written options (§10.1). The last phrase, reached through any `let`s and `;`, must be a record literal whose keys are all written (its values may be computed), with or without `return`, or `()`, which sets nothing; a bare `return` reads as `()`. A file with no phrase, empty or only comments, is refused (T0077), since it would restrict nothing. So is any other last phrase, a bound record, a spread, a map, a block or a `let`, since it hides which keys the profile states.
 

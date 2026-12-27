@@ -43,7 +43,7 @@ The two readings are two methods on two types, so an allowance cannot hold by id
 
 - `failure_trace` supplies the one evidence: the transcript ending at the actual link where the budget was spent; otherwise `walk_failed`, which walks as far as the disk goes and pins the entry where the walk stopped without folding that entry away under a trailing `..`.
 - `GrantStack::locate` judges it for the requested operation through `judge_failure` (exempting only direct discard spellings without `..`, via `LexicalPath::is_direct_discard`), so a denied absent name or traversal through a denied link reads as denied, just as a present object there would, and a caller with no shell is held to it too. Heads judge it for running through `check_exec_name`.
-- A module names one file, a plugin included; its `locate` judges that path before disclosing its kind or reading it.
+- A module names one regular file, a plugin included (`read_regular`: a FIFO's open would wait for a writer, deaf to a stop); its `locate` judges that path before disclosing its kind or reading it.
 - Admission authorizes disclosure only, preserving the walk's error; it permits no operation through an unresolved name.
 
 **Rules the walk's callers must keep:**

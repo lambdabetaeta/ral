@@ -243,6 +243,8 @@ pub enum PathIoLeaf {
     DirectoryNotWritable,
     #[error("the file is not held open")]
     NotHeld,
+    #[error("not a regular file")]
+    NotRegular,
     #[error("a symbolic link has no file data of its own")]
     LinkHasNoData,
     #[error("a filesystem root is not an entry in a parent directory")]

@@ -318,7 +318,7 @@ pub(crate) fn load_module(
 }
 
 fn read_and_normalize(located: Located<Reading>, path: &Path) -> Result<String, UseRefusal> {
-    let read = located.read();
+    let read = located.read_regular();
     drop(located);
     let refusal = |operation, error: std::io::Error| UseRefusal::Read {
         error: Box::new(Error::io(
@@ -479,6 +479,19 @@ mod tests {
         let importer = Source::from_text(SourceOrigin::named("<importer>"), "use 'module.ral'");
         let rejection = CompileError::Use { at, refusal }.reject(importer);
         (*error, rejection.reports[0].clone())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_module_that_may_never_end_is_not_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("fifo");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        for path in [&fifo, Path::new("/dev/zero")] {
+            let (error, _) = unlinked(&mut crate::test_helper::core_shell(), path);
+            assert!(error.to_string().contains("not a regular file"), "{error}");
+        }
     }
 
     #[test]

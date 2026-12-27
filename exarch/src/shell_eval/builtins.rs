@@ -20,7 +20,7 @@ use ral_core::fact::{
     Projection, Read, Reason, RegexCause, RegexFailure, Utf8Subject,
 };
 use ral_core::path::tree::{Filter, Walk, WalkEntry};
-use ral_core::path::{Kind, LexicalPath, Reading};
+use ral_core::path::{LexicalPath, Reading};
 use ral_core::shell::builtins::builtin_surface;
 use ral_core::shell::runtime::{AdmittedWalk, Break, Mooring, Observed, Settled};
 use ral_core::text::{quote_native, rank};
@@ -494,7 +494,7 @@ fn search_tree(
         }
         let Some(file) = shell
             .locate_if_admitted::<Reading>(&entry.shown)
-            .and_then(|located| located.read().ok())
+            .and_then(|located| located.read_regular().ok())
         else {
             continue;
         };
@@ -715,20 +715,16 @@ fn read_file(shell: &mut Shell, path: &str, tool: &str, most: u64) -> Settled<Ve
     let failed = |operation, error: &std::io::Error| {
         Error::io(operation, IoSubject::Path(shown.clone()), error).with_context(tool)
     };
-    // A FIFO's open waits for a writer, and a device may never end.
-    if located.stat().is_some_and(|stat| stat.kind == Kind::Other) {
-        let special = std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file");
-        return Err(failed(IoOperation::Open, &special)
-            .with_hint("these tools read regular files; read a pipe or device with a `<` redirect")
-            .into());
-    }
-    let file = located.read().map_err(|error| {
-        let hint = (error.kind() == std::io::ErrorKind::NotFound && error.get_ref().is_none())
-            .then(|| {
-                format!(
-                    "{shown} does not exist; {tool} never creates a file; `to-string BODY > path` writes a new one"
-                )
-            });
+    let file = located.read_regular().map_err(|error| {
+        let hint = match error.kind() {
+            std::io::ErrorKind::NotFound if error.get_ref().is_none() => Some(format!(
+                "{shown} does not exist; {tool} never creates a file; `to-string BODY > path` writes a new one"
+            )),
+            std::io::ErrorKind::InvalidInput => Some(
+                "these tools read regular files; read a pipe or device with a `<` redirect".into(),
+            ),
+            _ => None,
+        };
         failed(IoOperation::Open, &error).with_hints(hint)
     })?;
     let mut bytes = Vec::new();

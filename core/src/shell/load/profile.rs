@@ -57,7 +57,7 @@ pub fn load_capabilities_from_path(
         Error::invalid("load-capabilities", InvalidCause::Path((&e).into()))
             .with_context("capability file")
     })?;
-    let reader = located.read().map_err(|e| {
+    let reader = located.read_regular().map_err(|e| {
         Error::io(
             IoOperation::Open,
             IoSubject::Path(quote_native(rp.as_path().as_os_str())),
