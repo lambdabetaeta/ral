@@ -300,7 +300,9 @@ pub fn boot_shell(
 /// # Panics
 /// Panics if the fixed seed list includes a reserved name.
 pub fn seed_host_env(shell: &mut Shell) {
-    let user = site!(Silent::HostEnvSeed, crate::host::user());
+    // Nor does `USERNAME` stand in for a `USER` that is no text: children get its bytes.
+    let user = site!(Silent::HostEnvSeed, crate::host::user())
+        .filter(|_| crate::host::var_os("USER").is_none_or(|user| user.into_string().is_ok()));
     let shlvl = crate::host::var("SHLVL")
         .and_then(|s| s.parse::<u32>().ok())
         .unwrap_or(0)
