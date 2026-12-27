@@ -323,14 +323,6 @@ impl Lineage {
             Self::Start { .. } | Self::New { .. } | Self::Branch { .. } => None,
         }
     }
-
-    pub fn actor(self) -> Option<AgentId> {
-        match self {
-            Self::Start { .. } => None,
-            Self::Helper { parent } => Some(parent),
-            Self::New { actor } | Self::Branch { actor } => Some(actor),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1159,15 +1151,6 @@ impl Cursor {
     pub fn next(self) -> u64 {
         self.commit + 1
     }
-
-    /// Past `commit`.
-    #[must_use]
-    pub fn past(self, commit: &Commit) -> Self {
-        Self {
-            commit: commit.number(),
-            end: commit.bytes().end,
-        }
-    }
 }
 
 /// The first 64 bits of a commit's blake3, as 16 lowercase hex digits.
@@ -1330,10 +1313,6 @@ impl<R> Recorded<R> {
 
     pub fn into_value(self) -> R {
         self.value
-    }
-
-    pub fn into_parts(self) -> (AgentId, Locus, u64, R) {
-        (self.agent, self.locus, self.at_unix_ms, self.value)
     }
 }
 

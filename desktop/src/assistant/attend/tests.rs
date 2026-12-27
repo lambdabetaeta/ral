@@ -10,7 +10,7 @@ use exarch::policy::{Profile, for_workspace};
 use exarch::product::{EXARCH_PRODUCT, Product, Workspace};
 use exarch::provider::scripted::{Reply, Script};
 use exarch::provider::state::State;
-use exarch::provider::{Pick, Provider, ProviderSource, ToolCall, Toolset, Via};
+use exarch::provider::{Provider, ProviderSource, ToolCall, Toolset, Tuning, Via};
 use exarch::vm::{Mounts, SharedFolder};
 use exarch::window::scripted;
 use ral_core::authority::policy::Baseline;
@@ -268,16 +268,21 @@ fn take_back(number: u64) -> Request {
 }
 
 fn switch(model: &str) -> Request {
-    Request::Model(Named::of(&Pick::of(&Provider::scripted(
-        model,
-        Script::new(),
-    ))))
+    Request::Model(named(model, None))
 }
 
 fn switch_via(model: &str, via: &Via) -> Request {
-    let mut pick = Pick::of(&Provider::scripted(model, Script::new()));
-    pick.choice.via = Some(via.clone());
-    Request::Model(Named::of(&pick))
+    Request::Model(named(model, Some(via.clone())))
+}
+
+/// `model` on the scripted account.
+fn named(model: &str, via: Option<Via>) -> Named {
+    Named {
+        account: "scripted".into(),
+        model: model.into(),
+        via,
+        tuning: Tuning::default(),
+    }
 }
 
 fn job(update: &Value) -> JobId {

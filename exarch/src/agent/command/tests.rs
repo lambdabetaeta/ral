@@ -7,8 +7,7 @@ use crate::bus::{Command, ContextRead, ContextRewrite, Next, commits_after};
 use crate::provider::scripted::Script;
 use crate::provider::{Account, Choice, Login, Pick, ProviderSource, Tuning, Via, unrecorded};
 use crate::record::{
-    Commit, Control, Cursor, Display, FolderChange, Forensic, PostId, RECORD, Record, Survivors,
-    Transcript,
+    Commit, Control, Display, FolderChange, Forensic, PostId, RECORD, Record, Survivors, Transcript,
 };
 use ral_core::process::RootCause;
 use std::sync::Arc;
@@ -135,7 +134,10 @@ fn clear_and_close_commit_each_take_with_its_effect() {
     assert_eq!(paid, [cleared.number(), closed.number()]);
     assert_eq!(
         recorder.run().written().unwrap(),
-        Cursor::start().past(closed),
+        crate::record::Cursor {
+            commit: closed.number(),
+            end: closed.bytes().end,
+        },
         "no terminal line"
     );
 }

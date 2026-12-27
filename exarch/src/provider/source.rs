@@ -85,16 +85,6 @@ pub struct Pick {
     pub tuning: Tuning,
 }
 
-impl Pick {
-    /// The choice and tuning that `provider` runs.
-    pub fn of(provider: &Provider) -> Self {
-        Self {
-            choice: provider.choice(),
-            tuning: provider.tuning().clone(),
-        }
-    }
-}
-
 /// The part of a [`Pick`] sent to the run, which finds the account.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -132,18 +122,18 @@ pub enum ProviderSource {
 }
 
 /// `model`'s context window, refusing it unless `listed`, the serving
-/// account's listing, names it: the listing's own figure, else `fallback`'s.
+/// account's listing, names it: the listing's own figure, else the `catalog`'s.
 fn window_of(
     listed: &[Listed],
     model: &str,
     label: &str,
-    fallback: impl FnOnce(&str) -> Option<u64>,
+    catalog: Option<u64>,
 ) -> Result<Option<u64>, String> {
     let entry = listed
         .iter()
         .find(|m| m.id == model)
         .ok_or_else(|| format!("'{label}' does not list model '{model}'"))?;
-    Ok(entry.context_window.or_else(|| fallback(model)))
+    Ok(entry.context_window.or(catalog))
 }
 
 /// The next script of a scripted session, to mint `model` with.
@@ -344,13 +334,15 @@ impl ProviderSource {
             .map_err(|why| format!("{label} could not list its models: {why}"))?;
         // For the window and the mask.
         stores.engine.await_pricing();
-        let listed = window_of(&listing, model, &label, pricing::context_window)?;
+        let catalog = pricing::caps_or_default(model).context_window;
+        let listed = window_of(&listing, model, &label, catalog)?;
         let context_window = match via {
             None => listed,
             Some(via) => window_via(account, &label, model, via, listed, || {
                 stores.catalog.endpoints(account, model, admit)
             })?,
         };
+        // Read again, for the catalog may have come meanwhile.
         let caps = pricing::caps_or_default(model);
         let selected = selection(choice, label, context_window, &caps, tuning, max_tokens);
         Ok(Arc::new(Provider {

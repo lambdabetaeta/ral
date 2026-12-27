@@ -298,11 +298,6 @@ impl Provider {
         &self.selected
     }
 
-    /// The request tuning bound to this selection.
-    pub fn tuning(&self) -> &Tuning {
-        &self.selected.tuning
-    }
-
     /// The resolved model name.
     pub fn model(&self) -> &str {
         &self.selected.model
@@ -413,21 +408,6 @@ impl Provider {
         let service = self.account.service.name.as_str();
         let held = self.account.credential();
         held.is_some_and(|held| held.check(service, self.model()).is_err())
-    }
-
-    /// The upstreams this selection is served via; `None` leaves the choice
-    /// to the service.
-    pub fn via(&self) -> Option<&Via> {
-        self.selected.via.as_ref()
-    }
-
-    /// The account, model and via this selection was minted for.
-    pub fn choice(&self) -> Choice {
-        Choice {
-            account: self.account.clone(),
-            model: self.selected.model.clone(),
-            via: self.selected.via.clone(),
-        }
     }
 
     /// The last reading under the account's credential; empty before one has
