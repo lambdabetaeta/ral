@@ -7,6 +7,7 @@ use ral_core::io::ansi::strip;
 use ral_core::syntax::quote_word;
 use ral_core::test_helper::plugins_source;
 use std::os::unix::fs::MetadataExt as _;
+use std::time::Instant;
 
 /// `body` under a grant that writes in the working directory alone.
 fn confined(body: &str) -> String {
@@ -107,6 +108,8 @@ fn what_a_confined_command_leaves_reads_nothing() {
     std::fs::write(dir.path().join("leave.pl"), LEAVE).unwrap();
     let stolen = dir.path().join("stolen");
     for how in ["session", "group"] {
+        // Twice what the free round needed, so that an admitted reader has time to steal.
+        let mut confined_lines = 11;
         for free in [true, false] {
             // A free command in ral's group reads as a peer; one apart reads by its descriptor.
             let mut ral = ral_command();
@@ -118,13 +121,19 @@ fn what_a_confined_command_leaves_reads_nothing() {
             let run = if free { run } else { confined(&run) };
             session.send_line(&run);
             assert!(prompted_again(&mut session), "{}", session.text());
-            for line in 1000..1050 {
+            // A free reader may be slow to come back to its read.
+            let until = Instant::now() + WAIT;
+            for line in 1000.. {
                 session.send_line(&format!("echo $[{line}*2]"));
                 let heard = session.poll_until(WAIT, |s| {
                     printed(&s.text(), &(line * 2).to_string()) || stolen.exists()
                 });
                 assert!(heard, "{how}: {}", session.text());
-                if stolen.exists() || !free && line == 1010 {
+                let typed = line - 999;
+                if free {
+                    confined_lines = confined_lines.max(2 * typed);
+                }
+                if stolen.exists() || !free && typed >= confined_lines || Instant::now() > until {
                     break;
                 }
             }
