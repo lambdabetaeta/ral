@@ -2,12 +2,12 @@
 
 use crate::site::{Silent, site};
 use std::io::{ErrorKind, Read, Write};
-use std::net::TcpListener;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-pub(super) const CALLBACK_PATH: &str = "/auth/callback";
+const CALLBACK_PATH: &str = "/auth/callback";
 
 #[derive(Clone, Copy)]
 struct Policy {
@@ -28,51 +28,95 @@ const POLICY: Policy = Policy {
     line_bytes: 16 * 1024,
 };
 
-/// Try the registered callback addresses in order.
-pub(super) fn bind(addrs: &[&str]) -> Result<TcpListener, String> {
-    let mut last = None;
-    for addr in addrs {
-        match site!(Silent::CallbackListener, TcpListener::bind(addr)) {
-            Ok(listener) => return Ok(listener),
-            Err(error) => last = Some(error),
-        }
+/// A browser sign-in that waits for its callback.
+pub(super) struct Attempt {
+    listener: TcpListener,
+    state: String,
+    redirect: String,
+    verifier: String,
+}
+
+/// An authorization code, and what it is exchanged with.
+pub(super) struct Authorized {
+    pub code: String,
+    pub client_id: Option<String>,
+    pub redirect: String,
+    pub verifier: String,
+}
+
+impl Attempt {
+    /// Listen on the first free one of `ports` and open the browser on the URL,
+    /// also returned, that `authorize` makes of the redirect to it under `host`,
+    /// the PKCE challenge and the state.
+    pub fn open(
+        host: &str,
+        ports: [u16; 2],
+        authorize: impl FnOnce(&str, &str, &str) -> Result<String, String>,
+    ) -> Result<(Self, String), String> {
+        let (verifier, challenge) = super::pkce();
+        let state = super::random_b64url(32);
+        let addrs = ports.map(|port| SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
+        let listener = site!(Silent::CallbackListener, TcpListener::bind(&addrs[..]))
+            .map_err(|e| format!("could not bind a callback listener: {e}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| format!("could not read listener address: {e}"))?
+            .port();
+        let redirect = format!("http://{host}:{port}{CALLBACK_PATH}");
+        let url = authorize(&redirect, &challenge, &state)?;
+        launch_browser(&url);
+        let attempt = Self {
+            listener,
+            state,
+            redirect,
+            verifier,
+        };
+        Ok((attempt, url))
     }
-    Err(match last {
-        Some(error) => format!("could not bind a callback listener: {error}"),
-        None => "no callback listener addresses were supplied".to_string(),
-    })
+
+    pub async fn authorized(self, cancel: &Arc<AtomicBool>) -> Result<Authorized, String> {
+        let Self {
+            listener,
+            state,
+            redirect,
+            verifier,
+        } = self;
+        let cancel = Arc::clone(cancel);
+        let callback =
+            tokio::task::spawn_blocking(move || receive(&listener, &state, &cancel, POLICY))
+                .await
+                .map_err(|e| format!("callback listener panicked: {e}"))??;
+        Ok(Authorized {
+            code: callback.code,
+            client_id: callback.client_id,
+            redirect,
+            verifier,
+        })
+    }
 }
 
-#[cfg(target_os = "macos")]
-pub(super) fn launch_browser(url: &str) -> Result<(), String> {
-    let mut cmd = site!(Silent::BrowserLaunch, std::process::Command::new("open"));
-    cmd.arg(url);
-    ral_core::process::spawn(&mut cmd)
-        .map(|_| ())
-        .map_err(|e| format!("could not open browser with `open`: {e}"))
-}
-
-#[cfg(target_os = "linux")]
-pub(super) fn launch_browser(url: &str) -> Result<(), String> {
-    let mut cmd = site!(
-        Silent::BrowserLaunchLinux,
-        std::process::Command::new("xdg-open")
-    );
-    cmd.arg(url);
-    ral_core::process::spawn(&mut cmd)
-        .map(|_| ())
-        .map_err(|e| format!("could not open browser with `xdg-open`: {e}"))
+/// Ask for a browser. One that starts may still be on no screen the user sees,
+/// so the URL is told whatever comes of this.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn launch_browser(url: &str) {
+    const OPENER: &str = if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let mut cmd = site!(Silent::BrowserLaunch, std::process::Command::new(OPENER));
+    let _ = ral_core::process::spawn(cmd.arg(url));
 }
 
 #[cfg(target_os = "windows")]
-pub(super) fn launch_browser(url: &str) -> Result<(), String> {
+fn launch_browser(url: &str) {
     use std::ptr;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     let file = windows_shell_target(url);
     // Not `cmd /C start`: cmd reads the query's '&' as a separator and truncates the URL.
-    let status = unsafe {
+    let _ = unsafe {
         ShellExecuteW(
             ptr::null_mut(),
             WINDOWS_OPEN.as_ptr(),
@@ -81,14 +125,7 @@ pub(super) fn launch_browser(url: &str) -> Result<(), String> {
             ptr::null(),
             SW_SHOWNORMAL,
         )
-    } as isize;
-
-    if status <= 32 {
-        return Err(format!(
-            "could not open browser through ShellExecuteW ({status})"
-        ));
-    }
-    Ok(())
+    };
 }
 
 #[cfg(target_os = "windows")]
@@ -102,21 +139,11 @@ fn windows_shell_target(url: &str) -> Vec<u16> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-pub(super) fn launch_browser(_url: &str) -> Result<(), String> {
-    Err("opening a browser is not supported on this platform".to_string())
-}
+fn launch_browser(_url: &str) {}
 
-pub(super) struct Callback {
-    pub code: String,
-    pub client_id: Option<String>,
-}
-
-pub(super) fn accept_callback(
-    listener: &TcpListener,
-    expected_state: &str,
-    cancel: &Arc<AtomicBool>,
-) -> Result<Callback, String> {
-    receive(listener, expected_state, cancel, POLICY)
+struct Callback {
+    code: String,
+    client_id: Option<String>,
 }
 
 fn receive(

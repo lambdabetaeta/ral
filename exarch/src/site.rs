@@ -30,12 +30,8 @@ pub(crate) enum Silent {
     CallbackListener,
     /// The platform browser, opened on the OAuth authorize URL with `open`.
     /// It raises no card: not turn-time data I/O.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     BrowserLaunch,
-    /// The platform browser, opened on the OAuth authorize URL with
-    /// `xdg-open`.  It raises no card: not turn-time data I/O.
-    #[cfg(target_os = "linux")]
-    BrowserLaunchLinux,
     /// The client every login flow and token refresh talks to the issuer's
     /// endpoints with.  It raises no card: sign-in machinery the user started,
     /// carrying credentials and no session data, silent on the same ground as

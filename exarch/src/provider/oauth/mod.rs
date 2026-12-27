@@ -271,15 +271,9 @@ pub fn login_flow(
             let host = host_id()?;
             rt.block_on(chatgpt::sign_in(&client, &host, sign_in, on_phase, cancel))
         }
-        (Login::Codex, Method::Browser) => {
-            rt.block_on(codex::browser(&client, sign_in, on_phase, cancel))
-        }
-        (Login::Codex, Method::Device) => {
-            rt.block_on(codex::device(&client, sign_in, on_phase, cancel))
-        }
-        (Login::Grok, Method::Device) => {
-            rt.block_on(grok::device(&client, sign_in, on_phase, cancel))
-        }
+        (Login::Codex, Method::Browser) => rt.block_on(codex::browser(&client, on_phase, cancel)),
+        (Login::Codex, Method::Device) => rt.block_on(codex::device(&client, on_phase, cancel)),
+        (Login::Grok, Method::Device) => rt.block_on(grok::device(&client, on_phase, cancel)),
         (Login::Chatgpt, Method::Device) | (Login::Grok, Method::Browser) => {
             unreachable!("unsupported methods were rejected before runtime construction")
         }

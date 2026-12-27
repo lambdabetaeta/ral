@@ -29,8 +29,8 @@
 // SOFTWARE.
 
 use super::{
-    Grant, LoginPhase, OAuthToken, RefreshError, RefreshResponse, Revocation, SignIn,
-    json_or_error, jwt_payload, revoke_at, submit_refresh, wait,
+    Grant, LoginPhase, OAuthToken, RefreshError, RefreshResponse, Revocation, json_or_error,
+    jwt_payload, revoke_at, submit_refresh, wait,
 };
 use crate::failure::RefreshFailure;
 use crate::failure::response;
@@ -158,7 +158,6 @@ fn remaining(
 
 pub(super) async fn device(
     client: &Client,
-    _sign_in: &SignIn,
     on_phase: impl Fn(LoginPhase),
     cancel: &Arc<AtomicBool>,
 ) -> Result<OAuthToken, String> {

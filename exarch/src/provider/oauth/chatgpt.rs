@@ -2,7 +2,7 @@
 
 use super::{
     Grant, LoginPhase, OAuthToken, RefreshError, RefreshResponse, Revocation, SignIn,
-    json_or_error, jwt_payload, loopback, revoke_at, submit_refresh,
+    json_or_error, jwt_payload, loopback::Attempt, revoke_at, submit_refresh,
 };
 use crate::failure::RefreshFailure;
 use crate::provider::credential::Secret;
@@ -45,28 +45,23 @@ pub(super) async fn sign_in(
     on_phase: impl Fn(LoginPhase),
     cancel: &Arc<AtomicBool>,
 ) -> Result<OAuthToken, String> {
-    let (verifier, challenge) = super::pkce();
-    let state = super::random_b64url(32);
     let nonce = super::random_b64url(32);
-    let listener = loopback::bind(&["127.0.0.1:1455", "127.0.0.1:0"])?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| format!("could not read listener address: {e}"))?
-        .port();
-    let redirect_uri = format!("http://127.0.0.1:{port}{}", loopback::CALLBACK_PATH);
-    let url = authorize_url(&redirect_uri, &challenge, &state, &nonce, host_id, sign_in)?;
-    // Launch success does not establish that a remote user's browser is visible.
-    let _ = loopback::launch_browser(&url);
+    // Port 0 is any free one.
+    let (attempt, url) = Attempt::open("127.0.0.1", [1455, 0], |redirect, challenge, state| {
+        authorize_url(redirect, challenge, state, &nonce, host_id, sign_in)
+    })?;
     on_phase(LoginPhase::AwaitingBrowser { url });
-
-    let cancel = Arc::clone(cancel);
-    let callback =
-        tokio::task::spawn_blocking(move || loopback::accept_callback(&listener, &state, &cancel))
-            .await
-            .map_err(|e| format!("callback listener panicked: {e}"))??;
-    let client_id = callback_client(sign_in, callback.client_id)?;
+    let told = attempt.authorized(cancel).await?;
+    let client_id = callback_client(sign_in, told.client_id)?;
     on_phase(LoginPhase::ExchangingCode);
-    let raw = exchange_code(client, &client_id, &redirect_uri, &callback.code, &verifier).await?;
+    let raw = exchange_code(
+        client,
+        &client_id,
+        &told.redirect,
+        &told.code,
+        &told.verifier,
+    )
+    .await?;
     finalize(Granted {
         raw,
         client_id,

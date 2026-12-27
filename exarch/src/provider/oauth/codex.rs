@@ -1,5 +1,7 @@
 //! Codex CLI's browser and proprietary device authorization protocols.
-use super::{Grant, LoginPhase, OAuthToken, RefreshError, SignIn, nonempty_token, submit_refresh};
+use super::{
+    Grant, LoginPhase, OAuthToken, RefreshError, loopback::Attempt, nonempty_token, submit_refresh,
+};
 use crate::failure::{RefreshFailure, RefreshTokenField};
 use crate::provider::credential::Secret;
 use base64::Engine;
@@ -41,29 +43,14 @@ fn models_url_for(endpoint: &str, version: &str) -> String {
 
 pub(super) async fn browser(
     client: &reqwest::Client,
-    _sign_in: &SignIn,
     on_phase: impl Fn(LoginPhase),
     cancel: &Arc<AtomicBool>,
 ) -> Result<OAuthToken, String> {
-    let (verifier, challenge) = super::pkce();
-    let state = super::random_b64url(32);
-    let listener = super::loopback::bind(&["127.0.0.1:1455", "127.0.0.1:1457"])?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| format!("could not read listener address: {e}"))?
-        .port();
-    let redirect_uri = format!("http://localhost:{port}{}", super::loopback::CALLBACK_PATH);
-    let url = authorize_url(&redirect_uri, &challenge, &state)?;
-    let _ = super::loopback::launch_browser(&url);
+    let (attempt, url) = Attempt::open("localhost", [1455, 1457], authorize_url)?;
     on_phase(LoginPhase::AwaitingBrowser { url });
-    let flag = Arc::clone(cancel);
-    let callback = tokio::task::spawn_blocking(move || {
-        super::loopback::accept_callback(&listener, &state, &flag)
-    })
-    .await
-    .map_err(|e| format!("callback listener panicked: {e}"))??;
+    let told = attempt.authorized(cancel).await?;
     on_phase(LoginPhase::ExchangingCode);
-    finalize(exchange_code(client, ISSUER, &redirect_uri, &callback.code, &verifier).await?)
+    finalize(exchange_code(client, ISSUER, &told.redirect, &told.code, &told.verifier).await?)
 }
 
 fn authorize_url(redirect: &str, challenge: &str, state: &str) -> Result<String, String> {
@@ -159,7 +146,6 @@ struct PollSuccess {
 
 pub(super) async fn device(
     client: &reqwest::Client,
-    _sign_in: &SignIn,
     on_phase: impl Fn(LoginPhase),
     cancel: &Arc<AtomicBool>,
 ) -> Result<OAuthToken, String> {

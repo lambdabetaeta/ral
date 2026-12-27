@@ -223,7 +223,7 @@ fn a_peer_that_never_takes_its_acknowledgement_cannot_lose_the_callback() {
 
 #[test]
 fn a_listener_answers_strays_and_the_callback_over_real_sockets() {
-    let listener = &bind(&["not-an-address", "127.0.0.1:0"]).unwrap();
+    let listener = &TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let request = |line: &[u8]| {
         let mut stream = TcpStream::connect(addr).unwrap();
@@ -271,5 +271,4 @@ fn cancelling_closes_open_connections_and_precedes_any_accept() {
         TEST_POLICY,
     );
     assert!(error.is_err());
-    assert!(bind(&[]).is_err());
 }
