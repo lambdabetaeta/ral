@@ -43,7 +43,7 @@ carriers: it judges the head the author named.
   [[design/authority-tables|authority-tables]].
 - **The shebang grammar is the kernels', narrowed.** The `#!` line must end
   within the first 256 bytes (Linux) or 512 (macOS); macOS also ends it at a
-  `#`. Leading blanks are skipped, the interpreter runs to the next blank, and
+  `#`, and Linux where the file ends. Leading blanks are skipped, the interpreter runs to the next blank, and
   it must be absolute. Only the interpreter is kept; any other shape carries
   nothing.
 - **A refused interpreter is worded by the parent.** The parent reads the

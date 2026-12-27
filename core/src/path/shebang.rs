@@ -14,9 +14,10 @@ pub(crate) fn shebang(file: File) -> Option<PathBuf> {
     let mut head = Vec::new();
     file.take(LIMIT).read_to_end(&mut head).ok()?;
     let line = head.strip_prefix(b"#!")?;
-    let end = line
-        .iter()
-        .position(|&b| b == b'\n' || (cfg!(target_os = "macos") && b == b'#'))?;
+    let ends = |&b: &u8| b == b'\n' || (cfg!(target_os = "macos") && b == b'#');
+    // To Linux the end of the file ends the line too.
+    let whole = cfg!(target_os = "linux") && (head.len() as u64) < LIMIT;
+    let end = (line.iter().position(ends)).or_else(|| whole.then_some(line.len()))?;
     let blank = |b: &u8| *b == b' ' || *b == b'\t';
     let interpreter = line[..end].split(blank).find(|word| !word.is_empty())?;
     let interpreter = PathBuf::from(OsStr::from_bytes(interpreter));
@@ -37,11 +38,18 @@ mod tests {
 
     #[test]
     fn a_shebang_is_a_whole_line_naming_an_absolute_interpreter() {
-        for none in ["#!sh\n", "#!\n", "#! \t \n", "#!/bin/sh"] {
+        for none in ["#!sh\n", "#!\n", "#! \t \n", "#!"] {
             assert_eq!(shebang_of(none), None, "{none:?}");
         }
         let spaced = shebang_of("#! \t/bin/sh -e\n");
         assert_eq!(spaced, Some(PathBuf::from("/bin/sh")));
+    }
+
+    #[test]
+    fn the_files_end_ends_the_line_only_on_linux() {
+        let unended = shebang_of("#!/bin/sh -e");
+        assert_eq!(unended.is_some(), cfg!(target_os = "linux"));
+        assert_eq!(shebang_of(&format!("#!/{}", "x".repeat(600))), None);
     }
 
     /// macOS ends the `#!` line at a `#`; Linux reads it as part of the name.
