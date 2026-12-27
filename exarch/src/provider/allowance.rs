@@ -77,22 +77,13 @@ impl BudgetKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, strum::IntoStaticStr)]
 #[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase")]
 pub enum BudgetReset {
     Daily,
     Weekly,
     Monthly,
-}
-
-impl BudgetReset {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Daily => "daily",
-            Self::Weekly => "weekly",
-            Self::Monthly => "monthly",
-        }
-    }
 }
 
 /// How much of an allowance is gone. Two arms because two disclosures exist:
@@ -149,7 +140,7 @@ impl Allowance {
             Scope::Budget { kind, reset } => format!(
                 "{} budget · {}",
                 kind.label(),
-                reset.map_or("lifetime", BudgetReset::label)
+                reset.map_or("lifetime", Into::into)
             ),
         };
         let reset_part = self

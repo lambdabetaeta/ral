@@ -22,7 +22,7 @@ pub(crate) const STATE_FILE: &str = "state.json";
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct State {
     /// The selected account's [`AccountId::as_str`](super::AccountId::as_str) rendering,
-    /// which [`State::account`] matches against the live accounts. For a
+    /// which [`resolve_account`] matches against the live accounts. For a
     /// `ChatGPT` login that is the account id, not the login email two
     /// accounts can share.
     pub provider: String,
@@ -45,14 +45,6 @@ impl State {
             model: selected.model.clone(),
             via: selected.via.clone(),
         }
-    }
-
-    /// The stored account-id rendering matched against the live `available`
-    /// accounts. `None` — an unset key, a dropped `config.ral` entry, a
-    /// signed-out account — leaves the caller to ask for a choice and say why;
-    /// [`Self::provider_name`] is what that message names.
-    pub fn account(&self, available: &[Account]) -> Option<Account> {
-        resolve_account(&self.provider, available)
     }
 }
 
@@ -101,7 +93,7 @@ pub(crate) fn opening(
         },
         None => match saved {
             None => Opening::Choose(None),
-            Some(s) => match s.account(available) {
+            Some(s) => match resolve_account(&s.provider, available) {
                 Some(account) => Opening::Restored(restore(account, s)),
                 None => Opening::Choose(Some(format!(
                     "could not restore the saved model: '{}' is no longer available",
