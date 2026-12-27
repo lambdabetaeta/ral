@@ -7,6 +7,7 @@
 //! - `tests/accept/**`, `examples/**`, `bench/**` and `scripts/**` must pass
 //!   `ral --check`: programs that cannot or should not run, yet must be well
 //!   typed.  They take no directives.
+//! - the ral blocks of the [`DOCUMENTS`] must check: see [`block_faults`].
 //! - `tests/run/**` is run as `ral <program>` from a fresh empty directory,
 //!   with stdin from the sibling `<name>.in` if it exists, else null, and must
 //!   reproduce the sibling `<name>.out` on stdout byte for byte.  Programs
@@ -154,9 +155,10 @@ struct Checked {
     report: String,
 }
 
-fn check(path: &Path) -> Checked {
+fn check(path: &Path, flags: &[&str]) -> Checked {
     let name = path.file_name().unwrap().to_string_lossy();
     let out = common::ral_command()
+        .args(flags)
         .arg("--check")
         .arg(&*name)
         .current_dir(path.parent().unwrap())
@@ -175,7 +177,7 @@ fn reject_faults(path: &Path) -> Vec<String> {
         Ok(expect) => expect,
         Err(fault) => return vec![fault],
     };
-    let Checked { status, report } = check(path);
+    let Checked { status, report } = check(path, &[]);
     let mut faults = Vec::new();
 
     if expect.status.is_some() {
@@ -215,7 +217,7 @@ fn reject_faults(path: &Path) -> Vec<String> {
 }
 
 fn accept_faults(path: &Path) -> Vec<String> {
-    let Checked { status, report } = check(path);
+    let Checked { status, report } = check(path, &[]);
     if status == 0 {
         return Vec::new();
     }
@@ -348,6 +350,88 @@ fn applies_here(path: &Path) -> bool {
     cfg!(unix) || !path.components().any(|c| c.as_os_str() == "unix")
 }
 
+/// Documents whose ral is checked, every indented block and every fence marked
+/// `ral` or not at all, and the flags to check it with.  `ral.md` is an agent's,
+/// whose shell is not interactive; a plugin calls the editor's builtins.
+const DOCUMENTS: &[(&str, &[&str])] = &[
+    ("README.md", &[]),
+    ("docs/PLUGINS.md", &["-i"]),
+    ("docs/SPEC.md", &[]),
+    ("docs/TUTORIAL.md", &[]),
+    ("exarch/data/ral.md", &[]),
+];
+
+/// An unbound variable, which has whatever type its uses ask: a block is quoted
+/// out of its surroundings.
+const UNBOUND: &str = "T0071";
+
+/// `detach` is a builtin that `ral` does not install: the stub of SPEC §11.7.
+const DETACH_STUB: &str = "let detach = { |desc program args| return [pid: $[0], desc: $desc] }";
+
+/// The ral blocks of `text`: the index of each one's first line, and its lines.
+fn blocks(text: &str) -> Vec<(usize, Vec<&str>)> {
+    let mut lines = text.lines().enumerate().peekable();
+    let mut found = Vec::new();
+    let mut after_blank = true;
+    while let Some((at, line)) = lines.next() {
+        let outdented = line.trim_start();
+        if let Some(info) = outdented.strip_prefix("```") {
+            let indent = line.len() - outdented.len();
+            let body = (lines.by_ref())
+                .map(|(_, line)| line)
+                .take_while(|line| !line.trim_start().starts_with("```"))
+                .map(|line| line.get(indent..).unwrap_or_default())
+                .collect();
+            if matches!(info, "" | "ral") {
+                found.push((at + 1, body));
+            }
+        } else if after_blank && line.starts_with("    ") {
+            let mut body = vec![&line[4..]];
+            while let Some((_, line)) =
+                lines.next_if(|(_, line)| line.starts_with("    ") || line.trim().is_empty())
+            {
+                body.push(line.get(4..).unwrap_or_default());
+            }
+            found.push((at, body));
+        }
+        after_blank = line.trim().is_empty();
+    }
+    found
+}
+
+/// What is wrong with the block `body`, whose first line has the index `at`.
+/// A line that says `# refused` or `# error` must be refused, and the block
+/// must check without it.  A module that it `use`s is an unbound variable.
+fn block_faults(program: &Path, flags: &[&str], at: usize, body: &[&str]) -> Vec<String> {
+    let claims = |line: &str| line.contains("# refused") || line.contains("# error");
+    // The refusal of the block with, of the lines that claim one, only `kept`.
+    let refusal = |kept: Option<usize>| {
+        let mut source = String::from(DETACH_STUB);
+        // Padded, so that the report's line numbers are the document's.
+        source.extend(std::iter::repeat_n('\n', at));
+        for (n, line) in body.iter().enumerate() {
+            if kept == Some(n) || !claims(line) {
+                match line.split_once(" = use ") {
+                    Some((pattern, _)) => source.extend([pattern, " = $module"]),
+                    None => source.push_str(line),
+                }
+            }
+            source.push('\n');
+        }
+        std::fs::write(program, source).unwrap();
+        let Checked { status, report } = check(program, flags);
+        let codes = codes(&report);
+        let excused = !codes.is_empty() && codes.iter().all(|&code| code == UNBOUND);
+        (status != 0 && !excused).then_some(report)
+    };
+    let broken = refusal(None).map(|report| format!("{}: does not check:\n{report}", at + 1));
+    let claimed = (0..body.len()).filter(|&n| claims(body[n]));
+    let accepted = claimed
+        .filter(|&n| refusal(Some(n)).is_none())
+        .map(|n| format!("{}: is not refused, as it says", at + n + 1));
+    broken.into_iter().chain(accepted).collect()
+}
+
 /// Run `faults` over every program under `corpus`, a directory of the workspace.
 fn run_corpus(corpus: &str, faults: fn(&Path) -> Vec<String>) {
     let base = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -415,6 +499,25 @@ fn bench() {
 #[test]
 fn scripts() {
     run_corpus("scripts", accept_faults);
+}
+
+#[test]
+fn documents() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("block.ral");
+    let mut failures = Vec::new();
+    for (document, flags) in DOCUMENTS {
+        let text = std::fs::read_to_string(root.join(document))
+            .unwrap_or_else(|e| panic!("read {document}: {e}"));
+        let blocks = blocks(&text);
+        assert!(!blocks.is_empty(), "no ral blocks found in {document}");
+        for (at, body) in blocks {
+            let faults = block_faults(&program, flags, at, &body);
+            failures.extend(faults.iter().map(|fault| format!("{document}:{fault}")));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }
 
 #[test]

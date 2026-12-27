@@ -12,7 +12,6 @@ a whole one. Ctrl-X Ctrl-S shows the repository's status, then gives you back
 the line you were typing.
 
 ```ral
-# status.ral
 let plugin = [name: status, adds: [
     `key [key: 'ctrl-x ctrl-s', guard: `always, handler: { |[line: l]|
         [`run 'git status --short', `edit $l]
@@ -24,6 +23,7 @@ A plugin with options is a function to such a value. Its options are a list of
 tags, as `adds:` is, and it folds over them from its defaults:
 
 ```ral
+# status.ral
 let plugin = { |options|
     let key = fold { |_ o| case $o [`key: { |k| $k }] } 'ctrl-x ctrl-s' $options
     [name: status, adds: [
@@ -173,14 +173,14 @@ cursor; `display` is what the list shows. So complete only at a word's end:
 show the count, and list each folder entered:
 
 ```ral
-`post-exec { |e|
+[`post-exec { |e|
     let _ = _ed-state $[0] { |n| if $[$e[status] == 0] { return $[0] } else { return $[$n + 1] } }
 },
 `prompt { |base|
     let n = _ed-state $[0] { |n| return $n }
     if $[$n == 0] { return $base } else { return "[$n failed] $base" }
 },
-`chpwd { |_| ls }
+`chpwd { |_| ls }]
 ```
 
 ## 6 Keys

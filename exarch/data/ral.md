@@ -101,7 +101,7 @@ Blocks may take space-separated, lexically-scoped, curried parameters:
     { ls }                                # thunk
     let print-file = { |path| cat $path } # one parameter
     let f = { |a b| $[$a + $b] }          # two parameters
-    { |a, b| … }                          # PARSE ERROR — no commas
+    { |a, b| … }                          # error: no commas
 
 Pass blocks to higher-order functions:
 
@@ -160,8 +160,8 @@ Arithmetic, comparisons and Boolean expressions are computed in `$[…]`: `$[$a 
 
     if $[$s == #'quit'#] { #'bye'# } else { #'continuing'# }
     if    $[$x == 0] { #'zero'#     }
-    elsif $[$x > 0 ] { f #'positive'# }
-    else             { g #'negative'# }
+    elsif $[$x > 0 ] { #'positive'# }
+    else             { #'negative'# }
 
 `if` with both branches can return a value on the right of a `let`.
 

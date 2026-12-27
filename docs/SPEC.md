@@ -705,7 +705,7 @@ A stretch hides every binding of its names from outside it, whether earlier in t
 ```ral
 let limit = 10
 let check = { limit }           # 20: `check` and `limit` are one stretch,
-let limit = { return 20 }       # so `limit` is this block, not the number above
+let limit = { return 20 }       # so `limit` is this block, not the word above
 
 let main = { helper }           # refused: `echo 'ready'` ends `main`'s stretch,
 echo 'ready'                    # so `main` cannot see `helper`
@@ -1799,7 +1799,7 @@ A side left out says nothing, and `grant []` changes nothing. `` `any `` holds e
 grant [allow: [run: [`name git, `name rg]]] {
     grant [allow: [run: [`name git]]] {
         git status   # allowed
-        rg foo       # refused
+        rg foo       # denied
     }
 }
 ```

@@ -16,7 +16,7 @@ A bare word is text, digits included, and a number is written in `$[…]`:
 
 ## A taste
 
-```
+```ral
 let file = 'my report.txt'
 let nlines = wc -l < $file       # capture stdout, newline stripped
 rm $file                         # exactly one argument, always

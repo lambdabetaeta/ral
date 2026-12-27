@@ -204,7 +204,7 @@ Blocks may take space-separated parameters:
 Commas do not separate parameters:
 
     { |left right| $[$left + $right] }   # two parameters
-    { |left, right| () }                 # parse error
+    { |left, right| () }                 # error: a comma
 
 A block returns its last command's result. `return` says what a block's value
 is; it does not leave early. Choose with `if`:
@@ -223,7 +223,7 @@ and their local bindings disappear at the closing brace:
         echo "$outer, $temporary"
     }
 
-    echo $temporary   # error: not bound here
+    echo $temporary   # not bound here
 
 Multi-parameter blocks are curried:
 
@@ -358,7 +358,7 @@ tail-recursive block. Tail calls reuse the current frame.
 A named function used as data needs `$`:
 
     map $upper [hello, world]   # [HELLO, WORLD]
-    map upper  [hello, world]   # passes the string "upper"
+    map upper  [hello, world]   # refused: "upper" is text
 
 Only head position invokes a bound block implicitly. Use `explain NAME` for
 the current signature of `map`, `first-where`, `sort-list-by`, `group-by`, and the

@@ -26,6 +26,12 @@ is assurance; source text is arch.
 - `run/{lang,builtins,unix}/`: `ral <name>.ral`, run from an empty directory
   with stdin `<name>.in` or null, prints `<name>.out`. `unix/` is Unix-only.
 
+The ral blocks of `README.md`, `docs/{TUTORIAL,SPEC,PLUGINS}.md` and
+`exarch/data/ral.md` are checked too: each indented block, and each fence
+marked `ral` or not at all. A line with `# refused` or `# error` must be
+refused, and the block accepted without it. A block may read names and `use`
+modules it does not show.
+
 Directives are leading `# key:` lines; an unknown one-word key is an error.
 
     # status: N          run only: exit status, default 0
