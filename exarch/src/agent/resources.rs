@@ -13,6 +13,7 @@ use crate::agent::gauge::judge::Reading;
 use crate::agent::gauge::scratch_bytes;
 use crate::agent::{Body, EngineState};
 use crate::bus::AgentAddress;
+use crate::bus::Idle;
 use crate::card::resources::{Policy, ProbeRow, rows_mark};
 use crate::card::{Card, Mark};
 use crate::shell_eval;
@@ -194,22 +195,26 @@ fn resource_rows(
         ));
     }
 
-    let idle = fleet.launch.policy.helper_idle;
-    let nearest = fleet
-        .log
-        .survey(|view| {
-            let rest = view.who().parent().and_then(|_| view.rest_since())?;
-            Some(idle.saturating_sub(rest.elapsed()))
-        })
-        .into_iter()
-        .min();
-    rows.push(ProbeRow::new(
-        "agents.idle",
-        nearest.unwrap_or(idle).as_secs(),
-        Some(idle.as_secs()),
-        Policy::Reap,
-        Some("helpers end after resting with no admissible input".to_string()),
-    ));
+    if let Idle::After(idle) = fleet.launch.policy.agent_idle {
+        let nearest = fleet
+            .log
+            .survey(|view| {
+                let rest = view.who().parent().and_then(|_| view.rest_since())?;
+                Some(idle.saturating_sub(rest.elapsed()))
+            })
+            .into_iter()
+            .min();
+        rows.push(ProbeRow::new(
+            "agents.idle",
+            nearest.unwrap_or(idle).as_secs(),
+            Some(idle.as_secs()),
+            Policy::Reap,
+            Some(
+                "agents that another started end after resting with no admissible input"
+                    .to_string(),
+            ),
+        ));
+    }
 
     Ok(rows)
 }

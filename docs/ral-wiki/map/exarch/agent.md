@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 044fc1dd4
-generated_at_date: 2026-12-26
+generated_at_commit: 115e5ed78
+generated_at_date: 2026-12-27
 covers_paths: [exarch/src/agent.rs, exarch/src/agent/address_tests.rs, exarch/src/agent/arrival.rs, exarch/src/agent/arrival/, exarch/src/agent/attend.rs, exarch/src/agent/attend/, exarch/src/agent/build.rs, exarch/src/agent/build/, exarch/src/agent/command.rs, exarch/src/agent/command/, exarch/src/agent/deliberate.rs, exarch/src/agent/deliberate/, exarch/src/agent/digest.rs, exarch/src/agent/digest/, exarch/src/agent/engine.rs, exarch/src/agent/engine/, exarch/src/agent/engine_lost.rs, exarch/src/agent/engine_lost/, exarch/src/agent/factory.rs, exarch/src/agent/fleet.rs, exarch/src/agent/fleet/, exarch/src/agent/gauge.rs, exarch/src/agent/gauge/, exarch/src/agent/ground.rs, exarch/src/agent/index.rs, exarch/src/agent/index/, exarch/src/agent/nudge.rs, exarch/src/agent/nudge/, exarch/src/agent/nursery.rs, exarch/src/agent/nursery/, exarch/src/agent/outcome.rs, exarch/src/agent/recover.rs, exarch/src/agent/resources.rs, exarch/src/agent/resources/, exarch/src/agent/roster.rs, exarch/src/agent/shell.rs, exarch/src/agent/shell/, exarch/src/agent/testkit.rs, exarch/src/bus/mailbox.rs, exarch/src/bus/mailbox/, exarch/src/bus/desk.rs, exarch/src/bus/name.rs, exarch/src/bus/lease.rs, exarch/src/host.rs, exarch/src/host/, exarch/src/schedule.rs]
 ---
 
@@ -19,7 +19,7 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 
 - `bus/desk.rs`: `Desk`, the volatile part of one living agent: its identity, whether the feed has it, its lent marks and `Extra`s, and `View`, a borrow of one agent's node, folds and desk.
 - `bus/mailbox.rs`: `AgentIdentity` (what an agent is; `Answers`, whom it answers), `AgentAddress` (an identity and the run), `AgentMailbox` (the owner's end, with the agent's name; it alone makes the `Emitter` that writes as the agent, and dropping it takes the desk away, and cuts the root if the agent is still open), `Extra`, `Command` and `Refused`; `AgentAddress::inspect` lends a `View`.
-- `bus/mailbox/next.rs`: `AgentMailbox::{next, drain}` and `Next`, what the owner does next.
+- `bus/mailbox/next.rs`: `AgentMailbox::{next, drain}` and `Next`, what the owner does next, `State::holds` (whether an agent has something to do) and `rest_with`.
 - `bus/mailbox/hand.rs`: `Hand`, `Unit` and `Then`, items lent from a desk. `bus/mailbox/queue.rs`: the pending posts as taken and counted, grouped into items by `record/mail.rs`.
 - `bus/mailbox/ops.rs`: one agent's operations, each locking once: on `AgentAddress`, `post_surface`, `stop_current`; on `AgentMailbox`, `briefed`, `stop_descendant`, `schedule`, `unschedule`, `fire_schedule`, `narrow_window`.
 - `bus/mailbox/decision.rs`: the decisions that cross agents, all on `AgentMailbox`: `birth`, `message`, `deliver_report`, `close`, `dismiss`, `clear`, `rebound`; `DismissError`.
@@ -49,7 +49,7 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 
 - `agent/engine.rs`: `Engine` (`Identity`, `Wire { transport, reaper }`), `Engine::{install, read, end}`, the last two stopped by a scope; `deferred_sink` makes a generation-bound `SurfacePoster` that posts worker surface to the address ([[decisions/260622_surface-delivers-itself|surface-delivers-itself]]). `agent/engine_lost.rs`: `EngineLost`, its `run_dir` and replacement notices.
 - `agent/factory.rs`: `Factory`, which makes a run's engines from an `Origin` and says for which `Setting` a resume needs it; `Home`, the one in this process; `Dialled::attach`, `undialled` and `Reaper`, for a factory across a wire. `exarch/src/vm.rs` has a guest's and `exarch/src/place/link.rs` a place's ([[map/exarch|exarch]]).
-- `agent/fleet.rs`: `PreparedFleet`, `Fleet` (the launch, the `Run` and the root nursery), `Launch` (`Launch::{root, helper}` make every identity), `Recipe::fresh`; `HELPER_IDLE` (five hours).
+- `agent/fleet.rs`: `PreparedFleet`, `Fleet` (the launch, the `Run` and the root nursery), `Launch` (`Launch::{root, helper}` make every identity), `Recipe::fresh`; `AGENT_IDLE` (five hours).
 - `host.rs`: `Host::{start, resume}`, which face the signals as soon as the run exists and take the feed by value; `Host::end` ends the fleet ([[map/exarch|exarch]]).
 - `agent/testkit.rs` and `agent/address_tests.rs`: shared agent fixtures and address tests.
 

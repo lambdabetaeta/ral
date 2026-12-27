@@ -89,6 +89,8 @@ impl Founder {
         let (_, run) = runs::chosen(self.cwd.as_path(), target, false, &setting)?;
         let name = crate::run_name(&run);
         let Some(window) = attach::living(&name)? else {
+            // One that is just ending is waited for.
+            drop(app::RunLock::soon(&run));
             return Ok(self.restored(&run, &["resume", "file", "vi"]));
         };
         let mut less = vec!["resume", "file", "vi"];
@@ -141,6 +143,7 @@ impl Founder {
         };
         let options = crate::resume_options(served, None);
         let (run, setting) = (self.folder(name)?, self.launch.setting());
+        drop(app::RunLock::soon(&run));
         let claimed = runs::claim(app::EXARCH, run, options, &setting)?;
         claimed.runnable(&self.bureau)?;
         let _ = claimed.sandbox()?;

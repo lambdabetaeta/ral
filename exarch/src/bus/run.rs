@@ -20,15 +20,15 @@ use crate::record::{
 use crate::record::{Draft, Pins, recover::Unwritten};
 use ral_core::fact::Reason;
 use ral_core::own::OwnDir;
-use ral_core::process::{CancelCause, FirstFailure, RootCause, Scope, SessionScope};
+use ral_core::process::{CancelCause, FirstFailure, RootCause, Scope, SessionScope, arm_callback};
 use ral_core::sync::{CondvarExt as _, LockExt as _};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::ops::{Deref, DerefMut};
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
 use std::{fmt, io};
 
 pub(crate) struct Run {
@@ -54,6 +54,12 @@ pub(super) struct State {
     pub(super) log: Log,
     pub(super) desks: BTreeMap<AgentId, Desk>,
     pub(super) names: BTreeMap<Arc<str>, Holder>,
+    /// How many windows there are.
+    windows: usize,
+    /// It has dissolved for idleness.
+    dissolved: bool,
+    /// When work, a window or a background command last let go of the exarchate.
+    pub(super) stirred: Instant,
     /// Roots cut in memory; the first cause stands.
     cuts: BTreeMap<AgentId, Arc<Failure>>,
     pub(super) certified: Cursor,
@@ -127,6 +133,28 @@ impl State {
             publisher.commit(published);
         }
         publisher.log(self.reach());
+    }
+}
+
+fn ask_after(run: Weak<Run>, idle: Duration, after: Duration) {
+    arm_callback(after, move || {
+        let again = run.upgrade().and_then(|run| run.dissolve_if_idle(idle));
+        if let Some(again) = again {
+            ask_after(run, idle, again);
+        }
+    })
+    .keep();
+}
+
+/// A window, for as long as this lives.
+pub(crate) struct Visit(Arc<Run>);
+
+impl Drop for Visit {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.0.lock() {
+            guard.windows -= 1;
+            guard.stirred = Instant::now();
+        }
     }
 }
 
@@ -484,6 +512,9 @@ impl Run {
                 log,
                 desks: BTreeMap::new(),
                 names: BTreeMap::new(),
+                windows: 0,
+                dissolved: false,
+                stirred: Instant::now(),
                 cuts: BTreeMap::new(),
                 certified,
                 syncing: false,
@@ -569,6 +600,9 @@ impl Run {
         let mut state = self.state.lock_ignore_poison();
         let desk = state.desks.remove(&agent)?;
         desk.who.home.cancel(CancelCause::Cancelled);
+        if desk.background {
+            state.stirred = Instant::now();
+        }
         drop(state);
         self.wake();
         Some(desk)
@@ -701,6 +735,48 @@ impl Run {
     pub(crate) fn exit_run(&self, cause: RootCause) {
         self.root.cancel(cause);
         self.wake();
+    }
+
+    /// Count a window until what is returned drops; refused once the run has dissolved.
+    pub(crate) fn visit(self: &Arc<Self>) -> Result<Visit, Unavailable> {
+        let mut guard = self.lock()?;
+        if guard.dissolved {
+            return Err(Unavailable::Ended);
+        }
+        guard.windows += 1;
+        drop(guard);
+        Ok(Visit(Arc::clone(self)))
+    }
+
+    /// End the run once, for `idle`, it has had no window and nothing to do.
+    pub(crate) fn dissolve_when_idle(self: &Arc<Self>, idle: Duration) {
+        ask_after(Arc::downgrade(self), idle, idle);
+    }
+
+    /// Dissolve if nothing has held the run for `idle`, or else say when to ask again. The test
+    /// and the cut are made under one lock.
+    pub(super) fn dissolve_if_idle(&self, idle: Duration) -> Option<Duration> {
+        let mut guard = self.lock().ok()?;
+        guard.going().ok()?;
+        let holds = |(&id, desk): (&AgentId, &Desk)| guard.holds(id, desk);
+        if guard.windows > 0 || guard.desks.iter().any(holds) {
+            return Some(idle);
+        }
+        let left = idle.saturating_sub(guard.stirred.elapsed());
+        if !left.is_zero() {
+            return Some(left);
+        }
+        // A flag may be stale: its owner looks again before it can hold the run another `idle`.
+        if guard.desks.values().any(|desk| desk.background) {
+            for desk in guard.desks.values_mut() {
+                desk.look |= desk.background;
+            }
+            return Some(idle);
+        }
+        guard.dissolved = true;
+        self.root.cancel(RootCause::Cancelled);
+        drop(guard);
+        None
     }
 
     /// The scope every home is below; cancelled, the run has ended.

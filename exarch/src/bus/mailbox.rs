@@ -34,6 +34,13 @@ pub(super) use queue::waiting;
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests;
 
+/// How long something is kept with nothing to do: written `5m`, `48h`, `7d` or `never`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Idle {
+    After(Duration),
+    Never,
+}
+
 /// What a pending post cannot say.
 #[derive(Clone)]
 pub(crate) enum Extra {
@@ -129,7 +136,7 @@ pub(crate) enum Answers {
     /// A helper: it always returns.
     Parent {
         parent: Arc<AgentIdentity>,
-        idle: Duration,
+        idle: Idle,
     },
 }
 
@@ -269,7 +276,7 @@ impl Run {
                 name,
                 Answers::Parent {
                     parent: root(parent, "parent"),
-                    idle: Duration::MAX,
+                    idle: Idle::Never,
                 },
             ),
         };

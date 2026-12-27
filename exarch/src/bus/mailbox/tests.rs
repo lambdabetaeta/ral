@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent::testkit::{input, owes};
+use crate::bus::Idle;
 use crate::bus::post::Source;
 use crate::bus::{Emitter as Recorder, FleetBus, Lease, Run, ScheduleId, commits};
 use crate::failure::{RecordingFailure, RecordingStage};
@@ -18,6 +19,7 @@ mod acceptance;
 mod admission;
 mod folders;
 mod hands;
+mod idle;
 mod jobs;
 mod queue;
 mod reports;
@@ -97,7 +99,7 @@ fn helper_of(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox 
     let id = run.allocate().unwrap();
     let answers = Answers::Parent {
         parent: parent.address().who().clone(),
-        idle,
+        idle: Idle::After(idle),
     };
     let who = identity(id, "helper", parent.home().child(), answers);
     let kind = BirthKind::Helper {

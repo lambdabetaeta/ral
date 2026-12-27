@@ -1,7 +1,7 @@
 //! Where a run listens: a socket of the run's name, in the folder that its user alone may enter and
 //! that no grant over files reaches.
 
-use super::words::{SHAPE, Up, say};
+use super::words::{Up, say};
 use crate::app::{App, WINDOWS, parse_run_name};
 use crate::failure::one_line;
 use crate::kept::ended;
@@ -203,8 +203,9 @@ impl Write for Half {
 
 pub(super) fn greeting(mut stream: UnixStream) -> io::Result<String> {
     stream.set_read_timeout(Some(PATIENCE))?;
+    // Of no shape, so that one who only looks is not counted as a window.
     let hello = Up::Hello {
-        shape: SHAPE,
+        shape: 0,
         window: Token::mint()?,
     };
     say(&mut stream, &hello)?;

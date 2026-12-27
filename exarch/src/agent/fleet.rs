@@ -20,8 +20,8 @@ use std::{
     time::Duration,
 };
 
-/// How long a helper rests before ending, unless `--helper-idle` says otherwise.
-pub const HELPER_IDLE: Duration = Duration::from_hours(5);
+/// How long an agent that another started rests before ending, unless told otherwise.
+pub const AGENT_IDLE: Duration = Duration::from_hours(5);
 
 pub(crate) struct Launch {
     pub(crate) policy: LaunchConfig,
@@ -74,7 +74,7 @@ impl Launch {
     ) -> Arc<AgentIdentity> {
         let answers = Answers::Parent {
             parent: Arc::clone(parent),
-            idle: self.policy.helper_idle,
+            idle: self.policy.agent_idle,
         };
         let fuel = parent.fuel.saturating_sub(1);
         AgentIdentity::new(id, name, fuel, parent.home(), answers)

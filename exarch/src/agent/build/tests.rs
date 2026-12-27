@@ -15,6 +15,7 @@ use ral_core::test_access::worker_is_cancelled;
 use ral_core::test_helper::absolute;
 use std::fs;
 use std::path::PathBuf;
+use std::time::Duration;
 
 mod clear;
 mod resume;

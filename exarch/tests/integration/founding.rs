@@ -735,3 +735,76 @@ fn a_folder_without_a_machine_is_refused_at_once() {
     let told = String::from_utf8_lossy(&done.stderr);
     assert!(told.contains("--vm"), "{told}");
 }
+
+/// Long enough that an exarchate with `--exarchate-idle 2s` has had it.
+const PAST_IDLE: Duration = Duration::from_secs(4);
+
+#[test]
+fn an_exarchate_left_alone_dissolves_itself_and_being_listed_does_not_keep_it() {
+    let home = Home::new();
+    let _model = model(&home);
+    let mut founder = Stream::open(
+        home.exarch(&["--serve", "--exarchate-idle", "2s"])
+            .args(FLAGS),
+    );
+    let run = founder.greeted();
+    founder.post("marmalade");
+    founder.until("parsnip");
+    std::thread::sleep(PAST_IDLE);
+    assert!(held(&run), "a window holds it");
+    founder.close();
+    assert!(home.listed().contains(&name(&run)));
+    soon("end of an exarchate that is only listed", || {
+        (!home.listed().contains(&name(&run))).then_some(())
+    });
+    assert!(founder.ended());
+    assert!(run.join("record.jsonl").exists(), "it can be restored");
+}
+
+#[test]
+fn how_long_one_lives_is_read_from_config_ral_which_the_flag_overrides() {
+    let home = Home::new();
+    let _model = model(&home);
+    let config = home.at(".config/exarch/config.ral");
+    let source = std::fs::read_to_string(&config).unwrap();
+    let source = source.replace("return [\n", "return [\n  exarchate-idle: '1s',\n");
+    std::fs::write(&config, source).unwrap();
+    let begin = |flags: &[&str]| {
+        let mut founder = Stream::open(home.exarch(&["--serve"]).args(FLAGS).args(flags));
+        let run = founder.greeted();
+        founder.post("marmalade");
+        founder.until("parsnip");
+        founder.close();
+        (founder, run)
+    };
+    let (_stays, never) = begin(&["--exarchate-idle", "never"]);
+    let (mut goes, by_file) = begin(&[]);
+    assert!(goes.ended());
+    assert!(!held(&by_file));
+    std::thread::sleep(PAST_IDLE);
+    assert!(held(&never));
+}
+
+#[test]
+fn a_command_in_the_background_keeps_an_exarchate_until_it_ends() {
+    let home = Home::new();
+    let model = Model::new(|_, before| {
+        if before == 0 {
+            "spawn \"nap\" { sleep 7 }".into()
+        } else {
+            "SAY parsnip".into()
+        }
+    });
+    declare(home.path(), &["none".into()], "/", &model);
+    let mut founder = Stream::open(
+        home.exarch(&["--serve", "--exarchate-idle", "2s"])
+            .args(FLAGS),
+    );
+    let run = founder.greeted();
+    founder.post("marmalade");
+    founder.until("parsnip");
+    founder.close();
+    std::thread::sleep(PAST_IDLE);
+    assert!(held(&run), "the command still runs");
+    assert!(founder.ended());
+}

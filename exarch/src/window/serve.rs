@@ -304,6 +304,10 @@ impl Hub {
             _ if shape_of(&hello).is_some_and(|shape| shape != SHAPE) => None,
             _ => return Err(broken("a window must say hello before anything else")),
         };
+        // Counted before it is greeted. One that comes as the run ends finds it gone.
+        let Ok(_visit) = window.as_ref().map(|_| self.port.visit()).transpose() else {
+            return Ok(());
+        };
         let troubles = self.state().troubles.len();
         say(&mut output, &Down::Greeting(self.greeting()))?;
         output.flush()?;

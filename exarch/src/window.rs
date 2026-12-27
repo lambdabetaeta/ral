@@ -99,9 +99,10 @@ fn hello(out: &mut impl Write, window: Token) {
 /// The greeting, as the first of the stream.
 fn greeting(input: &mut impl BufRead) -> io::Result<Greeting> {
     greeted(next_line(input)?.ok_or_else(|| {
-        broken(
+        io::Error::new(
+            io::ErrorKind::UnexpectedEof,
             "the exarchate ended the stream without a greeting: it ended or was killed first, \
-                 perhaps for want of memory. `exarch list` says which ones live",
+             perhaps for want of memory. `exarch list` says which ones live",
         )
     })?)
 }

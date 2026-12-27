@@ -270,6 +270,13 @@ saved for the folder. One to which nothing was said leaves no record once it end
 Where no socket can be made (a very long `XDG_STATE_HOME`, say), `--detach`
 and `/detach` are refused, and a plain `exarch` works with its own window alone.
 
+One with no window and nothing to do dissolves after 7 days, and `--resume`
+restores it. Work, a waiting message, a booked wakeup and a command in the
+background of a shell are something to do; `exarch list` does not restart the
+count. `--exarchate-idle 48h` (or `never`) changes it, and `--agent-idle` how
+long an agent that another started rests before it ends (5h). Both may be set in
+`config.ral` instead: `exarchate-idle: '48h'`, `agent-idle: 'never'`.
+
 `/detach`, a closed terminal or a lost connection leave the exarchate alone;
 `/quit` ends it, from any window. Several windows may be open on one. `/model`, `/login`,
 `/providers` and `/limits` work in every window on the exarchate's own computer, and

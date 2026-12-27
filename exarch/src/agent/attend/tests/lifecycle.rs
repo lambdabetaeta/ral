@@ -78,7 +78,7 @@ fn an_open_helper_answers_a_follow_up_after_its_first_reply() {
 #[test]
 fn idle_expiry_follows_a_report_without_repeating_it() {
     let mut launch = TestLaunch::new("system");
-    launch.policy.helper_idle = Duration::from_millis(20);
+    launch.policy.agent_idle = crate::bus::Idle::After(Duration::from_millis(20));
     let mut parent = Agent::for_test_with(launch).unwrap();
     let mut helper = parent.fresh_child_named("helper").unwrap();
     set_provider(&mut helper, replying(&["$[42]"]));

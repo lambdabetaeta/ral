@@ -7,6 +7,7 @@
 //! [`CredentialStore`] unlocked: a keychain may stop to ask the user.
 
 use crate::app::App;
+use crate::bus::Idle;
 use crate::provider::accounts::{checked_key, declare_endpoint, find};
 use crate::provider::credential::CredentialStore;
 use crate::provider::identity::{Auth, Service, key_services};
@@ -84,6 +85,12 @@ impl Wallet {
         let mut store = CredentialStore::resolve_and_scrub(declared.as_deref().ok());
         store.renew(0, None, oauth::credentials().ok());
         declared.map(|_| store)
+    }
+
+    /// The settings `agent-idle` and `exarchate-idle`, where the declarations file has them.
+    pub(crate) fn idles(&self) -> Result<(Option<Idle>, Option<Idle>), String> {
+        let declared = config::load_declared(&self.declarations, self.label)?;
+        Ok((declared.agent_idle, declared.exarchate_idle))
     }
 
     fn declared(&self) -> Result<Vec<Service>, String> {

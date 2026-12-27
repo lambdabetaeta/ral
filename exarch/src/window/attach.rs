@@ -150,6 +150,8 @@ pub(crate) fn living(run: &str) -> Result<Option<Window>, String> {
         .or_else(|why| match socket::reach(EXARCH, run) {
             // It was just ending.
             Err(gone) if gone.kind() == io::ErrorKind::NotFound => Ok(None),
+            // It dissolved as this window came.
+            _ if why.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
             _ => Err(format!("{run} lives, but no window opens on it: {why}")),
         })
 }

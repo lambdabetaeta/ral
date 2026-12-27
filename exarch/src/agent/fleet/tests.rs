@@ -1,6 +1,7 @@
 use super::Fleet;
 use crate::agent::testkit::{TestAgent, helper_of, marshalled_child, test_agent};
 use crate::agent::{Agent, TestLaunch};
+use crate::bus::Idle;
 use crate::bus::Next;
 use crate::failure::AgentFailure;
 use crate::record::Status;
@@ -20,9 +21,9 @@ fn agent(fleet: &Arc<Fleet>, name: &str, parent: Option<&TestAgent>) -> TestAgen
 }
 
 #[test]
-fn configured_helper_idle_reaches_the_child_mailbox() {
+fn configured_agent_idle_reaches_the_child_mailbox() {
     let mut launch = TestLaunch::new("system");
-    launch.policy.helper_idle = Duration::ZERO;
+    launch.policy.agent_idle = Idle::After(Duration::ZERO);
     let parent = Agent::for_test_with(launch).unwrap();
     let mut helper = marshalled_child(&parent, "short-lived", "`inherit");
     let task = helper.take_exchange();

@@ -11,7 +11,7 @@
 //! every wake re-reads the wall clock: after a suspend a fire is at most that
 //! late, and a clock step moves it with the clock.
 
-use crate::bus::{AgentAddress, AgentMailbox, ScheduleBookError, ScheduleId};
+use crate::bus::{AgentAddress, AgentMailbox, Idle, ScheduleBookError, ScheduleId};
 use crate::clock;
 use crate::failure::{
     CronCause, CronFailure, CronField, CronFieldCause, DecodeRefusal, DurationCause,
@@ -362,6 +362,27 @@ fn number_fault(error: &std::num::ParseIntError) -> NumberFault {
             NumberFault::OutOfRange
         }
         _ => NumberFault::Syntax,
+    }
+}
+
+impl std::str::FromStr for Idle {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        if text.trim() == "never" {
+            return Ok(Self::Never);
+        }
+        let refused = |why: DurationFailure| format!("{}; or `never`", why.describe());
+        parse_duration(text).map(Self::After).map_err(refused)
+    }
+}
+
+impl std::fmt::Display for Idle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::After(limit) => f.write_str(&fmt_duration(*limit)),
+            Self::Never => f.write_str("never"),
+        }
     }
 }
 

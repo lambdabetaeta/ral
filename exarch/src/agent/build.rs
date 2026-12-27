@@ -10,6 +10,7 @@ use crate::agent::nursery::{Joined, Nursery};
 use crate::agent::spawn::{PendingOwner, park};
 use crate::agent::{Agent, Body, EngineState, Ground, gauge, nudge};
 use crate::app::{SCRATCH_VAR, Scratch};
+use crate::bus::Idle;
 use crate::bus::{AgentIdentity, AgentLog, AgentMailbox};
 use crate::failure::EngineStep;
 use crate::provider::{Provider, Selected, Toolset};
@@ -30,7 +31,6 @@ use ral_core::protocol::{FreshSession, RecordedGrants};
 use std::{
     io,
     sync::{Arc, Mutex, mpsc::SyncSender},
-    time::Duration,
 };
 
 pub(crate) const FIRST_NAME: &str = "main";
@@ -49,7 +49,7 @@ pub struct LaunchConfig {
     pub ground: Option<Mutex<Box<dyn Ground>>>,
     /// What the log is to say of the sandbox; `None` where nothing says it.
     pub sandbox: Option<Sandbox>,
-    pub helper_idle: Duration,
+    pub agent_idle: Idle,
     pub tools: Toolset,
     pub max_tokens: Option<u32>,
     pub resume_on_reset: bool,
@@ -71,7 +71,7 @@ impl LaunchConfig {
             returns: false,
             ground: None,
             sandbox: None,
-            helper_idle: crate::agent::fleet::HELPER_IDLE,
+            agent_idle: Idle::After(crate::agent::fleet::AGENT_IDLE),
             tools: Toolset::default(),
             max_tokens: None,
             resume_on_reset: false,

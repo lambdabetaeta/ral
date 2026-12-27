@@ -74,7 +74,7 @@ fn a_rest_ends_by_itself_only_where_a_job_may_open() {
         });
         root.open_own(notice, log.context_mut()).unwrap().is_some()
     };
-    root.wake_at(Some(Instant::now()));
+    root.rest_with(Some(Instant::now()), false);
     let bar = root.address().run().bar(root.id());
     assert!(!open(&root), "barred");
     drop(bar);

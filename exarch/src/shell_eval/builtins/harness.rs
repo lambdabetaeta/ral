@@ -358,7 +358,7 @@ Steer running work with a correction or new information, or give a replied
 agent a follow-up task. A message can reach any other live agent in your tree,
 including a parent or sibling, while it works. A resting helper accepts only
 its parent or the human. A missing recipient or your own name is refused.
-A helper rests for five hours by default (--helper-idle sets the limit), then
+A helper rests for five hours by default (--agent-idle sets the limit), then
 ends if there is nothing it may take up. A follow-up resumes it; reading does
 not extend its rest limit.
 

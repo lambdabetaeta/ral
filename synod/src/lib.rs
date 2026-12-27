@@ -5,6 +5,7 @@ pub mod prompt;
 use desktop::Product;
 use exarch::house::House;
 use exarch::provider::identity::Login;
+use std::time::Duration;
 use vm_manager::RootfsFlavor;
 
 const NAME: &str = "Synod";
@@ -17,6 +18,7 @@ pub const PRODUCT: Product = Product {
         config_label: "provider settings",
         rootfs: RootfsFlavor::Office,
         only_in_machine: true,
+        exarchate_idle: Duration::from_mins(5),
         admit: |path| admission::admit_documents(path, NAME),
         workspace: Some(|_, folders, scratch| grant::host_stack(folders, scratch)),
         takes_base: false,

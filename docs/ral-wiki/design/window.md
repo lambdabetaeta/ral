@@ -27,6 +27,16 @@
 - **The first line of either end has the number of its shape**, which every shape can read, so that two exarchs whose lines differ refuse each other by both numbers. There is no promise between versions: a living run keeps the program it was started with.
 - **A lost link ends the window, not the run.** The window says what it has not seen settled, since it cannot know whether that was done.
 
+## When an exarchate dissolves itself
+
+**Once it has had no window and nothing to do for `exarchate-idle` (7 days; Synod 5 minutes), or never.** Something to do is an agent's job, a message that an agent would take up, a booked wakeup, or a command in the background of a shell.
+
+- The window count, the test and the cut are under the run's lock (`Run::dissolve_if_idle`, `bus/run.rs`), so a window or a message either prevents the end or finds the exarchate gone.
+- A window counts from before its greeting. One who only looks, as `exarch list` does, says hello with shape 0: it is greeted and not counted, so listing prolongs nothing.
+- A desk cannot see a shell: its owner writes whether something runs in the background as it comes to rest, and at the deadline those that said so are asked to look again, without a model turn. At rest nothing waits for a silent shell, which is taken to run something; a shell that is lost, or does not answer a look within the carrier's patience, runs nothing.
+- So a background command of a resting agent delays the end by at most about one more idle time.
+- The deadline is one of `core`'s callbacks, on a monotonic clock, asked anew until the run is over.
+
 ## When an app's exarchate ends
 
 **It ends as soon as its app's end of the stream closes, whatever was said to it**: when a conversation is replaced or ended, when the app quits, and when it crashes or is killed. For an app has no list yet in which to find one that goes on unseen.

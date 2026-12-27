@@ -15,6 +15,7 @@ use ral_core::path::CwdPath;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::Duration;
 
 /// The sandbox of shells here over the folders given, each with whether it is read-only, and where
 /// they start.
@@ -32,6 +33,8 @@ pub struct House {
     pub config_label: &'static str,
     #[cfg(feature = "vm")]
     pub rootfs: vm_manager::RootfsFlavor,
+    /// How long an exarchate with no window and nothing to do lives, unless told otherwise.
+    pub exarchate_idle: Duration,
     /// It works on the computer only where no machine can run.
     pub only_in_machine: bool,
     /// Which folders may be shared.
@@ -73,6 +76,7 @@ pub const HOUSE: House = House {
     config_label: config::LABEL,
     #[cfg(feature = "vm")]
     rootfs: vm_manager::RootfsFlavor::Dev,
+    exarchate_idle: Duration::from_hours(7 * 24),
     only_in_machine: false,
     #[cfg(feature = "vm")]
     admit: Folder::admit,

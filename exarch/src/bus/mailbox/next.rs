@@ -5,7 +5,7 @@ use super::super::desk::Desk;
 use super::super::run::{Guard, State};
 use super::super::seam::rows_of;
 use super::queue::waiting;
-use super::{AgentIdentity, AgentMailbox, Answers, Command, Hand, Unit};
+use super::{AgentIdentity, AgentMailbox, Answers, Command, Hand, Idle, Unit};
 use crate::record::context::Context;
 use crate::record::{
     AgentId, Authored, Cause, JobId, LocalControl, LocalRow, LocalTranscript, Mail, NonEmpty, Post,
@@ -26,6 +26,8 @@ pub(crate) enum Next<'a> {
     Rung,
     /// Nobody came until the desk's `wake`.
     Rested,
+    /// The exarchate asks what its shell still runs.
+    Look,
     Settled {
         stopped: bool,
         owes: bool,
@@ -45,6 +47,7 @@ enum Step {
     Expire,
     /// The desk's `wake` has come at rest.
     Rested,
+    Look,
     /// The owner's last line is to be certified before it parks.
     Certify(u64),
     Park(Option<Duration>),
@@ -126,7 +129,13 @@ fn poll(state: &State, me: &AgentIdentity, desk: Option<&Desk>) -> Step {
                 stopped: desk.stopped,
             };
         }
-        (None, &Answers::Parent { idle: limit, .. }) if idle && control.schedules().is_empty() => {
+        (
+            None,
+            &Answers::Parent {
+                idle: Idle::After(limit),
+                ..
+            },
+        ) if idle && control.schedules().is_empty() => {
             let remaining = limit.saturating_sub(desk.since.elapsed());
             if remaining.is_zero() {
                 return Step::Expire;
@@ -137,10 +146,28 @@ fn poll(state: &State, me: &AgentIdentity, desk: Option<&Desk>) -> Step {
     }
     if node.last > state.certified.commit {
         Step::Certify(node.last)
+    } else if desk.look {
+        Step::Look
     } else if rested {
         Step::Rested
     } else {
         Step::Park(timeout)
+    }
+}
+
+impl State {
+    /// Whether `agent` has work, a message that it would take up, or a booked wakeup.
+    pub(in crate::bus) fn holds(&self, agent: AgentId, desk: &Desk) -> bool {
+        let Some(control) = self.log.control(agent) else {
+            return false;
+        };
+        let mail = control.mail();
+        desk.active
+            || mail.job().is_some()
+            || !desk.joins.is_empty()
+            || !desk.rung.is_empty()
+            || !control.schedules().is_empty()
+            || waiting(mail, desk).any(|(_, post)| admits(&desk.who, mail, post))
     }
 }
 
@@ -157,6 +184,7 @@ impl Guard<'_> {
             desk.active = false;
             desk.bars = false;
             desk.exchange = None;
+            self.stirred = Instant::now();
         }
     }
 
@@ -201,6 +229,7 @@ impl AgentMailbox {
                 }
                 Step::Rung => return Next::Rung,
                 Step::Rested => return Next::Rested,
+                Step::Look => return Next::Look,
                 Step::Settle { job, stopped } => {
                     let settled = LocalRow::Control(LocalControl::JobSettled { job, stopped });
                     if guard
@@ -211,6 +240,7 @@ impl AgentMailbox {
                     }
                     let desk = guard.desks.get_mut(&me.id).expect("polled");
                     desk.since = Instant::now();
+                    guard.stirred = Instant::now();
                     let owes = guard.view(me).map_or(true, |view| view.owes());
                     return Next::Settled { stopped, owes };
                 }
@@ -242,12 +272,19 @@ impl AgentMailbox {
         }
     }
 
-    /// When [`Next::Rested`] is to end a rest, if nothing else has.
-    pub(crate) fn wake_at(&self, at: Option<Instant>) {
+    /// As the owner comes to rest: when [`Next::Rested`] is to end that, if nothing else has, and
+    /// whether its shell runs anything in the background.
+    pub(crate) fn rest_with(&self, wake: Option<Instant>, background: bool) {
         if let Ok(mut guard) = self.run().lock()
             && let Some(desk) = guard.desks.get_mut(&self.id())
         {
-            desk.wake = at;
+            let fell = desk.background && !background;
+            desk.wake = wake;
+            desk.background = background;
+            desk.look = false;
+            if fell {
+                guard.stirred = Instant::now();
+            }
         }
     }
 

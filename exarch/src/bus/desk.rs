@@ -40,6 +40,10 @@ pub(super) struct Desk {
     /// It has a change of folders in hand: nobody else takes up an item.
     pub(super) bars: bool,
     pub(super) stopped: bool,
+    /// Its shell had a command running in the background when last looked at: maybe no longer.
+    pub(super) background: bool,
+    /// Its owner is to look again.
+    pub(super) look: bool,
     /// When a rest is to end by itself.
     pub(super) wake: Option<Instant>,
     pub(super) since: Instant,
@@ -62,6 +66,8 @@ impl Desk {
             active: false,
             bars: false,
             stopped: false,
+            background: false,
+            look: false,
             wake: None,
             since: Instant::now(),
             started: Instant::now(),

@@ -198,7 +198,7 @@ fn newborn(parent: &AgentMailbox) -> AgentMailbox {
     let id = run.allocate().unwrap();
     let answers = Answers::Parent {
         parent: parent.address().who().clone(),
-        idle: WAIT,
+        idle: Idle::After(WAIT),
     };
     let home = SessionScope::default().child();
     let who = identity(id, "newborn", home, answers);

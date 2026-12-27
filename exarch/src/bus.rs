@@ -25,7 +25,7 @@ mod sink;
 pub use channel::BusReceiver;
 #[cfg(test)]
 pub use channel::channel;
-pub use mailbox::{AgentAddress, Command, Refused};
+pub use mailbox::{AgentAddress, Command, Idle, Refused};
 pub use post::{AgentOutcome, ScheduleId};
 pub use post::{Read, Rewrite};
 pub use seam::Emitter;
@@ -43,9 +43,9 @@ pub(crate) use mailbox::{
 };
 pub(crate) use name::Name;
 pub(crate) use post::surface_notice;
-pub(crate) use run::Run;
 #[cfg(test)]
 pub(crate) use run::Said;
+pub(crate) use run::{Run, Visit};
 #[cfg(test)]
 pub(crate) use seam::{commits, commits_after};
 pub(crate) use signal::WORKER_PANIC_PREFIX;

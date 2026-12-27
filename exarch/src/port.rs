@@ -5,13 +5,14 @@ pub use crate::bus::{BusReceiver, Command, Reach, Read, Rewrite, Signal, Sink};
 #[cfg(test)]
 pub(crate) use crate::bus::{Emitter, channel, commits};
 
-use crate::bus::Run;
+use crate::bus::{Run, Visit};
 use crate::provider::{Selected, Usage};
 use crate::record::{AgentId, Unavailable};
 use ral_core::process::RootCause;
 use std::fs::File;
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Agents by id, through what their mailboxes publish.
 ///
@@ -52,6 +53,16 @@ impl Port {
     /// It cannot be opened.
     pub(crate) fn record(&self) -> io::Result<File> {
         self.run.record()
+    }
+
+    /// As [`Run::visit`].
+    pub(crate) fn visit(&self) -> Result<Visit, Unavailable> {
+        self.run.visit()
+    }
+
+    /// As [`Run::dissolve_when_idle`].
+    pub(crate) fn dissolve_when_idle(&self, idle: Duration) {
+        self.run.dissolve_when_idle(idle);
     }
 
     /// End the run, as [`crate::host::Host::end`] begins to.

@@ -96,7 +96,7 @@ fn resource_rows_survey_the_agents_accumulators() {
     let alone = probe_rows(&session);
     let before = row(&alone, "bindings.count").current;
     let idle = row(&alone, "agents.idle").current;
-    assert_eq!(idle, crate::agent::fleet::HELPER_IDLE.as_secs());
+    assert_eq!(idle, crate::agent::fleet::AGENT_IDLE.as_secs());
     run(&mut session, "let probe_marker = 1");
     session.address().say("hold").unwrap();
     let peer = helper_of(&session.fleet, &session.mailbox, "peer");

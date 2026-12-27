@@ -16,6 +16,7 @@
 //! write, and it evaluates under [`Grant::deny_all`] — with `exec` denied
 //! there is no route to the network, so the in-process guard suffices.
 
+use crate::bus::Idle;
 use crate::place::Place;
 use crate::provider::identity::{adapter_for_protocol, key_var, protocols};
 use crate::provider::{Service, ServiceName, built_in};
@@ -57,10 +58,14 @@ pub fn disk_warn_bytes() -> Result<Option<u64>, String> {
 pub(crate) struct Declared {
     pub(crate) services: Vec<Service>,
     pub(crate) places: Vec<(String, Place)>,
+    pub(crate) agent_idle: Option<Idle>,
+    pub(crate) exarchate_idle: Option<Idle>,
 }
 
 /// The entry that holds the places, so no service can have its name.
 const PLACES: &str = "places";
+const AGENT_IDLE: &str = "agent-idle";
+const EXARCHATE_IDLE: &str = "exarchate-idle";
 
 /// The place `name` of the user's own `config.ral`: it names a program to run, so no other
 /// file declares one.
@@ -154,14 +159,18 @@ pub(crate) fn save_declared(
 
 /// `declared` as the source [`load_declared`] reads back.
 fn declarations_source(declared: Declared, label: &str) -> Result<String, String> {
-    let Declared { services, places } = declared;
-    if services
-        .iter()
-        .any(|service| service.name.as_str() == PLACES)
-    {
+    let Declared {
+        services,
+        places,
+        agent_idle,
+        exarchate_idle,
+    } = declared;
+    let taken = [PLACES, AGENT_IDLE, EXARCHATE_IDLE];
+    if let Some(service) = (services.iter()).find(|one| taken.contains(&one.name.as_str())) {
         return Err(format!(
-            "A service cannot be called {PLACES}: in {label} that entry holds the places of --at. \
-             Is there another name for it?"
+            "A service cannot be called {}: {label} has a setting by that name. \
+             Is there another name for it?",
+            service.name
         ));
     }
     let mut declarations: String = services
@@ -204,6 +213,11 @@ fn declarations_source(declared: Declared, label: &str) -> Result<String, String
             &whole,
         );
         let _ = writeln!(declarations, "  {PLACES}: {places},");
+    }
+    for (name, idle) in [(AGENT_IDLE, agent_idle), (EXARCHATE_IDLE, exarchate_idle)] {
+        if let Some(idle) = idle {
+            let _ = writeln!(declarations, "  {name}: '{idle}',");
+        }
     }
     if declarations.is_empty() {
         // `[]` would be a list.
@@ -312,14 +326,32 @@ fn decode(value: &Value, display: &str, label: &str) -> Result<Declared, String>
         ));
     };
     let services = (map.iter())
-        .filter(|(name, _)| &**name != PLACES)
+        .filter(|(name, _)| ![PLACES, AGENT_IDLE, EXARCHATE_IDLE].contains(&&**name))
         .map(|(name, declaration)| decode_one(name, declaration, display, label))
         .collect::<Result<_, _>>()?;
     let places = match map.get(PLACES) {
         Some(places) => decode_places(places, &format!("{label} {display}"))?,
         None => Vec::new(),
     };
-    Ok(Declared { services, places })
+    let idle = |name: &str| {
+        let Some(value) = map.get(name) else {
+            return Ok(None);
+        };
+        // Its value is not shown: it may be a key.
+        let refused = || {
+            format!("{label} {display}: '{name}' must be a string such as '5m', '7d' or 'never'")
+        };
+        let View::String(text) = value.view() else {
+            return Err(refused());
+        };
+        text.parse::<Idle>().map(Some).map_err(|_| refused())
+    };
+    Ok(Declared {
+        services,
+        places,
+        agent_idle: idle(AGENT_IDLE)?,
+        exarchate_idle: idle(EXARCHATE_IDLE)?,
+    })
 }
 
 fn decode_places(value: &Value, where_: &str) -> Result<Vec<(String, Place)>, String> {
@@ -442,6 +474,7 @@ mod tests {
         let written = || Declared {
             services: services.clone(),
             places: vec![("a jail".to_owned(), jail.clone())],
+            ..Declared::default()
         };
         let source = declarations_source(written(), LABEL).expect("write");
         assert_eq!(read(&source), Ok(written()));
@@ -485,7 +518,7 @@ mod tests {
             let error = declarations_source(
                 Declared {
                     services: vec![service],
-                    places: Vec::new(),
+                    ..Declared::default()
                 },
                 LABEL,
             )
@@ -646,6 +679,24 @@ mod tests {
         ] {
             let error = parse(&format!("{call}\nreturn []")).unwrap_err();
             assert!(error.contains("denied by active grant"), "{call}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_idle_settings_are_read_outlive_a_rewrite_and_are_no_services() {
+        let declared = read("return [agent-idle: 'never', exarchate-idle: '48h']").unwrap();
+        let two_days = Idle::After(std::time::Duration::from_hours(48));
+        assert_eq!(declared.agent_idle, Some(Idle::Never));
+        assert_eq!(declared.exarchate_idle, Some(two_days));
+        assert_eq!(declared.services, []);
+        let again = read(&declarations_source(declared, LABEL).unwrap()).unwrap();
+        assert_eq!(
+            (again.agent_idle, again.exarchate_idle),
+            (Some(Idle::Never), Some(two_days))
+        );
+        for wrong in ["'2 weeks'", "5"] {
+            let error = read(&format!("return [exarchate-idle: {wrong}]")).unwrap_err();
+            assert!(error.contains("'exarchate-idle'"), "{error}");
         }
     }
 }

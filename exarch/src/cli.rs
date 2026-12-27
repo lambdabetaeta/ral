@@ -2,6 +2,7 @@
 //! out of `--prompt`/`--file`.  The system prompt is built by
 //! `prompt::assemble`.
 
+use crate::bus::Idle;
 use crate::headless::OutputFormat;
 use crate::place;
 use crate::prompt::EditScheme;
@@ -10,14 +11,7 @@ use crate::record::Setting;
 use crate::site::{Silent, site};
 use clap::parser::ValueSource;
 use clap::{ArgGroup, ArgMatches, Args, CommandFactory, Parser, Subcommand};
-use std::{ffi::OsString, sync::LazyLock, time::Duration};
-
-static HELPER_IDLE_DEFAULT: LazyLock<String> =
-    LazyLock::new(|| crate::schedule::fmt_duration(crate::agent::fleet::HELPER_IDLE));
-
-fn parse_helper_idle(text: &str) -> Result<Duration, String> {
-    crate::schedule::parse_duration(text).map_err(|failure| failure.describe())
-}
+use std::ffi::OsString;
 
 /// All flags are long-form only: short letters would collide, and there are
 /// few enough to spell out.
@@ -76,7 +70,7 @@ pub struct Cli {
     ///
     /// It has no window of its own: come to it with `exarch attach`, from this
     /// machine or another, and leave it with `/detach`. It ends with `/quit`,
-    /// or when its last agent is closed. It takes `--prompt` and `--file` as
+    /// when its last agent is closed, or once idle (`--exarchate-idle`). It takes `--prompt` and `--file` as
     /// its first message. With no model saved for the folder it needs
     /// `--model`.
     #[arg(long, conflicts_with_all = ["headless", "output_format"])]
@@ -259,14 +253,19 @@ pub struct Launch {
     /// that root must be interrupted. This never retries shell calls.
     #[arg(long = "continue", requires = "resume", conflicts_with = "file")]
     pub carry_on: bool,
-    /// How long a helper agent rests, with nothing from its parent, before it ends.
-    #[arg(
-        long,
-        value_name = "DURATION",
-        value_parser = parse_helper_idle,
-        default_value = HELPER_IDLE_DEFAULT.as_str()
-    )]
-    pub helper_idle: Duration,
+    /// How long an agent that another started rests, with nothing from it, before it ends.
+    ///
+    /// Give `5m`, `48h`, `7d` or `never`. The default is `agent-idle` in `config.ral`, or else 5h.
+    #[arg(long, value_name = "DURATION")]
+    pub agent_idle: Option<Idle>,
+
+    /// How long the exarchate lives with no window and nothing to do, before it dissolves.
+    ///
+    /// Give `5m`, `48h`, `7d` or `never`. Work, a waiting message, a booked wakeup and a
+    /// background command are something to do. The default is `exarchate-idle` in `config.ral`,
+    /// or else 7 days. `--resume` restores a dissolved one.
+    #[arg(long, value_name = "DURATION")]
+    pub exarchate_idle: Option<Idle>,
 
     /// Choose the file-editing method that Exarch teaches the agent to use.
     ///
@@ -522,24 +521,36 @@ mod tests {
     }
 
     use super::{Cli, Command};
+    use crate::bus::Idle;
     use crate::provider::identity::Login;
     use clap::{CommandFactory, Parser};
     use std::ffi::OsString;
     use std::path::PathBuf;
+    use std::time::Duration;
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
         Cli::try_parse_from(std::iter::once(&"exarch").chain(args))
     }
 
     #[test]
-    fn helper_idle_takes_a_positive_duration_with_a_unit() {
-        for (text, seconds) in [("45s", 45), ("30m", 1800), ("1d", 86_400)] {
-            let cli = parse(&["--helper-idle", text]).unwrap();
-            assert_eq!(cli.launch.helper_idle.as_secs(), seconds);
+    fn an_idle_is_a_positive_duration_with_a_unit_or_never() {
+        let secs = |text| Idle::After(Duration::from_secs(text));
+        let given = [
+            ("45s", secs(45)),
+            ("48h", secs(172_800)),
+            ("7d", secs(604_800)),
+            ("never", Idle::Never),
+        ];
+        for (text, idle) in given {
+            let cli = parse(&["--agent-idle", text, "--exarchate-idle", text]).unwrap();
+            assert_eq!(cli.launch.agent_idle, Some(idle));
+            assert_eq!(cli.launch.exarchate_idle, Some(idle));
         }
-        for text in ["0s", "10", "2x", "", "18446744073709551615d"] {
-            let error = parse(&["--helper-idle", text]).unwrap_err();
-            assert!(error.to_string().contains("--helper-idle"), "{error}");
+        for flag in ["--agent-idle", "--exarchate-idle"] {
+            for text in ["0s", "10", "2x", "", "18446744073709551615d"] {
+                let error = parse(&[flag, text]).unwrap_err().to_string();
+                assert!(error.contains(flag) && error.contains("never"), "{error}");
+            }
         }
     }
 
