@@ -196,7 +196,7 @@ impl FsProjection {
 }
 
 /// Exec rules for the kernel: the stack's table as the kernel holds it, its
-/// support joined as allows ([`ExecRules::for_kernel`],
+/// support joined as allows ([`for_kernel`](crate::authority::policy::ExecRules::for_kernel),
 /// [`KernelRules::with_support`]).
 ///
 /// `Unrestricted` where exec denotes `t`: the in-process guard alone checks,
