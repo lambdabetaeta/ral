@@ -506,3 +506,21 @@ fn user_text_is_serde_jsons_compact_and_pretty() {
         serde_json::to_string_pretty(&json).unwrap()
     );
 }
+
+/// A session's record holds floats, which must read back bit for bit.
+#[test]
+fn a_structurally_read_float_is_the_one_written() {
+    let mut bits = 1_u64;
+    for _ in 0..10_000 {
+        bits = bits.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
+        let float = f64::from_bits(bits);
+        if float.is_finite() {
+            let text = format!("{float:e}");
+            assert_eq!(
+                structural::<f64>(&text).map(f64::to_bits),
+                Ok(bits),
+                "{text}"
+            );
+        }
+    }
+}
