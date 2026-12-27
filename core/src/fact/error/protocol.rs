@@ -123,8 +123,6 @@ pub enum FrameKind {
 pub enum ConnectionOperation {
     #[error("adopt the connection")]
     Adopt,
-    #[error("read from the connection")]
-    Read,
     #[error("write to the connection")]
     Write,
     #[error("set the connection's write deadline")]

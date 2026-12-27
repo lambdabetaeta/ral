@@ -154,14 +154,6 @@ impl<C: fmt::Display> fmt::Display for Located<C> {
 
 impl<C: fmt::Debug + fmt::Display> std::error::Error for Located<C> {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, Error)]
-pub enum Number {
-    #[error("{0}")]
-    Int(i64),
-    #[error("{0}")]
-    Float(Finite),
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Datum)]
 pub enum IntOrFloat {
     Int,

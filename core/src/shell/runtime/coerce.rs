@@ -4,7 +4,7 @@ use super::{Break, Error, ListRef, MapRef, Value, View};
 use crate::data::{FOValue, datum::Datum};
 use crate::environ::EnvVars;
 use crate::fact::{
-    CodecFailure, Expected, IntOrFloat, InvalidCause, InvalidFailure, InvariantFailure, Number,
+    CodecFailure, Expected, IntOrFloat, InvalidCause, InvalidFailure, InvariantFailure,
     NumberFault, Projection, Reason, Utf8Subject, ValueShape,
 };
 use crate::shell::concurrency::HandleInner;
@@ -97,9 +97,9 @@ impl Value {
             .then(|| T::try_from(n).ok());
         within.flatten().ok_or_else(|| {
             let cause = InvalidCause::Range {
-                value: Number::Int(n),
-                minimum: Number::Int(minimum),
-                maximum: Number::Int(maximum),
+                value: n,
+                minimum,
+                maximum,
             };
             Error::invalid(ctx, cause)
         })

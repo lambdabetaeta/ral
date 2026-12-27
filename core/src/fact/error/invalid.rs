@@ -3,7 +3,7 @@
 use super::decode::{DecodeCause, DecodeFailure, JsonShape};
 use super::io::IoCause;
 use super::shared::{
-    Count, CountRule, Expected, Found, IntOrFloat, JsonSyntaxFailure, Located, Number, NumberFault,
+    Count, CountRule, Expected, Found, IntOrFloat, JsonSyntaxFailure, Located, NumberFault,
     Projection, RegexFailure, Utf8Failure, ValueShape, counted, quoted, write_path,
 };
 use crate::authority::grant::freeze::{PathBase, Selector, WrittenPath};
@@ -33,9 +33,9 @@ pub enum InvalidCause {
     Arity { expected: CountRule, got: Count },
     #[error("{}", out_of_range(*.value, *.minimum, *.maximum))]
     Range {
-        value: Number,
-        minimum: Number,
-        maximum: Number,
+        value: i64,
+        minimum: i64,
+        maximum: i64,
     },
     #[error("{start}..{end} holds {} integers, over the limit of {limit}", .end.abs_diff(*.start))]
     RangeTooLong { start: i64, end: i64, limit: Count },
@@ -424,12 +424,12 @@ impl fmt::Display for InvalidFailure {
 
 impl std::error::Error for InvalidFailure {}
 
-fn out_of_range(value: Number, minimum: Number, maximum: Number) -> String {
+fn out_of_range(value: i64, minimum: i64, maximum: i64) -> String {
     match (minimum, maximum) {
-        (Number::Int(min), Number::Int(i64::MAX)) if min > i64::MIN => {
+        (min, i64::MAX) if min > i64::MIN => {
             format!("must be at least {min}, got {value}")
         }
-        (Number::Int(i64::MIN), Number::Int(max)) if max < i64::MAX => {
+        (i64::MIN, max) if max < i64::MAX => {
             format!("must be at most {max}, got {value}")
         }
         _ => format!("{value} is outside {minimum}..={maximum}"),
@@ -716,8 +716,8 @@ fn unequal(position: Option<&CsvPosition>, expected: Count, got: Count) -> Strin
     )
 }
 
-fn nonnegative_index_range(minimum: Number, maximum: Number) -> bool {
-    matches!((minimum, maximum), (Number::Int(0), Number::Int(i64::MAX)))
+fn nonnegative_index_range(minimum: i64, maximum: i64) -> bool {
+    matches!((minimum, maximum), (0, i64::MAX))
 }
 
 /// A group that remains open at a path separator.
@@ -809,9 +809,9 @@ impl InvalidFailure {
                 "round",
                 [Projection::Index(index)],
                 InvalidCause::Range {
-                    minimum: Number::Int(0),
-                    maximum: Number::Int(maximum),
-                    value: Number::Int(value),
+                    minimum: 0,
+                    maximum,
+                    value,
                 },
             ) if index.to_u64() == 1 => {
                 format!("places must be between 0 and {maximum}, got {value}")
@@ -923,8 +923,8 @@ impl InvalidFailure {
                 "ints-to-bytes",
                 [Projection::Index(_)],
                 InvalidCause::Range {
-                    minimum: Number::Int(0),
-                    maximum: Number::Int(255),
+                    minimum: 0,
+                    maximum: 255,
                     ..
                 },
             ) => Some("bytes must be Int values in range 0..255".into()),
@@ -932,8 +932,8 @@ impl InvalidFailure {
                 "round",
                 [Projection::Index(index)],
                 InvalidCause::Range {
-                    minimum: Number::Int(0),
-                    maximum: Number::Int(308),
+                    minimum: 0,
+                    maximum: 308,
                     ..
                 },
             ) if index.to_u64() == 1 => Some("0 rounds to a whole number, 2 to hundredths".into()),
@@ -1083,9 +1083,9 @@ mod tests {
 
     fn range(minimum: i64, maximum: i64, value: i64) -> InvalidCause {
         InvalidCause::Range {
-            value: Number::Int(value),
-            minimum: Number::Int(minimum),
-            maximum: Number::Int(maximum),
+            value,
+            minimum,
+            maximum,
         }
     }
 

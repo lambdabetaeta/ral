@@ -25,7 +25,6 @@ pub enum IoOperation {
     Read,
     Write,
     Stage,
-    Sync,
     List,
     Walk,
     Stat,
@@ -51,10 +50,6 @@ pub enum IoSubject {
     PipelineAnchor,
     #[error("thread {0:?}")]
     Thread(String),
-    #[error("{0:?}")]
-    HostFile(String),
-    #[error("I/O")]
-    Unspecified,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Datum, IntoStaticStr, strum::Display)]
@@ -263,12 +258,6 @@ pub enum PathIoLeaf {
     RelativeWalk,
     #[error("the path's root could not be parsed")]
     MalformedRoot,
-    #[error("{0} contains path components after its root; only a root is allowed")]
-    MoreThanRoot(String),
-    #[error("{0} contains '..' where a canonical position is required")]
-    ParentInPosition(String),
-    #[error("{0} is not a canonical position")]
-    NonCanonicalPosition(String),
     #[error("the symbolic link has an empty target")]
     EmptyLinkTarget,
     #[error("the path walk's vetting policy refused this step")]

@@ -294,7 +294,12 @@ pub(super) fn split_lexical(
 /// one whose head `std::path` cannot parse ([`is_unparsed_head`]), which
 /// the walk would descend from the current drive's root.
 pub(super) fn rooted(path: &Path) -> io::Result<()> {
-    rooted_lexical(path).map_err(|cause| lexical_error(path.as_os_str(), &cause))
+    let leaf = match rooted_lexical(path) {
+        Ok(()) => return Ok(()),
+        Err(LexicalPathFailure::Relative) => PathIoLeaf::RelativeWalk,
+        Err(_) => PathIoLeaf::MalformedRoot,
+    };
+    Err(io::Error::new(io::ErrorKind::InvalidInput, leaf))
 }
 
 pub(super) fn rooted_lexical(path: &Path) -> Result<(), LexicalPathFailure> {
@@ -305,21 +310,4 @@ pub(super) fn rooted_lexical(path: &Path) -> Result<(), LexicalPathFailure> {
         return Err(LexicalPathFailure::MalformedRoot);
     }
     Ok(())
-}
-
-fn lexical_error(raw: &OsStr, cause: &LexicalPathFailure) -> io::Error {
-    let shown = crate::text::quote_native(raw);
-    let leaf = match cause {
-        LexicalPathFailure::Relative => PathIoLeaf::RelativeWalk,
-        LexicalPathFailure::MalformedRoot => PathIoLeaf::MalformedRoot,
-        LexicalPathFailure::MoreThanRoot => PathIoLeaf::MoreThanRoot(shown),
-        LexicalPathFailure::EntryName(cause) => PathIoLeaf::EntryName {
-            name: shown,
-            cause: *cause,
-        },
-        LexicalPathFailure::ParentInPosition => PathIoLeaf::ParentInPosition(shown),
-        LexicalPathFailure::NonCanonicalPosition => PathIoLeaf::NonCanonicalPosition(shown),
-        LexicalPathFailure::NotWorkingDirectory(_) => PathIoLeaf::NotDirectory(shown),
-    };
-    io::Error::new(io::ErrorKind::InvalidInput, leaf)
 }
