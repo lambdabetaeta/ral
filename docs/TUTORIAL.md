@@ -12,6 +12,10 @@ and scoped authority. You do not need those ideas all at once.
 This tutorial starts with the shell you need today. Each section adds one idea.
 The last sections explain the model underneath.
 
+To install it on Linux or an Apple silicon Mac:
+`curl -fsSL https://lambdabetaeta.github.io/ral/scripts/install.sh | sh`.
+Windows has an [installer](https://github.com/lambdabetaeta/ral/releases/latest).
+
 ## 1  Commands
 
 A command name comes first. Its arguments follow:
