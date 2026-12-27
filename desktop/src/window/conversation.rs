@@ -6,12 +6,12 @@ use std::sync::{Arc, Mutex, mpsc};
 use super::state::{Accounts, Handle, Running};
 use crate::assistant::attend::{self, Ask, End, Heard};
 use crate::assistant::founding;
-use crate::product::{Product, RuntimeMode, StartOptions};
-use crate::wire::{
+use crate::page::messages::{
     Choice, ChosenFolder, ConversationEvent, ConversationRow, ConversationUpdate, FolderChange,
     JobId, ModelMenu, PickedFolder, ProductBootstrap, ProductCapabilities, Profile, RequestId,
     SignInServiceInfo,
 };
+use crate::product::{Product, RuntimeMode, StartOptions};
 use exarch::provider::{Holdings, Tuning, oauth};
 use exarch::runs;
 use exarch::window::{self, Named, Opening};
@@ -73,7 +73,7 @@ const fn admit(owned: bool, update: &ConversationUpdate) -> bool {
 
 fn publish(app: &AppHandle, attempt: &str, update: ConversationUpdate) {
     let _ = app.emit(
-        crate::seam::ipc::CONVERSATION_EVENT,
+        crate::page::ipc::CONVERSATION_EVENT,
         ConversationEvent {
             attempt: attempt.to_owned(),
             update,
@@ -367,7 +367,7 @@ fn registered<'a>(held: &'a Option<Handle>, attempt: &str) -> Result<&'a Handle,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::DesktopEvent;
+    use crate::page::messages::DesktopEvent;
 
     #[test]
     fn a_successor_hears_only_words_given_back() {

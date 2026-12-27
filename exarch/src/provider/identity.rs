@@ -1,6 +1,6 @@
 //! Services and accounts: where bytes go, and who is asking.
 //!
-//! A service is an endpoint, a wire adapter, a billing flavour and a model
+//! A service is an endpoint, a protocol adapter, a billing flavour and a model
 //! list. An account is an identity, a credential, and a name for itself. One
 //! service may own many accounts, each keyed by the identity its sign-in
 //! returns rather than by its human-readable handle.
@@ -72,7 +72,7 @@ impl std::fmt::Display for ServiceName {
 /// the rendering is injective.
 ///
 /// **Nothing ever parses one.** Every use — `state.json`, the model cache, the
-/// record log, synod's wire, `--provider` — compares a rendering against the
+/// record log, synod's page messages, `--provider` — compares a rendering against the
 /// renderings of the accounts actually present. There is no `from_str`, and
 /// adding one would reintroduce the ambiguity this type exists to prevent.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -122,7 +122,7 @@ pub struct Service {
     pub meter: Meter,
 }
 
-/// How a service selects its wire encoding.
+/// How a service selects its request encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelProtocol {
     Fixed(AdapterKind),
@@ -198,7 +198,7 @@ pub(super) fn always_thinks(model: &str) -> bool {
     }
 }
 
-/// Hosted search capability, independent of wire encoding.
+/// Hosted search capability, independent of request encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostedSearch {
     None,
@@ -663,7 +663,7 @@ pub fn scripted_service() -> Service {
     }
 }
 
-/// The wire protocols a declaration may name, and the adapter each means:
+/// The protocols a declaration may name, and the adapter each means:
 /// `completions` is `OpenAI` v1, `responses` is `OpenAI` v2, `anthropic` the
 /// Anthropic native protocol.
 ///

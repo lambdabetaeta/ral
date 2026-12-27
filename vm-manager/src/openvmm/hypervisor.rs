@@ -476,7 +476,7 @@ impl Exposure for Devices {
     }
 }
 
-/// Exists only once the control and mounts wires are connected, so a clean stop may discard its
+/// Exists only once the control and mounts connections are open, so a clean stop may discard its
 /// logs.
 struct Guest {
     shares: Shares<TcpStream, Devices>,

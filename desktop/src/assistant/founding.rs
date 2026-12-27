@@ -1,7 +1,7 @@
 //! What the dialog chose, said to a program of its own.
 
+use crate::page::messages::{Choice, ChosenFolder};
 use crate::product::{RuntimeMode, StartOptions};
-use crate::wire::{Choice, ChosenFolder};
 use exarch::provider::Holdings;
 use exarch::provider::models::resolve_account;
 use exarch::window::{self, Opening};

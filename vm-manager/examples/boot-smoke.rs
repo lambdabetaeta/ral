@@ -147,13 +147,16 @@ fn usage() -> ! {
     std::process::exit(2);
 }
 
-fn read_serial(stream: impl Into<WireStream>, wire: &str) -> Result<(WireStream, Serial), String> {
+fn read_serial(
+    stream: impl Into<WireStream>,
+    connection: &str,
+) -> Result<(WireStream, Serial), String> {
     let mut stream = stream.into();
     let serial = stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .and_then(|()| Serial::read_prologue(&mut stream))
         .and_then(|serial| stream.set_read_timeout(None).map(|()| serial))
-        .map_err(|err| format!("could not read the serial prologue on {wire}: {err}"))?;
+        .map_err(|err| format!("could not read the serial prologue on {connection}: {err}"))?;
     Ok((stream, serial))
 }
 

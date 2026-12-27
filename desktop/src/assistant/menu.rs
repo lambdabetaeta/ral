@@ -1,4 +1,4 @@
-use crate::wire::{ModelChoice, ModelMenu, Models, ProviderChoice};
+use crate::page::messages::{ModelChoice, ModelMenu, Models, ProviderChoice};
 use exarch::provider::{
     self,
     credential::CredentialStore,

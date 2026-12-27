@@ -8,7 +8,7 @@ covers_paths: [exarch/src/agent/tools.rs, exarch/src/agent/tools/, exarch/src/ag
 
 **`agent/tools.rs` dispatches the `ral` tool; the shell's enquiry handler answers harness builtins, including helper launches.** See [[invariants/the-shell-is-the-only-tool|the-shell-is-the-only-tool]] and [[map/exarch/builtins|builtins]].
 
-- `agent/tools.rs`: `dispatch` selects an advertised tool from `LaunchConfig::tools`; `required_str` and `input_error` handle malformed arguments. The `Toolset` wire definitions are on [[map/exarch/provider|provider]].
+- `agent/tools.rs`: `dispatch` selects an advertised tool from `LaunchConfig::tools`; `required_str` and `input_error` handle malformed arguments. The `Toolset` request definitions are on [[map/exarch/provider|provider]].
 - `agent/tools/ral.rs`: `parse_args` and `dispatch`, the call boundary through `AgentLog::{begin_tool_call, complete_tool_call}` and `Agent::ral` ([[map/exarch/shell-eval|shell-eval]], [[internals/agent-lifecycle|agent-lifecycle]]).
 - `agent/tools/thinking.rs`: the optional thinking relay, recorded as `Display::Thinking`.
 - `agent/spawn.rs`: `park` and `PendingOwner::{restore_timers, attach, admit, activate, abort}` hold thread and birth preparation; `helper` and `human_child` boot a child through `prepare` and launch it through `birth`; `live` and `finish` bound attendance and terminal notification ([[map/exarch/agent|agent]]).

@@ -15,8 +15,8 @@
 )]
 
 mod assistant;
+mod page;
 mod product;
-mod seam;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod test_fixture;
@@ -30,7 +30,6 @@ mod test_fixture;
     reason = "Tauri command handlers receive deserialized arguments and injected state by value"
 )]
 mod window;
-mod wire;
 
 pub use product::Product;
 

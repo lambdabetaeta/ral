@@ -1,4 +1,4 @@
-# A diagnostic crosses the wire rendered
+# A diagnostic is sent rendered
 
 **Every parse, type and runtime diagnostic is rendered in core against its source before it crosses the protocol; a host receives text.**
 
@@ -11,7 +11,7 @@ A `Report::Static` carries `rendered`, prefix, code, caret and hint included, a 
 
 ## Where
 
-- `RunReport::into_report` renders both arms (`core/src/shell/run/report.rs`); the wire shape is `Report::Static { rendered, trail }` (`core/src/protocol.rs`).
+- `RunReport::into_report` renders both arms (`core/src/shell/run/report.rs`); the protocol shape is `Report::Static { rendered, trail }` (`core/src/protocol.rs`).
 - `Rejection` and the `ariadne` drawer (`core/src/diagnostic.rs`); the root is registered before it is compiled (`compile_run`, `core/src/shell/run.rs`).
 
 ## See also

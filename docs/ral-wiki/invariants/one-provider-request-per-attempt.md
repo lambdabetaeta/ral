@@ -1,6 +1,6 @@
 # An owned whole-history provider request is built once per HTTP attempt
 
-**An owned whole-history provider request is built only by the wire manufacturer, inside the retry closure, once per HTTP attempt.**
+**An owned whole-history provider request is built only in `genai_request`, inside the retry closure, once per HTTP attempt.**
 
 ## Why
 
@@ -9,9 +9,9 @@
 
 ## Where
 
-- `Sealed` and `manufacture` in `exarch/src/provider/wire.rs`: `Sealed` wraps the request and is deliberately not `Clone`, so a built request cannot be kept and cloned for a later attempt.
+- `Sealed` and `manufacture` in `exarch/src/provider/genai_request.rs`: `Sealed` wraps the request and is deliberately not `Clone`, so a built request cannot be kept and cloned for a later attempt.
 - The sole production call of `manufacture` is inside the `retry_with_backoff` closure in `Provider::complete`, `exarch/src/provider/stream.rs`.
-- The `wire.rs` tests pin the output per adapter; `manufacture_leaves_the_source_messages_untouched` pins that the shared messages are not marked.
+- The `genai_request.rs` tests pin the output per adapter; `manufacture_leaves_the_source_messages_untouched` pins that the shared messages are not marked.
 
 ## See also
 

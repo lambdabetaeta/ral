@@ -2,7 +2,7 @@
 //! root's unfinished answer and state and how many helpers are at work.
 #![deny(clippy::wildcard_enum_match_arm)]
 
-use crate::wire::{DesktopEvent, marks_dto};
+use super::messages::{DesktopEvent, marks_dto};
 use exarch::card::{Card, change_card, observation_display_card};
 use exarch::provider::Usage;
 use exarch::record::{
@@ -252,7 +252,7 @@ mod tests {
     use ral_core::shell::runtime::{Observation, Observed, WriteOutcome};
     use serde_json::{Value, json};
 
-    fn wire(event: Option<DesktopEvent>) -> Value {
+    fn as_json(event: Option<DesktopEvent>) -> Value {
         serde_json::to_value(event).unwrap()
     }
 
@@ -294,7 +294,7 @@ mod tests {
         let record = record.into();
         [true, false].map(|of_root| {
             (project(of_root, false, &record).into_iter().flatten())
-                .map(|event| gist(&wire(Some(event))))
+                .map(|event| gist(&as_json(Some(event))))
                 .collect()
         })
     }
@@ -531,7 +531,7 @@ mod tests {
     fn an_event_crosses_with_its_head_first() {
         let cancelled = Record::Forensic(Forensic::Cancelled);
         assert_eq!(
-            wire(event(&cancelled)),
+            as_json(event(&cancelled)),
             json!({
                 "type": "event",
                 "sign": "╳",
@@ -576,17 +576,17 @@ mod tests {
     fn open_sends_growth_and_is_said_again_after_what_may_hide_it() {
         let mut picture = Picture::new(ROOT);
         let open = |keep: u32, text: &str| json!({"type": "open", "keep": keep, "text": text});
-        assert_eq!(wire(picture.grown("a\u{1f600}")), open(0, "a\u{1f600}"));
-        assert_eq!(wire(picture.grown("a\u{1f600}")), Value::Null);
-        assert_eq!(wire(picture.grown("a\u{1f600}b")), open(3, "b"));
+        assert_eq!(as_json(picture.grown("a\u{1f600}")), open(0, "a\u{1f600}"));
+        assert_eq!(as_json(picture.grown("a\u{1f600}")), Value::Null);
+        assert_eq!(as_json(picture.grown("a\u{1f600}b")), open(3, "b"));
         picture.drawn(&[DesktopEvent::Helpers { busy: 1 }]);
-        assert_eq!(wire(picture.grown("a\u{1f600}b")), open(4, ""));
-        assert_eq!(wire(picture.grown("c")), open(0, "c"));
+        assert_eq!(as_json(picture.grown("a\u{1f600}b")), open(4, ""));
+        assert_eq!(as_json(picture.grown("c")), open(0, "c"));
         assert_eq!(
             slice(&mut picture, NonEmpty::one(answer("c\n", "end_turn"))),
             json!([{"type": "answer", "text": "c\n"}])
         );
-        assert_eq!(wire(picture.grown("d")), open(0, "d"));
+        assert_eq!(as_json(picture.grown("d")), open(0, "d"));
     }
 
     #[test]

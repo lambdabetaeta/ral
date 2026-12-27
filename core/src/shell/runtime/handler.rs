@@ -128,7 +128,7 @@ impl HandlerStack {
     }
 
     /// Append a whole frame under a fresh handle: identity belongs to this
-    /// stack, so a wire-hydrated handler stays removable by the host.
+    /// stack, so a handler restored from a child image stays removable by the host.
     pub(crate) fn push_frame(&mut self, frame: HandlerFrame) -> FrameHandle {
         let handle = FrameHandle(self.next_handle);
         self.next_handle += 1;

@@ -36,7 +36,7 @@ pub(in crate::provider::allowance) fn read(
             .await
             .map_err(|e| format!("read usage: {e}"))?;
         // An empty reading is not an unmetered service: that is the table's
-        // answer, never the wire's.
+        // answer, never the response's.
         usage_to_allowances(&body).ok_or_else(|| {
             "the Codex backend reported no rate-limit windows: \
              is this login rationed by window at all?"
@@ -127,8 +127,8 @@ mod tests {
             (r#"{"rate_limit": {}}"#, None),
             ("{}", None),
         ] {
-            let wire: UsageResponse = serde_json::from_str(body).unwrap();
-            assert_eq!(usage_to_allowances(&wire), windows, "{body}");
+            let response: UsageResponse = serde_json::from_str(body).unwrap();
+            assert_eq!(usage_to_allowances(&response), windows, "{body}");
         }
     }
 }

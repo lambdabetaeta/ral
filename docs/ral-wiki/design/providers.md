@@ -4,7 +4,7 @@
 
 ## Identity is a product
 
-- A *service* is where bytes go: endpoint, wire adapter, billing, meter, hosted-search form and how it authenticates (key or sign-in). An *account* is who asks: an id, a credential and a handle.
+- A *service* is where bytes go: endpoint, protocol adapter, billing, meter, hosted-search form and how it authenticates (key or sign-in). An *account* is who asks: an id, a credential and a handle.
 - One service owns many accounts. A key-bearing service owns exactly one, named by the service; a sign-in service owns one per identity the issuer returns, never one per email.
 - A declared endpoint is the same service row as a built-in one. Provenance is not a type, and behaviour that differs by service (routing, billing, metering) is a field of the row, never a comparison against its name.
 - **An account id is rendered and compared, never parsed.** A service name holds no colon, so `service` and `service:issued` are injective, and every consumer (the saved selection, the model cache, the record, `--provider`) matches a rendering against the renderings of the accounts present. A declared name equal to a built-in is refused at load, because an account id is a service name.
@@ -52,7 +52,7 @@
 
 ## Configuration declares endpoints
 
-- **`config.ral` declares only what exarch cannot know**: a self-hosted or non-built-in endpoint's address and wire protocol (`completions`, `responses` or `anthropic`). Any other field is refused by name, its value never echoed, for it may be a key, and an error in the file quotes none of it: a syntax, type or run failure gives its line, column, code and a fixed sentence, and a refused declaration names its entry and field, never a value. An address is held to one rule however it was typed: it begins with `http://` or `https://`, and a missing final slash is supplied.
+- **`config.ral` declares only what exarch cannot know**: a self-hosted or non-built-in endpoint's address and protocol (`completions`, `responses` or `anthropic`). Any other field is refused by name, its value never echoed, for it may be a key, and an error in the file quotes none of it: a syntax, type or run failure gives its line, column, code and a fixed sentence, and a refused declaration names its entry and field, never a value. An address is held to one rule however it was typed: it begins with `http://` or `https://`, and a missing final slash is supplied.
 - It lives in the XDG config home, never the working tree, and runs under a deny-all grant ([[invariants/config-ral-runs-without-authority|config-ral-runs-without-authority]]). A redirected endpoint points the agent's own traffic at an arbitrary server, so whoever can write the file can exfiltrate; with exec denied there is no route to the network during evaluation, and the in-process guard is enough ([[design/two-enforcers|two-enforcers]]).
 - The file is source a program writes back and a person can still edit, which is why declarations are `.ral` and not an opaque blob.
 - Placement of the config home is [[design/exarch-config-dir|exarch-config-dir]]'s.

@@ -136,7 +136,7 @@ impl Hypervisor for Vz {
             epoch: unix_seconds(),
         };
 
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<Wires, Error>>(1);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<Sockets, Error>>(1);
         let (cmd_tx, cmd_rx) = mpsc::channel::<Command>();
         let thread = thread::Builder::new()
             .name("ral-vz-machine".to_string())
@@ -168,7 +168,7 @@ impl Hypervisor for Vz {
             )),
         };
         match outcome {
-            Ok(Wires { control, mounts }) => Ok(Booted {
+            Ok(Sockets { control, mounts }) => Ok(Booted {
                 machine: Box::new(Guest {
                     shares: Shares::new(
                         UnixStream::from(mounts),
@@ -222,8 +222,8 @@ enum Command {
     Force(SyncSender<StopEvidence>),
 }
 
-/// The wires a booted machine starts with.
-struct Wires {
+/// The sockets a booted machine starts with.
+struct Sockets {
     control: OwnedFd,
     mounts: OwnedFd,
 }
@@ -231,7 +231,7 @@ struct Wires {
 fn run(
     plan: &Plan,
     tunnels: Tunnels,
-    ready: &SyncSender<Result<Wires, Error>>,
+    ready: &SyncSender<Result<Sockets, Error>>,
     commands: &Receiver<Command>,
 ) {
     let config = match build_configuration(plan).and_then(|config| {
@@ -279,7 +279,7 @@ fn run(
     )
     .and_then(|control| {
         dial(&queue, &machine, ports::MOUNTS)
-            .map(|mounts| Wires { control, mounts })
+            .map(|mounts| Sockets { control, mounts })
             .map_err(|why| Error::MountsUndialled {
                 hypervisor: HYPERVISOR,
                 why: why.to_string(),

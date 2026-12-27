@@ -145,8 +145,8 @@ pub enum Error {
         /// The hypervisor's own log, where it keeps one.
         hypervisor_log: Option<PathBuf>,
     },
-    /// The guest dialled its control wire, but the host could not connect to `ports::MOUNTS`, where the
-    /// guest listens before it dials.
+    /// The guest dialled its control connection, but the host could not connect to `ports::MOUNTS`,
+    /// where the guest listens before it dials.
     MountsUndialled {
         hypervisor: &'static str,
         why: String,
@@ -154,7 +154,7 @@ pub enum Error {
         console: Option<Box<GuestConsole>>,
         hypervisor_log: Option<PathBuf>,
     },
-    /// The guest ended its machine before it dialled its control wire.
+    /// The guest ended its machine before it dialled its control connection.
     EndedBeforeDial {
         hypervisor: &'static str,
         how: PowerEvent,
@@ -275,7 +275,7 @@ impl PowerEvent {
     }
 }
 
-/// The wire a guest dials first, in a sentence.
+/// The connection a guest dials first, in a sentence.
 pub(crate) const CONTROL: &str = "the control plane";
 
 impl Error {

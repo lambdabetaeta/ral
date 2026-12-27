@@ -119,8 +119,9 @@ mod tests {
     use super::*;
 
     fn parse(data: &str) -> Result<Allowance, String> {
-        let wire: KeyResponse = serde_json::from_str(&format!(r#"{{"data": {data}}}"#)).unwrap();
-        Ok(key_to_allowances(&wire)?.remove(0))
+        let response: KeyResponse =
+            serde_json::from_str(&format!(r#"{{"data": {data}}}"#)).unwrap();
+        Ok(key_to_allowances(&response)?.remove(0))
     }
 
     /// `usage` counts a key's whole life, and `effective_budget` is whichever

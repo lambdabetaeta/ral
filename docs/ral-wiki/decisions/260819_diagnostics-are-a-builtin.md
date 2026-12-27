@@ -12,7 +12,7 @@ anchors: [builtin_warn, redirect_refusal, stdout_onto_stderr_is_refused_for_warn
 ## Context
 
 - `1>&2` has one use, a workaround: bash gives a script no way to say "this line is for the human", so it says "standard output, but over there", in two descriptor numbers and an ampersand.
-- **It moves the payload stream, not the line.** Every byte the command would hand its caller goes with it: inside a capture, the whole binding; inside a pipeline, the whole wire. It is safe only where nothing listens, a fact about the call site, not the redirect.
+- **It moves the payload stream, not the line.** Every byte the command would hand its caller goes with it: inside a capture, the whole binding; inside a pipeline, the whole pipe. It is safe only where nothing listens, a fact about the call site, not the redirect.
 
 ## Decision
 

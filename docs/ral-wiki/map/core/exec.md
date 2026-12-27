@@ -6,7 +6,7 @@ covers_paths: [core/src/shell/exec.rs, core/src/shell/exec/]
 
 # Map: core / exec
 
-**`shell/exec/` is the command, pipeline and redirect machinery the machine dispatches into; this page points at its files.** Running an external is ral's one effect operation ([[design/exec|exec]]); a pipeline is a positional byte wire ([[design/pipelines|pipelines]]); the flows through these files are [[internals/an-external-end-to-end|an-external-end-to-end]], [[internals/exec-judgment|exec-judgment]] and [[internals/pipeline-execution|pipeline-execution]].
+**`shell/exec/` is the command, pipeline and redirect machinery the machine dispatches into; this page points at its files.** Running an external is ral's one effect operation ([[design/exec|exec]]); a pipeline is a positional pipe ([[design/pipelines|pipelines]]); the flows through these files are [[internals/an-external-end-to-end|an-external-end-to-end]], [[internals/exec-judgment|exec-judgment]] and [[internals/pipeline-execution|pipeline-execution]].
 
 ## The seam with the machine
 

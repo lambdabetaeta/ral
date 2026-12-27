@@ -3,7 +3,7 @@ use crate::builtin::BuiltinEntry;
 use crate::data::json::{JsonDocument, decode_structural};
 use crate::ir::{Comp, CompKind, Val};
 use crate::marshal::Marshalled;
-use crate::marshal::wire::{Foot, Row, Wire};
+use crate::marshal::flat::{Flat, Foot, Row};
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{Binding, Env, Value, View, captured};
 use crate::test_helper::{self, core_shell};
@@ -51,7 +51,7 @@ fn map_addr(value: &Value) -> usize {
     map.alloc_addr()
 }
 
-fn wire(parent: &Marshalled) -> Wire {
+fn flat(parent: &Marshalled) -> Flat {
     decode_structural(JsonDocument::parse(&parent.0).unwrap().root()).unwrap()
 }
 
@@ -91,7 +91,7 @@ fn rows_are_shared_by_allocation_not_contents() {
         shell.set_var(name.into(), value, scheme.clone());
     }
     let parent = shell.marshal(&SpawnGrant::Inherit);
-    let rows = wire(&parent).rows.len();
+    let rows = flat(&parent).rows.len();
     assert_eq!(rows, 7, "two of each kind, and the session");
 
     let image = image(&parent);
@@ -123,7 +123,7 @@ fn empty_containers_intern_to_one_row_per_kind() {
     shell.set_var("m1".into(), Value::EMPTY_MAP, maps.clone());
     shell.set_var("m2".into(), Value::map(Vec::new()), maps);
     let parent = shell.marshal(&SpawnGrant::Inherit);
-    let rows = wire(&parent).rows.len();
+    let rows = flat(&parent).rows.len();
     assert_eq!(rows, 3, "one empty list, one empty map, and the session");
     let image = image(&parent);
     assert_eq!(list_addr(image.env.get("l2").unwrap()), 0);
@@ -138,7 +138,7 @@ fn definitions_that_capture_all_before_them_cost_a_row_each() {
         bind_block(&mut shell, &format!("d{i}"), block);
     }
     let parent = shell.marshal(&SpawnGrant::Inherit);
-    assert_eq!(wire(&parent).rows.len(), 20);
+    assert_eq!(flat(&parent).rows.len(), 20);
     let image = image(&parent);
     for i in 0..20 {
         assert_eq!(captured(image.env.get(&format!("d{i}"))).len(), i);
@@ -151,8 +151,8 @@ fn the_session_row_holds_no_prelude_binding_and_an_empty_capture_no_row() {
     let unit = Comp::synthetic(CompKind::Return(Val::Unit));
     let block = Value::thunk(Arc::new(unit), &shell.env);
     bind_block(&mut shell, "mine", block);
-    let wire = wire(&shell.marshal(&SpawnGrant::Inherit));
-    let [Row::Env(entries)] = wire.rows.as_slice() else {
+    let flat = flat(&shell.marshal(&SpawnGrant::Inherit));
+    let [Row::Env(entries)] = flat.rows.as_slice() else {
         panic!("only the session has a row");
     };
     let [(name, binding)] = entries.as_slice() else {
@@ -175,7 +175,7 @@ fn marshalling_a_projected_closure_ships_no_sibling_fields() {
         .into_settled()
         .unwrap();
     let parent = shell.marshal(&SpawnGrant::Inherit);
-    let rows = serde_json::to_string(&wire(&parent).rows).unwrap();
+    let rows = serde_json::to_string(&flat(&parent).rows).unwrap();
     assert!(!rows.contains("sibling"), "{rows}");
     let image = image(&parent);
     let env = captured(image.env.get("f"));

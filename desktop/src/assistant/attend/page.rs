@@ -2,12 +2,12 @@
 //! window's news; says `ConversationUpdate`s to the page.
 
 use super::{Ask, End, FINISHED, Heard};
-use crate::product::{Product, RuntimeMode};
-use crate::seam::narration::Picture;
-use crate::wire::{
+use crate::page::messages::{
     ConversationUpdate, DesktopEvent, FolderChange, FolderOutcome, JobId, RequestId, TenureDto,
     tenures,
 };
+use crate::page::narration::Picture;
+use crate::product::{Product, RuntimeMode};
 use exarch::provider::Named;
 use exarch::record::{AgentId, Commit, Control, Event, Forensic, Record, Verb};
 use exarch::window::{News, Opening, Rewrite, Window};

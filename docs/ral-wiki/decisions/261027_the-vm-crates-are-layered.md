@@ -15,7 +15,7 @@ A fact shared by the host, the guest and the image tools needs one home, and a c
 
 ## Decision
 
-- `guest-abi` is std only. The host, PID 1, the engine, the products and the image tools share the runtime agreement through it: boot grammar, ports, virtual link, guest layout, packet framing and the folder-request wire.
+- `guest-abi` is std only. The host, PID 1, the engine, the products and the image tools share the runtime agreement through it: boot grammar, ports, virtual link, guest layout, packet framing and the folder-request protocol.
 - `ral-guest` is one binary-only PID 1 that assembles the root and then supervises, with no exec between, and refuses to run as anything but init.
 - `ral-core` owns the egress policy data, `netgate` owns the ledger, and `exarch` loads the policy and reads its provider-search bit.
 - `vm-manager` owns every machine and its lifecycle, with no privileged half, and holds the machine's size as one constant.

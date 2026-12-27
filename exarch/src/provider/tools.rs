@@ -1,8 +1,8 @@
-//! The wire definitions of the tools a request may advertise.
+//! Definitions of the tools a request may advertise.
 
 use serde_json::{Value, json};
 
-/// One tool's wire definition.
+/// One advertised tool.
 pub struct ToolSpec {
     pub name: &'static str,
     pub description: &'static str,
@@ -10,7 +10,7 @@ pub struct ToolSpec {
 }
 
 impl ToolSpec {
-    pub(crate) fn wire(&self) -> genai::chat::Tool {
+    pub(crate) fn tool(&self) -> genai::chat::Tool {
         genai::chat::Tool::new(self.name)
             .with_description(self.description)
             .with_schema((self.schema)())
@@ -58,8 +58,8 @@ impl Toolset {
         self.0.iter().any(|tool| tool.name == name)
     }
 
-    pub(crate) fn wire(self) -> impl Iterator<Item = genai::chat::Tool> {
-        self.0.iter().map(|tool| tool.wire())
+    pub(crate) fn tools(self) -> impl Iterator<Item = genai::chat::Tool> {
+        self.0.iter().map(|tool| tool.tool())
     }
 }
 

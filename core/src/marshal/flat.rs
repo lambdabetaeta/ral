@@ -1,5 +1,5 @@
 //! The marshalled form: flat-DAG rows in topological order, each naming only
-//! earlier rows; a wire value carries a flat tag spine and a non-recursive foot.
+//! earlier rows; a flat value carries a flat tag spine and a non-recursive foot.
 
 use super::Unadmitted;
 use crate::data::json::RawDatum;
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 pub(super) type RowId = u32;
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct Wire {
+pub(super) struct Flat {
     pub rows: Vec<Row>,
     pub env: Option<RowId>,
     pub context: RawDatum<DynamicEnv<()>>,
@@ -28,26 +28,26 @@ pub(super) struct Wire {
 pub(super) enum Row {
     /// An environment: each name once.
     Env(Vec<(String, Binding)>),
-    List(Vec<WireValue>),
+    List(Vec<FlatValue>),
     /// Key-ordered map entries: ascending and distinct.
-    Map(Vec<(String, WireValue)>),
+    Map(Vec<(String, FlatValue)>),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Binding {
-    pub value: WireValue,
+    pub value: FlatValue,
     pub scheme: Option<Unadmitted<Scheme>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct Frame {
-    pub entries: Vec<(String, WireValue)>,
-    pub catch_all: Option<WireValue>,
+    pub entries: Vec<(String, FlatValue)>,
+    pub catch_all: Option<FlatValue>,
     pub kind: FrameKind,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) struct WireValue {
+pub(super) struct FlatValue {
     pub tags: Vec<String>,
     pub foot: Foot,
 }

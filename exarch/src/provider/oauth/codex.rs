@@ -533,8 +533,8 @@ mod tests {
     #[test]
     fn an_interval_is_a_positive_number_or_its_spelling() {
         let read = |interval: &str| {
-            let wire = format!(r#"{{"device_auth_id":"d","usercode":"u"{interval}}}"#);
-            let code: Result<UserCode, _> = serde_json::from_str(&wire);
+            let json = format!(r#"{{"device_auth_id":"d","usercode":"u"{interval}}}"#);
+            let code: Result<UserCode, _> = serde_json::from_str(&json);
             code.ok().map(|code| code.interval)
         };
         for (interval, expected) in [

@@ -34,4 +34,4 @@ covers_paths: [core/src/engine.rs, core/src/engine/, core/src/protocol.rs, core/
 
 ## Report
 
-- `shell/run/report.rs` — `RunReport::into_report` projects endings and renders diagnostics. `Report::refused` records a refusal before evaluation; `Report::faulted` records a report failure with an unknown outcome ([[invariants/a-diagnostic-crosses-the-wire-rendered|a-diagnostic-crosses-the-wire-rendered]]).
+- `shell/run/report.rs` — `RunReport::into_report` projects endings and renders diagnostics. `Report::refused` records a refusal before evaluation; `Report::faulted` records a report failure with an unknown outcome ([[invariants/a-diagnostic-is-sent-rendered|a-diagnostic-is-sent-rendered]]).

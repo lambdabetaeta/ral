@@ -54,7 +54,7 @@ pub(crate) enum Missed {
     Failed(Error),
 }
 
-/// The guest's control wire, which `accept` waits for as long as it is told.
+/// The guest's control connection, which `accept` waits for as long as it is told.
 pub(crate) fn await_control(
     hypervisor: &'static str,
     accept: impl FnOnce(Duration) -> Result<Socket, Missed>,

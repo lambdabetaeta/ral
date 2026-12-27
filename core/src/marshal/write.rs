@@ -1,6 +1,6 @@
-//! Assign wire row IDs after their dependencies in the runtime DAG.
+//! Assign row IDs after their dependencies in the runtime DAG.
 
-use super::wire::{self, Foot, Frame, Row, RowId, Wire, WireValue};
+use super::flat::{self, Flat, FlatValue, Foot, Frame, Row, RowId};
 use crate::data::json::RawDatum;
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{Env, Image, ListRef, MapRef, Value, View};
@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-pub(super) fn wire(image: Image, grant: &SpawnGrant) -> Wire {
+pub(super) fn flatten(image: Image, grant: &SpawnGrant) -> Flat {
     let Image {
         env,
         dynamic_env,
@@ -42,7 +42,7 @@ pub(super) fn wire(image: Image, grant: &SpawnGrant) -> Wire {
             kind: frame.kind,
         })
         .collect();
-    Wire {
+    Flat {
         env: writer.env_id(&env),
         rows: writer.rows,
         context: RawDatum::from_datum(dynamic_env.map_handlers(drop)),
@@ -162,7 +162,7 @@ impl Writer {
                     .map(|(name, binding)| {
                         (
                             name.to_string(),
-                            wire::Binding {
+                            flat::Binding {
                                 value: self.value(&binding.value),
                                 scheme: binding.scheme.clone().map(Into::into),
                             },
@@ -179,7 +179,7 @@ impl Writer {
         }
     }
 
-    fn value(&self, value: &Value) -> WireValue {
+    fn value(&self, value: &Value) -> FlatValue {
         let (labels, foot) = value.peel_variants();
         let tags = labels.into_iter().map(ToString::to_string).collect();
         let foot = match foot.view() {
@@ -199,6 +199,6 @@ impl Writer {
             View::Handle(handle) => Foot::Handle(handle.title().into()),
             View::Variant { .. } => unreachable!("peel_variants stripped the tag spine"),
         };
-        WireValue { tags, foot }
+        FlatValue { tags, foot }
     }
 }

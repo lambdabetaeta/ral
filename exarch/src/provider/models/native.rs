@@ -118,9 +118,9 @@ fn url(account: &Account, params: &[(&str, &str)]) -> Result<reqwest::Url, Strin
     Ok(url)
 }
 
-/// A window of `0` or `null` on the wire is no window.
-fn window(wire: &Value) -> Option<u64> {
-    wire.as_u64().filter(|&n| n > 0)
+/// A window of `0` or `null` in the response is no window.
+fn window(value: &Value) -> Option<u64> {
+    value.as_u64().filter(|&n| n > 0)
 }
 
 fn catalog<'a>(body: &'a Value, key: &str) -> Result<&'a [Value], String> {

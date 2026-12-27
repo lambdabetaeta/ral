@@ -36,7 +36,7 @@ impl RuntimeMode {
 #[ts(export, export_to = "../ui/js/bindings/")]
 pub struct StartOptions {
     pub runtime: RuntimeMode,
-    #[ts(as = "Option<crate::wire::ProfileId>")]
+    #[ts(as = "Option<crate::page::messages::ProfileId>")]
     pub profile: Option<Profile>,
 }
 

@@ -66,7 +66,7 @@ anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEviden
 
 ## Consequences
 
-- The guest ABI gains the mounts wire and loses any boot-time folder word, so the boot contract is bumped and older media is refused ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
+- The guest ABI gains the mounts connection and loses any boot-time folder word, so the boot contract is bumped and older media is refused ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
 - `vm-manager`'s public boundary carries the share request, the folder limit, the mount and unmount errors, stop evidence, `Withdrawn`, and the folder name and survivor policy from `guest-abi`.
 - VZ's forced stop is observed: a graceful stop whose force is unconfirmed refuses.
 - The session directory holds VZ's idle share, which teardown and the sweep recognise ([[design/guest-machine#What the host leaves behind|guest-machine]]).
@@ -79,5 +79,5 @@ anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEviden
 - `vm-manager/src/shares.rs` (`Shares`, `Exposure`, `Outcome`, `numbered`, `REQUEST_PATIENCE`, `PLUG_PATIENCE`); `machine.rs` (`MAX_FOLDERS`, `MountError`, `UnmountError`, `StopEvidence`, `Withdrawn`); `spec.rs` (`Share`); `lifecycle.rs` (`SessionDisk::idle`).
 - `vm-manager/src/vz/` (slots, `setShare`, forced stop); `vm-manager/src/openvmm/hypervisor.rs` (`Devices`), `proto.rs` (`add_vpci_virtio_fs`, `remove_vpci`, `instance_id`).
 - `exarch/src/agent/ground.rs` (`Ground`, `Agent::change_folders`), `bus/mailbox/next.rs` (`poll`), `record.rs` (`FolderChange`, `FolderOutcome`, `Proof`), `vm.rs` (`Folder::{admit, clear_of, meets, mint}`, `Tenure`, `Mounts`).
-- `exarch/src/ground.rs` (`Shares`, `judge`), `exarch/src/ground/brief.rs` (`brief`); `desktop/src/wire.rs` (`Withdrawal`, `RequestId`).
+- `exarch/src/ground.rs` (`Shares`, `judge`), `exarch/src/ground/brief.rs` (`brief`); `desktop/src/page/messages.rs` (`Withdrawal`, `RequestId`).
 - `synod/src/grant.rs` (`vm_ceiling`, `host_stack`).

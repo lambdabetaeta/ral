@@ -1,4 +1,4 @@
-//! The mounts wire: the host's requests to guest PID 1 on `ports::MOUNTS`, one frame each way.
+//! The mounts connection: the host's requests to guest PID 1 on `ports::MOUNTS`, one frame each way.
 //!
 //! A frame is a kind byte at offset 0, then its fields in order: a choice is one byte, and text
 //! is a little-endian `u16` length followed by that many bytes of UTF-8.
@@ -375,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn the_wire_layout_is_a_kind_then_little_endian_lengths() {
+    fn the_frame_layout_is_a_kind_then_little_endian_lengths() {
         assert_eq!(unmount().encode(), [UNMOUNT, 2, 0, b'a', b'b', 1]);
         assert_eq!(Reply::Failed("x".to_owned()).encode(), [FAILED, 1, 0, b'x']);
     }

@@ -71,9 +71,9 @@ Four more variants are never produced by `from_genai`: `Unavailable` (the record
 - Out of patience the last failure surfaces, a `Transient` with the number of attempts, and the agent comes to rest. Nothing resumes it unasked: a message does, and the failure says so, to its reader (`Remedy::AskAgain`) and to the agent that started it (`ProviderError::advice`).
 - Each attempt asks its account for the credential in force and prepares it (an OAuth refresh) after the wait and before it builds the request ([[design/providers|providers]]). The request is built once per attempt ([[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]]).
 
-## Liveness is wire progress
+## Liveness follows response bytes
 
-Liveness is judged by bytes on the wire, never by decoded model output, so a model may stay semantically silent as long as the transport proves life.
+Liveness is judged by response bytes, never by decoded model output, so a model may stay semantically silent as long as the transport proves life.
 
 - genai owns the clock: `STREAM_HEADER_TIMEOUT` (3 min, connect to headers) and `STREAM_READ_TIMEOUT` (10 min, per raw body chunk, SSE comment lines included) are set on every request. exarch keeps no timer of its own in the stream loop, only the cancel arms; a heartbeat event proves nothing there.
 - Dead peers are evicted by HTTP/2 PING and TCP keepalives in about 45 s, so the read bound only judges a live server gone quiet.

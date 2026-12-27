@@ -1,11 +1,10 @@
-//! Architecture token guards for the host/core seams.
+//! Architecture token guards for the boundary between core and its hosts.
 //!
 //! [[decisions/260618_run-turn-is-host-api]] makes the run entry
 //! (`Shell::run`) / `RunRequest` / `RunReport` the only host-facing
-//! evaluation seam. These scans hold three lexical consequences of that
-//! boundary:
+//! evaluation boundary. These scans hold three lexical consequences:
 //!
-//!   - `ral_core` names no async runtime — tokio never enters core; the seam
+//!   - `ral_core` names no async runtime — tokio never enters core; the boundary
 //!     is a synchronous `EventSink` taking a `Value`, and the host owns its
 //!     concurrency model.
 //!   - host crates (`ral`, `exarch`) name no `arm_lifetime` — a host states a
@@ -78,7 +77,7 @@ fn assert_absent(crate_name: &str, banned: &[&str]) {
     );
 }
 
-/// The host-loop ADR's invariant: tokio never enters `ral_core`. The seam is
+/// The host-loop ADR's invariant: tokio never enters `ral_core`. The boundary is
 /// a synchronous `EventSink`; the host owns the runtime. `tokio` is the
 /// decisive token — banning it transitively bans `tokio::select!`,
 /// `tokio::sync::mpsc`, and `tokio::task::spawn_blocking`, the three the ADR
@@ -390,7 +389,7 @@ fn ral_core_names_no_host_builtin() {
     assert!(
         unresolved.is_empty(),
         "unresolved `BuiltinEntry` name argument in host production code \
-         (extend the extractor in `lint/tests/arch/seams.rs`):\n{}",
+         (extend the extractor in `lint/tests/arch/host.rs`):\n{}",
         unresolved.join("\n"),
     );
     for sentinel in SENTINEL_HOST_BUILTINS {

@@ -13,7 +13,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
-// One wire fixture family exercises both completion content and retry evidence.
+// One set of response fixtures exercises both completion content and retry evidence.
 pub(super) struct Sse {
     endpoint: String,
     stopped: Arc<AtomicBool>,
@@ -321,7 +321,7 @@ fn signed_parts(message: &ChatMessage) -> Vec<(&str, &str)> {
     pairs
 }
 
-fn assert_wire_pairs(request: &Value, expected: &[(&str, &str)]) {
+fn assert_request_pairs(request: &Value, expected: &[(&str, &str)]) {
     let messages = request["messages"].as_array().unwrap();
     let at = messages
         .iter()
@@ -441,9 +441,9 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
     assert_eq!(host.end(), [] as [String; 0]);
     let requests = server.finish();
     assert_eq!(requests.len(), 3);
-    assert_wire_pairs(&requests[1], &pairs);
+    assert_request_pairs(&requests[1], &pairs);
     // A new prompt, so no thought was signed behind the resumed run's.
-    assert_wire_pairs(&requests[2], &[]);
+    assert_request_pairs(&requests[2], &[]);
 }
 
 #[test]

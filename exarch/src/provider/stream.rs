@@ -2,12 +2,12 @@
 
 use super::allowance;
 use super::credential::Kind;
+use super::genai_request::{digest, manufacture, tool_defs};
 use super::identity::Auth;
 use super::request::{Request, complete_options};
 use super::retry::{retry_with_backoff, wait_for_cancel};
 use super::thinking::Order;
 use super::usage::{Usage, usage_from};
-use super::wire::{digest, manufacture, tool_defs};
 use super::{Admission, Backend, Billing, Provider, ProviderError, Submission, Thinker};
 use crate::failure::ServiceFailure;
 use futures_util::StreamExt;
@@ -43,7 +43,7 @@ pub struct Served {
     pub provider: Option<String>,
 }
 
-/// Reads off the wire frames what genai's normalised events drop: [`Served`],
+/// Reads from response frames what genai's normalised events drop: [`Served`],
 /// whether the service searched, why a response failed, and for a model that
 /// binds its thoughts their [`Order`].
 #[derive(Default)]
@@ -191,7 +191,7 @@ impl Provider {
                 auth,
                 model: ModelIden::new(adapter, model),
             };
-            let wire = manufacture(
+            let chat_request = manufacture(
                 adapter,
                 request.system,
                 request.transcript,
@@ -231,7 +231,7 @@ impl Provider {
                     }
                     result = engine.chat().exec_chat_stream(
                         target,
-                        wire,
+                        chat_request,
                         Some(&options),
                     ) => result.map_err(failed)?,
                 };

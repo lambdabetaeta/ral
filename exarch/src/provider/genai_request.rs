@@ -1,4 +1,4 @@
-//! Wire requests: the one place owned `genai` request values are made.
+//! The one place owned `genai` requests are built.
 //!
 //! In genai 0.7.7, Anthropic's `into_anthropic_request_parts` consumes
 //! message cache controls by value. Its dedicated system field loses the
@@ -25,7 +25,7 @@ fn in_place(message: &ChatMessage) -> ChatMessage {
     ChatMessage::user(format!("{REMINDER_OPEN}{text}{REMINDER_CLOSE}"))
 }
 
-/// A wire request: one manufacture, one send.
+/// One built request, sent once.
 pub(super) struct Sealed(ChatRequest); // deliberately not Clone
 
 impl Sealed {
@@ -85,7 +85,7 @@ pub(super) fn tool_defs(
     offered: Toolset,
     search: bool,
 ) -> Vec<Tool> {
-    let mut tools: Vec<Tool> = offered.wire().collect();
+    let mut tools: Vec<Tool> = offered.tools().collect();
     if search
         && matches!(
             adapter,

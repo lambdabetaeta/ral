@@ -396,7 +396,7 @@ right. Position is the whole of the wiring:
 
     cat data.txt | sort | uniq
 
-Neither side has to use the wire. A stage may write nothing, and a stage may
+Neither side has to use the pipe. A stage may write nothing, and a stage may
 never read. What `|` never carries is a value: a non-final stage must be a
 command, and the pipeline's value is the final stage's.
 

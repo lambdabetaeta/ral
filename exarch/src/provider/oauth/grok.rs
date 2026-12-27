@@ -424,8 +424,8 @@ mod tests {
             let device = read("verification_uri_complete", Some(value)).unwrap();
             assert_eq!(device.url, url);
         }
-        for (wire, interval) in [(0, 5), (1, 1), (30, 30)] {
-            let device = read("interval", Some(json!(wire))).unwrap();
+        for (received, interval) in [(0, 5), (1, 1), (30, 30)] {
+            let device = read("interval", Some(json!(received))).unwrap();
             assert_eq!(device.interval, interval);
         }
 

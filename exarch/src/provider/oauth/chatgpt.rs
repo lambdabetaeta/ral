@@ -22,7 +22,7 @@ const PLAN_SCOPE: &str = "chatgpt.tokens.use.direct";
 const RESOURCE: &str = "https://api.openai.com/v1";
 
 #[derive(Deserialize)]
-// The suffix is the token-endpoint wire format.
+// The suffix is what the token endpoint expects.
 #[allow(clippy::struct_field_names)]
 struct RawTokens {
     id_token: Secret,

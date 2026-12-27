@@ -76,8 +76,8 @@ impl Fleet {
         self.live.contains_key(&serial) || self.dying.contains(&serial)
     }
 
-    /// A reason equal to the recorded one adds nothing; another is appended, bounded as the wire
-    /// bounds it.
+    /// A reason equal to the recorded one adds nothing; another is appended,
+    /// up to the frame's text limit.
     fn record_failure(&mut self, serial: Serial, why: &str) {
         let why = bounded(why);
         self.failed
@@ -269,13 +269,13 @@ pub(super) fn reap_serial(engines: &Engines, serial: Serial, patience: Duration)
     }
 }
 
-/// Bounded, since admission holds the fleet's lock; the engine inherits the wire unbounded.
+/// Bounded, since admission holds the fleet's lock; the engine inherits the socket without a timeout.
 fn send_prologue(connection: BorrowedFd<'_>, serial: Serial) -> Result<(), String> {
     let send = || -> io::Result<()> {
-        let mut wire = File::from(connection.try_clone_to_owned()?);
-        set_socket_timeout(&wire, Timeout::Send, Some(PROLOGUE_TIMEOUT))?;
-        let wrote = serial.write_prologue(&mut wire);
-        set_socket_timeout(&wire, Timeout::Send, None)?;
+        let mut socket = File::from(connection.try_clone_to_owned()?);
+        set_socket_timeout(&socket, Timeout::Send, Some(PROLOGUE_TIMEOUT))?;
+        let wrote = serial.write_prologue(&mut socket);
+        set_socket_timeout(&socket, Timeout::Send, None)?;
         wrote
     };
     send().map_err(|err| {

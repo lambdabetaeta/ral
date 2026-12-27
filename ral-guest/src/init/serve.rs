@@ -87,7 +87,7 @@ pub(crate) fn serve() -> Result<Infallible, String> {
         engine::spawn(&boot, &control, session)
     })
     .expect("a fresh fleet is open")?;
-    // Close the parent's copy so it cannot keep the wire alive past the engine's death.
+    // Close the parent's copy so it cannot keep the connection open past the engine's death.
     drop(control);
     eprintln!(
         "ral-guest: engine {serial} running as pid {} on vsock port {}",

@@ -2,8 +2,8 @@
 
 mod page;
 
+use crate::page::messages::{ConversationUpdate, FolderChange, JobId, RequestId};
 use crate::product::{Product, RuntimeMode};
-use crate::wire::{ConversationUpdate, FolderChange, JobId, RequestId};
 use exarch::window::{Named, Opening};
 use page::Page;
 use std::panic;

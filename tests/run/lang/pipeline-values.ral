@@ -1,14 +1,14 @@
-# A pipeline has one transport, bytes on a wire: a stage feeds the next by
+# A pipeline has one transport, bytes in a pipe: a stage feeds the next by
 # writing, and a decoder at the tail supplies the value
 
 let d = temp-dir
 
-# An explicit encoder does put bytes on the wire
+# An explicit encoder does put bytes in the pipe
 let loud = to-json $[[1, 2]] | from-lines
 echo !{length $loud}
 # Expected: 1
 
-# A producer need not write; a discarded statement's bytes still reach the wire
+# A producer need not write; a discarded statement's bytes still reach the pipe
 let silent = !{ return () } | from-lines
 echo !{length $silent}
 # Expected: 0

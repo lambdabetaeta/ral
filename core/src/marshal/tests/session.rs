@@ -306,7 +306,7 @@ fn a_nonunicode_cwd_crosses_losslessly() {
 mod holds {
     use super::*;
     use crate::data::json::{JsonDocument, decode_structural};
-    use crate::marshal::wire::Wire;
+    use crate::marshal::flat::Flat;
     use crate::test_helper::{absolute, layer};
 
     /// A session under a layer that reads `read` but not `deny`.
@@ -334,8 +334,8 @@ mod holds {
         assert_eq!(held, [Some(trace(&secret).last_id())]);
         let sent = parent.marshal(&SpawnGrant::Inherit);
         let document = JsonDocument::parse(&sent.0).unwrap();
-        let wire: Wire = decode_structural(document.root()).unwrap();
-        let unheld = wire.context.validate().unwrap();
+        let flat: Flat = decode_structural(document.root()).unwrap();
+        let unheld = flat.context.validate().unwrap();
         assert_eq!(unheld.grants.held_ids(), [None]);
         assert_eq!(image(&sent).dynamic_env.grants.held_ids(), held);
     }

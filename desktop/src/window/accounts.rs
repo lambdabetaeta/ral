@@ -3,8 +3,8 @@
 use super::state::{Accounts, Running, SignIn};
 use crate::assistant::accounts;
 use crate::assistant::attend::Ask;
+use crate::page::messages::{AccountList, SignInStep};
 use crate::product::Product;
-use crate::wire::{AccountList, SignInStep};
 use exarch::provider::identity::Login;
 use exarch::provider::{self, Holdings, oauth};
 use exarch::wallet::{Unread, Writing};
@@ -119,8 +119,8 @@ pub(crate) fn sign_in(
     state: State<'_, SignIn>,
     accounts: State<'_, Accounts>,
     product: State<'_, &'static Product>,
-    service: crate::wire::SignInService,
-    method: Option<crate::wire::SignInMethod>,
+    service: crate::page::messages::SignInService,
+    method: Option<crate::page::messages::SignInMethod>,
     account: Option<String>,
 ) -> Result<(), String> {
     let holdings = accounts.resolved()?.clone();
@@ -164,7 +164,7 @@ pub(crate) fn sign_in(
         let outcome = oauth::login_flow(
             &sign_in,
             |phase| {
-                let _ = stepping.emit(crate::seam::ipc::SIGN_IN_STEP, SignInStep::from(phase));
+                let _ = stepping.emit(crate::page::ipc::SIGN_IN_STEP, SignInStep::from(phase));
             },
             &cancel,
         );
@@ -179,10 +179,11 @@ pub(crate) fn sign_in(
             let (_, label) = provider::named(&holdings.store, &token)?;
             // Publish the live model listing before announcing sign-in completion.
             refresh_menu_now(&app, &holdings);
-            Ok(crate::wire::SignInDone::SignedIn { label, replaced })
+            Ok(crate::page::messages::SignInDone::SignedIn { label, replaced })
         });
-        let done = admitted.unwrap_or_else(|reason| crate::wire::SignInDone::Failed { reason });
-        let _ = app.emit(crate::seam::ipc::SIGN_IN_DONE, done);
+        let done =
+            admitted.unwrap_or_else(|reason| crate::page::messages::SignInDone::Failed { reason });
+        let _ = app.emit(crate::page::ipc::SIGN_IN_DONE, done);
     });
 
     Ok(())
@@ -212,7 +213,7 @@ pub(crate) fn refresh_menu_now(app: &AppHandle, holdings: &Holdings) {
     // The menu says which models reason.
     engine.await_pricing();
     let menu = crate::assistant::menu::refresh_menu(store, catalog);
-    let _ = app.emit(crate::seam::ipc::MODELS_REFRESHED, menu);
+    let _ = app.emit(crate::page::ipc::MODELS_REFRESHED, menu);
 }
 
 pub(crate) fn refresh_menu_async(app: &AppHandle, holdings: Holdings) {

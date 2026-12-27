@@ -1,4 +1,4 @@
-//! The frames of the `mounts` and `init` wires: `<u32 LE length> <packet>`, with no prologue.
+//! Frames on the `mounts` and `init` connections: `<u32 LE length> <packet>`, with no prologue.
 //! Lengths outside `1..=LIMIT` are refused before payload allocation or I/O.
 
 use std::fmt;
@@ -24,7 +24,7 @@ impl fmt::Display for Error {
                     "the peer claimed {len} bytes, over the {limit}-byte limit"
                 )
             }
-            Self::Io(err) => write!(f, "the wire failed: {err}"),
+            Self::Io(err) => write!(f, "the connection failed: {err}"),
         }
     }
 }
@@ -88,20 +88,20 @@ mod tests {
 
     #[test]
     fn a_frame_is_a_little_endian_length_then_the_packet() {
-        let mut wire = Vec::new();
-        write_frame(&mut wire, &[0xAA, 0xBB, 0xCC]).unwrap();
-        assert_eq!(wire, [3, 0, 0, 0, 0xAA, 0xBB, 0xCC]);
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &[0xAA, 0xBB, 0xCC]).unwrap();
+        assert_eq!(bytes, [3, 0, 0, 0, 0xAA, 0xBB, 0xCC]);
         let largest = vec![7u8; LIMIT];
-        let mut wire = Vec::new();
-        write_frame(&mut wire, &largest).unwrap();
-        assert_eq!(read_frame(&mut wire.as_slice()).unwrap(), largest);
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, &largest).unwrap();
+        assert_eq!(read_frame(&mut bytes.as_slice()).unwrap(), largest);
     }
 
     #[test]
     fn an_empty_oversize_or_short_frame_is_refused() {
-        let wire = &mut Vec::new();
-        assert!(matches!(write_frame(wire, &[]), Err(Error::Empty)));
-        let oversize = write_frame(wire, &vec![0; LIMIT + 1]);
+        let bytes = &mut Vec::new();
+        assert!(matches!(write_frame(bytes, &[]), Err(Error::Empty)));
+        let oversize = write_frame(bytes, &vec![0; LIMIT + 1]);
         assert!(matches!(oversize, Err(Error::Oversize { .. })));
 
         let read = |length: usize, packet: &[u8]| {

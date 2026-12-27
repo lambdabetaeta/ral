@@ -139,7 +139,7 @@ stray control character (e.g. a pasted newline) is rejected as malformed, but
 still scrubbed.
 
 A **custom or self-hosted endpoint** exarch has no built-in knowledge of is
-declared in `$XDG_CONFIG_HOME/exarch/config.ral` with its base URL and wire
+declared in `$XDG_CONFIG_HOME/exarch/config.ral` with its base URL and
 protocol. The file never holds a key: an endpoint named `groq` reads
 `GROQ_API_KEY`, else its saved key, else it is asked without one. See
 [`examples/config.ral`](examples/config.ral) for the format. A protocol

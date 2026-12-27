@@ -60,12 +60,14 @@ fn request_halt() {
     let _ = kill_process(getpid(), Signal::TERM);
 }
 
-fn converse(mut wire: File, engines: &Engines, halt: impl FnOnce()) {
+fn converse(mut connection: File, engines: &Engines, halt: impl FnOnce()) {
     loop {
-        let request = match packet::read_frame(&mut wire) {
+        let request = match packet::read_frame(&mut connection) {
             Ok(frame) => Request::decode(&frame),
             Err(packet::Error::Io(err)) if err.kind() == io::ErrorKind::UnexpectedEof => return,
-            Err(err) => return eprintln!("ral-guest: the host's init-request wire closed: {err}"),
+            Err(err) => {
+                return eprintln!("ral-guest: the host's init-request connection closed: {err}");
+            }
         };
         match request {
             Err(why) => {
@@ -74,7 +76,7 @@ fn converse(mut wire: File, engines: &Engines, halt: impl FnOnce()) {
             Ok(Request::Halt) => return halt(),
             Ok(Request::Reap(serial)) => {
                 let answer = reap_serial(engines, serial, REAP_PATIENCE);
-                if let Err(err) = write_answer(&mut wire, &answer) {
+                if let Err(err) = write_answer(&mut connection, &answer) {
                     return eprintln!(
                         "ral-guest: could not answer the host's reap of engine {serial}: {err}"
                     );

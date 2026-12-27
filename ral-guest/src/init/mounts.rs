@@ -52,12 +52,12 @@ pub(super) fn serve(listener: &OwnedFd, engines: &Engines) {
 }
 
 /// Serves one connection until the host hangs up; `Err` once a reply was `InDoubt`.
-fn converse(mut wire: File, shared: &mut Shared, engines: &Engines) -> Result<(), String> {
+fn converse(mut connection: File, shared: &mut Shared, engines: &Engines) -> Result<(), String> {
     loop {
-        let frame = match packet::read_frame(&mut wire) {
+        let frame = match packet::read_frame(&mut connection) {
             Ok(frame) => frame,
             Err(err) => {
-                eprintln!("ral-guest: the host's folder-request wire closed: {err}");
+                eprintln!("ral-guest: the host's folder-request connection closed: {err}");
                 return Ok(());
             }
         };
@@ -69,7 +69,7 @@ fn converse(mut wire: File, shared: &mut Shared, engines: &Engines) -> Result<()
             },
             |request| answer(&request, shared, engines),
         );
-        let sent = packet::write_frame(&mut wire, &reply.encode());
+        let sent = packet::write_frame(&mut connection, &reply.encode());
         if let Reply::InDoubt(why) = reply {
             return Err(format!(
                 "a folder change left the guest in doubt ({why}); powering the machine off"

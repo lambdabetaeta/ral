@@ -56,7 +56,7 @@ fn round_trip(body: Arc<Comp>) -> Arc<Comp> {
     Arc::clone(comp)
 }
 
-/// The path of each `sought` node under `node`; the wire capitalises its tags.
+/// The path of each `sought` node under `node`; the JSON capitalises its tags.
 fn places(node: &Json, sought: &dyn Fn(&Json) -> bool) -> Vec<Vec<Projection>> {
     if sought(node) {
         return vec![Vec::new()];

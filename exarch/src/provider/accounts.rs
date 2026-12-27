@@ -106,8 +106,7 @@ fn entry(account: &Account, available: &[Account]) -> Entry {
     }
 }
 
-/// Declare another endpoint to talk to: a name, an address and the wire
-/// protocol it speaks.
+/// Declare another endpoint to talk to: a name, an address and a protocol.
 ///
 /// `label` opens the complaints, naming the settings file the declaration
 /// came from, as it does throughout [`crate::config`].

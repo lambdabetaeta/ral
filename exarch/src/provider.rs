@@ -12,6 +12,7 @@ mod error;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 pub(crate) mod fixture;
+mod genai_request;
 pub mod identity;
 pub mod keychain;
 pub mod listing;
@@ -32,7 +33,6 @@ pub mod tools;
 mod transport;
 mod usage;
 pub mod via;
-mod wire;
 
 pub use bureau::Named;
 pub use bureau::{Bureau, Choice, Holdings, Pick};
@@ -254,7 +254,7 @@ pub struct Thinker {
     /// The credential it was written under.
     pub signer: String,
     pub model: String,
-    /// [`wire::digest`] of the request's tools.
+    /// [`genai_request::digest`] of the request's tools.
     pub tools: String,
     /// How many of the thoughts may be sent back; `None` for all.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -318,7 +318,7 @@ impl Provider {
     pub(crate) fn tools_digest(&self, offered: Toolset, search: bool) -> String {
         let service = &self.account.service;
         let adapter = service.model_protocol.adapter_for_model(self.model());
-        wire::digest(&wire::tool_defs(
+        genai_request::digest(&genai_request::tool_defs(
             adapter,
             service.hosted_search,
             offered,

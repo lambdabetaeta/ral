@@ -138,11 +138,11 @@ fn accept(house: &House, profile: Profile, cases: &[&Case]) -> Result<Vec<String
             .map_err(|why| format!("could not read the guest control prologue: {why}"))?;
         if serial != Serial(0) {
             return Err(format!(
-                "expected root engine serial 0 on the control wire, got {serial}"
+                "expected root engine serial 0 on the control connection, got {serial}"
             ));
         }
         let transport = WireTransport::adopt(control, Liveness::default())
-            .map_err(|why| format!("could not adopt the guest control wire: {why}"))?;
+            .map_err(|why| format!("could not adopt the guest control connection: {why}"))?;
         transport.attach(Attach::fresh(spec, session));
         transport
             .await_attached(None)

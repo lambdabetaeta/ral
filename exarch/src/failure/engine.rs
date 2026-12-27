@@ -163,7 +163,7 @@ impl LocationError {
                 format!("could not read the guest engine's serial prologue: {cause}")
             }
             Self::InitIo(cause) => format!("guest init connection failed: {cause}"),
-            Self::InitProtocol(detail) => format!("guest init wire protocol error: {detail}"),
+            Self::InitProtocol(detail) => format!("guest init protocol error: {detail}"),
             Self::NotReaped(refusal) => refusal.describe(),
             Self::WorkersSurvived(count) => format!(
                 "{} remained after session shutdown",

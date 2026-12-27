@@ -1,4 +1,4 @@
-//! Bounded frame encoding and decoding shared by the `mounts` and `init` wires.
+//! Bounded frame encoding and decoding shared by the `mounts` and `init` connections.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -35,16 +35,16 @@ pub(crate) fn put_text(frame: &mut Vec<u8>, text: &str) {
 
 /// Reads a frame front to back.
 pub(crate) struct Cursor<'a> {
-    wire: &'static str,
+    protocol: &'static str,
     what: &'static str,
     len: usize,
     rest: &'a [u8],
 }
 
 impl<'a> Cursor<'a> {
-    pub(crate) const fn new(wire: &'static str, what: &'static str, frame: &'a [u8]) -> Self {
+    pub(crate) const fn new(protocol: &'static str, what: &'static str, frame: &'a [u8]) -> Self {
         Self {
-            wire,
+            protocol,
             what,
             len: frame.len(),
             rest: frame,
@@ -58,7 +58,7 @@ impl<'a> Cursor<'a> {
     fn refuse(&self, at: usize, why: impl fmt::Display) -> String {
         format!(
             "the {} {} is malformed at byte {at}: {why}",
-            self.wire, self.what
+            self.protocol, self.what
         )
     }
 

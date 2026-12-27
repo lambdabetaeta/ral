@@ -9,11 +9,11 @@ use crate::protocol::Marshalled;
 
 mod read;
 pub(crate) use read::Unadmitted;
-mod wire;
+mod flat;
 mod write;
 
 pub(crate) fn write(image: Image, grant: &SpawnGrant) -> Marshalled {
-    Marshalled(serialize_structural(&write::wire(image, grant), JsonFormat::Compact).into())
+    Marshalled(serialize_structural(&write::flatten(image, grant), JsonFormat::Compact).into())
 }
 
 /// Reacquire the grant stack's exclusions in the receiving runtime.
@@ -28,8 +28,8 @@ pub(crate) fn read(runtime: &Runtime, parent: &Marshalled) -> Result<(Image, Spa
             let document = JsonDocument::parse(&parent.0)
                 .map_err(|cause| DecodeFailure::new(DecodeCause::JsonSyntax(cause)))?;
             read::nesting(document.root())?;
-            let wire = decode_structural::<wire::Wire>(document.root())?;
-            read::image(runtime, wire)
+            let flat = decode_structural::<flat::Flat>(document.root())?;
+            read::image(runtime, flat)
         })
     };
     decode().map_err(|cause| {

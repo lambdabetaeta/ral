@@ -101,7 +101,7 @@ impl From<Ended> for UnmountError {
 }
 
 pub(crate) struct Shares<S, E: Exposure> {
-    wire: S,
+    connection: S,
     exposure: E,
     live: BTreeMap<FolderName, E::Device>,
     /// Set once; every later call refuses with it.
@@ -109,9 +109,9 @@ pub(crate) struct Shares<S, E: Exposure> {
 }
 
 impl<S: Timed, E: Exposure> Shares<S, E> {
-    pub(crate) const fn new(wire: S, exposure: E) -> Self {
+    pub(crate) const fn new(connection: S, exposure: E) -> Self {
         Self {
-            wire,
+            connection,
             exposure,
             live: BTreeMap::new(),
             ended: None,
@@ -239,7 +239,7 @@ impl<S: Timed, E: Exposure> Shares<S, E> {
     }
 
     fn ask(&mut self, request: &Request) -> Result<Reply, Ended> {
-        exchange(&mut self.wire, request)
+        exchange(&mut self.connection, request)
             .map_err(|why| self.end(format!("while {}, {why}", doing(request))))
     }
 
@@ -292,29 +292,29 @@ fn doing(request: &Request) -> String {
 }
 
 /// One request and its reply, both within `REQUEST_PATIENCE`.
-fn exchange<S: Timed>(wire: &mut S, request: &Request) -> Result<Reply, String> {
-    let mut wire = Bounded {
-        stream: wire,
+fn exchange<S: Timed>(connection: &mut S, request: &Request) -> Result<Reply, String> {
+    let mut connection = Bounded {
+        stream: connection,
         deadline: Instant::now() + REQUEST_PATIENCE,
     };
-    packet::write_frame(&mut wire, &request.encode()).map_err(lost)?;
-    let frame = packet::read_frame(&mut wire).map_err(lost)?;
+    packet::write_frame(&mut connection, &request.encode()).map_err(lost)?;
+    let frame = packet::read_frame(&mut connection).map_err(lost)?;
     Reply::decode(&frame).map_err(|why| format!("the guest's reply was malformed: {why}"))
 }
 
 fn lost(error: packet::Error) -> String {
     match error {
-        packet::Error::Empty => "an empty frame crossed the mounts wire".to_owned(),
+        packet::Error::Empty => "an empty frame crossed the mounts connection".to_owned(),
         packet::Error::Oversize { len, limit } => {
-            format!("a {len}-byte frame crossed the mounts wire, over its {limit}-byte limit")
+            format!("a {len}-byte frame crossed the mounts connection, over its {limit}-byte limit")
         }
         packet::Error::Io(cause) => match cause.kind() {
             ErrorKind::WouldBlock | ErrorKind::TimedOut => format!(
                 "the guest did not answer within {}s",
                 REQUEST_PATIENCE.as_secs()
             ),
-            ErrorKind::UnexpectedEof => "the guest closed the mounts wire".to_owned(),
-            _ => format!("the mounts wire failed: {cause}"),
+            ErrorKind::UnexpectedEof => "the guest closed the mounts connection".to_owned(),
+            _ => format!("the mounts connection failed: {cause}"),
         },
     }
 }
@@ -479,9 +479,9 @@ mod tests {
 
         fn framed(fake: Fake, frames: Vec<Vec<u8>>) -> Self {
             let (dir, share) = folder();
-            let (wire, seen) = guest(frames);
+            let (connection, seen) = guest(frames);
             Self {
-                shares: Shares::new(wire, fake),
+                shares: Shares::new(connection, fake),
                 seen,
                 share,
                 a: name("A"),
@@ -650,8 +650,8 @@ mod tests {
     #[test]
     fn the_ninth_folder_is_refused_before_it_is_exposed() {
         let dirs: Vec<_> = (0..=MAX_FOLDERS).map(|_| folder()).collect();
-        let (wire, _seen) = guest(replies(&vec![Reply::Done; MAX_FOLDERS]));
-        let mut shares = Shares::new(wire, Fake::default());
+        let (connection, _seen) = guest(replies(&vec![Reply::Done; MAX_FOLDERS]));
+        let mut shares = Shares::new(connection, Fake::default());
         for (n, (_, share)) in dirs.iter().enumerate().take(MAX_FOLDERS) {
             shares.mount(&name(&format!("F{n}")), share).unwrap();
         }

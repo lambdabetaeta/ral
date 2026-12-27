@@ -1,4 +1,4 @@
-use crate::wire::RalToken;
+use crate::page::messages::RalToken;
 use ral_core::syntax::highlight::{Class, classify};
 use std::iter::Peekable;
 use std::ops::Range;

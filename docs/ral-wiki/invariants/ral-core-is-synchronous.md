@@ -12,7 +12,7 @@ A run is one blocking call ([[decisions/260618_run-turn-is-host-api|run-turn-is-
 
 ## Where
 
-- `ral_core_names_no_async_runtime` and `hosts_do_not_arm_process_lifetimes` in `lint/tests/arch/seams.rs`: no `tokio` or `spawn_blocking` under `core/src`, no `arm_lifetime` under any host crate.
+- `ral_core_names_no_async_runtime` and `hosts_do_not_arm_process_lifetimes` in `lint/tests/arch/host.rs`: no `tokio` or `spawn_blocking` under `core/src`, no `arm_lifetime` under any host crate.
 - exarch's `run_shell` (`exarch/src/shell_eval.rs`) sets `Run { wall: Some(..), .. }` and nothing else times the call.
 
 ## See also

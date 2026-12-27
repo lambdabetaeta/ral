@@ -255,7 +255,7 @@ mod tests {
             assert_eq!(
                 config.socketDevices().count(),
                 1,
-                "one socket device carries both the control plane and the net wire"
+                "one socket device carries both the control plane and the net connections"
             );
             assert_eq!(config.serialPorts().count(), 1, "the console");
             assert_eq!(

@@ -1,4 +1,4 @@
-//! The init wire: engine serial prologues on `CONTROL`/`FACTORY`, and host engine-reap and
+//! Engine serial prologues on `CONTROL`/`FACTORY`, and host engine-reap and
 //! machine-halt requests to guest PID 1 on `ports::INIT`.
 
 use std::fmt;
@@ -29,7 +29,7 @@ const TIMED_OUT: u8 = 2;
 const REMNANTS: u8 = 3;
 
 /// Monotonic engine identifier written by guest PID 1 as an 8-byte little-endian prologue before
-/// handing the wire to the engine (`Serial(0)` on `CONTROL`, `Serial(1..)` on `FACTORY`).
+/// handing the connection to the engine (`Serial(0)` on `CONTROL`, `Serial(1..)` on `FACTORY`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Serial(pub u64);
 
@@ -218,14 +218,14 @@ mod tests {
     #[test]
     fn frames_and_the_serial_prologue_round_trip() {
         let serial = Serial(0x0102_0304_0506_0708);
-        let mut wire = Vec::new();
-        serial.write_prologue(&mut wire).unwrap();
-        assert_eq!(wire, [8, 7, 6, 5, 4, 3, 2, 1]);
-        assert_eq!(Serial::read_prologue(wire.as_slice()).unwrap(), serial);
+        let mut bytes = Vec::new();
+        serial.write_prologue(&mut bytes).unwrap();
+        assert_eq!(bytes, [8, 7, 6, 5, 4, 3, 2, 1]);
+        assert_eq!(Serial::read_prologue(bytes.as_slice()).unwrap(), serial);
         for request in [Request::Reap(Serial(u64::MAX)), Request::Halt] {
-            let mut wire = Vec::new();
-            write_request(&mut wire, &request).unwrap();
-            assert_eq!(read_request(&mut wire.as_slice()).unwrap(), request);
+            let mut bytes = Vec::new();
+            write_request(&mut bytes, &request).unwrap();
+            assert_eq!(read_request(&mut bytes.as_slice()).unwrap(), request);
         }
         for answer in [
             Answer::Reaped,
@@ -233,9 +233,9 @@ mod tests {
             Answer::NotReaped(NotReaped::TimedOut),
             Answer::NotReaped(NotReaped::Remnants("pids 7, 8 remain".to_owned())),
         ] {
-            let mut wire = Vec::new();
-            write_answer(&mut wire, &answer).unwrap();
-            assert_eq!(read_answer(&mut wire.as_slice()).unwrap(), answer);
+            let mut bytes = Vec::new();
+            write_answer(&mut bytes, &answer).unwrap();
+            assert_eq!(read_answer(&mut bytes.as_slice()).unwrap(), answer);
         }
     }
 }

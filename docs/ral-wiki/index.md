@@ -52,7 +52,7 @@ Six layers, each with a different relationship to staleness:
 ### Execution
 
 - [[design/exec|exec]] — Running an external program is ral's one algebraic effect operation, with the operating system as default handler; every other dynamic feature is a context, handler or observer.
-- [[design/pipelines|pipelines]] — `|` is a positional byte wire from one stage's stdout to the next stage's stdin; no value crosses an interior edge, and the value is the last stage's.
+- [[design/pipelines|pipelines]] — `|` is a positional pipe from one stage's stdout to the next stage's stdin; no value crosses an interior edge, and the value is the last stage's.
 - [[design/control-operators|control-operators]] — Nine forms are syntax because each needs a machine frame or worker across an operand's extent, or links at check time; all other control flow is library.
 - [[design/endings|endings]] — Every ending is one `Ending` with typed projections per observer; a worker's lifetime is independent of its failure, and a run's status is a function of its ending.
 - [[design/audit|audit]] — Execution is recorded as a flat trail of self-describing observations, ordered by settlement and nested by interval containment, owned by the lexically nearest delimiter.
@@ -257,7 +257,7 @@ Six layers, each with a different relationship to staleness:
 
 - [[invariants/a-banned-call-is-exempt-only-at-a-typed-site|a-banned-call-is-exempt-only-at-a-typed-site]] — Every filesystem, process, network, environment and lock constructor is banned workspace-wide; the only exemption is a typed `site!` wrapping exactly one call.
 - [[invariants/a-desk-never-reenters-its-transport|an enquiry handler never re-enters its transport]] — A host handler that dispatches, probes or ends the transport it is answering panics at that call instead of deadlocking.
-- [[invariants/a-diagnostic-crosses-the-wire-rendered|a-diagnostic-crosses-the-wire-rendered]] — Every parse, type and runtime diagnostic is rendered in core against its source before it crosses the protocol; a host receives text.
+- [[invariants/a-diagnostic-is-sent-rendered|a-diagnostic-is-sent-rendered]] — Every parse, type and runtime diagnostic is rendered in core against its source before it crosses the protocol; a host receives text.
 - [[invariants/a-host-lacks-what-it-cannot-run|a-host-lacks-what-it-cannot-run]] — A builtin a host cannot honour is absent from that host's table, not present and refused at call time.
 - [[invariants/an-xdg-directory-has-one-resolver|an-xdg-directory-has-one-resolver]] — Every XDG base directory resolves through one function: an absolute `XDG_*_HOME`, else the home joined with the Linux default, on every platform.
 - [[invariants/core-is-layered|core-is-layered]] — `ral-core`'s top-level production modules partition into strictly ordered `STRATA` whose edges descend or stay within a single-cycle `Knot`, and `process` names no `authority` path.
@@ -323,7 +323,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/one-lock-surrounds-the-run|one-lock-surrounds-the-run]] — One mutex holds the run's log and volatile state, only its guard reaches them, and a panic under it ends the run.
 - [[invariants/what-is-learnt-under-a-credential-goes-with-it|what-is-learnt-under-a-credential-goes-with-it]] — What a service has said to a credential (its listing, its meter, its holds) is kept on that credential alone.
 - [[invariants/a-thought-is-sent-only-behind-its-own-prefix|a-thought-is-sent-only-behind-its-own-prefix]] — A request to a Claude carries a thought only behind the prefix the model wrote it after.
-- [[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]] — An owned whole-history provider request is built only by the wire manufacturer, inside the retry closure, once per HTTP attempt.
+- [[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]] — An owned whole-history provider request is built only in `genai_request`, inside the retry closure, once per HTTP attempt.
 - [[invariants/nothing-that-prints-waits-on-the-editor|nothing-that-prints-waits-on-the-editor]] — While a line is edited, a thread that prints waits for the editor a bounded time at each text, and the editing thread never.
 - [[invariants/only-a-keybinding-holds-the-terminal|only-a-keybinding-holds-the-terminal]] — Of all plugin hook runs, only a keybinding handler holds the terminal; every event hook runs with terminal access denied.
 - [[invariants/provider-recovery-reads-types|provider-recovery-reads-types]] — Whether a provider failure is retried, waited out or surfaced is read from the variant, status, headers and body of the typed error, never its `Display` string.
@@ -488,7 +488,7 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 
 ### Desktop, synod and the VM stack
 
-- [[map/desktop|desktop]] — `desktop` is the GUI shell both `synod` and `exarch-gui` run: a product value over wire, assistant, seam and window layers, plus `desktop/ui/`.
+- [[map/desktop|desktop]] — `desktop` is the GUI shell both `synod` and `exarch-gui` run: a product value over the page, assistant and window modules, plus `desktop/ui/`.
 - [[map/synod|synod]] — Synod is the office product over the desktop shell: its crate supplies persona, grants and prompts, and the machine it runs in is mapped under vm.
 - [[map/vm|vm]] — The VM stack is five crates, `guest-abi`, `ral-guest`, `netgate`, `vm-manager` and `vm-image`, layered as the crate-layering decision fixes.
 

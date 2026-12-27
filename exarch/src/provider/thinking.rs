@@ -154,10 +154,10 @@ fn opens_thought(part: &ContentPart) -> bool {
     }
 }
 
-/// How a streamed reply's thoughts stand among its other blocks, read off the
-/// wire frames: genai puts every thought first, and drops a Claude's server tool
-/// blocks, so one that followed another block would be sent behind less than it
-/// was signed over.
+/// How a streamed reply's thoughts stand among its other blocks, read from
+/// response frames: genai puts every thought first and drops Claude's server
+/// tool blocks, so one that followed another block would be sent behind less
+/// than it was signed over.
 #[derive(Default)]
 pub(super) struct Order {
     leading: usize,

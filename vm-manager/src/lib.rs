@@ -1,6 +1,6 @@
 //! Only real machines are constructed; unavailable backends or media yield refusals.
 //! Machines boot with no folder; every folder arrives through `Machine::mount`, and all product
-//! policy stays above this crate. Boot returns the machine and its accepted control wire together.
+//! policy stays above this crate. Boot returns the machine and its accepted control connection together.
 
 #[cfg(any(windows, all(target_os = "macos", target_arch = "aarch64")))]
 use crate::site::{Silent, site};

@@ -17,8 +17,8 @@ The leaf every party links, over std and `rustix`; `lib.rs` lists what bumps `bo
 - `layout.rs` — guest paths and ids: `WORK`, `SCRATCH`, `HOME`, `GUEST_ID`, `EXEC_CGROUP`, `DETACHED_CGROUP`, `session_cgroup`, `ENGINE_FD`.
 - `packet.rs` — length-prefixed frames of at most `LIMIT` (1500 bytes), for `mounts` and `init`. `codec.rs` — `bounded`, text cut to `MAX_TEXT` (1024 bytes) at a character boundary, and the frame cursor `mounts` and `init` share.
 - `tunnel.rs` — a tunnel's frames and `carry`, which joins them to a local socket on either side ([[invariants/a-tunnels-end-is-a-message|a-tunnels-end-is-a-message]]); `relay.rs` — for tests, a carrier that tells of no end.
-- `mounts.rs` — the folder-request wire: `Request`, `Reply`, `Tag`, `FolderName`, `Mark`, `Survivors`.
-- `init.rs` — the engine-serial prologue and PID 1 control wire on `ports::INIT`: `Serial` (`write_prologue`, `read_prologue`), `Request::{Reap, Halt}`, `Answer::{Reaped, NotReaped}`, `NotReaped`, `SESSION_GRACE` (2 s), `REAP_PATIENCE` (5 s), `HOST_REAP_TIMEOUT` (8 s).
+- `mounts.rs` — the folder-request protocol: `Request`, `Reply`, `Tag`, `FolderName`, `Mark`, `Survivors`.
+- `init.rs` — the engine-serial prologue and PID 1 control connection on `ports::INIT`: `Serial` (`write_prologue`, `read_prologue`), `Request::{Reap, Halt}`, `Answer::{Reaped, NotReaped}`, `NotReaped`, `SESSION_GRACE` (2 s), `REAP_PATIENCE` (5 s), `HOST_REAP_TIMEOUT` (8 s).
 
 ## ral-guest/
 

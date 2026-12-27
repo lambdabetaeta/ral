@@ -46,4 +46,4 @@ anchors: [Shell::run, RunRequest, RunReport, Mooring, IoLoan, SurfaceSink, Event
 - `core/src/shell/run.rs`: `Shell::run`, `RunRequest`, `RunReport`, `IoLoan`, `run_framed`.
 - `core/src/shell/runtime/mooring.rs`: `Mooring`, `EventSink`, `SurfaceSink`; `core/src/shell/runtime/state/mod.rs`: `SessionState`, `LocalState`.
 - `core/src/protocol.rs`: `Run`, `Program`.
-- `lint/tests/arch/seams.rs`: `ral_core_names_no_async_runtime`, `hosts_do_not_arm_process_lifetimes`.
+- `lint/tests/arch/host.rs`: `ral_core_names_no_async_runtime`, `hosts_do_not_arm_process_lifetimes`.

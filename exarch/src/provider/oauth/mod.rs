@@ -1258,10 +1258,10 @@ mod tests {
             (Login::Codex, &["account_id"]),
             (Login::Grok, &[]),
         ] {
-            let wire = stored(&token(login, "same", None));
+            let json = stored(&token(login, "same", None));
             let carried: Vec<_> = own
                 .into_iter()
-                .filter(|key| wire.get(key).is_some())
+                .filter(|key| json.get(key).is_some())
                 .collect();
             assert_eq!(carried, expected);
         }

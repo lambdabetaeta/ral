@@ -3,7 +3,7 @@
 //! An account's model list is that account's to know: a key and a Grok sign-in
 //! list from their service's address ([`native`]), the `ChatGPT` and Codex
 //! sign-ins from their plan's catalog. A listing carries each model's context
-//! window where the wire reports one. The listing is the authority on which
+//! window when the response reports one. The listing is the authority on which
 //! models an account serves: a model it does not name is never run on that
 //! account. It is kept on the credential that was told it.
 //!
@@ -155,7 +155,7 @@ impl ModelSource for LiveSource {
             .data
             .endpoints
             .into_iter()
-            .filter_map(ProviderEndpoint::from_wire)
+            .filter_map(ProviderEndpoint::from_raw)
             .collect())
     }
 }
@@ -248,11 +248,11 @@ struct EndpointsResponse {
 #[derive(Deserialize)]
 struct EndpointsData {
     #[serde(default)]
-    endpoints: Vec<EndpointWire>,
+    endpoints: Vec<RawEndpoint>,
 }
 
 #[derive(Deserialize)]
-struct EndpointWire {
+struct RawEndpoint {
     #[serde(default)]
     provider_name: String,
     /// `provider/variant`, e.g. `"deepinfra/fp4"`.
@@ -265,12 +265,12 @@ struct EndpointWire {
 impl ProviderEndpoint {
     /// `None` for an endpoint without a tag: `provider.order` cannot name it,
     /// so it is no upstream.
-    fn from_wire(wire: EndpointWire) -> Option<Self> {
-        (!wire.tag.is_empty()).then_some(Self {
-            provider_name: wire.provider_name,
-            tag: wire.tag,
-            context_length: wire.context_length,
-            quantization: wire.quantization,
+    fn from_raw(raw: RawEndpoint) -> Option<Self> {
+        (!raw.tag.is_empty()).then_some(Self {
+            provider_name: raw.provider_name,
+            tag: raw.tag,
+            context_length: raw.context_length,
+            quantization: raw.quantization,
         })
     }
 }
@@ -452,7 +452,7 @@ fn no_provider_error() -> String {
 
 /// Resolve a stored `AccountId` rendering against the accounts present.
 ///
-/// `state.json`'s `provider`, or a wire selection. No name arm, ever: a
+/// `state.json`'s `provider`, or a page selection. No name arm, ever: a
 /// rendering is compared only against other renderings, never parsed, so a
 /// stale selection is lost rather than landing on a same-named stranger.
 pub fn resolve_account(id: &str, available: &[Account]) -> Option<Account> {
@@ -733,12 +733,12 @@ mod tests {
     /// An endpoint without a tag is no upstream: no via could name it.
     #[test]
     fn a_tagless_endpoint_is_not_listed() {
-        for (wire, tag) in [
+        for (json, tag) in [
             (json!({"provider_name": "p"}), None),
             (json!({"provider_name": "p", "tag": ""}), None),
             (json!({"provider_name": "p", "tag": "p/fp8"}), Some("p/fp8")),
         ] {
-            let endpoint = ProviderEndpoint::from_wire(serde_json::from_value(wire).unwrap());
+            let endpoint = ProviderEndpoint::from_raw(serde_json::from_value(json).unwrap());
             assert_eq!(endpoint.map(|e| e.tag).as_deref(), tag);
         }
     }

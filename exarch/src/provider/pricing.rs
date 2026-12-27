@@ -2,9 +2,10 @@
 //! `GET /api/v1/models`, read once per process and kept on disk for a day.
 //!
 //! OR republishes the upstream cards verbatim, so the one catalog prices
-//! Anthropic, `OpenAI` and the OR wire alike.  `DeepSeek` is the exception: its
-//! entries there are third-party routes at their own rates, and its own API
-//! bills by a clock, so native `DeepSeek` traffic prices off `deepseek_price`.
+//! Anthropic, `OpenAI` and `OpenRouter` models alike. `DeepSeek` is the
+//! exception: its entries there are third-party routes at their own rates,
+//! and its own API bills by a clock, so native `DeepSeek` traffic prices off
+//! `deepseek_price`.
 
 use super::identity::Prices;
 use super::models::CacheEntry;
@@ -357,7 +358,7 @@ fn build_snapshot(data: Vec<ModelEntry>) -> Snapshot {
 }
 
 /// Index each entry under its bare suffix too (`inception/mercury-2` →
-/// `mercury-2`), the second spelling OR's router accepts on the wire, and — for
+/// `mercury-2`), the second spelling `OpenRouter` accepts in requests, and — for
 /// a dotted suffix — under its dash form (`anthropic/claude-opus-4.8` →
 /// `claude-opus-4-8`), the name the native Anthropic provider gives the same
 /// model.  An alias lands only when nothing else can claim its key: the source

@@ -1,6 +1,6 @@
-# Pipelines are positional byte wires
+# Pipelines are positional pipes
 
-**`|` is a positional byte wire from a stage's stdout to the next stage's stdin: a stage feeds the next by writing, no value crosses an interior edge, and the pipeline's value is its last stage's.**
+**`|` is a positional pipe from a stage's stdout to the next stage's stdin: a stage feeds the next by writing, no value crosses an interior edge, and the pipeline's value is its last stage's.**
 
 ```text
 Γ ⊢ M : F^ε Unit       Γ ⊢ N : F^ε' B

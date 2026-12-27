@@ -1,6 +1,6 @@
-//! Reconstruct rows in wire order; only completed rows can be referenced.
+//! Reconstruct rows in order; only completed rows can be referenced.
 
-use super::wire::{self, Foot, Row, RowId, Wire, WireValue};
+use super::flat::{self, Flat, FlatValue, Foot, Row, RowId};
 use crate::data::Bytes;
 use crate::data::json::JsonRef;
 use crate::fact::{DecodeCause, DecodeFailure, Expected, RowDefect, RowKind, ValueShape};
@@ -43,27 +43,27 @@ pub(super) fn nesting(root: JsonRef<'_, '_>) -> Result<(), DecodeFailure> {
     Ok(())
 }
 
-pub(super) fn image(runtime: &Runtime, wire: Wire) -> Result<(Image, SpawnGrant), DecodeFailure> {
+pub(super) fn image(runtime: &Runtime, flat: Flat) -> Result<(Image, SpawnGrant), DecodeFailure> {
     let mut reader = Reader {
         sig: &runtime.sig,
-        total: wire.rows.len(),
-        rows: Vec::with_capacity(wire.rows.len()),
+        total: flat.rows.len(),
+        rows: Vec::with_capacity(flat.rows.len()),
     };
-    for (index, row) in wire.rows.iter().enumerate() {
+    for (index, row) in flat.rows.iter().enumerate() {
         let row = reader
             .row(row)
             .map_err(|error| error.index(index.into()).field("rows"))?;
         reader.rows.push(row);
     }
     let env = reader
-        .environment(wire.env)
+        .environment(flat.env)
         .map_err(|error| error.field("env"))?;
-    wire.env.map_or(Ok(()), |root| schemed(&wire.rows, root))?;
-    let dynamic_env = wire
+    flat.env.map_or(Ok(()), |root| schemed(&flat.rows, root))?;
+    let dynamic_env = flat
         .context
         .validate()
         .map_err(|error| error.field("context"))?;
-    let handlers = wire
+    let handlers = flat
         .handlers
         .iter()
         .enumerate()
@@ -74,16 +74,16 @@ pub(super) fn image(runtime: &Runtime, wire: Wire) -> Result<(Image, SpawnGrant)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let mut dynamic_env = dynamic_env.map_handlers(|()| handlers);
-    if wire.terms.ceiling_len > dynamic_env.grants.len() {
+    if flat.terms.ceiling_len > dynamic_env.grants.len() {
         return Err(DecodeFailure::new(DecodeCause::CeilingOverrun {
-            ceiling_len: wire.terms.ceiling_len.into(),
+            ceiling_len: flat.terms.ceiling_len.into(),
             grants: dynamic_env.grants.len().into(),
         })
         .field("ceiling_len")
         .field("terms"));
     }
     dynamic_env.grants.rehold();
-    let grant = wire
+    let grant = flat
         .grant
         .validate()
         .map_err(|error| error.field("grant"))?;
@@ -91,8 +91,8 @@ pub(super) fn image(runtime: &Runtime, wire: Wire) -> Result<(Image, SpawnGrant)
         Image {
             env,
             dynamic_env,
-            sources: wire.sources,
-            terms: wire.terms,
+            sources: flat.sources,
+            terms: flat.terms,
         },
         grant,
     ))
@@ -260,7 +260,7 @@ impl Reader<'_> {
         }
     }
 
-    fn binding(&self, binding: &wire::Binding) -> Result<Binding, DecodeFailure> {
+    fn binding(&self, binding: &flat::Binding) -> Result<Binding, DecodeFailure> {
         let scheme = binding
             .scheme
             .as_ref()
@@ -275,7 +275,7 @@ impl Reader<'_> {
         })
     }
 
-    fn value(&self, value: &WireValue) -> Result<Value, DecodeFailure> {
+    fn value(&self, value: &FlatValue) -> Result<Value, DecodeFailure> {
         let foot = self
             .foot(&value.foot)
             .map_err(|error| error.field("foot"))?;
@@ -319,7 +319,7 @@ impl Reader<'_> {
     }
 
     /// A handler thunk, which `HandlerEntry::ral_per_name` trusts to be a block.
-    fn arm(&self, value: &WireValue) -> Result<Value, DecodeFailure> {
+    fn arm(&self, value: &FlatValue) -> Result<Value, DecodeFailure> {
         let value = self.value(value)?;
         // An installer takes any thunk its checker admitted, builtins included.
         match value.shape() {
@@ -331,7 +331,7 @@ impl Reader<'_> {
         }
     }
 
-    fn frame(&self, frame: &wire::Frame) -> Result<HandlerFrame, DecodeFailure> {
+    fn frame(&self, frame: &flat::Frame) -> Result<HandlerFrame, DecodeFailure> {
         let mut names = HashSet::with_capacity(frame.entries.len());
         let mut entries = Vec::with_capacity(frame.entries.len());
         for (index, (name, value)) in frame.entries.iter().enumerate() {

@@ -1,7 +1,7 @@
 //! Environment keys outrank saved keys; endpoint declarations contain no keys.
 
+use crate::page::messages::{Account, AccountList};
 use crate::product::Product;
-use crate::wire::{Account, AccountList};
 use exarch::provider::accounts;
 use exarch::provider::credential::CredentialStore;
 use exarch::provider::identity;

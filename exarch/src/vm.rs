@@ -967,7 +967,7 @@ mod tests {
             *self.0.lock_ignore_poison() = Some(tunnels);
             Ok(Booted {
                 machine: Box::new(FakeMachine::default()),
-                control: local_pair().expect("control wire").1,
+                control: local_pair().expect("control connection").1,
             })
         }
     }
@@ -1009,7 +1009,7 @@ mod tests {
         let shared = shared_of(&[Tenure::for_test(run_dir.path())]);
         for given_up in [false, true] {
             let machine = FakeMachine::default();
-            let (mut control_peer, control) = local_pair().expect("control wire");
+            let (mut control_peer, control) = local_pair().expect("control connection");
             Serial(0)
                 .write_prologue(&mut control_peer)
                 .expect("control prologue");

@@ -24,7 +24,7 @@ pub type Socket = std::os::windows::io::OwnedSocket;
 
 pub struct Booted {
     pub machine: Box<dyn Machine>,
-    /// The host end of the wire that the guest's first engine speaks on.
+    /// The host end of the control connection, on which the first engine speaks.
     pub control: Socket,
 }
 
@@ -102,7 +102,7 @@ pub(crate) const HALT_DIAL_PATIENCE: std::time::Duration = std::time::Duration::
 
 /// Best-effort one-way `Request::Halt` to guest PID 1; `stop_within` enforces the stop deadline.
 #[cfg(any(target_os = "macos", windows))]
-pub(crate) fn send_halt(mut wire: impl crate::shares::Timed) {
-    let _ = wire.set_timeouts(Some(HALT_DIAL_PATIENCE));
-    let _ = guest_abi::init::write_request(&mut wire, &guest_abi::init::Request::Halt);
+pub(crate) fn send_halt(mut connection: impl crate::shares::Timed) {
+    let _ = connection.set_timeouts(Some(HALT_DIAL_PATIENCE));
+    let _ = guest_abi::init::write_request(&mut connection, &guest_abi::init::Request::Halt);
 }

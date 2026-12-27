@@ -6,18 +6,18 @@ covers_paths: [desktop/]
 
 # Map: desktop
 
-**`desktop` is the GUI shell both `synod` and `exarch-gui` run: a product value over four layers — wire, assistant, seam, window — plus `desktop/ui/`; this page names their files and entry symbols.** A product is a `&'static Product` of plain data and function pointers; the shell is a window on one exarchate, in a process of its own ([[design/window|window]]). Products are mapped on [[map/synod|synod]] and [[map/exarch|exarch]].
+**`desktop` is the GUI shell both `synod` and `exarch-gui` run: a product value over the page, assistant and window modules, plus `desktop/ui/`; this page names their files and entry symbols.** A product is a `&'static Product` of plain data and function pointers; the shell is a window on one exarchate, in a process of its own ([[design/window|window]]). Products are mapped on [[map/synod|synod]] and [[map/exarch|exarch]].
 
-The layers depend downward only: wire < assistant < seam < window. `test_fixture.rs` holds the `WORKSPACE` product tests run.
+The layers depend downward only: page messages < assistant < page narration and IPC < window. `test_fixture.rs` holds the `WORKSPACE` product tests run.
 
 ## Product
 
 - `lib.rs` exports `Product` and `run` (or `run_unavailable` where no window builds: macOS, Windows, and glibc Linux under `--features linux-gui`).
 - `product.rs`: `Product`: its `House` ([[map/exarch|exarch]]), and what is of the screen: `live_pages`, `mid_session_model_switch`, `profiles`, `logins`; `RuntimeMode` and `StartOptions`.
 
-## Wire
+## Page messages
 
-- `wire.rs`: every `#[derive(TS)]` type, exported to `desktop/ui/js/bindings/`; `ConversationUpdate::Events`, `DesktopEvent`, `Withdrawal::of`, `FolderOutcome::of`, `TenureDto`, `tenures`, `RequestId`, `ConversationRow`.
+- `page/messages.rs`: every `#[derive(TS)]` type, exported to `desktop/ui/js/bindings/`; `ConversationUpdate::Events`, `DesktopEvent`, `Withdrawal::of`, `FolderOutcome::of`, `TenureDto`, `tenures`, `RequestId`, `ConversationRow`.
 
 ## Assistant
 
@@ -27,10 +27,10 @@ The layers depend downward only: wire < assistant < seam < window. `test_fixture
 
 How a change flows through these is [[internals/a-folder-change|a-folder-change]].
 
-## Seam
+## Page narration and IPC
 
-- `seam/narration.rs`: `Picture` draws a window's news as batches of `DesktopEvent`s. **It alone decides what the page is silent about**: the root's records are told, of any other agent only what it changed, surfaced and spent and that it works.
-- `seam/ipc.rs`: the `desktop:*` event names (`CONVERSATION_EVENT`, `MODELS_REFRESHED`, `SIGN_IN_STEP`, `SIGN_IN_DONE`).
+- `page/narration.rs`: `Picture` draws a window's news as batches of `DesktopEvent`s. **It alone decides what the page is silent about**: the root's records are told, of any other agent only what it changed, surfaced and spent and that it works.
+- `page/ipc.rs`: the `desktop:*` event names (`CONVERSATION_EVENT`, `MODELS_REFRESHED`, `SIGN_IN_STEP`, `SIGN_IN_DONE`).
 
 ## Window
 
