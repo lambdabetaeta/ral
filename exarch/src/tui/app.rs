@@ -18,9 +18,9 @@ use super::scrollback::{RenderWindow, Scrollback, Update};
 use super::status::StateSpan;
 use super::tabs::{TabRow, Tabs};
 use crate::app::EXARCH;
-use crate::founder::Founder;
 use crate::provider::{Bureau, Pick, Usage};
 use crate::record::{AgentId, Commit, Event, Resumed};
+use crate::starter::Starter;
 use crate::wallet::Unread;
 use crate::window::{ContextRead, ContextRewrite, Dial, Window, WindowEvent};
 use clipboard::Clipboard;
@@ -46,8 +46,8 @@ pub(crate) struct CommandCtx<'a> {
     pub(crate) cwd: &'a CwdPath,
     /// A second stream to the run, for `/export`.
     pub(crate) dial: &'a Dial<'a>,
-    /// `/resume` uses the founder to open another exarchate; `exarch attach` has none.
-    pub(crate) founder: Option<&'a Founder>,
+    /// `/resume` uses the starter to open another exarchate; `exarch attach` has none.
+    pub(crate) starter: Option<&'a Starter>,
 }
 
 /// A copy of the transcript that waits for its line to be certified.
@@ -61,8 +61,8 @@ struct HeldCopy {
 /// Keys pass these requests to the UI loop that owns the terminal.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Handoff {
-    /// Found an exarchate on this.
-    Found(Box<Pick>),
+    /// Start an exarchate with this model.
+    Start(Box<Pick>),
     /// Take up the earlier exarchate of this name.
     Take(String),
     /// End the exarchate of this name, which lives.

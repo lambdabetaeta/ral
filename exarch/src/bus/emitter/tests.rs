@@ -51,21 +51,21 @@ fn head(name: &str) -> Started {
     }
 }
 
-/// A founded run, its session scope and its feed.
-pub(in crate::bus) fn founded(name: &str) -> (TestDir, SessionScope, FleetBus, Arc<Run>) {
-    let (dir, scope, capture, run, _) = found(name);
+/// A started run, its session scope and its feed.
+pub(in crate::bus) fn started(name: &str) -> (TestDir, SessionScope, FleetBus, Arc<Run>) {
+    let (dir, scope, capture, run, _) = start(name);
     (dir, scope, capture.feed, run)
 }
 
-fn found(name: &str) -> (TestDir, SessionScope, Capture, Arc<Run>, Commit) {
+fn start(name: &str) -> (TestDir, SessionScope, Capture, Arc<Run>, Commit) {
     let dir = OwnDir::for_test(name).unwrap();
     let scope = SessionScope::default();
     let capture = Capture::new();
-    let (run, commit) = Run::found(
+    let (run, commit) = Run::start(
         &dir,
         &scope,
         capture.publisher.clone(),
-        Decision::Found {
+        Decision::Start {
             started: head("root"),
             tools: true,
             place: None,
@@ -102,7 +102,7 @@ fn helper(run: &Run) -> (AgentId, Commit) {
 
 #[test]
 fn attachment_is_ordered_with_its_cursor_and_certificate() {
-    let (_dir, scope, capture, run, first) = found("attachment");
+    let (_dir, scope, capture, run, first) = start("attachment");
     let root = run.emitter(ROOT);
     let home = scope.child();
     let (child, born) = helper(&run);
@@ -128,7 +128,7 @@ fn attachment_is_ordered_with_its_cursor_and_certificate() {
 
 #[test]
 fn a_line_publishes_once_with_ordered_participants() {
-    let (_dir, scope, capture, run, _) = found("publication");
+    let (_dir, scope, capture, run, _) = start("publication");
     let root = run.emitter(ROOT);
     let home = scope.child();
     root.attach_for_test("root", None, &home).unwrap();
@@ -166,7 +166,7 @@ fn a_line_publishes_once_with_ordered_participants() {
 
 #[test]
 fn a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree() {
-    let (dir, scope, capture, run, head) = found("refusal");
+    let (dir, scope, capture, run, head) = start("refusal");
     let root = run.emitter(ROOT);
     let home = scope.child();
     root.attach_for_test("root", None, &home).unwrap();
@@ -195,7 +195,7 @@ fn a_refused_control_does_not_touch_the_file_or_the_fold_and_cuts_only_its_tree(
 
 #[test]
 fn a_transcript_needs_its_owners_context_before_writing() {
-    let (dir, _scope, _capture, run, _) = found("context-witness");
+    let (dir, _scope, _capture, run, _) = start("context-witness");
     let root = run.emitter(ROOT);
     let mut context =
         Context::born(ROOT, (*dir).clone(), [], None, None).expect("no row to refuse");
@@ -219,7 +219,7 @@ fn a_transcript_needs_its_owners_context_before_writing() {
 
 #[test]
 fn reopening_uses_the_scanned_handles_and_cursor() {
-    let (dir, scope, capture, run, _) = found("reopen");
+    let (dir, scope, capture, run, _) = start("reopen");
     let (child, _) = helper(&run);
     let later = run.emitter(child).emit(Forensic::Cancelled).unwrap();
     drop(run);
@@ -240,7 +240,7 @@ fn reopening_uses_the_scanned_handles_and_cursor() {
 
 #[test]
 fn a_close_detaches_but_its_line_still_certifies() {
-    let (_dir, scope, capture, run, _) = found("detach-at-close");
+    let (_dir, scope, capture, run, _) = start("detach-at-close");
     let root = run.emitter(ROOT);
     let home = scope.child();
     root.attach_for_test("root", None, &home).unwrap();
@@ -265,7 +265,7 @@ fn a_close_detaches_but_its_line_still_certifies() {
 
 #[test]
 fn certification_ignores_appends_during_a_flush_and_covered_joins_add_no_boundary() {
-    let (_dir, _scope, _capture, run, _) = found("flush-append");
+    let (_dir, _scope, _capture, run, _) = start("flush-append");
     let root = run.emitter(ROOT);
     let first = root
         .emit(Forensic::Cancelled)
@@ -306,7 +306,7 @@ fn certification_ignores_appends_during_a_flush_and_covered_joins_add_no_boundar
 
 #[test]
 fn a_failed_sync_is_sticky_but_a_certified_line_stays_certified() {
-    let (_dir, scope, capture, run, head) = found("failed-flush");
+    let (_dir, scope, capture, run, head) = start("failed-flush");
     let root = run.emitter(ROOT);
     root.before_sync(|| Err(io::Error::other("injected sync failure")));
     let dirty = root.emit(Forensic::Cancelled).unwrap();
@@ -324,7 +324,7 @@ fn a_failed_sync_is_sticky_but_a_certified_line_stays_certified() {
 
 #[test]
 fn a_partial_write_sets_the_run_fault_and_poison_does_not_replace_it() {
-    let (dir, scope, _capture, run, head) = found("partial-append");
+    let (dir, scope, _capture, run, head) = start("partial-append");
     let root = run.emitter(ROOT);
     let notified = run.notifications();
     root.fail_after(3);
@@ -348,8 +348,8 @@ fn a_partial_write_sets_the_run_fault_and_poison_does_not_replace_it() {
 
 #[test]
 fn an_unattached_line_is_announced_and_its_certification_after_it() {
-    let (_dir, _scope, feed, run) = founded("bus-reach");
-    let founding = run.written().unwrap();
+    let (_dir, _scope, feed, run) = started("bus-reach");
+    let starting = run.written().unwrap();
     let note = Forensic::SystemNote { text: "n".into() };
     let line = run.emitter(ROOT).emit(note).unwrap().locus().seq().commit();
     let written = run.written().unwrap();
@@ -361,5 +361,5 @@ fn an_unattached_line_is_announced_and_its_certification_after_it() {
             _ => panic!("an unattached agent is shown nothing"),
         })
         .collect();
-    assert_eq!(reaches, [(written, founding), (written, written)]);
+    assert_eq!(reaches, [(written, starting), (written, written)]);
 }

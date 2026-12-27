@@ -80,12 +80,12 @@ pub struct Cli {
     #[arg(long, hide = true, conflicts_with_all = ["prompt", "file", "headless"])]
     pub serve: bool,
 
-    /// The founder of a detached exarchate has words to say to it first.
+    /// The starting process will send a detached exarchate its first message.
     #[arg(long, hide = true, requires_all = ["serve", "detach"])]
     pub words_follow: bool,
 }
 
-/// What the agents are to run on. One resumed from the menu has none of it from its launch.
+/// Model options for the run. Resuming from the menu ignores these options.
 #[derive(Args, Debug, Default)]
 pub struct ModelFlags {
     /// Choose the model that Exarch uses when it starts.
@@ -575,7 +575,7 @@ mod tests {
             &["login", "openai"],
             &["logout", "person@example.test", "--all"],
             &["accounts", "openai-codex"],
-            // What a guest session cannot honour.
+            // Options unavailable in a guest session.
             &["--vm", "--folder", ":ro"],
             &["--vm", "--chat"],
             &["--vm", "--extend", "policy.ral"],

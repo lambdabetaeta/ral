@@ -1,6 +1,6 @@
 //! Engine preflight must not alter the admitted crash prefix.
 
-use super::resume::{founded, options, planned, scan_run};
+use super::resume::{options, planned, scan_run, started};
 use super::*;
 #[cfg(unix)]
 use crate::agent::recover::preflight;
@@ -11,7 +11,7 @@ fn chat_preflight_refuses_before_truncating_the_torn_tail() {
     use std::io::{Seek, SeekFrom, Write};
 
     let dir = tmp("resume-chat");
-    drop(founded(&dir, "resume-chat"));
+    drop(started(&dir, "resume-chat"));
     {
         let mut file = dir.open_update(RECORD).unwrap();
         file.seek(SeekFrom::End(0)).unwrap();
@@ -48,7 +48,7 @@ fn chat_preflight_refuses_before_truncating_the_torn_tail() {
 #[test]
 fn socket_preflight_refuses_before_attaching_and_leaves_the_prefix_alone() {
     let dir = tmp("resume-socket");
-    drop(founded(&dir, "resume-socket"));
+    drop(started(&dir, "resume-socket"));
     let before = dir.read(RECORD).unwrap();
     let factory = FakeFactory::new([Guest::Closes]);
     let launch = LaunchEngine {
@@ -78,7 +78,7 @@ fn socket_preflight_refuses_before_attaching_and_leaves_the_prefix_alone() {
 #[test]
 fn admission_refuses_an_orderly_closed_forest_without_appending() {
     let dir = tmp("resume-closed");
-    let root = founded(&dir, "resume-closed");
+    let root = started(&dir, "resume-closed");
     root.mailbox.close(Cause::Ended, None).unwrap();
     drop(root);
     let before = dir.read(RECORD).unwrap();

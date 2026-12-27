@@ -32,7 +32,7 @@ pub(crate) struct PreparedRun {
 }
 
 impl PreparedRun {
-    /// What each reopened agent picked up.
+    /// Recovery state for each reopened agent.
     pub(crate) fn resumed(&self) -> BTreeMap<AgentId, Resumed> {
         let owners = self.owners.iter();
         owners
@@ -233,7 +233,7 @@ pub(crate) fn preflight(
     ))
 }
 
-/// Where agents with the engines of `factory` and with `tools` work.
+/// The run setting implied by the engine factory and tools.
 fn setting(factory: &dyn Factory, tools: &Toolset) -> Setting {
     if tools.is_empty() {
         Setting::Chat
@@ -243,7 +243,7 @@ fn setting(factory: &dyn Factory, tools: &Toolset) -> Setting {
 }
 
 impl PreparedRun {
-    pub(super) fn found(fleet: PreparedFleet, root: PreparedAgent) -> Self {
+    pub(super) fn start(fleet: PreparedFleet, root: PreparedAgent) -> Self {
         Self {
             fleet,
             owners: BTreeMap::from([(FIRST_ID, root)]),
@@ -259,11 +259,11 @@ impl PreparedRun {
         &self.fleet.scope
     }
 
-    pub(crate) fn founding(&self) -> Decision {
+    pub(crate) fn start_decision(&self) -> Decision {
         let root = &self.owners[&FIRST_ID];
         let launch = &self.fleet.launch;
         let setting = setting(&*launch.factory, &launch.policy.tools);
-        Decision::Found {
+        Decision::Start {
             started: root.started.clone(),
             tools: setting != Setting::Chat,
             returns: launch.policy.returns,
@@ -284,16 +284,16 @@ impl PreparedRun {
             .expect("an uninstalled recovery engine reports its grants")
     }
 
-    /// The founded root, attached and on its engine, but driven by no thread.
+    /// The started root, attached and on its engine, but driven by no thread.
     #[cfg(test)]
-    pub(super) fn drive_found(mut self) -> io::Result<super::Agent> {
-        let founding = self.founding();
+    pub(super) fn drive_start(mut self) -> io::Result<super::Agent> {
+        let starting = self.start_decision();
         let owner = self
             .owners
             .remove(&FIRST_ID)
-            .expect("founding has its root");
+            .expect("a first line has its root");
         let dir = self.fleet.launch.run_dir();
-        let (run, commit) = Run::found(dir, self.root_scope(), self.publisher().clone(), founding)?;
+        let (run, commit) = Run::start(dir, self.root_scope(), self.publisher().clone(), starting)?;
         let (fleet, feed) = self.fleet.install(run);
         *fleet.feed.lock_ignore_poison() = Some(feed);
         let mailbox = AgentMailbox::new(Arc::clone(&owner.who), Arc::clone(&fleet.log));

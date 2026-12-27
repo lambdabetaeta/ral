@@ -32,7 +32,7 @@ No variable of the agent's environment crosses except the scratch directory's, a
 
 ## Resume
 
-A run at a place is resumed there, by the same `--at NAME`; the founding line of its log has the name. The agent certifies a line for each engine before the engine is sent a command of its own: its run and id there, the digest of its secret, its machine and life. So the log, cut anywhere, names every engine that was sent one. (Only exarch's reading of the place for the prompt goes ahead of the line.)
+A run at a place is resumed there, by the same `--at NAME`; its first log line has the name. The agent certifies a line for each engine before the engine is sent a command of its own: its run and id there, the digest of its secret, its machine and life. So the log, cut anywhere, names every engine that was sent one. (Only exarch's reading of the place for the prompt goes ahead of the line.)
 
 - `--resume` first has the engines of the run's last life ended, all in one dial, and judges each as below. If all are gone, or if the place *cannot say*, it goes on in a fresh shell with a fresh scratch; an interrupted agent reads which it was, and the user is told if the place could not say. If the place is not reached, or an engine lives, it refuses and writes nothing. Resuming is the user's own act, so it needs no certificate; within a run a successor does.
 - The recorded grants are judged by the place's engine, since home cannot open them.

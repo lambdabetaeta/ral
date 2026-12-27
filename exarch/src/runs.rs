@@ -350,7 +350,7 @@ fn resumable(run: &OwnDir, launched: &Setting) -> Result<ScanSelection, String> 
 }
 
 pub(crate) fn locked_scan(run: &OwnDir) -> Result<ScanSelection, String> {
-    // First, so that no scan takes the lock from a run being founded.
+    // First, so that no scan takes the lock from a run being started.
     if run.try_stat(record::RECORD)?.is_none() {
         return Ok(Err(RunDeclined::Unpublished));
     }
@@ -454,11 +454,11 @@ impl Drop for Unbegun {
         let Ok(Some(project)) = self.app.existing_project(&self.cwd) else {
             return;
         };
-        // One that was never founded has not chosen the model that is saved.
-        let founded = (project.dir(&self.run))
+        // One that was never started has not chosen the model that is saved.
+        let started = (project.dir(&self.run))
             .is_ok_and(|run| matches!(run.try_stat(record::RECORD), Ok(Some(_))));
         let cleared = clear_unbegun(&project, &self.run);
-        if cleared && founded && app::resume_candidates(&project).is_ok_and(|runs| runs.is_empty())
+        if cleared && started && app::resume_candidates(&project).is_ok_and(|runs| runs.is_empty())
         {
             let _ = project.remove(STATE_FILE);
         }

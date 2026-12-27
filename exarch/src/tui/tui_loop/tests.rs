@@ -100,7 +100,7 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
     };
     let provider = scripted("test-model", Script::new());
     let lock = crate::app::RunLock::try_acquire(&run).unwrap();
-    let scratch = Arc::new(crate::app::Scratch::found(crate::app::EXARCH, &run, lock).unwrap());
+    let scratch = Arc::new(crate::app::Scratch::start(crate::app::EXARCH, &run, lock).unwrap());
     let (mut host, _) = Host::start(
         config(),
         "system".into(),

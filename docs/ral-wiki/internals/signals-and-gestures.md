@@ -83,7 +83,7 @@ What each host does with an ambient cause:
 | SIGINT | a process that hosts an exarchate | `Interrupt`, forwarded by `signals::face` to every live root's current job |
 | SIGTERM, SIGHUP | a process that hosts an exarchate | `Shutdown`, forwarded as the fleet's end with `Terminated`; ladder +1 |
 | SIGTERM, SIGHUP, or the terminal closes | a window | the window ends, its draft kept in the history; the exarchate hears nothing |
-| SIGINT, SIGTERM, SIGHUP | a founder waiting for the greeting | the wait ends, and the founding with it, since its stream closes |
+| SIGINT, SIGTERM, SIGHUP | a starting window waiting for the greeting | its stream closes, cancelling startup |
 | Ctrl-C, Ctrl-Break | exarch on a Windows console | exarch's handler requests an interrupt and reports it handled, so ral's ladder never sees it; `face` forwards it |
 
 An agent's life, exchanges and the host's own endings (`/quit`, a writer failure, an idle timeout) are in [[internals/agent-lifecycle|agent-lifecycle]]; the lent terminal's return of the key is [[decisions/260924_the-lent-terminal-returns-the-gesture|the-lent-terminal-returns-the-gesture]].

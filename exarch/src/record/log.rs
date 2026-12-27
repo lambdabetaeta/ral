@@ -525,7 +525,7 @@ impl Replay {
             };
             let _ = self.heads.insert(id, head);
         }
-        if let Line::Decision(Decision::Found {
+        if let Line::Decision(Decision::Start {
             place,
             machine,
             tools,
@@ -663,7 +663,7 @@ impl Draft {
     }
 
     /// The draft of a run in `dir` that does not yet exist.
-    pub(crate) fn founding(dir: &OwnDir, at: u64) -> Self {
+    pub(crate) fn starting(dir: &OwnDir, at: u64) -> Self {
         Self::new(Replay::new(dir.clone()), at)
     }
 
@@ -710,15 +710,15 @@ impl Draft {
         }
     }
 
-    /// Publish a founding draft as the run's record, whole or not at all.
+    /// Publish the draft as a new run's record, atomically.
     pub(crate) fn publish(self) -> Result<Recovered, Unwritten> {
         let dir = self.replay.run_dir();
         #[cfg(not(any(test, feature = "test-util")))]
         let publication = dir.publish(RECORD, &self.bytes, Visibility::Private);
         #[cfg(any(test, feature = "test-util"))]
         let publication = ral_core::own::on_publish(
-            || crate::crash::hit(crate::crash::Point::FoundStaged),
-            || crate::crash::hit(crate::crash::Point::FoundPublished),
+            || crate::crash::hit(crate::crash::Point::StartStaged),
+            || crate::crash::hit(crate::crash::Point::StartPublished),
             || dir.publish(RECORD, &self.bytes, Visibility::Private),
         );
         match publication {

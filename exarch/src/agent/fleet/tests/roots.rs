@@ -112,7 +112,7 @@ fn a_launched_root_announces_birth_input_and_death_on_the_original_feed() {
     let id = handle.id();
     assert_eq!(id, AgentId::new(0));
     let Signal::Born(agent, parent) = rx.try_recv().unwrap() else {
-        panic!("the founding root attaches before any other signal");
+        panic!("the first root attaches before any other signal");
     };
     assert_eq!(agent, id);
     assert_eq!(parent, None);

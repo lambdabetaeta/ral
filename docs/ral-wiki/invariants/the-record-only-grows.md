@@ -10,7 +10,7 @@
 
 ## Where
 
-- `Recovery::commit` (`exarch/src/record/recover.rs`); a founding publishes its lines as one new file, through `Draft::publish` (`exarch/src/record/log.rs`).
+- `Recovery::commit` (`exarch/src/record/recover.rs`); a new run publishes its initial lines as one new file, through `Draft::publish` (`exarch/src/record/log.rs`).
 - Witnesses: `power_loss_drops_or_tears_only_an_uncertified_post`, `retries_at_truncation_and_after_the_sync_preserve_recovered_facts` (`exarch/src/host/tests/crash.rs`), `a_resume_whose_record_grew_after_the_scan_stages_nothing` (`exarch/src/host/tests/resume.rs`).
 
 ## See also

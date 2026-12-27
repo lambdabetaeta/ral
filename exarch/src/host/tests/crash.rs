@@ -52,31 +52,31 @@ fn scripted_child() {
 }
 
 #[test]
-fn releases_a_staged_founder_and_recovers_a_published_founder_after_sigkill() {
+fn releases_a_staged_run_and_recovers_a_published_run_after_sigkill() {
     let fixture = Fixture::new();
     let run = fixture.make_run(FRESH);
     let mut child = Child::start(
         &fixture,
         FRESH,
         Action::Fresh,
-        Some(Point::FoundStaged),
+        Some(Point::StartStaged),
         true,
     );
-    child.reached(Point::FoundStaged);
+    child.reached(Point::StartStaged);
     assert!(run.try_stat(RECORD).unwrap().is_none());
     assert!(run.try_stat(SIDECAR).unwrap().is_none());
     child.release();
     child.finish();
-    let founded = scan(&run);
-    assert_eq!(founded.replay.written().commit, 1);
-    assert_eq!(certified(&run), founded.replay.written());
+    let started = scan(&run);
+    assert_eq!(started.replay.written().commit, 1);
+    assert_eq!(certified(&run), started.replay.written());
 
     let run = fixture.make_run("published");
     cut(
         &fixture,
         "published",
         Action::Fresh,
-        Point::FoundPublished,
+        Point::StartPublished,
         true,
     );
     let published = scan(&run);
@@ -98,14 +98,14 @@ fn releases_a_staged_founder_and_recovers_a_published_founder_after_sigkill() {
 }
 
 #[test]
-fn a_founding_prompt_is_published_with_its_founding_line_or_not_at_all() {
+fn an_opening_prompt_is_published_with_the_start_line_or_not_at_all() {
     let fixture = Fixture::new();
     let staged = fixture.make_run(FRESH);
     cut(
         &fixture,
         FRESH,
         Action::RetrySource,
-        Point::FoundStaged,
+        Point::StartStaged,
         false,
     );
     assert!(staged.try_stat(RECORD).unwrap().is_none());
@@ -115,7 +115,7 @@ fn a_founding_prompt_is_published_with_its_founding_line_or_not_at_all() {
         &fixture,
         "published",
         Action::RetrySource,
-        Point::FoundPublished,
+        Point::StartPublished,
         false,
     );
     let tree = scan(&run);

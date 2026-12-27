@@ -47,11 +47,11 @@ fn journaled(label: &str) -> (TestDir, Recorder, AgentMailbox) {
     let (publisher, _feed) = FleetBus::session();
     let dir = OwnDir::for_test(label).unwrap();
     let scope = SessionScope::default();
-    let (run, _) = Run::found(
+    let (run, _) = Run::start(
         &dir,
         &scope,
         publisher,
-        Decision::Found {
+        Decision::Start {
             started: started("root"),
             tools: false,
             place: None,

@@ -55,7 +55,7 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
     }
     if replay.written().commit == 0 {
         return Err(invalid(format!(
-            "{} has no published founding line",
+            "{} has no published first line",
             ral_core::path::shown(&path)
         )));
     }
@@ -101,7 +101,7 @@ pub(crate) fn head(run_dir: &OwnDir) -> io::Result<Head> {
     let len = file.metadata()?.len();
     let mut lines = read_lines(&mut file, &path, Cursor::start(), len)?;
     let first = lines.next().transpose()?;
-    let Some(Line::Decision(Decision::Found {
+    let Some(Line::Decision(Decision::Start {
         tools,
         returns,
         place,
@@ -110,7 +110,7 @@ pub(crate) fn head(run_dir: &OwnDir) -> io::Result<Head> {
     })) = first.as_ref().map(PhysicalLine::line)
     else {
         return Err(invalid(format!(
-            "{} does not begin with a founding line",
+            "{} does not begin with a first line",
             ral_core::path::shown(&path)
         )));
     };

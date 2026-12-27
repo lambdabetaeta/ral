@@ -185,7 +185,7 @@ fn a_completion_append_failure_stops_the_batch_and_the_next_model_request() {
             let line = line.strip_suffix(b"\n").expect("a whole line");
             match crate::record::parse_line(line).expect("a sealed line").1 {
                 Line::Local { rows, .. } => rows.into_iter().map(Record::from).collect(),
-                Line::Decision(Decision::Found { .. }) => Vec::new(),
+                Line::Decision(Decision::Start { .. }) => Vec::new(),
                 Line::Decision(other) => panic!("one root only founds: {other:?}"),
             }
         })

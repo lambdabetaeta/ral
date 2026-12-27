@@ -90,7 +90,7 @@ fn open_session(window: &mut Window, from: AgentId, name: &str) -> AgentId {
 
 fn scratch(run: &OwnDir) -> Arc<Scratch> {
     let lock = RunLock::try_acquire(run).unwrap();
-    Arc::new(Scratch::found(EXARCH, run, lock).unwrap())
+    Arc::new(Scratch::start(EXARCH, run, lock).unwrap())
 }
 
 fn hub(host: &Host, project: Result<OwnDir, String>) -> Arc<Hub> {
@@ -705,12 +705,12 @@ fn an_opening_is_a_window_once_greeted_and_is_notified_of_all_it_hears_and_of_th
         let _ = tell.send(());
     };
     let (begin, begins) = mpsc::channel::<()>();
-    let founding = move || {
+    let starting = move || {
         begins.recv().unwrap();
         let project = OwnDir::for_test("window-opening").unwrap();
         Ok((testkit::host(testkit::trunk(false)), project.clone()))
     };
-    let opening = Box::new(super::scripted(founding, notify).unwrap());
+    let opening = Box::new(super::scripted(starting, notify).unwrap());
     let opening = opening.poll().map(drop).unwrap_err();
     begin.send(()).unwrap();
     told.recv_timeout(WAIT).expect("told of the greeting");
@@ -729,7 +729,7 @@ fn an_opening_is_a_window_once_greeted_and_is_notified_of_all_it_hears_and_of_th
 }
 
 #[test]
-fn a_founding_that_fails_says_why_and_one_given_up_is_ended() {
+fn a_starting_that_fails_says_why_and_one_given_up_is_ended() {
     let (tell, told) = mpsc::channel();
     let notify = move || {
         let _ = tell.send(());

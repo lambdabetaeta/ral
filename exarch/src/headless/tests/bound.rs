@@ -29,8 +29,7 @@ fn hash(value: impl Hash) -> String {
     format!("{:016x}", hasher.finish())
 }
 
-/// What a thought is signed over, but for the thought before it. Where a request
-/// marks its cache is no part of what it says.
+/// The signed request prefix without thoughts or cache markers.
 struct Prefix(Vec<Value>);
 
 impl Prefix {
@@ -300,7 +299,7 @@ fn a_resume_under_the_same_prompt_keeps_the_thoughts() {
     let provider = server.provider(Billing::Metered(Prices::Catalog));
     let run_dir = OwnDir::for_test("kept-thoughts").unwrap();
     let lock = RunLock::try_acquire(&run_dir).unwrap();
-    let scratch = Arc::new(Scratch::found(EXARCH, &run_dir, lock).unwrap());
+    let scratch = Arc::new(Scratch::start(EXARCH, &run_dir, lock).unwrap());
     let (host, staged) = Host::start(
         config(&run_dir),
         "system".into(),

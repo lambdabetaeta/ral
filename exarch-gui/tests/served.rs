@@ -77,11 +77,11 @@ fn an_apps_exarchate_without_a_folder_answers_and_ends_when_told_to_quit() {
     let home = Home::new();
     let (_model, _tell) = scripted(&home);
     for turn in 1..=2 {
-        let mut founder = Stream::open(serve(&home, &[]));
-        let run = founder.greeted();
-        founder.post("marmalade");
-        founder.until("parsnip");
-        founder.end();
+        let mut starter = Stream::open(serve(&home, &[]));
+        let run = starter.greeted();
+        starter.post("marmalade");
+        starter.until("parsnip");
+        starter.end();
         let project = run.parent().unwrap().file_name().unwrap().to_str().unwrap();
         assert!(project.contains("no-folder"), "{project}");
         assert!(!log(&run).contains("\"sandboxed\""), "{}", log(&run));
@@ -94,25 +94,25 @@ fn an_apps_exarchate_keeps_to_its_folders_also_when_resumed() {
     let home = Home::new();
     let (_model, tell) = scripted(&home);
     let (open, shut) = (home.dir("open"), home.dir("shut"));
-    let mut founder = Stream::open(serve(&home, &[folder(&open, "/"), folder(&shut, ":ro")]));
-    let run = founder.greeted();
+    let mut starter = Stream::open(serve(&home, &[folder(&open, "/"), folder(&shut, ":ro")]));
+    let run = starter.greeted();
     // A resumed one's stream tells the log again, so each turn has words of its own.
-    let tries = |founder: &mut Stream, [wrote, tried]: [&str; 2]| {
-        founder.run(&tell, &write(&open), wrote);
-        assert!(open.join("x").exists(), "{}", founder.heard);
+    let tries = |starter: &mut Stream, [wrote, tried]: [&str; 2]| {
+        starter.run(&tell, &write(&open), wrote);
+        assert!(open.join("x").exists(), "{}", starter.heard);
         std::fs::remove_file(open.join("x")).unwrap();
-        founder.run(&tell, &write(&shut), tried);
-        assert!(!shut.join("x").exists(), "{}", founder.heard);
+        starter.run(&tell, &write(&shut), tried);
+        assert!(!shut.join("x").exists(), "{}", starter.heard);
     };
-    tries(&mut founder, ["turnip", "quince"]);
-    founder.end();
+    tries(&mut starter, ["turnip", "quince"]);
+    starter.end();
     assert_eq!(briefed(&log(&run)), [at(&open, false), at(&shut, true)]);
 
     let resume = format!("--resume={}", run.display());
-    let mut founder = Stream::open(serve(&home, std::slice::from_ref(&resume)));
-    assert_eq!(founder.greeted(), run);
-    tries(&mut founder, ["damson", "medlar"]);
-    founder.end();
+    let mut starter = Stream::open(serve(&home, std::slice::from_ref(&resume)));
+    assert_eq!(starter.greeted(), run);
+    tries(&mut starter, ["damson", "medlar"]);
+    starter.end();
 
     std::fs::remove_dir(&shut).unwrap();
     let told = refused(serve(&home, &[resume]));
@@ -142,19 +142,19 @@ fn an_apps_exarchate_is_restored_under_the_profile_that_it_had() {
         command.arg(more);
         command
     };
-    let mut founding = app("--base=read-only");
-    founding.arg(folder(&open, "/"));
-    let mut founder = Stream::open(founding);
-    let run = founder.greeted();
-    founder.run(&tell, &write(&open), "turnip");
-    founder.end();
+    let mut starting = app("--base=read-only");
+    starting.arg(folder(&open, "/"));
+    let mut starter = Stream::open(starting);
+    let run = starter.greeted();
+    starter.run(&tell, &write(&open), "turnip");
+    starter.end();
 
     let resume = format!("--resume={}", run.display());
-    let mut founder = Stream::open(app(&resume));
-    founder.greeted();
-    founder.run(&tell, &write(&open), "quince");
-    founder.end();
-    assert!(!open.join("x").exists(), "{}", founder.heard);
+    let mut starter = Stream::open(app(&resume));
+    starter.greeted();
+    starter.run(&tell, &write(&open), "quince");
+    starter.end();
+    assert!(!open.join("x").exists(), "{}", starter.heard);
     let briefs = log(&run).matches(r#""profile":"read-only""#).count();
     assert_eq!(briefs, 2, "{}", log(&run));
 
@@ -189,21 +189,21 @@ fn a_folder_shared_and_taken_back_over_the_stream_is_written_only_in_between() {
     let home = Home::new();
     let (_model, tell) = scripted(&home);
     let (first, later) = (home.dir("first"), home.dir("later"));
-    let mut founder = Stream::open(serve(&home, &[folder(&first, "/")]));
-    let run = founder.greeted();
-    founder.act(&format!(
+    let mut starter = Stream::open(serve(&home, &[folder(&first, "/")]));
+    let run = starter.greeted();
+    starter.act(&format!(
         r#"{{"folder":{{"share":{{"folder":"{}","read_only":false}}}}}}"#,
         later.display()
     ));
-    founder.until(r#""outcome":{"shared":1}"#);
-    founder.run(&tell, &write(&later), "turnip");
-    assert!(later.join("x").exists(), "{}", founder.heard);
+    starter.until(r#""outcome":{"shared":1}"#);
+    starter.run(&tell, &write(&later), "turnip");
+    assert!(later.join("x").exists(), "{}", starter.heard);
     std::fs::remove_file(later.join("x")).unwrap();
-    founder.act(r#"{"folder":{"withdraw":{"folder":1,"survivors":"stop"}}}"#);
-    founder.until(r#""outcome":{"withdrawn":1}"#);
-    founder.run(&tell, &write(&later), "quince");
-    assert!(!later.join("x").exists(), "{}", founder.heard);
-    founder.end();
+    starter.act(r#"{"folder":{"withdraw":{"folder":1,"survivors":"stop"}}}"#);
+    starter.until(r#""outcome":{"withdrawn":1}"#);
+    starter.run(&tell, &write(&later), "quince");
+    assert!(!later.join("x").exists(), "{}", starter.heard);
+    starter.end();
     for outcome in [r#""outcome":{"shared":1}"#, r#""outcome":{"withdrawn":1}"#] {
         assert!(log(&run).contains(outcome), "{}", log(&run));
     }
@@ -215,14 +215,14 @@ fn a_folder_whose_name_ends_in_ro_is_shared_as_the_flag_says_and_its_sibling_is_
     let (_model, tell) = scripted(&home);
     let (odd, sibling) = (home.dir("x:ro"), home.dir("x"));
     for (mode, read_only) in [("/", false), (":ro", true)] {
-        let mut founder = Stream::open(serve(&home, &[folder(&odd, mode)]));
-        let run = founder.greeted();
-        founder.run(&tell, &write(&odd), "turnip");
-        assert_eq!(odd.join("x").exists(), !read_only, "{}", founder.heard);
+        let mut starter = Stream::open(serve(&home, &[folder(&odd, mode)]));
+        let run = starter.greeted();
+        starter.run(&tell, &write(&odd), "turnip");
+        assert_eq!(odd.join("x").exists(), !read_only, "{}", starter.heard);
         let _ = std::fs::remove_file(odd.join("x"));
-        founder.run(&tell, &write(&sibling), "quince");
-        assert!(!sibling.join("x").exists(), "{}", founder.heard);
-        founder.end();
+        starter.run(&tell, &write(&sibling), "quince");
+        assert!(!sibling.join("x").exists(), "{}", starter.heard);
+        starter.end();
         assert_eq!(briefed(&log(&run)), [at(&odd, read_only)]);
     }
 }
@@ -231,14 +231,14 @@ fn a_folder_whose_name_ends_in_ro_is_shared_as_the_flag_says_and_its_sibling_is_
 fn no_key_is_in_an_apps_stream_run_folder_or_agents_environment() {
     let home = Home::new();
     let (model, tell) = scripted(&home);
-    let mut founder = Stream::open(serve(&home, &[]));
-    let run = founder.greeted();
-    founder.run(&tell, "echo !{str !{env}}", "turnip");
-    founder.end();
+    let mut starter = Stream::open(serve(&home, &[]));
+    let run = starter.greeted();
+    starter.run(&tell, "echo !{str !{env}}", "turnip");
+    starter.end();
     let heard = model.heard();
     assert!(heard.contains("XDG_STATE_HOME"), "{heard}");
     assert!(!heard.contains(KEY), "{heard}");
-    assert!(!founder.heard.contains(KEY));
+    assert!(!starter.heard.contains(KEY));
     for file in files(&run) {
         let held = std::fs::read(&file).unwrap();
         assert!(
@@ -261,7 +261,7 @@ fn files(of: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn an_apps_founder_that_goes_before_the_greeting_stops_the_founding() {
+fn closing_the_apps_starter_before_the_greeting_cancels_startup() {
     let home = Home::new();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -270,7 +270,7 @@ fn an_apps_founder_that_goes_before_the_greeting_stops_the_founding() {
     );
     std::fs::write(home.dir(".config/exarch").join("config.ral"), source).unwrap();
     // Without `--provider` the model is looked for in the listings, which this one holds back.
-    let mut founder = Stream::open(home.command(APP, &["--serve", "--model=scripted"]));
+    let mut starter = Stream::open(home.command(APP, &["--serve", "--model=scripted"]));
     let (asked, asking) = mpsc::channel();
     let (release, released) = mpsc::channel::<()>();
     let listing = std::thread::spawn(move || {
@@ -289,11 +289,11 @@ fn an_apps_founder_that_goes_before_the_greeting_stops_the_founding() {
         );
     });
     asking.recv_timeout(Duration::from_secs(30)).unwrap();
-    founder.out = None;
+    starter.out = None;
     std::thread::sleep(Duration::from_millis(500));
     release.send(()).unwrap();
     listing.join().unwrap();
-    assert!(!founder.ended().success());
+    assert!(!starter.ended().success());
     assert_eq!(home.runs("exarch"), Vec::<PathBuf>::new());
 }
 
@@ -385,14 +385,14 @@ fn an_app_that_is_killed_leaves_its_exarchate_at_work_until_another_window_ends_
     let (_model, tell) = scripted(&home);
     let open = home.dir("open");
     let writer = Writer::new(&home, &open);
-    let mut founder = Stream::held(serve(&home, &[folder(&open, "/")]));
-    let run = founder.greeted();
+    let mut starter = Stream::held(serve(&home, &[folder(&open, "/")]));
+    let run = starter.greeted();
     tell.send(writer.command("")).unwrap();
-    founder.post("marmalade");
+    starter.post("marmalade");
     writer.writing();
-    let started = descendants(founder.child.id());
+    let started = descendants(starter.child.id());
     assert!(!started.is_empty() && !writer.marked().is_empty());
-    for holder in &mut founder.holders {
+    for holder in &mut starter.holders {
         holder.kill().unwrap();
     }
     let name = run.file_name().unwrap().to_str().unwrap();
@@ -406,7 +406,7 @@ fn an_app_that_is_killed_leaves_its_exarchate_at_work_until_another_window_ends_
     assert!(!writer.still(), "it goes on");
     writeln!(window, r#"{{"quit":{{}}}}"#).unwrap();
     assert!(until(r#"{"over""#));
-    assert!(founder.ended().success());
+    assert!(starter.ended().success());
     soon("end of all that it started", || {
         let alive = processes();
         let gone = !alive.iter().any(|(pid, _)| started.contains(pid));
@@ -420,9 +420,9 @@ fn an_app_that_goes_leaves_an_exarchate_at_rest_that_ends_by_itself_if_anything_
     let home = Home::new();
     let (_model, _tell) = scripted(&home);
     let begin = |idle: &str| {
-        let mut founder = Stream::open(serve(&home, &[format!("--exarchate-idle={idle}")]));
-        let run = founder.greeted();
-        (founder, run)
+        let mut starter = Stream::open(serve(&home, &[format!("--exarchate-idle={idle}")]));
+        let run = starter.greeted();
+        (starter, run)
     };
     let (mut unsaid, nothing) = begin("never");
     unsaid.out = None;
@@ -430,13 +430,13 @@ fn an_app_that_goes_leaves_an_exarchate_at_rest_that_ends_by_itself_if_anything_
     assert!(!nothing.exists());
 
     let (mut stays, _) = begin("never");
-    let (mut founder, run) = begin("1s");
-    for stream in [&mut stays, &mut founder] {
+    let (mut starter, run) = begin("1s");
+    for stream in [&mut stays, &mut starter] {
         stream.post("marmalade");
         stream.until("job_settled");
         stream.out = None;
     }
-    assert!(founder.ended().success());
+    assert!(starter.ended().success());
     assert!(log(&run).contains("parsnip"));
     assert!(stays.child.try_wait().unwrap().is_none());
 }
@@ -452,20 +452,20 @@ fn quit_stops(base: &str, before: &str, background: bool) -> bool {
     command
         .arg(format!("--base={base}"))
         .arg(folder(&open, "/"));
-    let mut founder = Stream::open(command);
-    founder.greeted();
+    let mut starter = Stream::open(command);
+    starter.greeted();
     if background {
         let work = format!("let w = spawn 'writes' {{ {} }}", writer.command(before));
-        founder.run(&tell, &work, "turnip");
+        starter.run(&tell, &work, "turnip");
     } else {
         tell.send(writer.command(before)).unwrap();
-        founder.post("marmalade");
+        starter.post("marmalade");
     }
     writer.writing();
-    founder.send(r#"{"quit":{}}"#);
-    founder.until(r#"{"over""#);
+    starter.send(r#"{"quit":{}}"#);
+    starter.until(r#"{"over""#);
     let still = writer.still();
-    founder.end();
+    starter.end();
     still
 }
 

@@ -367,7 +367,7 @@ fn closing_a_helper_in_flight_patches_its_resident_call_without_a_result() {
 #[test]
 fn recovery_preserves_narrowing_and_only_records_a_changed_system() {
     let dir = fixture_dir("model-resume");
-    let log = founding(&dir, "same", RecordedGrants::default());
+    let log = starting(&dir, "same", RecordedGrants::default());
     drop(control_line(
         &log,
         LocalControl::WindowNarrowed {
@@ -477,7 +477,7 @@ struct Live {
     logs: BTreeMap<AgentId, AgentLog>,
     publisher: Arc<Publisher>,
     lines: u64,
-    /// The rows of every line but the founding, as published.
+    /// Published rows after the start line.
     rows: Vec<(AgentId, Locus)>,
 }
 
@@ -513,15 +513,15 @@ fn posted(sender: LocalSender) -> LocalControl {
 }
 
 impl Live {
-    fn found() -> Self {
+    fn start() -> Self {
         let dir = fixture_dir("scan-parity-every-variant");
         let publisher = FleetBus::session().0;
         let started = started_as("main");
-        let (run, birth) = Run::found(
+        let (run, birth) = Run::start(
             &dir,
             &SessionScope::default(),
             Arc::clone(&publisher),
-            Decision::Found {
+            Decision::Start {
                 started: started.clone(),
                 tools: true,
                 place: None,
@@ -697,7 +697,7 @@ impl Live {
 fn scan_agrees_with_the_writer_after_every_line_of_every_decision() {
     let [root, h1, h2, h3, h4, h5, h6, h7, r1, r2] =
         [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(AgentId::new);
-    let mut live = Live::found();
+    let mut live = Live::start();
     live.log(root, |log| {
         log.append_user("one".into(), Voice::Human).unwrap();
     });

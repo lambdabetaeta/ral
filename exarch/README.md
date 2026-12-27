@@ -92,7 +92,7 @@ that is alive. The one you leave goes on too, unless nothing was said to it.
 
 Use `--resume [<run>]` to reopen a local run. With no path, exarch takes the one
 used last, and attaches to it if it is alive; a living one keeps what it was
-founded with, so other flags are refused. Reopening does not replay commands or
+started with, so other flags are refused. Reopening does not replay commands or
 restart interrupted work. Use `--continue` to explicitly continue interrupted work, or `--prompt` or `--file` to give a new task. Headless resume requires one
 of these and waits for the staged task's certified reply. Programs left
 running by a crash are not stopped by resume; a process that reopens the
@@ -286,8 +286,8 @@ exarchate's own computer, and there alone: the accounts are kept on that machine
 Each reads the saved keys and sign-ins anew, and so does the exarchate: a key
 withdrawn in one window is dropped at once by that window's exarchate, and by others
 when one of the four is next used in a window on them.
-One that plain `exarch` began is like any other. With `--vm` or `--at` it is founded,
-and so the machine started or the place reached, before the window opens.
+Plain `exarch` starts a run like any other. With `--vm` or `--at`, it starts the
+machine or reaches the place before opening the window.
 
 Nothing listens on a network: an exarchate has a socket under
 `$XDG_STATE_HOME/exarch/windows`, which only you may enter, and which no profile but

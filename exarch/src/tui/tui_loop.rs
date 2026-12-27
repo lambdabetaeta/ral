@@ -9,9 +9,9 @@ use std::{
 use crossterm::event::{Event as CtEvent, KeyEventKind};
 
 use crate::{
-    founder::Wanted,
     provider::Pick,
     record::AgentId,
+    starter::NextScreen,
     window::{Window, WindowEvent, WindowLog},
 };
 use ral_core::process::escalation_pending;
@@ -44,8 +44,8 @@ pub(crate) enum Left {
     Quit,
     Detached,
     /// For a window on this.
-    For(Wanted),
-    /// There was none, and one is to be founded on this; with what is unsent.
+    For(NextScreen),
+    /// Start with the chosen model and keep the unsent prompt.
     Picked(Box<Pick>, String),
 }
 
@@ -63,7 +63,7 @@ pub(crate) fn run(
     begin: impl FnOnce(&mut Window, AgentId) -> Vec<String>,
 ) -> Result<(Left, WindowLog), String> {
     let mut first = AgentId::new(0);
-    while window.founded() {
+    while window.started() {
         match window.wait() {
             WindowEvent::Born(id) => {
                 first = id;
@@ -125,8 +125,8 @@ fn leave(mut app: App, ended: Result<(), Exit>) -> Result<(Left, WindowLog), Str
         Err(Exit::Quit) => Ok(Left::Quit),
         Err(Exit::Detach) => Ok(Left::Detached),
         Err(Exit::Io(e)) => Err(e.to_string()),
-        Err(Exit::For(wanted)) => Ok(Left::For(wanted)),
-        Err(Exit::Found(pick)) => Ok(Left::Picked(pick, app.prompt_state.prompt_text())),
+        Err(Exit::For(next)) => Ok(Left::For(next)),
+        Err(Exit::Start(pick)) => Ok(Left::Picked(pick, app.prompt_state.prompt_text())),
     };
     while !matches!(left, Ok(Left::Ended))
         && let Some(patience) = deadline.checked_duration_since(Instant::now())
@@ -166,8 +166,8 @@ fn leave(mut app: App, ended: Result<(), Exit>) -> Result<(Left, WindowLog), Str
 
 /// Why the loop returns early: `?` carries `/quit` out as it does a failure.
 enum Exit {
-    Found(Box<Pick>),
-    For(Wanted),
+    Start(Box<Pick>),
+    For(NextScreen),
     Quit,
     Detach,
     Io(io::Error),
@@ -398,10 +398,10 @@ fn deliver(tui: &mut Tui, inputs: Vec<Input>, ctx: &CommandCtx<'_>) -> Result<bo
     for input in inputs {
         match input {
             Input::Key(k) => match tui.app.key(k, ctx) {
-                Some(Handoff::Found(pick)) => return Err(Exit::Found(pick)),
+                Some(Handoff::Start(pick)) => return Err(Exit::Start(pick)),
                 Some(Handoff::Take(name)) => {
-                    match ctx.founder.expect("it listed that one").take(&name) {
-                        Ok(wanted) => return Err(Exit::For(wanted)),
+                    match ctx.starter.expect("it listed that one").take(&name) {
+                        Ok(next) => return Err(Exit::For(next)),
                         Err(why) => runs::say(&mut tui.app, &why),
                     }
                 }

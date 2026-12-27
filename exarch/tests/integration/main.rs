@@ -7,7 +7,6 @@ mod accounts;
 #[cfg(target_os = "linux")]
 mod before;
 mod credentials;
-mod founding;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod model;
 mod model_cache;
@@ -17,6 +16,7 @@ mod policy;
 #[cfg(target_os = "linux")]
 mod resume;
 mod socket;
+mod starting;
 #[cfg(target_os = "linux")]
 mod window;
 

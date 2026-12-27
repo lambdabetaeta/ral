@@ -43,7 +43,7 @@ fn read_context(log: &AgentLog) -> Context {
         .clone()
 }
 
-fn founding(dir: &OwnDir, system: &str, grants: RecordedGrants) -> AgentLog {
+fn starting(dir: &OwnDir, system: &str, grants: RecordedGrants) -> AgentLog {
     let scope = SessionScope::default();
     let started = Started {
         name: "main".into(),
@@ -51,11 +51,11 @@ fn founding(dir: &OwnDir, system: &str, grants: RecordedGrants) -> AgentLog {
         grants,
         began: None,
     };
-    let (run, birth) = Run::found(
+    let (run, birth) = Run::start(
         dir,
         &scope,
         FleetBus::session().0,
-        Decision::Found {
+        Decision::Start {
             started: started.clone(),
             tools: true,
             place: None,
@@ -436,7 +436,7 @@ fn a_transcript_read_answers_each_closed_turn_and_never_the_one_being_written() 
 #[test]
 fn a_clear_withdraws_every_turn_in_the_same_file() {
     let sessions = fixture_dir("clear");
-    let mut s = founding(&sessions, "be brief", RecordedGrants::default());
+    let mut s = starting(&sessions, "be brief", RecordedGrants::default());
     complete_round(&mut s, "one", "one");
     complete_round(&mut s, "two", "two");
     gist_and_fold(&mut s, &[(3, 4, "two")]);
@@ -507,8 +507,8 @@ fn resume_matches_live_after_every_edit() {
     assert_eq!(live.context().rendered().len(), 2);
 }
 
-/// What comes back from the log is what the model was sent, and nothing but
-/// the file carries a covered turn's address.
+/// The log reads back exactly what the model saw.
+/// A covered turn's address exists only in the file.
 #[test]
 fn a_gisted_turn_reads_back_byte_for_byte_live_and_resumed() {
     let mut live = fresh_root();
@@ -545,8 +545,7 @@ fn grep_caps_hits_and_reports_total() {
     assert_eq!(answer.hits[99].line.0, 100);
 }
 
-/// What was rewound or cleared away no verb finds: in the live agent, after a
-/// resume, and in a child born later.
+/// No enquiry finds withdrawn turns before or after resume, or in later children.
 #[test]
 fn a_word_of_the_withdrawn_turns_is_found_nowhere() {
     for clear in [false, true] {
@@ -930,17 +929,17 @@ fn context_mutation_refusals_keep_operation_state_role_and_result_ids() {
 }
 
 #[test]
-fn recorded_grants_persist_across_founding_and_scan() {
+fn recorded_grants_persist_across_starting_and_scan() {
     let run = fixture_dir("grants-persist");
     let grants = RecordedGrants::seal(ral_core::authority::policy::GrantStack::root());
-    let log = founding(&run, "sys", grants.clone());
+    let log = starting(&run, "sys", grants.clone());
     let lines = commits(log.emitter());
     let [head] = lines.as_slice() else {
         panic!("a root opening is one line")
     };
     assert_eq!(head.agent(), log.id());
     assert!(
-        matches!(head.values().as_slice(), [Record::Control(Control::SessionStarted { lineage: Lineage::Found, started }), Record::Transcript(Transcript::System { text })]
+        matches!(head.values().as_slice(), [Record::Control(Control::SessionStarted { lineage: Lineage::Start, started }), Record::Transcript(Transcript::System { text })]
         if started.grants == grants && text == "sys")
     );
     let back = scanned(&run);

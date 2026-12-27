@@ -26,7 +26,6 @@ pub mod failure;
 mod file_lock;
 #[cfg(feature = "vm")]
 pub mod folders;
-mod founder;
 pub(crate) mod headless;
 #[cfg(not(any(test, feature = "test-util")))]
 pub(crate) mod host;
@@ -51,6 +50,7 @@ pub(crate) mod shell_eval;
 pub(crate) mod signals;
 mod site;
 pub(crate) mod skill;
+mod starter;
 #[cfg(all(unix, any(test, feature = "test-util")))]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 #[doc(hidden)]
@@ -65,7 +65,6 @@ pub mod window;
 
 use bus::Idle;
 use clap::{ArgMatches, CommandFactory, FromArgMatches};
-use founder::{Founder, Wanted};
 use host::{Host, Stage};
 use product::Product;
 use provider::credential::CredentialStore;
@@ -81,6 +80,7 @@ use ral_core::sync::LockExt as _;
 use ral_core::syntax::quoted_any;
 use record::{AgentId, PostId, Resumed, Setting, recover};
 use runs::Resume;
+use starter::{NextScreen, Starter};
 use std::{
     cell::Cell,
     collections::BTreeMap,
@@ -171,14 +171,14 @@ pub fn main(product: &'static Product) {
     provider::move_credentials();
 }
 
-/// How a founder says it, before every other flag.
+/// The first flag passed by the starting window.
 const SERVE: &str = "--serve";
 
 /// Do what the command line says, in `product`; the code to exit with, once why it failed is said.
 pub fn run(product: &'static Product) -> u8 {
     let matches = cli::Cli::command().get_matches();
     let c = cli::Cli::from_arg_matches(&matches).unwrap_or_else(|why| why.exit());
-    // A served one's founder names the program when it prints the failure.
+    // A served one's starter names the program when it prints the failure.
     let served = c.serve;
     provider::move_credentials();
     let done = dispatch(product, &matches, c);
@@ -214,7 +214,7 @@ fn dispatch(
         ));
     }
     if c.serve {
-        // Before the keys that a founder hands on are read by anyone.
+        // Before the keys that a starter hands on are read by anyone.
         ral_core::process::seal();
     }
     let mode = Frontend::of(&c);
@@ -262,12 +262,12 @@ fn dispatch(
     if c.detach && !c.serve {
         let words = cli::load_seed(c.prompt, c.launch.file)?;
         let store = product.wallet()?.swept()?;
-        // One that waits for words is not to outlive a founder who goes before they are heard.
+        // One that waits for words is not to outlive a starter who goes before they are heard.
         let mut flags = cli::again(matches, &["prompt", "file"]);
         if words.is_some() {
             flags.push("--words-follow".into());
         }
-        return window::found::detach(&flags, &store, words);
+        return window::start::detach(&flags, &store, words);
     }
     if !c.serve && !c.is_headless() {
         return windowed(matches.clone(), c.launch, c.vi);
@@ -275,7 +275,7 @@ fn dispatch(
     launch(product, c.launch, mode, c.prompt)
 }
 
-/// Plain `exarch`: a window on an exarchate that it founds or takes up, and on each that he goes
+/// Plain `exarch`: a window on an exarchate that it starts or takes up, and on each that he goes
 /// to from there.
 fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<(), String> {
     let mut words = cli::load_seed(None, launch.file.take())?;
@@ -289,7 +289,7 @@ fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<()
         &holdings,
         resume.is_some(),
     )?;
-    let founder = Founder {
+    let starter = Starter {
         matches,
         launch,
         cwd,
@@ -297,9 +297,9 @@ fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<()
         bureau: opened.bureau,
         tuning: opened.tuning,
     };
-    let mut wanted = match resume {
-        Some(target) => founder.resumed(target.as_deref())?,
-        None => founder.anew(opened.choice)?,
+    let mut next_screen = match resume {
+        Some(target) => starter.resumed(target.as_deref())?,
+        None => starter.start_new(opened.choice)?,
     };
     if !io::stdout().is_terminal() {
         return Err("a window needs a terminal, and --prompt or --detach none".into());
@@ -309,12 +309,12 @@ fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<()
     boot::face_process_signals(&terminal);
     let (mut picked, mut unsent) = (None::<Box<Pick>>, Vec::new());
     loop {
-        let window = match wanted {
-            Wanted::Window(window) => *window,
-            Wanted::Flags(flags) => founder.found(&flags)?,
+        let window = match next_screen {
+            NextScreen::Window(window) => *window,
+            NextScreen::Flags(flags) => starter.start(&flags)?,
         };
         let begin = |window: &mut window::Window, root| {
-            if window.founded() {
+            if window.started() {
                 // No flag says all of it.
                 if let Some(pick) = picked.take() {
                     window.model(root, Named::of(&pick));
@@ -326,11 +326,11 @@ fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<()
             }
             std::mem::take(&mut unsent)
         };
-        let (here, bureau) = (Machine::Here(app::EXARCH), Ok(&*founder.bureau));
-        match watch(&here, Some(&founder), window, bureau, vi, tui::enter, begin)? {
-            tui::Left::For(next) => (wanted, picked) = (next, None),
+        let (here, bureau) = (Machine::Here(app::EXARCH), Ok(&*starter.bureau));
+        match watch(&here, Some(&starter), window, bureau, vi, tui::enter, begin)? {
+            tui::Left::For(next) => (next_screen, picked) = (next, None),
             tui::Left::Picked(pick, text) => {
-                wanted = founder.anew(Ok(pick.choice.clone()))?;
+                next_screen = starter.start_new(Ok(pick.choice.clone()))?;
                 (picked, unsent) = (Some(pick), vec![text]);
             }
             tui::Left::Ended | tui::Left::Quit | tui::Left::Detached => return Ok(()),
@@ -471,30 +471,35 @@ struct Process {
     holdings: Holdings,
     /// The cancellation scope that receives signals until the run takes over.
     stop: (SessionScope, AmbientForward),
-    /// A served one's founder, whose end of the stream cancels `stop`; taken as it is served.
-    founder: Cell<Option<FounderStream>>,
+    /// Taken when serving begins. Closing the window's end cancels `stop`.
+    starter: Cell<Option<StarterPipes>>,
 }
 
-/// The served process's input from and output to its founder.
-type FounderStream = (PipeReader, File);
+/// The pipes between a served exarchate and the window that started it.
+type StarterPipes = (PipeReader, File);
 
 impl Process {
     /// The accounts, and what the project of `folder` runs on.
-    fn opened(&self, on: &cli::ModelFlags, folder: &Path, resumed: bool) -> Result<Opened, String> {
+    fn opened(
+        &self,
+        on: &cli::ModelFlags,
+        folder: &Path,
+        resumed: bool,
+    ) -> Result<LaunchAccounts, String> {
         prepare_provider(self.product.app, on, folder, &self.holdings, resumed)
     }
 
-    /// Reads the vault, which may hang, only once a signal or the founder's going ends the wait.
+    /// Read the vault once. A signal or closed starter pipes cancel the wait.
     fn take(
         product: &'static Product,
         mode: Frontend,
         swept: CredentialStore,
     ) -> Result<Self, String> {
         let stop = signals::stop();
-        let founder = matches!(mode, Frontend::Served { .. })
-            .then(|| window::found::aside(stop.0.clone()))
+        let starter = matches!(mode, Frontend::Served { .. })
+            .then(|| window::start::aside(stop.0.clone()))
             .transpose()
-            .map_err(|why| format!("could not take the founder's stream: {why}"))?;
+            .map_err(|why| format!("could not take the starting window's stream: {why}"))?;
         let wallet = product.wallet()?;
         let store = boot::unless_stopped(&stop.0, move || wallet.read(swept))
             .ok_or("stopped while the accounts were read")?;
@@ -502,7 +507,7 @@ impl Process {
             product,
             holdings: Holdings::new(store, product.app),
             stop,
-            founder: Cell::new(founder),
+            starter: Cell::new(starter),
         })
     }
 }
@@ -511,11 +516,11 @@ impl Process {
 #[derive(Clone, Copy)]
 enum Frontend {
     Headless(headless::OutputFormat),
-    /// The founder's window is on stdin and stdout, others come by the socket.
+    /// The starter's window is on stdin and stdout, others come by the socket.
     Served {
-        /// `--detach` founded it, so without a socket it is refused.
+        /// `--detach` started it, so without a socket it is refused.
         detached: bool,
-        /// Until those words are heard, it is not to outlive its founder.
+        /// Until those words are heard, it is not to outlive its starter.
         words_follow: bool,
     },
 }
@@ -578,7 +583,7 @@ fn run_local(
     };
     let engine = agent::LaunchEngine::home(Arc::clone(&scratch), cwd.clone(), stack, terminal)
         .map_err(|e| e.with_context("exarch cannot start").plain())?;
-    let launching = Launching {
+    let launching = PendingLaunch {
         info: session_info(c, sandbox, cwd.as_path(), &system),
         c,
         mode,
@@ -632,7 +637,7 @@ fn run_given(
     let search = !stack.offline() && net_policy::load()?.search;
     let engine = agent::LaunchEngine::home(scratch, cwd, stack, terminal).map_err(|e| e.plain())?;
     let shares = folders::Shares::new(product, profile, folders::Place::Here(here), folders);
-    let launching = Launching {
+    let launching = PendingLaunch {
         info: session_info(c, sandbox, &project, &system),
         c,
         mode,
@@ -657,7 +662,7 @@ fn scratch_of(
 ) -> Result<Arc<app::Scratch>, String> {
     let scratch = match bound {
         Some(bound) => bound.open(lock),
-        None => app::Scratch::found(app, run, lock),
+        None => app::Scratch::start(app, run, lock),
     };
     (scratch.map(Arc::new)).map_err(|why| format!("scratch for {run}: {why}"))
 }
@@ -698,7 +703,7 @@ fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), Stri
 /// the rest as [`tui::run`].
 fn watch(
     machine: &window::attach::Machine,
-    founder: Option<&Founder>,
+    starter: Option<&Starter>,
     window: window::Window,
     bureau: Result<&Bureau, &str>,
     vi: bool,
@@ -708,8 +713,8 @@ fn watch(
     use tui::Left;
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
     let window::words::RunInfo { run, alone, .. } = window.run_info().clone();
-    let name = window::found::named(&run);
-    let founded = window.founded();
+    let name = window::start::named(&run);
+    let started = window.started();
     let dial = || match &alone {
         Some(why) => Err(io::Error::other(why.clone())),
         None => machine.dial(&name),
@@ -718,35 +723,35 @@ fn watch(
         bureau,
         cwd: &cwd,
         dial: &dial,
-        founder,
+        starter,
     };
     let list = machine.typed("list");
     let again = machine.typed(&format!("attach {name}"));
     let (left, log) = tui::run(screen, window, &ctx, vi, begin).map_err(|why| {
-        let ended = founder.map_or_default(|founder| {
-            let flag = founder.launch.setting().flag();
+        let ended = starter.map_or_default(|starter| {
+            let flag = starter.launch.setting().flag();
             let run = quoted_any(&run);
             format!(". If it has ended: exarch{flag} --resume {run}")
         });
         format!("{why}\nWhether {name} lives, `{list}` says. To come back: {again}{ended}")
     })?;
     match left {
-        _ if !founded => {}
+        _ if !started => {}
         Left::Ended => {
-            if founder.is_some() && log.said {
+            if starter.is_some() && log.said {
                 ral_core::outln!("Run log: {run}/{}\n{}", record::RECORD, log.usage());
             }
             ral_core::outln!("{}", dissolved(&run, &log));
         }
         Left::Quit => ral_core::outln!("{}", machine.unanswered(&name)),
-        _ if founder.is_some() && !log.said || alone.is_some() => {
+        _ if starter.is_some() && !log.said || alone.is_some() => {
             let restored = restored(&log);
             ral_core::outln!("The exarchate ends with this window{restored}.");
         }
         _ => {
             ral_core::outln!("You have left {name}. To come back: {again}");
             if matches!(machine, Machine::Here(_)) {
-                window::found::warn_of_logout();
+                window::start::warn_of_logout();
             }
         }
     }
@@ -784,22 +789,23 @@ fn resume_options(mode: Frontend, stage: Option<&Stage>) -> recover::ResumeOptio
 }
 
 /// [`Host::start`] or [`Host::resume`], short of the configuration, the prompt and the engine.
-type Begin<'a> =
-    Box<dyn FnOnce(agent::LaunchConfig, String, agent::LaunchEngine) -> io::Result<Begun> + 'a>;
-type Begun = (Host, Vec<(AgentId, PostId)>);
+type StartFn<'a> = Box<
+    dyn FnOnce(agent::LaunchConfig, String, agent::LaunchEngine) -> io::Result<StartedHost> + 'a,
+>;
+type StartedHost = (Host, Vec<(AgentId, PostId)>);
 
 /// The validated record, admitted state and options for a claimed run.
-type ToResume = (
+type ResumeInput = (
     recover::ValidatedTree,
     recover::Admitted,
     recover::ResumeOptions,
 );
 
-type RunOf = (
+type RunParts = (
     Option<runs::Unbegun>,
     OwnDir,
     app::RunLock,
-    Option<ToResume>,
+    Option<ResumeInput>,
 );
 
 /// The run that `resume` opens again, or a new one of the project at `cwd`. A detached one that no
@@ -809,7 +815,7 @@ fn run_of(
     resume: Option<Resume>,
     cwd: &Path,
     mode: Frontend,
-) -> Result<RunOf, String> {
+) -> Result<RunParts, String> {
     // In this order, so that a refusal drops the lock before the folder is cleared.
     let (unbegun, run, lock, from) = if let Some(resume) = resume {
         let from = (resume.tree, resume.admitted, resume.options);
@@ -827,7 +833,7 @@ fn run_of(
 }
 
 /// The accounts of a launch, and what it is to run on.
-struct Opened {
+struct LaunchAccounts {
     bureau: Arc<Bureau>,
     /// Or why the launch names none, where that is news.
     choice: Result<Choice, Option<String>>,
@@ -836,35 +842,35 @@ struct Opened {
 }
 
 /// A launch that has its run's folder, until that run is over.
-struct Launching<'a> {
+struct PendingLaunch<'a> {
     c: &'a cli::Launch,
     mode: Frontend,
     run: &'a OwnDir,
     info: SessionInfo<'a>,
-    opened: Opened,
+    opened: LaunchAccounts,
     disk_warn_bytes: Option<u64>,
     search: bool,
     process: &'a Process,
 }
 
 /// A frontend that is ready for the run's agents to begin.
-enum Entered {
+enum ReadyFrontend {
     Headless(headless::OutputFormat),
     Served {
         stderr: redirect::Stderr,
-        /// Without one, why no window but the founder's can come.
+        /// The socket for other windows, or the reason they cannot attach.
         socket: Result<window::socket::Socket, String>,
-        founder: FounderStream,
+        starter: StarterPipes,
     },
 }
 
-impl Launching<'_> {
+impl PendingLaunch<'_> {
     /// Begin the run on the engine that `reach` gets, or go on with the one `resumed`, and stay
     /// until it is over.
     fn host(
         &self,
         stage: Option<Stage>,
-        resumed: Option<ToResume>,
+        resumed: Option<ResumeInput>,
         system: String,
         folder_host: Option<Shared>,
         reach: impl FnOnce(&Scope) -> Result<agent::LaunchEngine, String>,
@@ -887,15 +893,15 @@ impl Launching<'_> {
     fn begin<T>(
         &self,
         stage: Option<Stage>,
-        resumed: Option<ToResume>,
-        open: impl FnOnce(agent::LaunchConfig, Begin<'_>) -> Result<T, String>,
-    ) -> Result<(Entered, T), String> {
+        resumed: Option<ResumeInput>,
+        open: impl FnOnce(agent::LaunchConfig, StartFn<'_>) -> Result<T, String>,
+    ) -> Result<(ReadyFrontend, T), String> {
         let named = match &self.opened.choice {
             Ok(choice) => Ok(self.build(choice, &self.opened.tuning)?),
             Err(why) => Err(why.as_deref().unwrap_or("no model is chosen")),
         };
         let provider = named.clone();
-        let begin: Begin<'_> = if let Some((tree, admitted, options)) = resumed {
+        let begin: StartFn<'_> = if let Some((tree, admitted, options)) = resumed {
             // A window shows it from the log.
             if self.mode.is_headless()
                 && let Some(warning) = options.shells.warning()
@@ -921,20 +927,20 @@ impl Launching<'_> {
         Ok((entered, begun))
     }
 
-    fn enter(&self) -> Result<Entered, String> {
+    fn enter(&self) -> Result<ReadyFrontend, String> {
         let run = self.run;
         Ok(match self.mode {
-            Frontend::Headless(format) => Entered::Headless(format),
+            Frontend::Headless(format) => ReadyFrontend::Headless(format),
             Frontend::Served { .. } => {
                 let unredirected = |e| format!("could not redirect the output for {run}: {e}");
                 let stderr = redirect::stderr_to(run).map_err(unredirected)?;
-                window::found::console(run).map_err(unredirected)?;
-                let founder = self.process.founder.take();
+                window::start::console(run).map_err(unredirected)?;
+                let starter = self.process.starter.take();
                 let socket = window::socket::Socket::bind(self.process.product.app, &run_name(run));
-                Entered::Served {
+                ReadyFrontend::Served {
                     stderr,
                     socket: socket.map_err(|why| why.to_string()),
-                    founder: founder.expect("a served one is entered once"),
+                    starter: starter.expect("a served one is entered once"),
                 }
             }
         })
@@ -950,7 +956,7 @@ impl Launching<'_> {
     /// Stay until every agent of `living` is dead, and `end` it.
     fn attend<L>(
         &self,
-        entered: Entered,
+        entered: ReadyFrontend,
         living: L,
         staged: &[(AgentId, PostId)],
         host: impl Fn(&L) -> &Host,
@@ -958,7 +964,7 @@ impl Launching<'_> {
     ) -> Result<(), String> {
         let (run, info, bureau) = (self.run, &self.info, &self.opened.bureau);
         match entered {
-            Entered::Headless(format) => {
+            ReadyFrontend::Headless(format) => {
                 let host = host(&living);
                 let result = if let &[(root, seed)] = staged {
                     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
@@ -978,10 +984,10 @@ impl Launching<'_> {
                 };
                 combine_failures(result, &end(living))
             }
-            Entered::Served {
+            ReadyFrontend::Served {
                 stderr,
                 socket,
-                founder: (input, output),
+                starter: (input, output),
             } => {
                 let product = self.process.product;
                 let stays = matches!(
@@ -999,11 +1005,11 @@ impl Launching<'_> {
                     host(&living).port().dissolve_when_idle(idle);
                 }
                 hub.open_to(socket.as_ref().ok(), |handle| {
-                    // The founder reads our stderr until here, to say why a founding failed.
+                    // The starting window reads stderr until here to report startup errors.
                     stderr.keep();
                     let (handle, run) = (Arc::clone(handle), run.clone());
-                    // Not joined: a founder that does not read holds up nobody.
-                    let founder = std::thread::Builder::new().spawn(move || {
+                    // Not joined: a starter that does not read holds up nobody.
+                    let starter = std::thread::Builder::new().spawn(move || {
                         let hub = &handle.hub;
                         // Lets go of `run` before `handle`, whose end is waited for.
                         let _gone = Finally(move || {
@@ -1013,16 +1019,16 @@ impl Launching<'_> {
                         });
                         drop(handle.hub.serve(input, output));
                     });
-                    if founder.is_err() {
+                    if starter.is_err() {
                         hub.end_run();
                     }
                     hub.follow(host(&living).feed());
                     let failures = end(living);
                     hub.ended(&failures);
-                    let founder = founder.map(drop);
-                    let founder =
-                        founder.map_err(|why| format!("the founder cannot be served: {why}"));
-                    combine_failures(founder, &failures)
+                    let starter = starter.map(drop);
+                    let starter = starter
+                        .map_err(|why| format!("the starting window cannot be served: {why}"));
+                    combine_failures(starter, &failures)
                 })
             }
         }
@@ -1065,7 +1071,7 @@ fn prepare_provider(
     folder: &Path,
     holdings: &Holdings,
     resumed: bool,
-) -> Result<Opened, String> {
+) -> Result<LaunchAccounts, String> {
     let own = resumed && on.model.is_none();
     if own && (on.provider.is_some() || on.effort.is_some() || on.max_tokens.is_some()) {
         return Err(
@@ -1112,7 +1118,7 @@ fn prepare_provider(
         Opening::Restored(choice) => Ok(choice),
         Opening::Choose(why) => Err(why),
     };
-    Ok(Opened {
+    Ok(LaunchAccounts {
         bureau,
         choice,
         tuning,
@@ -1219,7 +1225,7 @@ fn run_at(
             },
         };
     }
-    let launching = Launching {
+    let launching = PendingLaunch {
         info: session_info(c, sandbox, cwd.as_path(), &system),
         c,
         mode,
@@ -1283,7 +1289,7 @@ fn run_vm(
         let (files, interactive) = (&c.system_files, !mode.is_headless());
         prompt::assemble_guest(files, &host_folders, interactive, c.edit, profile)
     })?;
-    let launching = Launching {
+    let launching = PendingLaunch {
         info: session_info(c, sandbox, &folder, &system),
         c,
         mode,
@@ -1375,7 +1381,7 @@ fn export(target: &Path, agent: Option<&str>, out: Option<&Path>) -> Result<(), 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
-    use super::{Frontend, Host, Launching, Opened, Process, session_info};
+    use super::{Frontend, Host, LaunchAccounts, PendingLaunch, Process, session_info};
     use crate::agent::LaunchEngine;
     use crate::app::{self, Scratch};
     use crate::bus::Idle;
@@ -1431,21 +1437,21 @@ mod tests {
             product: &crate::product::EXARCH_PRODUCT,
             holdings: Holdings::offline_for_test(CredentialStore::default()),
             stop: crate::signals::stop(),
-            founder: std::cell::Cell::default(),
+            starter: std::cell::Cell::default(),
         };
-        let found = |args: &[&str]| {
+        let start = |args: &[&str]| {
             let scratch = Arc::new(Scratch::for_test(app::EXARCH, "launch-config").unwrap());
             let c = crate::cli::Cli::try_parse_from(
                 std::iter::once("exarch").chain(args.iter().copied()),
             )
             .unwrap();
             let sandbox = crate::policy::Sandbox::for_test("dangerous");
-            let cfg = Launching {
+            let cfg = PendingLaunch {
                 c: &c.launch,
                 mode: Frontend::of(&c),
                 run: &scratch.test_sibling("run").unwrap(),
                 info: session_info(&c.launch, &sandbox, sandbox.cwd.as_path(), ""),
-                opened: Opened {
+                opened: LaunchAccounts {
                     bureau: Arc::new(Bureau::scripted([])),
                     choice: Err(None),
                     tuning: Tuning::default(),
@@ -1477,7 +1483,7 @@ mod tests {
             ),
             (&["--agent-idle", "never"][..], Idle::Never),
         ] {
-            let host = found(args);
+            let host = start(args);
             assert_eq!(host.fleet().launch.policy.agent_idle, idle);
             assert_eq!(host.end(), [] as [String; 0]);
         }

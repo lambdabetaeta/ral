@@ -175,11 +175,11 @@ impl Emitter {
     /// The root of a new run, and the run's directory.
     ///
     /// # Panics
-    /// Panics if the run cannot be founded.
+    /// Panics if the run cannot be started.
     #[cfg(test)]
     pub fn for_test() -> (TestDir, Self) {
         let dir = OwnDir::for_test("emitter").expect("a test directory");
-        let founding = Decision::Found {
+        let starting = Decision::Start {
             started: Started {
                 name: "test".into(),
                 selected: Selected::for_test("test"),
@@ -192,13 +192,13 @@ impl Emitter {
             machine: false,
             system: String::new(),
         };
-        let (run, _) = Run::found(
+        let (run, _) = Run::start(
             &dir,
             &SessionScope::default(),
             FleetBus::session().0,
-            founding,
+            starting,
         )
-        .expect("a founding line");
+        .expect("a first line");
         (dir, run.emitter(AgentId::new(0)))
     }
 

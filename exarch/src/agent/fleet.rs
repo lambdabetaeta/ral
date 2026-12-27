@@ -178,13 +178,13 @@ impl Fleet {
             index: BuiltinIndex::resolve(Vec::new()),
             _scratch: Some(scratch),
         });
-        let founder = super::build::FIRST_ID;
+        let starter = super::build::FIRST_ID;
         let name = "fixture".to_owned();
-        let (log, _) = Run::found(
+        let (log, _) = Run::start(
             prepared.launch.run_dir(),
             &prepared.scope,
             prepared.publisher.clone(),
-            Decision::Found {
+            Decision::Start {
                 started: Started {
                     name: name.clone(),
                     selected: Selected::for_test("test-model"),
@@ -198,17 +198,14 @@ impl Fleet {
                 system: String::new(),
             },
         )
-        .expect("fixture founding line");
+        .expect("fixture first line");
         let (fleet, feed) = prepared.install(log);
         *fleet.feed.lock_ignore_poison() = Some(feed);
         let who = fleet
             .launch
-            .root(founder, name.as_str().into(), fleet.log.scope());
+            .root(starter, name.as_str().into(), fleet.log.scope());
         let mailbox = AgentMailbox::new(who, Arc::clone(&fleet.log));
-        mailbox
-            .emitter()
-            .attach()
-            .expect("fixture founder attaches");
+        mailbox.emitter().attach().expect("fixture root attaches");
         assert!(fleet.fixture.set(Mutex::new(mailbox)).is_ok());
         fleet
     }

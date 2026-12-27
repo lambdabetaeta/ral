@@ -251,11 +251,11 @@ pub(super) fn scripted_child() {
     // there first. It lasts until the child ends.
     let (host, _bar) = match action {
         Action::Rest | Action::Resume => held(resume(&run, matches!(action, Action::Resume))),
-        Action::Post | Action::RetrySource => held(found(&run, action)),
+        Action::Post | Action::RetrySource => held(start(&run, action)),
         Action::DressedBatch => (dressed_batch(&run), None),
         Action::Tree => (tree(&run), None),
         Action::Timer => (timer(&run), None),
-        _ => (released(found(&run, action)), None),
+        _ => (released(start(&run, action)), None),
     };
     match action {
         Action::Post | Action::RetrySource => {
@@ -377,8 +377,8 @@ fn held(launch: Launch) -> (Host, Option<impl Drop>) {
     (released(launch), Some(bar))
 }
 
-fn found(run: &OwnDir, action: Action) -> Launch {
-    let scratch = Scratch::found(EXARCH, run, RunLock::try_acquire(run).unwrap()).unwrap();
+fn start(run: &OwnDir, action: Action) -> Launch {
+    let scratch = Scratch::start(EXARCH, run, RunLock::try_acquire(run).unwrap()).unwrap();
     let idle = || testkit::scripted("test-model", Script::new());
     let (provider, stage) = match action {
         Action::Batch | Action::Term => (
@@ -401,7 +401,7 @@ fn found(run: &OwnDir, action: Action) -> Launch {
         },
         _ => config(run),
     };
-    Launch::founding(
+    Launch::starting(
         policy,
         SYSTEM.into(),
         LaunchEngine::for_test(Arc::new(scratch)),
@@ -443,7 +443,7 @@ fn resume(run: &OwnDir, seed: bool) -> Launch {
 const MARKER: &str = "crash-shell-entry";
 
 fn dressed_owner(run: &OwnDir) -> Agent {
-    let scratch = Scratch::found(EXARCH, run, RunLock::try_acquire(run).unwrap()).unwrap();
+    let scratch = Scratch::start(EXARCH, run, RunLock::try_acquire(run).unwrap()).unwrap();
     Agent::for_test_with(TestLaunch {
         policy: config(run),
         system: SYSTEM.into(),

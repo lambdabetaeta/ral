@@ -116,7 +116,7 @@ impl PendingOwner {
 }
 
 impl PreparedFleet {
-    pub(crate) fn found(
+    pub(crate) fn start(
         self,
         first: Engine,
         provider: Arc<Provider>,
@@ -127,7 +127,7 @@ impl PreparedFleet {
             .map_err(|why| unstarted(&why.into_disconnect(), self.launch.run_dir()))?;
         let root = PreparedAgent::new(&self.launch, who, first, provider, grants, None)
             .map_err(io::Error::other)?;
-        Ok(super::recover::PreparedRun::found(self, root))
+        Ok(super::recover::PreparedRun::start(self, root))
     }
 }
 

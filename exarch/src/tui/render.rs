@@ -195,7 +195,7 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
     let total_usage = app.total_usage();
     let status_model = status_model(app);
     // Whether `/detach` would leave an exarchate that goes on.
-    let leaves = app.window.founded() && app.window.run_info().alone.is_none();
+    let leaves = app.window.started() && app.window.run_info().alone.is_none();
     // Field-wise from here: the editor draws through `&mut prompt_state` while
     // the rest of the frame reads its siblings.
     let App {
@@ -322,7 +322,7 @@ pub(super) fn status_model(app: &App) -> String {
         let effort = effort_label(&tuning.effort).unwrap_or("custom");
         format!("{label}/{model} ({effort})")
     };
-    if !app.window.founded() {
+    if !app.window.started() {
         return "no model".into();
     }
     let focused = app.tabs.focused();

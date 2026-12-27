@@ -1,4 +1,4 @@
-//! An exarchate in a thread of a test, founded as one in a process of its own is.
+//! Starts an exarchate on a test thread instead of in a child process.
 
 use super::serve::Hub;
 use super::words::RunInfo;
@@ -13,13 +13,13 @@ use std::io::{self, PipeReader, Read};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-/// The founder receives a stream and can read why startup failed.
-struct Founded {
+/// The exarchate's output, including any startup error.
+struct ChildOutput {
     stream: PipeReader,
     why: Arc<Mutex<String>>,
 }
 
-impl Read for Founded {
+impl Read for ChildOutput {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         match self.stream.read(buffer)? {
             0 => ended(&std::mem::take(&mut *self.why.lock_ignore_poison())),
@@ -41,7 +41,7 @@ pub fn scripted(
     let (stream, to_window) = io::pipe()?;
     let why = Arc::<Mutex<String>>::default();
     let said = Arc::clone(&why);
-    let _founding = thread::Builder::new().spawn(move || {
+    let _starting = thread::Builder::new().spawn(move || {
         // Dropped once why is said.
         let to_window = to_window;
         let (host, project) = match begin() {
@@ -67,6 +67,6 @@ pub fn scripted(
             hub.ended(&host.end());
         });
     })?;
-    let ends: Ends = (Box::new(Founded { stream, why }), Box::new(to_run));
+    let ends: Ends = (Box::new(ChildOutput { stream, why }), Box::new(to_run));
     Opening::on(ends, notify)
 }

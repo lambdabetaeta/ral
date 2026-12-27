@@ -187,8 +187,7 @@ fn explain_answers_every_agent_helper_with_its_doc() {
     }
 }
 
-/// What a failed call completed, its bindings and its `cd`, stands for the
-/// next one; what came after the failure never ran.
+/// Bindings and directory changes made before failure persist to the next call.
 #[test]
 fn tool_call_partial_effects_persist_on_error() {
     let engine = fresh();
@@ -622,7 +621,7 @@ fn with_surface_feed<T>(observe: impl FnOnce(Emitter, &FleetBus) -> T) -> T {
         grants: ral_core::protocol::RecordedGrants::default(),
         began: None,
     };
-    let founding = Decision::Found {
+    let starting = Decision::Start {
         started,
         tools: false,
         place: None,
@@ -630,7 +629,7 @@ fn with_surface_feed<T>(observe: impl FnOnce(Emitter, &FleetBus) -> T) -> T {
         machine: false,
         system: String::new(),
     };
-    let (run, _) = Run::found(&dir, &root, publisher, founding).unwrap();
+    let (run, _) = Run::start(&dir, &root, publisher, starting).unwrap();
     let recorder = run.emitter(AgentId::new(0));
     recorder
         .attach_for_test("surface", None, &root.child())
@@ -1042,8 +1041,7 @@ mod self_layer {
     }
 }
 
-/// What an agent printed is not for one that reads less: neither by ral's own
-/// hand nor by a program's, in a block, or resumed over a scratch at another path.
+/// Narrower grants bar reading earlier output through ral or programs, even after resume.
 #[cfg(target_os = "linux")]
 #[test]
 fn what_was_printed_is_not_for_one_that_reads_less() {

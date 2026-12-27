@@ -530,18 +530,18 @@ impl Run {
         Arc::new(run)
     }
 
-    /// Start a run in `dir` with its founding line, which is durable on return.
+    /// Start a run in `dir`. Its first line is durable on return.
     #[cfg(test)]
-    pub(crate) fn found(
+    pub(crate) fn start(
         dir: &OwnDir,
         scope: &SessionScope,
         publisher: Arc<Publisher>,
-        founding: Decision,
+        starting: Decision,
     ) -> Result<(Arc<Self>, Commit), Unavailable> {
-        let mut draft = Draft::founding(dir, now_unix_ms());
+        let mut draft = Draft::starting(dir, now_unix_ms());
         let mut commits = draft
-            .push(Line::Decision(founding))
-            .expect("a founding line applies to the empty run");
+            .push(Line::Decision(starting))
+            .expect("a first line applies to the empty run");
         let recovered = draft.publish().map_err(|unwritten| {
             let (Unwritten::Untouched(error) | Unwritten::Uncertain(error)) = unwritten;
             Unavailable::Failed(Arc::new(Failure::recording(
@@ -551,7 +551,7 @@ impl Run {
             )))
         })?;
         let run = Self::new(recovered.log, scope, publisher);
-        let commit = commits.pop().expect("a founding has one slice");
+        let commit = commits.pop().expect("a first line has one slice");
         run.syncs.lock_ignore_poison().push(commit.number());
         Ok((run, commit))
     }

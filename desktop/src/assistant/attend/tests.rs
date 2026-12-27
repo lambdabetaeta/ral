@@ -74,7 +74,7 @@ fn play(script: Script) -> Play {
 
 impl Play {
     /// The exarchate in `run`, over the folder at `dir`.
-    fn found(self, run: &OwnDir, dir: &Path) -> Result<(Host, OwnDir), String> {
+    fn start(self, run: &OwnDir, dir: &Path) -> Result<(Host, OwnDir), String> {
         let scratch = Arc::new(Scratch::for_test(EXARCH, "attend").unwrap());
         let workspace: Workspace = |_, folders, scratch| {
             for_workspace(Profile::Dangerous, folders, scratch).map_err(|e| e.plain())
@@ -130,15 +130,15 @@ impl Play {
         std::fs::write(shop.path().join("a.txt"), "one\n").unwrap();
         let first = std::mem::take(&mut self.first);
         let (dir, own) = (shop.path().to_path_buf(), run.clone());
-        hear(&run, first, move || self.found(&own, &dir), on)
+        hear(&run, first, move || self.start(&own, &dir), on)
     }
 }
 
-/// The conversation with what `found` founds in `run`.
+/// Open a conversation on the run returned by `start`.
 fn hear(
     run: &OwnDir,
     first: Vec<Request>,
-    found: impl FnOnce() -> Result<(Host, OwnDir), String> + Send + 'static,
+    start: impl FnOnce() -> Result<(Host, OwnDir), String> + Send + 'static,
     mut on: impl FnMut(&Value, &Asker),
 ) -> Outcome {
     let (page, heard) = mpsc::channel();
@@ -147,7 +147,7 @@ fn hear(
     }
     let mut updates = Vec::new();
     let news = page.clone();
-    let opening = scripted(found, move || drop(news.send(Incoming::WindowEvent)));
+    let opening = scripted(start, move || drop(news.send(Incoming::WindowEvent)));
     let opening = opening.map_err(|why| why.to_string());
     let end = converse(
         || opening,
@@ -831,12 +831,12 @@ fn a_start_that_fails_says_why_and_gives_the_words_back() {
 }
 
 #[test]
-fn a_panic_as_it_is_founded_says_so_and_words_still_come_back() {
+fn a_panic_as_it_is_started_says_so_and_words_still_come_back() {
     let (page, heard) = mpsc::channel();
     ask(&page, send("a"));
     let mut said = String::new();
-    let founding = || panic!("no thread");
-    let end = converse(founding, &WORKSPACE, RuntimeMode::Host, &heard, |update| {
+    let starting = || panic!("no thread");
+    let end = converse(starting, &WORKSPACE, RuntimeMode::Host, &heard, |update| {
         said += &serde_json::to_string(&update).unwrap();
     });
     assert!(said.contains("driver stopped unexpectedly"), "{said}");

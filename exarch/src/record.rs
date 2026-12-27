@@ -310,7 +310,7 @@ pub struct Started {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lineage {
-    Found,
+    Start,
     Helper { parent: AgentId },
     New { actor: AgentId },
     Branch { actor: AgentId },
@@ -320,13 +320,13 @@ impl Lineage {
     pub fn parent(self) -> Option<AgentId> {
         match self {
             Self::Helper { parent } => Some(parent),
-            Self::Found { .. } | Self::New { .. } | Self::Branch { .. } => None,
+            Self::Start { .. } | Self::New { .. } | Self::Branch { .. } => None,
         }
     }
 
     pub fn actor(self) -> Option<AgentId> {
         match self {
-            Self::Found { .. } => None,
+            Self::Start { .. } => None,
             Self::Helper { parent } => Some(parent),
             Self::New { actor } | Self::Branch { actor } => Some(actor),
         }

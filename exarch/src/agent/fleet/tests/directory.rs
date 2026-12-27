@@ -9,7 +9,7 @@ use ral_core::process::CancelCause;
 use std::sync::Barrier;
 
 /// The fixture fleet's own agent, which every survey shows.
-const FOUNDER: crate::record::AgentId = crate::agent::build::FIRST_ID;
+const STARTER: crate::record::AgentId = crate::agent::build::FIRST_ID;
 
 #[test]
 fn a_reserved_name_counts_construction_until_it_is_dropped() {
@@ -18,7 +18,7 @@ fn a_reserved_name_counts_construction_until_it_is_dropped() {
     let name = fleet.log.name("building").unwrap();
     assert_eq!(name.name(), "building");
     assert!(!fleet.log.all_names_free());
-    assert_eq!(fleet.log.living(), [FOUNDER]);
+    assert_eq!(fleet.log.living(), [STARTER]);
     assert!(fleet.log.named("building").is_err());
     assert_eq!(
         fleet.log.name("building").err(),
@@ -102,7 +102,7 @@ fn a_certified_close_hides_the_agent_but_reserves_its_name_until_teardown() {
     assert!(fleet.log.emitter(child.id()).is_synced());
     assert!(fleet.log.named("child").is_err());
     assert_eq!(roster::listing(&root, &fleet).len(), 1);
-    assert_eq!(fleet.log.living(), [FOUNDER, root.id()]);
+    assert_eq!(fleet.log.living(), [STARTER, root.id()]);
     assert!(!fleet.log.all_names_free());
     assert_eq!(
         fleet.log.name("child").err(),
@@ -211,7 +211,7 @@ fn a_second_root_is_outside_the_first_roots_tree_and_roots_are_sorted() {
     assert!(!branch.who().is_below(root.id()));
     assert_eq!(
         fleet.log.living(),
-        [FOUNDER, root.id(), child.id(), branch.id()]
+        [STARTER, root.id(), child.id(), branch.id()]
     );
     assert_eq!(
         fleet
@@ -220,7 +220,7 @@ fn a_second_root_is_outside_the_first_roots_tree_and_roots_are_sorted() {
             .iter()
             .map(AgentAddress::id)
             .collect::<Vec<_>>(),
-        [FOUNDER, root.id(), branch.id()]
+        [STARTER, root.id(), branch.id()]
     );
     fleet.log.exit_root(branch.id(), Cause::Cancelled);
     assert_eq!(fleet.log.roots().len(), 2);

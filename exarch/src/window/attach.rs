@@ -1,8 +1,8 @@
 //! Windows on runs that live in processes of their own: on this machine over their sockets, at a
 //! place over a link that ends in `exarch window` there.
 
-use super::found::named;
 use super::socket::Half;
+use super::start::named;
 use super::words::Greeting;
 use super::{Ends, Opening, Window, WindowEvent, begin, greeted, socket};
 use crate::app::{App, EXARCH, ManagedRun, parse_run_name};

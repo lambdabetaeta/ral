@@ -1,6 +1,6 @@
 use super::Sink;
 use crate::bus::Signal;
-use crate::bus::emitter::tests::founded;
+use crate::bus::emitter::tests::started;
 use crate::record::{AgentId, Commit, Forensic, NonEmpty, Record, Recorded, Transient};
 
 const ROOT: AgentId = AgentId::new(0);
@@ -38,7 +38,7 @@ impl Sink for Batches {
 
 #[test]
 fn accept_routes_birth_commit_records_and_transient_in_feed_order() {
-    let (_dir, scope, feed, run) = founded("bus-sink");
+    let (_dir, scope, feed, run) = started("bus-sink");
     let recorder = run.emitter(ROOT);
     recorder
         .attach_for_test("root", None, &scope.child())

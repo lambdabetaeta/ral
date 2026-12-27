@@ -289,7 +289,7 @@ fn a_resumed_one_works_in_its_own_folder_or_where_a_base_is_typed_once_that_is_g
     assert!(moved.join("thyme").exists());
     quit(window);
 
-    // What its grants call `cwd` would be the home, or nothing.
+    // The recorded `cwd` would resolve to home or to a missing path.
     std::fs::rename(&moved, &work).unwrap();
     for leads in [here.home.path(), &moved] {
         std::os::unix::fs::symlink(leads, &moved).unwrap();
@@ -380,7 +380,7 @@ fn a_window_goes_from_one_to_another_and_the_one_left_goes_on() {
     window.shows("parsley");
     quit(window);
 
-    // Neither lives: it is the one that spoke last, though it was founded first.
+    // Neither lives: it is the one that spoke last, though it was started first.
     let window = Pane::open(&mut here.exarch(&["--resume"]));
     window.shows("thyme");
     quit(window);

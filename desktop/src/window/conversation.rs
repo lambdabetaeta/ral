@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, mpsc};
 
 use super::state::{Accounts, Handle, Running};
 use crate::assistant::attend::{self, End, Incoming, Request};
-use crate::assistant::founding;
+use crate::assistant::starting;
 use crate::desktop_app::{DesktopApp, RuntimeMode, StartOptions};
 use crate::page::messages::{
     Choice, ChosenFolder, ConversationEvent, ConversationRow, ConversationUpdate, FolderChange,
@@ -184,7 +184,7 @@ pub(crate) fn start_conversation(
     attempt: String,
 ) -> Result<(), String> {
     converse(app, options.runtime, attempt, move |holdings, notify| {
-        founding::begin(options, &folders, holdings, choice, notify)
+        starting::begin(options, &folders, holdings, choice, notify)
     })
 }
 

@@ -115,7 +115,7 @@ pub(crate) struct RunInfo {
     pub(crate) run: String,
     pub(crate) card: Card,
     pub(crate) resumed: BTreeMap<AgentId, Resumed>,
-    /// Why no window but its founder's can come to it.
+    /// Why no other window can attach.
     pub(crate) alone: Option<String>,
 }
 

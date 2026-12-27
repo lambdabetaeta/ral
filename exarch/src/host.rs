@@ -47,7 +47,7 @@ impl Host {
         recorded: RecordedGrants,
         stage: Option<Stage>,
     ) -> io::Result<(Self, Vec<(AgentId, PostId)>)> {
-        Launch::founding(cfg, system, engine, provider, recorded, stage)?.activate()
+        Launch::starting(cfg, system, engine, provider, recorded, stage)?.activate()
     }
 
     /// Reopen and launch the human's open children in a recorded run. `provider`
@@ -160,7 +160,7 @@ struct Launch {
 }
 
 impl Launch {
-    fn founding(
+    fn starting(
         cfg: LaunchConfig,
         system: String,
         engine: LaunchEngine,
@@ -188,17 +188,17 @@ impl Launch {
         let sandboxed = cfg.sandbox.clone().map(LocalControl::Sandboxed);
         let prepare = || {
             let (fleet, engine) = Fleet::prepare(cfg, system, engine, recorded)?;
-            let prepared = fleet.found(engine, provider)?;
-            let founder = AgentId::new(0);
-            let mut draft = Draft::founding(&dir, crate::app::now_unix_ms());
+            let prepared = fleet.start(engine, provider)?;
+            let starter = AgentId::new(0);
+            let mut draft = Draft::starting(&dir, crate::app::now_unix_ms());
             let _ = draft
-                .push(Line::Decision(prepared.founding()))
+                .push(Line::Decision(prepared.start_decision()))
                 .map_err(io::Error::other)?;
             for told in briefed.into_iter().chain(sandboxed) {
                 let rows = NonEmpty::one(told.into());
                 let _ = draft
                     .push(Line::Local {
-                        agent: founder,
+                        agent: starter,
                         rows,
                     })
                     .map_err(io::Error::other)?;
@@ -207,12 +207,12 @@ impl Launch {
             if let Some(text) = prompt {
                 let commits = draft
                     .push(Line::Decision(Decision::Stage(NonEmpty::one((
-                        founder,
+                        starter,
                         SeedKind::Prompt,
                         text,
                     )))))
                     .map_err(io::Error::other)?;
-                seeds.push((founder, PostId::of(&commits[0])));
+                seeds.push((starter, PostId::of(&commits[0])));
             }
             check_stop(stop.as_ref())?;
             Ok((prepared, draft, seeds))

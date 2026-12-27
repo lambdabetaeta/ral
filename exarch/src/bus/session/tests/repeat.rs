@@ -151,7 +151,7 @@ fn opening_text(context: &Context) -> String {
 #[test]
 fn every_prefix_of_the_recovery_batch_converges() {
     let dir = fixture_dir("recovery-cuts");
-    let root = founding(&dir, "original system", RecordedGrants::default());
+    let root = starting(&dir, "original system", RecordedGrants::default());
     let root_id = root.id();
     let (child_id, lost_id, below_id) = (AgentId::new(1), AgentId::new(2), AgentId::new(3));
     let mut child = mnemon(&root, child_id);

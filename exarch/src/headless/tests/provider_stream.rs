@@ -362,7 +362,7 @@ fn signed_streams_survive_durable_admission_resume_and_native_continuation() {
     let provider = server.provider(Billing::Metered(Prices::Catalog));
     let run_dir = OwnDir::for_test("signed-stream").unwrap();
     let lock = RunLock::try_acquire(&run_dir).unwrap();
-    let scratch = Arc::new(Scratch::found(EXARCH, &run_dir, lock).unwrap());
+    let scratch = Arc::new(Scratch::start(EXARCH, &run_dir, lock).unwrap());
     let (host, staged) = Host::start(
         config(&run_dir),
         "system".into(),
@@ -505,7 +505,7 @@ fn an_s1_failure_prevents_the_initial_or_retried_http_request() {
     }
 }
 
-/// What one headless run over `replies` answered, metered, recorded and sent.
+/// One headless run's result, usage, record and requests.
 struct Ran {
     result: Value,
     usage: Usage,

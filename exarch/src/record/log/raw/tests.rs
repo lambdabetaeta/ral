@@ -147,18 +147,18 @@ fn an_empty_field_is_not_written() {
         })
         .into(),
     );
-    let found = decisions().swap_remove(0);
-    let Decision::Found {
+    let start = decisions().swap_remove(0);
+    let Decision::Start {
         started,
         tools,
         place,
         system,
         ..
-    } = found
+    } = start
     else {
         panic!("the first decision founds");
     };
-    let found = Line::Decision(Decision::Found {
+    let start = Line::Decision(Decision::Start {
         started,
         tools,
         place,
@@ -169,7 +169,7 @@ fn an_empty_field_is_not_written() {
     let empty: [(Line, &[&str]); 3] = [
         (briefed, &["folders", "outcome", "profile"]),
         (lasting, &["withdrawn", "outcome", "profile"]),
-        (found, &["returns", "machine"]),
+        (start, &["returns", "machine"]),
     ];
     for (line, fields) in empty {
         let (_, bytes) = seal(0, &line);
@@ -710,7 +710,7 @@ fn decisions() -> Vec<Decision> {
         wakeup,
     };
     let mut decisions = vec![
-        Decision::Found {
+        Decision::Start {
             started: started.clone(),
             tools: true,
             place: None,

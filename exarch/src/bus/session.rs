@@ -101,11 +101,11 @@ impl AgentLog {
             grants: RecordedGrants::default(),
             began: None,
         };
-        let (run, mut commit) = Run::found(
+        let (run, mut commit) = Run::start(
             &dir,
             &root,
             FleetBus::session().0,
-            Decision::Found {
+            Decision::Start {
                 started: started.clone(),
                 tools: true,
                 place: None,

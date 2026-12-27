@@ -160,7 +160,7 @@ fn a_broken_ancestry_link_is_refused_by_path_and_fault() {
 fn a_moved_run_resumes_and_reads_its_inherited_turns_back() {
     let owner = fixture_dir("movable");
     let run = owner.create_dir("original").unwrap();
-    let mut parent = founding(&run, "", RecordedGrants::default());
+    let mut parent = starting(&run, "", RecordedGrants::default());
     complete_round(&mut parent, "one", "answer one");
     gist_and_fold(&mut parent, &[(1, 2, "one")]);
     let child = mnemon(&parent, AgentId::new(1));

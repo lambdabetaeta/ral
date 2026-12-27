@@ -1,9 +1,9 @@
 //! `exarch --detach`, `attach` and `list` as they are used: a run on a machine behind an `sshd`, or
 //! here, and windows on it, each on a terminal of its own. The model is a script.
 
-use crate::founding::Home;
 use crate::model::{Model, declare, soon};
 use crate::place::{EXARCH, Ssh, log_in, rows, running};
+use crate::starting::Home;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::process::{Pid, Signal, kill_process, setsid};
 use rustix::{fs, process, pty, termios};
@@ -437,7 +437,7 @@ fn go(work: &Path, paths: &[PathBuf]) {
     std::fs::rename(work.join("go.new"), work.join("go")).unwrap();
 }
 
-/// What the last command said of the paths that it tried.
+/// The last command's report on the paths it tried.
 fn tried(model: &Model, times: usize) -> String {
     soon("end of the trial", || {
         let heard = model.heard();

@@ -32,7 +32,7 @@ fn started(name: &str) -> Started {
 }
 
 fn head() -> Line {
-    Line::Decision(Decision::Found {
+    Line::Decision(Decision::Start {
         started: started("main"),
         tools: false,
         place: None,
@@ -132,8 +132,8 @@ fn export_never_creates_a_lock_or_destination_on_refusal() {
     assert!(unpublished.contains("not published"), "{unpublished}");
     assert!(held.run.stat("run.lock").is_none());
     let _lock = RunLock::try_acquire(&held.run).unwrap();
-    let founding = export_run(&held, None, Some(&dest)).unwrap_err();
-    assert!(founding.contains("not published"), "{founding}");
+    let starting = export_run(&held, None, Some(&dest)).unwrap_err();
+    assert!(starting.contains("not published"), "{starting}");
     assert!(held.run.stat(RECORD).is_none());
     held.run.make_dir(RECORD).unwrap();
     assert!(export_run(&held, None, Some(&dest)).is_err());
@@ -227,7 +227,7 @@ fn export_lists_closed_heads_on_ambiguity_and_renders_only_the_explicit_id() {
     let mut closed = human_child(&mut root, Memory::Amnemon, Some("2".into())).unwrap();
     let mut later = human_child(&mut root, Memory::Amnemon, Some("later".into())).unwrap();
     assert_eq!((closed.id().get(), later.id().get()), (1, 2));
-    close_exchange(&mut root, "founding prompt", "reply");
+    close_exchange(&mut root, "first prompt", "reply");
     close_exchange(&mut closed, "closed prompt", "reply");
     close_exchange(&mut later, "later prompt", "reply");
     closed.mailbox.close(Cause::Ended, None).unwrap();
@@ -257,7 +257,7 @@ fn export_lists_closed_heads_on_ambiguity_and_renders_only_the_explicit_id() {
             .join(format!("{selector}.txt").replace(':', "-"));
         export_run(&held, Some(selector), Some(&dest)).unwrap();
         let rendered = std::fs::read_to_string(&dest).unwrap();
-        for prompt in ["founding prompt", "closed prompt", "later prompt"] {
+        for prompt in ["first prompt", "closed prompt", "later prompt"] {
             assert_eq!(
                 rendered.contains(prompt),
                 prompt == expected,

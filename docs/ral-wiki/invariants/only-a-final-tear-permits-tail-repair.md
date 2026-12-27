@@ -1,6 +1,6 @@
 # Only a final tear permits tail repair
 
-**Only an unterminated final fragment or a final line failing syntax or its sum, after a valid founding line, is cut from the record.**
+**Only an unterminated final fragment or a final line failing syntax or its sum, after a valid start line, is cut from the record.**
 
 ## Why
 

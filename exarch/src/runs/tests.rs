@@ -26,19 +26,19 @@ fn append_line(run: &OwnDir, line: &Line) {
     run.append(app::RECORD).unwrap().write_all(&bytes).unwrap();
 }
 
-fn found(run: &OwnDir) {
-    found_as(run, &Setting::Here, false, "test-model");
+fn start(run: &OwnDir) {
+    start_with(run, &Setting::Here, false, "test-model");
 }
 
 fn at(place: &str) -> Setting {
     Setting::At(place.into())
 }
 
-fn found_as(run: &OwnDir, setting: &Setting, returns: bool, model: &str) {
+fn start_with(run: &OwnDir, setting: &Setting, returns: bool, model: &str) {
     drop(app::RunLock::try_acquire(run).unwrap());
     append_line(
         run,
-        &Line::Decision(Decision::Found {
+        &Line::Decision(Decision::Start {
             started: Started {
                 name: "main".into(),
                 selected: Selected::for_test(model),
@@ -69,9 +69,9 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
                     .unwrap()
             };
             let older = new(0);
-            found(&older);
+            start(&older);
             said(&older, "an older one");
-            let scratch = Scratch::found(
+            let scratch = Scratch::start(
                 app::EXARCH,
                 &older,
                 app::RunLock::try_existing(&older).unwrap(),
@@ -80,7 +80,7 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
             let scratch_path = scratch.path().to_owned();
             drop(scratch);
             let closed = new(1);
-            found(&closed);
+            start(&closed);
             append_line(
                 &closed,
                 &Line::Decision(Decision::Close {
@@ -92,12 +92,12 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
                 }),
             );
             let placed = new(5);
-            found_as(&placed, &at("box"), false, "test-model");
+            start_with(&placed, &at("box"), false, "test-model");
             said(&placed, "at a place");
             let chat = new(2);
-            found_as(&chat, &Setting::Chat, false, "test-model");
+            start_with(&chat, &Setting::Chat, false, "test-model");
             let machine = new(6);
-            found_as(&machine, &Setting::Machine, false, "test-model");
+            start_with(&machine, &Setting::Machine, false, "test-model");
             said(&machine, "in a machine");
             let unpublished = new(3);
             let held = new(4);
@@ -182,7 +182,7 @@ fn headless_admission_refusals_leave_the_run_and_scratch_alone() {
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
             let older = project.create_dir("2026-08-13-120000-42").unwrap();
-            found(&older);
+            start(&older);
             append_line(
                 &older,
                 &Line::Local {
@@ -197,7 +197,7 @@ fn headless_admission_refusals_leave_the_run_and_scratch_alone() {
                 },
             );
             drop(
-                Scratch::found(
+                Scratch::start(
                     app::EXARCH,
                     &older,
                     app::RunLock::try_existing(&older).unwrap(),
@@ -205,9 +205,9 @@ fn headless_admission_refusals_leave_the_run_and_scratch_alone() {
                 .unwrap(),
             );
             let run = project.create_dir("2026-08-13-120001-42").unwrap();
-            found(&run);
+            start(&run);
             let scratch =
-                Scratch::found(app::EXARCH, &run, app::RunLock::try_existing(&run).unwrap())
+                Scratch::start(app::EXARCH, &run, app::RunLock::try_existing(&run).unwrap())
                     .unwrap();
             let scratch_path = scratch.path().to_owned();
             drop(scratch);
@@ -267,12 +267,12 @@ fn a_headless_continue_with_nothing_interrupted_is_refused_by_the_planner() {
                 .unwrap()
                 .create_dir("2026-08-13-120000-42")
                 .unwrap();
-            found(&run);
+            start(&run);
             said(&run, "done with");
             let posts = NonEmpty::one(serde_json::from_str("2").unwrap());
             control(&run, LocalControl::Withdrawn { posts });
             drop(
-                Scratch::found(app::EXARCH, &run, app::RunLock::try_existing(&run).unwrap())
+                Scratch::start(app::EXARCH, &run, app::RunLock::try_existing(&run).unwrap())
                     .unwrap(),
             );
             let bytes = run.read(app::RECORD).unwrap();
@@ -322,7 +322,7 @@ fn a_root_that_cannot_reopen_leaves_the_file_unchanged() {
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
             let run = project.create_dir("2026-08-13-120000-42").unwrap();
-            found_as(&run, &Setting::Here, false, "");
+            start_with(&run, &Setting::Here, false, "");
             run.append(app::RECORD).unwrap().write_all(b"{").unwrap();
             let bytes = run.read(app::RECORD).unwrap();
             let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
@@ -400,7 +400,7 @@ fn shared(run: &OwnDir, folders: Vec<RecordedFolder>) {
 
 fn scratch(run: &OwnDir) {
     let lock = app::RunLock::try_existing(run).unwrap();
-    drop(Scratch::found(app::EXARCH, run, lock).unwrap());
+    drop(Scratch::start(app::EXARCH, run, lock).unwrap());
 }
 
 fn nth(project: &OwnDir, second: u32) -> OwnDir {
@@ -432,7 +432,7 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
             let project = app::EXARCH.project(cwd).unwrap();
             let new = |second, setting: &Setting, returns, words: Option<&str>| {
                 let run = nth(&project, second);
-                found_as(&run, setting, returns, "test-model");
+                start_with(&run, setting, returns, "test-model");
                 words.inspect(|words| said(&run, words));
                 run
             };
@@ -513,7 +513,7 @@ fn a_claim_holds_the_lock_and_a_refused_one_lets_it_go() {
                 |run: &OwnDir| claim(app::EXARCH, run.clone(), options(&c, None), &Setting::Here);
             let [good, unbound] = [0, 1].map(|second| {
                 let run = nth(&project, second);
-                found(&run);
+                start(&run);
                 said(&run, "hi");
                 run
             });
@@ -540,7 +540,7 @@ fn a_bare_interactive_resume_passes_over_headless_and_apps_runs() {
             let project = app::EXARCH.project(cwd).unwrap();
             let [plain, apps, headless] = [0, 1, 2].map(|second| {
                 let run = nth(&project, second);
-                found_as(&run, &Setting::Here, second == 2, "test-model");
+                start_with(&run, &Setting::Here, second == 2, "test-model");
                 scratch(&run);
                 run
             });
@@ -576,7 +576,7 @@ fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
             let begun = |at: &Path, second, words: Option<&str>| {
                 let run = nth(&app::EXARCH.project(at).unwrap(), second);
                 drop(app::RunLock::try_acquire(&run).unwrap());
-                found(&run);
+                start(&run);
                 shared(&run, vec![folder.clone()]);
                 words.inspect(|words| said(&run, words));
                 run
@@ -587,7 +587,7 @@ fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
             // Not listed: one without words, and a terminal's.
             let _ = begun(cwd, 2, None);
             let terminals = nth(&app::EXARCH.project(&other).unwrap(), 3);
-            found(&terminals);
+            start(&terminals);
             said(&terminals, "gamma");
             assert!(app::EXARCH.windows().is_ok());
 
@@ -598,7 +598,7 @@ fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
 
             let used = |run| {
                 let lock = app::RunLock::try_existing(run).unwrap();
-                let scratch = Scratch::found(app::EXARCH, run, lock).unwrap();
+                let scratch = Scratch::start(app::EXARCH, run, lock).unwrap();
                 std::fs::write(scratch.path().join("secret"), "s").unwrap();
                 scratch
             };
@@ -661,13 +661,13 @@ fn a_sweep_clears_the_folders_in_which_nothing_was_said() {
             let dead = name(&begun(0));
             let unsaid = {
                 let run = begun(4);
-                found(&run);
+                start(&run);
                 name(&run)
             };
             let [held, more, logged] = [1, 2, 3].map(begun);
             let _lock = app::RunLock::try_existing(&held).unwrap();
             more.publish("notes", b"", Visibility::Private).unwrap();
-            found(&logged);
+            start(&logged);
             let words = (AgentId::new(0), SeedKind::Prompt, "hi".into());
             let staged = Decision::Stage(NonEmpty::one(words));
             append_line(&logged, &Line::Decision(staged));

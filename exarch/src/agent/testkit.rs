@@ -765,7 +765,7 @@ impl Agent {
         provider: Arc<Provider>,
     ) -> io::Result<Self> {
         let (fleet, engine) = Fleet::prepare(cfg, system, engine, RecordedGrants::default())?;
-        fleet.found(engine, provider)?.drive_found()
+        fleet.start(engine, provider)?.drive_start()
     }
 
     #[cfg(unix)]
@@ -808,8 +808,8 @@ impl Agent {
         let engine = LaunchEngine { factory, session };
         let (fleet, engine) = Fleet::prepare(policy, system, engine, RecordedGrants::default())?;
         let agent = fleet
-            .found(engine, scripted("test-model", Script::new()))?
-            .drive_found()?;
+            .start(engine, scripted("test-model", Script::new()))?
+            .drive_start()?;
         Ok((agent, scratch))
     }
 

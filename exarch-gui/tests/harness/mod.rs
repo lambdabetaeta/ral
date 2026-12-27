@@ -1,4 +1,4 @@
-//! A home of the test's own, and the founder of an app's exarchate over pipes.
+//! A home of the test's own, and the starter of an app's exarchate over pipes.
 
 use crate::model::{Model, declare, soon};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -88,7 +88,7 @@ pub struct Stream {
     pub child: Child,
     /// `None` once the window's end is closed.
     pub out: Option<ChildStdin>,
-    /// The processes that hold the pipes in the founder's place, if any do.
+    /// The processes that hold the pipes in the starter's place, if any do.
     pub holders: Vec<Child>,
     lines: Receiver<String>,
     pub heard: String,
@@ -110,7 +110,7 @@ impl Stream {
         Self::over(child, out, input, Vec::new())
     }
 
-    /// One whose founder is a pair of processes, so that it can be killed.
+    /// One whose starter is a pair of processes, so that it can be killed.
     pub fn held(mut command: Command) -> Self {
         let (mut to, mut from) = (
             piped(&mut Command::new("cat")),
@@ -219,12 +219,12 @@ impl Drop for Stream {
     }
 }
 
-/// Read stderr from a refused launch while keeping the founder connected.
+/// Read stderr from a refused launch while keeping the starter connected.
 pub fn refused(mut command: Command) -> String {
     let mut child = piped(command.stderr(Stdio::piped()));
-    let founder = child.stdin.take();
+    let starter = child.stdin.take();
     let status = soon("refusal", || child.try_wait().unwrap());
-    drop(founder);
+    drop(starter);
     let mut told = String::new();
     child.stderr.unwrap().read_to_string(&mut told).unwrap();
     assert!(!status.success(), "{told}");

@@ -21,9 +21,9 @@ pub(crate) fn certified(_: &ral_core::own::OwnDir, _commit: u64, _end: u64) {}
 #[repr(u8)]
 pub(crate) enum Point {
     #[strum(serialize = "found.staged")]
-    FoundStaged = 1,
+    StartStaged = 1,
     #[strum(serialize = "found.published")]
-    FoundPublished,
+    StartPublished,
     #[strum(serialize = "scratch.bound")]
     ScratchBound,
     #[strum(serialize = "act.committed")]

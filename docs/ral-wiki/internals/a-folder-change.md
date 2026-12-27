@@ -39,7 +39,7 @@ anchors: [converse, Page, Here, Verb::Folder, poll, State::barred, Agent::change
 
 ## 5. Write, then tell
 
-- `AgentMailbox::briefed` takes the command and briefs in one certified line: the brief's text, every sharing so far with what is proved of it, and the outcome. An exarchate with folders to change is founded with such a line, without an outcome, and resumed with one.
+- `AgentMailbox::briefed` takes the command and briefs in one certified line: the brief's text, every sharing so far with what is proved of it, and the outcome. An exarchate with folders to change starts with such a line, without an outcome, and resumed with one.
 - Before each request the agent adds the brief unless its context still shows it ([[invariants/the-agent-is-never-told-less-than-is-shared|the-agent-is-never-told-less-than-is-shared]]).
 - The page draws the folders and then `FolderChanged` from that line, once it is certified, and nothing after the line before ([[invariants/no-outside-action-outruns-its-sync|no-outside-action-outruns-its-sync]]). An `Ended` outcome ends the conversation.
 

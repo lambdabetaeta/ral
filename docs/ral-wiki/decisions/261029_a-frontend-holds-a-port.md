@@ -17,7 +17,7 @@ exarch's frontends, the TUI, headless and Synod, outlive individual agents. A fr
 ## Decision
 
 - **One reach.** Frontends name agents by `AgentId` and act only through the run: a port, or a window's actions, which the hub carries out through the port. The reach is pinned by [[invariants/exarch-is-a-dag|exarch-is-a-dag]].
-- **The TUI and the desktop are windows** ([[design/window|window]]): a fold of the log's lines and a sender of numbered actions, over a stream. They hold no port and ask the live run nothing. The desktop and the terminal found an exarchate by the same step, and neither has more of it than its stream.
+- **The TUI and the desktop are windows** ([[design/window|window]]): a fold of the log's lines and a sender of numbered actions, over a stream. They hold no port and ask the live run nothing. The desktop and the terminal start an exarchate by the same step, and neither has more of it than its stream.
 - **Folded, not copied.** The agent owns the provider client. A port projects the run's live state and model selection, never the client; a window reads the selection off the log's lines. Neither has a second source of selection.
 - **Frontends never write the log.** Before releasing a durable result, a frontend has its line certified ([[internals/session-record|session record]]).
 - **A port never retains a launch.** It holds the run alone, and the run holds nothing of the launch, so retaining a port across the joined end cannot keep a guest's engine factory alive.
@@ -42,4 +42,4 @@ exarch's frontends, the TUI, headless and Synod, outlive individual agents. A fr
 - `exarch/src/{lib,host,port}.rs`, `exarch/src/bus/run.rs`: `Port`, `Run`, `Host::end` and the order of the end.
 - `exarch/src/agent/{command,recover}.rs`: `take_front`, `preflight`; `exarch/src/provider/bureau.rs`: `Bureau::reopen`.
 - `exarch/src/window.rs`, `exarch/src/window/serve.rs`: `Window`, `Hub`. `exarch/src/tui/{app,tui_loop}.rs`: `App::hear`, `tui_loop::run`.
-- `desktop/src/assistant/{founding,attend}.rs`: the desktop's founding and its window. `lint/tests/arch/exarch_layering.rs`: frontend reach checks.
+- `desktop/src/assistant/{starting,attend}.rs`: desktop startup and its window. `lint/tests/arch/exarch_layering.rs`: frontend reach checks.

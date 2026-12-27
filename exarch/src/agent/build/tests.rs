@@ -40,7 +40,7 @@ fn identity_engine(tag: &str) -> LaunchEngine {
 #[test]
 fn branch_is_an_independent_root_whose_inherited_context_survives_resume() {
     let dir = tmp("resume-branch");
-    let mut parent = resume::founded(&dir, "resume-branch");
+    let mut parent = resume::started(&dir, "resume-branch");
     close_exchange(&mut parent, "what did we learn?", "the invariant matters");
     pin(&parent, "goal");
     let branch = human_child(&mut parent, Memory::Mnemon, Some("fork".into())).unwrap();
@@ -89,7 +89,7 @@ fn branch_is_an_independent_root_whose_inherited_context_survives_resume() {
 #[test]
 fn a_resume_sends_a_gist_with_the_same_times() {
     let dir = tmp("resume-gist");
-    let mut agent = resume::founded(&dir, "resume-gist");
+    let mut agent = resume::started(&dir, "resume-gist");
     close_exchange(&mut agent, "one", "two");
     agent.body.log.gist(&[(1, 2, "mine")]).unwrap();
     agent.body.log.fold(None).unwrap();

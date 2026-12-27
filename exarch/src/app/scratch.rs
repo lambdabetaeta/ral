@@ -99,11 +99,11 @@ struct Binding {
 }
 
 impl Scratch {
-    /// Make private scratch for `run` and publish its stable binding before founding.
+    /// Make private scratch for `run` and publish its stable binding before starting.
     ///
     /// # Errors
     /// If the cache, scratch, binding or their locks cannot be prepared.
-    pub(crate) fn found(app: App, run: &OwnDir, lock: RunLock) -> io::Result<Self> {
+    pub(crate) fn start(app: App, run: &OwnDir, lock: RunLock) -> io::Result<Self> {
         let root = cache(app)?.make_dir(BINDING)?;
         let (scratch, stem) = {
             let _namespace = lock_namespace(&root)?;
@@ -612,10 +612,10 @@ mod tests {
             |home| {
                 let run = EXARCH.new_run(home).unwrap().0;
                 let other = EXARCH.new_run(home).unwrap().0;
-                let found =
-                    |run| Scratch::found(EXARCH, run, RunLock::try_acquire(run).unwrap()).unwrap();
-                let scratch = found(&run);
-                let neighbor = found(&other);
+                let start =
+                    |run| Scratch::start(EXARCH, run, RunLock::try_acquire(run).unwrap()).unwrap();
+                let scratch = start(&run);
+                let neighbor = start(&other);
                 let binding = run.read(BINDING).unwrap();
                 let path = scratch.path().to_owned();
                 let item = path.file_name().unwrap().to_str().unwrap();

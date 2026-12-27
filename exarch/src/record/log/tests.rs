@@ -279,10 +279,10 @@ fn a_locus_cannot_report_a_body_refusal_for_another_seal() {
     ));
 }
 
-fn found_in(dir: &OwnDir) {
-    let mut draft = Draft::founding(dir, 1);
+fn start_in(dir: &OwnDir) {
+    let mut draft = Draft::starting(dir, 1);
     let _ = draft
-        .push(Line::Decision(Decision::Found {
+        .push(Line::Decision(Decision::Start {
             started: Started {
                 name: "main".into(),
                 selected: Selected::for_test("model"),
@@ -299,7 +299,7 @@ fn found_in(dir: &OwnDir) {
     drop(draft.publish().unwrap());
 }
 
-/// A resume of [`found_in`]'s run with a prompt, planned and not committed.
+/// A resume of [`start_in`]'s run with a prompt, planned and not committed.
 fn planned(dir: &OwnDir) -> Recovery {
     let mut tree = scan(dir.open_update(RECORD).unwrap(), dir).unwrap();
     let options = ResumeOptions {
@@ -329,14 +329,14 @@ fn planned(dir: &OwnDir) -> Recovery {
 #[test]
 fn a_short_write_is_uncertain_and_an_unopened_batch_is_not_staged() {
     let dir = OwnDir::for_test("short-batch").unwrap();
-    found_in(&dir);
-    let founded = dir.read(RECORD).unwrap();
+    start_in(&dir);
+    let started = dir.read(RECORD).unwrap();
     let mut short = planned(&dir);
     short.fail_after(5);
     assert!(matches!(short.commit(), Err(Unwritten::Uncertain(_))));
     let torn = dir.read(RECORD).unwrap();
-    assert_eq!(torn.len(), founded.len() + 5);
-    assert_eq!(&torn[..founded.len()], founded);
+    assert_eq!(torn.len(), started.len() + 5);
+    assert_eq!(&torn[..started.len()], started);
     drop(planned(&dir).commit().unwrap());
 
     for (tag, resize) in [
@@ -351,7 +351,7 @@ fn a_short_write_is_uncertain_and_an_unopened_batch_is_not_staged() {
         }),
     ] {
         let dir = OwnDir::for_test(tag).unwrap();
-        found_in(&dir);
+        start_in(&dir);
         let refused = planned(&dir);
         resize(&dir);
         let image = dir.read(RECORD).unwrap();
@@ -436,9 +436,9 @@ impl Seeded {
     /// cron and a one-shot wakeup.
     fn new() -> Self {
         let dir = OwnDir::for_test("seeded").unwrap();
-        let mut draft = Draft::founding(&dir, AT);
+        let mut draft = Draft::starting(&dir, AT);
         let mut push = |line| draft.push(line).unwrap();
-        let _ = push(Line::Decision(Decision::Found {
+        let _ = push(Line::Decision(Decision::Start {
             started: born(),
             tools: true,
             place: None,
@@ -475,7 +475,7 @@ impl Seeded {
         );
         let mut recovered = draft
             .publish()
-            .unwrap_or_else(|_| panic!("the founding publishes"));
+            .unwrap_or_else(|_| panic!("the first line publishes"));
         let context = recovered.contexts.remove(&ROOT).unwrap();
         Self {
             dir,
@@ -620,7 +620,7 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
     let command = run.new;
     let forbidden = [
         (
-            Decision::Found {
+            Decision::Start {
                 started: born(),
                 tools: true,
                 place: None,
@@ -1135,7 +1135,7 @@ fn an_agent_was_last_active_at_its_latest_input_job_reply_or_dispatch() {
     }]);
     let control = |row| local(ROOT, LocalRow::Control(row));
     let said = |row: LocalTranscript| local(ROOT, LocalRow::Authored(row.into()));
-    let found = Line::Decision(Decision::Found {
+    let start = Line::Decision(Decision::Start {
         started: born(),
         tools: true,
         place: None,
@@ -1144,7 +1144,7 @@ fn an_agent_was_last_active_at_its_latest_input_job_reply_or_dispatch() {
         system: "system".into(),
     });
     let lines = [
-        (found, 1),
+        (start, 1),
         (control(post), 1),
         (control(LocalControl::Taken { posts }), 3),
         (control(LocalControl::JobOpened), 4),

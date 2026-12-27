@@ -98,7 +98,7 @@ impl Run {
         }))
     }
 
-    /// The hold of a founded or resumed agent on its recorded name, which no
+    /// The hold of a started or resumed agent on its recorded name, which no
     /// other open agent bears.
     pub(super) fn hold_name(self: &Arc<Self>, id: AgentId, name: &Arc<str>) -> Name {
         if let Ok(mut guard) = self.lock() {
@@ -134,7 +134,7 @@ impl Run {
 
     pub(crate) fn all_names_free(&self) -> bool {
         let guard = self.lock().expect("run lock intact");
-        // A test fleet's founder holds its name for the fleet's life.
+        // A test fleet's starter holds its name for the fleet's life.
         guard
             .names
             .keys()

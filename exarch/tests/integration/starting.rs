@@ -1,4 +1,4 @@
-//! An exarchate founded over `--serve` or by `--detach`, the test being its window: on every
+//! An exarchate started over `--serve` or by `--detach`, the test being its window: on every
 //! system, over pipes.
 
 use crate::model::{Model, declare, keep_catalog, soon};
@@ -267,7 +267,7 @@ fn model(home: &Home) -> Model {
 }
 
 #[test]
-fn an_exarchate_with_words_outlives_its_founder_and_is_quit_from_another_window() {
+fn an_exarchate_with_words_outlives_its_starter_and_is_quit_from_another_window() {
     let home = Home::new();
     let model = Model::new(|last, _| {
         if last.contains("again") {
@@ -279,38 +279,38 @@ fn an_exarchate_with_words_outlives_its_founder_and_is_quit_from_another_window(
         }
     });
     declare(home.path(), &["none".into()], "/", &model);
-    let mut founder = Stream::serve(&home);
-    let run = name(&founder.greeted());
-    founder.post("marmalade");
-    founder.until("parsnip");
-    founder.close();
+    let mut starter = Stream::serve(&home);
+    let run = name(&starter.greeted());
+    starter.post("marmalade");
+    starter.until("parsnip");
+    starter.close();
     std::thread::sleep(Duration::from_millis(500));
-    assert!(founder.child.try_wait().unwrap().is_none());
+    assert!(starter.child.try_wait().unwrap().is_none());
     assert!(home.listed().contains(&run));
     let mut other = Stream::open(&mut home.exarch(&["window", &run]));
     other.greeted();
-    // Interrupting the founder leaves the established run working.
+    // Interrupting the starter leaves the established run working.
     other.post("again");
     other.until("turnip");
     other.send(r#"{"quit":{}}"#);
     other.until(r#"{"over""#);
     other.close();
-    assert!(founder.ended());
+    assert!(starter.ended());
 }
 
 #[test]
-fn an_exarchate_to_which_nothing_was_said_ends_with_its_founder_and_leaves_nothing() {
+fn an_exarchate_to_which_nothing_was_said_ends_with_its_starter_and_leaves_nothing() {
     let home = Home::new();
     let _model = model(&home);
-    let mut founder = Stream::serve(&home);
-    founder.greeted();
-    founder.close();
-    assert!(founder.ended());
+    let mut starter = Stream::serve(&home);
+    starter.greeted();
+    starter.close();
+    assert!(starter.ended());
     assert_eq!(home.folders(), Vec::<PathBuf>::new());
 }
 
 #[test]
-fn a_founder_that_goes_before_the_greeting_stops_the_founding() {
+fn closing_the_starter_before_the_greeting_cancels_startup() {
     let home = Home::new();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -321,7 +321,7 @@ fn a_founder_that_goes_before_the_greeting_stops_the_founding() {
     );
     std::fs::write(config.join("config.ral"), source).unwrap();
     // Without `--provider` the model is looked for in the listings, which this one holds back.
-    let mut founder = Stream::open(&mut home.exarch(&["--serve", "--model", "scripted"]));
+    let mut starter = Stream::open(&mut home.exarch(&["--serve", "--model", "scripted"]));
     let (asked, asking) = mpsc::channel();
     let (release, released) = mpsc::channel::<()>();
     let listing = std::thread::spawn(move || {
@@ -340,18 +340,18 @@ fn a_founder_that_goes_before_the_greeting_stops_the_founding() {
         .unwrap();
     });
     asking.recv_timeout(Duration::from_secs(30)).unwrap();
-    founder.close();
+    starter.close();
     std::thread::sleep(Duration::from_millis(500));
     release.send(()).unwrap();
     listing.join().unwrap();
-    assert!(!founder.ended());
+    assert!(!starter.ended());
     assert_eq!(home.folders(), Vec::<PathBuf>::new());
 }
 
 /// Its process goes, and with it whatever lock that holds.
 #[cfg(target_os = "linux")]
 #[test]
-fn an_exarchate_that_waits_for_the_vault_ends_with_its_founder() {
+fn an_exarchate_that_waits_for_the_vault_ends_with_its_starter() {
     use std::os::unix::fs::OpenOptionsExt;
     let home = Home::new();
     let _model = model(&home);
@@ -367,29 +367,29 @@ fn an_exarchate_that_waits_for_the_vault_ends_with_its_founder() {
     command
         .args(FLAGS)
         .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nowhere");
-    let mut founder = Stream::open(&mut command);
+    let mut starter = Stream::open(&mut command);
     let mut options = std::fs::File::options();
     options.write(true).custom_flags(libc::O_NONBLOCK);
     // It opens once somebody reads.
     let _hung = soon("reading of the vault", || options.open(&keys).ok());
-    founder.close();
-    assert!(!founder.ended());
+    starter.close();
+    assert!(!starter.ended());
 }
 
 #[test]
 fn no_key_is_in_the_stream_the_log_or_the_environment_of_the_served_one() {
     let home = Home::new();
     let model = model(&home);
-    // As a founder hands them on, one for a service that `config.ral` declares no more.
+    // As a starter hands them on, one for a service that `config.ral` declares no more.
     let mut command = home.exarch(&["--serve"]);
     command
         .args(FLAGS)
         .env("GONE_API_KEY", GONE)
         .env("EXARCH_KEYS", "FAKE_API_KEY,GONE_API_KEY");
-    let mut founder = Stream::open(&mut command);
-    let run = founder.greeted();
+    let mut starter = Stream::open(&mut command);
+    let run = starter.greeted();
     #[cfg(target_os = "linux")]
-    match std::fs::read(format!("/proc/{}/environ", founder.child.id())) {
+    match std::fs::read(format!("/proc/{}/environ", starter.child.id())) {
         Ok(environ) => {
             let environ = String::from_utf8_lossy(&environ);
             assert!(!environ.contains(KEY) && !environ.contains(GONE));
@@ -397,8 +397,8 @@ fn no_key_is_in_the_stream_the_log_or_the_environment_of_the_served_one() {
         // It is sealed, as whoever holds a key is.
         Err(why) => assert_eq!(why.kind(), std::io::ErrorKind::PermissionDenied),
     }
-    founder.post("print the environment");
-    founder.until("parsnip");
+    starter.post("print the environment");
+    starter.until("parsnip");
     let log = std::fs::read_to_string(run.join("record.jsonl")).unwrap();
     // The agent's command has printed its environment there.
     assert!(
@@ -406,7 +406,7 @@ fn no_key_is_in_the_stream_the_log_or_the_environment_of_the_served_one() {
         "{}",
         model.heard()
     );
-    for said in [&founder.heard, &log] {
+    for said in [&starter.heard, &log] {
         for secret in [KEY, GONE, "EXARCH_KEYS"] {
             assert!(!said.contains(secret), "{secret}: {said}");
         }
@@ -452,7 +452,7 @@ fn a_detached_exarchate_is_named_once_the_prompt_is_in_its_log() {
 
 #[cfg(unix)]
 #[test]
-fn a_founded_exarchate_holds_no_descriptor_that_its_caller_had_open() {
+fn a_started_exarchate_holds_no_descriptor_that_its_caller_had_open() {
     use std::os::fd::{AsRawFd as _, BorrowedFd};
     use std::os::unix::process::CommandExt as _;
 
@@ -480,7 +480,7 @@ fn a_founded_exarchate_holds_no_descriptor_that_its_caller_had_open() {
 }
 
 #[test]
-fn a_founder_that_stops_reading_holds_up_no_quit_from_another_window() {
+fn a_starter_that_stops_reading_holds_up_no_quit_from_another_window() {
     let home = Home::new();
     let model = Model::new(|_, _| format!("SAY {}", "long ".repeat(1 << 18)));
     declare(home.path(), &["none".into()], "/", &model);
@@ -489,10 +489,10 @@ fn a_founder_that_stops_reading_holds_up_no_quit_from_another_window() {
         .args(FLAGS)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
-    // Nobody reads it, and the founder's end stays open.
-    let mut founder = Stream::silent(&mut command);
-    founder.send(&hello());
-    founder.post("marmalade");
+    // Nobody reads it, and the starter's end stays open.
+    let mut starter = Stream::silent(&mut command);
+    starter.send(&hello());
+    starter.post("marmalade");
     let folder = soon("answer in the log", || {
         let folder = home.folders().pop()?;
         let log = std::fs::metadata(folder.join("record.jsonl")).ok()?;
@@ -504,7 +504,7 @@ fn a_founder_that_stops_reading_holds_up_no_quit_from_another_window() {
     other.until(r#"{"over""#);
     other.close();
     eventually(Duration::from_secs(10), || {
-        founder.child.try_wait().unwrap()
+        starter.child.try_wait().unwrap()
     })
     .expect("the process ends");
     let lock = std::fs::File::options()
@@ -515,7 +515,7 @@ fn a_founder_that_stops_reading_holds_up_no_quit_from_another_window() {
 }
 
 #[test]
-fn without_a_socket_an_exarchate_is_its_founders_alone() {
+fn without_a_socket_an_exarchate_is_its_starters_alone() {
     let state = deep();
     let home = Home::new();
     keep_catalog(&home.at(&state));
@@ -526,14 +526,14 @@ fn without_a_socket_an_exarchate_is_its_founders_alone() {
         exarch
     };
 
-    let mut founder = Stream::open(&mut exarch(&["--serve"]));
-    let run_info = founder.run_info();
+    let mut starter = Stream::open(&mut exarch(&["--serve"]));
+    let run_info = starter.run_info();
     let why = run_info["alone"].as_str().expect("it is told");
     assert!(why.contains("XDG_STATE_HOME"), "{why}");
-    founder.post("marmalade");
-    founder.until("parsnip");
-    founder.close();
-    assert!(founder.ended());
+    starter.post("marmalade");
+    starter.until("parsnip");
+    starter.close();
+    assert!(starter.ended());
     assert_eq!(home.folders_in(&state).len(), 1);
 
     let done = exarch(&["--detach", "--prompt", "hi"]).output().unwrap();
@@ -546,12 +546,12 @@ fn without_a_socket_an_exarchate_is_its_founders_alone() {
 }
 
 #[test]
-fn an_exarchate_whose_first_words_never_came_ends_with_its_founder() {
+fn an_exarchate_whose_first_words_never_came_ends_with_its_starter() {
     let home = Home::new();
     let _model = model(&home);
     let words = home.at("words");
     std::fs::write(&words, "long ".repeat(1 << 22)).unwrap();
-    let mut founder = home
+    let mut starter = home
         .exarch(&["--detach", "--file"])
         .arg(&words)
         .args(FLAGS)
@@ -566,8 +566,8 @@ fn an_exarchate_whose_first_words_never_came_ends_with_its_founder() {
             .any(|run| run.join("record.jsonl").exists()))
         .then_some(())
     });
-    founder.kill().unwrap();
-    founder.wait().unwrap();
+    starter.kill().unwrap();
+    starter.wait().unwrap();
     soon("end of what nobody was told of", || {
         home.folders().is_empty().then_some(())
     });
@@ -577,14 +577,14 @@ fn an_exarchate_whose_first_words_never_came_ends_with_its_founder() {
 fn an_exarchate_to_which_nothing_was_said_is_not_resumed() {
     let home = Home::new();
     let _model = model(&home);
-    let mut founder = Stream::serve(&home);
-    let spoken = founder.greeted();
-    founder.post("marmalade");
-    founder.until("parsnip");
-    founder.send(r#"{"quit":{}}"#);
-    founder.until(r#"{"over""#);
-    founder.close();
-    assert!(founder.ended());
+    let mut starter = Stream::serve(&home);
+    let spoken = starter.greeted();
+    starter.post("marmalade");
+    starter.until("parsnip");
+    starter.send(r#"{"quit":{}}"#);
+    starter.until(r#"{"over""#);
+    starter.close();
+    assert!(starter.ended());
     let mut killed = Stream::open(home.exarch(&["--serve", "--detach"]).args(FLAGS));
     let silent = killed.greeted();
     killed.child.kill().unwrap();
@@ -617,12 +617,12 @@ fn a_detached_exarchate_without_a_socket_is_refused_before_it_is_resumed() {
         exarch.env("XDG_STATE_HOME", home.at(&state));
         exarch
     };
-    let mut founder = Stream::open(exarch(&["--serve"]).args(FLAGS));
-    let run = founder.greeted();
-    founder.post("marmalade");
-    founder.until("sleep 60");
-    founder.child.kill().unwrap();
-    founder.child.wait().unwrap();
+    let mut starter = Stream::open(exarch(&["--serve"]).args(FLAGS));
+    let run = starter.greeted();
+    starter.post("marmalade");
+    starter.until("sleep 60");
+    starter.child.kill().unwrap();
+    starter.child.wait().unwrap();
     let log = || std::fs::read_to_string(run.join("record.jsonl")).unwrap();
     let before = log();
     let scratch = std::fs::read_dir(home.at(".cache/exarch/scratch")).unwrap();
@@ -648,20 +648,20 @@ fn a_detached_exarchate_without_a_socket_is_refused_before_it_is_resumed() {
 fn the_words_for_a_resumed_exarchate_go_to_the_first_agent_still_open() {
     let home = Home::new();
     let _model = model(&home);
-    let mut founder = Stream::serve(&home);
-    let run = founder.greeted();
-    founder.post("marmalade");
-    founder.until("parsnip");
-    founder.send(
+    let mut starter = Stream::serve(&home);
+    let run = starter.greeted();
+    starter.post("marmalade");
+    starter.until("parsnip");
+    starter.send(
         r#"{"act":{"number":2,"agent":0,"deed":{"read":{"hatch":{"memory":"amnemon","name":"zweite"}}}}}"#,
     );
-    founder.until("zweite");
-    founder.send(r#"{"act":{"number":3,"agent":0,"deed":{"rewrite":"close"}}}"#);
-    founder.until(r#""close":{"target":0"#);
-    founder.send(r#"{"quit":{}}"#);
-    founder.until(r#"{"over""#);
-    founder.close();
-    assert!(founder.ended());
+    starter.until("zweite");
+    starter.send(r#"{"act":{"number":3,"agent":0,"deed":{"rewrite":"close"}}}"#);
+    starter.until(r#""close":{"target":0"#);
+    starter.send(r#"{"quit":{}}"#);
+    starter.until(r#"{"over""#);
+    starter.close();
+    assert!(starter.ended());
     let done = home
         .exarch(&["--detach", "--prompt", "quince-7c1d", "--resume"])
         .arg(&run)
@@ -693,7 +693,7 @@ fn a_name_that_cannot_be_printed_is_told_on_stderr() {
 }
 
 #[test]
-fn a_refused_founding_names_exarch_once_on_each_line() {
+fn a_refused_starting_names_exarch_once_on_each_line() {
     let home = Home::new();
     let _model = model(&home);
     let done = home
@@ -707,7 +707,7 @@ fn a_refused_founding_names_exarch_once_on_each_line() {
 }
 
 #[test]
-fn an_unreadable_sign_in_store_is_told_once_by_a_founder() {
+fn an_unreadable_sign_in_store_is_told_once_by_a_starter() {
     let home = Home::new();
     let state = home.at(".local/state/exarch");
     std::fs::create_dir_all(&state).unwrap();
@@ -720,7 +720,7 @@ fn an_unreadable_sign_in_store_is_told_once_by_a_founder() {
 
 #[cfg(unix)]
 #[test]
-fn a_persona_on_the_founders_stdin_is_refused_and_not_dropped() {
+fn a_persona_on_the_starters_stdin_is_refused_and_not_dropped() {
     let home = Home::new();
     let _model = model(&home);
     let persona = home.at("persona");
@@ -752,21 +752,21 @@ const PAST_IDLE: Duration = Duration::from_secs(4);
 fn an_exarchate_left_alone_dissolves_itself_and_being_listed_does_not_keep_it() {
     let home = Home::new();
     let _model = model(&home);
-    let mut founder = Stream::open(
+    let mut starter = Stream::open(
         home.exarch(&["--serve", "--exarchate-idle", "2s"])
             .args(FLAGS),
     );
-    let run = founder.greeted();
-    founder.post("marmalade");
-    founder.until("parsnip");
+    let run = starter.greeted();
+    starter.post("marmalade");
+    starter.until("parsnip");
     std::thread::sleep(PAST_IDLE);
     assert!(held(&run), "a window holds it");
-    founder.close();
+    starter.close();
     assert!(home.listed().contains(&name(&run)));
     soon("end of an exarchate that is only listed", || {
         (!home.listed().contains(&name(&run))).then_some(())
     });
-    assert!(founder.ended());
+    assert!(starter.ended());
     assert!(run.join("record.jsonl").exists(), "it can be restored");
 }
 
@@ -779,12 +779,12 @@ fn how_long_one_lives_is_read_from_config_ral_which_the_flag_overrides() {
     let source = source.replace("return [\n", "return [\n  exarchate-idle: '1s',\n");
     std::fs::write(&config, source).unwrap();
     let begin = |flags: &[&str]| {
-        let mut founder = Stream::open(home.exarch(&["--serve"]).args(FLAGS).args(flags));
-        let run = founder.greeted();
-        founder.post("marmalade");
-        founder.until("parsnip");
-        founder.close();
-        (founder, run)
+        let mut starter = Stream::open(home.exarch(&["--serve"]).args(FLAGS).args(flags));
+        let run = starter.greeted();
+        starter.post("marmalade");
+        starter.until("parsnip");
+        starter.close();
+        (starter, run)
     };
     let (_stays, never) = begin(&["--exarchate-idle", "never"]);
     let (mut goes, by_file) = begin(&[]);
@@ -805,17 +805,17 @@ fn a_command_in_the_background_keeps_an_exarchate_until_it_ends() {
         }
     });
     declare(home.path(), &["none".into()], "/", &model);
-    let mut founder = Stream::open(
+    let mut starter = Stream::open(
         home.exarch(&["--serve", "--exarchate-idle", "2s"])
             .args(FLAGS),
     );
-    let run = founder.greeted();
-    founder.post("marmalade");
-    founder.until("parsnip");
-    founder.close();
+    let run = starter.greeted();
+    starter.post("marmalade");
+    starter.until("parsnip");
+    starter.close();
     std::thread::sleep(PAST_IDLE);
     assert!(held(&run), "the command still runs");
-    assert!(founder.ended());
+    assert!(starter.ended());
 }
 
 /// `exarch dissolve`: what it says on stdout or, where it fails, on stderr.
@@ -835,16 +835,16 @@ const DISSOLVED: &str = "The exarchate is dissolved; `--resume` restores it.\n";
 fn dissolve_ends_one_as_quit_does_and_it_is_resumed_at_once() {
     let home = Home::new();
     let _model = model(&home);
-    let mut founder = Stream::serve(&home);
-    let run = founder.greeted();
-    founder.post("marmalade");
-    founder.until("parsnip");
+    let mut starter = Stream::serve(&home);
+    let run = starter.greeted();
+    starter.post("marmalade");
+    starter.until("parsnip");
     let mut other = Stream::open(&mut home.exarch(&["window", &name(&run)]));
     other.greeted();
     // An empty variable of a script does not mean the only one there is.
     dissolve(&home, "").unwrap_err();
     assert_eq!(dissolve(&home, "work").as_deref(), Ok(DISSOLVED));
-    for mut window in [founder, other] {
+    for mut window in [starter, other] {
         window.until(r#"{"over""#);
     }
     let told = dissolve(&home, &name(&run)).unwrap_err();
@@ -866,12 +866,12 @@ fn dissolve_stops_one_at_work() {
     let home = Home::new();
     let model = Model::new(|_, _| "sleep 60".into());
     declare(home.path(), &["none".into()], "/", &model);
-    let mut founder = Stream::serve(&home);
-    let run = founder.greeted();
-    founder.post("marmalade");
-    founder.until("sleep 60");
+    let mut starter = Stream::serve(&home);
+    let run = starter.greeted();
+    starter.post("marmalade");
+    starter.until("sleep 60");
     assert_eq!(dissolve(&home, &name(&run)).as_deref(), Ok(DISSOLVED));
-    assert!(founder.ended());
+    assert!(starter.ended());
 }
 
 /// One that is stopped takes a connection and says nothing.
@@ -880,11 +880,11 @@ fn dissolve_stops_one_at_work() {
 fn dissolve_waits_a_bounded_time_for_a_silent_one_and_does_not_kill_it() {
     let home = Home::new();
     let _model = model(&home);
-    let mut founder = Stream::serve(&home);
-    let run = founder.greeted();
-    founder.post("marmalade");
-    founder.until("parsnip");
-    let pid = i32::try_from(founder.child.id()).unwrap();
+    let mut starter = Stream::serve(&home);
+    let run = starter.greeted();
+    starter.post("marmalade");
+    starter.until("parsnip");
+    let pid = i32::try_from(starter.child.id()).unwrap();
     let signal = |signal| {
         // SAFETY: a signal to a child of this test, which no one has waited for.
         assert_eq!(unsafe { libc::kill(pid, signal) }, 0);

@@ -15,11 +15,11 @@ use super::providers;
 use super::rewind;
 use super::runs;
 use crate::card::{Card, Field, FieldVal, Mark, Readout, Span};
-use crate::founder::NO_MODEL;
 use crate::product::EXARCH_PRODUCT;
 use crate::provider::Bureau;
 use crate::provider::allowance::{Allowance, Consumption, Reading, Scope};
 use crate::record::Memory;
+use crate::starter::NO_MODEL;
 use crate::window::{ContextRead, ContextRewrite};
 use jiff::Timestamp;
 use ral_core::environ::EnvVars;
@@ -533,7 +533,7 @@ pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) ->
         // model as one.
         None => match unrecognized_command(trimmed) {
             Some(head) => app.push_error(focused, &format!("unknown command: {head} (see /help)")),
-            None if !app.window.founded() => {
+            None if !app.window.started() => {
                 if !trimmed.is_empty() {
                     app.push_error(focused, &format!("Your message waits. {NO_MODEL}"));
                     app.waiting.push(text);
@@ -558,7 +558,7 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         command,
         Command::Accounts(_) | Command::Help | Command::Legend | Command::Resume | Command::Quit
     );
-    if !app.window.founded() && !sessionless {
+    if !app.window.started() && !sessionless {
         app.push_error(app.tabs.focused(), NO_MODEL);
         return None;
     }

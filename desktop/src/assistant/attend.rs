@@ -73,7 +73,7 @@ impl End {
     }
 }
 
-/// The conversation with the exarchate that `begin` founds, to its end.
+/// Start the conversation with `begin` and follow it to completion.
 pub(crate) fn converse(
     begin: impl FnOnce() -> Result<Opening, String>,
     desktop: &'static DesktopApp,

@@ -155,7 +155,7 @@ fn the_fold_says_what_the_live_run_says() {
     )]));
 
     let lock = RunLock::try_acquire(&run).unwrap();
-    let scratch = Arc::new(Scratch::found(EXARCH, &run, lock).unwrap());
+    let scratch = Arc::new(Scratch::start(EXARCH, &run, lock).unwrap());
     let (host, _) = Host::start(
         config(&run, roles, vec![switched]),
         "system".into(),
@@ -360,7 +360,7 @@ fn a_booked_helper_is_not_at_rest() {
         agent: child,
         rows: NonEmpty::one(LocalRow::Control(control)),
     };
-    let founding = Line::Decision(Decision::Found {
+    let starting = Line::Decision(Decision::Start {
         started: started("main"),
         tools: true,
         place: None,
@@ -395,7 +395,7 @@ fn a_booked_helper_is_not_at_rest() {
         log.read(&[commit_line(line), b"\n".to_vec()].concat(), |_, _| {})
             .unwrap()
     };
-    let _ = read(&mut log, &founding);
+    let _ = read(&mut log, &starting);
     assert!(log.at_rest(main));
     let born = read(&mut log, &birth);
     let posted = born.iter().find(|commit| commit.agent() == child).unwrap();

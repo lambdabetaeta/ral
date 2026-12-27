@@ -85,7 +85,7 @@ pub(super) fn pick_model(app: &mut App, bureau: &Bureau, ctx: &CommandCtx<'_>) {
     let live = (app.window.log().selected(tab)).filter(|_| app.window.lives(tab));
     let tuning = live
         .map(|selected| &selected.tuning)
-        .or_else(|| ctx.founder.map(|founder| &founder.tuning));
+        .or_else(|| ctx.starter.map(|starter| &starter.tuning));
     let tuning = tuning.cloned().unwrap_or_default();
     let accounts = bureau.available();
     if accounts.is_empty() {
@@ -99,7 +99,7 @@ pub(super) fn pick_model(app: &mut App, bureau: &Bureau, ctx: &CommandCtx<'_>) {
     app.open(Overlay::Picker(session, tab));
 }
 
-/// Cancel closes the picker; a pick switches the focused agent's model or has an exarchate founded.
+/// Cancel closes the picker. A pick switches models or starts an exarchate.
 pub(super) fn input(
     s: &mut PickerSession,
     tab: AgentId,
@@ -111,10 +111,10 @@ pub(super) fn input(
         Input::Cancel => false,
         Input::Key(code) => match s.picker.key(*code) {
             Some(pick) => {
-                if app.window.founded() {
+                if app.window.started() {
                     app.window.model(tab, Named::of(&pick));
                 } else {
-                    *handoff = Some(Handoff::Found(Box::new(pick)));
+                    *handoff = Some(Handoff::Start(Box::new(pick)));
                 }
                 false
             }

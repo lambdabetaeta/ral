@@ -22,7 +22,7 @@ The layers depend downward only: page messages < assistant < page narration and 
 ## Assistant
 
 - `assistant/accounts.rs`: `list`; `menu.rs`: cached model listings.
-- `assistant/founding.rs`: `begin`, the dialog's choices as the flags of `exarch::window::begin`.
+- `assistant/starting.rs`: `begin`, the dialog's choices as the flags of `exarch::window::begin`.
 - `assistant/attend.rs`: `Request`, `Incoming`, `End` and `converse`, one conversation to its end on a thread of its own. `attend/page.rs`: `Page` holds what is `Starting`, `Drawing` or `Live`, the picture and what waits; it never blocks on work.
 
 How a change flows through these is [[internals/a-folder-change|a-folder-change]].

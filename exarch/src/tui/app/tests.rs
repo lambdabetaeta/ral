@@ -106,7 +106,7 @@ pub(in crate::tui) fn app() -> (App, Served, TestAgent) {
     (app, served, root)
 }
 
-/// [`app`], with the fleet a test adds helpers to.  The fleet's own founder has
+/// [`app`], with the fleet a test adds helpers to.  The fleet's own starter has
 /// a tab too, so the root is focused.
 fn app_in_fleet() -> (App, Served, TestAgent, Arc<Fleet>) {
     let fleet = Fleet::for_test();
@@ -177,7 +177,7 @@ pub(in crate::tui) fn ctx() -> CommandCtx<'static> {
         bureau: Ok(&BUREAU),
         cwd: &CWD,
         dial: &|| Err(io::Error::other("this fixture dials nothing")),
-        founder: None,
+        starter: None,
     }
 }
 

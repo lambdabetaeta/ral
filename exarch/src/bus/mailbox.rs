@@ -288,7 +288,7 @@ impl Run {
 }
 
 impl AgentMailbox {
-    /// The owner's end of a founded or resumed agent; a birth returns its newborn's.
+    /// The owner's end of a started or resumed agent; a birth returns its newborn's.
     pub(crate) fn new(who: Arc<AgentIdentity>, run: Arc<Run>) -> Self {
         let owner = Self {
             _name: run.hold_name(who.id, &who.name),

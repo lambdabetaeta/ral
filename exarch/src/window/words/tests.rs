@@ -30,7 +30,7 @@ macro_rules! kinds {
 
 kinds! {
     decision: Decision {
-        Found, Birth, Message, Pay, Close, Dismiss, Clear, Rebind, Fire, Stage, Open,
+        Start, Birth, Message, Pay, Close, Dismiss, Clear, Rebind, Fire, Stage, Open,
     }
     control: LocalControl {
         JobOpened, JobSettled, Posted, Taken, Withdrawn, Scheduled, Unscheduled, ModelChanged,

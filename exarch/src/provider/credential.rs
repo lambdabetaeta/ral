@@ -114,8 +114,8 @@ pub(super) fn redacted(text: &str, secrets: &[&Secret]) -> String {
     struck
 }
 
-/// What an account's requests authenticate with, and what its service has said
-/// to it. Replaced whole, so nothing learnt under one outlives it.
+/// Account authentication and state learned from its service.
+/// Replacing the credential discards that state.
 #[derive(Debug)]
 pub struct Credential {
     pub(super) kind: Kind,
@@ -184,8 +184,7 @@ impl Credential {
         }
     }
 
-    /// What one request to `endpoint` authenticates with, and the secret it
-    /// thereby sends, read together.
+    /// Read the request's authentication data and secret together.
     pub(super) fn auth_data(&self, endpoint: &str) -> Result<(AuthData, Secret), ProviderError> {
         let single = |key: Secret| Ok((AuthData::from_single(key.expose()), key));
         match &self.kind {
@@ -204,7 +203,7 @@ pub(super) struct Access(Mutex<Layers>);
 struct Layers {
     environment: Option<Arc<Credential>>,
     saved: Option<Arc<Credential>>,
-    /// What a service whose key is optional is asked with when neither layer has one.
+    /// Keyless credentials for services that allow them.
     unkeyed: Option<Arc<Credential>>,
     /// The first reading that may fill these.
     since: u64,
@@ -217,7 +216,7 @@ impl std::fmt::Debug for Access {
 }
 
 impl Access {
-    /// What a new account of `service` holds: no key yet.
+    /// Create an account with no key.
     pub(super) fn of(service: &Service) -> Arc<Self> {
         let unkeyed = service.key_optional.then(|| Credential::of(Kind::Keyless));
         Arc::new(Self(Mutex::new(Layers {
@@ -288,7 +287,7 @@ impl CredentialStore {
     /// every one that was *present* — the malformed one too, since a value
     /// with a pasted newline is still a live secret for a child to inherit.
     /// The process is sealed first (`ral_core::process::seal`), and each variable erased (`erase`).
-    /// Where what is `declared` cannot be read, every `NAME_API_KEY` may be such a key.
+    /// If `declared` cannot be read, treat every `NAME_API_KEY` as a candidate.
     ///
     /// SAFETY: call this while the process is still single-threaded (before any
     /// session worker thread exists), so the env scrub races nothing.
@@ -348,7 +347,7 @@ impl CredentialStore {
                 vars.insert(var.as_str());
             }
         }
-        // Set even when empty: it also says that a founder came first.
+        // Set even when empty: it also says that a starter came first.
         command.env(HANDED, Vec::from_iter(vars).join(","));
     }
 
@@ -514,7 +513,7 @@ mod tests {
         account
     }
 
-    /// What a request by `account` would send.
+    /// The secret a request by `account` would send.
     fn sent(account: &Account) -> Option<String> {
         let held = account.credential()?;
         let (_, secret) = held.auth_data(&account.service.endpoint).unwrap();

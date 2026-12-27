@@ -15,9 +15,9 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 - The list is every one of the project's that has a record, the last written first. It takes no lock and writes nothing. Each is read to the first words said to it, and no further. One lives if somebody answers at its socket.
 - An app lists those of all its projects (`runs::of_app`), with no setting unfit, since the row says whether to reopen it in a machine; in exarch's state only those that an app began. It reopens one that lives over its socket and restores any other.
 - Left out: headless runs, and runs without words that do not live. One whose first line cannot be read is listed as unfit. The first line also tells the other unfit: one of another `Setting` than the launch.
-- **The `Setting` is where the agents work: here, at a place, in a machine, or, in a chat, nowhere.** The founding line tells it, and a resume needs a launch of the same one: `--at`, `--vm`, `--chat` or none of them. `/resume` offers those of its own window's setting, and shows the others with the flag that they need.
+- **The `Setting` is where the agents work: here, at a place, in a machine, or, in a chat, nowhere.** The first line tells it, and a resume needs a launch of the same one: `--at`, `--vm`, `--chat` or none of them. `/resume` offers those of its own window's setting, and shows the others with the flag that they need.
 - A claim locks, scans, admits and, for local shells, checks the scratch binding. It writes nothing, and a refusal releases the lock. Whether each open human root's recorded selection has an account is asked apart, by the check that reopening makes.
-- **One taken up from the menu runs on what its own log says.** The launch's `ModelFlags` (model, account, upstreams, roles, effort, output limit) were for the exarchate that the window did not found, and go with it. `--resume --model` names another in the same breath, and that is kept.
+- **One taken up from the menu runs on what its own log says.** The launch's `ModelFlags` (model, account, upstreams, roles, effort, output limit) were for the exarchate that the window did not start, and go with it. `--resume --model` names another in the same breath, and that is kept.
 - Its sandbox and folder are its own too, whatever the window has.
 
 ## The sandbox it had
@@ -44,7 +44,7 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 ## Select and admit
 
 - A target names a managed run or its `record.jsonl`. Without a target, discovery visits the current project's candidates, the last used first, skipping unpublished, all-closed and wordless runs and those of another setting; an interactive launch also skips headless runs and apps', which have a brief and no recorded sandbox. A lock that is not let go within 5 s, damage, I/O failure and admission refusal stop the search rather than selecting an older run.
-- With the existing run lock held, scan the measured extent on the handle that will become the writer. The scan accepts each line into a `Replay` (forest, control state, open contexts, each agent's start and last live activity) and sums usage, without buffering the log; recovery's planner drafts its lines onto that same replay. Only a final unterminated fragment or a final syntax or sum failure after the founding line is a tear. Foreign shape or records, damage inside the prefix, a refused line and short reads are errors, not tears.
+- With the existing run lock held, scan the measured extent on the handle that will become the writer. The scan accepts each line into a `Replay` (forest, control state, open contexts, each agent's start and last live activity) and sums usage, without buffering the log; recovery's planner drafts its lines onto that same replay. Only a final unterminated fragment or a final syntax or sum failure after the start line is a tear. Foreign shape or records, damage inside the prefix, a refused line and short reads are errors, not tears.
 - An admissible run is of the launch's setting, has an open human root and was said something. Admission checks open names, that every open root is reopenable (recorded grants open, a complete model selection, parsable bookings) and the scratch binding. Headless requires exactly one open root and a nonblank prompt or an eligible `--continue` ([[invariants/resume-admission-is-read-only|read-only admission]]). One bounded read obtains the [[internals/context-fold|interrupted-call evidence]].
 
 ## Reopen or close
@@ -79,7 +79,7 @@ The planner does no I/O. It seals into a draft, under the same checks as a live 
 
 Commit checks that the file still has its scanned length, truncates any tear in place and syncs, syncs the run directory, writes the whole batch once and syncs the data. An empty batch still syncs, since the scanned prefix may be uncertified ([[invariants/the-record-only-grows|the record only grows]]).
 
-Founding a run uses the same draft: the founding line, any folders, the sandbox and any opening prompt are published as one file, whole or not at all.
+Starting a run uses the same draft: the start line, any folders, the sandbox and any opening prompt are published as one file, whole or not at all.
 
 A launch that fails says what became of its submission:
 
@@ -89,7 +89,7 @@ A launch that fails says what became of its submission:
 | the same, with a matching seed already in the file; or a failed write or sync of the batch | uncertain | `submission may already be in the run's record: check there before sending it again (a resume with the same text reuses a recorded one)` |
 | after commit | recorded, not run | `submission recorded but not run: do not send it as new (a resume with the same text runs it)` |
 
-A founding write is uncertain exactly when `record.jsonl` exists afterwards.
+A startup write is uncertain exactly when `record.jsonl` exists afterwards.
 
 ## Assemble and activate
 

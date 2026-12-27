@@ -1,8 +1,8 @@
-//! A window launches runs from its original command line.
+//! Starts and resumes exarchates for a window, from its command line.
 
 use crate::provider::{self, Bureau, Choice, Holdings, Tuning};
 use crate::record::recover;
-use crate::window::{Window, attach, found, words::RunInfo};
+use crate::window::{Window, attach, start, words::RunInfo};
 use crate::{Frontend, app, card, cli, runs};
 use clap::ArgMatches;
 use ral_core::own::OwnDir;
@@ -17,7 +17,7 @@ use std::sync::Arc;
 pub(crate) const NO_MODEL: &str = "There is no agent without a model: /model picks one, /login \
                                    signs in to a plan, /providers takes a key";
 
-pub(crate) struct Founder {
+pub(crate) struct Starter {
     pub(crate) matches: ArgMatches,
     pub(crate) launch: cli::Launch,
     pub(crate) cwd: CwdPath,
@@ -27,19 +27,21 @@ pub(crate) struct Founder {
     pub(crate) tuning: Tuning,
 }
 
-/// A launch request or a window for choosing a model.
-pub(crate) enum Wanted {
-    /// An exarchate to be founded by these flags.
+/// The window to show next, or the flags to start one with.
+pub(crate) enum NextScreen {
+    /// An exarchate to be started by these flags.
     Flags(Vec<OsString>),
     Window(Box<Window>),
 }
 
-impl Founder {
-    /// A new one on `choice` if that can be had now, or else a window to pick another in; an error
-    /// is why there is no choice, where that is news.
-    pub(crate) fn anew(&self, choice: Result<Choice, Option<String>>) -> Result<Wanted, String> {
+impl Starter {
+    /// Start with `choice`, or show the model picker with the reason it is needed.
+    pub(crate) fn start_new(
+        &self,
+        choice: Result<Choice, Option<String>>,
+    ) -> Result<NextScreen, String> {
         let why = match choice.and_then(|choice| self.flags_on(&choice).map_err(Some)) {
-            Ok(flags) => return Ok(Wanted::Flags(flags)),
+            Ok(flags) => return Ok(NextScreen::Flags(flags)),
             Err(why) => why.unwrap_or_else(|| "no model is chosen".into()),
         };
         let wait = if self.matches.contains_id("file") {
@@ -60,7 +62,7 @@ impl Founder {
             alone: None,
         });
         let window = window.map_err(|why| format!("the window cannot open: {why}"))?;
-        Ok(Wanted::Window(Box::new(window)))
+        Ok(NextScreen::Window(Box::new(window)))
     }
 
     fn flags_on(&self, choice: &Choice) -> Result<Vec<OsString>, String> {
@@ -74,17 +76,17 @@ impl Founder {
         Ok(flags)
     }
 
-    pub(crate) fn found(&self, flags: &[OsString]) -> Result<Window, String> {
+    pub(crate) fn start(&self, flags: &[OsString]) -> Result<Window, String> {
         if self.launch.vm {
             ral_core::errln!("Starting the machine…");
         } else if let Some(place) = &self.launch.at {
             ral_core::errln!("Reaching the place '{place}'…");
         }
-        found::opened(flags, &self.holdings.store.lock_ignore_poison())
+        start::opened(flags, &self.holdings.store.lock_ignore_poison())
     }
 
     /// The exarchate that `--resume` names, or the last used that is fit; attached to if it lives.
-    pub(crate) fn resumed(&self, target: Option<&Path>) -> Result<Wanted, String> {
+    pub(crate) fn resumed(&self, target: Option<&Path>) -> Result<NextScreen, String> {
         let setting = self.launch.setting();
         let (_, run) = runs::chosen(self.cwd.as_path(), target, false, &setting)?;
         let name = crate::run_name(&run);
@@ -100,21 +102,21 @@ impl Founder {
         }
         let flags = cli::again(&self.matches, &less);
         if flags.is_empty() {
-            return Ok(Wanted::Window(Box::new(window)));
+            return Ok(NextScreen::Window(Box::new(window)));
         }
         Err(format!(
-            "{name} lives, and stays as it was founded, whatever {} says: leave that out, or end \
+            "{name} lives, and keeps the settings it started with, whatever {} says: leave that out, or end \
              it first (`exarch dissolve {name}`)",
             flags.join(" ".as_ref()).display(),
         ))
     }
 
-    fn restored(&self, run: &OwnDir, less: &[&str]) -> Wanted {
+    fn restored(&self, run: &OwnDir, less: &[&str]) -> NextScreen {
         let mut resume = OsString::from("--resume=");
         resume.push(run.path());
         let mut flags = cli::again(&self.matches, less);
         flags.push(resume);
-        Wanted::Flags(flags)
+        NextScreen::Flags(flags)
     }
 
     /// Those of this folder that a terminal began, but for `but`.
@@ -132,9 +134,9 @@ impl Founder {
     }
 
     /// The exarchate `name` of this folder: a window on it if it lives, or else its log.
-    pub(crate) fn take(&self, name: &str) -> Result<Wanted, String> {
+    pub(crate) fn take(&self, name: &str) -> Result<NextScreen, String> {
         if let Some(window) = attach::living(app::EXARCH, name)? {
-            return Ok(Wanted::Window(Box::new(window)));
+            return Ok(NextScreen::Window(Box::new(window)));
         }
         let served = Frontend::Served {
             detached: false,

@@ -2,12 +2,12 @@
 //! stream of bytes. It asks the run nothing and reads no transcript.
 
 pub(crate) mod attach;
-pub(crate) mod found;
 pub use attach::{dissolve, reopen};
-pub use found::begin;
 mod live;
 #[cfg(any(test, feature = "test-util"))]
 mod scripted;
+pub(crate) mod start;
+pub use start::begin;
 mod send;
 pub(crate) mod serve;
 pub(crate) mod socket;
@@ -192,7 +192,7 @@ fn read(mut input: Input, incoming: SyncSender<io::Result<Incoming>>, notify: im
     notify();
 }
 
-/// A stream that is not greeted yet, and so no window. To drop it is to give up what it founds.
+/// A stream awaiting its greeting. Dropping it abandons the opening.
 pub struct Opening {
     actions: ActionSender,
     incoming: Receiver<io::Result<Incoming>>,
@@ -285,7 +285,7 @@ impl Window {
     }
 
     /// Whether there is an exarchate, and not only a window before one.
-    pub(crate) fn founded(&self) -> bool {
+    pub(crate) fn started(&self) -> bool {
         !matches!(self.stream, Stream::None)
     }
 

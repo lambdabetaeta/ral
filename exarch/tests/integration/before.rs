@@ -1,8 +1,8 @@
 //! Plain `exarch`: a window on an exarchate of its own, and what is there before there is a model.
 
-use crate::founding::Home;
 use crate::model::{Model, declare, keep_catalog, soon};
 use crate::place::{EXARCH, log_in, rows, running};
+use crate::starting::Home;
 use crate::window::{Pane, at_home, said};
 use rustix::process::{Signal, kill_process};
 use serde_json::Value;
@@ -291,7 +291,7 @@ fn a_place_that_is_not_reached_is_told_at_the_launch_and_nothing_is_left() {
 }
 
 #[test]
-fn a_founding_that_fails_leaves_the_saved_model() {
+fn a_starting_that_fails_leaves_the_saved_model() {
     let here = Here::new();
     let run = here.ran();
     let saved = run.with_file_name("state.json");

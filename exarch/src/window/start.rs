@@ -1,5 +1,4 @@
-//! An exarchate in a process of its own: this binary again with `--serve`, whose stdin and stdout
-//! are the founder's window.
+//! Starts an exarchate with `--serve`, using stdin and stdout for its first window.
 
 use super::{Ends, Opening, Window, WindowEvent};
 use crate::app::STDOUT_LOG;
@@ -22,14 +21,14 @@ use std::io::{self, PipeReader, Read, Write as _};
 use std::process::{ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 
-/// The founder reads the child's stdout.
-struct Founded {
+/// The child's stdout.
+struct ChildOutput {
     stdout: ChildStdout,
     /// Until the first byte: only a child that ends before it has said why on stderr.
     kept: Option<Kept>,
 }
 
-impl Read for Founded {
+impl Read for ChildOutput {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         match (self.stdout.read(buffer)?, self.kept.take()) {
             (0, Some(kept)) => ended(kept.last_words().trim_end()),
@@ -38,8 +37,8 @@ impl Read for Founded {
     }
 }
 
-/// Found an exarchate by `flags`; the stream is its first window's.
-pub(crate) fn found(flags: &[OsString], store: &CredentialStore) -> io::Result<Ends> {
+/// Start an exarchate with `flags` and return its first window's stream.
+pub(crate) fn start(flags: &[OsString], store: &CredentialStore) -> io::Result<Ends> {
     // After an update `current_exe` names a file that is gone.
     let pinned = ral_core::authority::sandbox::pinned_arg0();
     let exe = pinned.map_or_else(std::env::current_exe, |pinned| Ok(pinned.to_owned()))?;
@@ -62,7 +61,7 @@ pub(crate) fn found(flags: &[OsString], store: &CredentialStore) -> io::Result<E
         let _ = site!(Silent::Start, child => wait());
     })?;
     let kept = Some(kept);
-    Ok((Box::new(Founded { stdout, kept }), Box::new(stdin)))
+    Ok((Box::new(ChildOutput { stdout, kept }), Box::new(stdin)))
 }
 
 /// The served one lives on, and is to hold nothing that this process's caller left open: every
@@ -99,21 +98,21 @@ pub fn begin(
     store: &Mutex<CredentialStore>,
     notify: impl Fn() + Send + 'static,
 ) -> io::Result<Opening> {
-    let ends = found(flags, &store.lock_ignore_poison())?;
+    let ends = start(flags, &store.lock_ignore_poison())?;
     Opening::on(ends, notify)
 }
 
-/// The first window on an exarchate founded by `flags`. A signal ends the wait for its greeting.
+/// The first window on an exarchate started by `flags`. A signal ends the wait for its greeting.
 pub(crate) fn opened(flags: &[OsString], store: &CredentialStore) -> Result<Window, String> {
     let (stop, _signals) = signals::stop();
     let _slow = boot::unless_soon("still waiting for the exarchate to begin".into());
-    let ends = found(flags, store).map_err(|why| format!("could not begin an exarchate: {why}"))?;
+    let ends = start(flags, store).map_err(|why| format!("could not begin an exarchate: {why}"))?;
     boot::unless_stopped(&stop, move || Window::on(ends, || {}))
         .ok_or("stopped: the exarchate did not begin")?
         .map_err(|why| format!("the exarchate did not begin:\n{why}"))
 }
 
-/// `exarch --detach`: found an exarchate, say `words` to it, and end once they are in its log.
+/// `exarch --detach`: start an exarchate, say `words` to it, and end once they are in its log.
 pub(crate) fn detach(
     flags: &[OsString],
     store: &CredentialStore,
@@ -188,9 +187,8 @@ fn first_words(window: &mut Window, words: String) -> Result<(), String> {
     }
 }
 
-/// The served one's end of the founder's stream, taken from fds 0 and 1, which go to the null
-/// device. `stop` is cancelled when the founder's end closes. Call while nothing else reads or
-/// writes them.
+/// Take the pipe ends from stdin and stdout and redirect both to the null device.
+/// Closing the window's end cancels `stop`. Do not read or write the descriptors concurrently.
 pub(crate) fn aside(stop: SessionScope) -> io::Result<(PipeReader, File)> {
     let taken = |stream: Standard| {
         let original = stream.point(open_discard)?;
@@ -247,7 +245,7 @@ mod tests {
             let (mut child, kept) = Kept::spawn(&mut command).unwrap();
             let stdout = child.stdout.take().unwrap();
             let kept = Some(kept);
-            let heard = io::read_to_string(Founded { stdout, kept });
+            let heard = io::read_to_string(ChildOutput { stdout, kept });
             child.wait().unwrap();
             heard.map_err(|why| why.to_string())
         };

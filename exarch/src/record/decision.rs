@@ -136,7 +136,7 @@ pub(crate) enum Setting {
 }
 
 impl Setting {
-    /// Derive the setting from launch options, including those recorded at founding.
+    /// Derive the setting from launch options, including those recorded at startup.
     pub(crate) fn of(place: Option<&String>, machine: bool, tools: bool) -> Self {
         match place {
             Some(place) => Self::At(place.clone()),
@@ -161,7 +161,8 @@ impl Setting {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Decision {
-    Found {
+    #[serde(rename = "found")]
+    Start {
         started: Started,
         /// Whether its agents have tools; a chat's have none.
         #[serde(rename = "resumable")]
@@ -255,7 +256,7 @@ impl Line {
             return None;
         };
         match decision {
-            Decision::Found { started, .. } => Some((AgentId::new(0), started)),
+            Decision::Start { started, .. } => Some((AgentId::new(0), started)),
             Decision::Birth(birth) => Some((birth.child, &birth.started)),
             Decision::Message { .. }
             | Decision::Pay { .. }
@@ -294,7 +295,7 @@ impl Line {
     /// # Errors
     /// Names the line and what about it the pre-state does not allow.
     pub(crate) fn apply(&self, pre: &Pre<'_>) -> Result<Stepped, Refusal> {
-        if matches!(self, Self::Decision(Decision::Found { .. })) != (pre.number == 1) {
+        if matches!(self, Self::Decision(Decision::Start { .. })) != (pre.number == 1) {
             return Err(pre.refuse("line 1, and only line 1, founds the run"));
         }
         let mut stepped = Stepped::default();
@@ -309,7 +310,7 @@ impl Line {
 impl Decision {
     fn agents(&self) -> Vec<AgentId> {
         match self {
-            Self::Found { .. } => vec![AgentId::new(0)],
+            Self::Start { .. } => vec![AgentId::new(0)],
             Self::Birth(birth) => vec![birth.child, birth.actor],
             Self::Message { actor, target, .. } => vec![*actor, *target],
             Self::Pay { agent, .. } | Self::Fire { agent, .. } | Self::Open { agent, .. } => {
@@ -324,7 +325,7 @@ impl Decision {
 
     fn project(&self) -> Vec<(AgentId, Record)> {
         match self {
-            Self::Found {
+            Self::Start {
                 started,
                 tools: _,
                 place: _,
@@ -333,7 +334,7 @@ impl Decision {
                 system,
             } => {
                 vec![
-                    (AgentId::new(0), started_row(Lineage::Found, started)),
+                    (AgentId::new(0), started_row(Lineage::Start, started)),
                     (AgentId::new(0), system_row(system)),
                 ]
             }
@@ -592,7 +593,7 @@ impl Pre<'_> {
     fn state(&self, id: AgentId) -> Result<&ControlState, Refusal> {
         self.states.get(&id).ok_or_else(|| {
             self.refuse(format!(
-                "agent {id} has no control state: no line of this run founded or born it"
+                "agent {id} has no control state: no line of this run started or born it"
             ))
         })
     }
@@ -869,9 +870,9 @@ impl Stepped {
 
     fn decide(&mut self, pre: &Pre<'_>, decision: &Decision) -> Result<(), Refusal> {
         match decision {
-            Decision::Found { started, .. } => {
+            Decision::Start { started, .. } => {
                 let root = AgentId::new(0);
-                self.newborn(pre, root, Lineage::Found, started, root)
+                self.newborn(pre, root, Lineage::Start, started, root)
             }
             Decision::Birth(birth) => self.birth(pre, birth),
             Decision::Message {

@@ -31,7 +31,7 @@ pub(super) fn planned(dir: &OwnDir) -> (ValidatedTree, Admitted, ResumeOptions) 
     (tree, admitted, options)
 }
 
-pub(super) fn founded(dir: &OwnDir, tag: &str) -> Agent {
+pub(super) fn started(dir: &OwnDir, tag: &str) -> Agent {
     Agent::born_for_test(
         launch_config(dir, 3),
         "system".into(),
@@ -107,7 +107,7 @@ fn openrouter(model: &str) -> Selected {
 #[test]
 fn a_lost_helpers_descendants_are_closed_and_never_booted() {
     let dir = tmp("lost-helpers");
-    let parent = founded(&dir, "lost-helpers");
+    let parent = started(&dir, "lost-helpers");
     let helpers = ["grants", "account", "cron"].map(|name| parent.fresh_child_named(name).unwrap());
     let grandchild = helpers[0].fresh_child_named("grandchild").unwrap();
     let kept = parent.fresh_child_named("kept").unwrap();
@@ -163,7 +163,7 @@ fn a_lost_helpers_descendants_are_closed_and_never_booted() {
 #[test]
 fn a_root_keeps_its_recorded_model_unless_the_launch_names_one() {
     let dir = tmp("root-model");
-    drop(founded(&dir, "root-model"));
+    drop(started(&dir, "root-model"));
     let resumed = |named: Option<&Arc<Provider>>| {
         let (tree, admitted, options) = planned(&dir);
         let (host, _) = crate::host::Host::resume(
@@ -193,7 +193,7 @@ fn a_root_keeps_its_recorded_model_unless_the_launch_names_one() {
 #[test]
 fn a_resumed_agent_keeps_its_cache_key_and_knows_another_model_has_read_nothing() {
     let dir = tmp("cache-key");
-    let mut root = founded(&dir, "cache-key");
+    let mut root = started(&dir, "cache-key");
     close_exchange(&mut root, "read", "by the old model");
     let helper = root.fresh_child_named("helper").unwrap();
     let key = root.cache_key();
@@ -210,7 +210,7 @@ fn a_resumed_agent_keeps_its_cache_key_and_knows_another_model_has_read_nothing(
 #[test]
 fn a_reopened_helper_keeps_its_recorded_model_without_a_listing() {
     let dir = tmp("kept-model");
-    let parent = founded(&dir, "kept-model");
+    let parent = started(&dir, "kept-model");
     let helper = parent.fresh_child_named("helper").unwrap();
     let id = helper.id();
     let saved = openrouter("withdrawn-model");
@@ -239,7 +239,7 @@ fn a_reopened_helper_keeps_its_recorded_model_without_a_listing() {
 #[test]
 fn resumed_agent_keeps_completed_turns_and_adds_an_opening_note() {
     let dir = tmp("resume-agent");
-    let mut root = founded(&dir, "resume-agent");
+    let mut root = started(&dir, "resume-agent");
     close_exchange(&mut root, "before the crash", "saved answer");
     root.emitter().certify().unwrap();
     let before = root.rendered_messages();
@@ -288,7 +288,7 @@ fn resumed_agent_keeps_completed_turns_and_adds_an_opening_note() {
 #[test]
 fn resume_allocates_above_closed_and_open_heads() {
     let dir = tmp("resume-ids");
-    let root = founded(&dir, "resume-ids");
+    let root = started(&dir, "resume-ids");
     let helper = root.fresh_child_named("old-helper").unwrap();
     let id = helper.id();
     helper.mailbox.close(Cause::Ended, None).unwrap();
@@ -310,7 +310,7 @@ fn a_poisoned_rebind_cuts_without_an_epoch_and_the_tree_resumes() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     let dir = tmp("resume-poisoned-rebind");
-    let mut parent = founded(&dir, "resume-poisoned-rebind");
+    let mut parent = started(&dir, "resume-poisoned-rebind");
     let child = parent.fresh_child_named("child").unwrap();
     let grandchild = child.fresh_child_named("grandchild").unwrap();
     let ids = [parent.id(), child.id(), grandchild.id()];
@@ -347,7 +347,7 @@ fn a_poisoned_rebind_cuts_without_an_epoch_and_the_tree_resumes() {
 #[test]
 fn resumed_root_keeps_the_seed_reply_without_reporting_again() {
     let dir = tmp("resume-published-status");
-    let mut root = founded(&dir, "resume-published-status");
+    let mut root = started(&dir, "resume-published-status");
     root.seed("go".into());
     let _exchange = root.take_exchange().unwrap();
     let status = Status::Replied(ral_core::data::FOValue::Unit);
@@ -371,7 +371,7 @@ fn resumed_root_keeps_the_seed_reply_without_reporting_again() {
 fn recovery_preflights_a_helper_under_its_recorded_narrowings() {
     let dir = tmp("resume-helper-grants");
     let (_files, paths) = two_dirs();
-    let parent = founded(&dir, "resume-helper-grants");
+    let parent = started(&dir, "resume-helper-grants");
     let grant = format!(
         "`restrict [allow: [read: [`absolute '{}']]]",
         ral_core::path::shown(paths[0].parent().unwrap())
