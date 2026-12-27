@@ -34,7 +34,7 @@ anchors: [collision_fold, encoded_collision_key, starts_with_collision, Excluded
 - NFKD comes first because `𝚤` decomposes to `ı`, which ZFS upcases, yet has no uppercase of its own. NFKC_Casefold misses `ı≡I`; `lower(upper(·))` without casefold misses `ß≡ẞ`.
 - An ASCII name's key is its lowercase, and a non-ASCII character whose key is ASCII (`K`, `ſ`, `ﬁ`, `Ａ`) lands on that same lowercase, so the ASCII fast path is exact.
 - Unicode's stability policies mean a newer table never splits a class an older one merged.
-- A command name's key is `command_name_key`: the host's name key under the collision key. On Windows it lower-cases ASCII and strips a trailing executable extension (`com`, `exe`, `bat`, `cmd`), so `bash.exe` meets `` deny: [`name bash] ``. A veto folds so that the guard agrees with Seatbelt's veto regex, which folds.
+- A command name's key is `command_name_key`: the host's name key under the collision key. On Windows it lower-cases ASCII and strips a trailing executable extension (`com`, `exe`, `bat`, `cmd`), so `bash.exe` meets `` deny: [run: [`name bash]] ``. A veto folds so that the guard agrees with Seatbelt's veto regex, which folds.
 - The fold is neither a `cfg` nor a question put to the filesystem. A `cfg` would give one grant three meanings; `pathconf(_PC_CASE_SENSITIVE)` and `FileCaseSensitiveInformation` answer per directory and only for what exists, a same-uid writer can create the tail with the other flag after the query, and Linux has no query for virtiofs or 9p. The key is not stored in a grant path's `real`, which is rendered into bwrap destinations, Seatbelt rules and the Windows SID hash.
 
 ## What each backend does with it

@@ -7,7 +7,7 @@
 
 ## Why
 
-bwrap has no negative path rule: a deny is a mount laid over the denied name, and a mount needs a mountpoint, which bwrap creates when the name is absent. The envelope's writable binds are identity binds of real host directories, so that creation lands on the host disk. Under a read-only bind it fails with `EROFS` and kills the envelope before the command runs. Under a writable bind it succeeds, and `deny: ['cwd:/.env']` leaves an `.env` directory in the user's tree, which the user's own tools can then never write: the deny performs the act it forbids.
+bwrap has no negative path rule: a deny is a mount laid over the denied name, and a mount needs a mountpoint, which bwrap creates when the name is absent. The envelope's writable binds are identity binds of real host directories, so that creation lands on the host disk. Under a read-only bind it fails with `EROFS` and kills the envelope before the command runs. Under a writable bind it succeeds, and `` deny: [read: [`cwd .env]] `` leaves an `.env` directory in the user's tree, which the user's own tools can then never write: the deny performs the act it forbids.
 
 ## Where
 
