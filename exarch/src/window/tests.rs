@@ -254,7 +254,8 @@ fn a_window_types_stops_recalls_and_quits() {
         let news = until(&mut window, |window, news| {
             let back = matches!(news, News::Back { .. });
             let queued = window.seen().queued(side).contains(&"too late".into());
-            assert!(back || queued || window.unsettled() == ["too late"]);
+            // Beside the post itself, where that is not certified yet.
+            assert!(back || queued || window.unsettled().contains(&"too late".into()));
             back
         });
         assert_eq!(backs(&news), [(side, vec!["too late".to_owned()], true)]);
@@ -782,32 +783,43 @@ fn of_two_windows_only_the_one_that_asked_is_told_so() {
         let mut windows = [(); 2].map(|()| Window::open(dial).unwrap());
         let main = born(&mut windows[0]);
         assert_eq!(born(&mut windows[1]), main);
-        // Whether each says that it asked for the line at which `is` holds.
-        let asked = |windows: &mut [Window; 2], is: fn(&Record) -> bool| {
+        // Of the lines at which each of `are` holds, in whichever order they come, whether each
+        // window says that it asked.
+        let asked = |windows: &mut [Window; 2], are: &[fn(&Record) -> bool]| {
             windows.each_mut().map(|window| {
-                let news = until(window, |_, news| {
-                    matches!(news, News::Slice(commit)
-                        if commit.records().iter().any(|row| is(row.value())))
+                let mut said = vec![None; are.len()];
+                until(window, |window, news| {
+                    for commit in slices(std::slice::from_ref(news)) {
+                        for (is, said) in are.iter().zip(&mut said) {
+                            if commit.records().iter().any(|row| is(row.value())) {
+                                *said = Some(window.asked(commit));
+                            }
+                        }
+                    }
+                    said.iter().all(Option::is_some)
                 });
-                window.asked(slices(&news).last().unwrap())
+                said.into_iter().flatten().collect::<Vec<_>>()
             })
         };
         let answered = |row: &Record| matches!(row, Record::Control(Control::JobSettled { .. }));
         for text in ["first", "second"] {
             windows[0].post(main, text.into());
-            let _ = asked(&mut windows, answered);
+            let _ = asked(&mut windows, &[answered]);
         }
         let rewound = |row: &Record| matches!(row, Record::Transcript(Transcript::Rewound { .. }));
         let changed = |row: &Record| {
             matches!(row, Record::Control(Control::Briefed(brief)) if brief.outcome.is_some())
         };
-        // Each waits for both, so that what one has heard since hides nothing.
         windows[0].rewrite(main, Rewrite::Rewind(2));
-        windows[1].folder(main, FolderChange::Withdraw { folder: 0, survivors: Survivors::Stop });
-        assert_eq!(asked(&mut windows, rewound), [true, false]);
-        assert_eq!(asked(&mut windows, changed), [false, true]);
+        let withdraw = FolderChange::Withdraw {
+            folder: 0,
+            survivors: Survivors::Stop,
+        };
+        windows[1].folder(main, withdraw);
+        let both = asked(&mut windows, &[rewound, changed]);
+        assert_eq!(both, [[true, false], [false, true]]);
         windows[1].rewrite(main, Rewrite::Rewind(1));
-        assert_eq!(asked(&mut windows, rewound), [false, true]);
+        assert_eq!(asked(&mut windows, &[rewound]), [[false], [true]]);
         windows[0].quit();
     });
 }

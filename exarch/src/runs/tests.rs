@@ -613,9 +613,11 @@ fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
             let held = app::RunLock::try_existing(&ended).unwrap();
             assert!(super::remove(&run).unwrap_err().contains("closed first"));
             assert!(ended.path().join(app::RECORD).exists());
-            drop(held);
+            let folder = ended.path().to_path_buf();
+            // Windows removes no folder that is held.
+            drop((held, ended));
             super::remove(&run).unwrap();
-            assert!(!ended.path().exists() && !killed.exists());
+            assert!(!folder.exists() && !killed.exists());
             assert_eq!(only(&scratches, "r"), living.path());
             super::remove(&run).unwrap_err();
         },
