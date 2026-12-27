@@ -48,6 +48,14 @@ impl Relay {
         let (master, slave) = pair()?;
         rustix::termios::tcsetattr(&slave, OptionalActions::Now, &home)?;
         let (heard, control) = crate::process::cloexec_pipe()?;
+        // On XNU a call on the slave waits for its revoke, and that for this thread to take
+        // a leftover's output; there the master too counts what is unread.
+        let unread_end = if cfg!(target_os = "macos") {
+            &master
+        } else {
+            &slave
+        }
+        .try_clone()?;
         let mut carrier = Carrier {
             person,
             master,
@@ -55,10 +63,9 @@ impl Relay {
             raw: None,
         };
         carrier.follow(false);
-        let held = slave.try_clone()?;
         let thread = std::thread::Builder::new()
             .name("ral private terminal".into())
-            .spawn(move || carrier.run(&heard, &held))?;
+            .spawn(move || carrier.run(&heard, &unread_end))?;
         Ok(Self {
             slave,
             control: Some(control),
@@ -94,7 +101,7 @@ struct Carrier {
 
 impl Carrier {
     /// Neither queue waits for the other: a command may write without reading.
-    fn run(mut self, control: &os_pipe::PipeReader, slave: &OwnedFd) {
+    fn run(mut self, control: &os_pipe::PipeReader, unread_end: &OwnedFd) {
         // Out of the foreground a read is refused, and stops nobody.
         let _ = SigSet::all().thread_block();
         let line = UNENDED.lock_ignore_poison().replace(String::new());
@@ -107,10 +114,15 @@ impl Carrier {
         // What the command has not read, by the last look and what went in since.
         let mut unread = 0;
         let mut shown = Vec::new();
-        // Linux may still have the last keys on their way: a poll that finds none waits.
-        let look = || {
-            let _ = ready([(slave.as_fd(), READ, true)], Duration::ZERO);
-            rustix::io::ioctl_fionread(slave)
+        let look = || -> rustix::io::Result<u64> {
+            // Linux may still have the last keys on their way: a poll that finds none waits.
+            let _ = ready([(unread_end.as_fd(), READ, true)], Duration::ZERO);
+            let unread = rustix::io::ioctl_fionread(unread_end)?;
+            // XNU counts none at a revoked terminal, which has no foreground.
+            if cfg!(target_os = "macos") && unread == 0 {
+                rustix::termios::tcgetpgrp(unread_end)?;
+            }
+            Ok(unread)
         };
         let mut raw = false;
         let (mut keyed, mut end, mut left) = (false, None::<Instant>, LAST);
@@ -195,7 +207,7 @@ impl Carrier {
                 end = (!keyed).then(|| Instant::now() + TEARDOWN_GRACE);
             }
         }
-        let _ = leave_line_mode(slave);
+        let _ = leave_line_mode(unread_end);
         unread = look().unwrap_or(unread) + keys.len() as u64;
         let begun = line.as_ref().map_or(0, Vec::len) as u64;
         // Whole at the prompt only if the command read none of it, and all before it.
