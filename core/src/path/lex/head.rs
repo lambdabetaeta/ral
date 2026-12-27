@@ -142,8 +142,8 @@ pub(in crate::path) enum HeadKind<'a> {
     /// `volume` is the slice through the drive colon (`C:` or `\\?\C:`).
     Drive { letter: u8, volume: &'a [u8] },
     /// `\\srv\sh`, `//srv/sh`, or verbatim `\\?\UNC\srv\sh`, `//?/UNC/srv/sh`.
-    /// Both `server` and `share` are non-empty, neither `.` nor `..`, and
-    /// `server != "?"`. `volume` is the slice through `share` (`\\srv\sh` or
+    /// Both `server` and `share` are non-empty and none of `.`, `..` and `?`.
+    /// `volume` is the slice through `share` (`\\srv\sh` or
     /// `\\?\UNC\srv\sh`).
     Unc { volume: &'a [u8] },
     /// `\x` or `\`: single leading backslash under `PathRules::Windows`
@@ -322,11 +322,8 @@ fn verbatim_unc_tail_bytes(tail: &[u8]) -> Option<&[u8]> {
 }
 
 fn server_share_bytes<'a>(mut parts: impl Iterator<Item = &'a [u8]>) -> bool {
-    let named = |name: &[u8]| !matches!(name, b"" | b"." | b"..");
-    parts
-        .next()
-        .is_some_and(|server| named(server) && server != b"?")
-        && parts.next().is_some_and(named)
+    let named = |name: &[u8]| !matches!(name, b"" | b"." | b".." | b"?");
+    parts.next().is_some_and(named) && parts.next().is_some_and(named)
 }
 
 impl<'a> Parsed<'a> {

@@ -120,6 +120,7 @@ const WINDOWS_HEADS: &[(Kind, Option<Namespace>, &[&str])] = &[
             r"\\..\sh",
             r"\\srv\.",
             r"\\srv\..\x",
+            r"\\srv\?\x",
             "//x/../y",
         ],
     ),
