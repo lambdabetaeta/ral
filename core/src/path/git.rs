@@ -213,16 +213,16 @@ fn reached(path: &Path, leaf: LeafMode) -> Option<(Kind, RealPath)> {
 /// value does not claim the working tree.
 fn core_worktree(text: &str) -> Option<String> {
     let (mut in_core, mut tree) = (false, None);
-    for line in text.lines() {
-        if let Some(head) = line.trim_start().strip_prefix('[') {
-            in_core = (head.split_once(']'))
-                .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("core"));
-            continue;
+    for mut line in text.lines() {
+        // A key may follow the heading on its line.
+        if let Some((name, rest)) =
+            (line.trim_start().strip_prefix('[')).and_then(|heading| heading.split_once(']'))
+        {
+            in_core = name.eq_ignore_ascii_case("core");
+            line = rest;
         }
-        if !in_core {
-            continue;
-        }
-        if let Some((key, value)) = line.split_once('=')
+        if in_core
+            && let Some((key, value)) = line.split_once('=')
             && key.trim().eq_ignore_ascii_case("worktree")
         {
             tree = config_value(value);
@@ -232,10 +232,11 @@ fn core_worktree(text: &str) -> Option<String> {
 }
 
 /// A value of git's config, unquoted: a comment begins, and a blank at the end
-/// is dropped, only outside quotes.
+/// is dropped, only outside quotes. Git's blanks are ASCII.
 fn config_value(written: &str) -> Option<String> {
+    let blank = |c| matches!(c, ' ' | '\t' | '\r');
     let (mut value, mut end, mut quoted) = (String::new(), 0, false);
-    let mut chars = written.trim_start().chars();
+    let mut chars = written.trim_start_matches(blank).chars();
     while let Some(c) = chars.next() {
         match c {
             '"' => quoted = !quoted,
@@ -249,7 +250,7 @@ fn config_value(written: &str) -> Option<String> {
             }),
             c => value.push(c),
         }
-        if quoted || !c.is_whitespace() {
+        if quoted || !blank(c) {
             end = value.len();
         }
     }
@@ -278,6 +279,8 @@ mod tests {
             ("[core]\n\tworktree = \"a\\\\b\\\"c\"\n", Some("a\\b\"c")),
             ("[core]\n\tworktree = \"open\n", None),
             ("[core]\n\tworktree = a\n\tworktree = b\\tc\n", Some("b\tc")),
+            ("[core]\n\tworktree = a\u{a0}\n", Some("a\u{a0}")),
+            ("[core]\n\tworktree = a\n[core] worktree = b\n", Some("b")),
         ] {
             assert_eq!(core_worktree(text).as_deref(), tree, "{text}");
         }
