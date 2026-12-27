@@ -208,7 +208,11 @@ pub fn dissolve(app: App, run: &str) -> Result<(String, String), String> {
         match left.and_then(|left| window.within(left)) {
             Some(News::Trouble(trouble)) => wrong = format!("{wrong}{trouble}\n"),
             Some(News::Over) => return Ok((wrong, crate::dissolved(window.run(), window.seen()))),
-            None | Some(News::Lost(_)) => return Err(wrong + &Machine::Here(app).unanswered(&name)),
+            None | Some(News::Lost(_)) => {
+                let unsaid = "it was told to end and has not said that it has: if it is listed \
+                              still, try again";
+                return Err(wrong + unsaid);
+            }
             Some(_) => {}
         }
     }

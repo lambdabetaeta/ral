@@ -173,8 +173,8 @@ pub(crate) fn remembered_model(
     })
 }
 
-/// `attempt` is new for each and correlates its updates; it grants no authority. A conversation that this one replaces is
-/// left.
+/// `attempt` is new for each and correlates its updates; it grants no authority. A conversation
+/// that this one replaces is left.
 #[tauri::command]
 pub(crate) fn start_conversation(
     app: AppHandle,
@@ -256,9 +256,7 @@ pub(crate) fn close_conversation(
 ) -> Result<String, String> {
     window::dissolve(product.house.app, &run)
         .map(|(trouble, _)| trouble)
-        .map_err(|_| {
-            "It has not said that it closed. If the list still has it as open, try again.".into()
-        })
+        .map_err(|why| format!("It could not be closed: {why}"))
 }
 
 #[tauri::command(async)]

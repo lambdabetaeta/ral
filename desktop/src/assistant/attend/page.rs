@@ -276,7 +276,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                 self.run = Run::Drawing(Box::new(Live { window, picture }), Vec::new());
             }
             // Its program went without a word.
-            Ok(Err(why)) if why.kind() == io::ErrorKind::InvalidData => {
+            Ok(Err(why)) if why.kind() == io::ErrorKind::UnexpectedEof => {
                 self.unbegun(KILLED.into());
             }
             Ok(Err(why)) => self.unbegun(why.to_string()),
