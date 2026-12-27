@@ -230,7 +230,10 @@ impl Located<Writing> {
             ".0"
         };
         loop {
-            let name = EntryName::parse(OsStr::new(&EntryName::fresh_text(".ral-write-", suffix)))?;
+            let name = EntryName::parse(OsStr::new(&EntryName::fresh_text(
+                EntryName::STAGED,
+                suffix,
+            )))?;
             match host::create_sibling(self.dir(), &name, visibility) {
                 Ok(file) => {
                     return Ok(StagedWrite {

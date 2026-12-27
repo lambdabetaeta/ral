@@ -331,6 +331,14 @@ pub struct Entry {
     pub stat: Stat,
 }
 
+impl Entry {
+    /// Whether this is what a write that was killed before it could publish has left.
+    #[must_use]
+    pub fn is_unpublished(&self) -> bool {
+        self.stat.kind == Kind::File && self.name.starts_with(EntryName::STAGED)
+    }
+}
+
 impl OwnDir {
     fn new(dir: Dir<Writing>, path: LexicalPath) -> Self {
         Self(Arc::new(Held { dir, path }))

@@ -655,13 +655,21 @@ fn one_that_may_not_be_read_is_refused_and_not_passed_over_for_an_older() {
             };
             shut(0);
             let here = &ShellLocation::Here;
-            let listed = list(app::EXARCH, std::slice::from_ref(&project), false, Some(here));
+            let listed = list(
+                app::EXARCH,
+                std::slice::from_ref(&project),
+                false,
+                Some(here),
+            );
             let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
             let chosen = select(cwd, None, options(&c, None), here);
             shut(0o700);
             let listed = listed.unwrap();
             assert_eq!(listed.len(), 2);
-            let why = listed[0].unfit.as_ref().expect("the newer cannot be resumed");
+            let why = listed[0]
+                .unfit
+                .as_ref()
+                .expect("the newer cannot be resumed");
             assert!(why.contains("may not be read"), "{why}");
             let why = chosen.err().expect("the older is not taken for it");
             assert!(why.contains("120001-42"), "{why}");
@@ -709,6 +717,13 @@ fn a_sweep_clears_the_folders_in_which_nothing_was_said() {
                 start(&run);
                 name(&run)
             };
+            // Killed as it wrote its binding, or its log.
+            let writing = {
+                let run = begun(6);
+                let staged = run.create_fresh(".ral-write-", ".0", Visibility::Private);
+                staged.unwrap();
+                name(&run)
+            };
             let [held, more, logged] = [1, 2, 3].map(begun);
             let _lock = app::RunLock::try_existing(&held).unwrap();
             more.publish("notes", b"", Visibility::Private).unwrap();
@@ -731,7 +746,7 @@ fn a_sweep_clears_the_folders_in_which_nothing_was_said() {
             let left: Vec<_> = (project.list().unwrap().into_iter())
                 .map(|entry| entry.name)
                 .collect();
-            for run in [dead, unsaid, unlocked] {
+            for run in [dead, unsaid, writing, unlocked] {
                 assert!(!left.contains(&run), "{run}");
             }
             for run in [name(&held), name(&more), name(&logged), young, new] {

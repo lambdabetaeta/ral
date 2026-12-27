@@ -390,8 +390,11 @@ fn clear_unbegun(project: &OwnDir, run: &str) -> bool {
     let Ok(folder) = project.dir(run) else {
         return false;
     };
-    let known =
-        |entry: &Stored| entry.name == record::RECORD || BEFORE_LOG.contains(&entry.name.as_str());
+    let known = |entry: &Stored| {
+        entry.name == record::RECORD
+            || BEFORE_LOG.contains(&entry.name.as_str())
+            || entry.is_unpublished()
+    };
     let unsaid = || {
         (folder.list()).is_ok_and(|left| left.iter().all(known))
             && (matches!(folder.try_stat(record::RECORD), Ok(None)) || recover::unsaid(&folder))
@@ -414,10 +417,12 @@ fn clear_unbegun(project: &OwnDir, run: &str) -> bool {
         }
     }
     let _ = folder.remove(record::RECORD);
+    // Listed under the lock: a log that comes later is another's.
+    let left = folder.list().unwrap_or_default();
     // Windows removes no file that is held.
     drop(lock);
-    for name in BEFORE_LOG {
-        let _ = folder.remove(name);
+    for left in left.iter().filter(|left| known(left)) {
+        let _ = folder.remove(&left.name);
     }
     // Windows removes no folder that is held.
     drop(folder);

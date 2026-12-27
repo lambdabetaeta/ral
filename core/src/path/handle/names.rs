@@ -147,6 +147,9 @@ impl Datum for EntryName {
 }
 
 impl EntryName {
+    /// How the names begin under which a write is staged.
+    pub(crate) const STAGED: &str = ".ral-write-";
+
     /// `name` as an entry name.
     ///
     /// # Errors
