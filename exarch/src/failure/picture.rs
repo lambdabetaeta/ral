@@ -23,7 +23,7 @@ impl PictureFailure {
             Self::Small { side, pixels } => format!(
                 "the picture has a side of fewer than {side} pixels, or fewer than {pixels} in all"
             ),
-            Self::Many(limit) => format!("this call has looked at {limit} pictures already"),
+            Self::Many(limit) => format!("this turn has looked at {limit} pictures already"),
             Self::Blind(model) => format!("{model} cannot see pictures"),
         }
     }
@@ -34,7 +34,9 @@ impl PictureFailure {
             Self::Broken(_) => "write the whole file before you call exarch-look",
             Self::Heavy(_) | Self::Wide(_) => "draw it smaller, or cut out the part that matters",
             Self::Small { .. } => "draw it larger",
-            Self::Many(_) => "call exarch-look on the others in your next call",
+            Self::Many(_) => {
+                "call exarch-look on the others in your next turn, once you have seen these"
+            }
             Self::Blind(_) => "ask the user to choose another with /model, or read the data itself",
         };
         vec![advice.into()]

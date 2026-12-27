@@ -164,17 +164,16 @@ fn a_script_that_fails_after_a_look_keeps_the_picture_and_is_told_so() {
 }
 
 #[test]
-fn a_fifth_picture_in_one_call_is_refused_and_the_next_call_may_look() {
+fn a_fifth_picture_in_one_turn_is_refused_and_the_next_turn_may_look() {
     let mut session = Agent::for_test("system").unwrap();
     let drawn = drawn();
-    let five = [drawn.look.as_str(); 5].join("\n");
-    let answers = batch(&mut session, &[&five, &drawn.look]);
-    assert!(
-        answers[0].contains("this call has looked at 4 pictures already"),
-        "{}",
-        answers[0]
-    );
+    let three = [drawn.look.as_str(); 3].join("\n");
+    let answers = batch(&mut session, &[&three, &drawn.look, &drawn.look]);
     assert!(answers[1].contains("EXIT: 0"), "{}", answers[1]);
+    let refused = "this turn has looked at 4 pictures already";
+    assert!(answers[2].contains(refused), "{}", answers[2]);
+    let answers = batch(&mut session, &[&drawn.look]);
+    assert!(answers[0].contains("EXIT: 0"), "{}", answers[0]);
     assert_eq!(pictures(&sent_to(&session, &session.body.client)), 5);
 }
 

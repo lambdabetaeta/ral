@@ -230,6 +230,13 @@ impl Context {
         self.tree.newest().map(|turn| turn.id)
     }
 
+    /// The pictures of the newest turn, which every request carries.
+    pub(crate) fn newest_pictures(&self) -> usize {
+        (self.tree.newest()).map_or(0, |turn| {
+            turn.records().iter().filter(|r| is_picture(r)).count()
+        })
+    }
+
     /// When the newest reply was recorded, in Unix milliseconds; `None` if what
     /// it answered has since been folded or cut, or none is this agent's own.
     pub(crate) fn answered_at(&self) -> Option<u64> {

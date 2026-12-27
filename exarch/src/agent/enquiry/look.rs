@@ -8,8 +8,8 @@ use crate::record::LocalTranscript;
 use ral_core::data::FOValue;
 use ral_core::error::Error;
 
-/// As many as keep one call's pictures under Gemini's 20 MB a request.
-const MOST_IN_A_CALL: usize = 4;
+/// As many as keep under Gemini's 20 MB a request, which carries the newest turn whole.
+const MOST_IN_A_TURN: usize = 4;
 
 impl Dispatch<'_> {
     pub(super) fn look(&mut self, Look { path, read }: Look) -> Result<FOValue, Error> {
@@ -21,12 +21,11 @@ impl Dispatch<'_> {
                 return Ok(FOValue::Unit);
             }
         };
-        let looked = self.acts.iter().filter(|(done, ..)| *done == act).count();
         let selected = self.body.client.selected();
         let picture = if !selected.sees {
             Err(PictureFailure::Blind(selected.model.clone()))
-        } else if looked == MOST_IN_A_CALL {
-            Err(PictureFailure::Many(MOST_IN_A_CALL.into()))
+        } else if self.body.log.context().newest_pictures() == MOST_IN_A_TURN {
+            Err(PictureFailure::Many(MOST_IN_A_TURN.into()))
         } else {
             Picture::of(path.clone(), &bytes)
         };

@@ -23,7 +23,7 @@
 - It goes where its turn goes. A rewind withdraws it, a gist hides it at the next fold, a helper born with `mnemon` inherits it with the turn (so only one started in a later turn), and an `amnemon` one never does.
 - It is sent in one message of the user's voice, after the last answer of the batch, since nothing may stand between the answers to a reply's calls.
 - What is sent is a function of the record and the model: a model that cannot see is sent a line in the picture's place, and the picture again once another is chosen. The catalog says who sees, and `Selected` keeps its answer for as long as the choice.
-- A picture is weighed at what the largest costs a model, whatever its file holds. A request that is too heavy in bytes is relieved as an overflow is, copying lines even where the tokens are few.
+- A picture is weighed at what the largest costs a model, whatever its file holds. A request that is too heavy in bytes is relieved as an overflow is, copying lines even where the tokens are few. The newest turn is never copied, so a turn may look at four pictures and no more (`MOST_IN_A_TURN`).
 
 ## A gist stands for a stretch
 

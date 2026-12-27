@@ -1080,7 +1080,7 @@ static EXARCH_BUILTINS_ARR: [BuiltinEntry; 12] = [
     BuiltinEntry::new(
         Cow::Borrowed("exarch-look"),
         scheme_look,
-        "exarch-look <path>  — see the PNG or JPEG file PATH, such as a plot you drew: your next request shows it to you, after this call's answer. At most 2 MiB, 8 to 3000 pixels a side and 512 in all, and four pictures in one call.",
+        "exarch-look <path>  — see the PNG or JPEG file PATH, such as a plot you drew: your next request shows it to you, after this call's answer. At most 2 MiB, 8 to 3000 pixels a side and 512 in all, and four pictures in one turn, however many calls it makes.",
         BuiltinBody::Static(builtin_look),
     ),
     BuiltinEntry::new(
