@@ -7,7 +7,6 @@ use ratatui::text::{Line, Span};
 
 use crate::card::Card;
 
-use super::dial::Detail;
 use super::fidelity::Fidelity;
 use super::gauge;
 use super::line;
@@ -41,7 +40,7 @@ pub(super) fn opening(card: &Card, width: u16) -> Vec<Line<'static>> {
     }));
     let art_w = lines.iter().map(Line::width).max().unwrap_or_default();
     let card_w = u16::try_from(art_w).unwrap_or(u16::MAX).min(width);
-    lines.extend(line::render_filled_card(card, 0, card_w, Detail::Full));
+    lines.extend(line::render_filled_card(card, card_w));
     lines
 }
 

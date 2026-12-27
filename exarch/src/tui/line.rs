@@ -6,7 +6,7 @@
 //! on the first content row, so a selection through a block copies clean.
 
 use super::dial::Detail;
-use super::gauge::{SIZE_BAR_W, grain_run, size_bar};
+use super::gauge::{grain_run, size_bar};
 use super::highlight::highlight_ral;
 use super::palette::{Col, LIME, PROMPT_INK, RAIL_W, SLATE, content_w, span_style};
 use super::row::Row;
@@ -23,7 +23,6 @@ use ratatui::{
     text::{Line, Span},
 };
 use std::sync::Arc;
-use unicode_width::UnicodeWidthStr;
 
 /// A group's collapsed thinking header: the deliberation grain beside a
 /// [`size_bar`] of the thinking's own bulk.  The committed text and the open
@@ -70,42 +69,14 @@ pub(super) fn prompt_fence(width: u16) -> Row {
     )
 }
 
-/// Tool-call header rows: the slate `label`, continuations wrapped under its
-/// own column, and `size` as a trailing [`size_bar`] — the collapsed header
-/// *is* the call's summary, so the bar is its readout.  `None` for the expanded
-/// and static headers, which have a body to speak for them.
-fn tool_call_header(label: &str, size: Option<u32>, width: u16) -> Vec<Line<'static>> {
-    // Reserve the bar's gutter so the label wraps before it: pinning the bar to
-    // a fixed right column is what makes magnitudes comparable down the page,
-    // so it must never spill onto a wrapped row.
-    let bar_w = if size.is_some() {
-        UnicodeWidthStr::width("  ") + SIZE_BAR_W
-    } else {
-        0
-    };
-    let body_w = (width as usize).saturating_sub(bar_w).max(8);
-    let mut rows = wrap_line(
-        &Line::from(Span::styled(label.to_string(), Style::default().fg(SLATE))),
-        body_w,
-    );
-    if let Some(magnitude) = size {
-        rows[0].spans.extend([Span::raw("  "), size_bar(magnitude)]);
-    }
-    rows
-}
 /// A summary-less tool call: a call that stated no intent, so the script it
 /// ran is all there is to show.  `cmd`'s first line is the label, any
 /// remainder follows indented.
 pub(super) fn tool_call_static(cmd: &str, width: u16) -> Vec<Line<'static>> {
     let mut ls = vec![Line::default()];
-    ls.extend(tool_call_header(
-        cmd.lines().next().unwrap_or(""),
-        None,
-        width,
-    ));
-    for l in cmd.lines().skip(1) {
+    for (i, l) in cmd.lines().enumerate() {
         let row = Line::from(vec![
-            Span::raw("  "),
+            Span::raw(if i == 0 { "" } else { "  " }),
             Span::styled(l.to_string(), Style::default().fg(SLATE)),
         ]);
         ls.extend(wrap_line(&row, width.into()));
@@ -247,27 +218,17 @@ pub(super) fn render_card_unframed(card: &Card, width: usize, at: Detail) -> Vec
 /// Left indent of a framed card in the transcript: the frame sits on prose's
 /// column, so the text inside lands level with a call's effect rows.  Diff
 /// cards render unframed and do not pay this inset.
-pub(super) const CARD_INDENT: usize = 2;
+const CARD_INDENT: usize = 2;
 
-/// A card boxed to its natural width at `indent_w`. General surfaced cards and
-/// fixed placements use this path; transcript diffs use [`render_card_unframed`].
-pub(super) fn render_card_framed(
-    card: &Card,
-    indent_w: usize,
-    width: u16,
-    at: Detail,
-) -> Vec<Line<'static>> {
-    render_framed(card, indent_w, Style::default().fg(SLATE), width, false, at)
+/// A card boxed to its natural width. General surfaced cards use this path;
+/// transcript diffs use [`render_card_unframed`].
+pub(super) fn render_card_framed(card: &Card, width: u16) -> Vec<Line<'static>> {
+    render_framed(card, CARD_INDENT, SLATE, width, false)
 }
 
 /// A card whose frame fills its placement's width.
-pub(super) fn render_filled_card(
-    card: &Card,
-    indent_w: usize,
-    width: u16,
-    at: Detail,
-) -> Vec<Line<'static>> {
-    render_framed(card, indent_w, Style::default().fg(SLATE), width, true, at)
+pub(super) fn render_filled_card(card: &Card, width: u16) -> Vec<Line<'static>> {
+    render_framed(card, 0, SLATE, width, true)
 }
 
 const REGISTER_CARD_MARGIN: usize = 2;
@@ -275,35 +236,27 @@ const REGISTER_CARD_MARGIN: usize = 2;
 /// A pinned register card, framed in its producing agent's `hue` and filling
 /// the inset width.  The hue is the pin's one departure from a plain card:
 /// identity the transcript reads off the matrix, a side column must carry.
-/// A pin has no `Detail` dial of its own, so it always renders whole.
-pub(super) fn render_pin(card: &Card, width: u16, hue: Color) -> Vec<Line<'static>> {
+fn render_pin(card: &Card, width: u16, hue: Color) -> Vec<Line<'static>> {
     #[allow(
         clippy::cast_possible_truncation,
         reason = "small compile-time constant fits u16"
     )]
     let draw_w = width.saturating_sub(REGISTER_CARD_MARGIN as u16);
-    render_framed(
-        card,
-        REGISTER_CARD_MARGIN,
-        Style::default().fg(hue),
-        draw_w,
-        true,
-        Detail::Full,
-    )
+    render_framed(card, REGISTER_CARD_MARGIN, hue, draw_w, true)
 }
 
 /// The framed-card renderer behind [`render_card_framed`] and [`render_pin`]: a
 /// box `indent_w` columns in, drawn in `border`, its marks laid out at the
-/// budget `width` leaves inside the frame. `at` reaches only a `diff` mark;
-/// every other mark ignores it.
+/// budget `width` leaves inside the frame.  A frame has no `Detail` dial, so a
+/// `diff` mark in one renders whole.
 fn render_framed(
     card: &Card,
     indent_w: usize,
-    border: Style,
+    hue: Color,
     width: u16,
     fill: bool,
-    at: Detail,
 ) -> Vec<Line<'static>> {
+    let border = Style::default().fg(hue);
     let indent = " ".repeat(indent_w);
     // Less the indent and the four frame columns (`│ ` … ` │`).
     let max_inner = (width as usize).saturating_sub(indent_w + 4).max(8);
@@ -330,7 +283,7 @@ fn render_framed(
     let mut body: Vec<Line<'static>> = Vec::new();
     let cols = Cols::of(body_marks);
     for mark in body_marks {
-        body.extend(render_mark(mark, cols, max_inner, at));
+        body.extend(render_mark(mark, cols, max_inner, Detail::Full));
     }
     let wrapped: Vec<Line<'static>> = body.iter().flat_map(|l| wrap_line(l, max_inner)).collect();
 
@@ -451,20 +404,18 @@ fn progress_bar(done: u32, total: u32) -> Vec<Span<'static>> {
 /// A `fields` mark at `width` — selective alignment: every value lands in one
 /// shared column and folds under it, roles bound to ink on the way in.
 fn render_fields(rows: &[CardField], cols: Cols, width: usize) -> Vec<Line<'static>> {
-    let field_rows: Vec<FieldRow> = rows
-        .iter()
-        .map(|f| FieldRow {
-            label: f.label.clone(),
-            value: match &f.value {
+    rows.iter()
+        .flat_map(|f| {
+            let value = match &f.value {
                 FieldVal::Inline(spans) => spans
                     .iter()
                     .map(|s| Span::styled(s.text.clone(), span_style(s.role)))
                     .collect(),
                 FieldVal::Readout(r) => readout_spans(r, cols.readout),
-            },
+            };
+            field_row(&f.label, cols.label, value, width)
         })
-        .collect();
-    render_field_rows(&field_rows, cols.label, width)
+        .collect()
 }
 
 /// A `raw` mark — bytes appended verbatim as lossy UTF-8, unstyled: it is an
@@ -507,31 +458,14 @@ pub(super) fn bold(c: String, col: Color) -> Span<'static> {
 
 // ── Aligned-field rendering (the `fields` mark + `/legend`) ─────────────────
 
-/// One `(label, value)` row ahead of layout — what the `fields` mark and
-/// [`legend_rows`] both feed into [`render_field_rows`].  The value arrives
-/// styled: [`hang`] folds spans, so there is no second, flatter kind of value
-/// that exists only in order to wrap.
-struct FieldRow {
-    label: String,
-    value: Vec<Span<'static>>,
-}
-
-/// The slate-bold label lead: the label in the shared column, then the two
-/// columns of air that separate it from the value.
-fn field_label(label: &str, col: Col) -> Span<'static> {
-    Span::styled(
+/// One slate-bold label in the shared column, then its value two columns on and
+/// hanging under its own start.
+fn field_row(label: &str, col: Col, value: Vec<Span<'static>>, width: usize) -> Vec<Line<'static>> {
+    let lead = Span::styled(
         format!("{}  ", col.left(label)),
         Style::default().fg(SLATE).add_modifier(Modifier::BOLD),
-    )
-}
-
-/// Aligned `(label, value)` rows in one shared `label_w` column — the primitive
-/// [`render_fields`] and [`legend_rows`] both feed.  Every
-/// value starts alike, and each value hangs under its label.
-fn render_field_rows(rows: &[FieldRow], label: Col, width: usize) -> Vec<Line<'static>> {
-    rows.iter()
-        .flat_map(|r| hang(&[field_label(&r.label, label)], r.value.clone(), width))
-        .collect()
+    );
+    hang(&[lead], value, width)
 }
 
 /// Align pre-styled `(label, sample)` rows — the `/legend` panel.  Its samples
@@ -539,18 +473,8 @@ fn render_field_rows(rows: &[FieldRow], label: Col, width: usize) -> Vec<Line<'s
 /// [`crate::card::Role`] could name, so they arrive styled: the one place the TUI shows
 /// appearance, because appearance *is* the subject.
 pub(super) fn legend_rows(rows: Vec<(&str, Vec<Span<'static>>)>, width: u16) -> Vec<Line<'static>> {
-    let rows: Vec<FieldRow> = rows
-        .into_iter()
-        .map(|(label, spans)| FieldRow {
-            label: label.to_string(),
-            value: spans,
-        })
-        .collect();
-    render_field_rows(&rows, label_col(&rows), width.into())
-}
-
-/// The label column of a row set that stands alone — a legend, a readout —
-/// rather than sharing a card's [`Cols`].
-fn label_col(rows: &[FieldRow]) -> Col {
-    Col::of(rows.iter().map(|r| r.label.as_str()))
+    let col = Col::of(rows.iter().map(|(label, _)| *label));
+    rows.into_iter()
+        .flat_map(|(label, sample)| field_row(label, col, sample, width.into()))
+        .collect()
 }

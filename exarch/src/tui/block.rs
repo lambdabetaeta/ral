@@ -188,7 +188,7 @@ impl<'a> Shape<'a> {
             // unframed.
             Self::Card { card, framed } => {
                 if *framed && !card.has_diff() && !card.is_line() {
-                    line::render_card_framed(card, line::CARD_INDENT, width, at)
+                    line::render_card_framed(card, width)
                 } else {
                     line::render_card_unframed(card, width.into(), at)
                 }
@@ -207,12 +207,7 @@ impl<'a> Shape<'a> {
                     .flat_map(|l| text::wrap_line(l, width.into()))
                     .collect(),
             ),
-            Self::Framed(card) => spaced(line::render_card_framed(
-                card,
-                line::CARD_INDENT,
-                width,
-                Detail::Full,
-            )),
+            Self::Framed(card) => spaced(line::render_card_framed(card, width)),
             // A burst renders each of its parts in `railed`.
             Self::Burst { .. } | Self::Nothing => Vec::new(),
         }

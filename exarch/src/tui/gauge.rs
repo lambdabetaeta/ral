@@ -5,7 +5,7 @@ use ratatui::{style::Style, text::Span};
 
 /// Width in cells of the header size-bar — the size channel, ordered beside
 /// the rail's lightness.
-pub(super) const SIZE_BAR_W: usize = 8;
+const SIZE_BAR_W: usize = 8;
 
 /// Bucket `magnitude` onto a `log2` scale clamped to `0..=cap`: step `0` at
 /// zero, one step per doubling.  The same scale [`super::rail::value_step`]
