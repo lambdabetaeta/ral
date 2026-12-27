@@ -726,3 +726,12 @@ fn a_persona_on_the_founders_stdin_is_refused_and_not_dropped() {
     let told = String::from_utf8_lossy(&done.stderr);
     assert!(told.contains("holds no text"), "{told}");
 }
+
+#[test]
+fn a_folder_without_a_machine_is_refused_at_once() {
+    let home = Home::new();
+    let done = home.exarch(&["--folder=/tmp"]).output().unwrap();
+    assert!(!done.status.success(), "{done:?}");
+    let told = String::from_utf8_lossy(&done.stderr);
+    assert!(told.contains("--vm"), "{told}");
+}
