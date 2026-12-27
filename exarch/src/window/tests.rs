@@ -2,8 +2,11 @@
 
 use super::live::LiveStates;
 use super::serve::Hub;
+use super::socket::Socket;
 use super::window_log::tests::{WAIT, config, folded, held};
-use super::words::RunInfo;
+use super::words::{
+    Greeting, LiveUpdate, RunInfo, SHAPE, TextUpdate, ToWindow, Vitals, send, shape_of,
+};
 use super::{Dial, Window, WindowEvent, next_line, transcript};
 use crate::agent::testkit::{self, scripted};
 use crate::agent::{Agent, LaunchConfig, LaunchEngine};
@@ -16,14 +19,15 @@ use crate::provider::{
 };
 use crate::record::recover::{self, Shells};
 use crate::record::{
-    AgentId, Cause, Commit, Control, Display, FolderChange, Forensic, Memory, RECORD, Record,
-    SeedKind, Survivors, Transcript, Transient, Voice,
+    AgentId, AgentState, Cause, Commit, Control, Cursor, Display, FolderChange, Forensic, Memory,
+    RECORD, Record, SeedKind, Survivors, Transcript, Transient, Voice,
 };
 use crate::window::{ContextRead, ContextRewrite};
 use genai::chat::{ChatMessage, ContentPart};
 use ral_core::own::OwnDir;
 use ral_core::protocol::RecordedGrants;
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -548,6 +552,90 @@ fn a_window_of_another_shape_is_greeted_and_then_left() {
     let other = br#"{"greeting":{"shape":0,"a_word_of_then":1}}"#;
     let refused = super::greeted(other.to_vec()).err().unwrap().to_string();
     assert!(refused.contains("(shape 0, here"), "{refused}");
+}
+
+/// A greeting, as a run says it.
+fn said_greeting() -> ToWindow {
+    ToWindow::Greeting(Greeting {
+        shape: SHAPE,
+        now: 1,
+        run_info: RunInfo::for_test(BTreeMap::new()),
+        session: None,
+        written: Cursor::start(),
+    })
+}
+
+#[test]
+fn a_wait_ends_in_time_whatever_else_is_heard() {
+    let (input, mut to_window) = std::io::pipe().unwrap();
+    send(&mut to_window, &said_greeting()).unwrap();
+    let ends: super::Ends = (Box::new(input), Box::new(std::io::sink()));
+    let mut window = Window::on(ends, || {}).unwrap();
+    let (stop, stopped) = mpsc::channel::<()>();
+    let talking = std::thread::spawn(move || {
+        while stopped.recv_timeout(Duration::from_millis(20)).is_err() {
+            // Of an agent not born here, so that it is no event.
+            let update = LiveUpdate {
+                agent: AgentId::new(7),
+                answer: TextUpdate::default(),
+                thought: TextUpdate::default(),
+                vitals: Vitals {
+                    state: AgentState::Ready,
+                    since: 1,
+                    streamed: 0,
+                    silent: None,
+                    fault: None,
+                    gone: None,
+                },
+            };
+            send(&mut to_window, &ToWindow::LiveUpdate(update)).unwrap();
+        }
+    });
+    let (heard, hearing) = mpsc::channel();
+    std::thread::spawn(move || {
+        let nothing = window.within(Duration::from_millis(200)).is_none();
+        heard.send((nothing, window)).unwrap();
+    });
+    let (nothing, _window) = hearing
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a limit");
+    assert!(nothing);
+    stop.send(()).unwrap();
+    talking.join().unwrap();
+}
+
+/// It may greet whoever only looks, and say nothing to a window.
+#[test]
+fn a_run_that_greets_no_window_is_waited_for_only_so_long() {
+    ral_core::isolated!(
+        a_run_that_greets_no_window_is_waited_for_only_so_long,
+        || {
+            const RUN: &str = "2026-12-24-101502-4711";
+            let state = tempfile::tempdir().unwrap();
+            // SAFETY: the test has a process of its own.
+            unsafe { std::env::set_var("XDG_STATE_HOME", state.path()) };
+            let socket = Socket::bind(EXARCH, RUN).unwrap();
+            let listener = socket.listener().unwrap();
+            std::thread::spawn(move || {
+                // Kept, so that they are silent and not ended.
+                let _silent: Vec<_> = std::iter::from_fn(|| {
+                    let (mut stream, _) = listener.accept().ok()?;
+                    let mut hello = String::new();
+                    BufReader::new(&stream).read_line(&mut hello).unwrap();
+                    if shape_of(hello.as_bytes()) == Some(0) {
+                        send(&mut stream, &said_greeting()).unwrap();
+                    }
+                    Some(stream)
+                })
+                .collect();
+            });
+            let (told, telling) = mpsc::channel();
+            std::thread::spawn(move || told.send(super::dissolve(EXARCH, RUN)));
+            let told = telling.recv_timeout(Duration::from_secs(20));
+            let why = told.expect("a limit").unwrap_err();
+            assert!(why.contains("no greeting in 2 s"), "{why}");
+        }
+    );
 }
 
 /// A window on the run of an agent whose log and stream the test writes.

@@ -229,6 +229,15 @@ impl Opening {
         }
     }
 
+    /// The window, which is to be greeted within `limit`.
+    fn within(self, limit: Duration) -> io::Result<Window> {
+        let first = match self.incoming.recv_timeout(limit) {
+            Err(RecvTimeoutError::Timeout) => return Err(socket::no_greeting(limit)),
+            first => first.ok(),
+        };
+        self.window(first)
+    }
+
     fn window(self, first: Option<io::Result<Incoming>>) -> io::Result<Window> {
         match first.transpose()? {
             Some(Incoming::Word(ToWindow::Greeting(greeting))) => Ok(Window::new(
@@ -252,9 +261,7 @@ impl Window {
 
     /// Say hello on `ends` and wait for the greeting; for the rest as [`Opening::on`].
     pub(crate) fn on(ends: Ends, notify: impl Fn() + Send + 'static) -> io::Result<Self> {
-        let opening = Opening::on(ends, notify)?;
-        let first = opening.incoming.recv().ok();
-        opening.window(first)
+        Opening::on(ends, notify)?.within(Duration::MAX)
     }
 
     /// A window before there is a run: it has seen nothing and hears nothing.
@@ -311,15 +318,18 @@ impl Window {
         self.within(Duration::MAX).expect("a wait with no end")
     }
 
-    /// The next event, or `None` once nothing has come for `limit`.
+    /// The next event, or `None` if there is none within `limit`, whatever else is heard.
     pub fn within(&mut self, limit: Duration) -> Option<WindowEvent> {
+        let deadline = Instant::now().checked_add(limit);
         loop {
             if let Some(event) = self.events.pop_front() {
                 return Some(event);
             }
             let next = match &self.stream {
                 Stream::None => return None,
-                Stream::Open(incoming) => incoming.recv_timeout(limit),
+                Stream::Open(incoming) => incoming.recv_timeout(
+                    deadline.map_or(limit, |at| at.saturating_duration_since(Instant::now())),
+                ),
                 Stream::Ended => return Some(WindowEvent::Ended),
                 Stream::Lost(why) => return Some(WindowEvent::Lost(why.clone())),
             };

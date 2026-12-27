@@ -22,8 +22,8 @@ pub(super) use std::os::unix::net::{UnixListener, UnixStream};
 pub(super) use uds_windows::{UnixListener, UnixStream};
 
 const SUFFIX: &str = ".sock";
-/// How long a run may take over its greeting before it is listed without one.
-const PATIENCE: Duration = Duration::from_secs(2);
+/// How long a run that lives may take over its greeting.
+pub(super) const PATIENCE: Duration = Duration::from_secs(2);
 
 /// A run's socket; the name goes when this does.
 pub(crate) struct Socket {
@@ -221,6 +221,11 @@ impl Write for Half {
     }
 }
 
+pub(super) fn no_greeting(limit: Duration) -> io::Error {
+    let why = format!("no greeting in {} s", limit.as_secs());
+    io::Error::new(ErrorKind::TimedOut, why)
+}
+
 pub(super) fn greeting(mut stream: UnixStream) -> io::Result<String> {
     stream.set_read_timeout(Some(PATIENCE))?;
     // Of no shape, so that one who only looks is not counted as a window.
@@ -233,10 +238,7 @@ pub(super) fn greeting(mut stream: UnixStream) -> io::Result<String> {
     let read = BufReader::new(stream).read_line(&mut line);
     read.map_err(|why| match why.kind() {
         // A read that outlasts its time is `TimedOut` on Windows.
-        ErrorKind::WouldBlock | ErrorKind::TimedOut => {
-            let why = format!("no greeting in {} s", PATIENCE.as_secs());
-            io::Error::new(ErrorKind::TimedOut, why)
-        }
+        ErrorKind::WouldBlock | ErrorKind::TimedOut => no_greeting(PATIENCE),
         _ => why,
     })?;
     match line.pop() {

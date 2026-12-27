@@ -156,12 +156,11 @@ impl Machine {
 
 /// A window on `run` of `app`, if it is to be reached here.
 pub(crate) fn living(app: App, run: &str) -> Result<Option<Window>, String> {
-    let Ok(stream) = socket::reach(app, run) else {
+    let Ok(ends) = Machine::Here(app).dial(run) else {
         return Ok(None);
     };
-    // Its greeting has a limit in time, and a window's has none.
-    (socket::greeting(stream))
-        .and_then(|_| Window::open(&|| Machine::Here(app).dial(run)))
+    Opening::on(ends, || {})
+        .and_then(|opening| opening.within(socket::PATIENCE))
         .map(Some)
         .or_else(|why| match socket::reach(app, run) {
             // It was just ending.

@@ -148,7 +148,7 @@ impl Hub {
                 let (from_run, to_window) = io::pipe()?;
                 // A window learns of a failure here by the end of its stream.
                 let _window = thread::Builder::new().spawn_scoped(scope, move || {
-                    drop(self.serve(from_window, to_window, true))
+                    drop(self.serve(from_window, to_window, true));
                 })?;
                 Ok((Box::new(from_run), Box::new(to_run)))
             })
