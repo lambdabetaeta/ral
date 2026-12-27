@@ -38,13 +38,20 @@ fn a_host_that_can_run_no_machine_serves_with_an_ordinary_folder() {
     let (_model, tell) = configured(&home);
     let docs = home.dir("docs");
     let mut founder = Stream::open(serve(&home, &[format!("--folder={}/", docs.display())]));
-    founder.greeted();
+    let run = founder.greeted();
     founder.run(
         &tell,
         &format!("echo hi > '{}/x'", docs.display()),
         "turnip",
     );
     assert!(docs.join("x").exists(), "{}", founder.heard);
+    founder.end();
+
+    // It takes no --base, so its log names none to be opened with.
+    let log = std::fs::read_to_string(run.join("record.jsonl")).unwrap();
+    assert!(!log.contains(r#""profile""#), "{log}");
+    let mut founder = Stream::open(serve(&home, &[format!("--resume={}", run.display())]));
+    assert_eq!(founder.greeted(), run);
     founder.end();
 }
 

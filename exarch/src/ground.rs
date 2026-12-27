@@ -178,11 +178,12 @@ impl Ground for Shares {
     fn brief(&self, outcome: Option<FolderOutcome>) -> Brief {
         let sharings = (self.tenures.iter()).map(|t| (self.path_of(t), t.share(), t.withdrawn));
         let restarts = matches!(self.place, Place::Here(_));
+        let house = self.house;
         Brief {
             brief: brief::brief(sharings, self.changes, restarts),
             folders: self.tenures.iter().map(Tenure::recorded).collect(),
             outcome,
-            profile: self.house.workspace.is_some().then_some(self.profile),
+            profile: (house.workspace.is_some() && house.takes_base).then_some(self.profile),
         }
     }
 
