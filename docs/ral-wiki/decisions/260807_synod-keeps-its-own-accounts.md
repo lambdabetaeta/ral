@@ -36,6 +36,7 @@ Two further constraints:
 
 - A key that came from the environment cannot be removed from the window; the screen names the variable and offers the one remedy there is, typing another key, which is kept beneath it.
 - Withdrawing a declared endpoint removes the service (`undeclare`); forgetting a key leaves the service known and unbound (`forget_key`). The distinction is the user's, not an implementation detail.
+- On a Mac an ad hoc signature is new with every build, so after an update the keychain asks before the new build may read a saved key. An exarchate still running the old build goes on reading it.
 - exarch shares the machinery rather than being untouched by it: `prepare_provider` builds its `AccountStore` over `app::EXARCH`, and `/providers` changes keys and endpoints through it. The risk accepted is the ordinary one of a shared library, that a change made for one product must keep earning its place in the other's paths.
 
 ## Where

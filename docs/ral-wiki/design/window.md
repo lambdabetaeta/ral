@@ -26,6 +26,7 @@
 - **`ToWindow::Ended` is sent last, once the agents and their machine have stopped.** Any shutdown failures are sent first.
 - **Each window has its own size, tab, scroll and draft**; all see every line. A draft that is left goes into the prompt history of the machine where it was typed.
 - **The first line of either end has the number of its shape**, which every shape can read, so that two exarchs whose lines differ refuse each other by both numbers. There is no promise between versions: a living run keeps the program it was started with.
+- **On a Mac an update cuts a living exarchate off from its confined commands**: its shells run ral anew by path, find that the file there is no longer theirs, and refuse the launch ([[internals/confined-launch|confined-launch]]).
 - **A lost link ends the window, not the run.** The window says what it has not seen settled, since it cannot know whether that was done.
 
 ## When an exarchate dissolves itself
@@ -37,7 +38,8 @@
 - An agent has something to do unless its owner would park (`State::is_busy` asks the owner's own `poll`), and the count starts at the last change of the run's state, which `Guard` stamps; no place that lets go of the run has to say so.
 - The live agent state cannot inspect the shell: the owner records whether something runs in the background as it comes to rest, and at the deadline those that said so are asked to look again, without a model turn. Nothing waits for a silent shell, which is taken to run something: a lost network must not end a command. The carrier gives up a connection that stays silent (15 minutes at a place), and a shell that is lost runs nothing.
 - So a background command of a resting agent delays the end by at most about one more idle time.
-- The deadline is one of `core`'s callbacks, on a monotonic clock, asked anew until the run is over.
+- The deadline is one of `core`'s callbacks, on a monotonic clock, asked anew until the run is over. Time asleep counts on Windows, and not on Linux or a Mac.
+- **Leaving the computer may end it sooner.** A restart does, and so does a logout on Windows, and on Linux where the system ends a user's processes (`KillUserProcesses`), of which `--detach` and `/detach` warn. On a Mac a logout is not tried.
 
 ## An app's exarchates
 
@@ -48,6 +50,8 @@
 - **Of two windows, what was asked is the one's that asked it** (`Window::asked`): an action is posted, the line that takes it up names the post, and a window knows its own posts. So a rewind's words return to one box, and a change of folders settles only the asking of the window that asked.
 - **One that lives is not removed.** What is removed goes with its log first, then its folder; what dead ones left in their scratch is cleared before that, under the locks that a launch clears it by.
 - **Once it has said that it is over, nothing in its machine writes to a folder**, since the machine has stopped; where that was not seen, it says so first, and the machine ends with the exarchate's process. On this computer the shells and all that they started have been ended; what a program put outside of its command's group is ended with it only where there is a pid namespace ([[design/sandbox-limits|sandbox-limits]]), so never under `dangerous`, which has no sandbox: a program that made a session of its own there goes on writing.
+- **Its machine ends with its process, killed or not**: on Windows by a job, on a Mac within a second.
+- **On a Mac it keeps what the app had when the app has quit**: the keychain item, the folder picked in the panel, and its machine, new mounts included. This was tried on macOS 27 with an ad hoc signed bundle, though not over a night's sleep or several days.
 - It does not go on by itself when a provider's limit is over, as a terminal's does, since the app does not show that it will.
 - One that is given up before it has greeted has done nothing, for it was given no word; its machine, if it was booting, is ended when the boot is over, without its folders.
 
@@ -75,6 +79,7 @@
 
 ## Rejected
 
+- **One server program for the terminal and both apps.** It would lack each app's signature, and with it the app's right to run a machine and its name in the keychain.
 - **A secret beside the socket.** What may read it is what may connect.
 - **Asking the kernel who connects.** That names a process, which may have passed the socket on.
 - **Drawing on the server and sending the screen.** Each key would wait for the network, and the draft would die with the link.

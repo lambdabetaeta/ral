@@ -43,6 +43,7 @@
 - **The walk opens a special file by name.** macOS cannot hold a FIFO, socket or device without opening it, so the walk states it and opens it under the held directory. A process that may rename there can put a FIFO at the name in between, and the event-only open is that FIFO's reader for the instant before the identity check refuses it.
 - **Where the GPU is not withheld, a confined child can write the per-user shader caches** unconfined programs read.
 - **What a confined command leaves running outlives it.** There is no namespace, cgroup or subreaper to end it by, and a group kill, which ends what a command in a pipeline left, would miss what moved. It has no terminal ([[invariants/a-confined-command-never-holds-the-persons-terminal|a-confined-command-never-holds-the-persons-terminal]]).
+- **An exarchate begun in a terminal can keep the terminal application's grant over `~/Documents`** after that application has quit. It was seen once, and the cause is not known.
 - **Seatbelt profiles do not stack.** A process already inside one gets `EPERM` entering a second, so a nested restricting launch is refused with attribution, never run under the wider profile.
 
 ## Windows
