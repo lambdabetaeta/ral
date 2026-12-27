@@ -3,7 +3,7 @@
 //! Installation transfers each writer to the launch and retains its reader
 //! and destination for the drain.
 
-use super::{Sink, Source, WriteFault, pending_bytes};
+use super::{PIPE_CHUNK, Sink, Source, WriteFault, pending_bytes};
 use crate::fact::StandardStream;
 use crate::process::{Launch, POLL_SLICE, Scope, StdioSpec};
 use std::convert::Infallible;
@@ -396,7 +396,10 @@ fn deliver(
     match read {
         None => ControlFlow::Continue(()),
         Some(0) => ControlFlow::Break(Ok(())),
-        Some(n) => match sink.write_under(scope, &buf[..n]) {
+        // Each piece lands under a stop too, where it finds room.
+        Some(n) => match (buf[..n].chunks(PIPE_CHUNK))
+            .try_for_each(|piece| sink.write_under(scope, piece))
+        {
             Err(WriteFault::BrokenPipe) if sink.is_stdout() => {
                 ControlFlow::Break(Err(Lost::Reader))
             }

@@ -120,6 +120,15 @@ extern "C" fn shutdown(sig: libc::c_int) {
 
 extern "C" fn absorb(_: libc::c_int) {}
 
+/// Cut the system call that `thread`, not yet joined, waits in: it answers
+/// `EINTR`. By SIGURG, which does nothing by default and here either.
+pub(crate) fn cut_system_call(thread: std::os::unix::thread::RawPthread) {
+    static CAUGHT: Once = Once::new();
+    CAUGHT.call_once(|| catch(libc::SIGURG, absorb).expect("SIGURG is catchable"));
+    // SAFETY: the thread is not joined, so its id is its own.
+    unsafe { libc::pthread_kill(thread as libc::pthread_t, libc::SIGURG) };
+}
+
 fn asked(sig: libc::c_int) -> Ambient {
     terminal_request(sig).unwrap_or(Ambient::Root(RootCause::Terminated))
 }

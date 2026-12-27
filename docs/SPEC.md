@@ -1366,7 +1366,7 @@ A redirect on a stage overrides the pipe. In `cmd > file | next`, `cmd` writes t
 
 A file's own write permission guards it from `>` as from `>~` and `>>`: an existing file the user may not write is refused before the body runs, although its directory would let the rename replace it. `>` also needs the directory, to make and rename the temporary file, which a sticky directory refuses over another user's file; a writable file whose directory refuses either takes `>~`.
 
-Use `>~` when readers should see output as it is produced, or for a device or named pipe. `2>` streams, so that diagnostics are not delayed.
+Use `>~` when readers should see output as it is produced, or for a device or named pipe. Opening a named pipe waits for its other end, and writing to a full one for its reader; a stop ends either wait. `2>` streams, so that diagnostics are not delayed.
 
 A redirect has the type of its body. A streaming redirect (`>>`, `>~`, `2>`) lands byte by byte, so what it wrote stays whatever the ending.
 

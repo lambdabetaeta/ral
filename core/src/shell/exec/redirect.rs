@@ -5,9 +5,10 @@ use crate::authority::policy::FsOp;
 use crate::fact::{InvalidCause, IoOperation, IoSubject, Observation, PathIoLeaf, Read, Write};
 use crate::io::{IoPatch, Sink, Source, SourceReader};
 use crate::path::{
-    Kind, Located, Reading, StagedWrite, Streamed, Streaming, Trace, Visibility, Writing,
+    Kind, Located, Reading, StagedWrite, Streamed, Streaming, Trace, Visibility, Vouched, Writing,
     open_discard,
 };
+use crate::process::{Cancellation, Scope};
 use crate::shell::runtime::{
     Break, Bytes, Error, Mooring, Observed, Settled, Shell, Value, WriteOutcome,
 };
@@ -196,7 +197,8 @@ fn open_stdin_source(
             let file = if rp.is_direct_discard() {
                 open_discard()
             } else {
-                shell.locate::<Reading>(&rp)?.read()
+                let located = shell.locate::<Reading>(&rp)?;
+                opened(&shell.scope, located, Located::read)?
             }
             .map_err(io_error(IoOperation::Open, path))?;
             shell.observe(Some(mooring), Observed::Read(Read { path: path.clone() }));
@@ -213,6 +215,23 @@ fn open_stdin_source(
         }
     };
     Ok(Source::Reader(reader))
+}
+
+/// Open the target; a FIFO waits for its other end until `scope` stops it.
+fn opened<A, T>(
+    scope: &Scope,
+    located: Located<A>,
+    open: impl Fn(&Located<A>) -> io::Result<T> + Send + 'static,
+) -> Result<io::Result<T>, Cancellation>
+where
+    A: Vouched + Send + 'static,
+    T: Send + 'static,
+{
+    if located.stat().is_some_and(|stat| stat.kind == Kind::Other) {
+        crate::io::open_stoppable(scope, move || open(&located))
+    } else {
+        Ok(open(&located))
+    }
 }
 
 /// Before opening either output, check both grants and reject two paths to
@@ -315,9 +334,10 @@ fn open_write_target(
     };
     let mut handle = match streaming {
         Some(access) => WriteHandle::Stream(
-            located
-                .open_streaming(access)
-                .map_err(io_error(IoOperation::Open, path))?,
+            opened(&shell.scope, located, move |located| {
+                located.open_streaming(access)
+            })?
+            .map_err(io_error(IoOperation::Open, path))?,
         ),
         None => WriteHandle::Atomic(
             located

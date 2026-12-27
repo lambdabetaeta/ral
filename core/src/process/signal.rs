@@ -20,7 +20,7 @@ pub use unix::{Disposition, install, install_handlers};
 #[cfg(unix)]
 pub(crate) use unix::{KILL, reset_child_signals, signal_before_kill, terminal_cancel_cause};
 #[cfg(unix)]
-pub(crate) use unix::{catch, ignored};
+pub(crate) use unix::{catch, cut_system_call, ignored};
 
 #[cfg(windows)]
 mod windows;

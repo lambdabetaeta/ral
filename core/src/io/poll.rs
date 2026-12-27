@@ -170,6 +170,61 @@ pub(crate) fn blocking<T>(scope: &Scope, call: impl FnOnce() -> T) -> T {
     call()
 }
 
+/// Make an open that may wait for a FIFO's other end, on a thread of its own
+/// whose system call a stop on `scope` cuts.
+///
+/// # Errors
+/// The stop that cut it, before the open's own.
+#[cfg(unix)]
+pub(crate) fn open_stoppable<T: Send + 'static>(
+    scope: &Scope,
+    open: impl Fn() -> io::Result<T> + Send + 'static,
+) -> Result<io::Result<T>, crate::process::Cancellation> {
+    use std::os::unix::thread::JoinHandleExt as _;
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    let cut = |e: &io::Error| e.kind() == io::ErrorKind::Interrupted;
+    let (ending, ended) = channel::<std::convert::Infallible>();
+    let opening = std::thread::Builder::new().spawn({
+        let scope = scope.clone();
+        move || {
+            let _ending = ending;
+            loop {
+                match open() {
+                    Err(e) if cut(&e) && !scope.is_cancelled() => {}
+                    opened => return opened,
+                }
+            }
+        }
+    });
+    let opening = match opening {
+        Ok(opening) => opening,
+        Err(e) => return Ok(Err(e)),
+    };
+    while ended.recv_timeout(POLL_SLICE) == Err(RecvTimeoutError::Timeout) {
+        // Again each slice: one that came before the call blocked cut nothing.
+        if scope.is_cancelled() {
+            crate::process::cut_system_call(opening.as_pthread_t());
+        }
+    }
+    let opened = opening
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    if opened.as_ref().is_err_and(cut) {
+        scope.poll()?;
+    }
+    Ok(opened)
+}
+
+/// An open does not wait here.
+#[cfg(windows)]
+#[allow(clippy::unnecessary_wraps, reason = "on Unix a stop cuts it")]
+pub(crate) fn open_stoppable<T>(
+    _: &Scope,
+    open: impl Fn() -> io::Result<T>,
+) -> Result<io::Result<T>, crate::process::Cancellation> {
+    Ok(open())
+}
+
 /// Whether an [`Interrupter`] aborted the call. An aborted pipe read consumes no
 /// bytes; an aborted write may have delivered an unreported prefix.
 #[cfg(windows)]

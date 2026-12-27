@@ -71,9 +71,9 @@ pub(crate) use fork::{Forked, fork, reap};
 #[cfg(unix)]
 use group::SpawnError;
 #[cfg(unix)]
-pub(crate) use signal::reset_child_signals;
-#[cfg(unix)]
 pub use signal::{Disposition, install, install_handlers};
+#[cfg(unix)]
+pub(crate) use signal::{cut_system_call, reset_child_signals};
 
 #[cfg(windows)]
 pub use signal::{install_handlers, install_interrupt_handler};

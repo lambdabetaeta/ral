@@ -168,7 +168,7 @@ impl Streamed {
 
 impl Located<Writing> {
     /// A streaming write — `>>`, or a `>` that cannot stage — opened through
-    /// the held leaf and consumed.  `Truncate` does not truncate:
+    /// the held leaf.  `Truncate` does not truncate:
     /// [`Streamed::truncate`] does, after the caller has read its
     /// before-image. The read handle is `None` for a FIFO, a device, or a file
     /// the caller may not read.
@@ -176,7 +176,7 @@ impl Located<Writing> {
     /// # Errors
     /// The open's: `AlreadyExists` where the leaf was absent at the walk and
     /// has appeared since.
-    pub(crate) fn open_streaming(self, access: Streaming) -> io::Result<Streamed> {
+    pub(crate) fn open_streaming(&self, access: Streaming) -> io::Result<Streamed> {
         let access = match access {
             Streaming::Append => Access::Append,
             Streaming::Truncate => Access::Write,
@@ -191,7 +191,7 @@ impl Located<Writing> {
         Ok(Streamed {
             file,
             reader,
-            trace: self.trace,
+            trace: self.trace.clone(),
             stat,
             created,
         })

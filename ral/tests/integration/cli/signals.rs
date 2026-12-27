@@ -90,6 +90,31 @@ fn a_stop_publishes_no_redirect_whose_program_exits_with_0() {
     std::fs::remove_file(file).unwrap();
 }
 
+/// The other end of a FIFO that comes not, or reads not, is no wait to outlast a stop.
+#[test]
+fn a_stop_ends_a_redirects_wait_on_a_fifo() {
+    let fifo = fresh_tmp_path("ral_strike", "fifo");
+    mkfifo(&fifo);
+    let path = fifo.display();
+    for script in [
+        format!("touch READY; from-string < '{path}'"),
+        format!("touch READY; echo hi > '{path}'"),
+        format!("touch READY; !{{ let _text = from-string < '{path}' }} | cat"),
+    ] {
+        let out = strike(libc::SIGTERM, &script, || ());
+        assert_eq!(out.status, SIGTERM_STATUS, "{script}: {out:?}");
+    }
+    // Both ends open, none reads.
+    let mut both = std::fs::File::options();
+    let _held = both.read(true).write(true).open(&fifo).unwrap();
+    let script = format!(
+        "let big = repeat $[60] !{{repeat $[1000] x}}; !{{ touch READY; echo $big; echo $big }} > '{path}'"
+    );
+    let out = strike(libc::SIGTERM, &script, || ());
+    assert_eq!(out.status, SIGTERM_STATUS, "{out:?}");
+    std::fs::remove_file(fifo).unwrap();
+}
+
 #[test]
 fn sigint_runs_a_guards_cleanup_pipelines_included() {
     let out = strike(

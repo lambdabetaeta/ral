@@ -9,6 +9,8 @@ use crate::fact::{Count, DecodeCause, DecodeFailure, StateFailure};
 use crate::process::{CancelCause, Cancellation, Scope, ScopeNode};
 use crate::sync::LockExt as _;
 use std::io::{self, Write};
+#[cfg(unix)]
+use std::os::fd::AsFd;
 use std::sync::{Arc, Mutex};
 
 /// Default capture limit in bytes. Excess bytes are counted and discarded.
@@ -232,7 +234,7 @@ fn write_sliced(
 ) -> Result<(), WriteFault> {
     while !bytes.is_empty() {
         scope.poll()?;
-        match try_chunk(w, scope, bytes) {
+        match try_chunk(w, scope, &bytes[..bytes.len().min(PIPE_CHUNK)]) {
             Ok(Some(n)) => bytes = &bytes[n..],
             Ok(None) => {}
             Err(e) => return Err(fault(scope, e)),
@@ -248,34 +250,59 @@ fn write_sliced(
     Ok(())
 }
 
-/// Write one `PIPE_BUF` chunk if the pipe takes it within a slice; `None` if
-/// the slice ends first, or a signal cuts the write.  A hung-up reader is a
-/// broken pipe.
+/// What a pipe that is ready takes whole, without a wait.
 #[cfg(unix)]
-fn try_chunk(w: &os_pipe::PipeWriter, _: &Scope, bytes: &[u8]) -> io::Result<Option<usize>> {
+pub(super) const PIPE_CHUNK: usize = libc::PIPE_BUF;
+
+/// `CreatePipe`'s default buffer: a chunk fits a drained pipe whole, so the
+/// sentinel's one read lands it.
+#[cfg(windows)]
+pub(super) const PIPE_CHUNK: usize = 4096;
+
+/// Write `bytes` if the stream has room within a slice; `None` if the slice
+/// ends first, or a signal cuts the write.  A hung-up reader is a broken pipe.
+#[cfg(unix)]
+fn try_chunk(stream: impl AsFd, _: &Scope, bytes: &[u8]) -> io::Result<Option<usize>> {
     use rustix::event::PollFlags;
-    let Some(revents) = super::poll_slice(w, PollFlags::OUT)? else {
+    use rustix::io::Errno;
+    let Some(revents) = super::poll_slice(&stream, PollFlags::OUT)? else {
         return Ok(None);
     };
     if revents.intersects(PollFlags::ERR | PollFlags::HUP) {
         return Err(io::ErrorKind::BrokenPipe.into());
     }
-    match (&*w).write(&bytes[..bytes.len().min(libc::PIPE_BUF)]) {
-        Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(None),
-        r => r.map(Some),
+    match rustix::io::write(&stream, bytes) {
+        Err(Errno::INTR | Errno::AGAIN) => Ok(None),
+        written => Ok(Some(written?)),
     }
 }
 
-/// `CreatePipe`'s default buffer: a chunk fits a drained pipe whole, so the
-/// sentinel's one read lands it.
-#[cfg(windows)]
-const PIPE_CHUNK: usize = 4096;
+/// Write to a stream that others may hold. A chunk that finds room lands even
+/// under a stop, as a cancelled program's last words must; no wait outlasts one.
+#[cfg(unix)]
+fn write_shared(stream: impl AsFd, scope: &Scope, mut bytes: &[u8]) -> Result<(), WriteFault> {
+    use rustix::fs::FileType;
+    let mode = rustix::fs::fstat(&stream).map_err(io::Error::from)?.st_mode;
+    // A regular file never waits, and takes each writer's bytes in one piece.
+    let chunk = match FileType::from_raw_mode(mode) {
+        FileType::RegularFile => usize::MAX,
+        _ => PIPE_CHUNK,
+    };
+    while !bytes.is_empty() {
+        let wrote = try_chunk(&stream, scope, &bytes[..bytes.len().min(chunk)])?;
+        bytes = &bytes[wrote.unwrap_or(0)..];
+        if !bytes.is_empty() {
+            scope.poll()?;
+        }
+    }
+    Ok(())
+}
 
-/// Write one chunk, blocking until it lands; an interrupt aborts it as an
+/// Write `bytes`, blocking until they land; an interrupt aborts it as an
 /// error [`aborted`](super::aborted) recognises.
 #[cfg(windows)]
 fn try_chunk(w: &os_pipe::PipeWriter, scope: &Scope, bytes: &[u8]) -> io::Result<Option<usize>> {
-    blocking(scope, || (&*w).write(&bytes[..bytes.len().min(PIPE_CHUNK)])).map(Some)
+    blocking(scope, || (&*w).write(bytes)).map(Some)
 }
 
 /// Hand `line` each line that `bytes` ends, and keep the rest in `pending`,
@@ -363,20 +390,31 @@ impl Sink {
     }
 
     /// Write all of `bytes`, or error; no variant reports a short write.  A
-    /// `Pipe` blocked on a full edge reads `scope` between slices, through
-    /// `Tee`.
+    /// blocked write reads `scope` between slices, through `Tee`.
     pub(crate) fn write_under(&mut self, scope: &Scope, bytes: &[u8]) -> Result<(), WriteFault> {
         match self {
+            #[cfg(unix)]
+            Self::Stdout => {
+                io::stdout().flush()?;
+                write_shared(rustix::stdio::stdout(), scope, bytes)
+            }
+            #[cfg(unix)]
+            Self::Stderr => write_shared(rustix::stdio::stderr(), scope, bytes),
+            #[cfg(unix)]
+            Self::File(f) => write_shared(&**f, scope, bytes),
             // Flushed, or an unfinished line's failure would find nobody to tell.
+            #[cfg(windows)]
             Self::Stdout => blocking(scope, || {
                 let mut stdout = io::stdout().lock();
                 stdout.write_all(bytes)?;
                 stdout.flush()
             })
             .map_err(|e| fault(scope, e)),
+            #[cfg(windows)]
             Self::Stderr => {
                 blocking(scope, || io::stderr().write_all(bytes)).map_err(|e| fault(scope, e))
             }
+            #[cfg(windows)]
             Self::File(f) => {
                 blocking(scope, || (&**f).write_all(bytes)).map_err(|e| fault(scope, e))
             }
