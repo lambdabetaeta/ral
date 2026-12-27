@@ -1380,7 +1380,7 @@ Rules: §17.4, §19.10, §20.5.
 from-json << '{"name":"Ada"}'
 ```
 
-It writes exactly the string, adding and removing nothing: a multiline literal begins at its opening quote. To indent the text under the command, write `<< !{dedent #'…'#}`; `dedent` also removes the blank lines at both ends, the final newline with them. Whitespace after `<<` is required; there is no `<<<`, and `<<` feeds descriptor 0 only. A bare word after `<<`, a numeral included, is refused (P0001) as a mistaken heredoc: use a quoted, raw, interpolated or dereferenced string. A large here string is written while the reader reads, so a full pipe cannot deadlock the launch.
+It writes exactly the string, adding and removing nothing: a multiline literal begins at its opening quote. To indent the text under the command, write `<< !{dedent #'…'#}`; `dedent` also removes the blank lines at both ends, the final newline with them, and leaves a text of a single line indented. Whitespace after `<<` is required; there is no `<<<`, and `<<` feeds descriptor 0 only. A bare word after `<<`, a numeral included, is refused (P0001) as a mistaken heredoc: use a quoted, raw, interpolated or dereferenced string. A large here string is written while the reader reads, so a full pipe cannot deadlock the launch.
 
 ## 10. Scopes and handlers
 
