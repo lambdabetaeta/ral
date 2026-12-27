@@ -4,9 +4,9 @@
 //! - `tests/reject/**` must be refused by `ral --check` (never a crash), in
 //!   words a first-year reader can follow.  A type or parse error aborts a script, so it cannot be
 //!   goldened in a run.
-//! - `tests/accept/**` and `examples/**` must pass `ral --check`: programs
-//!   that cannot or should not run, yet must be well typed.  They take no
-//!   directives.
+//! - `tests/accept/**`, `examples/**`, `bench/**` and `scripts/**` must pass
+//!   `ral --check`: programs that cannot or should not run, yet must be well
+//!   typed.  They take no directives.
 //! - `tests/run/**` is run as `ral <program>` from a fresh empty directory,
 //!   with stdin from the sibling `<name>.in` if it exists, else null, and must
 //!   reproduce the sibling `<name>.out` on stdout byte for byte.  Programs
@@ -405,6 +405,16 @@ fn accept() {
 #[test]
 fn examples() {
     run_corpus("examples", accept_faults);
+}
+
+#[test]
+fn bench() {
+    run_corpus("bench", accept_faults);
+}
+
+#[test]
+fn scripts() {
+    run_corpus("scripts", accept_faults);
 }
 
 #[test]
