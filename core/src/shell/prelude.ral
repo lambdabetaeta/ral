@@ -159,12 +159,11 @@ let extension = { |p|
         return `some !{re-find-match '[^.]*$' $p}
     } else { return `none }
 }
-## Prepend n spaces to every non-empty line.
+## Prepend n spaces to every non-empty line, changing nothing else: a final
+## newline and CRLF stay, and a line of only `\r` is empty.
 let indent = { |n s|
     let spaces = repeat $n ' '
-    let lns = lines $s
-    let indented = map { |l| if $[$l != ''] { "$spaces$l" } else { $l } } $lns
-    intercalate "\n" $indented
+    return !{re-replace-all '(?m)^\r*[^\r\n]' "$spaces\${0}" $s}
 }
 
 # Error handling — `try` itself is a control-operator keyword, not a builtin.

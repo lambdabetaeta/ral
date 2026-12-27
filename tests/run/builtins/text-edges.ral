@@ -18,7 +18,9 @@ check 'dedent frame' ["\na\n", "a\n\n\n  \nb", "a\r\nb"] !{map $dedent [
     "\n\n  a\n\n", "  a\n\n \n    \n  b", " \r\n  a\r\n  b\r\n  "
 ]}
 # framing an indented text and dedenting it gives it back
-let texts = ['a', "a\n  b", "\n\na", "a\n\n  \n\nb", "a\n  "]
+let texts = [
+    'a', "a\n  b", "\n\na", "a\n\n  \n\nb", "a\n  ", "a\n", "a\r\nb", "a\r\n\r\nb\r\n"
+]
 check 'dedent undoes indent' $texts !{map { |s| dedent "\n!{indent $[4] $s}\n    " } $texts}
 # only the common margin goes
 check 'dedent relative' "  let x = 1\nlet y = 2" !{dedent #'

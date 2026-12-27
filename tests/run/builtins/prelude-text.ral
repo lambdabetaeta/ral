@@ -26,6 +26,7 @@ assert_eq 'pad-right zero width' '' !{pad-right $[0] x ''}
 
 # indent skips blank lines, and a width of zero changes nothing
 assert_eq 'indent' "  a\n\n  b" !{indent $[2] "a\n\nb"}
+assert_eq 'indent keeps line ends' "  a\r\n\r\n  b\n" !{indent $[2] "a\r\n\r\nb\n"}
 assert_eq 'indent zero' 'a' !{indent $[0] a}
 assert_eq 'indent single' '    x' !{indent $[4] x}
 assert_eq 'indent empty' '' !{indent $[3] ''}
