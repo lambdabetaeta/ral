@@ -54,6 +54,13 @@ pub enum UseRefusal {
     Unavailable { reason: &'static str },
 }
 
+impl From<Error> for UseRefusal {
+    fn from(error: Error) -> Self {
+        let error = Box::new(error);
+        Self::Read { error }
+    }
+}
+
 fn arrows(chain: &[SourceOrigin]) -> String {
     let chain: Vec<_> = chain.iter().map(ToString::to_string).collect();
     chain.join(" → ")

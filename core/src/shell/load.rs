@@ -6,7 +6,7 @@ use crate::compile::{CompileError, UseRefusal, compile_and_typecheck};
 use crate::diagnostic::{Rejection, unquoted_line};
 use crate::elaborator::UsePath;
 use crate::error::under_context;
-use crate::fact::{InvalidCause, InvalidFailure, IoOperation, IoSubject, Reason};
+use crate::fact::{InvalidCause, IoOperation, IoSubject, Reason};
 use crate::ir::{Module, Toplevel};
 use crate::path::{LeafMode, Located, Reading, walk_lenient};
 use crate::shell::evaluator::machine::NESTED_MACHINE_LIMIT;
@@ -249,23 +249,14 @@ pub(crate) fn load_module(
 ) -> Result<Arc<Module>, UseRefusal> {
     let written = match written {
         UsePath::Text(path) => Cow::Borrowed(path),
-        UsePath::Abbrev(abbrev) => Cow::Owned(shell.dynamic_env.expand(abbrev).map_err(
-            |error| UseRefusal::Read {
-                error: Box::new(error),
-            },
-        )?),
+        UsePath::Abbrev(abbrev) => Cow::Owned(shell.dynamic_env.expand(abbrev)?),
     };
     let written = written.as_ref();
     let resolver = shell.dynamic_env.resolver();
     let path = match script {
         Some(script) => resolver
             .resolve_in_script(written, script)
-            .map_err(|error| UseRefusal::Read {
-                error: Box::new(Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
-                    "use".into(),
-                    InvalidCause::Path((&error).into()),
-                ))))),
-            })?,
+            .map_err(|error| Error::invalid("use", InvalidCause::Path((&error).into())))?,
         None => resolver.resolve(written),
     };
     let located = shell
@@ -274,18 +265,10 @@ pub(crate) fn load_module(
             let Break::Error(error) = failure else {
                 unreachable!("path judgment neither evaluates nor polls cancellation")
             };
-            UseRefusal::Read {
-                error: Box::new(error),
-            }
+            error
         })?;
-    let file = SourceFile::new(located.real().as_path().to_path_buf()).map_err(|error| {
-        UseRefusal::Read {
-            error: Box::new(Error::new(Reason::Invalid(Box::new(InvalidFailure::new(
-                "use".into(),
-                InvalidCause::Path((&error).into()),
-            ))))),
-        }
-    })?;
+    let file = SourceFile::new(located.real().as_path().to_path_buf())
+        .map_err(|error| Error::invalid("use", InvalidCause::Path((&error).into())))?;
     let origin = SourceOrigin::File(file);
     let nested = chain
         .iter()
@@ -301,7 +284,8 @@ pub(crate) fn load_module(
             limit: MAX_SOURCE_DEPTH,
         });
     }
-    let text = Source::from_text(origin.clone(), &read_module(located, path.as_path())?);
+    let text = Source::from_text(origin.clone(), &read_source(&located, path.as_path())?);
+    drop(located);
     let file = shell.session.sources.register(text.clone());
     let schemes = shell.schemes_over(&Env::new());
     let top = compile_and_typecheck(
@@ -316,18 +300,15 @@ pub(crate) fn load_module(
     Ok(Arc::new(Module { top, origin }))
 }
 
-fn read_module(located: Located<Reading>, path: &Path) -> Result<String, UseRefusal> {
-    let read = located.read_regular();
-    drop(located);
-    let refusal = |operation, error: std::io::Error| UseRefusal::Read {
-        error: Box::new(Error::io(
-            operation,
-            IoSubject::Path(crate::text::quote_native(path.as_os_str())),
-            &error,
-        )),
+fn read_source(located: &Located<Reading>, path: &Path) -> Result<String, Error> {
+    let failed = |operation, error: std::io::Error| {
+        let path = crate::text::quote_native(path.as_os_str());
+        Error::io(operation, IoSubject::Path(path), &error)
     };
-    let reader = read.map_err(|error| refusal(IoOperation::Open, error))?;
-    std::io::read_to_string(reader).map_err(|error| refusal(IoOperation::Read, error))
+    let reader = located
+        .read_regular()
+        .map_err(|error| failed(IoOperation::Open, error))?;
+    std::io::read_to_string(reader).map_err(|error| failed(IoOperation::Read, error))
 }
 
 /// Preserve the written origin, using resolved identity for cycle detection.

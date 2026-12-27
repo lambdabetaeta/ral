@@ -9,12 +9,11 @@ use std::path::Path;
 use super::LoadError;
 use crate::authority::policy::{Grant, GrantStack};
 use crate::data::FOValue;
-use crate::fact::{InvalidCause, IoOperation, IoSubject};
+use crate::fact::InvalidCause;
 use crate::path::{Reading, shown};
 use crate::shell::grant::read_profile;
 use crate::shell::runtime::{Error, Mooring, Shell};
 use crate::source::{SourceFile, SourceOrigin};
-use crate::text::quote_native;
 
 /// Evaluate `source` and decode its terminal value into the grant it writes.
 ///
@@ -57,22 +56,10 @@ pub fn load_capabilities_from_path(
         Error::invalid("load-capabilities", InvalidCause::Path((&e).into()))
             .with_context("capability file")
     })?;
-    let reader = located.read_regular().map_err(|e| {
-        Error::io(
-            IoOperation::Open,
-            IoSubject::Path(quote_native(rp.as_path().as_os_str())),
-            &e,
-        )
-        .with_context("capability file")
-    })?;
-    let source = std::io::read_to_string(reader).map_err(|e| {
-        Error::io(
-            IoOperation::Read,
-            IoSubject::Path(quote_native(rp.as_path().as_os_str())),
-            &e,
-        )
-        .with_context("capability file")
-    })?;
+    // `located` lives to the end: on Windows it pins the directory that a `use`
+    // in the profile is resolved in.
+    let source = super::read_source(&located, rp.as_path())
+        .map_err(|e| e.with_context("capability file"))?;
     load_capabilities_from_str(mooring, shell, &source, &SourceOrigin::File(file))
 }
 
