@@ -49,10 +49,12 @@ fn broken(why: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, why.into())
 }
 
-/// The next line of the stream, its end included, or `None` where there is none.
+/// The next line of the stream, its end included, or `None` at the stream's end. A line cut short
+/// of its end is not one.
 fn next_line(input: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     let mut line = Vec::new();
-    Ok((input.read_until(b'\n', &mut line)? > 0).then_some(line))
+    input.read_until(b'\n', &mut line)?;
+    Ok(line.ends_with(b"\n").then_some(line))
 }
 
 fn parse_incoming(line: Vec<u8>) -> io::Result<Incoming> {
@@ -69,9 +71,22 @@ fn parse_incoming(line: Vec<u8>) -> io::Result<Incoming> {
         })
 }
 
-/// The next of the stream, or `None` at its end.
+/// The next of the stream but for beats, or `None` at its end.
 fn hear(input: &mut impl BufRead) -> io::Result<Option<Incoming>> {
-    next_line(input)?.map(parse_incoming).transpose()
+    loop {
+        match next_line(input)?.map(parse_incoming).transpose()? {
+            Some(Incoming::Word(ToWindow::Beat {})) => {}
+            next => return Ok(next),
+        }
+    }
+}
+
+/// Why a window is without its exarchate. A damaged line is no fault of the link.
+fn lost(why: &io::Error) -> String {
+    match why.kind() {
+        io::ErrorKind::InvalidData => why.to_string(),
+        _ => format!("the link to the exarchate was lost: {why}"),
+    }
 }
 
 /// The greeting in the first line that a run says.
@@ -322,12 +337,13 @@ impl Window {
             let incoming = match next {
                 Ok(incoming) => incoming,
                 Err(RecvTimeoutError::Timeout) => return None,
-                Err(RecvTimeoutError::Disconnected) => {
-                    Err(broken("the stream ended before the exarchate was over"))
-                }
+                Err(RecvTimeoutError::Disconnected) => Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "the stream ended before the exarchate was over",
+                )),
             };
             if let Err(why) = incoming.and_then(|incoming| self.apply(incoming)) {
-                self.end(Stream::Lost(why.to_string()));
+                self.end(Stream::Lost(lost(&why)));
             }
         }
     }
@@ -491,6 +507,7 @@ impl Window {
                 self.events.extend(self.actions.declined(action, why));
             }
             ToWindow::Trouble(trouble) => self.events.push_back(WindowEvent::Trouble(trouble)),
+            ToWindow::Beat {} => {}
             ToWindow::Ended {} => self.end(Stream::Ended),
             ToWindow::Greeting(_) => return Err(broken("the exarchate greeted twice")),
         }

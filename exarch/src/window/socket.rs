@@ -172,6 +172,13 @@ impl Half {
             link: link.map(Arc::new),
         }
     }
+
+    /// Have a read or a write, of this half or its clones, fail once it has waited `limit`.
+    pub(super) fn with_deadline(self, limit: Duration) -> io::Result<Self> {
+        self.stream.set_read_timeout(Some(limit))?;
+        self.stream.set_write_timeout(Some(limit))?;
+        Ok(self)
+    }
 }
 
 impl Drop for Half {
@@ -189,6 +196,12 @@ impl Read for Half {
         let read = match (&*self.stream).read(buffer) {
             // The far end left before it had read all that was said to it.
             Err(why) if why.kind() == ErrorKind::ConnectionReset => 0,
+            // Only a deadline ends a wait so; it is `TimedOut` on Windows.
+            Err(why) if matches!(why.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                let limit = self.stream.read_timeout()?.unwrap_or_default().as_secs();
+                let why = format!("nothing came from it for {limit} s");
+                return Err(io::Error::new(ErrorKind::TimedOut, why));
+            }
             read => read?,
         };
         match &self.link {

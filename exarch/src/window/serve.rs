@@ -27,11 +27,13 @@ use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::panic::resume_unwind;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{mem, thread};
 
 /// How long a run that is over waits for its windows to hang up.
 const PARTING: Duration = Duration::from_secs(5);
+/// How long a window is told nothing before it is sent [`ToWindow::Beat`].
+const BEAT: Duration = Duration::from_secs(5);
 
 /// Reads the accounts anew, and says what could not be read.
 pub(crate) type Reread = Arc<dyn Fn(&Mutex<CredentialStore>) -> Unread + Send + Sync>;
@@ -509,9 +511,11 @@ impl Hub {
     }
 
     /// Wait until there is something to tell, and take it: how many more bytes of
-    /// the log, and the words after them. `None` once the window has gone.
+    /// the log, and the words after them; after [`BEAT`] of nothing, a beat. `None` once the
+    /// window has gone.
     fn round(&self, number: u64, told: &mut Told) -> Option<(u64, Vec<ToWindow>)> {
         let mut state = self.state();
+        let beat = Instant::now() + BEAT;
         loop {
             // A refusal comes first: certifying a later action settles all earlier ones.
             let declined = mem::take(state.declined.get_mut(&number)?).into_iter();
@@ -535,7 +539,11 @@ impl Hub {
             if due > 0 || !words.is_empty() {
                 return Some((due, words));
             }
-            state = self.changed.wait_ignore_poison(state);
+            let quiet = beat.saturating_duration_since(Instant::now());
+            if quiet.is_zero() {
+                return Some((0, vec![ToWindow::Beat {}]));
+            }
+            state = self.changed.wait_timeout_ignore_poison(state, quiet).0;
         }
     }
 }
@@ -558,7 +566,6 @@ mod tests {
     use crate::provider::accounts::find;
     use crate::record::{AgentId, NonEmpty, Record, Transient};
     use crate::window::window_log::tests::WAIT;
-    use std::time::Instant;
 
     fn unread() -> Reread {
         Arc::new(|_| Unread::new())
@@ -678,6 +685,41 @@ mod tests {
         // The reading still hangs, and must not hold the run's folder.
         assert!(Arc::into_inner(hub).is_some());
         drop(release);
+    }
+
+    #[test]
+    fn a_word_cut_before_its_newline_is_not_obeyed() {
+        let host = testkit::host(testkit::trunk(false));
+        let provider_source = Arc::new(ProviderSource::scripted([]));
+        let run_info = RunInfo::for_test(BTreeMap::new());
+        let none = Err("none".into());
+        let hub = Hub::new(host.directory(), provider_source, run_info, none, unread());
+        let mut said = Vec::new();
+        let hello = ToRun::Hello {
+            shape: SHAPE,
+            window: Token::mint().unwrap(),
+        };
+        send(&mut said, &hello).unwrap();
+        send(&mut said, &ToRun::Quit {}).unwrap();
+        said.pop();
+        hub.serve(&said[..], io::sink()).unwrap();
+        assert!(hub.directory.visit().is_ok(), "the run was told to end");
+    }
+
+    #[test]
+    fn a_window_with_nothing_to_hear_is_sent_a_beat() {
+        let host = testkit::host(testkit::trunk(false));
+        let provider_source = Arc::new(ProviderSource::scripted([]));
+        let run_info = RunInfo::for_test(BTreeMap::new());
+        let none = Err("none".into());
+        let hub = Hub::new(host.directory(), provider_source, run_info, none, unread());
+        let _ = hub.change(|state| state.declined.insert(1, Vec::new()));
+        let mut told = untold();
+        let began = Instant::now();
+        let beat = std::iter::from_fn(|| hub.round(1, &mut told))
+            .find(|(_, words)| matches!(words[..], [ToWindow::Beat {}]));
+        assert_eq!(beat.map(|(due, _)| due), Some(0));
+        assert!(began.elapsed() >= BEAT);
     }
 
     #[test]

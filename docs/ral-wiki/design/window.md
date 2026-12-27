@@ -8,7 +8,8 @@
 - **A repeat does nothing.** A window numbers its actions, the line an action causes bears the number, and the run drops a number that is not above the window's last. The answer to "was it done?" is in the log.
 - **Words wait for certification.** A prompt that a Stop, a recall or a close took out of the queue returns to the draft only once the line that took it is durable. Else a power cut could leave it both in the draft and with the agent.
 - **A Stop belongs to its moment:** it names the job, and its stream leads to one process of the run, so one that arrives late stops nothing.
-- **Nothing is concluded from silence.** The run says that it is over; a stream that merely ends is a lost link.
+- **The end is said.** The run says that it is over; a stream that merely ends, or a far one that falls silent, is a lost link, and says nothing of the run.
+- **A line without its newline is the end of the stream**, on both sides: the run obeys no cut word, and a window calls no cut line damage.
 
 ## A run and its windows
 
@@ -28,6 +29,7 @@
 - **The first line of either end has the number of its shape**, which every shape can read, so that two exarchs whose lines differ refuse each other by both numbers. There is no promise between versions: a living run keeps the program it was started with.
 - **On a Mac an update cuts a living exarchate off from its confined commands**: its shells run ral anew by path, find that the file there is no longer theirs, and refuse the launch ([[internals/confined-launch|confined-launch]]).
 - **A lost link ends the window, not the run.** The window says what it has not seen settled, since it cannot know whether that was done.
+- **A dead link is noticed, though nothing closes it.** The run sends a beat to a window that it has told nothing for 5 s, and a window gives a read or a write of a link to a place 20 s. A read's time counts only while the window reads, so one busy in an editor cuts nothing; a window on the run's own machine has no deadline. The thread that reads swallows the beat, so that no bounded wait starts anew. A beat that cannot be written also ends the serving of a window that has gone.
 
 ## When an exarchate dissolves itself
 

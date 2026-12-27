@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 const END: &str = ".";
 /// How long `exarch dissolve` waits for the end.
 const ENDING: Duration = Duration::from_secs(30);
+/// How long a read or a write of a window's link to a place may wait; well over the exarchate's
+/// beat.
+const DEADLINE: Duration = Duration::from_secs(20);
 
 /// `exarch window`: carry a window's bytes to `run`'s socket and back, or list what runs here.
 pub(crate) fn window(run: Option<&str>) -> Result<(), String> {
@@ -71,9 +74,15 @@ impl Machine {
     }
 
     pub(crate) fn dial(&self, run: &str) -> io::Result<Ends> {
+        self.dial_with_deadline(run, DEADLINE)
+    }
+
+    /// A link to a place is given up after `deadline`; a socket here never, as it cannot go silent
+    /// while its exarchate lives.
+    fn dial_with_deadline(&self, run: &str, deadline: Duration) -> io::Result<Ends> {
         let half = match self {
             Self::Here(app) => Half::new(socket::reach(*app, run)?, None),
-            Self::At { place, .. } => linked(place, &["window", run])?,
+            Self::At { place, .. } => linked(place, &["window", run])?.with_deadline(deadline)?,
         };
         Ok((Box::new(half.clone()), Box::new(half)))
     }
@@ -289,4 +298,67 @@ pub(crate) fn list(at: Option<String>) -> Result<(), String> {
         ral_core::outln!("{}", run.line());
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+#[allow(clippy::disallowed_methods, reason = "test code")]
+mod tests {
+    use super::*;
+    use crate::record::Cursor;
+    use crate::window::window_log::tests::WAIT;
+    use crate::window::words::{RunInfo, SHAPE, ToWindow, send};
+    use std::collections::BTreeMap;
+
+    /// What a window hears first from a place whose exarchate greets and then does `then`.
+    fn heard(then: &str) -> WindowEvent {
+        let mut greeting = Vec::new();
+        let word = ToWindow::Greeting(Greeting {
+            shape: SHAPE,
+            now: 0,
+            run_info: RunInfo::for_test(BTreeMap::new()),
+            session: None,
+            written: Cursor::start(),
+        });
+        send(&mut greeting, &word).unwrap();
+        let script = format!("printf %s \"$1\"; {then}");
+        let greeting = String::from_utf8(greeting).unwrap();
+        let run = ["sh", "-c", &script, "ssh", &greeting].map(str::to_owned);
+        let place = Place {
+            run: run.to_vec(),
+            cwd: "/".into(),
+        };
+        let at = Machine::At {
+            name: "box".into(),
+            place,
+        };
+        let deadline = Duration::from_secs(1);
+        let mut window = Window::open(&|| at.dial_with_deadline("run", deadline)).unwrap();
+        window.within(WAIT).expect("the window heard nothing")
+    }
+
+    fn lost(then: &str) -> String {
+        match heard(then) {
+            WindowEvent::Lost(why) => why,
+            _ => panic!("the link was not lost"),
+        }
+    }
+
+    #[test]
+    fn a_far_link_that_goes_silent_or_is_cut_is_lost_in_words() {
+        assert_eq!(
+            lost("sleep 60"),
+            "the link to the exarchate was lost: nothing came from it for 1 s"
+        );
+        assert_eq!(
+            lost(r#"printf '{"certified":1}'"#),
+            "the link to the exarchate was lost: the stream ended before the exarchate was over"
+        );
+    }
+
+    #[test]
+    fn a_quiet_far_link_that_beats_stays() {
+        let beats = r#"for i in 1 2 3 4 5 6 7 8; do sleep 0.25; echo '{"beat":{}}'; done"#;
+        let then = format!(r#"{beats}; echo '{{"ended":{{}}}}'; sleep 60"#);
+        assert!(matches!(heard(&then), WindowEvent::Ended));
+    }
 }

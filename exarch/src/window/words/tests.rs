@@ -50,7 +50,7 @@ kinds! {
     }
     to_run_kind: ToRun { Hello, NumberedAction, Sync, Accounts, Quit }
     asking: SentAction { Post, ContextRead, ContextRewrite, Model, Folder, Recall, Stop }
-    to_window_kind: ToWindow { Greeting, LiveUpdate, Certified, Declined, Trouble, Ended }
+    to_window_kind: ToWindow { Greeting, LiveUpdate, Certified, Declined, Trouble, Beat, Ended }
 }
 
 /// The kind of a log line, as its type and variant, with that type's variants.
@@ -197,6 +197,7 @@ fn to_window() -> Vec<ToWindow> {
             why: "over".into(),
         },
         ToWindow::Trouble("trouble".into()),
+        ToWindow::Beat {},
         ToWindow::Ended {},
     ];
     all_sampled(&to_window, |word| ("down", to_window_kind(word)));

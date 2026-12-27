@@ -12,7 +12,7 @@ use std::fmt;
 use std::io::{self, Write};
 
 /// Version of the log format and the window protocol.
-pub(crate) const SHAPE: u32 = 13;
+pub(crate) const SHAPE: u32 = 14;
 
 /// How every line of the log begins.
 pub(super) const LOG_LINE: &[u8] = b"{\"sum\":";
@@ -81,6 +81,8 @@ pub(crate) enum ToWindow {
         why: String,
     },
     Trouble(String),
+    /// Only that the link lives, to a window that has been told nothing for a while.
+    Beat {},
     /// The last message from the run.
     Ended {},
 }
