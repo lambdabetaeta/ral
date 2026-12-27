@@ -153,7 +153,7 @@ done
 # --- related/: new decisions landed since verification ---
 find "$wiki/related" -name '*.md' ! -name index.md | sort | while IFS= read -r page; do
   stamp=$(frontmatter_field "$page" verified_at_commit)
-  history_count RELATED "$page" verified_at_commit "$stamp" "$wiki/decisions"
+  history_count RELATED "$page" verified_at_commit "$stamp" "$wiki/decisions" ":(exclude)$wiki/decisions/index.md"
 done
 
 # --- SPEC.md: stamp lives in an HTML comment on line 1 ---

@@ -154,14 +154,15 @@ studying.
 
 ## Navigation files
 
-**`index.md`** — the content catalogue and the only whole-corpus view. Every
-page appears once under its layer, grouped by topic, as an aliased wikilink
+**`index.md`** and **`decisions/index.md`** — the content catalogue, the latter
+holding the `decisions/` entries, which the former links in one line. Every
+other page appears once under its layer, grouped by topic, as an aliased wikilink
 and its thesis in at most about 25 words, taken from the page's own bold first
 sentence. Nothing else per entry: no stamps (provenance lives in page
 frontmatter), no commentary, no gaps list. Read it first when answering a
 query, then drill into pages. An ingest touches it only when a page is added,
-retired or its thesis changes. There is no per-folder index and no timeline
-file: git history is the timeline.
+retired or its thesis changes. No other folder has an index, and there is no
+timeline file: git history is the timeline.
 
 ## Retiring and merging pages
 
@@ -171,7 +172,7 @@ the link when there is none), and grep the repository for citations of its
 path (code comments, `docs/`, `scripts/`, `site/`) and update them. When
 merging, move the surviving claims to the successor first, then retire.
 Never retire or move a page code cites without updating the citation in the
-same commit. Update `index.md` and rebuild the qmd index.
+same commit. Update its index and rebuild the qmd index.
 
 ## Searching the wiki (qmd)
 
@@ -233,7 +234,7 @@ dropped file. When a commit/PR lands or a decision is reached:
 4. If an invariant was discovered or changed, add/edit an `invariants/` page.
 5. If the change alters a runtime flow or the machine model an `internals/` page
    narrates, update that page and re-verify its `anchors`.
-6. Update `index.md` where a page was added, retired or its thesis changed.
+6. Update `index.md`, or `decisions/index.md`, where a page was added, retired or its thesis changed.
 7. Rebuild the qmd index — `./scripts/wiki-index.sh` (see Search) — so retrieval
    reflects the new pages.
 Fold this into the existing "commit after every parcel of work" habit — the
@@ -271,7 +272,7 @@ Anchor lookup searches the production source trees listed once in the script,
 including the GUI, VM and guest crates, excluding vendor and build outputs.
 Qualified items are checked in candidate module files; associated functions in
 files with a matching impl header. This is a source-existence heuristic, not
-Rust name resolution. Related-page scans exclude `index.md`; SPEC comparisons
+Rust name resolution. Related-page scans exclude both indexes; SPEC comparisons
 remain scoped to core/ral/exarch.
 
 - *Map drift (mechanical):* for each `map/` page, run
@@ -288,7 +289,7 @@ remain scoped to core/ral/exarch.
   `verified_at_commit`.
 - *Format:* frontmatter matches the layer exactly; `status` is in the closed
   enum; `superseded_by` and `amended_by` name existing `decisions/` pages;
-  `covers_paths` of map pages are disjoint; every page is in `index.md` once.
+  `covers_paths` of map pages are disjoint; every page is in one index once.
 - *Links:* every wikilink resolves; no page cited from code has moved.
 - *Contradictions:* claims stated on more than one page, or that disagree.
 - *Orphans:* pages with no inbound links; missing cross-references.
