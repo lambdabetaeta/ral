@@ -346,13 +346,9 @@ impl Agent {
                     let Unit::Input { posts, extra } = unit else {
                         unreachable!("only inputs prepare steering");
                     };
-                    prepare(
-                        &self.state,
-                        posts,
-                        extra.as_ref(),
-                        Some(exchange),
-                        |text, voice| LocalTranscript::Steering { text, voice },
-                    )
+                    prepare(&self.state, posts, extra.as_ref(), |text, voice| {
+                        LocalTranscript::Steering { text, voice }
+                    })
                 })?;
                 drop(taken.inspect(|_| {
                     #[cfg(test)]

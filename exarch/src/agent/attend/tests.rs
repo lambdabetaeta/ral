@@ -336,6 +336,34 @@ fn an_answer_over_a_silent_link_waits_for_no_shell_and_is_not_nudged() {
     assert_eq!(count(&records_for(feed.rx(), agent.id()), is_nudge), 0);
 }
 
+/// Whether its result was claimed is asked of the shell, and told all the same.
+#[cfg(unix)]
+#[test]
+fn a_notice_over_a_silent_link_is_taken_up_without_waiting_for_the_shell() {
+    use crate::test_helper::{FakeFactory, Guest};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let frozen = Arc::new(AtomicBool::new(false));
+    let factory = FakeFactory::new([Guest::Freezes(Arc::clone(&frozen))]);
+    let mut launch = TestLaunch::new("system");
+    launch.policy.returns = false;
+    let (mut agent, _scratch) = Agent::socket_for_test(launch, factory);
+    let spawn = "let h = spawn 'done' { return 1 }";
+    assert!(!agent.ral(&SessionScope::default().child(), spawn, 5).failed);
+    ral_core::test_helper::eventually(Duration::from_secs(10), || {
+        (!agent.address().queued_posts().is_empty()).then_some(())
+    })
+    .unwrap();
+    frozen.store(true, Ordering::SeqCst);
+    let began = std::time::Instant::now();
+    let taken = agent.take_exchange().is_some();
+    frozen.store(false, Ordering::SeqCst);
+    assert!(taken);
+    assert!(
+        began.elapsed() < Duration::from_secs(10),
+        "it waits for the shell"
+    );
+}
+
 #[test]
 fn resume_rebooks_on_one_line_and_one_sync_per_booking() {
     let mut agent = Agent::for_test("system").unwrap();

@@ -10,8 +10,8 @@ use ral_core::carrier::{
 };
 use ral_core::data::FOValue;
 use ral_core::error::Error;
-use ral_core::fact::{ConnectionFailure, ConnectionFault, Reason};
-use ral_core::process::Scope;
+use ral_core::fact::{ConnectionFailure, ConnectionFault, Reason, WorkerRow};
+use ral_core::process::{CancelCause, Scope, SessionScope};
 use ral_core::shell::runtime::DeferredSink;
 use std::sync::Arc;
 
@@ -101,6 +101,13 @@ impl Engine {
                 Unanswered::Disconnected(transport.disconnect(fault))
             }
         })
+    }
+
+    /// The shell's workers, for what exarch asks unbidden: a silent shell is not waited for.
+    pub(crate) fn workers_at_once(&self) -> Result<Vec<WorkerRow>, Unanswered> {
+        let over = SessionScope::default().child();
+        over.cancel(CancelCause::Cancelled);
+        self.read(Some(&over), |transport| transport.workers())
     }
 
     /// End this engine and certify that its supervised work has stopped. Over an engine that is

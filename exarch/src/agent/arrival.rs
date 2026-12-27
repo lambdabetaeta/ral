@@ -8,7 +8,6 @@ use crate::record::{
 };
 use crate::shell_eval::surface::completion_display;
 use ral_core::carrier::Unanswered;
-use ral_core::process::Scope;
 
 pub(crate) struct Prompt {
     pub(crate) text: String,
@@ -29,14 +28,14 @@ pub(super) fn join(body: &mut Body, id: AgentId) {
     body.failures.extend(body.nursery.join(id));
 }
 
-fn vet(state: &EngineState, extra: Option<&Extra>, within: Option<&Scope>) -> bool {
+fn vet(state: &EngineState, extra: Option<&Extra>) -> bool {
     let Some(Extra::Done(done)) = extra else {
         return true;
     };
     let EngineState::Live { engine } = state else {
         return false;
     };
-    match engine.read(within, |transport| transport.workers()) {
+    match engine.workers_at_once() {
         Ok(rows) => done.unclaimed_in(&rows),
         Err(Unanswered::Disconnected(_)) => false,
         // Told twice is better than never.
@@ -44,16 +43,14 @@ fn vet(state: &EngineState, extra: Option<&Extra>, within: Option<&Scope>) -> bo
     }
 }
 
-/// The rows an offered run becomes, its prompt cast by `into`; none when declined. `within` stops a
-/// wait for the engine.
+/// The rows an offered run becomes, its prompt cast by `into`; none when declined.
 pub(super) fn prepare(
     state: &EngineState,
     posts: &NonEmpty<(PostId, Post)>,
     extra: Option<&Extra>,
-    within: Option<&Scope>,
     into: impl FnOnce(String, Voice) -> LocalTranscript,
 ) -> Vec<Authored> {
-    if !vet(state, extra, within) {
+    if !vet(state, extra) {
         return Vec::new();
     }
     let text = joined(posts.iter().map(|(_, post)| post));
@@ -104,7 +101,7 @@ impl crate::agent::Agent {
         text: &str,
         extra: Option<&Extra>,
     ) -> Option<Prompt> {
-        if !vet(&self.state, extra, None) {
+        if !vet(&self.state, extra) {
             return None;
         }
         admit(sender, text.into(), extra).map(|(_, prompt)| prompt)

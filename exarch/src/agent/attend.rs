@@ -2,6 +2,7 @@
 
 use crate::agent::arrival::prepare;
 use crate::agent::command::{Decision, take_front};
+use crate::agent::engine::Engine;
 use crate::agent::gauge::judge::{REQUESTS_AT_REST, asks_in};
 use crate::agent::nudge::{IdleQuestion, ask_at_rest};
 use crate::agent::outcome::{Fault, Outcome};
@@ -19,7 +20,7 @@ use crate::record::{
 };
 use crate::schedule::{RESUME_LABEL, Trigger};
 use ral_core::carrier::Unanswered;
-use ral_core::process::{CancelCause, Scope};
+use ral_core::process::Scope;
 use std::time::Instant;
 
 // Effects run after `Next` releases the mailbox borrow.
@@ -44,8 +45,7 @@ pub(super) fn take_input(
         unreachable!("Next::Take offers an input");
     };
     let context = body.log.context();
-    // No stop reaches it before its job is open.
-    let tail = prepare(state, posts, extra.as_ref(), None, |text, voice| {
+    let tail = prepare(state, posts, extra.as_ref(), |text, voice| {
         assert!(context.is_ready(), "take-up requires a ready context");
         LocalTranscript::UserPrompt {
             turn: context.next_id(),
@@ -88,7 +88,7 @@ impl Agent {
                     AgentState::Ready
                 }));
             }
-            let background = !self.is_workless(self.address().home());
+            let background = !self.is_workless();
             self.mailbox.rest_with(self.asks_at(), background);
             let work = match self.mailbox.next() {
                 Next::Ended => break,
@@ -280,7 +280,7 @@ impl Agent {
                 must_reply,
                 pinned,
                 // A worker does not hold the job of an agent that must reply.
-                quiet: !waits && !schedules && (must_reply || self.is_workless(exchange)),
+                quiet: !waits && !schedules && (must_reply || self.is_workless()),
             };
             let body = &mut self.body;
             let Some(rows) = body.nudges.react(outcome.as_ref(), &facts, &body.log) else {
@@ -294,14 +294,9 @@ impl Agent {
         }
     }
 
-    /// Whether the shell is known to have no worker still running. One that is silent, or owes a report, is not
-    /// waited for.
-    fn is_workless(&self, exchange: &Scope) -> bool {
-        let at_once = exchange.child();
-        at_once.cancel(CancelCause::Cancelled);
-        let workers =
-            (self.live_engine()).map(|engine| engine.read(Some(&at_once), |t| t.workers()));
-        match workers {
+    /// Whether the shell is known to have no worker still running.
+    fn is_workless(&self) -> bool {
+        match self.live_engine().map(Engine::workers_at_once) {
             Some(Ok(workers)) => !workers.iter().any(|w| w.state.live()),
             Some(Err(Unanswered::GivenUp(_))) => false,
             Some(Err(Unanswered::Disconnected(_))) | None => true,
