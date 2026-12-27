@@ -825,7 +825,7 @@ So a function's parameter that stays general is not judged where the function is
 
 ### 6.5 Running a program
 
-A bare external name is searched on the `PATH` in force, so `within [env: [:, PATH: …]]` changes the search for its body. ral resolves the name once, then starts the program with the current directory, environment, redirects and capability restrictions.
+A bare external name is searched on the `PATH` in force, so `within [env: [:, PATH: …]]` changes the search for its body. An entry is taken as it is spelled: `..` cancels the name before it even where that is a link, although a path written as the head is walked. ral resolves the name once, then starts the program with the current directory, environment, redirects and capability restrictions.
 
 Where the build supplies a **bundled command** of the requested name, it wins over a file of that name on `PATH`. It runs as a child, with the same pipes, failure, audit and sandbox behaviour as an external program. Use a path head to choose a particular system binary.
 
@@ -1306,7 +1306,7 @@ let n = $[$doc[size] + 1]             # fails at the decode
 from-json: the value at `/size` is the string "12kB", but this script uses it as an integer, line 2
 ```
 
-A mismatch names an RFC 6901 pointer into the value, what was found, what the program uses it as and the line of that use: of a field that is missing, the line that reads it. An open record (the fields the program reads) admits extra fields; a closed record literal refuses them. A JSON number keeps its kind, so a position used as a `Float` refuses `3`, and `float` at the use accepts both. A decoder never converts a value to fit its type.
+A mismatch names an RFC 6901 pointer into the value, what was found, what the program uses it as and the line of that use: of a field that is missing, the line that reads it. An open record (the fields the program reads) admits extra fields; a closed record literal refuses them. A JSON number keeps its kind, so a position used as a `Float` refuses `3`, and `float` at the use accepts both. A decoder never converts a value to fit its type. Elements that the program uses only as numbers, neither as `Int` nor as `Float`, may be of both kinds, as those of `[1, 1.5]` are: they compare exactly, and arithmetic on one of each takes the `Int` as the nearest `Float`.
 
 The checked boundaries are `from-json`, `from-jsonl`, `from-json-at`, `from-csv` and `env`, and the hosts' `exarch-agents`, `exarch-pins`, `exarch-context` and `_ed-state`. Each call admits its own result; `from-csv` checks rows against their use, `env` checks the environment as a record or a map, and neither converts text to numbers. A boundary returns first-order data only, so using decoded data as a block or a handle is refused before the program runs (§18.7).
 
@@ -1362,7 +1362,7 @@ All operands are evaluated before any file is opened, and by then a program has 
 
 A redirect on a stage overrides the pipe. In `cmd > file | next`, `cmd` writes to `file` and `next` sees end of input, unless a `!{…}` in `cmd` itself writes to the pipe. A stage after a `|` may not take its standard input from elsewhere at its own root: `a | b < f` and `a | b << $v` are type errors (T0070), because the feed would answer every read `b` makes and leave `a` writing to nobody. Drop the pipe, run the producer on its own, or `spawn` it. A read redirected deeper in the stage, within a block or on one call among several, supplies that call alone and is legal.
 
-**Atomic `>`.** For a regular file, `>` writes a temporary file beside the destination, flushes it, then renames it over the destination. If the body fails, ral discards the temporary file and leaves the old content. It keeps an existing file's mode and follows a symbolic link to update its target. This is failure-atomic, not a lock: concurrent writers may still race. For a device or other non-regular destination `>` streams. A commit that fails is an error. An `exit` or a stop discards the temporary file as a failure does.
+**Atomic `>`.** For a regular file, `>` writes a temporary file beside the destination, flushes it, then renames it over the destination. If the body fails, ral discards the temporary file and leaves the old content. It keeps an existing file's mode and follows a symbolic link to update its target. This is failure-atomic, not a lock: concurrent writers may still race. The rename comes when the command ends: what a process that it left behind writes later is added to the published file, or is lost if the command failed or another `>` has replaced that file since. For a device or other non-regular destination `>` streams. A commit that fails is an error. An `exit` or a stop discards the temporary file as a failure does.
 
 A file's own write permission guards it from `>` as from `>~` and `>>`: an existing file the user may not write is refused before the body runs, although its directory would let the rename replace it. `>` also needs the directory, to make and rename the temporary file, which a sticky directory refuses over another user's file; a writable file whose directory refuses either takes `>~`.
 
@@ -2267,7 +2267,7 @@ zip          : ∀α. [α] → [α] → Returns [[α]]
 
 `upper`, `lower`, `dedent`, `slice` and `intercalate` work on text. `string-replace` performs one literal replacement and fails unless there is exactly one match. Regular expressions use the `re-` prefix; where regex support is not built in, the names still resolve and calling one fails with a feature error. `lines` splits by the line rule (§9.5) and `chars` into Unicode scalar values; the prelude adds `words`, `from-words`, `indent`, `repeat`, `pad-left` and `pad-right`.
 
-`int` and `float` read a number or its text, ignoring surrounding whitespace. `int` takes a `Float` that is whole, but no text with a point: `int 3.0` fails. `str` writes any data as a `String`. `round x places` returns a `Float`, halves away from zero, for 0 to 308 places, and has an answer for every `Float`. `floor` takes a finite, in-range `Float` and returns an `Int`; an `Int` is refused statically.
+`int` and `float` read a number or its text, ignoring surrounding whitespace. `int` takes a `Float` that is whole, but no text with a point: `int 3.0` fails. `str` writes any data as a `String`. `round x places` returns a `Float`, halves away from zero, for 0 to 308 places, and has an answer for every `Float`. What it rounds is the `Float` that `x` times the power of ten gives, so a number a hair below a half may go up: `round $[0.44999999999999996] $[1]` is 0.5. `floor` takes a finite, in-range `Float` and returns an `Int`; an `Int` is refused statically.
 
 `ral-quote` renders a string as one ral word that reads back as that string, quoted only where a bare word would read differently: `007` stays bare. It is a word for an argument, not for `$[…]`. `posix-quote` and `posix-split` are the same pair for POSIX shell words, for `sh` and for tools such as fzf.
 
@@ -3595,7 +3595,7 @@ ral seeds the environment at boot. Inherited values win. A variable the host doe
 
 ral reads the environment as text. A variable whose value is not UTF-8 is absent from `env` and from ral's own lookups, and reaches child programs with its bytes untouched. At startup ral warns when `PATH` or `HOME` is set but not UTF-8: command search or `~` cannot use it. `PWD` and `OLDPWD` are ral's (§10.2).
 
-Two variables change how `ral` itself behaves. `RAL_INTERACTIVE_MODE` is read at startup and is `auto` (the default), `minimal` (also `dumb` and `plain`) or `full`; §23.3 says what each does. An unknown value is warned about and read as `auto`. `RAL_TIMING`, when present, prints the phases of a batch run and their times on standard error.
+Two variables change how `ral` itself behaves. `RAL_INTERACTIVE_MODE` is read at startup and is `auto` (the default), `minimal` (also `dumb` and `plain`) or `full`; §23.3 says what each does. An unknown value is read as `auto`; the interactive shell warns of it, and a batch run does not. `RAL_TIMING`, when present, prints the phases of a batch run and their times on standard error.
 
 ### 21.7 Exit status
 
