@@ -1,13 +1,16 @@
 //! Filesystem query records and their pure construction from observed metadata.
 
+use crate::data::Finite;
 use crate::data::datum::{Datum, UnsignedInt};
 use crate::path::{Kind, Stat};
 use crate::ty::Typed;
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Seconds since the epoch, or 0 when the field is unrecorded or pre-epoch.
-fn secs_since_epoch(t: Option<SystemTime>) -> i64 {
-    t.map_or(0, super::unix_secs)
+fn secs_since_epoch(t: Option<SystemTime>) -> Finite {
+    t.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .unwrap_or_default()
+        .into()
 }
 
 /// An entry returned by `list-dir`.
@@ -17,7 +20,7 @@ pub(crate) struct DirEntry {
     #[datum("type")]
     kind: Kind,
     size: UnsignedInt<u64>,
-    mtime: i64,
+    mtime: Finite,
 }
 
 impl DirEntry {
@@ -45,9 +48,9 @@ pub(crate) struct FileInfo {
     #[datum("type")]
     kind: Kind,
     size: UnsignedInt<u64>,
-    mtime: i64,
-    atime: i64,
-    btime: i64,
+    mtime: Finite,
+    atime: Finite,
+    btime: Finite,
     readonly: bool,
     target: Option<String>,
 }

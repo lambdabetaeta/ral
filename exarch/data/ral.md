@@ -72,7 +72,7 @@ When you are unsure how to use something, call `explain <name>`. It covers langu
 
 The search tools skip dotfiles and `.gitignore`d files, unless stated otherwise; `list-dir` shows them.
 
-Look at a directory with `ls`. To compute over its entries, `list-dir $path` returns a record per entry; `file-info`, `line-count` and `is-file`/`is-dir`/`exists` answer structured questions about a single path. To survey or search the tree:
+Look at a directory with `ls`. To compute over its entries, `list-dir $path` returns a record per entry; `file-info`, `line-count` and `is-file`/`is-dir`/`exists` answer structured questions about a single path. Their times are `Float` seconds since 1970. To survey or search the tree:
 
 - `glob #'**/*.txt'#` returns matching paths as a list. `.gitignore`d files match; a dotfile matches only where the pattern writes the dot (`.e*`), or with `glob-all`. Spread into a command: `mv ...!{glob …} out/`.
 - `explore-dir $[2] src` lists the entries beneath a directory to depth 2 as a list.

@@ -19,9 +19,9 @@ let count = line-count "$tmpdir/lines.txt"
 echo $count
 # Expected: 3
 
-# file-info returns a record; mtime is an Int
+# file-info and list-dir give times as Float seconds
 let finfo = file-info "$tmpdir/test.txt"
-if $[$finfo[mtime] > 0] { echo 'mtime ok' }
+if $[$finfo[mtime] > 0.0 && !{list-dir $tmpdir}[0][mtime] > 0.0] { echo 'mtime ok' }
 # Expected: mtime ok
 echo $finfo[type]
 # Expected: `file
