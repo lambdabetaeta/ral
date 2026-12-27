@@ -189,6 +189,16 @@ impl Hub {
         self.directory.end_run();
     }
 
+    /// As [`AgentDirectory::end_unless_said_since`].
+    pub(crate) fn end_unless_said_since(&self, line: u64) {
+        self.directory.end_unless_said_since(line);
+    }
+
+    /// Whether any window was greeted.
+    pub(crate) fn has_greeted(&self) -> bool {
+        self.state().served > 0
+    }
+
     /// Tell every window of `why`; what is told before any has come, the first hears.
     pub(crate) fn trouble(&self, why: String) {
         self.change(|state| state.troubles.push(why));

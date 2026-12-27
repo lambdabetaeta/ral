@@ -341,6 +341,8 @@ pub(crate) struct Ledger {
     forest: Forest,
     agents: BTreeMap<AgentId, ControlState>,
     asked: BTreeMap<Token, u64>,
+    /// The last line in which a human said anything to an agent, or zero.
+    spoken: u64,
     /// The agent that was last told of the folders, all of them.
     briefed: Option<AgentId>,
 }
@@ -375,6 +377,7 @@ impl Ledger {
             forest: Forest::default(),
             agents: BTreeMap::new(),
             asked: BTreeMap::new(),
+            spoken: 0,
             briefed: None,
         }
     }
@@ -467,12 +470,22 @@ impl Ledger {
         self.asked.get(window).copied()
     }
 
+    /// The last line in which a human said anything to an agent, or zero.
+    pub(crate) fn spoken(&self) -> u64 {
+        self.spoken
+    }
+
     /// Step the folds over an applied line that ends at `written`.
     fn step(&mut self, written: Cursor, stepped: LineEffect, commits: &[Commit]) {
         self.written = written;
         for row in commits.iter().flat_map(Commit::records) {
             if matches!(row.value(), Record::Control(Control::Briefed(_))) {
                 self.briefed = Some(row.agent());
+            }
+            if let Record::Control(Control::Posted(post)) = row.value()
+                && post.is_spoken()
+            {
+                self.spoken = written.commit;
             }
         }
         self.forest.install(stepped.delta);
@@ -844,6 +857,11 @@ impl Log {
     /// The last action number recorded for `window`.
     pub(crate) fn asked(&self, window: &Token) -> Option<u64> {
         self.ledger.asked(window)
+    }
+
+    /// As [`Ledger::spoken`].
+    pub(crate) fn spoken(&self) -> u64 {
+        self.ledger.spoken()
     }
 
     #[cfg(test)]

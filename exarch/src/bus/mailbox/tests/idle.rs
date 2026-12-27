@@ -177,6 +177,22 @@ fn a_run_that_was_told_to_end_lets_no_window_in_either() {
 }
 
 #[test]
+fn a_message_is_in_time_to_keep_a_run_or_finds_it_gone() {
+    let (_dir, root) = mailbox();
+    let run = root.address().run().clone();
+    root.address().say("work").unwrap();
+    run.end_unless_said_since(0);
+    assert!(!run.scope().is_cancelled());
+    // Of a resumed one, what was said to it before does not count.
+    run.end_unless_said_since(run.written().unwrap().commit);
+    assert!(run.scope().is_cancelled());
+    assert!(matches!(
+        root.address().say("late"),
+        Err(Declined::Ended(_))
+    ));
+}
+
+#[test]
 fn the_deadline_dissolves_it_and_never_while_a_window_is_there() {
     let (_dir, root) = mailbox();
     let run = root.address().run().clone();

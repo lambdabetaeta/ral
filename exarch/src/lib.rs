@@ -759,13 +759,13 @@ fn watch(
     match left {
         _ if !started => {}
         Left::Ended => {
-            if launcher.is_some() && log.said {
+            if launcher.is_some() && log.said() {
                 ral_core::outln!("Record: {run}/{}\n{}", record::RECORD, log.usage());
             }
             ral_core::outln!("{}", dissolved(&run, &log));
         }
         Left::Quit => ral_core::outln!("{}", machine.unanswered(&name)),
-        _ if launcher.is_some() && !log.said || alone.is_some() => {
+        _ if launcher.is_some() && !log.said() || alone.is_some() => {
             let restored = restored(&log);
             ral_core::outln!("The exarchate ends with this window{restored}.");
         }
@@ -791,7 +791,7 @@ fn restored(log: &window::WindowLog) -> &'static str {
 /// has had a chance to come free.
 fn dissolved(run: &str, log: &window::WindowLog) -> String {
     // The folder of one to which nothing was said goes only if its lock is free.
-    if log.said {
+    if log.said() {
         let _ = app::ManagedRun::named(run.as_ref()).map(|it| app::RunLock::soon(&it.run));
     }
     format!("The exarchate is dissolved{}.", restored(log))
@@ -1019,13 +1019,15 @@ impl PendingLaunch<'_> {
                 starter: (input, output),
             } => {
                 let product = self.process.product;
-                let stays = matches!(
-                    self.mode,
+                let begun = host(&living).directory().reach().written.commit;
+                // It ends with its starter unless something is said after this line; `None` stays.
+                let unsaid_since = match self.mode {
                     Frontend::Served {
-                        detached: true,
-                        words_follow: false
-                    }
-                );
+                        words_follow: true, ..
+                    } => Some(begun),
+                    Frontend::Served { detached: true, .. } => None,
+                    _ => Some(0),
+                };
                 let alone = socket.as_ref().err().cloned();
                 let lone = alone.is_some();
                 let hub = hub(product, host(&living), info, run, provider_source, alone);
@@ -1039,14 +1041,21 @@ impl PendingLaunch<'_> {
                 hub.open_to(socket.as_ref().ok(), |handle| {
                     // The starting window reads stderr until here to report startup errors.
                     stderr.keep();
-                    let (handle, run) = (Arc::clone(handle), run.clone());
+                    let handle = Arc::clone(handle);
                     // Not joined: a starter that does not read holds up nobody.
                     let starter = std::thread::Builder::new().spawn(move || {
                         let hub = &handle.hub;
-                        // Lets go of `run` before `handle`, whose end is waited for.
-                        let _gone = Finally(move || {
-                            if lone || !stays && recover::unsaid(&run) {
+                        let _gone = Finally(|| {
+                            // One that never greeted anybody has done nothing in this life.
+                            let since = if hub.has_greeted() {
+                                unsaid_since
+                            } else {
+                                Some(begun)
+                            };
+                            if lone {
                                 hub.end_run();
+                            } else if let Some(line) = since {
+                                hub.end_unless_said_since(line);
                             }
                         });
                         drop(handle.hub.serve(input, output, true));

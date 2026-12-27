@@ -588,6 +588,29 @@ fn an_exarchate_whose_first_words_never_came_ends_with_its_starter() {
     });
 }
 
+/// Its earlier words are not those that it was woken for.
+#[test]
+fn a_resumed_exarchate_whose_words_never_came_ends_with_its_starter() {
+    let home = Home::new();
+    let _model = model(&home);
+    let mut starter = Stream::serve(&home);
+    let run = starter.greeted();
+    starter.post("marmalade");
+    starter.until("parsnip");
+    starter.send(r#"{"quit":{}}"#);
+    starter.until(r#"{"ended""#);
+    starter.close();
+    assert!(starter.ended());
+    let mut woken = Stream::open(
+        home.exarch(&["--serve", "--detach", "--words-follow", "--resume"])
+            .arg(&run),
+    );
+    woken.greeted();
+    woken.close();
+    assert!(woken.ended());
+    assert!(!held(&run));
+}
+
 #[test]
 fn an_exarchate_to_which_nothing_was_said_is_not_resumed() {
     let home = Home::new();

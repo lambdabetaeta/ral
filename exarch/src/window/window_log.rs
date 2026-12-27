@@ -19,8 +19,6 @@ pub struct WindowLog {
     ledger: Ledger,
     heads: BTreeMap<AgentId, Head>,
     usage: Usage,
-    /// Whether a human has said anything to an agent.
-    pub(crate) said: bool,
 }
 
 impl WindowLog {
@@ -29,7 +27,6 @@ impl WindowLog {
             ledger: Ledger::new(),
             heads: BTreeMap::new(),
             usage: Usage::default(),
-            said: false,
         }
     }
 
@@ -55,10 +52,6 @@ impl WindowLog {
         let has = |wanted: fn(&Record) -> bool| {
             commit.records().iter().any(|record| wanted(record.value()))
         };
-        self.said |= has(|row| {
-            matches!(row, Record::Control(Control::Posted(post))
-                if matches!(post.sender, Sender::Human | Sender::Seed(_)))
-        });
         if let Some(name) = commit
             .records()
             .iter()
@@ -88,7 +81,12 @@ impl WindowLog {
 
     /// Whether `--resume` would open again what this has seen, once it is over.
     pub(crate) fn resumable(&self) -> bool {
-        self.said && self.ledger.forest().answers()
+        self.said() && self.ledger.forest().answers()
+    }
+
+    /// Whether a human has said anything to an agent.
+    pub(crate) fn said(&self) -> bool {
+        self.ledger.spoken() > 0
     }
 
     pub(crate) fn is_open(&self, agent: AgentId) -> bool {

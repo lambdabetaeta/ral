@@ -70,6 +70,11 @@ impl AgentDirectory {
         self.run.exit_run(RootCause::Cancelled);
     }
 
+    /// As [`Run::end_unless_said_since`].
+    pub(crate) fn end_unless_said_since(&self, line: u64) {
+        self.run.end_unless_said_since(line);
+    }
+
     /// Return the agent's model, or `None` after it ends.
     pub(crate) fn selected(&self, agent: AgentId) -> Option<Selected> {
         let address = self.run.address(agent).ok()?;

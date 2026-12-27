@@ -770,6 +770,16 @@ impl Run {
         None
     }
 
+    /// End the run if no human has said anything after line `line`. The test and the cut are made
+    /// under one lock, so that a message either is in time or finds the run gone.
+    pub(crate) fn end_unless_said_since(&self, line: u64) {
+        if let Ok(guard) = self.lock()
+            && guard.log.spoken() <= line
+        {
+            guard.end();
+        }
+    }
+
     /// The scope every home is below; cancelled, the run has ended.
     pub(crate) fn scope(&self) -> &Scope {
         &self.root

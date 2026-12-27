@@ -573,7 +573,7 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         Command::Clear => app.post_rewrite(ContextRewrite::Clear),
         Command::Close => app.post_rewrite(ContextRewrite::Close),
         Command::Detach | Command::Resume
-            if app.window.log().said
+            if app.window.log().said()
                 && let Some(why) = &app.window.run_info().alone =>
         {
             let refusal = format!(

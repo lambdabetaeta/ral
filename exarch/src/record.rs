@@ -358,6 +358,13 @@ pub struct Post {
     pub text: String,
 }
 
+impl Post {
+    /// Whether they are a human's words.
+    pub(crate) fn is_spoken(&self) -> bool {
+        matches!(self.sender, Sender::Human | Sender::Seed(SeedKind::Prompt))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Sender {
     Human,
