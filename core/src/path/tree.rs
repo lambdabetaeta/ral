@@ -19,7 +19,7 @@ use crate::path::lex::spelled_names;
 use crate::path::site::Silent;
 use crate::path::{
     Dir, EntryName, Kind, LeafMode, LexicalPath, Listing, Located, NotUtf8, ObjectId, ObjectStat,
-    Reading, Stat, Unjudged, git, to_text, utf8, walk, walk_dir,
+    Reading, Stat, Unjudged, failure_trace, git, to_text, utf8, walk, walk_dir,
 };
 use crate::process::{Cancellation, Scope, SessionScope};
 use crate::site::site;
@@ -397,12 +397,7 @@ impl<F: Filter> Entries<F> {
                 Err(why) => self.shallow_root(&root, why),
             }
         } else {
-            self.stated(walk(&root, LeafMode::NoFollow), |stat| {
-                match walk_dir(&root) {
-                    Ok(_) => pruned(stat),
-                    Err(why) => refused(stat, why),
-                }
-            })
+            stated(self.unfollowed(&root), pruned)
         };
         Ok(WalkEntry {
             shown: root,
@@ -448,7 +443,7 @@ impl<F: Filter> Entries<F> {
     /// A root that could not be entered: a file, a link to nothing or round in
     /// a loop, or a directory the walk could not enter, with `why`.
     fn shallow_root(&self, root: &LexicalPath, why: io::Error) -> Found {
-        let followed = walk(root, LeafMode::Follow);
+        let followed = self.region.locate(root);
         // A followed walk that reaches nothing — an absent leaf, no directory on
         // the way, or a loop — is retried without following: the link is the entry.
         let reached = match &followed {
@@ -458,26 +453,14 @@ impl<F: Filter> Entries<F> {
         let located = if reached {
             followed
         } else {
-            walk(root, LeafMode::NoFollow).or(followed)
+            self.unfollowed(root).or(followed)
         };
-        self.stated(located, |stat| refused(stat, why))
+        stated(located, |stat| refused(stat, why))
     }
 
-    /// The root `located`, not entered; `dir` says what a directory is.
-    fn stated(
-        &self,
-        located: io::Result<Located<Unjudged>>,
-        dir: impl FnOnce(Stat) -> Found,
-    ) -> Found {
-        let judged = located.and_then(|located| self.region.judge(located).map_err(|_| denied()));
-        match judged {
-            Ok(located) => match located.stat().cloned() {
-                None => Found::Unseen(io::ErrorKind::NotFound.into()),
-                Some(stat) if stat.kind == Kind::Dir => dir(stat),
-                Some(stat) => Found::Seen(stat),
-            },
-            Err(e) => Found::Unseen(e),
-        }
+    fn unfollowed(&self, root: &LexicalPath) -> io::Result<Located<Reading>> {
+        let located = walk(root, LeafMode::NoFollow)?;
+        self.region.judge(located).map_err(|_| denied())
     }
 
     /// One entry of the directory on top, unless the filter drops it, does
@@ -527,13 +510,18 @@ impl<F: Filter> Entries<F> {
         }))
     }
 
-    /// Follows `name` from the held directory and its ancestors.
-    fn follow(&self, name: &EntryName) -> io::Result<Dir> {
-        self.stack
-            .last()
-            .expect("a link belongs to a directory")
-            .dir
-            .open_dir_via_link(name)
+    /// The directory that the link `name` leads to, from the held directory
+    /// and its ancestors.  Whatever the region withholds there is as absent.
+    fn follow(&self, name: &EntryName) -> io::Result<Dir<Reading>> {
+        let top = self.stack.last().expect("a link belongs to a directory");
+        let absent = || io::Error::from(io::ErrorKind::NotFound);
+        match top.dir.open_dir_via_link(name) {
+            Ok(dir) => self.region.judge(dir).map_err(|_| absent()),
+            Err(e) => match failure_trace(&top.shown.join(name), &e) {
+                Ok(at) if !self.region.reaches(&at) => Err(absent()),
+                _ => Err(e),
+            },
+        }
     }
 
     /// A directory the depth and the filter would enter, in `state`:
@@ -542,7 +530,7 @@ impl<F: Filter> Entries<F> {
         &mut self,
         name: &EntryName,
         ObjectStat { mut stat, id }: ObjectStat,
-        linked: Option<io::Result<Dir>>,
+        linked: Option<io::Result<Dir<Reading>>>,
         (shown, names): (&LexicalPath, &[EntryName]),
         state: F::State,
     ) -> Result<Found, Cancellation> {
@@ -557,16 +545,16 @@ impl<F: Filter> Entries<F> {
             None if beyond(id) => return Ok(pruned(stat)),
             None => self.stack.last().map_or_else(
                 || Err(io::ErrorKind::NotFound.into()),
-                |top| top.dir.open_dir(name),
+                |top| {
+                    let dir = top.dir.open_dir(name)?;
+                    self.region.judge(dir).map_err(|_| denied())
+                },
             ),
         };
         let dir = match opened {
             Ok(dir) if beyond(dir.trace().last_id()) => return Ok(pruned(stat)),
             Ok(dir) => dir,
             Err(e) => return Ok(refused(stat, e)),
-        };
-        let Ok(dir) = self.region.judge(dir) else {
-            return Ok(refused(stat, denied()));
         };
         if stat.kind == Kind::Symlink {
             stat = dir.stat().clone();
@@ -801,6 +789,16 @@ pub(crate) fn names_no_directory(e: &io::Error) -> bool {
 
 fn denied() -> io::Error {
     io::ErrorKind::PermissionDenied.into()
+}
+
+/// The root `located`, not entered; `dir` says what a directory is.
+fn stated(located: io::Result<Located<Reading>>, dir: impl FnOnce(Stat) -> Found) -> Found {
+    match located.map(|located| located.stat().cloned()) {
+        Ok(None) => Found::Unseen(io::ErrorKind::NotFound.into()),
+        Ok(Some(stat)) if stat.kind == Kind::Dir => dir(stat),
+        Ok(Some(stat)) => Found::Seen(stat),
+        Err(e) => Found::Unseen(e),
+    }
 }
 
 fn refused(stat: Stat, e: io::Error) -> Found {

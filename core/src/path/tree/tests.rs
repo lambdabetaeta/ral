@@ -205,11 +205,63 @@ fn a_directory_the_region_refuses_is_not_entered() {
     let mut names = named(&entries);
     names.sort();
     assert_eq!(names, ["open", "open/a", "open/via"]);
-    assert!(matches!(
-        found(&entries, "open/via"),
-        Found::Unentered { why: Unentered::Refused(e), .. }
-            if e.kind() == io::ErrorKind::PermissionDenied
-    ));
+    assert!(matches!(found(&entries, "open/via"), Found::Seen(stat) if stat.kind == Kind::Symlink));
+}
+
+/// Links to a folder, a file, nothing and past a folder ral cannot enter, all
+/// withheld, look alike.
+#[cfg(unix)]
+#[test]
+fn a_glob_tells_nothing_of_a_link_target_that_the_grant_withholds() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_tmp, root) = tmp();
+    lay(
+        &root,
+        &[
+            ("open/", ""),
+            ("secret/d/x", ""),
+            ("secret/f", ""),
+            ("secret/shut/", ""),
+        ],
+    );
+    let secret = root.join("secret");
+    let shut = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(secret.join("shut"), mode).unwrap();
+    };
+    shut(0);
+    for (name, target) in [("d", "d"), ("f", "f"), ("gone", "gone"), ("shut", "shut/x")] {
+        link(&secret.join(target), &root.join("open").join(name));
+    }
+    let hits = |pattern: &str| {
+        let glob = Glob::parse(pattern).unwrap();
+        let walk = glob.walk(&lexical(&root.join("open")));
+        let entries = run(walk, reading(&root, &[&secret]));
+        assert!(
+            entries.iter().all(|e| e.found.unread().is_none()),
+            "{pattern}"
+        );
+        named(&entries)
+    };
+    let seen = ["*", "*/", "*/*", "*/**"].map(hits);
+    // The literal head is a path, refused as any is.
+    for name in ["d", "f", "gone", "shut"] {
+        let glob = Glob::parse("x/*").unwrap();
+        let entries = run(
+            glob.walk(&lexical(&root.join("open").join(name))),
+            reading(&root, &[&secret]),
+        );
+        assert!(
+            matches!(&entries[..], [WalkEntry { found: Found::Unseen(e), .. }]
+                if e.kind() == io::ErrorKind::PermissionDenied),
+            "{name}: {entries:?}"
+        );
+    }
+    shut(0o700);
+    assert_eq!(
+        seen,
+        [vec!["d", "f", "gone", "shut"], vec![], vec![], vec![]]
+    );
 }
 
 #[test]
