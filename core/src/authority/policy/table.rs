@@ -294,7 +294,7 @@ mod tests {
         ];
         std::iter::once(root.to_path_buf())
             .chain(names.map(|name| root.join(name)))
-            .map(|path| GrantSpelling::from_surface(crate::path::utf8(&path).unwrap()))
+            .map(|path| GrantSpelling::new(crate::path::utf8(&path).unwrap()))
             .map(|path| {
                 (
                     GrantPath::<Trace>::walk(path.clone()).unwrap(),

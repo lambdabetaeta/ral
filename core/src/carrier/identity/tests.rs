@@ -99,7 +99,7 @@ fn a_panicking_dispatch_reports_and_the_session_survives() {
     static PANICKY: [EngineDefinition; 1] = [definition(
         "panicky",
         |spec| {
-            let mut runtime = crate::HostSurface::default().runtime(spec.terminal)?;
+            let mut runtime = crate::Builtins::default().runtime(spec.terminal)?;
             runtime.install_builtins(&crate::test_helper::BOOM);
             Ok(runtime)
         },

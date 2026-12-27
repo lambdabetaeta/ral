@@ -596,7 +596,7 @@ impl App {
     }
 
     /// The UI-thread twin of `Agent::note_error`, for view commands that
-    /// surface their own failures. Drawn, not recorded.
+    /// report their own failures. Drawn, not recorded.
     pub(super) fn push_error(&mut self, id: AgentId, message: &str) {
         self.push_chrome(id, Chrome::Event(Event::error(message)));
     }

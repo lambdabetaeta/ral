@@ -63,12 +63,12 @@ Four more variants are never produced by `from_genai`: `Unavailable` (the record
 
 `retry_with_backoff` makes an attempt again while a wait may mend its failure and `PATIENCE`, ten minutes from the first failure of the request, lasts. It is one budget, of time and not of tries, and the time is the bound on everything: some 25 requests at most, should each be billed.
 
-- `ProviderError::mended_after` is the one verdict, and gives the least wait: a server-named one for a `Refused` in place, none for a `Transient` and for a sign-in whose refresh was never sent (`CredentialFailure::unsent`), as when the network is gone. Any other failure surfaces at once.
+- `ProviderError::mended_after` is the one verdict, and gives the least wait: a server-named one for a `Refused` in place, none for a `Transient` and for a sign-in whose refresh was never sent (`CredentialFailure::unsent`), as when the network is gone. Any other failure is reported at once.
 - The wait is that one or the backoff, whichever is longer: half a second, doubled each time up to 30 seconds. So a server that says *at once* is not hammered. A wait begun within the ten minutes is sat out, so a reset the server named is always tried.
 - Ten minutes are longer than a restart of a service or of a network. A longer outage may last hours, and then a person has to see it. On Linux and macOS its clock stands while the machine sleeps, so a sleeping laptop spends nothing.
 - `Delta::Retry` tells of each failure as its wait begins. The agent is then `WaitingToRetry`, and `AwaitingModel` again when the next request goes out; only the first failure of a request is recorded (`Forensic::Retried`), which reads as a note in every window.
 - A stop ends the wait within 50 ms.
-- Out of patience the last failure surfaces, a `Transient` with the number of attempts, and the agent comes to rest. Nothing resumes it unasked: a message does, and the failure says so, to its reader (`Remedy::AskAgain`) and to the agent that started it (`ProviderError::advice`).
+- When retries run out, the last failure is reported as a `Transient` with the number of attempts, and the agent comes to rest. Nothing resumes it unasked: a message does, and the failure says so, to its reader (`Remedy::AskAgain`) and to the agent that started it (`ProviderError::advice`).
 - Each attempt asks its account for the credential in force and prepares it (an OAuth refresh) after the wait and before it builds the request ([[design/providers|providers]]). The request is built once per attempt ([[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]]).
 
 ## Liveness follows response bytes

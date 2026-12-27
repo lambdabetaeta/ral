@@ -37,7 +37,7 @@ pub struct FsLists<A = FsAllow, X = GrantPath<Excluded>, P = ()> {
     /// ([`GrantStack::shuts_sockets`]).
     pub(crate) sockets_shut: bool,
     /// Unix pins rendered exclusion ancestors within rendered write prefixes,
-    /// including both surface and resolved chains, against rename and removal.
+    /// including both spelled and resolved chains, against rename and removal.
     pub(crate) pinned_dirs: P,
     /// The positions among `read` the [`Baseline`] supplies, which a host may
     /// keep from this user: Linux, opening what it shows, drops one it cannot.
@@ -415,7 +415,7 @@ mod rendered_tests {
     use crate::path::{GrantSpelling, Trace, utf8};
 
     fn excluding(path: &str) -> GrantPath<Excluded> {
-        GrantPath::<Excluded>::walk(GrantSpelling::from_surface(path)).expect("an exclusion walks")
+        GrantPath::<Excluded>::walk(GrantSpelling::new(path)).expect("an exclusion walks")
     }
 
     #[cfg(seccomp)]
@@ -435,7 +435,7 @@ mod rendered_tests {
                 "/out",
             ],
         );
-        let bin = GrantPath::<Trace>::walk(GrantSpelling::from_surface(&tree.at("/bin"))).unwrap();
+        let bin = GrantPath::<Trace>::walk(GrantSpelling::new(&tree.at("/bin"))).unwrap();
         let deny = excluding(&tree.at("/bin/denied"));
         let support = trace(tree.path("/support")).real().clone();
         let fs = FsProjection::Restricted(FsLists {
@@ -502,7 +502,7 @@ mod rendered_tests {
             (None, "/repo/.ssh/id_rsa", &[]),
         ] {
             let write = write.map(|path| {
-                let written = GrantSpelling::from_surface(path);
+                let written = GrantSpelling::new(path);
                 FsAllow::Prefix(GrantPath::<Trace>::walk(written).unwrap())
             });
             let fs = FsProjection::Restricted(FsLists {
@@ -522,8 +522,8 @@ mod rendered_tests {
         }
     }
 
-    /// An allowance renders as its frozen real path, and a prefix granted
-    /// through a symlink never as the surface it was written by on macOS.
+    /// On macOS an allowance renders as its frozen real path, not the grant
+    /// spelling that went through a symlink.
     #[test]
     fn an_allowance_renders_as_its_frozen_real_path() {
         let tmp = tempfile::tempdir().unwrap();
@@ -533,7 +533,7 @@ mod rendered_tests {
         std::fs::create_dir(&real).unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let linked = FsAllow::Prefix(
-            GrantPath::<Trace>::walk(GrantSpelling::from_surface(utf8(&link).unwrap()))
+            GrantPath::<Trace>::walk(GrantSpelling::new(utf8(&link).unwrap()))
                 .expect("a link walks"),
         );
         let fs = FsProjection::Restricted(FsLists {
@@ -698,7 +698,7 @@ mod tests {
     fn the_baselines_live_reads_alone_are_tolerated() {
         let tmp = tempfile::tempdir().unwrap();
         let tree = crate::test_helper::Tree::lay(tmp.path(), &["/w/f", "/sys/f", "/etc/f"]);
-        let at = |p: &str| GrantSpelling::from_surface(&tree.at(p));
+        let at = |p: &str| GrantSpelling::new(&tree.at(p));
         let walked = |p: &str| {
             crate::authority::policy::FsAllow::Prefix(
                 crate::authority::policy::GrantPath::<crate::path::Trace>::walk(at(p)).unwrap(),

@@ -18,7 +18,7 @@ covers_paths: [core/src/lib.rs, core/src/compile.rs, core/src/shell.rs, core/src
 ## Crate-root interfaces
 
 - `compile.rs` — `compile_and_typecheck` (parse, elaborate, typecheck to a `Toplevel`, or a `CompileError`, converting `elaborator::Refusal<UseRefusal>`) and `on_compile_stack`, which runs every recursive term walk on a large stack ([[invariants/a-term-walk-runs-on-the-compile-stack|a-term-walk-runs-on-the-compile-stack]]).
-- `shell/boot.rs` — `HostSurface`, `boot_runtime`, `boot_shell` (a console-owning session), `BakedPrelude` and `bake_prelude` ([[map/core/prelude|prelude]]).
+- `shell/boot.rs` — `Builtins`, `boot_runtime`, `boot_shell` (a console-owning session), `BakedPrelude` and `bake_prelude` ([[map/core/prelude|prelude]]).
 - `shell/run.rs` — `Shell::run` takes a `Run` or `RunRequest<'a>` and returns a `RunReport`. The request pairs a protocol run with local sinks and a borrowed enquiry handler. `RunStdin::Inherit` reads process stdin only in a console-owning session ([[internals/a-run-end-to-end|a-run-end-to-end]]); `shell/run/news.rs` words what a command left running.
 - `shell/load.rs` — check-time module linking and the session entries `extend_session`, `stage_session`, `evaluate_closed`, returning `Result<_, LoadError>` (`Compile { context, rejection } | Run(Break)`) so static diagnostics are never erased ([[design/modules|modules]]).
 - `host.rs`, `environ.rs` — `host` is the one reader of the process's environment, cwd, user, home and XDG bases; `environ` holds ral's rules over them (`EnvVars`, `Reserved`, `ChildEnv`). `host::withhold` hides a variable from every shell and its children.

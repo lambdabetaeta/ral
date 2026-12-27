@@ -421,7 +421,7 @@ static BOUNDARY_BUILTINS_ARR: [BuiltinEntry; 5] = [
 pub static BOUNDARY_BUILTINS: &[BuiltinEntry] = &BOUNDARY_BUILTINS_ARR;
 
 /// Builtin sets for runtime installation and checking. A
-/// [`HostSurface`](crate::HostSurface) lists these before host-specific sets.
+/// [`Builtins`](crate::Builtins) lists these before host-specific sets.
 pub(crate) static CORE_SETS: [&[BuiltinEntry]; 3] =
     [CORE_BUILTINS, BOUNDARY_BUILTINS, CORE_ARGV_BUILTINS];
 

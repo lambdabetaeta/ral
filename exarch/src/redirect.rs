@@ -163,7 +163,7 @@ impl Stderr {
     }
 }
 
-/// Best-effort: a failure inside the TUI's drop has nowhere useful to surface.
+/// Best-effort: there is nowhere useful to report a failure inside the TUI's drop.
 impl Drop for Stderr {
     fn drop(&mut self) {
         if let Some(saved) = self.saved.take() {

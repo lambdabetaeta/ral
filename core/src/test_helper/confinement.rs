@@ -93,7 +93,7 @@ fn run_report(grants: GrantStack, source: &str) -> RunReport {
     let mut shell = crate::shell::boot::boot_shell(
         crate::io::terminal::TerminalState::default(),
         crate::shell::boot::BakedPrelude::runtime(),
-        &crate::HostSurface::default(),
+        &crate::Builtins::default(),
         super::process_cwd(),
     )
     .expect("a test host resolves its baseline");

@@ -322,7 +322,7 @@ mod typed_boundaries {
 
     fn shell() -> Shell {
         let mut runtime = ral_core::test_helper::core_runtime();
-        for set in crate::shell_eval::builtins::host_surface().statics {
+        for set in crate::shell_eval::builtins::builtins().statics {
             runtime.install_builtins(set);
         }
         Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true)

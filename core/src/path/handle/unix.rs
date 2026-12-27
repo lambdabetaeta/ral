@@ -2,7 +2,7 @@
 
 use super::write::Rename;
 use super::{Access, EntryName, Kind, ObjectId, ObjectStat, Stat, Visibility, host};
-use crate::path::site::{Silent, Surface};
+use crate::path::site::{Audited, Silent};
 use crate::site::site;
 use rustix::fs::{Access as Amode, AtFlags, Mode, OFlags, RawMode, RenameFlags};
 use std::ffi::OsStr;
@@ -154,7 +154,7 @@ pub(super) fn create(
     access: Access,
     visibility: Visibility,
 ) -> io::Result<File> {
-    make(Surface::Create, dir, name, oflags(access), visibility)
+    make(Audited::Create, dir, name, oflags(access), visibility)
 }
 
 /// A fresh sibling, read and write, that no one else has.
@@ -163,11 +163,11 @@ pub(super) fn create_sibling(
     name: &EntryName,
     visibility: Visibility,
 ) -> io::Result<File> {
-    make(Surface::Stage, dir, name, OFlags::RDWR, visibility)
+    make(Audited::Stage, dir, name, OFlags::RDWR, visibility)
 }
 
 fn make(
-    site: Surface,
+    site: Audited,
     dir: &File,
     name: &EntryName,
     access: OFlags,
@@ -202,7 +202,7 @@ pub(super) fn rename_staged(
 ) -> io::Result<()> {
     match rename {
         Rename::Replace => Ok(site!(
-            Surface::Publish,
+            Audited::Publish,
             rustix::fs::renameat(dir, from.as_os_str(), dir, to.as_os_str())
         )?),
         Rename::Vacant => rename_vacant(dir, from, to),

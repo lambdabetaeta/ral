@@ -2269,7 +2269,7 @@ zip          : ∀α. [α] → [α] → Returns [[α]]
 
 `ral-quote` renders a string as one ral word that reads back as that string, quoted only where a bare word would read differently: `007` stays bare. It is a word for an argument, not for `$[…]`. `posix-quote` and `posix-split` are the same pair for POSIX shell words, for `sh` and for tools such as fzf.
 
-`styled style text` is ral's whole public ANSI surface: `style` is `reset`, `bold`, `dim` or one of `red green yellow blue magenta cyan` (no black, white, underline, reverse or bold colour), and it resets after. It returns `text` unchanged unless standard output, where it is called, is ral's own (no redirect, pipe, capture or worker buffer; a prompt hook's counts, since its result is shown) and takes colour: not under `NO_COLOR` or the minimal interactive mode, nor off a colour terminal except in full mode. `help` and `explain` colour by the same rule. A string keeps the codes it was made with, wherever it is later written.
+`styled style text` exposes all of ral's ANSI styles: `style` is `reset`, `bold`, `dim` or one of `red green yellow blue magenta cyan` (no black, white, underline, reverse or bold colour), and it resets after. It returns `text` unchanged unless standard output, where it is called, is ral's own (no redirect, pipe, capture or worker buffer; a prompt hook's counts, since its result is shown) and takes colour: not under `NO_COLOR` or the minimal interactive mode, nor off a colour terminal except in full mode. `help` and `explain` colour by the same rule. A string keeps the codes it was made with, wherever it is later written.
 
 ```text
 chars           : String → Returns [String]

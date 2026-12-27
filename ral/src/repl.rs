@@ -1,6 +1,6 @@
 //! Interactive read-eval-print loop for the `ral` shell.
 //!
-//! Public surface is one function: [`run_interactive`].  The real work
+//! The public API is one function: [`run_interactive`].  The real work
 //! lives in [`session::Session`], which boots an engine and drives the loop,
 //! holding no `Shell`: it speaks only the protocol.
 //!

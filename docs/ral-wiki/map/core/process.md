@@ -6,7 +6,7 @@ covers_paths: [core/src/process/, core/src/process.rs]
 
 # Map: core / process
 
-**`process/` launches, groups, reaps, jails and cancels children; this page points at its files.** `process.rs` re-exports the surface. The flows through these files are [[internals/an-external-end-to-end|an-external-end-to-end]], [[internals/cancellation|cancellation]] and [[internals/confined-launch|confined-launch]]; the byte side is [[map/core/io|io]].
+**`process/` launches, groups, reaps, jails and cancels children; this page points at its files.** `process.rs` re-exports the API. The flows through these files are [[internals/an-external-end-to-end|an-external-end-to-end]], [[internals/cancellation|cancellation]] and [[internals/confined-launch|confined-launch]]; the byte side is [[map/core/io|io]].
 
 ## Launch and birth
 

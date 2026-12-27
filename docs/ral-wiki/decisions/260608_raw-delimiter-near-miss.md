@@ -9,7 +9,7 @@ status: proposed
 ## Context
 
 - A raw-string opener is a `#`-run immediately followed by `'`; a `#`-run after whitespace not followed by `'` opens a comment to end of line.
-- The mistype `#\'` is therefore a comment: the rest of the line vanishes, and **the failure surfaces far from its cause**, as L0001 *unterminated* anchored at a later lone `'`, the stray backslash unmentioned. `echo #\'…\'# > f` writes nothing and exits 0.
+- The mistype `#\'` is therefore a comment: the rest of the line vanishes, and **the failure is reported far from its cause**, as L0001 *unterminated* anchored at a later lone `'`, the stray backslash unmentioned. `echo #\'…\'# > f` writes nothing and exits 0.
 - Raw strings escape nothing, so `#\'` must not become an opener. The fix is diagnostic, not grammatical.
 
 ## Decision

@@ -1007,7 +1007,7 @@ Remember six things:
 5. Pass a named function as `$function` when it is an argument.
 6. Use `within` for directory and environment changes.
 
-The running shell knows its own surface:
+The running shell can describe the language, builtins and prelude:
 
     help
     explain map

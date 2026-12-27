@@ -69,17 +69,13 @@ pub fn engine_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
     Ok(runtime)
 }
 
-/// The dressed surface and prelude, and the agent library's docs: all that an engine at a
+/// The builtins and prelude, and the agent library's docs: all that an engine at a
 /// place has, whose keeper lets no process outlive it.
 ///
 /// # Errors
 /// A host whose system reads cannot be resolved, which can run nothing.
 pub(crate) fn place_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
-    let mut runtime = boot_runtime(
-        spec.terminal,
-        &shell_eval::PRELUDE,
-        &builtins::host_surface(),
-    )?;
+    let mut runtime = boot_runtime(spec.terminal, &shell_eval::PRELUDE, &builtins::builtins())?;
     runtime.install_library_docs(crate::library::agent_library_docs());
     Ok(runtime)
 }

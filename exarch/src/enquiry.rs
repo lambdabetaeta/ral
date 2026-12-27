@@ -613,7 +613,7 @@ mod tests {
 
     #[test]
     fn every_request_round_trips() {
-        let parent = ral_core::HostSurface::default()
+        let parent = ral_core::Builtins::default()
             .shell(
                 ral_core::io::terminal::TerminalState::default(),
                 ral_core::test_helper::process_cwd(),

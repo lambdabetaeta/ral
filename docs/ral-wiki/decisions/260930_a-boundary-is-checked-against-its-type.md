@@ -12,7 +12,7 @@ anchors: [BOUNDARY_BUILTINS, BuiltinEntry::boundary, Decl::is_boundary, Site, Si
 
 ## Context
 
-Hindley–Milner cannot know the shape of a value decoded from JSON, CSV or the environment, but the checker does know what the program does with it. Checking the value against that use turns a failure that would surface later and elsewhere into one that names the field and the line that needed it. For exarch this matters most: `$r[reply][verdict]` on a child's reply fails at the `` `read ``, saying `/reply/verdict` is missing.
+Hindley–Milner cannot know the shape of a value decoded from JSON, CSV or the environment, but the checker does know what the program does with it. Checking the value against that use turns a failure that would be reported later and elsewhere into one that names the field and the line that needed it. For exarch this matters most: `$r[reply][verdict]` on a child's reply fails at the `` `read ``, saying `/reply/verdict` is missing.
 
 ## Decision
 

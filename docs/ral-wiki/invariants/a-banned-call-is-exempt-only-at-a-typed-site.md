@@ -1,6 +1,6 @@
 # A banned call is exempt only at a typed site
 
-**Every filesystem, process, network, environment and lock constructor is banned workspace-wide, and the only exemption in production code is a typed site: `site!` wrapping exactly one call, named by a variant of its crate's `Surface` or `Silent` enum.**
+**Every filesystem, process, network, environment and lock constructor is banned workspace-wide, and the only exemption in production code is a typed site: `site!` wrapping exactly one call, named by a variant of its crate's `Audited` or `Silent` enum.**
 
 Test, example and build code carries one blanket per unit (a test crate root, a `#[cfg(test)]` module, an example, a `build.rs`), never one inside it.
 

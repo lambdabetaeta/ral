@@ -1,6 +1,6 @@
 //! The names one object answers to: its firmlink twins ([`twins`]), for the
 //! path matcher and the kernel sandboxes alike.  All lexical: what the object
-//! is, and where a surface reaches it, is the walk's to say.
+//! is, and where a spelling reaches it, is the walk's to say.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};

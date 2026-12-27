@@ -274,7 +274,7 @@ pub(crate) fn evaluate_trusted(
     let source = ral_core::source::normalize_source_text(source);
     let cwd = ral_core::host::cwd()
         .ok_or_else(|| format!("{label} cannot load: the working directory is unavailable"))?;
-    let mut shell = ral_core::HostSurface::default()
+    let mut shell = ral_core::Builtins::default()
         .shell(ral_core::io::terminal::TerminalState::default(), cwd)
         .map_err(|e| e.with_context(format!("{label} cannot load")).plain())?;
     // No run is in hand, so nothing is installed: no surface, no enquiries.

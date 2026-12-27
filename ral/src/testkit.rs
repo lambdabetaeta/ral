@@ -23,13 +23,13 @@ pub(crate) fn eval(shell: &mut ral_core::Shell, src: &str) -> Value {
         .expect("evaluate")
 }
 
-/// Core's surface with the REPL's prelude seated: the runtime a test engine
+/// Core builtins with the REPL's prelude seated: the runtime a test engine
 /// takes when its code reads prelude names.
 pub(crate) fn prelude_runtime() -> ral_core::Runtime {
     ral_core::shell::boot::boot_runtime(
         ral_core::io::terminal::TerminalState::default(),
         &crate::PRELUDE,
-        &ral_core::HostSurface::default(),
+        &ral_core::Builtins::default(),
     )
     .expect("a test host resolves its baseline")
 }

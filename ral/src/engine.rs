@@ -37,18 +37,18 @@ pub(crate) static ENGINE_DEFINITIONS: [EngineDefinition; 2] = [
     },
 ];
 
-/// The REPL surface: the batch surface plus the `_ed-*` editor builtins.
-fn repl_surface() -> ral_core::HostSurface {
-    let mut surface = batch_surface();
-    surface.statics.push(ed_builtins::ED_BUILTINS);
-    surface
+/// The REPL's builtins: batch builtins plus the `_ed-*` editor builtins.
+fn repl_builtins() -> ral_core::Builtins {
+    let mut builtins = batch_builtins();
+    builtins.statics.push(ed_builtins::ED_BUILTINS);
+    builtins
 }
 
-/// The batch surface: core plus `watch` and `surface` (their docs say why
+/// Batch builtins: core plus `watch` and `surface` (their docs say why
 /// they are host-installed). `--check` boots the engine a run would, so
 /// the two agree by construction.
-fn batch_surface() -> ral_core::HostSurface {
-    ral_core::HostSurface {
+fn batch_builtins() -> ral_core::Builtins {
+    ral_core::Builtins {
         statics: vec![
             ral_core::shell::builtins::WATCH_BUILTIN,
             ral_core::shell::builtins::SURFACE_BUILTIN,
@@ -59,7 +59,7 @@ fn batch_surface() -> ral_core::HostSurface {
 
 /// The REPL's process half.
 fn repl_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
-    boot_runtime(spec.terminal, &crate::PRELUDE, &repl_surface())
+    boot_runtime(spec.terminal, &crate::PRELUDE, &repl_builtins())
 }
 
 /// Everything an interactive session is before rc.
@@ -82,7 +82,7 @@ fn boot_repl(
 
 /// The batch session's process half.
 fn batch_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
-    boot_runtime(spec.terminal, &crate::PRELUDE, &batch_surface())
+    boot_runtime(spec.terminal, &crate::PRELUDE, &batch_builtins())
 }
 
 /// Everything a script's session is before its boot dispatch.
@@ -155,8 +155,8 @@ mod tests {
 
     #[test]
     fn every_builtin_doc_gives_its_usage() {
-        let surface = repl_surface();
-        for entry in surface.statics.iter().flat_map(|set| set.iter()) {
+        let builtins = repl_builtins();
+        for entry in builtins.statics.iter().flat_map(|set| set.iter()) {
             assert_ne!(entry.decl.synopsis(), entry.decl.doc, "{}", entry.decl.name);
         }
     }

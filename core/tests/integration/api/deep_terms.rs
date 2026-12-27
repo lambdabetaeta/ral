@@ -3,7 +3,7 @@
 //! thread without it (debug frames run to 13 KB a level), and within what the
 //! returned `Toplevel`'s drop glue survives there.
 
-use ral_core::HostSurface;
+use ral_core::Builtins;
 use ral_core::compile::{CompileError, compile_and_typecheck};
 use ral_core::source::FileId;
 use ral_core::typecheck::Unit;
@@ -32,7 +32,7 @@ fn a_term_deeper_than_the_callers_stack_compiles() {
     ] {
         let checked = compile_and_typecheck(
             &src,
-            crate::common::schemes_for(&HostSurface::default()),
+            crate::common::schemes_for(&Builtins::default()),
             FileId::DUMMY,
             None,
             Unit::Script,

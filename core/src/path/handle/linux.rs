@@ -6,7 +6,7 @@ use super::{
     Access, Child, EntryName, Kind, ObjectId, ObjectStat, OpenDirectory, RootName, Sharing, Stat,
     Step,
 };
-use crate::path::site::{Silent, Surface};
+use crate::path::site::{Audited, Silent};
 use crate::site::site;
 use rustix::fs::{
     AtFlags, FileType, Mode, OFlags, PROC_SUPER_MAGIC, RawMode, StatVfsMountFlags, Statx,
@@ -205,7 +205,7 @@ pub(super) fn derive(
 ) -> io::Result<File> {
     let path = crate::path::proc_fd_path(leaf.as_raw_fd());
     Ok(File::from(site!(
-        Surface::Reopen,
+        Audited::Reopen,
         rustix::fs::open(path, oflags(access) | OFlags::CLOEXEC, Mode::empty())
     )?))
 }

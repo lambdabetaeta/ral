@@ -4,7 +4,7 @@
 
 use ral_core::authority::grant::value::{Grant, Side, listed};
 use ral_core::protocol::Run;
-use ral_core::shell::boot::{BakedPrelude, HostSurface, boot_shell};
+use ral_core::shell::boot::{BakedPrelude, Builtins, boot_shell};
 use ral_core::source::SourceOrigin;
 use ral_core::test_helper::absolute;
 use ral_core::test_helper::confinement::{Output, admitted, denied, run};
@@ -84,9 +84,9 @@ pub(crate) fn fixture() {
         let mut shell = boot_shell(
             ral_core::io::terminal::TerminalState::default(),
             BakedPrelude::runtime(),
-            &HostSurface {
+            &Builtins {
                 statics: vec![ral_core::shell::builtins::DETACH_BUILTIN],
-                ..HostSurface::default()
+                ..Builtins::default()
             },
             ral_core::test_helper::process_cwd(),
         )

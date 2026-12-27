@@ -17,7 +17,7 @@ authority it receives, but it cannot widen it.
 ## Choose a profile
 
 - **For ordinary coding:** use `reasonable`.
-- **For patches with a smaller tool surface:** use `edit-only`.
+- **For patches with fewer tools:** use `edit-only`.
 - **For review or investigation without project changes:** use `read-only`.
 - **For a small base you intend to extend yourself:** use `minimal`.
 - **For an offline build or transformation:** use `confined`.

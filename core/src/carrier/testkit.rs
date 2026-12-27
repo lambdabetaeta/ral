@@ -32,7 +32,7 @@ pub(crate) const fn definition(
 /// A runtime with no prelude and no surface.
 pub(crate) static BARE: [EngineDefinition; 1] = [definition(
     "bare",
-    |_| crate::HostSurface::default().runtime(TerminalState::default()),
+    |_| crate::Builtins::default().runtime(TerminalState::default()),
     |_, _| Ok(None),
 )];
 
@@ -109,7 +109,7 @@ pub(crate) fn enquiring_runtime(spec: &EngineSpec) -> Result<Runtime, Error> {
     use crate::builtin::{BuiltinBody, BuiltinEntry};
     use crate::shell::runtime::Value;
     use crate::typecheck::builtins::{pure, thunk};
-    let mut runtime = crate::HostSurface::default().runtime(spec.terminal)?;
+    let mut runtime = crate::Builtins::default().runtime(spec.terminal)?;
     let entry = BuiltinEntry::new(
         std::borrow::Cow::Borrowed("ask-host"),
         |_| thunk(pure(crate::ty::Ty::int())),

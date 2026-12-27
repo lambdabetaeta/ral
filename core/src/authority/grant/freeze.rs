@@ -544,7 +544,7 @@ impl Home {
     /// # Errors
     /// A home whose walk fails, named.
     pub(crate) fn of(spelled: &str) -> Result<Self, Error> {
-        let written = GrantSpelling::from_surface(spelled);
+        let written = GrantSpelling::new(spelled);
         let real = written
             .is_absolute()
             .then(|| walk_lenient(&written.lexical(), LeafMode::Follow))

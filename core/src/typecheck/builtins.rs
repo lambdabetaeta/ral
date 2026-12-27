@@ -754,7 +754,7 @@ mod tests {
     /// form.
     #[test]
     fn no_builtin_doc_reads_as_optional() {
-        let manifest = crate::HostSurface::default().manifest();
+        let manifest = crate::Builtins::default().manifest();
         for name in manifest.names() {
             let entry = manifest.get(name).unwrap();
             let synopsis = entry.synopsis();

@@ -5,7 +5,7 @@ use crate::site::Site;
 /// Callers own audit cards for model requests. Host-only `crate::own`
 /// operations emit none.
 #[derive(Clone, Copy)]
-pub(in crate::path) enum Surface {
+pub(in crate::path) enum Audited {
     /// Exclusive creation beneath the held parent; refuses a newly present leaf.
     Create,
     /// Atomic `>` commit: renames the staged sibling within the held parent.
@@ -18,7 +18,7 @@ pub(in crate::path) enum Surface {
     Stage,
 }
 
-impl Site for Surface {}
+impl Site for Audited {}
 
 /// Sites that raise no card.
 #[derive(Clone, Copy)]
@@ -64,9 +64,9 @@ pub(in crate::path) enum Silent {
     /// read.  It reads a variable and opens no object, so it raises no card.
     #[cfg(windows)]
     Pathext,
-    /// A surface already in normal form, lifted as a `Path`: lexical, with no
+    /// A spelling already in normal form, lifted as a `Path`: lexical, with no
     /// I/O behind it.
-    SurfaceLift,
+    SpellingLift,
     /// Lifts a spelling for lexical anchoring; opens nothing.
     ResolveSpelling,
     /// A far path read by the engine of its own machine, whose OS spells it so:

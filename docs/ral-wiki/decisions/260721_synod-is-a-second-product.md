@@ -16,7 +16,7 @@ Both products run one loop ([[design/exarch-architecture|exarch-architecture]]):
 
 ## Decision
 
-Synod depends on exarch the way exarch depends on [[map/core|ral-core]], and reuses through exarch's public library surface:
+Synod depends on exarch the way exarch depends on [[map/core|ral-core]], and reuses through exarch's public library API:
 
 - the re-exec trampoline, so synod re-execs itself for its sandbox child as ral and exarch do;
 - the provider layer (transport, streaming, retry, usage, credentials; [[decisions/260625_shared-transport|shared-transport]]);

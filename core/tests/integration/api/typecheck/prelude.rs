@@ -7,7 +7,7 @@ use ral_core::ir::{DefineSchemes, Phrase};
 fn bake(src: &str) -> DefineSchemes {
     let ast = ral_core::syntax::parser::parse(src).expect("parse");
     let top = ral_core::elaborator::elaborate(&ast, [], None, &mut no_modules).expect("elaborate");
-    ral_core::bake_prelude(&top, &ral_core::HostSurface::default().manifest())
+    ral_core::bake_prelude(&top, &ral_core::Builtins::default().manifest())
         .phrases
         .into_iter()
         .flat_map(|phrase| match phrase.item {
@@ -83,7 +83,7 @@ fn prelude_schemes_carry_their_grades() {
 /// requires a value step, and `fail` inhabits every producer type.
 #[test]
 fn builtin_schemes_carry_their_grades() {
-    let table = ral_core::HostSurface::default().manifest();
+    let table = ral_core::Builtins::default().manifest();
     for (name, want) in [
         ("echo", "[String] → Command"),
         ("to-json", "∀α:data. α → Command"),

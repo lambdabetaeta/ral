@@ -53,7 +53,7 @@ pub enum InteractiveMode {
 
 impl InteractiveMode {
     /// Parse the `RAL_INTERACTIVE_MODE` value; an unknown one falls back to
-    /// `Auto` and returns a warning for the caller to surface once.
+    /// `Auto` and returns a warning for the caller to report once.
     pub fn parse(raw: Option<&str>) -> (Self, Option<String>) {
         match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
             None | Some("" | "auto") => (Self::Auto, None),

@@ -966,7 +966,7 @@ mod datum {
     #[test]
     fn a_malformed_fs_axis_is_refused_where_it_sits() {
         let relative = GrantPath {
-            written: GrantSpelling::from_surface("relative"),
+            written: GrantSpelling::new("relative"),
             real: record_map(vec![
                 (
                     "position".into(),

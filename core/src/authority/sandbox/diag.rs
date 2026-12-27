@@ -154,7 +154,7 @@ pub(crate) fn interpreter_hint(
 
 /// Exit codes an `AppContainer` denial plausibly produces: the raw Win32
 /// `ERROR_ACCESS_DENIED`, which a child that does not translate its own Win32
-/// failures surfaces verbatim, and the NTSTATUS `STATUS_ACCESS_DENIED`, which
+/// failures reports verbatim, and the NTSTATUS `STATUS_ACCESS_DENIED`, which
 /// the loader exits with when a denied read kills the process before its own
 /// code runs.  The gate stands in for the denial line macOS gets: without it, a
 /// `diff` reporting a difference would have the sandbox blamed.
@@ -197,8 +197,7 @@ mod tests {
         use crate::authority::policy::{FsAllow, FsOp, GrantPath};
         use crate::authority::sandbox::{FsLists, FsProjection, SandboxProjection};
         use crate::path::{Excluded, GrantSpelling, Trace};
-        let spelling =
-            |p: &&std::path::Path| GrantSpelling::from_surface(crate::path::utf8(p).unwrap());
+        let spelling = |p: &&std::path::Path| GrantSpelling::new(crate::path::utf8(p).unwrap());
         let read = read.iter().map(spelling).map(GrantPath::<Trace>::walk);
         let deny = deny.iter().map(spelling).map(GrantPath::<Excluded>::walk);
         SandboxProjection {

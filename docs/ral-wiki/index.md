@@ -326,7 +326,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/one-provider-request-per-attempt|one-provider-request-per-attempt]] — An owned whole-history provider request is built only in `genai_request`, inside the retry closure, once per HTTP attempt.
 - [[invariants/nothing-that-prints-waits-on-the-editor|nothing-that-prints-waits-on-the-editor]] — While a line is edited, a thread that prints waits for the editor a bounded time at each text, and the editing thread never.
 - [[invariants/only-a-keybinding-holds-the-terminal|only-a-keybinding-holds-the-terminal]] — Of all plugin hook runs, only a keybinding handler holds the terminal; every event hook runs with terminal access denied.
-- [[invariants/provider-recovery-reads-types|provider-recovery-reads-types]] — Whether a provider failure is retried, waited out or surfaced is read from the variant, status, headers and body of the typed error, never its `Display` string.
+- [[invariants/provider-recovery-reads-types|provider-recovery-reads-types]] — Whether a provider failure is retried, waited out or reported is read from the variant, status, headers and body of the typed error, never its `Display` string.
 - [[invariants/quiesce-synthesises-only-what-is-owed|quiesce-synthesises-only-what-is-owed]] — Quiesce answers only outstanding calls, and writes no words in the model's name but those a stopped answer had said.
 - [[invariants/replaying-the-log-rebuilds-the-live-state|replaying-the-log-rebuilds-the-live-state]] — Folding a validated run prefix reconstructs the durable state of every agent at that prefix.
 - [[invariants/restart-is-not-input|restart-is-not-input]] — Recovery restores idle or interrupted lives without rerunning old work or treating recovered mail as new input.
@@ -480,7 +480,7 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 - [[map/exarch/frontend|exarch/frontend]] — A frontend addresses agents through a port and observes the host's feed; these files are the bus, the record and the headless frontend.
 - [[map/exarch/tools|exarch/tools]] — `agent/tools.rs` dispatches the `ral` tool; the shell's enquiry handler answers harness builtins, including helper launches.
 - [[map/exarch/shell-eval|exarch/shell-eval]] — `run_shell` turns one tool call into one engine run; `report.rs` renders its report for the model and `surface.rs` decodes what the run surfaces.
-- [[map/exarch/builtins|exarch/builtins]] — exarch's builtins are one host surface: Rust atoms and harness verbs answered by the enquiry handler; the page names where each family lives.
+- [[map/exarch/builtins|exarch/builtins]] — exarch's builtins are Rust atoms and harness verbs answered by the enquiry handler; the page names where each family lives.
 - [[map/exarch/policy|exarch/policy]] — exarch's sandbox is ral's grant: `policy.rs` composes ceiling, restricts, deny and self layers into a `GrantStack`, and `policy/profile.rs` declares the built-in profiles.
 - [[map/exarch/provider|exarch/provider]] — `provider.rs` is the LLM facade over genai; this page maps identity, credentials, bureau, catalogs, streaming, retry and usage modules.
 - [[map/exarch/tui|exarch/tui]] — The TUI draws the run feed on one UI thread using one `Scrollback` per agent.

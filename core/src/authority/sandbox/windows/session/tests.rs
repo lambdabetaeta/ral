@@ -26,7 +26,7 @@ fn prefixes(paths: &[&str]) -> Vec<FsAllow> {
         .iter()
         .map(|p| {
             FsAllow::Prefix(
-                GrantPath::<Trace>::walk(GrantSpelling::from_surface(p)).expect("a prefix walks"),
+                GrantPath::<Trace>::walk(GrantSpelling::new(p)).expect("a prefix walks"),
             )
         })
         .collect()
@@ -39,8 +39,8 @@ fn rules(read: &[&str], write: &[&str], deny: &[&str]) -> FsLists {
         deny: deny
             .iter()
             .map(|d| {
-                let deny = GrantPath::<Excluded>::walk(GrantSpelling::from_surface(d))
-                    .expect("an exclusion walks");
+                let deny =
+                    GrantPath::<Excluded>::walk(GrantSpelling::new(d)).expect("an exclusion walks");
                 (FsOp::Read, deny)
             })
             .collect(),

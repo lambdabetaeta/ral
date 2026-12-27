@@ -107,11 +107,11 @@ impl Datum for CwdPath {
 /// The spelling as it stands, not folded again.
 impl Datum for GrantSpelling {
     fn encode(self) -> FOValue {
-        self.surface.encode()
+        self.text.encode()
     }
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        String::decode(v).map(|surface| Self { surface })
+        String::decode(v).map(|text| Self { text })
     }
 }
 
@@ -244,104 +244,104 @@ impl LexicalPath {
 /// stored string.
 #[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 pub struct GrantSpelling {
-    surface: String,
+    text: String,
 }
 
 impl GrantSpelling {
-    /// Fold the surface form. The universal prefix is stored as `/` on every host.
-    pub fn from_surface(surface: &str) -> Self {
-        let folded = super::lex::fold_dots_under(surface, PathRules::HOST);
-        let surface = if super::lex::is_bare_root(&folded, PathRules::HOST) {
+    /// Fold the spelling. The universal prefix is stored as `/` on every host.
+    pub fn new(text: &str) -> Self {
+        let folded = super::lex::fold_dots_under(text, PathRules::HOST);
+        let text = if super::lex::is_bare_root(&folded, PathRules::HOST) {
             "/".into()
         } else {
             folded
         };
-        Self { surface }
+        Self { text }
     }
 
-    /// Fold a native path as in [`Self::from_surface`].
+    /// Fold a native path as in [`Self::new`].
     ///
     /// # Errors
     /// The path is not valid Unicode.
     pub fn from_path(path: &Path) -> Result<Self, super::NotUtf8> {
-        utf8(path).map(Self::from_surface)
+        utf8(path).map(Self::new)
     }
 
     /// The filesystem root, as the prefix that covers every path: the
     /// implicit ceiling a policy attenuates down from.
     #[must_use]
     pub fn root() -> Self {
-        Self::from_surface("/")
+        Self::new("/")
     }
 
-    /// The surface form as a `Path`, for [`lexical`](Self::lexical).
-    pub(super) fn surface_path(&self) -> &Path {
-        site!(Silent::SurfaceLift, Path::new(&self.surface))
+    /// The spelling as a `Path`, for [`lexical`](Self::lexical).
+    pub(super) fn as_path(&self) -> &Path {
+        site!(Silent::SpellingLift, Path::new(&self.text))
     }
 
     /// Callers validate absoluteness and handle the universal prefix before walking.
     pub(crate) fn lexical(&self) -> LexicalPath {
-        LexicalPath::from_lexed(PathBuf::from(&self.surface))
+        LexicalPath::from_lexed(PathBuf::from(&self.text))
     }
 
-    /// The surface form, for the OS sandbox renderer and overlap keys.
+    /// The spelling, for the OS sandbox renderer and overlap keys.
     pub fn as_str(&self) -> &str {
-        &self.surface
+        &self.text
     }
 
-    /// The surface form for ordinary diagnostics.
+    /// The spelling for ordinary diagnostics.
     pub(crate) fn shown(&self) -> String {
-        shown(&self.surface)
+        shown(&self.text)
     }
 
     /// The spelling a grant's value carries: `/`-separated where reversible,
     /// keeping OS namespace heads (`\\?\`, `\\.\`) as frozen. Unlike
     /// [`Self::shown`], it never simplifies a head.
     ///
-    /// [`Datum`] encodes the native surface for `Layer`;
+    /// [`Datum`] encodes the native spelling for `Layer`;
     /// this is the spelling a person reads and writes.
     pub(crate) fn slashed(&self) -> Cow<'_, str> {
-        show::fold_for(&self.surface, PathRules::HOST)
+        show::fold_for(&self.text, PathRules::HOST)
     }
 
     /// Whether this is the universal prefix, [`root`](Self::root).
     pub fn is_root(&self) -> bool {
-        super::lex::is_bare_root(&self.surface, PathRules::HOST)
+        super::lex::is_bare_root(&self.text, PathRules::HOST)
     }
 
-    /// Consume into the owned surface `String`, for encoding and render
+    /// Consume into the owned spelling, for encoding and rendering
     /// forms that flatten the prefix back to bytes.
     pub fn into_string(self) -> String {
-        self.surface
+        self.text
     }
 
     /// Whether the stored spelling is absolute under the host's rules.
     pub fn is_absolute(&self) -> bool {
-        is_absolute(self.surface_path())
+        is_absolute(self.as_path())
     }
 }
 
 impl AsRef<str> for GrantSpelling {
     fn as_ref(&self) -> &str {
-        &self.surface
+        &self.text
     }
 }
 
 impl PartialEq<str> for GrantSpelling {
     fn eq(&self, other: &str) -> bool {
-        self.surface == other
+        self.text == other
     }
 }
 
 impl PartialEq<&str> for GrantSpelling {
     fn eq(&self, other: &&str) -> bool {
-        self.surface == *other
+        self.text == *other
     }
 }
 
 impl PartialEq<String> for GrantSpelling {
     fn eq(&self, other: &String) -> bool {
-        &self.surface == other
+        &self.text == other
     }
 }
 
@@ -386,7 +386,7 @@ mod tests {
         let dir = crate::test_helper::real(tmp.path());
         let link = dir.as_path().join("dlink");
         std::os::unix::fs::symlink(dir.as_path().join("tgt"), &link).unwrap();
-        let prefix = GrantSpelling::from_surface(utf8(&link).unwrap());
+        let prefix = GrantSpelling::new(utf8(&link).unwrap());
         let before = GrantPath::<Excluded>::walk(prefix.clone()).unwrap();
 
         let target = dir.as_path().join(OsStr::from_bytes(b"tgt\xFF"));
@@ -434,7 +434,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_backslash_mints_no_universal_authority_under_posix_rules() {
-        let prefix = GrantSpelling::from_surface("\\/.");
+        let prefix = GrantSpelling::new("\\/.");
         assert!(!prefix.is_root(), "{prefix:?}");
         assert_eq!(prefix.as_str(), "\\");
     }

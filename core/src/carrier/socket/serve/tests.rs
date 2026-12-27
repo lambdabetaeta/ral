@@ -194,7 +194,7 @@ impl Front {
                 let mut runtime = crate::shell::boot::boot_runtime(
                     crate::io::terminal::TerminalState::default(),
                     crate::shell::boot::BakedPrelude::runtime(),
-                    &crate::shell::boot::HostSurface::default(),
+                    &crate::shell::boot::Builtins::default(),
                 )?;
                 runtime.install_builtins(crate::shell::builtins::SURFACE_BUILTIN);
                 Ok(runtime)

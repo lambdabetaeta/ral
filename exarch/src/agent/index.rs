@@ -60,7 +60,7 @@ fn families(g: &Grants) -> [(bool, &'static [&'static str], Section); 5] {
 }
 
 /// Every verb the product installs, resolved once from a booted engine's
-/// builtin names — the surface is fixed per product, so no later prompt
+/// builtin names — the set is fixed per product, so no later prompt
 /// resolution asks an engine again. Shared by a whole fleet: a fork or enquiries
 /// spawn applies its own grants against its parent's resolution.
 pub(crate) struct BuiltinIndex {

@@ -6,7 +6,7 @@ mod perimeter;
 mod prelude;
 
 use crate::common::{no_modules, schemes_for};
-use ral_core::HostSurface;
+use ral_core::Builtins;
 use ral_core::compile::{CompileError, compile_and_typecheck};
 use ral_core::ir::{Comp, CompKind, GroupNode, Phrase, Toplevel, Val};
 use ral_core::source::FileId;
@@ -16,10 +16,10 @@ use ral_core::typecheck::table::declared;
 use ral_core::typecheck::{Form, TypeError, TypeErrorKind, Unit};
 use std::sync::Arc;
 
-fn check(src: &str, surface: &HostSurface, unit: Unit) -> Result<Toplevel, Vec<TypeError>> {
+fn check(src: &str, builtins: &Builtins, unit: Unit) -> Result<Toplevel, Vec<TypeError>> {
     match compile_and_typecheck(
         src,
-        schemes_for(surface),
+        schemes_for(builtins),
         FileId::DUMMY,
         None,
         unit,
@@ -32,11 +32,11 @@ fn check(src: &str, surface: &HostSurface, unit: Unit) -> Result<Toplevel, Vec<T
 }
 
 fn checked(src: &str) -> Toplevel {
-    check(src, &HostSurface::default(), Unit::Script).unwrap_or_else(|e| panic!("{src}: {e:?}"))
+    check(src, &Builtins::default(), Unit::Script).unwrap_or_else(|e| panic!("{src}: {e:?}"))
 }
 
 fn errors_in(unit: Unit, src: &str) -> Vec<TypeError> {
-    check(src, &HostSurface::default(), unit)
+    check(src, &Builtins::default(), unit)
         .err()
         .unwrap_or_default()
 }
@@ -537,13 +537,13 @@ fn a_grants_list_is_checked_in_either_statement_order() {
 #[cfg(unix)]
 #[test]
 fn detach_is_a_value_taking_its_argv_as_one_list() {
-    let surface = HostSurface {
+    let builtins = Builtins {
         statics: vec![ral_core::shell::builtins::DETACH_BUILTIN],
-        ..HostSurface::default()
+        ..Builtins::default()
     };
     let top = check(
         "let f = $detach; let bg = detach 'docs'; let xs = ['300']; detach 'nap' /bin/sleep [...$xs]",
-        &surface,
+        &builtins,
         Unit::Script,
     )
     .expect("detach is bound, partly applied and spread into");
@@ -567,7 +567,7 @@ fn detach_is_a_value_taking_its_argv_as_one_list() {
             "stands in for a command",
         ),
     ] {
-        let errs = check(src, &surface, Unit::Script).expect_err(src);
+        let errs = check(src, &builtins, Unit::Script).expect_err(src);
         assert_eq!(codes_of(&errs), [code], "{src}: {errs:?}");
         assert!(
             errs[0].hint().unwrap_or_default().contains(hint),
@@ -579,12 +579,12 @@ fn detach_is_a_value_taking_its_argv_as_one_list() {
 #[cfg(unix)]
 #[test]
 fn a_spread_into_detach_goes_inside_its_argv_list() {
-    let surface = HostSurface {
+    let builtins = Builtins {
         statics: vec![ral_core::shell::builtins::DETACH_BUILTIN],
-        ..HostSurface::default()
+        ..Builtins::default()
     };
     let src = "let xs = ['300']; detach 'nap' /bin/sleep ...$xs";
-    let errs = check(src, &surface, Unit::Script).expect_err(src);
+    let errs = check(src, &builtins, Unit::Script).expect_err(src);
     assert_eq!(codes_of(&errs), ["T0056"]);
     assert!(
         errs[0]

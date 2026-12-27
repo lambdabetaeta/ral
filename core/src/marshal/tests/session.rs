@@ -27,7 +27,7 @@ fn runtime() -> Runtime {
     crate::shell::boot::boot_runtime(
         crate::io::terminal::TerminalState::default(),
         crate::shell::boot::BakedPrelude::runtime(),
-        &crate::shell::boot::HostSurface::default(),
+        &crate::shell::boot::Builtins::default(),
     )
     .unwrap()
 }

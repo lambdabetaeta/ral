@@ -8,7 +8,7 @@ use super::{
     Access, Child, EntryName, Kind, ObjectId, ObjectStat, OpenDirectory, RootName, Sharing, Stat,
     Step, Visibility,
 };
-use crate::path::site::{Silent, Surface};
+use crate::path::site::{Audited, Silent};
 use crate::site::{Site, site};
 use crate::text::quote_native;
 use cap_fs_ext::OpenOptionsFollowExt;
@@ -668,7 +668,7 @@ pub(super) fn derive(
     options.access_mode(access).follow(FollowSymlinks::No);
     let path: &Path = name.as_os_str().as_ref();
     let file = site!(
-        Surface::Reopen,
+        Audited::Reopen,
         cap_primitives::fs::open(dir, path, &options)
     )?;
     if ObjectId::of(&file)? != ObjectId::of(leaf)? {
@@ -781,7 +781,7 @@ pub(super) fn create(
     visibility: Visibility,
 ) -> io::Result<File> {
     make(
-        Surface::Create,
+        Audited::Create,
         dir,
         name,
         (Kind::File, rights(access)),
@@ -797,7 +797,7 @@ pub(super) fn create_sibling(
     visibility: Visibility,
 ) -> io::Result<File> {
     let rights = GENERIC_READ | GENERIC_WRITE | DELETE;
-    make(Surface::Stage, dir, name, (Kind::File, rights), visibility)
+    make(Audited::Stage, dir, name, (Kind::File, rights), visibility)
 }
 
 /// Make the directory `name` in `dir`.  The handle it opens is closed at once;

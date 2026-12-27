@@ -132,7 +132,7 @@ mod tests {
         let mut shell = ral_core::shell::boot::boot_shell(
             ral_core::io::terminal::TerminalState::default(),
             &crate::PRELUDE,
-            &ral_core::HostSurface::default(),
+            &ral_core::Builtins::default(),
             ral_core::test_helper::process_cwd(),
         )
         .expect("a test host resolves its baseline");

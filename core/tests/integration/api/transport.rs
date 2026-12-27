@@ -2,7 +2,7 @@
 
 #![cfg(unix)]
 
-use ral_core::HostSurface;
+use ral_core::Builtins;
 use ral_core::carrier::{
     DispatchLoss, IdentityTransport, SocketTransport, Transport, Unanswered, dispatch_to_report,
 };
@@ -79,7 +79,7 @@ fn a_stalled_write_disconnects_the_transport() {
 
 static BARE: [EngineDefinition; 1] = [EngineDefinition {
     tag: "bare",
-    runtime: |_| HostSurface::default().runtime(TerminalState::default()),
+    runtime: |_| Builtins::default().runtime(TerminalState::default()),
     boot: |_, _| Ok(None),
     resolve_profile: |_, _| {
         Err(ral_core::error::Error::new(ral_core::fact::Reason::State(

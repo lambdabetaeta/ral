@@ -210,7 +210,7 @@ fn emit_pins<'a>(pins: &mut Vec<String>, dirs: impl IntoIterator<Item = &'a Rend
 
 /// Emit a restricted fs projection: its allows, the lookups they need, and its
 /// denies.  Every allowance renders as its frozen real path and its firmlink
-/// twin; its surface's walk may stat directories and read links, never list
+/// twin; the walk of its spelling may stat directories and read links, never list
 /// those directories.  The read region carries what exec runs and what a
 /// launch needs beyond it, so exec's own clauses read nothing.
 fn emit_fs_restricted(profile: &mut Profile, lists: &RenderedLists) {
@@ -564,7 +564,7 @@ mod tests {
     }
 
     fn dir(path: &str, allow: bool) -> Rule {
-        let written = GrantSpelling::from_surface(path);
+        let written = GrantSpelling::new(path);
         if allow {
             Rule::Allow(ExecAllow::Dir(
                 GrantPath::<Trace>::walk(written).expect("a directory walks"),
@@ -577,7 +577,7 @@ mod tests {
     }
 
     fn file(path: &str, allow: bool) -> Rule {
-        let written = GrantSpelling::from_surface(path);
+        let written = GrantSpelling::new(path);
         if allow {
             Rule::Allow(ExecAllow::File {
                 file: GrantPath::<Trace>::walk(written).unwrap(),
@@ -605,16 +605,14 @@ mod tests {
     }
 
     fn prefix(path: &str) -> FsAllow {
-        FsAllow::Prefix(
-            GrantPath::<Trace>::walk(GrantSpelling::from_surface(path)).expect("a prefix walks"),
-        )
+        FsAllow::Prefix(GrantPath::<Trace>::walk(GrantSpelling::new(path)).expect("a prefix walks"))
     }
 
     fn frozen(paths: &[&str]) -> Vec<(FsOp, GrantPath<Excluded>)> {
         (paths.iter())
             .map(|p| {
-                let deny = GrantPath::<Excluded>::walk(GrantSpelling::from_surface(p))
-                    .expect("an exclusion walks");
+                let deny =
+                    GrantPath::<Excluded>::walk(GrantSpelling::new(p)).expect("an exclusion walks");
                 (FsOp::Read, deny)
             })
             .collect()
@@ -821,9 +819,9 @@ mod tests {
         }
     }
 
-    /// The surface admits traversal, not access beneath a retargeted link.
+    /// The spelling admits traversal, not access beneath a retargeted link.
     #[test]
-    fn mac_profile_lets_a_lookup_traverse_the_surface_of_a_frozen_allowance() {
+    fn mac_profile_lets_a_lookup_traverse_the_spelling_of_a_frozen_allowance() {
         let tmp = tempfile::tempdir().expect("a temp dir");
         let root = crate::test_helper::real(tmp.path());
         let (real, link) = (root.as_path().join("real"), root.as_path().join("link"));
@@ -844,9 +842,9 @@ mod tests {
             &format!("(allow file-read* (subpath \"{real}\"))"),
         );
         let kernel = rules(&profile);
-        let surface: Vec<&str> = kernel.lines().filter(|l| l.contains(link)).collect();
+        let spelling_rules: Vec<&str> = kernel.lines().filter(|l| l.contains(link)).collect();
         assert_eq!(
-            surface,
+            spelling_rules,
             [
                 format!("(allow file-read-metadata (literal \"{link}\"))"),
                 format!(
@@ -1501,7 +1499,7 @@ mod tests {
     /// A deny reached only through a symlinked ancestor must still pin the
     /// *resolved* chain: `alias → top/deep` inside the write prefix, denying
     /// `alias/secret`.  Rendering the deny before deriving ancestors is what
-    /// surfaces `top` here — the surface chain alone (`alias`) never mentions
+    /// reveals `top` here — the spelled chain alone (`alias`) never mentions
     /// it, so `mv top elsewhere` would otherwise move the denied bytes to a
     /// name no deny rule covers.
     #[test]

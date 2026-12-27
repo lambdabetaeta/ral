@@ -211,7 +211,7 @@ impl BuiltinTable {
     ///
     /// # Panics
     /// If a name collides with a *different* installed set (host crates must
-    /// own disjoint surfaces) or repeats within `set`.
+    /// own disjoint builtin sets) or repeats within `set`.
     pub(crate) fn install(&mut self, set: Set) -> bool {
         if self.sets.iter().any(|have| have.same(&set)) {
             return false;

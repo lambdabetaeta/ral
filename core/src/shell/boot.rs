@@ -64,7 +64,7 @@ impl BakedPrelude {
         let cwd =
             crate::host::cwd().expect("the prelude runs in a process with a working directory");
         // The checked prelude only closes values, so it can run with empty stdin.
-        let runtime = HostSurface::default().install(Runtime::bare_on(
+        let runtime = Builtins::default().install(Runtime::bare_on(
             baseline.clone(),
             TerminalState::default(),
             Source::Empty,
@@ -113,7 +113,7 @@ fn bake() -> Toplevel {
     let top = crate::elaborator::elaborate(&ast, [], None, &mut crate::compile::no_modules)
         .map_err(crate::compile::CompileError::from)
         .unwrap_or_else(|e| panic!("prelude elaborate error: {e}"));
-    let annotated = crate::bake_prelude(&top, &HostSurface::default().manifest());
+    let annotated = crate::bake_prelude(&top, &Builtins::default().manifest());
     validate_prelude_shape(&annotated);
     annotated
 }
@@ -179,18 +179,18 @@ macro_rules! baked_prelude {
     };
 }
 
-/// A host's builtin surface beyond [`CORE_SETS`](crate::shell::builtins::CORE_SETS).
+/// A host's builtins beyond [`CORE_SETS`](crate::shell::builtins::CORE_SETS).
 ///
 /// Used for runtime boot ([`Self::shell`], [`boot_shell`]) and shell-free
 /// typechecking ([`Self::manifest`]). The default adds no host builtins.
 #[derive(Default)]
-pub struct HostSurface {
+pub struct Builtins {
     pub statics: Vec<&'static [BuiltinEntry]>,
     /// Sets a host built at run time, closing over its own state.
     pub captured: Vec<Arc<[BuiltinEntry]>>,
 }
 
-impl HostSurface {
+impl Builtins {
     /// Core sets, then static and captured host sets.
     fn sets(&self) -> impl Iterator<Item = Set> + '_ {
         crate::shell::builtins::CORE_SETS
@@ -212,7 +212,7 @@ impl HostSurface {
         table
     }
 
-    /// The checker's Σ for this surface, including a shell-free prelude bake.
+    /// The checker's Σ for these builtins, including a shell-free prelude bake.
     pub fn manifest(&self) -> Manifest {
         self.builtin_table().manifest().clone()
     }
@@ -228,7 +228,7 @@ impl HostSurface {
         Runtime::bare(terminal).map(|bare| self.install(bare))
     }
 
-    /// `runtime` with core and this surface installed in it.
+    /// `runtime` with core and these builtins installed in it.
     ///
     /// # Panics
     /// Panics if a name here collides with a core builtin or repeats.
@@ -256,17 +256,16 @@ impl HostSurface {
 /// `apt-get` too.
 ///
 /// # Errors
-/// [`HostSurface::runtime`]'s.
+/// [`Builtins::runtime`]'s.
 ///
 /// # Panics
-/// Panics if a name in `surface` collides with a core builtin or repeats
-/// within the surface.
+/// Panics if a name in `builtins` collides with a core builtin or repeats.
 pub fn boot_runtime(
     terminal: TerminalState,
     prelude: &BakedPrelude,
-    surface: &HostSurface,
+    builtins: &Builtins,
 ) -> Result<Runtime, Error> {
-    let mut runtime = surface.runtime(terminal)?;
+    let mut runtime = builtins.runtime(terminal)?;
     #[cfg(seccomp)]
     if crate::process::domain::session().is_some() {
         runtime.install_set(&Set::Static(crate::shell::builtins::GUEST_ARGV_BUILTINS));
@@ -286,10 +285,10 @@ pub fn boot_runtime(
 pub fn boot_shell(
     terminal: TerminalState,
     prelude: &BakedPrelude,
-    surface: &HostSurface,
+    builtins: &Builtins,
     cwd: CwdPath,
 ) -> Result<Shell, Error> {
-    let mut shell = Shell::fresh(boot_runtime(terminal, prelude, surface)?.into(), cwd, true);
+    let mut shell = Shell::fresh(boot_runtime(terminal, prelude, builtins)?.into(), cwd, true);
     seed_host_env(&mut shell);
     Ok(shell)
 }
@@ -370,7 +369,7 @@ pub fn bake_prelude() -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BakedPrelude, HostSurface, validate_prelude_shape};
+    use super::{BakedPrelude, Builtins, validate_prelude_shape};
     use crate::host::test_support::with_var;
     use crate::io::terminal::TerminalState;
     use crate::shell::runtime::Runtime;
@@ -390,7 +389,7 @@ mod tests {
         let ast = crate::syntax::parser::parse(src).expect("parse");
         let top = crate::elaborator::elaborate(&ast, [], None, &mut crate::compile::no_modules)
             .expect("elaborate");
-        crate::bake_prelude(&top, &HostSurface::default().manifest())
+        crate::bake_prelude(&top, &Builtins::default().manifest())
     }
 
     fn baked(src: &str) -> BakedPrelude {

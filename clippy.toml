@@ -1,6 +1,6 @@
 # Each ban below names the helper that replaces it.  A legitimate exception is
 # a typed site, `site!(Silent::Variant, call)` (`lint/site.rs`): it wraps one
-# call, and its `Surface` (raises a card) or `Silent` (raises none) variant
+# call, and its `Audited` (raises a card) or `Silent` (raises none) variant
 # names the place and documents why it is exempt.  The exemption is an
 # `#[expect]`, so a site that wraps no banned call is an error.  Call sites are
 # deliberately not listed here, since every such list this file has carried

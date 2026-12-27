@@ -101,7 +101,7 @@ fn every_builtin_returns_an_inhabitant_of_its_return_type() {
 /// command grade with a value.
 #[test]
 fn every_scheme_pairs_a_grade_with_one_value_type() {
-    let table = crate::HostSurface::default().builtin_table();
+    let table = crate::Builtins::default().builtin_table();
     let echo = table.get("echo").expect("the argv builtin `echo`");
     let rows = CORE_BUILTINS
         .iter()

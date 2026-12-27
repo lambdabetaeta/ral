@@ -436,7 +436,7 @@ mod guest {
     }
 
     fn reading(stdin: OwnedFd) -> Shell {
-        let runtime = crate::HostSurface::default().install(crate::Runtime::bare_on(
+        let runtime = crate::Builtins::default().install(crate::Runtime::bare_on(
             crate::authority::policy::Baseline::of_host().expect("the host's baseline"),
             crate::io::terminal::TerminalState::default(),
             crate::io::Source::Reader(crate::io::SourceReader::file(std::fs::File::from(stdin))),

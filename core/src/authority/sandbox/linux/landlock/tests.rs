@@ -133,7 +133,7 @@ fn a_layer_handles_what_its_view_and_its_kernel_need() {
 }
 
 fn rule(position: &RealPath, dir: bool, allow: bool) -> Rule {
-    let written = GrantSpelling::from_surface(utf8(position.as_path()).unwrap());
+    let written = GrantSpelling::new(utf8(position.as_path()).unwrap());
     let allowed = |written| GrantPath {
         written,
         real: Extent {
@@ -176,7 +176,7 @@ fn any() -> Rule {
 
 fn root_dir() -> Rule {
     Rule::Allow(ExecAllow::Dir(
-        GrantPath::<Trace>::walk(GrantSpelling::from_surface("/")).expect("the root walks"),
+        GrantPath::<Trace>::walk(GrantSpelling::new("/")).expect("the root walks"),
     ))
 }
 

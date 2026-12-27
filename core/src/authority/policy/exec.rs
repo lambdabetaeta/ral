@@ -626,7 +626,7 @@ pub(super) mod tests {
     fn written(p: &str) -> GrantSpelling {
         match p {
             "/" => GrantSpelling::root(),
-            _ => GrantSpelling::from_surface(&Tree::nowhere().at(p)),
+            _ => GrantSpelling::new(&Tree::nowhere().at(p)),
         }
     }
 
@@ -1009,7 +1009,7 @@ pub(super) mod tests {
             let kernel = rules.for_kernel().with_support(&support);
             let supported = support.iter().map(|real| ExecAllow::File {
                 file: GrantPath {
-                    written: GrantSpelling::from_surface(utf8(real.as_path()).unwrap()),
+                    written: GrantSpelling::new(utf8(real.as_path()).unwrap()),
                     real: Extent {
                         position: Some(real.clone()),
                         passed: vec![],

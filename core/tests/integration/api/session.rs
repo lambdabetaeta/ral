@@ -10,7 +10,7 @@ use ral_core::compile::{CompileError, compile_and_typecheck};
 use ral_core::io::terminal::TerminalState;
 use ral_core::path::shown;
 use ral_core::protocol::Run;
-use ral_core::shell::boot::{HostSurface, boot_shell};
+use ral_core::shell::boot::{Builtins, boot_shell};
 use ral_core::shell::load::{LoadError, extend_session};
 use ral_core::shell::run::{RunReport, StaticDiagnostics};
 use ral_core::shell::runtime::{Mooring, Settled};
@@ -119,9 +119,9 @@ fn handler_self_mask_survives_panic_mid_body() {
     let mut shell = boot_shell(
         TerminalState::default(),
         crate::common::prelude(),
-        &HostSurface {
+        &Builtins {
             statics: vec![&PANICS],
-            ..HostSurface::default()
+            ..Builtins::default()
         },
         ral_core::test_helper::process_cwd(),
     )

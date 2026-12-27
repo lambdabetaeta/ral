@@ -8,7 +8,7 @@ use super::{
     Step,
 };
 use crate::path::identity::collision_key;
-use crate::path::site::{Silent, Surface};
+use crate::path::site::{Audited, Silent};
 use crate::site::site;
 use crate::text::quote_native;
 use rustix::fs::{FileType, Mode, OFlags};
@@ -457,7 +457,7 @@ pub(super) fn read_link(link: &File) -> io::Result<PathBuf> {
 /// `id` before any I/O.
 fn reopen(dir: &File, name: &EntryName, id: ObjectId, flags: OFlags) -> io::Result<File> {
     let file = File::from(site!(
-        Surface::Reopen,
+        Audited::Reopen,
         rustix::fs::openat(
             dir,
             name.as_os_str(),

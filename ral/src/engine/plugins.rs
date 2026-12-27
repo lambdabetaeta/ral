@@ -255,12 +255,12 @@ mod tests {
         assert!((1..4).all(|i| !held[..i].contains(&held[i])), "{held:?}");
     }
 
-    /// A shell of the REPL's surface.
+    /// A shell with the REPL's builtins.
     fn repl_shell() -> Shell {
         ral_core::shell::boot::boot_shell(
             ral_core::io::terminal::TerminalState::default(),
             &crate::PRELUDE,
-            &super::super::repl_surface(),
+            &super::super::repl_builtins(),
             ral_core::test_helper::process_cwd(),
         )
         .expect("a test host resolves its baseline")

@@ -56,7 +56,7 @@ pub mod uutils;
 pub use io::{Captured, Retained, RunIo, RunStdin, Streams};
 pub use process::TerminalAccess;
 pub use role::{Invocation, Role, classify};
-pub use shell::boot::HostSurface;
+pub use shell::boot::Builtins;
 pub use shell::concurrency::{Handle, HandleInner};
 pub use shell::grant::SpawnGrant;
 pub use shell::runtime::{

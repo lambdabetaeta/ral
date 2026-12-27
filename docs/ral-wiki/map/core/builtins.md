@@ -20,7 +20,7 @@ covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/bui
 - `CORE_ARGV_BUILTINS` — the argv builtins (`echo`).
 - `GUEST_ARGV_BUILTINS` — `apt` and `apt-get`, taking words, which `boot_runtime` installs where a guest session is open.
 - `BOUNDARY_BUILTINS` — `from-json`, `from-jsonl`, `from-json-at`, `from-csv`, `env`; each admits its result against the call's `Site` through `Site::admitted` ([[invariants/a-boundary-returns-data|a-boundary-returns-data]], [[invariants/only-a-boundary-decides-a-type|only-a-boundary-decides-a-type]]).
-- `CORE_SETS` — `[CORE_BUILTINS, BOUNDARY_BUILTINS, CORE_ARGV_BUILTINS]`, listed by every `HostSurface` before its own sets.
+- `CORE_SETS` — `[CORE_BUILTINS, BOUNDARY_BUILTINS, CORE_ARGV_BUILTINS]`, listed by every `Builtins` before its own sets.
 - Host-installed rows outside `CORE_SETS`: `WATCH_BUILTIN` ([[invariants/a-host-lacks-what-it-cannot-run|a-host-lacks-what-it-cannot-run]]), `DETACH_BUILTIN` (Unix), `SURFACE_BUILTIN` (exarch installs the same body as `exarch-surface`).
 - The control operators are machine forms, not rows ([[design/control-operators|control-operators]]).
 

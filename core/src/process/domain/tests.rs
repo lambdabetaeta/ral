@@ -787,9 +787,9 @@ fn a_detach_inside_a_domain_is_refused_naming_it() {
                 cgroup.display()
             );
         }
-        let mut shell = crate::HostSurface {
+        let mut shell = crate::Builtins {
             statics: vec![crate::shell::builtins::DETACH_BUILTIN],
-            ..crate::HostSurface::default()
+            ..crate::Builtins::default()
         }
         .shell(
             crate::io::terminal::TerminalState::default(),

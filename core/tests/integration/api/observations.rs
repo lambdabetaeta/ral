@@ -14,7 +14,7 @@ use ral_core::io::terminal::TerminalState;
 #[cfg(unix)]
 use ral_core::protocol::CapturePolicy;
 use ral_core::protocol::Run;
-use ral_core::shell::boot::{HostSurface, boot_shell};
+use ral_core::shell::boot::{Builtins, boot_shell};
 #[cfg(unix)]
 use ral_core::shell::run::RunReport;
 use ral_core::shell::run::RunRequest;
@@ -32,7 +32,7 @@ fn host_shell() -> Shell {
     boot_shell(
         TerminalState::default(),
         prelude(),
-        &HostSurface {
+        &Builtins {
             statics: vec![ral_core::shell::builtins::SURFACE_BUILTIN],
             captured: Vec::new(),
         },
@@ -106,7 +106,7 @@ fn single_observation(events: &[Value], kind: &str) -> Value {
 }
 
 /// [`run_recorded`] with the sink always installed: several I/O operations
-/// (a failed exec, an aborted write) emit their event *and* surface an error.
+/// (a failed exec, an aborted write) emit their event *and* report an error.
 #[cfg(unix)]
 fn run_observed(shell: &mut Shell, source: &str) -> (Settled<Value>, Vec<Value>) {
     run_recorded(shell, source, true)

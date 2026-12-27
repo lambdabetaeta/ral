@@ -2,11 +2,11 @@ use super::*;
 
 fn dressed_shell() -> Shell {
     let mut runtime = ral_core::test_helper::core_runtime();
-    let surface = host_surface();
-    for set in surface.statics {
+    let builtins = builtins();
+    for set in builtins.statics {
         runtime.install_builtins(set);
     }
-    for set in &surface.captured {
+    for set in &builtins.captured {
         runtime.install_captured_builtins(set);
     }
     Shell::fresh(runtime.into(), ral_core::test_helper::process_cwd(), true)

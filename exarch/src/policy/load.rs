@@ -56,7 +56,7 @@ impl Read {
             let path = path::Resolver::at(&EnvVars::new(), here)
                 .anchor(path)
                 .into_inner();
-            let mut shell = ral_core::HostSurface::default()
+            let mut shell = ral_core::Builtins::default()
                 .shell(TerminalState::default(), here.clone())
                 .map_err(|e| e.with_context("the capability loader cannot start"))?;
             let grant = load(flag, || {

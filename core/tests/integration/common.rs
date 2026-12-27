@@ -5,7 +5,7 @@
 #![cfg_attr(not(unix), allow(dead_code))]
 
 use ral_core::protocol::Run;
-use ral_core::shell::boot::{BakedPrelude, HostSurface};
+use ral_core::shell::boot::{BakedPrelude, Builtins};
 use ral_core::shell::run::RunRequest;
 use ral_core::shell::runtime::{Observation, Settled, Shell};
 use ral_core::source::SourceOrigin;
@@ -25,9 +25,9 @@ pub fn top_level(shell: &mut Shell, source: &str) -> Settled<Value> {
         .into_settled()
 }
 
-/// The checker's seed for a surface: the baked prelude's schemes over its Σ.
-pub fn schemes_for(surface: &HostSurface) -> ral_core::SessionSchemes {
-    ral_core::SessionSchemes::from_prelude(prelude().comp(), surface.manifest())
+/// The checker's seed for these builtins: the baked prelude's schemes over their Σ.
+pub fn schemes_for(builtins: &Builtins) -> ral_core::SessionSchemes {
+    ral_core::SessionSchemes::from_prelude(prelude().comp(), builtins.manifest())
 }
 
 /// Refuse module loading in compile-only fixtures that have no shell.

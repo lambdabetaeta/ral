@@ -1,6 +1,5 @@
 //! Exarch's agent search-and-edit builtins: static Rust atoms registered with
-//! `ral-core` before any user or model source compiles — the resident agent
-//! surface core itself should not own.
+//! `ral-core` before any user or model source compiles. Core does not own them.
 
 use crate::card::{Diff, encode_edit, encode_skill, text_for_number};
 use crate::enquiry::{Look, Request};
@@ -26,7 +25,7 @@ use ral_core::shell::runtime::{AdmittedWalk, Break, Mooring, Observed, Settled};
 use ral_core::text::{quote_native, rank};
 use ral_core::ty::{Binders, Ty, Typed, closed_record};
 use ral_core::typecheck::builtins::{fun, pure, thunk};
-use ral_core::{HostSurface, Shell, Value};
+use ral_core::{Builtins, Shell, Value};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -45,11 +44,10 @@ fn edit_error(cause: EditFailure) -> Error {
 /// The attach tag for exarch's entry in [`crate::ENGINE_DEFINITIONS`].
 pub const ENGINE_TAG: &str = "exarch-agent";
 
-/// The agent host's builtin surface over core's `CORE_BUILTINS`: exarch's own
-/// sets.  The prompt's builtin index ([`crate::prompt`]) reads the booted
-/// shell's names back off this, so the two cannot drift.
-pub fn host_surface() -> HostSurface {
-    HostSurface {
+/// Exarch's builtin sets. The prompt's builtin index ([`crate::prompt`])
+/// reads them from the booted shell, so the two cannot drift.
+pub fn builtins() -> Builtins {
+    Builtins {
         statics: vec![EXARCH_BUILTINS, harness::HARNESS_BUILTINS],
         captured: Vec::new(),
     }

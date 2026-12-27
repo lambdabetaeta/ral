@@ -11,7 +11,7 @@ use crate::process::{GroupHandle, LeaderGroup};
 #[cfg(unix)]
 pub(crate) mod setup;
 #[cfg(unix)]
-use crate::process::site::Surface;
+use crate::process::site::Audited;
 #[cfg(unix)]
 use crate::site::site;
 use std::ffi::OsStr;
@@ -297,7 +297,7 @@ impl Launch {
     }
 
     pub fn new(program: impl AsRef<OsStr>) -> Self {
-        let cmd = site!(Surface::ProcessLaunch, std::process::Command::new(program));
+        let cmd = site!(Audited::ProcessLaunch, std::process::Command::new(program));
         Self::from_command(cmd)
     }
 

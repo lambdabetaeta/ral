@@ -166,7 +166,7 @@ fn parse(text: &str) -> Option<f64> {
     text.trim().parse().ok().filter(|n: &f64| n.is_finite())
 }
 
-/// The last resort when nothing structural names a reset: genai surfaces some
+/// The last resort when nothing structural names a reset: genai reports some
 /// 429s with the wait only in their text. Missing is fine — the retry loop
 /// then backs off exponentially.
 fn parse_retry_after(msg: &str) -> Option<Duration> {

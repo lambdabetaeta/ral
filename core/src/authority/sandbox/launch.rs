@@ -672,13 +672,11 @@ mod tests {
     };
 
     fn prefix(path: &str) -> FsAllow {
-        FsAllow::Prefix(
-            GrantPath::<Trace>::walk(GrantSpelling::from_surface(path)).expect("a prefix walks"),
-        )
+        FsAllow::Prefix(GrantPath::<Trace>::walk(GrantSpelling::new(path)).expect("a prefix walks"))
     }
 
     fn excluding(path: &str) -> GrantPath<Excluded> {
-        GrantPath::<Excluded>::walk(GrantSpelling::from_surface(path)).expect("an exclusion walks")
+        GrantPath::<Excluded>::walk(GrantSpelling::new(path)).expect("an exclusion walks")
     }
 
     fn restrictive() -> SandboxProjection {
@@ -991,8 +989,8 @@ mod tests {
         let script = work.join("run");
         plant_program(&script, "#!/bin/sh\nexit 0\n");
         let projection = if by_exec {
-            let shell = GrantPath::<Excluded>::walk(GrantSpelling::from_surface("/bin/sh"))
-                .expect("/bin/sh walks");
+            let shell =
+                GrantPath::<Excluded>::walk(GrantSpelling::new("/bin/sh")).expect("/bin/sh walks");
             let exec: ExecRules = [
                 Rule::Allow(ExecAllow::Any),
                 Rule::Deny(Box::new(ExecDeny::File(shell))),

@@ -570,7 +570,7 @@ mod tests {
     fn lit(s: &str) -> GrantSpelling {
         match s {
             "/" => GrantSpelling::root(),
-            _ => GrantSpelling::from_surface(&Tree::nowhere().at(s)),
+            _ => GrantSpelling::new(&Tree::nowhere().at(s)),
         }
     }
 
@@ -579,7 +579,7 @@ mod tests {
     /// rewrite.
     #[cfg(windows)]
     fn native(s: &str) -> GrantSpelling {
-        GrantSpelling::from_surface(s)
+        GrantSpelling::new(s)
     }
 
     /// The access to `path`, a `/`-rooted fixture name, walked as it is: an
@@ -621,7 +621,7 @@ mod tests {
     }
 
     fn spelled(path: &Path) -> GrantSpelling {
-        GrantSpelling::from_surface(utf8(path).unwrap())
+        GrantSpelling::new(utf8(path).unwrap())
     }
 
     #[test]
@@ -689,7 +689,7 @@ mod tests {
     /// outside it must not survive the meet, or the OS sandbox would show the
     /// link's target.
     #[test]
-    fn a_prefix_holds_by_its_resolved_form_not_its_surface() {
+    fn a_prefix_holds_by_its_resolved_form_not_its_spelling() {
         let tmp = tempfile::tempdir().unwrap();
         let tree = Tree::lay(tmp.path(), ["/ceiling/", "/outside/"]);
         let [ceiling, outside] = ["/ceiling", "/outside"].map(|p| spelled(&tree.path(p)));
@@ -715,16 +715,16 @@ mod tests {
     fn an_allowance_keeps_its_frozen_real_path() {
         let tmp = tempfile::tempdir().unwrap();
         let tree = Tree::lay(tmp.path(), ["/real/", "/other/"]);
-        let surface = tree.path("/surface");
-        link_dir(&tree.path("/real"), &surface);
-        let frozen = table(&[spelled(&surface)], &[]);
+        let link = tree.path("/surface");
+        link_dir(&tree.path("/real"), &link);
+        let frozen = table(&[spelled(&link)], &[]);
         #[cfg(unix)]
-        std::fs::remove_file(&surface).unwrap();
+        std::fs::remove_file(&link).unwrap();
         #[cfg(windows)]
-        std::fs::remove_dir(&surface).unwrap();
-        link_dir(&tree.path("/other"), &surface);
+        std::fs::remove_dir(&link).unwrap();
+        link_dir(&tree.path("/other"), &link);
         assert!(permits(&frozen, &trace(tree.path("/real/f"))));
-        assert!(!permits(&frozen, &trace(surface.join("f"))));
+        assert!(!permits(&frozen, &trace(link.join("f"))));
     }
 
     /// `files`, `any` where `None`, running `run`.

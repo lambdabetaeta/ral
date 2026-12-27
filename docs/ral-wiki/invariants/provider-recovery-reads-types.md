@@ -1,6 +1,6 @@
 # A provider failure's recovery is decided from the error's typed structure, never from its display text
 
-**Whether a provider failure is retried, waited out, or surfaced is read from the variant, status, headers and parsed body of the `genai::Error`, never from its `Display` string.**
+**Whether a provider failure is retried, waited out, or reported is read from the variant, status, headers and parsed body of the `genai::Error`, never from its `Display` string.**
 
 ## Why
 

@@ -66,7 +66,7 @@ pub(crate) struct Object {
     pub(crate) position: super::RealPath,
     pub(crate) real: Rendered,
     pub(crate) spellings: Vec<Rendered>,
-    /// What the walk of each surface it was granted by passed
+    /// What the walk of each spelling it was granted by passed
     /// ([`Trace::passed`](super::Trace::passed)), on macOS: Seatbelt lets a
     /// lookup stat directories and read links, and reach nothing beneath one.
     pub(crate) walk: Vec<Rendered>,
@@ -97,13 +97,13 @@ pub(crate) fn render_objects<'a>(
 ) -> Result<Vec<Object>, crate::fact::ProjectionFailure> {
     use std::collections::{BTreeMap, BTreeSet};
     let mut objects = BTreeMap::<Rendered, (super::RealPath, [BTreeSet<Rendered>; 2])>::new();
-    for (position, surface, passed) in grants {
+    for (position, spelling, passed) in grants {
         let mut names = render_real(position)?.into_iter();
         let Some(real) = names.next() else { continue };
-        let shown = surface
+        let shown = spelling
             .filter(|_| cfg!(target_os = "linux"))
-            .map(|surface| Rendered(surface.as_str().to_owned()))
-            .filter(|surface| *surface != real);
+            .map(|spelling| Rendered(spelling.as_str().to_owned()))
+            .filter(|rendered| *rendered != real);
         let walk = passed
             .iter()
             .filter(|_| cfg!(target_os = "macos"))

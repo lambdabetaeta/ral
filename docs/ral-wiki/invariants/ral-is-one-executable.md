@@ -9,7 +9,7 @@
 
 ## Why
 
-Linking the tools in gives one tool surface on every platform, chosen by ral's own resolution rather than by whatever `PATH` holds. A sibling helper would be a second artifact to ship, pin and trust; a role of the same image is the one the sandbox already pins.
+Linking the tools in gives the same tools on every platform, chosen by ral's own resolution rather than by whatever `PATH` holds. A sibling helper would be a second artifact to ship, pin and trust; a role of the same image is the one the sandbox already pins.
 
 ## Where
 

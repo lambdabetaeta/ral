@@ -309,7 +309,7 @@ mod tests {
         use crate::io::{Source, SourceReader};
 
         let stdin = SourceReader::from_bytes(b"hello\n".to_vec()).unwrap();
-        let runtime = crate::HostSurface::default().install(Runtime::bare_on(
+        let runtime = crate::Builtins::default().install(Runtime::bare_on(
             Baseline::of_host().unwrap(),
             terminal,
             Source::Reader(stdin),

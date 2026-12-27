@@ -50,7 +50,7 @@ impl SessionSchemes {
         }
     }
 
-    /// Seed from the baked prelude's own schemes, against a host surface's
+    /// Seed from the baked prelude's own schemes, against the host's builtin
     /// manifest, for compile-only callers with no live shell, including tests.
     pub fn from_prelude(prelude: &Toplevel, builtins: Manifest) -> Self {
         Self {

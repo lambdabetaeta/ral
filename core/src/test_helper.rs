@@ -135,7 +135,7 @@ pub(crate) fn decode_error<T: Datum + Debug>(value: &FOValue) -> DecodeFailure {
 
 /// Core's schemes without host additions.
 pub fn core_schemes() -> crate::typecheck::SessionSchemes {
-    crate::typecheck::SessionSchemes::new(crate::HostSurface::default().manifest())
+    crate::typecheck::SessionSchemes::new(crate::Builtins::default().manifest())
 }
 
 /// A complete rc at its declared blanks, with selected values replaced.
@@ -350,7 +350,7 @@ pub fn core_shell() -> crate::Shell {
     crate::Shell::fresh(core_runtime().into(), process_cwd(), true)
 }
 
-/// Core's surface booted with default env vars and the prelude at [`process_cwd`].
+/// Core builtins booted with default env vars and the prelude at [`process_cwd`].
 ///
 /// # Panics
 /// If the host's baseline does not resolve, which no test can run without.
@@ -358,7 +358,7 @@ pub fn fresh_shell() -> crate::Shell {
     crate::shell::boot::boot_shell(
         crate::io::terminal::TerminalState::default(),
         crate::shell::boot::BakedPrelude::runtime(),
-        &crate::HostSurface::default(),
+        &crate::Builtins::default(),
         process_cwd(),
     )
     .expect("a test host resolves its baseline")
@@ -370,9 +370,9 @@ pub fn fresh_shell() -> crate::Shell {
 /// If the host's baseline does not resolve, which no test can run without.
 #[cfg(test)]
 pub(crate) fn shell_with(builtins: &'static [crate::builtin::BuiltinEntry]) -> crate::Shell {
-    crate::HostSurface {
+    crate::Builtins {
         statics: vec![builtins],
-        ..crate::HostSurface::default()
+        ..crate::Builtins::default()
     }
     .shell(crate::io::terminal::TerminalState::default(), process_cwd())
     .expect("a test host resolves its baseline")
@@ -392,7 +392,7 @@ pub(crate) static BOOM: [crate::builtin::BuiltinEntry; 1] = [crate::builtin::Bui
 /// # Panics
 /// If the host's baseline does not resolve, which no test can run without.
 pub fn core_runtime() -> crate::Runtime {
-    crate::HostSurface::default()
+    crate::Builtins::default()
         .runtime(crate::io::terminal::TerminalState::default())
         .expect("a test host resolves its baseline")
 }

@@ -60,10 +60,10 @@ impl Site for Silent {}
 /// Sites that raise a card.
 #[cfg(not(windows))]
 #[derive(Clone, Copy)]
-pub(in crate::process) enum Surface {
+pub(in crate::process) enum Audited {
     /// External exec, recorded with the rendered argv and status.
     ProcessLaunch,
 }
 
 #[cfg(not(windows))]
-impl Site for Surface {}
+impl Site for Audited {}

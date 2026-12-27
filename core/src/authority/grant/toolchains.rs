@@ -712,7 +712,7 @@ mod tests {
     ) {
         let failure = GrantFailure::WorldSelector {
             selector: Selector::Toolchain(toolchain),
-            requested: crate::path::GrantSpelling::from_surface(requested).shown(),
+            requested: crate::path::GrantSpelling::new(requested).shown(),
             relation,
         };
         for refused in [

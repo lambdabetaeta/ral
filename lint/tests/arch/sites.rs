@@ -9,7 +9,7 @@
 //! the names, aliases and imports included, and CI runs it on Linux, macOS and
 //! Windows, so no call escapes a ban on any platform's `cfg`.  A legitimate
 //! call is exempt only as a typed site (`lint/site.rs`): `site!` wraps exactly
-//! one call, its first argument is a variant of the crate's `Surface` or
+//! one call, its first argument is a variant of the crate's `Audited` or
 //! `Silent` enum, which names the place and says why it is exempt, and the
 //! exemption it emits is an `#[expect]`, so a site that wraps no banned call is
 //! an error.  The enums are the manifest, and `dead_code` reports a variant no
@@ -67,7 +67,7 @@
 //!     [`STRING_CONTAINMENT_CALLERS`] pins, outside `path/`, each file that
 //!     calls `starts_with_identity`, `path_within_str`, `proper_ancestors`,
 //!     `Rendered::holds_spelled` or `Rendered::rebased`, and how often, counted
-//!     over `production_tokens`. Bwrap's envelope names can be surface spellings
+//!     over `production_tokens`. Bwrap's envelope names can be grant spellings
 //!     through links; Seatbelt's firmlink spellings have ancestors that are not
 //!     renderings of a position's ancestors. These are lexical names, so the
 //!     helpers stay and gain no caller.

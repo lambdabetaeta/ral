@@ -337,7 +337,7 @@ mod tests {
                 ..FreshSession::new(EnginePath::Host(cwd.into()))
             },
         );
-        let runtime = ral_core::HostSurface::default()
+        let runtime = ral_core::Builtins::default()
             .runtime(ral_core::io::terminal::TerminalState::default())
             .expect("a test host resolves its baseline");
         crate::testkit::engine_at(&attach, runtime, |_| {})

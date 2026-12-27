@@ -143,7 +143,7 @@ pub fn profile_grant(profile: Profile) -> Result<Grant, Error> {
     let what = format!("built-in profile '{profile}'");
     let root = PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" });
     let root = CwdPath::new(root).expect("a filesystem root is a working directory");
-    let mut shell = ral_core::HostSurface::default()
+    let mut shell = ral_core::Builtins::default()
         .shell(TerminalState::default(), root)
         .map_err(|e| e.with_context(format!("{what} cannot load")))?;
     let origin = SourceOrigin::named(format!("<built-in:{profile}>"));
@@ -187,7 +187,7 @@ mod tests {
 
     /// The place a grant writes for the resolved `path`.
     fn absolute(path: &str) -> WrittenPath {
-        WrittenPath::from(&GrantSpelling::from_surface(path))
+        WrittenPath::from(&GrantSpelling::new(path))
     }
 
     /// The run target a grant writes for the directory `path`.

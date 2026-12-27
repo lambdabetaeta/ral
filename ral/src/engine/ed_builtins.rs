@@ -170,7 +170,7 @@ pub fn builtin_ed_state(
 //
 // Every facet that `ral_core::shell::builtins` exposes is carried by the entry
 // that owns the call function.  This is a static host extension: plugins
-// remain host source/handler/hook loaders above this surface.
+// remain host source/handler/hook loaders above these builtins.
 
 fn scheme_string_to_bool(_: &mut Binders) -> Ty {
     thunk(fun(Ty::string(), pure(Ty::bool())))
@@ -248,7 +248,7 @@ static ED_BUILTINS_ARR: [BuiltinEntry; 6] = [
 ];
 
 /// Builtins installed into the REPL's own shell at startup
-/// (see [`super::repl_surface`]).
+/// (see [`super::repl_builtins`]).
 pub static ED_BUILTINS: &[BuiltinEntry] = &ED_BUILTINS_ARR;
 
 #[cfg(test)]
@@ -263,9 +263,9 @@ mod tests {
     use std::cell::Cell;
 
     /// The perimeter test's plugin half: a row whose result only its own call
-    /// determines is a boundary, and `_ed-state` is the editor surface's one.
+    /// determines is a boundary, and `_ed-state` is the only such editor builtin.
     #[test]
-    fn a_result_only_variable_in_the_editor_surface_is_a_boundary() {
+    fn a_result_only_variable_in_the_editor_builtins_is_a_boundary() {
         for entry in ED_BUILTINS {
             let scheme = ral_core::test_access::builtin_scheme(entry);
             assert!(

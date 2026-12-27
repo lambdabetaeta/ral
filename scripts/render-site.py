@@ -282,7 +282,7 @@ def run(cmd: list[str], what: str) -> subprocess.CompletedProcess[str]:
     # `encoding` rather than a bare `text=True`: that decodes with the locale
     # encoding, which is cp1252 on a stock Windows box, and the grammar's HTML
     # is UTF-8.  The mis-decode raises inside subprocess's reader thread, where
-    # it is swallowed — `stdout` comes back None and the failure surfaces much
+    # it is swallowed — `stdout` comes back None and the failure is reported much
     # later as a TypeError on a match.  Naming the encoding is also simply true:
     # every file here is UTF-8 on every host.
     try:

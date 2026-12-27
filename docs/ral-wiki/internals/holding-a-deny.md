@@ -46,7 +46,7 @@ A write denial leaves the object shown and readable, so each backend takes writi
 
 - **A directory** takes `--perms 0000 --tmpfs`: the missing bits refuse the owner too. A command whose working directory lies at or beneath it is refused before bwrap runs.
 - **A file or device node** takes `--ro-bind /dev/null`, bound without `MS_DEV`, so it cannot be opened.
-- **A symlink** takes no mount; the deny is masked at its resolved target, which the projection carries beside the surface spelling.
+- **A symlink** takes no mount; the deny is masked at its resolved target, which the projection carries beside the grant spelling.
 - **An absent name** takes none (`LeftAbsent`); see below.
 - **Masks go on after every bind**, at every name a bind shows the denied path (`Binds::names`). A deny that would hide `/proc`, through which bwrap execs the trampoline, is refused.
 

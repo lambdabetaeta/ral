@@ -2,7 +2,7 @@
 status: active
 verified_at_commit: b94ee5fd
 verified_at_date: 2026-12-14
-anchors: [site!, Site, Surface, Silent, spelled_parent, utf8, shown]
+anchors: [site!, Site, Audited, Silent, spelled_parent, utf8, shown]
 ---
 
 # Typed sites
@@ -20,7 +20,7 @@ A review of structural bug classes set the discipline: **make the bad state unco
 ## Decision
 
 - **A site wraps one call**: `site!(Silent::GitRoot, cwd => ancestors())`. The receiver and every argument are evaluated outside the exemption, so a banned call nested in an argument still fires; a chain of banned calls is one site each.
-- **The variant is the manifest.** It implements the crate's `Site` trait; `Surface` lists sites that raise a card, `Silent` sites that raise none, and a variant's doc says what the place is and why it is exempt. The enums are crate-private, carry no list and derive only `Clone, Copy`, so `dead_code` reports an unused variant.
+- **The variant is the manifest.** It implements the crate's `Site` trait; `Audited` lists sites that raise a card, `Silent` sites that raise none, and a variant's doc says what the place is and why it is exempt. The enums are crate-private, carry no list and derive only `Clone, Copy`, so `dead_code` reports an unused variant.
 - **The exemption is `#[expect]`**, so a site that wraps no banned call is `unfulfilled_lint_expectations`.
 - **The macro file is `include!`d into each crate's `site` module, not shared**: an expectation placed by a macro from another crate is never reported unfulfilled, which would lose the stale check.
 - **Test, example and build code carries one blanket per unit**: an inner allow at a test crate root, an example or a `build.rs`; an outer allow on a `#[cfg(test)]` module, with nothing inside. Two roots carry a crate-wide blanket (`NON_PRODUCTION_ROOTS`): `ral-guest`, whose whole job is the syscalls the bans route and which links no shell, and the scanner `ral-lint`.
@@ -44,7 +44,7 @@ A review of structural bug classes set the discipline: **make the bad state unco
 
 ## Where
 
-- `lint/site.rs`: the `Site` trait and `site!`. Each crate's `src/site.rs`: its `Surface` and `Silent`; `core/src/path/site.rs` for the path module.
+- `lint/site.rs`: the `Site` trait and `site!`. Each crate's `src/site.rs`: its `Silent` sites. `core/src/path/site.rs` and `core/src/process/site.rs`: their `Audited` and `Silent` sites.
 - `lint/tests/arch/sites.rs`: `no_other_exemption_exists`, `every_member_inherits_the_workspace_lints`.
 - `clippy.toml`: the bans and the header stating the discipline.
 - `spelled_parent` and `utf8` in `core/src/path/lex/name.rs`; `shown` in `core/src/path/show.rs`.

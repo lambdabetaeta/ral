@@ -23,9 +23,9 @@ fn with_detach() -> Shell {
     ral_core::shell::boot::boot_shell(
         ral_core::io::terminal::TerminalState::default(),
         crate::common::prelude(),
-        &ral_core::shell::boot::HostSurface {
+        &ral_core::shell::boot::Builtins {
             statics: vec![builtins::DETACH_BUILTIN],
-            ..ral_core::shell::boot::HostSurface::default()
+            ..ral_core::shell::boot::Builtins::default()
         },
         ral_core::test_helper::process_cwd(),
     )

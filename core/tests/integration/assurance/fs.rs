@@ -141,7 +141,7 @@ fn downstream_bundled_pipeline_stage_write_outside_grant_denied() {
 #[cfg(all(feature = "coreutils", any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn moved_exclusions_reach_children_through_the_identity_transport() {
-    use ral_core::HostSurface;
+    use ral_core::Builtins;
     use ral_core::carrier::{IdentityTransport, dispatch_to_report};
     use ral_core::engine::EngineDefinition;
     use ral_core::io::terminal::TerminalState;
@@ -151,7 +151,7 @@ fn moved_exclusions_reach_children_through_the_identity_transport() {
 
     static ENGINES: [EngineDefinition; 1] = [EngineDefinition {
         tag: "bare",
-        runtime: |_| HostSurface::default().runtime(TerminalState::default()),
+        runtime: |_| Builtins::default().runtime(TerminalState::default()),
         boot: |_, _| Ok(None),
         resolve_profile: |_, _| {
             Err(ral_core::error::Error::new(ral_core::fact::Reason::State(
