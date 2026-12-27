@@ -1,6 +1,7 @@
 //! Codex CLI's browser and proprietary device authorization protocols.
 use super::{
-    Grant, LoginPhase, OAuthToken, RefreshError, loopback::Attempt, nonempty_token, submit_refresh,
+    Grant, LoginPhase, OAuthToken, RefreshError, loopback::Attempt, nonempty_token, remaining,
+    submit_refresh,
 };
 use crate::failure::{RefreshFailure, RefreshTokenField};
 use crate::provider::credential::Secret;
@@ -8,8 +9,9 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Deserializer};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+use tokio::time::Instant;
 
 pub(crate) const CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 pub(crate) const ORIGINATOR: &str = "codex_cli_rs";
@@ -18,6 +20,7 @@ const SCOPE: &str = "openid profile email offline_access api.connectors.read api
 // Model visibility depends on minimal_client_version: never use exarch's version here.
 const DEFAULT_CODEX_CLIENT_VERSION: &str = "0.180.0";
 const MAX_WAIT: Duration = Duration::from_mins(15);
+const EXPIRED: &str = "device sign-in timed out after 15 minutes";
 
 pub(crate) fn codex_client_version() -> String {
     version(ral_core::host::var("EXARCH_CODEX_CLIENT_VERSION").as_deref())
@@ -186,19 +189,6 @@ fn poll_request(
     client.post(format!("{issuer}/api/accounts/deviceauth/token"))
         .json(&serde_json::json!({"device_auth_id": code.device_auth_id, "user_code": code.user_code}))
 }
-fn remaining(
-    start: Instant,
-    lifetime: Duration,
-    cancel: &Arc<AtomicBool>,
-) -> Result<Duration, String> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err("sign-in cancelled".into());
-    }
-    lifetime
-        .checked_sub(start.elapsed())
-        .filter(|d| !d.is_zero())
-        .ok_or_else(|| "device sign-in timed out after 15 minutes".into())
-}
 fn pending(status: reqwest::StatusCode) -> bool {
     matches!(status.as_u16(), 403 | 404)
 }
@@ -211,19 +201,19 @@ async fn poll_for_code(
 ) -> Result<PollSuccess, String> {
     let start = Instant::now();
     loop {
-        let left = remaining(start, lifetime, cancel)?;
+        let left = remaining(start, lifetime, EXPIRED, cancel)?;
         let response = poll_request(client, issuer, code)
             .timeout(left.min(Duration::from_secs(30)))
             .send()
             .await
             .map_err(|e| format!("device token poll failed: {e}"))?;
         if pending(response.status()) {
-            let left = remaining(start, lifetime, cancel)?;
+            let left = remaining(start, lifetime, EXPIRED, cancel)?;
             super::wait(Duration::from_secs(code.interval).min(left), cancel).await?;
             continue;
         }
         let success = super::json_or_error(response, "device token poll").await?;
-        remaining(start, lifetime, cancel)?;
+        remaining(start, lifetime, EXPIRED, cancel)?;
         return Ok(success);
     }
 }
@@ -383,6 +373,7 @@ mod tests {
     use super::*;
     use crate::provider::fixture::{Peer, client, jwt};
     use serde_json::{Value, json};
+    use std::sync::atomic::Ordering;
 
     fn raw(subject: &str, account: &str) -> RawTokens {
         RawTokens {

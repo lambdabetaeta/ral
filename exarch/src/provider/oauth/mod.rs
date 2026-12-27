@@ -1023,6 +1023,21 @@ fn cancelled(cancel: &Arc<AtomicBool>) -> Result<(), String> {
     }
 }
 
+/// What is left of a device sign-in's `lifetime`, failing with `expired` where
+/// nothing is, or where it is cancelled.
+fn remaining(
+    start: tokio::time::Instant,
+    lifetime: Duration,
+    expired: &str,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Duration, String> {
+    cancelled(cancel)?;
+    lifetime
+        .checked_sub(start.elapsed())
+        .filter(|left| !left.is_zero())
+        .ok_or_else(|| expired.to_string())
+}
+
 /// Cooperative async wait, measured by elapsed time rather than rounded ticks.
 pub(super) async fn wait(duration: Duration, cancel: &Arc<AtomicBool>) -> Result<(), String> {
     let start = tokio::time::Instant::now();

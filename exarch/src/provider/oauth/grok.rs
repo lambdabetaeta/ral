@@ -29,15 +29,15 @@
 // SOFTWARE.
 
 use super::{
-    Grant, LoginPhase, OAuthToken, RefreshError, RefreshResponse, Revocation, json_or_error,
-    jwt_payload, revoke_at, submit_refresh, wait,
+    Grant, LoginPhase, OAuthToken, RefreshError, RefreshResponse, Revocation, cancelled,
+    json_or_error, jwt_payload, remaining, revoke_at, submit_refresh, wait,
 };
 use crate::failure::RefreshFailure;
 use crate::failure::response;
 use reqwest::{Client, StatusCode, Url};
 use serde::Deserialize;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -142,32 +142,21 @@ fn expiry_display(seconds: u64) -> String {
     }
 }
 
-fn remaining(
-    start: Instant,
-    lifetime: Duration,
-    cancel: &Arc<AtomicBool>,
-) -> Result<Duration, String> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err("sign-in cancelled".to_string());
-    }
-    lifetime
-        .checked_sub(start.elapsed())
-        .filter(|remaining| !remaining.is_zero())
-        .ok_or_else(|| EXPIRED.to_string())
-}
-
 pub(super) async fn device(
     client: &Client,
     on_phase: impl Fn(LoginPhase),
     cancel: &Arc<AtomicBool>,
 ) -> Result<OAuthToken, String> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err("sign-in cancelled".to_string());
-    }
+    cancelled(cancel)?;
     // The code's lifetime includes the authorization request's latency.
     let start = Instant::now();
     let device = request_device_code(client, DEVICE_CODE_URL).await?;
-    remaining(start, Duration::from_secs(device.expires_in), cancel)?;
+    remaining(
+        start,
+        Duration::from_secs(device.expires_in),
+        EXPIRED,
+        cancel,
+    )?;
     on_phase(LoginPhase::AwaitingDevice {
         user_code: device.user_code.clone(),
         url: device.url.clone(),
@@ -205,9 +194,9 @@ async fn poll_for_tokens(
     let lifetime = Duration::from_secs(device.expires_in);
     let mut interval = device.interval;
     loop {
-        let left = remaining(start, lifetime, cancel)?;
+        let left = remaining(start, lifetime, EXPIRED, cancel)?;
         wait(Duration::from_secs(interval).min(left), cancel).await?;
-        let timeout = remaining(start, lifetime, cancel)?.min(REQUEST_TIMEOUT);
+        let timeout = remaining(start, lifetime, EXPIRED, cancel)?.min(REQUEST_TIMEOUT);
         // One bound covers both sending the request and reading its body.
         let result = tokio::time::timeout(timeout, async {
             let response = client
@@ -230,7 +219,7 @@ async fn poll_for_tokens(
             Ok::<_, String>((status, body))
         })
         .await;
-        remaining(start, lifetime, cancel)?;
+        remaining(start, lifetime, EXPIRED, cancel)?;
         let (status, body) =
             result.map_err(|_| "xAI device token request timed out".to_string())??;
         if status.is_success() {
@@ -238,7 +227,7 @@ async fn poll_for_tokens(
                 .map_err(|error| format!("could not parse xAI device token response: {error}"))?;
             on_phase(LoginPhase::ExchangingCode);
             let token = finalize(raw)?;
-            remaining(start, lifetime, cancel)?;
+            remaining(start, lifetime, EXPIRED, cancel)?;
             return Ok(token);
         }
         interval = poll_interval(status, &body, interval)?;
@@ -373,6 +362,7 @@ mod tests {
     use crate::provider::fixture::{Peer, client, jwt, token};
     use crate::provider::identity::Login;
     use serde_json::{Value, json};
+    use std::sync::atomic::Ordering;
 
     /// `base` with each named field replaced, or removed where `None`.
     fn with(mut base: Value, field: &str, value: Option<Value>) -> Value {
