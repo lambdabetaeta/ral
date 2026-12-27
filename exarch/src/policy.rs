@@ -22,7 +22,7 @@ use ral_core::authority::policy::{GrantStack, Layer, ShellVerb};
 use ral_core::environ::EnvVars;
 use ral_core::error::Error;
 use ral_core::fact::{GrantFailure, InvalidCause, InvalidFailure, Reason};
-use ral_core::path::{CwdPath, LeafMode, XdgKind, spelled, walk_lenient};
+use ral_core::path::{CwdPath, XdgKind};
 #[cfg(target_os = "linux")]
 use ral_core::shell::load::LoadError;
 use std::path::{Path, PathBuf};
@@ -176,7 +176,7 @@ fn secure_host_stack_with(
     // unrestricted fs both kinds of file are thus editable by the agent.
     if !stack.fs_is_top() {
         if !files.is_empty() {
-            stack.push(deny_layer(files, resolver)?);
+            stack.push(deny_layer(files, &[], resolver)?);
         }
         // On Linux a mask covers only what is there when a command starts.
         for app in crate::app::APPS
@@ -188,18 +188,11 @@ fn secure_host_stack_with(
                 Error::new(Reason::host(&ExarchFailure::Policy(unmade)))
             })?;
         }
-        // Resuming believes what a log says of its sandbox. A folder that cannot be walked is not
-        // proved unwritten.
-        let written = |state: &PathBuf| {
-            (spelled(state).ok())
-                .and_then(|at| walk_lenient(&at, LeafMode::Follow).ok())
-                .is_none_or(|at| stack.writes_in(at.real()))
-        };
-        let states = (crate::app::APPS.iter()).filter_map(|app| app.xdg_dir(XdgKind::State));
-        let hidden: Vec<_> = (credentials.iter().cloned())
-            .chain(states.filter(written))
+        // Resuming believes what a log says of its sandbox.
+        let states: Vec<_> = (crate::app::APPS.iter())
+            .filter_map(|app| app.xdg_dir(XdgKind::State))
             .collect();
-        stack.push(deny_layer(&hidden, resolver)?);
+        stack.push(deny_layer(credentials, &states, resolver)?);
     }
 
     // On the same footing: exec unrestricted asked not to be confined, and an
@@ -316,16 +309,22 @@ pub fn resolve_profile(profile_name: &str, at: &GrantResolver) -> Result<Layer, 
     resolve(parse_profile(profile_name)?, None, &resolver)
 }
 
-/// Deny every path in `paths`; fail the layer if any path cannot be resolved, or is reached
-/// through a link that an agent may move.
-fn deny_layer(paths: &[PathBuf], resolver: &GrantResolver) -> Result<Layer, Error> {
-    let deny = paths
-        .iter()
-        .map(|p| host_absolute(p).map(|held| WrittenPath::from(&held)))
-        .collect::<Result<Vec<_>, _>>()?;
+/// Deny `hidden` outright and `kept` for writing; fail the layer if any path cannot be resolved,
+/// or is reached through a link that an agent may move.
+fn deny_layer(
+    hidden: &[PathBuf],
+    kept: &[PathBuf],
+    resolver: &GrantResolver,
+) -> Result<Layer, Error> {
+    let places = |paths: &[PathBuf]| {
+        (paths.iter())
+            .map(|path| host_absolute(path).map(|held| WrittenPath::from(&held)))
+            .collect::<Result<Vec<_>, _>>()
+    };
     Grant {
         deny: Side {
-            read: listed(deny),
+            read: listed(places(hidden)?),
+            write: listed(places(kept)?),
             ..Side::default()
         },
         ..Grant::default()
@@ -403,7 +402,7 @@ mod tests {
     #[test]
     fn a_carve_out_preserves_the_resolution_error() {
         let resolver = resolver_at(&std::env::temp_dir());
-        let why = deny_layer(&[PathBuf::from("/")], &resolver).unwrap_err();
+        let why = deny_layer(&[PathBuf::from("/")], &[], &resolver).unwrap_err();
         let Reason::Invalid(failure) = &why.reason else {
             panic!("invalid grant")
         };
@@ -529,7 +528,8 @@ mod tests {
     }
 
     /// `layer` without the exec allowances that name a host directory outside
-    /// the fixture, which no golden can pin.
+    /// the fixture, nor the state folders, which are this host's: no golden can
+    /// pin them.
     #[cfg(unix)]
     fn pinnable(mut layer: Grant) -> Grant {
         const FIXTURE: &str = "/fixture/";
@@ -545,6 +545,7 @@ mod tests {
                 Item::Any => true,
             });
         }
+        layer.deny.write = None;
         layer
     }
 

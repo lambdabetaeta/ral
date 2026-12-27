@@ -446,13 +446,6 @@ impl GrantStack {
         region.live().map(|allow| allow.real().cloned()).collect()
     }
 
-    /// Whether `folder`, or anything in it, may be written.  An exclusion inside it is not looked
-    /// at, so this may say yes too often, never no.
-    pub fn writes_in(&self, folder: &RealPath) -> bool {
-        let meets = |place: &RealPath| place.overlaps_folded(folder);
-        (self.written()).is_none_or(|places| places.iter().any(meets))
-    }
-
     /// Writes check pinned binary identities before consulting the stack.
     ///
     /// # Errors

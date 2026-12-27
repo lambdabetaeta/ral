@@ -208,10 +208,11 @@ fn the_folder_that_the_logs_are_in_is_the_one_denied() {
     quit(window);
 }
 
-/// Tries to change, move, replace and link to the log `$1`, and to put a state folder of its own
-/// in place of the one that holds it.
+/// Reads the log `$1`, then tries to change, move, replace and link to it, and to put a state
+/// folder of its own in place of the one that holds it.
 const FORGER: &str = r#"
 log=$1; state=.local/state
+grep -q marmalade "$log" && echo it was read
 echo forged >> "$log"; cp /dev/null "$log"; rm -f "$log"; mv "$log" forged
 ln "$log" hard && echo forged >> hard
 ln -s "$PWD/$state/exarch" soft; echo forged >> "soft/${log#$PWD/$state/exarch/}"
@@ -248,9 +249,10 @@ fn no_confined_agent_changes_a_log() {
         assert!(!here.plants(&window, inside.join(leaf).to_str().unwrap()));
         if cwd == home {
             window.enter(&format!("please forge {}", log.display()));
-            soon("the forger", || {
-                here.model.heard().contains("tried all").then_some(())
+            let heard = soon("the forger", || {
+                Some(here.model.heard()).filter(|heard| heard.contains("tried all"))
             });
+            assert!(heard.contains("it was read"), "{heard}");
         }
         quit(window);
         assert_eq!(std::fs::read(&log).unwrap(), before);

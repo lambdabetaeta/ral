@@ -1,6 +1,6 @@
 ---
-generated_at_commit: fd3d13c7c
-generated_at_date: 2026-12-26
+generated_at_commit: 76f689f41
+generated_at_date: 2026-12-27
 covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exarch/data/dangerous.exarch.ral, exarch/data/reasonable.exarch.ral, exarch/data/edit-only.exarch.ral, exarch/data/read-only.exarch.ral, exarch/data/minimal.exarch.ral, exarch/data/confined.exarch.ral]
 ---
 
@@ -17,12 +17,12 @@ covers_paths: [exarch/src/policy.rs, exarch/src/policy/, exarch/PROFILES.md, exa
 
 - `Sandbox { cwd, base, extend, restrict }` is what an exarchate's sandbox is made of, each file by value (`Read`, with the paths that it `use`s); the log keeps it ([[internals/resume|resume]]). `for_invocation(scratch, sandbox, own)` resolves its grants, at a launch and at a resume alike, against the cwd and scratch, the cwd said to be written by earlier runs ([[design/capability-freeze|capability-freeze]]), reads `provider::credential_files()` and returns the stack. `lib.rs` passes `sandbox::pinned_arg0()` as `own`.
 - `for_workspace(profile, folders, scratch)` is exarch-gui's host stack and cwd. Below `dangerous` it extends the ceiling over the shared folders and pushes a shell layer admitting only `ShellVerb::Chdir`, each resolved from typed `Grant`, so no child outlives a folder's withdrawal through `detach`; `secure_host_stack` adds the carve-outs below.
-- **Ceiling.** `profile::resolve` resolves the named profile with the grant of the `--extend` file, through `ExtendedGrant::resolve`, as one layer ([[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]]).
+- **Ceiling.** `profile::resolve` resolves the named profile with the grant of the `--extend` file, through `Grant::resolve_extended`, as one layer ([[decisions/261012_authority-is-belnap-evidence|authority-is-belnap-evidence]]).
 - **Restricts.** The `--restrict` files are pushed as peers (`GrantStack::push_peers`), so their order says nothing ([[design/authority-tables|authority-tables]]).
-- **Deny layers**, only when `!stack.fs_is_top()`: one over the `--extend` and `--restrict` files and what they `use` (if any), one over every product's credential files, and over its state folder where the stack writes in it. They are separate layers so no profile can omit them and no `--extend` can widen them.
+- **Deny layers**, only when `!stack.fs_is_top()`: one over the `--extend` and `--restrict` files and what they `use` (if any), one over every product's credential files, and over its state folder for writing. They are separate layers so no profile can omit them and no `--extend` can widen them.
 - **Self layer**, only when `!stack.exec_is_top()`: `self_layer` excludes the binary `own` names from exec. `own: None` refuses as `PolicyFailure::OwnBinaryUnpinned`.
 - Without a restrict or extension, `dangerous` pushes a neutral ceiling and imposes no confinement.
-- `deny_layer` and `self_layer` build typed `Grant`; `carve_out` resolves them with `Grant::resolve_extension` and extends the top by the extension ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]). A path `host_absolute` refuses fails the layer whole.
+- `deny_layer` and `self_layer` build a typed `Grant` that only denies, and resolve it ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]). A path `host_absolute` refuses fails the layer whole.
 - What these layers guarantee is [[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]].
 
 ## Loading and profiles: `policy/`

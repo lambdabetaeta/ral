@@ -279,7 +279,9 @@ Wherever the files are restricted, a restriction file is itself denied, so the a
 cannot rewrite the file that defines its boundary. exarch's and synod's own
 credential files sit on the same footing: denied wherever the effective grant
 restricts the filesystem at all, so an agent can never read the key that pays
-for its own turn.
+for its own turn. The state folders of both, where the logs are, are denied for
+writing there: a log may be read, but `--resume` believes what it says of the
+sandbox.
 
 A typical custom setup starts small, adds trusted build tools, then confines
 the result to the project:
