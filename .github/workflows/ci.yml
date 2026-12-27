@@ -106,8 +106,6 @@ jobs:
         with:
           deno-version: v2.x
       - uses: ./.github/actions/site-tools
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
+      - uses: ./.github/actions/quartz
 
       - run: just rustdoc docs ui

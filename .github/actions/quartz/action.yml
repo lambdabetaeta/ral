@@ -1,0 +1,13 @@
+name: Quartz
+description: Node, and the Quartz install of scripts/wiki/build.sh from the cache.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      id: node
+      with:
+        node-version: 24
+    - uses: actions/cache@v6
+      with:
+        path: /tmp/ral-wiki-quartz
+        key: quartz-${{ runner.os }}-node${{ steps.node.outputs.node-version }}-${{ hashFiles('scripts/wiki/**') }}

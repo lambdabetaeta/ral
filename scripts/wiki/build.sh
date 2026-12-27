@@ -13,13 +13,19 @@ QUARTZ_REF="v5.0.0"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 WORK="${TMPDIR:-/tmp}/ral-wiki-quartz"
 
-rm -rf "$WORK"
-git clone --depth 1 --branch "$QUARTZ_REF" https://github.com/jackyzha0/quartz.git "$WORK"
-cp "$ROOT/scripts/wiki/quartz.config.yaml" "$WORK/quartz.config.yaml"
+# An install is reused only if made from these files (Quartz's lockfile pins the
+# plugins) by this Node.
+STAMP="$(cat "$0" "$ROOT/scripts/wiki/quartz.config.yaml" | git hash-object --stdin) $(node -p 'process.arch + process.version')"
 
+if [[ "$(cat "$WORK/.ral-stamp" 2>/dev/null)" != "$STAMP" ]]; then
+  rm -rf "$WORK"
+  git clone --depth 1 --branch "$QUARTZ_REF" https://github.com/jackyzha0/quartz.git "$WORK"
+  cp "$ROOT/scripts/wiki/quartz.config.yaml" "$WORK/quartz.config.yaml"
+  # The installer exits 0 even when a plugin failed; only its last line tells.
+  (cd "$WORK" && npm ci && npx quartz plugin install | awk '{ print } /✓ Installed/ { ok = 1 } END { exit !ok }')
+  echo "$STAMP" >"$WORK/.ral-stamp"
+fi
 cd "$WORK"
-npm ci
-npx quartz plugin install
 
 if [[ "${1:-}" == "--serve" ]]; then
   exec npx quartz build -d "$ROOT/docs/ral-wiki" --serve

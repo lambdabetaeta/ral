@@ -44,10 +44,8 @@ jobs:
           path: site/wiki
           key: wiki-${{ hashFiles('docs/ral-wiki/**', 'scripts/wiki/**') }}
 
-      - uses: actions/setup-node@v7
+      - uses: ./.github/actions/quartz
         if: steps.wiki-restore.outputs.cache-hit != 'true'
-        with:
-          node-version: 24
 
       - name: Build wiki
         if: steps.wiki-restore.outputs.cache-hit != 'true'
