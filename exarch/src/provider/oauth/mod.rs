@@ -96,12 +96,13 @@ impl OAuthToken {
 
     /// Lowercase request headers; only Codex receives backend-specific ones.
     pub fn request_headers(&self, accept: &str) -> Vec<(String, String)> {
-        match &self.grant {
-            Grant::Codex { account_id, .. } => vec![
-                (
-                    "authorization".into(),
-                    format!("Bearer {}", self.access_token.expose()),
-                ),
+        let bearer = format!("Bearer {}", self.access_token.expose());
+        let mut headers = vec![
+            ("authorization".into(), bearer),
+            ("accept".into(), accept.into()),
+        ];
+        if let Grant::Codex { account_id, .. } = &self.grant {
+            headers.extend([
                 ("chatgpt-account-id".into(), account_id.clone()),
                 ("openai-beta".into(), "responses=experimental".into()),
                 ("originator".into(), codex::ORIGINATOR.into()),
@@ -109,16 +110,9 @@ impl OAuthToken {
                     "user-agent".into(),
                     format!("codex_cli_rs/{}", codex::codex_client_version()),
                 ),
-                ("accept".into(), accept.into()),
-            ],
-            Grant::Chatgpt { .. } | Grant::Grok => vec![
-                (
-                    "authorization".into(),
-                    format!("Bearer {}", self.access_token.expose()),
-                ),
-                ("accept".into(), accept.into()),
-            ],
+            ]);
         }
+        headers
     }
 
     pub fn auth_data(&self, endpoint: &str) -> genai::resolver::AuthData {
