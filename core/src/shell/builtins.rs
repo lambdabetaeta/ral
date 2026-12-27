@@ -4,7 +4,7 @@
 //! ([`CORE_ARGV_BUILTINS`]) have type `[String] → Command`.
 
 use crate::builtin::{BuiltinBody, BuiltinEntry};
-use crate::shell::runtime::{Break, Mooring, Settled, Shell, Value};
+use crate::shell::runtime::{Break, Value};
 use crate::typecheck::builtins::{ArgvAdmits, BuiltinDiagnostic, scheme};
 use std::borrow::Cow;
 
@@ -59,24 +59,6 @@ macro_rules! builtin_registry {
             }
         ),+ $(,)?
     ) => {
-        // A module, so a variant name like `Range` cannot collide with a type in scope.
-        mod __core_thunks {
-            #[allow(unused_imports)]
-            use super::*;
-            $(
-                $(#[$meta])*
-                #[allow(non_snake_case)]
-                pub(super) fn $variant(
-                    args: &[Value],
-                    mooring: &Mooring,
-                    shell: &mut Shell,
-                ) -> Settled<Value> {
-                    let inner: fn(&[Value], &Mooring, &mut Shell) -> Settled<Value> = $call;
-                    inner(args, mooring, shell)
-                }
-            )+
-        }
-
         // `arity_cache` prevents temporary promotion.
         static CORE_BUILTINS_ARR: [BuiltinEntry; count_builtins!($($name0 $(, $namerest)*),+)] = [
             $(
@@ -86,7 +68,7 @@ macro_rules! builtin_registry {
                         Cow::Borrowed($name0),
                         $ty,
                         $doc,
-                        BuiltinBody::Static(__core_thunks::$variant),
+                        BuiltinBody::Static($call),
                     )
                     $(, $diag)?
                 ),
@@ -95,7 +77,7 @@ macro_rules! builtin_registry {
                         Cow::Borrowed($namerest),
                         $ty,
                         $doc,
-                        BuiltinBody::Static(__core_thunks::$variant),
+                        BuiltinBody::Static($call),
                     ),
                 )*
             )+
@@ -221,7 +203,7 @@ builtin_registry! {
         call: |args, _mooring, shell| misc::builtin_warn(args, shell), },
     FoldLines { names: ["fold-lines"], ty: scheme::fold_lines,
         doc: "fold-lines <fn> <init>  — fold over stdin lines, split as from-lines splits them, in bounded memory. fn takes the accumulator and a line and returns the next accumulator.",
-        call: |args, mooring, shell| collections::builtin_fold_lines(args, mooring, shell), },
+        call: collections::builtin_fold_lines, },
     FromBytes { names: ["from-bytes"], ty: scheme::from_bytes,
         doc: "from-bytes  — read raw bytes from the channel (stdin / `< file` / pipe) as Bytes.",
         diagnostic: BuiltinDiagnostic::Decoder,
@@ -306,10 +288,10 @@ builtin_registry! {
         call: |args, _mooring, shell| fs::builtin_file_info(args, shell), },
     TempDir { names: ["temp-dir"], ty: scheme::temp_path,
         doc: "temp-dir  — create a temporary directory whose path is yours to remove, only if `rm` could remove it; prefer `with-temp-dir`.",
-        call: |args, mooring, shell| fs::builtin_temp_dir(args, mooring, shell), },
+        call: fs::builtin_temp_dir, },
     TempFile { names: ["temp-file"], ty: scheme::temp_path,
         doc: "temp-file  — create a temporary file whose path is yours to remove, only if `rm` could remove it; prefer `with-temp-file`.",
-        call: |args, mooring, shell| fs::builtin_temp_file(args, mooring, shell), },
+        call: fs::builtin_temp_file, },
     ToInt { names: ["int"], ty: scheme::int_parse,
         doc: "int <val>  — parse a value as an integer.",
         call: |args, _mooring, _shell| strings::builtin_to_int(args), },
@@ -336,7 +318,7 @@ builtin_registry! {
         call: |args, _mooring, shell| concurrency::builtin_poll(args, shell), },
     Race { names: ["race"], ty: scheme::race,
         doc: "race <handles>  — wait for the first of several concurrent blocks to finish, then claim it and behave as `await` on it; the rest are claimed, cancelled and drained before `race` returns. A handle another caller claimed is skipped; if every handle is claimed, `race` fails.",
-        call: |args, mooring, shell| concurrency::builtin_race(args, mooring, shell), },
+        call: concurrency::builtin_race, },
     FirstSettled { names: ["first-settled"], ty: scheme::first_settled,
         doc: "first-settled <handles>  — the index of the first of several concurrent blocks to reach `ready, without claiming it: a pure observation like `poll`, so `await` of the one it names still works. Cancel-aware. A `stopping or `consumed handle is skipped; if no handle is `running or `ready, or the list is empty, it fails.",
         call: |args, _mooring, shell| concurrency::builtin_first_settled(args, shell), },
