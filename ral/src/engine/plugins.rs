@@ -319,7 +319,7 @@ mod tests {
             ("zoxide", "[]", "alt-z"),
             ("zoxide", "[`key $mine]", "alt-y"),
             ("fzf-completion", "[]", "%%"),
-            ("fzf-completion", "[`trigger '~~']", "~~"),
+            ("fzf-completion", "[`trigger '~~']", r"\~\~"),
         ] {
             let file = format!(
                 "let _shipped = use {}\n{}",

@@ -43,7 +43,7 @@ let sort-list = { |xs| map { |i| nth $i $xs } !{sort-indices $xs} }
 let sort-text = { |xs| concat !{values !{group-by $identity $xs}} }
 
 # Strings — direct builtins: upper, lower, re-split, re-match,
-# re-replace, re-replace-all, string-replace, intercalate, slice,
+# re-replace, re-replace-all, re-quote, string-replace, intercalate, slice,
 # re-find-match, re-find-matches, dedent, ral-quote, posix-quote, posix-split, lines.
 # Regex builtins carry the `re-` prefix because the first argument is
 # a regex, not a literal substring; `string-replace` is the

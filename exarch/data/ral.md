@@ -135,6 +135,7 @@ Search and replacement are regex builtins (Rust regex syntax — #'a|b'#, DO NOT
 
     if !{re-match #'^WARN'# $line} { echo $line }
     re-replace-all #'\s+'# #' '# $s
+    re-split !{re-quote $sep} $line              # text as a literal pattern
     string-replace #'old_name'# #'new_name'# $s    # literal, must match exactly once
 
 ## Numbers and booleans

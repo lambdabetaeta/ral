@@ -91,6 +91,23 @@ pub(super) fn builtin_ral_quote(args: &[Value]) -> Settled<Value> {
     Ok(Value::string(crate::syntax::quote_word(s).into_owned()))
 }
 
+pub(super) fn builtin_re_quote(args: &[Value]) -> Settled<Value> {
+    let s = args[0].as_str("re-quote")?;
+    let mut quoted = String::with_capacity(s.len());
+    for c in s.chars() {
+        // `regex::escape` leaves whitespace, which `(?x)` skips; only ASCII may follow a `\`.
+        if c.is_whitespace() && !c.is_ascii() {
+            quoted.extend(c.escape_unicode());
+            continue;
+        }
+        if c.is_whitespace() || regex_syntax::is_meta_character(c) {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    Ok(Value::string(quoted))
+}
+
 fn compile_regex(ctx: &str, pattern: &str) -> Settled<regex::Regex> {
     regex::Regex::new(pattern).map_err(|e| {
         Error::invalid(
@@ -351,6 +368,30 @@ mod tests {
         }
         let empty = CodecFailure::EmptyReplacementPattern;
         assert_eq!(replace("", "abc"), InvalidCause::Codec(empty));
+    }
+
+    #[test]
+    fn a_quoted_text_is_the_regex_of_that_text_alone() {
+        let ascii = (0..128u8).map(char::from);
+        for c in ascii.chain("\u{85}\u{a0}\u{2003}\u{3000}é€".chars()) {
+            let quote = |text: &str| {
+                let quoted = builtin_re_quote(&[Value::string(text)]).unwrap();
+                quoted.as_str("re-quote").unwrap().to_owned()
+            };
+            let text = format!("{c}{c}&&~~--\n{c}");
+            let one = c.to_string();
+            for flags in ["", "(?x)", "(?imsxUR)"] {
+                let whole = format!("{flags}\\A{}\\z", quote(&text));
+                assert!(
+                    regex::Regex::new(&whole).unwrap().is_match(&text),
+                    "{whole:?}"
+                );
+                let class = format!("{flags}\\A[!{}+]\\z", quote(&one));
+                let class = regex::Regex::new(&class).unwrap();
+                let members = [&one, "!", "+"].iter().all(|m| class.is_match(m));
+                assert!(members && (c == '%' || !class.is_match("%")), "{class:?}");
+            }
+        }
     }
 
     #[test]

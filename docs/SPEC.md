@@ -2265,7 +2265,7 @@ zip          : ∀α. [α] → [α] → Returns [[α]]
 
 ### 15.4 Strings, numbers and shell text
 
-`upper`, `lower`, `dedent`, `slice` and `intercalate` work on text. `string-replace` performs one literal replacement and fails unless there is exactly one match. Regular expressions use the `re-` prefix. `lines` splits by the line rule (§9.5) and `chars` into Unicode scalar values; the prelude adds `words`, `from-words`, `indent`, `repeat`, `pad-left` and `pad-right`. `indent n s` puts `n` spaces before every non-empty line, a lone `CR` counting as empty, and changes nothing else.
+`upper`, `lower`, `dedent`, `slice` and `intercalate` work on text. `string-replace` performs one literal replacement and fails unless there is exactly one match. Regular expressions use the `re-` prefix; `re-quote s` is the expression for the text `s` itself, to splice into a larger one, `(?x)` included; inside a `[…]` class it stands for the characters of `s`. `lines` splits by the line rule (§9.5) and `chars` into Unicode scalar values; the prelude adds `words`, `from-words`, `indent`, `repeat`, `pad-left` and `pad-right`. `indent n s` puts `n` spaces before every non-empty line, a lone `CR` counting as empty, and changes nothing else.
 
 `dedent s` first takes off the frame: a whitespace-only first line with the line break after it, then a line break with the whitespace-only last line after it (`LF` or `CRLF`), at most one of each. The margin is the longest run of whitespace that begins every non-blank line. From every line, blank ones included, it then removes as much of the margin as the line begins with. Characters are compared, not counted, so a tab never matches a space. One line of text therefore loses its indentation, a text of whitespace alone has no margin, and further blank lines at either end stay.
 
@@ -2294,6 +2294,7 @@ ral-quote       : String → Returns String
 re-find-match   : String → String → Returns String
 re-find-matches : String → String → Returns [String]
 re-match        : String → String → Returns Bool
+re-quote        : String → Returns String
 re-replace      : String → String → String → Returns String
 re-replace-all  : String → String → String → Returns String
 re-split        : String → String → Returns [String]

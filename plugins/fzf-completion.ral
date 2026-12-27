@@ -65,7 +65,7 @@ let _by_cmd = [:,
 
 let plugin = { |options|
     let trigger = fold { |_ o| case $o [`trigger: { |t| $t }] } !{get !{env} FZF_COMPLETION_TRIGGER '**'} $options
-    let suffix = intercalate '' [!{re-replace-all '[.^$*+?()\[\]{}|\\]' '\$0' $trigger}, '$']
+    let suffix = intercalate '' [!{re-quote $trigger}, '$']
     [name: fzf-completion, adds: [`key [
         key: tab,
         guard: `when !{intercalate '' ['\S\s+\S*', $suffix]},
