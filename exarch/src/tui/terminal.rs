@@ -2,7 +2,6 @@ use std::io::{self, Stdout, Write as _};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -30,26 +29,9 @@ use crate::site::{Silent, site};
 
 pub type Term = Terminal<CrosstermBackend<Stdout>>;
 
-pub static TUI_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Whether the kitty enhancement flags are pushed, so the pop runs exactly once
-/// when the panic hook and `Drop` both reach `restore_terminal_modes`.
-pub(super) static KBD_ENHANCED: AtomicBool = AtomicBool::new(false);
-pub(super) static PANIC_RESTORE_HOOK: Once = Once::new();
-
-pub(super) fn install_panic_restore_hook() {
-    PANIC_RESTORE_HOOK.call_once(|| {
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            if TUI_ACTIVE.swap(false, Ordering::AcqRel) {
-                restore_terminal_modes();
-            }
-            previous(info);
-            // Flush before `TerminalGuard::drop` restores fd 2, or the panic
-            // message dies in the log file's buffer on abort.
-            let _ = std::io::stderr().flush();
-        }));
-    });
-}
+/// however often `restore_terminal_modes` does.
+static KBD_ENHANCED: AtomicBool = AtomicBool::new(false);
 
 /// Apply the TUI's terminal modes to the current `stdout`.  Separate from
 /// [`enter_terminal_modes`] so the `C-x C-e` hatch can re-enter them after
@@ -231,10 +213,10 @@ fn joined(first: String, second: String) -> String {
     [first, second].join("; ")
 }
 
-/// Unwinding must leave a cooked terminal, not re-enter the TUI after its hook.
-struct EditorTerminal;
+/// Leaves a cooked terminal when dropped, by a panic too.
+struct Cooked;
 
-impl EditorTerminal {
+impl Cooked {
     fn suspend() -> Self {
         restore_terminal_modes();
         Self
@@ -247,7 +229,7 @@ impl EditorTerminal {
     }
 }
 
-impl Drop for EditorTerminal {
+impl Drop for Cooked {
     fn drop(&mut self) {
         restore_terminal_modes();
     }
@@ -258,7 +240,7 @@ fn run_editor(
     stderr: Stdio,
     draft: &DraftFile,
 ) -> io::Result<Result<String, String>> {
-    let terminal = EditorTerminal::suspend();
+    let terminal = Cooked::suspend();
     let mut cmd = site!(
         Silent::EditorCompose,
         std::process::Command::new(command.program())
@@ -285,10 +267,12 @@ fn editor_result(
     }
 }
 
-/// Restores terminal modes and the original stderr.
+/// Restores terminal modes and the original stderr, a panic of the thread that
+/// holds it included, and of no other.
 pub struct TerminalGuard {
+    _cooked: Cooked,
     term: Term,
-    // After `term`: field order restores stderr last.
+    // Field order restores stderr last.
     stderr: Stderr,
 }
 
@@ -300,13 +284,13 @@ impl TerminalGuard {
     /// terminal modes fails; nothing is left half-done.
     pub fn enter(run: &OwnDir) -> io::Result<Self> {
         let stderr = stderr_to(run)?;
-        install_panic_restore_hook();
-        TUI_ACTIVE.store(true, Ordering::Release);
-        let term = enter_terminal_modes().inspect_err(|_| {
-            restore_terminal_modes();
-            TUI_ACTIVE.store(false, Ordering::Release);
-        })?;
-        Ok(Self { term, stderr })
+        let cooked = Cooked;
+        let term = enter_terminal_modes()?;
+        Ok(Self {
+            _cooked: cooked,
+            term,
+            stderr,
+        })
     }
 
     /// Outer errors mean terminal restoration failed. Inner errors leave the input
@@ -331,13 +315,6 @@ impl TerminalGuard {
 
     pub fn term(&mut self) -> &mut Term {
         &mut self.term
-    }
-}
-
-impl Drop for TerminalGuard {
-    fn drop(&mut self) {
-        restore_terminal_modes();
-        TUI_ACTIVE.store(false, Ordering::Release);
     }
 }
 
