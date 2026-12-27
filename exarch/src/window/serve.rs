@@ -237,7 +237,7 @@ impl Hub {
                 .certify(self.directory.reach().written.commit),
         );
         let reach = self.directory.reach();
-        self.state().reach = reach;
+        self.change(|state| state.reach = reach);
     }
 
     fn hear(&self, signal: Signal) {
@@ -729,6 +729,38 @@ mod tests {
         assert_eq!(hub.state().reach.written.commit, 9);
         let next = hub.round(1, &mut told, Duration::ZERO);
         assert!(matches!(next, Some((0, words)) if matches!(words[..], [ToWindow::Beat {}])));
+    }
+
+    /// The machine's end may take long, and what was asked is settled before it.
+    #[test]
+    fn the_last_certification_is_told_before_the_end() {
+        let agent = testkit::trunk(false);
+        let feed = testkit::observe(&agent);
+        let run = &agent.fleet.log;
+        let provider_source = Arc::new(ProviderSource::scripted([]));
+        let run_info = RunInfo::for_test(BTreeMap::new());
+        let none = Err("none".into());
+        let directory = AgentDirectory::new(Arc::clone(run));
+        let hub = Hub::new(directory, provider_source, run_info, none, unread());
+        let _ = hub.change(|state| state.declined.insert(1, Vec::new()));
+        let last = testkit::end_uncertified(&agent);
+        run.before_sync(|| {
+            thread::sleep(Duration::from_millis(300));
+            Ok(())
+        });
+        let (told, telling) = mpsc::channel();
+        let hearing = Arc::clone(&hub);
+        thread::spawn(move || {
+            let mut heard = untold();
+            while let Some((_, words)) = hearing.round(1, &mut heard, BEAT) {
+                let settled = |word: &_| matches!(word, ToWindow::Certified(line) if *line == last);
+                if words.iter().any(settled) {
+                    return told.send(()).unwrap();
+                }
+            }
+        });
+        hub.follow(feed.rx());
+        telling.recv_timeout(WAIT).expect("it is told");
     }
 
     #[test]

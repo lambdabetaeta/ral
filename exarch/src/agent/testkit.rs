@@ -458,6 +458,17 @@ pub(crate) fn observe(agent: &Agent) -> FleetBus {
         .expect("a test fleet's unclaimed feed")
 }
 
+/// Say that `agent` has ended, with a line of the log not certified, whose number is returned.
+pub(crate) fn end_uncertified(agent: &Agent) -> u64 {
+    let text = "a last line".into();
+    agent.emitter().emit_or_end(Forensic::SystemNote { text });
+    agent.emitter().transient(Transient::Died {
+        reason: Cause::Ended,
+        failures: Vec::new(),
+    });
+    agent.fleet.log.reach().written.commit
+}
+
 /// Attach another directly driven log to its fleet.
 pub(crate) fn attach(agent: &Agent) {
     if agent.emitter().admit().is_err() {
