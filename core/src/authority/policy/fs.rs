@@ -237,7 +237,7 @@ impl Denies<FsAllow> for GrantPath<Excluded> {
 /// Host system reads and boot-image protection, outside the grant stack.
 ///
 /// The image a bundled tool reads, and pinned objects no write may alter.
-/// Constructed once per runtime; never carried by a grant or over the wire.
+/// Constructed once per runtime; never carried by a grant or sent.
 /// Grant construction resolves the system reads; `authority.rs` attaches sandbox boot pins.
 #[derive(Clone, Debug, Default)]
 pub struct Baseline {

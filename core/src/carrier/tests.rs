@@ -9,7 +9,7 @@ struct Reading {
 
 impl Reading {
     fn new(answer: FOValue) -> Self {
-        let control = ControlSender::new(ControlRoute::Wire(Weak::new()));
+        let control = ControlSender::new(ControlRoute::Socket(Weak::new()));
         Self {
             endpoint: ClientEndpoint::new(control, Arc::default()),
             answer,

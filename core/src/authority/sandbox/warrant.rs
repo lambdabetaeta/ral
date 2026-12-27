@@ -219,9 +219,9 @@ mod tests {
                 _ => panic!("no field {key}"),
             }
         }
-        let mut wire = file(b"/bin/sh", b"sh", &["-c"]).encode();
-        put(&mut wire, path, value);
-        Warrant::decode(&to_datum_vec(wire))
+        let mut encoded = file(b"/bin/sh", b"sh", &["-c"]).encode();
+        put(&mut encoded, path, value);
+        Warrant::decode(&to_datum_vec(encoded))
     }
 
     fn refused(path: &str, cause: DecodeCause) -> Result<Warrant, WarrantFailure> {

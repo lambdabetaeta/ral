@@ -1,4 +1,4 @@
-//! One life, led over an engine in this process and over one across a wire.
+//! One life, led over an engine in this process and over one across a socket.
 
 use super::until_settled;
 use crate::agent::testkit::{self, dropped, ral_call, scope_has, scripted, view_text};
@@ -22,7 +22,7 @@ use std::sync::Arc;
 #[test]
 fn an_agent_lives_alike_over_either_factory() {
     lives("home", |home| home);
-    lives("wire", |home| LaunchEngine {
+    lives("socket", |home| LaunchEngine {
         factory: FakeFactory::here([Guest::Spawns]),
         ..home
     });

@@ -1,4 +1,4 @@
-//! Preflight reads and boots; assembly wires owners without releasing them.
+//! Preflight reads and boots; assembly connects owners without releasing them.
 
 use super::build::{FIRST_ID, PreparedAgent, unstarted};
 use super::factory::Factory;

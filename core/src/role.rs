@@ -11,7 +11,7 @@ pub enum Role {
     /// Reports the POSIX login environment on fd 3.
     #[cfg(unix)]
     EnvReport,
-    /// A wire engine, which takes the process over on fd 3.
+    /// A socket engine, which takes the process over on fd 3.
     #[cfg(unix)]
     Engine,
     /// A privileged engine that jails each command.

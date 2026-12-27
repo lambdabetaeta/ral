@@ -31,7 +31,7 @@ mod tests;
 /// Packaging compares the recorded version in `vm-image/build-tools` (`check-media`).
 pub const PROTOCOL_VERSION: u32 = 101;
 
-// ── Wire policies & identity ──────────────────────────────────────────
+// ── Session policies & identity ──────────────────────────────────────────
 
 /// Whether per-command bytes are teed into audit observations.  `Off` lets fd
 /// 1 and fd 2 stream live, unbuffered; `Bytes` installs the tee that
@@ -104,7 +104,7 @@ impl RecordedGrants {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Datum)]
 pub struct DispatchId(pub u64);
 
-/// Correlation token for one outstanding wire enquiry.
+/// Correlation token for one outstanding enquiry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Datum)]
 pub struct EnquiryId(pub u64);
 
@@ -134,7 +134,7 @@ pub enum Frame {
     /// Front-end → engine: the answer to `Event::Enquiry`, keyed by its session-wide id.
     Answer {
         id: EnquiryId,
-        answer: Result<FOValue, WireError>,
+        answer: Result<FOValue, Fault>,
     },
     /// The first post-attach heartbeat arms the engine's read deadline.
     /// Every received frame renews it.
@@ -369,7 +369,7 @@ pub enum SessionEvent {
     /// The engine accepted `Attach` and can take dispatches.
     Attached,
     /// The engine refuses to attach, in its own words, and exits.
-    Refused(WireError),
+    Refused(Fault),
     /// The engine and every session worker have torn down.
     Ended,
     /// A deferred worker's surface batch, delivered when it settles and
@@ -380,13 +380,13 @@ pub enum SessionEvent {
 /// A refusal's portable reason and ordered report facts. An enquiring
 /// operation adds its own engine-side provenance.
 #[derive(Debug, Clone, PartialEq, Eq, Datum)]
-pub struct WireError {
+pub struct Fault {
     pub reason: Reason,
     pub context: Option<String>,
     pub hints: Vec<String>,
 }
 
-impl From<Error> for WireError {
+impl From<Error> for Fault {
     fn from(error: Error) -> Self {
         Self {
             context: error.context().map(str::to_owned),
@@ -396,7 +396,7 @@ impl From<Error> for WireError {
     }
 }
 
-impl WireError {
+impl Fault {
     #[must_use]
     pub fn into_error(self) -> Error {
         let error = Error::new(self.reason).with_hints(self.hints);
@@ -466,12 +466,12 @@ pub struct Ran {
     /// `None` under [`RunIo::Inherit`].
     pub captured: Option<Box<Captured>>,
     /// The dispatch's own trail, projected; empty unless [`Run::trail`]
-    /// asked. Unbounded by declaration — the wire's frame fuse is the
+    /// asked. Unbounded by declaration — the frame fuse is the
     /// shared backstop, exactly as it is for `captured`.
     pub trail: Vec<FOValue>,
 }
 
-/// How a run ended, projected onto the wire.
+/// How a run ended, projected into the protocol.
 pub type Ending = crate::fact::Ending<FOValue, ErrorFact, CancelCause>;
 
 impl Report {

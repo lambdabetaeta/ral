@@ -2,7 +2,7 @@
 status: active
 verified_at_commit: 9b6e395c9
 verified_at_date: 2026-12-24
-anchors: [Reason, Claim, HostCause, HostFailure, WitnessSite, ErrorFact, ErrorFact::record, ErrorRecord, FailureCode, Place, Provenance, Break::locate, DisplacedSite, Error, WireError]
+anchors: [Reason, Claim, HostCause, HostFailure, WitnessSite, ErrorFact, ErrorFact::record, ErrorRecord, FailureCode, Place, Provenance, Break::locate, DisplacedSite, Error, protocol::Fault]
 ---
 
 # The error record
@@ -12,7 +12,7 @@ anchors: [Reason, Claim, HostCause, HostFailure, WitnessSite, ErrorFact, ErrorFa
 ## Context
 
 - A stored status duplicates the reason's Unix encoding and needs an agreement check on re-raise; a stored message can contradict the reason. Neither carries information the reason lacks.
-- A reason is Rust's closed taxonomy of causes. A program that branched on it would bind itself to that taxonomy and the checker would carry its whole type. A program needs a wording and a status; the reason serves the wire, logs and hosts.
+- A reason is Rust's closed taxonomy of causes. A program that branched on it would bind itself to that taxonomy and the checker would carry its whole type. A program needs a wording and a status; the reason serves the protocol, logs and hosts.
 - Independently stamped names and spans can name different frames, and partial sites make observers relocate one failure at `done`, `poll` and `await` instead of observing it.
 - A frame name read as the failed program words an external failure from invisible code with the wrong subject.
 - Unwind notes encoded in hint strings suppress one another and cannot count discarded bytes.
@@ -41,16 +41,16 @@ raise : ∀ε α. ErrorRecord → F^ε α                      raises the record
 - **One provenance, from the continuation.** `frame` names the innermost visible operation frame, the redex's own included, and is shown with the site. Visible means the span lies in a session source, so the baked prelude is invisible and `last []` names and sites the user's `last`. `Provenance { name, place }` and `Error`'s boundary witness share `Place` (`Live(Span) | Resolved(Box<CallSite>)`), so crossing a shell boundary resolves non-inherited spans once for both. `Break::locate` claims an unset provenance once, with name and span together. The current frame is one total register saved and restored with the continuation; its displaced value is an opaque `DisplacedSite` that only `restore_site` consumes. A failure no inner frame claims is sited at its run's start. Stops carry the same provenance, and a worker completes an unlocated error before publication, so `done`, `poll` and `try` around `await` receive identical records.
 - **Report facts are not the value.** Stored hints, context and unwind facts (`Unwound { abandoned_tail, discarded }`) belong to one unwinding and are report-only; hosts attach situational advice at their call sites as stored hints (`with_hint`) or carry it in `HostCause::advice`, hints accumulate in attachment order, and none overrides another. A re-raised record drops them. A resolved site renders without a caret.
 - **The record carries no output bytes, arbitrary payload or failure aggregation.** Audit keeps forensic bytes; domain outcomes are values.
-- **The wire carries the fact.** `protocol::Ending` is `Ending<FOValue, ErrorFact, CancelCause>`; `Done` carries the `ErrorRecord`. An enquiry refusal carries its typed reason, context and hints but no provenance; the receiving operation supplies its own.
+- **The protocol carries the fact.** `protocol::Ending` is `Ending<FOValue, ErrorFact, CancelCause>`; `Done` carries the `ErrorRecord`. An enquiry refusal carries its typed reason, context and hints but no provenance; the receiving operation supplies its own.
 - **`exited n` is an ending and, separately, a process `Failure`.** The reason is `process [...]`, so the two never share a sum.
 
 ## Rejected
 
-- **An opaque error type.** Records cross `try`, `poll`, `done` and the wire as ordinary data.
+- **An opaque error type.** Records cross `try`, `poll`, `done` and the protocol as ordinary data.
 - **A runtime `Status` beside `Reason`.** Two isomorphic sums need conversions and add no information.
 - **A default status for `fail`.** With 1, a program that gives up for any reason would say "no" to whoever reads its status as data.
 - **A mark in the record for who chose the status.** It told ral's 1 from `grep`'s, and told nobody past an exit: a script that ral refused still said "no" to its caller. A number of ral's own says it everywhere, and one rule reads it.
-- **A witness that lets `raise` restore the exact reason.** A caught failure is plain data, so a witness could not survive an edit or a round trip through JSON or the wire, and a changed record would be indistinguishable from a hand-built one.
+- **A witness that lets `raise` restore the exact reason.** A caught failure is plain data, so a witness could not survive an edit or a round trip through JSON or the protocol, and a changed record would be indistinguishable from a hand-built one.
 - **Situational hints overriding reason hints.** It hid true advice: a sandbox denial hid the signal advice.
 
 ## Where
@@ -58,7 +58,7 @@ raise : ∀ε α. ErrorRecord → F^ε α                      raises the record
 - `core/src/fact/error.rs`: `Reason`, `Claim`, `WitnessSite`, `ErrorFact`, `ErrorFact::record`, `ErrorRecord`, `ErrorRecord::claim`; `core/src/fact/error/host.rs`: `HostCause`, `HostFailure`; `core/src/fact/ending.rs`: `OWN_FAILURE`, `FailureCode for Reason`, `Done`.
 - `core/src/error.rs`: `Error`, `Place`, `Provenance`, `Unwound`; `core/src/shell/load.rs`: `LoadError`; `core/src/shell/runtime/flow.rs`: `Break::locate`.
 - `core/src/shell/runtime/audit.rs`: `DisplacedSite`, `enter_site`, `restore_site`.
-- `core/src/shell/builtins/misc.rs`: `builtin_fail`, `builtin_raise`; `core/src/protocol.rs`: `WireError` (`From<Error>` and `into_error`), `Ending`.
+- `core/src/shell/builtins/misc.rs`: `builtin_fail`, `builtin_raise`; `core/src/protocol.rs`: `protocol::Fault` (`From<Error>` and `into_error`), `Ending`.
 - Pinned by `a_raised_record_stands`, `raise_refuses_what_is_no_failure` (misc.rs).
 
 See [[design/failure|failure]], [[design/endings|endings]], [[map/core/diagnostics|diagnostics]] and `docs/SPEC.md` §7.1–§7.4, §7.7.

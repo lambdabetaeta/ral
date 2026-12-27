@@ -154,7 +154,7 @@ pub enum WindowsPathOperation {
 #[error("{}", words(self))]
 #[allow(
     clippy::enum_variant_names,
-    reason = "names match Win32 FILE_INFORMATION_CLASS identifiers and their wire labels"
+    reason = "names match Win32 FILE_INFORMATION_CLASS identifiers and their encoded labels"
 )]
 #[strum(serialize_all = "kebab-case")]
 pub enum WindowsInformationClass {

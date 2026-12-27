@@ -215,7 +215,7 @@ disallowed-methods = [
     { path = "std::os::unix::process::CommandExt::exec", allow-invalid = true, reason = "An exec image replaces the process, so it must be a typed site. The sandbox respawn exec is silent: the surface fired before the handoff." },
     { path = "std::net::TcpStream::connect", reason = "A host:port is an outside name and the socket is the capability — the same shape as an open. Every dial is a typed site." },
     { path = "std::net::TcpStream::connect_timeout", reason = "The bounded dial. A separate path: clippy does not fold it into connect." },
-    { path = "std::net::TcpListener::bind", reason = "A bound port is an inbound capability. The loopback wire pair and the OAuth callback receiver are typed sites." },
+    { path = "std::net::TcpListener::bind", reason = "A bound port is an inbound capability. The loopback socket pair and the OAuth callback receiver are typed sites." },
     { path = "std::net::UdpSocket::bind", reason = "Same ground as TcpListener::bind. No site holds one today, so the first is a decision rather than an import." },
     { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "Resolution turns the name into the addresses the dial is judged against. The CONNECT proxy's vet is the one site." },
     { path = "reqwest::Client::builder", reason = "An HTTPS client dials out. Build it from exarch::provider::tls, whose bundled roots work where the host ships no trust store." },

@@ -49,8 +49,8 @@ mod tests {
             kind: "Int".into(),
         }]);
         for notice in [reap, prune] {
-            let wire = notice.clone().to_surface();
-            assert_eq!(Notice::from_surface(&wire), Some(notice));
+            let surface = notice.clone().to_surface();
+            assert_eq!(Notice::from_surface(&surface), Some(notice));
         }
     }
 

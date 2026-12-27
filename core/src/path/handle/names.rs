@@ -130,7 +130,7 @@ impl From<NotAnEntryName> for io::Error {
 /// A single directory entry name: nonempty, neither `.` nor `..`, with no
 /// separator or Windows `:` (a stream name).
 ///
-/// The wire carries a lossless [`OsString`] validated by [`Self::parse`].
+/// Sent as a lossless [`OsString`] validated by [`Self::parse`].
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct EntryName(OsString);
 
@@ -200,7 +200,7 @@ impl EntryName {
 }
 
 /// A parsed root spelling, what [`rooted`] accepts: `/`; `C:\`,
-/// `\\server\share\` and their verbatim forms.  Crosses the wire as an
+/// `\\server\share\` and their verbatim forms.  Sent as an
 /// [`OsString`], checked on the way in.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct RootName(pub(super) PathBuf);

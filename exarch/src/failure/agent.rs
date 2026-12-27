@@ -7,7 +7,7 @@ use genai::chat::StopReason;
 use ral_core::carrier::Disconnect;
 use ral_core::data::datum::{Datum, as_datum};
 use ral_core::fact::ConnectionFailure;
-use ral_core::protocol::WireError;
+use ral_core::protocol::Fault;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{fmt, time::Duration};
 
@@ -90,7 +90,7 @@ pub enum Cause {
     Connection(ConnectionFailure),
     Context(ContextFailure),
     Recording(RecordingFailure),
-    Refused(WireError),
+    Refused(Fault),
     Panicked(String),
 }
 impl Serialize for Cause {
@@ -303,7 +303,7 @@ impl Cause {
             Self::Connection(value) => format!("engine connection failed: {value}"),
             Self::Context(value) => format!("context: {}", value.describe()),
             Self::Recording(value) => value.describe(),
-            Self::Refused(wire) => wire.clone().into_error().plain(),
+            Self::Refused(fault) => fault.clone().into_error().plain(),
             Self::Panicked(text) => format!("panicked: {text}"),
         }
     }

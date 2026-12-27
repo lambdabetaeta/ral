@@ -175,7 +175,7 @@ impl Dispatch<'_> {
         match status {
             Status::Replied(reply) => Ok(Deposit { name, reply }.encode()),
             Status::Stopped => Err(agent_failure(AgentFailure::ReplyStopped(name))),
-            Status::Failed(Cause::Refused(wire)) => Err(wire.into_error()),
+            Status::Failed(Cause::Refused(fault)) => Err(fault.into_error()),
             Status::Failed(cause) => Err(agent_failure(AgentFailure::ReplyFailed {
                 name,
                 cause: Box::new(cause),

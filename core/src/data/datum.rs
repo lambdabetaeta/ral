@@ -595,12 +595,12 @@ mod tests {
     #[test]
     fn wide_unsigned_datum_matches_count_at_full_width() {
         for n in [0, u64::from(u32::MAX), 1_u64 << 63, u64::MAX] {
-            let wire = Count::from(n).encode();
-            assert_eq!(n.encode(), wire);
-            assert_eq!(u64::decode(&wire), Ok(n));
+            let encoded = Count::from(n).encode();
+            assert_eq!(n.encode(), encoded);
+            assert_eq!(u64::decode(&encoded), Ok(n));
             let host = usize::try_from(n)
                 .map_err(|_| DecodeFailure::new(DecodeCause::UsizeRange(Count::from(n))));
-            assert_eq!(usize::decode(&wire), host);
+            assert_eq!(usize::decode(&encoded), host);
         }
         assert!(u64::decode(&1_i64.encode()).is_err());
         assert_eq!(UnsignedInt(u64::MAX).encode(), i64::MAX.encode());
@@ -670,9 +670,9 @@ mod tests {
             omitted,
             tagged,
         };
-        let wire = record(None, None).encode();
+        let encoded = record(None, None).encode();
         assert_eq!(
-            wire,
+            encoded,
             map(vec![
                 ("tagged", tag("none", None)),
                 ("value", true.encode())
@@ -740,15 +740,15 @@ mod tests {
 
         let ok = || "ok".to_owned();
         let arm = |entries| tag("arm", Some(map(entries)));
-        let wire = arm(vec![("a", ok().encode()), ("z", 1_i64.encode())]);
-        assert_eq!(ViaTuple::Arm(Fields { z: 1, a: ok() }).encode(), wire);
-        assert_eq!(ViaStruct::Arm { z: 1, a: ok() }.encode(), wire);
+        let encoded = arm(vec![("a", ok().encode()), ("z", 1_i64.encode())]);
+        assert_eq!(ViaTuple::Arm(Fields { z: 1, a: ok() }).encode(), encoded);
+        assert_eq!(ViaStruct::Arm { z: 1, a: ok() }.encode(), encoded);
         assert_eq!(
-            ViaTuple::decode(&wire),
+            ViaTuple::decode(&encoded),
             Ok(ViaTuple::Arm(Fields { z: 1, a: ok() }))
         );
         assert_eq!(
-            ViaStruct::decode(&wire),
+            ViaStruct::decode(&encoded),
             Ok(ViaStruct::Arm { z: 1, a: ok() })
         );
 
@@ -757,7 +757,7 @@ mod tests {
         let in_arm = |cause| DecodeFailure::new(cause).payload("arm");
         let offered = || vec!["z".into(), "a".into()];
         let tags = || vec!["arm".into(), "unit".into()];
-        for (wire, refusal) in [
+        for (encoded, refusal) in [
             (
                 arm(vec![z(1)]),
                 in_arm(DecodeCause::MissingField("a".into())),
@@ -806,8 +806,8 @@ mod tests {
                 }),
             ),
         ] {
-            assert_eq!(ViaTuple::decode(&wire), Err(refusal.clone()));
-            assert_eq!(ViaStruct::decode(&wire), Err(refusal));
+            assert_eq!(ViaTuple::decode(&encoded), Err(refusal.clone()));
+            assert_eq!(ViaStruct::decode(&encoded), Err(refusal));
         }
     }
 

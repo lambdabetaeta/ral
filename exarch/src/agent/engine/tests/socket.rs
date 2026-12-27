@@ -9,7 +9,7 @@ use ral_core::process::{CancelCause, SessionScope};
 use ral_core::protocol::{Ending, Origin, Ran, Report};
 use std::time::Duration;
 
-fn wire_engine() -> Engine {
+fn socket_engine() -> Engine {
     FakeFactory::new([Guest::Spawns])
         .make(Origin::Fresh(crate::boot::test_session()), None)
         .expect("a freshly spawned engine attaches")
@@ -56,8 +56,8 @@ fn dispatched(engine: &Engine, source: &str, host: &mut dyn Host) {
 }
 
 #[test]
-fn wire_engine_run_round_trips_and_surfaces_a_value() {
-    let engine = wire_engine();
+fn socket_engine_run_round_trips_and_surfaces_a_value() {
+    let engine = socket_engine();
     let mut surfaced = Vec::new();
     let mut host = SurfaceHost(|value: &FOValue| surfaced.push(value.clone()));
     dispatched(&engine, "exarch-surface `ping", &mut host);
@@ -69,8 +69,8 @@ fn wire_engine_run_round_trips_and_surfaces_a_value() {
 }
 
 #[test]
-fn wire_engine_enquiry_is_answered_through_the_drain_loop() {
-    let engine = wire_engine();
+fn socket_engine_enquiry_is_answered_through_the_drain_loop() {
+    let engine = socket_engine();
     let mut parent = Agent::for_test("system").unwrap();
     let exchange = SessionScope::default();
     let mut host = Dispatch::new(&mut parent.body, &parent.mailbox, &parent.fleet, &exchange);
@@ -80,14 +80,14 @@ fn wire_engine_enquiry_is_answered_through_the_drain_loop() {
         .expect("the reaper certifies retirement");
 }
 
-/// A deferred worker batch crosses the wire with no dispatch in flight: the
+/// A deferred worker batch is sent with no dispatch in flight: the
 /// worker waits for a file made only once its run has returned.
 #[test]
-fn wire_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
-    let engine = wire_engine();
+fn socket_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
+    let engine = socket_engine();
     let owner = Agent::for_test("system").unwrap();
     engine.install(owner.address(), owner.generation());
-    let dir = crate::agent::testkit::tmp("wire-deferred");
+    let dir = crate::agent::testkit::tmp("socket-deferred");
     let gate = dir.path().join("gate");
     let wait = format!(
         "let h = spawn {{ /bin/sh -c 'n=0; while [ ! -e \"$0\" ] && [ $n -lt 500 ]; do n=$((n+1)); sleep 0.02; done' {} }}",
@@ -110,8 +110,8 @@ fn wire_engine_install_deferred_installs_the_sink_for_a_settled_spawn_worker() {
 }
 
 #[test]
-fn cancelled_within_settles_an_in_flight_wire_run_promptly() {
-    let engine = wire_engine();
+fn cancelled_within_settles_an_in_flight_socket_run_promptly() {
+    let engine = socket_engine();
     let within = SessionScope::default().child();
     let started = std::time::Instant::now();
     let mut host = SurfaceHost(|value: &FOValue| {

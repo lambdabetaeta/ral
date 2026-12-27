@@ -16,7 +16,7 @@ use crate::error::Error;
 use crate::fact::Probe;
 use crate::process::Scope;
 use crate::protocol::channel::WriteError;
-use crate::protocol::{Attach, DispatchId, Event, Origin, Report, Run, WireError};
+use crate::protocol::{Attach, DispatchId, Event, Fault, Origin, Report, Run};
 use crate::shell::run::RunRequest;
 use crate::shell::runtime::Runtime;
 use crate::sync::LockExt as _;
@@ -34,7 +34,7 @@ impl IdentityTransport {
     /// Boot an engine from `attach`, in this process.
     ///
     /// # Errors
-    /// [`Disconnect::Refused`] with the engine's diagnostic, as on wire attach.
+    /// [`Disconnect::Refused`] with the engine's diagnostic, as on socket attach.
     pub fn boot(
         definitions: &'static [EngineDefinition],
         attach: Attach,
@@ -112,7 +112,7 @@ impl crate::shell::runtime::EnquiryHandler for IdentityHost<'_> {
         _scope: &crate::process::Scope,
     ) -> crate::shell::runtime::Settled<FOValue> {
         self.surface();
-        (self.host.borrow_mut().enquire(req)).map_err(|e| WireError::from(e).into_error().into())
+        (self.host.borrow_mut().enquire(req)).map_err(|e| Fault::from(e).into_error().into())
     }
 }
 

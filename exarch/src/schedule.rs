@@ -266,7 +266,7 @@ pub enum Trigger {
 }
 
 /// A trigger the model may ask for over `exarch-schedules`: [`Trigger`]
-/// without the harness's `At`, which therefore has no wire spelling.
+/// without the harness's `At`, which therefore has no protocol spelling.
 #[derive(Debug, Clone)]
 pub enum Asked {
     Cron {

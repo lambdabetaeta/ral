@@ -1,4 +1,4 @@
-# B4 — 10 x `echo a | cat`: pipeline launch, the prelude leaving the wire.
+# B4 — 10 x `echo a | cat`: pipeline launch after the prelude is sent.
 #
 # The plan's §6.3 spec is 2000; each pipeline launch measures ~167ms in
 # release (32x bash), so 2000 x hyperfine's 18 runs would run ~100 minutes.

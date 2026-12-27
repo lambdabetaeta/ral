@@ -16,7 +16,7 @@ use crate::fact::Probe;
 use crate::path::Walked;
 use crate::process::CancelCause;
 use crate::protocol::Frame;
-use crate::protocol::channel::{WireChannel, WireStream};
+use crate::protocol::channel;
 use crate::shell::concurrency::HandleInner;
 use crate::shell::runtime::{Mooring, Settled, Shell};
 use crate::ty::{Scheme, Ty, Var};
@@ -175,18 +175,18 @@ pub fn binding_scheme(shell: &Shell, name: &str) -> Option<Arc<Scheme>> {
         .find_map(|(n, scheme)| (n.as_ref() == name).then_some(scheme))
 }
 
-/// The peer end of a wire, driven directly: `core/tests/integration/api/transport.rs`
+/// The peer end of a socket pair, driven directly: `core/tests/integration/api/transport.rs`
 /// plays the far side of a transport the host would own.
-pub fn wire_from_stream(stream: impl Into<WireStream>) -> WireChannel {
-    WireChannel::from_stream(stream)
+pub fn channel_from_stream(stream: impl Into<channel::Stream>) -> channel::Channel {
+    channel::Channel::from_stream(stream)
 }
 
 /// One frame written on such a peer channel.
 ///
 /// # Errors
 /// The write's own failure.
-pub fn wire_write_frame(
-    channel: &mut WireChannel,
+pub fn write_frame(
+    channel: &mut channel::Channel,
     frame: Frame,
 ) -> Result<(), crate::protocol::channel::FrameWriteError> {
     channel.write_frame(frame)
@@ -196,8 +196,8 @@ pub fn wire_write_frame(
 ///
 /// # Errors
 /// The read's own failure.
-pub fn wire_read_frame(
-    channel: &mut WireChannel,
+pub fn read_frame(
+    channel: &mut channel::Channel,
 ) -> Result<Option<Frame>, crate::fact::FrameFailure> {
     channel.read_frame()
 }

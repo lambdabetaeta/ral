@@ -1,10 +1,10 @@
-//! A real engine on a local socket, shared by wire tests.
+//! A real engine on a local socket, shared by socket tests.
 
 use crate::agent::{Dialled, Engine, Factory, Reaper, undialled};
 use crate::failure::{EngineFactoryFailure, LocationError, ReapRefusal};
 use crate::record::FarEngine;
 use crate::record::Setting;
-use ral_core::carrier::{Disconnect, WireTransport};
+use ral_core::carrier::{Disconnect, SocketTransport};
 use ral_core::process::Scope;
 use ral_core::protocol::Origin;
 use ral_core::protocol::channel::Liveness;
@@ -226,12 +226,12 @@ pub fn spawn_engine_on(guest: &UnixStream) -> std::process::Child {
     cmd.spawn().expect("spawn engine child")
 }
 
-pub fn engine_over_socketpair(liveness: Liveness) -> (WireTransport, std::process::Child) {
+pub fn engine_over_socketpair(liveness: Liveness) -> (SocketTransport, std::process::Child) {
     let (host, guest) = UnixStream::pair().expect("socketpair");
     let child = spawn_engine_on(&guest);
     drop(guest);
     (
-        WireTransport::adopt(host, liveness).expect("adopt host stream"),
+        SocketTransport::adopt(host, liveness).expect("adopt host stream"),
         child,
     )
 }

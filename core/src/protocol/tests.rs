@@ -36,7 +36,7 @@ fn odd_path() -> EnginePath {
 }
 
 fn frames() -> Vec<Frame> {
-    let refusal = WireError::from(host_error(Reason::Cancelled));
+    let refusal = Fault::from(host_error(Reason::Cancelled));
     let mut attach = Attach::new("test", odd_path());
     attach.engine.terminal = TerminalState {
         startup_foreground: true,
@@ -60,7 +60,7 @@ fn frames() -> Vec<Frame> {
         wall: Some(Duration::new(2, 5)),
         last: true,
         aside: true,
-        ..Run::captured(hook, crate::source::SourceOrigin::named("<wire>"))
+        ..Run::captured(hook, crate::source::SourceOrigin::named("<socket>"))
     };
     let mut frames = vec![
         Frame::Attach(attach),
@@ -131,11 +131,11 @@ fn every_frame_crosses_whole() {
 }
 
 #[test]
-fn a_wire_error_loses_only_what_is_the_hosts() {
+fn a_protocol_fault_loses_only_what_is_the_hosts() {
     let original = host_error(Reason::raised(std::num::NonZeroU8::MIN, "authored failure"));
-    let back = WireError::from(original.clone()).into_error();
+    let back = Fault::from(original.clone()).into_error();
     assert_normalized(&original, &back);
-    assert_eq!(WireError::from(back.clone()).message(), back.to_string());
+    assert_eq!(Fault::from(back.clone()).message(), back.to_string());
 }
 
 /// A kept prefix longer than its stream's total would read as whole.

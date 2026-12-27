@@ -769,11 +769,11 @@ impl Agent {
     }
 
     #[cfg(unix)]
-    pub(crate) fn wire_for_test(
+    pub(crate) fn socket_for_test(
         cfg: TestLaunch,
         factory: Arc<dyn super::Factory>,
     ) -> (Self, Arc<crate::app::Scratch>) {
-        Self::launched_for_test(cfg, Some(factory)).expect("a wire test owner")
+        Self::launched_for_test(cfg, Some(factory)).expect("a socket test owner")
     }
 
     /// Launched over `factory`, else at home.

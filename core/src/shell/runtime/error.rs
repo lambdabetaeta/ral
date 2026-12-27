@@ -40,7 +40,7 @@ impl Error {
     /// installed handler its error lives in the rc, where only a caret can point.
     ///
     /// Always ends in `\n`.  A caller that hands it straight to a sink
-    /// expecting a trailing newline (`eprint!`, `write_all`, a wire payload)
+    /// expecting a trailing newline (`eprint!`, `write_all`, a protocol payload)
     /// keeps it as is; one that stores it for a later `println!`/`eprintln!`
     /// must `trim_end()` first, or that newline doubles.
     pub fn render(

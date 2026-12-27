@@ -375,7 +375,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    mod wire {
+    mod socket {
         use super::*;
         use std::io::{Read as _, Write as _};
         use std::os::unix::net::UnixStream;

@@ -39,7 +39,7 @@
 **An unwind discards bindings and keeps effects**, so what a dispatch owes its caller is a pair, `Ending × Trail`: the ending, and the trail its extent committed before it. An unwind, a cancel included, leaves already-pushed observations in place, so a struck dispatch still reports the prefix its extent committed.
 
 - The dispatch is the one delimiter whose extent is not a closure. Its scope is held outside the `catch_unwind` that a panic escapes through, because the checkpoint a panic rolls back to does not cover the audit state. A panic reports `Panic` with an empty trail.
-- The trail rides the engine report's terminal fact, projected through the protocol's first-order encoding; a value with no wire form becomes a tagged `` `opaque `` variant, never a bare string and never a dropped observation. It is unbounded by declaration; the wire's frame limit is the backstop, and every model-facing bound lives in the renderer.
+- The trail rides the engine report's terminal fact, projected through the protocol's first-order encoding; a value with no first-order encoding becomes a tagged `` `opaque `` variant, never a bare string and never a dropped observation. It is unbounded by declaration; the frame limit is the backstop, and every model-facing bound lives in the renderer.
 - exarch's tool call asks for a trail with policy `Off`: observations for one dispatch, no byte tee. For a call refused or checked without evaluating, it replays the trail to its surface, which is how a check-time refusal reaches the rail; a call that ran is heard on the surface rail as it runs.
 - The REPL asks for none: the surface rail already hears every observation, and a trail would only retain them until the run ends.
 

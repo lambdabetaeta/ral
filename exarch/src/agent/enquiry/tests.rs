@@ -90,7 +90,7 @@ fn post_message(actor: &AgentMailbox, target: &AgentAddress, text: &str) {
 }
 
 impl Dispatch<'_> {
-    /// `request` as a wire peer sends it: encoded by the vocabulary, and
+    /// `request` as a socket peer sends it: encoded by the vocabulary, and
     /// decoded again on arrival.
     pub(super) fn ask(&mut self, request: Request) -> Result<FOValue, Error> {
         self.enquire(request.encode())
@@ -359,7 +359,7 @@ mod context;
 mod pins;
 mod schedules;
 #[cfg(unix)]
-mod wire;
+mod socket;
 
 fn take_seed(mailbox: &mut AgentMailbox, fleet: &Fleet) {
     mailbox

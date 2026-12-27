@@ -120,7 +120,7 @@ impl Step {
 }
 
 /// An absolute position with canonical components. A walk follows links and
-/// records names as stored by the filesystem. Wire decoding checks the
+/// records names as stored by the filesystem. Decoding checks the
 /// spelling lexically.
 #[derive(Clone, Debug)]
 pub struct RealPath(PathBuf);
@@ -270,7 +270,7 @@ impl fmt::Display for RealPath {
 /// plus the steps' names plus `tail`.  `passed` is, in order, the
 /// position of each link whose target the walk read and of each directory a
 /// `..` climbed out of: what else a lookup of the spelling looks up.
-/// A trace read off the wire is one the walk could have made: its
+/// A decoded trace is one the walk could have made: its
 /// [`decode`](Datum::decode) checks the shape of the whole.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Trace {

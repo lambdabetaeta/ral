@@ -4,7 +4,7 @@
 
 ## Why
 
-- A caught failure is plain record data. A witness hidden in a value could not survive an edit or a round trip through JSON or the wire, and a changed record would be indistinguishable from a hand-built one.
+- A caught failure is plain record data. A witness hidden in a value could not survive an edit or a round trip through JSON or the protocol, and a changed record would be indistinguishable from a hand-built one.
 - Re-raising therefore restores neither the typed cause nor the hints the cause determined; the message and the status, as the program read them, are the failure. So `try M { |e| raise $e }` is `M` to a program.
 - Status 0 is refused (a success is `return`), and a status above 255 is a decode refusal.
 

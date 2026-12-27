@@ -22,7 +22,7 @@ use crate::sync::{CondvarExt as _, LockExt as _};
 /// Terminated < Aborted`; a scope records the highest ever applied to it and
 /// never downgrades.  The numeric values are the on-flag encoding, `0`
 /// meaning uncancelled.  The variant names are the tags a `` `stopped ``
-/// card and the wire's `Ending::Stopped` name a cause by.
+/// card and `protocol::Ending::Stopped` name a cause by.
 #[derive(
     Debug,
     Clone,
@@ -60,7 +60,7 @@ pub enum CancelCause {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::FromRepr, Datum, VariantArray)]
 #[repr(u8)]
 pub enum RootCause {
-    /// Its host's own teardown: `IdentityTransport::end`, a wire engine's
+    /// Its host's own teardown: `IdentityTransport::end`, a socket engine's
     /// session teardown, exarch's `Host::end`.
     Cancelled = CancelCause::Cancelled as u8,
     /// SIGTERM / SIGHUP, as its host forwards them.

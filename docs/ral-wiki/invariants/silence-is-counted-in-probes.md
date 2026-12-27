@@ -12,8 +12,8 @@ A configured deadline is turned into a count of the reader's own waits. The fron
 
 ## Where
 
-- `WireChannel::read_frame_at` (`core/src/protocol/channel.rs`) tells of each wait; `Line::heard` (`core/src/carrier/wire/line.rs`) records `Disconnect::Lost(ConnectionFailure::Silent(duration))` at `Liveness::probes()`; the engine's count is in `core/src/carrier/wire/serve.rs`.
-- Pinned by `a_peer_without_a_byte_for_the_deadline_is_condemned`, `a_frame_that_trickles_in_is_a_sign_of_life` and `a_flood_of_events_waits_for_room_and_none_is_lost` (`core/src/carrier/wire/front/tests.rs`), and `a_front_end_that_falls_silent_is_treated_as_dead` (`core/src/carrier/wire/serve/tests.rs`).
+- `channel::Channel::read_frame_at` (`core/src/protocol/channel.rs`) tells of each wait; `Line::heard` (`core/src/carrier/socket/line.rs`) records `Disconnect::Lost(ConnectionFailure::Silent(duration))` at `Liveness::probes()`; the engine's count is in `core/src/carrier/socket/serve.rs`.
+- Pinned by `a_peer_without_a_byte_for_the_deadline_is_condemned`, `a_frame_that_trickles_in_is_a_sign_of_life` and `a_flood_of_events_waits_for_room_and_none_is_lost` (`core/src/carrier/socket/front/tests.rs`), and `a_front_end_that_falls_silent_is_treated_as_dead` (`core/src/carrier/socket/serve/tests.rs`).
 
 ## See also
 

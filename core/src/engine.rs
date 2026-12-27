@@ -134,7 +134,7 @@ impl Engine {
         if let Some(layer) = host_ceiling {
             shell.push_session_capabilities(layer);
         }
-        // Filesystem holds do not cross the wire.
+        // Filesystem holds do not cross the protocol.
         let mut ceiling = session.ceiling;
         ceiling.rehold();
         shell.push_session_stack(ceiling);

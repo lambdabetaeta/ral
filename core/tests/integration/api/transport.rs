@@ -4,7 +4,7 @@
 
 use ral_core::HostSurface;
 use ral_core::carrier::{
-    DispatchLoss, IdentityTransport, Transport, Unanswered, WireTransport, dispatch_to_report,
+    DispatchLoss, IdentityTransport, SocketTransport, Transport, Unanswered, dispatch_to_report,
 };
 use ral_core::data::datum::Datum as _;
 use ral_core::engine::EngineDefinition;
@@ -15,7 +15,7 @@ use ral_core::protocol::channel::Liveness;
 use ral_core::protocol::{Attach, DispatchId, Frame, Ran, Report, Run};
 use ral_core::shell::runtime::{CapturePolicy, Observation, Observed};
 use ral_core::source::SourceOrigin;
-use ral_core::test_access::{wire_from_stream, wire_read_frame, wire_write_frame};
+use ral_core::test_access::{channel_from_stream, read_frame, write_frame};
 use ral_core::test_helper::eventually;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
@@ -41,12 +41,12 @@ fn a_stalled_write_disconnects_the_transport() {
         deadline: Duration::from_secs(1),
         patience: BOUND,
     };
-    let transport = WireTransport::adopt(host, liveness).expect("adopt");
+    let transport = SocketTransport::adopt(host, liveness).expect("adopt");
 
-    let mut talker = wire_from_stream(peer.try_clone().expect("clone"));
+    let mut talker = channel_from_stream(peer.try_clone().expect("clone"));
     std::thread::spawn(move || {
         for seq in 1.. {
-            if wire_write_frame(&mut talker, Frame::Pong(seq)).is_err() {
+            if write_frame(&mut talker, Frame::Pong(seq)).is_err() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -70,9 +70,9 @@ fn a_stalled_write_disconnects_the_transport() {
         "{lost:?}"
     );
 
-    let mut peer = wire_from_stream(peer);
+    let mut peer = channel_from_stream(peer);
     assert!(
-        !matches!(wire_read_frame(&mut peer), Ok(Some(_))),
+        !matches!(read_frame(&mut peer), Ok(Some(_))),
         "a whole frame followed"
     );
 }

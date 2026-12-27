@@ -1,4 +1,4 @@
-//! Capability lattice tests: decoding, activation, the laws, and the wire.
+//! Capability lattice tests: decoding, activation, the laws, and encoding.
 
 use super::exec::tests::Rng;
 use super::exec::{ExecRules, Subject};
@@ -844,8 +844,8 @@ mod datum {
     #[test]
     fn a_stack_received_with_no_peers_at_a_depth_keeps_the_layers_above() {
         let nothing = with_fs(FsLayer::new([], [], [], []));
-        let wire = vec![vec![vec![], vec![nothing.clone()]], vec![vec![]]].encode();
-        let received = GrantStack::decode(&wire).unwrap();
+        let encoded = vec![vec![vec![], vec![nothing.clone()]], vec![vec![]]].encode();
+        let received = GrantStack::decode(&encoded).unwrap();
         assert_eq!(received, GrantStack::of_chain(vec![vec![nothing]]));
         let access = trace(at("/secret"));
         assert!(received.read(&Baseline::default(), &access).is_err());
@@ -914,7 +914,7 @@ mod datum {
         }
     }
 
-    /// An allowance keeps what its walk passed, on the wire too: a chain's
+    /// An allowance keeps what its walk passed, even as sent: a chain's
     /// middle link lies on neither the spelling nor the position.
     #[cfg(unix)]
     #[test]
@@ -938,7 +938,7 @@ mod datum {
     }
 
     /// The fs axis's own codec, `allows` and `denies` given as its lists.
-    fn fs_wire(read: FOValue, write: FOValue, denies: FOValue) -> FOValue {
+    fn fs_record(read: FOValue, write: FOValue, denies: FOValue) -> FOValue {
         record_map(vec![
             ("read".into(), read),
             ("write".into(), write),
@@ -955,7 +955,7 @@ mod datum {
     fn a_prefix_both_read_and_written_is_written() {
         let prefix = allowing(&at("/work"));
         let listed = || vec![FsAllow::Prefix(prefix.clone())].encode();
-        let both = FsLayer::decode(&fs_wire(listed(), listed(), none())).unwrap();
+        let both = FsLayer::decode(&fs_record(listed(), listed(), none())).unwrap();
         let written = FsLayer::new([], [FsAllow::Prefix(prefix.clone())], [], []);
         assert_eq!(both.written(), written.written());
         let allowed = both.allows(FsOp::Write).collect::<Vec<_>>();
@@ -976,7 +976,7 @@ mod datum {
             ]),
         };
         let with = |field: &str| {
-            let FOValue::Map { entries } = fs_wire(none(), none(), none()) else {
+            let FOValue::Map { entries } = fs_record(none(), none(), none()) else {
                 unreachable!("a record")
             };
             let entries = entries.into_iter().chain([(field.into(), none())]);
@@ -989,7 +989,7 @@ mod datum {
         type Case = (FOValue, Vec<Projection>, fn(&DecodeCause) -> bool);
         let cases: [Case; 3] = [
             (
-                fs_wire(
+                fs_record(
                     none(),
                     vec![tag("prefix", Some(relative.encode()))].encode(),
                     none(),
@@ -1015,9 +1015,9 @@ mod datum {
                 |cause| matches!(cause, DecodeCause::DuplicateField(field) if field == "read"),
             ),
         ];
-        for (wire, within, cause) in cases {
-            let wire = vec![vec![vec![record_map(vec![("files".into(), wire)])]]].encode();
-            let failure = GrantStack::decode(&wire).unwrap_err();
+        for (files, within, cause) in cases {
+            let encoded = vec![vec![vec![record_map(vec![("files".into(), files)])]]].encode();
+            let failure = GrantStack::decode(&encoded).unwrap_err();
             let path = [index(0), index(0), index(0), field("files")]
                 .into_iter()
                 .chain(within);

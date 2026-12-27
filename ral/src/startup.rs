@@ -1,6 +1,6 @@
 //! What kind of process this one is, and what it owes the OS before it asks.
 //!
-//! `ral` re-execs itself to be several things that are not a shell: a wire
+//! `ral` re-execs itself to be several things that are not a shell: a socket
 //! engine, a pipeline anchor, a bundled uutils tool, an OS-sandbox stage, a
 //! test helper. Core's `invocation::serve` serves each and exits, never reaching
 //! clap — which would reject the argv that summoned it. Exarch opens through

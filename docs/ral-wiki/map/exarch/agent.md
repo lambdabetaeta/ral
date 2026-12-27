@@ -47,8 +47,8 @@ The lock they live under is `Run`, on [[map/exarch/frontend|frontend]].
 
 ## Engines, fleet, host
 
-- `agent/engine.rs`: `Engine` (`Identity`, `Wire { transport, reaper }`), `Engine::{install, read, end}`, the last two stopped by a scope; `deferred_sink` makes a generation-bound `SurfacePoster` that posts worker surface to the address ([[decisions/260622_surface-delivers-itself|surface-delivers-itself]]). `agent/engine_lost.rs`: `EngineLost`, its `run_dir` and replacement notices.
-- `agent/factory.rs`: `Factory`, which makes a run's engines from an `Origin` and says for which `Setting` a resume needs it; `Home`, the one in this process; `Dialled::attach`, `undialled` and `Reaper`, for a factory across a wire. `exarch/src/vm.rs` has a guest's and `exarch/src/place/link.rs` a place's ([[map/exarch|exarch]]).
+- `agent/engine.rs`: `Engine` (`Identity`, `Socket { transport, reaper }`), `Engine::{install, read, end}`, the last two stopped by a scope; `deferred_sink` makes a generation-bound `SurfacePoster` that posts worker surface to the address ([[decisions/260622_surface-delivers-itself|surface-delivers-itself]]). `agent/engine_lost.rs`: `EngineLost`, its `run_dir` and replacement notices.
+- `agent/factory.rs`: `Factory`, which makes a run's engines from an `Origin` and says for which `Setting` a resume needs it; `Home`, the one in this process; `Dialled::attach`, `undialled` and `Reaper`, for a socket factory. `exarch/src/vm.rs` has a guest's and `exarch/src/place/link.rs` a place's ([[map/exarch|exarch]]).
 - `agent/fleet.rs`: `PreparedFleet`, `Fleet` (the launch, the `Run` and the root nursery), `Launch` (`Launch::{root, helper}` make every identity), `Recipe::fresh`; `AGENT_IDLE` (five hours).
 - `host.rs`: `Host::{start, resume}`, which face the signals as soon as the run exists and take the feed by value; `Host::end` ends the fleet ([[map/exarch|exarch]]).
 - `agent/testkit.rs` and `agent/address_tests.rs`: shared agent fixtures and address tests.

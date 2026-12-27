@@ -27,7 +27,7 @@ use ral_core::fact::{
     IoLeaf, JsonInputFailure, ProtocolPeer, Reason, StateFailure, WriteOutcome,
 };
 use ral_core::path::CwdPath;
-use ral_core::protocol::{RecordedGrants, WireError};
+use ral_core::protocol::{Fault, RecordedGrants};
 use std::time::Duration;
 
 fn reads_back(line: &Line) {
@@ -395,8 +395,8 @@ fn picture() -> crate::record::Picture {
     serde_json::from_value(stored).unwrap()
 }
 
-fn wire() -> WireError {
-    WireError {
+fn fault() -> Fault {
+    Fault {
         reason: Reason::State(Box::new(StateFailure::NoEnquiryHandler)),
         context: Some("context".into()),
         hints: vec!["hint".into()],
@@ -408,7 +408,7 @@ fn causes() -> [Cause; 5] {
         Cause::Ended,
         Cause::ProviderStopped("content filter: blocked".into()),
         Cause::Restarted,
-        Cause::Refused(wire()),
+        Cause::Refused(fault()),
         Cause::Panicked("evidence".into()),
     ]
 }
@@ -480,7 +480,7 @@ fn displays() -> Vec<Display> {
         elapsed_ms: 1,
         outcome,
     };
-    let error = ErrorFact::new(wire().reason, "op".into(), ral_core::test_helper::site());
+    let error = ErrorFact::new(fault().reason, "op".into(), ral_core::test_helper::site());
     let row = |kind| crate::record::Row {
         span: Span::single(1),
         kind,
@@ -639,7 +639,7 @@ fn forensics() -> Vec<Forensic> {
     let lost = ConnectionFailure::Closed(ConnectionClosed::Eof(ProtocolPeer::Engine));
     let mut forensics = vec![
         Forensic::EngineDisconnected {
-            cause: Disconnect::Refused(wire()),
+            cause: Disconnect::Refused(fault()),
         },
         Forensic::EngineReplacing {
             cause: Disconnect::Lost(lost),

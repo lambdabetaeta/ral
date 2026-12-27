@@ -1,7 +1,7 @@
 use super::*;
 use ral_core::carrier::Disconnect;
 use ral_core::fact::{ConnectionClosed, ConnectionFailure, ProtocolFailure, Reason};
-use ral_core::protocol::WireError;
+use ral_core::protocol::Fault;
 
 /// The pending post of `state` whose sender `wanted` accepts.
 pub(crate) fn pending_post(state: &ControlState, wanted: impl Fn(&Sender) -> bool) -> PostId {
@@ -38,15 +38,15 @@ pub(crate) fn on_a_tiny_stack(f: impl FnOnce() + Send) {
 
 #[test]
 fn a_lost_or_refusing_engine_names_its_cause_and_a_reply_drops_its_value() {
-    let wire = WireError::from(ral_core::error::Error::new(Reason::Protocol(Box::new(
+    let fault = Fault::from(ral_core::error::Error::new(Reason::Protocol(Box::new(
         ProtocolFailure::VersionMismatch {
             front: 43,
             engine: 44,
         },
     ))));
     assert_eq!(
-        Cause::disconnected(&Disconnect::Refused(wire.clone())),
-        Cause::Refused(wire)
+        Cause::disconnected(&Disconnect::Refused(fault.clone())),
+        Cause::Refused(fault)
     );
     let dropped = ConnectionFailure::Closed(ConnectionClosed::TransportDropped);
     assert_eq!(

@@ -182,7 +182,7 @@ cannot escape it merely because it was defined outside.
 The surface keeps exactly the composition its model can state, and nothing
 more.
 
-- Every interior edge is a positional operating-system byte pipe, wired from
+- Every interior edge is a positional operating-system byte pipe, connected from
   the left stage's stdout to the right stage's stdin — a fact about stage
   position, not a promise that either side writes or reads. A ral-written
   stage runs on its own thread; an external command runs as its own process;

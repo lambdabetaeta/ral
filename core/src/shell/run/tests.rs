@@ -895,7 +895,7 @@ fn a_session_ceiling_pushed_in_a_grant_block_outlives_it() {
 }
 
 #[test]
-fn a_dispatch_trail_projects_and_round_trips_through_the_wire() {
+fn a_dispatch_trail_projects_and_round_trips_through_the_protocol() {
     let mut shell = core_shell();
     let report = shell.run(Run {
         trail: Some(CapturePolicy::Off),

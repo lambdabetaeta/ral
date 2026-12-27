@@ -5,7 +5,7 @@
 #![cfg(unix)]
 
 use exarch::test_helper;
-use ral_core::carrier::{Disconnect, DispatchLoss, Transport, WireTransport};
+use ral_core::carrier::{Disconnect, DispatchLoss, SocketTransport, Transport};
 use ral_core::environ::EnvVars;
 use ral_core::fact::{ConnectionClosed, ConnectionFailure, ExitCode as _};
 use ral_core::path::EnginePath;
@@ -25,7 +25,7 @@ impl Drop for EngineChild {
 }
 
 /// An engine attached to a session rooted in the returned directory.
-fn attached(liveness: Liveness) -> (WireTransport, EngineChild, tempfile::TempDir) {
+fn attached(liveness: Liveness) -> (SocketTransport, EngineChild, tempfile::TempDir) {
     let (transport, child) = test_helper::engine_over_socketpair(liveness);
     let child = EngineChild(child);
     let dir = tempfile::tempdir().unwrap();
@@ -42,7 +42,7 @@ fn attached(liveness: Liveness) -> (WireTransport, EngineChild, tempfile::TempDi
 }
 
 fn dispatch(
-    transport: &WireTransport,
+    transport: &SocketTransport,
     id: DispatchId,
     source: &str,
 ) -> Result<Report, DispatchLoss> {

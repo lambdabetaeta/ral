@@ -13,7 +13,7 @@ anchors: [StageLaunch, launch_thread_stage, ThreadStage, PipelineGroup, AnchorPr
 ## Context
 
 - The pipe is the operating system's: stages are connected by kernel pipes, so whether a stage is a thread or a process is invisible to its neighbours ([[design/pipelines|pipelines]]).
-- A ral stage run as a re-exec'd helper process pays a ral boot per stage, receives its work over a wire that can carry no live handle, and makes the frame pair a second evaluator entry beside the in-process one.
+- A ral stage run as a re-exec'd helper process pays a ral boot per stage, receives its work over a socket that can carry no live handle, and makes the frame pair a second evaluator entry beside the in-process one.
 
 ## Decision
 

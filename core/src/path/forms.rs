@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 /// root is a drive or share, including verbatim forms. This guarantees that
 /// [`anchor`](super::lex::anchor) returns an absolute path.
 ///
-/// Wire decoding validates the path with [`Self::new`].
+/// Decoding validates the path with [`Self::new`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CwdPath(PathBuf);
 
@@ -240,7 +240,7 @@ impl LexicalPath {
 }
 
 /// A grant's path spelling. Construction folds `.` and `..` under the host's
-/// rules; wire decoding preserves the string verbatim. Ordering is by the
+/// rules; decoding preserves the string verbatim. Ordering is by the
 /// stored string.
 #[derive(Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 pub struct GrantSpelling {
@@ -298,7 +298,7 @@ impl GrantSpelling {
     /// keeping OS namespace heads (`\\?\`, `\\.\`) as frozen. Unlike
     /// [`Self::shown`], it never simplifies a head.
     ///
-    /// [`Datum`] carries the native surface on the wire for `Layer`;
+    /// [`Datum`] encodes the native surface for `Layer`;
     /// this is the spelling a person reads and writes.
     pub(crate) fn slashed(&self) -> Cow<'_, str> {
         show::fold_for(&self.surface, PathRules::HOST)
@@ -309,7 +309,7 @@ impl GrantSpelling {
         super::lex::is_bare_root(&self.surface, PathRules::HOST)
     }
 
-    /// Consume into the owned surface `String`, for the wire and render
+    /// Consume into the owned surface `String`, for encoding and render
     /// forms that flatten the prefix back to bytes.
     pub fn into_string(self) -> String {
         self.surface

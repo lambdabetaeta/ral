@@ -35,7 +35,7 @@ anchors: [DeferredSink, DeferredSurface, CompletionPermit, DoneEvent, SessionEve
 
 - A session worker holds no live sink.
 - A deferred effect never becomes evidence of a foreground call, even if its line lands while that call is in progress.
-- A batch is first-order data, so it crosses the wire and lands in the session record without special cases ([[invariants/protocol-payloads-are-first-order|protocol-payloads-are-first-order]]).
+- A batch is first-order data, so it crosses the protocol and lands in the session record without special cases ([[invariants/protocol-payloads-are-first-order|protocol-payloads-are-first-order]]).
 
 ## Where
 
@@ -43,6 +43,6 @@ anchors: [DeferredSink, DeferredSurface, CompletionPermit, DoneEvent, SessionEve
 - `core/src/shell/concurrency/handle.rs`: `CompletionPermit`; `core/src/shell/concurrency/surface.rs`: `DeferredSurface`.
 - `core/src/shell/concurrency/registry.rs`: `DoneEvent`.
 - `core/src/shell/concurrency/birth.rs`: `spawn_child`, publishing the terminal state before the flush.
-- `core/src/protocol.rs`: `SessionEvent::DeferredSurface`, carried by `core/src/carrier/wire/{serve,front}.rs`.
+- `core/src/protocol.rs`: `SessionEvent::DeferredSurface`, carried by `core/src/carrier/socket/{serve,front}.rs`.
 - `exarch/src/agent/engine.rs`: `SurfacePoster`, which posts `Input::Surface` (`exarch/src/bus/mailbox.rs`) to the agent's address; `exarch/src/agent/arrival.rs`: `vet` and `admit`; `exarch/src/bus/post.rs`: the completion notice.
 - Mechanism: [[internals/workers|workers]].

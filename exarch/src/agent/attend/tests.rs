@@ -312,7 +312,7 @@ fn an_answer_over_a_silent_link_waits_for_no_shell_and_is_not_nudged() {
     let factory = FakeFactory::new([Guest::Freezes(Arc::clone(&frozen))]);
     let mut launch = TestLaunch::new("system");
     launch.policy.returns = false;
-    let (mut agent, _scratch) = Agent::wire_for_test(launch, factory);
+    let (mut agent, _scratch) = Agent::socket_for_test(launch, factory);
     let pin = r#"exarch-pins `set [key: "goal", body: `text [spans: [[text: "none"]]]]"#;
     assert!(!agent.ral(&SessionScope::default().child(), pin, 5).failed);
     let script = Script::new().then(Reply::text("said"));

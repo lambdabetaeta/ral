@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crate::carrier::{Disconnect, Unanswered};
 use crate::fact::{ConnectionClosed, ConnectionFailure, ConnectionOperation};
 use crate::process::{CancelCause, FirstFailure, POLL_SLICE, Scope};
-use crate::protocol::channel::{Liveness, WireChannel};
+use crate::protocol::channel::{self, Liveness};
 use crate::protocol::frame::{Encoded, encode};
 use crate::protocol::{Control, DispatchId, Event, Frame};
 use crate::sync::{CondvarExt as _, LockExt as _};
@@ -35,7 +35,7 @@ pub(in crate::carrier) struct Line {
     state: Mutex<State>,
     bell: Condvar,
     /// Shut without the lock.
-    socket: WireChannel,
+    socket: channel::Channel,
     disconnected: Arc<FirstFailure<Disconnect>>,
     pub(super) liveness: Liveness,
     /// How many intervals the reader has waited since the last byte.
@@ -107,7 +107,7 @@ impl State {
 
 impl Line {
     pub(super) fn new(
-        socket: WireChannel,
+        socket: channel::Channel,
         disconnected: Arc<FirstFailure<Disconnect>>,
         liveness: Liveness,
     ) -> Self {
@@ -226,7 +226,7 @@ impl Line {
     // ── The writer's side ─────────────────────────────────────────────
 
     /// Write what is sent, and a ping every interval, until the connection ends.
-    pub(super) fn write_to(&self, mut channel: WireChannel) {
+    pub(super) fn write_to(&self, mut channel: channel::Channel) {
         let (mut due, mut seq) = (Instant::now(), 0);
         while let Some(frame) = self.next_frame(&mut due, &mut seq) {
             if let Err(e) = channel.put(&frame) {

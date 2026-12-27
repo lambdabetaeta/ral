@@ -15,10 +15,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use guest_abi::init::{Answer, HOST_REAP_TIMEOUT, Request, Serial, read_answer, write_request};
-use ral_core::carrier::{WireTransport, dispatch_to_report};
+use ral_core::carrier::{SocketTransport, dispatch_to_report};
 use ral_core::environ::EnvVars;
 use ral_core::path::{EnginePath, FarPath, shown};
-use ral_core::protocol::channel::{Liveness, WireStream};
+use ral_core::protocol::channel::{self, Liveness};
 use ral_core::protocol::{Attach, EngineSpec, FreshSession, Program, Ran, Report, Run};
 use ral_core::shell::runtime::TitlePolicy;
 use ral_core::source::SourceOrigin;
@@ -148,9 +148,9 @@ fn usage() -> ! {
 }
 
 fn read_serial(
-    stream: impl Into<WireStream>,
+    stream: impl Into<channel::Stream>,
     connection: &str,
-) -> Result<(WireStream, Serial), String> {
+) -> Result<(channel::Stream, Serial), String> {
     let mut stream = stream.into();
     let serial = stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -160,9 +160,12 @@ fn read_serial(
     Ok((stream, serial))
 }
 
-fn attach(control: impl Into<WireStream>, workspace: FarPath) -> Result<WireTransport, String> {
+fn attach(
+    control: impl Into<channel::Stream>,
+    workspace: FarPath,
+) -> Result<SocketTransport, String> {
     let (control, _) = read_serial(control, "control")?;
-    let transport = WireTransport::adopt(control, Liveness::default())
+    let transport = SocketTransport::adopt(control, Liveness::default())
         .map_err(|err| format!("could not take control of the machine: {err}"))?;
     let scratch = FarPath::from_static("/tmp");
     // The guest refuses an attach that does not name its scratch variable.
@@ -225,7 +228,7 @@ fn run(source: String) -> Run {
 }
 
 /// Runs `source` in the guest's root engine and returns its standard output.
-fn in_guest(transport: &WireTransport, source: &str) -> Result<String, String> {
+fn in_guest(transport: &SocketTransport, source: &str) -> Result<String, String> {
     match dispatch_to_report(transport, run(source.to_owned()), &mut (), None) {
         Ok(Report::Ran(Ran {
             ending: ral_core::fact::Ending::Ok(_),
@@ -287,7 +290,7 @@ fn mount(machine: &mut dyn Machine, name: &FolderName, share: &Share) -> Result<
 /// A under `Spare` (busy) and `Stop`; re-add it; `/work` and `B` refuse writes.
 fn share_folders(
     machine: &mut dyn Machine,
-    transport: &WireTransport,
+    transport: &SocketTransport,
     folders: &[String],
 ) -> Result<(), String> {
     let shares: Vec<(FolderName, Share)> = folders
@@ -365,7 +368,7 @@ fn refuse_a_silent_port(machine: &dyn Machine) -> Result<(), String> {
     }
 }
 
-fn refuse_a_command_a_vsock(transport: &WireTransport) -> Result<(), String> {
+fn refuse_a_command_a_vsock(transport: &SocketTransport) -> Result<(), String> {
     let told = in_guest(
         transport,
         &format!("python3 << #####'{VSOCK_PROBE}'#####\n"),

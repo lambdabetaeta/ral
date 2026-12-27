@@ -11,13 +11,13 @@ use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, Loca
 use crate::record::{FarEngine, Setting};
 use crate::shell_eval::builtins::ENGINE_TAG;
 use ral_core::Runtime;
-use ral_core::carrier::{Disconnect, IdentityTransport, Unanswered, WireTransport};
+use ral_core::carrier::{Disconnect, IdentityTransport, SocketTransport, Unanswered};
 use ral_core::engine::EngineDefinition;
 use ral_core::error::Error;
 use ral_core::fact::{ConnectionClosed, ConnectionFailure, ConnectionOperation, Reason};
 use ral_core::io::terminal::TerminalState;
 use ral_core::process::Scope;
-use ral_core::protocol::channel::{Liveness, WireStream};
+use ral_core::protocol::channel::{self, Liveness};
 use ral_core::protocol::{Attach, EngineSpec, Origin};
 
 /// Makes a run's engines, all in one place.
@@ -35,7 +35,7 @@ pub(crate) trait Factory: Send + Sync {
     fn lost(&self, _lost: &EngineLost) {}
 }
 
-/// Certifies that one wire engine and every process in its session have ended.
+/// Certifies that one socket engine and every process in its session have ended.
 pub(crate) trait Reaper: Send + Sync {
     /// Asked again after an error, it tries again. `within` stops a wait that may be long.
     ///
@@ -49,9 +49,9 @@ pub(crate) trait Reaper: Send + Sync {
     }
 }
 
-/// A fresh, unattached engine wire paired with the [`Reaper`] that retires its session.
+/// A fresh, unattached engine connection paired with the [`Reaper`] that retires its session.
 pub(crate) struct Dialled {
-    pub stream: WireStream,
+    pub stream: channel::Stream,
     /// What its connection is held to.
     pub liveness: Liveness,
     pub reaper: Box<dyn Reaper>,
@@ -61,7 +61,7 @@ impl Dialled {
     /// Attach `origin`'s session to what was dialled.
     ///
     /// # Errors
-    /// A lost wire or a refused attach.
+    /// A lost connection or a refused attach.
     pub(crate) fn attach(
         self,
         origin: Origin,
@@ -72,7 +72,7 @@ impl Dialled {
             liveness,
             reaper,
         } = self;
-        let transport = WireTransport::adopt(stream, liveness).map_err(|e| {
+        let transport = SocketTransport::adopt(stream, liveness).map_err(|e| {
             Disconnect::Lost(ConnectionFailure::Closed(ConnectionClosed::Io {
                 operation: ConnectionOperation::Adopt,
                 cause: ral_core::io::failure(&e),
@@ -83,7 +83,7 @@ impl Dialled {
             origin,
         });
         (transport.await_attached(within)).map_err(Unanswered::into_disconnect)?;
-        Ok(Engine::Wire {
+        Ok(Engine::Socket {
             transport: Box::new(transport),
             reaper,
         })

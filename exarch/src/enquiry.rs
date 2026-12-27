@@ -678,9 +678,9 @@ mod tests {
             Request::Pins(Pins::Read(key())),
             Request::Pins(Pins::List),
         ] {
-            let wire = request.encode();
-            let back = Request::decode(&wire).unwrap_or_else(|why| panic!("{why}: {wire:?}"));
-            assert_eq!(back.encode(), wire);
+            let encoded = request.encode();
+            let back = Request::decode(&encoded).unwrap_or_else(|why| panic!("{why}: {encoded:?}"));
+            assert_eq!(back.encode(), encoded);
         }
         // Only the harness arms toward an instant.
         let at = tag("at", Some(text(&jiff::Timestamp::now().to_string())));

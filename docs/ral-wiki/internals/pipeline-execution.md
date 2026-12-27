@@ -6,7 +6,7 @@ anchors: [pipeline::run, resolve_pipeline, StageLaunch, open_stage_routes, spawn
 
 # Pipeline execution
 
-**A pipeline is resolved, wired with positional OS pipes and held by an anchor: externals form one process group the shell is not in, ral stages run on threads, and every output drain owns its reader before anything is spawned.**
+**A pipeline is resolved, connected by positional OS pipes and held by an anchor: externals form one process group the shell is not in, ral stages run on threads, and every output drain owns its reader before anything is spawned.**
 
 The machine's `Pipeline` arm, which always has at least two stages, passes its stages to `pipeline::run` ([[internals/evaluator-machine|evaluator-machine]]). The four phases below build the pipeline; the collector that settles it is [[internals/pipeline-collector|pipeline-collector]]. What a pipeline means is [[design/pipelines|pipelines]].
 
@@ -22,7 +22,7 @@ The machine's `Pipeline` arm, which always has at least two stages, passes its s
 - `Thread`: the stage's computation, evaluated on its own OS thread over a cloned shell ([[decisions/260902_stages-are-threads|stages-are-threads]]). An external head becomes a `Thread` stage whenever a redirect, a computed argument or a byte-capturing audit rules `Direct` out, and is spawned from inside that thread; the stage's redirects are then interpreted by the one redirect interpreter a block and a standalone external share.
 - No type is consulted, so the choice is observationally transparent.
 
-## Wire
+## Connect
 
 `open_stage_routes` opens one OS pipe per interior edge and zips each stage's stdin against the previous stage's stdout, so a stage's endpoints depend on its position and on nothing else. A stage's `(ByteIn, ByteOut)` is the same value for a thread and a process; they differ only in how it is installed, as a `Sink::Pipe` and a `SourceReader` for a thread, as the child's stdio for a `Direct` stage.
 

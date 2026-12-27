@@ -8,7 +8,7 @@ anchors: [Event, Effect, step, CollectState, CollectState::fold, CollectState::v
 
 **One collector settles a pipeline by a pure fold over lifecycle events, forgives only what it caused, and tears down by killing everything before joining anything.**
 
-Every external, in a pipeline or alone, is waited by one collector. A standalone command is a pipeline of one: it differs only in where its child landed (a group of its own, its enclosing stage's, or ral's), which decides what the collector may address ([[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]). How the pipeline is built and wired is [[internals/pipeline-execution|pipeline-execution]].
+Every external, in a pipeline or alone, is waited by one collector. A standalone command is a pipeline of one: it differs only in where its child landed (a group of its own, its enclosing stage's, or ral's), which decides what the collector may address ([[invariants/a-process-group-is-its-owners-to-signal|a-process-group-is-its-owners-to-signal]]). How the pipeline is built and connected is [[internals/pipeline-execution|pipeline-execution]].
 
 ## One channel of events
 

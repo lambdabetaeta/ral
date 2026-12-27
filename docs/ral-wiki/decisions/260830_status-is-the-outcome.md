@@ -12,7 +12,7 @@ anchors: [ExitCode, Break, FailureCode]
 
 ## Context
 
-A stored `$?` is a second copy of the ending. It needs writes at every site, a mirror on the wire, a slot in the run's panic checkpoint, and a reset on lambda entry, and it makes a returned `Bool` a verdict at the process boundary.
+A stored `$?` is a second copy of the ending. It needs writes at every site, a copy in the protocol, a slot in the run's panic checkpoint, and a reset on lambda entry, and it makes a returned `Bool` a verdict at the process boundary.
 
 ## Decision
 

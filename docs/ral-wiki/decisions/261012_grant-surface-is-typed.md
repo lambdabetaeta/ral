@@ -56,7 +56,7 @@ grant [
 - **`net` and `gpu` are lists whose one entry is `` `any ``.** The two sides keep one shape. `net: true` is not a spelling. A bare tag carries `()`, so `` `any () `` is `` `any ``.
 - **`editor` and `shell` are verb lists** (`read | write | tui`, `chdir | detach`). A verb is permitted only where every layer allows it and none denies it; extension joins both sides by union, so a base that denies a verb withholds it for good ([[design/authority-tables|authority-tables]]).
 - **No spelling widens.** Values restrict or are neutral.
-- **The checker holds each written value to the vocabulary** and names the tags on offer; `Grant::decode` still judges the shape of every grant received as data, and the freeze every spelling, so one codec and one freeze serve the inline form, a profile, a wire grant and the `Grant` a host writes itself ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
+- **The checker holds each written value to the vocabulary** and names the tags on offer; `Grant::decode` still judges the shape of every grant received as data, and the freeze every spelling, so one codec and one freeze serve the inline form, a profile, a grant received over the protocol and the `Grant` a host writes itself ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
 - **A key no table declares is an unknown key**, offered the nearest declared key, whatever it once meant.
 - **Payload rules** are in SPEC §12.2: an `absolute` payload is classified on the raw string, a subpath is lexical, and `~` and `xdg:NAME` are refused under every tag ([[design/capability-freeze|capability-freeze]]). Each error names the right spelling.
 

@@ -1,5 +1,5 @@
 //! Transports for the [engine protocol](crate::protocol). [`IdentityTransport`]
-//! calls the engine in process without encoding frames. [`WireTransport`]
+//! calls the engine in process without encoding frames. [`SocketTransport`]
 //! exchanges length-prefixed JSON frames with the engine process over a socket.
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
@@ -14,25 +14,25 @@ use crate::path::Base;
 use crate::process::domain::RetainedCgroupRow;
 use crate::process::{Ambient, CancelCause, FirstFailure, RootCause, Scope, interrupt_epoch};
 use crate::protocol::probe::{CompletionNames, Grants, PathEntry};
-use crate::protocol::{Control, DispatchId, Frame, RecordedGrants, Report, Run, WireError};
+use crate::protocol::{Control, DispatchId, Fault, Frame, RecordedGrants, Report, Run};
 use crate::shell::runtime::{DeferredSink, no_enquiry_handler};
 use crate::sync::LockExt as _;
 
 mod identity;
+mod socket;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 pub(crate) mod testkit;
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests;
-mod wire;
 
-use wire::line::{Line, small};
+use socket::line::{Line, small};
 
 pub use identity::IdentityTransport;
-pub use wire::WireTransport;
+pub use socket::SocketTransport;
 #[cfg(unix)]
-pub use wire::run_engine;
+pub use socket::run_engine;
 
 // ── Disconnect ─────────────────────────────────────────────────────────
 
@@ -42,7 +42,7 @@ pub enum Disconnect {
     /// The engine's `Attach` refusal, such as a version mismatch, unknown
     /// definition, or unreadable parent.
     #[error("the engine refused to attach: {}", .0.clone().into_error().plain())]
-    Refused(WireError),
+    Refused(Fault),
     /// The connection closed, fell silent, or broke the protocol.
     #[error("{}", lost(.0))]
     Lost(ConnectionFailure),
@@ -53,7 +53,7 @@ impl Disconnect {
     ///
     /// # Errors
     /// Returns the engine's diagnostic for an attach refusal.
-    pub fn connection_failure(&self) -> Result<&ConnectionFailure, &WireError> {
+    pub fn connection_failure(&self) -> Result<&ConnectionFailure, &Fault> {
         match self {
             Self::Refused(why) => Err(why),
             Self::Lost(cause) => Ok(cause),
@@ -165,7 +165,7 @@ pub struct ClientEndpoint {
 }
 
 impl ClientEndpoint {
-    /// The wire control route and the endpoint share the disconnect latch.
+    /// The socket control route and the endpoint share the disconnect latch.
     fn new(control: ControlSender, disconnected: Arc<FirstFailure<Disconnect>>) -> Self {
         Self {
             control,
@@ -208,7 +208,7 @@ pub trait Transport: Send + Sync {
     ///
     /// # Errors
     /// [`ProbeError::Rejected`] reports a probe failure, including a busy
-    /// engine. An engine refusal at a valid wire boundary is a protocol fault.
+    /// engine. An engine refusal at a valid protocol boundary is a protocol fault.
     /// [`ProbeError::Unanswered`] reports that no reading came.
     fn probe(&self, probe: &Probe, within: Option<&Scope>) -> Result<FOValue, ProbeError>;
 
@@ -428,7 +428,7 @@ pub(crate) fn forbid_reentry(transport: &(impl Transport + ?Sized)) {
         "reentrant session access: a Host handler runs inside the dispatch that called it, on \
          the dispatching thread, so it must not dispatch, probe, or take the session of that \
          same transport: the identity transport would deadlock on its own session lock, and \
-         the wire's drain loop would swallow the outer run's events. Did the handler mean to \
+         the socket's drain loop would swallow the outer run's events. Did the handler mean to \
          answer from state it captured instead?"
     );
 }
@@ -478,7 +478,7 @@ fn mint_dispatch_id() -> DispatchId {
 // ── Control ───────────────────────────────────────────────────────────
 
 /// The out-of-band control sender: [`Control`]'s verbs, meaning the same under
-/// either carrier. A wire sender holds its line weakly: it never keeps a
+/// either carrier. A socket sender holds its line weakly: it never keeps a
 /// connection open.
 #[derive(Clone)]
 pub struct ControlSender {
@@ -494,7 +494,7 @@ enum ControlRoute {
     /// In-process: straight onto the engine's own scopes.
     Identity(Arc<Scopes>),
     /// A stale sender is a no-op.
-    Wire(Weak<Line>),
+    Socket(Weak<Line>),
 }
 
 impl ControlSender {
@@ -568,7 +568,7 @@ impl ControlSender {
     fn send(&self, control: Control) {
         match &self.route {
             ControlRoute::Identity(scopes) => scopes.apply(control),
-            ControlRoute::Wire(line) => {
+            ControlRoute::Socket(line) => {
                 if let Some(line) = line.upgrade() {
                     line.send(small(Frame::Control(control)));
                 }

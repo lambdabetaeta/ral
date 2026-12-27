@@ -33,7 +33,7 @@ use ral_core::path::{FarPath, RealPath, XdgKind, shown, spelled, to_text, walk_d
 use ral_core::process::Scope;
 #[cfg(any(test, feature = "test-util"))]
 use ral_core::protocol::EngineSpec;
-use ral_core::protocol::channel::{Liveness, WireStream};
+use ral_core::protocol::channel::{self, Liveness};
 use ral_core::protocol::{FreshSession, Origin};
 use ral_core::sync::LockExt;
 use vm_manager::{
@@ -345,7 +345,7 @@ impl From<NotReaped> for ReapRefusal {
     }
 }
 
-fn read_prologue(mut stream: WireStream) -> Result<(WireStream, Serial), LocationError> {
+fn read_prologue(mut stream: channel::Stream) -> Result<(channel::Stream, Serial), LocationError> {
     let mut read = || -> std::io::Result<Serial> {
         stream.set_read_timeout(Some(PROLOGUE_TIMEOUT))?;
         let serial = Serial::read_prologue(&mut stream)?;
@@ -424,7 +424,7 @@ struct MachineFactory {
     machine: Arc<Mutex<Box<dyn Machine>>>,
     console: Once,
     /// The engine that the machine booted with.
-    first: Mutex<Option<(WireStream, Serial)>>,
+    first: Mutex<Option<(channel::Stream, Serial)>>,
 }
 
 impl MachineFactory {
@@ -449,7 +449,7 @@ impl Reaper for GuestReaper {
             .lock_ignore_poison()
             .connect_guest(guest_abi::ports::INIT)
             .map_err(|e| LocationError::Dial(dial_failure(e)))?;
-        let mut stream = WireStream::from(raw);
+        let mut stream = channel::Stream::from(raw);
         let timeout = Some(HOST_REAP_TIMEOUT);
         stream
             .set_read_timeout(timeout)
@@ -494,13 +494,13 @@ impl MachineFactory {
         })
     }
 
-    fn connect(&self) -> Result<(WireStream, Serial), LocationError> {
+    fn connect(&self) -> Result<(channel::Stream, Serial), LocationError> {
         let raw = self
             .machine
             .lock_ignore_poison()
             .dial_engine()
             .map_err(|e| LocationError::Dial(dial_failure(e)))?;
-        read_prologue(WireStream::from(raw))
+        read_prologue(channel::Stream::from(raw))
     }
 }
 
@@ -653,7 +653,7 @@ impl Guest {
         begin: impl FnOnce(Mounts, LaunchEngine) -> std::io::Result<(Host, T)>,
     ) -> Result<(Self, T), String> {
         let Booted { machine, control } = booted;
-        let ready = read_prologue(WireStream::from(control)).map_err(|why| why.to_string());
+        let ready = read_prologue(channel::Stream::from(control)).map_err(|why| why.to_string());
         // A boot cannot be stopped, but what follows it shares the folders.
         let stopped = |_| "stopped while the machine started; nothing was shared".into();
         let ready = ready.and_then(|pair| stop.poll().map(|()| pair).map_err(stopped));

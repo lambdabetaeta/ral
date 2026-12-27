@@ -91,12 +91,12 @@ pub(crate) enum Silent {
     /// file to run, and this only words the failure.
     SpawnedImageStat,
 
-    // The wire and the engine process.
+    // The socket and the engine process.
     /// Lifts a probe path's text before anchoring it at the engine's cwd.
     ProbePath,
     /// Lists a probe entry only if its native name is Unicode.
     ProbeEntryName,
-    /// Exit on failure adopting the engine wire on fd 3, before shell boot
+    /// Exit on failure adopting the engine socket on fd 3, before shell boot
     /// acquires any leases, children, or staged writes.
     #[cfg(unix)]
     EngineAdoptExit,
@@ -112,7 +112,7 @@ pub(crate) enum Silent {
     /// Windows front-end/engine pair on ephemeral loopback, both endpoints
     /// established inside this process.
     #[cfg(all(windows, test))]
-    WirePairWindows,
+    SocketPairWindows,
 
     // The terminal device, bootstrap and bundled tools.
     /// The controlling-terminal device (`/dev/tty`, or `CONIN$` and `CONOUT$`

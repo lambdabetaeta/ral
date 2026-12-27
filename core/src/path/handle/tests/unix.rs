@@ -352,8 +352,8 @@ fn a_trace_keeps_what_the_walk_passed() {
     let expected = ["link", "middle", "sub"].map(|rel| dir.join(rel));
     assert_eq!(chain.real().as_path(), dir.join("real"));
     assert_eq!(passed(chain.trace()), expected);
-    let wire = chain.trace().clone().encode();
-    assert_eq!(Trace::decode(&wire).unwrap(), *chain.trace());
+    let encoded = chain.trace().clone().encode();
+    assert_eq!(Trace::decode(&encoded).unwrap(), *chain.trace());
 
     let above_root = located_with(Path::new("/.."), Follow).unwrap();
     assert_eq!(above_root.trace().passed(), []);

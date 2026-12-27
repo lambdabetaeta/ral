@@ -80,6 +80,8 @@ fn named(excluded: &Excluded) -> &Trace {
         .trace()
 }
 
+#[path = "tests/datum.rs"]
+mod datum;
 #[cfg(unix)]
 #[path = "tests/exclusion.rs"]
 mod exclusion;
@@ -96,5 +98,3 @@ mod unix;
 #[cfg(windows)]
 #[path = "tests/windows.rs"]
 mod windows;
-#[path = "tests/wire.rs"]
-mod wire;

@@ -28,7 +28,7 @@ Every gap between two lookups of a name lets it change meaning: a canonicaliser 
   identities and its leaf are projections of the steps, so the three hosts share
   one construction.
 - **Four roles, four types.** A `Trace` is evidence; an `ExclusionEvidence` is an anchor (a
-  trace plus a handle, on the wire the trace alone, re-held on arrival); `Dir`
+  trace plus a handle, only the trace as sent, re-held on arrival); `Dir`
   and `Located` are possession; a `Listed` is what a listing saw. The handle's
   type says who vouched (`Unjudged`, `Reading`, `Writing`,
   `Installing`), each stamped at one site, so `walk(p)?.read()` does not compile
@@ -91,7 +91,7 @@ Every gap between two lookups of a name lets it change meaning: a canonicaliser 
 - *One type for evidence and anchor.* A judgment would accept an address where it
   needs evidence, and a consumer wanting evidence would keep possession for a
   pipeline.
-- *A wire hierarchy beside the runtime types.* The unheld state is sound, so a
+- *A hierarchy of protocol types beside the runtime types.* The unheld state is sound, so a
   type parameter proving a stack was re-held guards no safety property; an `ExclusionEvidence`
   serialises as its trace and `GrantStack::rehold` at the two receive sites is
   the protocol.

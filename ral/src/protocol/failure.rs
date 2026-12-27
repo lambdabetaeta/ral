@@ -443,7 +443,7 @@ mod presentation_tests {
     use ral_core::fact::Reason;
 
     #[test]
-    fn editor_failures_cross_the_wire_with_their_words_and_advice() {
+    fn editor_failures_cross_the_protocol_with_their_words_and_advice() {
         let unchanged = "the input buffer was not changed";
         let command =
             |variable, cause| EditorFailure::Command(EditorCommandFailure { variable, cause });

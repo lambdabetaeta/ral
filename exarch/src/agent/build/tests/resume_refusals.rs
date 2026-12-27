@@ -46,9 +46,9 @@ fn chat_preflight_refuses_before_truncating_the_torn_tail() {
 
 #[cfg(unix)]
 #[test]
-fn wire_preflight_refuses_before_attaching_and_leaves_the_prefix_alone() {
-    let dir = tmp("resume-wire");
-    drop(founded(&dir, "resume-wire"));
+fn socket_preflight_refuses_before_attaching_and_leaves_the_prefix_alone() {
+    let dir = tmp("resume-socket");
+    drop(founded(&dir, "resume-socket"));
     let before = dir.read(RECORD).unwrap();
     let factory = FakeFactory::new([Guest::Closes]);
     let launch = LaunchEngine {

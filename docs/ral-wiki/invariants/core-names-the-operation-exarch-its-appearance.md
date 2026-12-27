@@ -6,7 +6,7 @@
 
 - Every redirect and exec the model performs is observed where it happens, in the runtime, so coverage does not depend on which helper issued it.
 - Core therefore needs no card vocabulary and leaks no presentation to hosts; each host chooses which observations it draws, and a second host (headless, the GUI) reads the same fact.
-- The observation is the one vocabulary shared with the audit trail, `--audit` and the wire ([[design/audit|audit]]).
+- The observation is the one vocabulary shared with the audit trail, `--audit` and the protocol ([[design/audit|audit]]).
 
 ## Where
 

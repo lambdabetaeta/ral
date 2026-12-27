@@ -876,7 +876,7 @@ fn mid_run_loss_answers_the_untouched_suffix_together_with_or_without_replacemen
         let factory = FakeFactory::new([Guest::Spawns]);
         let mut launch = crate::agent::TestLaunch::new("system");
         launch.policy.returns = false;
-        let (mut session, _scratch) = Agent::wire_for_test(launch, factory.clone());
+        let (mut session, _scratch) = Agent::socket_for_test(launch, factory.clone());
         if !replace {
             session.losses = crate::agent::MAX_CONSECUTIVE_LOSSES;
         }

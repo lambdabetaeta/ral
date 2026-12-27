@@ -397,18 +397,18 @@ fn disconnect(agent: &Agent) -> Disconnect {
 
 #[cfg(unix)]
 #[test]
-fn narrowed_wire_helper_replacement_syncs_forensic_before_reap_and_preserves_grants() {
+fn narrowed_socket_helper_replacement_syncs_forensic_before_reap_and_preserves_grants() {
     let (_tmp, files) = two_dirs();
     let factory = FakeFactory::new([Guest::Spawns]);
     let mut launch = TestLaunch::new("system");
     launch.policy.returns = false;
     launch.policy.fuel = 3;
-    let (mut parent, _scratch) = Agent::wire_for_test(launch, factory.clone());
+    let (mut parent, _scratch) = Agent::socket_for_test(launch, factory.clone());
     let mut helper = narrowed_helper(&mut parent, &files);
     close_exchange(&mut helper, "kept-question", "kept-answer");
     let pin = helper.ral(
         &SessionScope::default().child(),
-        r#"exarch-pins `set [key: "goal", body: `text [spans: [[text: "wire-pin"]]]]"#,
+        r#"exarch-pins `set [key: "goal", body: `text [spans: [[text: "socket-pin"]]]]"#,
         5,
     );
     assert!(!pin.failed, "{}", pin.text);
@@ -448,7 +448,7 @@ fn narrowed_wire_helper_replacement_syncs_forensic_before_reap_and_preserves_gra
 #[test]
 fn a_far_engine_is_certified_in_the_log_before_the_agent_has_it() {
     let factory = FakeFactory::new([Guest::Freezes(Arc::default())]);
-    let (mut root, _scratch) = Agent::wire_for_test(TestLaunch::new("system"), factory);
+    let (mut root, _scratch) = Agent::socket_for_test(TestLaunch::new("system"), factory);
     let emitter = root.emitter().clone();
     let made = || {
         let commits = crate::bus::commits(&emitter);
@@ -484,7 +484,7 @@ fn a_stop_ends_the_wait_for_a_lost_engine_that_has_no_successor() {
         Guest::Lingers,
         Guest::Refuses(LocationError::NotReaped(ReapRefusal::TimedOut)),
     ]);
-    let (mut root, _scratch) = Agent::wire_for_test(TestLaunch::new("system"), factory.clone());
+    let (mut root, _scratch) = Agent::socket_for_test(TestLaunch::new("system"), factory.clone());
     let lost = disconnect(&root);
     let exchange = Arc::new(SessionScope::default());
     let stop = Arc::clone(&exchange);
@@ -496,12 +496,12 @@ fn a_stop_ends_the_wait_for_a_lost_engine_that_has_no_successor() {
 
 #[cfg(unix)]
 #[test]
-fn uncertified_wire_reap_refuses_replacement_and_ends_cleanly() {
+fn uncertified_socket_reap_refuses_replacement_and_ends_cleanly() {
     let factory = FakeFactory::new([Guest::Lingers, Guest::Spawns]);
     let mut launch = TestLaunch::new("system");
     launch.policy.returns = false;
     launch.policy.fuel = 0;
-    let (mut root, _scratch) = Agent::wire_for_test(launch, factory.clone());
+    let (mut root, _scratch) = Agent::socket_for_test(launch, factory.clone());
     let emitter = root.emitter().clone();
     let lost = disconnect(&root);
 

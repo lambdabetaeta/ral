@@ -16,8 +16,8 @@ mod place;
 mod policy;
 #[cfg(target_os = "linux")]
 mod resume;
+mod socket;
 #[cfg(target_os = "linux")]
 mod window;
-mod wire;
 
 exarch::pre_main_ctor!();

@@ -242,7 +242,7 @@ mod tests {
 
     /// Every refusal quotes what was written, escaped, in its own words.
     #[test]
-    fn a_refusal_is_told_alike_on_both_sides_of_the_wire() {
+    fn a_refusal_is_told_alike_on_both_sides_of_the_protocol() {
         let cron = |cause| {
             let expression = "a ' cron\n".into();
             DecodeRefusal::Cron(CronFailure { expression, cause })

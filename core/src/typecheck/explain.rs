@@ -1242,7 +1242,7 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
             ))
         }
         // Both remedies keep every command the program already names: one drops
-        // the wire, the other keeps the producer and gives it somewhere to run.
+        // the pipe, the other keeps the producer and gives it somewhere to run.
         TypeErrorKind::DeadPipeEdge { .. } => Some(
             "drop the pipe, or run the stage's producer as its own statement \
              (`spawn` it, if the two were meant to run at once)?"

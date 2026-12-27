@@ -13,7 +13,7 @@
 ## One grant type, frozen at decode
 
 - Every site that composes grants already holds the freeze environment (the live shell, a session profile, exarch's invocation), so freezing each grant as it loads costs nothing.
-- With no unresolved form, nothing unresolved can cross a wire, and every decoded grant meets every refusal below, not only the survivor of a composition.
+- With no unresolved form, nothing unresolved can cross the protocol, and every decoded grant meets every refusal below, not only the survivor of a composition.
 - Rejected: a typestate distinguishing raw from resolved grants. It carries a marker type and a serialisation bound for no guarantee the single resolved type lacks.
 
 ## What the freeze does

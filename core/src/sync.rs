@@ -22,7 +22,7 @@ pub trait LockExt<T> {
     fn into_inner_ignore_poison(self) -> T;
 
     /// Acquire the lock only if it is unpoisoned. A panic may leave guarded
-    /// state inconsistent with an external resource, such as the wire stream.
+    /// state inconsistent with an external resource, such as the socket stream.
     ///
     /// # Errors
     /// [`Torn`] where a prior holder panicked.

@@ -1,5 +1,5 @@
-//! The front-end's wire carrier: the engine runs across a duplex stream, frames
-//! crossing on a [`WireChannel`] as length-prefixed JSON.
+//! The front-end's socket carrier: the engine runs across a duplex stream, frames
+//! sent on a [`channel::Channel`] as length-prefixed JSON.
 
 use std::io;
 use std::sync::{Arc, Mutex};
@@ -17,18 +17,17 @@ use crate::fact::{
     ProtocolPhase, Reason,
 };
 use crate::process::Scope;
-use crate::protocol::channel::{Liveness, WireChannel, WireStream};
+use crate::protocol::channel::{self, Liveness};
 use crate::protocol::frame::encode;
 use crate::protocol::{
-    Attach, DispatchId, EnquiryId, Event, Frame, PROTOCOL_VERSION, Report, Run, SessionEvent,
-    WireError,
+    Attach, DispatchId, EnquiryId, Event, Fault, Frame, PROTOCOL_VERSION, Report, Run, SessionEvent,
 };
 use crate::shell::runtime::DeferredSink;
 use crate::sync::LockExt;
 
 /// Length-prefixed JSON transport over a duplex stream, including VM sockets and links to other
 /// machines, which can fall silent without EOF. Any byte is a sign of life.
-pub struct WireTransport {
+pub struct SocketTransport {
     endpoint: ClientEndpoint,
     line: Arc<Line>,
 }
@@ -36,7 +35,11 @@ pub struct WireTransport {
 type Deferred = Arc<Mutex<Option<Arc<dyn DeferredSink>>>>;
 
 /// Read until the connection ends, and say why; an end that was asked for has no cause.
-fn read_from(line: &Line, mut channel: WireChannel, deferred: &Deferred) -> Option<Disconnect> {
+fn read_from(
+    line: &Line,
+    mut channel: channel::Channel,
+    deferred: &Deferred,
+) -> Option<Disconnect> {
     let closed = |cause| Some(Disconnect::Lost(ConnectionFailure::Closed(cause)));
     loop {
         let read = channel.read_frame_at(line.liveness.interval, |came| line.heard(came));
@@ -99,18 +102,18 @@ fn unencodable(operation: ProtocolOperation, cause: crate::fact::FrameTooLarge) 
     Reason::Protocol(Box::new(ProtocolFailure::Unencodable { operation, cause }))
 }
 
-impl WireTransport {
+impl SocketTransport {
     /// Drive the protocol over an existing duplex `stream`.
     ///
-    /// [`WireStream`] accepts guest VM connections, including Virtualization.framework
-    /// `AF_VSOCK` and `OpenVMM` `AF_UNIX`. From [`WireTransport::attach`] on the engine
+    /// [`channel::Stream`] accepts guest VM connections, including Virtualization.framework
+    /// `AF_VSOCK` and `OpenVMM` `AF_UNIX`. From [`SocketTransport::attach`] on the engine
     /// is held to `liveness`.
     ///
     /// # Errors
     /// Returns `Err` if the stream cannot be duplicated into separate read
     /// and write handles.
-    pub fn adopt(stream: impl Into<WireStream>, liveness: Liveness) -> io::Result<Self> {
-        let reader = WireChannel::from_stream(stream);
+    pub fn adopt(stream: impl Into<channel::Stream>, liveness: Liveness) -> io::Result<Self> {
+        let reader = channel::Channel::from_stream(stream);
         let writer = reader.try_clone()?;
         let deadline = writer.set_write_deadline(liveness.deadline);
 
@@ -120,7 +123,7 @@ impl WireTransport {
             Arc::clone(&disconnected),
             liveness,
         ));
-        let control = ControlSender::new(ControlRoute::Wire(Arc::downgrade(&line)));
+        let control = ControlSender::new(ControlRoute::Socket(Arc::downgrade(&line)));
         let endpoint = ClientEndpoint::new(control, disconnected);
         // Darwin can report a disconnected peer when setting the socket option.
         if let Err(e) = deadline {
@@ -195,7 +198,7 @@ impl WireTransport {
     }
 }
 
-impl Drop for WireTransport {
+impl Drop for SocketTransport {
     /// The session's end: the engine reads EOF.
     fn drop(&mut self) {
         self.line
@@ -207,7 +210,7 @@ impl Drop for WireTransport {
 
 /// `answer`, or an error in its place that says why it cannot be sent.
 fn answering(id: EnquiryId, answer: Result<FOValue, Error>) -> crate::protocol::frame::Encoded {
-    let answer = answer.map_err(WireError::from);
+    let answer = answer.map_err(Fault::from);
     encode(Frame::Answer { id, answer }).unwrap_or_else(|e| {
         let refusal = Error::new(unencodable(ProtocolOperation::Answer, e));
         small(Frame::Answer {
@@ -217,7 +220,7 @@ fn answering(id: EnquiryId, answer: Result<FOValue, Error>) -> crate::protocol::
     })
 }
 
-impl Transport for WireTransport {
+impl Transport for SocketTransport {
     fn endpoint(&self) -> &ClientEndpoint {
         &self.endpoint
     }

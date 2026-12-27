@@ -129,7 +129,7 @@ fn wait_with_output(mut child: std::process::Child) -> std::io::Result<std::proc
 }
 
 /// `Command::output`, with the wait for exit outside the fork lock: stdout
-/// and stderr captured, stdin closed, as `output` itself wires them.
+/// and stderr captured, stdin closed, as `output` itself sets them up.
 ///
 /// # Errors
 /// Returns `spawn`'s error, or the child's own wait error.

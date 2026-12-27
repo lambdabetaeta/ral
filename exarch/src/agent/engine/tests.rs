@@ -4,7 +4,7 @@
 // sibling test in this lib binary is mid-run, and core's lock over those
 // cells is unreachable from here.
 #[cfg(unix)]
-mod wire;
+mod socket;
 
 /// A refused probe disconnects the engine with the transport's fault, the probe
 /// it names included.
@@ -36,7 +36,7 @@ fn a_rejected_probe_disconnects_with_its_fault() {
 fn read_disconnect_and_computation_refusal_keep_the_original_envelope() {
     use super::*;
     use ral_core::fact::ProtocolFailure;
-    use ral_core::protocol::WireError;
+    use ral_core::protocol::Fault;
 
     let original = Error::new(Reason::Protocol(Box::new(
         ProtocolFailure::VersionMismatch {
@@ -47,8 +47,8 @@ fn read_disconnect_and_computation_refusal_keep_the_original_envelope() {
     .with_context("original attach context")
     .with_hint("first")
     .with_hint("second");
-    let wire = WireError::from(original.clone());
-    let lost = Disconnect::Refused(wire);
+    let fault = Fault::from(original.clone());
+    let lost = Disconnect::Refused(fault);
     let engine = Engine::Identity(Arc::new(crate::boot::test_transport()));
     let lost = Unanswered::Disconnected(lost);
     assert_eq!(

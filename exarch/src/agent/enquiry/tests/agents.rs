@@ -239,7 +239,7 @@ fn read_answers_a_reply_until_a_follow_up_works_and_after_the_helper_ends() {
 /// arrives as it was written.
 #[test]
 fn read_refuses_each_status_that_is_no_reply() {
-    use ral_core::protocol::WireError;
+    use ral_core::protocol::Fault;
 
     let original = Error::new(Reason::Protocol(Box::new(
         ProtocolFailure::VersionMismatch {
@@ -276,7 +276,7 @@ fn read_refuses_each_status_that_is_no_reply() {
             assert_eq!(error.reason, refusal(failed));
             assert_eq!(error.hints(), []);
         }
-        let refused = Cause::Refused(WireError::from(original.clone()));
+        let refused = Cause::Refused(Fault::from(original.clone()));
         helper
             .mailbox
             .deliver_report(Status::Failed(refused))

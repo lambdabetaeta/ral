@@ -1,4 +1,4 @@
-//! The wire form of traces and their parts: read back checked, never reopened.
+//! Traces and their parts as encoded: read back checked, never reopened.
 
 use super::super::super::exclusion::{Excluded, ExclusionEvidence};
 use super::super::super::names::{EntryName, RootName};
@@ -41,8 +41,8 @@ fn os(raw: &str) -> FOValue {
     OsString::from(raw).encode()
 }
 
-/// A trace's wire form, each field as given.
-fn wire(root: FOValue, steps: FOValue, tail: FOValue) -> FOValue {
+/// A trace record with each field as given.
+fn trace_record(root: FOValue, steps: FOValue, tail: FOValue) -> FOValue {
     record_map(vec![
         ("root".into(), root),
         ("root_id".into(), id().encode()),
@@ -120,9 +120,9 @@ fn an_identity_is_its_fixed_width_fields_and_nothing_else() {
     ));
 }
 
-/// Why `wire` spells no `T`.
-fn refused<T: Datum + std::fmt::Debug>(wire: &FOValue) -> LexicalPathFailure {
-    match *T::decode(wire).unwrap_err().cause {
+/// Why `encoded` spells no `T`.
+fn refused<T: Datum + std::fmt::Debug>(encoded: &FOValue) -> LexicalPathFailure {
+    match *T::decode(encoded).unwrap_err().cause {
         DecodeCause::Path { cause, .. } => cause,
         other => panic!("not a path refusal: {other:?}"),
     }
@@ -160,13 +160,13 @@ fn a_refused_name_retains_its_logical_field_path() {
     let steps = FOValue::List {
         items: vec![step].into(),
     };
-    let wire = wire(
+    let encoded = trace_record(
         original.root.encode(),
         steps,
         Vec::<EntryName>::new().encode(),
     );
     assert_eq!(
-        Trace::decode(&wire).unwrap_err().path,
+        Trace::decode(&encoded).unwrap_err().path,
         [
             Projection::Field("steps".into()),
             Projection::Index(0_usize.into()),
@@ -223,12 +223,12 @@ fn a_trace_goes_on_only_past_directories() {
         (vec![file.clone(), dir], vec![], false),
         (vec![file.clone()], more(), false),
     ] {
-        let wire = wire(
+        let encoded = trace_record(
             original.root.clone().encode(),
             steps.encode(),
             tail.encode(),
         );
-        let cause = Trace::decode(&wire).err().map(|why| *why.cause);
+        let cause = Trace::decode(&encoded).err().map(|why| *why.cause);
         assert_eq!(cause, (!whole).then_some(DecodeCause::NonDirectorySpine));
     }
 }
@@ -249,8 +249,8 @@ fn excluded_validates_both_unheld_traces() {
         ExclusionEvidence::unheld(trace.clone()),
         Some(ExclusionEvidence::unheld(trace)),
     );
-    let wire = excluded.clone().encode();
-    let decoded = Excluded::decode(&wire).unwrap();
+    let encoded = excluded.clone().encode();
+    let decoded = Excluded::decode(&encoded).unwrap();
     assert_eq!(decoded, excluded);
     assert_eq!(decoded.evidence().count(), 2);
     #[cfg(unix)]

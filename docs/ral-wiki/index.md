@@ -100,7 +100,7 @@ Six layers, each with a different relationship to staleness:
 ### Processes and cancellation
 
 - [[internals/an-external-end-to-end|an-external-end-to-end]] — An external runs in prepare, start and ending stages; each has one place where failures become the run's error, with blame decided by where the failure arose.
-- [[internals/pipeline-execution|pipeline-execution]] — A pipeline is wired with positional OS pipes: externals share one process group the shell is not in, ral stages are threads, and drains own their readers before any spawn.
+- [[internals/pipeline-execution|pipeline-execution]] — A pipeline is connected by positional OS pipes: externals share one process group the shell is not in, ral stages are threads, and drains own their readers before any spawn.
 - [[internals/pipeline-collector|pipeline-collector]] — One collector settles a pipeline by a pure fold over lifecycle events, forgives only what it caused, and kills everything before joining anything.
 - [[internals/output-capture-and-detachment|output-capture-and-detachment]] — A run settles captured child output before publication: ordinary delivery ends at EOF, while a reader-gone cut or hand-off delivers a finite prefix.
 - [[internals/workers|workers]] — A worker is a block on its own thread under the frame that owns it, a gather or the session; its handle is claimed once and its output buffered.

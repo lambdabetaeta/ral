@@ -38,7 +38,7 @@ Both are a `Table`, whose meet is the pointwise law `⟦a ∧ b⟧ = ⟦a⟧ ∧
 
 ## Guard and projection read one fold
 
-**For host filesystem projections, guard and sandbox read one fold and judge it on different evidence.** `region` meets each layer's table for the operation: the allows meet and the exclusions join. A read then joins the system reads in `Baseline` after the meet, so only a `deny` removes them. They are host state, resolved once where the `Runtime` is built and passed to every reader; no stack holds them and no wire carries them.
+**For host filesystem projections, guard and sandbox read one fold and judge it on different evidence.** `region` meets each layer's table for the operation: the allows meet and the exclusions join. A read then joins the system reads in `Baseline` after the meet, so only a `deny` removes them. They are host state, resolved once where the `Runtime` is built and passed to every reader; no stack holds them and they are never sent.
 
 - The guard folds the stack's resolved layers on every check and asks `withheld`, which cites an exclusion that applies or a missing allowance.
 - The sandbox folds once at spawn, when it writes the profile. Allowances render at their resolved positions; exclusions render from the paths their walks held. Redirecting an allowance's resolved position causes the launch to be refused.

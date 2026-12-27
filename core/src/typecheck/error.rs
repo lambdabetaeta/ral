@@ -248,7 +248,7 @@ pub enum Reason {
 }
 
 /// Which stage-root redirect answers a stage's reads, and so leaves nothing
-/// for the wire feeding it.  Only these two forms bind standard input; the
+/// for the pipe feeding it.  Only these two forms bind standard input; the
 /// writing modes cannot appear here.
 #[derive(Debug, Clone, Copy)]
 pub enum StdinFeed {

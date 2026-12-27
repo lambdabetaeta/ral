@@ -15,7 +15,7 @@ use ral_core::own::OwnDir;
 use ral_core::path::FarPath;
 use ral_core::process::Scope;
 use ral_core::protocol::Origin;
-use ral_core::protocol::channel::WireStream;
+use ral_core::protocol::channel;
 use ral_core::sync::LockExt;
 use rustix::process::{Pid, Signal, kill_process_group};
 use std::io::{self, Read, Write};
@@ -233,13 +233,13 @@ impl Route {
         secret: Option<&Token>,
         patience: Duration,
         within: Option<Stop<'_>>,
-    ) -> Result<(Link, WireStream, T), LocationError> {
+    ) -> Result<(Link, channel::Stream, T), LocationError> {
         let words: Vec<&str> = (["place", verb, self.run.as_str()].into_iter())
             .chain(ids.iter().map(|id| id.as_str()))
             .collect();
         let (near, link) =
             Link::open(&self.place.run, &words).map_err(|e| self.failed(unstarted(&e)))?;
-        let mut stream = WireStream::from(near);
+        let mut stream = channel::Stream::from(near);
         if let Some(secret) = secret {
             // A link that is already gone shows in the read.
             let _ = stream.write_all(secret.as_str().as_bytes());
@@ -284,7 +284,7 @@ fn unstarted(error: &io::Error) -> PlaceFailure {
 
 /// What comes up to the first newline, or to the end, or until it fills `room`.
 fn first_line(
-    stream: &mut WireStream,
+    stream: &mut channel::Stream,
     room: usize,
     patience: Duration,
     within: Option<Stop<'_>>,

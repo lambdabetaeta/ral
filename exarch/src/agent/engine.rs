@@ -1,4 +1,4 @@
-//! An agent's ral engine, in-process or over a wire.
+//! An agent's ral engine, in-process or over a socket.
 
 use crate::agent::Reaper;
 use crate::bus::AgentAddress;
@@ -6,7 +6,7 @@ use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, Loca
 use crate::record::{FarEngine, Transient};
 use crate::shell_eval::surface;
 use ral_core::carrier::{
-    Disconnect, IdentityTransport, ProbeError, Stoppable, Transport, Unanswered, WireTransport,
+    Disconnect, IdentityTransport, ProbeError, SocketTransport, Stoppable, Transport, Unanswered,
 };
 use ral_core::data::FOValue;
 use ral_core::error::Error;
@@ -38,8 +38,8 @@ pub(super) fn deferred_sink(address: &AgentAddress, generation: u64) -> Arc<dyn 
 
 pub(crate) enum Engine {
     Identity(Arc<IdentityTransport>),
-    Wire {
-        transport: Box<WireTransport>,
+    Socket {
+        transport: Box<SocketTransport>,
         reaper: Box<dyn Reaper>,
     },
 }
@@ -49,21 +49,21 @@ impl Engine {
     pub(crate) fn identity(&self) -> &Arc<IdentityTransport> {
         match self {
             Self::Identity(transport) => transport,
-            Self::Wire { .. } => panic!("expected an identity engine"),
+            Self::Socket { .. } => panic!("expected an identity engine"),
         }
     }
 
     pub(crate) fn transport(&self) -> &dyn Transport {
         match self {
             Self::Identity(transport) => &**transport,
-            Self::Wire { transport, .. } => &**transport,
+            Self::Socket { transport, .. } => &**transport,
         }
     }
 
     pub(crate) fn install(&self, address: &AgentAddress, generation: u64) {
         self.transport()
             .set_deferred_sink(deferred_sink(address, generation));
-        if let Self::Wire { transport, .. } = self {
+        if let Self::Socket { transport, .. } = self {
             let (id, publisher) = (address.id(), Arc::clone(address.run().publisher()));
             transport.watch_silence(move |silent| {
                 publisher.transient(id, Transient::ShellSilent(silent));
@@ -74,7 +74,7 @@ impl Engine {
     pub(crate) fn far(&self) -> Option<FarEngine> {
         match self {
             Self::Identity(_) => None,
-            Self::Wire { reaper, .. } => reaper.far(),
+            Self::Socket { reaper, .. } => reaper.far(),
         }
     }
 
@@ -109,7 +109,7 @@ impl Engine {
         match self {
             Self::Identity(transport) => transport.end().map_err(LocationError::WorkersSurvived),
             // The reaper, not the session's goodbye, certifies the end.
-            Self::Wire { transport, reaper } => {
+            Self::Socket { transport, reaper } => {
                 let parted = transport.end(Some(within)).is_ok();
                 reaper.reap((!parted).then_some(within))
             }

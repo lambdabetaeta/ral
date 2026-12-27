@@ -3,7 +3,7 @@ use crate::authority::policy::GrantStack;
 use crate::carrier::testkit::{
     BARE, assert_normalized, definition, enquiring_runtime, foreign_frame, host_error,
 };
-use crate::carrier::{Host, IdentityTransport, Transport, WireTransport, dispatch_to_report};
+use crate::carrier::{Host, IdentityTransport, SocketTransport, Transport, dispatch_to_report};
 use crate::data::datum::untag;
 use crate::fact::{ExitCode as _, FrameTooLarge, OWN_FAILURE, WorkerState};
 use crate::path::EnginePath;
@@ -32,10 +32,10 @@ fn cancelled() -> SessionScope {
 
 fn enquiries(
     send: impl Fn(&PendingEnquiries, EnquiryId) -> Result<(), WriteError> + Send + Sync + 'static,
-) -> WireEnquiries {
+) -> Enquiries {
     let pending = Arc::new(PendingEnquiries::default());
     let sent = Arc::clone(&pending);
-    WireEnquiries {
+    Enquiries {
         id: DispatchId(1),
         pending,
         send_event: Arc::new(move |_, event| {
@@ -48,7 +48,7 @@ fn enquiries(
 }
 
 /// Every way out of an enquiry deregisters it.
-fn assert_drained(enquiries: &WireEnquiries) {
+fn assert_drained(enquiries: &Enquiries) {
     assert!(enquiries.pending.senders.lock_ignore_poison().is_empty());
 }
 
@@ -157,7 +157,7 @@ fn session(
 ) -> (UnixStream, Session) {
     let (front, back) = crate::process::cloexec_socketpair().unwrap();
     let engine = std::thread::spawn(move || {
-        let channel = WireChannel::from_stream(back);
+        let channel = channel::Channel::from_stream(back);
         engine_session(
             channel,
             definitions,
@@ -178,7 +178,7 @@ fn attach(definition: &str) -> Attach {
 }
 
 struct Front {
-    channel: WireChannel,
+    channel: channel::Channel,
     /// Kept to half-close: the engine reads EOF while its reports still cross.
     end: UnixStream,
     /// Frames read past while awaiting another.
@@ -204,7 +204,7 @@ impl Front {
         let (front, engine) = session(&DEFINITIONS, write_stall);
         Self {
             end: front.try_clone().unwrap(),
-            channel: WireChannel::from_stream(front),
+            channel: channel::Channel::from_stream(front),
             seen: Vec::new(),
             engine,
         }
@@ -366,7 +366,7 @@ fn an_interrupt_unwinds_the_run_it_names_and_the_session_lives_on() {
 
 /// The root request latches: a run dispatched after it is cancelled too.
 #[test]
-fn a_process_terminate_ends_the_wire_engines_session() {
+fn a_process_terminate_ends_the_socket_engines_session() {
     let _alone = alone();
     let mut front = Front::attached(PATIENCE);
     front.dispatch(1, "$[1 + 1]");
@@ -401,7 +401,7 @@ fn a_worker_settled_after_its_dispatch_crosses_as_a_session_frame() {
 /// The writer is recorded as at fault before the reader can see the socket's end.
 #[test]
 fn a_failed_write_is_recorded_and_shuts_the_channel() {
-    let (channel, mut peer) = WireChannel::pair().unwrap();
+    let (channel, mut peer) = channel::Channel::pair().unwrap();
     channel
         .set_write_deadline(Duration::from_millis(5))
         .unwrap();
@@ -422,7 +422,7 @@ fn a_front_end_that_falls_silent_is_treated_as_dead() {
     let session = |patience| {
         let (front, back) = crate::process::cloexec_socketpair().unwrap();
         let engine = std::thread::spawn(move || {
-            let (channel, house) = (WireChannel::from_stream(back), GrantStack::default());
+            let (channel, house) = (channel::Channel::from_stream(back), GrantStack::default());
             engine_session(channel, &BARE, &house, patience, PATIENCE)
         });
         (front, engine)
@@ -460,10 +460,10 @@ fn a_front_end_that_stops_reading_is_treated_as_dead() {
     assert_eq!(front.engine.join().unwrap(), OWN_FAILURE.get());
 }
 
-// ── The session, against the wire carrier ─────────────────────────────
+// ── The session, against the socket carrier ─────────────────────────────
 
-fn adopt(front: UnixStream, definition: &str) -> WireTransport {
-    let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
+fn adopt(front: UnixStream, definition: &str) -> SocketTransport {
+    let transport = SocketTransport::adopt(front, Liveness::default()).unwrap();
     transport.attach(attach(definition));
     transport.await_attached(None).unwrap();
     transport
@@ -533,9 +533,9 @@ fn both_carriers_surface_before_they_ask_and_report_the_answer_or_refusal() {
     let _alone = alone();
     exercise(&IdentityTransport::boot(&DEFINITIONS, attach("asking")).unwrap());
     let (front, engine) = session(&DEFINITIONS, PATIENCE);
-    let wire = adopt(front, "asking");
-    exercise(&wire);
-    wire.end(None).unwrap();
+    let transport = adopt(front, "asking");
+    exercise(&transport);
+    transport.end(None).unwrap();
     assert_eq!(engine.join().unwrap(), 0);
 }
 
@@ -635,22 +635,22 @@ fn both_carriers_run_aside_without_powers_names_or_workers() {
     let _alone = alone();
     exercise(&IdentityTransport::boot(&DEFINITIONS, attach("beside")).unwrap());
     let (front, engine) = session(&DEFINITIONS, PATIENCE);
-    let wire = adopt(front, "beside");
-    exercise(&wire);
-    wire.end(None).unwrap();
+    let transport = adopt(front, "beside");
+    exercise(&transport);
+    transport.end(None).unwrap();
     assert_eq!(engine.join().unwrap(), 0);
 }
 
-/// `run` over a bare wire engine, and the frames the front end sent it. The
+/// `run` over a bare socket engine, and the frames the front end sent it. The
 /// relay records each before the engine can answer it.
-fn relayed<R>(run: impl FnOnce(&WireTransport) -> R) -> (R, Vec<Frame>) {
+fn relayed<R>(run: impl FnOnce(&SocketTransport) -> R) -> (R, Vec<Frame>) {
     let _alone = alone();
     let (front, relay_front) = crate::process::cloexec_socketpair().unwrap();
     let (relay_back, engine) = session(&BARE, PATIENCE);
     let end = relay_back.try_clone().unwrap();
-    let mut from_front = WireChannel::from_stream(relay_front);
+    let mut from_front = channel::Channel::from_stream(relay_front);
     let mut to_front = from_front.try_clone().unwrap();
-    let mut from_back = WireChannel::from_stream(relay_back);
+    let mut from_back = channel::Channel::from_stream(relay_back);
     let mut to_back = from_back.try_clone().unwrap();
     let uplink = std::thread::spawn(move || {
         let mut frames = Vec::new();
@@ -691,12 +691,12 @@ fn relayed<R>(run: impl FnOnce(&WireTransport) -> R) -> (R, Vec<Frame>) {
     (result, frames.into_iter().filter(traffic).collect())
 }
 
-fn dispatch(transport: &WireTransport, source: &str, within: Option<&Scope>) -> Report {
+fn dispatch(transport: &SocketTransport, source: &str, within: Option<&Scope>) -> Report {
     dispatch_to_report(transport, captured(source), &mut (), within).unwrap()
 }
 
 #[test]
-fn cancelling_within_strikes_its_wire_dispatch_once_and_not_the_next() {
+fn cancelling_within_strikes_its_socket_dispatch_once_and_not_the_next() {
     let tmp = tempfile::tempdir().unwrap();
     let running = tmp.path().join("running");
     let source = format!("sh -c 'touch {}; exec sleep 30'", running.display());

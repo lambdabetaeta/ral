@@ -5,7 +5,7 @@
 ## Why
 
 - A `Bool` is data, not a verdict ([[design/failure|failure]]); a stored last status would make `false` a verdict again at the process boundary.
-- With no register there is nothing to reset on a function entry, mirror on the wire, or restore at a panic checkpoint.
+- With no register there is nothing to reset on a function entry, mirror in the protocol, or restore at a panic checkpoint.
 - A script whose last statement is `false` exits 0; `exit n` exits `n`; a failure exits with its code.
 
 ## Where

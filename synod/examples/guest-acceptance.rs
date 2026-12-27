@@ -18,12 +18,12 @@ use exarch::house::House;
 use exarch::policy::Profile;
 use exarch::vm::{Folder, boot_media, boot_with, root_engine};
 use guest_abi::init::Serial;
-use ral_core::carrier::{WireTransport, dispatch_to_report};
+use ral_core::carrier::{SocketTransport, dispatch_to_report};
 use ral_core::egress::Host;
 use ral_core::fact::{Denial, Ending, ExitCode as _, Failure, Reason};
 use ral_core::own::OwnDir;
 use ral_core::path::shown;
-use ral_core::protocol::channel::{Liveness, WireStream};
+use ral_core::protocol::channel::{self, Liveness};
 use ral_core::protocol::{Attach, Ran, Report, Run};
 use ral_core::source::SourceOrigin;
 use ral_core::sync::LockExt as _;
@@ -123,7 +123,7 @@ fn accept(house: &House, profile: Profile, cases: &[&Case]) -> Result<Vec<String
         mut machine,
         control,
     } = booted;
-    let run = |mut control: WireStream| -> Result<Vec<String>, String> {
+    let run = |mut control: channel::Stream| -> Result<Vec<String>, String> {
         machine.mount(&name, &share).map_err(|why| {
             let detail = match why {
                 MountError::Refused(why) => why.worded(|path| shown(path)).to_string(),
@@ -141,7 +141,7 @@ fn accept(house: &House, profile: Profile, cases: &[&Case]) -> Result<Vec<String
                 "expected root engine serial 0 on the control connection, got {serial}"
             ));
         }
-        let transport = WireTransport::adopt(control, Liveness::default())
+        let transport = SocketTransport::adopt(control, Liveness::default())
             .map_err(|why| format!("could not adopt the guest control connection: {why}"))?;
         transport.attach(Attach::fresh(spec, session));
         transport
@@ -268,7 +268,7 @@ struct Refused<'a> {
 type Case = (&'static str, &'static str, Expect);
 
 fn check(
-    transport: &WireTransport,
+    transport: &SocketTransport,
     name: &str,
     source: &str,
     expected: Expect,

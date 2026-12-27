@@ -158,7 +158,7 @@ mod tests {
         assert_eq!(note, "");
     }
 
-    /// The wire report for `ending`, that of a lone command.
+    /// The protocol report for `ending`, that of a lone command.
     fn projected(ending: End) -> Ran {
         let shell = crate::test_helper::core_shell();
         let report = RunReport::Ran {

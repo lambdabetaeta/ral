@@ -15,7 +15,7 @@ use crate::data::datum::Datum;
 use crate::fact::DecodeFailure;
 use crate::path::{LexicalPath, RealPath};
 
-/// An exclusion's trace and optional Unix handle. The wire carries only the trace.
+/// An exclusion's trace and optional Unix handle. Only the trace is sent.
 #[derive(Clone, Debug)]
 pub struct ExclusionEvidence {
     trace: Trace,

@@ -250,7 +250,7 @@ fn a_stop_over_a_silent_link_returns_and_the_shell_stays() {
     let freeze = |now| frozen.store(now, Ordering::SeqCst);
     let factory = FakeFactory::new([Guest::Freezes(Arc::clone(&frozen))]);
     let launch = crate::agent::TestLaunch::new("system");
-    let (mut session, _scratch) = Agent::wire_for_test(launch, factory.clone());
+    let (mut session, _scratch) = Agent::socket_for_test(launch, factory.clone());
     let dir = tmp("silent-link");
     let quoted = |name: &str| {
         let path = ral_core::path::shown(dir.path().join(name));

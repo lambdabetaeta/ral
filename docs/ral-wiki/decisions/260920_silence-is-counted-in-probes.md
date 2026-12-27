@@ -2,7 +2,7 @@
 status: active
 verified_at_commit: a69ebf6f9
 verified_at_date: 2026-12-24
-anchors: [Line::heard, Line::wait, Liveness, WireTransport::adopt]
+anchors: [Line::heard, Line::wait, Liveness, SocketTransport::adopt]
 ---
 
 # Silence is counted in probes, not in clock
@@ -32,7 +32,7 @@ anchors: [Line::heard, Line::wait, Liveness, WireTransport::adopt]
 
 ## Where
 
-- `core/src/carrier/wire/front.rs`: `WireTransport::adopt` sets the deadline.
-- `core/src/carrier/wire/line.rs`: `Line::heard` records `Disconnect::Lost(ConnectionFailure::Silent(deadline))`; `Line::wait` gives a wait up without a disconnect; `Line::write_to` records a write failure.
+- `core/src/carrier/socket/front.rs`: `SocketTransport::adopt` sets the deadline.
+- `core/src/carrier/socket/line.rs`: `Line::heard` records `Disconnect::Lost(ConnectionFailure::Silent(deadline))`; `Line::wait` gives a wait up without a disconnect; `Line::write_to` records a write failure.
 - `core/src/protocol/channel.rs`: `Liveness`, `Liveness::probes`.
-- `core/src/carrier/wire/serve.rs`: the engine's silent-tick count.
+- `core/src/carrier/socket/serve.rs`: the engine's silent-tick count.

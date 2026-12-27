@@ -215,7 +215,7 @@ impl Cols {
 
 /// The one dispatch every [`Mark`] variant routes through, shared by
 /// [`render_card_unframed`] and [`render_framed`], so a new variant cannot be
-/// wired into one interpreter and forgotten in the other.  Every arm lays out
+/// connected to one interpreter and forgotten in the other.  Every arm lays out
 /// at `width`, so a mark's rows are already the rows it is shown as.
 fn render_mark(mark: &Mark, cols: Cols, width: usize, at: Detail) -> Vec<Line<'static>> {
     match mark {

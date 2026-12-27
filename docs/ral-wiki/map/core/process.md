@@ -23,7 +23,7 @@ covers_paths: [core/src/process/, core/src/process.rs]
 - `landlock.rs` (Linux) — `Ruleset`, `Rights`, `Scoped`: allocation-free UAPI shared by the jail and projection.
 - `seccomp.rs` (Linux x86-64 and aarch64) — `Programs`, the compiled BPF stack the jail installs; `authority` compiles it ([[decisions/260906_seccomp-is-a-typed-deny-set|seccomp-is-a-typed-deny-set]]).
 - `root.rs` (Linux) — `shed`, `regain`, `as_root`: a guest engine's root, kept as its saved uid alone ([[internals/the-guest|the-guest]]).
-- `seal.rs` — `seal` makes this process non-dumpable on Linux: exarch, a place's keeper and every wire engine ([[invariants/a-provider-key-never-reaches-a-child|a-provider-key-never-reaches-a-child]]).
+- `seal.rs` — `seal` makes this process non-dumpable on Linux: exarch, a place's keeper and every socket engine ([[invariants/a-provider-key-never-reaches-a-child|a-provider-key-never-reaches-a-child]]).
 - `domain.rs`, `domain/linux.rs` — guest command lifetime domains, one cgroup per launch: `Session` owns each `RetainedCgroup` with its `RetentionReason`, queues `CgroupNotice`s, and exposes probe rows as `RetainedCgroupRow` ([[decisions/261212_a-commands-remnants-belong-to-its-session|a-commands-remnants-belong-to-its-session]], [[invariants/nothing-outlives-its-session-but-detach|nothing-outlives-its-session-but-detach]]).
 
 ## Groups, children and reaping

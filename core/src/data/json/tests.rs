@@ -353,7 +353,7 @@ fn a_value_crosses_as_the_list_of_its_tokens() {
 }
 
 #[test]
-fn deep_values_cross_the_wire() {
+fn deep_values_round_trip_as_json() {
     on_a_small_stack(|| {
         let value = deep_mixed(DEPTH);
         for back in [
@@ -366,7 +366,7 @@ fn deep_values_cross_the_wire() {
 }
 
 #[test]
-fn a_malformed_wire_value_is_refused_at_its_token() {
+fn a_malformed_json_value_is_refused_at_its_token() {
     let nan = f64::NAN.to_bits();
     let float = format!(r#"[{{"float":{nan}}}]"#);
     let base64 = Base64Failure::InvalidByte {

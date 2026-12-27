@@ -74,7 +74,7 @@ fn each_agent_resolves_the_template_under_its_own_name_and_grants() {
 }
 
 /// A guest root carries its ceiling unresolved in `FreshSession::host_config`, beside no
-/// grants resolved on this host: the only wire root there is.
+/// grants resolved on this host: the only socket root there is.
 #[cfg(unix)]
 #[test]
 fn a_guest_root_carries_its_ceiling_unresolved() {

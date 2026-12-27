@@ -18,11 +18,11 @@ use crate::fact::{
     ProtocolPeer, ProtocolPhase, Reason,
 };
 use crate::process::{POLL_SLICE, RootCause, Scope, wait_ended};
-use crate::protocol::channel::{WireChannel, WriteError};
+use crate::protocol::channel::{self, WriteError};
 use crate::protocol::frame::encode;
 use crate::protocol::{
-    Attach, DispatchId, EnquiryId, Event, Frame, FreshSession, Origin, PROTOCOL_VERSION, Report,
-    Run, SessionEvent, WireError,
+    Attach, DispatchId, EnquiryId, Event, Fault, Frame, FreshSession, Origin, PROTOCOL_VERSION,
+    Report, Run, SessionEvent,
 };
 use crate::shell::run::{ReportFault, RunRequest};
 use crate::shell::runtime::{Break, DeferredSink, EnquiryHandler, Settled};
@@ -32,20 +32,20 @@ use crate::sync::LockExt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-/// A failed write sets `wire_fault`, so that the reader can tell it from a clean EOF, and then
+/// A failed write sets `channel_fault`, so that the reader can tell it from a clean EOF, and then
 /// shuts the socket under the write lock. A poisoned lock may hide a partial write and must
 /// stay poisoned.
 fn write_or_disconnect(
-    writer: &Mutex<WireChannel>,
-    wire_fault: &AtomicBool,
+    writer: &Mutex<channel::Channel>,
+    channel_fault: &AtomicBool,
     frame: Frame,
 ) -> Result<(), WriteError> {
     let encoded = encode(frame).map_err(WriteError::Unencodable)?;
     let mut channel = writer
         .lock_strict()
-        .expect("a poisoned wire channel stays poisoned");
+        .expect("a poisoned channel stays poisoned");
     channel.put(&encoded).map_err(|_| {
-        wire_fault.store(true, Ordering::SeqCst);
+        channel_fault.store(true, Ordering::SeqCst);
         channel.shutdown();
         WriteError::Disconnected
     })
@@ -53,8 +53,8 @@ fn write_or_disconnect(
 
 /// Oversized reports and readings are replaced with a fault for the same dispatch.
 fn engine_write(
-    writer: &Mutex<WireChannel>,
-    wire_fault: &AtomicBool,
+    writer: &Mutex<channel::Channel>,
+    channel_fault: &AtomicBool,
     frame: Frame,
 ) -> Result<(), WriteError> {
     let replaceable = match &frame {
@@ -68,19 +68,22 @@ fn engine_write(
         } => Some((*id, true)),
         _ => None,
     };
-    match (write_or_disconnect(writer, wire_fault, frame), replaceable) {
+    match (
+        write_or_disconnect(writer, channel_fault, frame),
+        replaceable,
+    ) {
         (Err(WriteError::Unencodable(e)), Some((id, reading))) => {
             let event = fault(reading, ReportFault::Unencodable(e));
-            write_or_disconnect(writer, wire_fault, Frame::Event { id, event })
+            write_or_disconnect(writer, channel_fault, Frame::Event { id, event })
         }
         (outcome, _) => outcome,
     }
 }
 
 /// Log and drop an unencodable frame when no reply can carry the error.
-fn engine_send(writer: &Mutex<WireChannel>, wire_fault: &AtomicBool, frame: Frame) {
+fn engine_send(writer: &Mutex<channel::Channel>, channel_fault: &AtomicBool, frame: Frame) {
     let kind = frame.kind();
-    if let Err(WriteError::Unencodable(e)) = engine_write(writer, wire_fault, frame) {
+    if let Err(WriteError::Unencodable(e)) = engine_write(writer, channel_fault, frame) {
         crate::errln!(
             "engine: dropped a {} frame: {}",
             kind.to_string(),
@@ -91,7 +94,7 @@ fn engine_send(writer: &Mutex<WireChannel>, wire_fault: &AtomicBool, frame: Fram
 
 /// Workers can settle after their dispatch ends, so send batches as `Frame::Session`.
 struct ChannelDeferredSink {
-    writer: Arc<Mutex<WireChannel>>,
+    writer: Arc<Mutex<channel::Channel>>,
     fault: Arc<AtomicBool>,
 }
 
@@ -118,11 +121,11 @@ const SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Default)]
 struct PendingEnquiries {
     next: AtomicU64,
-    senders: Mutex<HashMap<EnquiryId, mpsc::SyncSender<Result<FOValue, WireError>>>>,
+    senders: Mutex<HashMap<EnquiryId, mpsc::SyncSender<Result<FOValue, Fault>>>>,
 }
 
 impl PendingEnquiries {
-    fn answer(&self, eid: EnquiryId, answer: Result<FOValue, WireError>) {
+    fn answer(&self, eid: EnquiryId, answer: Result<FOValue, Fault>) {
         let sender = self.senders.lock_ignore_poison().remove(&eid);
         if let Some(tx) = sender {
             let _ = tx.send(answer);
@@ -131,13 +134,13 @@ impl PendingEnquiries {
 }
 
 /// Send a dispatch's enquiries and wait for answers or cancellation.
-struct WireEnquiries {
+struct Enquiries {
     id: DispatchId,
     send_event: DispatchEventSender,
     pending: Arc<PendingEnquiries>,
 }
 
-impl EnquiryHandler for WireEnquiries {
+impl EnquiryHandler for Enquiries {
     fn enquire(&self, req: FOValue, scope: &crate::process::Scope) -> Settled<FOValue> {
         let eid = EnquiryId(self.pending.next.fetch_add(1, Ordering::Relaxed));
         // Register before sending the enquiry so an immediate answer has a receiver.
@@ -166,7 +169,7 @@ impl EnquiryHandler for WireEnquiries {
         const ORPHANED: &str = "an enquiry lost its sender before receiving an answer";
 
         // A ready answer takes precedence over cancellation; check both before waiting.
-        let raised = |e: WireError| Break::from(e.into_error());
+        let raised = |e: Fault| Break::from(e.into_error());
         loop {
             match rx.try_recv() {
                 Ok(answer) => return answer.map_err(raised),
@@ -246,7 +249,7 @@ impl Drop for Dispatch {
 /// dead.
 ///
 /// # Panics
-/// Panics if the inherited wire channel cannot be cloned for the writer.
+/// Panics if the inherited socket cannot be cloned for the writer.
 pub fn run_engine(
     definitions: &'static [EngineDefinition],
     house: &GrantStack,
@@ -257,13 +260,13 @@ pub fn run_engine(
     let stream = unsafe { UnixStream::from_raw_fd(guest_abi::layout::ENGINE_FD) };
     // fd 3 survived exec into the engine. Set CLOEXEC before spawning any commands.
     if let Err(e) = rustix::io::fcntl_setfd(&stream, rustix::io::FdFlags::CLOEXEC) {
-        crate::errln!("engine: failed to set CLOEXEC on the wire fd: {e}");
+        crate::errln!("engine: failed to set CLOEXEC on the socket: {e}");
         site!(
             Silent::EngineAdoptExit,
             std::process::exit(OWN_FAILURE.get().into())
         );
     }
-    let reader_ch = WireChannel::from_stream(stream);
+    let reader_ch = channel::Channel::from_stream(stream);
     site!(
         Silent::EngineSessionExit,
         std::process::exit(
@@ -293,9 +296,9 @@ fn restore_process_cwd(attach: &Attach) {
 /// attach, protocol or I/O fault, or failed teardown.
 ///
 /// # Panics
-/// Panics if the wire channel cannot be cloned for the writer.
+/// Panics if the channel cannot be cloned for the writer.
 fn engine_session(
-    reader_ch: WireChannel,
+    reader_ch: channel::Channel,
     definitions: &'static [EngineDefinition],
     house: &GrantStack,
     silence: Duration,
@@ -306,14 +309,14 @@ fn engine_session(
         .set_write_deadline(write_stall)
         .expect("set write deadline on engine channel");
     let writer = Arc::new(Mutex::new(writer_ch));
-    let wire_fault = Arc::new(AtomicBool::new(false));
+    let channel_fault = Arc::new(AtomicBool::new(false));
 
     // An engine may be made long before it is spoken to; the read below meets any error.
     let _ = reader_ch.poll_readable(None);
     let mut read_frame = {
         // Shut without the write lock, which a stalled write holds.
         let socket = reader_ch.try_clone().expect("try_clone engine channel");
-        let wire_fault = Arc::clone(&wire_fault);
+        let channel_fault = Arc::clone(&channel_fault);
         let (mut reader_ch, mut silent_ticks) = (reader_ch, 0);
         move || {
             let read = reader_ch.read_frame_at(silence / TICKS, |came| {
@@ -323,7 +326,7 @@ fn engine_session(
                         "engine: front-end silent for {}s; failing the in-flight run and exiting",
                         silence.as_secs()
                     );
-                    wire_fault.store(true, Ordering::SeqCst);
+                    channel_fault.store(true, Ordering::SeqCst);
                     socket.shutdown();
                 }
             })?;
@@ -335,7 +338,7 @@ fn engine_session(
         crate::errln!("engine: {}", refused.plain());
         engine_send(
             &writer,
-            &wire_fault,
+            &channel_fault,
             Frame::Session(SessionEvent::Refused(refused.into())),
         );
         OWN_FAILURE.get()
@@ -380,7 +383,11 @@ fn engine_session(
         })
     };
 
-    engine_send(&writer, &wire_fault, Frame::Session(SessionEvent::Attached));
+    engine_send(
+        &writer,
+        &channel_fault,
+        Frame::Session(SessionEvent::Attached),
+    );
 
     // Keep the scopes on the reader thread for controls and teardown.
     let scopes = engine.scopes().clone();
@@ -389,7 +396,7 @@ fn engine_session(
     let (run_tx, run_rx) = mpsc::channel::<(Dispatch, WorkItem)>();
     let pending = Arc::new(PendingEnquiries::default());
     let send_event: DispatchEventSender = {
-        let (writer, fault) = (writer.clone(), wire_fault.clone());
+        let (writer, fault) = (writer.clone(), channel_fault.clone());
         Arc::new(move |id, event| engine_write(&writer, &fault, Frame::Event { id, event }))
     };
 
@@ -398,7 +405,7 @@ fn engine_session(
         let (send_event, pending) = (send_event.clone(), pending.clone());
         let deferred: Arc<dyn DeferredSink> = Arc::new(ChannelDeferredSink {
             writer: writer.clone(),
-            fault: wire_fault.clone(),
+            fault: channel_fault.clone(),
         });
         std::thread::spawn(move || {
             let mut engine = engine;
@@ -409,7 +416,7 @@ fn engine_session(
                 let probing = matches!(item, WorkItem::Probe(_));
                 let event = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match item {
                     WorkItem::Run(run, scope) => {
-                        let enquiry = WireEnquiries {
+                        let enquiry = Enquiries {
                             id,
                             send_event: send_event.clone(),
                             pending: pending.clone(),
@@ -480,7 +487,7 @@ fn engine_session(
             Frame::Answer { id, answer } => pending.answer(id, answer),
             Frame::Control(control) => scopes.apply(control),
             Frame::Detach => break SessionEnd::Detached,
-            Frame::Ping(seq) => engine_send(&writer, &wire_fault, Frame::Pong(seq)),
+            Frame::Ping(seq) => engine_send(&writer, &channel_fault, Frame::Pong(seq)),
             out_of_protocol @ (Frame::Attach(_)
             | Frame::Event { .. }
             | Frame::Session(..)
@@ -505,10 +512,10 @@ fn engine_session(
     if !worker.is_finished() || worker.join().is_err() || !workers.is_drained() {
         return OWN_FAILURE.get();
     }
-    let sound = || !wire_fault.load(Ordering::SeqCst);
+    let sound = || !channel_fault.load(Ordering::SeqCst);
     let ended_well = match end {
         SessionEnd::Detached if sound() => {
-            engine_send(&writer, &wire_fault, Frame::Session(SessionEvent::Ended));
+            engine_send(&writer, &channel_fault, Frame::Session(SessionEvent::Ended));
             sound()
         }
         SessionEnd::Closed => sound(),

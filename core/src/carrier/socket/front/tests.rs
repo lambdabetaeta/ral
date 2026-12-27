@@ -1,4 +1,4 @@
-//! `WireTransport` against a peer the test plays over a socket pair.
+//! `SocketTransport` against a peer the test plays over a socket pair.
 use super::super::line::ROOM;
 use super::*;
 use crate::carrier::dispatch_to_report;
@@ -14,17 +14,17 @@ use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(10);
 
-fn adopt(liveness: Liveness) -> (WireTransport, WireChannel) {
+fn adopt(liveness: Liveness) -> (SocketTransport, channel::Channel) {
     let (front, back) = UnixStream::pair().unwrap();
-    let transport = WireTransport::adopt(front, liveness).unwrap();
-    (transport, WireChannel::from_stream(back))
+    let transport = SocketTransport::adopt(front, liveness).unwrap();
+    (transport, channel::Channel::from_stream(back))
 }
 
-fn quiet() -> (WireTransport, WireChannel) {
+fn quiet() -> (SocketTransport, channel::Channel) {
     adopt(Liveness::default())
 }
 
-fn probed_every(interval: u64, deadline: u64) -> (WireTransport, WireChannel, u32) {
+fn probed_every(interval: u64, deadline: u64) -> (SocketTransport, channel::Channel, u32) {
     let deadline = Duration::from_millis(deadline);
     let liveness = Liveness {
         interval: Duration::from_millis(interval),
@@ -36,7 +36,7 @@ fn probed_every(interval: u64, deadline: u64) -> (WireTransport, WireChannel, u3
 }
 
 /// The heartbeat starts once the attach is written.
-fn attach(transport: &WireTransport) {
+fn attach(transport: &SocketTransport) {
     let root = || EnginePath::Host("/".into());
     transport.attach(Attach::new("repl", root()));
 }
@@ -45,7 +45,7 @@ fn closed(cause: ConnectionClosed) -> Disconnect {
     Disconnect::Lost(ConnectionFailure::Closed(cause))
 }
 
-fn closing_cause(transport: &WireTransport) -> Disconnect {
+fn closing_cause(transport: &SocketTransport) -> Disconnect {
     eventually(WAIT, || transport.disconnect_cause()).expect("a recorded cause")
 }
 
@@ -129,7 +129,7 @@ fn a_peer_without_a_byte_for_the_deadline_is_condemned() {
             deadline: Duration::from_millis(20),
             patience: Duration::from_millis(20),
         };
-        let transport = WireTransport::adopt(front, liveness).unwrap();
+        let transport = SocketTransport::adopt(front, liveness).unwrap();
         attach(&transport);
         back.write_all(begun).unwrap();
         let silent = ConnectionFailure::Silent(liveness.deadline);
@@ -147,7 +147,7 @@ fn a_frame_that_trickles_in_is_a_sign_of_life() {
         deadline: Duration::from_secs(1),
         patience: Duration::from_secs(1),
     };
-    let transport = WireTransport::adopt(front, liveness).unwrap();
+    let transport = SocketTransport::adopt(front, liveness).unwrap();
     attach(&transport);
     let mut whole = Vec::new();
     let attached = encode(Frame::Session(SessionEvent::Attached)).unwrap();
@@ -164,14 +164,14 @@ fn a_frame_that_trickles_in_is_a_sign_of_life() {
 // ── Over a silent engine ──────────────────────────────────────────────
 
 /// Silent after a few milliseconds, and never lost.
-fn patient() -> (WireTransport, WireChannel) {
+fn patient() -> (SocketTransport, channel::Channel) {
     let (transport, peer, _) = probed_every(5, 3_600_000);
     attach(&transport);
     (transport, peer)
 }
 
 /// The next frame that is not of the heartbeat, which is answered for as long.
-fn heard(peer: &mut WireChannel) -> Frame {
+fn heard(peer: &mut channel::Channel) -> Frame {
     loop {
         match peer.read_frame().unwrap().expect("a living front end") {
             Frame::Ping(seq) => peer.write_frame(Frame::Pong(seq)).unwrap(),
@@ -231,7 +231,7 @@ fn a_stop_ends_the_wait_for_a_silent_engine_and_the_next_request_waits_for_its_r
             (report, transport.probe(&Probe::Cwd, Some(&fresh)))
         });
         let refused = |why| Report::refused(Reason::raised(std::num::NonZeroU8::MIN, why));
-        let last = |peer: &mut WireChannel, id, surfaced, event| {
+        let last = |peer: &mut channel::Channel, id, surfaced, event| {
             let surface = Event::Surface(value(surfaced));
             peer.write_frame(Frame::Event { id, event: surface })
                 .unwrap();
@@ -441,7 +441,7 @@ fn a_hangup_records_the_disconnect() {
 fn a_failed_control_write_marks_the_transport_dead() {
     let (front, _back) = UnixStream::pair().unwrap();
     front.shutdown(std::net::Shutdown::Write).unwrap();
-    let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
+    let transport = SocketTransport::adopt(front, Liveness::default()).unwrap();
     transport.control().cancel(DispatchId(1));
     assert!(matches!(
         closing_cause(&transport),
@@ -474,7 +474,7 @@ fn a_session_frame_reaches_the_installed_sink_with_no_dispatch() {
 fn a_refusal_from_the_engine_is_the_attach_verdict() {
     let unknown = ProtocolFailure::UnknownDefinition("repl".into());
     let refused =
-        WireError::from(Error::new(Reason::Protocol(Box::new(unknown))).with_hint("ask the host"));
+        Fault::from(Error::new(Reason::Protocol(Box::new(unknown))).with_hint("ask the host"));
     let (transport, mut peer) = quiet();
     peer.write_frame(Frame::Session(SessionEvent::Refused(refused.clone())))
         .unwrap();
@@ -490,14 +490,14 @@ fn a_refusal_from_the_engine_is_the_attach_verdict() {
 fn an_engine_of_another_version_is_refused_by_its_version() {
     use std::io::Write as _;
     let (front, mut back) = UnixStream::pair().unwrap();
-    let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
+    let transport = SocketTransport::adopt(front, Liveness::default()).unwrap();
     attach(&transport);
     back.write_all(&foreign_frame()).unwrap();
     let mismatch = ProtocolFailure::VersionMismatch {
         front: PROTOCOL_VERSION,
         engine: PROTOCOL_VERSION + 1,
     };
-    let refused = WireError::from(Error::new(Reason::Protocol(Box::new(mismatch))));
+    let refused = Fault::from(Error::new(Reason::Protocol(Box::new(mismatch))));
     assert_eq!(
         transport.await_attached(None),
         Err(Unanswered::Disconnected(Disconnect::Refused(refused)))
@@ -530,7 +530,7 @@ fn a_partial_frame_is_the_disconnect_cause() {
     use crate::fact::{FrameFailure, FramePart};
     use std::io::Write as _;
     let (front, mut back) = UnixStream::pair().unwrap();
-    let transport = WireTransport::adopt(front, Liveness::default()).unwrap();
+    let transport = SocketTransport::adopt(front, Liveness::default()).unwrap();
     back.write_all(&[1, 0]).unwrap();
     back.shutdown(std::net::Shutdown::Write).unwrap();
     let partial = FrameFailure::Partial {
@@ -588,7 +588,8 @@ fn a_reader_panic_is_recorded() {
 
 #[test]
 fn a_dispatch_is_not_sent_once_disconnected_and_in_flight_once_written() {
-    let dispatch = |transport: &WireTransport| dispatch_to_report(transport, run(), &mut (), None);
+    let dispatch =
+        |transport: &SocketTransport| dispatch_to_report(transport, run(), &mut (), None);
     let (transport, mut peer) = quiet();
     let cause = closed(ConnectionClosed::TransportDropped);
     transport.disconnect(cause.clone());

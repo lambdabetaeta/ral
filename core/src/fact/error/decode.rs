@@ -102,7 +102,7 @@ pub enum JsonNumberFault {
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 #[allow(
     clippy::enum_variant_names,
-    reason = "names mirror base64::DecodeError variants and their wire labels"
+    reason = "names mirror base64::DecodeError variants and their encoded labels"
 )]
 pub enum Base64Failure {
     #[error("invalid base64 byte {byte} at index {index}")]

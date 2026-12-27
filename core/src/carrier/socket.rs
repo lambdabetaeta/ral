@@ -1,4 +1,4 @@
-//! [`WireTransport`] connects the front end to the engine process.
+//! [`SocketTransport`] connects the front end to the engine process.
 
 use crate::error::Error;
 use crate::fact::{ProtocolFailure, Reason};
@@ -8,7 +8,7 @@ pub(super) mod line;
 #[cfg(unix)]
 mod serve;
 
-pub use front::WireTransport;
+pub use front::SocketTransport;
 #[cfg(unix)]
 pub use serve::run_engine;
 

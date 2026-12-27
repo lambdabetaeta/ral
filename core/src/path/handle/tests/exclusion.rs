@@ -289,9 +289,9 @@ fn rehold_of_an_absent_name_keeps_its_directory_after_the_name_is_made() {
 #[test]
 fn reopening_exclusion_evidence_requires_its_recorded_identity() {
     let (dir, excluded) = secret();
-    let wire = excluded.clone().encode();
+    let encoded = excluded.clone().encode();
     let reheld = || {
-        let mut back = Excluded::decode(&wire).unwrap();
+        let mut back = Excluded::decode(&encoded).unwrap();
         assert_eq!(back.held_ids(), [None]);
         assert_eq!(current(&back), None);
         back.rehold();
@@ -312,8 +312,8 @@ fn rehold_refuses_a_spliced_ancestor_symlink() {
     dir.rename("a/d", "b/d");
     std::fs::remove_dir(dir.join("a")).unwrap();
     symlink("b", dir.join("a")).unwrap();
-    for wire in denied {
-        let mut back = Excluded::decode(&wire).unwrap();
+    for encoded in denied {
+        let mut back = Excluded::decode(&encoded).unwrap();
         back.rehold();
         assert_eq!(back.held_ids(), [None]);
     }

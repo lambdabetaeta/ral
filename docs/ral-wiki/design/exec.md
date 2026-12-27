@@ -76,7 +76,7 @@ The handoff and its refusal are [[internals/an-external-end-to-end|an-external-e
 
 ## Modes
 
-**Every mode performs the same operation; modes differ only in the context they wire around it.** Each runs the same three stages (prepare, start, ending) of [[internals/an-external-end-to-end|an-external-end-to-end]].
+**Every mode performs the same operation; modes differ only in the context they supply.** Each runs the same three stages (prepare, start, ending) of [[internals/an-external-end-to-end|an-external-end-to-end]].
 
 - **A plain command** runs, waits and classifies its end.
 - **A pipeline stage.** Only an external is a process; every other stage is a thread of ral's own process ([[decisions/260902_stages-are-threads|stages-are-threads]], [[design/pipelines|pipelines]], [[internals/pipeline-execution|pipeline-execution]]).

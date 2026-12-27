@@ -1,12 +1,12 @@
-//! The enquiries's wire arm: `` `start `` making an engine through a fake factory
+//! Enquiries over a socket: `` `start `` making an engine through a fake factory
 //! and a re-exec'd `--engine` child standing in for the guest daemon's
-//! spawn, the same vehicle the wire engine's own tests use, since a genuine
+//! spawn, the same vehicle the socket engine's own tests use, since a genuine
 //! vsock factory only means anything inside a real guest.
 
 use super::*;
 use crate::test_helper::{FakeFactory, Guest};
 
-fn with_wire_enquiries<R>(
+fn with_socket_enquiries<R>(
     factory: Arc<FakeFactory>,
     f: impl FnOnce(&mut Dispatch<'_>, Arc<Fleet>, &mut AgentMailbox) -> R,
 ) -> R {
@@ -29,7 +29,7 @@ fn parent_bytes() -> Marshalled {
 /// An engine the factory refuses, or that dies at birth, leaves the host its
 /// reason and no child.
 #[test]
-fn wire_spawn_registers_no_child_without_an_attached_engine() {
+fn socket_spawn_registers_no_child_without_an_attached_engine() {
     use crate::failure::{
         EngineCause, EngineFactoryFailure, EngineFailure, EngineStep, LocationError,
     };
@@ -39,7 +39,7 @@ fn wire_spawn_registers_no_child_without_an_attached_engine() {
         )))
     };
     for (guest, told) in [(Guest::Refuses(refused()), true), (Guest::Closes, false)] {
-        with_wire_enquiries(FakeFactory::new([guest]), |enquiries, _, _| {
+        with_socket_enquiries(FakeFactory::new([guest]), |enquiries, _, _| {
             let error = enquiries
                 .ask(start_req(parent_bytes(), "go", "stillborn"))
                 .unwrap_err();
@@ -65,7 +65,7 @@ fn wire_spawn_registers_no_child_without_an_attached_engine() {
 #[test]
 fn a_marshalled_parent_reaches_the_child_engine() {
     let factory = FakeFactory::new([Guest::Spawns]);
-    with_wire_enquiries(factory.clone(), |enquiries, _fleet, _agent| {
+    with_socket_enquiries(factory.clone(), |enquiries, _fleet, _agent| {
         let parent = parent_bytes();
         let child = enquiries
             .fleet

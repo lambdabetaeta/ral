@@ -7,7 +7,7 @@ use super::site::Silent;
 use crate::site::site;
 
 /// A host-local spelling of a VFS object for an OS sandbox rule. The rendered
-/// name depends on this host's filesystem and must not cross the wire.
+/// name depends on this host's filesystem and must not be sent.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Rendered(String);
 

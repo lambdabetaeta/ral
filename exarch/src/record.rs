@@ -88,7 +88,7 @@ pub(crate) const INVALID_INPUT: &str = "<invalid input>";
 
 /// The identity of an agent node — the trunk and every forked child alike.
 ///
-/// Opaque, and what crosses the wire: every `exarch-agents` tag and every `Signal`
+/// Opaque, and what crosses the protocol: every `exarch-agents` tag and every `Signal`
 /// names a node by this.  It is a routing key, not an authority — an `exarch-agents` tag
 /// resolves by name through the fleet, and the frontend matches an arriving
 /// id against the tab it was handed at that agent's birth.
@@ -619,7 +619,7 @@ pub enum Display {
         outcome: Status<()>,
         elapsed_ms: u64,
     },
-    /// A fact core observed, carried as its total wire form — the
+    /// A fact core observed, carried in its total encoding — the
     /// one display content the protocol records cannot supply.
     Observation {
         value: FOValue,

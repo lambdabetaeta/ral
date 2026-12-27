@@ -1,6 +1,6 @@
 //! A connection carries length-prefixed frames in either direction.
 //!
-//! Adopted VM sockets need not match the address family of [`WireStream`]:
+//! Adopted VM sockets need not match the address family of [`Stream`]:
 //! channel operations use connected streams without inspecting addresses.
 
 use super::Frame;
@@ -15,20 +15,20 @@ type Socket = std::os::unix::net::UnixStream;
 #[cfg(windows)]
 type Socket = std::net::TcpStream;
 
-/// An owned connected socket for [`WireChannel`]. Adopted VM sockets may use
+/// An owned connected socket for [`Channel`]. Adopted VM sockets may use
 /// another address family.
 ///
 /// A type of its own, so that a shutdown through any clone ends every read.
 #[derive(Debug)]
-pub struct WireStream(Socket);
+pub struct Stream(Socket);
 
-impl<S: Into<Socket>> From<S> for WireStream {
+impl<S: Into<Socket>> From<S> for Stream {
     fn from(socket: S) -> Self {
         Self(socket.into())
     }
 }
 
-impl WireStream {
+impl Stream {
     /// A second handle on the connection, which no process a run spawns receives.
     ///
     /// # Errors
@@ -112,13 +112,13 @@ impl WireStream {
     }
 }
 
-impl Read for WireStream {
+impl Read for Stream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         (&*self).read(buf)
     }
 }
 
-impl Write for WireStream {
+impl Write for Stream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         (&*self).write(buf)
     }
@@ -129,7 +129,7 @@ impl Write for WireStream {
 }
 
 /// As the socket's own: one thread may read while another writes.
-impl Read for &WireStream {
+impl Read for &Stream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         // On macOS a `read` that begins to wait can miss a shutdown landing just
         // then, and wait on; `poll` cannot.
@@ -145,7 +145,7 @@ impl Read for &WireStream {
     }
 }
 
-impl Write for &WireStream {
+impl Write for &Stream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         (&self.0).write(buf)
     }
@@ -157,7 +157,7 @@ impl Write for &WireStream {
 
 /// Reads a stream, telling after each wait of `tick` whether a byte came.
 struct Attentive<'a, F> {
-    stream: &'a mut WireStream,
+    stream: &'a mut Stream,
     tick: Duration,
     tell: F,
     /// The bytes read so far.
@@ -180,11 +180,11 @@ impl<F: FnMut(bool)> Read for Attentive<'_, F> {
     }
 }
 
-pub struct WireChannel {
-    stream: WireStream,
+pub struct Channel {
+    stream: Stream,
 }
 
-impl WireChannel {
+impl Channel {
     /// Two ends of one connection, for a front-end and an engine that share a
     /// process tree.
     ///
@@ -207,11 +207,11 @@ impl WireChannel {
     pub(crate) fn pair() -> io::Result<(Self, Self)> {
         use crate::site::{Silent, site};
         let listener = site!(
-            Silent::WirePairWindows,
+            Silent::SocketPairWindows,
             std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         )?;
         let a = site!(
-            Silent::WirePairWindows,
+            Silent::SocketPairWindows,
             std::net::TcpStream::connect(listener.local_addr()?)
         )?;
         let (b, _peer) = listener.accept()?;
@@ -223,7 +223,7 @@ impl WireChannel {
     /// Frame over an already-connected stream: one end of a `Self::pair`, or
     /// the virtual-socket connection into a guest VM — a backend's own
     /// `OwnedFd` or `OwnedSocket` converts straight in.
-    pub(crate) fn from_stream(stream: impl Into<WireStream>) -> Self {
+    pub(crate) fn from_stream(stream: impl Into<Stream>) -> Self {
         Self {
             stream: stream.into(),
         }
@@ -321,10 +321,10 @@ impl WireChannel {
 /// Why a frame did not cross.
 #[derive(Debug)]
 pub(crate) enum WriteError {
-    /// The frame cannot be encoded: the writer's fault, the wire untouched.
+    /// The frame cannot be encoded: the writer's fault; no bytes sent.
     #[cfg_attr(
         not(unix),
-        allow(dead_code, reason = "only a Unix engine writes to a wire")
+        allow(dead_code, reason = "only a Unix engine writes to a socket")
     )]
     Unencodable(FrameTooLarge),
     /// The write failed; the failure was recorded and the channel shut down.
@@ -400,7 +400,7 @@ mod tests {
     fn a_shutdown_ends_a_read_whenever_it_lands() {
         use std::sync::mpsc;
         use std::time::Instant;
-        let (hand, streams) = mpsc::channel::<WireStream>();
+        let (hand, streams) = mpsc::channel::<Stream>();
         let (reading, began) = mpsc::channel();
         let (ended, end) = mpsc::channel();
         std::thread::spawn(move || {
@@ -414,7 +414,7 @@ mod tests {
             if start.elapsed() > Duration::from_millis(200) {
                 break;
             }
-            let (near, _peer) = WireChannel::pair().unwrap();
+            let (near, _peer) = Channel::pair().unwrap();
             hand.send(near.stream.try_clone().unwrap()).unwrap();
             began.recv().unwrap();
             (0..spins).for_each(|_| std::hint::spin_loop());
@@ -427,7 +427,7 @@ mod tests {
     /// The bound that a guest's prologue is read under.
     #[test]
     fn a_read_ends_at_its_timeout() {
-        let (channel, _peer) = WireChannel::pair().unwrap();
+        let (channel, _peer) = Channel::pair().unwrap();
         let mut stream = channel.stream;
         let limit = Duration::from_millis(5);
         stream.set_read_timeout(Some(limit)).unwrap();
@@ -441,7 +441,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn poll_readable_tells_silence_from_traffic() {
-        let (mut a, b) = WireChannel::pair().unwrap();
+        let (mut a, b) = Channel::pair().unwrap();
         let readable = |ms| b.poll_readable(Some(Duration::from_millis(ms))).unwrap();
         assert!(!readable(1), "an idle channel is not readable");
         a.write_frame(Frame::Ping(1)).unwrap();

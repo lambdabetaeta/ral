@@ -56,7 +56,7 @@ pub(crate) mod internal {
     };
     #[allow(
         unused_imports,
-        reason = "path I/O facts are cross-platform on the wire, while some constructors are OS-gated"
+        reason = "path I/O facts are cross-platform as sent, while some constructors are OS-gated"
     )]
     pub(crate) use super::io::{
         IoFailure, KernelReply, OwnLeaf, PathIoContext, StandardStream, WindowsInformationClass,
@@ -64,7 +64,7 @@ pub(crate) mod internal {
     };
     #[allow(
         unused_imports,
-        reason = "launch facts are cross-platform on the wire, while their constructors are OS-gated"
+        reason = "launch facts are cross-platform as sent, while their constructors are OS-gated"
     )]
     pub(crate) use super::launch::{
         AccessCheckOperation, AnchorReadinessFailure, BudgetFailure, BudgetSetFailure,
@@ -201,7 +201,7 @@ pub(crate) fn witnessed(words: impl std::fmt::Display, witness: Option<&WitnessS
 }
 
 /// A failure as the runtime knows it: why, the frame it is reported at, its
-/// location, and an optional boundary-use witness.  What the wire, logs and
+/// location, and an optional boundary-use witness.  What the protocol, logs and
 /// exarch carry.
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 #[error("{}", witnessed(.reason, .witness.as_ref()))]

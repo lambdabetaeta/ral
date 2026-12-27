@@ -21,7 +21,7 @@ What each host does with an ambient cause:
 
 - **ral (REPL, batch):** one `ControlSender` per session hears every cause. A root cause becomes `Control::End(cause)`, which cancels the session scope; an interrupt becomes `Control::Strike(id, Interrupted)` for the dispatch in flight.
 - **exarch:** `signals::face` forwards an interrupt to every live root's current job and a root cause to the fleet's end, so every owner and dispatch observes the same cause.
-- **A wire engine** hears only its own process's shutdown; an interrupt is aimed by the front-end that sent the dispatch. A process hosting many engines, exarch or a test binary, therefore never has one signal reach them all.
+- **A socket engine** hears only its own process's shutdown; an interrupt is aimed by the front-end that sent the dispatch. A process hosting many engines, exarch or a test binary, therefore never has one signal reach them all.
 - **An idle Unix REPL** hears causes in its frontends, apart from the session's forwarder; a read that a cause ends comes to `Read::Again`, and the session loop asks `session_ended`, which alone ends the session with the cause's status. The line editor's `Wake` hears root causes: rustyline's read is cut short only by a SIGINT, so it strikes the reading thread with one every 20 ms until the editor is dropped, while a read is registered, since a strike that falls before rustyline's handler, or between a redraw and the wait for a key, is lost. The minimal reader waits for its pipe from `forward_ambient` beside stdin, so every cause reaches it. A user interrupt changes the logical prompt's epoch: the minimal reader discards primary or continuation input at once, without ending the session ([[map/repl/frontend|frontend]]).
 
 ## Dispositions

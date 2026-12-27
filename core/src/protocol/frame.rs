@@ -1,4 +1,4 @@
-//! Frames for the engine wire in [`crate::protocol::channel`]: the protocol's
+//! Frames for the engine connection in [`crate::protocol::channel`]: the protocol's
 //! version, the body's length, and the body, a [`Datum`] in the transport spelling.
 
 use crate::data::datum::Datum;

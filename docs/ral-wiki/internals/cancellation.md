@@ -52,7 +52,7 @@ A gather is a scope over its births. On return it closes enrolment and joins eac
 
 - **`Scope`** reads (`poll`, `cause`, `child`, `shielded`) and has no write.
 - **`ScopeNode`** writes (`cancel`) and derefs to its view.
-- **`SessionScope`** is minted once per `Shell`, and exarch holds one per fleet. The run writer's first failure is bound to the fleet root, not to one agent. Transport disconnection unblocks wire calls and stops the peer engine's own runs on EOF, but does not strike the host agent's scope ([[decisions/261218_a-location-makes-and-reaps|a location makes and reaps]]).
+- **`SessionScope`** is minted once per `Shell`, and exarch holds one per fleet. The run writer's first failure is bound to the fleet root, not to one agent. Transport disconnection unblocks socket calls and stops the peer engine's own runs on EOF, but does not strike the host agent's scope ([[decisions/261218_a-location-makes-and-reaps|a location makes and reaps]]).
 
 The owner's node is run-invariant and lives on `Mooring::home`, a `ScopeNode`; writes aim at it: the key a terminal tenant heard, a stage's group membership, a `cancel`. The current scope is a descendant swapped by frames and lives on `Shell::scope`, a `Scope`; reads consult it: `poll`, every sliced wait, a child's attribution, the collector's loop. At a base they coincide; inside acquisition or release the scope is a shield under the node. A managed pipe sink strikes the stage node it carries, not whatever current scope it polls ([[internals/pipeline-execution|pipeline-execution]]).
 
@@ -94,7 +94,7 @@ A computation that reaches neither a step nor a slice, a tight Rust loop inside 
 
 - A pipeline collector consumes every stop naming one of its stages' nodes, whatever its cause ([[internals/pipeline-collector|pipeline-collector]]).
 - A worker's base consumes every `Cancelled` or `TimedOut` stop whose owner is a node of the session other than its root (its own, an ancestor worker's, the call it is a child of) into the handle's `cancelled` or `timed-out` error, keeping the stop's location, so a cancel made inside the session is the awaiter's failure and not a foreign stop that ends its run (`convert_own_stop`; [[invariants/await-is-the-block-run-here|await-is-the-block-run-here]]).
-- Root causes (`Terminated`, `Aborted`), `Interrupted` and an unnamed stop pass every base and reach the top as the `Stopped` ending; the wire carries only the cause ([[design/endings|endings]]).
+- Root causes (`Terminated`, `Aborted`), `Interrupted` and an unnamed stop pass every base and reach the top as the `Stopped` ending; only the cause is sent ([[design/endings|endings]]).
 - No `try`, `?`, `exits`, `attempt`, `retry`, `tolerate` or `passes` sees a stop ([[invariants/a-try-never-sees-a-stop|a-try-never-sees-a-stop]]).
 
 ## The shield

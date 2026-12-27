@@ -2,14 +2,14 @@
 
 **A front-end and a ral engine speak one version-gated duplex protocol — a closed envelope with first-order open payloads — bound either by a direct call in one address space or by a codec across a socket, with identical meaning on both.**
 
-The identity carrier is the wire carrier without the codec. A host facility that is not in the protocol does not exist, because no front-end holds a `Shell` (in the `ral` binary only its engine half does, [[invariants/ral-is-a-dag|ral-is-a-dag]]): a front-end reaches its engine only through dispatch, probe and control.
+The identity carrier is the socket carrier without the codec. A host facility that is not in the protocol does not exist, because no front-end holds a `Shell` (in the `ral` binary only its engine half does, [[invariants/ral-is-a-dag|ral-is-a-dag]]): a front-end reaches its engine only through dispatch, probe and control.
 
 ## One engine, two carriers
 
-- One engine answers a run and a probe. The identity carrier calls it on the dispatching thread; the wire carrier runs it behind a frame loop over a socketpair, a re-exec'd process, a vsock into a guest or a link to a [[design/places|place]].
+- One engine answers a run and a probe. The identity carrier calls it on the dispatching thread; the socket carrier runs it behind a frame loop over a socketpair, a re-exec'd process, a vsock into a guest or a link to a [[design/places|place]].
 - The carriers differ only in the rails a dispatch is given: where its events go and who answers its enquiries. `Control`, reentrancy and every probe class are defined once.
 - Both carriers start a session with an `Attach` that names the engine definition and either fresh-session parameters or a marshalled parent. The fresh parameters carry the cwd, environment overlay, ceiling, recorded narrowings, host configuration and console ownership. The engine's process may stand under a ceiling of its own machine's, which `run_engine` takes and no attach can lift, a child's image included. No attach names a home: an engine's home is its own process's `HOME`, which whoever starts that process gives it (the launching user's in process, `guest_abi::layout::HOME` in a guest), so nothing can disagree with it. The environment is laid before the host's boot function, which can return a ceiling layer resolved in it; the engine meets the recorded narrowings above the ceiling ([[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]]).
-- A fresh session that owns the console lends inherited stdin, the hook table and the startup terminal lease. A hook's aside keeps its session's stdin. An engine refusal carries its diagnostic to the host. A wire front-end that cannot encode the attach refuses it locally.
+- A fresh session that owns the console lends inherited stdin, the hook table and the startup terminal lease. A hook's aside keeps its session's stdin. An engine refusal carries its diagnostic to the host. A socket front-end that cannot encode the attach refuses it locally.
 - A run may be made *aside* (`Run::aside`): it computes and enquires without the session's names, any authority or a worker, and only its report comes back, with the sources that the report cites.
 - A run's host side is one object, `Host`, handed to each dispatch, so its surface and its enquiry handler cannot be bound to two hosts. The mute host `()` renders nothing and refuses every enquiry.
 
@@ -31,13 +31,13 @@ The identity carrier is the wire carrier without the codec. A host facility that
 - The envelope (`Frame`, `Event`, `SessionEvent`, correlation ids, `Attach`) is a closed set of Rust types, so an envelope change is a protocol change. Every frame says `PROTOCOL_VERSION` before its body, and either end refuses a frame of another version by that number alone: the shape of such a body, a refusal's too, is unknown to it.
 - Every open payload is first-order data ([[invariants/protocol-payloads-are-first-order|protocol-payloads-are-first-order]]); a payload the host relays but never reads crosses as bytes, and its meaning is a contract between two instances of one binary ([[invariants/ral-is-one-executable|ral-is-one-executable]]).
 - The extension law: a new facility is a variant label on an existing channel plus a decoder arm at the receiving end. A class that nests tags draws the same loud refusal for an unknown tag as for an unknown class, so a nested family opens no silent hole.
-- A payload is typed once for both ends: it is a first-order value on the wire and a Rust type on either side, through one codec, read off the Rust declaration, that refuses an ill-shaped value naming what arrived.
+- A payload is typed once for both ends: it is a first-order value as sent and a Rust type on either side, through one codec, read off the Rust declaration, that refuses an ill-shaped value naming what arrived.
 - Downstream host failures cross as `HostFailure` (`host`, `message`, `advice` computed once from `HostCause`, [[invariants/core-names-no-host|core-names-no-host]]), and `ErrorFact` carries any resolved `WitnessSite` beside its `Reason` and `CallSite`.
 - A child receives its parent as `Marshalled` bytes under either carrier; its IR is admitted before it runs ([[invariants/marshalled-ir-is-admitted-before-it-runs|marshalled-ir-is-admitted-before-it-runs]]). A live handle is withheld in place ([[invariants/no-live-handle-reaches-a-child|no-live-handle-reaches-a-child]]).
 - Resolved state stays on its host. An authored ceiling crosses as a grant value and is decoded where it lands; the narrowings above it cross back as opaque `RecordedGrants`, which the host returns when starting a fresh session, and opens only to refuse a resume that could not succeed ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]). A grant goes back out for display as its value ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
 - A diagnostic crosses rendered, never as a live error ([[invariants/a-diagnostic-is-sent-rendered|a-diagnostic-is-sent-rendered]]).
 - A change to a payload's shape bumps the protocol version, because the guest's engine ships in media built before the host ([[invariants/boot-media-skew-fails-packaging|boot-media-skew-fails-packaging]]).
-- A frame is a version, a length and JSON with no depth cap; only the frame-length fuse bounds a frame. A frame that decodes but is out of protocol is a breach: the front-end reports a connection loss due to a protocol fault, and the wire engine ends the session `Corrupt`.
+- A frame is a version, a length and JSON with no depth cap; only the frame-length fuse bounds a frame. A frame that decodes but is out of protocol is a breach: the front-end reports a connection loss due to a protocol fault, and the socket engine ends the session `Corrupt`.
 
 ## Control
 
@@ -50,7 +50,7 @@ The identity carrier is the wire carrier without the codec. A host facility that
 - An enquiry lives inside its run: same wall, same foreground cancel scope, no clock of its own. A worker has no enquiry handler: it may outlive the dispatch that started it.
 - An enquiry is correlated by its own id, and the dispatch is implicit in which enquiry is outstanding. Dispatches and probes share one id mint, so a probe's reading is never mistaken for a dispatch's `Report`.
 - At most once: a dispatch, an enquiry and an answer each cross once, with no protocol-level retry. A broken transport fails the run as `Disconnect` and is never replayed.
-- The identity carrier drains queued surface values before calling the handler. Over a wire, the engine waits on the enquiry's id and the front-end's drain loop answers.
+- The identity carrier drains queued surface values before calling the handler. Over a socket, the engine waits on the enquiry's id and the front-end's drain loop answers.
 - A handler runs on the dispatching thread inside its dispatch, so it must not dispatch, probe or reach the session of the transport it is answering ([[invariants/a-desk-never-reenters-its-transport|an enquiry handler never re-enters its transport]]).
 - Promote a verb to an enquiry only when the caller can observe and act on the host's answer, value or refusal, within the run. A result that arrives later belongs to the inbox ([[design/agents|agents]]).
 - The host handler validates the request and enforces its authority even if the builtin checked the request on the engine.
@@ -71,19 +71,19 @@ The identity carrier is the wire carrier without the codec. A host facility that
 - Every terminal cause is one `Disconnect`: either an attach refusal or a connection lost by closure, silence or a protocol fault. The first cause wins, and no frame retries into a disconnected transport.
 - A frame the fuse refuses is the writer's fault. It is answered where its writer stands (a `Report` or reading by the engine's refusal, a `Dispatch` by a host-fault `Report`, a `Probe` by a rejection, an `Answer` by `Err`, an `Attach` by a refused attach); a frame with nowhere to refuse into is diagnosed and dropped.
 - A wait that the connection's end ends says the recorded cause. A disconnected transport refuses a dispatch and a probe itself.
-- Transport disconnection binds no host cancellation scope: EOF stops the wire engine's own runs and unblocks in-flight calls on that transport, while the host's life scope stands apart so a location can retire the dead session and boot a replacement.
+- Transport disconnection binds no host cancellation scope: EOF stops the socket engine's own runs and unblocks in-flight calls on that transport, while the host's life scope stands apart so a location can retire the dead session and boot a replacement.
 
 ## One session, one process, one connection
 
 - The connection is the session, so no frame carries a session address. `Attach` opens it; `Detach` closes it with an `Ended` acknowledgment, emitted only after the engine thread has joined and no session worker remains. EOF initiates teardown and certifies nothing, and `Ended` vouches only for the engine's threads: the location's reaper certifies that the engine's process and its session have stopped ([[invariants/an-engine-is-replaced-only-over-a-certified-end|an-engine-is-replaced-only-over-a-certified-end]]).
 - The process is the unit of forced termination. Cancellation is polling, not revocation ([[internals/cancellation|cancellation]]): an effect past its last check runs to completion, and only a process's death ends every thread at once. So no session is adopted into another's process; the identity carrier shares its host's process and accepts the weaker bound.
-- No engine spawns an engine. A wire child or replacement is spawned by the guest daemon, or by a place's keeper, on a connection the host dials, born from an `Attach` carrying `Origin::Child` or `Origin::Fresh`, and it exists and is attached before the roster names it ([[internals/the-guest|the-guest]]).
+- No engine spawns an engine. A child or replacement on a socket is spawned by the guest daemon, or by a place's keeper, on a connection the host dials, born from an `Attach` carrying `Origin::Child` or `Origin::Fresh`, and it exists and is attached before the roster names it ([[internals/the-guest|the-guest]]).
 - `/clear` and the replacement of a lost engine are host lifecycle, not frames: once the outgoing session is certified stopped, the host starts a fresh session.
 
 ## Platform neutrality
 
-- A wire type carries no platform `cfg`, even when only a Unix engine can construct a particular value, so a Windows front-end decodes a Linux guest's report at equal version. Only the code that produces or acts on such a value is gated.
-- The wire's stream is std's owner of a connected stream socket, never a name for one address family, so a new transport is a constructor.
+- A protocol type carries no platform `cfg`, even when only a Unix engine can construct a particular value, so a Windows front-end decodes a Linux guest's report at equal version. Only the code that produces or acts on such a value is gated.
+- The connection's stream is std's owner of a connected stream socket, never a name for one address family, so a new transport is a constructor.
 
 ## Rejected
 
