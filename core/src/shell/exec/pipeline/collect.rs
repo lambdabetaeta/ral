@@ -654,6 +654,10 @@ impl CollectState {
     /// Whether `child` has left the group it was placed in, and so hears
     /// nothing sent there. Nothing leaves a Windows job.
     #[cfg_attr(windows, allow(unused_variables, clippy::unused_self))]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(clippy::match_wildcard_for_single_variants)
+    )]
     fn strayed(&self, child: &Watch) -> bool {
         #[cfg(unix)]
         {

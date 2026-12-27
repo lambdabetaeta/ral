@@ -149,7 +149,7 @@ impl GroupHandle {
     }
 
     /// The leader's pid, where ral knows it: not a wrapped payload's.
-    #[cfg_attr(windows, allow(clippy::unnecessary_wraps))]
+    #[cfg_attr(not(target_os = "linux"), allow(clippy::unnecessary_wraps))]
     pub(crate) fn label(&self) -> Option<Pgid> {
         match &self.0 {
             #[cfg(unix)]
