@@ -97,111 +97,69 @@ impl<'s, E> Elaborator<'_, E> {
     }
 
     /// One top-level phrase (depth 0): a `let` becomes a `Define`,
-    /// anything else a `Run`.  The `Define` pattern's names enter scope only
-    /// after the RHS is elaborated, as `nested_single`'s `let` arm does.
+    /// anything else a `Run`.
     pub(super) fn toplevel_phrase(&mut self, stmt: &Stmt<'s>) -> Spanned<Phrase<()>> {
-        let Spanned { item: kind, span } = stmt;
-        let span = *span;
-        self.with_span(span, |this| {
-            if let Ast::Let { pattern, value } = kind {
-                let rhs = this.elab_let_rhs(value);
-                this.bind_pattern(pattern);
-                return Spanned::with_span(
-                    span,
-                    Phrase::Define {
-                        pattern: Arc::new(pattern.item.clone()),
-                        comp: Arc::new(rhs),
-                        schemes: (),
-                    },
-                );
-            }
-            let mut binds = Vec::new();
-            let comp = this.elab_expr(kind, &mut binds);
-            let comp = wrap_binds(this.current_span, binds, comp);
-            Spanned::with_span(span, Phrase::Run(Arc::new(comp)))
-        })
+        let (pattern, comp) = self.statement(stmt);
+        let comp = Arc::new(comp);
+        let phrase = match pattern {
+            Some(pattern) => Phrase::Define {
+                pattern: Arc::new(pattern),
+                comp,
+                schemes: (),
+            },
+            None => Phrase::Run(comp),
+        };
+        Spanned::with_span(stmt.span, phrase)
     }
 
     /// Right-nest statements into `Bind` and `Seq`; a trailing `let` returns `Unit`.
     pub(super) fn stmts_nested(&mut self, stmts: &[Stmt<'s>]) -> Comp {
-        let mut units: Vec<(Option<Span>, NestedUnit)> = Vec::new();
+        let mut units = Vec::new();
         let parts = group::parts(stmts);
         for (k, part) in parts.iter().enumerate() {
             match part {
-                group::Part::Stmt(stmt) => units.push(self.nested_single(stmt)),
+                group::Part::Stmt(stmt) => {
+                    let (pattern, comp) = self.statement(stmt);
+                    units.push((stmt.span, pattern, comp));
+                }
                 group::Part::Stretch(defs) => {
                     let bindings = self.elab_stretch(defs, &parts[k + 1..]);
-                    units.extend(bindings.into_iter().map(|(span, name, rhs)| {
-                        let pattern = Pattern::Name(name);
-                        (span, NestedUnit::Bind { rhs, pattern })
-                    }));
+                    units.extend(
+                        (bindings.into_iter())
+                            .map(|(span, name, rhs)| (span, Some(Pattern::Name(name)), rhs)),
+                    );
                 }
             }
         }
-        let mut rev = units.into_iter().rev();
-        let Some((span, last)) = rev.next() else {
-            return comp!(self, CompKind::Return(Val::Unit));
-        };
-        let mut rest = nested_tail(span, last);
-        for (span, unit) in rev {
-            rest = unit.into_comp(span, rest);
+        let mut rest: Option<Comp> = None;
+        for (span, pattern, comp) in units.into_iter().rev() {
+            let unit = || Spanned::with_span(span, CompKind::Return(Val::Unit));
+            rest = Some(match (pattern, rest) {
+                // The last statement is the block's value.
+                (None, None) => comp,
+                (None, Some(rest)) => {
+                    let (first, rest) = (Arc::new(comp), Arc::new(rest));
+                    Spanned::with_span(span, CompKind::Seq { first, rest })
+                }
+                (Some(pattern), rest) => {
+                    let rest = rest.unwrap_or_else(unit);
+                    Spanned::with_span(span, CompKind::bind(pattern, comp, rest))
+                }
+            });
         }
-        rest
+        rest.unwrap_or_else(|| comp!(self, CompKind::Return(Val::Unit)))
     }
 
-    /// One nested statement, before its continuation is known.
-    fn nested_single(&mut self, stmt: &Stmt<'s>) -> (Option<Span>, NestedUnit) {
-        let Spanned { item: kind, span } = stmt;
-        let span = *span;
-        self.with_span(span, |this| {
-            if let Ast::Let { pattern, value } = kind {
+    /// One statement: its computation, and what binds the result if it is a
+    /// `let`. The pattern's names enter scope only after the RHS is elaborated.
+    fn statement(&mut self, stmt: &Stmt<'s>) -> (Option<Pattern>, Comp) {
+        self.with_span(stmt.span, |this| match &stmt.item {
+            Ast::Let { pattern, value } => {
                 let rhs = this.elab_let_rhs(value);
                 this.bind_pattern(pattern);
-                return (
-                    span,
-                    NestedUnit::Bind {
-                        rhs,
-                        pattern: pattern.item.clone(),
-                    },
-                );
+                (Some(pattern.item.clone()), rhs)
             }
-            let comp = this.stmt(kind);
-            (span, NestedUnit::Other { comp })
+            other => (None, this.stmt(other)),
         })
-    }
-}
-
-/// One statement of a block, elaborated but not yet nested over what
-/// follows it — [`Elaborator::stmts_nested`]'s intermediate form.
-enum NestedUnit {
-    /// A `let` or a recursive group's member: `rest` is the elaboration of
-    /// what follows.
-    Bind { rhs: Comp, pattern: Pattern },
-    /// Any other statement.
-    Other { comp: Comp },
-}
-
-impl NestedUnit {
-    /// Nest over `rest`: a `let` binds its pattern, anything else is discarded.
-    fn into_comp(self, span: Option<Span>, rest: Comp) -> Comp {
-        let item = match self {
-            Self::Bind { rhs, pattern } => CompKind::bind(pattern, rhs, rest),
-            Self::Other { comp } => CompKind::Seq {
-                first: Arc::new(comp),
-                rest: Arc::new(rest),
-            },
-        };
-        Spanned::with_span(span, item)
-    }
-}
-
-/// The last unit of a block: a `let` still needs a `rest` — the block's own
-/// value, `Unit` — but a plain statement's comp *is* the tail.
-fn nested_tail(span: Option<Span>, unit: NestedUnit) -> Comp {
-    match unit {
-        NestedUnit::Other { comp } => comp,
-        bind @ NestedUnit::Bind { .. } => {
-            bind.into_comp(span, Spanned::with_span(span, CompKind::Return(Val::Unit)))
-        }
     }
 }
