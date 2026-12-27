@@ -123,24 +123,26 @@ pub fn of_app(app: app::App) -> Result<Vec<Entry>, String> {
 /// Remove for good the exarchate of the folder `run`, and what it left in its scratch.
 ///
 /// # Errors
-/// It lives, `run` is no exarchate's folder, or something cannot be removed.
+/// It lives, `run` is no exarchate's folder, or something cannot be removed: of what is left in
+/// scratch, once all else is gone.
 pub fn remove(run: &str) -> Result<(), String> {
     let found = app::ManagedRun::named(run.as_ref())?;
     let name = crate::run_name(&found.run);
     let gone = || {
         let lock = app::RunLock::soon(&found.run)?;
-        app::sweep_dead(found.app)?;
+        let swept = app::sweep_dead(found.app)?;
         // First, since without it the folder is no exarchate's.
         found.run.remove(record::RECORD)?;
         // Windows removes no file or folder that is held.
         drop((lock, found.run));
-        Ok(found.project.remove(&name)?)
+        found.project.remove(&name)?;
+        Ok(swept)
     };
-    gone().map_err(|why: io::Error| {
+    let swept = gone().map_err(|why: io::Error| {
         format!("It could not be removed: {why}. One that is open is to be closed first.")
     })?;
     socket::forget(found.app, &name);
-    Ok(())
+    swept.map_err(|why| format!("It is removed, but {why}"))
 }
 
 /// Lock, scan and admit `run` for a launch of the location `launched`. Nothing is written, and a

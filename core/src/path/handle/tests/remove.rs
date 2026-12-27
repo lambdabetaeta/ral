@@ -108,3 +108,61 @@ fn remove_all_names_the_entry_it_failed_at() {
     assert_eq!(at, *located(&sub).real());
     assert!(sub.join("unlisted").exists());
 }
+
+/// Go makes each directory of its module cache read-only, and a program may shut one entirely.
+#[cfg(unix)]
+#[test]
+fn remove_all_enters_the_directories_that_keep_their_owner_out() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let tmp = tempfile::tempdir().unwrap();
+    let (tree, elsewhere) = (tmp.path().join("tree"), tmp.path().join("elsewhere"));
+    let shut = |dir: &Path, mode| {
+        std::fs::set_permissions(dir, PermissionsExt::from_mode(mode)).unwrap();
+    };
+    std::fs::create_dir(&elsewhere).unwrap();
+    shut(&elsewhere, 0o555);
+    // macOS holds no directory that its owner may not read, so it cannot open one to him.
+    let unread: &[_] = if cfg!(target_os = "macos") {
+        &[]
+    } else {
+        &[("unlisted", 0o300), ("shut", 0o000)]
+    };
+    for &(name, mode) in std::iter::once(&("read-only", 0o555)).chain(unread) {
+        let dir = tree.join(name);
+        std::fs::create_dir_all(dir.join("below")).unwrap();
+        std::fs::write(dir.join("below/file"), b"").unwrap();
+        symlink(&elsewhere, dir.join("link")).unwrap();
+        shut(&dir.join("below"), mode);
+        shut(&dir, mode);
+    }
+    shut(&tree, 0o555);
+
+    let Ok(removed) = held(&tree).remove_all(|child| Ok::<_, Infallible>(writing(child)));
+    removed.unwrap();
+    assert!(!tree.exists());
+    // No link is followed.
+    let mode = std::fs::metadata(&elsewhere).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o555);
+}
+
+/// What cannot be removed keeps nothing else.
+#[test]
+fn remove_all_goes_on_past_a_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tree = tmp.path().join("tree");
+    let stuck = tree.join("a");
+    std::fs::create_dir_all(&stuck).unwrap();
+    std::fs::write(stuck.join("listed"), b"").unwrap();
+    std::fs::write(tree.join("b"), b"").unwrap();
+
+    let Ok(removed) = held(&tree).remove_all(|child| {
+        if child.real().as_path().ends_with("listed") {
+            std::fs::write(stuck.join("unlisted"), b"").unwrap();
+        }
+        Ok::<_, Infallible>(writing(child))
+    });
+    let (at, e) = removed.unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::DirectoryNotEmpty, "{e}");
+    assert_eq!(at, *located(&stuck).real());
+    assert!(!tree.join("b").exists());
+}

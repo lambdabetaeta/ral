@@ -188,6 +188,11 @@ impl Hub {
         self.directory.end_run();
     }
 
+    /// Tell every window of `why`; what is told before any has come, the first hears.
+    pub(crate) fn trouble(&self, why: String) {
+        self.change(|state| state.troubles.push(why));
+    }
+
     /// Say the last word, once all has ended, and before it what went wrong in that.
     pub(crate) fn ended(&self, failures: &[String]) {
         self.change(|state| {
@@ -284,7 +289,7 @@ impl Hub {
                     "the choice of {} is not saved, so the next launch opens on the one before: {why}",
                     switched.model
                 );
-                self.change(|state| state.troubles.push(trouble));
+                self.trouble(trouble);
             }
         }
     }
@@ -316,7 +321,10 @@ impl Hub {
         let Ok(_visit) = window.as_ref().map(|_| self.directory.visit()).transpose() else {
             return Ok(());
         };
-        let troubles = self.state().troubles.len();
+        let troubles = match &*self.state() {
+            State { served: 0, .. } => 0,
+            state => state.troubles.len(),
+        };
         send(&mut output, &ToWindow::Greeting(self.greeting()))?;
         output.flush()?;
         let Some(window) = window else {
@@ -437,7 +445,7 @@ impl Hub {
         });
         if let Err(why) = reading {
             let trouble = format!("the accounts could not be read anew: {why}");
-            self.change(|state| state.troubles.push(trouble));
+            self.trouble(trouble);
         }
     }
 
@@ -596,6 +604,7 @@ mod tests {
                 let run_info = RunInfo::for_test(BTreeMap::new());
                 let none = Err("none".into());
                 let hub = Hub::new(host.directory(), provider_source, run_info, none, unread());
+                hub.trouble("said before any window came".into());
                 let socket = Socket::bind(EXARCH, RUN).unwrap();
                 let mut hearing = None;
                 let come = |_: &Arc<HubHandle>| {
@@ -607,9 +616,14 @@ mod tests {
                         Ok::<_, String>(window)
                     })?;
                     // Every agent is dead, and the exarchate is not over yet.
+                    let mut early = Vec::new();
                     while let Some(event) = window.within(Duration::from_millis(100)) {
                         assert!(!matches!(event, WindowEvent::Ended | WindowEvent::Lost(_)));
+                        if let WindowEvent::Trouble(why) = event {
+                            early.push(why);
+                        }
                     }
+                    assert_eq!(early, ["said before any window came"]);
                     hub.ended(&["it was not seen to stop".into()]);
                     hearing = Some(thread::spawn(move || {
                         let mut last = std::iter::from_fn(|| window.within(WAIT)).filter(|event| {

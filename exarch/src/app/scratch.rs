@@ -31,6 +31,8 @@ pub const SCRATCH_VAR: &str = "EXARCH_SCRATCH";
 pub struct Scratch {
     spelling: String,
     env: EnvVars,
+    /// Why some scratch of a dead run is still there.
+    pub(crate) uncleared: Option<String>,
     hold: Hold,
 }
 
@@ -178,10 +180,11 @@ impl Scratch {
         }
         drop(tmp);
         crate::crash::hit(crate::crash::Point::ScratchMade);
-        sweep(root, &item);
+        let uncleared = sweep(root, &item).err();
         Ok(Self {
             spelling,
             env,
+            uncleared,
             hold: Hold::Run {
                 root: root.clone(),
                 item,
@@ -230,6 +233,7 @@ impl Scratch {
                 .map_err(non_unicode)?
                 .to_owned(),
             env: scratch_env(dir.path()).map_err(non_unicode)?,
+            uncleared: None,
             hold: Hold::Test(root),
         })
     }
@@ -280,7 +284,7 @@ impl SharedScratch {
                 && (stat.mtime.and_then(|then| then.elapsed().ok()))
                     .is_some_and(|age| age > Self::STALE)
             {
-                sweep_item(&root, old);
+                let _ = sweep_item(&root, old);
             }
         }
         let lock = root.open_write(&lock_name(&item))?;
@@ -459,56 +463,58 @@ fn retire(root: &OwnDir, item: &str) -> io::Result<()> {
     }
 }
 
-/// Remove what `app`'s dead runs left in their scratch, as far as it can be removed.
-pub(crate) fn sweep_dead(app: App) -> io::Result<()> {
+/// Remove what `app`'s dead runs left in their scratch, or say why some of it is still there.
+pub(crate) fn sweep_dead(app: App) -> io::Result<Result<(), String>> {
     let root = cache(app)?.make_dir(BINDING)?;
     let _namespace = lock_namespace(&root)?;
-    sweep(&root, "");
-    Ok(())
+    Ok(sweep(&root, ""))
 }
 
-fn sweep(root: &OwnDir, mine: &str) {
-    let Ok(entries) = root.list() else { return };
-    for Entry { name, stat } in entries {
-        match stat.kind {
+/// Remove all that no run holds, but for `mine`, or say what the first of the rest is, and why.
+fn sweep(root: &OwnDir, mine: &str) -> Result<(), String> {
+    let mut swept = Ok(());
+    for Entry { name, stat } in root.list().map_err(|why| why.to_string())? {
+        let removed = match stat.kind {
             Kind::Dir if name.strip_prefix(RETIRED_PREFIX).is_some_and(valid_stem) => {
-                let _ = root.remove(&name);
+                root.remove(&name).map_err(io::Error::from)
             }
             Kind::Dir if name != mine && is_item(&name) => sweep_item(root, &name),
-            Kind::File => {
-                if let Some(item) = name.strip_suffix(LOCK_SUFFIX)
-                    && item != mine
-                    && is_item(item)
-                    && matches!(root.try_stat(item), Ok(None))
+            Kind::File => match name.strip_suffix(LOCK_SUFFIX) {
+                Some(item)
+                    if item != mine && is_item(item) && matches!(root.try_stat(item), Ok(None)) =>
                 {
-                    sweep_item(root, item);
+                    sweep_item(root, item)
                 }
-            }
-            _ => {}
-        }
+                _ => Ok(()),
+            },
+            _ => Ok(()),
+        };
+        swept = swept.and(removed);
     }
+    swept.map_err(|why| {
+        format!("scratch of an exarchate that is over is still there, until a later start can remove it: {why}")
+    })
 }
 
 fn is_item(name: &str) -> bool {
     name.strip_prefix(RUN_PREFIX).is_some_and(valid_stem)
 }
 
-fn sweep_item(root: &OwnDir, item: &str) {
+/// Remove `item`, unless a run holds it, and then its lock.
+fn sweep_item(root: &OwnDir, item: &str) -> io::Result<()> {
     let name = lock_name(item);
     let lock = match root.open_update(&name) {
-        Ok(file) => {
-            let Ok(lock) = FileLock::attempt(file) else {
-                return;
-            };
-            Some(lock)
-        }
+        Ok(file) => match FileLock::attempt(file) {
+            Ok(lock) => Some(lock),
+            Err(TryLockError::WouldBlock) => return Ok(()),
+            Err(TryLockError::Error(why)) => return Err(why),
+        },
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        _ => return,
+        Err(error) => return Err(error.into()),
     };
-    if root.remove(item).is_ok() {
-        drop(lock);
-        let _ = root.remove(&name);
-    }
+    root.remove(item)?;
+    drop(lock);
+    Ok(root.remove(&name)?)
 }
 
 #[derive(Clone, Copy)]
@@ -687,7 +693,7 @@ mod tests {
         let stem = vacant_stem(&root).unwrap();
         let item = format!("{RUN_PREFIX}{stem}");
         let scratch = Scratch::bind(&root, lock, &stem, false).unwrap();
-        sweep(&root, "");
+        sweep(&root, "").unwrap();
         assert!(root.try_stat(&item).unwrap().is_some());
         assert_eq!(
             lock_item(&root, &item).unwrap_err().kind(),
@@ -699,7 +705,41 @@ mod tests {
         assert!(root.try_stat(&lock_name(&item)).unwrap().is_none());
         RunLock::try_existing(&run).unwrap();
         let _ns = lock_namespace(&root).unwrap();
-        sweep(&root, "");
+        sweep(&root, "").unwrap();
         assert_eq!(root.list().unwrap().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sweep_clears_a_read_only_cache_and_names_what_it_cannot_remove() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = OwnDir::for_test("scratch-shut").unwrap();
+        let shut = |dir: &Path, mode| {
+            std::fs::set_permissions(dir, PermissionsExt::from_mode(mode)).unwrap();
+        };
+        let retired = |stem: &str| {
+            let retired = root
+                .path()
+                .join(format!("{RETIRED_PREFIX}{}", stem.repeat(32)));
+            let module = retired.join("go/pkg/mod/example.com");
+            std::fs::create_dir_all(&module).unwrap();
+            std::fs::write(module.join("go.mod"), "module").unwrap();
+            shut(&module, 0o555);
+            retired
+        };
+        let cache = retired("a");
+        sweep(&root, "").unwrap();
+        assert!(!cache.exists());
+
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let stuck = retired("b");
+        shut(root.path(), 0o555);
+        let why = sweep(&root, "").unwrap_err();
+        shut(root.path(), 0o755);
+        assert!(why.contains(&stuck.display().to_string()), "{why}");
+        sweep(&root, "").unwrap();
+        assert!(!stuck.exists());
     }
 }

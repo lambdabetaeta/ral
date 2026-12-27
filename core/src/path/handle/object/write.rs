@@ -285,15 +285,17 @@ impl Located<Writing> {
 
     /// Remove this entry and, if it is a directory, everything beneath it:
     /// each descendant is located without following links and judged by
-    /// `judge` before entering or removing it.  An entry gone before its turn
-    /// is skipped.  Where the host removes by handle (Windows), this entry
+    /// `judge` before entering or removing it.  A directory of the user's own
+    /// that keeps him out, as each of Go's module cache does, is opened to him
+    /// first; on macOS only if he may read it.  An entry gone before its turn is skipped, and one that cannot be
+    /// removed stays alone with its ancestors.  Where the host removes by handle (Windows), this entry
     /// must have been located as a leaf, as for [`remove`](Self::remove); its
     /// descendants are.
     ///
     /// # Errors
     /// `Err(e)` when `judge` refuses a descendant, leaving it and its
     /// ancestors intact (siblings visited before it may already be gone);
-    /// `Ok(Err((at, io)))` for an I/O failure at `at`, the entry it concerns:
+    /// `Ok(Err((at, io)))` for the first I/O failure, at `at`, the entry it concerns:
     /// `NotFound` at the target, `InvalidInput` for a root, or a listing's,
     /// a locate's or a removal's error.
     pub fn remove_all<E>(
@@ -313,10 +315,14 @@ impl Located<Writing> {
     ) -> Result<Result<(), (RealPath, io::Error)>, E> {
         let entry = match self.into_dir() {
             Ok(dir) => {
+                // A refusal here shows again in what follows.
+                #[cfg(unix)]
+                let _ = host::admit_user(&dir.node.directory.file, &dir.stat);
                 let names = match host::names(&dir.node.directory.file) {
                     Ok(names) => names,
                     Err(e) => return Ok(Err((dir.real().clone(), e))),
                 };
+                let mut failed = None;
                 for name in names {
                     let removed = match dir.locate(&name, LeafMode::NoFollow) {
                         Ok(child) => judge(child)?.remove_all_with(judge)?,
@@ -325,8 +331,11 @@ impl Located<Writing> {
                     if let Err((at, e)) = removed
                         && e.kind() != io::ErrorKind::NotFound
                     {
-                        return Ok(Err((at, e)));
+                        let _ = failed.get_or_insert((at, e));
                     }
+                }
+                if let Some(failed) = failed {
+                    return Ok(Err(failed));
                 }
                 dir.into_located()
             }

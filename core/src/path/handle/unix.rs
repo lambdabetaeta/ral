@@ -8,6 +8,8 @@ use rustix::fs::{Access as Amode, AtFlags, Mode, OFlags, RawMode, RenameFlags};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::vec::IntoIter;
@@ -320,6 +322,21 @@ pub(super) fn may_write(dir: &File, name: &OsStr) -> io::Result<()> {
 pub(super) fn copy_mode(file: &File, stat: &Stat) -> io::Result<()> {
     let bits = RawMode::try_from(stat.mode & 0o7777).unwrap_or_default();
     Ok(rustix::fs::fchmod(file, Mode::from_bits_truncate(bits))?)
+}
+
+/// Let the owner of the directory `dir`, which `stat` describes, list and change it.
+pub(super) fn admit_user(dir: &File, stat: &Stat) -> io::Result<()> {
+    if stat.mode & 0o700 == 0o700 {
+        return Ok(());
+    }
+    let bits = RawMode::try_from(stat.mode & 0o7777 | 0o700).unwrap_or(0o700);
+    let mode = Mode::from_bits_truncate(bits);
+    // An `O_PATH` descriptor takes no `fchmod`.
+    #[cfg(target_os = "linux")]
+    let admitted = rustix::fs::chmod(crate::path::proc_fd_path(dir.as_raw_fd()), mode);
+    #[cfg(target_os = "macos")]
+    let admitted = rustix::fs::fchmod(dir, mode);
+    Ok(admitted?)
 }
 
 /// The discard device, by its fixed name.

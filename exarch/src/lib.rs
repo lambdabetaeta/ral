@@ -574,6 +574,7 @@ fn run_local(
     // Bound first, so that it goes last.
     let (_unbegun, run, lock, resumed) = run_of(product.app, resume, cwd.as_path(), mode)?;
     let scratch = scratch_of(product.app, bound, &run, lock)?;
+    let uncleared = scratch.uncleared.clone();
     let own = ral_core::authority::sandbox::pinned_arg0();
     let stack = policy::for_invocation(scratch.spelling(), sandbox, own)
         .map_err(|e| e.with_hints(kept).plain())?;
@@ -603,6 +604,7 @@ fn run_local(
         opened,
         disk_warn_bytes,
         search,
+        uncleared,
         process,
     };
     launching.host(stage, resumed, system, None, |_| Ok(engine))
@@ -638,6 +640,7 @@ fn run_given(
     let opened = process.opened(&c.on, &project, resume.is_some())?;
     let (_unbegun, run, lock, resumed) = run_of(product.app, resume, &project, mode)?;
     let scratch = scratch_of(product.app, bound, &run, lock)?;
+    let uncleared = scratch.uncleared.clone();
     let floor = ral_core::Runtime::bare(terminal)
         .map_err(|e| e.with_context("this computer cannot run a shell").plain())?;
     let here = folders::Here {
@@ -657,6 +660,7 @@ fn run_given(
         opened,
         disk_warn_bytes,
         search,
+        uncleared,
         process,
     };
     let folder_host: Shared = Mutex::new(Box::new(shares));
@@ -863,6 +867,8 @@ struct PendingLaunch<'a> {
     opened: LaunchAccounts,
     disk_warn_bytes: Option<u64>,
     search: bool,
+    /// As [`app::Scratch::uncleared`].
+    uncleared: Option<String>,
     process: &'a Process,
 }
 
@@ -980,6 +986,9 @@ impl PendingLaunch<'_> {
         let (run, info, provider_source) = (self.run, &self.info, &self.opened.provider_source);
         match entered {
             ReadyFrontend::Headless(format) => {
+                if let Some(why) = &self.uncleared {
+                    ral_core::errln!("exarch: {why}");
+                }
                 let host = host(&living);
                 let result = if let &[(root, seed)] = staged {
                     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
@@ -1015,6 +1024,9 @@ impl PendingLaunch<'_> {
                 let alone = socket.as_ref().err().cloned();
                 let lone = alone.is_some();
                 let hub = hub(product, host(&living), info, run, provider_source, alone);
+                if let Some(why) = &self.uncleared {
+                    hub.trouble(why.clone());
+                }
                 let idle = Idle::After(product.exarchate_idle);
                 if let Idle::After(idle) = self.c.exarchate_idle.unwrap_or(idle) {
                     host(&living).directory().dissolve_when_idle(idle);
@@ -1248,6 +1260,7 @@ fn run_at(
         opened,
         disk_warn_bytes,
         search,
+        uncleared: None,
         process,
     };
     let reach = |stop: &Scope| {
@@ -1312,6 +1325,7 @@ fn run_vm(
         opened,
         disk_warn_bytes,
         search: net_policy.search,
+        uncleared: None,
         process,
     };
     let shared = vm::shared_of(&folders);
@@ -1474,6 +1488,7 @@ mod tests {
                 },
                 disk_warn_bytes: None,
                 search: false,
+                uncleared: None,
                 process: &process,
             }
             .config(&crate::signals::stop().0);
