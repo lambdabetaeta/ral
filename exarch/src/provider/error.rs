@@ -364,32 +364,8 @@ impl<'a> Fault<'a> {
                 headers: None,
                 body: Some(Box::new(response::unwrap_relay(body.clone()))),
             },
-            genai::Error::ChatReqHasNoMessages { .. }
-            | genai::Error::LastChatMessageIsNotUser { .. }
-            | genai::Error::MessageRoleNotSupported { .. }
-            | genai::Error::MessageContentTypeNotSupported { .. }
-            | genai::Error::JsonModeWithoutInstruction
-            | genai::Error::VerbosityParsing { .. }
-            | genai::Error::ReasoningParsingError { .. }
-            | genai::Error::ServiceTierParsing { .. }
-            | genai::Error::PromptCacheRetentionParsing { .. }
-            | genai::Error::NoChatResponse { .. }
-            | genai::Error::InvalidJsonResponseElement { .. }
-            | genai::Error::RequiresApiKey { .. }
-            | genai::Error::NoAuthResolver { .. }
-            | genai::Error::NoAuthData { .. }
-            | genai::Error::ModelMapperFailed { .. }
-            | genai::Error::ChatResponseGeneration { .. }
-            | genai::Error::StreamParse { .. }
-            | genai::Error::StreamResponseNotSse { .. }
-            | genai::Error::Resolver { .. }
-            | genai::Error::AdapterNotSupported { .. }
-            | genai::Error::CacheBreakpointNoEligibleContent { .. }
-            | genai::Error::AdapterKindMismatch { .. }
-            | genai::Error::Internal(_)
-            | genai::Error::ClientBuildFail { .. }
-            | genai::Error::JsonValueExt(_)
-            | genai::Error::SerdeJson(_) => Self::Terminal,
+            // The wording's match is exhaustive, so a new variant is seen there.
+            _ => Self::Terminal,
         }
     }
 
@@ -401,9 +377,7 @@ impl<'a> Fault<'a> {
                 body,
             } => Self::http(*status, Some(headers), body),
             genai::webc::Error::Reqwest(error) => Self::of_reqwest(error),
-            genai::webc::Error::ResponseFailedNotJson { .. }
-            | genai::webc::Error::ResponseFailedInvalidJson { .. }
-            | genai::webc::Error::JsonValueExt(_) => Self::Terminal,
+            _ => Self::Terminal,
         }
     }
 
