@@ -2,8 +2,8 @@ use super::*;
 use crate::agent::Agent;
 use crate::agent::gauge::judge::Reading;
 use crate::agent::testkit::*;
-use crate::bus::Deed;
-use crate::bus::{Command, Read, Rewrite};
+use crate::bus::UserAction;
+use crate::bus::{Command, ContextRead, ContextRewrite};
 use crate::record::NodeKind;
 use ral_core::process::SessionScope;
 use ral_core::test_access::cancel_worker_for_cleanup;
@@ -34,10 +34,14 @@ fn context_card_records_a_display_commit() {
     close_exchange(&mut session, "one", "answer");
     let handle = session.address();
     let post = handle
-        .act(Deed::Command(Command::Read(Read::Context)))
+        .act(UserAction::Command(Command::ContextRead(
+            ContextRead::Context,
+        )))
         .unwrap();
     handle
-        .act(Deed::Command(Command::Rewrite(Rewrite::Close)))
+        .act(UserAction::Command(Command::ContextRewrite(
+            ContextRewrite::Close,
+        )))
         .unwrap();
     assert_eq!(session.run(), crate::record::Cause::Ended);
     assert_eq!(session.end(crate::record::Cause::Ended), [] as [String; 0]);

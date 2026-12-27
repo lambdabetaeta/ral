@@ -25,7 +25,7 @@ impl From<Unavailable> for ScheduleBookError {
     }
 }
 
-/// What a stop of a descendant found.
+/// The result of trying to stop a descendant's job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StopAttempt {
     Stopped,
@@ -36,7 +36,7 @@ pub(crate) enum StopAttempt {
 /// The bytes of surface posts that may wait to be read; past them only endings are kept.
 const UNREAD_SURFACE: usize = 64 * 1024 * 1024;
 
-/// What a post weighs beyond its rows, however little it says.
+/// Each post counts this many bytes in addition to its rows.
 const POST_WEIGHT: usize = 1024;
 
 const DROPPED: &str = "[EXARCH // Your shell's workers have surfaced more than 64 MiB that you have \
@@ -46,7 +46,7 @@ fn weight(value: &impl serde::Serialize) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
 }
 
-/// What is kept of each of an ending's strings past [`UNREAD_SURFACE`].
+/// Over [`UNREAD_SURFACE`], keep at most this many bytes of each ending string.
 const ENDING_WORDS: usize = 1024;
 
 /// An ending with its strings, which the engine chose, cut short.
@@ -87,9 +87,9 @@ impl Guard<'_> {
         let rows = line(LocalControl::Posted(post), tail);
         // A refused write has already told the run why.
         if let Ok(commit) = self.local(owner, rows, None, done.map(Extra::Done))
-            && let Ok(desk) = self.desk_mut(owner)
+            && let Ok(live) = self.live_agent_mut(owner)
         {
-            let _ = desk.surfaced.insert(PostId::of(&commit), size);
+            let _ = live.surfaced.insert(PostId::of(&commit), size);
         }
     }
 
@@ -105,15 +105,15 @@ impl Guard<'_> {
 
     /// Whether `job`, or whichever job is open when `None`, can be stopped.
     pub(in crate::bus) fn stoppable(&self, agent: AgentId, job: Option<JobId>) -> bool {
-        self.desk(agent).is_ok()
+        self.live_agent(agent).is_ok()
             && self
                 .job(agent)
                 .is_some_and(|open| job.is_none_or(|job| job == open))
     }
 
     pub(in crate::bus) fn interrupt(&mut self, agent: AgentId) {
-        if let Some(desk) = self.desks.get_mut(&agent) {
-            desk.interrupt();
+        if let Some(live) = self.live_agents.get_mut(&agent) {
+            live.interrupt();
         }
     }
 }
@@ -146,15 +146,15 @@ impl AgentAddress {
         let Ok(mut guard) = self.run().lock() else {
             return;
         };
-        let Ok(desk) = guard.desk(self.id()) else {
+        let Ok(live) = guard.live_agent(self.id()) else {
             return;
         };
-        if desk.generation != generation {
+        if live.generation != generation {
             return;
         }
-        let unread = (desk.surfaced.values().flatten()).fold(0, |a: usize, &b| a.saturating_add(b));
-        let told = desk.surfaced.values().any(Option::is_none);
-        // Where nothing waits, a delivery of any size fits.
+        let unread = (live.surfaced.values().flatten()).fold(0, |a: usize, &b| a.saturating_add(b));
+        let told = live.surfaced.values().any(Option::is_none);
+        // The first unread delivery is kept regardless of size.
         if unread > 0 && unread.saturating_add(size) > UNREAD_SURFACE {
             if !told {
                 let shown = Forensic::SystemNote {
@@ -178,12 +178,12 @@ impl AgentAddress {
         let Ok(mut guard) = self.run().lock() else {
             return;
         };
-        let Ok(desk) = guard.desk_mut(self.id()) else {
+        let Ok(live) = guard.live_agent_mut(self.id()) else {
             return;
         };
-        let rung = desk.rung.entry(label).or_insert(id);
-        if rung.get() < id.get() {
-            *rung = id;
+        let fired = live.fired.entry(label).or_insert(id);
+        if fired.get() < id.get() {
+            *fired = id;
         }
     }
 
@@ -192,10 +192,10 @@ impl AgentAddress {
         let Ok(mut guard) = self.run().lock() else {
             return;
         };
-        let Ok(desk) = guard.desk_mut(self.id()) else {
+        let Ok(live) = guard.live_agent_mut(self.id()) else {
             return;
         };
-        desk.joins.push_back(helper);
+        live.joins.push_back(helper);
     }
 
     pub(crate) fn stop_current(&self) -> bool {
@@ -211,19 +211,19 @@ impl AgentAddress {
 }
 
 impl AgentMailbox {
-    pub(crate) fn take_rung(&self) -> Result<BTreeMap<String, ScheduleId>, Unavailable> {
+    pub(crate) fn take_fired(&self) -> Result<BTreeMap<String, ScheduleId>, Unavailable> {
         let mut guard = self.run().lock()?;
         if guard
-            .desks
+            .live_agents
             .get(&self.id())
-            .is_none_or(|desk| desk.rung.is_empty())
+            .is_none_or(|live| live.fired.is_empty())
         {
             return Ok(BTreeMap::new());
         }
-        let desk = guard.desks.get_mut(&self.id()).expect("read above");
-        let rung = std::mem::take(&mut desk.rung);
+        let live = guard.live_agents.get_mut(&self.id()).expect("read above");
+        let fired = std::mem::take(&mut live.fired);
         drop(guard);
-        Ok(rung)
+        Ok(fired)
     }
 
     /// Answer the change of folders `post`, certified.
@@ -265,7 +265,7 @@ impl AgentMailbox {
     /// Certify that the agent's shell is now `engine`.
     pub(crate) fn engine_made(&self, engine: FarEngine) -> Result<(), Unavailable> {
         let mut guard = self.run().lock()?;
-        let _ = guard.desk(self.id())?;
+        let _ = guard.live_agent(self.id())?;
         let made = line(LocalControl::EngineMade(engine), Vec::new());
         let commit = guard.local(self.id(), made, None, None)?;
         drop(guard);
@@ -282,7 +282,7 @@ impl AgentMailbox {
             model: model.to_string(),
             context_window: limit,
         };
-        let _ = guard.desk(self.id())?;
+        let _ = guard.live_agent(self.id())?;
         let _ = guard.local(self.id(), line(narrowed, Vec::new()), None, None)?;
         drop(guard);
         Ok(true)
@@ -307,7 +307,7 @@ impl AgentMailbox {
             }
             Some(_) => return Err(ScheduleBookError::Duplicate),
         };
-        let _ = guard.desk(self.id())?;
+        let _ = guard.live_agent(self.id())?;
         let booked = LocalControl::Scheduled {
             label: label.to_string(),
             schedule,
@@ -328,7 +328,7 @@ impl AgentMailbox {
         if guard.view(&self.who)?.schedules().get(label).is_none() {
             return Ok(false);
         }
-        let _ = guard.desk(self.id())?;
+        let _ = guard.live_agent(self.id())?;
         let removed = LocalControl::Unscheduled {
             label: label.to_string(),
         };
@@ -345,7 +345,7 @@ impl AgentMailbox {
         tail: Vec<Presentation>,
     ) -> Result<(), Unavailable> {
         let mut guard = self.run().lock()?;
-        let _ = guard.desk(self.id())?;
+        let _ = guard.live_agent(self.id())?;
         let pinned = LocalControl::Pinned {
             key: key.to_string(),
             card,
@@ -366,7 +366,7 @@ impl AgentMailbox {
         text: String,
     ) -> Result<bool, Unavailable> {
         let mut guard = self.run().lock()?;
-        let _ = guard.desk(self.id())?;
+        let _ = guard.live_agent(self.id())?;
         let schedules = guard.view(&self.who)?.schedules();
         if schedules.booked(label) != Some(booking)
             || schedules

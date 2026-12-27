@@ -1,10 +1,10 @@
 //! One agent's address, and the owner's end of it.
 
-use super::desk::{Desk, View};
 use super::emitter::{Emitter, rows_of};
+use super::live_agent::{LiveAgent, View};
 use super::name::Name;
 use super::run::{Guard, Run};
-use super::{Read, Rewrite};
+use super::{ContextRead, ContextRewrite};
 use crate::provider::Pick;
 use crate::record::{
     AgentId, Authored, Cause, Commit, FolderChange, LocalControl, LocalRow, Memory, NonEmpty,
@@ -19,16 +19,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 mod decision;
-mod hand;
 mod next;
 mod ops;
 mod queue;
+mod taken;
 
 pub(crate) use decision::DismissError;
-pub(crate) use hand::{Hand, Then, Unit};
 pub(crate) use next::Next;
 pub(crate) use ops::{ScheduleBookError, StopAttempt};
 pub(super) use queue::waiting;
+pub(crate) use taken::{FollowUp, TakenItems, Unit};
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, reason = "test code")]
@@ -41,7 +41,7 @@ pub enum Idle {
     Never,
 }
 
-/// What a pending post cannot say.
+/// This supplements the text of a pending post.
 #[derive(Clone)]
 pub(crate) enum Extra {
     /// A report's helper, as it ended.
@@ -57,8 +57,8 @@ pub(crate) enum Extra {
 
 #[derive(Clone)]
 pub enum Command {
-    Read(Read),
-    Rewrite(Rewrite),
+    ContextRead(ContextRead),
+    ContextRewrite(ContextRewrite),
     Model(Pick),
     Folder(FolderChange),
 }
@@ -66,19 +66,19 @@ pub enum Command {
 impl Command {
     fn verb(&self) -> Verb {
         match self {
-            Self::Read(Read::Hatch {
+            Self::ContextRead(ContextRead::Open {
                 memory: Memory::Amnemon,
                 name,
             }) => Verb::New { name: name.clone() },
-            Self::Read(Read::Hatch {
+            Self::ContextRead(ContextRead::Open {
                 memory: Memory::Mnemon,
                 name,
             }) => Verb::Branch { name: name.clone() },
-            Self::Read(Read::Context) => Verb::Context,
-            Self::Read(Read::Resources) => Verb::Resources,
-            Self::Rewrite(Rewrite::Clear) => Verb::Clear,
-            Self::Rewrite(Rewrite::Rewind(turn)) => Verb::Rewind(*turn),
-            Self::Rewrite(Rewrite::Close) => Verb::Close,
+            Self::ContextRead(ContextRead::Context) => Verb::Context,
+            Self::ContextRead(ContextRead::Resources) => Verb::Resources,
+            Self::ContextRewrite(ContextRewrite::Clear) => Verb::Clear,
+            Self::ContextRewrite(ContextRewrite::Rewind(turn)) => Verb::Rewind(*turn),
+            Self::ContextRewrite(ContextRewrite::Close) => Verb::Close,
             Self::Model(_) => Verb::Model,
             Self::Folder(change) => Verb::Folder(change.clone()),
         }
@@ -88,15 +88,15 @@ impl Command {
 impl fmt::Display for Command {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Read(read) => fmt::Display::fmt(read, f),
-            Self::Rewrite(rewrite) => fmt::Display::fmt(rewrite, f),
+            Self::ContextRead(read) => fmt::Display::fmt(read, f),
+            Self::ContextRewrite(rewrite) => fmt::Display::fmt(rewrite, f),
             Self::Model(pick) => write!(f, "/model {}", pick.choice.model),
             Self::Folder(change) => change.fmt(f),
         }
     }
 }
 
-/// Dropping the owner's end takes its desk away, then lets its name go.
+/// Dropping the mailbox removes the agent's live state, then releases its name.
 pub(crate) struct AgentMailbox {
     address: AgentAddress,
     _name: Name,
@@ -118,18 +118,18 @@ pub struct AgentAddress {
     run: Arc<Run>,
 }
 
-/// What an agent is, fixed before its birth is written.
+/// The agent's identity is fixed before its birth is written.
 pub(crate) struct AgentIdentity {
     pub(crate) id: AgentId,
     pub(crate) name: Arc<str>,
     pub(crate) fuel: u32,
     /// Writable only in `bus`, so that no address can end a life by it.
     pub(super) home: ScopeNode,
-    pub(crate) answers: Answers,
+    pub(crate) reports_to: ReportsTo,
 }
 
-/// Whom an agent answers.
-pub(crate) enum Answers {
+/// This specifies whom the agent reports to.
+pub(crate) enum ReportsTo {
     Human {
         returns: bool,
     },
@@ -147,14 +147,14 @@ impl AgentIdentity {
         name: Arc<str>,
         fuel: u32,
         above: &Scope,
-        answers: Answers,
+        reports_to: ReportsTo,
     ) -> Arc<Self> {
         Arc::new(Self {
             id,
             name,
             fuel,
             home: above.child(),
-            answers,
+            reports_to,
         })
     }
 
@@ -163,9 +163,9 @@ impl AgentIdentity {
     }
 
     pub(crate) fn parent(&self) -> Option<&Arc<Self>> {
-        match &self.answers {
-            Answers::Human { .. } => None,
-            Answers::Parent { parent, .. } => Some(parent),
+        match &self.reports_to {
+            ReportsTo::Human { .. } => None,
+            ReportsTo::Parent { parent, .. } => Some(parent),
         }
     }
 
@@ -174,9 +174,9 @@ impl AgentIdentity {
     }
 
     pub(crate) fn returns(&self) -> bool {
-        match self.answers {
-            Answers::Human { returns } => returns,
-            Answers::Parent { .. } => true,
+        match self.reports_to {
+            ReportsTo::Human { returns } => returns,
+            ReportsTo::Parent { .. } => true,
         }
     }
 
@@ -227,10 +227,10 @@ impl From<Unavailable> for Refused {
 }
 
 impl Guard<'_> {
-    /// Give a born agent its desk.
+    /// Install the newborn's live state.
     fn seat(&mut self, identity: &Arc<AgentIdentity>) {
-        let desk = Desk::new(Arc::clone(identity));
-        let _ = self.desks.insert(identity.id, desk);
+        let live = LiveAgent::new(Arc::clone(identity));
+        let _ = self.live_agents.insert(identity.id, live);
     }
 }
 
@@ -248,7 +248,7 @@ impl AgentAddress {
 
 #[cfg(test)]
 impl Run {
-    /// Seat `id`, a root or `parent`'s helper, unless it has a desk.
+    /// Install live state for `id`, a root or `parent`'s helper, if absent.
     pub(super) fn seat_for_test(
         &self,
         id: AgentId,
@@ -256,32 +256,32 @@ impl Run {
         parent: Option<AgentId>,
         home: &ScopeNode,
     ) {
-        let identity = |id, name: &str, answers| {
+        let identity = |id, name: &str, reports_to| {
             Arc::new(AgentIdentity {
                 id,
                 name: name.into(),
                 fuel: 0,
                 home: home.clone(),
-                answers,
+                reports_to,
             })
         };
         let root = |id, name| {
-            let answers = Answers::Human { returns: false };
-            identity(id, name, answers)
+            let reports_to = ReportsTo::Human { returns: false };
+            identity(id, name, reports_to)
         };
         let who = match parent {
             None => root(id, name),
             Some(parent) => identity(
                 id,
                 name,
-                Answers::Parent {
+                ReportsTo::Parent {
                     parent: root(parent, "parent"),
                     idle: Idle::Never,
                 },
             ),
         };
         let mut guard = self.lock().expect("run lock intact");
-        if !guard.desks.contains_key(&id) {
+        if !guard.live_agents.contains_key(&id) {
             guard.seat(&who);
         }
     }
@@ -294,7 +294,7 @@ impl AgentMailbox {
             _name: run.hold_name(who.id, &who.name),
             address: AgentAddress::new(who, run),
         };
-        // A run whose lock is poisoned refuses every use of a desk.
+        // A poisoned run lock prevents access to the live state.
         if let Ok(mut guard) = owner.run.lock() {
             guard.seat(&owner.who);
         }
@@ -341,9 +341,12 @@ impl AgentMailbox {
             None => tail.map(LocalRow::Authored),
         };
         let commit = guard.local(id, rows, None, None)?;
-        let desk = guard.desks.get_mut(&id).expect("the owner has its desk");
-        desk.generation += 1;
-        let generation = desk.generation;
+        let live = guard
+            .live_agents
+            .get_mut(&id)
+            .expect("the owner has its desk");
+        live.generation += 1;
+        let generation = live.generation;
         drop(guard);
         Ok(Some((commit, generation)))
     }
@@ -354,8 +357,8 @@ impl AgentMailbox {
     }
 
     pub(crate) fn retire(&self) {
-        let desk = self.run().unseat(self.id());
-        drop(desk);
+        let live = self.run().unseat(self.id());
+        drop(live);
     }
 }
 
@@ -368,7 +371,7 @@ impl Drop for AgentMailbox {
 }
 
 impl AgentAddress {
-    /// An address with no desk: nobody owns it yet, or ever again.
+    /// The address has no live state before ownership begins or after it ends.
     pub(crate) fn new(who: Arc<AgentIdentity>, run: Arc<Run>) -> Self {
         Self { who, run }
     }
@@ -410,7 +413,7 @@ impl AgentAddress {
         self.run().lock().map_or_else(
             |_| Vec::new(),
             |guard| match guard.view(&self.who) {
-                Ok(view) if view.desk.is_some() => {
+                Ok(view) if view.live_agent.is_some() => {
                     view.mail().pending().map(|(id, _)| id).collect()
                 }
                 _ => Vec::new(),

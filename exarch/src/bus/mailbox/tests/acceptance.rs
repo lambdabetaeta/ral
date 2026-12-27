@@ -1,28 +1,28 @@
 use super::*;
 use crate::bus::AgentLog;
 use crate::bus::Declined;
-use crate::bus::Deed;
+use crate::bus::UserAction;
 use crate::record::BirthKind;
 use ral_core::process::RootCause;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-/// The desk marks exactly the pending posts in `lent`, and every pending
+/// The live state marks exactly the pending posts in `lent`, and every pending
 /// command has its extra.
 fn assert_queue_is_mail(address: &AgentAddress, lent: &VecDeque<Unit>) {
     address
         .inspect(|view| {
-            let desk = view.desk.expect("a live owner has its desk");
+            let live = view.live_agent.expect("a live owner has its desk");
             let lent: Vec<_> = lent.iter().flat_map(Unit::posts).collect();
             let pending: Vec<_> = view.mail().pending().map(|(id, _)| id).collect();
             assert!(
-                desk.lent
+                live.lent
                     .iter()
                     .eq(pending.iter().filter(|id| lent.contains(id)))
             );
-            assert!(desk.extras.keys().all(|id| pending.contains(id)));
+            assert!(live.extras.keys().all(|id| pending.contains(id)));
             assert!(view.mail().pending().all(|(id, post)| {
-                !matches!(post.sender, Sender::Command(_)) || desk.extras.contains_key(&id)
+                !matches!(post.sender, Sender::Command(_)) || live.extras.contains_key(&id)
             }));
         })
         .unwrap();
@@ -36,14 +36,19 @@ fn queue_restoration_matches_the_fold_after_takes_recalls_and_unwinds() {
     for round in 0..4 {
         address.say(&format!("first {round}")).unwrap();
         address
-            .act(Deed::Command(Command::Read(Read::Resources)))
+            .act(UserAction::Command(Command::ContextRead(
+                ContextRead::Resources,
+            )))
             .unwrap();
         address.say(&format!("later {round}")).unwrap();
         assert_queue_is_mail(&address, &VecDeque::new());
         let mut hand = root.drain();
         assert_queue_is_mail(&address, &hand.units);
         if round % 2 == 0 {
-            let _ = hand.take(Then::Nothing, Vec::new(), None).unwrap().unwrap();
+            let _ = hand
+                .take(FollowUp::Nothing, Vec::new(), None)
+                .unwrap()
+                .unwrap();
         } else {
             address.recall().unwrap();
         }
@@ -65,7 +70,7 @@ fn a_join_does_not_split_a_human_run() {
     address.say("first").unwrap();
     address.queue_join(AgentId::new(19));
     address.say("second").unwrap();
-    let Next::Hand(mut hand) = root.next() else {
+    let Next::Command(mut hand) = root.next() else {
         panic!("expected join")
     };
     assert_eq!(hand.join().unwrap(), Some(AgentId::new(19)));
@@ -97,17 +102,19 @@ fn a_panic_under_the_run_lock_ends_every_root_without_appending() {
     let mut first = attach(&run.emitter(AgentId::new(0)), scope.child());
     let actor = first.address().clone();
     let _ = actor
-        .act(Deed::Command(Command::Read(Read::Hatch {
-            memory: Memory::Amnemon,
-            name: None,
-        })))
+        .act(UserAction::Command(Command::ContextRead(
+            ContextRead::Open {
+                memory: Memory::Amnemon,
+                name: None,
+            },
+        )))
         .unwrap();
-    let Next::Hand(mut hand) = first.next() else {
+    let Next::Command(mut hand) = first.next() else {
         panic!("expected a command")
     };
     let id = run.allocate().unwrap();
-    let answers = Answers::Human { returns: false };
-    let who = identity(id, "second", scope.child(), answers);
+    let reports_to = ReportsTo::Human { returns: false };
+    let who = identity(id, "second", scope.child(), reports_to);
     let name = run.hold_name(id, &who.name);
     let (second, _) = hand
         .take_by(|owner, command| {
@@ -192,16 +199,16 @@ fn acquiring_and_releasing_during_an_existing_unwind_does_not_poison() {
 }
 
 /// A helper just born to `parent`, neither certified nor attached, under a home
-/// that no ancestor's cancellation reaches: only its desk leads there.
+/// that no ancestor can cancel. Only its live state holds that scope.
 fn newborn(parent: &AgentMailbox) -> AgentMailbox {
     let run = parent.address().run();
     let id = run.allocate().unwrap();
-    let answers = Answers::Parent {
+    let reports_to = ReportsTo::Parent {
         parent: parent.address().who().clone(),
         idle: Idle::After(WAIT),
     };
     let home = SessionScope::default().child();
-    let who = identity(id, "newborn", home, answers);
+    let who = identity(id, "newborn", home, reports_to);
     let kind = BirthKind::Helper {
         task: "task".into(),
         memory: crate::record::Memory::Amnemon,
@@ -219,9 +226,9 @@ fn newborn(parent: &AgentMailbox) -> AgentMailbox {
     child
 }
 
-/// The newborns' homes are below no scope, so only the desk's removal reaches them.
+/// The newborns have no enclosing scope, so removing their live state cancels their homes.
 #[test]
-fn a_desk_is_taken_away_only_once_its_home_is_cancelled() {
+fn live_agent_state_is_removed_only_once_its_home_is_cancelled() {
     let (_dir, root) = mailbox();
     let [retired, dropped, poisoned] = std::array::from_fn(|_| newborn(&root));
     let homes = [retired.home(), dropped.home(), poisoned.home()];
@@ -282,9 +289,9 @@ fn a_newborn_is_closed_by_its_parents_close_clear_or_rebind() {
             assert!(root.dismiss(child, |_| row("dismiss")).unwrap());
         }),
         ("clear", |root, log, _| {
-            let rewrite = Command::Rewrite(Rewrite::Clear);
-            let _ = root.address().act(Deed::Command(rewrite)).unwrap();
-            let Next::Hand(mut hand) = root.next() else {
+            let rewrite = Command::ContextRewrite(ContextRewrite::Clear);
+            let _ = root.address().act(UserAction::Command(rewrite)).unwrap();
+            let Next::Command(mut hand) = root.next() else {
                 panic!("expected a command")
             };
             let cleared = hand.take_by(|owner, command| owner.clear(command, log));

@@ -1,8 +1,8 @@
 use super::*;
 use crate::agent::TestLaunch;
 use crate::agent::testkit::*;
-use crate::bus::Deed;
-use crate::bus::{AgentAddress, Command, Read, Signal};
+use crate::bus::UserAction;
+use crate::bus::{AgentAddress, Command, ContextRead, Signal};
 use crate::provider::Provider;
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{Control, Display, Record, Transcript, Voice};
@@ -458,7 +458,7 @@ fn echoes(script: Script, times: usize) -> Script {
     })
 }
 
-/// What the model was told of each call, in order.
+/// Collect the model's tool results in order.
 fn results(agent: &Agent) -> Vec<String> {
     let commits = crate::bus::commits(agent.emitter());
     let records = commits.iter().flat_map(crate::record::Commit::values);
@@ -567,7 +567,11 @@ fn an_agent_at_rest_reads_and_gives_lists_until_one_suffices() {
 #[test]
 fn a_stubborn_agent_at_rest_is_left_after_ten_requests() {
     let mut agent = full(|address| {
-        let command = move || drop(address.act(Deed::Command(Command::Read(Read::Resources))));
+        let command = move || {
+            drop(address.act(UserAction::Command(Command::ContextRead(
+                ContextRead::Resources,
+            ))));
+        };
         let first = Reply::tool_calls(vec![ral_call("c", "echo hi")]).meanwhile(command);
         echoes(Script::new().then(first), 10)
     });

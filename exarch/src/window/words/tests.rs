@@ -1,9 +1,12 @@
 //! The stored shapes: one line of each kind of the log, and one word of each
 //! kind, held against what is written today.
 
-use super::{About, Act, Asking, Down, Greeting, Grown, Present, SHAPE, Session, Up, Vitals, say};
+use super::{
+    About, Down, Greeting, Grown, NumberedAction, Present, SHAPE, SentAction, Session, Up, Vitals,
+    say,
+};
 use crate::card::{Card, Mark};
-use crate::port::{Read, Rewrite};
+use crate::port::{ContextRead, ContextRewrite};
 use crate::provider::{Named, Tuning, Via};
 use crate::record::{
     AgentId, AgentState, Authored, Cursor, Decision, Display, FolderChange, Forensic, JobId, Line,
@@ -45,8 +48,8 @@ kinds! {
         EngineDisconnected, EngineReplacing, TeardownFailed, TurnStarted, UsageDelta, Cancelled,
         Error, Nudge, ProviderError, Retried, SystemNote, Reap, Prune,
     }
-    up: Up { Hello, Act, Sync, Accounts, Quit }
-    asking: Asking { Post, Read, Rewrite, Model, Folder, Recall, Stop }
+    up: Up { Hello, NumberedAction, Sync, Accounts, Quit }
+    asking: SentAction { Post, ContextRead, ContextRewrite, Model, Folder, Recall, Stop }
     down: Down { Greeting, Present, Certified, Declined, Trouble, Over }
 }
 
@@ -105,19 +108,19 @@ fn ups() -> Vec<Up> {
         via: Some(Via::parse("upstream").unwrap()),
         tuning: Tuning::initial(),
     };
-    let deeds = [
-        Asking::Post("hi".into()),
-        Asking::Read(Read::Hatch {
+    let actions = [
+        SentAction::Post("hi".into()),
+        SentAction::ContextRead(ContextRead::Open {
             memory: Memory::Mnemon,
             name: Some("side".into()),
         }),
-        Asking::Rewrite(Rewrite::Rewind(3)),
-        Asking::Model(named),
-        Asking::Recall,
-        Asking::Stop(JobId::from(2)),
+        SentAction::ContextRewrite(ContextRewrite::Rewind(3)),
+        SentAction::Model(named),
+        SentAction::Recall,
+        SentAction::Stop(JobId::from(2)),
     ];
-    let reads = [Read::Context, Read::Resources].map(Asking::Read);
-    let rewrites = [Rewrite::Clear, Rewrite::Close].map(Asking::Rewrite);
+    let reads = [ContextRead::Context, ContextRead::Resources].map(SentAction::ContextRead);
+    let rewrites = [ContextRewrite::Clear, ContextRewrite::Close].map(SentAction::ContextRewrite);
     let changes = [
         FolderChange::Share {
             folder: "/w".into(),
@@ -128,10 +131,10 @@ fn ups() -> Vec<Up> {
             survivors: Survivors::Stop,
         },
     ]
-    .map(Asking::Folder);
-    let deeds = deeds.into_iter().chain(reads).chain(rewrites);
-    let deeds: Vec<_> = deeds.chain(changes).collect();
-    all_sampled(&deeds, |deed| ("asking", asking(deed)));
+    .map(SentAction::Folder);
+    let actions = actions.into_iter().chain(reads).chain(rewrites);
+    let actions: Vec<_> = actions.chain(changes).collect();
+    all_sampled(&actions, |action| ("asking", asking(action)));
     let mut ups = vec![
         Up::Hello {
             shape: SHAPE,
@@ -143,11 +146,11 @@ fn ups() -> Vec<Up> {
         },
         Up::Quit {},
     ];
-    ups.extend(deeds.into_iter().map(|deed| {
-        Up::Act(Act {
+    ups.extend(actions.into_iter().map(|action| {
+        Up::NumberedAction(NumberedAction {
             number: 1,
             agent: AgentId::new(0),
-            deed,
+            action,
         })
     }));
     all_sampled(&ups, |word| ("up", up(word)));
@@ -194,7 +197,7 @@ fn downs() -> Vec<Down> {
         }),
         Down::Certified(1),
         Down::Declined {
-            act: 1,
+            action: 1,
             why: "over".into(),
         },
         Down::Trouble("trouble".into()),

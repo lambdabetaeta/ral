@@ -399,7 +399,7 @@ fn fuel_bounds_depth_not_fanout() {
     });
 }
 
-/// What came of each act on the parent's record, in order.
+/// Collect enquiry outcomes in the order recorded by the parent.
 fn outcomes(enquiries: &Dispatch<'_>) -> Vec<Result<String, String>> {
     agent_records(enquiries.body.log.emitter())
         .into_iter()
@@ -578,7 +578,7 @@ fn dismiss_joins_a_resting_helper_and_reuses_its_name() {
         start_named(enquiries, "helper").unwrap();
         let newest = fleet.log.named("helper").unwrap();
         assert_ne!(old.id(), newest.id());
-        let Next::Hand(mut hand) = agent.next() else {
+        let Next::Command(mut hand) = agent.next() else {
             panic!("the dismissed helper's join precedes the new helper's report");
         };
         assert_eq!(hand.join().unwrap(), Some(old.id()));

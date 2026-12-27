@@ -1,7 +1,7 @@
 use crate::agent::testkit::{self, scripted};
-use crate::bus::Deed;
+use crate::bus::UserAction;
 use crate::host::{Host, LaunchConfig, LaunchEngine};
-use crate::port::{Command, Read};
+use crate::port::{Command, ContextRead};
 use crate::provider::{Toolset, scripted::Script};
 use crate::record::{AgentId, Memory};
 use crate::tui::App;
@@ -114,10 +114,12 @@ fn a_resumed_run_shows_every_root_with_its_note_in_its_first_frame() {
         .log
         .address(host.children()[0])
         .unwrap()
-        .act(Deed::Command(Command::Read(Read::Hatch {
-            memory: Memory::Amnemon,
-            name: Some("second".into()),
-        })))
+        .act(UserAction::Command(Command::ContextRead(
+            ContextRead::Open {
+                memory: Memory::Amnemon,
+                name: Some("second".into()),
+            },
+        )))
         .unwrap();
     let (mut app, served) = app_for_host(&mut host);
     until(&mut app, |app| {

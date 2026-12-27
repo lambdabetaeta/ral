@@ -2,7 +2,7 @@ use super::*;
 #[cfg(unix)]
 use crate::agent::Successor;
 use crate::agent::testkit::*;
-use crate::bus::Deed;
+use crate::bus::UserAction;
 use crate::provider::scripted::Script;
 use crate::record::{AgentId, Cause, Forensic, Lineage, Memory, RECORD, Record};
 #[cfg(unix)]
@@ -128,8 +128,7 @@ fn agent_drop_cancels_its_own_unclosed_workers() {
     assert!(worker_is_cancelled(&entries[0].handle));
 }
 
-/// What a helper inherits is its baseline and never ages out; what it binds
-/// itself does.
+/// Inherited bindings never expire; bindings made by the helper can expire.
 #[test]
 fn a_helpers_inherited_bindings_outlive_the_idle_lease_its_own_do_not() {
     let lease = ral_core::shell::runtime::BindingLease {
@@ -297,16 +296,18 @@ fn a_helper_kept_off_the_network_is_offered_no_hosted_search() {
 
 #[test]
 fn a_fork_inherits_from_memory_without_reading_the_record() {
-    use crate::bus::{Command, Read};
+    use crate::bus::{Command, ContextRead};
 
     let mut parent = trunk(false);
     close_exchange(&mut parent, "ancestor", "answer");
     let post = parent
         .address()
-        .act(Deed::Command(Command::Read(Read::Hatch {
-            memory: Memory::Mnemon,
-            name: Some("branch".into()),
-        })))
+        .act(UserAction::Command(Command::ContextRead(
+            ContextRead::Open {
+                memory: Memory::Mnemon,
+                name: Some("branch".into()),
+            },
+        )))
         .unwrap();
     let run = parent.run_dir().clone();
     let before = run.read(RECORD).unwrap();

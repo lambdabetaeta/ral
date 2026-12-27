@@ -17,7 +17,7 @@ use crate::record::{
     AgentId, Cause, Commit, Control, Display, FolderChange, Forensic, Memory, RECORD, Record,
     SeedKind, Survivors, Transcript, Transient, Voice,
 };
-use crate::window::{Read, Rewrite};
+use crate::window::{ContextRead, ContextRewrite};
 use genai::chat::{ChatMessage, ContentPart};
 use ral_core::own::OwnDir;
 use ral_core::protocol::RecordedGrants;
@@ -74,10 +74,10 @@ fn backs(news: &[News]) -> Vec<(AgentId, Vec<String>, bool)> {
         .collect()
 }
 
-fn hatch(window: &mut Window, from: AgentId, name: &str) -> AgentId {
+fn open_session(window: &mut Window, from: AgentId, name: &str) -> AgentId {
     let name = Some(name.into());
     let memory = Memory::Amnemon;
-    window.read(from, Read::Hatch { memory, name });
+    window.read(from, ContextRead::Open { memory, name });
     born(window)
 }
 
@@ -122,7 +122,7 @@ fn a_window_that_does_not_read_holds_up_nobody_and_loses_nothing() {
         // Never read, and dropped with the run's writer stuck on it.
         let _gone = Window::open(dial).unwrap();
         let main = born(&mut eager);
-        let agents = [main, hatch(&mut eager, main, "other")];
+        let agents = [main, open_session(&mut eager, main, "other")];
 
         let line = format!("{}\n", "x".repeat(2000));
         let emitters = agents.map(|agent| host.fleet().log.emitter(agent));
@@ -234,7 +234,7 @@ fn a_window_types_stops_recalls_and_quits() {
         let_recall.send(()).unwrap();
 
         // A tab opens once its birth is certified.
-        let side = hatch(&mut window, main, "side");
+        let side = open_session(&mut window, main, "side");
         let birth = until(&mut window, |_, news| matches!(news, News::Slice(_)));
         assert!(slices(&birth).all(|slice| window.certified(slice.number())));
 
@@ -242,7 +242,7 @@ fn a_window_types_stops_recalls_and_quits() {
         window.post(side, "busy".into());
         close_asked.recv_timeout(WAIT).unwrap();
         let _ = born(&mut other);
-        other.rewrite(side, Rewrite::Close);
+        other.rewrite(side, ContextRewrite::Close);
         let _ = until(&mut other, |other, _| {
             other.seen().queued(side) == ["/close"]
         });
@@ -322,9 +322,9 @@ fn a_late_window_sees_no_closed_session_and_where_the_run_was_resumed() {
     let (main, kept) = first.host(host.feed(), |dial| {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
-        let shut = hatch(&mut window, main, "shut");
-        let kept = hatch(&mut window, main, "kept");
-        window.rewrite(shut, Rewrite::Close);
+        let shut = open_session(&mut window, main, "shut");
+        let kept = open_session(&mut window, main, "kept");
+        window.rewrite(shut, ContextRewrite::Close);
         let _ = until(
             &mut window,
             |_, news| matches!(news, News::Gone(agent, _) if *agent == shut),
@@ -377,7 +377,7 @@ fn a_late_window_opens_no_tab_for_a_root_that_was_cut() {
     hub.host(host.feed(), |dial| {
         let mut window = Window::open(dial).unwrap();
         let main = born(&mut window);
-        let cut = hatch(&mut window, main, "cut");
+        let cut = open_session(&mut window, main, "cut");
         host.fleet().log.exit_root(cut, Cause::Cancelled);
         let _ = until(
             &mut window,
@@ -754,7 +754,7 @@ fn what_waits_and_a_rewind_are_told_from_the_moment_they_are_sent() {
         assert!(window.moving(id) && !window.rewinding(id));
         let _ = until(&mut window, |window, _| !window.moving(id));
         assert_eq!(window.waiting(id), ["go"]);
-        window.rewrite(id, Rewrite::Rewind(1));
+        window.rewrite(id, ContextRewrite::Rewind(1));
         assert!(window.moving(id) && window.rewinding(id));
         let _ = until(&mut window, |window, _| !window.moving(id));
         assert!(window.rewinding(id));
@@ -812,7 +812,7 @@ fn of_two_windows_only_the_one_that_asked_is_told_so() {
         let changed = |row: &Record| {
             matches!(row, Record::Control(Control::Briefed(brief)) if brief.outcome.is_some())
         };
-        windows[0].rewrite(main, Rewrite::Rewind(2));
+        windows[0].rewrite(main, ContextRewrite::Rewind(2));
         let withdraw = FolderChange::Withdraw {
             folder: 0,
             survivors: Survivors::Stop,
@@ -820,7 +820,7 @@ fn of_two_windows_only_the_one_that_asked_is_told_so() {
         windows[1].folder(main, withdraw);
         let both = asked(&mut windows, &[rewound, changed]);
         assert_eq!(both, [[true, false], [false, true]]);
-        windows[1].rewrite(main, Rewrite::Rewind(1));
+        windows[1].rewrite(main, ContextRewrite::Rewind(1));
         assert_eq!(asked(&mut windows, &[rewound]), [[false], [true]]);
         windows[0].quit();
     });

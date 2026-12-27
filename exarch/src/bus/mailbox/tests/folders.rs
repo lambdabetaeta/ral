@@ -1,5 +1,5 @@
 use super::*;
-use crate::bus::Deed;
+use crate::bus::UserAction;
 use crate::record::{FolderChange, Survivors};
 
 fn ask(address: &AgentAddress) -> PostId {
@@ -7,7 +7,9 @@ fn ask(address: &AgentAddress) -> PostId {
         folder: 0,
         survivors: Survivors::Spare,
     };
-    address.act(Deed::Command(Command::Folder(change))).unwrap()
+    address
+        .act(UserAction::Command(Command::Folder(change)))
+        .unwrap()
 }
 
 /// Wait for `mailbox`'s next unit on a thread, and return once that has parked.
@@ -45,7 +47,7 @@ fn a_change_waits_until_every_other_agent_rests() {
     let (_dir, root) = mailbox();
     let address = root.address().clone();
     let mut helper = helper_of(&root, "task", WAIT);
-    let (_, exchange) = take_with(&mut helper, Then::Job);
+    let (_, exchange) = take_with(&mut helper, FollowUp::Job);
     let change = ask(&address);
     let waiting = parked(root, next_command);
     assert_eq!(address.queued_posts(), [change]);
@@ -60,7 +62,7 @@ fn a_change_waits_until_every_other_agent_rests() {
 fn a_helpers_change_does_not_wait_to_be_refused() {
     let (_dir, root) = mailbox();
     let mut helper = helper_of(&root, "task", WAIT);
-    let (_, exchange) = take_with(&mut helper, Then::Job);
+    let (_, exchange) = take_with(&mut helper, FollowUp::Job);
     ask(helper.address());
     drop(exchange);
     assert!(matches!(next_command(&mut helper), Command::Folder(_)));
@@ -95,8 +97,8 @@ fn a_cut_during_barred_park_certification_refuses_the_first_lend() {
     journal.before_sync(move || {
         cutting
             .inspect(|view| {
-                let desk = view.desk.expect("the owner is parked");
-                assert!(!desk.lent.contains(&post));
+                let live = view.live_agent.expect("the owner is parked");
+                assert!(!live.lent.contains(&post));
             })
             .unwrap();
         cut(&cutting);
@@ -119,7 +121,7 @@ fn a_job_hears_the_report_that_it_is_owed_before_a_change_that_waits() {
     let address = root.address().clone();
     let exchange = start(&mut root);
     let mut helper = helper_of(&root, "task", WAIT);
-    let (_, helping) = take_with(&mut helper, Then::Job);
+    let (_, helping) = take_with(&mut helper, FollowUp::Job);
     drop(exchange);
     let change = ask(&address);
     let done = crate::record::Status::Replied(ral_core::data::FOValue::Unit);

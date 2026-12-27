@@ -1,11 +1,11 @@
 # A window on a run
 
-**A window is a fold of the run's log and a sender of acts, and an act is a line of that log, so a window needs nothing that only the run's process has.**
+**A window is a fold of the run's log and a sender of actions, and an accepted action is a line of that log, so a window needs nothing that only the run's process has.**
 
 - **One thing is read.** Who lives, what is queued, what is pinned, which model and what was spent are all folded from the lines. The window asks the run nothing and keeps no second copy.
 - **What no line says is a state, not a history:** the unfinished text of an answer, what an agent is doing, whether it is gone. A window that fell behind is told what is, so one that does not read costs nothing that grows.
 - **What is unfinished is what no line holds**, and it is the line that ends it: the run says both in one, so a window sees no text twice, and none is missing. An answer's thoughts and prose are both unfinished until its one line comes ([[internals/session-record|session record]]).
-- **A repeat does nothing.** A window numbers its acts, the line an act causes bears the number, and the run drops a number that is not above the window's last. The answer to "was it done?" is in the log.
+- **A repeat does nothing.** A window numbers its actions, the line an action causes bears the number, and the run drops a number that is not above the window's last. The answer to "was it done?" is in the log.
 - **Words wait for certification.** A prompt that a Stop, a recall or a close took out of the queue returns to the draft only once the line that took it is durable. Else a power cut could leave it both in the draft and with the agent.
 - **A Stop belongs to its moment:** it names the job, and its stream leads to one process of the run, so one that arrives late stops nothing.
 - **Nothing is concluded from silence.** The run says that it is over; a stream that merely ends is a lost link.
@@ -35,7 +35,7 @@
 - The window count, the test and the cut are under the run's lock (`Run::dissolve_if_idle`, `bus/run.rs`), so a window or a message either prevents the end or finds the exarchate gone.
 - A window counts from before its greeting. One who only looks, as `exarch list` does, says hello with shape 0: it is greeted and not counted, so listing prolongs nothing.
 - An agent has something to do unless its owner would park (`State::is_busy` asks the owner's own `poll`), and the count starts at the last change of the run's state, which `Guard` stamps; no place that lets go of the run has to say so.
-- A desk cannot see a shell: its owner writes whether something runs in the background as it comes to rest, and at the deadline those that said so are asked to look again, without a model turn. Nothing waits for a silent shell, which is taken to run something: a lost network must not end a command. The carrier gives up a connection that stays silent (15 minutes at a place), and a shell that is lost runs nothing.
+- The live agent state cannot inspect the shell: the owner records whether something runs in the background as it comes to rest, and at the deadline those that said so are asked to look again, without a model turn. Nothing waits for a silent shell, which is taken to run something: a lost network must not end a command. The carrier gives up a connection that stays silent (15 minutes at a place), and a shell that is lost runs nothing.
 - So a background command of a resting agent delays the end by at most about one more idle time.
 - The deadline is one of `core`'s callbacks, on a monotonic clock, asked anew until the run is over.
 
@@ -45,7 +45,7 @@
 
 - **A window that is left waits until all that it sent is taken or refused**, and until words on their way back are certified, so that both come back to the box. What waits in the exarchate's queue is read there. One left before it has greeted is given up.
 - **An app opens a living one over its socket and any other from its log**, under the sandbox that it had: a machine only as a machine, and under the profile that its folders were shared under, which the log says; one whose log does not say is refused, not guessed at.
-- **Of two windows, what was asked is the one's that asked it** (`Window::asked`): an act is posted, the line that takes it up names the post, and a window knows its own posts. So a rewind's words return to one box, and a change of folders settles only the asking of the window that asked.
+- **Of two windows, what was asked is the one's that asked it** (`Window::asked`): an action is posted, the line that takes it up names the post, and a window knows its own posts. So a rewind's words return to one box, and a change of folders settles only the asking of the window that asked.
 - **One that lives is not removed.** What is removed goes with its log first, then its folder; what dead ones left in their scratch is cleared before that, under the locks that a launch clears it by.
 - **Once it has said that it is over, nothing in its machine writes to a folder**, since the machine has stopped; where that was not seen, it says so first, and the machine ends with the exarchate's process. On this computer the shells and all that they started have been ended; what a program put outside of its command's group is ended with it only where there is a pid namespace ([[design/sandbox-limits|sandbox-limits]]), so never under `dangerous`, which has no sandbox: a program that made a session of its own there goes on writing.
 - It does not go on by itself when a provider's limit is over, as a terminal's does, since the app does not show that it will.
@@ -69,7 +69,7 @@
 - The socket is a Unix socket on Windows too, in a folder of the program's own state. Unix makes the folder `0700` and the socket `0600`; Windows gives the folder a protected ACL naming the user alone, which the socket inherits and which stops what a grant over an ancestor gives. A folder that others may enter, or that another user made, is refused.
 - On Windows a window reaches that computer's own exarchates alone: places are not there yet.
 - An agent's command is the same user, so the folder is denied like the keys, wherever a grant confines files ([[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]]). Without such a grant nothing tells the agent's shell from the user: [[design/sandbox-limits|sandbox-limits]].
-- No act of a window changes a grant.
+- No window action changes a grant.
 - **The accounts are read by each process from the stores of its machine, and no key is sent.** A window that changes them, or that opens one of `/model`, `/login`, `/providers` and `/limits`, tells the exarchate to read them anew, naming an account that is to be used no more; the exarchate drops that account's saved key, and all that a declared one is asked with, before it obeys the window's next word, and reads the stores on a thread of its own, since a keychain may hang. How a reading is made, and why none undoes a change, is [[design/providers|providers]]. An exarchate that another window's change does not reach learns of it at the next of the four commands used on it.
 - A window on another machine has no accounts to show: keys are typed where they are kept.
 

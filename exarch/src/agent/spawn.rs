@@ -6,7 +6,8 @@ use super::fleet::{Fleet, PreparedFleet};
 use super::nursery::Joined;
 use super::{Agent, Body, EngineState};
 use crate::bus::{
-    AgentAddress, AgentLog, AgentMailbox, Hand, Name, Then, WORKER_PANIC_PREFIX, panic_msg,
+    AgentAddress, AgentLog, AgentMailbox, FollowUp, Name, TakenItems, WORKER_PANIC_PREFIX,
+    panic_msg,
 };
 use crate::enquiry::{Selection, Start};
 use crate::failure::{AgentFailure, EngineStep, ExarchFailure};
@@ -252,7 +253,7 @@ pub(crate) fn helper(
 
 pub(super) fn human_child(
     fleet: &Arc<Fleet>,
-    hand: &mut Hand<'_>,
+    hand: &mut TakenItems<'_>,
     body: &mut Body,
     memory: Memory,
     requested: Option<&str>,
@@ -297,7 +298,7 @@ pub(super) fn human_child(
         text: format!("could not open a session: {refused}"),
     };
     drop(hand.take(
-        Then::Nothing,
+        FollowUp::Nothing,
         vec![Presentation::from(failure).into()],
         None,
     )?);

@@ -3,7 +3,7 @@ use crate::agent::roster::summary;
 use crate::agent::testkit::{TestAgent, ral_call, single_input};
 use crate::agent::{Agent, TestLaunch};
 use crate::bus::AgentAddress;
-use crate::bus::{AgentLog, AgentMailbox, Next, Signal, Then, commits};
+use crate::bus::{AgentLog, AgentMailbox, FollowUp, Next, Signal, commits};
 use crate::card::Card;
 use crate::enquiry::AgentInfo;
 use crate::enquiry::{Add, Message, Name, Pin, Selection, Spec, Start};
@@ -169,7 +169,12 @@ fn next_input(mailbox: &mut AgentMailbox, fleet: &Fleet) -> (Post, Option<crate:
     else {
         panic!("expected a queued input before timeout");
     };
-    single_input(hand.take(Then::Nothing, vec![], None).unwrap().unwrap().1)
+    single_input(
+        hand.take(FollowUp::Nothing, vec![], None)
+            .unwrap()
+            .unwrap()
+            .1,
+    )
 }
 
 fn next_report(mailbox: &mut AgentMailbox, fleet: &Fleet) -> Status<FOValue> {
@@ -191,7 +196,7 @@ fn wait_at_rest(helper: &AgentAddress) {
         .expect("the helper rests");
 }
 
-/// What a call says once the run's writer has failed.
+/// Calls fail with this reason after the run's writer fails.
 fn recording_failure(enquiries: &Dispatch<'_>) -> Reason {
     let recorder = enquiries.body.log.emitter();
     Reason::host(&ExarchFailure::Recording(

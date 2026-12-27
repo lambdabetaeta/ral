@@ -1271,10 +1271,10 @@ fn a_refusal_after_encoding_leaves_the_context_ledger_and_file_unchanged() {
     run.assert_refused(job(), "an idle or interrupted session");
 }
 
-fn asked(agent: AgentId, window: &Token, acts: &[u64]) -> Line {
-    let rows = acts.iter().map(|&act| {
+fn asked(agent: AgentId, window: &Token, actions: &[u64]) -> Line {
+    let rows = actions.iter().map(|&action| {
         let window = window.clone();
-        LocalRow::Control(LocalControl::Asked { window, act })
+        LocalRow::Control(LocalControl::Asked { window, action })
     });
     Line::Local {
         agent,

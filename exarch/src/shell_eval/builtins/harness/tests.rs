@@ -2,7 +2,7 @@ use crate::agent::testkit::{
     close_exchange, observe, ral_call, schedules, scripted, set_provider, single_input,
 };
 use crate::agent::{Agent, roster};
-use crate::bus::{Extra, FleetBus, Then};
+use crate::bus::{Extra, FleetBus, FollowUp};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{Post, Sender, Status};
 use ral_core::data::FOValue;
@@ -39,7 +39,7 @@ fn assert_shows(text: &str, parts: &[&str]) {
 fn take_input(session: &mut Agent) -> Option<(Post, Option<Extra>)> {
     let mut hand = session.mailbox.drain();
     hand.front()?;
-    let (_, unit) = hand.take(Then::Nothing, vec![], None).unwrap()?;
+    let (_, unit) = hand.take(FollowUp::Nothing, vec![], None).unwrap()?;
     Some(single_input(unit))
 }
 
@@ -110,7 +110,7 @@ fn the_context_helps_own_examples_decode() {
     }
 }
 
-/// What the help writes as `Int` is one a script reckons with.
+/// A script receives an integer where the help promises `Int`.
 #[test]
 fn the_contexts_numbers_are_integers() {
     let (_feed, mut session) = trunk();
@@ -126,8 +126,7 @@ fn the_contexts_numbers_are_integers() {
     assert_shows(&sum, &["the sum is 3"]);
 }
 
-/// What the type of a request already rules out is refused where it is
-/// written, naming it, and nothing is started or booked.
+/// A malformed request is refused at its call site and starts or books nothing.
 #[test]
 fn a_malformed_request_is_refused_where_it_is_written() {
     let (_feed, mut session) = trunk();

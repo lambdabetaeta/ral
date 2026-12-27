@@ -65,7 +65,7 @@ fn settled_owners_stay_parked_without_waking_each_other() {
     let (_dir, mut root) = mailbox();
     let address = root.address().clone();
     let mut helper = helper_of(&root, "task", Duration::from_secs(3600));
-    drop(take_with(&mut helper, Then::Job));
+    drop(take_with(&mut helper, FollowUp::Job));
     let paid = Status::Replied(FOValue::Unit);
     helper.deliver_report(paid).unwrap();
     settled(&mut helper, false);
@@ -124,7 +124,7 @@ fn a_fire_sees_a_lent_wakeup_and_advances_without_posting_again() {
     );
     assert_eq!(address.queued_posts(), posts);
     assert!(
-        matches!(take_input(hand, Then::Nothing), (Post { sender: Sender::Wakeup { .. }, text }, _) if text == "first")
+        matches!(take_input(hand, FollowUp::Nothing), (Post { sender: Sender::Wakeup { .. }, text }, _) if text == "first")
     );
     assert!(
         root.fire_schedule("tick", booking, 40, None, "last".into())
@@ -159,7 +159,7 @@ fn a_cut_mailbox_neither_rings_nor_fires() {
     let booking = book(&root, "tick");
     cut(address);
     address.ring("tick".into(), ScheduleId::new(8));
-    assert!(root.take_rung().unwrap().is_empty());
+    assert!(root.take_fired().unwrap().is_empty());
     assert!(matches!(
         root.fire_schedule("tick", booking, 20, None, "too late".into()),
         Err(Unavailable::Ended)
@@ -179,7 +179,7 @@ fn wait_out(mut owner: AgentMailbox, booking: u64) -> (AgentMailbox, String) {
         else {
             panic!("expected the wakeup")
         };
-        let (post, _) = take_input(hand, Then::Job);
+        let (post, _) = take_input(hand, FollowUp::Job);
         (owner, post.text)
     });
     // It does so only where it is about to park.
@@ -196,7 +196,7 @@ fn a_resting_helper_takes_its_wakeup_and_expires_once_the_booking_is_spent() {
     let (_dir, parent) = mailbox();
     let mut helper = helper_of(&parent, "owed", Duration::ZERO);
     let address = helper.address().clone();
-    drop(take_with(&mut helper, Then::Job));
+    drop(take_with(&mut helper, FollowUp::Job));
     helper
         .deliver_report(Status::Replied(FOValue::Unit))
         .unwrap();
@@ -223,7 +223,7 @@ fn a_booking_holds_a_helpers_job_open() {
     let (_dir, parent) = mailbox();
     let mut helper = helper_of(&parent, "owed", WAIT);
     let address = helper.address().clone();
-    drop(take_with(&mut helper, Then::Job));
+    drop(take_with(&mut helper, FollowUp::Job));
     let job = || address.inspect(|view| view.mail().job()).unwrap();
     let opened = job();
     let booking = book(&helper, "tick");

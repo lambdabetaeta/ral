@@ -31,12 +31,12 @@ fn shown(row: Presentation) -> NonEmpty<LocalRow> {
 }
 
 impl Guard<'_> {
-    /// Refuse unless `agent`'s `Hand` holds `post`.
+    /// Refuse unless `agent`'s `TakenItems` holds `post`.
     fn in_hand(&self, agent: AgentId, post: PostId) -> Result<(), Unavailable> {
         let lent = self
-            .desks
+            .live_agents
             .get(&agent)
-            .is_some_and(|desk| desk.lent.contains(&post));
+            .is_some_and(|live| live.lent.contains(&post));
         lent.then_some(()).ok_or(Unavailable::Ended)
     }
 
@@ -44,11 +44,15 @@ impl Guard<'_> {
     fn homes(&self, agents: &[AgentId]) -> Vec<ScopeNode> {
         agents
             .iter()
-            .filter_map(|agent| self.desks.get(agent).map(|desk| desk.who.home.clone()))
+            .filter_map(|agent| {
+                self.live_agents
+                    .get(agent)
+                    .map(|live| live.who.home.clone())
+            })
             .collect()
     }
 
-    /// What the parent of `who` is told, and what that text cannot say.
+    /// Build the post and metadata for the parent's report.
     fn report(
         &self,
         who: &Arc<AgentIdentity>,
@@ -73,7 +77,7 @@ impl Guard<'_> {
         take: Option<PostId>,
     ) -> Result<(u64, Vec<ScopeNode>), Unavailable> {
         let id = actor.id();
-        let _ = self.desk(id)?;
+        let _ = self.live_agent(id)?;
         if let Some(take) = take {
             self.in_hand(id, take)?;
         }
@@ -97,7 +101,7 @@ impl Guard<'_> {
         row: impl FnOnce(bool) -> Presentation,
     ) -> Result<Option<(u64, Vec<ScopeNode>)>, Unavailable> {
         let id = actor.id();
-        let _ = self.desk(id)?;
+        let _ = self.live_agent(id)?;
         let closed = self.log.subtree(helper);
         if closed.is_empty() {
             let _ = self.local(id, shown(row(false)), None, None)?;
@@ -121,17 +125,17 @@ impl Guard<'_> {
         context: &mut Context,
     ) -> Result<(u64, u64, Vec<ScopeNode>), Unavailable> {
         let id = owner.id();
-        let _ = self.desk(id)?;
+        let _ = self.live_agent(id)?;
         let mut closed = self.log.subtree(id);
         closed.retain(|&agent| agent != id);
         let line = self
             .decide(id, Some(context), None, now_unix_ms(), build)?
             .number;
         let homes = self.homes(&closed);
-        let desk = self.desks.get_mut(&id).expect("a live owner");
-        desk.joins.clear();
-        desk.generation += 1;
-        Ok((line, desk.generation, homes))
+        let live = self.live_agents.get_mut(&id).expect("a live owner");
+        live.joins.clear();
+        live.generation += 1;
+        Ok((line, live.generation, homes))
     }
 }
 
@@ -165,7 +169,7 @@ impl AgentAddress {
     ) -> Result<PostId, Refused> {
         let (line, post) = {
             let mut guard = self.run().lock()?;
-            let _ = guard.desk(self.id())?;
+            let _ = guard.live_agent(self.id())?;
             let decision = Decision::Stage(NonEmpty::one((self.id(), kind, text)));
             let appended = guard.append(Line::Decision(decision), None, None)?;
             drop(guard);
@@ -177,9 +181,8 @@ impl AgentAddress {
 }
 
 impl AgentMailbox {
-    /// Write the birth of `child`, by this agent, and give it its desk, in one
-    /// critical section: the owner's end of the newborn and its slice of the
-    /// line.
+    /// Write the child's birth and install its live state under one lock.
+    /// Return the child's mailbox and its slice of the line.
     pub(crate) fn birth(
         &self,
         (name, child): (Name, Arc<AgentIdentity>),
@@ -198,7 +201,7 @@ impl AgentMailbox {
         };
         let born = {
             let mut guard = self.run().lock()?;
-            let _ = guard.desk(self.id())?;
+            let _ = guard.live_agent(self.id())?;
             if let Some(command) = birth.command() {
                 guard.in_hand(self.id(), command)?;
             }
@@ -234,7 +237,7 @@ impl AgentMailbox {
                 let _ = guard.local(self.id(), shown(row(Err(&refused))), None, None)?;
                 return Err(refused);
             }
-            let _ = guard.desk(self.id())?;
+            let _ = guard.live_agent(self.id())?;
             let refused = if guard.living(target.id())?.is_none() {
                 Some(Refused::Ended)
             } else if guard.job(target.id()).is_none()
@@ -263,7 +266,7 @@ impl AgentMailbox {
     pub(crate) fn deliver_report(&self, status: Status<FOValue>) -> Result<(), Unavailable> {
         let line = {
             let mut guard = self.run().lock()?;
-            let _ = guard.desk(self.id())?;
+            let _ = guard.live_agent(self.id())?;
             if self.parent().is_none() && !guard.view(&self.who)?.mail().answering() {
                 return Ok(());
             }
@@ -325,7 +328,7 @@ impl AgentMailbox {
     ) -> Result<Option<u64>, Unavailable> {
         let (line, generation, homes) = {
             let mut guard = self.run().lock()?;
-            let _ = guard.desk(self.id())?;
+            let _ = guard.live_agent(self.id())?;
             guard.in_hand(self.id(), take)?;
             if self.parent().is_some() && guard.view(&self.who)?.mail().answering() {
                 let taken = LocalControl::Taken {

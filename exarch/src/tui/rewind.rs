@@ -3,7 +3,7 @@
 //! previews the cut — every row from the highlighted prompt on is ghosted
 //! (`render::draw`, from the row `Scrollback::render_cut_window` returns) and
 //! scrolled into view — so what Enter undoes is seen before it is done.
-//! Display and input only; [`input`] drives it and posts the [`Rewrite`].
+//! Display and input only; [`input`] drives it and posts the [`ContextRewrite`].
 
 use super::app::{App, Input, Overlay};
 use super::list::List;
@@ -12,7 +12,7 @@ use super::palette::{CYAN, Col, SLATE};
 use super::scrollback::Viewport;
 use super::text::truncate_spans;
 use crate::record::AgentId;
-use crate::window::Rewrite;
+use crate::window::ContextRewrite;
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
@@ -108,7 +108,7 @@ pub(super) fn input(r: &mut RewindOverlay, input: &Input, app: &mut App) -> bool
     }
     if let Some(anchor) = anchor {
         app.gesture.clear();
-        app.window.rewrite(r.tab, Rewrite::Rewind(anchor));
+        app.window.rewrite(r.tab, ContextRewrite::Rewind(anchor));
     }
     false
 }

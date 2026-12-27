@@ -320,7 +320,7 @@ fn local_rows() -> Vec<LocalRow> {
             LocalControl::Sandboxed(sandbox()),
             LocalControl::Asked {
                 window: "c".repeat(Token::LEN).parse().unwrap(),
-                act: 1,
+                action: 1,
             },
         ],
     );

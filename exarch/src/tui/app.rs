@@ -22,7 +22,7 @@ use crate::founder::Founder;
 use crate::provider::{Bureau, Pick, Usage};
 use crate::record::{AgentId, Commit, Event, Resumed};
 use crate::wallet::Unread;
-use crate::window::{Dial, News, Read, Rewrite, Window};
+use crate::window::{ContextRead, ContextRewrite, Dial, News, Window};
 use clipboard::Clipboard;
 use ral_core::environ::EnvVars;
 use ral_core::own::OwnError;
@@ -42,11 +42,11 @@ const SCROLL_STEP: isize = 3;
 pub(crate) struct CommandCtx<'a> {
     /// This computer's accounts, or why the window has none.
     pub(crate) bureau: Result<&'a Bureau, &'a str>,
-    /// Where the window was opened.
+    /// The window was opened in this working directory.
     pub(crate) cwd: &'a CwdPath,
     /// A second stream to the run, for `/export`.
     pub(crate) dial: &'a Dial<'a>,
-    /// What `/resume` takes up another exarchate by; `None` in a window of `exarch attach`.
+    /// `/resume` uses the founder to open another exarchate; `exarch attach` has none.
     pub(crate) founder: Option<&'a Founder>,
 }
 
@@ -58,7 +58,7 @@ struct HeldCopy {
     toast: Toast,
 }
 
-/// What a key asks of the UI loop, which alone owns the terminal.
+/// Keys pass these requests to the UI loop that owns the terminal.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Handoff {
     /// Found an exarchate on this.
@@ -190,7 +190,7 @@ pub(crate) struct App {
     pub(super) window: Window,
     pub(super) tabs: Tabs,
     pub(super) prompt_state: PromptState,
-    /// What was said while there was no model, and so no agent.
+    /// These prompts arrived before a model and agent were ready.
     pub(super) waiting: Vec<String>,
     /// Told already, and still so at the last reading of the accounts.
     unread: Unread,
@@ -201,7 +201,7 @@ pub(crate) struct App {
     pub(super) overlay: Option<Overlay>,
     /// Counts overlays opened, so a [`Job`] can tell whether its overlay is still up.
     pub(super) overlay_gen: u64,
-    /// Where off-thread work sends the [`Job`] that applies its result.
+    /// Background work sends a [`Job`] here to apply its result.
     pub(super) jobs: mpsc::Sender<Job>,
     pub(super) gesture: GestureState,
     mouse_owner: Option<MouseOwner>,
@@ -448,7 +448,7 @@ impl App {
                 }
             }
             News::Declined { agent, why, back } => {
-                // Where it was typed, if that tab still takes chrome.
+                // Use the original tab if it still accepts interface updates.
                 let tab = if self.tabs.attended(agent) {
                     agent
                 } else {
@@ -544,8 +544,7 @@ impl App {
         self.gesture.note(toast);
     }
 
-    /// What this window itself holds, as a card: the `/resources` rows that the
-    /// run cannot tell. Drawn, not recorded.
+    /// Show window-local `/resources` as a card without recording it.
     pub(super) fn frontend_resources(&mut self) {
         let id = self.tabs.focused();
         let (blocks, rows, bytes) = self
@@ -601,14 +600,14 @@ impl App {
         self.push_chrome(id, Chrome::Event(Event::error(message)));
     }
 
-    /// What the exarchate says, unless this window has said it of the accounts, or the reverse.
+    /// Show each error once, whether it comes from the run or this window's accounts.
     fn trouble(&mut self, why: &str) {
         if self.unread.insert(why.to_owned()) {
             self.push_error(self.tabs.focused(), why);
         }
     }
 
-    /// What a reading of the accounts did not learn, where the one before it did.
+    /// Report new account errors and forget those no longer present.
     pub(super) fn tell_unread(&mut self, unread: Unread) {
         for why in &unread {
             self.trouble(why);
@@ -616,11 +615,11 @@ impl App {
         self.unread = unread;
     }
 
-    pub(super) fn post_read(&mut self, read: Read) {
+    pub(super) fn post_read(&mut self, read: ContextRead) {
         self.window.read(self.tabs.focused(), read);
     }
 
-    pub(super) fn post_rewrite(&mut self, rewrite: Rewrite) {
+    pub(super) fn post_rewrite(&mut self, rewrite: ContextRewrite) {
         self.window.rewrite(self.tabs.focused(), rewrite);
     }
 

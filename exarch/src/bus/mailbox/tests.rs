@@ -68,21 +68,21 @@ fn journaled(label: &str) -> (TestDir, Recorder, AgentMailbox) {
 
 fn attach(journal: &Recorder, home: ScopeNode) -> AgentMailbox {
     let returns = false;
-    let answers = Answers::Human { returns };
-    let who = identity(AgentId::new(0), "root", home, answers);
+    let reports_to = ReportsTo::Human { returns };
+    let who = identity(AgentId::new(0), "root", home, reports_to);
     let mailbox = AgentMailbox::new(who, journal.run().clone());
     journal.attach().unwrap();
     mailbox
 }
 
 /// An identity without spawn fuel.
-fn identity(id: AgentId, name: &str, home: ScopeNode, answers: Answers) -> Arc<AgentIdentity> {
+fn identity(id: AgentId, name: &str, home: ScopeNode, reports_to: ReportsTo) -> Arc<AgentIdentity> {
     Arc::new(AgentIdentity {
         id,
         name: name.into(),
         fuel: 0,
         home,
-        answers,
+        reports_to,
     })
 }
 
@@ -97,11 +97,11 @@ fn rows(text: &str) -> NonEmpty<Presentation> {
 fn helper_of(parent: &AgentMailbox, text: &str, idle: Duration) -> AgentMailbox {
     let run = parent.address().run();
     let id = run.allocate().unwrap();
-    let answers = Answers::Parent {
+    let reports_to = ReportsTo::Parent {
         parent: parent.address().who().clone(),
         idle: Idle::After(idle),
     };
-    let who = identity(id, "helper", parent.home().child(), answers);
+    let who = identity(id, "helper", parent.home().child(), reports_to);
     let kind = BirthKind::Helper {
         task: text.into(),
         memory: crate::record::Memory::Amnemon,
@@ -151,27 +151,29 @@ fn booking_of(address: &AgentAddress, post: PostId) -> Option<u64> {
         .unwrap()
 }
 
-fn take_input(mut hand: Hand<'_>, then: Then) -> (Post, Option<Extra>) {
-    input(hand.take(then, Vec::new(), None).unwrap().unwrap().1)
+fn take_input(mut hand: TakenItems<'_>, follow_up: FollowUp) -> (Post, Option<Extra>) {
+    input(hand.take(follow_up, Vec::new(), None).unwrap().unwrap().1)
 }
 
-fn take_with(mailbox: &mut AgentMailbox, then: Then) -> ((Post, Option<Extra>), Lease) {
+fn take_with(mailbox: &mut AgentMailbox, follow_up: FollowUp) -> ((Post, Option<Extra>), Lease) {
     match mailbox.next() {
-        Next::Take { hand, exchange } => (take_input(hand, then), exchange),
+        Next::Take { hand, exchange } => (take_input(hand, follow_up), exchange),
         _ => panic!("expected input and its exchange"),
     }
 }
 
 fn take(mailbox: &mut AgentMailbox) -> ((Post, Option<Extra>), Lease) {
-    take_with(mailbox, Then::Nothing)
+    take_with(mailbox, FollowUp::Nothing)
 }
 
 fn next_command(mailbox: &mut AgentMailbox) -> Command {
-    let Next::Hand(mut hand) = mailbox.next() else {
+    let Next::Command(mut hand) = mailbox.next() else {
         panic!("expected a command")
     };
-    let (_, Unit::Command(_, command)) =
-        hand.take(Then::Nothing, Vec::new(), None).unwrap().unwrap()
+    let (_, Unit::Command(_, command)) = hand
+        .take(FollowUp::Nothing, Vec::new(), None)
+        .unwrap()
+        .unwrap()
     else {
         panic!("expected a command")
     };
@@ -180,7 +182,7 @@ fn next_command(mailbox: &mut AgentMailbox) -> Command {
 
 fn start(mailbox: &mut AgentMailbox) -> Lease {
     mailbox.address().say("start").unwrap();
-    let ((post, _), exchange) = take_with(mailbox, Then::Job);
+    let ((post, _), exchange) = take_with(mailbox, FollowUp::Job);
     assert!(matches!(post.sender, Sender::Human) && post.text == "start");
     exchange
 }
@@ -196,7 +198,7 @@ fn drain(mailbox: &mut AgentMailbox) -> Vec<Taken> {
     while let Some(unit) = hand.front() {
         if matches!(unit, Unit::Join(_)) {
             let _ = hand.join().unwrap().expect("a queued join");
-        } else if let Some((_, unit)) = hand.take(Then::Nothing, Vec::new(), None).unwrap() {
+        } else if let Some((_, unit)) = hand.take(FollowUp::Nothing, Vec::new(), None).unwrap() {
             taken.push(match unit {
                 Unit::Command(_, command) => Taken::Command(command),
                 unit => Taken::Input(input(unit).0),

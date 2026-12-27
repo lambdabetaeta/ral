@@ -10,7 +10,7 @@ anchors: [converse, Page, Here, Verb::Folder, poll, State::barred, Agent::change
 
 ## 1. What is asked is a command
 
-- An app is a window on an exarchate in a process of its own ([[design/window|window]]). It sends a change as an act, which is posted in the root's mailbox (`Verb::Folder`). The app keeps the number of each unanswered request (`RequestId`); its changes are done in order, so an outcome that this window asked for (`Window::asked`) takes the oldest, and another window's takes none.
+- An app is a window on an exarchate in a process of its own ([[design/window|window]]). It sends a change as an action, which is posted in the root's mailbox (`Verb::Folder`). The app keeps the number of each unanswered request (`RequestId`); its changes are done in order, so an outcome that this window asked for (`Window::asked`) takes the oldest, and another window's takes none.
 - What is asked during the start is held, and sent in order once the window has caught up.
 - Stop and Edit give waiting words back, and leave the changes.
 - Where the exarchate shares no folders (in a terminal, without `--vm`), or for any agent but the first, the command is refused and nothing changes.
@@ -45,7 +45,7 @@ anchors: [converse, Page, Here, Verb::Folder, poll, State::barred, Agent::change
 
 ## 6. A rewind
 
-A rewind is an act of the window. It is refused while a job is open or words wait, and one sent behind a change is made after it. Until it is made or refused, words are refused and given back.
+A rewind is a window action. It is refused while a job is open or words wait, and one sent behind a change is made after it. Until it is made or refused, words are refused and given back.
 
 ## 7. Ending
 

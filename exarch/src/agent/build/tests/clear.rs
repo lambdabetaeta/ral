@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::nudge::Facts;
-use crate::bus::Deed;
-use crate::bus::{AgentAddress, Command, Next, Rewrite, Signal, Then, Unit};
+use crate::bus::UserAction;
+use crate::bus::{AgentAddress, Command, ContextRewrite, FollowUp, Next, Signal, Unit};
 use crate::card::testkit::card_value;
 use crate::record::{Commit, Control, Display, PostId, Sender, Status, Transcript, Voice};
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
@@ -76,7 +76,9 @@ fn helper_task_taken(agent: &Agent) -> Agent {
 fn post_clear(agent: &Agent) -> PostId {
     agent
         .address()
-        .act(Deed::Command(Command::Rewrite(Rewrite::Clear)))
+        .act(UserAction::Command(Command::ContextRewrite(
+            ContextRewrite::Clear,
+        )))
         .unwrap()
 }
 
@@ -87,12 +89,15 @@ fn drive_clear(
     use crate::agent::command::{Decision, take_front};
 
     let decision = {
-        let Next::Hand(mut hand) = agent.mailbox.next() else {
+        let Next::Command(mut hand) = agent.mailbox.next() else {
             panic!("the queued clear command must be lent");
         };
         assert!(matches!(
             hand.front(),
-            Some(Unit::Command(_, Command::Rewrite(Rewrite::Clear)))
+            Some(Unit::Command(
+                _,
+                Command::ContextRewrite(ContextRewrite::Clear)
+            ))
         ));
         after_lend(hand.address(), &agent.body);
         take_front(&mut hand, &mut agent.body, &agent.state, &agent.fleet, None)
@@ -669,7 +674,11 @@ fn clear_preserves_human_input_during_preparation_and_outgoing_teardown() {
         .count();
     assert_eq!(cleared, 1);
     let mut hand = session.mailbox.drain();
-    drop(hand.take(Then::Nothing, Vec::new(), None).unwrap().unwrap());
+    drop(
+        hand.take(FollowUp::Nothing, Vec::new(), None)
+            .unwrap()
+            .unwrap(),
+    );
     assert!(hand.front().is_none(), "the old engine's post is fenced");
 }
 

@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
     clippy::struct_excessive_bools,
     reason = "independent loop observations and marks, not a shared phase"
 )]
-pub(super) struct Desk {
-    /// The pending posts a `Hand` holds.
+pub(super) struct LiveAgent {
+    /// The pending posts a `TakenItems` holds.
     pub(super) lent: BTreeSet<PostId>,
     /// Of pending posts, what each cannot say.
     pub(super) extras: BTreeMap<PostId, Extra>,
@@ -33,7 +33,7 @@ pub(super) struct Desk {
     pub(super) exchange: Option<ScopeNode>,
     /// That exchange is exarch's own, and ends for whoever comes.
     pub(super) yields: bool,
-    pub(super) rung: BTreeMap<String, ScheduleId>,
+    pub(super) fired: BTreeMap<String, ScheduleId>,
     pub(super) generation: u64,
     /// Held from taking up an item until the owner asks for the next.
     pub(super) active: bool,
@@ -50,7 +50,7 @@ pub(super) struct Desk {
     started: Instant,
 }
 
-impl Desk {
+impl LiveAgent {
     pub(super) fn new(who: Arc<AgentIdentity>) -> Self {
         Self {
             lent: BTreeSet::new(),
@@ -61,7 +61,7 @@ impl Desk {
             attached: false,
             exchange: None,
             yields: false,
-            rung: BTreeMap::new(),
+            fired: BTreeMap::new(),
             generation: 0,
             active: false,
             bars: false,
@@ -105,14 +105,13 @@ impl Desk {
     }
 }
 
-/// One agent as it stands: its place in the run, its folds and, while its
-/// owner lives, its desk.
+/// This borrows the agent's recorded state and any remaining live state.
 pub(crate) struct View<'a> {
     pub(super) log: &'a Log,
     pub(super) who: &'a Arc<AgentIdentity>,
     pub(super) node: &'a Node,
     pub(super) control: &'a ControlState,
-    pub(super) desk: Option<&'a Desk>,
+    pub(super) live_agent: Option<&'a LiveAgent>,
     pub(super) live: bool,
 }
 
@@ -135,13 +134,13 @@ impl<'a> View<'a> {
     pub(crate) fn model(&self) -> &'a Model {
         self.control.model()
     }
-    /// Since its birth; zero once it has no desk.
+    /// Time since birth, or zero if the live state has been removed.
     pub(crate) fn elapsed(&self) -> Duration {
-        self.desk
-            .map_or(Duration::ZERO, |desk| desk.started.elapsed())
+        self.live_agent
+            .map_or(Duration::ZERO, |live| live.started.elapsed())
     }
     pub(crate) fn generation(&self) -> u64 {
-        self.desk.map_or(0, |desk| desk.generation)
+        self.live_agent.map_or(0, |live| live.generation)
     }
     pub(crate) fn is_live(&self) -> bool {
         self.live
@@ -157,8 +156,8 @@ impl<'a> View<'a> {
         self.log.waits(self.who.id)
     }
     pub(crate) fn has_input(&self) -> bool {
-        self.desk.is_some_and(|desk| {
-            waiting(self.mail(), desk).any(|(_, post)| {
+        self.live_agent.is_some_and(|live| {
+            waiting(self.mail(), live).any(|(_, post)| {
                 matches!(
                     Source::of(&post.sender),
                     Source::User | Source::Agent | Source::Message
@@ -174,12 +173,12 @@ impl<'a> View<'a> {
     }
     /// Whether the owner has an item in hand.
     pub(crate) fn active(&self) -> bool {
-        self.desk.is_some_and(|desk| desk.active)
+        self.live_agent.is_some_and(|live| live.active)
     }
     pub(crate) fn rest_since(&self) -> Option<Instant> {
-        self.desk
+        self.live_agent
             .filter(|_| self.mail().job().is_none())
-            .map(|desk| desk.since)
+            .map(|live| live.since)
     }
     pub(crate) fn selected(&self) -> &Selected {
         self.model().selected()

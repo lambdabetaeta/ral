@@ -16,8 +16,8 @@ exarch's frontends, the TUI, headless and Synod, outlive individual agents. A fr
 
 ## Decision
 
-- **One reach.** Frontends name agents by `AgentId` and act only through the run: a port, or a window's acts, which the hub carries out through the port. The reach is pinned by [[invariants/exarch-is-a-dag|exarch-is-a-dag]].
-- **The TUI and the desktop are windows** ([[design/window|window]]): a fold of the log's lines and a sender of numbered acts, over a stream. They hold no port and ask the live run nothing. The desktop and the terminal found an exarchate by the same step, and neither has more of it than its stream.
+- **One reach.** Frontends name agents by `AgentId` and act only through the run: a port, or a window's actions, which the hub carries out through the port. The reach is pinned by [[invariants/exarch-is-a-dag|exarch-is-a-dag]].
+- **The TUI and the desktop are windows** ([[design/window|window]]): a fold of the log's lines and a sender of numbered actions, over a stream. They hold no port and ask the live run nothing. The desktop and the terminal found an exarchate by the same step, and neither has more of it than its stream.
 - **Folded, not copied.** The agent owns the provider client. A port projects the run's live state and model selection, never the client; a window reads the selection off the log's lines. Neither has a second source of selection.
 - **Frontends never write the log.** Before releasing a durable result, a frontend has its line certified ([[internals/session-record|session record]]).
 - **A port never retains a launch.** It holds the run alone, and the run holds nothing of the launch, so retaining a port across the joined end cannot keep a guest's engine factory alive.

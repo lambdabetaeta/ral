@@ -124,7 +124,7 @@ impl Birth {
     }
 }
 
-/// Where the agents of an exarchate work. A launch with the same [`flag`](Self::flag) resumes it.
+/// This selects where agents work. A launch with the same [`flag`](Self::flag) resumes the run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Setting {
     Here,
@@ -136,7 +136,7 @@ pub(crate) enum Setting {
 }
 
 impl Setting {
-    /// What a founding line says of it, or a command line.
+    /// Derive the setting from launch options, including those recorded at founding.
     pub(crate) fn of(place: Option<&String>, machine: bool, tools: bool) -> Self {
         match place {
             Some(place) => Self::At(place.clone()),
@@ -277,7 +277,7 @@ impl Line {
         }
     }
 
-    /// What each agent's readers see, in physical order: the `k`-th row takes slot `k`.
+    /// Project records in physical order: the `k`-th row takes slot `k`.
     pub(crate) fn project(&self) -> Vec<(AgentId, Record)> {
         match self {
             Self::Local { agent, rows } => rows
@@ -557,7 +557,7 @@ pub(crate) struct Pre<'a> {
     pub(crate) stamp: u64,
     pub(crate) forest: &'a Forest,
     pub(crate) states: &'a BTreeMap<AgentId, ControlState>,
-    /// The last act of each window that has asked.
+    /// The last action number recorded for each window.
     pub(crate) asked: &'a BTreeMap<Token, u64>,
 }
 
@@ -667,7 +667,7 @@ fn stepped_state<'a>(
     })
 }
 
-/// What accepting a line does to the folds: the agents it touches, and no others.
+/// An accepted line changes the folds of only the agents it touches.
 #[derive(Default)]
 pub(crate) struct Stepped {
     pub(super) delta: ForestDelta,
@@ -852,14 +852,14 @@ impl Stepped {
         controls.try_for_each(|(slot, control)| {
             let refuse =
                 |why| Refusal::at(Seq::new(pre.number, slot), format!("agent {agent}: {why}"));
-            if let LocalControl::Asked { window, act } = control {
+            if let LocalControl::Asked { window, action } = control {
                 let last = asked.get(window).or_else(|| pre.asked.get(window));
-                if let Some(last) = last.filter(|last| *act <= **last) {
+                if let Some(last) = last.filter(|last| *action <= **last) {
                     return Err(refuse(format!(
-                        "Asked: act {act} of window {window:?} is not above its last, {last}"
+                        "Asked: act {action} of window {window:?} is not above its last, {last}"
                     )));
                 }
-                let _ = asked.insert(window.clone(), *act);
+                let _ = asked.insert(window.clone(), *action);
             }
             state
                 .step_local(pre.number, parent, control)

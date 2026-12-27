@@ -1,8 +1,8 @@
 use crate::agent::spawn::attend_test;
 use crate::agent::testkit::{self, set_provider};
 use crate::agent::{Agent, TestLaunch};
-use crate::bus::Deed;
-use crate::bus::{Command, Next, Read, Rewrite, commits_after};
+use crate::bus::UserAction;
+use crate::bus::{Command, ContextRead, ContextRewrite, Next, commits_after};
 use crate::port::Signal;
 use crate::provider::scripted::Script;
 use crate::provider::{Account, Bureau, Choice, Login, Pick, Tuning, Via, unrecorded};
@@ -31,15 +31,19 @@ fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
     let handle = session.address();
     assert!(
         handle
-            .act(Deed::Command(Command::Read(Read::Hatch {
-                memory: crate::record::Memory::Amnemon,
-                name: Some("must-not-open".into()),
-            })))
+            .act(UserAction::Command(Command::ContextRead(
+                ContextRead::Open {
+                    memory: crate::record::Memory::Amnemon,
+                    name: Some("must-not-open".into()),
+                }
+            )))
             .is_err()
     );
     assert!(
         handle
-            .act(Deed::Command(Command::Rewrite(Rewrite::Clear)))
+            .act(UserAction::Command(Command::ContextRewrite(
+                ContextRewrite::Clear
+            )))
             .is_err()
     );
     assert!(!handle.is_live());
@@ -48,12 +52,12 @@ fn commands_after_a_display_first_failure_do_not_open_or_rewrite_sessions() {
 }
 
 fn take(session: &mut Agent, command: Command) -> (PostId, u64, Vec<Commit>) {
-    let post = session.address().act(Deed::Command(command)).unwrap();
+    let post = session.address().act(UserAction::Command(command)).unwrap();
     let recorder = session.emitter();
     let posted = recorder.run().written().unwrap();
     assert_eq!(posted.commit, post.get());
     let before = recorder.sync_count();
-    let Next::Hand(mut hand) = session.mailbox.next() else {
+    let Next::Command(mut hand) = session.mailbox.next() else {
         panic!("a queued command lends a hand");
     };
     assert!(
@@ -78,10 +82,14 @@ fn clear_and_close_commit_each_take_with_its_effect() {
     let session = Agent::for_test("system").unwrap();
     let handle = session.address();
     let clear = handle
-        .act(Deed::Command(Command::Rewrite(Rewrite::Clear)))
+        .act(UserAction::Command(Command::ContextRewrite(
+            ContextRewrite::Clear,
+        )))
         .unwrap();
     let close = handle
-        .act(Deed::Command(Command::Rewrite(Rewrite::Close)))
+        .act(UserAction::Command(Command::ContextRewrite(
+            ContextRewrite::Close,
+        )))
         .unwrap();
     let id = handle.id();
     let _fleet = session.fleet.clone();
@@ -138,10 +146,14 @@ fn resources_command_runs_at_rest_once_without_opening_a_job() {
     let session = Agent::for_test_with(launch).unwrap();
     let handle = session.address();
     let post = handle
-        .act(Deed::Command(Command::Read(Read::Resources)))
+        .act(UserAction::Command(Command::ContextRead(
+            ContextRead::Resources,
+        )))
         .unwrap();
     handle
-        .act(Deed::Command(Command::Rewrite(Rewrite::Close)))
+        .act(UserAction::Command(Command::ContextRewrite(
+            ContextRewrite::Close,
+        )))
         .unwrap();
     let recorder = session.emitter().clone();
     let before = recorder.sync_count();
@@ -184,7 +196,7 @@ fn resources_command_runs_at_rest_once_without_opening_a_job() {
 fn a_lost_resources_probe_is_a_note_on_the_take_line() {
     let mut session = Agent::for_test("system").unwrap();
     session.engine().transport().disconnect(testkit::dropped());
-    let (post, syncs, commits) = take(&mut session, Command::Read(Read::Resources));
+    let (post, syncs, commits) = take(&mut session, Command::ContextRead(ContextRead::Resources));
     assert_eq!(syncs, 0);
     let [commit] = commits.as_slice() else {
         panic!("one take line: {commits:?}");
@@ -314,9 +326,9 @@ fn switching_from_a_shared_plan_records_the_launch_cap_not_the_old_clients_cap()
     assert_eq!(selected.unwrap().max_tokens, Some(731));
 }
 
-/// As `steer` drains it: a hatch left in the hand would be born for ever.
+/// If `steer` left the open command in the lent items, it would run again.
 #[test]
-fn a_drained_hatch_leaves_the_hand_with_its_post() {
+fn a_drained_open_command_is_removed_with_its_post() {
     use crate::record::Memory::{Amnemon, Mnemon};
     for (memory, name) in [
         (Amnemon, None),
@@ -330,8 +342,8 @@ fn a_drained_hatch_leaves_the_hand_with_its_post() {
         let run = recorder.run();
         let newborn = run.allocate().unwrap().get() + 1;
         let name = name.map(str::to_owned);
-        let hatch = Command::Read(Read::Hatch { memory, name });
-        let _post = session.address().act(Deed::Command(hatch)).unwrap();
+        let open = Command::ContextRead(ContextRead::Open { memory, name });
+        let _post = session.address().act(UserAction::Command(open)).unwrap();
 
         let mut hand = session.mailbox.drain();
         let mut passes = 0;

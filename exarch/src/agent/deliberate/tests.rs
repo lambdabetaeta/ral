@@ -6,8 +6,8 @@ mod unoffered;
 use super::*;
 use crate::agent::Prompt;
 use crate::agent::testkit::*;
-use crate::bus::Deed;
-use crate::bus::{AgentLog, Command, Lease, Read, Signal, commits};
+use crate::bus::UserAction;
+use crate::bus::{AgentLog, Command, ContextRead, Lease, Signal, commits};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::Voice;
 use crate::record::{
@@ -31,7 +31,7 @@ thread_local! {
     static ON_CALL: RefCell<VecDeque<Act>> = const { RefCell::new(VecDeque::new()) };
 }
 
-/// What this thread's next `test-hook` call does.
+/// Queue work for this thread's next `test-hook` call.
 fn on_call(act: impl FnOnce() + 'static) {
     ON_CALL.with_borrow_mut(|acts| acts.push_back(Box::new(act)));
 }
@@ -97,7 +97,7 @@ fn requests(records: &[Record]) -> usize {
     records.iter().filter(started).count()
 }
 
-/// What the model in force would be sent of the agent's turns.
+/// Render the agent's turns for the selected model.
 fn sent(session: &Agent) -> Vec<ChatMessage> {
     let context = session.body.log.context();
     context.rendered_for(&session.body.client)
@@ -212,7 +212,9 @@ fn stop_after_the_first_steering_recalls_the_remaining_human_input() {
     on_call(move || {
         handle.say("first").unwrap();
         handle
-            .act(Deed::Command(Command::Read(Read::Resources)))
+            .act(UserAction::Command(Command::ContextRead(
+                ContextRead::Resources,
+            )))
             .unwrap();
         handle.say("second").unwrap();
     });
@@ -250,7 +252,7 @@ fn survey_before(session: &Agent, commits: &[Commit], line: u64) -> Vec<crate::r
 }
 
 #[test]
-fn steering_context_and_hatch_take_in_order_between_requests() {
+fn steering_context_and_open_take_in_order_between_requests() {
     let mut session = hooked_trunk();
     run_script(
         &mut session,
@@ -261,14 +263,18 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
     on_call(move || {
         handle.say("first").unwrap();
         handle
-            .act(Deed::Command(Command::Read(Read::Context)))
+            .act(UserAction::Command(Command::ContextRead(
+                ContextRead::Context,
+            )))
             .unwrap();
         handle.say("second").unwrap();
-        let hatch = Read::Hatch {
+        let open = ContextRead::Open {
             memory: Memory::Amnemon,
             name: Some("walk-child".into()),
         };
-        handle.act(Deed::Command(Command::Read(hatch))).unwrap();
+        handle
+            .act(UserAction::Command(Command::ContextRead(open)))
+            .unwrap();
         handle.say("third").unwrap();
     });
     let before = session.emitter().sync_count();
@@ -296,7 +302,7 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
         })
         .map(PostId::of)
         .collect();
-    let [first, read, second, hatch_post, third] = posts.as_slice() else {
+    let [first, read, second, open_post, third] = posts.as_slice() else {
         panic!("five posts arrived during the batch: {posts:?}");
     };
     let finished = |commit: &Commit| {
@@ -304,7 +310,7 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
             Record::Transcript(Transcript::ToolResult(result)) if result.id == "last")
     };
     let last = durable.iter().position(finished).unwrap();
-    let [steer1, survey, steer2, hatch, steer3, request, ..] = &durable[last + 1..] else {
+    let [steer1, survey, steer2, open, steer3, request, ..] = &durable[last + 1..] else {
         panic!("five takes and a request follow the batch");
     };
     let request = request.values();
@@ -336,9 +342,9 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
         survey_before(&session, &durable, survey.number()),
         "the read sees only the first steering line"
     );
-    let line = hatch.values();
+    let line = open.values();
     assert!(
-        matches!(line.first(), Some(Record::Control(Control::Taken { posts })) if posts.iter().eq([hatch_post]))
+        matches!(line.first(), Some(Record::Control(Control::Taken { posts })) if posts.iter().eq([open_post]))
     );
     assert!(line.iter().any(|record| matches!(record,
         Record::Display(Display::HarnessCall { verb, .. }) if *verb == EnquiryAction::New)));
@@ -353,7 +359,7 @@ fn steering_context_and_hatch_take_in_order_between_requests() {
     };
     let born = |signal: &Signal| matches!(signal, Signal::Born(id, _) if *id == hatched.id());
     let birth = signals.iter().position(born).unwrap();
-    assert!(at(hatch) < birth && birth < at(steer3));
+    assert!(at(open) < birth && birth < at(steer3));
 }
 
 #[test]
@@ -779,7 +785,9 @@ fn a_model_posted_during_a_tool_serves_the_next_request() {
         tuning: tuning.clone(),
     };
     on_call(move || {
-        handle.act(Deed::Command(Command::Model(pick))).unwrap();
+        handle
+            .act(UserAction::Command(Command::Model(pick)))
+            .unwrap();
         assert_eq!(handle.queued(), ["/model switched-model"]);
         assert!(handle.inspect(|view| *view.selected() == old).unwrap());
     });

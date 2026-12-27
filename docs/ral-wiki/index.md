@@ -78,7 +78,7 @@ Six layers, each with a different relationship to staleness:
 
 - [[design/exarch-architecture|exarch-architecture]] — exarch is a provider loop whose only tool evaluates ral in one persistent session under host-installed grant layers, so the language supplies abstraction, confinement and audit.
 - [[design/agents|agents]] — An agent owns a conversation and a shell on one joined thread; agents in a run share a record, not an execution.
-- [[design/window|window]] — A window is a fold of the run's log and a sender of acts, and an act is a line of that log.
+- [[design/window|window]] — A window is a fold of the run's log and a sender of actions, and an accepted action is a line of that log.
 - [[design/agents-md-injection|agents-md-injection]] — `AGENTS.md` files add prompt text, never authority, so an untrusted repository can steer the agent's instructions but not widen its grant.
 - [[design/exarch-config-dir|exarch-config-dir]] — Trusted, user-authored configuration (`config.ral`, `AGENTS.md`, skills) lives in the XDG config home, which no restrictive profile makes writable; state, secrets and caches live elsewhere.
 - [[design/context|context]] — The model's context is a pure function of the session record: a gist in the model's own words stands for a stretch of turns, can be opened, and shows only at a fold.

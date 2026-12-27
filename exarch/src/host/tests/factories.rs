@@ -172,7 +172,7 @@ fn a_root_on_another_machine_is_not_rebound() {
 #[cfg(feature = "vm")]
 #[test]
 fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back() {
-    use crate::bus::{Command, Deed, Read};
+    use crate::bus::{Command, ContextRead, UserAction};
     use crate::folders::{Place, Shares, share_again};
     use crate::host::FolderHost;
     use crate::product::EXARCH_PRODUCT;
@@ -229,11 +229,12 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
     )
     .unwrap();
     let root = host.fleet().log.address(host.children()[0]).unwrap();
-    let hatch = Read::Hatch {
+    let open = ContextRead::Open {
         memory: Memory::Amnemon,
         name: Some("second".into()),
     };
-    root.act(Deed::Command(Command::Read(hatch))).unwrap();
+    root.act(UserAction::Command(Command::ContextRead(open)))
+        .unwrap();
     let _ = says(&host, "hello");
     // Only the first agent changes the folders.
     let second = host.fleet().log.address(host.children()[1]).unwrap();

@@ -1,9 +1,9 @@
-//! What crosses between a window and the run: a stream of lines. A line of the
-//! log goes byte for byte and begins `{"sum":`; every other word is one JSON
-//! object on a line, tagged by its kind, which is never `sum`.
+//! A window and the run exchange a stream of lines. Log lines pass through
+//! unchanged and begin `{"sum":`; other lines are JSON objects tagged by a
+//! kind other than `sum`.
 
 use crate::card::Card;
-use crate::port::{Read, Rewrite};
+use crate::port::{ContextRead, ContextRewrite};
 use crate::provider::Named;
 use crate::record::{AgentId, AgentState, Cursor, FolderChange, JobId, Resumed, Token};
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,8 @@ pub(crate) enum Up {
         shape: u32,
         window: Token,
     },
-    Act(Act),
+    #[serde(rename = "act")]
+    NumberedAction(NumberedAction),
     /// Certify the log up to this line.
     Sync(u64),
     /// Read the accounts anew, and use `gone` no more from now on.
@@ -37,30 +38,33 @@ pub(crate) enum Up {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Act {
+pub(crate) struct NumberedAction {
     pub(crate) number: u64,
     pub(crate) agent: AgentId,
-    pub(crate) deed: Asking,
+    #[serde(rename = "deed")]
+    pub(crate) action: SentAction,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub(crate) enum Asking {
+pub(crate) enum SentAction {
     Post(String),
-    Read(Read),
-    Rewrite(Rewrite),
+    #[serde(rename = "read")]
+    ContextRead(ContextRead),
+    #[serde(rename = "rewrite")]
+    ContextRewrite(ContextRewrite),
     Model(Named),
     Folder(FolderChange),
     Recall,
     Stop(JobId),
 }
 
-impl fmt::Display for Asking {
+impl fmt::Display for SentAction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Post(text) => write!(f, "the prompt: {text}"),
-            Self::Read(read) => read.fmt(f),
-            Self::Rewrite(rewrite) => rewrite.fmt(f),
+            Self::ContextRead(read) => read.fmt(f),
+            Self::ContextRewrite(rewrite) => rewrite.fmt(f),
             Self::Model(named) => write!(f, "/model {}", named.model),
             Self::Folder(change) => change.fmt(f),
             Self::Recall => f.write_str("taking queued prompts back"),
@@ -77,7 +81,8 @@ pub(crate) enum Down {
     /// The log is certified through this line.
     Certified(u64),
     Declined {
-        act: u64,
+        #[serde(rename = "act")]
+        action: u64,
         why: String,
     },
     Trouble(String),
@@ -97,7 +102,7 @@ pub(crate) struct Greeting {
     pub(crate) written: Cursor,
 }
 
-/// What stays so of a run while it lives.
+/// These details stay fixed for the life of the run.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct About {
@@ -133,7 +138,7 @@ pub(crate) struct Session {
     pub(crate) since: u64,
 }
 
-/// What opens a stream at either end, as far as every shape has it.
+/// All protocol versions report their shape in the opening message.
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Opening {
@@ -148,7 +153,7 @@ pub(super) fn shape_of(line: &[u8]) -> Option<u32> {
     }
 }
 
-/// What no line says of one agent, as it is now.
+/// This carries an agent's current state not recorded in the log.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Present {

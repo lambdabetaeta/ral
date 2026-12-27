@@ -1,8 +1,8 @@
 //! When the host's brief is said.
 
 use super::*;
-use crate::bus::Deed;
-use crate::bus::{Command, Rewrite};
+use crate::bus::UserAction;
+use crate::bus::{Command, ContextRewrite};
 use crate::record::FolderChange;
 
 fn told(session: &Agent) -> Vec<String> {
@@ -23,7 +23,7 @@ fn brief(session: &Agent, text: &str) {
     };
     let post = session
         .address()
-        .act(Deed::Command(Command::Folder(change)));
+        .act(UserAction::Command(Command::Folder(change)));
     let brief = crate::record::Brief {
         brief: text.into(),
         folders: Vec::new(),
@@ -81,11 +81,15 @@ fn it_is_said_again_after_a_clear() {
     run_script(&mut session, Script::new().then(Reply::text("ok")));
     let address = session.address().clone();
     address
-        .act(Deed::Command(Command::Rewrite(Rewrite::Clear)))
+        .act(UserAction::Command(Command::ContextRewrite(
+            ContextRewrite::Clear,
+        )))
         .unwrap();
     address.say("two").unwrap();
     address
-        .act(Deed::Command(Command::Rewrite(Rewrite::Close)))
+        .act(UserAction::Command(Command::ContextRewrite(
+            ContextRewrite::Close,
+        )))
         .unwrap();
     let feed = observe(&session);
     drop(feed.rx().drain_pending());

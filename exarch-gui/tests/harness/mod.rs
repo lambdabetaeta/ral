@@ -77,7 +77,7 @@ pub fn scripted(home: &Home) -> (Model, Sender<String>) {
     (model, tell)
 }
 
-/// The first word of a window: an act is told apart by its window and number, also in a resumed one.
+/// The greeting identifies the window that numbers each action, even after resume.
 pub fn hello() -> String {
     static WINDOWS: AtomicU32 = AtomicU32::new(0);
     let window = WINDOWS.fetch_add(1, Ordering::Relaxed);
@@ -153,11 +153,11 @@ impl Stream {
         writeln!(out, "{word}").unwrap();
     }
 
-    pub fn act(&mut self, deed: &str) {
+    pub fn act(&mut self, action: &str) {
         self.number += 1;
         let number = self.number;
         self.say(&format!(
-            r#"{{"act":{{"number":{number},"agent":0,"deed":{deed}}}}}"#
+            r#"{{"act":{{"number":{number},"agent":0,"deed":{action}}}}}"#
         ));
     }
 
@@ -219,7 +219,7 @@ impl Drop for Stream {
     }
 }
 
-/// What one that is refused says, its founder staying.
+/// Read stderr from a refused launch while keeping the founder connected.
 pub fn refused(mut command: Command) -> String {
     let mut child = piped(command.stderr(Stdio::piped()));
     let founder = child.stdin.take();

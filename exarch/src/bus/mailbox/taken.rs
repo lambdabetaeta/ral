@@ -1,8 +1,7 @@
-//! Lending: items taken off a desk, exclusively borrowed from the mailbox until
-//! they are taken or given back.
+//! Items are borrowed exclusively from the mailbox until committed or returned.
 
-use super::super::desk::Desk;
 use super::super::emitter::rows_of;
+use super::super::live_agent::LiveAgent;
 use super::super::post::Source;
 use super::super::run::Guard;
 use super::queue::waiting;
@@ -26,20 +25,20 @@ pub(crate) enum Unit {
 }
 
 /// Lent items, exclusively borrowed from the mailbox.
-pub(crate) struct Hand<'a> {
+pub(crate) struct TakenItems<'a> {
     pub(super) mailbox: &'a mut AgentMailbox,
     pub(super) units: VecDeque<Unit>,
 }
 
-pub(crate) enum Then {
+pub(crate) enum FollowUp {
     Nothing,
     /// `JobOpened` iff no job is open.
     Job,
     Model(Selected),
 }
 
-impl Desk {
-    /// What a run of waiting posts is lent as.
+impl LiveAgent {
+    /// Group waiting posts into one item to lend.
     pub(super) fn unit(&self, run: NonEmpty<(PostId, &Post)>) -> Unit {
         let head = run.first.0;
         match self.extras.get(&head) {
@@ -55,40 +54,42 @@ impl Desk {
 impl Guard<'_> {
     /// Every waiting item up to the first rewrite, which only `next` lends.
     pub(super) fn lend_prefix(&mut self, owner: AgentId) -> VecDeque<Unit> {
-        let (Some(desk), Some(control)) = (self.desks.get(&owner), self.log.control(owner)) else {
+        let (Some(live), Some(control)) = (self.live_agents.get(&owner), self.log.control(owner))
+        else {
             return VecDeque::new();
         };
-        if desk.exchange_cancelled() {
+        if live.exchange_cancelled() {
             return VecDeque::new();
         }
-        let posts = waiting(control.mail(), desk)
-            .take_while(|(_, post)| Source::of(&post.sender) != Source::Rewrite);
-        let lent: Vec<_> = grouped(posts).map(|run| desk.unit(run)).collect();
-        let mut units: VecDeque<_> = desk.joins.iter().copied().map(Unit::Join).collect();
+        let posts = waiting(control.mail(), live)
+            .take_while(|(_, post)| Source::of(&post.sender) != Source::ContextRewrite);
+        let lent: Vec<_> = grouped(posts).map(|run| live.unit(run)).collect();
+        let mut units: VecDeque<_> = live.joins.iter().copied().map(Unit::Join).collect();
         if !lent.is_empty()
-            && let Some(desk) = self.desks.get_mut(&owner)
+            && let Some(live) = self.live_agents.get_mut(&owner)
         {
-            desk.lent.extend(lent.iter().flat_map(Unit::posts));
+            live.lent.extend(lent.iter().flat_map(Unit::posts));
         }
         units.extend(lent);
         units
     }
 
-    /// Give back what the hand holds, which is all that is marked lent.
+    /// Return the items and clear all lent marks.
     fn restore(&mut self, owner: AgentId, units: &mut VecDeque<Unit>) {
         units.clear();
-        let (Some(desk), Some(control)) = (self.desks.get(&owner), self.log.control(owner)) else {
+        let (Some(live), Some(control)) = (self.live_agents.get(&owner), self.log.control(owner))
+        else {
             return;
         };
-        let over = desk.exchange.is_some() && control.mail().job().is_none();
+        let over = live.exchange.is_some() && control.mail().job().is_none();
         // Writing nothing wakes nobody.
-        if desk.lent.is_empty() && !over {
+        if live.lent.is_empty() && !over {
             return;
         }
-        let desk = self.desks.get_mut(&owner).expect("read above");
-        desk.lent.clear();
+        let live = self.live_agents.get_mut(&owner).expect("read above");
+        live.lent.clear();
         if over {
-            desk.exchange = None;
+            live.exchange = None;
         }
     }
 }
@@ -113,7 +114,7 @@ impl Unit {
     }
 }
 
-impl Hand<'_> {
+impl TakenItems<'_> {
     pub(crate) fn address(&self) -> &AgentAddress {
         self.mailbox.address()
     }
@@ -126,7 +127,7 @@ impl Hand<'_> {
     /// into `context` where one is given.
     pub(crate) fn take(
         &mut self,
-        then: Then,
+        follow_up: FollowUp,
         tail: Vec<Authored>,
         context: Option<&mut Context>,
     ) -> Result<Option<(Commit, Unit)>, Unavailable> {
@@ -140,29 +141,28 @@ impl Hand<'_> {
                 return Ok(None);
             };
             let taken = LocalControl::Taken { posts };
-            let opens = matches!(then, Then::Job) && mail.job().is_none();
-            let line = match then {
-                Then::Job if opens => NonEmpty {
+            let opens = matches!(follow_up, FollowUp::Job) && mail.job().is_none();
+            let line = match follow_up {
+                FollowUp::Job if opens => NonEmpty {
                     first: LocalControl::JobOpened,
                     rest: vec![taken],
                 },
-                Then::Model(selected) => NonEmpty {
+                FollowUp::Model(selected) => NonEmpty {
                     first: taken,
                     rest: vec![LocalControl::ModelChanged { selected }],
                 },
-                Then::Nothing | Then::Job => NonEmpty::one(taken),
+                FollowUp::Nothing | FollowUp::Job => NonEmpty::one(taken),
             };
             let commit = guard.local(owner, rows_of(line, tail), context, None)?;
-            if opens && let Some(desk) = guard.desks.get_mut(&owner) {
+            if opens && let Some(live) = guard.live_agents.get_mut(&owner) {
                 // A stop was of the job before.
-                desk.stopped = false;
+                live.stopped = false;
             }
             Ok(units.pop_front().map(|unit| (commit, unit)))
         })
     }
 
-    /// Commit a decision which itself takes the front command's post, given to
-    /// `act`: the command leaves the hand with it.
+    /// Give the front command's post to `act` and remove the command if it succeeds.
     pub(crate) fn take_by<T, E>(
         &mut self,
         act: impl FnOnce(&AgentMailbox, PostId) -> Result<T, E>,
@@ -209,18 +209,18 @@ impl Hand<'_> {
         })
     }
 
-    /// Pops a front `Join` and removes it from the desk.
+    /// Pop the front `Join` and remove it from the agent's live state.
     pub(crate) fn join(&mut self) -> Result<Option<AgentId>, Unavailable> {
         self.decide(|units, guard, owner| {
             let Some(&Unit::Join(id)) = units.front() else {
                 return Ok(None);
             };
-            let desk = guard
-                .desks
+            let live = guard
+                .live_agents
                 .get_mut(&owner)
                 .expect("a live owner has its desk");
-            let index = desk.joins.iter().position(|&join| join == id);
-            let _ = desk
+            let index = live.joins.iter().position(|&join| join == id);
+            let _ = live
                 .joins
                 .remove(index.expect("a lent join stays on the desk"));
             drop(units.pop_front());
@@ -243,7 +243,7 @@ impl Hand<'_> {
         let mut guard = address.run().lock()?;
         let decided = if guard
             .living(owner)?
-            .is_some_and(|desk| !desk.exchange_cancelled())
+            .is_some_and(|live| !live.exchange_cancelled())
         {
             decide(&mut self.units, &mut guard, owner)
         } else {
@@ -255,7 +255,7 @@ impl Hand<'_> {
     }
 }
 
-impl Drop for Hand<'_> {
+impl Drop for TakenItems<'_> {
     fn drop(&mut self) {
         let address = self.mailbox.address();
         if let Ok(mut guard) = address.run().lock() {

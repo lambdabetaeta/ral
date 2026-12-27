@@ -25,8 +25,9 @@ impl fmt::Display for ScheduleId {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Read {
-    Hatch {
+pub enum ContextRead {
+    #[serde(rename = "hatch")]
+    Open {
         memory: Memory,
         name: Option<String>,
     },
@@ -35,15 +36,15 @@ pub enum Read {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Rewrite {
+pub enum ContextRewrite {
     Clear,
     Rewind(u64),
     Close,
 }
-impl fmt::Display for Read {
+impl fmt::Display for ContextRead {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Hatch { memory, name } => {
+            Self::Open { memory, name } => {
                 f.write_str(match memory {
                     Memory::Amnemon => "/new",
                     Memory::Mnemon => "/branch",
@@ -55,7 +56,7 @@ impl fmt::Display for Read {
         }
     }
 }
-impl fmt::Display for Rewrite {
+impl fmt::Display for ContextRewrite {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Clear => f.write_str("/clear"),
@@ -88,8 +89,8 @@ pub(crate) enum Source {
     Schedule,
     Agent,
     Message,
-    Read,
-    Rewrite,
+    ContextRead,
+    ContextRewrite,
     Surface,
     Model,
 }
@@ -99,8 +100,8 @@ impl Source {
         Self::Schedule,
         Self::Agent,
         Self::Message,
-        Self::Read,
-        Self::Rewrite,
+        Self::ContextRead,
+        Self::ContextRewrite,
         Self::Surface,
         Self::Model,
     ];
@@ -115,9 +116,9 @@ impl Source {
             Sender::Command(Verb::Model) => Self::Model,
             Sender::Command(
                 Verb::New { .. } | Verb::Branch { .. } | Verb::Context | Verb::Resources,
-            ) => Self::Read,
+            ) => Self::ContextRead,
             Sender::Command(Verb::Clear | Verb::Rewind(_) | Verb::Close | Verb::Folder(_)) => {
-                Self::Rewrite
+                Self::ContextRewrite
             }
         }
     }
@@ -132,8 +133,8 @@ impl fmt::Display for Source {
             Self::Schedule => "schedule",
             Self::Agent => "agent",
             Self::Message => "message",
-            Self::Read => "read",
-            Self::Rewrite => "rewrite",
+            Self::ContextRead => "read",
+            Self::ContextRewrite => "rewrite",
             Self::Surface => "surface",
             Self::Model => "model",
         })

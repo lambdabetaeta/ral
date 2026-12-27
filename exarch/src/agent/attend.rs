@@ -7,7 +7,9 @@ use crate::agent::nudge::{Rest, ask_at_rest};
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Agent, Body, EngineState, Loss, nudge};
 use crate::app::now_unix_ms;
-use crate::bus::{AgentOutcome, Hand, Lease, Next, Then, Unit, WORKER_PANIC_PREFIX, panic_msg};
+use crate::bus::{
+    AgentOutcome, FollowUp, Lease, Next, TakenItems, Unit, WORKER_PANIC_PREFIX, panic_msg,
+};
 use crate::clock;
 use crate::failure::ScheduleFailure;
 use crate::provider::{Limit, ProviderError};
@@ -34,7 +36,7 @@ enum Work {
 }
 
 pub(super) fn take_input(
-    hand: &mut Hand<'_>,
+    hand: &mut TakenItems<'_>,
     body: &mut Body,
     state: &EngineState,
 ) -> Result<bool, Unavailable> {
@@ -52,11 +54,11 @@ pub(super) fn take_input(
         }
     });
     if tail.is_empty() {
-        hand.take(Then::Nothing, vec![], None)?;
+        hand.take(FollowUp::Nothing, vec![], None)?;
         return Ok(false);
     }
     let taken = hand
-        .take(Then::Job, tail, Some(body.log.context_mut()))?
+        .take(FollowUp::Job, tail, Some(body.log.context_mut()))?
         .is_some();
     if taken {
         body.nudges.rest = Rest::Quiet;
@@ -98,7 +100,7 @@ impl Agent {
                         Err(_) => break,
                     }
                 }
-                Next::Hand(mut hand) => {
+                Next::Command(mut hand) => {
                     crate::crash::hit(crate::crash::Point::TakeLent);
                     match take_front(&mut hand, &mut self.body, &self.state, &self.fleet, None) {
                         Ok(Some(decision)) => Work::Command(decision),
@@ -106,7 +108,7 @@ impl Agent {
                         Err(Unavailable::Failed(_)) => break,
                     }
                 }
-                Next::Rung => Work::Fire,
+                Next::Fired => Work::Fire,
                 Next::Rested => Work::Ask,
                 // The top of the loop looks.
                 Next::Look => continue,

@@ -1,6 +1,5 @@
-//! The judge of a window's acts. Under one lock it drops a repeat, refuses what
-//! cannot be done, or carries the act out and writes its line, so that no act
-//! is done twice.
+//! The run judges window actions under one lock. It drops repeats, refuses
+//! actions it cannot carry out, and writes a line for each action it takes.
 
 use super::Command;
 use super::run::Run;
@@ -13,13 +12,13 @@ use crate::record::{
 use crate::record::{PostId, listed};
 use std::fmt;
 
-/// Whose act this is, and which of theirs.
-pub(crate) struct Asked {
+/// A window and its action number identify a request.
+pub(crate) struct ActionId {
     pub(crate) window: Token,
-    pub(crate) act: u64,
+    pub(crate) action: u64,
 }
 
-pub(crate) enum Deed {
+pub(crate) enum UserAction {
     Post(String),
     Command(Command),
     /// Take back the queued human prompts.
@@ -28,7 +27,7 @@ pub(crate) enum Deed {
     Stop(JobId),
 }
 
-/// Why an act was not done.
+/// The reason the action was refused.
 #[derive(Debug)]
 pub(crate) enum Declined {
     Ended(AgentId),
@@ -57,35 +56,38 @@ impl Run {
     /// See [`crate::port::Port::act`].
     pub(crate) fn judge(
         &self,
-        asked: Asked,
+        id: ActionId,
         agent: AgentId,
-        deed: Deed,
+        action: UserAction,
     ) -> Result<Option<u64>, Declined> {
         let declined = |why| match why {
             Unavailable::Ended => Declined::Ended(agent),
             failed @ Unavailable::Failed(_) => Declined::Failed(failed),
         };
         let mut guard = self.lock().map_err(declined)?;
-        let Asked { window, act } = asked;
-        if guard.log.asked(&window).is_some_and(|last| act <= last) {
+        let ActionId {
+            window,
+            action: number,
+        } = id;
+        if guard.log.asked(&window).is_some_and(|last| number <= last) {
             return Ok(None);
         }
-        let _ = guard.desk(agent).map_err(declined)?;
-        let (does, extra) = match deed {
-            Deed::Post(text) => {
+        let _ = guard.live_agent(agent).map_err(declined)?;
+        let (does, extra) = match action {
+            UserAction::Post(text) => {
                 let sender = LocalSender::Human;
                 let post = LocalPost { sender, text };
                 (Some(LocalControl::Posted(post)), None)
             }
-            Deed::Command(command) => {
+            UserAction::Command(command) => {
                 let (post, extra) = command.post();
                 (Some(LocalControl::Posted(post)), Some(extra))
             }
-            Deed::Recall => {
+            UserAction::Recall => {
                 let withdrawn = guard.withdrawal(agent).ok_or(Declined::Nothing)?;
                 (Some(withdrawn), None)
             }
-            Deed::Stop(job) => {
+            UserAction::Stop(job) => {
                 if !guard.stoppable(agent, Some(job)) {
                     return Err(Declined::Over);
                 }
@@ -94,7 +96,10 @@ impl Run {
             }
         };
         let rows = NonEmpty {
-            first: LocalControl::Asked { window, act },
+            first: LocalControl::Asked {
+                window,
+                action: number,
+            },
             rest: does.into_iter().collect(),
         };
         let commit = guard
@@ -109,22 +114,22 @@ impl Run {
 /// A test's way to act: as a window that acts once.
 #[cfg(test)]
 impl AgentAddress {
-    pub(crate) fn act(&self, deed: Deed) -> Result<PostId, Declined> {
+    pub(crate) fn act(&self, action: UserAction) -> Result<PostId, Declined> {
         let window = Token::mint().expect("a token");
-        let asked = Asked { window, act: 1 };
-        let line = self.run().judge(asked, self.id(), deed)?;
+        let id = ActionId { window, action: 1 };
+        let line = self.run().judge(id, self.id(), action)?;
         let line = line.expect("a new window's first act");
         self.run().certify(line).map_err(Declined::Failed)?;
         Ok(PostId::at(line))
     }
 
     pub(crate) fn say(&self, text: &str) -> Result<PostId, Declined> {
-        self.act(Deed::Post(text.into()))
+        self.act(UserAction::Post(text.into()))
     }
 
     pub(crate) fn queued(&self) -> Vec<String> {
-        self.inspect(|view| match view.desk {
-            Some(desk) if view.is_live() => listed(waiting(view.mail(), desk), true),
+        self.inspect(|view| match view.live_agent {
+            Some(live) if view.is_live() => listed(waiting(view.mail(), live), true),
             _ => Vec::new(),
         })
         .unwrap_or_default()
@@ -138,7 +143,7 @@ impl AgentAddress {
     /// The texts a window that recalls gets back.
     pub(crate) fn recall(&self) -> Result<Vec<String>, Declined> {
         let texts = self.recallable();
-        match self.act(Deed::Recall) {
+        match self.act(UserAction::Recall) {
             Ok(_) => Ok(texts),
             Err(Declined::Nothing) => Ok(Vec::new()),
             Err(why) => Err(why),
@@ -148,7 +153,7 @@ impl AgentAddress {
     /// The texts a window that stops `job` gets back; `None` if it is not open.
     pub(crate) fn stop(&self, job: JobId) -> Result<Option<Vec<String>>, Declined> {
         let texts = self.recallable();
-        match self.act(Deed::Stop(job)) {
+        match self.act(UserAction::Stop(job)) {
             Ok(_) => Ok(Some(texts)),
             Err(Declined::Over) => Ok(None),
             Err(why) => Err(why),

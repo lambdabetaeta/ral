@@ -9,10 +9,10 @@ use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{
     Agent, FolderHost, LaunchConfig, LaunchEngine, Prompt, Rebind, RebindOutcome, TestLaunch,
 };
-use crate::bus::Deed;
+use crate::bus::UserAction;
 use crate::bus::{
-    AgentAddress, AgentLog, AgentMailbox, Command, Declined, Extra, FleetBus, Lease, Name, Next,
-    Signal, Then, Unit,
+    AgentAddress, AgentLog, AgentMailbox, Command, Declined, Extra, FleetBus, FollowUp, Lease,
+    Name, Next, Signal, Unit,
 };
 use crate::card::{Card, Mark};
 use crate::failure::{AgentFailure, EngineStep};
@@ -194,8 +194,8 @@ pub(crate) fn test_agent(
             .lock_ignore_poison();
         let command = fixture
             .address()
-            .act(Deed::Command(crate::bus::Command::Read(
-                crate::bus::Read::Hatch {
+            .act(UserAction::Command(crate::bus::Command::ContextRead(
+                crate::bus::ContextRead::Open {
                     memory: Memory::Amnemon,
                     name: Some(name.into()),
                 },
@@ -562,7 +562,7 @@ pub(crate) fn withdraw(root: &AgentAddress, survivors: Survivors) -> Result<Post
         folder: 0,
         survivors,
     };
-    root.act(Deed::Command(Command::Folder(change)))
+    root.act(UserAction::Command(Command::Folder(change)))
 }
 
 /// The toolless, conversing `--chat` root.
@@ -630,7 +630,7 @@ pub(crate) fn marshalled_child(parent: &Agent, name: &str, grant: &str) -> Agent
     drive_birth(parent, reserved, engine, memory).expect("a marshalled fixture is born")
 }
 
-/// An unlaunched child of the human, born by taking a real hatch command.
+/// An unlaunched child of the human, born by taking a real open command.
 pub(crate) fn human_child(
     session: &mut Agent,
     memory: Memory,
@@ -649,8 +649,8 @@ pub(crate) fn human_child(
         .map_err(|why| failure(EngineStep::Starting, why).plain())?;
     let actor = session.address().clone();
     let post = actor
-        .act(Deed::Command(crate::bus::Command::Read(
-            crate::bus::Read::Hatch {
+        .act(UserAction::Command(crate::bus::Command::ContextRead(
+            crate::bus::ContextRead::Open {
                 memory,
                 name: requested,
             },
@@ -845,12 +845,12 @@ impl Agent {
     }
 
     pub(crate) fn clear(&mut self) -> Result<(), String> {
-        let command = crate::bus::Command::Rewrite(crate::bus::Rewrite::Clear);
+        let command = crate::bus::Command::ContextRewrite(crate::bus::ContextRewrite::Clear);
         self.address()
-            .act(Deed::Command(command))
+            .act(UserAction::Command(command))
             .map_err(|why| why.to_string())?;
         let decision = {
-            let Next::Hand(mut hand) = self.mailbox.next() else {
+            let Next::Command(mut hand) = self.mailbox.next() else {
                 return Err("the fixture did not lend the clear command".into());
             };
             super::command::take_front(&mut hand, &mut self.body, &self.state, &self.fleet, None)
@@ -896,7 +896,7 @@ pub(crate) fn take_job(mailbox: &mut AgentMailbox) -> Option<((Post, Option<Extr
         return None;
     };
     let (_, unit) = hand
-        .take(Then::Job, vec![], None)
+        .take(FollowUp::Job, vec![], None)
         .expect("fixture take-up records")?;
     Some((single_input(unit), exchange))
 }
@@ -926,7 +926,7 @@ pub(crate) fn single_input(unit: Unit) -> (Post, Option<Extra>) {
 pub(crate) fn drain_one(mailbox: &mut AgentMailbox) -> (Post, Option<Extra>) {
     let mut hand = mailbox.drain();
     let (_, unit) = hand
-        .take(Then::Nothing, vec![], None)
+        .take(FollowUp::Nothing, vec![], None)
         .expect("fixture take-up records")
         .expect("one queued input");
     assert!(hand.front().is_none(), "expected no further items");
@@ -937,7 +937,7 @@ pub(crate) fn drain_one(mailbox: &mut AgentMailbox) -> (Post, Option<Extra>) {
 pub(crate) fn take_task(mailbox: &mut AgentMailbox) {
     let mut hand = mailbox.drain();
     let (_, unit) = hand
-        .take(Then::Nothing, vec![], None)
+        .take(FollowUp::Nothing, vec![], None)
         .expect("fixture task records")
         .expect("a queued task");
     assert!(matches!(single_input(unit).0.sender, Sender::Agent { .. }));

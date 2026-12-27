@@ -1,4 +1,4 @@
-//! One run log. Each line decides an entire act; a [`Commit`] is its
+//! One run log. Each line decides an entire action; a [`Commit`] is its
 //! projection onto one agent.
 //!
 //! A `Record` is one of four classes: [`Transcript`] (verbatim payloads the
@@ -290,10 +290,10 @@ pub enum Control {
     EngineMade(FarEngine),
     /// The new sandbox for the exarchate.
     Sandboxed(Sandbox),
-    /// The line is what `window` asked as its `act`th.
+    /// This line records a numbered action from `window`.
     Asked {
         window: Token,
-        act: u64,
+        action: u64,
     },
 }
 
@@ -838,19 +838,43 @@ pub struct Brief {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum LocalControl {
     JobOpened,
-    JobSettled { job: JobId, stopped: bool },
+    JobSettled {
+        job: JobId,
+        stopped: bool,
+    },
     Posted(LocalPost),
-    Taken { posts: NonEmpty<PostId> },
-    Withdrawn { posts: NonEmpty<PostId> },
-    Scheduled { label: String, schedule: Schedule },
-    Unscheduled { label: String },
-    ModelChanged { selected: Selected },
-    Pinned { key: String, card: Option<Card> },
+    Taken {
+        posts: NonEmpty<PostId>,
+    },
+    Withdrawn {
+        posts: NonEmpty<PostId>,
+    },
+    Scheduled {
+        label: String,
+        schedule: Schedule,
+    },
+    Unscheduled {
+        label: String,
+    },
+    ModelChanged {
+        selected: Selected,
+    },
+    Pinned {
+        key: String,
+        card: Option<Card>,
+    },
     Briefed(Brief),
-    WindowNarrowed { model: String, context_window: u64 },
+    WindowNarrowed {
+        model: String,
+        context_window: u64,
+    },
     EngineMade(FarEngine),
     Sandboxed(#[serde(with = "ral_core::data::datum::as_datum")] Sandbox),
-    Asked { window: Token, act: u64 },
+    Asked {
+        window: Token,
+        #[serde(rename = "act")]
+        action: u64,
+    },
 }
 
 /// The transcript rows one agent writes alone; see [`Transcript`].
@@ -973,7 +997,7 @@ impl From<LocalControl> for Control {
             },
             LocalControl::EngineMade(engine) => Self::EngineMade(engine),
             LocalControl::Sandboxed(sandbox) => Self::Sandboxed(sandbox),
-            LocalControl::Asked { window, act } => Self::Asked { window, act },
+            LocalControl::Asked { window, action } => Self::Asked { window, action },
         }
     }
 }

@@ -22,7 +22,7 @@ use std::io::{self, PipeReader, Read, Write as _};
 use std::process::{ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 
-/// What the founder hears: the child's stdout.
+/// The founder reads the child's stdout.
 struct Founded {
     stdout: ChildStdout,
     /// Until the first byte: only a child that ends before it has said why on stderr.
@@ -272,7 +272,7 @@ mod tests {
             written: Cursor::start(),
         };
         let declined = Down::Declined {
-            act: 1,
+            action: 1,
             why: "it is closed".into(),
         };
         for word in [Down::Greeting(greeting), declined, Down::Over {}] {
@@ -289,10 +289,10 @@ mod tests {
         assert!(said.lines().last().unwrap().contains("quit"), "{said}");
     }
 
-    /// What the child writes just before it takes its streams aside.
+    /// The child writes this before redirecting its streams.
     const MARK: &[u8] = b"<aside>";
 
-    /// What a guest's console writes, by both its ways to stdout.
+    /// Simulate the two ways a guest writes to stdout.
     fn console_writes() {
         let mut out = io::stdout();
         out.write_all(b"booted\n").unwrap();

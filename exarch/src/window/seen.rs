@@ -73,7 +73,7 @@ impl Seen {
             };
             drop(self.heads.insert(agent, head));
         }
-        // As the desk marks it: exarch's own opening, or a prompt taken up, not steering.
+        // Match the live state: an exarch opening or accepted prompt counts, not steering.
         let exchange = has(|row| matches!(row, Record::Control(Control::JobOpened)))
             || has(|row| matches!(row, Record::Control(Control::Taken { .. })))
                 && has(|row| matches!(row, Record::Transcript(Transcript::UserPrompt { .. })));
@@ -102,7 +102,7 @@ impl Seen {
         self.heads.get(&agent).map(|head| head.name.as_str())
     }
 
-    /// Whom `agent` helps.
+    /// Return the parent if `agent` is a helper.
     pub(crate) fn parent(&self, agent: AgentId) -> Option<AgentId> {
         self.ledger.forest().get(agent)?.lineage.parent()
     }

@@ -41,7 +41,7 @@ fn pending_immediate_work_does_not_pay_a_park_boundary() {
         .unwrap();
     let before = journal.sync_count();
     address.ring("ready".into(), ScheduleId::new(0));
-    assert!(matches!(root.next(), Next::Rung));
+    assert!(matches!(root.next(), Next::Fired));
     assert_eq!(journal.sync_count(), before);
 }
 

@@ -4,7 +4,7 @@
 use super::take;
 use crate::agent::Agent;
 use crate::agent::testkit::close_exchange;
-use crate::bus::{Command, Read, Rewrite};
+use crate::bus::{Command, ContextRead, ContextRewrite};
 use crate::record::{Control, Forensic, Memory, RECORD, Record, Transcript, recover};
 
 /// A rewind forgets what the model was told of the turns it withdraws; a
@@ -26,7 +26,10 @@ fn rewind_takes_and_records_the_rewind_or_refusal_without_sync() {
     };
     assert!(nudged(&mut session));
     for (anchor, rewinds) in [(99, false), (3, true)] {
-        let (post, syncs, commits) = take(&mut session, Command::Rewrite(Rewrite::Rewind(anchor)));
+        let (post, syncs, commits) = take(
+            &mut session,
+            Command::ContextRewrite(ContextRewrite::Rewind(anchor)),
+        );
         assert_eq!(syncs, 0);
         let [commit] = commits.as_slice() else {
             panic!("one rewind line: {commits:?}");
@@ -55,12 +58,12 @@ fn rewind_takes_and_records_the_rewind_or_refusal_without_sync() {
 /// The human's own name is taken, so the session cannot open: it says so and
 /// adds no agent.
 #[test]
-fn a_hatch_that_cannot_open_a_session_reports_and_opens_nothing() {
+fn a_failed_open_command_reports_and_opens_nothing() {
     let mut session = Agent::for_test("system").unwrap();
     let name = session.address().name().to_owned();
     let (post, syncs, commits) = take(
         &mut session,
-        Command::Read(Read::Hatch {
+        Command::ContextRead(ContextRead::Open {
             memory: Memory::Amnemon,
             name: Some(name),
         }),

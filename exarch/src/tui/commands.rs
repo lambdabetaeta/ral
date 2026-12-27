@@ -20,7 +20,7 @@ use crate::product::EXARCH_PRODUCT;
 use crate::provider::Bureau;
 use crate::provider::allowance::{Allowance, Consumption, Reading, Scope};
 use crate::record::Memory;
-use crate::window::{Read, Rewrite};
+use crate::window::{ContextRead, ContextRewrite};
 use jiff::Timestamp;
 use ral_core::environ::EnvVars;
 
@@ -118,14 +118,14 @@ const COMMANDS: &[Spec] = &[
         aliases: &[],
         arg: Arg::Optional("[name]"),
         help: "Open a new, empty session.",
-        command: |a| Command::Hatch(Memory::Amnemon, (!a.is_empty()).then(|| a.to_owned())),
+        command: |a| Command::Open(Memory::Amnemon, (!a.is_empty()).then(|| a.to_owned())),
     },
     Spec {
         name: "/branch",
         aliases: &[],
         arg: Arg::Optional("[name]"),
         help: "Open a new session with this tab's context (fresh shell).",
-        command: |a| Command::Hatch(Memory::Mnemon, (!a.is_empty()).then(|| a.to_owned())),
+        command: |a| Command::Open(Memory::Mnemon, (!a.is_empty()).then(|| a.to_owned())),
     },
     Spec {
         name: "/close",
@@ -197,7 +197,7 @@ pub(super) enum Command {
     Accounts(Accounts),
     /// `/new` and `/branch`: the focused agent opens a root session of its
     /// fleet.
-    Hatch(Memory, Option<String>),
+    Open(Memory, Option<String>),
     Close,
     Focus(String),
     Context,
@@ -550,7 +550,7 @@ pub(super) fn route_submit(text: String, app: &mut App, ctx: &CommandCtx<'_>) ->
 /// `/export`, `/thinking`) touches only the App, clipboard or file, so it runs
 /// here on the UI thread, and so do those of [`Accounts`], where the window has
 /// them; `/quit` and `/detach` leave the frontend, the first having asked the
-/// run to end. A session command becomes its [`Read`] or [`Rewrite`] and is
+/// run to end. A session command becomes its [`ContextRead`] or [`ContextRewrite`] and is
 /// sent to the run for the focused agent.  `/rewind` is both: its picker runs
 /// here, and the choice is sent to the run.
 fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff> {
@@ -573,8 +573,8 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
             Ok(bureau) => command.run(app, bureau, ctx),
             Err(why) => app.push_error(app.tabs.focused(), why),
         },
-        Command::Clear => app.post_rewrite(Rewrite::Clear),
-        Command::Close => app.post_rewrite(Rewrite::Close),
+        Command::Clear => app.post_rewrite(ContextRewrite::Clear),
+        Command::Close => app.post_rewrite(ContextRewrite::Close),
         Command::Detach | Command::Resume
             if app.window.seen().said
                 && let Some(why) = &app.window.about().alone =>
@@ -592,11 +592,11 @@ fn run(command: Command, app: &mut App, ctx: &CommandCtx<'_>) -> Option<Handoff>
         }
         Command::Rewind => rewind::rewind(app),
         Command::Resume => runs::resume(app, ctx),
-        Command::Hatch(memory, name) => app.post_read(Read::Hatch { memory, name }),
-        Command::Context => app.post_read(Read::Context),
+        Command::Open(memory, name) => app.post_read(ContextRead::Open { memory, name }),
+        Command::Context => app.post_read(ContextRead::Context),
         Command::Resources => {
             app.frontend_resources();
-            app.post_read(Read::Resources);
+            app.post_read(ContextRead::Resources);
         }
     }
     None

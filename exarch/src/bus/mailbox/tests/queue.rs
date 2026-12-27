@@ -1,6 +1,6 @@
 use super::*;
 use crate::bus::AgentLog;
-use crate::bus::Deed;
+use crate::bus::UserAction;
 use crate::record::SeedKind;
 
 #[test]
@@ -12,7 +12,9 @@ fn recall_preserves_peer_and_command_posts_in_order() {
     let _peer = peer_message(&root, "peer");
     address.say("three").unwrap();
     address
-        .act(Deed::Command(Command::Read(Read::Resources)))
+        .act(UserAction::Command(Command::ContextRead(
+            ContextRead::Resources,
+        )))
         .unwrap();
     assert_eq!(address.queued(), ["one\ntwo", "three", "/resources"]);
     assert_eq!(address.recall().unwrap(), ["one\ntwo", "three"]);
@@ -21,7 +23,7 @@ fn recall_preserves_peer_and_command_posts_in_order() {
     );
     assert!(matches!(
         next_command(&mut root),
-        Command::Read(Read::Resources)
+        Command::ContextRead(ContextRead::Resources)
     ));
 }
 
@@ -98,18 +100,22 @@ fn a_clear_closes_descendants_and_preserves_human_input_and_later_commands() {
     let child = helper_of(&root, "never taken", WAIT);
     let child_address = child.address().clone();
     let clear = address
-        .act(Deed::Command(Command::Rewrite(Rewrite::Clear)))
+        .act(UserAction::Command(Command::ContextRewrite(
+            ContextRewrite::Clear,
+        )))
         .unwrap();
     address.post_surface(0, None, Vec::new());
     address.say("human").unwrap();
     address
-        .act(Deed::Command(Command::Read(Read::Resources)))
+        .act(UserAction::Command(Command::ContextRead(
+            ContextRead::Resources,
+        )))
         .unwrap();
-    let Next::Hand(mut hand) = root.next() else {
+    let Next::Command(mut hand) = root.next() else {
         panic!("expected clear")
     };
     assert!(
-        matches!(hand.front(), Some(Unit::Command(id, Command::Rewrite(Rewrite::Clear))) if *id == clear)
+        matches!(hand.front(), Some(Unit::Command(id, Command::ContextRewrite(ContextRewrite::Clear))) if *id == clear)
     );
     let generation = hand
         .take_by(|owner, post| owner.clear(post, &mut log))
@@ -142,8 +148,7 @@ fn a_cancelled_exchange_does_not_take_steering() {
     ));
 }
 
-/// What workers surface and nobody reads is bounded: the excess is dropped, the agent is told once,
-/// and a worker's ending still comes.
+/// Excess unread output is dropped with one notice. Worker completions still arrive.
 #[test]
 fn unread_surfaces_are_bounded_but_never_an_ending() {
     use crate::record::{Forensic, Presentation, Record};
@@ -159,7 +164,7 @@ fn unread_surfaces_are_bounded_but_never_an_ending() {
         elapsed_ms: 1,
         outcome: Done::Ok(()),
     };
-    // Where nothing waits, a delivery over the limit is kept whole.
+    // The first unread delivery is kept even if it exceeds the limit.
     address.post_surface(0, None, row("x".repeat(64 << 20)));
     address.post_surface(0, None, small());
     address.post_surface(0, None, small());

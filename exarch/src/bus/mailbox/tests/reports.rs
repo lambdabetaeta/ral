@@ -9,7 +9,7 @@ fn a_helper_pays_its_parent_in_the_same_line_and_syncs_once() {
     let address = helper.address().clone();
     assert!(owes(&address));
     assert!(
-        matches!(take_with(&mut helper, Then::Job).0, (Post { sender: Sender::Agent { .. }, text }, _) if text == "do the work")
+        matches!(take_with(&mut helper, FollowUp::Job).0, (Post { sender: Sender::Agent { .. }, text }, _) if text == "do the work")
     );
     let syncs = journal_of(&address).sync_count();
     helper
@@ -39,7 +39,7 @@ fn a_second_parent_post_remains_owed_after_the_first_reply() {
     let (_dir, mut parent) = mailbox();
     let mut helper = helper_of(&parent, "first", WAIT);
     let address = helper.address().clone();
-    let _task = take_with(&mut helper, Then::Job);
+    let _task = take_with(&mut helper, FollowUp::Job);
     parent
         .message(&address, "follow up", |_| row("message"))
         .unwrap();
@@ -86,7 +86,7 @@ fn one_report_answers_every_parent_post_taken_up() {
     let actor = parent.address();
     let mut helper = helper_of(&parent, "first", WAIT);
     let address = helper.address().clone();
-    let _task = take_with(&mut helper, Then::Job);
+    let _task = take_with(&mut helper, FollowUp::Job);
     parent
         .message(&address, "second", |_| row("message"))
         .unwrap();
@@ -139,7 +139,7 @@ fn a_root_reply_requires_a_taken_seed_but_never_creates_helper_debt() {
         .stage_for_test(SeedKind::Prompt, "answer me".into())
         .unwrap();
     assert!(matches!(
-        take_with(&mut root, Then::Job).0,
+        take_with(&mut root, FollowUp::Job).0,
         (
             Post {
                 sender: Sender::Seed(SeedKind::Prompt),

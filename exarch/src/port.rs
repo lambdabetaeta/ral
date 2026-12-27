@@ -1,7 +1,7 @@
 //! A frontend's whole reach into a host's agents.
 
-pub(crate) use crate::bus::{Asked, Declined, Deed, WORKER_PANIC_PREFIX};
-pub use crate::bus::{BusReceiver, Command, Reach, Read, Rewrite, Signal, Sink};
+pub(crate) use crate::bus::{ActionId, Declined, UserAction, WORKER_PANIC_PREFIX};
+pub use crate::bus::{BusReceiver, Command, ContextRead, ContextRewrite, Reach, Signal, Sink};
 #[cfg(test)]
 pub(crate) use crate::bus::{Emitter, channel, commits};
 
@@ -28,18 +28,18 @@ impl Port {
         Self { run }
     }
 
-    /// Carry out a window's act on `agent`: the line it became, or `None` if it
+    /// Carry out a window's action on `agent`: the line it became, or `None` if it
     /// had been done before. The line is written and not certified.
     ///
     /// # Errors
     /// It cannot be done, and nothing was written; or the run could not record it.
     pub(crate) fn act(
         &self,
-        asked: Asked,
+        id: ActionId,
         agent: AgentId,
-        deed: Deed,
+        action: UserAction,
     ) -> Result<Option<u64>, Declined> {
-        self.run.judge(asked, agent, deed)
+        self.run.judge(id, agent, action)
     }
 
     /// How far the run log is written and certified.
@@ -70,7 +70,7 @@ impl Port {
         self.run.exit_run(RootCause::Cancelled);
     }
 
-    /// What `agent` runs on; `None` once it has ended.
+    /// Return the agent's model, or `None` after it ends.
     pub(crate) fn selected(&self, agent: AgentId) -> Option<Selected> {
         let address = self.run.address(agent).ok()?;
         address.inspect(|view| view.selected().clone()).ok()

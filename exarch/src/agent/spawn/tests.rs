@@ -2,8 +2,8 @@ use super::{WORKER_PANIC_PREFIX, attend_test};
 use crate::agent::Agent;
 use crate::agent::attend::hooks::panic_on_run;
 use crate::agent::testkit::*;
-use crate::bus::Deed;
-use crate::bus::{Command, Extra, Next, Rewrite, Signal, Then, Unit, commits_after};
+use crate::bus::UserAction;
+use crate::bus::{Command, ContextRewrite, Extra, FollowUp, Next, Signal, Unit, commits_after};
 use crate::failure::{RecordingFailure, RecordingStage};
 use crate::provider::scripted::{Reply, Script};
 use crate::record::{
@@ -47,7 +47,7 @@ fn next_report(parent: &mut Agent) -> (PostId, AgentId, Status<FOValue>) {
         panic!("expected a queued report");
     };
     let id = posts.first.0;
-    let (_, unit) = hand.take(Then::Nothing, vec![], None).unwrap().unwrap();
+    let (_, unit) = hand.take(FollowUp::Nothing, vec![], None).unwrap().unwrap();
     let (
         Post {
             sender: Sender::Report { child },
@@ -62,7 +62,7 @@ fn next_report(parent: &mut Agent) -> (PostId, AgentId, Status<FOValue>) {
 }
 
 fn next_join(parent: &mut Agent) -> AgentId {
-    let Next::Hand(mut hand) = next(parent) else {
+    let Next::Command(mut hand) = next(parent) else {
         panic!("a departing helper queues the join");
     };
     hand.join().unwrap().expect("a queued join")
@@ -103,7 +103,9 @@ fn a_helper_disconnect_mid_work_replaces_its_engine_and_replies_to_its_parent() 
     let (_, child, outcome) = next_report(&mut parent);
     assert_eq!((child, outcome), (helper.id(), recovered));
     helper
-        .act(Deed::Command(Command::Rewrite(Rewrite::Close)))
+        .act(UserAction::Command(Command::ContextRewrite(
+            ContextRewrite::Close,
+        )))
         .unwrap();
     assert_eq!(next_join(&mut parent), helper.id());
     assert_eq!(parent.body.nursery.join(helper.id()), [] as [String; 0]);
@@ -212,8 +214,8 @@ fn a_panicked_helper_without_debt_keeps_its_reply_and_only_queues_join() {
 fn a_closed_helpers_name_is_reusable_when_died_is_published() {
     let mut parent = trunk(false);
     let child = parent.fresh_child_named("helper").unwrap();
-    let close = Command::Rewrite(Rewrite::Close);
-    child.address().act(Deed::Command(close)).unwrap();
+    let close = Command::ContextRewrite(ContextRewrite::Close);
+    child.address().act(UserAction::Command(close)).unwrap();
     let feed = observe(&parent);
     let helper = launch_child(&mut parent, child, None);
     let (_, reason, _) = until_died(feed.rx(), helper.id());
@@ -269,7 +271,9 @@ fn failed_close_certification_certifies_nothing_new_and_reaches_died_and_join() 
     let id = agent.id();
     let post = agent
         .address()
-        .act(Deed::Command(Command::Rewrite(Rewrite::Close)))
+        .act(UserAction::Command(Command::ContextRewrite(
+            ContextRewrite::Close,
+        )))
         .unwrap();
     let before = recorder.certified();
     assert_eq!(before, post.get());

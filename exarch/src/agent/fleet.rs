@@ -5,7 +5,7 @@ use crate::agent::engine::Engine;
 use crate::agent::factory::Factory;
 use crate::agent::index::{BuiltinIndex, Grants};
 use crate::agent::nursery::{Joined, Nursery};
-use crate::bus::{AgentAddress, AgentIdentity, Answers, FleetBus, Publisher, Run};
+use crate::bus::{AgentAddress, AgentIdentity, FleetBus, Publisher, ReportsTo, Run};
 use crate::record::AgentId;
 use ral_core::carrier::Unanswered;
 use ral_core::own::OwnDir;
@@ -60,10 +60,10 @@ impl Launch {
     }
 
     pub(crate) fn root(&self, id: AgentId, name: Arc<str>, scope: &Scope) -> Arc<AgentIdentity> {
-        let answers = Answers::Human {
+        let reports_to = ReportsTo::Human {
             returns: self.policy.returns,
         };
-        AgentIdentity::new(id, name, self.policy.fuel, scope, answers)
+        AgentIdentity::new(id, name, self.policy.fuel, scope, reports_to)
     }
 
     pub(crate) fn helper(
@@ -72,12 +72,12 @@ impl Launch {
         id: AgentId,
         name: Arc<str>,
     ) -> Arc<AgentIdentity> {
-        let answers = Answers::Parent {
+        let reports_to = ReportsTo::Parent {
             parent: Arc::clone(parent),
             idle: self.policy.agent_idle,
         };
         let fuel = parent.fuel.saturating_sub(1);
-        AgentIdentity::new(id, name, fuel, parent.home(), answers)
+        AgentIdentity::new(id, name, fuel, parent.home(), reports_to)
     }
 
     pub(crate) fn prompt_for(

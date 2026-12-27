@@ -6,13 +6,13 @@
 use super::present::{self, Presents};
 use super::socket::{Half, Socket, UnixListener};
 use super::words::{
-    About, Act, Asking, Down, Greeting, Present, SHAPE, Session, Up, say, shape_of,
+    About, Down, Greeting, NumberedAction, Present, SHAPE, SentAction, Session, Up, say, shape_of,
 };
 #[cfg(test)]
 use super::{Dial, Ends};
 use super::{broken, next_line};
 use crate::app::now_unix_ms;
-use crate::port::{Asked, BusReceiver, Command, Deed, Port, Reach, Signal};
+use crate::port::{ActionId, BusReceiver, Command, Port, Reach, Signal, UserAction};
 use crate::provider::credential::CredentialStore;
 use crate::provider::{Bureau, state};
 use crate::record::{Commit, Cursor, Record, Token};
@@ -39,7 +39,7 @@ pub(crate) struct Hub {
     reread: Reread,
     bureau: Arc<Bureau>,
     about: About,
-    /// Where a switched model is saved, or why it cannot be.
+    /// The path to save a model change, or the reason it cannot be saved.
     project: Result<OwnDir, String>,
     state: Mutex<State>,
     changed: Condvar,
@@ -49,7 +49,7 @@ struct State {
     reach: Reach,
     presents: Presents,
     troubles: Vec<String>,
-    /// Of each window that is listened to, the acts refused and not yet told so.
+    /// For each window, refusals that have not yet been sent.
     declined: BTreeMap<u64, Vec<(u64, String)>>,
     /// How many windows have been served.
     served: u64,
@@ -381,9 +381,9 @@ impl Hub {
         while let Some(word) = read_up(&mut input)? {
             let line = match word {
                 Up::Hello { .. } => return Err(broken("the window said hello twice")),
-                Up::Act(act) => {
-                    let asked = act.number;
-                    match self.act(window.clone(), act) {
+                Up::NumberedAction(action) => {
+                    let asked = action.number;
+                    match self.act(window.clone(), action) {
                         Ok(line) => line,
                         Err(why) => {
                             self.change(|state| {
@@ -433,23 +433,34 @@ impl Hub {
         }
     }
 
-    fn act(&self, window: Token, act: Act) -> Result<Option<u64>, String> {
-        let Act {
-            number: act,
+    fn act(&self, window: Token, action: NumberedAction) -> Result<Option<u64>, String> {
+        let NumberedAction {
+            number,
             agent,
-            deed,
-        } = act;
-        let deed = match deed {
-            Asking::Post(text) => Deed::Post(text),
-            Asking::Read(read) => Deed::Command(Command::Read(read)),
-            Asking::Rewrite(rewrite) => Deed::Command(Command::Rewrite(rewrite)),
-            Asking::Model(named) => Deed::Command(Command::Model(self.bureau.pick(named)?)),
-            Asking::Folder(change) => Deed::Command(Command::Folder(change)),
-            Asking::Recall => Deed::Recall,
-            Asking::Stop(job) => Deed::Stop(job),
+            action,
+        } = action;
+        let action = match action {
+            SentAction::Post(text) => UserAction::Post(text),
+            SentAction::ContextRead(read) => UserAction::Command(Command::ContextRead(read)),
+            SentAction::ContextRewrite(rewrite) => {
+                UserAction::Command(Command::ContextRewrite(rewrite))
+            }
+            SentAction::Model(named) => {
+                UserAction::Command(Command::Model(self.bureau.pick(named)?))
+            }
+            SentAction::Folder(change) => UserAction::Command(Command::Folder(change)),
+            SentAction::Recall => UserAction::Recall,
+            SentAction::Stop(job) => UserAction::Stop(job),
         };
         self.port
-            .act(Asked { window, act }, agent, deed)
+            .act(
+                ActionId {
+                    window,
+                    action: number,
+                },
+                agent,
+                action,
+            )
             .map_err(|why| why.to_string())
     }
 
@@ -496,10 +507,10 @@ impl Hub {
     fn round(&self, number: u64, told: &mut Told) -> Option<(u64, Vec<Down>)> {
         let mut state = self.state();
         loop {
-            // A refusal first: the certification of a later act settles all before it.
+            // A refusal comes first: certifying a later action settles all earlier ones.
             let declined = mem::take(state.declined.get_mut(&number)?).into_iter();
             let mut words: Vec<_> = declined
-                .map(|(act, why)| Down::Declined { act, why })
+                .map(|(action, why)| Down::Declined { action, why })
                 .collect();
             // Then certification: a birth is certified before its creator can die,
             // so the window opens the new tab before it closes the old.

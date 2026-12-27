@@ -29,7 +29,10 @@ fn next_child(parent: &mut Agent) -> (crate::record::AgentId, Status<FOValue>) {
     else {
         panic!("a parent takes the report")
     };
-    let (_, unit) = hand.take(Then::Nothing, Vec::new(), None).unwrap().unwrap();
+    let (_, unit) = hand
+        .take(FollowUp::Nothing, Vec::new(), None)
+        .unwrap()
+        .unwrap();
     let (
         Post {
             sender: Sender::Report { child: id },

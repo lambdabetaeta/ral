@@ -5,7 +5,7 @@ use crate::agent::build::FIRST_ID;
 use crate::agent::engine::{Engine, failure};
 use crate::agent::fleet::Fleet;
 use crate::agent::{Body, EngineState, resources, spawn};
-use crate::bus::{AgentLog, Command, Hand, Read, Rewrite, Then, Unit};
+use crate::bus::{AgentLog, Command, ContextRead, ContextRewrite, FollowUp, TakenItems, Unit};
 use crate::failure::{ContextFailure, EngineStep};
 use crate::provider::Pick;
 use crate::record::{
@@ -24,7 +24,7 @@ pub(super) enum Decision {
 /// Take the command or join at the front of a hand; inputs are the caller's. `within` stops a
 /// wait for an engine.
 pub(super) fn take_front(
-    hand: &mut Hand<'_>,
+    hand: &mut TakenItems<'_>,
     body: &mut Body,
     state: &EngineState,
     fleet: &Arc<Fleet>,
@@ -53,8 +53,8 @@ pub(super) fn take_front(
                 .build(choice, tuning, policy.max_tokens, &admit)
             {
                 Ok(client) => {
-                    let then = Then::Model(client.selected().clone());
-                    if take(hand, &mut body.log, then, Vec::new())? {
+                    let follow_up = FollowUp::Model(client.selected().clone());
+                    if take(hand, &mut body.log, follow_up, Vec::new())? {
                         body.log.emitter().certify()?;
                         body.client = client;
                     }
@@ -66,12 +66,12 @@ pub(super) fn take_front(
                 )?,
             }
         }
-        Command::Rewrite(Rewrite::Rewind(anchor)) => {
+        Command::ContextRewrite(ContextRewrite::Rewind(anchor)) => {
             let anchor = *anchor;
             match body.log.context().rewindable(anchor) {
                 Ok(()) => {
                     let tail = vec![LocalTranscript::Rewound { anchor }.into()];
-                    if take(hand, &mut body.log, Then::Nothing, tail)? {
+                    if take(hand, &mut body.log, FollowUp::Nothing, tail)? {
                         body.nudges = body.nudges.reborn();
                         body.gauges.edited();
                     }
@@ -94,24 +94,24 @@ pub(super) fn take_front(
                 }
             }
         }
-        Command::Read(Read::Context) => {
+        Command::ContextRead(ContextRead::Context) => {
             let rows = body.log.context().rows();
             let tail = vec![Authored::Present(Display::Context { rows }.into())];
-            take(hand, &mut body.log, Then::Nothing, tail)?;
+            take(hand, &mut body.log, FollowUp::Nothing, tail)?;
         }
-        Command::Read(Read::Resources) => {
+        Command::ContextRead(ContextRead::Resources) => {
             let told = match resources::probe(body, state, fleet, hand.address(), within) {
                 Ok(card) => Display::Resources { card }.into(),
                 Err(text) => Forensic::SystemNote { text }.into(),
             };
             let tail = vec![Authored::Present(told)];
-            take(hand, &mut body.log, Then::Nothing, tail)?;
+            take(hand, &mut body.log, FollowUp::Nothing, tail)?;
         }
-        Command::Read(Read::Hatch { memory, name }) => {
+        Command::ContextRead(ContextRead::Open { memory, name }) => {
             let (memory, name) = (*memory, name.clone());
             spawn::human_child(fleet, hand, body, memory, name.as_deref(), within)?;
         }
-        Command::Rewrite(Rewrite::Clear) => {
+        Command::ContextRewrite(ContextRewrite::Clear) => {
             let launch = &fleet.launch;
             let prepared = body
                 .log
@@ -138,7 +138,7 @@ pub(super) fn take_front(
                 Err(text) => refuse(hand, &mut body.log, format!("cannot clear: {text}"))?,
             }
         }
-        Command::Rewrite(Rewrite::Close) => {
+        Command::ContextRewrite(ContextRewrite::Close) => {
             hand.take_by(|owner, post| owner.close(Cause::Ended, Some(post)))?;
             return Ok(Some(Decision::Close));
         }
@@ -158,19 +158,21 @@ pub(super) fn take_front(
 
 /// Whether the command was still lent and is now taken.
 fn take(
-    hand: &mut Hand<'_>,
+    hand: &mut TakenItems<'_>,
     log: &mut AgentLog,
-    then: Then,
+    follow_up: FollowUp,
     tail: Vec<Authored>,
 ) -> Result<bool, Unavailable> {
-    Ok(hand.take(then, tail, Some(log.context_mut()))?.is_some())
+    Ok(hand
+        .take(follow_up, tail, Some(log.context_mut()))?
+        .is_some())
 }
 
-fn refuse(hand: &mut Hand<'_>, log: &mut AgentLog, text: String) -> Result<(), Unavailable> {
+fn refuse(hand: &mut TakenItems<'_>, log: &mut AgentLog, text: String) -> Result<(), Unavailable> {
     take(
         hand,
         log,
-        Then::Nothing,
+        FollowUp::Nothing,
         vec![Authored::Present(Forensic::Error { text }.into())],
     )
     .map(drop)

@@ -13,12 +13,12 @@ fn a_staged_seed_precedes_a_ring_but_a_bar_still_allows_draining_the_ring() {
         let bar = barred.then(|| address.run().bar(address.id()));
         address.ring("timer".into(), ScheduleId::new(1));
         if bar.is_some() {
-            assert!(matches!(root.next(), Next::Rung));
-            assert_eq!(root.take_rung().unwrap().len(), 1);
+            assert!(matches!(root.next(), Next::Fired));
+            assert_eq!(root.take_fired().unwrap().len(), 1);
         }
         drop(bar);
         assert!(matches!(
-            take_with(&mut root, Then::Job).0,
+            take_with(&mut root, FollowUp::Job).0,
             (
                 Post {
                     sender: Sender::Seed(SeedKind::Continue),
@@ -28,7 +28,7 @@ fn a_staged_seed_precedes_a_ring_but_a_bar_still_allows_draining_the_ring() {
             )
         ));
         if !barred {
-            assert!(matches!(root.next(), Next::Rung));
+            assert!(matches!(root.next(), Next::Fired));
         }
     }
 }
@@ -47,7 +47,7 @@ fn resting_helpers_refuse_peers_but_take_a_parent_message() {
     root.message(&address, "allowed", |_| row("message"))
         .unwrap();
     assert!(
-        matches!(take_with(&mut helper, Then::Job).0, (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nallowed\n[/EXARCH]"))
+        matches!(take_with(&mut helper, FollowUp::Job).0, (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nallowed\n[/EXARCH]"))
     );
     peer.message(&address, "while working", |_| row("message"))
         .unwrap();
@@ -61,7 +61,7 @@ fn idle_expiry_decides_after_settlement_and_refuses_later_input() {
     let (_dir, parent) = mailbox();
     let mut helper = helper_of(&parent, "owed", Duration::ZERO);
     let address = helper.address().clone();
-    let _task = take_with(&mut helper, Then::Job);
+    let _task = take_with(&mut helper, FollowUp::Job);
     settled(&mut helper, false);
     assert!(matches!(helper.next(), Next::Ended));
     assert_eq!(address.home().cause(), Some(CancelCause::TimedOut));
@@ -86,7 +86,7 @@ fn a_parent_message_racing_expiry_is_taken_or_refused() {
             start.wait();
             let lent = match helper.next() {
                 Next::Take { hand, .. } => {
-                    matches!(take_input(hand, Then::Nothing), (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nracing\n[/EXARCH]"))
+                    matches!(take_input(hand, FollowUp::Nothing), (Post { sender: Sender::Agent { .. }, text }, _) if text.ends_with("]\nracing\n[/EXARCH]"))
                 }
                 Next::Ended => false,
                 _ => panic!("expected input or end"),

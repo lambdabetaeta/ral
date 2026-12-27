@@ -252,8 +252,8 @@ fn resolve(tok: &str, min: u8, max: u8, names: &[(&str, u8)]) -> Result<u8, Cron
     Ok(v)
 }
 
-/// What makes a wakeup fire: a recurring cron, or a one-shot delay from
-/// arming time.  `expr` is the cron source text, kept for display.
+/// A wakeup uses a recurring cron or a one-shot delay from arming time.
+/// `expr` keeps the cron source text for display.
 #[derive(Debug, Clone)]
 pub enum Trigger {
     Cron {
@@ -564,9 +564,9 @@ impl ScheduleRegistry {
     /// The timer rings only; the owner computes and commits its successor.
     pub(crate) fn fire(&mut self, owner: &AgentMailbox, now: Timestamp) -> Result<(), Unavailable> {
         let address = owner.address();
-        let rings = owner.take_rung()?;
+        let fired = owner.take_fired()?;
         let stamp = unix_ms(now);
-        for (label, id) in rings {
+        for (label, id) in fired {
             let Some(timer) = self.by_label.get_mut(&label).filter(|timer| timer.id == id) else {
                 continue;
             };
@@ -666,13 +666,14 @@ impl ScheduleRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bus::Deed;
+    use crate::bus::UserAction;
 
     use crate::agent::testkit::{
         drain_one, host, ral_call, scripted, set_provider, take_job, take_task, trunk,
     };
     use crate::bus::{
-        AgentIdentity, AgentLog, AgentMailbox, Answers, Command, Extra, Next, Rewrite, Signal,
+        AgentIdentity, AgentLog, AgentMailbox, Command, ContextRewrite, Extra, Next, ReportsTo,
+        Signal,
     };
     use crate::provider::scripted::{Reply, Script};
     use crate::record::{
@@ -686,10 +687,10 @@ mod tests {
         let id = AgentId::new(0);
         let log = AgentLog::for_test(id, "test-model").unwrap();
         let journal = log.emitter().clone();
-        let answers = Answers::Human { returns: false };
-        let who = AgentIdentity::new(id, "test".into(), 0, &SessionScope::default(), answers);
+        let reports_to = ReportsTo::Human { returns: false };
+        let who = AgentIdentity::new(id, "test".into(), 0, &SessionScope::default(), reports_to);
         let mailbox = AgentMailbox::new(who, journal.run().clone());
-        // The mailbox's desk replaces the fixture log's.
+        // The mailbox replaces the fixture's live agent state.
         journal.attach().unwrap();
         (mailbox, log)
     }
@@ -960,7 +961,7 @@ mod tests {
             open_job(&mut mailbox);
             registry.ring("last", mailbox.address());
             registry.ring("last", mailbox.address());
-            assert!(matches!(mailbox.next(), Next::Rung));
+            assert!(matches!(mailbox.next(), Next::Fired));
             fire(&mut registry, &mailbox, now);
             assert!(registry.by_label.is_empty());
             assert!(!remove(&mut registry, &mailbox, "last"));
@@ -982,9 +983,11 @@ mod tests {
             let address = mailbox.address().clone();
             if clear {
                 let post = address
-                    .act(Deed::Command(Command::Rewrite(Rewrite::Clear)))
+                    .act(UserAction::Command(Command::ContextRewrite(
+                        ContextRewrite::Clear,
+                    )))
                     .unwrap();
-                let Next::Hand(mut hand) = mailbox.next() else {
+                let Next::Command(mut hand) = mailbox.next() else {
                     panic!("expected the clear command")
                 };
                 registry.ring("last", &address);
@@ -1341,7 +1344,7 @@ mod tests {
             let address = address.clone();
             move || drop(address.as_owner().close(Cause::Ended, None))
         });
-        assert!(matches!(mailbox.next(), Next::Rung));
+        assert!(matches!(mailbox.next(), Next::Fired));
         assert_eq!(commit_count(&log), before);
         assert_eq!(address.queued_posts(), []);
         fire(&mut registry, &mailbox, Timestamp::now());
@@ -1376,7 +1379,7 @@ mod tests {
         let _bound = arm_callback(SYNC_TIMEOUT, move || {
             drop(address.as_owner().close(Cause::Ended, None));
         });
-        assert!(matches!(mailbox.next(), Next::Rung));
+        assert!(matches!(mailbox.next(), Next::Fired));
         fire(&mut registry, &mailbox, now);
         assert_eq!(commit_count(&log), before + 1);
         take_wakeup(&mut mailbox);

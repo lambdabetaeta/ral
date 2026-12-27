@@ -1,6 +1,6 @@
 use super::*;
 use crate::bus::AgentLog;
-use crate::bus::Deed;
+use crate::bus::UserAction;
 use crate::record::{LocalTranscript, Transcript, Voice};
 
 pub(super) fn owner_log(dir: &OwnDir, journal: &Recorder) -> AgentLog {
@@ -142,12 +142,16 @@ fn dropping_or_unwinding_a_partial_hand_restores_only_pending_payloads_in_place(
         let join = AgentId::new(8);
         address.queue_join(join);
         let command = address
-            .act(Deed::Command(Command::Read(Read::Context)))
+            .act(UserAction::Command(Command::ContextRead(
+                ContextRead::Context,
+            )))
             .unwrap();
         address.say("withdrawn").unwrap();
         let _peer3 = peer_message(&mailbox, "keep");
         let rewrite = address
-            .act(Deed::Command(Command::Rewrite(Rewrite::Clear)))
+            .act(UserAction::Command(Command::ContextRewrite(
+                ContextRewrite::Clear,
+            )))
             .unwrap();
         let [taken, _, withdrawn, kept, _]: [_; 5] = address.queued_posts().try_into().unwrap();
         let before = commits(&journal).len();
@@ -157,7 +161,10 @@ fn dropping_or_unwinding_a_partial_hand_restores_only_pending_payloads_in_place(
         let walked = catch_unwind(AssertUnwindSafe(|| {
             let mut hand = mailbox.drain();
             assert_eq!(hand.join().unwrap(), Some(join));
-            let _taken = hand.take(Then::Nothing, Vec::new(), None).unwrap().unwrap();
+            let _taken = hand
+                .take(FollowUp::Nothing, Vec::new(), None)
+                .unwrap()
+                .unwrap();
             assert_eq!(address.recall().unwrap(), ["withdrawn"]);
             assert!(!unwind, "unwind the partial hand");
         }));
@@ -185,7 +192,7 @@ fn dropping_or_unwinding_a_partial_hand_restores_only_pending_payloads_in_place(
             Record::Control(Control::Withdrawn { posts })] if posts == &NonEmpty::one(withdrawn))
         );
         assert!(matches!(drain(&mut mailbox).as_slice(),
-            [Taken::Command(Command::Read(Read::Context)),
+            [Taken::Command(Command::ContextRead(ContextRead::Context)),
              Taken::Input(Post { sender: Sender::Agent { .. }, text })] if text.ends_with("]\nkeep\n[/EXARCH]")));
     }
 }

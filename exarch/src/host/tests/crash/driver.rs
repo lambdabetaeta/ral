@@ -2,7 +2,7 @@ use super::{LATER, POST, ROOT, SEED};
 use crate::agent::testkit::{self, ral_call};
 use crate::agent::{Agent, LaunchConfig, LaunchEngine, TestLaunch};
 use crate::app::{EXARCH, RunLock, Scratch};
-use crate::bus::Deed;
+use crate::bus::UserAction;
 use crate::crash::{self, AT, POWER_LOSS, Point, RELEASE, WAIT};
 use crate::host::{Host, Launch, Stage};
 use crate::provider::scripted::{Reply, Script};
@@ -288,8 +288,8 @@ pub(super) fn scripted_child() {
                 .log
                 .address(ROOT)
                 .unwrap()
-                .act(Deed::Command(crate::port::Command::Rewrite(
-                    crate::port::Rewrite::Clear,
+                .act(UserAction::Command(crate::port::Command::ContextRewrite(
+                    crate::port::ContextRewrite::Clear,
                 )))
                 .unwrap();
             drop(bar);

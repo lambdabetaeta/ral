@@ -16,7 +16,7 @@ struct Run {
     rng: fastrand::Rng,
 }
 
-/// What an operation may do to what is sent.
+/// Each operation can change which context is sent.
 #[derive(PartialEq)]
 enum Sent {
     Appends,
@@ -67,7 +67,7 @@ impl Run {
             if self.rng.u8(..3) == 0 {
                 self.look(result);
             } else {
-                // Not dispatched: a child here has no desk to be admitted at.
+                // The child has no live state here, so it cannot dispatch.
                 let shown = Forensic::Cancelled.into();
                 self.log.answer_call(shown, result).unwrap();
             }

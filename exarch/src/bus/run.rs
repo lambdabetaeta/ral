@@ -1,8 +1,8 @@
-//! The run and its one lock: the log, the desks of the living, and the volatile marks beside them.
+//! The run lock covers the log, live agents and other in-memory state.
 
-use super::desk::{Desk, View};
 #[cfg(test)]
 use super::emitter::Emitter;
+use super::live_agent::{LiveAgent, View};
 use super::mailbox::{AgentAddress, AgentIdentity, Extra};
 use super::name::Holder;
 use super::publisher::Publisher;
@@ -52,7 +52,7 @@ pub(crate) struct Run {
 
 pub(super) struct State {
     pub(super) log: Log,
-    pub(super) desks: BTreeMap<AgentId, Desk>,
+    pub(super) live_agents: BTreeMap<AgentId, LiveAgent>,
     pub(super) names: BTreeMap<Arc<str>, Holder>,
     /// How many windows there are.
     windows: usize,
@@ -66,22 +66,22 @@ pub(super) struct State {
     syncing: bool,
     #[cfg(any(test, feature = "test-util"))]
     before_sync: Option<Box<dyn FnOnce() -> io::Result<()> + Send>>,
-    /// What the live run said as each line landed, once a test listens.
+    /// Updates recorded for each line after a test starts listening.
     #[cfg(test)]
-    said: Option<Vec<Said>>,
+    said: Option<Vec<RunUpdate>>,
 }
 
-/// What the live run says as a line has landed.
+/// The run reports this state after a line is written.
 #[cfg(test)]
-pub(crate) struct Said {
+pub(crate) struct RunUpdate {
     pub(crate) line: u64,
     pub(crate) usage: Usage,
     /// Every agent of the forest.
-    pub(crate) agents: BTreeMap<AgentId, SaidOf>,
+    pub(crate) agents: BTreeMap<AgentId, AgentUpdate>,
 }
 
 #[cfg(test)]
-pub(crate) struct SaidOf {
+pub(crate) struct AgentUpdate {
     pub(crate) live: bool,
     pub(crate) recallable: Vec<String>,
     pub(crate) pins: Pins,
@@ -94,22 +94,22 @@ impl State {
     }
 
     pub(super) fn barred(&self) -> bool {
-        self.desks.values().any(|desk| desk.bars)
+        self.live_agents.values().any(|live| live.bars)
     }
 
     pub(super) fn others_work(&self, agent: AgentId) -> bool {
-        (self.desks.iter()).any(|(&id, desk)| id != agent && desk.active)
+        (self.live_agents.iter()).any(|(&id, live)| id != agent && live.active)
     }
 
     /// Posts that left the mail take their marks and extras with them.
     fn prune_desks(&mut self) {
         let log = &self.log;
-        for (&agent, desk) in &mut self.desks {
+        for (&agent, live) in &mut self.live_agents {
             let mail = log.control(agent).map(ControlState::mail);
             let pending = |post| mail.is_some_and(|mail| mail.post(post).is_some());
-            desk.lent.retain(|&post| pending(post));
-            desk.extras.retain(|&post, _| pending(post));
-            desk.surfaced.retain(|&post, _| pending(post));
+            live.lent.retain(|&post| pending(post));
+            live.extras.retain(|&post, _| pending(post));
+            live.surfaced.retain(|&post, _| pending(post));
         }
     }
 
@@ -125,9 +125,9 @@ impl State {
             publisher.meter().add(slice.usage());
         }
         let attached = commits.iter().filter(|slice| {
-            self.desks
+            self.live_agents
                 .get(&slice.agent())
-                .is_some_and(|desk| desk.attached)
+                .is_some_and(|live| live.attached)
         });
         if let Some(published) = NonEmpty::collect(attached.cloned()) {
             publisher.commit(published);
@@ -239,24 +239,24 @@ impl Guard<'_> {
         Ok(())
     }
 
-    /// The desk of `agent`, or `None` once it has ended.
-    pub(super) fn living(&self, agent: AgentId) -> Result<Option<&Desk>, Unavailable> {
+    /// Return the live state of `agent`, or `None` once it ends.
+    pub(super) fn living(&self, agent: AgentId) -> Result<Option<&LiveAgent>, Unavailable> {
         self.health()?;
         Ok(self
-            .desks
+            .live_agents
             .get(&agent)
-            .filter(|desk| self.writable(agent) && !desk.who.home.is_cancelled()))
+            .filter(|live| self.writable(agent) && !live.who.home.is_cancelled()))
     }
 
-    /// The desk of a live `agent`.
-    pub(super) fn desk(&self, agent: AgentId) -> Result<&Desk, Unavailable> {
+    /// Require `agent` to have live state.
+    pub(super) fn live_agent(&self, agent: AgentId) -> Result<&LiveAgent, Unavailable> {
         self.living(agent)?.ok_or(Unavailable::Ended)
     }
 
-    /// As [`Self::desk`], to change it.
-    pub(super) fn desk_mut(&mut self, agent: AgentId) -> Result<&mut Desk, Unavailable> {
-        let _ = self.desk(agent)?;
-        Ok(self.desks.get_mut(&agent).expect("read above"))
+    /// As [`Self::live_agent`], to change it.
+    pub(super) fn live_agent_mut(&mut self, agent: AgentId) -> Result<&mut LiveAgent, Unavailable> {
+        let _ = self.live_agent(agent)?;
+        Ok(self.live_agents.get_mut(&agent).expect("read above"))
     }
 
     /// The job `agent` has open.
@@ -273,8 +273,8 @@ impl Guard<'_> {
             who,
             node,
             control,
-            desk: self.desks.get(&who.id),
-            live: self.desk(who.id).is_ok(),
+            live_agent: self.live_agents.get(&who.id),
+            live: self.live_agent(who.id).is_ok(),
         })
     }
 
@@ -326,16 +326,16 @@ impl Guard<'_> {
                 for commit in &appended.commits {
                     let (agent, post) = (commit.agent(), PostId::of(commit));
                     if let Some(post) = state.log.post(agent, post)
-                        && let Some(desk) = state.desks.get_mut(&agent)
+                        && let Some(live) = state.live_agents.get_mut(&agent)
                     {
-                        desk.arrived(&post.sender);
+                        live.arrived(&post.sender);
                     }
                 }
                 if let Some((agent, extra)) = arrival
                     && let Some(commit) = appended.commits.iter().find(|c| c.agent() == agent)
-                    && let Some(desk) = state.desks.get_mut(&agent)
+                    && let Some(live) = state.live_agents.get_mut(&agent)
                 {
-                    let _ = desk.extras.insert(PostId::of(commit), extra);
+                    let _ = live.extras.insert(PostId::of(commit), extra);
                 }
                 state.publish(&run.publisher, &appended.commits);
                 #[cfg(test)]
@@ -355,13 +355,13 @@ impl Guard<'_> {
         }
         let agents = self.log.forest().iter().map(|(id, _)| {
             let control = self.log.control(id).expect("a born agent");
-            let live = self.desk(id).is_ok();
+            let live = self.live_agent(id).is_ok();
             let recallable = if live {
                 crate::record::listed(control.mail().pending(), false)
             } else {
                 Vec::new()
             };
-            let said = SaidOf {
+            let said = AgentUpdate {
                 live,
                 recallable,
                 pins: control.pins().clone(),
@@ -369,7 +369,7 @@ impl Guard<'_> {
             };
             (id, said)
         });
-        let said = Said {
+        let said = RunUpdate {
             line,
             usage: self.run.publisher.meter().total(),
             agents: agents.collect(),
@@ -418,9 +418,9 @@ impl Guard<'_> {
     /// Cut `root`'s work out of the log, and cancel it.
     fn cut(&mut self, root: AgentId, why: Arc<Failure>) {
         let _ = self.cuts.entry(root).or_insert(why);
-        // A root with no desk had its home cancelled as the desk was taken.
-        if let Some(desk) = self.desks.get(&root) {
-            desk.who.home.cancel(CancelCause::Cancelled);
+        // Removing the root's live state already cancelled its home.
+        if let Some(live) = self.live_agents.get(&root) {
+            live.who.home.cancel(CancelCause::Cancelled);
         }
     }
 }
@@ -501,7 +501,7 @@ impl Run {
         let run = Self {
             state: Mutex::new(State {
                 log,
-                desks: BTreeMap::new(),
+                live_agents: BTreeMap::new(),
                 names: BTreeMap::new(),
                 windows: 0,
                 dissolved: false,
@@ -584,17 +584,17 @@ impl Run {
         }
     }
 
-    /// Cancel `agent`'s home and take its desk away, for its owner to drop
+    /// Cancel `agent`'s home and remove its live state for its owner to drop
     /// unlocked. A poisoned lock still yields it, so that whoever waits on its
     /// contents is released.
-    pub(super) fn unseat(&self, agent: AgentId) -> Option<Desk> {
+    pub(super) fn unseat(&self, agent: AgentId) -> Option<LiveAgent> {
         let mut state = self.state.lock_ignore_poison();
-        let desk = state.desks.remove(&agent)?;
-        desk.who.home.cancel(CancelCause::Cancelled);
+        let live = state.live_agents.remove(&agent)?;
+        live.who.home.cancel(CancelCause::Cancelled);
         state.stirred = Instant::now();
         drop(state);
         self.wake();
-        Some(desk)
+        Some(live)
     }
 
     fn latch(&self, stage: RecordingStage, error: io::Error) -> Unavailable {
@@ -753,7 +753,7 @@ impl Run {
     pub(super) fn dissolve_if_idle(&self, idle: Duration) -> Option<Duration> {
         let mut guard = self.lock().ok()?;
         guard.going().ok()?;
-        if guard.windows > 0 || guard.desks.values().any(|desk| guard.is_busy(desk)) {
+        if guard.windows > 0 || guard.live_agents.values().any(|live| guard.is_busy(live)) {
             return Some(idle);
         }
         let left = idle.saturating_sub(guard.stirred.elapsed());
@@ -761,9 +761,9 @@ impl Run {
             return Some(left);
         }
         // A flag may be stale: its owner looks again before it can hold the run another `idle`.
-        if guard.desks.values().any(|desk| desk.background) {
-            for desk in guard.desks.values_mut() {
-                desk.look |= desk.background;
+        if guard.live_agents.values().any(|live| live.background) {
+            for live in guard.live_agents.values_mut() {
+                live.look |= live.background;
             }
             return Some(idle);
         }
@@ -785,7 +785,7 @@ impl Run {
     /// The address of the live agent `id`.
     pub(crate) fn address(self: &Arc<Self>, id: AgentId) -> Result<AgentAddress, Unavailable> {
         let guard = self.lock()?;
-        let who = Arc::clone(&guard.desk(id)?.who);
+        let who = Arc::clone(&guard.live_agent(id)?.who);
         drop(guard);
         Ok(AgentAddress::new(who, Arc::clone(self)))
     }
@@ -795,7 +795,7 @@ impl Run {
         let guard = self.lock()?;
         guard.health()?;
         let id = guard.holder(name).ok_or(Unavailable::Ended)?;
-        let who = Arc::clone(&guard.desk(id)?.who);
+        let who = Arc::clone(&guard.live_agent(id)?.who);
         drop(guard);
         Ok(AgentAddress::new(who, Arc::clone(self)))
     }
@@ -807,9 +807,9 @@ impl Run {
             return Vec::new();
         };
         guard
-            .desks
+            .live_agents
             .values()
-            .filter_map(|desk| guard.view(&desk.who).ok())
+            .filter_map(|live| guard.view(&live.who).ok())
             .filter(View::is_live)
             .filter_map(|view| f(&view))
             .collect()
@@ -831,7 +831,7 @@ impl Run {
         admit: impl FnOnce() -> T,
     ) -> Result<T, Unavailable> {
         let guard = self.lock()?;
-        if guard.desk(agent)?.attached {
+        if guard.live_agent(agent)?.attached {
             Ok(admit())
         } else {
             Err(Unavailable::Ended)
@@ -840,24 +840,24 @@ impl Run {
 
     pub(super) fn attach(&self, agent: AgentId) -> Result<(), Unavailable> {
         let mut guard = self.lock()?;
-        let desk = guard.desk(agent)?;
+        let live = guard.live_agent(agent)?;
         let birth = guard
             .log
             .node(agent)
             .expect("a live agent has a node")
             .birth;
-        if desk.attached || birth > guard.certified.commit {
+        if live.attached || birth > guard.certified.commit {
             return Err(Unavailable::Ended);
         }
-        self.publisher.born(agent, desk.who.parent_id());
-        guard.desk_mut(agent)?.attached = true;
+        self.publisher.born(agent, live.who.parent_id());
+        guard.live_agent_mut(agent)?.attached = true;
         drop(guard);
         Ok(())
     }
 
     pub(super) fn transient(&self, agent: AgentId, event: Transient) {
         if let Ok(guard) = self.lock()
-            && guard.desk(agent).is_ok_and(|desk| desk.attached)
+            && guard.live_agent(agent).is_ok_and(|live| live.attached)
         {
             self.publisher.transient(agent, event);
         }
@@ -905,22 +905,22 @@ pub(crate) struct Bar(Arc<Run>, AgentId);
 impl Drop for Bar {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.0.lock()
-            && let Some(desk) = guard.desks.get_mut(&self.1)
+            && let Some(live) = guard.live_agents.get_mut(&self.1)
         {
-            desk.bars = false;
+            live.bars = false;
         }
     }
 }
 
 #[cfg(test)]
 impl Run {
-    /// From now on, one [`Said`] a line.
+    /// From now on, one [`RunUpdate`] a line.
     pub(crate) fn listen(&self) {
         self.lock().expect("run lock intact").said = Some(Vec::new());
     }
 
     /// Takes what has been said since the last call.
-    pub(crate) fn said(&self) -> Vec<Said> {
+    pub(crate) fn said(&self) -> Vec<RunUpdate> {
         let mut guard = self.lock().expect("run lock intact");
         guard.said.as_mut().map_or_default(std::mem::take)
     }
@@ -990,7 +990,7 @@ impl Run {
     /// lest its own rest lift the bar.
     pub(crate) fn bar(self: &Arc<Self>, agent: AgentId) -> Bar {
         let mut guard = self.lock().expect("run lock intact");
-        guard.desk_mut(agent).expect("a live agent").bars = true;
+        guard.live_agent_mut(agent).expect("a live agent").bars = true;
         drop(guard);
         Bar(Arc::clone(self), agent)
     }

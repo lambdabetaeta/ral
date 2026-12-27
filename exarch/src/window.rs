@@ -1,4 +1,4 @@
-//! A window on a run: a fold of the run's log and a sender of acts, over a
+//! A window on a run: a fold of the run's log and a sender of actions, over a
 //! stream of bytes. It asks the run nothing and reads no transcript.
 
 pub(crate) mod attach;
@@ -16,20 +16,20 @@ pub(crate) mod words;
 
 use crate::app::now_unix_ms;
 use crate::failure::one_line;
-pub use crate::port::{Read, Rewrite};
+pub use crate::port::{ContextRead, ContextRewrite};
 pub use crate::provider::Named;
 use crate::record::{AgentId, Commit, Cursor, FolderChange, Ledger, Resumed, Token, Verb};
 #[cfg(any(test, feature = "test-util"))]
 pub use scripted::scripted;
 pub use seen::Seen;
-use send::Acts;
+use send::ActionSender;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 pub use words::Vitals;
-use words::{About, Asking, Down, Greeting, LOG_LINE, Present, SHAPE, Up, say, shape_of};
+use words::{About, Down, Greeting, LOG_LINE, Present, SHAPE, SentAction, Up, say, shape_of};
 
 /// One stream to a run: what it says, and where to speak.
 pub type Ends = (Box<dyn io::Read + Send>, Box<dyn Write + Send>);
@@ -37,7 +37,7 @@ pub type Ends = (Box<dyn io::Read + Send>, Box<dyn Write + Send>);
 pub(crate) type Dial<'a> = dyn Fn() -> io::Result<Ends> + 'a;
 type Input = BufReader<Box<dyn io::Read + Send>>;
 
-/// What the stream brings.
+/// The reader delivers log lines, protocol messages and stream errors.
 enum Heard {
     Line(Vec<u8>),
     Word(Down),
@@ -109,7 +109,7 @@ fn greeting(input: &mut impl BufRead) -> io::Result<Greeting> {
     })?)
 }
 
-/// What a window has of one agent beyond its slices.
+/// This holds an agent's state beyond the log slices.
 pub struct Now {
     /// The unfinished texts, as the run said them last.
     pub answer: String,
@@ -150,7 +150,7 @@ pub enum News {
 
 pub struct Window {
     seen: Seen,
-    acts: Acts,
+    actions: ActionSender,
     greeting: Greeting,
     greeted: Instant,
     /// The log is certified through this line.
@@ -191,7 +191,7 @@ fn read(mut input: Input, heard: SyncSender<io::Result<Heard>>, notify: impl Fn(
 
 /// A stream that is not greeted yet, and so no window. To drop it is to give up what it founds.
 pub struct Opening {
-    acts: Acts,
+    actions: ActionSender,
     heard: Receiver<io::Result<Heard>>,
 }
 
@@ -207,8 +207,8 @@ impl Opening {
         let input = BufReader::new(input);
         // Nobody waits for it: on Windows a shutdown wakes no read, so a run that hangs keeps it.
         let _reading = thread::Builder::new().spawn(move || read(input, sender, notify))?;
-        let acts = Acts::new(window, Some(out));
-        Ok(Self { acts, heard })
+        let actions = ActionSender::new(window, Some(out));
+        Ok(Self { actions, heard })
     }
 
     /// The window, or why there is none; this again while neither is known.
@@ -224,9 +224,11 @@ impl Opening {
 
     fn window(self, first: Option<io::Result<Heard>>) -> io::Result<Window> {
         match first.transpose()? {
-            Some(Heard::Word(Down::Greeting(greeting))) => {
-                Ok(Window::new(greeting, self.acts, Stream::Open(self.heard)))
-            }
+            Some(Heard::Word(Down::Greeting(greeting))) => Ok(Window::new(
+                greeting,
+                self.actions,
+                Stream::Open(self.heard),
+            )),
             _ => Err(broken("the exarchate did not begin with a greeting")),
         }
     }
@@ -260,14 +262,14 @@ impl Window {
             session: None,
             written: Cursor::start(),
         };
-        let acts = Acts::new(Token::mint()?, None);
-        Ok(Self::new(greeting, acts, Stream::None))
+        let actions = ActionSender::new(Token::mint()?, None);
+        Ok(Self::new(greeting, actions, Stream::None))
     }
 
-    fn new(greeting: Greeting, acts: Acts, stream: Stream) -> Self {
+    fn new(greeting: Greeting, actions: ActionSender, stream: Stream) -> Self {
         Self {
             seen: Seen::new(),
-            acts,
+            actions,
             greeting,
             greeted: Instant::now(),
             certified: 0,
@@ -362,41 +364,41 @@ impl Window {
     }
 
     pub fn post(&mut self, agent: AgentId, text: String) {
-        self.send(agent, Asking::Post(text));
+        self.send(agent, SentAction::Post(text));
     }
 
-    pub(crate) fn read(&mut self, agent: AgentId, read: Read) {
-        self.send(agent, Asking::Read(read));
+    pub(crate) fn read(&mut self, agent: AgentId, read: ContextRead) {
+        self.send(agent, SentAction::ContextRead(read));
     }
 
-    pub fn rewrite(&mut self, agent: AgentId, rewrite: Rewrite) {
-        self.send(agent, Asking::Rewrite(rewrite));
+    pub fn rewrite(&mut self, agent: AgentId, rewrite: ContextRewrite) {
+        self.send(agent, SentAction::ContextRewrite(rewrite));
     }
 
     pub fn model(&mut self, agent: AgentId, named: Named) {
-        self.send(agent, Asking::Model(named));
+        self.send(agent, SentAction::Model(named));
     }
 
     /// [`Control::Briefed`](crate::record::Control::Briefed) says what came of it.
     pub fn folder(&mut self, agent: AgentId, change: FolderChange) {
-        self.send(agent, Asking::Folder(change));
+        self.send(agent, SentAction::Folder(change));
     }
 
     /// Whether `commit` takes up what this window asked.
     #[must_use]
     pub fn asked(&self, commit: &Commit) -> bool {
-        self.acts.asked(commit)
+        self.actions.asked(commit)
     }
 
     /// Take back the queued prompts.
     pub fn recall(&mut self, agent: AgentId) {
-        self.send(agent, Asking::Recall);
+        self.send(agent, SentAction::Recall);
     }
 
     /// Stop the job this window sees, if it sees one, and take the queued prompts back.
     pub fn stop(&mut self, agent: AgentId) {
         if let Some(job) = self.seen.job(agent) {
-            self.send(agent, Asking::Stop(job));
+            self.send(agent, SentAction::Stop(job));
         }
     }
 
@@ -404,39 +406,39 @@ impl Window {
     #[must_use]
     pub fn waiting(&self, agent: AgentId) -> Vec<String> {
         let mut waiting = self.seen.recallable(agent);
-        waiting.extend(self.acts.on_their_way(agent).map(str::to_owned));
+        waiting.extend(self.actions.on_their_way(agent).map(str::to_owned));
         waiting
     }
 
     /// Whether a post, a rewind, a Stop or a recall of `agent` is not settled yet.
     #[must_use]
     pub fn moving(&self, agent: AgentId) -> bool {
-        self.acts.moving(agent) || self.acts.rewinding(agent)
+        self.actions.moving(agent) || self.actions.rewinding(agent)
     }
 
     /// Whether a rewind of `agent` is neither taken up nor refused yet.
     #[must_use]
     pub fn rewinding(&self, agent: AgentId) -> bool {
         let rewind = |verb: &Verb| matches!(verb, Verb::Rewind(_));
-        self.seen.waits(agent, rewind) || self.acts.rewinding(agent)
+        self.seen.waits(agent, rewind) || self.actions.rewinding(agent)
     }
 
     /// Whether a recall would take back a prompt of `agent`, though it be still
     /// on its way there, or words are on their way back.
     pub(crate) fn may_recall(&self, agent: AgentId) -> bool {
-        !self.seen.recallable(agent).is_empty() || self.acts.moving(agent)
+        !self.seen.recallable(agent).is_empty() || self.actions.moving(agent)
     }
 
-    /// What this window sent and has not seen settled, and words that are still to come back.
+    /// Return unsettled actions and text still due back to this window.
     #[must_use]
     pub fn unsettled(&self) -> Vec<String> {
-        self.acts.unsettled()
+        self.actions.unsettled()
     }
 
     /// Whether a Stop or a recall of `agent` is still unsettled.
     #[cfg(test)]
     pub(crate) fn taking_back(&self, agent: AgentId) -> bool {
-        self.acts.taking_back(agent)
+        self.actions.taking_back(agent)
     }
 
     pub fn certified(&self, line: u64) -> bool {
@@ -446,31 +448,31 @@ impl Window {
     /// Ask that the log be certified through `line`; [`News::Certified`] answers.
     pub fn sync(&mut self, line: u64) {
         if !self.certified(line) {
-            let _ = self.acts.say(&Up::Sync(line));
+            let _ = self.actions.say(&Up::Sync(line));
         }
     }
 
     /// Of a window whose run is over: words taken back by a line that was never certified.
     #[must_use]
     pub fn into_uncertified(mut self) -> Vec<String> {
-        self.acts.uncertified()
+        self.actions.uncertified()
     }
 
     /// Have the exarchate read the accounts anew; `gone` is used no more from now on.
     pub fn accounts(&mut self, gone: Option<String>) {
-        let _ = self.acts.say(&Up::Accounts { gone });
+        let _ = self.actions.say(&Up::Accounts { gone });
     }
 
     pub fn quit(&mut self) {
-        let _ = self.acts.say(&Up::Quit {});
+        let _ = self.actions.say(&Up::Quit {});
     }
 
-    fn send(&mut self, agent: AgentId, deed: Asking) {
-        self.news.extend(self.acts.act(agent, deed));
+    fn send(&mut self, agent: AgentId, action: SentAction) {
+        self.news.extend(self.actions.act(agent, action));
     }
 
     fn end(&mut self, stream: Stream) {
-        self.acts.hang_up();
+        self.actions.hang_up();
         self.stream = stream;
     }
 
@@ -482,7 +484,7 @@ impl Window {
         match word {
             Down::Present(present) => return self.hear_present(present),
             Down::Certified(line) => self.certify_to(line),
-            Down::Declined { act, why } => self.news.extend(self.acts.declined(act, why)),
+            Down::Declined { action, why } => self.news.extend(self.actions.declined(action, why)),
             Down::Trouble(trouble) => self.news.push_back(News::Trouble(trouble)),
             Down::Over {} => self.end(Stream::Over),
             Down::Greeting(_) => return Err(broken("the run greeted twice")),
@@ -491,10 +493,10 @@ impl Window {
     }
 
     fn line(&mut self, line: &[u8]) -> io::Result<()> {
-        let acts = &mut self.acts;
+        let actions = &mut self.actions;
         let commits = self.seen.read(line, |before, commits| {
             for commit in commits {
-                acts.observe(before, commit);
+                actions.observe(before, commit);
             }
         })?;
         for commit in commits {
@@ -526,7 +528,7 @@ impl Window {
                 self.announce_birth(agent, slices);
             }
         }
-        self.news.extend(self.acts.certified(line));
+        self.news.extend(self.actions.certified(line));
         self.news.push_back(News::Certified);
     }
 

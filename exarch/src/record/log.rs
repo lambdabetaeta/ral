@@ -454,7 +454,7 @@ impl Ledger {
         })
     }
 
-    /// The last act of `window` that a line bears.
+    /// The last action number recorded for `window`.
     pub(crate) fn asked(&self, window: &Token) -> Option<u64> {
         self.asked.get(window).copied()
     }
@@ -835,7 +835,7 @@ impl Log {
         self.ledger.written()
     }
 
-    /// The last act of `window` that a line bears.
+    /// The last action number recorded for `window`.
     pub(crate) fn asked(&self, window: &Token) -> Option<u64> {
         self.ledger.asked(window)
     }

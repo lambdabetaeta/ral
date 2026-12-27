@@ -1,9 +1,9 @@
-//! A window's acts: numbered, sent, and settled by the lines that bear them or
-//! by the run's refusal; and the words that come back.
+//! The window numbers and sends actions, then settles them on certification
+//! or refusal.
 
 use super::News;
-use super::words::{Act, Asking, Up, say};
-use crate::port::Rewrite;
+use super::words::{NumberedAction, SentAction, Up, say};
+use crate::port::ContextRewrite;
 use crate::record::{
     AgentId, Commit, Control, Ledger, NonEmpty, PostId, Record, Sender, Token, grouped, joined,
 };
@@ -12,14 +12,14 @@ use std::io::Write;
 
 const LOST: &str = "the window has lost the run; nothing was sent";
 
-pub(super) struct Acts {
+pub(super) struct ActionSender {
     window: Token,
     last: u64,
     /// `None` before there is a run, and once the window has hung up.
     out: Option<Box<dyn Write + Send>>,
     /// Sent and not yet settled.
-    unsettled: BTreeMap<u64, (AgentId, Asking)>,
-    /// (line, act) of this window's acts that a line not yet certified bears.
+    unsettled: BTreeMap<u64, (AgentId, SentAction)>,
+    /// Line and action numbers waiting for certification.
     borne: Vec<(u64, u64)>,
     /// The posts this window sent.
     posted: BTreeSet<(AgentId, PostId)>,
@@ -34,7 +34,7 @@ struct Held {
     lost: bool,
 }
 
-impl Acts {
+impl ActionSender {
     pub(super) fn new(window: Token, out: Option<Box<dyn Write + Send>>) -> Self {
         Self {
             window,
@@ -58,16 +58,16 @@ impl Acts {
         self.out = None;
     }
 
-    pub(super) fn act(&mut self, agent: AgentId, deed: Asking) -> Option<News> {
+    pub(super) fn act(&mut self, agent: AgentId, action: SentAction) -> Option<News> {
         self.last += 1;
         let number = self.last;
-        let _ = self.unsettled.insert(number, (agent, deed.clone()));
-        let act = Up::Act(Act {
+        let _ = self.unsettled.insert(number, (agent, action.clone()));
+        let action = Up::NumberedAction(NumberedAction {
             number,
             agent,
-            deed,
+            action,
         });
-        if self.say(&act) {
+        if self.say(&action) {
             None
         } else {
             self.declined(number, LOST.into())
@@ -84,15 +84,19 @@ impl Acts {
     }
 
     pub(super) fn unsettled(&self) -> Vec<String> {
-        let sent = self.unsettled.values().map(|(_, deed)| deed.to_string());
+        let sent = self
+            .unsettled
+            .values()
+            .map(|(_, action)| action.to_string());
         let back = self.held.iter().flat_map(|held| held.texts.clone());
         sent.chain(back).collect()
     }
 
     /// Whether a Stop or a recall of `agent` is unsettled.
     pub(super) fn taking_back(&self, agent: AgentId) -> bool {
-        (self.unsettled.values())
-            .any(|(of, sent)| *of == agent && matches!(sent, Asking::Recall | Asking::Stop(_)))
+        (self.unsettled.values()).any(|(of, sent)| {
+            *of == agent && matches!(sent, SentAction::Recall | SentAction::Stop(_))
+        })
     }
 
     /// Whether words of `agent` are on their way: a post not yet seen in its
@@ -101,40 +105,48 @@ impl Acts {
         self.taking_back(agent) || self.on_their_way(agent).next().is_some()
     }
 
-    /// What `agent` was asked that no line seen bears yet, in order.
-    fn unborne(&self, agent: AgentId) -> impl Iterator<Item = &Asking> {
-        let borne = |act| self.borne.iter().any(|&(_, borne)| borne == act);
+    /// Iterate over sent actions for `agent` not yet seen in the log, in order.
+    fn unborne(&self, agent: AgentId) -> impl Iterator<Item = &SentAction> {
+        let borne = |number| self.borne.iter().any(|&(_, borne)| borne == number);
         (self.unsettled.iter())
-            .filter(move |&(&act, &(of, _))| of == agent && !borne(act))
-            .map(|(_, (_, deed))| deed)
+            .filter(move |&(&number, &(of, _))| of == agent && !borne(number))
+            .map(|(_, (_, action))| action)
     }
 
     /// The posts for `agent` that no line seen bears yet, in order.
     pub(super) fn on_their_way(&self, agent: AgentId) -> impl Iterator<Item = &str> {
-        self.unborne(agent).filter_map(|deed| match deed {
-            Asking::Post(text) => Some(text.as_str()),
+        self.unborne(agent).filter_map(|action| match action {
+            SentAction::Post(text) => Some(text.as_str()),
             _ => None,
         })
     }
 
     /// Whether a rewind of `agent` is on its way.
     pub(super) fn rewinding(&self, agent: AgentId) -> bool {
-        (self.unborne(agent)).any(|deed| matches!(deed, Asking::Rewrite(Rewrite::Rewind(_))))
+        (self.unborne(agent)).any(|action| {
+            matches!(
+                action,
+                SentAction::ContextRewrite(ContextRewrite::Rewind(_))
+            )
+        })
     }
 
     /// A refused post gives its words back; a refused Stop or recall wanted
     /// what is so already.
-    pub(super) fn declined(&mut self, act: u64, why: String) -> Option<News> {
-        let (agent, deed) = self.unsettled.remove(&act)?;
-        let back = match deed {
-            Asking::Post(text) => Some(text),
-            Asking::Read(_) | Asking::Rewrite(_) | Asking::Model(_) | Asking::Folder(_) => None,
-            Asking::Recall | Asking::Stop(_) => return None,
+    pub(super) fn declined(&mut self, number: u64, why: String) -> Option<News> {
+        let (agent, action) = self.unsettled.remove(&number)?;
+        let back = match action {
+            SentAction::Post(text) => Some(text),
+            SentAction::ContextRead(_)
+            | SentAction::ContextRewrite(_)
+            | SentAction::Model(_)
+            | SentAction::Folder(_) => None,
+            SentAction::Recall | SentAction::Stop(_) => return None,
         };
         Some(News::Declined { agent, why, back })
     }
 
-    /// Note what one slice does to this window's acts and posts, given the
+    /// Note what one slice does to this window's actions and posts, given the
     /// ledger as it was `before` its line.
     pub(super) fn observe(&mut self, before: &Ledger, commit: &Commit) {
         let (agent, line) = (commit.agent(), commit.number());
@@ -146,10 +158,11 @@ impl Acts {
         };
         // `Some(None)`: another window asked for this line.
         let asked = rows().find_map(|row| match row {
-            Control::Asked { window, act } => Some((*window == self.window).then_some(*act)),
+            Control::Asked { window, action } => Some((*window == self.window).then_some(*action)),
             _ => None,
         });
-        self.borne.extend(asked.flatten().map(|act| (line, act)));
+        self.borne
+            .extend(asked.flatten().map(|number| (line, number)));
         let (mut withdrawn, mut closed) = (Vec::new(), false);
         for row in rows() {
             match row {
@@ -161,8 +174,8 @@ impl Acts {
                 _ => {}
             }
         }
-        // By a window's act the words go to that window; else they are lost, and
-        // go to whoever sent them.
+        // A window action returns words to that window; otherwise they go back
+        // to whoever sent them, marked as lost.
         if asked == Some(None) || !closed && withdrawn.is_empty() {
             return;
         }
@@ -193,8 +206,8 @@ impl Acts {
     /// The log is certified through `line`: what that settles, and what comes back.
     pub(super) fn certified(&mut self, line: u64) -> impl Iterator<Item = News> {
         let settled = self.borne.extract_if(.., |(at, _)| *at <= line);
-        if let Some(act) = settled.map(|(_, act)| act).max() {
-            self.unsettled.retain(|&sent, _| sent > act);
+        if let Some(number) = settled.map(|(_, number)| number).max() {
+            self.unsettled.retain(|&sent, _| sent > number);
         }
         self.held
             .extract_if(.., move |held| held.line <= line)

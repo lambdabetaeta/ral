@@ -2,9 +2,9 @@ use super::*;
 use crate::agent::Agent;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{TestAgent, single_input, take_job, take_task, test_agent};
-use crate::bus::Deed;
 use crate::bus::Extra;
-use crate::bus::{FleetBus, Next, Then, Unit};
+use crate::bus::UserAction;
+use crate::bus::{FleetBus, FollowUp, Next, Unit};
 use crate::host::Host;
 use crate::port::Port;
 use crate::provider::Usage;
@@ -238,10 +238,12 @@ fn recording_failure_with_independent_root(poison: bool) {
         .log
         .address(id)
         .unwrap()
-        .act(Deed::Command(crate::port::Command::Read(Read::Hatch {
-            memory: Memory::Amnemon,
-            name: Some("independent".into()),
-        })))
+        .act(UserAction::Command(crate::port::Command::ContextRead(
+            ContextRead::Open {
+                memory: Memory::Amnemon,
+                name: Some("independent".into()),
+            },
+        )))
         .unwrap();
     until(&mut app, |app| {
         app.tabs
@@ -357,7 +359,7 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             take_task(&mut child.mailbox);
             let paid = crate::record::Status::Replied(ral_core::data::FOValue::Unit);
             child.mailbox.deliver_report(paid).unwrap();
-            let _ = root.mailbox.drain().take(Then::Nothing, vec![], None);
+            let _ = root.mailbox.drain().take(FollowUp::Nothing, vec![], None);
             let root_exchange = open_exchange(&mut app, &mut root);
             let child_exchange = open_exchange(&mut app, &mut child);
             let root_handle = AgentAddress::clone(&root);
@@ -373,7 +375,9 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             let job = app.window.seen().job(id).expect("JobOpened addresses Stop");
             focused.say("one").unwrap();
             focused
-                .act(Deed::Command(crate::port::Command::Read(Read::Resources)))
+                .act(UserAction::Command(crate::port::Command::ContextRead(
+                    ContextRead::Resources,
+                )))
                 .unwrap();
             focused.say("two\n界\n").unwrap();
             until(&mut app, |app| app.window.seen().recallable(id).len() == 2);
@@ -403,14 +407,14 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                 Some(job),
                 "Stop is not settlement"
             );
-            let Next::Hand(mut hand) = mailbox.next() else {
+            let Next::Command(mut hand) = mailbox.next() else {
                 panic!("the unrecalled command is lent");
             };
             assert!(matches!(
-                hand.take(Then::Nothing, vec![], None).unwrap(),
+                hand.take(FollowUp::Nothing, vec![], None).unwrap(),
                 Some((
                     _,
-                    Unit::Command(_, crate::port::Command::Read(Read::Resources))
+                    Unit::Command(_, crate::port::Command::ContextRead(ContextRead::Resources))
                 ))
             ));
             drop(hand);
@@ -431,7 +435,12 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             else {
                 panic!("a new exchange takes the next prompt");
             };
-            let prompt = single_input(hand.take(Then::Nothing, vec![], None).unwrap().unwrap().1);
+            let prompt = single_input(
+                hand.take(FollowUp::Nothing, vec![], None)
+                    .unwrap()
+                    .unwrap()
+                    .1,
+            );
             drop(hand);
             assert!(matches!(prompt, (Post { sender: Sender::Human, text }, _) if text == "next"));
             assert!(!next.is_cancelled());
@@ -1187,14 +1196,17 @@ fn rewind_acts_on_the_tab_it_was_opened_on() {
     assert!(app.overlay.is_none(), "Enter closes the overlay");
     let id = root.id();
     until(&mut app, |app| !app.window.seen().queued(id).is_empty());
-    let Next::Hand(mut hand) = root.mailbox.next() else {
+    let Next::Command(mut hand) = root.mailbox.next() else {
         panic!("the rewind went to the tab it was opened on");
     };
     assert!(matches!(
-        hand.take(Then::Nothing, vec![], None).unwrap(),
+        hand.take(FollowUp::Nothing, vec![], None).unwrap(),
         Some((
             _,
-            Unit::Command(_, crate::port::Command::Rewrite(Rewrite::Rewind(1)))
+            Unit::Command(
+                _,
+                crate::port::Command::ContextRewrite(ContextRewrite::Rewind(1))
+            )
         ))
     ));
 }

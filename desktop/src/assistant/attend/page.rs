@@ -10,7 +10,7 @@ use crate::page::messages::{
 use crate::page::narration::Picture;
 use exarch::provider::Named;
 use exarch::record::{AgentId, Commit, Control, Event, Forensic, Record, Verb};
-use exarch::window::{News, Opening, Rewrite, Window};
+use exarch::window::{ContextRewrite, News, Opening, Window};
 use std::collections::VecDeque;
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
@@ -240,7 +240,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             Run::Live(live) if !live.window.waiting(ROOT).is_empty() => WAITING,
             Run::Live(live) if !live.window.seen().at_rest(ROOT) => WORKING,
             Run::Live(live) => {
-                return live.window.rewrite(ROOT, Rewrite::Rewind(turn));
+                return live.window.rewrite(ROOT, ContextRewrite::Rewind(turn));
             }
             _ => STARTING,
         };

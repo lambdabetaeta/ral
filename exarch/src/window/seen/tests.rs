@@ -4,8 +4,8 @@ use super::Seen;
 use crate::agent::testkit::{ral_call, scripted};
 use crate::agent::{LaunchConfig, LaunchEngine};
 use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
-use crate::bus::Deed;
-use crate::bus::{Command, Read, Rewrite, Said};
+use crate::bus::UserAction;
+use crate::bus::{Command, ContextRead, ContextRewrite, RunUpdate};
 use crate::host::Host;
 use crate::provider::roles::Roles;
 use crate::provider::scripted::{Reply, Script};
@@ -59,9 +59,8 @@ fn answers(commits: &[Commit], agent: AgentId) -> usize {
         .count()
 }
 
-/// What the run said of each line since the last look is what the fold says,
-/// and at this quiet point who lives is who is open.
-fn agrees(dir: &OwnDir, said: &[Said]) {
+/// The fold agrees with each run update. At rest, open agents are the living ones.
+fn agrees(dir: &OwnDir, said: &[RunUpdate]) {
     let log = dir.read(RECORD).expect("the run log reads");
     let mut lines = log.split_inclusive(|&byte| byte == b'\n');
     let mut seen = Seen::new();
@@ -112,13 +111,13 @@ pub(in crate::window) fn config(run: &OwnDir, roles: Roles, bureau: Vec<Script>)
     }
 }
 
-fn rewrite(host: &Host, agent: AgentId, rewrite: Rewrite) {
+fn rewrite(host: &Host, agent: AgentId, rewrite: ContextRewrite) {
     let _ = host
         .fleet()
         .log
         .address(agent)
         .unwrap()
-        .act(Deed::Command(Command::Rewrite(rewrite)))
+        .act(UserAction::Command(Command::ContextRewrite(rewrite)))
         .unwrap();
 }
 
@@ -211,7 +210,7 @@ fn the_fold_says_what_the_live_run_says() {
         tuning: Tuning::default(),
     };
     let _ = address(main_id)
-        .act(Deed::Command(Command::Model(pick)))
+        .act(UserAction::Command(Command::Model(pick)))
         .unwrap();
     let (seen, _) = folded(&run);
     assert_eq!(seen.recallable(main_id), ["q3"]);
@@ -244,13 +243,13 @@ fn the_fold_says_what_the_live_run_says() {
         })
         .last()
         .expect("a prompt was taken up");
-    rewrite(&host, main_id, Rewrite::Rewind(anchor));
+    rewrite(&host, main_id, ContextRewrite::Rewind(anchor));
     let _ = until(&host, |seen, commits| {
         seen.at_rest(main_id)
             && rows(commits, main_id)
                 .any(|row| matches!(row, Record::Transcript(Transcript::Rewound { .. })))
     });
-    rewrite(&host, main_id, Rewrite::Clear);
+    rewrite(&host, main_id, ContextRewrite::Clear);
     let (seen, _) = until(&host, |seen, commits| {
         seen.at_rest(main_id)
             && !seen.is_open(helper)
@@ -260,11 +259,11 @@ fn the_fold_says_what_the_live_run_says() {
     agrees(&run, &live.said());
 
     // `/new`, a prompt to it, and `/close`.
-    let hatch = Command::Read(Read::Hatch {
+    let open = Command::ContextRead(ContextRead::Open {
         memory: Memory::Amnemon,
         name: Some("side".into()),
     });
-    let _ = address(main_id).act(Deed::Command(hatch)).unwrap();
+    let _ = address(main_id).act(UserAction::Command(open)).unwrap();
     let mut side = None;
     let (seen, commits) = until(&host, |seen, commits| {
         side = commits
@@ -298,7 +297,7 @@ fn the_fold_says_what_the_live_run_says() {
         .unwrap();
     assert_eq!(seen.idle(side, opened + 5), Duration::from_millis(5));
     agrees(&run, &live.said());
-    rewrite(&host, side, Rewrite::Close);
+    rewrite(&host, side, ContextRewrite::Close);
     let _ = until(&host, |seen, _| !seen.is_open(side));
     agrees(&run, &live.said());
 

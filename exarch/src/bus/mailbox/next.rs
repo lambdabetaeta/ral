@@ -1,11 +1,11 @@
 //! The owner's loop: a poll of the state, then one act on it.
 
 use super::super::Lease;
-use super::super::desk::Desk;
 use super::super::emitter::rows_of;
+use super::super::live_agent::LiveAgent;
 use super::super::run::{Guard, State};
 use super::queue::waiting;
-use super::{AgentIdentity, AgentMailbox, Answers, Command, Hand, Idle, Unit};
+use super::{AgentIdentity, AgentMailbox, Command, Idle, ReportsTo, TakenItems, Unit};
 use crate::record::context::Context;
 use crate::record::{
     AgentId, Authored, Cause, JobId, LocalControl, LocalRow, LocalTranscript, Mail, NonEmpty, Post,
@@ -18,13 +18,13 @@ use std::time::{Duration, Instant};
 pub(crate) enum Next<'a> {
     /// A lent input and the exchange it would open.
     Take {
-        hand: Hand<'a>,
+        hand: TakenItems<'a>,
         exchange: Lease,
     },
     /// A lent command or join.
-    Hand(Hand<'a>),
-    Rung,
-    /// Nobody came until the desk's `wake`.
+    Command(TakenItems<'a>),
+    Fired,
+    /// The agent's wake deadline passed without new work.
     Rested,
     /// The exarchate asks what its shell still runs.
     Look,
@@ -38,14 +38,14 @@ pub(crate) enum Next<'a> {
 enum Step {
     Ended,
     Lend(Box<Unit>),
-    Rung,
+    Fired,
     Settle {
         job: JobId,
         stopped: bool,
     },
     /// A resting helper has spent its idle limit.
     Expire,
-    /// The desk's `wake` has come at rest.
+    /// The resting agent's wake deadline passed.
     Rested,
     Look,
     /// The owner's last line is to be certified before it parks.
@@ -55,18 +55,18 @@ enum Step {
 
 /// Whether `me` takes `post` up: a helper at rest hears only the human, its parent and its clock.
 fn admits(me: &AgentIdentity, mail: &Mail, post: &Post) -> bool {
-    match (&me.answers, &post.sender) {
-        (Answers::Parent { parent, .. }, Sender::Agent { .. } | Sender::Surface) => {
+    match (&me.reports_to, &post.sender) {
+        (ReportsTo::Parent { parent, .. }, Sender::Agent { .. } | Sender::Surface) => {
             mail.job().is_some() || Mail::by_parent(Some(parent.id), post)
         }
         _ => true,
     }
 }
 
-/// What `me` does next, at `desk` while it lives.
-fn poll(state: &State, me: &AgentIdentity, desk: Option<&Desk>) -> Step {
-    let (Some(desk), Some(node), Some(control)) =
-        (desk, state.log.node(me.id), state.log.control(me.id))
+/// Choose the agent's next step from its recorded and live state.
+fn poll(state: &State, me: &AgentIdentity, live: Option<&LiveAgent>) -> Step {
+    let (Some(live), Some(node), Some(control)) =
+        (live, state.log.node(me.id), state.log.control(me.id))
     else {
         return Step::Ended;
     };
@@ -76,7 +76,7 @@ fn poll(state: &State, me: &AgentIdentity, desk: Option<&Desk>) -> Step {
     let working = mail.job().is_some();
     let early = me.parent().is_none() && (working || state.others_work(me.id));
     let mut waits = false;
-    let posts = waiting(mail, desk).skip_while(|(_, post)| !admits(me, mail, post));
+    let posts = waiting(mail, live).skip_while(|(_, post)| !admits(me, mail, post));
     let run = grouped(posts.filter(|(_, post)| {
         waits |= early && matches!(post.sender, Sender::Command(Verb::Folder(_)));
         !waits || working && matches!(post.sender, Sender::Report { .. })
@@ -86,57 +86,57 @@ fn poll(state: &State, me: &AgentIdentity, desk: Option<&Desk>) -> Step {
     let seed = run
         .as_ref()
         .is_some_and(|run| matches!(run.first.1.sender, Sender::Seed(_)));
-    let front = desk
+    let front = live
         .joins
         .front()
         .copied()
         .map(Unit::Join)
-        .or_else(|| run.map(|run| desk.unit(run)));
+        .or_else(|| run.map(|run| live.unit(run)));
     let queued = front.is_some();
-    let rung = !desk.rung.is_empty();
+    let fired = !live.fired.is_empty();
     if let Some(front) = front
-        && (seed || !rung)
+        && (seed || !fired)
         && !state.barred()
     {
-        return if desk.attached {
+        return if live.attached {
             Step::Lend(Box::new(front))
         } else {
             Step::Ended
         };
     }
-    if rung {
-        return Step::Rung;
+    if fired {
+        return Step::Fired;
     }
     // Nothing is queued behind a bar, and no helper is owed.
     let idle = !queued && !state.log.waits(me.id);
     // Schedules hold a returning agent's job open.
     let scheduled = !control.schedules().is_empty()
-        && match me.answers {
-            Answers::Human { returns, .. } => returns && mail.answering(),
-            Answers::Parent { .. } => true,
+        && match me.reports_to {
+            ReportsTo::Human { returns, .. } => returns && mail.answering(),
+            ReportsTo::Parent { .. } => true,
         };
     let mut timeout = None;
     let mut rested = false;
-    match (mail.job(), &me.answers) {
+    match (mail.job(), &me.reports_to) {
         // An exchange of exarch's own needs what any job does to open.
-        (None, Answers::Human { .. }) if idle && !waits && desk.attached && !state.barred() => {
-            timeout = (desk.wake).map(|at| at.saturating_duration_since(Instant::now()));
+        (None, ReportsTo::Human { .. }) if idle && !waits && live.attached && !state.barred() => {
+            timeout = (live.wake).map(|at| at.saturating_duration_since(Instant::now()));
             rested = timeout.is_some_and(|left| left.is_zero());
         }
         (Some(job), _) if idle && !scheduled => {
             return Step::Settle {
                 job,
-                stopped: desk.stopped,
+                stopped: live.stopped,
             };
         }
         (
             None,
-            &Answers::Parent {
+            &ReportsTo::Parent {
                 idle: Idle::After(limit),
                 ..
             },
         ) if idle && control.schedules().is_empty() => {
-            let remaining = limit.saturating_sub(desk.since.elapsed());
+            let remaining = limit.saturating_sub(live.since.elapsed());
             if remaining.is_zero() {
                 return Step::Expire;
             }
@@ -146,7 +146,7 @@ fn poll(state: &State, me: &AgentIdentity, desk: Option<&Desk>) -> Step {
     }
     if node.last > state.certified.commit {
         Step::Certify(node.last)
-    } else if desk.look {
+    } else if live.look {
         Step::Look
     } else if rested {
         Step::Rested
@@ -156,12 +156,12 @@ fn poll(state: &State, me: &AgentIdentity, desk: Option<&Desk>) -> Step {
 }
 
 impl State {
-    /// Whether the agent at `desk` has work, something that it would do next, or a booked wakeup.
-    pub(in crate::bus) fn is_busy(&self, desk: &Desk) -> bool {
-        let booked = (self.log.control(desk.who.id)).is_some_and(|control| {
+    /// Check for current work, a next step, or a booked wakeup.
+    pub(in crate::bus) fn is_busy(&self, live: &LiveAgent) -> bool {
+        let booked = (self.log.control(live.who.id)).is_some_and(|control| {
             control.mail().job().is_some() || !control.schedules().is_empty()
         });
-        desk.active || booked || !matches!(poll(self, &desk.who, Some(desk)), Step::Park(_))
+        live.active || booked || !matches!(poll(self, &live.who, Some(live)), Step::Park(_))
     }
 }
 
@@ -170,27 +170,27 @@ impl Guard<'_> {
     /// parked owners do not wake each other for ever.
     fn rest(&mut self, owner: AgentId) {
         if self
-            .desks
+            .live_agents
             .get(&owner)
-            .is_some_and(|desk| desk.active || desk.exchange.is_some())
+            .is_some_and(|live| live.active || live.exchange.is_some())
         {
-            let desk = self.desks.get_mut(&owner).expect("read above");
-            desk.active = false;
-            desk.bars = false;
-            desk.exchange = None;
+            let live = self.live_agents.get_mut(&owner).expect("read above");
+            live.active = false;
+            live.bars = false;
+            live.exchange = None;
         }
     }
 
     /// Mark `unit` in hand; an input opens an exchange.
     fn lend(&mut self, me: &AgentIdentity, unit: &Unit) -> Option<Lease> {
-        let desk = self
-            .desks
+        let live = self
+            .live_agents
             .get_mut(&me.id)
             .expect("a live owner has its desk");
-        desk.lent.extend(unit.posts());
+        live.lent.extend(unit.posts());
         let exchange = matches!(unit, Unit::Input { .. }).then(|| Lease::under(&me.home));
-        desk.begin(exchange.as_ref());
-        desk.bars = matches!(unit, Unit::Command(_, Command::Folder(_)));
+        live.begin(exchange.as_ref());
+        live.bars = matches!(unit, Unit::Command(_, Command::Folder(_)));
         exchange
     }
 }
@@ -206,21 +206,21 @@ impl AgentMailbox {
         };
         guard.rest(me.id);
         loop {
-            match poll(&guard, me, guard.desk(me.id).ok()) {
+            match poll(&guard, me, guard.live_agent(me.id).ok()) {
                 Step::Ended => return Next::Ended,
                 Step::Lend(unit) => {
                     let exchange = guard.lend(me, &unit);
                     drop(guard);
-                    let hand = Hand {
+                    let hand = TakenItems {
                         mailbox: self,
                         units: VecDeque::from([*unit]),
                     };
                     return match exchange {
                         Some(exchange) => Next::Take { hand, exchange },
-                        None => Next::Hand(hand),
+                        None => Next::Command(hand),
                     };
                 }
-                Step::Rung => return Next::Rung,
+                Step::Fired => return Next::Fired,
                 Step::Rested => return Next::Rested,
                 Step::Look => return Next::Look,
                 Step::Settle { job, stopped } => {
@@ -231,8 +231,8 @@ impl AgentMailbox {
                     {
                         return Next::Ended;
                     }
-                    let desk = guard.desks.get_mut(&me.id).expect("polled");
-                    desk.since = Instant::now();
+                    let live = guard.live_agents.get_mut(&me.id).expect("polled");
+                    live.since = Instant::now();
                     let owes = guard.view(me).map_or(true, |view| view.owes());
                     return Next::Settled { stopped, owes };
                 }
@@ -268,11 +268,11 @@ impl AgentMailbox {
     /// whether its shell runs anything in the background.
     pub(crate) fn rest_with(&self, wake: Option<Instant>, background: bool) {
         if let Ok(mut guard) = self.run().lock()
-            && let Some(desk) = guard.desks.get_mut(&self.id())
+            && let Some(live) = guard.live_agents.get_mut(&self.id())
         {
-            desk.wake = wake;
-            desk.background = background;
-            desk.look = false;
+            live.wake = wake;
+            live.background = background;
+            live.look = false;
         }
     }
 
@@ -285,31 +285,33 @@ impl AgentMailbox {
     ) -> Result<Option<Lease>, Unavailable> {
         let me = &self.address().who;
         let mut guard = self.run().lock()?;
-        if !matches!(poll(&guard, me, guard.desk(me.id).ok()), Step::Rested) {
+        if !matches!(poll(&guard, me, guard.live_agent(me.id).ok()), Step::Rested) {
             return Ok(None);
         }
         let opened = NonEmpty::one(LocalControl::JobOpened);
         let rows = rows_of(opened, rows.map(Authored::from));
         let _ = guard.local(me.id, rows, Some(context), None)?;
         let exchange = Lease::under(&me.home);
-        let desk = guard.desk_mut(me.id)?;
-        desk.stopped = false;
-        desk.begin(Some(&exchange));
-        desk.yields = true;
+        let live = guard.live_agent_mut(me.id)?;
+        live.stopped = false;
+        live.begin(Some(&exchange));
+        live.yields = true;
         drop(guard);
         Ok(Some(exchange))
     }
 
     /// Lend every waiting item that does not rewrite the context.
-    pub(crate) fn drain(&mut self) -> Hand<'_> {
+    pub(crate) fn drain(&mut self) -> TakenItems<'_> {
         let address = self.address();
         let id = address.id();
-        let units = address
-            .run()
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.desk(id).ok()?.attached.then(|| guard.lend_prefix(id)));
-        Hand {
+        let units = address.run().lock().ok().and_then(|mut guard| {
+            guard
+                .live_agent(id)
+                .ok()?
+                .attached
+                .then(|| guard.lend_prefix(id))
+        });
+        TakenItems {
             mailbox: self,
             units: units.unwrap_or_default(),
         }
