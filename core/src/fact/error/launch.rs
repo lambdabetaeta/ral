@@ -246,7 +246,7 @@ pub enum PrepareCause {
 pub enum PrepareInvalid {
     #[error("it contains a NUL byte, which cannot cross the process-launch boundary")]
     Nul,
-    #[error("the name of a variable on Windows cannot be empty or contain `=`")]
+    #[error("the name of a variable cannot be empty or contain `=`")]
     VariableName,
     #[error(
         "the name a program is run under on Windows cannot be empty or contain `\"`, which has no escape there"
@@ -1252,7 +1252,7 @@ mod tests {
             ),
             (
                 PrepareCause::Invalid(PrepareInvalid::VariableName),
-                "the name of a variable on Windows cannot be empty or contain `=`",
+                "the name of a variable cannot be empty or contain `=`",
             ),
             (
                 PrepareCause::Invalid(PrepareInvalid::NoCapabilitySid("files".into())),

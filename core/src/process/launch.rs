@@ -273,10 +273,8 @@ impl Launch {
         for key in env.unset() {
             self.env_remove(key);
         }
+        passable(env)?;
         for (key, value) in env.set() {
-            let name = || crate::text::quote_native(key);
-            nul_free(key, PrepareStep::EnvironmentKey(name()))?;
-            nul_free(value, PrepareStep::EnvironmentValue(name()))?;
             self.env(key, value);
         }
         Ok(self)
@@ -644,6 +642,23 @@ pub(crate) fn nul_free(text: &OsStr, step: PrepareStep) -> Result<(), Error> {
     } else {
         Ok(())
     }
+}
+
+/// Whether a child can be given `env`'s assignments: in its block a name ends
+/// at the first `=`, and an entry at a NUL.
+pub(crate) fn passable(env: &ChildEnv<'_>) -> Result<(), Error> {
+    for (key, value) in env.set() {
+        let name = || crate::text::quote_native(key);
+        nul_free(key, PrepareStep::EnvironmentKey(name()))?;
+        nul_free(value, PrepareStep::EnvironmentValue(name()))?;
+        if key.is_empty() || key.as_encoded_bytes().contains(&b'=') {
+            return Err(refused(LaunchFailure::Prepare(PrepareFailure {
+                step: PrepareStep::EnvironmentKey(name()),
+                cause: PrepareCause::Invalid(crate::fact::PrepareInvalid::VariableName),
+            })));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn refused(failure: LaunchFailure) -> Error {

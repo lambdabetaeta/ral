@@ -14,4 +14,5 @@ mod posix_bridge;
 mod prompt;
 mod repl;
 mod signals;
+mod variables;
 mod workers;

@@ -1461,6 +1461,8 @@ The directory is used by ral's path operations, relative executable lookup, redi
 
 `cd path` (`∀ν. String → Returns[ν] Unit`) changes the logical working directory. It resolves `path` as every path builtin does, a quoted `~` being text (§3.6), and under a grant the directory must be readable. A top-level `cd` persists into later runs; a `cd` inside a function call or a forced block changes the caller's directory, up to the nearest `within [dir: …]`. In a pipeline stage it is private to the stage (§9.1).
 
+A program is started only with variables that it can be given: a name that is empty or holds `=`, and a name or value that holds NUL, fail the launch, and `temp-file` and `temp-dir`, whose removal is a launch, fail before they make anything.
+
 **`PWD` and `OLDPWD`.** ral owns its working directory, and these two variables are not in the environment that `env` reads. `within [env: …]` cannot set them, and naming either is refused before the body runs: use `cd` or `within dir`. A program is given `PWD` and its real working directory from the logical state, and no `OLDPWD`, since ral keeps no previous directory.
 
 ### 10.3 The environment

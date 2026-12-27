@@ -447,7 +447,11 @@ pub(crate) fn would_run(name: &str, mooring: &Mooring, shell: &mut Shell) -> Set
     let command = Command::from_name(&CommandName::Bare(name.into()), &shell.dynamic_env)
         .lookup(&shell.dynamic_env.grants, shell.baseline())
         .admit(mooring, shell)?;
-    command.state.map(|_| ()).map_err(Break::from)
+    command.state.map(drop)?;
+    let overrides = shell.dynamic_env.env_overrides();
+    let confined = shell.has_active_capabilities();
+    let env = overrides.for_child(shell.dynamic_env.cwd(), confined);
+    crate::process::launch::passable(&env).map_err(Break::from)
 }
 
 // ── Preparation ─────────────────────────────────────────────────────────
