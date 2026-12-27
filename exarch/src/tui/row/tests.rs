@@ -1,8 +1,8 @@
 use super::super::palette::AgentSlot;
 use super::super::rail::{RAIL_SHAPES, span as rail_span};
-use super::super::select::plain_slice;
+use super::super::select::{highlight_range, plain_slice};
 use super::*;
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 
 /// `Row::new` asserts the gutter width; every shape must pass it.
 #[test]
@@ -29,10 +29,33 @@ fn every_margin_encoding_shares_one_content_origin() {
     }
 }
 
-/// A selection ending on a combining mark's cell must not drop the mark.
+/// What a drag lights is what it copies: a wide glyph with either of its
+/// cells, and a combining mark with its base.
 #[test]
-fn plain_slice_keeps_a_trailing_combining_mark() {
-    let row = Row::bare(Line::from(Span::raw("e\u{301}bc")));
+fn a_selection_copies_what_it_lights() {
+    let spans = ["ae\u{301}", "漢b", "c👩‍💻"].map(Span::raw);
+    let row = Row::bare(Line::from(spans.to_vec()));
     let origin = u16::try_from(RAIL_W).expect("the margin is two columns");
-    assert_eq!(plain_slice(&row, origin, origin + 1), "e\u{301}");
+    for (from, to, copied) in [
+        (0, 1, "a"),
+        (1, 2, "e\u{301}"),
+        (2, 3, "漢"),
+        (3, 4, "漢"),
+        (3, 6, "漢bc"),
+        (5, 4, "b"),
+        (3, 3, ""),
+        (6, 7, "👩‍💻"),
+        (7, 9, "👩‍💻"),
+        (8, 9, ""),
+    ] {
+        let mut lit = row.clone();
+        highlight_range(&mut lit, origin + from, origin + to);
+        let reversed: String = (lit.content_mut().spans.iter())
+            .filter(|span| span.style.add_modifier.contains(Modifier::REVERSED))
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(reversed, copied, "{from}..{to}");
+        assert_eq!(plain_slice(&row, origin + from, origin + to), copied);
+        assert_eq!(lit.plain(), row.plain());
+    }
 }
