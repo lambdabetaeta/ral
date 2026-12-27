@@ -60,13 +60,32 @@ pub fn cloexec_socketpair() -> std::io::Result<(
 /// # Errors
 /// Returns `Command::spawn`'s own error.
 pub fn spawn(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
-    #[cfg(target_vendor = "apple")]
-    let _guard = LOCK.write_ignore_poison();
-    #[cfg(all(test, windows))]
-    test_phase::pause();
-    #[cfg(windows)]
-    let _guard = lock_inheritance();
-    site!(Silent::ForkSpawn, cmd => spawn())
+    while_text_busy(|| {
+        #[cfg(target_vendor = "apple")]
+        let _guard = LOCK.write_ignore_poison();
+        #[cfg(all(test, windows))]
+        test_phase::pause();
+        #[cfg(windows)]
+        let _guard = lock_inheritance();
+        site!(Silent::ForkSpawn, &mut *cmd => spawn())
+    })
+}
+
+/// Try `start` again, for some 100 ms, while its program's file is open for
+/// writing: a child forked by another thread holds a copy of every descriptor
+/// until its own `execve`, that of a script just written included.
+pub(crate) fn while_text_busy<T>(
+    mut start: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    for pause in [1, 2, 4, 8, 16, 32, 64] {
+        match start() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(pause));
+            }
+            settled => return settled,
+        }
+    }
+    start()
 }
 
 /// Wait for `child` to finish, resuming any stop on Unix so a stopped child

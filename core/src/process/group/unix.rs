@@ -247,11 +247,15 @@ fn survivor_pid(
             }
         }));
     }
-    let mut pid = [0u8; size_of::<libc::pid_t>()];
+    let mut pids = Vec::new();
     receipt
-        .read_exact(&mut pid)
+        .read_to_end(&mut pids)
         .map_err(|e| DetachedPidCause::ReceiptRead(Box::new(crate::io::failure(&e))))?;
-    let pid = libc::pid_t::from_ne_bytes(pid);
+    // Each try of a busy program wrote one, and the last runs.
+    let pid = libc::pid_t::from_ne_bytes(*pids.last_chunk().ok_or_else(|| {
+        let missing = std::io::ErrorKind::UnexpectedEof.into();
+        DetachedPidCause::ReceiptRead(Box::new(crate::io::failure(&missing)))
+    })?);
     if pid <= 0 {
         return Err(DetachedPidCause::InvalidPid(pid));
     }
@@ -468,6 +472,37 @@ mod tests {
         let mut said = String::new();
         reader.read_to_string(&mut said).unwrap();
         assert_eq!(said, "hello\n");
+    }
+
+    /// A script held open for writing is refused as busy; the holder here stands
+    /// for a child forked while it was written. The detached one is still named.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_busy_program_is_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("script");
+        std::fs::write(&path, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        let runs = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&path, runs).unwrap();
+        for detached in [false, true] {
+            let writer = std::fs::File::options().append(true).open(&path).unwrap();
+            let holder = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                drop(writer);
+            });
+            let pid = if detached {
+                match spawn_detached(&mut detachable(path.to_str().unwrap())) {
+                    Ok(Survivor::Named(pid)) => pid,
+                    other => panic!("{other:?}"),
+                }
+            } else {
+                let mut cmd = std::process::Command::new(&path);
+                spawn_with_pgid(&mut cmd, &Step::NewLeader).unwrap().id()
+            };
+            holder.join().unwrap();
+            // SAFETY: the child is not reaped, or is init's and sleeps.
+            assert_eq!(unsafe { libc::kill(pid.cast_signed(), libc::SIGKILL) }, 0);
+        }
     }
 
     /// The grandchild's exec error reaches the caller across the second fork.

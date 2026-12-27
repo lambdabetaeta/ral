@@ -125,7 +125,11 @@ impl Confined {
         match self.image {
             Image::File { real, arg0 } => {
                 let mut program = program(&real, &arg0, self.args);
-                let e = site!(Silent::RespawnExec, &mut program => exec());
+                let replaced: io::Result<std::convert::Infallible> =
+                    crate::process::spawn_lock::while_text_busy(|| {
+                        Err(site!(Silent::RespawnExec, &mut program => exec()))
+                    });
+                let Err(e) = replaced;
                 startup_report.unstarted(&e, LaunchImageSubject::File(shown(real.as_path())));
                 UNSTARTED
             }
