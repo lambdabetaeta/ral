@@ -45,7 +45,7 @@ within [env: [:, USER: 'ada']] {
     # waits until the loser's command has run.
     let await-file = { |p| if !{exists $p} {} else { sleep 0.01; await-file $p } }
     echo !{echoed !{audit {
-        first-of [
+        first-success [
             { /bin/echo lost; to-string x > ran; sleep 30 },
             { await-file ran; /bin/echo won }
         ]

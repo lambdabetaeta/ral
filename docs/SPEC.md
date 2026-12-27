@@ -1692,14 +1692,14 @@ cancel $server
 ```ral
 let replies = par { |u| return !{curl $u} } $urls $[4]
 let checks = both { return !{cargo build -q} } { return !{cargo clippy -q} }
-let data = first-of [{ curl 'https://a.example' }, { curl 'https://b.example' }]
+let data = first-success [{ curl 'https://a.example' }, { curl 'https://b.example' }]
 ```
 
 - `par f items jobs` is the parallel map: at most `jobs` workers at once (`jobs <= 0`: one per item), a new one starting as soon as one settles. The first failure observed is raised at once and the others are cancelled and drained. On success the workers are awaited in input order, replaying their output and collecting values in that order. It requires a value-returning function; to replay output instead of collecting text, write `par { |u| curl $u; return () } $urls 4`.
 - `both first second` runs two value-returning blocks and returns `[fst: …, snd: …]`. It awaits `fst` then `snd`, so it does not fail fast; a failure in either is the call's.
-- `first-of blocks` is `race` over a fresh spawn of each block, inside a gather: it ends as the first to settle, and the others are cancelled and drained. An empty list is an error. For handles already held, use `race`.
+- `first-success blocks` runs each block in a worker inside a gather and ends as the first to succeed, the others cancelled and drained. A failed one is set aside with its output; if all fail, the last one seen to fail is the call's. Blocks are seen as `first-settled` scans them, so of several already finished the first in the list is taken. An `exit` or a stop in a block ends the call. An empty list is an error. `race` ends as the first to settle, failed or not.
 
-Their workers are titled `par #i`, `both.fst`, `both.snd` and `first-of`.
+Their workers are titled `par #i`, `both.fst`, `both.snd` and `first-success`.
 
 Rules: §19.8, §20.8.
 
@@ -2026,7 +2026,7 @@ Rules: §19.8, §20.7.
 
 The stages of a pipeline follow one another in written order when it ends, and a `gather`'s workers follow its own entries at its end, in birth order, each in its own order. `start` and `end` say what ran at the same time, and nesting is read from them by containment: one interval contains another exactly when the first's extent contained the second's.
 
-A gather's workers' observations join the trail open where the gather ends, by return or halt, whatever became of their results (a `first-of`'s losers are reported too), and a worker's own workers hand theirs to it. Three things follow:
+A gather's workers' observations join the trail open where the gather ends, by return or halt, whatever became of their results (a `first-success`'s losers are reported too), and a worker's own workers hand theirs to it. Three things follow:
 
 - an `audit` *inside* a gather sees only its own thread, and the workers' observations go to the trail outside: to audit workers, put the gather inside the `audit`;
 - a session worker's work enters no trail, even if awaited inside an `audit`, since it may outlive every one of them; its birth is recorded where it was spawned;
@@ -2375,7 +2375,7 @@ map-lines       : ∀α ν. {String → Returns α} → Returns[ν] Unit
 
 `ask prompt` writes `prompt` to the controlling terminal and returns the line typed there, without its terminator. It first discards what was typed and not yet read, so the answer follows its question. No redirect or capture touches it: the prompt never goes to standard error, and an answer is never taken from standard input, which is data. It works only in a run that may use the terminal while ral is in its foreground. In a pipeline stage, a worker, an event hook or the rc, in a background ral, and under a host that keeps the terminal, as exarch does, it fails and writes nothing. It also fails at end of input.
 
-The worker operations and the prelude's `par`, `both` and `first-of` are §11. `commands` and `succeeded` are §13.
+The worker operations and the prelude's `par`, `both` and `first-success` are §11. `commands` and `succeeded` are §13.
 
 ```text
 ask           : String → Returns String
@@ -2390,8 +2390,8 @@ echo          : [String] → Command
 exit          : ∀α:numeric β ν. α → Returns[ν] β
 explain       : String → Command
 fail          : ∀α:numeric β ν. [message: String, status: α] → Returns[ν] β
-first-of      : ∀α ν. [{Returns[ν] α}] → Returns[ν] α
 first-settled : ∀α ν. [Handle (Returns[ν] α)] → Returns Int
+first-success : ∀α ν. [{Returns[ν] α}] → Returns[ν] α
 help          : Command
 is-done       : ∀α ν. Handle (Returns[ν] α) → Returns Bool
 par           : ∀α β. {α → Returns β} → [α] → Int → Returns [β]

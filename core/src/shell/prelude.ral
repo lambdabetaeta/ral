@@ -182,7 +182,7 @@ let retry = { |n body|
 # Concurrency, cleanup, observability — `spawn`, `gather` and `watch` are
 # control forms; `await`, `is-done`, `poll`, `race`, `first-settled`, `cancel`
 # and `workers` are builtins (see `core/src/shell/builtins.rs`).  `par`, `both` and
-# `first-of` are library code over `gather`.
+# `first-success` are library code over `gather`.
 
 ## par <f> <items> <jobs>  — parallel map: run `f` over `items` on at most
 ## `jobs` workers at once (`jobs <= 0`: one per item), owned by this call.
@@ -238,11 +238,26 @@ let both = { |a b|
     }
 }
 
-## first-of <blocks>  — run several blocks at once and behave as the first to
-## finish: its output and value, or its failure.  `race` over fresh blocks:
-## `race` claims the winner and cancels and drains the losers, and the gather's
-## exit waits for them all.
-let first-of = { |blocks| gather { race !{map { |b| spawn "first-of" { !$b } } $blocks} } }
+## first-success <blocks>  — run several blocks at once and behave as the
+## first to succeed, cancelling the rest; if all fail, as the last one seen to
+## fail.  Of several already finished, the first in the list is seen first.  A
+## failure set aside drops its output.  `exit` or a stop in a block ends the
+## call.  `race` behaves as the first to finish, failed or not.
+let first-success = { |blocks|
+    let _next = { |handles|
+        let k = first-settled $handles
+        let [h, ...younger] = !{drop $k $handles}
+        let others = [...!{take $k $handles}, ...$younger]
+        let failed = case !{poll $h} [
+            `ready: { |s| case $s[outcome] [`err: { |_| return true }, _: { |_| return false }] },
+            _: { |_| return false }
+        ]
+        if $[$failed && not !{is-empty $others}] { cancel $h; _next $others } else { each $cancel $others; await $h }
+    }
+    if !{is-empty $blocks} { _refuse "first-success: the list of blocks is empty" } else {
+        gather { _next !{map { |b| spawn "first-success" { !$b } } $blocks} }
+    }
+}
 
 ## Run body; suppress failure and return unit.  For fire-and-forget commands
 ## where the outcome is irrelevant.  Where the exit status is an answer, use `tolerate`.

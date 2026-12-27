@@ -757,7 +757,7 @@ cancelled. The prelude builds the common shapes on it:
 
     par { |file| convert $file; return () } $files !{nproc}
     both { return !{cargo test -q} } { return !{cargo clippy -q} }
-    first-of [{ fetch-from a }, { fetch-from b }]
+    first-success [{ fetch-from a }, { fetch-from b }]
     race [$first, $second]
 
 `par` is a bounded parallel `map`: it collects returned values and replays
@@ -766,12 +766,12 @@ gives `par` a value for each file. To collect the text instead, use
 `{ |file| return !{convert $file} }`.
 `both` runs two value-returning blocks at once and returns `[fst: …, snd: …]`;
 it awaits `fst` then `snd`, so a failure in either is raised in its turn and
-the other is cancelled. `first-of` runs several blocks and behaves as the first to
-finish, cancelling the rest. `race` does the same for handles you already hold:
-it claims the first it finds finished, looking in list order, and cancels the
-others. In `par`, `first-of` and `race` the first failure cancels the others and
-is raised, and Ctrl-C cancels them all. A gather leaves nothing running when it
-returns.
+the other is cancelled. `first-success` runs several blocks and behaves as the
+first to succeed, cancelling the rest; it fails only if all do, as the last to
+fail did. `race` takes handles you already hold: it claims the first it finds
+finished, failed or not, looking in list order, and cancels the others. In
+`par` and `race` the first failure cancels the others and is raised, and Ctrl-C
+cancels them all. A gather leaves nothing running when it returns.
 
 A script is a `gather` too. When it reaches its end, every worker it has
 neither awaited nor cancelled is awaited, its output follows the script's, and its failure or `exit`

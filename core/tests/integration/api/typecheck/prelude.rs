@@ -75,7 +75,7 @@ fn prelude_schemes_carry_their_grades() {
             "both",
             "∀α β. {Returns α} → {Returns β} → Returns [fst: α, snd: β]",
         ),
-        ("first-of", "∀α ν. [{Returns[ν] α}] → Returns[ν] α"),
+        ("first-success", "∀α ν. [{Returns[ν] α}] → Returns[ν] α"),
     ] {
         let (_, scheme) = (schemes.iter().find(|(n, _)| n.as_ref() == name))
             .unwrap_or_else(|| panic!("the prelude binds {name}"));

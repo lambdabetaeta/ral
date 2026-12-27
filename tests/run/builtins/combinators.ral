@@ -1,4 +1,4 @@
-# `gather` and the structured combinators `par`, `both`, `first-of` and
+# `gather` and the structured combinators `par`, `both`, `first-success` and
 # `race`.  Each owns what it starts: nothing outlives the call, and output
 # keeps the written order.
 
@@ -56,6 +56,10 @@ let p = both { return !{echo hi} } { return $[42] }
 echo $p[fst] $p[snd]
 # Expected: hi 42
 
-# first-of behaves as the first block to finish; the losers are cancelled.
-echo !{first-of [{ sleep 30; return slow }, { return fast }]}
+# first-success passes over a failure, its output too, and cancels the losers.
+echo !{first-success [{ echo dropped; fail [status: 1, message: early] }, { sleep 0.2; return fast }, { sleep 30; return slow }]}
 # Expected: fast
+
+# With every block failed, the last to fail is the call's.
+echo !{try { first-success [{ sleep 0.2; fail [status: 1, message: last] }, { fail [status: 1, message: first] }] } { |e| return $e[message] }}
+# Expected: last
