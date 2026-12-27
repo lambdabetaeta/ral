@@ -466,7 +466,7 @@ impl App {
                 if let Some(held) = self.held_copy.take() {
                     self.push_error(
                         held.agent,
-                        "nothing was copied: the run ended before the transcript was certified",
+                        "nothing was copied: the exarchate ended before the transcript was certified",
                     );
                 }
                 return Ok(ControlFlow::Break(()));

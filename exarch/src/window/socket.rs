@@ -37,7 +37,7 @@ fn path_in(folder: &OwnDir, run: &str) -> io::Result<PathBuf> {
     if parse_run_name(run).is_none() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
-            format!("{run:?} is not a name that exarch gives a run"),
+            format!("{run:?} is not a name that exarch gives an exarchate"),
         ));
     }
     Ok(folder.path().join(format!("{run}{SUFFIX}")))
@@ -73,7 +73,7 @@ impl Socket {
                 return Err(io::Error::new(
                     ErrorKind::AddrInUse,
                     format!(
-                        "{} is taken, by a run that lives or by what is no socket",
+                        "{} is taken, by an exarchate that lives or by what is no socket",
                         ral_core::path::shown(&path)
                     ),
                 ));

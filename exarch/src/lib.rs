@@ -361,7 +361,7 @@ fn launch(
         cli::load_seed(prompt, c.file.take())?.map(Stage::Prompt)
     };
     if mode.is_headless() && stage.is_none() {
-        return Err("headless mode needs a nonblank --prompt or --file, or --resume --continue on an interrupted root".into());
+        return Err("headless mode needs a nonblank --prompt or --file, or --resume --continue where an agent that answers to you was interrupted".into());
     }
     let location = c.location();
     if location == ShellLocation::Machine {
@@ -751,7 +751,7 @@ fn watch(
         _ if !started => {}
         Left::Ended => {
             if launcher.is_some() && log.said {
-                ral_core::outln!("Run log: {run}/{}\n{}", record::RECORD, log.usage());
+                ral_core::outln!("Record: {run}/{}\n{}", record::RECORD, log.usage());
             }
             ral_core::outln!("{}", dissolved(&run, &log));
         }

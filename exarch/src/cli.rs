@@ -13,13 +13,39 @@ use clap::parser::ValueSource;
 use clap::{ArgGroup, ArgMatches, Args, CommandFactory, Parser, Subcommand};
 use std::ffi::OsString;
 
+const ABOUT: &str = concat!(
+    "A coding agent whose only tool is the ral shell.\n\n",
+    "Plain `exarch` begins an exarchate in this folder and opens a window on it. An exarchate is ",
+    "an exarch process with its agents and the record of their work. Once you have said something ",
+    "to it, it outlives its window: `exarch attach` comes back to it while it lives, and ",
+    "`--resume` after it has ended. `/quit` ends it.",
+);
+
+const EXAMPLES: &str = "\
+Examples:
+  exarch                                          Begin an exarchate in this folder, with a window
+  exarch attach ral                               Come back to the one that lives in the folder ral
+  exarch --resume                                 Take up the one used here last, even if it ended
+  exarch --model MODEL --prompt 'Why is CI red?'  One question from a script; the reply on stdout
+  exarch --base read-only                         Let the agent look, writing only to scratch space
+  exarch --vm                                     Work in a virtual machine that shares this folder";
+
+// Clap shows headings in the order that it first meets them, and `-h` and `-V` above them all.
+const MODEL: &str = "Model";
+const MAY: &str = "What the agent may do";
+const WHERE: &str = "Where the agent works";
+const BACK: &str = "Coming back";
+const ALONE: &str = "Without a window";
+const OTHER: &str = "Other";
+
 /// All flags are long-form only: short letters would collide, and there are
 /// few enough to spell out.
 #[derive(Parser, Debug)]
 #[command(
     version = env!("RAL_VERSION"),
-    about = "A coding agent based on the ral shell.",
+    about = ABOUT,
     long_about = None,
+    after_help = EXAMPLES,
     args_conflicts_with_subcommands = true,
     group(
         ArgGroup::new("headless_mode")
@@ -35,45 +61,36 @@ pub struct Cli {
     pub command: Option<Command>,
     #[command(flatten)]
     pub launch: Launch,
-    /// Run one headless exchange with this prompt.
-    ///
-    /// This implies `--headless`. Exarch passes the text to the model exactly
-    /// as written. Empty text or text containing only spaces counts as no
-    /// prompt. You cannot give a prompt as an unnamed argument.
-    #[arg(long, conflicts_with_all = ["file", "carry_on"])]
+    /// Answer this prompt without a window; implies `--headless`.
+    #[arg(long, conflicts_with_all = ["file", "carry_on"], help_heading = ALONE)]
     pub prompt: Option<String>,
-    /// Run one prompted exchange without opening the terminal interface.
+    /// Work without a window, on `--file` or `--resume --continue`.
     ///
-    /// Give a nonblank opening prompt with `--prompt` or `--file`, or use
-    /// `--resume --continue` on a run with one interrupted root. Exarch writes
-    /// the reply to standard output and the answers and progress to standard
-    /// error.
-    #[arg(long)]
+    /// The reply goes to standard output, and progress, with what the agent says on the way, to
+    /// standard error. It ends once the agent has replied.
+    #[arg(long, help_heading = ALONE)]
     pub headless: bool,
-    /// Choose the format written to standard output in headless mode.
-    ///
-    /// `text`, the default, writes the agent's final reply as readable ral
-    /// text. `json` writes one result object containing the reply, stop reason,
-    /// step count, duration, token use and cost. This option requires
-    /// headless mode, selected by `--headless` or implied by `--prompt`.
-    #[arg(long = "output-format", value_enum, default_value_t = OutputFormat::Text, requires = "headless_mode")]
+    /// Format of the result.
+    #[arg(
+        long = "output-format",
+        value_name = "FORMAT",
+        value_enum,
+        default_value_t = OutputFormat::Text,
+        requires = "headless_mode",
+        help_heading = ALONE
+    )]
     pub output_format: OutputFormat,
 
-    /// Use vi-style keys to edit prompts in the terminal interface.
-    ///
-    /// The editor starts in insert mode. Without this option, it uses
-    /// Emacs-style keys. This option is unavailable in headless mode.
-    #[arg(long = "vi", conflicts_with_all = ["headless_mode", "detach"])]
+    /// Edit prompts with vi keys, starting in insert mode.
+    #[arg(long = "vi", conflicts_with_all = ["headless_mode", "detach"], help_heading = OTHER)]
     pub vi: bool,
 
-    /// Begin an exarchate that goes on by itself, and print its name.
+    /// Begin an exarchate without a window, and print its name.
     ///
-    /// It has no window of its own: come to it with `exarch attach`, from this
-    /// machine or another, and leave it with `/detach`. It ends with `/quit`,
-    /// when its last agent is closed, or once idle (`--exarchate-idle`). It
-    /// takes `--prompt` and `--file` as its first message. With no model saved
-    /// for the folder it needs `--model`.
-    #[arg(long, conflicts_with_all = ["headless", "output_format"])]
+    /// `--prompt` or `--file` is its first message, and with no model saved for this folder it
+    /// needs `--model`. It ends by `/quit` or `exarch dissolve`, when its last agent is closed, or
+    /// once idle.
+    #[arg(long, conflicts_with_all = ["headless", "output_format"], help_heading = ALONE)]
     pub detach: bool,
 
     /// Be the exarchate whose first window is on stdin and stdout.
@@ -88,92 +105,70 @@ pub struct Cli {
 /// Model options for the run. A run resumed from the menu takes none of them from its launch.
 #[derive(Args, Debug, Default)]
 pub struct ModelFlags {
-    /// Choose the model that Exarch uses when it starts.
+    /// The model to start on; by default, this folder's last.
     ///
-    /// The provider must list the model. If you do not also use `--provider`,
-    /// Exarch uses the one available provider that lists it, and asks you to
-    /// name one if several do. If you omit this option, Exarch restores the
-    /// model saved for the current project; with nothing saved, your first
-    /// message waits until you have picked one with `/model`. A headless run
-    /// with nothing to restore needs this option, and a resumed run without it
-    /// keeps its own model. The model a run starts with is saved for the next
-    /// run.
-    #[arg(long)]
+    /// It is saved for this folder's next start. With nothing saved, a window waits for `/model`,
+    /// and a start without a window is refused. A resumed exarchate keeps its own unless you name
+    /// one.
+    #[arg(long, help_heading = MODEL)]
     pub model: Option<String>,
-    /// Choose the upstreams that serve `--model` on a routing service.
+    /// The provider or signed-in account to use.
     ///
-    /// Give the endpoint tags `OpenRouter` lists for the model, such as
-    /// `deepinfra/fp8`, separated by commas, most preferred first. Every request
-    /// goes to one of them and never elsewhere: when none can serve it, the request
-    /// fails rather than fall back. Without this option the service chooses an
-    /// upstream for each request. Exarch checks each tag against the model's
-    /// endpoints when it starts, and saves the choice with the model.
+    /// A service such as `anthropic`, an account ID, or an account as `exarch accounts` lists it.
+    /// Without `--model`, this folder's last model is taken if it ran there, and otherwise a window
+    /// waits for `/model`.
+    #[arg(long, help_heading = MODEL)]
+    pub provider: Option<String>,
+    /// Reasoning effort: auto, zero, low, med, high, xhigh or max.
+    #[arg(long = "effort", value_name = "RUNG", help_heading = MODEL)]
+    pub effort: Option<String>,
+    /// Limit each request's output tokens; by default, none is sent.
+    #[arg(long = "max-tokens", value_name = "N", help_heading = MODEL)]
+    pub max_tokens: Option<u32>,
+    /// The upstreams that may serve `--model` on a routing service.
+    ///
+    /// Endpoint tags as `OpenRouter` lists them, such as `deepinfra/fp8`, comma-separated and most
+    /// preferred first. A request that none can serve fails rather than go elsewhere. The tags are
+    /// saved with the model.
     #[arg(
         long,
         value_name = "TAGS",
         value_parser = crate::provider::Via::parse,
-        requires = "model"
+        requires = "model",
+        help_heading = MODEL
     )]
     pub via: Option<crate::provider::Via>,
-    /// Choose the provider or signed-in account that Exarch uses when it starts.
+    /// A model that agents may start others on: NAME=MODEL.
     ///
-    /// Give an account ID, a service name such as `anthropic` or `openai`, or
-    /// an account exactly as `exarch accounts` lists it. Exarch asks you to be more
-    /// specific if the name matches several accounts. Without `--model`,
-    /// Exarch restores the model saved for this account in the current
-    /// project, or else leaves you to pick one with `/model`.
-    #[arg(long)]
-    pub provider: Option<String>,
-    /// Bind a role that a spawned agent may run on.
-    ///
-    /// Give NAME=MODEL and repeat this option for more roles. A child started
-    /// with model `role 'NAME'` runs on MODEL, with this run's `--effort` and
-    /// `--max-tokens`. MODEL is resolved as `--model` is: to the one account
-    /// that lists it, or to the one that `--role-provider` names, and served
-    /// via the upstreams that `--role-via` names when given. Without roles,
-    /// every child runs on its parent's model. Roles last for this run only
-    /// and are not saved.
+    /// Repeat it for more roles. An agent started on `role 'NAME'` runs on MODEL, with this
+    /// exarchate's `--effort` and `--max-tokens`; others run on the model of the agent that started
+    /// them. Roles are not saved: a resumed exarchate needs them again.
     #[arg(
         long,
         value_name = "NAME=MODEL",
         value_parser = crate::provider::roles::binding,
-        conflicts_with = "chat"
+        conflicts_with = "chat",
+        help_heading = MODEL
     )]
     pub role: Vec<(String, String)>,
-    /// Choose the account that a role's model runs on.
-    ///
-    /// Give NAME=ACCOUNT, with ACCOUNT as `--provider` accepts it. You need
-    /// this only when several accounts list the role's model.
+    /// A role's account, as for `--provider`: NAME=ACCOUNT.
     #[arg(
         long = "role-provider",
         value_name = "NAME=ACCOUNT",
         value_parser = crate::provider::roles::binding,
-        conflicts_with = "chat"
+        conflicts_with = "chat",
+        help_heading = MODEL
     )]
     pub role_provider: Vec<(String, String)>,
-    /// Choose the upstreams that serve a role's model.
-    ///
-    /// Give NAME=TAGS, with TAGS as `--via` takes them.
+    /// A role's upstreams: NAME=TAGS, with TAGS as for `--via`.
     #[arg(
         long = "role-via",
         value_name = "NAME=TAGS",
         value_parser = crate::provider::roles::via_binding,
-        conflicts_with = "chat"
+        conflicts_with = "chat",
+        help_heading = MODEL
     )]
     pub role_via: Vec<(String, crate::provider::Via)>,
-    /// Limit the number of output tokens in each model request.
-    ///
-    /// If you omit this option, Exarch sends no limit and the provider chooses
-    /// its own default.
-    #[arg(long = "max-tokens", value_name = "N")]
-    pub max_tokens: Option<u32>,
-    /// Choose how much reasoning effort the model may use.
-    ///
-    /// The choices are `auto`, `zero`, `low`, `med`, `high`, `xhigh` and
-    /// `max`. Availability depends on the model and provider. `auto` sends no
-    /// explicit setting, so the provider decides.
-    #[arg(long = "effort", value_name = "RUNG")]
-    pub effort: Option<String>,
 }
 
 /// The flags of every run, whether a window or none begins it.
@@ -183,153 +178,133 @@ pub struct ModelFlags {
 pub struct Launch {
     #[command(flatten)]
     pub on: ModelFlags,
-    /// Read the opening prompt from a file.
+    /// The permissions to start from; by default `reasonable`.
     ///
-    /// Exarch reads the whole file as text. An empty file or one containing
-    /// only spaces counts as no prompt. This does not imply `--headless`.
-    /// You cannot use this option with `--prompt`.
-    #[arg(long)]
-    pub file: Option<std::path::PathBuf>,
-    /// Replace Exarch's default persona with text from one or more files.
-    ///
-    /// Repeat this option to join files in command-line order, with a blank
-    /// line between them. This replaces only the opening persona; Exarch still
-    /// adds its ral, editing, tool, task, workspace and skill instructions. You
-    /// cannot use this option in chat mode. A file with no text is refused.
-    #[arg(long = "system", value_name = "FILE")]
-    pub system_files: Vec<std::path::PathBuf>,
-    /// Choose the starting permission set for the agent.
-    ///
-    /// Use `reasonable` for normal work, `edit-only` to allow edits but not
-    /// builds, `read-only` to keep writes in scratch space, `minimal` for
-    /// system tools, the working directory and network access, or `confined`
-    /// for an offline build jail. `confined`, `minimal`, `read-only` and
-    /// `edit-only` also withhold the GPU, on Linux and macOS; Windows cannot
-    /// withhold it. `dangerous` places no restriction on the
-    /// agent. Once commands are restricted, exarch excludes its own binary;
-    /// once the filesystem is, its credential files and every `--restrict`
-    /// file. Use it only inside another trusted boundary. The default is
-    /// `reasonable`, and for a resumed exarchate the permissions that it had.
-    #[arg(long = "base", value_name = "NAME")]
+    /// `reasonable` suits everyday work, `edit-only` allows edits but no builds, `read-only`
+    /// writes only to scratch space, `minimal` allows system tools, the working folder and the
+    /// network, and `confined` is an offline build jail. The last four withhold the GPU, except on
+    /// Windows. `dangerous` restricts nothing: use it only where something else, such as a
+    /// container, is the boundary. Where files are restricted the agent cannot reach exarch's
+    /// credentials or the `--extend` and `--restrict` files, and where commands are it cannot run
+    /// exarch. A resumed exarchate keeps its own unless you name one.
+    #[arg(long = "base", value_name = "NAME", help_heading = MAY)]
     pub base: Option<String>,
-    /// Join one ral file's allowances and exclusions to the starting permission set.
+    /// Add a ral file's allowances and exclusions to the base permissions.
     ///
-    /// Exarch applies this file before any `--restrict` files. An allowance
-    /// never removes permission, and an exclusion always wins. An area the
-    /// profile leaves unrestricted stays so, less the file's exclusions. Exarch
-    /// never discovers this file automatically; you must name it explicitly.
-    #[arg(long = "extend", value_name = "FILE")]
+    /// It is applied before any `--restrict`, and never found by itself. An allowance only adds,
+    /// and an exclusion always wins.
+    #[arg(long = "extend", value_name = "FILE", help_heading = MAY)]
     pub extend: Option<std::path::PathBuf>,
-    /// Reduce the agent's permissions using a ral file.
+    /// Narrow the permissions with a ral file; repeat it for more.
     ///
-    /// Repeat this option to apply more restrictions; their order does not
-    /// matter. Each means what it would mean alone on the starting permission
-    /// set, and the agent may do only what every one of them allows. A program
-    /// named under `run` becomes readable for its own file, not for the others.
-    /// Exarch also denies the agent access to each restriction file, so the
-    /// agent cannot change its own permissions.
-    #[arg(long = "restrict", value_name = "FILE")]
+    /// The agent may do only what every file allows, each read as if alone on the base. A program
+    /// that a file names under `run` becomes readable for that file alone.
+    #[arg(long = "restrict", value_name = "FILE", help_heading = MAY)]
     pub restrict: Vec<std::path::PathBuf>,
-    /// Reopen a recorded run without automatically starting work.
+
+    /// Run the agent's shell in an isolated Linux virtual machine.
     ///
-    /// With no TARGET, Exarch chooses the run of the current project that was
-    /// used last and can be resumed. You can instead name a run directory or its
-    /// `record.jsonl`. To start work immediately, use `--continue`, `--prompt`
-    /// or `--file`. The run keeps its own model unless you name another with
-    /// `--model`. It works in its own folder with the permissions that it had,
-    /// whatever its `--extend` and `--restrict` files say by now, unless you name
-    /// others with `--base`. A run whose shell was at a place, a run in a virtual
-    /// machine and a chat need their `--at`, `--vm` or `--chat` again. A window
-    /// attaches to a run that still lives.
-    #[arg(long, value_name = "TARGET", num_args = 0..=1)]
+    /// Each `--folder`, or else this folder, is shared into it, and there the agent holds its
+    /// `--base` permissions. A resumed exarchate gets a new machine, with only what the shared
+    /// folders hold. Not with `--extend` or `--restrict`.
+    #[arg(long = "vm", conflicts_with_all = ["chat", "extend", "restrict"], help_heading = WHERE)]
+    pub vm: bool,
+
+    /// Share a folder into the virtual machine, read-only with `:ro` after it.
+    ///
+    /// Repeat it for more; none may hold another. Write a folder whose name ends in `:ro` with a
+    /// `/` after it.
+    #[arg(
+        long = "folder",
+        value_name = "PATH[:ro]",
+        value_parser = parse_folder_spec,
+        help_heading = WHERE
+    )]
+    pub folders: Vec<(std::path::PathBuf, bool)>,
+
+    /// Run the agent's shell at a place that `config.ral` declares.
+    ///
+    /// A container or another Linux machine, declared under `places` with the command that runs
+    /// exarch there, which must be this version. The agent starts in its `cwd` with its `--base`
+    /// permissions; your keys and the record stay here. Where no sandbox can be built, give the
+    /// container `--user 1000 --security-opt=unmask=ALL` and `bwrap`, or use `--base dangerous`.
+    /// Not with `--extend` or `--restrict`.
+    #[arg(
+        long = "at",
+        value_name = "NAME",
+        conflicts_with_all = ["vm", "chat", "extend", "restrict"],
+        help_heading = WHERE
+    )]
+    pub at: Option<String>,
+
+    /// Come back to the exarchate used here last, or to the one named.
+    ///
+    /// Name another by its `record.jsonl`, or the folder that holds it. One that lives gets a
+    /// window as it is, and other flags are refused. One that has ended is restored, at rest until
+    /// `--continue`, `--prompt` or `--file` gives it work. It keeps its model, folders and
+    /// permissions, whatever its `--extend` and `--restrict` files now say, unless you name others;
+    /// a chat, a place or a machine needs `--chat`, `--at` or `--vm` again.
+    #[arg(long, value_name = "EXARCHATE", num_args = 0..=1, help_heading = BACK)]
     #[allow(
         clippy::option_option,
         reason = "clap distinguishes absent, bare, and targeted resume"
     )]
     pub resume: Option<Option<std::path::PathBuf>>,
-    /// Ask the interrupted roots of a resumed run to carry on.
+    /// With `--resume`, let your interrupted agents carry on.
     ///
-    /// A headless resume must have exactly one open root, and with this option
-    /// that root must be interrupted. This never retries shell calls.
-    #[arg(long = "continue", requires = "resume", conflicts_with = "file")]
+    /// No shell command is run again. Without a window, exactly one open agent must answer to you,
+    /// and it must have been interrupted.
+    #[arg(
+        long = "continue",
+        requires = "resume",
+        conflicts_with = "file",
+        help_heading = BACK
+    )]
     pub carry_on: bool,
-    /// How long an agent that another started rests, with nothing from it, before it ends.
+    /// How long an exarchate lasts with no window and nothing to do.
     ///
-    /// Give `5m`, `48h`, `7d` or `never`. The default is `agent-idle` in `config.ral`, or else 5h.
-    #[arg(long, value_name = "DURATION")]
-    pub agent_idle: Option<Idle>,
-
-    /// How long the exarchate lives with no window and nothing to do, before it dissolves.
-    ///
-    /// Give `5m`, `48h`, `7d` or `never`. Work, a waiting message, a booked wakeup and a
-    /// background command are something to do. The default is `exarchate-idle` in `config.ral`,
-    /// or else 7 days. `--resume` restores a dissolved one.
-    #[arg(long, value_name = "DURATION")]
+    /// `5m`, `48h`, `7d` or `never`; by default `exarchate-idle` in `config.ral`, or else 7 days.
+    /// Work, a waiting message, a booked wakeup or a background command is something to do.
+    #[arg(long, value_name = "DURATION", help_heading = BACK)]
     pub exarchate_idle: Option<Idle>,
 
-    /// Choose the file-editing method that Exarch teaches the agent to use.
-    ///
-    /// `hash` identifies lines by hashes before changing them.
-    /// `replace` replaces exact text. Both methods remain available as tools;
-    /// this option changes the instructions, not the installed tools. It is
-    /// unavailable in chat mode.
-    #[arg(long = "edit", value_enum, default_value_t = EditScheme::Hash, conflicts_with = "chat")]
-    pub edit: EditScheme,
+    /// Read the opening prompt from a file, with a window or without.
+    #[arg(long, help_heading = ALONE)]
+    pub file: Option<std::path::PathBuf>,
 
-    /// Start a simple interactive conversation with the model.
+    /// Talk with the model alone, with no tools and no agent instructions.
     ///
-    /// Chat mode gives the model none of Exarch's tools or normal agent
-    /// instructions. The provider's own web search stays, unless `--base` or
-    /// `--restrict` withholds the network. Exarch still records the
-    /// conversation. You cannot combine chat mode with `--headless`, `--prompt`,
-    /// `--system` or `--edit`.
-    #[arg(long = "chat", conflicts_with = "system_files")]
+    /// The provider's own web search stays, unless the permissions withhold the network. A chat is
+    /// recorded like any exarchate.
+    #[arg(long = "chat", conflicts_with = "system_files", help_heading = OTHER)]
     pub chat: bool,
+    /// Replace the default persona with the text of these files.
+    ///
+    /// Repeat it to join files in order. Only the persona goes: the instructions on ral, editing,
+    /// tools, tasks, the workspace and skills stay.
+    #[arg(long = "system", value_name = "FILE", help_heading = OTHER)]
+    pub system_files: Vec<std::path::PathBuf>,
+    /// Edit tool to teach.
+    ///
+    /// Both tools stay: this changes only what the agent is taught.
+    #[arg(
+        long = "edit",
+        value_name = "METHOD",
+        value_enum,
+        default_value_t = EditScheme::Hash,
+        conflicts_with = "chat",
+        help_heading = OTHER
+    )]
+    pub edit: EditScheme,
+    /// How long an agent that another started may rest before it ends.
+    ///
+    /// `5m`, `48h`, `7d` or `never`; by default `agent-idle` in `config.ral`, or else 5 hours.
+    #[arg(long, value_name = "DURATION", help_heading = OTHER)]
+    pub agent_idle: Option<Idle>,
 
     /// Also offer the `thinking` relay — an experiment, so kept off `--help`.
     #[arg(long = "thinking-tool", hide = true, conflicts_with = "chat")]
     pub thinking_tool: bool,
-
-    /// Run the agent inside an isolated Linux virtual machine.
-    ///
-    /// Exarch shares each `--folder` into the machine, or the launch directory
-    /// when none is given. Inside the machine the agent holds the `--base`
-    /// permission set. With `--resume` the machine is a new one, and only what
-    /// lies in the shared folders is kept. You cannot combine this option with
-    /// `--chat`, `--extend` or `--restrict`.
-    #[arg(long = "vm", conflicts_with_all = ["chat", "extend", "restrict"])]
-    pub vm: bool,
-
-    /// Run the agent's shell at a place that `config.ral` declares.
-    ///
-    /// NAME is a container or another Linux machine, declared under `places` in
-    /// your `config.ral` with the command that runs exarch there. The agent
-    /// starts in the place's `cwd` and holds the `--base` permission set there;
-    /// your keys and the run's record stay here. Both ends need the same version
-    /// of exarch. If the place cannot build a sandbox, give the container
-    /// `--user 1000 --security-opt=unmask=ALL` and `bwrap`, or use `--base
-    /// dangerous`, where the container is the only wall. A run at a place is
-    /// resumed with the same `--at NAME`. You cannot combine this option with
-    /// `--vm`, `--chat`, `--extend` or `--restrict`.
-    #[arg(
-        long = "at",
-        value_name = "NAME",
-        conflicts_with_all = ["vm", "chat", "extend", "restrict"]
-    )]
-    pub at: Option<String>,
-
-    /// Share a host folder into the virtual machine.
-    ///
-    /// Give a path, with `:ro` after it to share it read-only. A folder whose
-    /// own name ends in `:ro` is given with a `/` after it. Repeat this option
-    /// to share several folders; none may hold another. A resumed run has the
-    /// folders that it had, unless you name others. This option requires `--vm`.
-    #[arg(
-        long = "folder",
-        value_name = "PATH[:ro]",
-        value_parser = parse_folder_spec
-    )]
-    pub folders: Vec<(std::path::PathBuf, bool)>,
 }
 
 impl Launch {
@@ -385,9 +360,8 @@ pub(crate) fn again(matches: &ArgMatches, less: &[&str]) -> Vec<OsString> {
 pub enum Command {
     /// Sign in to a plan: openai-chatgpt, openai-codex or xai-grok.
     ///
-    /// Add a new account, or name an account of this service to renew its
-    /// sign-in. Choose between signed-in accounts with `/model`. `/login`
-    /// offers the same flows inside a live session.
+    /// Add an account, or name one of this service's accounts to renew its sign-in. `/model`
+    /// chooses between accounts, and `/login` signs in from a window.
     Login {
         /// The sign-in service: openai-chatgpt, openai-codex or xai-grok.
         #[arg(value_parser = Login::named)]
@@ -398,67 +372,68 @@ pub enum Command {
         #[arg(long)]
         device_auth: bool,
     },
-    /// Remove a stored plan login.
+    /// Sign out of a plan.
     ///
-    /// Name an account, use `--all`, or leave both out. With neither, Exarch
-    /// removes the account if exactly one is signed in; otherwise it asks you
-    /// which account to remove.
+    /// Name an account, or give `--all`. With neither, the one account signed in is signed out;
+    /// where there are several, you are asked which.
     Logout {
-        /// Choose the account to sign out by its email address or account ID.
+        /// The account to sign out, by its email address or account ID.
         account: Option<String>,
-        /// Sign out of every stored account, across all sign-in services.
-        ///
-        /// You cannot use this option while also naming one account.
+        /// Sign out of every account of every service.
         #[arg(long, conflicts_with = "account")]
         all: bool,
     },
-    /// List the accounts signed in to Exarch, across all sign-in services.
+    /// List the accounts signed in, of every service.
     Accounts,
-    /// Render one agent's transcript from an Exarch or Synod run.
+    /// Write out one agent's transcript from an exarchate's record.
     ///
-    /// The run may be active: what its record holds up to the last whole line
-    /// is validated and synced before any output.
+    /// The exarchate may still be at work: its record is read, checked and synced up to the last
+    /// whole line before anything is written.
     Export {
-        /// A managed run directory or its `record.jsonl`.
+        /// An exarchate's `record.jsonl`, or the folder that holds it.
+        #[arg(value_name = "EXARCHATE")]
         run: std::path::PathBuf,
-        /// Select an agent by ID or name (including closed agents). Defaults to
-        /// the sole human root. Use `id:N` to disambiguate a numeric name.
+        /// An agent, by ID or name, closed ones too; by default, the one that answers to you.
+        ///
+        /// Give `id:N` where a name is a number.
         #[arg(long, value_name = "ID|NAME")]
         agent: Option<String>,
-        /// Write the transcript to this file instead of standard output.
+        /// Write the transcript to this new file instead of standard output.
         #[arg(long)]
         out: Option<std::path::PathBuf>,
     },
-    /// Open a window on a run that lives.
+    /// Open a window on an exarchate that lives.
     ///
-    /// Everything is there that its own window shows, except that on another
-    /// machine there is no `/model`, `/login`, `/providers` or `/limits`.
-    /// `/detach`, or closing the terminal, leaves the run alone; `/quit` ends it.
+    /// It is like the window that began it, but on another machine there is no `/model`,
+    /// `/login`, `/providers` or `/limits`. `/detach`, or closing the terminal, leaves the
+    /// exarchate alone; `/quit` ends it.
     Attach {
-        /// The name of the run's folder, or the beginning of the run's own name.
-        /// Not needed where only one lives.
+        /// The folder it works in, by path or name, or the beginning of its own name; not needed
+        /// where only one lives.
+        #[arg(value_name = "NAME")]
         run: Option<String>,
-        /// The machine that it lives on: a place that `config.ral` declares.
+        /// The machine it lives on: a place that `config.ral` declares.
         ///
-        /// It is not the place of the agent's shell, which the run itself knows.
+        /// Not the place of the agent's shell, which the exarchate knows itself.
         #[arg(long, value_name = "NAME")]
         at: Option<String>,
-        /// Use vi-style keys to edit prompts.
+        /// Edit prompts with vi keys.
         #[arg(long)]
         vi: bool,
     },
-    /// List the exarchates that live: name, folder, model, and whether each works.
+    /// List the exarchates that live: name, folder, model, and whether each is at work.
     List {
         /// The machine to ask: a place that `config.ral` declares.
         #[arg(long, value_name = "NAME")]
         at: Option<String>,
     },
-    /// End an exarchate that lives, as `/quit` in a window of it does.
+    /// End an exarchate that lives, as `/quit` in a window on it does.
     ///
-    /// Its windows see it end, and work that it has under way is stopped. `--resume` restores
-    /// it, unless nothing was said to it.
+    /// Its windows see it end, and work under way is stopped. `--resume` restores it, unless
+    /// nothing was said to it.
     Dissolve {
-        /// The name of its folder, or the beginning of its own; `exarch list` shows both.
+        /// The folder it works in, by path or name, or the beginning of its own name; `exarch
+        /// list` shows both.
         #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
         name: String,
     },

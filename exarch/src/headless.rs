@@ -21,10 +21,10 @@ use std::time::Instant;
 /// Stdout format for the root agent's reply in headless mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum OutputFormat {
-    /// Write the agent's final reply as readable ral text. This is the default.
+    /// The agent's final reply, as readable ral text.
     Text,
-    /// Write one JSON result object after the run ends. It contains the reply,
-    /// stop reason, turn count, duration, token use and cost.
+    /// One JSON object once the agent has replied: the reply, stop reason,
+    /// turn count, duration, token use and cost.
     Json,
 }
 
@@ -146,7 +146,7 @@ impl<'a> Headless<'a> {
         {
             r = Err(format!("writing reply: {e}"));
         }
-        self.note(format_args!("Run log: {run_dir}/{}", record::RECORD));
+        self.note(format_args!("Record: {run_dir}/{}", record::RECORD));
         self.note(format!(
             "[done] {} turns · {:.1}s · {}",
             self.turns,

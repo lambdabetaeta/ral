@@ -202,7 +202,7 @@ fn admission_refuses_two_roots_headless_and_one_name_twice() {
     });
     drop(run.write(second, None).unwrap());
     for (headless, reason) in [
-        (true, "exactly one open human root, not 2"),
+        (true, "exactly one open agent that answers to you, not 2"),
         (false, "both hold the open name"),
     ] {
         let mut options = options(Some((SeedKind::Prompt, "go on".into())));

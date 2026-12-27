@@ -249,7 +249,7 @@ pub(crate) fn chosen(
         }
     }
     Err(format!(
-        "exarch{} --resume found no published, resumable run with an open root under {project}",
+        "exarch{} --resume found no exarchate under {project} that it can resume, with an open agent that answers to you",
         launched.flag()
     ))
 }

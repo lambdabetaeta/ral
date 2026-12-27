@@ -84,7 +84,7 @@ fn headless_attends_the_hosts_exact_staged_prompt_in_both_formats() {
                 assert_eq!(json["is_error"], false);
             }
         }
-        let log = format!("Run log: {}/{}", host.run_dir(), record::RECORD);
+        let log = format!("Record: {}/{}", host.run_dir(), record::RECORD);
         assert!(shown.err.lines().any(|line| line == log), "{}", shown.err);
         let log = host.run_dir().path().join(record::RECORD);
         assert_eq!(host.end(), [] as [String; 0]);

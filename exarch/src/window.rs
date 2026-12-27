@@ -492,7 +492,7 @@ impl Window {
             }
             ToWindow::Trouble(trouble) => self.events.push_back(WindowEvent::Trouble(trouble)),
             ToWindow::Ended {} => self.end(Stream::Ended),
-            ToWindow::Greeting(_) => return Err(broken("the run greeted twice")),
+            ToWindow::Greeting(_) => return Err(broken("the exarchate greeted twice")),
         }
         Ok(())
     }
@@ -635,7 +635,7 @@ pub(crate) fn transcript(
             Some(Incoming::Word(ToWindow::Certified(line))) => certified = line,
             Some(Incoming::Word(ToWindow::Ended {})) | None => {
                 return Err(broken(format!(
-                    "the run ended before line {line} of its log was certified"
+                    "the exarchate ended before line {line} of its log was certified"
                 )));
             }
             Some(_) => {}
@@ -649,7 +649,7 @@ impl words::TextUpdate {
     fn apply(self, text: &mut String) -> io::Result<()> {
         if !text.is_char_boundary(self.keep) {
             return Err(broken(
-                "the run's unfinished text does not continue the window's",
+                "the exarchate's unfinished text does not continue the window's",
             ));
         }
         text.truncate(self.keep);

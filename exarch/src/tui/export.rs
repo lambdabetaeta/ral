@@ -102,7 +102,7 @@ fn export_standing(
     dest: Option<&Path>,
 ) -> io::Result<()> {
     if managed.run.try_stat(RECORD)?.is_none() {
-        return Err(io::Error::other("the run has not published a record"));
+        return Err(io::Error::other("it has not published a record yet"));
     }
     // Opened for writing: Windows syncs no other handle.
     let file = managed.run.open_update(RECORD)?;
@@ -162,7 +162,7 @@ fn select_agent<'a>(
         .collect::<Vec<_>>()
         .join(", ");
     let why = match (selector, first.is_some()) {
-        (None, _) => "this run does not have exactly one human root; use --agent".to_owned(),
+        (None, _) => "this exarchate does not have exactly one agent that answers to you; choose one with --agent".to_owned(),
         (Some(query), true) => format!("ambiguous agent {query:?}; select an explicit id:<N>"),
         (Some(query), false) => format!("no agent matches {query:?}"),
     };

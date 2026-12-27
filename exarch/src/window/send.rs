@@ -10,7 +10,7 @@ use crate::record::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
-const LOST: &str = "the window has lost the run; nothing was sent";
+const LOST: &str = "the window has lost the exarchate; nothing was sent";
 
 pub(super) struct ActionSender {
     window: Token,

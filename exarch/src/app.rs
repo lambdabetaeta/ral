@@ -273,7 +273,7 @@ impl ManagedRun {
     pub(crate) fn named(target: &Path) -> Result<Self, String> {
         let invalid = || {
             format!(
-                "{} is not a run directory or {RECORD} directly under an Exarch or Synod project's state",
+                "{} is not an exarchate's folder, or its {RECORD}, directly under an Exarch or Synod project's state",
                 shown(target)
             )
         };

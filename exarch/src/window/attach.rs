@@ -237,7 +237,7 @@ fn listed(place: &Place) -> io::Result<Vec<(String, Option<String>)>> {
         runs.push((run.to_owned(), greeting));
     }
     Err(io::Error::other(
-        "the link ended before the list of its runs did",
+        "the link ended before the list of its exarchates did",
     ))
 }
 
@@ -270,7 +270,7 @@ impl LiveRun {
                     };
                     format!("{}  {state} for {since}", session.model)
                 });
-                let doing = doing.as_deref().unwrap_or("no session");
+                let doing = doing.as_deref().unwrap_or("no agent");
                 format!("{}  {doing}", run_info.folder)
             }
         };

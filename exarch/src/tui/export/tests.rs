@@ -236,7 +236,7 @@ fn export_lists_closed_heads_on_ambiguity_and_renders_only_the_explicit_id() {
     let before = held.run.read(RECORD).unwrap();
     let dest = held.state.path().join("export.txt");
     for (selector, message) in [
-        (None, "exactly one human root"),
+        (None, "exactly one agent that answers to you"),
         (Some("2"), "ambiguous agent"),
         (Some("missing"), "no agent matches"),
     ] {

@@ -62,23 +62,23 @@ third-party crates compiled in.
 ANTHROPIC_API_KEY=…  cargo run -p exarch
 ```
 
-A REPL prompt (`▸`) opens. Each line is a new user message in the same
-conversation. All agents in a run share one `record.jsonl` under
-`$XDG_STATE_HOME/exarch/<project>/<run>/`; exarch prints its path at exit.
+A window on a new exarchate opens, with a prompt (`▸`). Each line is a new
+message to the focused agent. All agents of an exarchate share one `record.jsonl` under
+`$XDG_STATE_HOME/exarch/<project>/<exarchate>/`; exarch prints its path at the end.
 `/export <path>` renders the focused agent's certified transcript without
-flushing the run. `/quit` dissolves the exarchate; `/detach`, or closing the
+flushing the record. `/quit` dissolves the exarchate; `/detach`, or closing the
 terminal, leaves it to go on, and `exarch attach` comes back to it.
 
-`exarch export <run> [--agent <ID|NAME>] [--out <PATH>]` reads a run, active
-or not, up to the last whole line of its record. It accepts either the run
-directory or its `record.jsonl`. The sole human root is the default. Use
-`--agent` to select another agent, including a closed one; `--agent id:3`
+`exarch export <exarchate> [--agent <ID|NAME>] [--out <PATH>]` reads an
+exarchate's record, at work or not, up to its last whole line. It accepts the
+exarchate's folder or its `record.jsonl`. The one agent that answers to you is
+the default. Use `--agent` to select another, including a closed one; `--agent id:3`
 selects ID 3 even if an agent is named `3`. With no `--out`, export writes to
 stdout; it never overwrites an existing file.
 
-Run one headless exchange with `--prompt`; it implies `--headless`, writes the
-final reply to standard output, and exits. A file can still seed the interactive
-session, or run headlessly when combined with `--headless`:
+Answer one prompt without a window with `--prompt`; it implies `--headless`,
+writes the final reply to standard output, and exits. A file can give a window
+its opening prompt, or work without one when combined with `--headless`:
 
 ```
 cargo run -p exarch -- --prompt "list the rust files"
@@ -90,13 +90,13 @@ Type `/resume` for the other exarchates of the folder, the last used first: Ente
 attaches to one that is alive, and goes on with one that has ended; `d` dissolves one
 that is alive. The one you leave goes on too, unless nothing was said to it.
 
-Use `--resume [<run>]` to reopen a local run. With no path, exarch takes the one
-used last, and attaches to it if it is alive; a living one keeps what it was
+Use `--resume [<exarchate>]` to come back to an exarchate of this computer. With
+no path, exarch takes the one used here last, and attaches to it if it is alive; a living one keeps what it was
 started with, so other flags are refused. Reopening does not replay commands or
 restart interrupted work. Use `--continue` to explicitly continue interrupted work, or `--prompt` or `--file` to give a new task. Headless resume requires one
 of these and waits for the staged task's certified reply. Programs left
 running by a crash are not stopped by resume; a process that reopens the
-scratch path may write into the fresh scratch directory. A resumed run keeps
+scratch path may write into the fresh scratch directory. A resumed exarchate keeps
 its own model unless `--model` names another, and works in its own folder with
 the permissions that it had, unless `--base` names others.
 
@@ -108,8 +108,8 @@ the window.
 
 ## Providers and models
 
-Every provider with a key is auto-discovered and available; no flag names a
-provider. A key comes from its conventional variable in the environment, else
+Every provider with a key is auto-discovered and available; no flag is needed
+to enable one. A key comes from its conventional variable in the environment, else
 from the one saved with `/providers` in this computer's credential manager;
 the environment's wins. Variables are read into memory and scrubbed from the
 environment at startup so no spawned child inherits them.
@@ -195,7 +195,7 @@ provider's live model list (fetched from the provider and cached); the
 selection persists per project under `$XDG_STATE_HOME/exarch/<project>/`
 (beside that project's run logs) and is restored on the next start.
 Because it lives outside the working directory, the sandboxed agent cannot
-reach it. For headless or scripted runs, `--model <name>` sets the initial
+reach it. Without a window, `--model <name>` sets the initial
 model (its provider is the one available provider whose list contains it).
 On OpenRouter, `--via <tags>` pins the upstreams that serve it, comma-separated
 and most preferred first; a request none of them can serve fails rather than
@@ -203,8 +203,8 @@ falling back elsewhere.
 A model its provider does not list is never run. No provider is given a model
 of its own: with no `--model` and nothing saved — or a saved model that no
 longer stands or cannot be had now — your message waits until `/model` has
-picked one, with `/login` and `/providers` at hand if there is no account yet, and a headless run
-must pass `--model`.
+picked one, with `/login` and `/providers` at hand if there is no account yet, and a start
+without a window must pass `--model`.
 
 Every path above goes through XDG with Linux-shaped defaults, even on
 Windows: config lives under `%USERPROFILE%\.config\exarch`, state (session
@@ -216,7 +216,7 @@ payoff. Set `XDG_CONFIG_HOME`/`XDG_STATE_HOME` to relocate either.
 
 ## A shell elsewhere
 
-`exarch --at NAME` keeps the run's record and your keys here and runs the
+`exarch --at NAME` keeps the exarchate's record and your keys here and runs the
 agent's shell in a container or on another Linux machine, a *place* that
 `$XDG_CONFIG_HOME/exarch/config.ral` declares by the command that starts exarch
 there:

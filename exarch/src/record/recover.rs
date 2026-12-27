@@ -292,12 +292,12 @@ pub(crate) fn admit(
     if roots.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "the run has no open human root",
+            "the exarchate has no open agent that answers to you",
         ));
     }
     if options.headless && roots.len() != 1 {
         return Err(invalid(format!(
-            "a headless resume requires exactly one open human root, not {}",
+            "a headless resume needs exactly one open agent that answers to you, not {}",
             roots.len()
         )));
     }

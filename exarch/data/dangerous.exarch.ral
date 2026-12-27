@@ -2,9 +2,8 @@
 # names no subject, so each is `any`.  Use only when
 # something else is the trust boundary (e.g. a Docker container).
 #
-# Exarch still layers its own exclusions on top: its binary is never
-# runnable, its credential files are denied once some layer restricts
-# the filesystem, and every `--restrict` file is denied.
+# Exarch hides its binary only once some layer restricts commands, and
+# its credential, `--extend` and `--restrict` files only once one restricts files.
 #
 # Combine with `--restrict <FILE>` to "start permissive and
 # attenuate from there": the file, less those exclusions.
