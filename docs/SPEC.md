@@ -1380,7 +1380,7 @@ Rules: §17.4, §19.10, §20.5.
 from-json << '{"name":"Ada"}'
 ```
 
-It writes exactly the string, adding and removing nothing: a multiline literal begins at its opening quote. To indent the text under the command, write `<< !{dedent #'…'#}`; `dedent` also removes the blank lines at both ends, the final newline with them, and leaves a text of a single line indented. Whitespace after `<<` is required; there is no `<<<`, and `<<` feeds descriptor 0 only. A bare word after `<<`, a numeral included, is refused (P0001) as a mistaken heredoc: use a quoted, raw, interpolated or dereferenced string. A large here string is written while the reader reads, so a full pipe cannot deadlock the launch.
+It writes exactly the string, adding and removing nothing: a multiline literal begins at its opening quote. To indent the text under the command, write `<< !{dedent #'…'#}`; `dedent` (§15.4) also takes off the line break that opens the literal and the one that closes it, so that final newline goes. Whitespace after `<<` is required; there is no `<<<`, and `<<` feeds descriptor 0 only. A bare word after `<<`, a numeral included, is refused (P0001) as a mistaken heredoc: use a quoted, raw, interpolated or dereferenced string. A large here string is written while the reader reads, so a full pipe cannot deadlock the launch.
 
 ## 10. Scopes and handlers
 
@@ -2266,6 +2266,8 @@ zip          : ∀α. [α] → [α] → Returns [[α]]
 ### 15.4 Strings, numbers and shell text
 
 `upper`, `lower`, `dedent`, `slice` and `intercalate` work on text. `string-replace` performs one literal replacement and fails unless there is exactly one match. Regular expressions use the `re-` prefix; where regex support is not built in, the names still resolve and calling one fails with a feature error. `lines` splits by the line rule (§9.5) and `chars` into Unicode scalar values; the prelude adds `words`, `from-words`, `indent`, `repeat`, `pad-left` and `pad-right`.
+
+`dedent s` first takes off the frame: a whitespace-only first line with the line break after it, then a line break with the whitespace-only last line after it (`LF` or `CRLF`), at most one of each. The margin is the longest run of whitespace that begins every non-blank line. From every line, blank ones included, it then removes as much of the margin as the line begins with. Characters are compared, not counted, so a tab never matches a space. A text of one line therefore loses its indentation, and further blank lines at either end stay.
 
 `int` and `float` read a number or its text, ignoring surrounding whitespace. `int` takes a `Float` that is whole, but no text with a point: `int 3.0` fails. `str` writes any data as a `String`. `round x places` returns a `Float`, halves away from zero, for 0 to 308 places, and has an answer for every `Float`. What it rounds is the `Float` that `x` times the power of ten gives, so a number a hair below a half may go up: `round $[0.44999999999999996] $[1]` is 0.5. `floor` takes a finite, in-range `Float` and returns an `Int`; an `Int` is refused statically.
 

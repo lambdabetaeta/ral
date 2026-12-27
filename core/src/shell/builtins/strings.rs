@@ -7,7 +7,6 @@ use crate::fact::{
 };
 use crate::shell::runtime::{Settled, Value, View};
 use crate::ty::Kind;
-use std::borrow::Cow;
 
 use super::util::{line_list, read_lines, regex_failure};
 
@@ -221,51 +220,31 @@ pub(super) fn builtin_find_matches(args: &[Value]) -> Settled<Value> {
     })
 }
 
-/// Leading whitespace of `line` counted in *characters*, because [`dedent`] strips
-/// it with `chars().skip` — a byte count would slice mid-character.
-fn leading_whitespace_chars(line: &str) -> usize {
-    line.chars().take_while(|c| c.is_whitespace()).count()
+/// The longest prefix of `a` that also begins `b`.
+fn common_prefix<'a>(a: &'a str, b: &str) -> &'a str {
+    let shared = a.chars().zip(b.chars()).take_while(|(x, y)| x == y);
+    &a[..shared.map(|(c, _)| c.len_utf8()).sum()]
 }
 
-/// Strip the common leading whitespace — the minimum across non-blank lines — from
-/// `s`, dropping the blank framing lines a multi-line literal opens and closes with.
+/// Drop one blank framing line at each end, then from every line what it shares
+/// with the margin: the longest whitespace prefix of all non-blank lines.
 fn dedent(s: &str) -> String {
-    let lines = s.split('\n').collect::<Vec<_>>();
-    let start = lines.iter().position(|line| !line.trim().is_empty());
-    let Some(start) = start else {
-        return String::new();
+    let s = match s.split_once('\n') {
+        Some((first, rest)) if first.trim().is_empty() => rest,
+        _ => s,
     };
-    let end = lines
-        .iter()
-        .rposition(|line| !line.trim().is_empty())
-        .expect("start found a non-blank line");
-    let block = &lines[start..=end];
-    let min_indent = block
-        .iter()
-        .filter(|l| !l.trim().is_empty())
-        .map(|line| leading_whitespace_chars(line))
-        .min()
-        .expect("block contains a non-blank line");
-    // A lone content line is its own minimum; stripping would erase all its indent.
-    let min_indent = if start == end { 0 } else { min_indent };
-
-    block
-        .iter()
-        .enumerate()
-        .map(|(offset, line)| {
-            // Only the last line, and only if a `\n` followed it: that `\r` is half
-            // of a CRLF terminator the split already ate.  Interior ones stay.
-            let line = if start + offset == end && end + 1 < lines.len() {
-                line.strip_suffix('\r').unwrap_or(line)
-            } else {
-                line
-            };
-            if line.trim().is_empty() || min_indent == 0 {
-                Cow::Borrowed(line)
-            } else {
-                Cow::Owned(line.chars().skip(min_indent).collect::<String>())
-            }
-        })
+    let s = match s.rsplit_once('\n') {
+        Some((rest, last)) if last.trim().is_empty() => rest.strip_suffix('\r').unwrap_or(rest),
+        _ => s,
+    };
+    let margin = s
+        .split('\n')
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| &line[..line.len() - line.trim_start().len()])
+        .reduce(common_prefix)
+        .unwrap_or_default();
+    s.split('\n')
+        .map(|line| &line[common_prefix(line, margin).len()..])
         .collect::<Vec<_>>()
         .join("\n")
 }

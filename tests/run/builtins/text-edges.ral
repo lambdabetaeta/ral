@@ -7,21 +7,24 @@ let check = { |name expected actual|
     }
 }
 
-# dedent counts characters, not bytes: a no-break space is one column
-check 'dedent multibyte' "a\nb" !{dedent "\u{00A0}a\n b"}
-# blank lines pass through verbatim
-check 'dedent blank line' "a\n  \nb" !{dedent "  a\n  \n  b"}
-# interior CRLF is kept; the closing framing line takes the last terminator
-check 'dedent crlf' "a\r\nb" !{dedent "  a\r\n  b\r\n"}
-# the opening and closing newlines of a quoted block are framing
-check 'dedent framing' "foo\nbar" !{dedent "\n  foo\n  bar\n"}
+# the margin is a prefix of characters, not a count: a tab is never a space
+check 'dedent margin' [
+    "\tif x:\n    print(2)", "if x:\n\ty", "a\n b", 'hello'
+] !{map $dedent [
+    "\tif x:\n    print(2)", "\t\tif x:\n\t\t\ty", "\u{00A0}a\n\u{00A0} b", "  hello"
+]}
+# one blank line of frame goes at each end; other lines give up what they share of the margin
+check 'dedent frame' ["\na\n", "a\n\n\n  \nb", "a\r\nb"] !{map $dedent [
+    "\n\n  a\n\n", "  a\n\n \n    \n  b", " \r\n  a\r\n  b\r\n  "
+]}
+# framing an indented text and dedenting it gives it back
+let texts = ['a', "a\n  b", "\n\na", "a\n\n  \n\nb", "a\n  "]
+check 'dedent undoes indent' $texts !{map { |s| dedent "\n!{indent $[4] $s}\n    " } $texts}
 # only the common margin goes
 check 'dedent relative' "  let x = 1\nlet y = 2" !{dedent #'
       let x = 1
     let y = 2
 '#}
-# a lone line has no peers to share a margin with
-check 'dedent single line' "  hello" !{dedent "  hello"}
 
 # words splits on any run of whitespace and drops empties at both ends
 check 'words' [hello, world, foo] !{words " hello \tworld\nfoo "}

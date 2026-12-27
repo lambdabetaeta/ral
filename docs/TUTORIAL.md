@@ -154,7 +154,9 @@ Raise the hash level when literal text contains apostrophes:
     print('hello')
     '##
 
-Both string forms may span lines. `dedent` removes common indentation:
+Both string forms may span lines. `dedent` removes the line break that opens
+the literal, the one that closes it, and the indentation that all non-blank
+lines share:
 
     let query = dedent '
         SELECT name

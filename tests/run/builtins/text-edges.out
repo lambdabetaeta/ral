@@ -1,9 +1,7 @@
-ok: dedent multibyte
-ok: dedent blank line
-ok: dedent crlf
-ok: dedent framing
+ok: dedent margin
+ok: dedent frame
+ok: dedent undoes indent
 ok: dedent relative
-ok: dedent single line
 ok: words
 ok: re-split on a pattern
 ok: nub

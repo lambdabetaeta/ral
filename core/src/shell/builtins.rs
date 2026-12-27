@@ -142,7 +142,7 @@ builtin_registry! {
         doc: "lower <s>  — convert a string to lowercase.",
         call: |args, _mooring, _shell| strings::builtin_lower(args), },
     Dedent { names: ["dedent"], ty: scheme::str_to_str,
-        doc: "dedent <s>  — strip common leading whitespace from every non-empty line.",
+        doc: "dedent <s>  — drop one blank framing line at each end, then the indentation all non-blank lines share.",
         call: |args, _mooring, _shell| strings::builtin_dedent(args), },
     Intercalate { names: ["intercalate"], ty: scheme::intercalate,
         doc: "intercalate <sep> <items>  — interpose sep between every pair of items, concatenated as one string.",
