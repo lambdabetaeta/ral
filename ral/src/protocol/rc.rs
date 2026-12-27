@@ -2,12 +2,10 @@
 //! theme.
 
 use super::plugin::PluginHook;
-use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
-use ral_core::fact::{DecodeCause, DecodeFailure, Expected, Found};
 use ral_core::io::ansi::YELLOW;
 use ral_core::shell::runtime::Keymap;
-use ral_core::ty::{Ty, Typed};
+use ral_core::ty::Typed;
 
 /// What the rc settles for the host: its frontend knobs, its output theme, its
 /// plugins' hooks, and whether it registered a `prompt` and a `startup` block
@@ -32,7 +30,7 @@ pub(crate) struct RcSettings {
 /// The capability gate overrides this — a terminal resolved to
 /// [`Minimal`](ral_core::io::terminal::InteractiveMode::Minimal) gets the canonical
 /// reader whatever editor was asked for.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Datum, Typed, clap::ValueEnum)]
 pub(crate) enum Editor {
     /// Use a basic line editor with no raw terminal mode or plugin features.
     Minimal,
@@ -40,30 +38,6 @@ pub(crate) enum Editor {
     /// suggested text and highlighting. This is the default.
     #[default]
     Readline,
-}
-
-impl Typed for Editor {
-    fn ty() -> Ty {
-        Ty::string()
-    }
-}
-
-impl Datum for Editor {
-    fn encode(self) -> FOValue {
-        clap::ValueEnum::to_possible_value(&self)
-            .map_or_default(|v| v.get_name().to_string())
-            .encode()
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let name = String::decode(v)?;
-        <Self as clap::ValueEnum>::from_str(&name, true).map_err(|_| {
-            DecodeFailure::new(DecodeCause::Shape {
-                expected: Expected::StringLiterals(vec!["minimal".into(), "readline".into()]),
-                found: Found::of(v),
-            })
-        })
-    }
 }
 
 /// Styling applied to ral-computed values printed at the REPL prompt.

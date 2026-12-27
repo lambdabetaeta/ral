@@ -144,25 +144,11 @@ impl Completer for RalHelper {
 
 // ── Hinter / Highlighter / Validator / Helper ────────────────────────────
 
-/// Ghost-text hint returned by `Hinter`.
-///
-/// Wraps the suggestion suffix so that `completion()` returns the text,
-/// enabling rustyline to insert it on right-arrow at end-of-line.
-pub(super) struct GhostHint(String);
-
-impl rustyline::hint::Hint for GhostHint {
-    fn display(&self) -> &str {
-        &self.0
-    }
-    fn completion(&self) -> Option<&str> {
-        Some(&self.0)
-    }
-}
-
 impl Hinter for RalHelper {
-    type Hint = GhostHint;
+    /// The ghost text, which right-arrow inserts at the end of the line.
+    type Hint = String;
 
-    fn hint(&self, line: &str, pos: usize, _ctx: &Context<'_>) -> Option<GhostHint> {
+    fn hint(&self, line: &str, pos: usize, _ctx: &Context<'_>) -> Option<String> {
         self.draw(line, pos);
         self.drawn
             .borrow()
@@ -170,7 +156,7 @@ impl Hinter for RalHelper {
             .iter()
             .rev()
             .find_map(|mark| match mark {
-                Mark::Ghost(text) if !text.is_empty() => Some(GhostHint(text.clone())),
+                Mark::Ghost(text) if !text.is_empty() => Some(text.clone()),
                 _ => None,
             })
     }

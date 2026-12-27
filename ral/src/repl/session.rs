@@ -1,9 +1,8 @@
 //! REPL session state machine.
 //!
 //! [`Session`] owns the long-lived state of an interactive shell — the
-//! engine's transport, the REPL [`Host`](super::host::ReplHost), the
-//! line-editing [`Frontend`], and the exit code that will be returned to the
-//! OS. It holds no `Shell`.
+//! engine's transport, the REPL [`Host`](super::host::ReplHost) and the
+//! line-editing [`Frontend`]. It holds no `Shell`.
 //!
 //! Process setup (signals, terminal claim, panic hook) and frontend
 //! construction live in the [`boot`] submodule; this file holds the state
@@ -16,6 +15,7 @@ use ral_core::errln;
 use ral_core::io::terminal::TerminalState;
 use ral_core::process::interrupt_epoch;
 use ral_core::sync::LockExt as _;
+use std::ops::ControlFlow;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -28,13 +28,6 @@ use crate::own_failure;
 use crate::protocol::STARTUP_HOOK;
 use crate::protocol::boot::{Boot, REPL, settle};
 use crate::protocol::rc::OutputTheme;
-
-/// Per-iteration loop control: stay in the loop, or break out and return
-/// the recorded exit code.
-pub(super) enum Flow {
-    Continue,
-    Break,
-}
 
 /// Long-lived interactive shell state.
 ///
@@ -55,9 +48,6 @@ pub(super) struct Session {
     /// [`interrupt_epoch`] as the last read ended.
     epoch: u64,
     terminal: TerminalState,
-    /// Exit status to return when the loop ends.  Set by `exit` inside
-    /// the evaluator; otherwise stays 0 on a clean EOF.
-    exit_code: u8,
     /// Last, so the terminal goes back only after everything above is done
     /// with it.
     _claim: boot::TerminalClaim,
@@ -130,7 +120,6 @@ impl Session {
             stopped: false,
             epoch: interrupt_epoch(),
             terminal,
-            exit_code: 0,
             _claim: claim,
         })
     }
@@ -140,22 +129,24 @@ impl Session {
     /// panic-unwind exit as well as this orderly one.
     pub(super) fn run(mut self) -> ExitCode {
         ral_core::dbg_trace!("repl", "entering REPL loop");
-        while matches!(self.iterate(), Flow::Continue) {}
-        ExitCode::from(self.exit_code)
+        loop {
+            if let ControlFlow::Break(code) = self.iterate() {
+                return ExitCode::from(code);
+            }
+        }
     }
 
-    /// Run one iteration: draw prompt, read, eval.  Returns `Break` when the
-    /// frontend ends the session, the evaluator returns an exit code, or the
-    /// session has ended.
-    fn iterate(&mut self) -> Flow {
+    /// Run one iteration: draw prompt, read, eval.  Breaks with the exit code
+    /// when the frontend ends the session, a line exits, or the session has
+    /// ended.
+    fn iterate(&mut self) -> ControlFlow<u8> {
         let t: &dyn Transport = &*self.transport;
         // A cancelled session scope ends the session.  Cancellation is one-way,
         // so after a SIGTERM/SIGHUP or a Ctrl-\ every future iteration would
         // fail with the same cause; exit with its code instead of dealing the
         // user an unusable prompt.
         if let Ok(Some(code)) = t.session_ended() {
-            self.exit_code = code;
-            return Flow::Break;
+            return ControlFlow::Break(code);
         }
 
         // Acknowledge handled signals at the prompt boundary: the unwind
@@ -173,14 +164,13 @@ impl Session {
         let read = self.frontend.read(&prompt, interrupted);
         self.epoch = interrupt_epoch();
         if let Ok(Some(code)) = t.session_ended() {
-            self.exit_code = code;
-            return Flow::Break;
+            return ControlFlow::Break(code);
         }
         match read {
             Read::Line(input) => {
                 let trimmed = input.trim();
                 if trimmed.is_empty() {
-                    return Flow::Continue;
+                    return ControlFlow::Continue(());
                 }
                 let kept = self.host.history.lock_ignore_poison().record(trimmed);
                 if let Err(why) = kept {
@@ -188,27 +178,20 @@ impl Session {
                 }
                 self.eval(trimmed)
             }
-            Read::Again => Flow::Continue,
-            Read::End(code) => {
-                self.exit_code = code;
-                Flow::Break
-            }
+            Read::Again => ControlFlow::Continue(()),
+            Read::End(code) => ControlFlow::Break(code),
         }
     }
 
-    /// Evaluate one non-empty trimmed input line, recording any exit
-    /// code so [`run`](Self::run) can break cleanly.
-    fn eval(&mut self, trimmed: &str) -> Flow {
+    /// Evaluate one non-empty trimmed input line.
+    fn eval(&mut self, trimmed: &str) -> ControlFlow<u8> {
         match step(trimmed, &*self.transport, &self.host, &self.theme) {
-            Step::Continue => Flow::Continue,
+            Step::Continue => ControlFlow::Continue(()),
             Step::Interrupted => {
                 self.stopped = true;
-                Flow::Continue
+                ControlFlow::Continue(())
             }
-            Step::Exit(c) => {
-                self.exit_code = c;
-                Flow::Break
-            }
+            Step::Exit(code) => ControlFlow::Break(code),
         }
     }
 }

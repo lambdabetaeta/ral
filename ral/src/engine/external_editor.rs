@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
@@ -126,13 +127,7 @@ impl Workspace {
         let workspace = Self {
             directory: cleanup.directory(),
             cleanup,
-            file: EntryName::parse(OsStr::new("buffer.ral")).map_err(|e| {
-                workspace_io(
-                    EditorWorkspaceStep::BufferPath,
-                    Some(quote_native(OsStr::new("buffer.ral"))),
-                    &io::Error::from(e),
-                )
-            })?,
+            file: EntryName::parse(OsStr::new("buffer.ral")).expect("an entry name"),
         };
         match workspace.write(shell, bytes) {
             Ok(()) => Ok(workspace),
@@ -148,13 +143,7 @@ impl Workspace {
             .map_err(|e| {
                 workspace_io(
                     EditorWorkspaceStep::CreateBuffer,
-                    Some(quote_native(
-                        self.directory
-                            .real()
-                            .as_path()
-                            .join(self.file.as_os_str())
-                            .as_os_str(),
-                    )),
+                    Some(quote_native(self.buffer().as_os_str())),
                     &e,
                 )
             })?
@@ -162,13 +151,7 @@ impl Workspace {
             .map_err(|e| {
                 workspace_io(
                     EditorWorkspaceStep::WriteBuffer,
-                    Some(quote_native(
-                        self.directory
-                            .real()
-                            .as_path()
-                            .join(self.file.as_os_str())
-                            .as_os_str(),
-                    )),
+                    Some(quote_native(self.buffer().as_os_str())),
                     &e,
                 )
             })
@@ -195,9 +178,12 @@ impl Workspace {
         })
     }
 
+    fn buffer(&self) -> PathBuf {
+        self.directory.real().as_path().join(self.file.as_os_str())
+    }
+
     fn path(&self) -> Settled<String> {
-        let path = self.directory.real().as_path().join(self.file.as_os_str());
-        ral_core::path::utf8(&path)
+        ral_core::path::utf8(&self.buffer())
             .map(str::to_owned)
             .map_err(|e| path_failure(&e))
     }
@@ -239,13 +225,7 @@ impl Workspace {
             .map_err(|e| {
                 workspace_io(
                     EditorWorkspaceStep::LocateBuffer,
-                    Some(quote_native(
-                        self.directory
-                            .real()
-                            .as_path()
-                            .join(self.file.as_os_str())
-                            .as_os_str(),
-                    )),
+                    Some(quote_native(self.buffer().as_os_str())),
                     &e,
                 )
             })?;
