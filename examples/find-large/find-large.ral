@@ -6,16 +6,12 @@
 
 let [root] = args
 
-# `glob` skips hidden files; `find -type f` does not.
-let walk = { |dir|
-    flat-map { |e|
-        let path = "$dir/$e[name]"
-        if $[$e[type] == `dir] { walk $path }
-        elsif $[$e[type] == `file] { return [[path: $path, size: $e[size]]] }
-        else { return [] }
-    } !{list-dir $dir}
+# `glob-all` sees hidden files, as `find` does.
+let files = within [dir: $root] {
+    let paths = filter { |p| $[not !{is-link $p} && !{is-file $p}] } !{glob-all '**/*'}
+    map { |p| return [path: "$root/$p", size: !{file-info $p}[size]] } $paths
 }
 
-let by-size = sort-list-by { |f| return $f[size] } !{walk $root}
+let by-size = sort-list-by { |f| return $f[size] } $files
 
 for !{take $[10] !{reverse $by-size}} { |f| echo "$f[size]\t$f[path]" }

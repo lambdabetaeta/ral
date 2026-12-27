@@ -7,22 +7,18 @@
 
 let [a, b] = args
 
-# `glob` skips hidden files; `diff -r` does not.
-let walk = { |dir rel|
-    flat-map { |e|
-        if $[$e[type] == `dir] { walk "$dir/$e[name]" "$rel$e[name]/" }
-        else { return ["$rel$e[name]"] }
-    } !{list-dir $dir}
-}
-
 # A symlink is compared by its target.
 let content = { |p|
     if !{is-link $p} { return "-> !{option-or '' !{file-info $p}[target]}" }
     else { return !{sha256sum < $p | from-words}[0] }
 }
 
+# `glob-all` sees hidden files, as `diff -r` does.
 let scan = { |root|
-    fold { |m p| return [...$m, $p: !{content "$root/$p"}] } [:] !{walk $root ''}
+    within [dir: $root] {
+        let names = filter { |p| $[!{is-link $p} || not !{is-dir $p}] } !{glob-all '**/*'}
+        fold { |m p| return [...$m, $p: !{content $p}] } [:] $names
+    }
 }
 
 let old = scan $a

@@ -3,23 +3,14 @@
 # unreadable subdirectory makes find warn and exit 1, yet the script exits 0
 # with a plausible count, so `flatten-dir src out && rm -rf src` deletes files
 # that were never copied.  Piping into the loop catches the status but scopes
-# the counters to a subshell.  Here `list-dir` raises, and `fold` threads a
+# the counters to a subshell.  Here `glob-all` raises, and `fold` threads a
 # value.
 
 let [root, dst] = args
 mkdir -p -- $dst
 
-# `glob` skips hidden files; `find -type f` does not.
-let walk = { |dir|
-    flat-map { |e|
-        let path = "$dir/$e[name]"
-        if $[$e[type] == `dir] { walk $path }
-        elsif $[$e[type] == `file] { return [$path] }
-        else { return [] }
-    } !{list-dir $dir}
-}
-
-let files = sort-text !{walk $root}
+# `glob-all` sees hidden files, as `find` does.
+let files = within [dir: $root] { filter { |p| $[not !{is-link $p} && !{is-file $p}] } !{glob-all '**/*'} }
 
 # The first of name, 1-name, 2-name, … that is not taken.
 let place = { |name n|
@@ -32,8 +23,8 @@ let place = { |name n|
 }
 
 let renamed = fold { |renamed p|
-    let target = place !{file-info $p}[name] $[0]
-    cp -- $p $target[dest]
+    let target = place !{file-info "$root/$p"}[name] $[0]
+    cp -- "$root/$p" $target[dest]
     if $target[clash] { return $[$renamed + 1] } else { return $renamed }
 } $[0] $files
 
