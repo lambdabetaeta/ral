@@ -358,7 +358,7 @@ impl PendingDrain {
         };
         drop(sink);
         drop(window);
-        result.and(refused.map_err(|e| Lost::Sink(stream, e)))
+        result.and_then(|()| refused.map_err(|e| Lost::Sink(stream, e)))
     }
 }
 
@@ -419,7 +419,7 @@ fn deliver_unix(
 ) -> Result<(), Lost> {
     let mut refused = Ok(());
     pass_on(reader, wake, sink, &mut refused, scope, on_wake)
-        .and(refused.map_err(|e| Lost::Sink(stream, e)))
+        .and_then(|()| refused.map_err(|e| Lost::Sink(stream, e)))
 }
 
 #[cfg(unix)]
