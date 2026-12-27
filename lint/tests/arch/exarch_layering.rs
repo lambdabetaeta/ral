@@ -1,4 +1,4 @@
-//! The module graph of exarch: a layered DAG, whose frontends reach agents through the port or,
+//! The module graph of exarch: a layered DAG, whose frontends reach agents through the agent directory or,
 //! for the TUI, a window on the run.
 
 use ral_lint::{Graph, assert_layered, crate_graph, workspace_root};
@@ -16,17 +16,17 @@ const LAYERED: [(&str, &str); 24] = [
     ("agent", "host"),
     ("host", "tui"),
     ("host", "headless"),
-    ("agent", "port"),
-    ("bus", "port"),
-    ("port", "host"),
-    ("port", "headless"),
+    ("agent", "agent_directory"),
+    ("bus", "agent_directory"),
+    ("agent_directory", "host"),
+    ("agent_directory", "headless"),
     ("host", "vm"),
-    ("port", "vm"),
+    ("agent_directory", "vm"),
     ("vm", "product"),
     ("product", "folders"),
     ("provider", "window"),
     ("record", "window"),
-    ("port", "window"),
+    ("agent_directory", "window"),
     ("window", "tui"),
 ];
 
@@ -42,18 +42,18 @@ fn exarch_modules_form_a_dag() {
 }
 
 #[test]
-fn frontends_reach_agents_through_the_port() {
+fn frontends_reach_agents_through_the_agent_directory() {
     let graph = graph();
     for (m, forbidden) in [
-        ("tui", &["agent", "bus", "host", "port"][..]),
+        ("tui", &["agent", "bus", "host", "agent_directory"][..]),
         ("headless", &["agent", "bus", "host"][..]),
         ("vm", &["agent", "bus"][..]),
         ("folders", &["agent", "bus"][..]),
-        ("product", &["agent", "bus", "host", "port"][..]),
+        ("product", &["agent", "bus", "host", "agent_directory"][..]),
     ] {
         for d in forbidden {
             if let Some(at) = graph[m].get(*d) {
-                let through = if m == "tui" { "window" } else { "port" };
+                let through = if m == "tui" { "window" } else { "agent_directory" };
                 panic!("`{m}` names `{d}` directly at {at}: reach agents through `{through}`");
             }
         }

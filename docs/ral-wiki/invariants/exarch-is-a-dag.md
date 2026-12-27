@@ -13,7 +13,7 @@
 
 ## Where
 
-`lint/tests/arch/exarch_layering.rs`, over every production `crate::` reference between top-level modules (`main` counts as `lib`; test scaffolding is skipped): `exarch_modules_form_a_dag` rejects a cycle and every violated `LAYERED` pair; `frontends_reach_agents_through_the_port` pins the frontend reach and the `vm` rule. The full layering is on [[map/exarch|exarch]].
+`lint/tests/arch/exarch_layering.rs`, over every production `crate::` reference between top-level modules (`main` counts as `lib`; test scaffolding is skipped): `exarch_modules_form_a_dag` rejects a cycle and every violated `LAYERED` pair; `frontends_reach_agents_through_the_agent_directory` pins the frontend reach and the `vm` rule. The full layering is on [[map/exarch|exarch]].
 
 ## See also
 
