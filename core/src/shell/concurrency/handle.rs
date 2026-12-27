@@ -7,7 +7,6 @@ use crate::io::{ByteBuffer, Retained, Streams};
 use crate::process::{CancelCause, ScopeNode, note_ending};
 use crate::shell::runtime::{Done, End, UNREPORTED, Value, View};
 use crate::sync::LockExt as _;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -73,7 +72,10 @@ impl Handle {
 #[derive(Debug)]
 enum HandleState {
     Running,
-    Stopping,
+    /// Muted by the `race` that it lost: if watched, it says no more.
+    Stopping {
+        muted: bool,
+    },
     Ended {
         ended: Stamp,
         result: Option<Box<CompletedHandle>>,
@@ -83,7 +85,7 @@ enum HandleState {
 impl HandleState {
     fn ended(&self) -> Option<Stamp> {
         match self {
-            Self::Running | Self::Stopping => None,
+            Self::Running | Self::Stopping { .. } => None,
             Self::Ended { ended, .. } => Some(*ended),
         }
     }
@@ -144,8 +146,6 @@ struct HandleData {
     title: String,
     started: Stamp,
     home: ScopeNode,
-    /// Set for a `race`'s loser: a watched one says no more.
-    muted: AtomicBool,
 }
 
 impl PartialEq for HandleInner {
@@ -170,7 +170,6 @@ impl HandleInner {
             title,
             started: Stamp::now(),
             home,
-            muted: AtomicBool::default(),
         }));
         let permit = CompletionPermit(Some(handle.clone()));
         (handle, permit)
@@ -189,11 +188,8 @@ impl HandleInner {
     }
 
     pub(crate) fn is_muted(&self) -> bool {
-        self.0.muted.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn mute(&self) {
-        self.0.muted.store(true, Ordering::Release);
+        let state = self.0.state.lock_ignore_poison();
+        matches!(*state, HandleState::Stopping { muted: true })
     }
 
     /// The worker's own cancellation node, below its parent's scope.
@@ -220,7 +216,7 @@ impl HandleInner {
             .saturating_duration_since(self.started().mono);
         let sample = match &*state {
             HandleState::Running => Sample::Running(running()),
-            HandleState::Stopping => Sample::Stopping,
+            HandleState::Stopping { .. } => Sample::Stopping,
             HandleState::Ended {
                 result: Some(completed),
                 ..
@@ -259,7 +255,7 @@ impl HandleInner {
         let mut state = self.0.state.lock_ignore_poison();
         match &mut *state {
             HandleState::Running => Sample::Running(()),
-            HandleState::Stopping => Sample::Stopping,
+            HandleState::Stopping { .. } => Sample::Stopping,
             HandleState::Ended { result, .. } => result
                 .take()
                 .map_or(Sample::Consumed, |c| Sample::Ready(*c)),
@@ -271,14 +267,23 @@ impl HandleInner {
     /// completion out to `Consumed` and drops it outside the lock; otherwise
     /// nothing.
     pub(crate) fn claim_and_stop(&self) {
+        self.claim_and_leave(HandleState::Stopping { muted: false });
+    }
+
+    /// [`Self::claim_and_stop`], for a `race`'s loser.
+    pub(crate) fn claim_and_mute(&self) {
+        self.claim_and_leave(HandleState::Stopping { muted: true });
+    }
+
+    fn claim_and_leave(&self, stopping: HandleState) {
         let mut state = self.0.state.lock_ignore_poison();
         let discarded = match &mut *state {
             HandleState::Running => {
                 self.0.home.cancel(CancelCause::Cancelled);
-                *state = HandleState::Stopping;
+                *state = stopping;
                 return;
             }
-            HandleState::Stopping => return,
+            HandleState::Stopping { .. } => return,
             HandleState::Ended { result, .. } => result.take(),
         };
         drop(state);
@@ -292,7 +297,7 @@ impl HandleInner {
         let completed = Box::new(CompletedHandle { written, end, done });
         let (result, discarded) = match &*state {
             HandleState::Running => (Some(completed), None),
-            HandleState::Stopping => (None, Some(completed)),
+            HandleState::Stopping { .. } => (None, Some(completed)),
             HandleState::Ended { .. } => {
                 unreachable!("only the sole permit publishes")
             }
@@ -440,6 +445,19 @@ mod tests {
             assert_eq!(sample.is_live(), live, "{sample:?}");
             assert_eq!(sample.has_ended(), !live, "{sample:?}");
             assert_eq!(sample.is_claimed(), claimed, "{sample:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_worker_that_the_race_itself_stops_is_muted() {
+        for (cancelled, muted) in [(false, true), (true, false)] {
+            let (handle, _permit, _, _) = make_handle();
+            if cancelled {
+                handle.claim_and_stop();
+            }
+            handle.claim_and_mute();
+            assert_eq!(handle.sample(), Sample::Stopping);
+            assert_eq!(handle.is_muted(), muted);
         }
     }
 
