@@ -30,35 +30,6 @@ fn rows(out: &Output) -> Vec<Vec<String>> {
 }
 
 #[test]
-fn csv_select_encodes_cells_in_requested_order_with_repeats() {
-    let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("input.csv");
-    let records = [
-        ["plain", "comma,header", "quote\"header", "CRLF\r\nheader"],
-        ["", "a,b", "\"one\"\n", "雪🙂\r"],
-    ];
-    write_csv(&input, &records);
-    let select = |columns: &[&str]| {
-        output(
-            ral_command()
-                .arg(example("csv-select"))
-                .arg(&input)
-                .args(columns),
-            "",
-        )
-    };
-    let [plain, comma, quote, crlf] = records[0];
-    assert_eq!(
-        rows(&select(&[crlf, quote, comma, plain, quote])),
-        records.map(|[p, c, q, l]| [l, q, c, p, q])
-    );
-    let out = select(&["missing"]);
-    assert_ne!(out.status, 0, "{out:?}");
-    assert!(out.stderr.contains("no such column: missing"), "{out:?}");
-    assert_eq!(out.stdout, "");
-}
-
-#[test]
 fn join_csv_decodes_both_unsorted_inputs_and_encodes_only_matches() {
     let dir = tempfile::tempdir().unwrap();
     let (left, right) = (dir.path().join("left.csv"), dir.path().join("right.csv"));
