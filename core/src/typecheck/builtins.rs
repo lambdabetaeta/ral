@@ -447,6 +447,8 @@ pub mod scheme {
     // has :: ∀α. Map<α> → Str → F Bool
     scheme!(has<av: Kind::Any>: [Ty::map(Ty::var(av)), Ty::string()] -> Ty::bool());
 
+    scheme!(elem<av: Kind::Data>: [Ty::var(av), Ty::list(Ty::var(av))] -> Ty::bool());
+
     scheme!(sort_indices<kv: Kind::Number>: [Ty::list(Ty::var(kv))] -> Ty::list(Ty::int()));
 
     // ── Strings & paths ──────────────────────────────────────────────────

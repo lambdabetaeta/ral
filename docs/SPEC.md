@@ -2191,7 +2191,7 @@ Each is a computation: a `let` binds what it returns and `!{…}` splices it. Ea
 
 ### 15.3 Values and collections
 
-`length`, `nth`, `range start end` (end exclusive), `keys`, `has` and `sort-indices` are builtins. `sort-indices` returns the zero-based positions in stable ascending order of a list of numbers: `sort-indices $[[3, 1, 1]]` is `[1, 2, 0]`. `range` builds at most 10 000 000 integers; a longer span fails before any of the list is built, and `try` catches it. To count further, let a block call itself last (§5.6): it holds one number at a time.
+`length`, `nth`, `range start end` (end exclusive), `keys`, `has`, `elem` and `sort-indices` are builtins. `sort-indices` returns the zero-based positions in stable ascending order of a list of numbers: `sort-indices $[[3, 1, 1]]` is `[1, 2, 0]`. `range` builds at most 10 000 000 integers; a longer span fails before any of the list is built, and `try` catches it. To count further, let a block call itself last (§5.6): it holds one number at a time.
 
 The prelude's list combinators:
 

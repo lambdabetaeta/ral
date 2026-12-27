@@ -439,14 +439,6 @@ let styled = { |style text|
 # prefix hides them from `help`; plugin handlers call them directly
 # without going through any prelude wrapper layer.
 
-## Test if x is an element of items.
-let elem = { |x items|
-    if !{is-empty $items} { return false } else {
-        let [head, ...rest] = $items
-        if $[$head == $x] { return true } else { elem $x $rest }
-    }
-}
-
 ## Test if items contains x (collection-first; delegates to `elem`).
 let contains = { |items x| elem $x $items }
 

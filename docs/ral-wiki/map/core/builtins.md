@@ -1,6 +1,6 @@
 ---
-generated_at_commit: 8cf9e65f383875e065251e8325c0fe757319cf30
-generated_at_date: 2026-12-24
+generated_at_commit: 4e64d7411ab17b63e947b94c2dd2862d7e526416
+generated_at_date: 2026-12-27
 covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/builtins.rs, core/src/uutils.rs]
 ---
 
@@ -28,7 +28,7 @@ covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/bui
 
 - `ambient.rs` — `cwd`, `args`, `user`, `home`, `nproc`, `env` ([[decisions/261005_ambient-reads-are-builtins|ambient-reads-are-builtins]]).
 - `codecs.rs` — the `from-*` and `to-*` codecs, in-memory `bytes-to-string`, and `echo`, whose arguments the machine has already judged (`check_base_argv`, [[map/core/exec|exec]]; [[design/codecs|codecs]]).
-- `collections.rs` — `nth`, `length`, `range`, `sort-indices` and `fold-lines`, the sole core builtin that applies a function. The list combinators are in the [[map/core/prelude|prelude]].
+- `collections.rs` — `nth`, `length`, `range`, `elem`, `sort-indices` and `fold-lines`, the sole core builtin that applies a function. The list combinators are in the [[map/core/prelude|prelude]].
 - `predicates.rs` (`keys`, `has`), `strings.rs` (string, regex and coercion), `math.rs` (`round`, `floor`); equality and order are `Value::equals` and `Value::compare`.
 - `fs.rs` — the path predicates, `list-dir`, `file-info`, `glob`, `resolve-path`, `absolute-path`, `abbreviate-home`, `temp-dir`, `temp-file`; `with-temp-*` are the prelude's ([[map/core/prelude|prelude]]).
 - `shell.rs` — `cd`. `misc.rs` — `clear`, `reset`, `fail`, `raise`, `exit`, `warn`, `ask`, `builtin_surface` ([[decisions/261105_the-error-record|the-error-record]]).

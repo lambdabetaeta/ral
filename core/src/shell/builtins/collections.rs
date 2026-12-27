@@ -27,6 +27,16 @@ pub(super) fn builtin_length(args: &[Value]) -> Settled<Value> {
     Ok(Value::int(n as i64))
 }
 
+/// `x == head` for some element, stopping at the first; refuses what `==` refuses.
+pub(super) fn builtin_elem(args: &[Value]) -> Settled<Value> {
+    for head in args[1].as_list("elem")?.iter() {
+        if head.equals(&args[0])? {
+            return Ok(Value::bool(true));
+        }
+    }
+    Ok(Value::bool(false))
+}
+
 pub(super) fn builtin_sort_indices(args: &[Value]) -> Settled<Value> {
     let keys = args[0].as_list("sort-indices")?;
     // Every key a number before any is compared: `sort_by` wants a total order.
@@ -95,6 +105,22 @@ mod tests {
                 "{keys}"
             );
         }
+    }
+
+    /// A hook's arguments are unchecked: as with `==`, a block is refused
+    /// only if reached before a match.
+    #[test]
+    fn elem_stops_at_the_first_match() {
+        let block = Value::builtin(std::sync::Arc::new(crate::builtin::BuiltinEntry::new(
+            "block".into(),
+            crate::typecheck::builtins::scheme::length,
+            "test block",
+            crate::builtin::BuiltinBody::Static(|args, _, _| Ok(args[0].clone())),
+        )));
+        let elem = |items| builtin_elem(&[Value::int(1), Value::list(items)]);
+        let found = elem(vec![Value::int(1), block.clone()]);
+        assert_eq!(found.unwrap(), Value::bool(true));
+        assert!(elem(vec![block, Value::int(1)]).is_err());
     }
 
     #[test]
