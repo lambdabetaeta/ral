@@ -1786,7 +1786,7 @@ So, each under no other grant, where to run a program it must also be readable (
 | ``[deny: [run: [`name rm]]]`` | as before | all but `rm` | as before |
 | ``[allow: [run: [`name git]], deny: [net: [`any]]]`` | as before | `git` alone | none |
 
-A side left out says nothing, and `grant []` changes nothing. `` `any `` holds every subject of its list and names no place: every file, program or verb, or the network or the GPU. Beside places under `read` or `write` it absorbs them; a program named beside it under `run` is still named, and so read (§12.3). It is not `` `absolute / ``, which states a place, and a stated write reaches the Unix sockets beneath it (§12.4). `deny` takes `` `any `` for `net`, `gpu`, `editor` and `shell`, and refuses it for `read`, `write` and `run` when the grant runs; to allow no file or no program, write `allow: [read: []]` or `allow: [run: []]`.
+A side left out says nothing, and `grant []` changes nothing. `` `any `` holds every subject of its list and names no place: every file, program or verb, or the network or the GPU. Beside places under `read` or `write` it absorbs them; a program named beside it under `run` is still named, and so read (§12.3). Of files it allows what `` `absolute / `` does. `deny` takes `` `any `` for `net`, `gpu`, `editor` and `shell`, and refuses it for `read`, `write` and `run` when the grant runs; to allow no file or no program, write `allow: [read: []]` or `allow: [run: []]`.
 
 **Composition.** A nested grant only narrows: nothing restores what an outer grant or a session profile withheld.
 
@@ -1937,7 +1937,7 @@ A `deny` may name a path that does not exist yet. ral's own check refuses what i
 
 No grant admits a write onto a binary that the sandbox pinned at startup (§28.2).
 
-**Sockets.** A sandboxed program reaches a Unix socket bound outside its sandbox only beneath a place that a grant states as written, `/` included, and `` `any `` states none. There is one exception: where some grant denies files, none restricts which may be written, and none withholds the network, `` `any `` is taken as `` `absolute / ``, so that a grant that only denies files does not lose every socket (though a write denial closes some on Linux and in a guest, §29.3, §30.1). A sandbox built under grants that restrict no file, to withhold the GPU, say, admits none. Which systems hold this is §29.3 and §31.
+**Sockets.** A sandboxed program reaches a Unix socket bound outside its sandbox only where it may write, and none at all where some grant, with those around it, leaves writing everywhere and yet restricts the programs, the network or the GPU: such a grant names no place whose sockets it could mean. So ``deny: [write: [`cwd tests]]`` alone keeps every socket but those in `tests`, ``deny: [gpu: [`any]]`` keeps none, and ``allow: [write: [`cwd .]], deny: [net: [`any]]`` keeps those in the project. Neither a nested grant nor a denial ever opens a socket. Which systems hold this is §29.3 and §31.
 
 On Linux, under grants that restrict (§28.1), ral opens no process's memory, to read or to write: procfs's `mem` is refused by whatever path or link it is reached. ral's own memory holds what confines a command. In a guest the kernel refuses it, whatever the grants say (§30.1).
 
@@ -4078,7 +4078,7 @@ A denial naming a path that does not exist gets no mask or read-only bind, since
 
 ### 29.3 Executables
 
-Landlock gates the path passed to `execve`, so a `run` restriction holds programs a child launches itself, as on macOS. On Linux 6.12 and later (Landlock ABI 6) the child can also signal no process outside the envelope, even where no pid namespace could be built, nor connect to an abstract Unix socket bound outside it. On Linux 7.1 (ABI 9) connecting to a pathname socket bound outside the envelope needs a stated written place covering its path (§12.4). A `deny: [read: …]` hides the sockets beneath it; a `deny: [write: …]` inside a written place closes the sockets of that whole place, since Landlock cannot subtract. Below ABI 9 every pathname socket the envelope shows stays reachable, even with the network withheld.
+Landlock gates the path passed to `execve`, so a `run` restriction holds programs a child launches itself, as on macOS. On Linux 6.12 and later (Landlock ABI 6) the child can also signal no process outside the envelope, even where no pid namespace could be built, nor connect to an abstract Unix socket bound outside it. From Linux 7.1 (ABI 9) §12.4 decides which pathname sockets bound outside the envelope it can connect to. Landlock can admit but not subtract, so in each folder on the way down to a denied place ral admits, one by one, the entries that stand there at launch: a socket that another program makes in such a folder later waits for the next launch. Below ABI 9 every pathname socket the envelope shows stays reachable, even with the network withheld; a `deny: [read: …]` hides those beneath it, and a `deny: [write: …]` does not.
 
 Landlock can only allow. The limits follow from that:
 
@@ -4086,7 +4086,7 @@ Landlock can only allow. The limits follow from that:
 - Any other directory is admitted whole, but only if a complete read of its subtree found no vetoed file. A library folder that `` `system `` alone admits is not read (§12): it is admitted whole, or listed where a folder inside it is admitted by its own name. A vetoed name added later to such a directory runs until the next launch.
 - Under every program less exclusions, a program created during a launch on the path of an excluded one waits for the next launch, and the private `/tmp` runs nothing.
 - A bare-name deny is held by ral's own check alone beneath a directory the child can write, or can make writable as its owning user, and beneath a table that admits every program.
-- A program denied from running but not from reading, moved into an allowed directory that is on no exclusion's recorded path, runs. An excluded path that is a hard link to an admitted file runs only when the admitted name lies beneath a directory admitted whole, since Landlock admits inodes.
+- A program denied from running but not from reading runs if another program moves it, once the command has started, into a directory admitted whole. An excluded path that is a hard link to an admitted file runs only when the admitted name lies beneath a directory admitted whole, since Landlock admits inodes.
 - A symbolic link inside an admitted directory to a file outside it does not run unless the target is admitted on its own.
 - The writability check does not model filesystem servers that allow writes their modes do not show, or a directory shown read-only at one mount position and writable at another.
 
@@ -4126,7 +4126,7 @@ Every command a script names runs under one shared unprivileged user and group, 
 
 The engine is the same user by its effective user id, so what ral itself opens in a guest, for a redirect or a builtin, is what a command could open. The engine keeps root as its saved user id alone, for three uses: a thread takes it back for one system call, to change a cgroup or to send a signal, since an install's processes are root's (§30.3), and a child takes it back to enter its jail. A thread that cannot give it up again ends the engine. No program inherits it. The engine's real user id is no command's, so by user id too no command can signal it.
 
-The jail gives each command a Landlock domain: no command can signal a process or reach an abstract Unix socket outside its own. Yama's `ptrace_scope` is 3, so no command can attach to or open another's memory, nor can the engine open any process's; other accessible `/proc` entries stay visible. `socket(AF_VSOCK)` is refused with `EPERM`; debuggers and `strace` die of `SIGSYS`. An offline command gets its own network namespace with the loopback up: local IP works within the command, and nothing leaves. Below ABI 9 pathname Unix sockets stay reachable through the shared filesystem and can relay for it; from ABI 9 a projected command needs a stated write to reach an outside one, and a written place that holds, or lies in, a denied one admits no socket, whichever list denies it.
+The jail gives each command a Landlock domain: no command can signal a process or reach an abstract Unix socket outside its own. Yama's `ptrace_scope` is 3, so no command can attach to or open another's memory, nor can the engine open any process's; other accessible `/proc` entries stay visible. `socket(AF_VSOCK)` is refused with `EPERM`; debuggers and `strace` die of `SIGSYS`. An offline command gets its own network namespace with the loopback up: local IP works within the command, and nothing leaves. Below ABI 9 pathname Unix sockets stay reachable through the shared filesystem and can relay for it; from ABI 9 a projected command reaches an outside one by the rule of §12.4, as §29.3 says, whichever list denies a place.
 
 Landlock refuses renaming and hard-linking across directories in any layer that does not grant it, so the jail grants it on `/` to keep the ordinary operations; a projected layer that handles filesystem rights grants it too, and neither can lift the other's refusal.
 
@@ -4161,7 +4161,7 @@ The image cannot foresee every package a session needs, and no command of a scri
 
 ral launches confined children under Seatbelt, which holds filesystem, offline-network, withheld-GPU and executable-path restrictions in the kernel. The allow-list also holds programs that an admitted child launches. Seatbelt logs filesystem, executable, network and Mach/IPC denials in one stream, from which ral draws its hint (§22).
 
-Network access means IP sockets, loopback included, and the system resolver's Unix socket. Another pathname Unix socket bound outside the sandbox needs a stated written place covering its path (§12.4), and either `deny` wins. Binding and accepting at a pathname socket need a stated write too. Admitting a socket (the ssh-agent's, say) admits a daemon that acts with the user's authority outside the sandbox.
+Network access means IP sockets, loopback included, and the system resolver's Unix socket. §12.4 decides which other pathname Unix sockets bound outside the sandbox can be connected to, and where a program may bind and accept at one. Admitting a socket (the ssh-agent's, say) admits a daemon that acts with the user's authority outside the sandbox.
 
 The read floor is `/bin`, `/usr`, `/lib`, `/System`, `/dev`, the Command Line Tools and Xcode developer directories, the system-wide package prefixes of `` `homebrew ``, `` `macports ``, `` `nix `` and `` `pkgsrc `` that exist, the dyld cache, all of `/etc`, and the `xcode-select` and runtime-socket directories under `/var`. Rosetta's runtime is runnable by every confined child.
 

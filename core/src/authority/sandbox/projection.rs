@@ -1,12 +1,14 @@
 //! At spawn, fold the same filesystem and exec tables the guard judges.
 //! Launch support joins as allowances subject to all exclusions.
 
+#[cfg(seccomp)]
+use crate::authority::policy::Meet;
 use crate::authority::policy::{
     Admitted, Baseline, FsAllow, FsLayer, FsOp, FsRules, GrantPath, GrantStack, Join, KernelRules,
     region, rules,
 };
-#[cfg(seccomp)]
-use crate::authority::policy::{ExecDeny, Extent, KernelAllow, Meet};
+#[cfg(target_os = "linux")]
+use crate::authority::policy::{ExecDeny, Extent, KernelAllow};
 #[cfg(unix)]
 use crate::authority::policy::{Subject, Withheld};
 #[cfg(unix)]
@@ -31,6 +33,9 @@ pub struct FsLists<A = FsAllow, X = GrantPath<Excluded>, P = ()> {
     /// The live write prefixes.  Only prefixes: a place is never written.
     pub(crate) write: Vec<A>,
     pub(crate) deny: Vec<(FsOp, X)>,
+    /// Whether no outside socket is opened, even where a write would open it
+    /// ([`GrantStack::shuts_sockets`]).
+    pub(crate) sockets_shut: bool,
     /// Unix pins rendered exclusion ancestors within rendered write prefixes,
     /// including both surface and resolved chains, against rename and removal.
     pub(crate) pinned_dirs: P,
@@ -49,6 +54,7 @@ impl<A, X, P: Default> Default for FsLists<A, X, P> {
             read: Vec::new(),
             write: Vec::new(),
             deny: Vec::new(),
+            sockets_shut: false,
             pinned_dirs: P::default(),
             #[cfg(target_os = "linux")]
             tolerated: BTreeSet::new(),
@@ -62,6 +68,30 @@ impl<A, X, P> FsLists<A, X, P> {
         (self.deny.iter())
             .filter(move |&&(from, _)| from <= op)
             .map(|(_, deny)| deny)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl FsLists {
+    /// The table for `op` as Landlock walks one.
+    pub(super) fn kernel(&self, op: FsOp) -> KernelRules {
+        let allows = match op {
+            FsOp::Read => &self.read,
+            FsOp::Write => &self.write,
+        };
+        KernelRules::new(
+            allows.iter().map(|allow| {
+                KernelAllow::Dir(match allow {
+                    FsAllow::Any => Extent::default(),
+                    FsAllow::Prefix(prefix) => prefix.real.clone(),
+                    FsAllow::RunPlace(position) => Extent {
+                        position: Some(position.clone()),
+                        passed: Vec::new(),
+                    },
+                })
+            }),
+            self.denied(op).cloned().map(ExecDeny::Dir),
+        )
     }
 }
 
@@ -158,6 +188,7 @@ impl FsProjection {
             pinned_dirs: pinned_dirs(every(), &prefixes)?,
             write: objects(&lists.write)?,
             deny,
+            sockets_shut: lists.sockets_shut,
             #[cfg(target_os = "linux")]
             tolerated: lists.tolerated.clone(),
         }))
@@ -190,19 +221,7 @@ impl ExecProjection {
         let Some(lists) = fs.lists() else {
             return self.clone();
         };
-        let read = KernelRules::new(
-            lists.read.iter().map(|allow| {
-                KernelAllow::Dir(match allow {
-                    FsAllow::Any => Extent::default(),
-                    FsAllow::Prefix(prefix) => prefix.real.clone(),
-                    FsAllow::RunPlace(position) => Extent {
-                        position: Some(position.clone()),
-                        passed: Vec::new(),
-                    },
-                })
-            }),
-            lists.denied(FsOp::Read).cloned().map(ExecDeny::Dir),
-        );
+        let read = lists.kernel(FsOp::Read);
         Self::Restricted(match self {
             Self::Unrestricted => read,
             Self::Restricted(table) => {
@@ -287,14 +306,6 @@ impl SandboxProjection {
         let regions = (!grants.fs_is_top())
             .then(|| [FsOp::Read, FsOp::Write].map(|op| region(grants, op, baseline)));
 
-        let offline = grants.offline();
-        // `any` states no place.  Online its sockets are open all the same,
-        // as if it stated `/`; offline it opens none.
-        let socketed = |at: &FsAllow| match at {
-            FsAllow::Any if !offline => FsAllow::Prefix(GrantPath::everywhere()),
-            at => at.clone(),
-        };
-
         // Attenuated exec is worth an OS sandbox exactly where a backend
         // carries the rules into the kernel, which is the backends' fact to
         // state and `authority::sandbox::EXEC_ENFORCED`'s to answer.  The in-process guard
@@ -323,13 +334,14 @@ impl SandboxProjection {
                 ));
                 FsProjection::Restricted(FsLists {
                     read: read.live().cloned().collect(),
-                    write: write.live().map(socketed).collect(),
+                    write: write.live().cloned().collect(),
                     // Every layer's, as said: one denied both ways is listed twice.
                     deny: (grants.fs().flat_map(FsLayer::denies))
                         .map(|(from, deny)| (from, deny.clone()))
                         .collect::<BTreeSet<_>>()
                         .into_iter()
                         .collect(),
+                    sockets_shut: grants.shuts_sockets(),
                     pinned_dirs: (),
                     #[cfg(target_os = "linux")]
                     tolerated: (read.live().filter_map(FsAllow::real))
@@ -342,7 +354,7 @@ impl SandboxProjection {
         };
         Some(Self {
             fs,
-            offline,
+            offline: grants.offline(),
             gpu_withheld: crate::authority::sandbox::WITHHOLDS_GPU && grants.gpu_withheld(),
             exec,
             #[cfg(target_os = "linux")]

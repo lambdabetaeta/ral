@@ -41,7 +41,7 @@ pub struct Verdict<O: Op>(PhantomData<O>);
 /// transitive across every pair.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Datum)]
 pub enum FsAllow {
-    /// Every file, and no stated place: written, it opens no socket.
+    /// Every file, naming no place.
     Any,
     Prefix(GrantPath<Extent>),
     RunPlace(RealPath),
@@ -88,12 +88,16 @@ impl FsLayer {
     /// Denotes `t`.  Writing reads, so writing everywhere reads everywhere too;
     /// everywhere is what a spelling that walked to the root also is.
     pub(crate) fn is_top(&self) -> bool {
-        self.denies().next().is_none() && self.write.iter().any(|at| at.real().is_none())
+        self.denies().next().is_none() && self.writes_everywhere()
     }
 
-    /// `any` absorbs what is allowed beside it, whose sockets it does not open;
-    /// what is written is not listed as read too.  A place denied both ways
-    /// stays in both sets, or the second denial could reopen a socket.
+    /// Whether no place bounds what may be written, whatever is denied.
+    pub(super) fn writes_everywhere(&self) -> bool {
+        self.write.iter().any(|at| at.real().is_none())
+    }
+
+    /// `any` absorbs what is allowed beside it; what is written is not listed as
+    /// read too.
     fn canonical(mut self) -> Self {
         for places in [&mut self.read, &mut self.write] {
             if places.contains(&FsAllow::Any) {

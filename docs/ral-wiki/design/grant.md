@@ -1,51 +1,54 @@
 # `grant`
 
-**`grant` attenuates its body's dynamic authority by meet over independent axes, exclusion-wins, and never amplifies it.** `grant [exec: [...], fs: [...], net: `offline] { body }` narrows the programs, paths and network available to `body` and everything it calls. Authority is a dynamic context in the sense of [[design/scoping|scoping]]: like cwd and handlers it is scoped dynamically, and it nests by its own algebra, the meet.
+**`grant` attenuates its body's dynamic authority by meet over independent subjects, a denial wins, and nothing amplifies it.** `grant [allow: [...], deny: [...]] { body }` narrows the files, programs, network and other powers available to `body` and everything it calls. `allow` is complete about each subject that it names and silent about the others; `deny` only ever takes away. Authority is a dynamic context in the sense of [[design/scoping|scoping]]: like cwd and handlers it is scoped dynamically, and it nests by its own algebra, the meet.
 
-- An axis the grant omits inherits the caller's authority; an axis it states only narrows it.
-- Nested grants compose by meet: each of `fs` and `exec` is a table of scoped rules denoting Belnap evidence, met pointwise ([[design/authority-tables|authority-tables]], [[related/access-control-algebra|access-control-algebra]]).
+- A subject that `allow` does not name stays as the caller has it; one that it names is narrowed to the list.
+- Nested grants compose by meet: the files and the programs are each a table of scoped rules denoting Belnap evidence, met pointwise ([[design/authority-tables|authority-tables]], [[related/access-control-algebra|access-control-algebra]]).
 - A pushed layer permits nothing the stack did not ([[invariants/a-pushed-layer-only-narrows|a-pushed-layer-only-narrows]]), and no allowance reopens an exclusion ([[invariants/an-exclusion-beats-every-allowance|an-exclusion-beats-every-allowance]]).
 
-## The axes
+## The subjects
 
-There are six, each a separate field; omitting one is the meet identity `t`, never an implicit deny.
+Both sides take the same keys: `read`, `write`, `run`, `net`, `gpu`, `editor`, `shell`. Leaving a subject out of `allow` is the meet identity `t`, never an implicit denial; a key that is present names its subject, with an empty list too.
 
-- **`exec`**: `allow` and `deny` lists of targets (`` `name git ``, `` `bundled ``, a place, `` `dir ... ``), judged on the program, never its arguments.
-- **`fs`**: `read`, `write` and `deny` lists of places.
-- **`net`**: `` `offline `` or nothing. **`gpu`**: `` `withheld `` or nothing. ral dispatches no network or GPU operation, so neither has an in-process guard; each is the OS sandbox's alone ([[design/sandbox-limits|sandbox-limits]] for where a platform cannot hold it).
-- **`editor`**: verbs `read`, `write`, `tui`. **`shell`**: verbs `chdir`, `detach`. `chdir` gates `cd`; `within [dir: …]` is judged by `fs` alone. `detach` decides whether a process the session stops owning may be born at all, and reaches no OS profile ([[decisions/260727_detach-under-a-grant|detach-under-a-grant]]).
+- **The files are one subject**, `read` and `write` together, lists of places. So ``allow: [read: [`cwd .]]`` writes nothing: were `write` its own subject, it would leave writing everywhere, and so, since writing reads, reading everywhere.
+- **The programs**, `run`: a list of targets (`` `name git ``, `` `bundled ``, a place, `` `dir ... ``), judged on the program, never its arguments. They are apart from the files, or a grant about files would stop every program.
+- **`net`** and **`gpu`** hold `` `any `` or nothing. ral dispatches no network or GPU operation, so neither has an in-process guard; each is the OS sandbox's alone ([[design/sandbox-limits|sandbox-limits]] for where a platform cannot hold it).
+- **`editor`**: verbs `read`, `write`, `tui`. **`shell`**: verbs `chdir`, `detach`. `chdir` gates `cd`; `within [dir: …]` is judged as a read alone. `detach` decides whether a process the session stops owning may be born at all, and reaches no OS profile ([[decisions/260727_detach-under-a-grant|detach-under-a-grant]]).
 
-Restricting one axis restricts no other: ``grant [fs: [...]] { … }`` leaves the network open, and a grant that means to confine it says ``net: `offline`` itself. A layer is *restrictive* exactly where some axis does not denote `t`, so an exec table that runs every program and excludes nothing activates no launch hardening.
+**What is allowed is closed under what it needs, what is denied under what needs it.** Writing and running need reading. So `allow: [write: …]` lets its places be read, and `deny: [read: …]` also stops writing and running there; `deny: [write: …]` stops writing alone, and `deny: [run: …]` running alone.
+
+**`` `any `` holds every subject of its list and names no place.** It is what a subject left out of `allow` is filled with. In `deny` it is refused for files and programs, as the root is: `allow: [read: []]` and `allow: [run: []]` say that.
+
+Restricting one subject restricts no other: ``grant [allow: [read: [...]]] { … }`` leaves the network open, and a grant that means to confine it says ``deny: [net: [`any]]`` itself. A layer is *restrictive* exactly where some subject does not denote `t`, so one that runs every program and denies none activates no launch hardening.
 
 ## Roles
 
 **Authority is a ceiling, extended once, then only restricted.** The ceiling is a base extended by at most one extension (`--extend`); every later layer restricts, and inside ral there is no extension. The two roles are two types ([[design/authority-tables|authority-tables]] §Extension).
 
 - An extension never removes authority; only an exclusion does ([[invariants/an-extension-never-removes-authority|an-extension-never-removes-authority]]). `--base dangerous --extend git.exarch.ral` is every request less the file's exclusions, not "only `git`".
-- No grant spells every program ([[invariants/no-grant-spells-every-program|no-grant-spells-every-program]]).
 
 ## What `grant` governs
 
 - **The body evaluates in process.** ral's own filesystem effects are judged on the object each path reaches ([[invariants/grants-judge-objects|grants-judge-objects]]); a child the body spawns, a bundled tool included, is confined by the projection ([[design/two-enforcers|two-enforcers]], [[decisions/260731_bundled-tools-always-reexec|bundled-tools-always-reexec]]).
 - **A detached survivor is confined for life** by the projection of the frame that started it: no later frame can name the process to widen it.
-- **Running and writing read** ([[invariants/what-a-layer-lets-write-it-lets-read|what-a-layer-lets-write-it-lets-read]]). A bundled tool reads ral's binary, so an fs exclusion of it refuses every bundled tool and an exec exclusion of it leaves them alone ([[invariants/rals-binary-is-an-ordinary-file|rals-binary-is-an-ordinary-file]]).
-- **Every axis gates authority; none gates recording.** With a trail open every denial is recorded and no admitted request is, so no inner grant hides from its caller's trail a denial the caller's authority produced ([[design/audit|audit]]).
-- **Process view.** No axis names it. On Linux a confined child sees and signals only the envelope's processes wherever the host can build a pid namespace ([[decisions/260906_the-envelope-is-a-process-namespace|the-envelope-is-a-process-namespace]]).
-- A stated write that covers a Unix socket admits connecting to it ([[invariants/a-unix-socket-needs-a-stated-write|a-unix-socket-needs-a-stated-write]]).
+- **Running and writing read** ([[invariants/what-a-layer-lets-write-it-lets-read|what-a-layer-lets-write-it-lets-read]]). A bundled tool reads ral's binary, so denying it for reading refuses every bundled tool and denying it for running leaves them alone ([[invariants/rals-binary-is-an-ordinary-file|rals-binary-is-an-ordinary-file]]).
+- **Every subject gates authority; none gates recording.** With a trail open every denial is recorded and no admitted request is, so no inner grant hides from its caller's trail a denial the caller's authority produced ([[design/audit|audit]]).
+- **Process view.** No subject names it. On Linux a confined child sees and signals only the envelope's processes wherever the host can build a pid namespace ([[decisions/260906_the-envelope-is-a-process-namespace|the-envelope-is-a-process-namespace]]).
+- A write that covers a Unix socket admits connecting to it, if no grant around it shuts them ([[invariants/a-unix-socket-is-reached-where-one-may-write|a-unix-socket-is-reached-where-one-may-write]]).
 - exarch's sandbox is this boundary: each agent runs under a profile's layers on the same stack ([[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]], [[design/exarch-architecture|exarch-architecture]]).
 - What no enforcer holds is listed once, in [[design/sandbox-limits|sandbox-limits]].
 
 ## Syntax and values
 
-- **The axes are syntax.** `grant` writes its axes in its own bracket, as `case` writes its arms. A misspelled axis is refused before the program runs; a bound bundle (`grant $o { … }`), a spread and a repeated axis are parse errors, since each hides which axes are written. `[]` is the empty grant.
-- **The values are typed data**: places and targets are tagged variants (`` `cwd src ``, `` `name git ``, `` `dir `system ``) and ordinary terms, so ``grant [fs: [read: $paths]]`` is a grant and a misspelled tag fails statically, naming the tags on offer ([[decisions/261012_grant-surface-is-typed|grant-surface-is-typed]]).
-- **Every list is a set.** Repeats are idempotent; extension joins verb lists.
-- A `.ral` profile writes `grant`'s options at its tail, `()` for no restriction; profile and inline form are read by one parser and resolved by one freeze, the freeze a host's own axes go through ([[design/capability-freeze|capability-freeze]]).
-- **One outward form**: a layer prints as its grant value on one line ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]). An empty list is omitted, and a layer that runs every program shows as its base grant followed by the extension that extends it.
+- **The keys are syntax.** `grant` writes its two sides and their keys in brackets of its own, as `case` writes its arms. A misspelled key is refused before the program runs, and so are a bound bundle (`grant $o { … }`, `grant [allow: $t]`), a spread and a repeated key, since each hides which subjects are named. `[]` is the empty grant.
+- **The values are typed data**: places and targets are tagged variants (`` `cwd src ``, `` `name git ``, `` `dir `system ``) and ordinary terms, so ``grant [allow: [read: $paths]]`` is a grant and a misspelled tag fails statically, naming the tags on offer ([[decisions/261012_grant-surface-is-typed|grant-surface-is-typed]]).
+- **Every list is a set.** Repeats are idempotent; extension joins every list.
+- A `.ral` profile writes `grant`'s options at its tail, `()` for no restriction; profile and inline form are read by one parser and resolved by one freeze, the freeze a host's own grants go through ([[design/capability-freeze|capability-freeze]]).
+- **One outward form**: a layer prints as its grant value on one line ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]). A side that says nothing is left out; an empty list is printed, since it names its subject.
 
 ## Selectors
 
-**A selector names a set of directories the host chooses; it is valid only under `dir` in an exec list, and the table of selectors is one file.** The names are `path` (the absolute entries of `$PATH`), `system`, and one per package manager (`cargo`, `rustup`, `go`, `nvm`, `homebrew`, …). A selector is not a place because its expansion has no containment guard: a write grant on one would plant programs where the user's own shell looks.
+**A selector names a set of directories the host chooses; it is valid only under `dir` in a `run` list, and the table of selectors is one file.** The names are `path` (the absolute entries of `$PATH`), `system`, and one per package manager (`cargo`, `rustup`, `go`, `nvm`, `homebrew`, …). A selector is not a place because its expansion has no containment guard: a write grant on one would plant programs where the user's own shell looks.
 
 - **A location is overrides, then defaults.** An override is a host environment variable with an optional subpath (`$CARGO_HOME/bin`), tried in order. The first usable one, non-empty and absolute under the host's rules, is all the location has; an empty or relative value is skipped, as `path` skips a relative entry. With no usable override every default is chosen. A default is anchored at an absolute path, the home, or an XDG config, data or cache base ([[invariants/an-xdg-directory-has-one-resolver|an-xdg-directory-has-one-resolver]]). A default under an unbound home is absent, and one not absolute under the host's rules belongs to the other platform and is skipped, so no row carries a platform mark and one profile loads on both.
 - **Choose, then keep what exists.** An override that chose a missing directory yields nothing and does not fall back: the environment said where the manager is, and falling back would grant a directory it disowned. An absent manager expands to nothing, never an error. Of `GOPATH`, a list, only the first entry counts.

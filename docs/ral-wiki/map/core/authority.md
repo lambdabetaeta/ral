@@ -1,6 +1,6 @@
 ---
-generated_at_commit: fd3d13c7cf56e78bae95e1b587e3a55beed0f14e
-generated_at_date: 2026-12-26
+generated_at_commit: 76f689f41
+generated_at_date: 2026-12-27
 covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/authority/policy/, core/src/authority/grant.rs, core/src/authority/grant/, core/src/authority/guard.rs, core/src/authority/guard/, core/src/authority/remedy.rs, core/src/shell/grant.rs, core/src/shell/grant/decode.rs, core/src/shell/load/profile.rs, core/src/own.rs, core/src/own/]
 ---
 
@@ -15,9 +15,9 @@ covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/aut
 
 ### `policy/` — the resolved model
 
-- `lattice.rs` — `Grant<Resolved>` (one resolved layer: exec, fs, `Net`, `Gpu`, editor and shell verb sets), `GrantStack`, independent lexical chains, each a list of `Peers`, the layers pushed at once (`push`, `push_peers`, `push_stack`, `remove`, `rehold`, `permits(Flag)`, `chains`, `slice_from`; `Meet` sets stacks side by side as chains), `Evidence { positive, negative }`, `Extension` (an extension, consumed only by `Grant<Resolved>::extend`), `Extent`, `GrantPath<R>` (a spelling and what its walk made of it), `Meet`, `Join`, `Axis`; `Grant<Resolved>::written` represents a layer as an `ExtendedGrant`. `GrantStack`, `Grant<Resolved>`, `GrantPath`, `Extent`, `Table`, `FsLayer` and the exec rules implement `Datum`, a stack as its chains of peers, validating paths without resolving them ([[map/core/transport|transport]]).
+- `lattice.rs` — `Layer` (one resolved grant: `FsLayer`, `ExecRules` and `Powers`, the table of `Power`, which are the network, the GPU and the verbs), `GrantStack`, independent lexical chains, each a list of `Peers`, the layers pushed at once (`push`, `push_peers`, `push_stack`, `remove`, `rehold`, `permits(Flag)`, `chains`, `slice_from`, `shuts_sockets`; `Meet` sets stacks side by side as chains), `Evidence { positive, negative }`, `Extension` (an extension, consumed only by `Layer::extend`), `Extent`, `GrantPath<R>` (a spelling and what its walk made of it), `Meet`, `Join`; `Layer::written` is a layer as a `Grant`. `GrantStack`, `Layer`, `GrantPath`, `Extent`, `Table`, `FsLayer` and the exec rules implement `Datum`, a stack as its chains of peers, validating paths without resolving them ([[map/core/transport|transport]]).
 - `table.rs` — `Table<A, D>`: allowances and exclusions as two sets, with `Allows`, `Denies`, `Withheld`, `evidence`, `withheld` and the pointwise `meet`/`join` ([[design/authority-tables|authority-tables]]).
-- `fs.rs` — the fs instance: `FsOp`, `FsAllow`, `FsLayer`, `FsRules` (exclusions are `GrantPath<Excluded>`), `Baseline`, `region` (each chain's `chain_region`, met), `ReadRegion`; `GrantStack::{judge, locate, read, writes_in, refusal_fs, admits_fs}` turn evidence into a `Verdict` that marks a handle; `Ungoverned` is the user's-own-authority mint.
+- `fs.rs` — the fs instance: `FsOp`, `FsAllow`, `FsLayer`, `FsRules` (exclusions are `GrantPath<Excluded>`), `Baseline`, `region` (each chain's `chain_region`, met), `ReadRegion`; `GrantStack::{judge, locate, read, refusal_fs, admits_fs}` turn evidence into a `Verdict` that marks a handle; `Ungoverned` is the user's-own-authority mint.
 - `exec.rs` — the exec instance: `Program`, `Subject`, `ExecAllow`, `ExecDeny`, `Veto::refuses`, `ExecRules` (a newtype over `Table<ExecAllow, ExecDeny>`); `GrantStack::{admit, admit_name}` and `Admitted` ([[invariants/nothing-launches-unjudged|nothing-launches-unjudged]]); `KernelRules` (`ExecRules::for_kernel`, `with_support`) is the table as the kernel holds it; `rules` is the exec meet of any run of layers.
 - `deputy.rs` — `deputy_prefixes`: the prefixes a stack makes both exec-admitted and fs-writable; reports and never denies. `refuse_led`: the paths of one resolved grant that were reached by way of what it lets be written ([[design/capability-freeze|capability-freeze]]).
 - `lattice_tests.rs` — the algebra's law tests (`law_N_*`).
@@ -28,10 +28,10 @@ covers_paths: [core/src/authority.rs, core/src/authority/policy.rs, core/src/aut
 
 ### `grant/` — construction from authored values
 
-- `value.rs` — the grant value as data: `Grant<S>` (`exec`, `fs`, `net`, `gpu`, `editor`, `shell`; `Written` by default, `Resolved` after resolution), `ExecTable`, `FsTable`, `Target` (`Name`, `Bundled`, `File`, `Dir`, `Select`), `Grant::deny_all`, the `Datum` of each, and `ExtendedGrant { grant, extension }` ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
+- `value.rs` — the grant value as data: `Grant { allow, deny }`, each a `Side` (`read`, `write`, `run`, `net`, `gpu`, `editor`, `shell`, all optional), `Item` (`` `any `` or one entry), `Target` (`Name`, `Bundled`, `File`, `Dir`, `Select`), `Grant::filled`, and the `Datum` of each ([[invariants/a-grant-has-one-outward-form|a-grant-has-one-outward-form]]).
 - `freeze.rs` — path resolution: `GrantResolver`, `WrittenPath { base, payload }`, `PathBase`, `Selector` (`Path | Toolchain(Toolchain)`), `host_absolute`, `refuse_the_world` ([[design/capability-freeze|capability-freeze]]).
 - `paths.rs` — `Polar`: an allowance keeps a position, an exclusion the objects its walk held.
-- `resolve.rs` — `ExtendedGrant::resolve`, of which `Grant::{resolve, resolve_extension}` is the case with no extension; `Keyed` and `name_rules` resolve exec targets, including `PATH` lookup. `Error::at` adds `Projection::{Field, Index, Payload}` to locate a refusal in the grant ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
+- `resolve.rs` — `Grant::{resolve, resolve_extension, resolve_extended}`, one resolver over the parts of a grant; `Keyed` and `name_rules` resolve exec targets, including `PATH` lookup. `Error::at` adds `Projection::{Field, Index, Payload}` to locate a refusal in the grant ([[invariants/a-grant-is-decoded-where-it-lands|a-grant-is-decoded-where-it-lands]]).
 - `toolchains.rs` — `Toolchain`, `Location`, `LISTED`, `SYSTEM_READS`, `LIBRARIES`; `chosen`, `walked`, `expand_in`, `system_reads_in` ([[design/grant|grant]] §Selectors states the rules).
 - `host.rs` — `Baseline::of_env` / `of_home`: the system reads as prefixes.
 

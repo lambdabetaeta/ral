@@ -149,10 +149,7 @@ pub(super) fn build_profile(policy: &SandboxProjection) -> Result<String, Launch
         .map_err(|e| LaunchFailure::Seatbelt(SeatbeltFailure::Profile(e)))?;
     match &fs {
         FsProjection::Restricted(lists) => {
-            // Where some layer states a place, `any` is met only by one that states everywhere.
-            let writes = policy.fs.lists().map_or(&[][..], |lists| &lists.write);
-            let stated = writes.iter().any(|at| at.stated().is_some());
-            emit_fs_restricted(&mut profile, lists, stated);
+            emit_fs_restricted(&mut profile, lists);
         }
         FsProjection::Unrestricted => {
             // Pass fs through, so an exec-only grant can enter the sandbox
@@ -216,9 +213,7 @@ fn emit_pins<'a>(pins: &mut Vec<String>, dirs: impl IntoIterator<Item = &'a Rend
 /// twin; its surface's walk may stat directories and read links, never list
 /// those directories.  The read region carries what exec runs and what a
 /// launch needs beyond it, so exec's own clauses read nothing.
-///
-/// A write that some grant `stated` opens the sockets beneath it, as `any` does not.
-fn emit_fs_restricted(profile: &mut Profile, lists: &RenderedLists, stated: bool) {
+fn emit_fs_restricted(profile: &mut Profile, lists: &RenderedLists) {
     let objects = || lists.read.iter().chain(&lists.write);
     // Each write prefix is among `read` too.
     let mut readable: Vec<&Rendered> = objects().flat_map(Object::names).collect();
@@ -240,7 +235,7 @@ fn emit_fs_restricted(profile: &mut Profile, lists: &RenderedLists, stated: bool
     }
     for prefix in lists.write.iter().flat_map(Object::names) {
         lines.push(Clause::allow("file-write*", Filter::Subpath(prefix)).to_string());
-        if stated {
+        if !lists.sockets_shut {
             lines.extend(socket_clauses(true, prefix));
         }
     }
@@ -1156,10 +1151,15 @@ mod tests {
     }
 
     #[test]
-    fn mac_read_only_and_unrestricted_fs_admit_no_unix_socket() {
+    fn mac_read_only_unrestricted_and_shut_fs_admit_no_unix_socket() {
         for fs in [
             reading(vec![prefix("/ral-test/read")]),
             FsProjection::Unrestricted,
+            FsProjection::Restricted(FsLists {
+                write: vec![FsAllow::Any],
+                sockets_shut: true,
+                ..FsLists::default()
+            }),
         ] {
             let policy = SandboxProjection {
                 fs,

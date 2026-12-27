@@ -5,9 +5,9 @@ verified_at_date: 2026-12-19
 anchors: [admit_sockets, socket_clauses, Rights::RESOLVE_UNIX, RESOLVER_SOCKET]
 ---
 
-# Unix sockets follow stated writes
+# Unix sockets follow writes
 
-**A pathname Unix socket bound outside the envelope is reachable exactly when a stated fs write covers its path, an fs deny winning; unrestricted fs admits none.** The rule and its rendering are [[invariants/a-unix-socket-needs-a-stated-write|a-unix-socket-needs-a-stated-write]]; this page records why it has this shape.
+**A pathname Unix socket bound outside the envelope is reached through the write that covers its path, an fs deny winning; a grant that restricts programs, the network or the GPU and names no place to write opens none.** The rule and its rendering are [[invariants/a-unix-socket-is-reached-where-one-may-write|a-unix-socket-is-reached-where-one-may-write]]; this page records why it has this shape.
 
 ## Context
 
@@ -17,14 +17,15 @@ anchors: [admit_sockets, socket_clauses, Rights::RESOLVE_UNIX, RESOLVER_SOCKET]
 ## Decision
 
 - **A socket is reached through the grant's existing name for an object, a write.** Binding is a write too. A file rule admits that socket alone, a directory rule the sockets beneath it.
-- **Only stated writes.** An exec-only, net-only or gpu-only grant leaves fs unrestricted, and must not be bypassable through tmux or an editor socket because of it.
+- **A grant that restricts anything but files must name its places.** An exec-only, net-only or gpu-only grant leaves writing everywhere, and must not be bypassable through tmux or an editor socket because of it. A grant that only denies files says all that it means, and leaves the other sockets open.
+- **Nesting and denials only narrow.** So the outer grant decides: what it shuts, a write named within it does not open.
 - **One resolver exception, on macOS:** `net` admits `/private/var/run/mDNSResponder`. Linux admits none: with its socket refused, nss-resolve answers `UNAVAIL`, and the stock `resolve [!UNAVAIL=return] dns` line continues to DNS over IP; the nscd client falls back likewise. Losing LLMNR and mDNS does not justify another kind of shown object.
 - **Below ABI 9 the gap is declared, not patched**: every pathname socket a bind shows is reachable ([[design/sandbox-limits|sandbox-limits]]).
 
 ## Rejected
 
 - **A separate `sockets:` field:** admitting one socket would make an exec-only grant restate fs; the write spelling already names the object.
-- **Connect allowed by any write under unrestricted fs:** leaves tmux and editor sockets reachable from a grant that restricts only exec.
+- **Every write opens its sockets, `` `any `` too, whatever else is restricted:** the shortest lawful rule, but it leaves tmux and editor sockets reachable from a grant that restricts only exec.
 - **A seccomp `AF_UNIX` rule for old kernels:** seccomp sees a pointer, not the path, and would refuse every Unix socket, local ones included.
 
 ## Consequences

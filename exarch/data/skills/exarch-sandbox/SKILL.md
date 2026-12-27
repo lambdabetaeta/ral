@@ -24,9 +24,9 @@ own: no `--extend` on the command line means no personal rules, and
 - `… denied by grant` names a path; `… denied by active grant` names a command.
 - An OS-sandbox hint lists the kernel's lines, then says which part of a grant
   withholds what: `read` or `write` a path, `run` a program, `net` the network,
-  `gpu` the GPU. A pathname socket needs a stated write, e.g.
-  `` allow: [write: [`absolute /path/to/socket]] ``, which `` `any `` is not; a deny
-  still wins.
+  `gpu` the GPU. A pathname socket needs its place written, e.g.
+  `` allow: [write: [`absolute /path/to/socket]] ``; a deny still wins. A grant
+  that leaves writing everywhere but restricts `run`, `net` or `gpu` reaches none.
   Linux Landlock ABI < 9 does not enforce this pathname-socket limit.
   A service withheld by the base profile cannot be opened by a grant.
 - The sandbox matches resolved paths. A file reached through a symlink, such as

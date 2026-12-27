@@ -258,6 +258,7 @@ impl std::fmt::Display for GrantPath<Excluded> {
 
 impl GrantPath<Extent> {
     /// What holds everywhere, as the root spelling says it.
+    #[cfg(test)]
     pub(crate) fn everywhere() -> Self {
         Self {
             written: GrantSpelling::root(),
@@ -323,9 +324,13 @@ impl Layer {
         !(self.files.is_top() && self.run.is_top() && self.powers == Self::root().powers)
     }
 
+    fn restricts_beyond_files(&self) -> bool {
+        let withheld = |power| self.powers.withheld(power).is_some();
+        !self.run.is_top() || withheld(Power::Net) || withheld(Power::Gpu)
+    }
+
     /// Whether a reader of the stack needs this layer.  One that denotes `t`
-    /// may still name what runs, readable under a nested fs restriction, or
-    /// state that it writes everywhere, sockets included.
+    /// may still name what runs, readable under a nested fs restriction.
     pub fn is_shown(&self) -> bool {
         *self != Self::root()
     }
@@ -551,6 +556,23 @@ impl GrantStack {
     /// The tables of files that restrict.
     pub(crate) fn fs(&self) -> impl Iterator<Item = &FsLayer> {
         (self.layers().map(|layer| &layer.files)).filter(|files| !files.is_top())
+    }
+
+    /// Whether some grant, with those around it, leaves writing everywhere yet
+    /// restricts programs, the network or the GPU.  Then no place says which
+    /// sockets it means, and it opens none; nor does a grant within it.
+    pub(crate) fn shuts_sockets(&self) -> bool {
+        for peers in self.chains().flatten() {
+            let (everywhere, placed): (Vec<_>, Vec<_>) =
+                (peers.iter()).partition(|layer| layer.files.writes_everywhere());
+            if everywhere.into_iter().any(Layer::restricts_beyond_files) {
+                return true;
+            }
+            if !placed.is_empty() {
+                return false;
+            }
+        }
+        false
     }
 
     /// Whether any layer withholds the network.

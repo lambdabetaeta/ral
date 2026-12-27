@@ -35,7 +35,7 @@ A deny that would hide `/proc`, through which bwrap execs the trampoline, is ref
 
 **A private pseudo-filesystem describes the sandbox; a host pseudo-filesystem is mounted only where needed** ([[decisions/260906_the-envelope-is-a-process-namespace|the-envelope-is-a-process-namespace]]).
 
-- **Namespaces.** Every projection gets its own ipc and uts namespaces. Wherever the host can build them it also gets a pid namespace with a fresh `/proc`, so the child sees and can signal nothing of the host, and a cgroup namespace. ``net: `offline`` adds `--unshare-net`.
+- **Namespaces.** Every projection gets its own ipc and uts namespaces. Wherever the host can build them it also gets a pid namespace with a fresh `/proc`, so the child sees and can signal nothing of the host, and a cgroup namespace. A denied network adds `--unshare-net`.
 - **Environment.** Under a restrictive grant no loader variable reaches the child ([[invariants/no-loader-variable-reaches-a-confined-child|no-loader-variable-reaches-a-confined-child]]).
 - **Working directory.** The shell's absolute cwd goes in as `--chdir`; a narrower grant still runs commands, and a relative write in a stand-in is refused.
 - **`/sys`** describes the host, so the Linux baseline narrows it to what sizes a program (`devices/system/cpu`, `kernel/mm/transparent_hugepage`); a grant that wants the rest reads `/sys` by name.
@@ -55,7 +55,7 @@ A deny that would hide `/proc`, through which bwrap execs the trampoline, is ref
 
 **The payload is ral's own trampoline, which enters the Landlock ruleset the parent built and only then runs the program;** the order is forced, since a domain handling any fs right forbids the `mount(2)` bwrap opens with.
 
-- **The parent builds one ruleset** against the `Shown` it already planned, opening every admission without following a symlink, and lends its descriptor in the warrant. It handles `Execute` where exec is restricted ([[internals/exec-judgment|exec-judgment]]) and `RESOLVE_UNIX` from ABI 9, admitting only stated writes ([[invariants/a-unix-socket-needs-a-stated-write|a-unix-socket-needs-a-stated-write]]). From ABI 2 the trampoline adds `REFER` on the sandbox's own root before entering, even when the layer otherwise only scopes ([[decisions/260906_landlock-exec-layer|Landlock exec layer]]).
+- **The parent builds one ruleset** against the `Shown` it already planned, opening every admission without following a symlink, and lends its descriptor in the warrant. It handles `Execute` where exec is restricted ([[internals/exec-judgment|exec-judgment]]) and `RESOLVE_UNIX` from ABI 9, admitting what the stack writes ([[invariants/a-unix-socket-is-reached-where-one-may-write|a-unix-socket-is-reached-where-one-may-write]]). From ABI 2 the trampoline adds `REFER` on the sandbox's own root before entering, even when the layer otherwise only scopes ([[decisions/260906_landlock-exec-layer|Landlock exec layer]]).
 - **From ABI 6 the domain also scopes** abstract Unix sockets and signals to the sandbox, so a child can signal no outside process even where no pid namespace could be built.
 - **seccomp** is one typed deny-set compiled to a program per verdict, stacked by bwrap, on x86-64 and aarch64; it kills the mount family and refuses user-namespace creation.
 - **An exec restriction is refused** on a kernel without Landlock; a grant that restricts no exec runs with no ruleset.

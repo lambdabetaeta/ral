@@ -239,12 +239,11 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-missing-allowance-is-never-an-exclusion|a-missing-allowance-is-never-an-exclusion]] — Absence of evidence is never stored or composed as an exclusion; a refusal for lack of an allowance names the missing permission.
 - [[invariants/a-pushed-layer-only-narrows|a-pushed-layer-only-narrows]] — Pushing a layer onto a grant stack permits nothing the stack did not already permit, for running, reading and writing alike.
 - [[invariants/a-sandbox-never-creates-a-host-name|a-sandbox-never-creates-a-host-name]] — Building an envelope leaves the host filesystem unchanged: a deny of a name that does not exist mounts nothing.
-- [[invariants/a-unix-socket-needs-a-stated-write|a-unix-socket-needs-a-stated-write]] — A pathname Unix socket outside the envelope is reachable only under a stated fs write prefix, an fs deny winning; unrestricted fs admits none.
+- [[invariants/a-unix-socket-is-reached-where-one-may-write|a-unix-socket-is-reached-where-one-may-write]] — A pathname Unix socket outside the envelope is reached only where the stack writes, and nowhere if a grant that writes everywhere restricts anything but files.
 - [[invariants/an-exclusion-beats-every-allowance|an-exclusion-beats-every-allowance]] — A request is permitted exactly when some allowance supports it and no exclusion refuses it; nothing deeper, later or supporting reopens an exclusion.
 - [[invariants/an-exclusion-is-located-in-one-vocabulary|an-exclusion-is-located-in-one-vocabulary]] — Every consumer locates an exclusion by asking it (`Excluded::evidence`, `positions`, `followed`); no backend keeps its own copy.
 - [[invariants/an-extension-never-removes-authority|an-extension-never-removes-authority]] — An extension widens one layer once, before it is pushed, and never removes authority the base allowed; only an exclusion removes it.
 - [[invariants/grants-judge-objects|grants-judge-objects]] — Every grant authority is judged on the object a path's walk reached, never on its spelling: allowances at positions, exclusions at the objects walked.
-- [[invariants/no-grant-spells-every-program|no-grant-spells-every-program]] — No grant value can say "every program": an exec table holding `Any` arises only by extending an omitted exec axis.
 - [[invariants/no-loader-variable-reaches-a-confined-child|no-loader-variable-reaches-a-confined-child]] — Under a restrictive grant, no dynamic-loader variable (`LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY_PATH`, any `DYLD_*`) reaches a launched child.
 - [[invariants/no-write-reaches-a-pinned-binary|no-write-reaches-a-pinned-binary]] — ral refuses every write onto a pinned launcher binary, judged by inode, before any grant is consulted.
 - [[invariants/nothing-launches-unjudged|nothing-launches-unjudged]] — A launch takes its program only from an `Admitted`, and only `GrantStack::admit` mints one.
@@ -413,7 +412,7 @@ Chronological within a topic.
 - [[decisions/261012_grant-surface-is-typed|grant-surface-is-typed]] — A grant is a record of tagged values, so a misspelling is a type error before the program runs and the decoder parses no string.
 - [[decisions/261013_the-image-is-not-pinned|the-image-is-not-pinned]] — The launcher execs the real path the guard judged and pins no descriptor on the image; the window before `execve` is a declared limit, subsumed by pre-placement.
 - [[decisions/261021_one-path|one-path]] — Every path ral judges is the path of an object its own walk opened, and every operation on it goes through that walk's handle.
-- [[decisions/261027_unix-sockets-follow-writes|unix-sockets-follow-writes]] — A pathname Unix socket outside the envelope is reachable exactly when a stated fs write covers its path, an fs deny winning; unrestricted fs admits none.
+- [[decisions/261027_unix-sockets-follow-writes|unix-sockets-follow-writes]] — A Unix socket is reached through the write that names its place; a grant that restricts programs and names no place opens none.
 
 ### Synod and the guest
 

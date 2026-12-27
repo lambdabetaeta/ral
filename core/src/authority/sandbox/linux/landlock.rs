@@ -9,14 +9,14 @@
 //! An unsearched directory is walked only in the table's other directories.
 //! Rules follow inode ancestry, so directory admissions are mapped to bind roots.
 //!
-//! ABI 9 also restricts pathname socket connections: only stated filesystem
-//! writes admit outside sockets; unrestricted filesystem access admits none.
+//! ABI 9 also restricts pathname socket connections, by the same expansion:
+//! outside sockets are admitted where the grants write and open them.
 
 use super::super::launch::refused as launch_refused;
 use super::super::warrant::{FdPlan, FdSlot};
 use super::Shown;
 use super::shown::{leaf_fd, open_dir_nofollow, open_nofollow};
-use crate::authority::policy::{ExecDeny, FsAllow, FsOp, KernelRules, Subject};
+use crate::authority::policy::{ExecDeny, FsOp, KernelRules, Subject};
 use crate::authority::sandbox::{ExecProjection, FsProjection};
 use crate::data::datum::Datum;
 use crate::error::Error;
@@ -340,50 +340,17 @@ fn admit_leaf(
     sink(at, fd).map_err(|e| admit_failure(at, &e))
 }
 
-/// Stated writes alone admit sockets.  Skip writes overlapping a deny that no
-/// mount hides a socket from, as a Landlock directory rule cannot subtract it: a
-/// write denial under bwrap, whose read-only bind lets it be connected to, and
-/// every denial in a guest.
+/// The sockets of what may be written, less every denied place: a read-only
+/// bind hides none, and a guest has no mounts.
 fn admit_sockets(
     fs: &FsProjection,
     view: View<'_>,
     sink: &mut Sink<'_>,
 ) -> Result<(), RulesetFailure> {
-    let Some(lists) = fs.lists() else {
+    let Some(lists) = fs.lists().filter(|lists| !lists.sockets_shut) else {
         return Ok(());
     };
-    let root = RealPath::universal();
-    let writes: BTreeSet<_> = lists
-        .write
-        .iter()
-        .filter_map(FsAllow::stated)
-        .map(|prefix| prefix.real.real().unwrap_or(&root))
-        .collect();
-    let denied: Vec<RealPath> = (lists.exclusion_positions().into_iter())
-        .filter(|&(from, _)| from == FsOp::Write || !matches!(view, View::Wrapper { .. }))
-        .map(|(_, at)| at)
-        .collect();
-    let mut dirs = Vec::new();
-    for path in writes {
-        if denied.iter().any(|deny| path.overlaps_folded(deny)) {
-            continue;
-        }
-        let Some(held) = open_nofollow(path).map_err(RulesetFailure::Open)? else {
-            continue;
-        };
-        if held.trace().kind() == Some(Kind::Dir) {
-            dirs.push(path.clone());
-        } else {
-            admit_leaf(&held, path, sink)?;
-        }
-    }
-    for path in lowered(dirs, &view.roots()) {
-        let Some(held) = open_nofollow(&path).map_err(RulesetFailure::Open)? else {
-            continue;
-        };
-        admit_leaf(&held, &path, sink)?;
-    }
-    Ok(())
+    expand(&lists.kernel(FsOp::Write), &[], view, &|_| Ok(false), sink)
 }
 
 /// Every live file as itself, and every live directory lowered onto the
@@ -459,11 +426,12 @@ fn expand(
     walks: &dyn Fn(&Dir<Installing>) -> io::Result<bool>,
     sink: &mut Sink<'_>,
 ) -> Result<(), RulesetFailure> {
-    let mut holding = BTreeSet::new();
+    let (mut holding, mut denied) = (BTreeSet::new(), Vec::new());
     for deny in table.denies() {
         let (ExecDeny::Dir(path) | ExecDeny::File(path)) = deny else {
             continue;
         };
+        denied.extend(path.real.positions());
         for trace in path.real.evidence().map(ExclusionEvidence::trace) {
             let mut ids = trace.spine_ids();
             if trace.leaf_id().is_some() {
@@ -482,6 +450,7 @@ fn expand(
         masks: &view.masks(),
         sink,
         holding,
+        denied,
         proofs: BTreeMap::new(),
         spine: Vec::new(),
     };
@@ -501,18 +470,6 @@ fn expand(
     Ok(())
 }
 
-/// Folded positions may require conservative listing around an exclusion or mask.
-fn listed(table: &KernelRules, masks: &[RealPath], d: &RealPath) -> bool {
-    let masked = masks.iter().any(|m| d.contains_folded(m) && !m.contains(d));
-    masked
-        || table.denies().any(|scope| match scope {
-            ExecDeny::Dir(p) | ExecDeny::File(p) => (p.real.evidence())
-                .map(|hold| hold.trace().real())
-                .any(|p| d.contains_folded(p) && !p.contains_folded(d)),
-            ExecDeny::Name(_) | ExecDeny::Bundled => false,
-        })
-}
-
 /// Expansion opens no-follow handles relative to held parents.
 struct Walk<'w> {
     table: &'w KernelRules,
@@ -523,6 +480,7 @@ struct Walk<'w> {
     masks: &'w [RealPath],
     sink: &'w mut Sink<'w>,
     holding: BTreeSet<ObjectId>,
+    denied: Vec<RealPath>,
     // A Landlock rule attaches to the inode, not its position.
     proofs: BTreeMap<ObjectId, bool>,
     // A bind mount can lead back to a directory already on the traversal.
@@ -552,8 +510,15 @@ impl Walk<'_> {
 
     fn whole(&mut self, d: &Dir<Installing>) -> bool {
         !self.holding.contains(&d.trace().last_id())
-            && !listed(self.table, self.masks, d.real())
+            && !self.holds_a_place(d.real())
             && self.vetoes_clear(d)
+    }
+
+    /// Folded positions may require conservative listing around an exclusion or mask.
+    fn holds_a_place(&self, d: &RealPath) -> bool {
+        let masked = |m: &RealPath| d.contains_folded(m) && !m.contains(d);
+        let denied = |p: &RealPath| d.contains_folded(p) && !p.contains_folded(d);
+        self.masks.iter().any(masked) || self.denied.iter().any(denied)
     }
 
     fn vetoes_clear(&mut self, d: &Dir<Installing>) -> bool {
@@ -611,10 +576,10 @@ impl Walk<'_> {
         clean
     }
 
-    /// Admit a regular file only where its position and inode permit it.
+    /// Admit what is no directory only where its position and inode permit it.
     fn file(&mut self, f: &Located<Installing>) -> Result<(), RulesetFailure> {
         let at = crate::path::Subject::Access(f.trace());
-        if f.trace().kind() != Some(Kind::File)
+        if matches!(f.trace().kind(), None | Some(Kind::Dir | Kind::Symlink))
             || !self.table.evidence(Subject::Program(at)).permits()
         {
             return Ok(());
@@ -634,7 +599,7 @@ impl Walk<'_> {
                         self.dir(&child)?;
                     }
                 }
-                Some(Kind::File) | None => {
+                Some(Kind::File | Kind::Other) | None => {
                     let child = d.locate(&name, LeafMode::NoFollow);
                     let Some(child) = reached(child, &d.real().child(&name))? else {
                         continue;
@@ -645,7 +610,7 @@ impl Walk<'_> {
                         Ok(_) => {}
                     }
                 }
-                Some(Kind::Symlink | Kind::Other) => {}
+                Some(Kind::Symlink) => {}
             }
         }
         Ok(())

@@ -11,7 +11,7 @@ use crate::data::print::{PrintParams, pretty_print};
 use crate::fact::DecodeFailure;
 use std::collections::BTreeSet;
 
-/// An run target as a grant writes it.
+/// A `run` target as a grant writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// A bare command name: `` `name git ``.

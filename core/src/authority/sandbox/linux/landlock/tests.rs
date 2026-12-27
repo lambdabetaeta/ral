@@ -1,5 +1,7 @@
 use super::*;
-use crate::authority::policy::{ExecAllow, ExecDeny, ExecRules, Extent, FsOp, GrantPath, Rule};
+use crate::authority::policy::{
+    ExecAllow, ExecDeny, ExecRules, Extent, FsAllow, FsOp, GrantPath, Rule,
+};
 use crate::authority::sandbox::FsLists;
 use crate::path::{Excluded, GrantSpelling, Trace, render_objects, render_real, utf8};
 use crate::test_helper::{Tree, real, trace};
@@ -484,24 +486,21 @@ fn a_file_admit_admits_that_file_alone() {
     );
 }
 
-/// A moved exclusion refuses its object where it is listed and at an exact
-/// allowance; a directory admitted whole is not listed, the declared residual.
+/// A moved exclusion refuses its object at an exact allowance and in a
+/// directory, which it has listed.
 #[test]
-fn moved_exclusions_are_judged_when_enumerated_and_at_exact_allowances() {
+fn moved_exclusions_are_judged_where_they_are_now() {
     let (_tmp, d) = tree();
     let exclusion = deny(&d.join("x"), false);
-    let trigger = rule(trace(d.join("sub/other")).real(), false, false);
     let exact = rule(trace(d.join("sub/x")).real(), false, true);
     let directory = allow(&d.join("sub"), true);
     std::fs::rename(d.join("x"), d.join("sub/x")).unwrap();
-    let listed = expanded(&[directory.clone(), trigger, exclusion.clone()], true).unwrap();
+    let listed = expanded(&[directory, exclusion.clone()], true).unwrap();
     assert_eq!(listed, admits(&d, &[("sub/h", false), ("sub/n", false)]));
     assert_eq!(
-        admitted_files(&[exact, exclusion.clone()]).unwrap(),
+        admitted_files(&[exact, exclusion]).unwrap(),
         BTreeSet::new()
     );
-    let whole = expanded(&[directory, exclusion], true).unwrap();
-    assert_eq!(whole, admits(&d, &[("sub", true)]));
 }
 
 /// A grant renders real paths, so a symlink at one now was planted since.
@@ -681,7 +680,7 @@ fn socket_positions(fs: &FsProjection, view: View<'_>) -> BTreeSet<RealPath> {
 }
 
 #[test]
-fn only_stated_socket_writes_are_lowered_onto_the_bind_roots() {
+fn written_sockets_are_lowered_onto_the_bind_roots() {
     let tmp = tempfile::tempdir().unwrap();
     let shown = Shown {
         roots: vec![real(tmp.path())],
@@ -690,78 +689,50 @@ fn only_stated_socket_writes_are_lowered_onto_the_bind_roots() {
     let view = wrapper_view(&shown);
     let everywhere = FsAllow::Prefix(GrantPath::everywhere());
     assert!(socket_positions(&FsProjection::Unrestricted, view).is_empty());
-    let fs = |write| {
+    let fs = |write: Option<&FsAllow>, sockets_shut| {
         FsProjection::Restricted(FsLists {
             read: vec![everywhere.clone()],
-            write,
+            write: write.into_iter().cloned().collect(),
+            sockets_shut,
             ..FsLists::default()
         })
     };
-    assert!(socket_positions(&fs(vec![]), view).is_empty());
-    assert!(socket_positions(&fs(vec![FsAllow::Any]), view).is_empty());
-    assert_eq!(
-        socket_positions(&fs(vec![everywhere.clone()]), view),
-        BTreeSet::from([real(tmp.path())])
-    );
-}
-
-/// `any` file leaves the sockets open online, but those that a mask hides; with
-/// the network denied, only a stated write opens one.
-#[test]
-fn any_file_opens_sockets_online_alone() {
-    use crate::authority::grant::value::{Grant, Side, Whole, listed};
-    use crate::authority::policy::Baseline;
-    use crate::authority::sandbox::SandboxProjection;
-    use crate::test_helper::{absolute, layer, stack};
-    let tmp = tempfile::tempdir().unwrap();
-    let tree = Tree::lay(tmp.path(), ["/denied/", "/stated/"]);
-    let shown = Shown {
-        roots: vec![real(tmp.path())],
-        ..unmasked()
-    };
-    let sockets = |write: Option<&str>, offline: bool| {
-        let grants = stack([layer(Grant {
-            allow: Side {
-                write: write.and_then(|at| listed([absolute(tree.path(at))])),
-                ..Side::default()
-            },
-            deny: Side {
-                read: listed([absolute(tree.path("/denied"))]),
-                net: offline.then(|| vec![Whole::Any]),
-                ..Side::default()
-            },
-        })]);
-        let projection = SandboxProjection::of(&grants, &Baseline::default(), None).unwrap();
-        socket_positions(&projection.fs, wrapper_view(&shown))
-    };
-    assert_eq!(sockets(None, false), BTreeSet::from([real(tmp.path())]));
-    assert!(sockets(None, true).is_empty());
-    for offline in [false, true] {
-        let stated = BTreeSet::from([real(tree.path("/stated"))]);
-        assert_eq!(sockets(Some("/stated"), offline), stated);
+    assert!(socket_positions(&fs(None, false), view).is_empty());
+    for write in [&FsAllow::Any, &everywhere] {
+        let root = BTreeSet::from([real(tmp.path())]);
+        assert_eq!(socket_positions(&fs(Some(write), false), view), root);
+        assert!(socket_positions(&fs(Some(write), true), view).is_empty());
     }
 }
 
-/// Under bwrap a mask hides a denied folder's sockets and a read-only bind does
-/// not: a write place that holds a write denial admits none, and denying the
-/// folder outright as well, in its layer or another, admits none again.
+/// A place denied inside a written one, for writing or outright, in its layer
+/// or another, takes its own sockets away and leaves those beside it.
 #[test]
-fn a_write_denial_keeps_a_bind_wrapper_from_admitting_sockets() {
+fn a_denied_place_admits_no_socket_and_its_siblings_do() {
     use crate::authority::grant::value::{Grant, Side, listed};
     use crate::authority::policy::Baseline;
     use crate::authority::sandbox::SandboxProjection;
     use crate::test_helper::{absolute, layer, stack, writes_denied};
+    use std::os::unix::net::UnixListener;
     let tmp = tempfile::tempdir().unwrap();
-    let tree = Tree::lay(tmp.path(), ["/blocked/denied/", "/clear/"]);
+    let tree = Tree::lay(
+        tmp.path(),
+        ["/w/on/denied/deep/", "/w/on/open/", "/w/open/", "/clear/"],
+    );
+    let _bound = ["/w/on/denied/s", "/w/on/s", "/w/s"]
+        .map(|name| UnixListener::bind(tree.path(name)).unwrap());
+    std::os::unix::fs::symlink(tree.path("/w/on/denied"), tree.path("/w/link")).unwrap();
     let shown = Shown {
         roots: vec![real(tmp.path())],
         ..unmasked()
     };
-    let folder = tree.path("/blocked/denied");
+    let folder = tree.path("/w/on/denied");
     let writing = |deny: &[&Path]| {
         layer(Grant {
             allow: Side {
-                write: listed(["/blocked", "/clear"].map(|p| absolute(tree.path(p)))),
+                write: listed(
+                    ["/w", "/w/on/denied/deep", "/clear"].map(|p| absolute(tree.path(p))),
+                ),
                 ..Side::default()
             },
             deny: Side {
@@ -773,18 +744,18 @@ fn a_write_denial_keeps_a_bind_wrapper_from_admitting_sockets() {
     let [free, denied] = [&[][..], &[&*folder]].map(writing);
     let unwritten =
         |layer: crate::authority::policy::Layer| layer.extend(writes_denied(&[&folder]));
-    let clear: &[&str] = &["/clear"];
-    for (layers, admitted) in [
-        (vec![denied.clone()], &["/blocked", "/clear"][..]),
-        (vec![unwritten(free.clone())], clear),
-        (vec![unwritten(denied.clone())], clear),
-        (vec![unwritten(free), denied], clear),
+    let open = ["/w/on/open", "/w/on/s", "/w/open", "/w/s", "/clear"];
+    for layers in [
+        vec![denied.clone()],
+        vec![unwritten(free.clone())],
+        vec![unwritten(denied.clone())],
+        vec![unwritten(free), denied],
     ] {
         let said = format!("{layers:?}");
         let projection = SandboxProjection::of(&stack(layers), &Baseline::default(), None);
         assert_eq!(
             socket_positions(&projection.unwrap().fs, wrapper_view(&shown)),
-            admitted.iter().map(|p| real(tree.path(p))).collect(),
+            open.iter().map(|p| real(tree.path(p))).collect(),
             "{said}"
         );
     }
@@ -801,24 +772,32 @@ fn excluded(path: &Path) -> GrantPath<Excluded> {
 
 #[cfg(seccomp)]
 #[test]
-fn a_guest_write_overlapping_an_exclusion_admits_no_socket() {
+fn a_guest_admits_no_socket_of_a_denied_place() {
     let tmp = tempfile::tempdir().unwrap();
-    let tree = Tree::lay(tmp.path(), ["/blocked/nested/deny", "/clear/file"]);
-    let write = ["/blocked/nested", "/clear"].map(|name| write_prefix(&tree.path(name)));
-    let clear = BTreeSet::from([real(tree.path("/clear"))]);
-    for denied in [
-        "/blocked/nested/deny",
-        "/BLOCKED/nested/deny",
-        "/blocked/nested/missing",
-        "/blocked/nested",
-        "/blocked",
+    let tree = Tree::lay(
+        tmp.path(),
+        ["/w/nested/deny/", "/w/nested/open/", "/clear/"],
+    );
+    let write = ["/w/nested", "/clear"].map(|name| write_prefix(&tree.path(name)));
+    let both: &[&str] = &["/w/nested/deny", "/w/nested/open"];
+    for (denied, open) in [
+        ("/w/nested/deny", &both[1..]),
+        ("/W/nested/deny", &both[1..]),
+        ("/w/nested/missing", both),
+        ("/w/nested", &[]),
+        ("/w", &[]),
     ] {
         let fs = FsProjection::Restricted(FsLists {
             write: write.to_vec(),
             deny: vec![(FsOp::Read, excluded(&tree.path(denied)))],
             ..FsLists::default()
         });
-        assert_eq!(socket_positions(&fs, View::Guest), clear, "{denied}");
+        let open = (open.iter().chain(&["/clear"])).map(|p| real(tree.path(p)));
+        assert_eq!(
+            socket_positions(&fs, View::Guest),
+            open.collect(),
+            "{denied}"
+        );
     }
 }
 

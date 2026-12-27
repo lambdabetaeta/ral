@@ -644,6 +644,55 @@ fn law_10_restriction_attenuates() {
     }
 }
 
+/// A layer nested, or a denial added to one that stands, opens no socket; nor
+/// is one opened that may not be written.
+#[test]
+fn a_nested_layer_or_an_added_denial_opens_no_socket() {
+    let (u, mut rng) = (Universe::lay(), Rng(0x0f1e_2d3c_4b5a_6978));
+    let baseline = Baseline::default();
+    let opened = |stack: &GrantStack| -> Vec<bool> {
+        let open = |(_, access): &(String, Trace)| {
+            !stack.shuts_sockets() && stack.write(&baseline, access).is_ok()
+        };
+        u.files.iter().map(open).collect()
+    };
+    let within = |inner: &GrantStack, outer: &GrantStack| {
+        let (few, many) = (opened(inner), opened(outer));
+        let held = few.iter().zip(&many).all(|(&few, &many)| many || !few);
+        assert!(held, "{inner:?}\nopens more than\n{outer:?}");
+        few != many
+    };
+    let layer = |rng: &mut Rng| {
+        let whole = |rng: &mut Rng| one_in(rng, 4).then(|| vec![Whole::Any]);
+        let mut grant = u.written(rng);
+        if one_in(rng, 4) {
+            grant.allow.write = Some(vec![Item::Any]);
+        }
+        (grant.deny.net, grant.deny.gpu) = (whole(rng), whole(rng));
+        test_helper::layer(grant)
+    };
+    let mut fewer = 0;
+    for _ in 0..10 * ROUNDS {
+        let layers: Vec<_> = (0..=rng.below(3)).map(|_| layer(&mut rng)).collect();
+        let stack = test_helper::stack(layers.clone());
+        let [mut nested, mut beside] = [stack.clone(), stack.clone()];
+        nested.push(layer(&mut rng));
+        beside.push_peers(vec![layer(&mut rng), layer(&mut rng)]);
+        let mut denied = layers;
+        let more = Grant {
+            deny: layer(&mut rng).written().deny,
+            ..Grant::default()
+        };
+        let more = more.resolve_extension("test", &test_ctx("/h")).unwrap();
+        let at = rng.below(denied.len());
+        denied[at] = denied[at].clone().extend(more);
+        for narrowed in [nested, beside, test_helper::stack(denied)] {
+            fewer += usize::from(within(&narrowed, &stack));
+        }
+    }
+    assert!(fewer > 0, "no round closed a socket");
+}
+
 /// Peers mean the meet of what each means alone, beneath a later layer too: so
 /// their order and a repeated one say nothing, and a further one only narrows.
 /// A later layer replayed over them means what it did.

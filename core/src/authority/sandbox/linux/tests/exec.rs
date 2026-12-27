@@ -689,27 +689,21 @@ fn an_admission_reaches_no_object_admitted_or_excluded_under_another_name() {
     );
 }
 
-/// An exclusion follows its object to a new name: refused where Landlock
-/// judges the entry, listed for another exclusion or named exactly, and not in
-/// a directory admitted whole, the declared residual.
+/// An exclusion follows its object to a new name, in an admitted directory or
+/// named exactly.
 #[test]
-fn a_moved_exec_exclusion_is_refused_only_where_landlock_judges_it() {
+fn a_moved_exec_exclusion_is_refused_where_it_is_now() {
     let Some(env) = live_landlock(Abi::EXEC) else {
         return;
     };
     let (_tmp, dir) = tmp();
     let [evil, ok] = programs(&dir, ["/t/evil", "/bin/ok"]);
     let (bin, moved) = (dir.join("bin"), dir.join("bin/x"));
-    let (listed, exact) = (deny(dir.join("bin/other")), allow(&moved));
-    let policies = [
-        (vec![allow(&bin), listed], false),
-        (vec![exact, allow(&ok)], false),
-        (vec![allow(&bin)], true),
-    ]
-    .map(|(rules, runs)| (admitting(rules.into_iter().chain([deny(&evil)])), runs));
+    let policies = [vec![allow(&moved), allow(&ok)], vec![allow(&bin)]]
+        .map(|rules| admitting(rules.into_iter().chain([deny(&evil)])));
     std::fs::rename(&evil, &moved).unwrap();
-    for (exec, runs) in policies {
-        let commands: [(&dyn Display, bool); 2] = [(&ok, true), (&moved.display(), runs)];
+    for exec in policies {
+        let commands: [(&dyn Display, bool); 2] = [(&ok, true), (&moved.display(), false)];
         assert_succeeds(&env, &exec_policy(exec), commands);
     }
 }
