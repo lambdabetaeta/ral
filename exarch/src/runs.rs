@@ -12,7 +12,7 @@ use ral_core::syntax::quoted_any;
 use std::cmp::Reverse;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// One of them, as the beginning of its log tells it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,7 +27,7 @@ pub struct Entry {
     pub profile: Option<Profile>,
     /// The first message, if there has been one.
     pub words: Option<String>,
-    /// When its log was last written.
+    /// When its log was last written, or it was made if that is not known.
     pub used: SystemTime,
     /// Folders an app shared before the first message; `None` for runs not started by an app.
     pub folders: Option<Vec<RecordedFolder>>,
@@ -63,37 +63,40 @@ pub(crate) fn list(
     launched: Option<&ShellLocation>,
 ) -> Result<Vec<Entry>, String> {
     let entry = |project: &OwnDir, name: String| {
-        let run = project.dir(&name).ok()?;
-        let used = (run.stat(record::RECORD)?.mtime).unwrap_or(SystemTime::UNIX_EPOCH);
-        let lives = socket::reach(app, &name).is_ok();
-        let (mut machine, mut profile) = (false, None);
-        let (words, folders, unfit) = match recover::head(&run) {
-            Ok(head) if head.returns && !headless || head.unsaid() && !lives => return None,
+        let log = (project.dir(&name)).and_then(|run| Ok((run.try_stat(record::RECORD)?, run)));
+        let (used, head) = match log {
+            Ok((Some(stat), run)) => (stat.mtime, recover::head(&run)),
+            Ok((None, _)) => return None,
+            Err(why) if why.kind() == io::ErrorKind::NotFound => return None,
+            Err(why) => (None, Err(why.into())),
+        };
+        let made = || Duration::from_secs(app::parse_run_name(&name).map_or(0, |(made, ..)| made));
+        let mut entry = Entry {
+            run: shown(project.path().join(&name)),
+            lives: socket::reach(app, &name).is_ok(),
+            machine: false,
+            profile: None,
+            words: None,
+            used: used.unwrap_or_else(|| SystemTime::UNIX_EPOCH + made()),
+            folders: None,
+            unfit: None,
+            name,
+        };
+        match head {
+            Ok(head) if head.returns && !headless || head.unsaid() && !entry.lives => return None,
             Ok(head) => {
                 let declined = launched.and_then(|launched| declined(&head.location, launched));
-                (machine, profile) = (head.location == ShellLocation::Machine, head.profile);
-                (
-                    head.words,
-                    head.folders,
-                    declined.map(|why| why.to_string()),
-                )
+                entry.unfit = declined.map(|why| why.to_string());
+                entry.machine = head.location == ShellLocation::Machine;
+                (entry.profile, entry.words, entry.folders) =
+                    (head.profile, head.words, head.folders);
             }
-            Err(_) => {
-                let why = "made by another version, or damaged";
-                (None, None, Some(why.into()))
+            Err(why) if why.kind() == io::ErrorKind::PermissionDenied => {
+                entry.unfit = Some(format!("it may not be read: {why}"));
             }
-        };
-        Some(Entry {
-            name,
-            run: shown(run.path()),
-            machine,
-            profile,
-            words,
-            used,
-            folders,
-            lives,
-            unfit,
-        })
+            Err(_) => entry.unfit = Some("made by another version, or damaged".into()),
+        }
+        Some(entry)
     };
     let mut entries = Vec::new();
     for project in projects {
@@ -216,7 +219,7 @@ impl Resume {
 }
 
 /// The run that `--resume` means: `target`, or the last used that is fit for the location
-/// `launched`. One that is held or damaged is not passed over for an older one, but refused when it is
+/// `launched`. One that is held, damaged or not to be read is not passed over for an older one, but refused when it is
 /// opened. Without a target, an interactive launch passes over headless runs and apps'.
 pub(crate) fn chosen(
     cwd: &Path,
@@ -236,12 +239,15 @@ pub(crate) fn chosen(
         if !headless && entry.folders.is_some() {
             continue;
         }
-        // It may have gone since.
-        let Ok(run) = project.dir(&entry.name) else {
-            continue;
+        let run = match project.dir(&entry.name) {
+            // It has gone since.
+            Err(why) if why.kind() == io::ErrorKind::NotFound => continue,
+            run => run?,
         };
         let unfit = if entry.lives {
-            entry.unfit.is_some() || entry.words.is_none()
+            recover::head(&run).is_ok_and(|head| {
+                head.words.is_none() || declined(&head.location, launched).is_some()
+            })
         } else {
             drop(app::RunLock::soon(&run));
             matches!(resumable(&run, launched), Ok(Err(why)) if !matches!(why, RunDeclined::Held))

@@ -631,6 +631,44 @@ fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn one_that_may_not_be_read_is_refused_and_not_passed_over_for_an_older() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    with_xdg_home(
+        "runs::tests::one_that_may_not_be_read_is_refused_and_not_passed_over_for_an_older",
+        |cwd| {
+            let project = app::EXARCH.project(cwd).unwrap();
+            for second in [0, 1] {
+                let run = nth(&project, second);
+                start(&run);
+                said(&run, "alpha");
+                let made = SystemTime::UNIX_EPOCH + Duration::from_secs(1000);
+                run.append(app::RECORD).unwrap().set_modified(made).unwrap();
+            }
+            let newer = project.path().join("2026-08-13-120001-42");
+            let shut = |mode| {
+                std::fs::set_permissions(&newer, PermissionsExt::from_mode(mode)).unwrap();
+            };
+            shut(0);
+            let here = &ShellLocation::Here;
+            let listed = list(app::EXARCH, std::slice::from_ref(&project), false, Some(here));
+            let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
+            let chosen = select(cwd, None, options(&c, None), here);
+            shut(0o700);
+            let listed = listed.unwrap();
+            assert_eq!(listed.len(), 2);
+            let why = listed[0].unfit.as_ref().expect("the newer cannot be resumed");
+            assert!(why.contains("may not be read"), "{why}");
+            let why = chosen.err().expect("the older is not taken for it");
+            assert!(why.contains("120001-42"), "{why}");
+        },
+    );
+}
+
 /// The one folder in `at` whose name begins so.
 fn only(at: &Path, name: &str) -> PathBuf {
     let entries = std::fs::read_dir(at).unwrap().map(|entry| entry.unwrap());
