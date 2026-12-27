@@ -1,40 +1,40 @@
-//! Publication requires generation ownership.
+//! A conversation publishes only while it has the window.
 
 use ral_core::path::{shown, spelled, walk_dir};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use super::state::{Accounts, Handle, Running, owned_by};
+use super::state::{Accounts, Handle, Running};
 use crate::assistant::attend::{self, Ask, End, Heard};
 use crate::assistant::founding;
 use crate::product::{Product, RuntimeMode, StartOptions};
 use crate::wire::{
-    Choice, ChosenFolder, ConversationEvent, ConversationUpdate, FolderChange, JobId, ModelMenu,
-    PickedFolder, ProductBootstrap, ProductCapabilities, Profile, RequestId, SignInServiceInfo,
+    Choice, ChosenFolder, ConversationEvent, ConversationRow, ConversationUpdate, FolderChange,
+    JobId, ModelMenu, PickedFolder, ProductBootstrap, ProductCapabilities, Profile, RequestId,
+    SignInServiceInfo,
 };
-use exarch::provider::{Tuning, oauth};
-use exarch::window::Named;
+use exarch::provider::{Holdings, Tuning, oauth};
+use exarch::runs;
+use exarch::window::{self, Named, Opening};
 use ral_core::sync::LockExt;
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter as _, Manager, State};
 
-/// Publishes only while this generation owns the conversation slot, but for words given back.
+/// Publishes only while its attempt has the slot, but for words given back.
 #[derive(Clone)]
 pub(crate) struct Emitter {
     app: AppHandle,
     slot: Arc<Mutex<Option<Handle>>>,
-    generation: u64,
     attempt: String,
 }
 
 impl Emitter {
     #[allow(
         clippy::significant_drop_tightening,
-        reason = "generation lookup and publication must be atomic"
+        reason = "looking at the slot and publishing must be atomic"
     )]
     fn emit(&self, update: ConversationUpdate) {
         let held = self.slot.lock_ignore_poison();
-        if admit(owned_by(&held, self.generation), &update) {
+        if admit(registered(&held, &self.attempt).is_ok(), &update) {
             publish(&self.app, &self.attempt, update);
         }
     }
@@ -53,7 +53,7 @@ impl Emitter {
             let back = ConversationUpdate::Back { texts, why };
             publish(&self.app, &self.attempt, back);
         }
-        if owned_by(&held, self.generation) {
+        if registered(&held, &self.attempt).is_ok() {
             *held = None;
             let explained = !matches!(end, End::Unexplained);
             publish(
@@ -173,47 +173,108 @@ pub(crate) fn remembered_model(
     })
 }
 
-/// Attempt correlates updates; it grants no authority. A conversation that this one replaces ends.
+/// `attempt` is new for each and correlates its updates; it grants no authority. A conversation that this one replaces is
+/// left.
 #[tauri::command]
 pub(crate) fn start_conversation(
     app: AppHandle,
-    accounts: State<'_, Accounts>,
-    product: State<'_, &'static Product>,
     folders: Vec<ChosenFolder>,
     choice: Choice,
     options: StartOptions,
     attempt: String,
 ) -> Result<(), String> {
-    static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
-    let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
-    let holdings = accounts.resolved()?.clone();
-    let product = *product;
+    converse(app, options.runtime, attempt, move |holdings, notify| {
+        founding::begin(options, &folders, holdings, choice, notify)
+    })
+}
+
+/// As `start_conversation`, with the exarchate of the folder `run`; the `options` are its row's.
+#[tauri::command]
+pub(crate) fn open_conversation(
+    app: AppHandle,
+    run: String,
+    options: StartOptions,
+    attempt: String,
+) -> Result<(), String> {
+    let machine = options.runtime == RuntimeMode::Vm;
+    converse(app, options.runtime, attempt, move |holdings, notify| {
+        window::reopen(&run, machine, &holdings.store, notify)
+    })
+}
+
+/// Give the slot to a conversation with what `begin` opens, on a thread of its own.
+fn converse(
+    app: AppHandle,
+    runtime: RuntimeMode,
+    attempt: String,
+    begin: impl FnOnce(&Holdings, Box<dyn Fn() + Send>) -> Result<Opening, String> + Send + 'static,
+) -> Result<(), String> {
+    let holdings = app.state::<Accounts>().resolved()?.clone();
+    let product = *app.state::<&'static Product>();
     let slot = Arc::clone(&app.state::<Running>().0);
 
     let emitter = Emitter {
         app,
         slot: Arc::clone(&slot),
-        generation,
         attempt: attempt.clone(),
     };
     let (page, heard) = mpsc::channel();
     let handle = Handle {
-        generation,
         attempt,
         page: page.clone(),
     };
     let superseded = slot.lock_ignore_poison().replace(handle);
     if let Some(old) = superseded {
-        old.end();
+        // One that no longer hears is already winding down.
+        let _ = old.ask(Ask::Leave);
     }
     std::thread::spawn(move || {
         let notify = move || drop(page.send(Heard::News));
-        let begin = || founding::begin(options, &folders, &holdings, choice, notify);
         let publish = |update| emitter.emit(update);
-        let end = attend::converse(begin, product, options.runtime, &heard, publish);
+        let begin = || begin(&holdings, Box::new(notify));
+        let end = attend::converse(begin, product, runtime, &heard, publish);
         emitter.ended(end, &heard);
     });
     Ok(())
+}
+
+/// The exarchates that this app began, the last used first. Async: it reads their logs.
+#[tauri::command(async)]
+pub(crate) fn list_conversations(
+    product: State<'_, &'static Product>,
+) -> Result<Vec<ConversationRow>, String> {
+    let entries = runs::of_app(product.house.app)?;
+    Ok(entries.into_iter().map(ConversationRow::from).collect())
+}
+
+/// End the exarchate of the folder `run`, whether or not this window is on it; what went wrong in
+/// that, if anything.
+#[tauri::command(async)]
+pub(crate) fn close_conversation(
+    product: State<'_, &'static Product>,
+    run: String,
+) -> Result<String, String> {
+    window::dissolve(product.house.app, &run)
+        .map(|(trouble, _)| trouble)
+        .map_err(|_| {
+            "It has not said that it closed. If the list still has it as open, try again.".into()
+        })
+}
+
+#[tauri::command(async)]
+pub(crate) fn remove_conversation(run: String) -> Result<(), String> {
+    runs::remove(&run)
+}
+
+/// How long one that begins from now on stays open with no window and nothing to do, which `idle`
+/// sets if given.
+#[tauri::command(async)]
+pub(crate) fn keep_open(
+    product: State<'_, &'static Product>,
+    idle: Option<String>,
+) -> Result<String, String> {
+    let house = &product.house;
+    (house.wallet()?).keep_open(house.exarchate_idle, idle.as_deref())
 }
 
 #[tauri::command]
@@ -242,9 +303,8 @@ pub(crate) fn switch_model(
 /// meanwhile supersedes it. One already replaced or gone has nothing to end.
 #[tauri::command]
 pub(crate) fn end_conversation(state: State<'_, Running>, attempt: String) {
-    if let Ok(handle) = registered(&state.0.lock_ignore_poison(), &attempt) {
-        handle.end();
-    }
+    let held = state.0.lock_ignore_poison();
+    let _ = registered(&held, &attempt).and_then(|handle| handle.ask(Ask::End));
 }
 
 /// Queued behind everything sent before it; its outcome carries `request`.
@@ -288,6 +348,7 @@ pub(crate) fn rewind(state: State<'_, Running>, attempt: String, turn: u64) -> R
     registered(&state.0.lock_ignore_poison(), &attempt)?.ask(Ask::Rewind(turn))
 }
 
+/// The conversation that has the slot, if it is `attempt`'s.
 #[allow(clippy::ref_option, reason = "the slot itself, as its lock lends it")]
 fn registered<'a>(held: &'a Option<Handle>, attempt: &str) -> Result<&'a Handle, String> {
     let handle = held

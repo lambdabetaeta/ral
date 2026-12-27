@@ -18,7 +18,7 @@ use crate::app::now_unix_ms;
 use crate::failure::one_line;
 pub use crate::port::{Read, Rewrite};
 pub use crate::provider::Named;
-use crate::record::{AgentId, Commit, Cursor, FolderChange, Ledger, Resumed, Token};
+use crate::record::{AgentId, Commit, Cursor, FolderChange, Ledger, Resumed, Token, Verb};
 #[cfg(any(test, feature = "test-util"))]
 pub use scripted::scripted;
 pub use seen::Seen;
@@ -381,6 +381,12 @@ impl Window {
         self.send(agent, Asking::Folder(change));
     }
 
+    /// Whether `commit` takes up what this window asked.
+    #[must_use]
+    pub fn asked(&self, commit: &Commit) -> bool {
+        self.acts.asked(commit)
+    }
+
     /// Take back the queued prompts.
     pub fn recall(&mut self, agent: AgentId) {
         self.send(agent, Asking::Recall);
@@ -410,7 +416,8 @@ impl Window {
     /// Whether a rewind of `agent` is neither taken up nor refused yet.
     #[must_use]
     pub fn rewinding(&self, agent: AgentId) -> bool {
-        self.seen.rewinding(agent) || self.acts.rewinding(agent)
+        let rewind = |verb: &Verb| matches!(verb, Verb::Rewind(_));
+        self.seen.waits(agent, rewind) || self.acts.rewinding(agent)
     }
 
     /// Whether a recall would take back a prompt of `agent`, though it be still
@@ -419,8 +426,9 @@ impl Window {
         !self.seen.recallable(agent).is_empty() || self.acts.moving(agent)
     }
 
-    /// What this window sent and has not seen settled.
-    pub(crate) fn unsettled(&self) -> Vec<String> {
+    /// What this window sent and has not seen settled, and words that are still to come back.
+    #[must_use]
+    pub fn unsettled(&self) -> Vec<String> {
         self.acts.unsettled()
     }
 

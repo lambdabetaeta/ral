@@ -95,25 +95,21 @@ impl Wallet {
         Ok((declared.agent_idle, declared.exarchate_idle))
     }
 
-    /// The `exarchate-idle` in force, as it is written: `unset` where the file has none.
+    /// How long an exarchate that begins from now on lives with no window and nothing to do: `idle`,
+    /// if given, and else what the file says, or `unset`.
     ///
     /// # Errors
-    /// The file cannot be read.
-    pub fn keeps_open(&self, unset: Duration) -> Result<String, String> {
+    /// `idle` is no time, or the file cannot be read or written.
+    pub fn keep_open(&self, unset: Duration, idle: Option<&str>) -> Result<String, String> {
+        if let Some(idle) = idle {
+            let idle = idle.parse()?;
+            self.redeclare(|declared| {
+                declared.exarchate_idle = Some(idle);
+                Ok(())
+            })?;
+        }
         let (_, set) = self.idles()?;
         Ok(set.unwrap_or(Idle::After(unset)).to_string())
-    }
-
-    /// Write `idle` as `exarchate-idle`, for the exarchates that begin from now on.
-    ///
-    /// # Errors
-    /// `idle` is no time, or the file cannot be rewritten.
-    pub fn keep_open(&self, idle: &str) -> Result<(), String> {
-        let idle: Idle = idle.parse()?;
-        self.redeclare(|declared| {
-            declared.exarchate_idle = Some(idle);
-            Ok(())
-        })
     }
 
     /// Change the declarations as the file has them now: another process may have written it since
@@ -516,12 +512,12 @@ mod tests {
         ral_core::isolated!(
             how_long_exarchates_stay_open_is_written_beside_the_services,
             || alone(|wallet| {
-                let unset = crate::house::HOUSE.exarchate_idle;
+                let keep = |idle| wallet.keep_open(crate::house::HOUSE.exarchate_idle, idle);
                 wallet.add("local", "old", "").unwrap();
-                assert_eq!(wallet.keeps_open(unset).unwrap(), "7d");
-                assert!(wallet.keep_open("soon").is_err());
-                wallet.keep_open("5m").unwrap();
-                assert_eq!(wallet.keeps_open(unset).unwrap(), "5m");
+                assert_eq!(keep(None).unwrap(), "7d");
+                assert!(keep(Some("soon")).is_err());
+                assert_eq!(keep(Some("5m")).unwrap(), "5m");
+                assert_eq!(keep(None).unwrap(), "5m");
                 // As a launch reads it.
                 assert_eq!(wallet.idles().unwrap().1, "5m".parse().ok());
                 assert_eq!(wallet.declared().unwrap().len(), 1);

@@ -459,6 +459,14 @@ fn retire(root: &OwnDir, item: &str) -> io::Result<()> {
     }
 }
 
+/// Remove what `app`'s dead runs left in their scratch, as far as it can be removed.
+pub(crate) fn sweep_dead(app: App) -> io::Result<()> {
+    let root = cache(app)?.make_dir(BINDING)?;
+    let _namespace = lock_namespace(&root)?;
+    sweep(&root, "");
+    Ok(())
+}
+
 fn sweep(root: &OwnDir, mine: &str) {
     let Ok(entries) = root.list() else { return };
     for Entry { name, stat } in entries {

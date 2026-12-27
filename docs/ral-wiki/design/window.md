@@ -39,14 +39,17 @@
 - So a background command of a resting agent delays the end by at most about one more idle time.
 - The deadline is one of `core`'s callbacks, on a monotonic clock, asked anew until the run is over.
 
-## When an app's exarchate ends
+## An app's exarchates
 
-**It ends as soon as its app's end of the stream closes, whatever was said to it**: when a conversation is replaced or ended, when the app quits, and when it crashes or is killed. For an app has no list yet in which to find one that goes on unseen.
+**They end as a terminal's do: when they are told to, or by themselves.** One whose app has gone on to another conversation, has quit or was killed goes on, and stands as open in the app's list, which has those that the app began, of all its projects. Two may work at once, each with its machine, also in a folder that both share.
 
-- **The app waits for none of this.** Neither its window's closing nor a new conversation waits for the old exarchate, so for a moment two may live, with two machines. Until the old one says that it is over, a command that it was running may still write to its folders, also to one that the new one shares. The words that it had not read come back at once or with its end.
-- **After that nothing in its machine writes to a folder**, since the machine has stopped; where that was not seen, it says so first, and the machine ends with the exarchate's process. On this computer the shells and all that they started have been ended; what a program put outside of its command's group is ended with it only where there is a pid namespace ([[design/sandbox-limits|sandbox-limits]]), so never under `dangerous`, which has no sandbox: a program that made a session of its own there goes on writing.
+- **A window that is left waits until all that it sent is taken or refused**, and until words on their way back are certified, so that both come back to the box. What waits in the exarchate's queue is read there. One left before it has greeted is given up.
+- **An app opens a living one over its socket and any other from its log**, under the sandbox that it had: a machine only as a machine, and under the profile that its folders were shared under, which the log says; one whose log does not say is refused, not guessed at.
+- **Of two windows, what was asked is the one's that asked it** (`Window::asked`): an act is posted, the line that takes it up names the post, and a window knows its own posts. So a rewind's words return to one box, and a change of folders settles only the asking of the window that asked.
+- **One that lives is not removed.** What is removed goes with its log first, then its folder; what dead ones left in their scratch is cleared before that, under the locks that a launch clears it by.
+- **Once it has said that it is over, nothing in its machine writes to a folder**, since the machine has stopped; where that was not seen, it says so first, and the machine ends with the exarchate's process. On this computer the shells and all that they started have been ended; what a program put outside of its command's group is ended with it only where there is a pid namespace ([[design/sandbox-limits|sandbox-limits]]), so never under `dangerous`, which has no sandbox: a program that made a session of its own there goes on writing.
 - It does not go on by itself when a provider's limit is over, as a terminal's does, since the app does not show that it will.
-- One that is given up before it has greeted was given no word, so it has done nothing; its machine, if it was booting, is ended when the boot is over, without its folders.
+- One that is given up before it has greeted has done nothing, for it was given no word; its machine, if it was booting, is ended when the boot is over, without its folders.
 
 ## What plain `exarch` does
 

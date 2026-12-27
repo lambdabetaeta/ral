@@ -8,9 +8,10 @@ use serde::Serialize;
 use std::path::PathBuf;
 use ts_rs::TS;
 
-use crate::product::{Product, RuntimeMode};
+use crate::product::{Product, RuntimeMode, StartOptions};
 use exarch::policy::Profile as PolicyProfile;
 use exarch::provider::{self, Selected, Via};
+use exarch::runs;
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
@@ -446,6 +447,8 @@ pub(crate) enum DesktopEvent {
     Rewound {
         #[ts(type = "number")]
         turn: u64,
+        /// This window asked for it, so the prompt is its composer's again.
+        asked: bool,
     },
     /// The prose of an answer that has ended, in place of the unfinished one.
     Answer {
@@ -539,6 +542,8 @@ impl From<JobId> for exarch::record::JobId {
 pub(crate) enum ConversationUpdate {
     Opening {
         opening: Opening,
+        /// The exarchate's folder, as `ConversationRow` names it.
+        run: String,
     },
     ModelChanged {
         opening: Opening,
@@ -567,7 +572,8 @@ pub(crate) enum ConversationUpdate {
         tenures: Vec<TenureDto>,
     },
     /// The outcome of the change the window numbered `request`, after the `Folders` it made;
-    /// `None` for a folder the conversation began with, whose refusal ends the start.
+    /// `None` for one that this window did not ask for: another window's, or a folder the
+    /// conversation began with, whose refusal ends the start.
     FolderChanged {
         request: Option<RequestId>,
         outcome: FolderOutcome,
@@ -584,6 +590,49 @@ pub(crate) struct PickedFolder {
     /// Native path returned in a `ChosenFolder` unchanged, never shown.
     pub(crate) path: PathBuf,
     pub(crate) label: String,
+}
+
+/// One exarchate of the list.
+#[derive(Serialize, TS)]
+#[ts(export, export_to = "../ui/js/bindings/")]
+pub(crate) struct ConversationRow {
+    /// Its folder, by which the commands name it.
+    pub(crate) run: String,
+    /// The whole of the first message.
+    pub(crate) words: Option<String>,
+    /// The names of the folders it began with.
+    pub(crate) folders: Vec<String>,
+    /// How many seconds ago it was last written to.
+    #[ts(type = "number")]
+    pub(crate) age: u64,
+    pub(crate) open: bool,
+    /// Why it cannot be opened.
+    pub(crate) unfit: Option<String>,
+    /// What to open it with.
+    pub(crate) options: StartOptions,
+}
+
+impl From<runs::Entry> for ConversationRow {
+    fn from(entry: runs::Entry) -> Self {
+        let folders = entry.folders.into_iter().flatten();
+        let runtime = if entry.machine {
+            RuntimeMode::Vm
+        } else {
+            RuntimeMode::Host
+        };
+        Self {
+            run: entry.run,
+            words: entry.words,
+            folders: folders.map(|folder| folder.name).collect(),
+            age: entry.used.elapsed().unwrap_or_default().as_secs(),
+            open: entry.lives,
+            unfit: entry.unfit,
+            options: StartOptions {
+                runtime,
+                profile: entry.profile,
+            },
+        }
+    }
 }
 
 /// A folder to share, and whether the assistant may change it.
@@ -894,6 +943,37 @@ pub(crate) enum SignInDone {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_is_opened_with_what_it_had() {
+        let folder = exarch::record::SharedFolder {
+            name: "letters".into(),
+            folder: "/home/letters".into(),
+            read_only: true,
+            withdrawn: None,
+        };
+        let entry = runs::Entry {
+            name: "a-run".into(),
+            run: "/state/a-run".into(),
+            machine: true,
+            profile: Some(PolicyProfile::ReadOnly),
+            words: Some("hello".into()),
+            used: std::time::SystemTime::now() - std::time::Duration::from_secs(90),
+            folders: Some(vec![folder]),
+            lives: false,
+            unfit: None,
+        };
+        let mut row = serde_json::to_value(ConversationRow::from(entry)).unwrap();
+        assert!(row["age"].take().as_u64().unwrap() >= 90);
+        let expected = serde_json::json!({
+            "run": "/state/a-run", "words": "hello", "folders": ["letters"], "age": null,
+            "open": false, "unfit": null,
+            "options": {"runtime": "vm", "profile": "read-only"},
+        });
+        assert_eq!(row, expected);
+        let options: StartOptions = serde_json::from_value(row["options"].take()).unwrap();
+        assert_eq!(options.profile, Some(PolicyProfile::ReadOnly));
+    }
 
     /// The page prints `exarch login <this>`.
     #[test]

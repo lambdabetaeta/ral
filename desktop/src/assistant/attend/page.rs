@@ -9,7 +9,7 @@ use crate::wire::{
     tenures,
 };
 use exarch::provider::Named;
-use exarch::record::{AgentId, Commit, Control, Event, Forensic, Record};
+use exarch::record::{AgentId, Commit, Control, Event, Forensic, Record, Verb};
 use exarch::window::{News, Opening, Rewrite, Window};
 use std::collections::VecDeque;
 use std::sync::mpsc::Receiver;
@@ -41,7 +41,8 @@ const KILLED: &str = "The assistant was stopped while it started, perhaps for wa
 /// Of an exarchate that is gone, or whose shells are.
 fn stopped(live: &Live) -> String {
     format!(
-        "The assistant stopped, so this conversation cannot go on. Start a new one. (details in {})",
+        "The assistant stopped, so this conversation cannot go on here. Open it again from the \
+         list. (details in {})",
         live.window.run()
     )
 }
@@ -79,7 +80,7 @@ pub(super) struct Page<P> {
     run: Run,
     ending: Option<End>,
     held: Vec<Ask>,
-    /// Changes are answered in the order asked.
+    /// The changes this window asked, which are answered in that order.
     requests: VecDeque<(RequestId, FolderChange)>,
     /// Said once the log is certified through this line; the text, if it never is.
     due: Option<(u64, Vec<ConversationUpdate>, String)>,
@@ -129,6 +130,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             self.take_in(heard);
             self.greeted();
             self.news();
+            self.drop_left();
             self.show_queue();
         }
     }
@@ -194,6 +196,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                 }
             }
             Ask::End => self.end(End::Wished),
+            Ask::Leave => self.end(End::Left),
         }
     }
 
@@ -295,11 +298,12 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         };
         let (seen, line) = (live.window.seen(), live.window.seen().written().commit);
         let opening = seen.selected(ROOT).expect("a root has a model").into();
+        let run = live.window.run().to_owned();
         let job = seen
             .job(ROOT)
             .map(|job| ConversationUpdate::JobBegan { job: job.into() });
         let said = [
-            ConversationUpdate::Opening { opening },
+            ConversationUpdate::Opening { opening, run },
             ConversationUpdate::Folders { tenures },
         ];
         live.window.sync(line);
@@ -450,7 +454,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         let live = match &mut self.run {
             Run::Live(live) => live,
             Run::Drawing(live, folders) => {
-                self.events.extend(live.picture.slice(commit));
+                self.events.extend(live.picture.slice(commit, false));
                 for row in commit.records() {
                     if let Record::Control(Control::Briefed(brief)) = row.value() {
                         *folders = tenures(brief, self.mode);
@@ -460,13 +464,15 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
             }
             Run::Starting(_) | Run::Over => return,
         };
-        let drawn = live.picture.slice(commit);
+        let asked = live.window.asked(commit);
+        let changing = (live.window.seen()).waits(ROOT, |verb| matches!(verb, Verb::Folder(_)));
+        let drawn = live.picture.slice(commit, asked);
         let (mut updates, mut due, mut failed) = (Vec::new(), None, None);
         for row in commit.records() {
             match row.value() {
                 // The outcome of the change says it, and the run must not end before that.
                 Record::Forensic(Forensic::TeardownFailed { .. })
-                    if commit.agent() == ROOT && !self.requests.is_empty() => {}
+                    if commit.agent() == ROOT && changing => {}
                 Record::Forensic(Forensic::TeardownFailed { failure }) => {
                     failed = Some(failure.clone());
                 }
@@ -486,7 +492,8 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                     let mut said = vec![ConversationUpdate::Folders { tenures }];
                     let mut what = String::from("The record of the shared folders");
                     if let Some(outcome) = &brief.outcome {
-                        let (request, change) = self.requests.pop_front().unzip();
+                        let ours = asked.then(|| self.requests.pop_front()).flatten();
+                        let (request, change) = ours.unzip();
                         if let Some(folder) = change.as_ref().and_then(|c| c.folder(brief)) {
                             what = format!("The record of the change to `{folder}`");
                         }
@@ -527,8 +534,8 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         self.end(End::Failed);
     }
 
-    /// End the exarchate; its window is heard out, for words may still come back. One that has not
-    /// greeted is given up.
+    /// End the exarchate, unless it is only left; its window is heard out, for words may still come
+    /// back. One that has not greeted is given up.
     fn end(&mut self, how: End) {
         if self.ending.is_some() {
             return;
@@ -537,8 +544,18 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
         self.take_back();
         self.ending = Some(how);
         match self.run.window() {
+            Some(_) if how == End::Left => {}
             Some(live) => live.window.quit(),
             None => self.run = Run::Over,
+        }
+    }
+
+    /// Drop a window that is left, once whatever it sent is taken or has come back.
+    fn drop_left(&mut self) {
+        let settled = |live: &mut Live| live.window.unsettled().is_empty();
+        let heard = !self.more && self.behind.is_empty();
+        if self.ending == Some(End::Left) && heard && self.run.window().is_some_and(settled) {
+            self.run = Run::Over;
         }
     }
 

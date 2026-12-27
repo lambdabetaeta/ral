@@ -21,7 +21,7 @@ pub(super) struct Acts {
     unsettled: BTreeMap<u64, (AgentId, Asking)>,
     /// (line, act) of this window's acts that a line not yet certified bears.
     borne: Vec<(u64, u64)>,
-    /// The posts this window sent, until after they have left their queue.
+    /// The posts this window sent.
     posted: BTreeSet<(AgentId, PostId)>,
     held: Vec<Held>,
 }
@@ -74,9 +74,19 @@ impl Acts {
         }
     }
 
+    /// Whether `commit` takes up a post that this window sent.
+    pub(super) fn asked(&self, commit: &Commit) -> bool {
+        let ours = |&post: &PostId| self.posted.contains(&(commit.agent(), post));
+        (commit.records().iter()).any(|row| {
+            matches!(row.value(), Record::Control(Control::Taken { posts })
+                if posts.iter().any(ours))
+        })
+    }
+
     pub(super) fn unsettled(&self) -> Vec<String> {
-        let sent = self.unsettled.values();
-        sent.map(|(_, deed)| deed.to_string()).collect()
+        let sent = self.unsettled.values().map(|(_, deed)| deed.to_string());
+        let back = self.held.iter().flat_map(|held| held.texts.clone());
+        sent.chain(back).collect()
     }
 
     /// Whether a Stop or a recall of `agent` is unsettled.
@@ -144,8 +154,6 @@ impl Acts {
         for row in rows() {
             match row {
                 Control::Posted(_) if asked.flatten().is_some() => {
-                    self.posted
-                        .retain(|&(of, id)| before.post(of, id).is_some());
                     let _ = self.posted.insert((agent, PostId::of(commit)));
                 }
                 Control::Withdrawn { posts } => withdrawn.extend(posts),

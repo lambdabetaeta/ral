@@ -41,10 +41,11 @@ impl Picture {
         }
     }
 
-    pub(crate) fn slice(&mut self, commit: &Commit) -> Vec<DesktopEvent> {
+    /// `asked` where this window asked for what the line takes up.
+    pub(crate) fn slice(&mut self, commit: &Commit, asked: bool) -> Vec<DesktopEvent> {
         let of_root = commit.agent() == self.root;
         let events: Vec<_> = (commit.records().iter())
-            .flat_map(|row| project(of_root, row.value()))
+            .flat_map(|row| project(of_root, asked, row.value()))
             .flatten()
             .collect();
         self.drawn(&events);
@@ -110,7 +111,7 @@ impl Picture {
 
 /// What a record puts on the page; nothing else decides silence. The root is told whole: a
 /// message's prose, then its event.
-fn project(of_root: bool, record: &Record) -> [Option<DesktopEvent>; 2] {
+fn project(of_root: bool, asked: bool, record: &Record) -> [Option<DesktopEvent>; 2] {
     if !of_root {
         return [of_helper(record), None];
     }
@@ -128,7 +129,10 @@ fn project(of_root: bool, record: &Record) -> [Option<DesktopEvent>; 2] {
         Record::Forensic(Forensic::TeardownFailed { .. } | Forensic::EngineDisconnected { .. })
     );
     let told = if let Record::Transcript(Transcript::Rewound { anchor }) = record {
-        Some(DesktopEvent::Rewound { turn: *anchor })
+        Some(DesktopEvent::Rewound {
+            turn: *anchor,
+            asked,
+        })
     } else {
         event(record).filter(|_| !said).or_else(|| fact(record))
     };
@@ -289,7 +293,7 @@ mod tests {
     fn shown(record: impl Into<Record>) -> [Value; 2] {
         let record = record.into();
         [true, false].map(|of_root| {
-            (project(of_root, &record).into_iter().flatten())
+            (project(of_root, false, &record).into_iter().flatten())
                 .map(|event| gist(&wire(Some(event))))
                 .collect()
         })
@@ -393,7 +397,7 @@ mod tests {
             ),
             (
                 Transcript::Rewound { anchor: 3 }.into(),
-                json!([{"type": "rewound", "turn": 3}]),
+                json!([{"type": "rewound", "turn": 3, "asked": false}]),
                 json!([]),
             ),
             (
@@ -545,7 +549,7 @@ mod tests {
     const ROOT: AgentId = AgentId::new(7);
 
     fn slice(picture: &mut Picture, records: NonEmpty<Record>) -> Value {
-        json!(picture.slice(&Commit::placeholder(ROOT, 1, records)))
+        json!(picture.slice(&Commit::placeholder(ROOT, 1, records), false))
     }
 
     #[test]

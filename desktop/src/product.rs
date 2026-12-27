@@ -32,7 +32,7 @@ impl RuntimeMode {
 }
 
 /// Launch configuration sent by the UI when starting a conversation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../ui/js/bindings/")]
 pub struct StartOptions {
     pub runtime: RuntimeMode,

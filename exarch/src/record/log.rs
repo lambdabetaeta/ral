@@ -596,7 +596,8 @@ impl Replay {
 
     /// The profile that an app's was last told of its folders under.
     pub(crate) fn profile(&self) -> Option<Profile> {
-        self.briefed.and_then(|agent| self.control(agent).profile())
+        self.briefed
+            .and_then(|agent| self.control(agent).brief()?.profile)
     }
 
     /// What the exarchate's sandbox was last made of; `None` where nobody recorded it.

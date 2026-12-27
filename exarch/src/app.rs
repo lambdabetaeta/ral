@@ -5,7 +5,7 @@ mod slug;
 
 #[cfg(target_os = "linux")]
 pub(crate) use scratch::Ground;
-pub(crate) use scratch::{BINDING, CheckedScratch, random_stem, valid_stem};
+pub(crate) use scratch::{BINDING, CheckedScratch, random_stem, sweep_dead, valid_stem};
 pub use scratch::{SCRATCH_VAR, Scratch};
 pub(crate) use slug::project_slug;
 
@@ -131,21 +131,6 @@ impl App {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
-    }
-
-    /// Its projects' folders in its state directory.
-    ///
-    /// # Errors
-    /// The walk's or the listing's.
-    pub(crate) fn projects(self) -> Result<Vec<OwnDir>, OwnError> {
-        let Some(state) = OwnDir::xdg_existing(self.0, XdgKind::State)? else {
-            return Ok(Vec::new());
-        };
-        // One may go as it is listed.
-        Ok((state.list()?.into_iter())
-            .filter(|entry| entry.stat.kind == Kind::Dir && entry.name != WINDOWS)
-            .filter_map(|entry| state.dir(&entry.name).ok())
-            .collect())
     }
 
     /// Where the sockets are that windows reach this application's runs by.

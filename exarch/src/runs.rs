@@ -48,21 +48,21 @@ pub(crate) struct Resume {
     pub(crate) options: recover::ResumeOptions,
 }
 
-/// Every one of `project`'s that the human may take up, the last used first; with `headless` those
-/// too that had no window.
+/// Every one of `app`'s `projects` that the human may take up, the last used first; with `headless`
+/// those too that had no window.
 ///
 /// `launched` is the setting of the launch, and `None` finds no setting unfit. It takes no lock and
 /// writes nothing there.
 ///
 /// # Errors
-/// The project cannot be listed.
+/// A project cannot be listed.
 pub(crate) fn list(
     app: app::App,
-    project: &OwnDir,
+    projects: &[OwnDir],
     headless: bool,
     launched: Option<&Setting>,
 ) -> Result<Vec<Entry>, String> {
-    let entry = |name: String| {
+    let entry = |project: &OwnDir, name: String| {
         let run = project.dir(&name).ok()?;
         let used = (run.stat(record::RECORD)?.mtime).unwrap_or(SystemTime::UNIX_EPOCH);
         let lives = socket::reach(app, &name).is_ok();
@@ -95,56 +95,51 @@ pub(crate) fn list(
             unfit,
         })
     };
-    let mut entries: Vec<_> = (app::resume_candidates(project)?.into_iter())
-        .filter_map(entry)
-        .collect();
+    let mut entries = Vec::new();
+    for project in projects {
+        let names = app::resume_candidates(project)?.into_iter();
+        entries.extend(names.filter_map(|name| entry(project, name)));
+    }
     entries.sort_by_key(|entry| Reverse(entry.used));
     Ok(entries)
 }
 
-/// Every one of `app`'s, of all its projects, the last used first; not one that lives and has yet
-/// to be told anything. In exarch's state, which the terminal shares, only those that an app began.
+/// [`list`] of all of `app`'s projects: in exarch's state, which the terminal shares, only those
+/// that an app began.
 ///
 /// # Errors
 /// A project cannot be listed.
 pub fn of_app(app: app::App) -> Result<Vec<Entry>, String> {
-    let mut entries = Vec::new();
-    for project in app.projects()? {
-        entries.extend(list(app, &project, false, None)?);
-    }
-    entries.retain(|entry| {
-        let told = !entry.lives || entry.words.is_some() || entry.unfit.is_some();
-        told && (app != app::EXARCH || entry.folders.is_some())
-    });
-    entries.sort_by_key(|entry| Reverse(entry.used));
+    let Some(state) = OwnDir::xdg_existing(app.name(), XdgKind::State)? else {
+        return Ok(Vec::new());
+    };
+    let project = |entry: Stored| state.dir(&entry.name).ok();
+    let projects: Vec<_> = state.list()?.into_iter().filter_map(project).collect();
+    let mut entries = list(app, &projects, false, None)?;
+    entries.retain(|entry| app != app::EXARCH || entry.folders.is_some());
     Ok(entries)
 }
 
-/// Remove for good the exarchate of the folder `run`.
+/// Remove for good the exarchate of the folder `run`, and what it left in its scratch.
 ///
 /// # Errors
 /// It lives, `run` is no exarchate's folder, or something cannot be removed.
 pub fn remove(run: &str) -> Result<(), String> {
-    let app::ManagedRun {
-        app,
-        project,
-        run: folder,
-        ..
-    } = app::ManagedRun::named(run.as_ref())?;
-    let name = crate::run_name(&folder);
-    let failed = |why: io::Error| format!("It could not be removed: {why}");
-    let lock = app::RunLock::soon(&folder).map_err(|why| match why.kind() {
-        io::ErrorKind::WouldBlock => "It is open: close it first, then remove it.".into(),
-        _ => failed(why),
+    let found = app::ManagedRun::named(run.as_ref())?;
+    let name = crate::run_name(&found.run);
+    let gone = || {
+        let lock = app::RunLock::soon(&found.run)?;
+        app::sweep_dead(found.app)?;
+        // First, since without it the folder is no exarchate's.
+        found.run.remove(record::RECORD)?;
+        // Windows removes no file or folder that is held.
+        drop((lock, found.run));
+        Ok(found.project.remove(&name)?)
+    };
+    gone().map_err(|why: io::Error| {
+        format!("It could not be removed: {why}. One that is open is to be closed first.")
     })?;
-    // The log first: without it the folder is no exarchate.
-    folder
-        .remove(record::RECORD)
-        .map_err(|why| failed(why.into()))?;
-    // Windows removes no file or folder that is held.
-    drop((lock, folder));
-    project.remove(&name).map_err(|why| failed(why.into()))?;
-    socket::forget(app, &name);
+    socket::forget(found.app, &name);
     Ok(())
 }
 
@@ -234,7 +229,8 @@ pub(crate) fn chosen(
     let project = app::EXARCH
         .existing_project(cwd)?
         .ok_or("--resume found no state directory for this project")?;
-    for entry in list(app::EXARCH, &project, headless, Some(launched))? {
+    let projects = std::slice::from_ref(&project);
+    for entry in list(app::EXARCH, projects, headless, Some(launched))? {
         if !headless && entry.folders.is_some() {
             continue;
         }

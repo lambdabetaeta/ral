@@ -1,5 +1,5 @@
 ---
-verified_at_commit: eee541e35
+verified_at_commit: 6d83f59bc
 verified_at_date: 2026-12-27
 anchors: [converse, Page, Here, Verb::Folder, poll, State::barred, Agent::change_folders, Ground::change, Shares, Tenure, AgentMailbox::briefed, FolderOutcome, Proof]
 ---
@@ -10,7 +10,7 @@ anchors: [converse, Page, Here, Verb::Folder, poll, State::barred, Agent::change
 
 ## 1. What is asked is a command
 
-- An app is a window on an exarchate in a process of its own ([[design/window|window]]). It sends a change as an act, which is posted in the root's mailbox (`Verb::Folder`). The app keeps the number of each unanswered request (`RequestId`); changes are done in order, so each outcome takes the oldest.
+- An app is a window on an exarchate in a process of its own ([[design/window|window]]). It sends a change as an act, which is posted in the root's mailbox (`Verb::Folder`). The app keeps the number of each unanswered request (`RequestId`); its changes are done in order, so an outcome that this window asked for (`Window::asked`) takes the oldest, and another window's takes none.
 - What is asked during the start is held, and sent in order once the window has caught up.
 - Stop and Edit give waiting words back, and leave the changes.
 - Where the exarchate shares no folders (in a terminal, without `--vm`), or for any agent but the first, the command is refused and nothing changes.
@@ -49,7 +49,7 @@ A rewind is an act of the window. It is refused while a job is open or words wai
 
 ## 7. Ending
 
-The app ends the exarchate, on the user's word or on a failure (a `TeardownFailed` that no change's outcome will tell of, an agent whose end went wrong, a lost engine or exarchate, an `Ended` outcome), and hears the window out, for words may still come back. What waits then returns to the composer. A panic in the app drops the window, which ends the exarchate too.
+The app ends the exarchate, on the user's word or on a failure (a `TeardownFailed` that no change's outcome will tell of, an agent whose end went wrong, a lost engine or exarchate, an `Ended` outcome), and hears the window out, for words may still come back. What waits then returns to the composer. A panic in the app's thread quits the exarchate too. A conversation that is only left ends nothing.
 
 ## See also
 

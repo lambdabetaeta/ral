@@ -11,9 +11,9 @@ use crate::tests::with_xdg_home;
 use clap::Parser;
 use ral_core::own::OwnDir;
 use ral_core::path::{Visibility, XdgKind};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 fn options(c: &crate::cli::Cli, stage: Option<&Stage>) -> recover::ResumeOptions {
@@ -484,7 +484,8 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
                 run.append(app::RECORD).unwrap().set_modified(at).unwrap();
             }
             let _held = app::RunLock::try_existing(&apps).unwrap();
-            let listed = list(app::EXARCH, &project, false, Some(&Setting::Here)).unwrap();
+            let projects = [project];
+            let listed = list(app::EXARCH, &projects, false, Some(&Setting::Here)).unwrap();
             assert_eq!(listed.len(), 7);
             for (entry, (run, words, folders, unfit)) in listed.iter().zip(expected) {
                 assert_eq!(entry.name, name(run));
@@ -494,7 +495,7 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
                 let why = entry.unfit.as_deref().unwrap_or_default();
                 assert!(why.contains(unfit) && why.is_empty() == unfit.is_empty());
             }
-            let at_place = list(app::EXARCH, &project, false, Some(&at("jail"))).unwrap();
+            let at_place = list(app::EXARCH, &projects, false, Some(&at("jail"))).unwrap();
             assert_eq!(at_place[1].unfit, None);
             assert!(at_place[4].unfit.as_ref().unwrap().contains(here));
         },
@@ -583,29 +584,60 @@ fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
             let other = cwd.join("other");
             let ended = begun(cwd, 0, Some("alpha"));
             let elsewhere = begun(&other, 1, Some("beta"));
-            // Not listed: one without words that lives, and a terminal's.
-            let wordless = begun(cwd, 2, None);
-            let _socket = crate::window::socket::Socket::bind(app::EXARCH, &name(&wordless));
+            // Not listed: one without words, and a terminal's.
+            let _ = begun(cwd, 2, None);
             let terminals = nth(&app::EXARCH.project(&other).unwrap(), 3);
             found(&terminals);
             said(&terminals, "gamma");
+            assert!(app::EXARCH.windows().is_ok());
 
+            let shown = |run: &OwnDir| ral_core::path::shown(run.path());
             let listed = super::of_app(app::EXARCH).unwrap();
-            let mut runs: Vec<_> = listed.iter().map(|entry| entry.run.clone()).collect();
-            runs.sort();
-            assert_eq!(
-                runs,
-                [&ended, &elsewhere].map(|run| ral_core::path::shown(run.path()))
-            );
+            let runs: BTreeSet<_> = listed.into_iter().map(|entry| entry.run).collect();
+            assert_eq!(runs, [&ended, &elsewhere].map(shown).into());
 
+            let used = |run| {
+                let lock = app::RunLock::try_existing(run).unwrap();
+                let scratch = Scratch::found(app::EXARCH, run, lock).unwrap();
+                std::fs::write(scratch.path().join("secret"), "s").unwrap();
+                scratch
+            };
+            let scratches = used(&ended).path().parent().unwrap().to_path_buf();
+            assert!(only(&scratches, "retired-").join("secret").exists());
+            // As one that was killed leaves it.
+            let killed = scratches.join(format!("run-{}", "a".repeat(32)));
+            std::fs::create_dir(&killed).unwrap();
+            let living = used(&elsewhere);
+
+            let run = shown(&ended);
             let held = app::RunLock::try_existing(&ended).unwrap();
-            let run = ral_core::path::shown(ended.path());
-            assert!(super::remove(&run).unwrap_err().contains("is open"));
+            assert!(super::remove(&run).unwrap_err().contains("closed first"));
+            assert!(ended.path().join(app::RECORD).exists());
             drop(held);
             super::remove(&run).unwrap();
-            assert!(!ended.path().exists());
+            assert!(!ended.path().exists() && !killed.exists());
+            assert_eq!(only(&scratches, "r"), living.path());
+            super::remove(&run).unwrap_err();
         },
     );
+}
+
+/// The one folder in `at` whose name begins so.
+fn only(at: &Path, name: &str) -> PathBuf {
+    let entries = std::fs::read_dir(at).unwrap().map(|entry| entry.unwrap());
+    let mut found = entries
+        .filter(|entry| entry.file_type().unwrap().is_dir())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with(name)
+        });
+    let one = found.next().expect("there is one");
+    assert_eq!(found.next(), None);
+    one
 }
 
 /// A launch that was killed before anything was said leaves its folder for the next one to clear.

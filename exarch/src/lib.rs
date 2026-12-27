@@ -89,6 +89,7 @@ use std::{
     path::Path,
     sync::{Arc, Mutex},
 };
+use window::attach::Machine;
 use window::serve::Finally;
 
 /// Engine definitions for local and `--engine` sessions.
@@ -247,8 +248,9 @@ fn dispatch(house: &'static House, matches: &ArgMatches, mut c: cli::Cli) -> Res
             cli::Command::Attach { run, at, vi } => attach(at, run.as_deref(), vi),
             cli::Command::List { at } => window::attach::list(at),
             cli::Command::Dissolve { name } => {
-                let run = window::attach::Machine::Here.chosen(Some(&name))?;
-                window::dissolve(app::EXARCH, &run).map(|said| ral_core::outln!("{said}"))
+                let run = Machine::Here(app::EXARCH).chosen(Some(&name))?;
+                window::dissolve(app::EXARCH, &run)
+                    .map(|(wrong, said)| ral_core::outln!("{wrong}{said}"))
             }
             cli::Command::Window { run } => window::attach::window(run.as_deref()),
         };
@@ -320,7 +322,7 @@ fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<()
             }
             std::mem::take(&mut unsent)
         };
-        let (here, bureau) = (window::attach::Machine::Here, Ok(&*founder.bureau));
+        let (here, bureau) = (Machine::Here(app::EXARCH), Ok(&*founder.bureau));
         match watch(&here, Some(&founder), window, bureau, vi, tui::enter, begin)? {
             tui::Left::For(next) => (wanted, picked) = (next, None),
             tui::Left::Picked(pick, text) => {
@@ -388,8 +390,7 @@ fn launch(
         let profile = resume.tree.replay.profile().ok_or_else(|| {
             format!(
                 "{} cannot be reopened: it was begun by an older version, which did not record the \
-                 permissions it worked under, so none are guessed. Begin a new one, or name them \
-                 with --base.",
+                 permissions it worked under. Begin a new one, or name them with --base.",
                 resume.run
             )
         })?;
@@ -660,12 +661,12 @@ fn run_name(run: &OwnDir) -> String {
 
 /// `exarch attach`: a window on a run, until he leaves it or the run is over.
 fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), String> {
-    let machine = window::attach::Machine::named(at)?;
+    let machine = Machine::named(at)?;
     let bureau = match machine {
         // Before any thread; a keychain is asked only once a command needs it.
-        window::attach::Machine::Here => (house::HOUSE.wallet().and_then(|wallet| wallet.swept()))
+        Machine::Here(_) => (house::HOUSE.wallet().and_then(|wallet| wallet.swept()))
             .map(|store| Bureau::Live(Holdings::new(store, app::EXARCH))),
-        window::attach::Machine::At { .. } => Err(ELSEWHERE.into()),
+        Machine::At { .. } => Err(ELSEWHERE.into()),
     };
     let run = machine.chosen(wanted)?;
     let dial = || machine.dial(&run);
@@ -734,7 +735,7 @@ fn watch(
         }
         _ => {
             ral_core::outln!("You have left {name}. To come back: {again}");
-            if matches!(machine, window::attach::Machine::Here) {
+            if matches!(machine, Machine::Here(_)) {
                 window::found::warn_of_logout();
             }
         }
@@ -982,8 +983,7 @@ impl Launching<'_> {
                     }
                 );
                 let alone = socket.as_ref().err().cloned();
-                // Until an app lists its exarchates, none is to go on unseen.
-                let lone = alone.is_some() || house.workspace.is_some();
+                let lone = alone.is_some();
                 let hub = hub(house, host(&living), info, run, bureau, alone);
                 let idle = Idle::After(house.exarchate_idle);
                 if let Idle::After(idle) = self.c.exarchate_idle.unwrap_or(idle) {

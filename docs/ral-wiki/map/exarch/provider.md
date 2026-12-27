@@ -1,5 +1,5 @@
 ---
-generated_at_commit: 4f8b4bc9a
+generated_at_commit: 6d83f59bc
 generated_at_date: 2026-12-27
 covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.rs]
 ---
@@ -20,7 +20,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 - `credential.rs`: `Credential` (a key, a sign-in or none; `prepare`, `auth_data`) and `Access`, the environment's, the saved one and a declared service's fall-back to none, which every clone of an `Account` shares; `Account::{credential, is_available, tails}`; `CredentialStore`, the known accounts (`resolve_and_scrub`, `of`, `hand_on`), which only a reading changes: `begin` numbers it, `renew` takes on the declarations and sign-ins and `keep` one key, each only of the latest, and `suspend` drops an account until a reading finds it; `Secret` and `redacted`; the `seal` and `erase` scrub.
 - `keychain.rs`: `Keychain::for_app`, the platform credential manager behind one `keyring` entry per `(app, account id)`, which holds a key and its address, with an owner-only `credentials/keys.json` fallback; `Vault` says where secrets land.
 - `accounts.rs`: the rows an accounts screen draws (`Entry`, `Source`), `declare_endpoint`, `checked_key`, `find`.
-- `../wallet.rs`: `Wallet` (`of`, `prepare`, `swept`, `read`), `refresh`, the one reading of the stores, and `change`, the one route by which a product changes its keys and declarations: only it gives a `Writing` (`set_key`, `forget_key`, `add_endpoint`, `undeclare`), and it reads the stores after it. `keeps_open` and `keep_open` read and write `exarchate-idle` in the same declarations file, which an app offers as a choice.
+- `../wallet.rs`: `Wallet` (`of`, `prepare`, `swept`, `read`), `refresh`, the one reading of the stores, and `change`, the one route by which a product changes its keys and declarations: only it gives a `Writing` (`set_key`, `forget_key`, `add_endpoint`, `undeclare`), and it reads the stores after it. `keep_open` reads and writes `exarchate-idle` in the same declarations file, which an app offers as a choice.
 - `oauth/`: `mod.rs` (`OAuthToken`, `Grant`, `SignIn`, `Method`, `login_flow`, `Revocation`, the flat store schema, `RefreshError`); `chatgpt.rs`, `codex.rs`, `grok.rs` (issuer-specific flows); `session.rs` (`CredentialHandle`, `StoreLease`, the process-lived refresh executor, `DEADLINE`, `EXCHANGE_BUDGET`); `loopback.rs` (the browser-callback listener, `CALLBACK_PATH`).
 
 ## Catalogs and selection

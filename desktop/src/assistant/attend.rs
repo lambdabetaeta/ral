@@ -23,6 +23,8 @@ pub(crate) enum Ask {
     /// The accounts have changed, and this one is used no more.
     Accounts(Option<String>),
     End,
+    /// The window goes, and the exarchate goes on.
+    Leave,
 }
 
 impl Ask {
@@ -54,8 +56,10 @@ pub(crate) fn words_in(heard: &Receiver<Heard>) -> Vec<String> {
 /// How a conversation ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum End {
-    /// The user ended or replaced it.
+    /// The user ended it.
     Wished,
+    /// The user went on to another, and it goes on.
+    Left,
     /// A `Failure` has said why.
     Failed,
     /// The assistant stopped, and nothing says why.
@@ -65,7 +69,7 @@ pub(crate) enum End {
 impl End {
     /// Why a message sent after it comes back, unless the user knows.
     pub(crate) fn why_unsent(self) -> Option<&'static str> {
-        (self != Self::Wished).then_some(FINISHED)
+        (!matches!(self, Self::Wished | Self::Left)).then_some(FINISHED)
     }
 }
 
@@ -78,7 +82,7 @@ pub(crate) fn converse(
     publish: impl FnMut(ConversationUpdate),
 ) -> End {
     let mut page = Page::new(publish, product, mode);
-    // Asserted: after a panic the window is only dropped, which ends the exarchate.
+    // Asserted: after a panic the page only says so, quits the exarchate and gives words back.
     let run = panic::catch_unwind(panic::AssertUnwindSafe(|| {
         page.begin(begin());
         page.run(heard)

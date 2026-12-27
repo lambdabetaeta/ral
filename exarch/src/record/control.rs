@@ -1,11 +1,10 @@
 //! One agent's folds, stepped on copies when a line is applied.
 
 use super::{
-    AgentId, FolderChange, FolderOutcome, LocalControl, LocalPost, LocalSender, Mail, Model,
+    AgentId, Brief, FolderChange, FolderOutcome, LocalControl, LocalPost, LocalSender, Mail, Model,
     PostId, ScheduleOrigin, Schedules, Selected, SharedFolder, Verb,
 };
 use crate::card::Card;
-use crate::policy::Profile;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -17,10 +16,8 @@ pub(crate) struct ControlState {
     pub(super) mail: Mail,
     pub(super) schedules: Schedules,
     pub(super) pins: Pins,
-    brief: Option<Arc<str>>,
-    folders: Vec<SharedFolder>,
-    profile: Option<Profile>,
-    /// The places there of folders asked back, by the asking.
+    brief: Option<Arc<Brief>>,
+    /// The places in it of folders asked back, by the asking.
     asked_back: BTreeMap<PostId, usize>,
     model: Model,
 }
@@ -32,8 +29,6 @@ impl ControlState {
             schedules: Schedules::new(),
             pins: Pins::new(),
             brief: None,
-            folders: Vec::new(),
-            profile: None,
             asked_back: BTreeMap::new(),
             model: Model::new(selected),
         }
@@ -58,9 +53,7 @@ impl ControlState {
         }
         self.mail.step_local(line, parent, control)?;
         if let LocalControl::Briefed(told) = control {
-            self.brief = Some(told.brief.as_str().into());
-            self.folders.clone_from(&told.folders);
-            self.profile = told.profile;
+            self.brief = Some(Arc::new(told.clone()));
             // An end answers nothing.
             if !matches!(told.outcome, Some(FolderOutcome::Ended { .. })) {
                 let mail = &self.mail;
@@ -90,21 +83,18 @@ impl ControlState {
         &self.pins
     }
 
-    pub(crate) fn brief(&self) -> Option<&Arc<str>> {
+    pub(crate) fn brief(&self) -> Option<&Arc<Brief>> {
         self.brief.as_ref()
     }
 
     /// What a restoring may share: nothing asked back, unless the answer was that nothing changed.
     pub(crate) fn shared(&self) -> impl Iterator<Item = &SharedFolder> {
-        (self.folders.iter().enumerate())
+        (self.brief.iter())
+            .flat_map(|brief| brief.folders.iter().enumerate())
             .filter(|(at, folder)| {
                 folder.withdrawn.is_none() && !self.asked_back.values().any(|back| back == at)
             })
             .map(|(_, folder)| folder)
-    }
-
-    pub(crate) fn profile(&self) -> Option<Profile> {
-        self.profile
     }
 
     pub(crate) fn model(&self) -> &Model {

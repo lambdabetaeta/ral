@@ -9,9 +9,7 @@ use crate::app::{App, EXARCH, ManagedRun, parse_run_name};
 use crate::failure::one_line;
 use crate::place::{Link, Place, carry};
 use crate::provider::credential::CredentialStore;
-use crate::record::{Setting, recover};
 use crate::{clock, config};
-use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader};
 use std::net::Shutdown;
 use std::sync::{Arc, Mutex};
@@ -43,9 +41,9 @@ pub(crate) fn window(run: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-/// Where runs live.
+/// Where runs live: here, those of an app.
 pub(crate) enum Machine {
-    Here,
+    Here(App),
     At { name: String, place: Place },
 }
 
@@ -61,19 +59,10 @@ fn linked(place: &Place, words: &[&str]) -> io::Result<Half> {
     Ok(Half::new(near, Some(link)))
 }
 
-fn ends(half: Half) -> Ends {
-    (Box::new(half.clone()), Box::new(half))
-}
-
-/// A stream to `run` of `app`, which lives on this machine.
-fn near(app: App, run: &str) -> io::Result<Ends> {
-    Ok(ends(Half::new(socket::reach(app, run)?, None)))
-}
-
 impl Machine {
     pub(crate) fn named(at: Option<String>) -> Result<Self, String> {
         let Some(name) = at else {
-            return Ok(Self::Here);
+            return Ok(Self::Here(EXARCH));
         };
         let place = config::place(&name)?;
         // An ssh client told to send them would send the providers' keys.
@@ -82,15 +71,16 @@ impl Machine {
     }
 
     pub(crate) fn dial(&self, run: &str) -> io::Result<Ends> {
-        match self {
-            Self::Here => near(EXARCH, run),
-            Self::At { place, .. } => linked(place, &["window", run]).map(ends),
-        }
+        let half = match self {
+            Self::Here(app) => Half::new(socket::reach(*app, run)?, None),
+            Self::At { place, .. } => linked(place, &["window", run])?,
+        };
+        Ok((Box::new(half.clone()), Box::new(half)))
     }
 
     fn runs(&self) -> Result<Vec<Living>, String> {
         let runs = match self {
-            Self::Here => socket::survey(EXARCH).map_err(|why| why.to_string())?,
+            Self::Here(app) => socket::survey(*app).map_err(|why| why.to_string())?,
             Self::At { name, place } => {
                 listed(place).map_err(|why| format!("the place '{name}': {why}"))?
             }
@@ -141,7 +131,7 @@ impl Machine {
     /// `command`, as it is typed for this machine.
     pub(crate) fn typed(&self, command: &str) -> String {
         match self {
-            Self::Here => format!("exarch {command}"),
+            Self::Here(_) => format!("exarch {command}"),
             Self::At { name, .. } => format!("exarch {command} --at {name}"),
         }
     }
@@ -156,24 +146,20 @@ impl Machine {
 
     fn there(&self) -> String {
         match self {
-            Self::Here => "here".into(),
+            Self::Here(_) => "here".into(),
             Self::At { name, .. } => format!("at '{name}'"),
         }
     }
 }
 
-/// What `open` makes of a stream to `run` of `app`, if it is to be reached here.
-pub(crate) fn living<T>(
-    app: App,
-    run: &str,
-    open: impl FnOnce(Ends) -> io::Result<T>,
-) -> Result<Option<T>, String> {
+/// A window on `run` of `app`, if it is to be reached here.
+pub(crate) fn living(app: App, run: &str) -> Result<Option<Window>, String> {
     let Ok(stream) = socket::reach(app, run) else {
         return Ok(None);
     };
     // Its greeting has a limit in time, and a window's has none.
     (socket::greeting(stream))
-        .and_then(|_| open(near(app, run)?))
+        .and_then(|_| Window::open(&|| Machine::Here(app).dial(run)))
         .map(Some)
         .or_else(|why| match socket::reach(app, run) {
             // It was just ending.
@@ -184,51 +170,45 @@ pub(crate) fn living<T>(
         })
 }
 
-/// A window on what [`living`] reaches, once it has greeted.
-pub(crate) fn window_on(ends: Ends) -> io::Result<Window> {
-    Window::on(ends, || {})
-}
-
-/// A stream to the exarchate of the folder `run`, as its greeting names it: to the one that lives,
-/// or else to it restored.
+/// A stream to the exarchate of the folder `run`: to the one that lives, or else to it restored,
+/// in a `machine` if its shells were in one.
 ///
 /// # Errors
 /// `run` is no exarchate's folder, or this program cannot be started again.
 pub fn reopen(
     run: &str,
+    machine: bool,
     store: &Mutex<CredentialStore>,
-    notify: impl Fn() + Clone + Send + 'static,
+    notify: impl Fn() + Send + 'static,
 ) -> Result<Opening, String> {
-    let managed = ManagedRun::named(run.as_ref())?;
-    let open = |ends| Opening::on(ends, notify.clone());
-    if let Some(opening) = living(managed.app, &crate::run_name(&managed.run), open)? {
-        return Ok(opening);
-    }
-    let mut flags = vec![OsString::from(format!("--resume={run}"))];
-    if recover::head(&managed.run).is_ok_and(|head| head.setting == Setting::Machine) {
-        flags.push("--vm".into());
-    }
-    begin(&flags, store, notify).map_err(|why| format!("could not reopen it: {why}"))
+    let found = ManagedRun::named(run.as_ref())?;
+    let opening = if let Ok(ends) = Machine::Here(found.app).dial(&named(run)) {
+        Opening::on(ends, notify)
+    } else {
+        let mut flags = vec![format!("--resume={run}").into()];
+        flags.extend(machine.then(|| "--vm".into()));
+        begin(&flags, store, notify)
+    };
+    opening.map_err(|why| format!("It could not be opened: {why}"))
 }
 
-/// End the exarchate of `app` whose folder, or its name, is `run`, which lives here, as `/quit` in
-/// a window of it does; what there is to say once it is over, or why it is not known to be.
+/// End the exarchate `run` of `app` on this machine, given by its folder or the name of that, as
+/// `/quit` in a window of it does; what went wrong in that, and what there is to say once it is over.
 ///
 /// # Errors
 /// It does not live, or has not said that it ended.
-pub fn dissolve(app: App, run: &str) -> Result<String, String> {
+pub fn dissolve(app: App, run: &str) -> Result<(String, String), String> {
     let name = named(run);
-    let mut window =
-        living(app, &name, window_on)?.ok_or_else(|| socket::silent(&name).to_string())?;
+    let mut window = living(app, &name)?.ok_or_else(|| socket::silent(&name).to_string())?;
     window.quit();
     let deadline = Instant::now() + ENDING;
-    let mut said = String::new();
+    let mut wrong = String::new();
     loop {
         let left = deadline.checked_duration_since(Instant::now());
         match left.and_then(|left| window.within(left)) {
-            Some(News::Trouble(trouble)) => said = format!("{said}{trouble}\n"),
-            Some(News::Over) => return Ok(said + &crate::dissolved(window.run(), window.seen())),
-            None | Some(News::Lost(_)) => return Err(said + &Machine::Here.unanswered(&name)),
+            Some(News::Trouble(trouble)) => wrong = format!("{wrong}{trouble}\n"),
+            Some(News::Over) => return Ok((wrong, crate::dissolved(window.run(), window.seen()))),
+            None | Some(News::Lost(_)) => return Err(wrong + &Machine::Here(app).unanswered(&name)),
             Some(_) => {}
         }
     }

@@ -6,7 +6,7 @@ use super::serve::Hub;
 use super::words::About;
 use super::{Dial, News, Window, transcript};
 use crate::agent::testkit::{self, scripted};
-use crate::agent::{Agent, LaunchEngine};
+use crate::agent::{Agent, LaunchConfig, LaunchEngine};
 use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
 use crate::host::Host;
 use crate::provider::roles::Roles;
@@ -14,8 +14,8 @@ use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Account, Bureau, Choice, Named, Pick, Tuning, Via, scripted_service, state};
 use crate::record::recover::{self, Shells};
 use crate::record::{
-    AgentId, Cause, Commit, Control, Display, Forensic, Memory, RECORD, Record, SeedKind,
-    Transcript, Transient, Voice,
+    AgentId, Cause, Commit, Control, Display, FolderChange, Forensic, Memory, RECORD, Record,
+    SeedKind, Survivors, Transcript, Transient, Voice,
 };
 use crate::window::{Read, Rewrite};
 use genai::chat::{ChatMessage, ContentPart};
@@ -251,7 +251,12 @@ fn a_window_types_stops_recalls_and_quits() {
             window.seen().queued(side) == ["/close", "too late"]
         });
         let_close.send(()).unwrap();
-        let news = until(&mut window, |_, news| matches!(news, News::Back { .. }));
+        let news = until(&mut window, |window, news| {
+            let back = matches!(news, News::Back { .. });
+            let queued = window.seen().queued(side).contains(&"too late".into());
+            assert!(back || queued || window.unsettled() == ["too late"]);
+            back
+        });
         assert_eq!(backs(&news), [(side, vec!["too late".to_owned()], true)]);
 
         let line = window.seen().written().commit;
@@ -750,5 +755,59 @@ fn what_waits_and_a_rewind_are_told_from_the_moment_they_are_sent() {
         assert!(window.moving(id) && window.rewinding(id));
         let _ = until(&mut window, |window, _| !window.moving(id));
         assert!(window.rewinding(id));
+    });
+}
+
+#[test]
+fn of_two_windows_only_the_one_that_asked_is_told_so() {
+    let run = OwnDir::for_test("window-asked").unwrap();
+    let script = Script::new()
+        .then(Reply::text("one"))
+        .then(Reply::text("two"));
+    let config = LaunchConfig {
+        ground: testkit::plain_ground().0,
+        ..config(&run, Roles::default(), Vec::new())
+    };
+    let (host, _) = Host::start(
+        config,
+        "system".into(),
+        LaunchEngine::for_test(scratch(&run)),
+        scripted("test-model", script),
+        RecordedGrants::default(),
+        None,
+    )
+    .unwrap();
+    let hub = hub(&host, Err("no project".into()));
+    hub.host(host.feed(), |dial| {
+        let mut windows = [(); 2].map(|()| Window::open(dial).unwrap());
+        let main = born(&mut windows[0]);
+        assert_eq!(born(&mut windows[1]), main);
+        // Whether each says that it asked for the line at which `is` holds.
+        let asked = |windows: &mut [Window; 2], is: fn(&Record) -> bool| {
+            windows.each_mut().map(|window| {
+                let news = until(window, |_, news| {
+                    matches!(news, News::Slice(commit)
+                        if commit.records().iter().any(|row| is(row.value())))
+                });
+                window.asked(slices(&news).last().unwrap())
+            })
+        };
+        let answered = |row: &Record| matches!(row, Record::Control(Control::JobSettled { .. }));
+        for text in ["first", "second"] {
+            windows[0].post(main, text.into());
+            let _ = asked(&mut windows, answered);
+        }
+        let rewound = |row: &Record| matches!(row, Record::Transcript(Transcript::Rewound { .. }));
+        let changed = |row: &Record| {
+            matches!(row, Record::Control(Control::Briefed(brief)) if brief.outcome.is_some())
+        };
+        // Each waits for both, so that what one has heard since hides nothing.
+        windows[0].rewrite(main, Rewrite::Rewind(2));
+        windows[1].folder(main, FolderChange::Withdraw { folder: 0, survivors: Survivors::Stop });
+        assert_eq!(asked(&mut windows, rewound), [true, false]);
+        assert_eq!(asked(&mut windows, changed), [false, true]);
+        windows[1].rewrite(main, Rewrite::Rewind(1));
+        assert_eq!(asked(&mut windows, rewound), [false, true]);
+        windows[0].quit();
     });
 }

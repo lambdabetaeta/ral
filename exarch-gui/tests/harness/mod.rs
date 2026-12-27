@@ -77,6 +77,13 @@ pub fn scripted(home: &Home) -> (Model, Sender<String>) {
     (model, tell)
 }
 
+/// The first word of a window: an act is told apart by its window and number, also in a resumed one.
+pub fn hello() -> String {
+    static WINDOWS: AtomicU32 = AtomicU32::new(0);
+    let window = WINDOWS.fetch_add(1, Ordering::Relaxed);
+    format!(r#"{{"hello":{{"shape":12,"window":"{window:032x}"}}}}"#)
+}
+
 pub struct Stream {
     pub child: Child,
     /// `None` once the window's end is closed.
@@ -137,12 +144,7 @@ impl Stream {
             heard: String::new(),
             number: 0,
         };
-        // An act is told apart by its window and number, also in a resumed one.
-        static WINDOWS: AtomicU32 = AtomicU32::new(0);
-        let window = WINDOWS.fetch_add(1, Ordering::Relaxed);
-        stream.say(&format!(
-            r#"{{"hello":{{"shape":12,"window":"{window:032x}"}}}}"#
-        ));
+        stream.say(&hello());
         stream
     }
 
@@ -194,8 +196,12 @@ impl Stream {
         self.until(done);
     }
 
+    /// Tell the exarchate to quit, and wait for this process to end.
     pub fn end(&mut self) {
-        self.out = None;
+        if let Some(mut out) = self.out.take() {
+            // It may be gone already, as after a `quit`.
+            let _ = writeln!(out, r#"{{"quit":{{}}}}"#);
+        }
         assert!(self.ended().success(), "{}", self.heard);
     }
 

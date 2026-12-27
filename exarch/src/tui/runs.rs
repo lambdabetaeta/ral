@@ -128,7 +128,7 @@ pub(super) fn dissolve(app: &mut App, name: String) {
     let jobs = app.jobs.clone();
     std::thread::spawn(move || {
         let said = window::dissolve(crate::app::EXARCH, &name)
-            .map_or_else(|why| why, |said| format!("{name}: {said}"));
+            .map_or_else(|why| why, |(wrong, said)| format!("{name}: {wrong}{said}"));
         let _ = jobs.send(Box::new(move |app, ctx| {
             if matches!(app.overlay, Some(Overlay::Runs(_))) {
                 resume(app, ctx);

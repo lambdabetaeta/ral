@@ -1,5 +1,6 @@
 //! Random conversations: whatever is asked, and whenever, each word is read once, in the order
-//! typed, or comes back; and each job is settled before the next begins.
+//! typed, or comes back, unless it waits where it was left; and each job is settled before the
+//! next begins.
 
 use super::*;
 use std::collections::BTreeMap;
@@ -42,7 +43,7 @@ struct Shown {
     changes: usize,
 }
 
-/// Asks at random, and `End` at once if `hasty`, else when nothing is left to do. How many words
+/// Asks at random, and `last` at once if `hasty`, else when nothing is left to do. How many words
 /// were said, or `Err` if the conversation stalled.
 fn user(
     mut dice: Dice,
@@ -50,6 +51,7 @@ fn user(
     shown: &Mutex<Shown>,
     extras: &[TempDir],
     hasty: bool,
+    last: Ask,
 ) -> Result<u32, u32> {
     let (mut said, mut added) = (0, 0);
     for _ in 0..15 + dice.below(25) {
@@ -91,32 +93,32 @@ fn user(
         };
         stalled = began.elapsed() > Duration::from_secs(20);
     }
-    ask(page, Ask::End);
+    ask(page, last);
     if stalled { Err(said) } else { Ok(said) }
 }
 
-/// The numbers of the words in the user's prompts of `log`, in order.
-fn read(log: &str) -> Vec<u32> {
-    fn texts(value: &Value, prompt: bool, out: &mut String) {
+/// The numbers of the words in the rows of `log` that are one of `kinds`, in order.
+fn words(log: &str, kinds: &[&str]) -> Vec<u32> {
+    fn texts(value: &Value, kinds: &[&str], prompt: bool, out: &mut String) {
         match value {
             Value::Object(map) => map.iter().for_each(|(key, value)| match value {
                 Value::String(text) if prompt && key == "text" => {
                     out.push(' ');
                     out.push_str(text);
                 }
-                _ => texts(
-                    value,
-                    prompt || key == "user_prompt" || key == "steering",
-                    out,
-                ),
+                _ => texts(value, kinds, prompt || kinds.contains(&key.as_str()), out),
             }),
-            Value::Array(all) => all.iter().for_each(|value| texts(value, prompt, out)),
+            Value::Array(all) => {
+                for value in all {
+                    texts(value, kinds, prompt, out);
+                }
+            }
             _ => {}
         }
     }
     let mut out = String::new();
     for line in log.lines() {
-        texts(&serde_json::from_str(line).unwrap(), false, &mut out);
+        texts(&serde_json::from_str(line).unwrap(), kinds, false, &mut out);
     }
     numbers(&out)
 }
@@ -138,8 +140,11 @@ fn whatever_is_asked_each_word_is_read_once_or_comes_back() {
         let shown = Arc::new(Mutex::new(Shown::default()));
         let (seen, hasty) = (Arc::clone(&shown), seed % 3 == 0);
         let (to, from) = mpsc::channel::<Asker>();
-        let asking =
-            thread::spawn(move || user(dice, &from.recv().unwrap(), &seen, &extras, hasty));
+        let leaves = seed % 2 == 0;
+        let asking = thread::spawn(move || {
+            let last = if leaves { Ask::Leave } else { Ask::End };
+            user(dice, &from.recv().unwrap(), &seen, &extras, hasty, last)
+        });
         let mut to = Some(to);
         let out = play.run("attend-random", |update, page| {
             if let Some(to) = to.take() {
@@ -156,7 +161,7 @@ fn whatever_is_asked_each_word_is_read_once_or_comes_back() {
             }
         });
         let said = asking.join().unwrap();
-        let read = read(&out.log);
+        let read = words(&out.log, &["user_prompt", "steering"]);
         let backs = out
             .backs()
             .into_iter()
@@ -173,6 +178,15 @@ fn whatever_is_asked_each_word_is_read_once_or_comes_back() {
         let mut times = BTreeMap::from_iter((1..=said.unwrap()).map(|word| (word, 0)));
         for word in read.into_iter().chain(back) {
             *times.get_mut(&word).unwrap() += 1;
+        }
+        // What waits in the queue of one that is left is read there: a recall takes back all.
+        if leaves {
+            let lines: Vec<_> = out.log.lines().collect();
+            let taken = |line: &&str| line.contains("\"withdrawn\":{");
+            let since = lines.iter().rposition(taken).map_or(0, |at| at + 1);
+            for word in words(&lines[since..].join("\n"), &["posted"]) {
+                let _ = times.entry(word).and_modify(|times| *times = 1.max(*times));
+            }
         }
         assert!(
             times.values().all(|&times| times == 1),

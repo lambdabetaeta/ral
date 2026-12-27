@@ -164,7 +164,9 @@ fn hear(
     if !late.is_empty() {
         updates.push(json!({"type": "back", "texts": late, "why": end.why_unsent()}));
     }
-    let log = std::fs::read_to_string(run.path().join("record.jsonl")).unwrap_or_default();
+    let mut log = std::fs::read_to_string(run.path().join("record.jsonl")).unwrap_or_default();
+    // One that is left may still write.
+    log.truncate(log.rfind('\n').map_or(0, |end| end + 1));
     let saved = exarch::provider::state::load(run);
     Outcome {
         updates,
@@ -927,4 +929,35 @@ fn words_taken_back_as_a_sync_fails_come_back_once_and_say_if_they_are_unsure() 
     let unsure = (out.whys().iter()).any(|why| why.contains("cannot be confirmed"));
     assert_eq!(unsure, out.log.contains("\"withdrawn\""), "{}", out.log);
     assert_eq!(out.end, End::Failed);
+}
+
+#[test]
+fn one_that_is_left_at_work_keeps_what_it_was_told_and_gives_back_what_it_was_not() {
+    let (first, go) = gated("one");
+    let mut left = false;
+    let out = play(Script::new().then(first)).asking([say("first")]).run(
+        "attend-left",
+        |update, page| {
+            if update["type"] == "job_began" && !std::mem::replace(&mut left, true) {
+                ask(page, say("second"));
+                ask(page, Ask::Leave);
+                ask(page, say("third"));
+            }
+        },
+    );
+    drop(go);
+    assert_eq!(out.end, End::Left);
+    assert_eq!(out.backs(), [json!(["third"])]);
+    assert_eq!(out.whys(), [""; 0]);
+    let _ = out.line("\"text\":\"second\"", 0);
+    assert!(out.of("job_done").is_empty(), "{:?}", out.updates);
+}
+
+#[test]
+fn one_that_is_left_as_it_starts_is_given_up_and_gives_its_words_back() {
+    let out = play(Script::new())
+        .asking([say("a"), Ask::Leave])
+        .run("attend-left-early", |_, _| {});
+    assert_eq!((out.end, out.backs()), (End::Left, vec![json!(["a"])]));
+    assert!(!out.read("a"));
 }

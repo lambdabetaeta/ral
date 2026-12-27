@@ -88,7 +88,7 @@ impl Founder {
         let setting = self.launch.setting();
         let (_, run) = runs::chosen(self.cwd.as_path(), target, false, &setting)?;
         let name = crate::run_name(&run);
-        let Some(window) = attach::living(app::EXARCH, &name, attach::window_on)? else {
+        let Some(window) = attach::living(app::EXARCH, &name)? else {
             // One that is just ending is waited for.
             drop(app::RunLock::soon(&run));
             return Ok(self.restored(&run, &["resume", "file", "vi"]));
@@ -119,11 +119,9 @@ impl Founder {
 
     /// Those of this folder that a terminal began, but for `but`.
     pub(crate) fn others(&self, but: &str) -> Result<Vec<runs::Entry>, String> {
-        let Some(project) = app::EXARCH.existing_project(self.cwd.as_path())? else {
-            return Ok(Vec::new());
-        };
+        let project = app::EXARCH.existing_project(self.cwd.as_path())?;
         let setting = self.launch.setting();
-        let mut others = runs::list(app::EXARCH, &project, false, Some(&setting))?;
+        let mut others = runs::list(app::EXARCH, project.as_slice(), false, Some(&setting))?;
         others.retain(|entry| entry.folders.is_none() && entry.name != but);
         Ok(others)
     }
@@ -135,7 +133,7 @@ impl Founder {
 
     /// The exarchate `name` of this folder: a window on it if it lives, or else its log.
     pub(crate) fn take(&self, name: &str) -> Result<Wanted, String> {
-        if let Some(window) = attach::living(app::EXARCH, name, attach::window_on)? {
+        if let Some(window) = attach::living(app::EXARCH, name)? {
             return Ok(Wanted::Window(Box::new(window)));
         }
         let served = Frontend::Served {

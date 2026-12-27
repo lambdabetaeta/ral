@@ -137,11 +137,12 @@ impl Seen {
         self.listed(agent, false)
     }
 
-    /// Whether a rewind of `agent` waits to be taken up.
-    pub(super) fn rewinding(&self, agent: AgentId) -> bool {
+    /// Whether a command of `agent` that `is` such, whoever gave it, waits to be taken up.
+    #[must_use]
+    pub fn waits(&self, agent: AgentId, is: fn(&Verb) -> bool) -> bool {
         self.ledger.control(agent).is_some_and(|control| {
             (control.mail().pending())
-                .any(|(_, post)| matches!(post.sender, Sender::Command(Verb::Rewind(_))))
+                .any(|(_, post)| matches!(&post.sender, Sender::Command(verb) if is(verb)))
         })
     }
 

@@ -8,11 +8,12 @@ mod harness;
 #[path = "../../exarch/tests/integration/model.rs"]
 mod model;
 
-use harness::{Home, KEY, Stream, refused, scripted};
+use harness::{Home, KEY, Stream, hello, refused, scripted};
 use model::soon;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc;
@@ -72,7 +73,7 @@ fn at(path: &Path, read_only: bool) -> (String, bool) {
 }
 
 #[test]
-fn an_apps_exarchate_without_a_folder_answers_and_ends_with_its_founder() {
+fn an_apps_exarchate_without_a_folder_answers_and_ends_when_told_to_quit() {
     let home = Home::new();
     let (_model, _tell) = scripted(&home);
     for turn in 1..=2 {
@@ -379,13 +380,13 @@ impl Drop for Writer {
 }
 
 #[test]
-fn an_app_that_is_killed_while_its_agent_works_leaves_nothing_alive() {
+fn an_app_that_is_killed_leaves_its_exarchate_at_work_until_another_window_ends_it() {
     let home = Home::new();
     let (_model, tell) = scripted(&home);
     let open = home.dir("open");
     let writer = Writer::new(&home, &open);
     let mut founder = Stream::held(serve(&home, &[folder(&open, "/")]));
-    founder.greeted();
+    let run = founder.greeted();
     tell.send(writer.command("")).unwrap();
     founder.post("marmalade");
     writer.writing();
@@ -394,13 +395,50 @@ fn an_app_that_is_killed_while_its_agent_works_leaves_nothing_alive() {
     for holder in &mut founder.holders {
         holder.kill().unwrap();
     }
-    let _ = founder.ended();
+    let name = run.file_name().unwrap().to_str().unwrap();
+    let socket = home.at(".local/state/exarch/windows");
+    let mut window = UnixStream::connect(socket.join(format!("{name}.sock"))).unwrap();
+    (window.set_read_timeout(Some(Duration::from_secs(30)))).unwrap();
+    let mut heard = BufReader::new(window.try_clone().unwrap()).lines();
+    let mut until = |word: &str| heard.any(|line| line.unwrap().contains(word));
+    writeln!(window, "{}", hello()).unwrap();
+    assert!(until(r#"{"greeting""#) && until("marmalade"));
+    assert!(!writer.still(), "it goes on");
+    writeln!(window, r#"{{"quit":{{}}}}"#).unwrap();
+    assert!(until(r#"{"over""#));
+    assert!(founder.ended().success());
     soon("end of all that it started", || {
         let alive = processes();
         let gone = !alive.iter().any(|(pid, _)| started.contains(pid));
         (gone && writer.marked().is_empty()).then_some(())
     });
     assert!(writer.still());
+}
+
+#[test]
+fn an_app_that_goes_leaves_an_exarchate_at_rest_that_ends_by_itself_if_anything_was_said() {
+    let home = Home::new();
+    let (_model, _tell) = scripted(&home);
+    let begin = |idle: &str| {
+        let mut founder = Stream::open(serve(&home, &[format!("--exarchate-idle={idle}")]));
+        let run = founder.greeted();
+        (founder, run)
+    };
+    let (mut unsaid, nothing) = begin("never");
+    unsaid.out = None;
+    assert!(unsaid.ended().success());
+    assert!(!nothing.exists());
+
+    let (mut stays, _) = begin("never");
+    let (mut founder, run) = begin("1s");
+    for stream in [&mut stays, &mut founder] {
+        stream.post("marmalade");
+        stream.until("job_settled");
+        stream.out = None;
+    }
+    assert!(founder.ended().success());
+    assert!(log(&run).contains("parsnip"));
+    assert!(stays.child.try_wait().unwrap().is_none());
 }
 
 /// Quit while `writer` runs, started by `before`; whether nothing is written after `over`.

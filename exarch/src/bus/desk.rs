@@ -5,7 +5,7 @@ use super::mailbox::{AgentIdentity, Extra, waiting};
 use super::post::{ScheduleId, Source};
 use crate::provider::Selected;
 use crate::record::{
-    AgentId, ControlState, Log, Mail, Model, Node, Pins, PostId, Schedules, Sender, Status,
+    AgentId, Brief, ControlState, Log, Mail, Model, Node, Pins, PostId, Schedules, Sender, Status,
 };
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, ScopeNode};
@@ -129,7 +129,7 @@ impl<'a> View<'a> {
     pub(crate) fn pins(&self) -> &'a Pins {
         self.control.pins()
     }
-    pub(crate) fn brief(&self) -> Option<&'a Arc<str>> {
+    pub(crate) fn brief(&self) -> Option<&'a Arc<Brief>> {
         self.control.brief()
     }
     pub(crate) fn model(&self) -> &'a Model {

@@ -94,9 +94,9 @@ impl Agent {
     fn brief(&mut self) -> Result<(), Fault> {
         let brief = self.address().inspect(|view| view.brief().cloned())?;
         if let Some(brief) = brief
-            && self.body.log.context().briefed() != Some(&*brief)
+            && self.body.log.context().briefed() != Some(&*brief.brief)
         {
-            let text = brief.to_string();
+            let text = brief.brief.clone();
             let row = LocalTranscript::Briefed { text };
             self.body.log.extend_turn(NonEmpty::one(row))?;
         }

@@ -1,5 +1,5 @@
 ---
-generated_at_commit: eee541e35
+generated_at_commit: 6d83f59bc
 generated_at_date: 2026-12-27
 covers_paths: [desktop/]
 ---
@@ -17,7 +17,7 @@ The layers depend downward only: wire < assistant < seam < window. `test_fixture
 
 ## Wire
 
-- `wire.rs`: every `#[derive(TS)]` type, exported to `desktop/ui/js/bindings/`; `ConversationUpdate::Events`, `DesktopEvent`, `Withdrawal::of`, `FolderOutcome::of`, `TenureDto`, `tenures`, `RequestId`.
+- `wire.rs`: every `#[derive(TS)]` type, exported to `desktop/ui/js/bindings/`; `ConversationUpdate::Events`, `DesktopEvent`, `Withdrawal::of`, `FolderOutcome::of`, `TenureDto`, `tenures`, `RequestId`, `ConversationRow`.
 
 ## Assistant
 
@@ -36,7 +36,7 @@ How a change flows through these is [[internals/a-folder-change|a-folder-change]
 
 - `window/app.rs`: `run`, which reads the accounts before any thread, `open_main_window`, `navigation_guard`, `is_own_page`, `is_live_frame`, `is_dev_server`; registers every command.
 - `window/state.rs`: `Running`, `Handle` and `Accounts`; a `Handle` leads to the thread of its conversation.
-- `window/conversation.rs`: the commands (`bootstrap`, `start_conversation`, `send_message`, `change_folder`, `rewind`, `stop_job`, ...), each of which puts one `Ask` there, and `Emitter`, which publishes only while its generation owns the slot, words that come back excepted. `choose_folders` gives each folder's resolved path, so what is shown is what is shared.
+- `window/conversation.rs`: the commands (`bootstrap`, `send_message`, `change_folder`, `rewind`, `stop_job`, ...), each of which puts one `Ask` there, and `Emitter`, which publishes only while its attempt has the slot, words that come back excepted. `converse` gives the slot to what `start_conversation` or `open_conversation` begins, and has the one before it left. `list_conversations`, `close_conversation`, `remove_conversation` and `keep_open` go to `exarch::runs`, `exarch::window` and the `Wallet`, and need no conversation. `choose_folders` gives each folder's resolved path, so what is shown is what is shared.
 - `window/links.rs`: `open_url`, `link_to_follow`.
 - `window/accounts.rs`: key, endpoint and sign-in commands, each of which has the exarchate read the accounts anew (`tell`); `window/highlight.rs`: ral highlighting in UTF-16 offsets.
 - `window/live.rs`: the `ral-live` scheme (`serve`, `route`, `may_serve_shell`, `POLICY`); `window/seal.rs`: macOS only, `Sealed`, `configuration`.
