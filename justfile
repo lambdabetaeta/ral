@@ -25,7 +25,7 @@ build:
     cargo build --workspace --all-targets --features {{features}} --keep-going
 
 # Run runtime tests, optionally only those whose path matches, e.g. `just test corpus::`.
-test *filter: build
+test *filter:
     cargo test --workspace --features {{features}},ral-core/test-util,exarch/test-util --no-fail-fast -- {{filter}}
 
 # Run unit tests alone: the fast inner loop.
