@@ -1039,7 +1039,8 @@ fn wait_revives_an_ownerless_sigstopped_child() {
     assert!(started.elapsed() < Duration::from_secs(5));
 }
 
-/// Collect what `trapper` hears from `strike` when `spawned` runs alone under `own`.
+/// What `trapper`, collected alone as `spawned` under `own`, hears of `strike`
+/// before its run is aborted.
 #[cfg(unix)]
 fn heard_alone(
     trapper: &Trapper,
@@ -1305,7 +1306,8 @@ fn a_pipelines_terminal_returns_before_its_pumps_are_joined() {
     );
 }
 
-/// A wrapped command's group ends with it unless a guest domain holds the group for adoption.
+/// What a wrapped command leaves in its group ends with it, unless a guest's
+/// domain holds it for the session to adopt.
 #[cfg(target_os = "linux")]
 #[test]
 fn what_a_wrapped_command_left_ends_with_it_unless_a_domain_holds_it() {

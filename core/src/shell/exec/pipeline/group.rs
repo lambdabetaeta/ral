@@ -31,8 +31,8 @@ impl PipelineGroup {
         tx: Sender<Event>,
         snapshot: Option<TerminalSnapshot>,
     ) -> Settled<(Self, TerminalGuard)> {
-        let ear = snapshot.as_ref().map(TerminalSnapshot::ear);
-        let anchor = AnchorProcess::spawn(tx, ear)?;
+        let key_watcher = snapshot.as_ref().map(TerminalSnapshot::key_watcher);
+        let anchor = AnchorProcess::spawn(tx, key_watcher)?;
         let terminal = match snapshot {
             None => TerminalGuard::default(),
             Some(snapshot) => match snapshot.lend(anchor.child.leader_group()) {
@@ -129,9 +129,9 @@ fn discard(child: &mut crate::process::ChildHandle) {
 impl AnchorProcess {
     /// The report reader and reaper watch start before a stage can join the group.
     #[cfg_attr(windows, allow(clippy::needless_pass_by_value))]
-    fn spawn(tx: Sender<Event>, ear: Option<KeyWatcher>) -> Settled<Self> {
+    fn spawn(tx: Sender<Event>, key_watcher: Option<KeyWatcher>) -> Settled<Self> {
         #[cfg(windows)]
-        let _ = (tx, ear);
+        let _ = (tx, key_watcher);
         let (reader, release) = crate::process::cloexec_pipe()
             .map_err(|e| anchor_error(crate::fact::IoOperation::CreateFile, e))?;
         let mut cmd = crate::authority::sandbox::reexec::launch(crate::Role::PipelineAnchor)
@@ -190,7 +190,7 @@ impl AnchorProcess {
             }
             let report_thread = std::thread::Builder::new()
                 .name("ral pipeline anchor report reader".to_string())
-                .spawn(move || read_anchor_reports(report, ear.as_ref()))
+                .spawn(move || read_anchor_reports(report, key_watcher.as_ref()))
                 .map_err(|e| {
                     discard(&mut child);
                     Error::io(
@@ -260,12 +260,12 @@ impl Drop for AnchorProcess {
 /// Hear signals the kernel already delivered to the group. A key strikes the run
 /// from here, since its thread may be waiting for a program to start.
 #[cfg(unix)]
-fn read_anchor_reports(mut report: os_pipe::PipeReader, ear: Option<&KeyWatcher>) {
+fn read_anchor_reports(mut report: os_pipe::PipeReader, key_watcher: Option<&KeyWatcher>) {
     use std::io::Read;
     let mut byte = [0u8; 1];
     while report.read_exact(&mut byte).is_ok() {
-        if let Some(ear) = ear {
-            ear.hear(crate::process::Signal::new(i32::from(byte[0])));
+        if let Some(key_watcher) = key_watcher {
+            key_watcher.hear(crate::process::Signal::new(i32::from(byte[0])));
         }
     }
 }

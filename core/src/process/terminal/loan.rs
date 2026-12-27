@@ -21,7 +21,7 @@ mod sys;
 #[derive(Debug)]
 pub(crate) struct TerminalSnapshot {
     saved: sys::Saved,
-    ear: KeyWatcher,
+    key_watcher: KeyWatcher,
 }
 
 impl TerminalSnapshot {
@@ -38,8 +38,8 @@ impl TerminalSnapshot {
     }
 
     /// Share the key watcher with the reader of anchor reports.
-    pub(crate) fn ear(&self) -> KeyWatcher {
-        self.ear.clone()
+    pub(crate) fn key_watcher(&self) -> KeyWatcher {
+        self.key_watcher.clone()
     }
 
     /// The terminal a child takes for its own group.
@@ -64,7 +64,7 @@ impl TerminalSnapshot {
     pub(crate) fn lent(self) -> TerminalGuard {
         #[cfg(unix)]
         self.saved.carry_keys();
-        TerminalGuard(Some(Box::new((self.ear, Some(self.saved)))))
+        TerminalGuard(Some(Box::new((self.key_watcher, Some(self.saved)))))
     }
 }
 
@@ -79,7 +79,7 @@ impl Lender {
     pub(crate) fn capture(self) -> TerminalSnapshot {
         TerminalSnapshot {
             saved: sys::Saved::capture(self.terminal),
-            ear: KeyWatcher::new(self.home),
+            key_watcher: KeyWatcher::new(self.home),
         }
     }
 }
@@ -90,8 +90,8 @@ pub(crate) struct TerminalGuard(Option<Box<(KeyWatcher, Option<sys::Saved>)>>);
 
 impl TerminalGuard {
     /// No loan: the child is in ral's own group.
-    pub(crate) fn shared(ear: KeyWatcher) -> Self {
-        Self(Some(Box::new((ear, None))))
+    pub(crate) fn shared(key_watcher: KeyWatcher) -> Self {
+        Self(Some(Box::new((key_watcher, None))))
     }
 
     /// The strongest cause that a key has delivered to the child's group.

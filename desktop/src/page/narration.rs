@@ -1,4 +1,5 @@
-//! The page shows log slices, the root's live answer and state, and the busy helper count.
+//! The page shows the log slices of the root and its helpers and, of the live state,
+//! the root's unfinished answer and state and the number of busy helpers.
 #![deny(clippy::wildcard_enum_match_arm)]
 
 use super::messages::{DesktopEvent, marks_dto};
@@ -287,7 +288,7 @@ mod tests {
         }
     }
 
-    /// Compare how `record` appears for the root and for a helper.
+    /// How `record` appears on the page for the root and for a helper.
     fn shown(record: impl Into<Record>) -> [Value; 2] {
         let record = record.into();
         [true, false].map(|of_root| {

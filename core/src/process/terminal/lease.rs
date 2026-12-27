@@ -14,7 +14,8 @@ pub(crate) struct TerminalLease {
     lends: Lends,
 }
 
-/// A terminal loan puts ral's group and any pipeline peers in it in the background.
+/// What ral may lend the terminal to. A loan puts ral's group in the background,
+/// and with it any peer there: a program at the other end of one of ral's pipes.
 #[derive(Clone, Copy, Debug)]
 enum Lends {
     Nothing,

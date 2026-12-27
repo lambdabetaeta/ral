@@ -62,29 +62,29 @@ mod tests {
     #[test]
     fn a_terminal_signal_cancels_the_run_and_keeps_the_strongest_cause() {
         let home = crate::process::SessionScope::new().child();
-        let ear = KeyWatcher::new(home.clone());
-        assert_eq!(ear.reported_cause(), None);
-        ear.hear(Signal::new(libc::SIGTERM));
+        let key_watcher = KeyWatcher::new(home.clone());
+        assert_eq!(key_watcher.reported_cause(), None);
+        key_watcher.hear(Signal::new(libc::SIGTERM));
         assert_eq!(home.cause(), None);
-        assert_eq!(ear.reported_cause(), None);
-        ear.hear(Signal::new(libc::SIGINT));
+        assert_eq!(key_watcher.reported_cause(), None);
+        key_watcher.hear(Signal::new(libc::SIGINT));
         assert_eq!(home.cause(), Some(CancelCause::Interrupted));
-        assert_eq!(ear.reported_cause(), Some(CancelCause::Interrupted));
-        ear.hear(Signal::new(libc::SIGQUIT));
-        ear.hear(Signal::new(libc::SIGINT));
+        assert_eq!(key_watcher.reported_cause(), Some(CancelCause::Interrupted));
+        key_watcher.hear(Signal::new(libc::SIGQUIT));
+        key_watcher.hear(Signal::new(libc::SIGINT));
         assert_eq!(home.cause(), Some(CancelCause::Aborted));
-        assert_eq!(ear.reported_cause(), Some(CancelCause::Aborted));
+        assert_eq!(key_watcher.reported_cause(), Some(CancelCause::Aborted));
     }
 
     #[cfg(windows)]
     #[test]
     fn a_console_death_reports_no_cancellation() {
         let home = crate::process::SessionScope::new().child();
-        let ear = KeyWatcher::new(home.clone());
-        ear.hear(Signal::new(
+        let key_watcher = KeyWatcher::new(home.clone());
+        key_watcher.hear(Signal::new(
             windows_sys::Win32::Foundation::STATUS_CONTROL_C_EXIT,
         ));
         assert_eq!(home.cause(), None);
-        assert_eq!(ear.reported_cause(), None);
+        assert_eq!(key_watcher.reported_cause(), None);
     }
 }

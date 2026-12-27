@@ -786,7 +786,7 @@ else:
     ),
 ];
 
-/// The engine and external commands have the same file access in these cases.
+/// The engine opens for a script only what a command could open.
 const OPEN: &[Case] = &[
     (
         "ral opens nothing that only root may",

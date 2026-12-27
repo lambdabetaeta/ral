@@ -37,7 +37,8 @@ pub(crate) fn loop_trace(e: &io::Error) -> Option<&Trace> {
     e.get_ref()?.downcast_ref::<LinkLoop>()?.trace.as_deref()
 }
 
-/// The failing link or last entry reached by a failed walk of `path`.
+/// The trace to judge before a failed walk of `path` is reported: the link it
+/// looped at, else the name walked to the entry where it stopped.
 ///
 /// # Errors
 /// The failure walk's, where it ends no steps: nothing walked, nothing to judge.

@@ -33,7 +33,9 @@ impl Launch {
 impl Placement {
     fn land(self) -> (Group, TerminalGuard) {
         let group = match self {
-            Self::Inherit(ear) => return (Group::Shares, TerminalGuard::shared(ear)),
+            Self::Inherit(key_watcher) => {
+                return (Group::Shares, TerminalGuard::shared(key_watcher));
+            }
             Self::NewSession => Group::Owns,
             Self::Join(membership) => Group::Joins(membership),
             Self::Foreground(snapshot) => return (Group::Owns, snapshot.lent()),

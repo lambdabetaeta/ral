@@ -437,7 +437,8 @@ impl From<AgentState> for AgentStateDto {
 #[ts(export, export_to = "../ui/js/bindings/")]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum DesktopEvent {
-    /// A user message shown when the root took it up. A prompt may open `turn`.
+    /// A user message, shown where the root took it up; `turn` is the one a prompt
+    /// opened.
     Human {
         text: String,
         #[ts(type = "number | null")]

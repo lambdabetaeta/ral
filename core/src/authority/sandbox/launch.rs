@@ -309,7 +309,7 @@ impl Confinement {
     }
 }
 
-/// A host file with its checked path and user spelling, or a bundled tool run by ral.
+/// A host file with its checked path and user spelling, or a bundled tool, run as ral itself.
 #[derive(Clone, Debug, PartialEq, Eq, Datum)]
 pub(crate) enum Image {
     File { real: RealPath, arg0: PathBuf },

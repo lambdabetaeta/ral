@@ -1908,7 +1908,8 @@ struct Blame {
 }
 
 impl TypeError {
-    /// Explain a misplaced table, table list, or vocabulary tag without printing types.
+    /// Explain what was given where a declared table, a list of them or a
+    /// vocabulary's tag was expected, without printing types.
     fn misplaced(&self) -> Option<Blame> {
         let TypeErrorKind::TyMismatch { types } = &self.kind else {
             return None;

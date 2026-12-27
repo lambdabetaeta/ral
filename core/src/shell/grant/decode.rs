@@ -148,7 +148,8 @@ mod tests {
 
     // ── refusals ──
 
-    /// Grant decoding reports the location of each invalid host-supplied field.
+    /// A host-sent grant is refused at the offending place, both for rules its types
+    /// cannot state and for any other misfit.
     #[test]
     fn a_refusal_names_its_place_and_its_cause() {
         for (value, side, says) in [

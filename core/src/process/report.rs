@@ -180,8 +180,9 @@ impl Report {
 pub(crate) struct ReportReader(UnixStream);
 
 impl ReportReader {
-    /// Read the startup report. On macOS, close-on-exec EOF means the program
-    /// replaced the trampoline.
+    /// Read the startup report: the reader that remains and the program's pid.
+    /// `None` on macOS at a close-on-exec EOF, when the program has replaced the
+    /// trampoline.
     pub(crate) fn first(
         mut self,
         scope: &Scope,

@@ -51,7 +51,7 @@ The identity carrier is the socket carrier without the codec. A host facility th
 - An enquiry is correlated by its own id, and the dispatch is implicit in which enquiry is outstanding. Dispatches and probes share one id mint, so a probe's reading is never mistaken for a dispatch's `Report`.
 - At most once: a dispatch, an enquiry and an answer each cross once, with no protocol-level retry. A broken transport fails the run as `Disconnect` and is never replayed.
 - The identity carrier drains queued surface values before calling the handler. Over a socket, the engine waits on the enquiry's id and the front-end's drain loop answers.
-- A handler runs on the dispatching thread inside its dispatch, so it must not dispatch, probe or reach the session of the transport it is answering ([[invariants/a-desk-never-reenters-its-transport|an enquiry handler never re-enters its transport]]).
+- A handler runs on the dispatching thread inside its dispatch, so it must not dispatch, probe or reach the session of the transport it is answering ([[invariants/an-enquiry-handler-never-reenters-its-transport|an enquiry handler never re-enters its transport]]).
 - Promote a verb to an enquiry only when the caller can observe and act on the host's answer, value or refusal, within the run. A result that arrives later belongs to the inbox ([[design/agents|agents]]).
 - The host handler validates the request and enforces its authority even if the builtin checked the request on the engine.
 

@@ -1,4 +1,5 @@
-//! Plugins add hook handlers and key bindings to a session.
+//! What plugins add to a session: hook events and key bindings, with the payload
+//! each hands its handler and what the handler returns.
 
 use crate::data::datum::{Datum, UnsignedInt};
 use crate::ty::Typed;

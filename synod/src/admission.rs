@@ -155,7 +155,7 @@ mod tests {
 
     impl Fake {
         fn new() -> Self {
-            let dir = workshop("grant-territory");
+            let dir = workshop("grant-protected-paths");
             let home = dir.path().join("ada");
             Self { _dir: dir, home }
         }
@@ -190,7 +190,7 @@ mod tests {
             &dir.path().join("tmp"),
             "Synod",
         )
-        .expect("the territory resolves");
+        .expect("the protected paths resolve");
         let tree = home.join(".config");
         assert!(!tree.exists(), "the settings tree must be absent: {tree:?}");
         let root = position(&tree.join("autostart"), "Synod").expect("an absent folder resolves");
@@ -247,7 +247,7 @@ mod tests {
             let env = |name: &str| (name == "XDG_CONFIG_HOME").then(|| moved.clone().into());
             let protected_paths =
                 ProtectedPaths::of("linux", Some(&home), env, &dir.path().join("tmp"), "Synod")
-                    .expect("the territory resolves");
+                    .expect("the protected paths resolve");
             let root = position(&moved.join("ral"), "Synod").expect("a fixture resolves");
             let why =
                 refuse_too_much(&root, &protected_paths).expect_err("a moved settings folder");
@@ -275,7 +275,7 @@ mod tests {
         let env = |name: &str| (name == "XDG_CONFIG_HOME").then(|| moved.clone().into());
         let protected_paths =
             ProtectedPaths::of("linux", Some(&home), env, &dir.path().join("tmp"), "Synod")
-                .expect("the territory resolves");
+                .expect("the protected paths resolve");
         for outer in [".local", ".dots"] {
             let root = position(&home.join(outer), "Synod").expect("a fixture resolves");
             let why = refuse_too_much(&root, &protected_paths).expect_err("a settings folder");
@@ -296,7 +296,7 @@ mod tests {
             let env = |name: &str| config.filter(|_| name == "XDG_CONFIG_HOME").map(Into::into);
             let temp = dir.path().join("tmp");
             let protected_paths = ProtectedPaths::of("macos", Some(&home), env, &temp, "Synod")
-                .expect("the territory resolves");
+                .expect("the protected paths resolve");
             let root = position(root, "Synod").expect("a fixture resolves");
             refuse_too_much(&root, &protected_paths)
         };
@@ -335,7 +335,7 @@ mod tests {
     #[test]
     fn this_hosts_startup_folder_is_refused() {
         let protected_paths =
-            ProtectedPaths::of_this_host("Synod").expect("the host's territory resolves");
+            ProtectedPaths::of_this_host("Synod").expect("the host's protected paths resolve");
         let Some(roaming) = std::env::var_os("APPDATA").map(PathBuf::from) else {
             return;
         };
