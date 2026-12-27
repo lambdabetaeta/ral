@@ -487,7 +487,8 @@ impl App {
         self.gesture.clear();
     }
 
-    /// The line a copy of the focused transcript rests on.
+    /// The line a copy that may take in the latest answer rests on; refused while one
+    /// streams.
     pub(super) fn copy_line(&self) -> Result<u64, String> {
         let pane = self
             .tabs
@@ -906,13 +907,18 @@ impl App {
                     let _ = sb.cycle_block(hit);
                 }
             }
-            Effect::Copy(text) => match self.copy_line() {
-                Ok(line) => {
-                    let toast = Toast::Copied(text.chars().count());
-                    self.copy_certified(line, text, toast);
+            // Finished blocks do not change, so an answer still streaming is no reason to
+            // refuse them.
+            Effect::Copy { text, finished } => {
+                let pane = self.tabs.focused_scrollback().filter(|_| finished);
+                match pane.map_or_else(|| self.copy_line(), |pane| Ok(pane.last_line())) {
+                    Ok(line) => {
+                        let toast = Toast::Copied(text.chars().count());
+                        self.copy_certified(line, text, toast);
+                    }
+                    Err(why) => self.push_error(f, &why),
                 }
-                Err(why) => self.push_error(f, &why),
-            },
+            }
         }
     }
 

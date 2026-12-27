@@ -654,6 +654,11 @@ fn answered(app: &mut App, root: &mut Agent) -> (u64, Arc<std::sync::Mutex<Vec<S
     (line, copied)
 }
 
+fn copy(text: &str, finished: bool) -> Effect {
+    let text = text.into();
+    Effect::Copy { text, finished }
+}
+
 #[test]
 fn a_copy_of_a_line_not_yet_certified_is_done_when_it_is() {
     let mut root = Agent::for_test("system").unwrap();
@@ -672,10 +677,12 @@ fn a_copy_of_a_line_not_yet_certified_is_done_when_it_is() {
     assert_eq!(*copied.lock().unwrap(), ["recorded"]);
     root.seam().assert_synced_through(line);
 
+    // A finished selection waits on no answer still streaming; one that reaches into it is refused.
     root.seam().transient(Transient::Token("unrecorded".into()));
     until(&mut app, |app| app.copy_line().is_err());
-    app.apply(Effect::Copy("unrecorded".into()));
-    assert_eq!(*copied.lock().unwrap(), ["recorded"]);
+    app.apply(copy("selected", true));
+    app.apply(copy("unfinished", false));
+    assert_eq!(*copied.lock().unwrap(), ["recorded", "selected"]);
     let refusal = app.copy_line().unwrap_err();
     assert!(refusal.contains("still streaming"), "{refusal}");
 }
@@ -690,7 +697,7 @@ fn a_later_copy_of_the_draft_takes_the_place_of_a_held_one() {
         held.recv_timeout(WAIT).map_err(io::Error::other)?;
         Ok(())
     });
-    app.apply(Effect::Copy("recorded".into()));
+    app.apply(copy("recorded", true));
     let draft = select_prompt(&mut app);
     assert!(app.copy_prompt_selection());
     release.send(()).unwrap();
@@ -711,7 +718,7 @@ fn a_held_copy_is_given_up_with_a_word_when_the_agent_faults_or_the_run_ends() {
             Ok(())
         });
         let (_, copied) = answered(&mut app, &mut root);
-        app.apply(Effect::Copy("recorded".into()));
+        app.apply(copy("recorded", true));
         let news = if over {
             News::Over
         } else {

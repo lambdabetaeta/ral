@@ -61,8 +61,9 @@ pub(super) enum Effect {
     /// Cycle one part of one block a rung on.
     CycleBlock(Hit),
     /// Hand this text to the host clipboard; report back via
-    /// [`GestureState::note_copy`].
-    Copy(String),
+    /// [`GestureState::note_copy`].  `finished` where none of it is of an
+    /// answer still streaming.
+    Copy { text: String, finished: bool },
 }
 
 /// The left-button gesture.  `Selected` outlives the release so the
@@ -189,7 +190,10 @@ impl GestureState {
             Phase::Dragging { anchor, head } => {
                 self.phase = Phase::Selected { anchor, head };
                 let (lo, hi) = (anchor.min(head), anchor.max(head));
-                sb.map(|sb| Effect::Copy(sb.selection_text(lo, hi)))
+                sb.map(|sb| Effect::Copy {
+                    finished: sb.finished(hi.at),
+                    text: sb.selection_text(lo, hi),
+                })
             }
             Phase::Pressed { block, .. } => {
                 self.phase = Phase::Idle;

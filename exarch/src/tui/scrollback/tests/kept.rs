@@ -217,6 +217,7 @@ fn what_is_read_between_a_record_and_its_frame_is_the_record() {
         at: live.places[0],
         col: 0,
     };
+    assert!(sb.finished(lo.at) && !sb.finished(hi.at));
     fill(&mut sb, &mut log, 30);
     assert!(!sb.selection_text(lo, hi).contains("in hand"));
     let (_, cut) = sb.render_cut_window(READ_W, 9, 99, ("", ""));

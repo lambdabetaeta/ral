@@ -354,6 +354,12 @@ impl Scrollback {
             .collect()
     }
 
+    /// Whether the row at `at` stands above all that the last frame drew of an
+    /// unfinished answer.
+    pub(super) fn finished(&self, at: Place) -> bool {
+        at.block < self.tail.from
+    }
+
     /// Plain text a drag selection copies, `lo <= hi` in reading order; the rail
     /// glyph is stripped automatically.
     pub(super) fn selection_text(&self, lo: Cell, hi: Cell) -> String {
