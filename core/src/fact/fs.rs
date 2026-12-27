@@ -6,11 +6,12 @@ use crate::path::{Kind, Stat};
 use crate::ty::Typed;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Seconds since the epoch, or 0 when the field is unrecorded or pre-epoch.
+/// Seconds since the epoch, negative before it, or 0 when the field is unrecorded.
 fn secs_since_epoch(t: Option<SystemTime>) -> Finite {
-    t.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .unwrap_or_default()
-        .into()
+    match t.unwrap_or(UNIX_EPOCH).duration_since(UNIX_EPOCH) {
+        Ok(after) => after.into(),
+        Err(before) => -Finite::from(before.duration()),
+    }
 }
 
 /// An entry returned by `list-dir`.
@@ -93,5 +94,11 @@ mod tests {
         };
         let record = FileInfo::of("file".into(), &stat, None).encode();
         assert_eq!(record.field("size"), Some(&i64::MAX.encode()));
+    }
+
+    #[test]
+    fn a_time_before_the_epoch_is_negative() {
+        let early = UNIX_EPOCH - std::time::Duration::from_millis(1500);
+        assert_eq!(secs_since_epoch(Some(early)), Finite::new(-1.5).unwrap());
     }
 }
