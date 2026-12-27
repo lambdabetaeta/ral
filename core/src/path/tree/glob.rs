@@ -17,7 +17,7 @@ use super::{Filter, Walk, WalkEntry, hidden};
 use crate::fact::GlobFailure;
 use crate::path::lex::{names_a_dir, parse_bytes};
 use crate::path::{EntryName, Kind, LexicalPath, PathRules, Stat};
-use globset::{GlobBuilder, GlobMatcher};
+use globset::GlobBuilder;
 use regex::bytes::{Regex, RegexBuilder};
 use regex_syntax::ast::{Ast, parse::Parser};
 use std::ffi::OsStr;
@@ -30,18 +30,19 @@ enum Step {
 }
 
 struct Wildcard {
-    whole: GlobMatcher,
+    whole: Regex,
     /// Those of its alternatives that write a leading dot.
     dotted: Option<Regex>,
 }
 
 impl Wildcard {
     fn matches(&self, name: &OsStr, hidden: bool) -> bool {
-        if hidden {
-            (self.dotted.as_ref()).is_some_and(|dotted| dotted.is_match(name.as_encoded_bytes()))
+        let regex = if hidden {
+            self.dotted.as_ref()
         } else {
-            self.whole.is_match(name)
-        }
+            Some(&self.whole)
+        };
+        regex.is_some_and(|regex| regex.is_match(name.as_encoded_bytes()))
     }
 }
 
@@ -83,7 +84,8 @@ impl Glob {
                 ".." => return Err(GlobFailure::ParentAfterWildcard),
                 _ => {
                     let step = compile(name)?;
-                    if matches!(&step, Step::Wild(wildcard) if !wildcard.whole.is_match(name)) {
+                    if matches!(&step, Step::Wild(wildcard) if !wildcard.matches(name.as_ref(), false))
+                    {
                         unmatched.get_or_insert_with(|| raw[..end].to_owned());
                     }
                     steps.push(step);
@@ -245,13 +247,13 @@ fn compile(name: &str) -> Result<Step, GlobFailure> {
     let glob = (GlobBuilder::new(name).backslash_escape(false).build())
         .map_err(|error| refused(error.kind().to_string()))?;
     let mut ast = (Parser::new().parse(glob.regex())).map_err(|e| refused(e.kind().to_string()))?;
-    let dotted = (keep_dotted(&mut ast))
-        .then(|| (RegexBuilder::new(&ast.to_string()).dot_matches_new_line(true)).build())
-        .transpose()
-        .map_err(|e| refused(e.to_string()))?;
+    let regex = |text: &str| {
+        let built = RegexBuilder::new(text).dot_matches_new_line(true).build();
+        built.map_err(|e| refused(e.to_string()))
+    };
     Ok(Step::Wild(Wildcard {
-        whole: glob.compile_matcher(),
-        dotted,
+        whole: regex(glob.regex())?,
+        dotted: (keep_dotted(&mut ast).then(|| regex(&ast.to_string()))).transpose()?,
     }))
 }
 
@@ -350,9 +352,11 @@ mod tests {
     }
 
     #[test]
-    fn a_wildcard_nested_too_deep_is_refused() {
+    fn a_wildcard_nested_too_deep_or_too_long_is_refused() {
         let deep = format!("{}z{}", "{x,a".repeat(90), "}".repeat(90));
-        assert!(Glob::parse(&deep).is_err());
+        for pattern in [deep, "?".repeat(400_000)] {
+            assert!(Glob::parse(&pattern).is_err());
+        }
     }
 
     #[test]
