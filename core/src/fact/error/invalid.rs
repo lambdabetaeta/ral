@@ -183,8 +183,6 @@ pub enum PathFailure {
 pub enum GlobFailure {
     #[error("'..' climbs only before the first wildcard")]
     ParentAfterWildcard,
-    #[error("a wildcard never matches a name starting with '.', and {} matches nothing else", code(&quote_word(.0)))]
-    HiddenOnly(String),
     #[error("{} is not a valid pattern: {detail}", code(&quote_word(.component)))]
     Syntax { component: String, detail: String },
     /// A path that exists, and that the pattern spells but does not match.
@@ -878,14 +876,6 @@ impl InvalidFailure {
             self.detail.path.as_slice(),
             &self.detail.cause,
         ) {
-            (
-                "glob",
-                [],
-                InvalidCause::Path(PathFailure::Glob {
-                    cause: GlobFailure::HiddenOnly(_),
-                    ..
-                }),
-            ) => Some("name each file literally, or filter `list-dir`".into()),
             (
                 "glob",
                 [],

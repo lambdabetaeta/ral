@@ -56,13 +56,12 @@ within [env: [:, HOME: $dotdir]] {
 }
 rm -rf $dotdir
 
-# A wildcard component that can match only dotfiles matches nothing: refused
+# A name's leading dot is matched only where the pattern writes it
 let refusal = { |body| try $body { |e| echo $e[message]; return () } }
 let gdir = temp-dir
 within [dir: $gdir] {
-    refusal { glob '.h*'; return () }
-    refusal { glob '[.]env'; return () }
-    refusal { glob '{.env,.git}'; return () }
+    echo x > .env
+    for ['.e*', '.*', '{.env,x}', '*', '?env', '[.]env'] { |p| echo "$p: !{length !{glob $p}}" }
 
     # A literal dot name after a wildcard is matched; a wildcard never enters one
     mkdir -p a/.cfg .cfg/.cfg

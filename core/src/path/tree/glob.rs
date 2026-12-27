@@ -9,22 +9,40 @@
 //! entire.  A name the pattern follows with a separator is a directory: a
 //! trailing one, or one before a `**` that matches nothing, asks for one.
 //!
-//! A wildcard never matches a hidden name, and `**` never passes beneath a
-//! link; a literal name, or a link another step takes, does.
+//! A wildcard matches no hidden name, unless the pattern writes the leading
+//! dot or takes [`hidden_too`](Glob::hidden_too).  `**` never passes beneath
+//! a link; a literal name, or a link another step takes, does.
 
 use super::{Filter, Walk, WalkEntry, hidden};
 use crate::fact::GlobFailure;
 use crate::path::lex::{names_a_dir, parse_bytes};
 use crate::path::{EntryName, Kind, LexicalPath, PathRules, Stat};
 use globset::{GlobBuilder, GlobMatcher};
-use regex_syntax::ParserBuilder;
-use regex_syntax::hir::literal::Extractor;
+use regex::bytes::{Regex, RegexBuilder};
+use regex_syntax::ast::{Ast, parse::Parser};
+use std::ffi::OsStr;
 
 enum Step {
     Literal(String),
-    Wild(GlobMatcher),
+    Wild(Wildcard),
     /// `**`: zero or more names.
     Any,
+}
+
+struct Wildcard {
+    whole: GlobMatcher,
+    /// Those of its alternatives that write a leading dot.
+    dotted: Option<Regex>,
+}
+
+impl Wildcard {
+    fn matches(&self, name: &OsStr, hidden: bool) -> bool {
+        if hidden {
+            (self.dotted.as_ref()).is_some_and(|dotted| dotted.is_match(name.as_encoded_bytes()))
+        } else {
+            self.whole.is_match(name)
+        }
+    }
 }
 
 /// How an entry matches: not at all, by its name, or as a directory, which
@@ -45,14 +63,15 @@ pub(crate) struct Glob {
     steps: Vec<Step>,
     /// Spelled with a trailing separator: every match is a directory.
     dirs_only: bool,
+    /// Wildcards match hidden names as any other.
+    hidden_too: bool,
 }
 
 impl Glob {
     /// `raw` compiled as written, before anything resolves its prefix.
     ///
     /// # Errors
-    /// An invalid wildcard, one that matches only hidden names, or `..` after
-    /// a wildcard, which no walked name is.
+    /// An invalid wildcard, or `..` after a wildcard, which no walked name is.
     pub(crate) fn parse(raw: &str) -> Result<Self, GlobFailure> {
         let head = parse_bytes(raw.as_bytes(), PathRules::HOST).head_len;
         let (mut prefix, mut unmatched, mut steps) = (head, None, Vec::new());
@@ -64,7 +83,7 @@ impl Glob {
                 ".." => return Err(GlobFailure::ParentAfterWildcard),
                 _ => {
                     let step = compile(name)?;
-                    if matches!(&step, Step::Wild(wildcard) if !wildcard.is_match(name)) {
+                    if matches!(&step, Step::Wild(wildcard) if !wildcard.whole.is_match(name)) {
                         unmatched.get_or_insert_with(|| raw[..end].to_owned());
                     }
                     steps.push(step);
@@ -76,7 +95,13 @@ impl Glob {
             unmatched,
             steps,
             dirs_only: names_a_dir(raw.as_ref()),
+            hidden_too: false,
         })
+    }
+
+    /// The same pattern, its wildcards matching hidden names as any other.
+    pub(crate) fn hidden_too(self, hidden_too: bool) -> Self {
+        Self { hidden_too, ..self }
     }
 
     /// The literal head: a path, the spelling of the walk's root.
@@ -128,7 +153,7 @@ impl Glob {
         let taken: Vec<(usize, usize)> = (at.iter())
             .filter_map(|&i| match self.steps.get(i)? {
                 Step::Literal(literal) => (name == literal.as_str()).then_some((i, i + 1)),
-                Step::Wild(m) => (!hidden && m.is_match(name)).then_some((i, i + 1)),
+                Step::Wild(m) => m.matches(name, hidden).then_some((i, i + 1)),
                 Step::Any => (any && !hidden).then_some((i, i)),
             })
             .collect();
@@ -173,7 +198,7 @@ impl Filter for &Glob {
         name: &EntryName,
         stat: Option<&Stat>,
     ) -> Option<Self::State> {
-        let hidden = hidden(name, stat);
+        let hidden = !self.hidden_too && hidden(name, stat);
         let link = stat.is_some_and(|stat| stat.kind == Kind::Symlink);
         let (matched, onward) = self.past(at, name, hidden, true);
         let onward = if link {
@@ -213,35 +238,45 @@ fn compile(name: &str) -> Result<Step, GlobFailure> {
     if name == "**" {
         return Ok(Step::Any);
     }
-    let glob = (GlobBuilder::new(name).backslash_escape(false).build()).map_err(|error| {
-        GlobFailure::Syntax {
-            component: name.into(),
-            detail: error.kind().to_string(),
-        }
-    })?;
-    if hidden_only(&glob) {
-        return Err(GlobFailure::HiddenOnly(name.into()));
-    }
-    Ok(Step::Wild(glob.compile_matcher()))
+    let refused = |detail| GlobFailure::Syntax {
+        component: name.into(),
+        detail,
+    };
+    let glob = (GlobBuilder::new(name).backslash_escape(false).build())
+        .map_err(|error| refused(error.kind().to_string()))?;
+    let ast = (Parser::new().parse(glob.regex())).map_err(|e| refused(e.kind().to_string()))?;
+    let regex = |ast: Ast| (RegexBuilder::new(&ast.to_string()).dot_matches_new_line(true)).build();
+    let dotted = (dotted(ast).map(regex).transpose()).map_err(|e| refused(e.to_string()))?;
+    Ok(Step::Wild(Wildcard {
+        whole: glob.compile_matcher(),
+        dotted,
+    }))
 }
 
-/// Whether every match opens with `.`, judged by prefix literals; unbounded
-/// prefixes pass.
-fn hidden_only(glob: &globset::Glob) -> bool {
-    let hir = ParserBuilder::new()
-        .utf8(false)
-        .build()
-        .parse(glob.regex())
-        .expect("globset emits a valid regex");
-    Extractor::new()
-        .extract(&hir)
-        .literals()
-        .is_some_and(|prefixes| prefixes.iter().all(|p| p.as_bytes().starts_with(b".")))
+/// `ast` without the alternatives that do not begin by writing a dot.
+fn dotted(mut ast: Ast) -> Option<Ast> {
+    match &mut ast {
+        Ast::Literal(literal) => return (literal.c == '.').then_some(ast),
+        Ast::Group(group) => *group.ast = dotted((*group.ast).clone())?,
+        Ast::Alternation(either) => {
+            either.asts = either.asts.drain(..).filter_map(dotted).collect();
+            if either.asts.is_empty() {
+                return None;
+            }
+        }
+        Ast::Concat(concat) => {
+            let first = (concat.asts.iter_mut())
+                .find(|ast| !matches!(ast, Ast::Flags(_) | Ast::Assertion(_)))?;
+            *first = dotted(first.clone())?;
+        }
+        _ => return None,
+    }
+    Some(ast)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Glob, GlobFailure};
+    use super::{Glob, GlobFailure, Step, compile};
 
     fn rooted(rest: &str) -> String {
         if cfg!(windows) {
@@ -317,12 +352,38 @@ mod tests {
     }
 
     #[test]
-    fn a_wildcard_that_can_match_only_dotfiles_is_refused() {
-        for dotted in ["x/.h*", "x/[.]env", "x/{.env,.git}"] {
-            assert!(Glob::parse(dotted).is_err(), "{dotted}");
-        }
-        for open in ["x/*", "x/?env", "x/[.a]env", "x/{.env,a}", "x/*{.rs,.toml}"] {
-            assert!(Glob::parse(open).is_ok(), "{open}");
+    fn a_wildcard_nested_too_deep_is_refused() {
+        let deep = format!("{}z{}", "{x,a".repeat(90), "}".repeat(90));
+        assert!(Glob::parse(&deep).is_err());
+    }
+
+    #[test]
+    fn a_wildcard_matches_a_leading_dot_that_the_pattern_writes() {
+        for (pattern, name, matches) in [
+            (".e*", ".env", true),
+            (".*", ".env", true),
+            ("{.env,x}", ".env", true),
+            ("{.env,*}", ".env", true),
+            ("{.env,*}", ".git", false),
+            ("{{[,}],.g*},x}t", ".git", true),
+            ("{[!!],.env}", ".env", true),
+            ("{[[:digit:],.*,],*}", ".git", false),
+            (".{e,g}*", ".git", true),
+            (".*", ".a\nb", true),
+            ("{,.}env", ".env", true),
+            ("*", ".env", false),
+            ("?env", ".env", false),
+            ("[.]env", ".env", false),
+            ("{a,b}.env", ".env", false),
+        ] {
+            let Step::Wild(wildcard) = compile(pattern).unwrap() else {
+                panic!("{pattern} is a wildcard")
+            };
+            assert_eq!(
+                wildcard.matches(name.as_ref(), true),
+                matches,
+                "{pattern} {name}"
+            );
         }
     }
 }

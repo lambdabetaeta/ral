@@ -74,7 +74,7 @@ The search tools skip dotfiles and `.gitignore`d files, unless stated otherwise;
 
 Look at a directory with `ls`. To compute over its entries, `list-dir $path` returns a record per entry; `file-info`, `line-count` and `is-file`/`is-dir`/`exists` answer structured questions about a single path. To survey or search the tree:
 
-- `glob #'**/*.txt'#` returns matching paths as a list. `.gitignore`d files match; a wildcard never matches a dotfile, so name one literally. Spread into a command: `mv ...!{glob …} out/`.
+- `glob #'**/*.txt'#` returns matching paths as a list. `.gitignore`d files match; a dotfile matches only where the pattern writes the dot (`.e*`). Spread into a command: `mv ...!{glob …} out/`.
 - `explore-dir $[2] src` lists the entries beneath a directory to depth 2 as a list.
 - `grep-files #'TODO'# src` searches a file, or a directory recursively.
 - `grep-hidden #'API_KEY'# .` also searches hidden and `.gitignore`d files, but skips `.git`.
