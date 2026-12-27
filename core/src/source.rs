@@ -120,15 +120,13 @@ impl<T> Spanned<Box<T>> {
     }
 }
 
-/// Drop one leading BOM and normalize CRLF and CR to LF.
-pub fn normalize_source_text(mut source: String) -> String {
-    if source.starts_with('\u{feff}') {
-        source.remove(0);
-    }
-    if source.contains('\r') {
-        source.replace("\r\n", "\n").replace('\r', "\n")
+/// `text` without one leading BOM, each CRLF and CR an LF.
+fn normalized(text: &str) -> Arc<str> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text.contains('\r') {
+        text.replace("\r\n", "\n").replace('\r', "\n").into()
     } else {
-        source
+        text.into()
     }
 }
 
@@ -261,9 +259,10 @@ impl Source {
         }
     }
 
-    /// Allocating counterpart of [`Self::new`].
+    /// [`Self::new`] of `text` as it is written: all source that ral compiles
+    /// passes here, and has its line ends made LF.
     pub fn from_text(origin: SourceOrigin, text: &str) -> Self {
-        Self::new(origin, Arc::from(text))
+        Self::new(origin, normalized(text))
     }
 
     /// Where the text came from.
@@ -414,15 +413,19 @@ impl<'de> Deserialize<'de> for SourceDb {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_source_text as normalize;
     use super::*;
 
     #[test]
     fn one_leading_bom_is_stripped_before_line_endings_fold() {
-        assert_eq!(normalize("\u{feff}echo hi".into()), "echo hi");
-        assert_eq!(normalize("\u{feff}a\r\nb".into()), "a\nb");
-        assert_eq!(normalize("\u{feff}\u{feff}x".into()), "\u{feff}x");
-        assert_eq!(normalize("echo \u{feff}hi".into()), "echo \u{feff}hi");
+        for (written, read) in [
+            ("\u{feff}echo hi", "echo hi"),
+            ("\u{feff}a\r\nb\rc", "a\nb\nc"),
+            ("\u{feff}\u{feff}x", "\u{feff}x"),
+            ("echo \u{feff}hi", "echo \u{feff}hi"),
+        ] {
+            let source = Source::from_text(SourceOrigin::named("t"), written);
+            assert_eq!(source.as_str(), read);
+        }
     }
 
     #[test]

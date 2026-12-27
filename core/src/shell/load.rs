@@ -301,12 +301,11 @@ pub(crate) fn load_module(
             limit: MAX_SOURCE_DEPTH,
         });
     }
-    let source = read_and_normalize(located, path.as_path())?;
-    let text = Source::from_text(origin.clone(), &source);
+    let text = Source::from_text(origin.clone(), &read_module(located, path.as_path())?);
     let file = shell.session.sources.register(text.clone());
     let schemes = shell.schemes_over(&Env::new());
     let top = compile_and_typecheck(
-        &source,
+        text.as_str(),
         schemes,
         file,
         origin.file(),
@@ -317,7 +316,7 @@ pub(crate) fn load_module(
     Ok(Arc::new(Module { top, origin }))
 }
 
-fn read_and_normalize(located: Located<Reading>, path: &Path) -> Result<String, UseRefusal> {
+fn read_module(located: Located<Reading>, path: &Path) -> Result<String, UseRefusal> {
     let read = located.read_regular();
     drop(located);
     let refusal = |operation, error: std::io::Error| UseRefusal::Read {
@@ -328,21 +327,19 @@ fn read_and_normalize(located: Located<Reading>, path: &Path) -> Result<String, 
         )),
     };
     let reader = read.map_err(|error| refusal(IoOperation::Open, error))?;
-    let source =
-        std::io::read_to_string(reader).map_err(|error| refusal(IoOperation::Read, error))?;
-    Ok(crate::source::normalize_source_text(source))
+    std::io::read_to_string(reader).map_err(|error| refusal(IoOperation::Read, error))
 }
 
 /// Preserve the written origin, using resolved identity for cycle detection.
 /// The source text remains usable after its file disappears.
 pub(crate) fn compile_source(
-    source: &str,
-    origin: &SourceOrigin,
+    source: &Source,
     file: FileId,
     schemes: SessionSchemes,
     unit: Unit,
     shell: &mut Shell,
 ) -> Result<Toplevel, CompileError> {
+    let origin = source.origin();
     let chain = origin
         .file()
         .map(|path| {
@@ -355,7 +352,7 @@ pub(crate) fn compile_source(
         .into_iter()
         .collect::<Vec<_>>();
     compile_and_typecheck(
-        source,
+        source.as_str(),
         schemes,
         file,
         origin.file(),
@@ -376,8 +373,7 @@ fn check_source(
     let file = shell.session.sources.register(text.clone());
     let schemes = shell.schemes_over(env);
     compile_source(
-        source,
-        origin,
+        &text,
         file,
         schemes,
         options.map_or(Unit::File, Unit::Host),

@@ -34,7 +34,7 @@ pub(super) fn source_plugins_file(
         return Ok(Vec::new());
     };
     match file.read() {
-        Ok(Some(text)) => source_plugins(file.path(), text, mooring, shell),
+        Ok(Some(text)) => source_plugins(file.path(), &text, mooring, shell),
         Ok(None) => Ok(Vec::new()),
         Err(e) => {
             terminal::cmd_error("ral", &format!("{e}; {NONE_INSTALLED}"));
@@ -47,7 +47,7 @@ pub(super) fn source_plugins_file(
 /// installs nothing.  `exit` ends the boot.
 pub(crate) fn source_plugins(
     path: &Path,
-    text: String,
+    text: &str,
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<Vec<PluginHook>> {
@@ -58,7 +58,7 @@ pub(crate) fn source_plugins(
 /// Judge every manifest, then commit them all.
 fn install(
     path: &Path,
-    text: String,
+    text: &str,
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Result<Vec<PluginHook>, Stop> {
@@ -296,7 +296,7 @@ mod tests {
             plugins_source(&format!("[{list}]"))
         );
         let path = folder.join("plugins.ral");
-        let told = source_plugins(&path, file, &Mooring::adrift(), &mut repl_shell()).unwrap();
+        let told = source_plugins(&path, &file, &Mooring::adrift(), &mut repl_shell()).unwrap();
         let mut installed: Vec<_> = told.into_iter().map(|h| h.plugin).collect();
         installed.dedup();
         assert_eq!(installed, names);
@@ -328,8 +328,8 @@ mod tests {
             );
             let path = folder.join("plugins.ral");
             let (mut shell, adrift) = (repl_shell(), Mooring::adrift());
-            source_rc(&folder.join("rc"), rc.clone(), &adrift, &mut shell).unwrap();
-            let told = source_plugins(&path, file, &adrift, &mut shell).unwrap();
+            source_rc(&folder.join("rc"), &rc, &adrift, &mut shell).unwrap();
+            let told = source_plugins(&path, &file, &adrift, &mut shell).unwrap();
             let keys: Vec<_> = (told.into_iter())
                 .filter_map(|hook| match hook.on {
                     Trigger::Key(spec) => Some(spec),
@@ -369,7 +369,7 @@ mod tests {
             let mut shell = repl_shell();
             let file = format!("let began = true\n{file}");
             let path = dir.path().join("plugins.ral");
-            let told = source_plugins(&path, file.clone(), &Mooring::adrift(), &mut shell).unwrap();
+            let told = source_plugins(&path, &file, &Mooring::adrift(), &mut shell).unwrap();
             assert!(told.is_empty(), "{file}");
             assert!(!shell.has_handler("hh"), "{file}");
             assert!(

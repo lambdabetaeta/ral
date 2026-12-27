@@ -29,7 +29,7 @@ use crate::io::{Io, WriteFault};
 use crate::path::CwdPath;
 use crate::process::{CancelCause, Scope, SessionScope};
 use crate::shell::concurrency::{WorkerParent, WorkerRegistryHandle};
-use crate::source::{CallSite, FileId, Source, SourceDb, SourceOrigin, Span};
+use crate::source::{CallSite, FileId, Source, SourceDb, Span};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -221,7 +221,12 @@ impl Shell {
 
     /// Register `text`, read from `origin`, returning the [`FileId`] the
     /// compiled program's spans must carry to resolve back to it.
-    pub(crate) fn install_script_context(&mut self, origin: &SourceOrigin, text: &str) -> FileId {
+    #[cfg(test)]
+    pub(crate) fn install_script_context(
+        &mut self,
+        origin: &crate::source::SourceOrigin,
+        text: &str,
+    ) -> FileId {
         self.session
             .sources
             .register(Source::from_text(origin.clone(), text))
@@ -229,16 +234,10 @@ impl Shell {
 
     /// Register a top-level run's script, returning its file and the base
     /// register spanning it, for [`crate::shell::run::run_framed`] to install.
-    pub(crate) fn register_root(
-        &mut self,
-        origin: &SourceOrigin,
-        text: &str,
-    ) -> (FileId, Provenance) {
-        let file = self.install_script_context(origin, text);
-        let base = Provenance::live(
-            origin.to_string(),
-            Span::new(file, 0, u32::try_from(text.len()).unwrap_or(u32::MAX)),
-        );
+    pub(crate) fn register_root(&mut self, source: &Source) -> (FileId, Provenance) {
+        let file = self.session.sources.register(source.clone());
+        let len = u32::try_from(source.as_str().len()).unwrap_or(u32::MAX);
+        let base = Provenance::live(source.origin().to_string(), Span::new(file, 0, len));
         (file, base)
     }
 

@@ -46,7 +46,7 @@ pub fn load() -> Result<NetPolicy, String> {
         )
     });
     decode(
-        &crate::config::evaluate_trusted(source, &origin, LABEL, |why, _| why.plain())?,
+        &crate::config::evaluate_trusted(&source, &origin, LABEL, |why, _| why.plain())?,
         &origin.to_string(),
     )
 }
@@ -111,7 +111,7 @@ mod tests {
     fn parse(source: &str) -> Result<NetPolicy, String> {
         let origin = SourceOrigin::named("<test:net-policy>");
         decode(
-            &crate::config::evaluate_trusted(source.into(), &origin, LABEL, |why, _| why.plain())?,
+            &crate::config::evaluate_trusted(source, &origin, LABEL, |why, _| why.plain())?,
             "<test:net-policy>",
         )
     }

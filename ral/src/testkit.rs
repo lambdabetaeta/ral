@@ -197,8 +197,8 @@ pub(crate) fn booted(
         unit_thunk,
         "_source-rc  — test builtin sourcing the bench's startup files.",
         BuiltinBody::Captured(Arc::new(move |_, mooring, shell| {
-            source_rc(&path, text.clone(), mooring, shell)?;
-            *seat.lock().unwrap() = source_plugins(&plugins_path, plugins.clone(), mooring, shell)?;
+            source_rc(&path, &text, mooring, shell)?;
+            *seat.lock().unwrap() = source_plugins(&plugins_path, &plugins, mooring, shell)?;
             Ok(Value::UNIT)
         })),
     );

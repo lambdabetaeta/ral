@@ -16,7 +16,7 @@ use crate::shell::runtime::{
     DeferredSink, DisplacedSite, End, EnquiryHandler, Env, Error, Mooring, Notice, Observation,
     Provenance, Settled, Shell, SurfaceSink, TrailScope, Value, panic_text,
 };
-use crate::source::FileId;
+use crate::source::{FileId, Source as SourceText};
 use crate::typecheck::Unit;
 use std::sync::Arc;
 
@@ -425,7 +425,8 @@ pub(crate) fn compile_run(
     origin: &crate::source::SourceOrigin,
 ) -> Result<(Arc<crate::ir::Toplevel>, Provenance), Box<StaticDiagnostics>> {
     crate::process::clear();
-    let (file, root) = shell.register_root(origin, src);
+    let source = SourceText::from_text(origin.clone(), src);
+    let (file, root) = shell.register_root(&source);
 
     #[cfg(debug_assertions)]
     let t_seed = std::time::Instant::now();
@@ -441,8 +442,7 @@ pub(crate) fn compile_run(
 
     #[cfg(debug_assertions)]
     let t_tc = std::time::Instant::now();
-    let outcome =
-        crate::shell::load::compile_source(src, origin, file, schemes, Unit::Script, shell);
+    let outcome = crate::shell::load::compile_source(&source, file, schemes, Unit::Script, shell);
     #[cfg(debug_assertions)]
     crate::dbg_trace!(
         "shell",
@@ -451,11 +451,9 @@ pub(crate) fn compile_run(
         t_tc.elapsed()
     );
     // A refusal owns its diagnostic text; the registry keeps the root too.
-    let top = Arc::new(outcome.map_err(|error| {
-        Box::new(StaticDiagnostics::Compile(
-            error.reject(crate::source::Source::from_text(origin.clone(), src)),
-        ))
-    })?);
+    let top = Arc::new(
+        outcome.map_err(|error| Box::new(StaticDiagnostics::Compile(error.reject(source))))?,
+    );
 
     Ok((top, root))
 }

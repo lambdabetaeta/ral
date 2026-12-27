@@ -120,12 +120,12 @@ pub(crate) fn load_declared(file: &UserFile, label: &str) -> Result<Declared, St
     };
     let origin =
         SourceOrigin::File(SourceFile::new(file.path()).map_err(|e| format!("{label} {e}"))?);
-    read_declared(source, &origin, label)
+    read_declared(&source, &origin, label)
 }
 
 /// What `source` declares. A key may be written anywhere in it by
 /// mistake, so a refusal quotes entry and field names, and no other text of it.
-fn read_declared(source: String, origin: &SourceOrigin, label: &str) -> Result<Declared, String> {
+fn read_declared(source: &str, origin: &SourceOrigin, label: &str) -> Result<Declared, String> {
     let value = evaluate_trusted(source, origin, label, |why, sources| {
         format!("{}\n{UNQUOTED}", why.unquoted(sources))
     })?;
@@ -266,12 +266,11 @@ pub(crate) fn read_optional_file(file: &UserFile, label: &str) -> Result<Option<
 /// binding to leak. `words` says what went wrong. Shared with
 /// [`crate::net_policy::load`].
 pub(crate) fn evaluate_trusted(
-    source: String,
+    source: &str,
     origin: &SourceOrigin,
     label: &str,
     words: impl FnOnce(&LoadError, &SourceDb) -> String,
 ) -> Result<Value, String> {
-    let source = ral_core::source::normalize_source_text(source);
     let cwd = ral_core::host::cwd()
         .ok_or_else(|| format!("{label} cannot load: the working directory is unavailable"))?;
     let mut shell = ral_core::Builtins::default()
@@ -281,7 +280,7 @@ pub(crate) fn evaluate_trusted(
     let mooring = Mooring::adrift();
     shell
         .with_layer(Layer::default(), |sh| {
-            ral_core::shell::load::evaluate_closed(&mooring, sh, &source, origin, None)
+            ral_core::shell::load::evaluate_closed(&mooring, sh, source, origin, None)
         })
         .map_err(|e| match e {
             LoadError::Run(Break::Escape(Escape::Exit(code))) => format!(
@@ -441,7 +440,7 @@ mod tests {
     }
 
     fn read(source: &str) -> Result<Declared, String> {
-        read_declared(source.into(), &SourceOrigin::named("<test:config>"), LABEL)
+        read_declared(source, &SourceOrigin::named("<test:config>"), LABEL)
     }
 
     /// What a window writes, the decoder reads back — the same three fields,

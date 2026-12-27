@@ -1426,6 +1426,14 @@ fn file_empty_answers_in_a_directory_whose_name_is_no_text() {
 }
 
 /// An aside's report cites sources that only the aside registered.
+/// A program that a host sends means what the same text in a file does.
+#[test]
+fn a_program_sent_with_carriage_returns_is_read_as_a_file_is() {
+    let mut shell = shell_on(core_runtime());
+    let run = captured("let a = 'x\r\ny'\rreturn [$a, z]\r\n");
+    assert_eq!(verdict(&shell.run(run).expect_ran()), "[x\ny, z]");
+}
+
 #[test]
 fn an_aside_hook_leaves_the_session_the_sources_it_registered() {
     let registered = Arc::new(Mutex::new(None));

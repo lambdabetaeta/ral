@@ -105,16 +105,12 @@ fn emit_audit_report(outcome: FOValue, trail: Vec<FOValue>, pretty: bool) {
 /// boot builtin, then the script; when `--audit` is active, reports the
 /// script's run as one report envelope on stderr. `--check` checks without
 /// evaluating.
-///
-/// Every batch source passes through here, so line endings are normalised
-/// here too — one place, one rule.
 pub(crate) fn run_source(
     origin: &SourceOrigin,
     source: String,
     script_args: Vec<String>,
     opts: BatchOpts,
 ) -> ExitCode {
-    let source = ral_core::source::normalize_source_text(source);
     let BatchOpts {
         audit,
         pretty,

@@ -31,7 +31,7 @@ pub(in crate::engine) fn source_rc_file(
     shell: &mut Shell,
 ) -> Settled<RcSettings> {
     match rc() {
-        Some((file, text)) => source_rc(file.path(), text, mooring, shell),
+        Some((file, text)) => source_rc(file.path(), &text, mooring, shell),
         None => Ok(RcSettings::default()),
     }
 }
@@ -40,7 +40,7 @@ pub(in crate::engine) fn source_rc_file(
 /// and the defaults kept.  `exit` ends the boot.
 pub(crate) fn source_rc(
     path: &Path,
-    text: String,
+    text: &str,
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Settled<RcSettings> {
@@ -76,7 +76,7 @@ pub(in crate::engine) fn or_default<T: Default>(
 /// or a refused setting commits nothing.
 fn apply_rc(
     path: &Path,
-    text: String,
+    text: &str,
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Result<RcSettings, Stop> {
@@ -95,16 +95,15 @@ fn apply_rc(
 /// messages.
 pub(in crate::engine) fn evaluated(
     path: &Path,
-    text: String,
+    text: &str,
     form: Form,
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Result<(Staged, Value), Stop> {
     let options = ral_core::typecheck::table::declared(form);
     let file = SourceFile::new(path).map_err(|e| Stop::Failed(e.to_string()))?;
-    let src = ral_core::source::normalize_source_text(text);
     let origin = SourceOrigin::File(file);
-    ral_core::shell::load::stage_session(mooring, shell, &src, &origin, Some(options)).map_err(
+    ral_core::shell::load::stage_session(mooring, shell, text, &origin, Some(options)).map_err(
         |e| match e {
             LoadError::Compile { .. } | LoadError::Run(Break::Error(_)) => {
                 Stop::Refused(Box::new(e))
@@ -137,7 +136,7 @@ mod tests {
         )
         .expect("a test host resolves its baseline");
         let path = dir.path().join("startup.ral");
-        let outcome = apply_rc(&path, src.to_owned(), &Mooring::adrift(), &mut shell);
+        let outcome = apply_rc(&path, src, &Mooring::adrift(), &mut shell);
         let held = [
             shell.scope_lookup("rc-began").is_some(),
             shell.has_hook(&HookName::session(STARTUP_HOOK)),

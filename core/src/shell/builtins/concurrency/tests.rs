@@ -17,7 +17,7 @@ use crate::shell::runtime::{
     Break, DeferredSink, DoneEvent, End, Escape, Owner, Provenance, ReapCause, Stop, TitlePolicy,
     WatchEvent, WorkerId,
 };
-use crate::source::SourceOrigin;
+use crate::source::{Source, SourceOrigin};
 use crate::test_helper::{BOOM, SLEEP, core_shell, eventually, shell_with};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, mpsc};
@@ -349,10 +349,11 @@ fn a_workers_failure_is_one_record_to_every_observer() {
         child.poll()?;
         unreachable!("the poll reports the stop")
     };
+    let source = |name| Source::from_text(SourceOrigin::named(name), "spawn");
     for (body, status, hints) in [(torn, 125, &["a site's hint"][..]), (timed_out, 124, &[])] {
         let (sink, m) = Deferred::default().mooring();
         let mut shell = core_shell();
-        let (_, birthplace) = shell.register_root(&SourceOrigin::named("birth.ral"), "spawn");
+        let (_, birthplace) = shell.register_root(&source("birth.ral"));
         let _born_at = shell.local.audit.enter_site(birthplace.clone());
         let handle = spawn_with(&m, &mut shell, body);
         let (_, done) = sink.settled();
@@ -364,7 +365,7 @@ fn a_workers_failure_is_one_record_to_every_observer() {
             ("birth.ral", status)
         );
 
-        let (_, elsewhere) = shell.register_root(&SourceOrigin::named("reader.ral"), "poll");
+        let (_, elsewhere) = shell.register_root(&source("reader.ral"));
         let _read_at = shell.local.audit.enter_site(elsewhere);
         let polled = builtin_poll(&arg(&handle), &shell).unwrap();
         let (_, polled) = tagged(field(tagged(&polled).1, "outcome"));

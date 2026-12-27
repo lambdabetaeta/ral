@@ -73,7 +73,6 @@ pub fn load_capabilities_from_path(
         )
         .with_context("capability file")
     })?;
-    let source = crate::source::normalize_source_text(source);
     load_capabilities_from_str(mooring, shell, &source, &SourceOrigin::File(file))
 }
 
