@@ -916,9 +916,6 @@ impl TypeError {
 /// so its note replaces the guidance, which takes the decided shape as meant.
 pub(super) fn hint(error: &TypeError) -> Option<String> {
     let kind = &error.kind;
-    if let Some(hint) = csv_hint(kind, error.reason.as_ref()) {
-        return Some(hint.into());
-    }
     let lines: Vec<String> = (error.committed.as_ref())
         .and_then(|commitment| commitment_note(commitment, kind))
         .or_else(|| guidance(kind, error.reason.as_ref()))
@@ -927,41 +924,6 @@ pub(super) fn hint(error: &TypeError) -> Option<String> {
         .chain((error.unit.as_ref().filter(|_| concerns_unit(kind))).map(unit_note))
         .collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
-}
-
-/// A table used as its rows, or `to-csv` given rows without their columns.
-/// A table's shape is its own, so no other use of a decoder is to blame.
-fn csv_hint(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<&'static str> {
-    const COLUMNS_FIRST: &str = "`to-csv` takes the column names, then the rows: \
-         `to-csv [name, size] $rows`, or `to-csv $t[columns] $t[rows]` for what `from-csv` read";
-    const TABLE: &str = "this is a table, `[columns: …, rows: …]`, as `from-csv` returns it: its \
-         rows are `$t[rows]`, and `to-csv $t[columns] $t[rows]` writes it back";
-    let encoder = |callee: &Callee| callee.0.as_deref() == Some("to-csv");
-    if let TypeErrorKind::ArgumentCount {
-        callee, given: 1, ..
-    } = kind
-    {
-        return encoder(callee).then_some(COLUMNS_FIRST);
-    }
-    let (nodes, a, b) = value_sides(kind)?;
-    let list = |nodes: &Nodes, v: ValIx| matches!(nodes[v].shape, ValShape::List(_));
-    let table = |v: ValIx| {
-        matches!(&nodes[v].shape, ValShape::Record(fields)
-            if fields.unique_names() == ["columns", "rows"]
-                && fields.unique_labels().iter().all(|(_, ty)| list(nodes, ty.item)))
-    };
-    if (list(nodes, a) && table(b)) || (list(nodes, b) && table(a)) {
-        return Some(TABLE);
-    }
-    match reason? {
-        Reason::Argument(argument)
-            if encoder(&argument.slot.callee)
-                && list(&argument.types, argument.types.root()[0]) =>
-        {
-            Some(COLUMNS_FIRST)
-        }
-        _ => None,
-    }
 }
 
 /// Why a shape clash follows from a binding's default, and the ways out.
@@ -1561,9 +1523,17 @@ fn argument_hint(kind: &TypeErrorKind) -> Option<String> {
                  `length !{keys $m}` counts its entries and `is-empty !{keys $m}` tests for none"
                         .to_string(),
                 ),
-                (ValShape::List(_), ValShape::Record(_)) => Some(
-                    "a record is not a list: it has named fields, not ordered elements".to_string(),
-                ),
+                (ValShape::List(_), ValShape::Record(fields)) => {
+                    let lists: Vec<_> = (fields.unique_labels().into_iter())
+                        .filter(|(_, ty)| matches!(nodes[ty.item].shape, ValShape::List(_)))
+                        .map(|(name, _)| format!("`$x[{name}]`"))
+                        .collect();
+                    let hint = "a record is not a list: it has named fields, not ordered elements";
+                    Some(match lists[..] {
+                        [] => hint.to_string(),
+                        _ => format!("{hint}; did you mean {}?", lists.join(" or ")),
+                    })
+                }
                 (ValShape::Unit, ValShape::Bool) => Some(
                     "a Bool is an answer already, and `()` is none: use what returns a Bool as \
                      it is, ask a command yes or no with `passes { … }`, and end a block whose \

@@ -22,7 +22,7 @@ anchors: [Unifier, Generator, Demand, Rank, SchemeId, Graph, Site, SiteCell, bin
 - A key's form selects its projection at once: a label demands a record slot, a position a list, a computed string a map ([[design/records-and-maps|records-and-maps]]).
 - `bind_rhs` decides a binding's `BindMode` once, from the right-hand side's head; the one guess it makes is recorded so a later clash can cite the binding ([[design/capture|capture]]). `Run` binds the value; `Capture` wraps the right-hand side in capture and decode; `Suspend` is a function head, typed `U(C)`.
 - **A function-typed right-hand side is suspended as syntax.** `suspended` follows the written spine of the right-hand side (its `to`s, `;`s and blocks forced in place) to its tail `T` and replaces `T` with `return {T}`. By `(M to y. T) to x. N ≡ M to y. (T to x. N)` (`y ∉ fv(N)`) and `force {M} ≡ M` the prefix, hoisted `!{…}` operands included, runs once at the binding in written order, and only the function-typed tail is suspended. Any other tail (`if`, `case`, `try`, application, the force of a held block, command) is suspended whole. `coerced` applies a binder's mode, capture or suspension, in `let_` and to a `guard`'s acquisition; an acquisition is a scope body, so by typing a producer, and only capture reaches it. Types, schemes, spans and diagnostics are those of the unsuspended term; `M to x. N` then meets `M : F A` in the checked tree.
-- A boundary call marks its result weak and leaves an empty `SiteCell` at the call, which is filled at the end of the unit.
+- A boundary call marks what is free in its result weak and leaves an empty `SiteCell` at the call, which is filled at the end of the unit.
 
 ## Unify
 
@@ -46,7 +46,7 @@ anchors: [Unifier, Generator, Demand, Rank, SchemeId, Graph, Site, SiteCell, bin
 
 ## Weak residuals
 
-- `mark_weak` lowers a boundary result's nodes to `Rank::Weak`; no `let` generalises a weak node, and whatever unifies with one becomes weak. A free grade stays quantified, because either grade is sound over a payload admitting `Unit`.
+- `mark_weak` lowers the free nodes of a boundary's result to `Rank::Weak`, so a clash with the shape the boundary itself gives, such as `from-csv`'s record, blames no other use; no `let` generalises a weak node, and whatever unifies with one becomes weak. A free grade stays quantified, because either grade is sound over a payload admitting `Unit`.
 - A scheme leaves the unit as a closed `Graph`, with weak nodes recorded as such; importing it allocates them weak again ([[invariants/schemes-leave-closed|schemes-leave-closed]]).
 - A stored name whose scheme reaches a weak node beneath a thunk or handle is refused in a later unit; weak first-order data is readmitted instead ([[invariants/a-weak-type-beneath-a-thunk-does-not-cross-units|a-weak-type-beneath-a-thunk-does-not-cross-units]]). A module's public definition that reaches a weak node is refused at the definition.
 - A diagnostic snapshots every type it shows into one multi-root `Graph`, so a variable they share prints as one name.

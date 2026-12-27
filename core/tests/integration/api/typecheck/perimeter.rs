@@ -48,21 +48,15 @@ fn decoded_data_cannot_be_a_function_or_handle_in_its_unit() {
 }
 
 #[test]
-fn a_table_used_as_rows_and_rows_without_columns_say_what_to_write() {
-    for (src, write) in [
-        (
-            "for !{from-csv} { |r| echo $r[a] }",
-            "its rows are `$t[rows]`",
-        ),
-        (
-            "let rows = from-csv\nto-csv $rows []",
-            "`to-csv $t[columns] $t[rows]`",
-        ),
-        ("to-csv [[a: x]] []", "`to-csv [name, size] $rows`"),
+fn a_record_used_as_a_list_names_its_lists() {
+    for src in [
+        "for !{from-csv} { |r| echo $r[a] }",
+        "let rows = from-csv\nto-csv $rows []",
     ] {
         let err = refused(src, "T0010");
         let hint = err.hint().expect("a hint");
-        assert!(hint.contains(write), "{src}: {hint}");
+        let lists = "did you mean `$x[columns]` or `$x[rows]`?";
+        assert!(hint.contains(lists), "{src}: {hint}");
     }
 }
 

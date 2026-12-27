@@ -480,7 +480,7 @@ impl Unifier {
     ) -> Box<UnifyError> {
         Box::new(UnifyError {
             kind,
-            weak: self.weak_source_in(nodes),
+            weak: (nodes.into_iter()).find_map(|n| self.weak_source(self.canonical(n.into()))),
             committed_at: None,
             payload: None,
         })
@@ -710,8 +710,24 @@ impl Unifier {
         }
     }
 
+    /// Only what is free is undecided: a decoder's own list or record is not.
     pub(crate) fn mark_weak(&mut self, ty: TyId, source: &WeakSource) {
-        self.lower(ty, &Rank::Weak(source.clone()));
+        let mut free = self.reach([ty.into()], |_| true);
+        free.retain(|r| self.is_free(*r));
+        for r in free {
+            self.lower(r, &Rank::Weak(source.clone()));
+        }
+    }
+
+    /// Whether root `r` is a type, a computation or a row still free; grades
+    /// are always quantified.
+    fn is_free(&self, r: AnyId) -> bool {
+        match r {
+            AnyId::Ty(t) => matches!(self.root_slot(t).desc, ValDesc::Free { .. }),
+            AnyId::Comp(c) => matches!(self.root_slot(c).desc, CompDesc::Free),
+            AnyId::Row(row) => matches!(self.root_slot(row).desc, RowDesc::Free { .. }),
+            AnyId::Grade(_) => false,
+        }
     }
 
     /// The first provenance reachable from any of `nodes`.
@@ -721,22 +737,19 @@ impl Unifier {
     ) -> Option<WeakSource> {
         self.reach(nodes.into_iter().map(Into::into), |_| true)
             .into_iter()
-            .find_map(|r| match self.rank_of(r) {
-                Rank::Weak(src) => Some(src.clone()),
-                Rank::Region(_) | Rank::Generic => None,
-            })
+            .find_map(|r| self.weak_source(r))
+    }
+
+    fn weak_source(&self, root: AnyId) -> Option<WeakSource> {
+        match self.rank_of(root) {
+            Rank::Weak(source) => Some(source.clone()),
+            Rank::Region(_) | Rank::Generic => None,
+        }
     }
 
     /// The source of a weak free node in `scheme`, one beneath a thunk or
     /// handle if there is one.
     pub(crate) fn undecided_source_in_scheme(&self, scheme: SchemeId) -> Option<WeakSource> {
-        // Grades are always quantified, so never undecided.
-        let free = |r: AnyId| match r {
-            AnyId::Ty(t) => matches!(self.root_slot(t).desc, ValDesc::Free { .. }),
-            AnyId::Comp(c) => matches!(self.root_slot(c).desc, CompDesc::Free),
-            AnyId::Row(row) => matches!(self.root_slot(row).desc, RowDesc::Free { .. }),
-            AnyId::Grade(_) => false,
-        };
         let delays = |r: &AnyId| {
             matches!(r, AnyId::Ty(t)
                 if matches!(self.root_slot(*t).desc, ValDesc::Thunk(_) | ValDesc::Handle(..)))
@@ -746,10 +759,8 @@ impl Unifier {
         delayed
             .into_iter()
             .chain(all)
-            .find_map(|r| match self.rank_of(r) {
-                Rank::Weak(source) if free(r) => Some(source.clone()),
-                _ => None,
-            })
+            .filter(|r| self.is_free(*r))
+            .find_map(|r| self.weak_source(r))
     }
 
     // --- Generalize & instantiate ---
