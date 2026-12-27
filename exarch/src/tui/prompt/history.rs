@@ -48,9 +48,15 @@ impl History {
     }
 
     /// Append `prompt` and end any browse.  The entry is kept even when the
-    /// store refuses it.
+    /// store refuses it, unless it is larger than the whole history may be.
     pub(super) fn record(&mut self, prompt: &str) -> Result<(), String> {
         self.browse = None;
+        if prompt.len() > MAX_BYTES {
+            return Err(format!(
+                "Prompt history holds {MAX_BYTES} bytes at most, so it did not take these {}.",
+                prompt.len()
+            ));
+        }
         if self.entries.last().is_none_or(|entry| entry != prompt) {
             self.entries.push(prompt.to_owned());
             bound(&mut self.entries);
@@ -192,6 +198,7 @@ mod tests {
         dir.open_write(FILE).unwrap().set_len(0).unwrap();
         assert!(h.record("kept").is_err());
         assert_eq!(h.entries(), ["other session", "kept"]);
+        assert!(h.record(&"x".repeat(MAX_BYTES + 1)).is_err());
     }
 
     #[test]
