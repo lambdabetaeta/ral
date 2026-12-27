@@ -23,8 +23,7 @@ try { show [a, b]; return () } { |e| echo $e[message] }
 
 # A spread contributes as many arguments as its list holds: none is fine
 let none = filter { |xs| return $[false] } $[[[1], [2]]]
-cat ...$none << #'
-reads its stdin
+cat ...$none << #'reads its stdin
 '#
 
 # echo is an argv builtin: a handler intercepts its bare name,

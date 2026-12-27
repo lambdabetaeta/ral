@@ -14,8 +14,7 @@
 
 For anything that must go back into `.xlsx`, use Python — `openpyxl` for cells and formatting, `pandas` when the work is really table algebra:
 
-    python3 << #'
-    import openpyxl
+    python3 << #'import openpyxl
     wb = openpyxl.load_workbook("accounts.xlsx")   # formulas come back as text
     ws = wb["Q1"]
     print(ws.title, ws.max_row, ws.max_column)
@@ -42,8 +41,7 @@ To **read** one, pandoc:
 
 To **edit** one and keep how it looks, python-docx. Never convert a `.docx` out to markdown and back — the round trip flattens styles, numbering, and headers:
 
-    python3 << #'
-    from docx import Document
+    python3 << #'from docx import Document
     d = Document("letter.docx")
     for p in d.paragraphs:
         if "<<NAME>>" in p.text:

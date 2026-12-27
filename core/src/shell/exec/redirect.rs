@@ -195,12 +195,7 @@ fn open_stdin_source(
             SourceReader::file(file)
         }
         StdinSource::Here(word) => {
-            // Strip one leading LF or CRLF from the evaluated here-string.
-            let body = word
-                .strip_prefix("\r\n")
-                .or_else(|| word.strip_prefix('\n'))
-                .unwrap_or(word);
-            SourceReader::from_bytes(body.as_bytes().to_vec()).map_err(|error| {
+            SourceReader::from_bytes(word.as_bytes().to_vec()).map_err(|error| {
                 crate::process::launch::prepare_io(
                     crate::fact::PrepareStep::Stream(crate::fact::StandardStream::Stdin),
                     &error,

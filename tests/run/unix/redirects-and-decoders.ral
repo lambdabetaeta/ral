@@ -46,16 +46,17 @@ assert_eq 'capture strips one CRLF' "a\r\n" $c1
 let c2 = printf 'a\r'
 assert_eq 'capture keeps a lone CR' "a\r" $c2
 
-# Here-string: `<< str` feeds the string to stdin; one newline at the
-# very front of the value is dropped so the body starts below the command
-let h1 = cat << #'
-alpha
+# Here-string: `<< str` feeds exactly the string to stdin
+let h1 = cat << #'alpha
 beta
 '# | from-string
-assert_eq 'here-string drops the leading newline' "alpha\nbeta\n" $h1
+assert_eq 'here-string from a literal' "alpha\nbeta\n" $h1
+let h2 = from-string << #'
+gamma'#
+assert_eq 'here-string keeps a literal first newline' "\ngamma" $h2
 let body = "\ngamma"
-let h2 = from-string << $body
-assert_eq 'here-string round-trips' gamma $h2
+let h3 = from-string << $body
+assert_eq 'here-string keeps a named first newline' $body $h3
 
 # Operands run as written, whichever streams they feed
 let note = { |name value| echo $name >> "$d/order"; return $value }

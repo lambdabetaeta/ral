@@ -23,8 +23,7 @@ pub enum WriteMode {
 pub enum StdinSource<T> {
     /// `< path`.
     File(T),
-    /// `<< str`: the payload itself.  One leading newline is dropped at
-    /// evaluation, so a multiline body may start on the line below.
+    /// `<< str`: the payload itself.
     Here(T),
 }
 

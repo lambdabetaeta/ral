@@ -371,8 +371,7 @@ Hello from guest acceptance.
 '#
 pandoc A/letter.md -o A/letter.docx
 soffice --headless -env:UserInstallation=file:///tmp/guest-acceptance-lo --convert-to pdf --outdir A/out A/letter.docx
-python3 << #'
-with open("A/out/letter.pdf", "rb") as pdf:
+python3 << #'with open("A/out/letter.pdf", "rb") as pdf:
     assert pdf.read(4) == b"%PDF", "letter.pdf has no PDF signature"
 print("%PDF")
 '#
@@ -393,8 +392,7 @@ pdftotext A/out/scan.pdf -
         "PDF → PNG via ImageMagick delegate",
         r#"
 magick A/out/letter.pdf A/out/page.png
-python3 << #'
-with open("A/out/page.png", "rb") as png:
+python3 << #'with open("A/out/page.png", "rb") as png:
     assert png.read(8) == b"\x89PNG\r\n\x1a\n", "page.png has no PNG signature"
 print("PNG signature")
 '#
@@ -414,8 +412,7 @@ gunzip -c A/plain.txt.gz
     (
         "Python subprocess and shell carrier",
         r#"
-python3 << #'
-import os, subprocess
+python3 << #'import os, subprocess
 
 result = subprocess.run(["pdfinfo", "A/out/letter.pdf"], check=True, capture_output=True, text=True)
 assert "Pages:" in result.stdout, result.stdout
@@ -430,8 +427,7 @@ print(result.returncode, shell_exit)
         "pip3 download through product CONNECT policy",
         r#"
 pip3 --isolated download --disable-pip-version-check --no-cache-dir --retries 0 --timeout 10 -v --index-url https://pypi.org/simple/ --no-deps --only-binary ':all:' --dest A/wheels six==1.17.0
-python3 << #'
-from pathlib import Path
+python3 << #'from pathlib import Path
 from zipfile import is_zipfile
 
 wheel = Path("A/wheels/six-1.17.0-py2.py3-none-any.whl")
@@ -444,8 +440,7 @@ print(wheel.name)
     (
         "apt refuses a program's child",
         r#"
-python3 << #'
-import subprocess
+python3 << #'import subprocess
 
 result = subprocess.run(["apt", "install", "-y", "hello"], capture_output=True, text=True)
 assert result.returncode != 0 and "are you root?" in result.stderr, (result.returncode, result.stderr)
@@ -457,8 +452,7 @@ print("refused")
     (
         "the kernel guards what root does in a shared /tmp, and takes no modules",
         r#"
-python3 << #'
-from pathlib import Path
+python3 << #'from pathlib import Path
 
 settings = ["fs/protected_symlinks", "fs/protected_hardlinks", "fs/protected_regular",
             "fs/protected_fifos", "kernel/modules_disabled"]
@@ -503,16 +497,14 @@ tree --noreport --charset=ascii /tmp/acceptance-tree
     (
         "a planted .dpkg.cfg runs nothing",
         r#"
-python3 << #'
-from pathlib import Path
+python3 << #'from pathlib import Path
 
 home = Path("/tmp/home")
 home.mkdir(exist_ok=True)
 (home / ".dpkg.cfg").write_text("pre-invoke=touch /tmp/acceptance-dpkg-ran\n")
 '#
 apt install hello
-python3 << #'
-from pathlib import Path
+python3 << #'from pathlib import Path
 
 assert not Path("/tmp/acceptance-dpkg-ran").exists(), "dpkg ran the planted pre-invoke"
 print("pre-invoke ignored")
@@ -523,14 +515,12 @@ print("pre-invoke ignored")
     (
         "a package script cannot set core_pattern",
         r#"
-python3 << #'
-from pathlib import Path
+python3 << #'from pathlib import Path
 
 Path("/tmp/acceptance-core").write_text(Path("/proc/sys/kernel/core_pattern").read_text())
 '#
 apt install corekeeper
-python3 << #'
-from pathlib import Path
+python3 << #'from pathlib import Path
 
 asked = Path("/etc/sysctl.d/corekeeper.conf").read_text()
 assert "kernel.core_pattern" in asked, asked
@@ -562,8 +552,7 @@ within [dir: A/paper] {
     latexmk -pdf -interaction=nonstopmode -halt-on-error paper.tex
     latexmk -g -pdf -interaction=nonstopmode -halt-on-error paper.tex
 }
-python3 << #'
-from pathlib import Path
+python3 << #'from pathlib import Path
 
 assert "bibitem{dijkstra}" in Path("A/paper/paper.bbl").read_text()
 with open("A/paper/paper.pdf", "rb") as pdf:
@@ -582,8 +571,7 @@ print("%PDF")
         "law 7: kernel refuses pdfinfo descendant",
         r#"
 grant [deny: [read: [`absolute '/usr/bin/pdfinfo']]] {
-    python3 << #'
-import errno, subprocess
+    python3 << #'import errno, subprocess
 
 try:
     subprocess.run(["/usr/bin/pdfinfo", "-v"], check=True)
@@ -600,8 +588,7 @@ else:
     (
         "guest-local rename across sibling directories",
         r#"
-python3 << #'
-import os, tempfile
+python3 << #'import os, tempfile
 from pathlib import Path
 
 with tempfile.TemporaryDirectory(dir='/tmp') as directory:
@@ -626,8 +613,7 @@ print("rename preserved file identity")
         r#"
 gather {
     let worker = spawn "signal scope worker" {
-        python3 << #'
-import os, time
+        python3 << #'import os, time
 from pathlib import Path
 
 pid = Path("/tmp/acceptance-pid")
@@ -636,8 +622,7 @@ pid.with_suffix(".new").replace(pid)
 time.sleep(30)
 '#
     }
-    python3 << #'
-import errno, os, time
+    python3 << #'import errno, os, time
 from pathlib import Path
 
 pid = Path("/tmp/acceptance-pid")
@@ -678,8 +663,7 @@ time.sleep(30)
 '# | cat
         }
     }
-    python3 << #'
-import time
+    python3 << #'import time
 from pathlib import Path
 
 ready = Path("/tmp/acceptance-term-ready")
@@ -723,8 +707,7 @@ within [dir: '/work/A'] {
     (
         "cc builds and runs a program",
         r#"
-cat > A/hello.c << #'
-#include <stdio.h>
+cat > A/hello.c << #'#include <stdio.h>
 int main(void) { return puts("hello from C") == EOF; }
 '#
 cc A/hello.c -o A/hello-c
@@ -769,8 +752,7 @@ python3 -m venv A/venv
         "narrowed development grant refuses a git descendant",
         r#"
 grant [allow: [run: [`name python3]]] {
-    python3 << #'
-import errno, subprocess
+    python3 << #'import errno, subprocess
 
 try:
     subprocess.run(["git", "--version"], check=True)
@@ -920,8 +902,7 @@ macro_rules! tunnelled {
     ($source:literal) => {
         concat!(
             r#"
-python3 << #'
-import errno, socket, threading
+python3 << #'import errno, socket, threading
 
 def proxy(host):
     s = socket.create_connection(("127.0.0.1", 3128), timeout=60)
@@ -1066,8 +1047,7 @@ print(
         "an offline command finds no proxy",
         r#"
 grant [deny: [net: [`any]]] {
-    python3 << #'
-import errno, socket
+    python3 << #'import errno, socket
 
 for address in [("127.0.0.1", 3128), ("1.1.1.1", 443)]:
     try:

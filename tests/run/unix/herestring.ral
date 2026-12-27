@@ -2,10 +2,10 @@
 
 let d = temp-dir
 
-# A CRLF at the opener is dropped whole, never split
+# A string arrives whole, a first CRLF included
 let crlf = "\r\nabc"
 let got = from-string << $crlf
-echo $[$got == abc]
+echo $[$got == $crlf]
 # Expected: true
 
 # A payload far past the pipe buffer must not deadlock the writer

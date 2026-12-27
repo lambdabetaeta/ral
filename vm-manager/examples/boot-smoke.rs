@@ -43,8 +43,7 @@ const INSTALLER_TAG: &str = "exarch-agent";
 const SCRATCH_VAR: &str = "EXARCH_SCRATCH";
 
 /// No command may open a vsock, which would reach the host past its gate.
-const VSOCK_PROBE: &str = r#"
-import errno, socket
+const VSOCK_PROBE: &str = r#"import errno, socket
 
 try:
     socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM)
@@ -54,8 +53,7 @@ except OSError as e:
 "#;
 
 /// Writes to `/work` and to the read-only `B`; each line ends in the errno's name.
-const WRITE_PROBE: &str = r#"
-import errno, os
+const WRITE_PROBE: &str = r#"import errno, os
 
 for path in ["/work/.boot-smoke", "/work/B/.boot-smoke"]:
     try:

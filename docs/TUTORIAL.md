@@ -164,8 +164,7 @@ Both string forms may span lines. `dedent` removes common indentation:
 There are no heredocs. `<<` feeds a string to stdin:
 
     sqlite3 app.db << $query
-    cat << #'
-    first line
+    cat << #'first line
     second line
     '#
 
