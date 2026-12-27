@@ -244,34 +244,32 @@ fn compile(name: &str) -> Result<Step, GlobFailure> {
     };
     let glob = (GlobBuilder::new(name).backslash_escape(false).build())
         .map_err(|error| refused(error.kind().to_string()))?;
-    let ast = (Parser::new().parse(glob.regex())).map_err(|e| refused(e.kind().to_string()))?;
-    let regex = |ast: Ast| (RegexBuilder::new(&ast.to_string()).dot_matches_new_line(true)).build();
-    let dotted = (dotted(ast).map(regex).transpose()).map_err(|e| refused(e.to_string()))?;
+    let mut ast = (Parser::new().parse(glob.regex())).map_err(|e| refused(e.kind().to_string()))?;
+    let dotted = (keep_dotted(&mut ast))
+        .then(|| (RegexBuilder::new(&ast.to_string()).dot_matches_new_line(true)).build())
+        .transpose()
+        .map_err(|e| refused(e.to_string()))?;
     Ok(Step::Wild(Wildcard {
         whole: glob.compile_matcher(),
         dotted,
     }))
 }
 
-/// `ast` without the alternatives that do not begin by writing a dot.
-fn dotted(mut ast: Ast) -> Option<Ast> {
-    match &mut ast {
-        Ast::Literal(literal) => return (literal.c == '.').then_some(ast),
-        Ast::Group(group) => *group.ast = dotted((*group.ast).clone())?,
+/// Drop from `ast` the alternatives that do not begin by writing a dot:
+/// whether any is left.
+fn keep_dotted(ast: &mut Ast) -> bool {
+    match ast {
+        Ast::Literal(literal) => literal.c == '.',
+        Ast::Group(group) => keep_dotted(&mut group.ast),
         Ast::Alternation(either) => {
-            either.asts = either.asts.drain(..).filter_map(dotted).collect();
-            if either.asts.is_empty() {
-                return None;
-            }
+            either.asts.retain_mut(keep_dotted);
+            !either.asts.is_empty()
         }
-        Ast::Concat(concat) => {
-            let first = (concat.asts.iter_mut())
-                .find(|ast| !matches!(ast, Ast::Flags(_) | Ast::Assertion(_)))?;
-            *first = dotted(first.clone())?;
-        }
-        _ => return None,
+        Ast::Concat(concat) => (concat.asts.iter_mut())
+            .find(|ast| !matches!(ast, Ast::Flags(_) | Ast::Assertion(_)))
+            .is_some_and(keep_dotted),
+        _ => false,
     }
-    Some(ast)
 }
 
 #[cfg(test)]

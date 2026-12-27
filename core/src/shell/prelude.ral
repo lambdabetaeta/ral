@@ -252,7 +252,7 @@ let first-success = { |blocks|
             `ready: { |s| case $s[outcome] [`err: { |_| return true }, _: { |_| return false }] },
             _: { |_| return false }
         ]
-        if $[$failed && not !{is-empty $others}] { cancel $h; _next $others } else { each $cancel $others; await $h }
+        if $[$failed && not !{is-empty $others}] { cancel $h; _next $others } else { race [$h, ...$others] }
     }
     if !{is-empty $blocks} { _refuse "first-success: the list of blocks is empty" } else {
         gather { _next !{map { |b| spawn "first-success" { !$b } } $blocks} }

@@ -93,18 +93,14 @@ pub(super) fn builtin_ral_quote(args: &[Value]) -> Settled<Value> {
 
 pub(super) fn builtin_re_quote(args: &[Value]) -> Settled<Value> {
     let s = args[0].as_str("re-quote")?;
-    let mut quoted = String::with_capacity(s.len());
-    for c in s.chars() {
-        // `regex::escape` leaves whitespace, which `(?x)` skips; only ASCII may follow a `\`.
-        if c.is_whitespace() && !c.is_ascii() {
-            quoted.extend(c.escape_unicode());
-            continue;
-        }
-        if c.is_whitespace() || regex_syntax::is_meta_character(c) {
-            quoted.push('\\');
-        }
-        quoted.push(c);
-    }
+    // `regex::escape` leaves whitespace, which `(?x)` skips; only ASCII may follow a `\`.
+    let quoted: String = (regex::escape(s).chars())
+        .map(|c| match c {
+            _ if !c.is_whitespace() => c.to_string(),
+            _ if c.is_ascii() => format!("\\{c}"),
+            _ => c.escape_unicode().to_string(),
+        })
+        .collect();
     Ok(Value::string(quoted))
 }
 

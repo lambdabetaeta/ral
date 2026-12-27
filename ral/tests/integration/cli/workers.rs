@@ -135,6 +135,8 @@ fn an_exit_in_a_worker_is_polled_as_data_and_ends_the_run_that_awaits_it() {
     assert_eq!((out.status, out.stdout.as_str()), (0, "3\n"), "{out:?}");
     let out = ral(&["-c", &format!("{exited}; await $h; echo after")]);
     assert_eq!((out.status, out.stdout.as_str()), (3, ""), "{out:?}");
+    let out = ral(&["-c", "first-success [{ sleep 30 }, { exit 3 }]; echo after"]);
+    assert_eq!((out.status, out.stdout.as_str()), (3, ""), "{out:?}");
 }
 
 fn quietly(script: &str) -> Output {
