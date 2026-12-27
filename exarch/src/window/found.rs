@@ -48,6 +48,8 @@ pub(crate) fn found(flags: &[OsString], store: &CredentialStore) -> io::Result<E
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
     store.hand_on(&mut command);
+    #[cfg(unix)]
+    keep_to_ourselves()?;
     let (mut child, kept) = Kept::spawn(&mut command)?;
     let stdout = child.stdout.take().expect("stdout was piped");
     let stdin = child.stdin.take().expect("stdin was piped");
@@ -59,6 +61,30 @@ pub(crate) fn found(flags: &[OsString], store: &CredentialStore) -> io::Result<E
     })?;
     let kept = Some(kept);
     Ok((Box::new(Founded { stdout, kept }), Box::new(stdin)))
+}
+
+/// The served one lives on, and is to hold nothing that this process's caller left open: every
+/// descriptor past stderr closes at exec.
+#[cfg(unix)]
+fn keep_to_ourselves() -> io::Result<()> {
+    // Not every Linux has `/dev/fd`, and macOS has no `/proc`.
+    let open = if cfg!(target_os = "linux") {
+        "/proc/self/fd"
+    } else {
+        "/dev/fd"
+    };
+    for entry in site!(Silent::Start, std::fs::read_dir(open))? {
+        let name = entry?.file_name();
+        if let Some(fd @ 3..) = ral_core::path::utf8(name.as_ref())
+            .ok()
+            .and_then(|name| name.parse::<i32>().ok())
+        {
+            // The one failure is a number that has closed meanwhile.
+            // SAFETY: only a flag of the number is set; no memory is touched.
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        }
+    }
+    Ok(())
 }
 
 /// The first window on an exarchate founded by `flags`. A signal ends the wait for its greeting.

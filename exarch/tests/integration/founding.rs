@@ -444,6 +444,35 @@ fn a_detached_exarchate_is_named_once_the_prompt_is_in_its_log() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_founded_exarchate_holds_no_descriptor_that_its_caller_had_open() {
+    use std::os::fd::{AsRawFd as _, BorrowedFd};
+    use std::os::unix::process::CommandExt as _;
+
+    let home = Home::new();
+    let _model = model(&home);
+    let lock = std::fs::File::create(home.at("lock")).unwrap();
+    lock.lock().unwrap();
+    let handed = lock.as_raw_fd();
+    let mut command = home.exarch(&["--detach"]);
+    command.args(FLAGS);
+    // SAFETY: `fcntl` alone runs between fork and exec, on a descriptor that outlives the spawn.
+    unsafe {
+        command.pre_exec(move || {
+            let fd = BorrowedFd::borrow_raw(handed);
+            Ok(rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::empty())?)
+        });
+    }
+    let done = command.output().unwrap();
+    assert!(done.status.success(), "{done:?}");
+    drop(lock);
+    std::fs::File::open(home.at("lock"))
+        .unwrap()
+        .try_lock()
+        .expect("the lock is free");
+}
+
 #[test]
 fn a_founder_that_stops_reading_holds_up_no_quit_from_another_window() {
     let home = Home::new();
