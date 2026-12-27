@@ -1001,8 +1001,8 @@ mod tests {
         assert_eq!(guest.read(&mut [0]).expect("the tunnel is closed"), 0);
     }
 
-    /// A start whose control wire closes after its prologue releases the factory
-    /// and ends the machine, and one given up meanwhile shares nothing with it.
+    /// A failed start releases the factory and ends the machine, and one given up
+    /// meanwhile shares nothing with it.
     #[test]
     fn start_failure_shuts_down_the_booted_machine() {
         let run_dir = OwnDir::for_test("guest-start-failure").expect("run directory");
@@ -1013,7 +1013,7 @@ mod tests {
             Serial(0)
                 .write_prologue(&mut control_peer)
                 .expect("control prologue");
-            drop(control_peer);
+            // The peer stays open: XNU refuses `setsockopt` on a socket whose peer has closed.
             let booted = Booted {
                 machine: Box::new(machine.clone()),
                 control,
