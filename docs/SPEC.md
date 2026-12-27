@@ -1587,7 +1587,13 @@ The worker's error, `exit` or stop is met at `await` (§11.3), not at `spawn`.
 
 **Buffered output.** Each worker has its own standard output and standard error buffers, and nothing it writes appears on the spawning run while it runs. `await` writes them to the awaiter's streams; `poll` returns them as `Bytes`. A claimed worker retains none.
 
-Each buffer holds at most 16 MiB: past that ral keeps the exact prefix, continues draining the writer (so a chatty program cannot deadlock on a full pipe), and counts and discards the rest, writing no marker into the stream. A replay writes the prefix, then a note on standard error for each cut stream, naming the worker and the bytes written and kept. A capture or another worker's buffer that receives it counts the lost bytes as written and keeps nothing after them, so `let x = await $h` fails rather than bind a prefix (§5.3); any other destination, a pipe included, gets the prefix. Redirect high-volume output inside the block when the whole stream matters: `spawn 'server' { python -m http.server > server.log 2> server.err }`. Explicit redirects bypass the buffer.
+Each buffer holds at most 16 MiB: past that ral keeps the exact prefix, continues draining the writer (so a chatty program cannot deadlock on a full pipe), and counts and discards the rest, writing no marker into the stream. A replay writes the prefix and then, on standard error, a note for each cut stream, naming the worker, the stream and the bytes written and kept. The loss goes with the prefix as far as its destination can tell of one:
+
+- A capture or another worker's buffer counts the lost bytes as written and keeps nothing after them, so `let x = await $h` fails rather than bind a prefix (§5.3).
+- On ral's own standard error, among a `watch`ed worker's lines and at a terminal, the note tells. The null device keeps nothing, so nothing is lost there.
+- A file, a pipe, and ral's own standard output where it is either, cannot tell. There the replay of a block that returned fails with what the note says, be it by `await`, `race` or a gather's join: `await $h > out.bin` keeps the old `out.bin`, and `await $h | cmd` fails though `cmd` has read the prefix, unless `cmd` stopped reading before its end (§9.2). A block that failed, exited or was stopped ends as it did.
+
+Redirect high-volume output inside the block when the whole stream matters: `spawn 'server' { python -m http.server > server.log 2> server.err }`. Explicit redirects bypass the buffer.
 
 Rules: §19.8, §20.8.
 
@@ -1612,7 +1618,7 @@ Execution has ended when the computation, its own workers' join (§11.4) and its
 
 1. it waits while the worker is running, then atomically claims the result;
 2. it writes the worker's standard output, then its standard error, to the awaiter's current streams (inside a capture, `let out = await $h` captures them; under `2> f` the errors go to `f`);
-3. it ends as the block ended: returns the value, raises the failure as it stands (cause, provenance and report decoration included), re-raises its `exit` or stop, and resumes its panic. If the bytes cannot be written, that failure is the `await`'s and the block's ending is lost.
+3. it ends as the block ended: returns the value, raises the failure as it stands (cause, provenance and report decoration included), re-raises its `exit` or stop, and resumes its panic. If the bytes cannot be written, that failure is the `await`'s and the block's ending is lost; if the block returned but a stream was cut on its way to a file or a pipe (§11.2), `await` fails and the value is lost.
 
 So `await` of `spawn { echo hi }` is a command and `let x = await $h` binds `"hi"`, while `await` of `spawn { echo pre; return 5 }` writes `pre` and returns `5`. A failure is the awaiting run's, so `try` recovers it.
 

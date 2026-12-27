@@ -6,38 +6,12 @@
 use super::group::stop_and_drain;
 use super::handle::{CompletedHandle, HandleInner, Sample};
 use crate::error::Error;
-use crate::fact::{Reason, StateFailure};
-use crate::io::{Retained, Streams};
+use crate::fact::{Reason, StandardStream, StateFailure};
+use crate::io::Streams;
 use crate::process::{POLL_SLICE, endings, sleep_past};
-use crate::shell::runtime::{Settled, Shell, Value};
+use crate::shell::runtime::{End, Settled, Shell, Value};
 use std::borrow::Borrow;
 use std::time::Duration;
-
-/// Replay stdout, stderr, then truncation notices to the awaiter's sinks. Each
-/// stream's loss goes with its bytes, before the next stream can share a sink.
-fn replay(handle: &HandleInner, written: &Streams<Retained>, shell: &mut Shell) -> Settled<()> {
-    shell.write_stdout(&written.stdout.bytes)?;
-    shell.io.stdout.lose(written.stdout.dropped());
-    shell.write_stderr(&written.stderr.bytes)?;
-    shell.io.stderr.lose(written.stderr.dropped());
-    for (stream, retained) in written.as_ref().named() {
-        if !retained.is_whole() {
-            shell.write_stderr(cut_note(handle.title(), stream, retained).as_bytes())?;
-        }
-    }
-    Ok(())
-}
-
-/// ral's own account of a stream the worker's buffer cut.
-fn cut_note(title: &str, stream: &str, retained: &Retained) -> String {
-    format!(
-        "note: worker '{title}' wrote {} bytes to {stream}; only the first {} were kept. \
-         Redirect the stream inside the block to keep all of it: \
-         `spawn {{ cmd > out.log }}`\n",
-        retained.total,
-        retained.bytes.len()
-    )
-}
 
 /// `verb`'s refusal of a handle whose result is gone to another claimer.
 fn already_claimed(verb: &str) -> Error {
@@ -46,10 +20,36 @@ fn already_claimed(verb: &str) -> Error {
     ))))
 }
 
-/// Exact await of a claimed result: replay, then conclude.
+/// Exact await of a claimed result: replay stdout, then stderr, to the
+/// awaiter's sinks, then conclude. Each stream's loss goes with its bytes,
+/// before the next stream can share a sink, and is noted; one that its sink
+/// cannot tell also fails a block that returned.
 fn exact(handle: &HandleInner, settle: CompletedHandle, shell: &mut Shell) -> Settled<Value> {
-    replay(handle, &settle.written, shell)?;
-    settle.end.into_settled()
+    let (Streams { stdout, stderr }, mut end) = (settle.written, settle.end);
+    shell.write_stdout(&stdout.bytes)?;
+    let stdout_tells = shell.io.stdout.lose(stdout.dropped());
+    shell.write_stderr(&stderr.bytes)?;
+    let stderr_tells = shell.io.stderr.lose(stderr.dropped());
+    for (stream, written, tells) in [
+        (StandardStream::Stdout, stdout, stdout_tells),
+        (StandardStream::Stderr, stderr, stderr_tells),
+    ] {
+        if written.is_whole() {
+            continue;
+        }
+        let cut = Reason::State(Box::new(StateFailure::WorkerCut {
+            title: handle.title().into(),
+            stream,
+            written: written.total.into(),
+            kept: written.bytes.len().into(),
+        }));
+        let note = format!("note: {cut}; {}\n", cut.advice().join("; "));
+        shell.write_stderr(note.as_bytes())?;
+        if !tells && matches!(end, End::Ok(_)) {
+            end = End::Err(Error::new(cut));
+        }
+    }
+    end.into_settled()
 }
 
 /// Poll for foreground cancellation before each scan. Return the first ready

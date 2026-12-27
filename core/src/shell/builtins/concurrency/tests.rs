@@ -453,10 +453,48 @@ fn await_replays_a_cut_stream_then_notes_the_cut() {
     let cut = awaited(4, 8);
     assert_eq!((&*cut.stdout.bytes, cut.stdout.total), (&b"abcd"[..], 8));
     let err = String::from_utf8(cut.stderr.bytes).unwrap();
-    let note = "err\nnote: worker 'w' wrote 8 bytes to stdout; only the first 4 were kept.";
+    let note = "err\nnote: worker 'w' wrote 8 bytes to stdout, of which only the first 4 were kept; redirect";
     assert!(err.starts_with(note), "{err}");
     assert_eq!(err.matches("note:").count(), 1, "{err}");
     assert!(awaited(8, 1).stdout.is_whole());
+}
+
+/// Where a stream goes that cannot tell of its cut, `await` fails; but a block
+/// that did not return ends as it did, and `/dev/null` loses nothing.
+#[cfg(unix)]
+#[test]
+fn await_fails_where_a_cut_cannot_be_told() {
+    let mut shell = core_shell();
+    let (_reader, writer) = crate::process::cloexec_pipe().unwrap();
+    let pipe = Arc::new(std::fs::File::from(std::os::fd::OwnedFd::from(writer)));
+    let null = std::fs::OpenOptions::new().write(true).open("/dev/null");
+    let null = Arc::new(null.unwrap());
+    let mut awaited = |file: &Arc<std::fs::File>, written: &[u8], end| {
+        let buffers = Streams::both(|| Arc::new(CapturedBytes::new(4)));
+        buffers.stdout.append(written);
+        let (handle, finish) = unborn(buffers);
+        finish(end);
+        let (stderr, notes) = new_buffer();
+        (shell.io.stdout, shell.io.stderr) = (crate::io::Sink::File(file.clone()), stderr);
+        let ended = await_handle(&handle, "await", &mut shell);
+        (ended, notes.take().bytes.starts_with(b"note: "))
+    };
+    let one = || End::Ok(Value::int(1));
+    let failed = End::Err(Error::new(Reason::TimedOut));
+
+    let (cut, noted) = awaited(&pipe, b"abcdefgh", one());
+    let told = "worker 'w' wrote 8 bytes to stdout, of which only the first 4 were kept";
+    assert_eq!(error(cut.unwrap_err()).reason.to_string(), told);
+    assert!(noted);
+
+    let (own, noted) = awaited(&pipe, b"abcdefgh", failed);
+    assert_eq!(error(own.unwrap_err()).reason, Reason::TimedOut);
+    assert!(noted);
+
+    for (file, written, cut) in [(&pipe, &b"abcd"[..], false), (&null, b"abcdefgh", true)] {
+        let (whole, noted) = awaited(file, written, one());
+        assert_eq!((whole.unwrap(), noted), (Value::int(1), cut));
+    }
 }
 
 // ── waits ────────────────────────────────────────────────────────────

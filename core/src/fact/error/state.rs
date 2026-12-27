@@ -1,5 +1,6 @@
 //! Portable state failure facts.
 
+use super::io::StandardStream;
 use super::shared::{Count, ValueShape};
 use crate::data::datum::Datum;
 use crate::text::plural;
@@ -99,6 +100,13 @@ pub enum StateFailure {
     Depth { kind: DepthKind, limit: Count },
     #[error("capture exceeded {} and nothing was kept: a prefix is not what the command wrote", plural(.0.to_u64(), "byte"))]
     CaptureLimit(Count),
+    #[error("worker '{title}' wrote {} to {stream}, of which only the first {kept} were kept", plural(.written.to_u64(), "byte"))]
+    WorkerCut {
+        title: String,
+        stream: StandardStream,
+        written: Count,
+        kept: Count,
+    },
     #[error("{0}: no byte input; standard input is a terminal")]
     NoByteInput(String),
     #[error("the terminal reached end of input")]
@@ -188,6 +196,10 @@ impl StateFailure {
                 "did you mean to write this to a file? `cmd > out.txt` keeps every byte".into(),
                 "for a worker, redirect inside its block: `spawn { cmd > out.log }`".into(),
             ],
+            Self::WorkerCut { stream, .. } => {
+                let redirect = if *stream == StandardStream::Stderr { "2> err.log" } else { "> out.log" };
+                vec![format!("redirect {stream} inside the block to keep all of it: `cmd {redirect}`")]
+            }
             Self::NoByteInput(_) => vec!["pipe bytes or redirect a file".into()],
             Self::TerminalDenied => vec!["ask in the foreground, before the pipeline or worker that needs the answer, or take the answer from an argument or from stdin (`from-line`, `from-string`)".into()],
             Self::NoTerminalToLend => vec!["a full-screen program opens from a key's handler or an input line".into()],

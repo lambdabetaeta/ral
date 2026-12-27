@@ -44,7 +44,7 @@ Clones of a live handle compare by the identity of the shared allocation that ho
 - **Cancel strikes the node before the state becomes `stopping`**, under the state lock, so an observer of `stopping` always finds the cancel signalled.
 - **The permit** moves the buffers out, stamps the end and installs the result in one locked step. A permit dropped unfinished publishes a panic ending, so no handle stays `running` over a dead thread.
 - **Time** is two stamps, birth and end; `elapsed` is read off them and freezes at the end stamp.
-- **Buffers** keep an exact prefix up to the sink buffer cap and count the rest ([[map/core/io|io]]). `await` replays the prefix and the count of what was cut, so a capture of it fails rather than bind the prefix ([[design/capture|capture]]), then a note on stderr.
+- **Buffers** keep an exact prefix up to the sink buffer cap and count the rest ([[map/core/io|io]]). `await` replays the prefix and the count of what was cut, so a capture of it fails rather than bind the prefix ([[design/capture|capture]]), writes a note, and fails itself where neither tells ([[invariants/await-is-the-block-run-here|await-is-the-block-run-here]]).
 - **Lock order** is registry or worker group, then handle state, then buffers.
 
 ## Claiming and observing
@@ -52,7 +52,7 @@ Clones of a live handle compare by the identity of the shared allocation that ho
 A result is claimed exactly once ([[invariants/a-handle-is-claimed-once|a-handle-is-claimed-once]]), by `await`, `race`, `cancel` or the gather's join.
 
 - **One wait serves all.** `first_ready` polls the caller's scope before every sweep of the handles, sleeping between sweeps until a worker publishes, at most `POLL_SLICE` ([[internals/cancellation|cancellation]]), so a stop unwinds the wait without claiming and a pending stop is never lost to an already-`ready` worker.
-- **`await`** claims the result, replays stdout then stderr to the awaiter's sinks and ends as the block ended ([[invariants/await-is-the-block-run-here|await-is-the-block-run-here]]).
+- **`await`** claims the result, replays stdout then stderr to the awaiter's sinks and ends as the block ended, but for a cut that nothing else would tell ([[invariants/await-is-the-block-run-here|await-is-the-block-run-here]]).
 - **`race`** claims the first `ready` handle, then claims, cancels and drains every other one within the cleanup grace, muting the watched ones as it stops them, so that not even their releases are heard; `cancel` mutes nothing, nor does a `race` mute a worker that was cancelled before. A stop during the wait claims and cancels nothing. An empty list, or a list with every handle claimed, fails.
 - **`cancel`** moves `running` to `stopping` and `ready` to `consumed`; on a claimed handle it does nothing.
 - **`poll`, `is-done` and `first-settled`** claim nothing ([[invariants/a-poll-never-consumes|a-poll-never-consumes]]). `poll` reports `running`, `stopping`, `ready` or `consumed` from one snapshot and never fails because a handle was claimed; in `ready` its `outcome` is how the block ended, as data (`` `ok `` value, `` `err `` record, `` `exited `` status, `` `stopped `` cause), so only `await` and `race` raise an ending; a panic alone resumes its unwind. `is-done` is true for `ready` and `consumed`. `first-settled` is the index of the first `ready` handle, skipping claimed ones.

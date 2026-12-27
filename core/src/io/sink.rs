@@ -380,16 +380,20 @@ impl Sink {
         }
     }
 
-    /// A buffer's total counts the bytes written to its stream, wherever along
-    /// the way they were lost.
-    pub(crate) fn lose(&self, n: u64) {
+    /// Pass on that `n` bytes never arrived, and return whether this sink can
+    /// tell. A buffer counts them; ral's notes reach standard error, watched
+    /// lines and a terminal; the null device keeps nothing to be told about.
+    pub(crate) fn lose(&self, n: u64) -> bool {
         match self {
-            Self::Buffer(b) | Self::Prompt(b) => b.lose(n),
-            Self::Tee(a, b) => {
-                a.lose(n);
+            Self::Buffer(b) | Self::Prompt(b) => {
                 b.lose(n);
+                true
             }
-            _ => {}
+            Self::Stderr | Self::Watch { .. } => true,
+            Self::Stdout => is_device(&io::stdout()),
+            Self::File(f) => is_device(&**f),
+            Self::Pipe { .. } => false,
+            Self::Tee(a, b) => a.lose(n) & b.lose(n),
         }
     }
 
@@ -436,6 +440,19 @@ impl Sink {
             _ => false,
         }
     }
+}
+
+/// Whether `out` is a character device, as a terminal and the null device are.
+#[cfg(unix)]
+fn is_device(out: &impl std::os::fd::AsFd) -> bool {
+    use rustix::fs::{FileType, fstat};
+    fstat(out).is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::CharacterDevice)
+}
+
+#[cfg(windows)]
+fn is_device(out: &impl std::os::windows::io::AsRawHandle) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_CHAR, GetFileType};
+    unsafe { GetFileType(out.as_raw_handle()) == FILE_TYPE_CHAR }
 }
 
 /// Tee output into a fresh capture buffer and `base`, in that order.
