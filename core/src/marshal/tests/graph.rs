@@ -3,7 +3,7 @@ use crate::builtin::BuiltinEntry;
 use crate::data::json::{JsonDocument, decode_structural};
 use crate::ir::{Comp, CompKind, Val};
 use crate::marshal::Marshalled;
-use crate::marshal::flat::{Flat, Foot, Row};
+use crate::marshal::flat::{Flat, FlatScalar, Row};
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{Binding, Env, Value, View, captured};
 use crate::test_helper::{self, core_shell};
@@ -159,7 +159,10 @@ fn the_session_row_holds_no_prelude_binding_and_an_empty_capture_no_row() {
         panic!("only `mine` is the session's own");
     };
     assert_eq!(name, "mine");
-    assert!(matches!(binding.value.foot, Foot::Thunk { env: None, .. }));
+    assert!(matches!(
+        binding.value.scalar,
+        FlatScalar::Thunk { env: None, .. }
+    ));
 }
 
 #[test]
@@ -223,9 +226,9 @@ fn deep_lists_maps_and_captures_cross_and_drop_on_a_tiny_stack() {
     const DEPTH: usize = 2_500;
     on_a_tiny_stack(|| {
         let builtins = test_helper::core_runtime().builtins;
-        let foot = Value::builtin(Arc::new(builtins.get("has").unwrap()));
-        let sent = builtin_owner(&foot);
-        let mut value = (0..DEPTH).fold(foot, |tail, _| {
+        let scalar = Value::builtin(Arc::new(builtins.get("has").unwrap()));
+        let sent = builtin_owner(&scalar);
+        let mut value = (0..DEPTH).fold(scalar, |tail, _| {
             let block = capture("tail", &environment("tail", tail));
             Value::list(vec![Value::map(vec![("block".into(), block)])])
         });
@@ -252,12 +255,12 @@ fn deep_lists_maps_and_captures_cross_and_drop_on_a_tiny_stack() {
 fn a_deep_tag_spine_crosses_flat_and_drops_on_a_tiny_stack() {
     const DEPTH: usize = 10_000;
     on_a_tiny_stack(|| {
-        let foot = capture("x", &environment("x", Value::int(7)));
-        let mut value = (0..DEPTH).fold(foot, |inner, _| Value::variant("deep", Some(inner)));
+        let scalar = capture("x", &environment("x", Value::int(7)));
+        let mut value = (0..DEPTH).fold(scalar, |inner, _| Value::variant("deep", Some(inner)));
         let mut back = crossed(value.clone());
-        let (labels, foot) = back.peel_variants();
+        let (labels, scalar) = back.peel_variants();
         assert_eq!(labels.len(), DEPTH);
-        assert_eq!(captured(Some(foot)).get("x"), Some(&Value::int(7)));
+        assert_eq!(captured(Some(scalar)).get("x"), Some(&Value::int(7)));
         drop(labels);
         release_concurrently(&mut value);
         release_concurrently(&mut back);

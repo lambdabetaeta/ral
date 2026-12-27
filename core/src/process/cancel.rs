@@ -82,8 +82,7 @@ impl From<RootCause> for CancelCause {
 /// Maximum wait between the initial teardown signal and the kill.
 pub(crate) const TEARDOWN_GRACE: Duration = Duration::from_millis(500);
 
-/// What a `guard` cleanup gets, from the strike, unless its host says
-/// otherwise (`Run::cleanup_grace`).
+/// Default time for `guard` cleanup after cancellation (`Run::cleanup_grace`).
 pub(crate) const DEFAULT_CLEANUP_GRACE: Duration = Duration::from_secs(5);
 
 impl CancelCause {
@@ -342,9 +341,8 @@ struct Vertex {
     shield: Option<Duration>,
 }
 
-/// What a chain folds to: the join, the outermost node attaining it, and the
-/// earliest strike on the chain.
-struct InForce<'a> {
+/// The joined cause, the outermost node attaining it, and the earliest strike.
+struct EffectiveCancel<'a> {
     cause: u8,
     node: &'a Arc<Vertex>,
     since: Instant,
@@ -397,7 +395,7 @@ impl Drop for TestClock {
 
 /// Fold the chain from the root. A shield masks ancestor causes below
 /// `Aborted` until `since + grace`.
-fn resolve(scope: &Arc<Vertex>) -> Option<InForce<'_>> {
+fn resolve(scope: &Arc<Vertex>) -> Option<EffectiveCancel<'_>> {
     let ancestry = || std::iter::successors(Some(scope), |n| n.parent.as_ref());
     // An unstruck chain is clear whatever its shields.
     if ancestry().all(|n| n.flag.load(Ordering::Acquire) == 0) {
@@ -405,7 +403,7 @@ fn resolve(scope: &Arc<Vertex>) -> Option<InForce<'_>> {
     }
     let chain: Vec<&Arc<Vertex>> = ancestry().collect();
     chain.iter().rev().fold(None, |above, &node| {
-        let above = above.filter(|j: &InForce<'_>| {
+        let above = above.filter(|j: &EffectiveCancel<'_>| {
             node.shield.is_none_or(|grace| {
                 j.cause >= CancelCause::Aborted as u8 || now() >= j.since + grace
             })
@@ -420,17 +418,17 @@ fn resolve(scope: &Arc<Vertex>) -> Option<InForce<'_>> {
                 .expect("a struck node has its instant")
         });
         match (above, at) {
-            (Some(above), Some(at)) if above.cause >= own => Some(InForce {
+            (Some(above), Some(at)) if above.cause >= own => Some(EffectiveCancel {
                 since: above.since.min(at),
                 ..above
             }),
-            (Some(above), Some(at)) => Some(InForce {
+            (Some(above), Some(at)) => Some(EffectiveCancel {
                 cause: own,
                 node,
                 since: above.since.min(at),
             }),
             (Some(above), None) => Some(above),
-            (None, Some(at)) => Some(InForce {
+            (None, Some(at)) => Some(EffectiveCancel {
                 cause: own,
                 node,
                 since: at,

@@ -22,7 +22,7 @@ use crate::shell::runtime::{
 use crate::source::Span;
 use crate::syntax::Redirects;
 use crate::ty::RefusedArg;
-use crate::typecheck::builtins::{Convention, Decl, Takes};
+use crate::typecheck::builtins::{ArgvAdmits, Convention, Decl};
 use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::io::ErrorKind;
@@ -520,11 +520,10 @@ impl Command<Call<'_>> {
     }
 }
 
-/// What a base command admits, by its row, handled or not. Judged before the
-/// call's redirects open.
+/// Check the base command's argument rules before opening redirects, even under a handler.
 pub(crate) fn check_base_argv(base: &Decl, args: &[Value]) -> Result<(), Error> {
     let cmd = &*base.name;
-    if matches!(base.convention, Convention::Argv(Takes::Words)) {
+    if matches!(base.convention, Convention::Argv(ArgvAdmits::Words)) {
         return check_argv(cmd, args).map(drop);
     }
     let Some(index) = args.iter().position(|arg| matches!(arg.view(), View::Unit)) else {
@@ -717,7 +716,7 @@ impl Program {
         }
     }
 
-    /// Where the program was found, as lookup names it.
+    /// The program location as named by lookup.
     fn found(&self) -> String {
         match &self.image {
             Image::File { arg0, .. } => self.origin.found(&self.shown, arg0),

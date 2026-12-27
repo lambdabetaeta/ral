@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use guest_abi::mounts::Mark;
 
-use crate::error::{Act, Error, GuestConsole, HostFile};
+use crate::error::{Error, FileOp, GuestConsole, HostFile};
 use crate::machine::Socket;
 use crate::site::{Silent, site};
 
@@ -46,7 +46,7 @@ pub(crate) fn aside_spelling(path: &Path) -> String {
     site!(Silent::AsideSpelling, path => display()).to_string()
 }
 
-pub(crate) enum Missed {
+pub(crate) enum WaitFailure {
     Timeout,
     /// The guest ended its machine first; only `OpenVMM` reports it.
     #[cfg(any(windows, test))]
@@ -57,25 +57,25 @@ pub(crate) enum Missed {
 /// The guest's control connection, which `accept` waits for as long as it is told.
 pub(crate) fn await_control(
     hypervisor: &'static str,
-    accept: impl FnOnce(Duration) -> Result<Socket, Missed>,
+    accept: impl FnOnce(Duration) -> Result<Socket, WaitFailure>,
     console: impl FnOnce() -> Option<GuestConsole>,
     hypervisor_log: Option<&Path>,
 ) -> Result<Socket, Error> {
     accept(BOOT_TIMEOUT).map_err(|missed| match missed {
-        Missed::Timeout => Error::Undialled {
+        WaitFailure::Timeout => Error::Undialled {
             hypervisor,
             within_secs: BOOT_TIMEOUT.as_secs(),
             console: console(),
             hypervisor_log: hypervisor_log.map(Path::to_path_buf),
         },
         #[cfg(any(windows, test))]
-        Missed::Ended(how) => Error::EndedBeforeDial {
+        WaitFailure::Ended(how) => Error::EndedBeforeDial {
             hypervisor,
             how,
             console: console(),
             hypervisor_log: hypervisor_log.map(Path::to_path_buf),
         },
-        Missed::Failed(error) => error,
+        WaitFailure::Failed(error) => error,
     })
 }
 
@@ -120,7 +120,7 @@ impl SessionDisk {
     ) -> Result<Self, Error> {
         site!(Silent::SessionDiskCreate, fs::create_dir_all(parent)).map_err(Error::host_file(
             HostFile::SessionDirectory,
-            Act::Make,
+            FileOp::Make,
             parent,
         ))?;
         // tempfile names and retries on collision; the directory is ours to keep.
@@ -136,7 +136,7 @@ impl SessionDisk {
             })
             .map_err(Error::host_file(
                 HostFile::SessionDirectory,
-                Act::Create,
+                FileOp::Create,
                 parent,
             ))?
             .into_file();
@@ -147,21 +147,21 @@ impl SessionDisk {
         };
         let lease_path = session.dir.join(LEASE);
         let lease = site!(Silent::SessionDiskCreate, OpenOptions::new().read(true).write(true).create_new(true) => open(&lease_path))
-            .map_err(Error::host_file(HostFile::SessionDirectory, Act::Create, &lease_path))?;
+            .map_err(Error::host_file(HostFile::SessionDirectory, FileOp::Create, &lease_path))?;
         lease
             .try_lock()
             .map_err(io::Error::from)
             .map_err(Error::host_file(
                 HostFile::SessionDirectory,
-                Act::Create,
+                FileOp::Create,
                 &lease_path,
             ))?;
         session.lease = Some(lease);
         let mut disk = site!(Silent::SessionDiskCreate, OpenOptions::new().write(true).create_new(true) => open(&session.disk))
-            .map_err(Error::host_file(HostFile::SessionDisk, Act::Create, &session.disk))?;
+            .map_err(Error::host_file(HostFile::SessionDisk, FileOp::Create, &session.disk))?;
         make(&mut disk).map_err(Error::host_file(
             HostFile::SessionDisk,
-            Act::Write,
+            FileOp::Write,
             &session.disk,
         ))?;
         Ok(session)
@@ -175,7 +175,7 @@ impl SessionDisk {
     #[cfg(any(test, target_os = "macos"))]
     pub(crate) fn idle(&self, mark: &Mark) -> Result<PathBuf, Error> {
         let idle = self.dir.join(IDLE);
-        let refused = || Error::host_file(HostFile::SessionDirectory, Act::Create, &idle);
+        let refused = || Error::host_file(HostFile::SessionDirectory, FileOp::Create, &idle);
         private_directory(&idle).map_err(refused())?;
         site!(Silent::IdleShare, OpenOptions::new().write(true).create_new(true) => open(&idle.join(mark.as_str())))
             .map_err(refused())?;
@@ -651,7 +651,7 @@ mod tests {
         assert!(matches!(
             result,
             Err(Error::HostFile {
-                act: Act::Write,
+                act: FileOp::Write,
                 ..
             })
         ));
@@ -664,7 +664,7 @@ mod tests {
             "test",
             |patience| {
                 assert_eq!(patience, BOOT_TIMEOUT);
-                Err(Missed::Timeout)
+                Err(WaitFailure::Timeout)
             },
             || Some(GuestConsole::Unkept),
             None,
@@ -683,7 +683,7 @@ mod tests {
     fn a_failed_dial_preserves_its_error() {
         let result = await_control(
             "test",
-            |_| Err(Missed::Failed(Error::NoBackend)),
+            |_| Err(WaitFailure::Failed(Error::NoBackend)),
             || panic!("no console for a backend error"),
             None,
         );
@@ -764,7 +764,7 @@ mod tests {
     fn a_machine_that_ends_first_is_not_reported_as_a_timeout() {
         let result = await_control(
             "test",
-            |_| Err(Missed::Ended(PowerEvent::Reset)),
+            |_| Err(WaitFailure::Ended(PowerEvent::Reset)),
             || None,
             Some(Path::new("vmm.log")),
         );

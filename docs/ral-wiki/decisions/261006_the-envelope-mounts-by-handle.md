@@ -38,6 +38,6 @@ anchors: [Binds::open, Bind, render_objects, bwrap_argv, bwrap_command, SandboxF
 
 ## Where
 
-- `Binds::open`, `Bind`, `open_nofollow` (`core/src/authority/sandbox/linux/shown.rs`); `render_objects` (`core/src/path/render.rs`).
+- `Binds::open`, `Bind`, `open_nofollow` (`core/src/authority/sandbox/linux/mount_plan.rs`); `render_objects` (`core/src/path/render.rs`).
 - `bwrap_argv`, `bwrap_command` (`core/src/authority/sandbox/linux.rs`); `SandboxFeatures` (`linux/host.rs`); `FdSlot` (`warrant/handoff.rs`).
 - Tests: `every_bind_is_a_handle_by_slot_in_layer_order`, `a_prefix_whose_component_became_a_symlink_since_render_is_refused` (`linux/tests/render.rs`); `a_prefix_swapped_for_a_symlink_after_the_open_shows_what_was_opened` (`linux/tests/spawn.rs`).

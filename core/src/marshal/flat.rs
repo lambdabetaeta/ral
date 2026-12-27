@@ -1,5 +1,5 @@
 //! The marshalled form: flat-DAG rows in topological order, each naming only
-//! earlier rows; a flat value carries a flat tag spine and a non-recursive foot.
+//! earlier rows. A flat value carries its tag spine and scalar separately.
 
 use super::Unadmitted;
 use crate::data::json::RawDatum;
@@ -49,11 +49,12 @@ pub(super) struct Frame {
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) struct FlatValue {
     pub tags: Vec<String>,
-    pub foot: Foot,
+    #[serde(rename = "foot")]
+    pub scalar: FlatScalar,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub(super) enum Foot {
+pub(super) enum FlatScalar {
     Unit,
     Bool(bool),
     Int(i64),

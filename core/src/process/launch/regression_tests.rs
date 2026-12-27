@@ -211,7 +211,7 @@ fn tenant_report_failure(pty: &PrivatePty) {
     let launch = reported(cmd, report, None);
     let (finished, finish) = mpsc::channel();
     let worker = std::thread::spawn(move || {
-        let why = kept(launch, Placement::Tenant(snapshot), &scope);
+        let why = kept(launch, Placement::Foreground(snapshot), &scope);
         finished.send(why).unwrap();
     });
     ready.expect(b'R').unwrap();

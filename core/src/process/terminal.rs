@@ -8,7 +8,7 @@ mod loan;
 mod private;
 
 pub(crate) use job_control::{GroupOwner, TerminalInput};
-pub(crate) use keys::Ear;
+pub(crate) use keys::KeyWatcher;
 pub use lease::TerminalAccess;
 pub(crate) use lease::{TerminalLease, TerminalPermit};
 #[cfg(unix)]

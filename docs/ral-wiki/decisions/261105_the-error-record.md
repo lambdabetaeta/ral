@@ -2,7 +2,7 @@
 status: active
 verified_at_commit: 9b6e395c9
 verified_at_date: 2026-12-24
-anchors: [Reason, Claim, HostCause, HostFailure, WitnessSite, ErrorFact, ErrorFact::record, ErrorRecord, FailureCode, Place, Provenance, Break::locate, DisplacedSite, Error, protocol::Fault]
+anchors: [Reason, StatedFailure, HostCause, HostFailure, WitnessSite, ErrorFact, ErrorFact::record, ErrorRecord, FailureCode, Place, Provenance, Break::locate, DisplacedSite, Error, protocol::Fault]
 ---
 
 # The error record
@@ -28,12 +28,12 @@ ErrorFact::record : ErrorFact → ErrorRecord
   message ↦ ErrorFact's Display (Reason's + WitnessSite's),
   status  ↦ FailureCode::failure_code
 
-fail  : ∀ε α. [message: String, status: Int] → F^ε α   raises that Claim
-raise : ∀ε α. ErrorRecord → F^ε α                      raises the record's own Claim
+fail  : ∀ε α. [message: String, status: Int] → F^ε α   raises that StatedFailure
+raise : ∀ε α. ErrorRecord → F^ε α                      raises the record's own StatedFailure
 ```
 
 - **Errors are not values.** An error is the 0-ary operation `error_r()`, never held as a `Value`: in the machine it is `Err(e)`. Handlers (`try`, `poll`, `audit`, a `guard` release) replace it with a plain-data `ErrorRecord`; `raise` decodes a record into a claim, and a worker's failure crosses as an `ErrorFact` and re-raises live in `await`, never routed through a record value.
-- **`Reason` is the one sum.** `process [program, failure]`, `timed-out`, `cancelled`, `raised Claim` and the operational families `denied`, `io`, `invalid`, `evaluation`, `state`, `launch`, `protocol`, `host`, `invariant`; `Claim = [message, status]`. It is `Datum` but never `Typed`, so it never reaches the checker. Operational failures keep closed subjects and causes; downstream host failures cross as opaque `HostFailure { host, message, advice }` projected once through `HostCause` (`HostFailure::of`), keeping host error taxonomies out of core ([[invariants/core-names-no-host|core-names-no-host]]); only an authored failure is `Raised`. Source rejected before evaluation is always a static diagnostic (`LoadError`), never a runtime `Reason`. `Error::new` takes a `Reason` and accepts no implicit string.
+- **`Reason` is the one sum.** `process [program, failure]`, `timed-out`, `cancelled`, `raised StatedFailure` and the operational families `denied`, `io`, `invalid`, `evaluation`, `state`, `launch`, `protocol`, `host`, `invariant`; `StatedFailure = [message, status]`. It is `Datum` but never `Typed`, so it never reaches the checker. Operational failures keep closed subjects and causes; downstream host failures cross as opaque `HostFailure { host, message, advice }` projected once through `HostCause` (`HostFailure::of`), keeping host error taxonomies out of core ([[invariants/core-names-no-host|core-names-no-host]]); only an authored failure is `Raised`. Source rejected before evaluation is always a static diagnostic (`LoadError`), never a runtime `Reason`. `Error::new` takes a `Reason` and accepts no implicit string.
 - **A program reads the projection.** `ErrorRecord` is `ErrorFact::record()`, `[frame, message, status, site]`. Its `status` is non-zero by construction, and no type holds both a `Reason` and a `message`. `ErrorFact`'s `Display` is the `Reason`'s with any resolved boundary-admission `WitnessSite` (`Line(Count)` within the same live source file by `FileId`, or `At(CallSite)` otherwise), and the record's `message` is that wording (`$e[message]`; there is no `describe` builtin). A process failure takes `program`, the head as dispatched, as its subject; provenance never enters wording.
 - **The code is `FailureCode for Reason`.** The table is in [[design/endings|endings]]. A worker's own stop becomes `timed-out` or `cancelled` through `Reason::stopped`. `fail` has no default status: the program that raises a failure chooses its code.
 - **A failure of ral's own has the status 125.** So has every reason with no status of its own, every static refusal, and the prelude's refusals, as `env`, `timeout` and `podman` have it. An exit code that no byte holds is 255. So 1 is always a program's word, and `exits`, `passes` and `tolerate` go by the number alone. A program's own 125 or 124 is not told from ral's.
@@ -55,7 +55,7 @@ raise : ∀ε α. ErrorRecord → F^ε α                      raises the record
 
 ## Where
 
-- `core/src/fact/error.rs`: `Reason`, `Claim`, `WitnessSite`, `ErrorFact`, `ErrorFact::record`, `ErrorRecord`, `ErrorRecord::claim`; `core/src/fact/error/host.rs`: `HostCause`, `HostFailure`; `core/src/fact/ending.rs`: `OWN_FAILURE`, `FailureCode for Reason`, `Done`.
+- `core/src/fact/error.rs`: `Reason`, `StatedFailure`, `WitnessSite`, `ErrorFact`, `ErrorFact::record`, `ErrorRecord`, `ErrorRecord::claim`; `core/src/fact/error/host.rs`: `HostCause`, `HostFailure`; `core/src/fact/ending.rs`: `OWN_FAILURE`, `FailureCode for Reason`, `Done`.
 - `core/src/error.rs`: `Error`, `Place`, `Provenance`, `Unwound`; `core/src/shell/load.rs`: `LoadError`; `core/src/shell/runtime/flow.rs`: `Break::locate`.
 - `core/src/shell/runtime/audit.rs`: `DisplacedSite`, `enter_site`, `restore_site`.
 - `core/src/shell/builtins/misc.rs`: `builtin_fail`, `builtin_raise`; `core/src/protocol.rs`: `protocol::Fault` (`From<Error>` and `into_error`), `Ending`.

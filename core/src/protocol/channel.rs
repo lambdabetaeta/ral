@@ -156,7 +156,7 @@ impl Write for &Stream {
 }
 
 /// Reads a stream, telling after each wait of `tick` whether a byte came.
-struct Attentive<'a, F> {
+struct TickingReader<'a, F> {
     stream: &'a mut Stream,
     tick: Duration,
     tell: F,
@@ -164,7 +164,7 @@ struct Attentive<'a, F> {
     got: usize,
 }
 
-impl<F: FnMut(bool)> Read for Attentive<'_, F> {
+impl<F: FnMut(bool)> Read for TickingReader<'_, F> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
             if self.stream.poll_readable(Some(self.tick))? {
@@ -241,7 +241,7 @@ impl Channel {
         tick: Duration,
         tell: impl FnMut(bool),
     ) -> Result<Option<(Frame, usize)>, FrameFailure> {
-        let mut reader = Attentive {
+        let mut reader = TickingReader {
             stream: &mut self.stream,
             tick,
             tell,

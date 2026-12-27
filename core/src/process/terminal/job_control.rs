@@ -1,6 +1,6 @@
 //! The group-owner decision and the terminal input each placement permits.
 
-use super::keys::Ear;
+use super::keys::KeyWatcher;
 use crate::process::cancel::ScopeNode;
 use crate::process::{Membership, Placement, TerminalPermit};
 
@@ -28,12 +28,12 @@ impl Placement {
             GroupOwner::Session {
                 permit: Some(permit),
                 ..
-            } => Self::Tenant(permit.lender().capture()),
+            } => Self::Foreground(permit.lender().capture()),
             GroupOwner::Session {
                 permit: None,
                 interactive: true,
                 home,
-            } => Self::Inherit(Ear::sharing(home.clone())),
+            } => Self::Inherit(KeyWatcher::sharing(home.clone())),
             GroupOwner::Session {
                 permit: None,
                 interactive: false,
@@ -44,7 +44,7 @@ impl Placement {
 
     pub(crate) fn input(&self) -> TerminalInput {
         match self {
-            Self::Inherit(_) | Self::Join(_) | Self::Tenant(_) => TerminalInput::Readable,
+            Self::Inherit(_) | Self::Join(_) | Self::Foreground(_) => TerminalInput::Readable,
             Self::NewSession => TerminalInput::Withheld,
         }
     }

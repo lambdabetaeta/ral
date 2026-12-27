@@ -29,12 +29,12 @@ pub(crate) struct SandboxFeatures {
     /// `--unshare-cgroup` builds, so the cgroup tree is re-rooted on ral's
     /// own; otherwise the payload sees the host's.
     pub(crate) private_cgroup: bool,
-    /// What the kernel's Landlock version probe answered.
+    /// Result of the kernel's Landlock version probe.
     pub(crate) landlock: Landlock,
 }
 
 impl SandboxFeatures {
-    /// What `bwrap` builds here, probed until it has answered.
+    /// Probe the features `bwrap` supports on this host.
     ///
     /// # Errors
     /// No envelope at all, or no answer: neither is kept, so the next launch
@@ -90,7 +90,7 @@ fn built(probe: Result<(), BwrapProbeFailure>) -> Result<bool, BwrapProbeFailure
 /// directory (bwrap 0.10.0).
 fn binds_by_fd(bwrap: &Pinned, trampoline: &Pinned) -> Result<(), BwrapProbeFailure> {
     bwrap_builds(bwrap, trampoline, &[], FdPlan::default())?;
-    let root = super::shown::open_dir_nofollow(&RealPath::universal())
+    let root = super::mount_plan::open_dir_nofollow(&RealPath::universal())
         .map_err(BwrapProbeFailure::RootOpen)?
         .ok_or(BwrapProbeFailure::RootAbsent)?;
     let mount_root_at = |dest: &str| {

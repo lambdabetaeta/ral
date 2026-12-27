@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::error::{Act, Error, HostFile};
+use crate::error::{Error, FileOp, HostFile};
 use crate::site::{Silent, site};
 use crate::spec::BootArtifact;
 
@@ -18,21 +18,25 @@ pub const ROOTFS_WINDOW: u64 = 1 << 27;
 fn inflate(archive: &Path, into: &mut File, expected: &str) -> Result<(), Error> {
     let source = site!(Silent::RootfsInflate, File::open(archive)).map_err(Error::host_file(
         HostFile::GuestImage,
-        Act::Open,
+        FileOp::Open,
         archive,
     ))?;
     let mut decoder = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(
         std::io::BufReader::new(source),
         ROOTFS_WINDOW,
     )
-    .map_err(Error::host_file(HostFile::GuestImage, Act::Read, archive))?;
+    .map_err(Error::host_file(
+        HostFile::GuestImage,
+        FileOp::Read,
+        archive,
+    ))?;
     let mut sink = std::io::BufWriter::new(into);
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
         let n = decoder.read(&mut buf).map_err(Error::host_file(
             HostFile::GuestImage,
-            Act::Unpack,
+            FileOp::Unpack,
             archive,
         ))?;
         if n == 0 {
@@ -41,12 +45,15 @@ fn inflate(archive: &Path, into: &mut File, expected: &str) -> Result<(), Error>
         hasher.update(&buf[..n]);
         sink.write_all(&buf[..n]).map_err(Error::host_file(
             HostFile::GuestImage,
-            Act::Unpack,
+            FileOp::Unpack,
             archive,
         ))?;
     }
-    sink.flush()
-        .map_err(Error::host_file(HostFile::GuestImage, Act::Unpack, archive))?;
+    sink.flush().map_err(Error::host_file(
+        HostFile::GuestImage,
+        FileOp::Unpack,
+        archive,
+    ))?;
     if hex(&hasher.finalize()) != expected {
         return Err(Error::CorruptGuestImage {
             archive: archive.to_path_buf(),
@@ -63,26 +70,27 @@ fn publish(
 ) -> Result<PathBuf, Error> {
     let failed = |act, path: &Path| Error::host_file(HostFile::ImageCache, act, path);
     site!(Silent::RootfsInflate, std::fs::create_dir_all(cache))
-        .map_err(failed(Act::Make, cache))?;
+        .map_err(failed(FileOp::Make, cache))?;
     let path = cache.join(leaf);
     let lock_path = cache.join(format!("{leaf}.lock"));
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     let lease = site!(Silent::RootfsInflate, &options => open(&lock_path))
-        .map_err(failed(Act::Open, &lock_path))?;
-    lease.lock().map_err(failed(Act::Open, &lock_path))?;
-    if site!(Silent::RootfsInflate, &path => try_exists()).map_err(failed(Act::Read, &path))? {
+        .map_err(failed(FileOp::Open, &lock_path))?;
+    lease.lock().map_err(failed(FileOp::Open, &lock_path))?;
+    if site!(Silent::RootfsInflate, &path => try_exists()).map_err(failed(FileOp::Read, &path))? {
         return Ok(path);
     }
-    let mut stage = tempfile::NamedTempFile::new_in(cache).map_err(failed(Act::Create, cache))?;
+    let mut stage =
+        tempfile::NamedTempFile::new_in(cache).map_err(failed(FileOp::Create, cache))?;
     prepare(stage.as_file_mut())?;
     stage
         .as_file()
         .sync_all()
-        .map_err(failed(Act::Flush, stage.path()))?;
+        .map_err(failed(FileOp::Flush, stage.path()))?;
     stage
         .persist_noclobber(&path)
-        .map_err(|cause| failed(Act::Place, &path)(cause.error))?;
+        .map_err(|cause| failed(FileOp::Place, &path)(cause.error))?;
     Ok(path)
 }
 
@@ -193,7 +201,7 @@ impl Layout {
             Rootfs::Packed { archive, checksum } => {
                 let line =
                     site!(Silent::BootMediaProbe, std::fs::read_to_string(&checksum)).map_err(
-                        Error::host_file(HostFile::ImageChecksum, Act::Read, &checksum),
+                        Error::host_file(HostFile::ImageChecksum, FileOp::Read, &checksum),
                     )?;
                 let expected = line
                     .split_whitespace()
@@ -202,7 +210,7 @@ impl Layout {
                         hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
                     })
                     .ok_or_else(|| {
-                        Error::host_file(HostFile::ImageChecksum, Act::Read, &checksum)(
+                        Error::host_file(HostFile::ImageChecksum, FileOp::Read, &checksum)(
                             "expected a 64-digit SHA-256 checksum as the first token",
                         )
                     })?
@@ -281,7 +289,7 @@ mod tests {
                 packed.ready(),
                 Err(Error::HostFile {
                     file: HostFile::ImageChecksum,
-                    act: Act::Read,
+                    act: FileOp::Read,
                     path,
                     ..
                 }) if path == packed.boot.join("rootfs.img.sha256")

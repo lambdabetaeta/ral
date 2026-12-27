@@ -28,14 +28,14 @@ use objc2_virtualization::{
 use crate::dial::DialError;
 use crate::error::{Error, GuestConsole};
 use crate::lifecycle::{
-    BOOT_TIMEOUT, GUEST_DIAL_PATIENCE, Missed, SESSION_BYTES, STOP_GRACE, SessionDisk,
+    BOOT_TIMEOUT, GUEST_DIAL_PATIENCE, SESSION_BYTES, STOP_GRACE, SessionDisk, WaitFailure,
     await_control, stop_within, sweep, unix_seconds,
 };
 use crate::machine::{
     Booted, HALT_DIAL_PATIENCE, Hypervisor, MAX_FOLDERS, Machine, MountError, Socket, StopEvidence,
     Tunnels, UnmountError, Withdrawn, send_halt,
 };
-use crate::shares::{Exposure, Outcome, PLUG_PATIENCE, Shares, numbered};
+use crate::shares::{Outcome, PLUG_PATIENCE, ShareBackend, Shares, numbered};
 use crate::site::{Silent, site};
 use crate::spec::{BootArtifact, SIZE, Share};
 
@@ -351,10 +351,10 @@ fn boot_machine(
                 match events_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
                     Ok(Ready::Connected(socket)) => return Ok(socket),
                     Ok(Ready::Started(Ok(()))) => {}
-                    Ok(Ready::Started(Err(error))) => return Err(Missed::Failed(error)),
-                    Err(RecvTimeoutError::Timeout) => return Err(Missed::Timeout),
+                    Ok(Ready::Started(Err(error))) => return Err(WaitFailure::Failed(error)),
+                    Err(RecvTimeoutError::Timeout) => return Err(WaitFailure::Timeout),
                     Err(RecvTimeoutError::Disconnected) => {
-                        return Err(Missed::Failed(Error::backend(
+                        return Err(WaitFailure::Failed(Error::backend(
                             HYPERVISOR,
                             "the machine's readiness channel closed before the guest connected",
                         )));
@@ -484,7 +484,7 @@ impl Slots {
     }
 }
 
-impl Exposure for Slots {
+impl ShareBackend for Slots {
     /// The slot's index, below `MAX_FOLDERS`.
     type Device = usize;
 

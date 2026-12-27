@@ -2,7 +2,7 @@
 //! Bind by name in kernel-owned trees that unprivileged processes cannot rename into.
 
 use super::Options;
-use super::shown::DenyMask;
+use super::mount_plan::DenyMask;
 use crate::path::{LexicalPath, RealPath, basename, utf8};
 use crate::site::{Silent, site};
 
@@ -81,7 +81,7 @@ fn names(dir: &str) -> Vec<String> {
         .collect()
 }
 
-/// Where `/sys/class/drm/<node>/device` leads.
+/// Target of `/sys/class/drm/<node>/device`.
 fn device_of(node: &str) -> Option<String> {
     let name = basename(node);
     let link = LexicalPath::absolute_str(&format!("{DRM}/{name}/device"))?;

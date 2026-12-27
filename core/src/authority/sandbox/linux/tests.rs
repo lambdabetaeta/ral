@@ -1,7 +1,7 @@
 use super::landlock::{Abi, Landlock, Landlocked};
-use super::shown::{Bind, CGROUP, open_object, own_cgroup};
+use super::mount_plan::{Bind, CGROUP, open_object, own_cgroup};
 use super::{
-    Binds, GpuNodes, Layer, Pinned, SandboxFeatures, Shown, Wrapper, bwrap_argv, bwrap_command,
+    Binds, GpuNodes, Layer, MountPlan, Pinned, SandboxFeatures, Wrapper, bwrap_argv, bwrap_command,
     pin_bwrap,
 };
 use crate::Role;
@@ -71,10 +71,10 @@ fn on(pin: &Pinned, host: SandboxFeatures) -> Wrapper<'_> {
     }
 }
 
-/// What the envelope would show of `policy`.
-fn plan(policy: &SandboxProjection) -> Shown {
+/// Build the envelope's mount plan for `policy`.
+fn plan(policy: &SandboxProjection) -> MountPlan {
     let rendered = policy.fs.rendered().expect("ASCII paths render");
-    Shown::of(&rendered).expect("the plan builds")
+    MountPlan::of(&rendered).expect("the plan builds")
 }
 
 /// Through the fold, as a launch projects a grant: the baseline included.
@@ -120,7 +120,7 @@ fn writing_but(
     SandboxProjection::of(&stack, &host_system_reads(), None).expect("an fs grant projects")
 }
 
-/// What a confined launch came to: its output, or why it never started.
+/// A confined launch's output or startup failure.
 type Ran = Result<std::process::Output, Unstarted>;
 
 /// `sh -c script` started as a command under a grant that only withholds

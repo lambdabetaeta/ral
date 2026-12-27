@@ -21,7 +21,9 @@ mod spec;
 pub mod vz;
 
 pub use dial::{DialBackend, DialError};
-pub use error::{Act, Error, GuestConsole, HostFile, MachineFiles, PowerEvent, Spelling, Worded};
+pub use error::{
+    Error, ErrorDisplay, FileOp, GuestConsole, HostFile, MachineFiles, PowerEvent, Spelling,
+};
 pub use guest_abi::mounts::{FolderName, Survivors};
 pub use machine::{
     Booted, Hypervisor, MAX_FOLDERS, Machine, MountError, Socket, StopEvidence, Tunnels,

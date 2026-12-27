@@ -1,7 +1,5 @@
-//! What clippy cannot say about its own bans: which exemptions exist, whether a
-//! lint group silences them, and whether every member is bound by them.  And the
-//! caller set that stays pinned (ADR `261022_typed-sites`, ADR
-//! `261021_one-path`, ADR `261022_own-files`).
+//! Check Clippy's exemptions, lint groups, workspace coverage, and fixed
+//! caller set (ADRs `261022_typed-sites`, `261021_one-path`, `261022_own-files`).
 //!
 //! `clippy.toml` bans every filesystem, process, network and lock constructor,
 //! and the raw wrappers the walk is made of, under the one lint
@@ -15,8 +13,8 @@
 //! an error.  The enums are the manifest, and `dead_code` reports a variant no
 //! site uses; nothing here keeps a list of them.
 //!
-//! What clippy cannot say is that no *other* exemption exists: the lint is one
-//! lint for every ban, and a hand-written `allow` over any call silences it.
+//! Clippy alone cannot rule out extra exemptions: one lint covers every ban,
+//! and any hand-written `allow` silences it.
 //! [`no_other_exemption_exists`] parses the Rust sources of every workspace
 //! member but `vendor/` with `syn`, and every attribute (or macro body) naming
 //! the lint, its old spelling included, must be one of four.
@@ -120,11 +118,15 @@ const SITE_FILE: &str = "lint/site.rs";
 const STRING_CONTAINMENT_CALLERS: &[(&str, &str, usize)] = &[
     ("core/src/authority/sandbox/linux.rs", ".holds_spelled(", 1),
     (
-        "core/src/authority/sandbox/linux/shown.rs",
+        "core/src/authority/sandbox/linux/mount_plan.rs",
         ".holds_spelled(",
         1,
     ),
-    ("core/src/authority/sandbox/linux/shown.rs", ".rebased(", 1),
+    (
+        "core/src/authority/sandbox/linux/mount_plan.rs",
+        ".rebased(",
+        1,
+    ),
 ];
 
 /// Free-function containment helpers counted by identifier token.

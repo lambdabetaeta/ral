@@ -1,7 +1,7 @@
 //! Windows launch with explicit handle inheritance and Job Object assignment
 //! before resuming the child.
 
-use super::{StdioSpec, Unlanded, Unstarted, prepare_io, refused, windows_args};
+use super::{StdioSpec, UnplacedChild, Unstarted, prepare_io, refused, windows_args};
 use crate::error::Error;
 use crate::fact::{
     BudgetFailure, BudgetSetFailure, LaunchFailure, OsFailure, PrepareCause, PrepareFailure,
@@ -174,10 +174,10 @@ impl Launch {
         self,
         step: &crate::process::group::Step,
         scope: &crate::process::Scope,
-    ) -> super::Created<impl FnOnce(&mut Unlanded<'_>) -> Result<(), Unstarted>> {
+    ) -> super::Created<impl FnOnce(&mut UnplacedChild<'_>) -> Result<(), Unstarted>> {
         scope.poll()?;
         let child = spawn(self, step)?;
-        Ok((child, None, |_: &mut Unlanded<'_>| Ok(())))
+        Ok((child, None, |_: &mut UnplacedChild<'_>| Ok(())))
     }
 }
 

@@ -2489,7 +2489,7 @@ const STAGE_INPUT: &str = "a pipe feeds a stage's standard input, not its argume
 mod tests {
     use super::*;
     use crate::ty::{CompTy, Grade, Row};
-    use crate::typecheck::table::Holds;
+    use crate::typecheck::table::KeyRule;
 
     /// A decoder's call is labelled when it stands in the reported source,
     /// apart from what the report already points at.
@@ -2669,22 +2669,22 @@ mod tests {
         keys: &[
             Key {
                 label: "name",
-                holds: Holds::At(|_| Ty::string()),
+                holds: KeyRule::At(|_| Ty::string()),
                 blank: None,
             },
             Key {
                 label: "handlers",
-                holds: Holds::Handlers,
+                holds: KeyRule::Handlers,
                 blank: Some("[:]"),
             },
             Key {
                 label: "tables",
-                holds: Holds::At(|_| Ty::list(Ty::unit())),
+                holds: KeyRule::At(|_| Ty::list(Ty::unit())),
                 blank: Some("[]"),
             },
             Key {
                 label: "others",
-                holds: Holds::At(|_| Ty::list(Ty::unit())),
+                holds: KeyRule::At(|_| Ty::list(Ty::unit())),
                 blank: Some("[]"),
             },
         ],

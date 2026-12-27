@@ -33,5 +33,5 @@ anchors: [DenyMask, DenyMask::of, an_absent_deny_is_never_mounted_over, building
 
 ## Where
 
-- `DenyMask::of` (`core/src/authority/sandbox/linux/shown.rs`): an absent name is `DenyMask::LeftAbsent`, which renders nothing.
+- `DenyMask::of` (`core/src/authority/sandbox/linux/mount_plan.rs`): an absent name is `DenyMask::LeftAbsent`, which renders nothing.
 - An argv assertion cannot show a sandbox that never launches or a mount that lies, so the argv is pinned by `an_absent_deny_is_never_mounted_over` (`core/src/authority/sandbox/linux/tests/render.rs`) and the host by `building_a_wrapper_never_creates_a_denied_name_on_the_host` (`core/src/authority/sandbox/linux/tests/spawn.rs`), which spawns the wrapper.

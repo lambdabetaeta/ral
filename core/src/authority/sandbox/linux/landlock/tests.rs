@@ -13,9 +13,9 @@ fn whole() -> Vec<RealPath> {
     vec![real("/")]
 }
 
-/// What an unrestricted fs shows: [`whole`], masking nothing.
-fn unmasked() -> Shown {
-    Shown {
+/// Mount plan for an unrestricted filesystem without masks.
+fn unmasked() -> MountPlan {
+    MountPlan {
         binds: Vec::new(),
         tolerated: BTreeSet::new(),
         roots: whole(),
@@ -23,7 +23,7 @@ fn unmasked() -> Shown {
     }
 }
 
-fn wrapper_view(shown: &Shown) -> View<'_> {
+fn wrapper_view(shown: &MountPlan) -> View<'_> {
     View::Wrapper {
         shown,
         writes: None,
@@ -83,9 +83,8 @@ fn an_exec_restricting_grant_is_refused_without_landlock() {
     }
 }
 
-/// What a view enters by the kernel's ABI, for a restricted exec and for an
-/// unrestricted one: `Refer` rides every layer from ABI 2, or a cross-directory
-/// rename would fail; scopes are the host's alone, a guest's jail having its own.
+/// Check ABI-dependent rights with and without exec restrictions. From ABI 2,
+/// every layer needs `Refer` for cross-directory renames. Only the host adds scopes.
 #[test]
 fn a_layer_handles_what_its_view_and_its_kernel_need() {
     let (exec, refer) = (Rights::EXECUTE, Rights::EXECUTE | Rights::REFER);
@@ -197,8 +196,7 @@ fn tree() -> (tempfile::TempDir, PathBuf) {
     (tmp, d)
 }
 
-/// What [`expand`] hands its sink, each handle checked against its name,
-/// and whether it stands for a hierarchy.
+/// Collect [`expand`]'s names and hierarchy flags, checking each handle against its name.
 fn expanded(rules: &[Rule], walks: bool) -> Result<BTreeSet<(PathBuf, bool)>, RulesetFailure> {
     expanded_masking(rules, &whole(), walks, &[])
 }
@@ -219,9 +217,9 @@ fn expanded_in(
     walks: bool,
     masks: &[RealPath],
 ) -> Result<BTreeSet<(PathBuf, bool)>, RulesetFailure> {
-    use super::super::shown::{Deny, DenyMask};
+    use super::super::mount_plan::{Deny, DenyMask};
     use std::os::unix::fs::MetadataExt;
-    let shown = Shown {
+    let shown = MountPlan {
         roots: roots.to_vec(),
         denies: masks
             .iter()
@@ -404,8 +402,8 @@ fn an_unsearched_directory_is_walked_only_in_the_others_within() {
     assert_eq!(of(&rules), admits(&d, &within));
 }
 
-/// Where vetoes do not walk, a vetoed name costs no listing; where they
-/// do, it is gone from every directory.
+/// Without walking vetoes, a vetoed name costs no listing. With walking vetoes,
+/// the name is excluded from every directory.
 #[test]
 fn a_veto_is_carried_only_where_vetoes_walk() {
     let (_tmp, d) = tree();
@@ -682,7 +680,7 @@ fn socket_positions(fs: &FsProjection, view: View<'_>) -> BTreeSet<RealPath> {
 #[test]
 fn written_sockets_are_lowered_onto_the_bind_roots() {
     let tmp = tempfile::tempdir().unwrap();
-    let shown = Shown {
+    let shown = MountPlan {
         roots: vec![real(tmp.path())],
         ..unmasked()
     };
@@ -722,7 +720,7 @@ fn a_denied_place_admits_no_socket_and_its_siblings_do() {
     let _bound = ["/w/on/denied/s", "/w/on/s", "/w/s"]
         .map(|name| UnixListener::bind(tree.path(name)).unwrap());
     std::os::unix::fs::symlink(tree.path("/w/on/denied"), tree.path("/w/link")).unwrap();
-    let shown = Shown {
+    let shown = MountPlan {
         roots: vec![real(tmp.path())],
         ..unmasked()
     };

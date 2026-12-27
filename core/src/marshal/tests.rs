@@ -43,11 +43,11 @@ fn parent() -> Json {
     serde_json::from_slice(&core_shell().marshal(&SpawnGrant::Inherit).0).unwrap()
 }
 
-/// A parent with one row, binding `x` to `foot`.
-fn parent_over(foot: &Json) -> Json {
+/// A parent with one row binding `x` to `scalar`.
+fn parent_over(scalar: &Json) -> Json {
     let mut parent = parent();
     parent["rows"] =
-        json!([{"Env": [["x", {"value": {"tags": [], "foot": foot}, "scheme": null}]]}]);
+        json!([{"Env": [["x", {"value": {"tags": [], "foot": scalar}, "scheme": null}]]}]);
     parent["env"] = json!(null);
     parent
 }

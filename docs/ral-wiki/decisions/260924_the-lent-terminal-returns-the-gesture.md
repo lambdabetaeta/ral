@@ -2,7 +2,7 @@
 status: active
 verified_at_commit: 1a05dbbd7
 verified_at_date: 2026-12-26
-anchors: [TerminalSnapshot, Ear, TerminalGuard::reported_cause, WaitOutcome::cancelled_by, Placement::command]
+anchors: [TerminalSnapshot, KeyWatcher, TerminalGuard::reported_cause, WaitOutcome::cancelled_by, Placement::command]
 ---
 
 # The lent terminal returns the gesture
@@ -23,7 +23,7 @@ anchors: [TerminalSnapshot, Ear, TerminalGuard::reported_cause, WaitOutcome::can
 
 ## Rejected
 
-- **ral keeps its own pgid for lone children**, so ral hears Ctrl-C itself. It would make ral the ear of a program that interprets Ctrl-C itself, such as an editor, a REPL or `less`, and take the key from it.
+- **ral keeps its own pgid for lone children**, so ral hears Ctrl-C itself. Installing a key watcher there would take Ctrl-C from a program that interprets it itself, such as an editor, a REPL or `less`.
 - **A seat enum** recording where each child sits and read by every consumer: nobody needs the whole fact, only the loan, the group or the input policy that answers their question.
 - **An anchor for every lent command, a lone one too**, so that there is one way to lend. A key pressed after a lone command's exit and before ral has the terminal back goes to a group that holds only a zombie, and is lost; an anchor would hear it. Interactive bash loses the same keys: the first Ctrl-C ends an endless loop of `/bin/true` in some 47 of 60 tries in either. Against it: `^true` takes 1.3 ms, 3.5 with ral re-executed as the anchor and 2.3 with a bare fork of it. Few lines would go, for Windows and commands that are lent nothing keep the lone way, and the anchor would need a second policy, since a lone `python3` or `less` handles Ctrl-C and must live.
 
@@ -36,7 +36,7 @@ anchors: [TerminalSnapshot, Ear, TerminalGuard::reported_cause, WaitOutcome::can
 
 ## Where
 
-- `core/src/process/terminal/loan.rs`: `TerminalGuard::reclaim`; `terminal/keys.rs`: `Ear`; `process/signal/unix.rs`: `terminal_cancel_cause`.
+- `core/src/process/terminal/loan.rs`: `TerminalGuard::reclaim`; `terminal/keys.rs`: `KeyWatcher`; `process/signal/unix.rs`: `terminal_cancel_cause`.
 - `core/src/process/outcome.rs`: `WaitOutcome::cancelled_by`.
 - `core/src/process/terminal/job_control.rs`: `Placement::command`; `core/src/shell/exec/pipeline/group.rs`: `read_anchor_reports`.
 - Pinned by `a_terminal_signal_cancels_the_run_and_keeps_the_strongest_cause` and, on Windows, `a_console_death_reports_no_cancellation` in `terminal/keys.rs`.

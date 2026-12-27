@@ -47,7 +47,7 @@ anchors: [SandboxFeatures, bwrap_argv, Ownership, cgroup_tree, LINUX_LISTED, PID
 
 ## Where
 
-- `SandboxFeatures` (`core/src/authority/sandbox/linux/host.rs`) probes the namespaces; `bwrap_argv` (`core/src/authority/sandbox/linux.rs`) emits them; `cgroup_tree` (`core/src/authority/sandbox/linux/shown.rs`) re-roots the cgroup tree.
+- `SandboxFeatures` (`core/src/authority/sandbox/linux/host.rs`) probes the namespaces; `bwrap_argv` (`core/src/authority/sandbox/linux.rs`) emits them; `cgroup_tree` (`core/src/authority/sandbox/linux/mount_plan.rs`) re-roots the cgroup tree.
 - The `/sys` and `/etc` narrowing is `LINUX_LISTED` (`core/src/authority/grant/toolchains.rs`); pinned by `sys_is_narrowed_to_what_sizes_a_program_and_the_cgroup_tree_is_the_payloads` (`core/src/authority/sandbox/linux/tests/render.rs`).
 - The group's pidfd: `core/src/process/group/pidfd.rs`.
 - Spawning tests in `core/src/authority/sandbox/linux/tests/spawn.rs`: `a_confined_payload_gets_its_grace_signal_not_the_monitors`, `the_envelope_shows_a_payload_its_own_processes_and_cgroup`; `what_a_confined_command_left_in_its_group_ends_with_it` (`linux/tests/handshake.rs`); and `a_cancelled_confined_pipeline_stage_gets_its_grace_signal` (`ral/tests/integration/assurance/pipeline.rs`).

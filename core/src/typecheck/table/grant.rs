@@ -4,7 +4,7 @@
 //! The vocabularies follow `EditorVerb`, `ShellVerb`, `Selector`, and
 //! `PathBase`.
 
-use super::{Holds, Key, Table, Vocab};
+use super::{Key, KeyRule, Table, Vocab};
 use crate::authority::grant::freeze::{PathBase, Selector};
 use crate::authority::policy::{EditorVerb, ShellVerb};
 use crate::fact::Vocabulary;
@@ -19,8 +19,8 @@ use strum::VariantArray;
 pub(super) static GRANT: Table = Table {
     form: "grant",
     keys: &[
-        key("allow", Holds::Table(&ALLOW)),
-        key("deny", Holds::Table(&DENY)),
+        key("allow", KeyRule::Table(&ALLOW)),
+        key("deny", KeyRule::Table(&DENY)),
     ],
     total: false,
 };
@@ -37,16 +37,16 @@ const fn side(form: &'static str) -> Table {
 }
 
 static SUBJECTS: [Key; 7] = [
-    key("read", Holds::Tags(&PLACE)),
-    key("write", Holds::Tags(&PLACE)),
-    key("run", Holds::Tags(&PROGRAM)),
-    key("net", Holds::Tags(&NET)),
-    key("gpu", Holds::Tags(&GPU)),
-    key("editor", Holds::Tags(&EDITOR)),
-    key("shell", Holds::Tags(&SHELL)),
+    key("read", KeyRule::Tags(&PLACE)),
+    key("write", KeyRule::Tags(&PLACE)),
+    key("run", KeyRule::Tags(&PROGRAM)),
+    key("net", KeyRule::Tags(&NET)),
+    key("gpu", KeyRule::Tags(&GPU)),
+    key("editor", KeyRule::Tags(&EDITOR)),
+    key("shell", KeyRule::Tags(&SHELL)),
 ];
 
-const fn key(label: &'static str, holds: Holds) -> Key {
+const fn key(label: &'static str, holds: KeyRule) -> Key {
     Key {
         label,
         holds,

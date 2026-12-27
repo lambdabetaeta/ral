@@ -71,18 +71,18 @@ fn position_of(args: &[String], piece: &[&str]) -> Option<usize> {
     args.windows(piece.len()).position(|w| w == piece)
 }
 
-/// Where `op` mounts a lent handle at `dest`, whatever its slot.
+/// Argument index of `op` mounting any lent handle at `dest`.
 fn bound(args: &[String], op: &str, dest: &Path) -> Option<usize> {
     (args.windows(3))
         .position(|w| w[0] == op && w[1].parse::<i32>().is_ok() && Path::new(&w[2]) == dest)
 }
 
-/// Where a denied file is masked by a node nothing may open.
+/// Argument index of the unreadable node masking a denied file.
 fn node_mask(args: &[String], at: &Path) -> Option<usize> {
     position_of(args, &["--ro-bind", "/dev/null", at.to_str().unwrap()])
 }
 
-/// Where a denied directory is masked by a tmpfs nothing may write.
+/// Argument index of the unwritable tmpfs masking a denied directory.
 fn dir_mask(args: &[String], at: &Path) -> Option<usize> {
     position_of(args, &["--perms", "0000", "--tmpfs", at.to_str().unwrap()])
 }
@@ -181,9 +181,8 @@ fn an_absent_deny_is_never_mounted_over() {
     }
 }
 
-/// What stands at a deny is read once, into the plan: a name whose kind
-/// changes afterwards is masked by bwrap, and kept from Landlock, as it
-/// stood then, so no scratch tmpfs Landlock admitted from above can exist.
+/// Both bwrap and Landlock use the kind recorded at planning time, so Landlock
+/// cannot admit a bwrap scratch tmpfs by mistake.
 #[test]
 fn bwrap_and_landlock_take_each_denys_mask_from_one_read() {
     let (_tmp, dir) = tmp();
@@ -281,7 +280,7 @@ fn a_deny_that_hides_proc_is_refused() {
     }
 }
 
-/// The `Shown` binds beneath `dir`, by name relative to it, the baseline left
+/// The `Layer::Shown` binds beneath `dir`, by name relative to it, the baseline left
 /// out.
 fn shown_within(policy: &SandboxProjection, dir: &Path) -> Vec<(String, FsOp)> {
     let binds = binds(policy);
@@ -394,7 +393,7 @@ fn opened_after(
     let rendered = restricted(&[data], &[], &[]).fs.rendered().unwrap();
     between();
     let mut fds = FdPlan::default();
-    let shown = Shown::of(&rendered).expect("the plan builds");
+    let shown = MountPlan::of(&rendered).expect("the plan builds");
     Binds::open(&on(&stand_in(), WHOLE), shown, &mut fds).map(|binds| (binds, fds))
 }
 
@@ -458,7 +457,7 @@ fn a_pinned_directory_turned_link_refuses_the_launch() {
     std::fs::rename(&p, dir.join("moved")).unwrap();
     symlink(&elsewhere, &p).unwrap();
     assert_eq!(
-        Shown::of(&rendered).err(),
+        MountPlan::of(&rendered).err(),
         Some(crate::fact::ProjectionFailure::PinnedDirectoryRedirected {
             granted: crate::path::shown(&p),
             reached: crate::path::shown(&elsewhere),
@@ -817,7 +816,7 @@ fn the_launcher_is_the_pinned_bwrap() {
 fn projection_open_errors_keep_custom_io_causes_before_os_fallback() {
     use crate::fact::{IoCause, IoLeaf, PathIoLeaf, ProjectionOpenFailure};
     let cause = IoCause::new(IoLeaf::Path(PathIoLeaf::NotHeld));
-    let failure = super::super::shown::open_failure(
+    let failure = super::super::mount_plan::open_failure(
         crate::test_helper::trace("/fixture").real(),
         &std::io::Error::other(cause.clone()),
     );

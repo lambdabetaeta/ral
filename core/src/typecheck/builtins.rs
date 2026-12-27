@@ -8,7 +8,9 @@
 
 use super::error::ArmTarget;
 use super::unify::{TyId, Unifier};
-use crate::fact::{Claim, DirEntry, ErrorRecord, FileInfo, Io, Observation, Receipt, WorkerRow};
+use crate::fact::{
+    DirEntry, ErrorRecord, FileInfo, Io, Observation, Receipt, StatedFailure, WorkerRow,
+};
 use crate::process::CancelCause;
 use crate::syntax::Name;
 use crate::ty::{
@@ -39,13 +41,13 @@ pub enum Convention {
     /// First-class as `$name`; curried application leaves an η residual while partial.
     Value(TypeRule),
     /// An argv builtin is available to bare command heads; `^name` bypasses it.
-    /// The body receives the original values of what its row [`Takes`].
-    Argv(Takes),
+    /// [`ArgvAdmits`] checks the arguments; the body receives the original values.
+    Argv(ArgvAdmits),
 }
 
 /// Arguments admitted before opening the call's redirects.
 #[derive(Debug, Clone, Copy)]
-pub enum Takes {
+pub enum ArgvAdmits {
     /// Every value but `()`.
     Printable,
     /// Arguments that can become program words.
@@ -417,8 +419,8 @@ pub(crate) fn poll_variant(value_ty: Ty) -> Ty {
 /// Scheme factories for builtin entries.
 pub mod scheme {
     use super::{
-        Binders, Claim, CompTy, DirEntry, ErrorRecord, FileInfo, Grade, Kind, Receipt, Row, Ty,
-        WorkerRow, closed_record, command, fun, poll_variant, pure, thunk,
+        Binders, CompTy, DirEntry, ErrorRecord, FileInfo, Grade, Kind, Receipt, Row, StatedFailure,
+        Ty, WorkerRow, closed_record, command, fun, poll_variant, pure, thunk,
     };
     use crate::ty::TyNode;
     use crate::ty::Typed as _;
@@ -635,7 +637,10 @@ pub mod scheme {
     }
 
     pub(crate) fn fail(binders: &mut Binders) -> Ty {
-        thunk(fun(written(&Claim::ty(), binders), divergent(binders)))
+        thunk(fun(
+            written(&StatedFailure::ty(), binders),
+            divergent(binders),
+        ))
     }
 
     pub(crate) fn raise(binders: &mut Binders) -> Ty {
@@ -675,7 +680,7 @@ mod tests {
     fn an_argv_row_has_a_fixed_command_scheme() {
         let decl = Decl::new(
             Cow::Borrowed("host"),
-            Convention::Argv(Takes::Printable),
+            Convention::Argv(ArgvAdmits::Printable),
             "",
             false,
         );

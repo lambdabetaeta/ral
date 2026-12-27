@@ -10,7 +10,7 @@ covers_paths: [core/src/builtin.rs, core/src/shell/builtins/, core/src/shell/bui
 
 ## The row
 
-- `builtin.rs` (crate root) — `BuiltinEntry`, a checker-facing `Decl` plus a `BuiltinBody`: `Static` and `Captured` take `(&[Value], &Mooring<'_>, &mut Shell)`, `Boundary` also the `Site` the checker solved at the call. `BuiltinTable` is a shell's installed set; `Runtime::install_set` (`shell/runtime/state/construct.rs`) installs value builtins in the signature and argv builtins in the handler stack. An argv row also says what it `Takes`, which the machine judges by.
+- `builtin.rs` (crate root) — `BuiltinEntry`, a checker-facing `Decl` plus a `BuiltinBody`: `Static` and `Captured` take `(&[Value], &Mooring<'_>, &mut Shell)`, `Boundary` also the `Site` the checker solved at the call. `BuiltinTable` is a shell's installed set; `Runtime::install_set` (`shell/runtime/state/construct.rs`) installs value builtins in the signature and argv builtins in the handler stack. The machine checks arguments against the argv row's `ArgvAdmits` rule.
 - `typecheck/builtins.rs` — `Decl`, `Convention`, `TypeRule`, `Manifest`, `scheme::*`. `Convention::Value` carries a scheme factory; `BuiltinEntry::argv` sets `Convention::Argv`, with type `[String] → Command` ([[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]]); arity is read off the closed scheme ([[invariants/a-function-has-fixed-arity|a-function-has-fixed-arity]]).
 - `BuiltinEntry::call_body` — the declared scheme, not the body, is authoritative: a row whose scheme settles at `Unit` answers `Unit` (asserted in debug builds).
 

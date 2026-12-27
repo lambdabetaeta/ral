@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use super::win;
-use crate::error::{Act, Error, HostFile};
+use crate::error::{Error, FileOp, HostFile};
 use crate::lifecycle::aside_spelling;
 use crate::site::{Silent, site};
 
@@ -93,7 +93,7 @@ impl Console {
         let name = pipe_name(id);
         let refused = |cause: std::io::Error| Error::HostFile {
             file: HostFile::ConsolePipe,
-            act: Act::Create,
+            act: FileOp::Create,
             path: PathBuf::from(&name),
             cause: cause.to_string(),
         };
@@ -259,14 +259,14 @@ pub(super) fn discard(log: Option<&Path>) {
 pub(super) fn open_log(log: Log, cache: &Path, id: &str) -> Result<(PathBuf, File), Error> {
     site!(Silent::ConsoleLogOpen, std::fs::create_dir_all(cache)).map_err(Error::host_file(
         HostFile::MachineCache,
-        Act::Make,
+        FileOp::Make,
         cache,
     ))?;
     sweep(cache);
     let path = cache.join(format!("{}{id}{LOG_SUFFIX}", log.prefix()));
     let file = site!(Silent::ConsoleLogOpen, File::create(&path)).map_err(Error::host_file(
         log.file(),
-        Act::Create,
+        FileOp::Create,
         &path,
     ))?;
     Ok((path, file))
@@ -422,7 +422,7 @@ mod tests {
                 err,
                 Error::HostFile {
                     file: HostFile::ConsolePipe,
-                    act: Act::Create,
+                    act: FileOp::Create,
                     ..
                 }
             ),

@@ -45,8 +45,8 @@ fn excludes_unit(nodes: &Nodes, id: ValIx) -> bool {
     nodes[id].shape.excludes_unit()
 }
 
-/// A variable met by the scan, with what its `∀` binder says of it.
-struct Met {
+/// A variable found by the scan, with its `∀` binder annotation.
+struct ScannedVar {
     var: Var,
     weak: bool,
     /// A kind (`:numeric`) or depth (`^d`), as the prefix writes it.
@@ -60,7 +60,7 @@ struct Scan<'a> {
     visited: Vec<bool>,
     on_stack: Vec<bool>,
     seen: HashSet<Var>,
-    met: Vec<Met>,
+    met: Vec<ScannedVar>,
     mus: Vec<Ix>,
 }
 
@@ -82,7 +82,7 @@ impl<'a> Scan<'a> {
 
     fn meet(&mut self, var: Var, weak: bool, annotation: String) {
         if self.seen.insert(var) {
-            self.met.push(Met {
+            self.met.push(ScannedVar {
                 var,
                 weak,
                 annotation,
@@ -218,7 +218,7 @@ impl<'a> Renderer<'a> {
                 .next()
                 .expect("an alphabet never runs out")
         };
-        let marked = |met: &Met| mode == Mode::Scheme && met.weak;
+        let marked = |met: &ScannedVar| mode == Mode::Scheme && met.weak;
         let mut names: HashMap<_, _> = scan
             .met
             .iter()
@@ -386,7 +386,7 @@ impl fmt::Display for Scheme {
             Var::Grade(_) => 2,
             Var::Row(_) => 3,
         };
-        let mut binders: Vec<&Met> = scan.met.iter().filter(|met| !met.weak).collect();
+        let mut binders: Vec<&ScannedVar> = scan.met.iter().filter(|met| !met.weak).collect();
         binders.sort_by_key(|met| sort(&met.var));
         if !binders.is_empty() {
             let prefix: Vec<String> = binders

@@ -62,7 +62,7 @@ mod tests {
     use crate::path::{Excluded, Trace, utf8};
     #[cfg(unix)]
     use crate::test_helper::{located, stack, trace};
-    use crate::typecheck::table::{Form as TableForm, Holds, Table, declared};
+    use crate::typecheck::table::{Form as TableForm, KeyRule, Table, declared};
     use std::path::Path;
     #[cfg(unix)]
     use std::path::PathBuf;
@@ -148,8 +148,7 @@ mod tests {
 
     // ── refusals ──
 
-    /// What the types of a grant do not say is refused at its place, and any
-    /// other misfit too, in a grant that a host sends.
+    /// Grant decoding reports the location of each invalid host-supplied field.
     #[test]
     fn a_refusal_names_its_place_and_its_cause() {
         for (value, side, says) in [
@@ -267,7 +266,7 @@ mod tests {
         };
         unknown(&rec([("bogus", Value::UNIT)]), table);
         for key in table.keys {
-            if let Holds::Table(inner) = &key.holds {
+            if let KeyRule::Table(inner) = &key.holds {
                 let nested = written.as_map("test").unwrap().get(key.label).unwrap();
                 assert_eq!(keys(nested), offered(inner), "{}", key.label);
                 unknown(&on(key.label, "bogus", []), inner);

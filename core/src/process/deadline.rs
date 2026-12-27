@@ -103,17 +103,17 @@ impl Deadline {
 
     /// Return `None` if disarmed, or `Some` if the deadline thread already
     /// claimed the action.
-    pub fn disarm(mut self) -> Option<Claimed> {
+    pub fn disarm(mut self) -> Option<FiringWait> {
         let Entry { armed, fired } = self.0.take()?;
         let disarmed = armed.swap(false, Ordering::AcqRel);
-        (!disarmed).then_some(Claimed(fired))
+        (!disarmed).then_some(FiringWait(fired))
     }
 }
 
 /// A firing the daemon claimed before it could be disarmed.
-pub struct Claimed(Landed);
+pub struct FiringWait(Landed);
 
-impl Claimed {
+impl FiringWait {
     /// Block until the claimed action finishes. Do not call from a deadline action.
     pub fn wait(self) {
         let (landed, cv) = &*self.0;

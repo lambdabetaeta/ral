@@ -294,7 +294,7 @@ impl Line {
         within: Option<&'a Scope>,
     ) -> Result<Request<'a>, Unanswered> {
         let mut wait = Wait::new(self, within, within.is_none() && !is_run);
-        let mut strikes = Strikes {
+        let mut strikes = PendingStops {
             run: is_run.then_some(id),
             struck: None,
         };
@@ -389,12 +389,12 @@ impl<'a> Wait<'a> {
 
 /// The stops of a run, as the engine is told of them. One can go ahead of its dispatch: the engine
 /// then opens the run born cancelled. A probe takes none.
-struct Strikes {
+struct PendingStops {
     run: Option<DispatchId>,
     struck: Option<CancelCause>,
 }
 
-impl Strikes {
+impl PendingStops {
     /// Tell of `stop` if it is stronger than the last.
     fn tell(&mut self, line: &Line, state: &mut State, stop: Option<CancelCause>) {
         if let (Some(dispatch), Some(cause)) = (self.run, stop)
@@ -411,7 +411,7 @@ impl Strikes {
 pub(super) struct Request<'a> {
     wait: Wait<'a>,
     id: DispatchId,
-    strikes: Strikes,
+    strikes: PendingStops,
 }
 
 impl Request<'_> {

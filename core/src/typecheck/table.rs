@@ -28,7 +28,7 @@ pub enum Form {
 }
 
 /// Type constraint on a table label.
-pub enum Holds {
+pub enum KeyRule {
     /// Held at the scheme `rule` draws, instantiated at the occurrence as a
     /// builtin's is.
     At(TypeRule),
@@ -122,7 +122,7 @@ impl Vocab {
 /// One label a table names.
 pub struct Key {
     pub label: &'static str,
-    pub holds: Holds,
+    pub holds: KeyRule,
     /// Source text of the key's empty value, when one is declared.
     pub blank: Option<&'static str>,
 }
@@ -131,31 +131,31 @@ impl Key {
     /// The type this key holds, drawn under `b`.
     pub(super) fn ty(&self, b: &mut Binders) -> Ty {
         match self.holds {
-            Holds::At(rule) => rule(b),
-            Holds::Tag(vocab) => vocab.ty(b),
-            Holds::Tags(vocab) => Ty::list(vocab.ty(b)),
-            Holds::Env => Ty::map(Ty::string()),
-            Holds::Table(sub) => sub.ty(b),
-            Holds::Each(sub, _) => Ty::list(sub.ty(b)),
-            Holds::Handlers => handlers_ty(),
-            Holds::CatchAll => unreachable!("only within's partial table holds a catch-all"),
+            KeyRule::At(rule) => rule(b),
+            KeyRule::Tag(vocab) => vocab.ty(b),
+            KeyRule::Tags(vocab) => Ty::list(vocab.ty(b)),
+            KeyRule::Env => Ty::map(Ty::string()),
+            KeyRule::Table(sub) => sub.ty(b),
+            KeyRule::Each(sub, _) => Ty::list(sub.ty(b)),
+            KeyRule::Handlers => handlers_ty(),
+            KeyRule::CatchAll => unreachable!("only within's partial table holds a catch-all"),
         }
     }
 
     /// The reason a clash at this key is worded by.
     pub(super) fn why(&self, table: &Table) -> Reason {
         match self.holds {
-            Holds::Table(sub) => Reason::Declared(sub),
-            Holds::Each(sub, written) => Reason::Each {
+            KeyRule::Table(sub) => Reason::Declared(sub),
+            KeyRule::Each(sub, written) => Reason::Each {
                 key: self.label,
                 table: sub,
                 written,
             },
-            Holds::Tag(vocab) | Holds::Tags(vocab) => Reason::Vocabulary(vocab),
-            Holds::Env => Reason::Collection(Collection::Env),
-            Holds::Handlers => Reason::Collection(Collection::Handlers),
-            Holds::CatchAll => Reason::StandsIn(ArmTarget::EveryCommand),
-            Holds::At(_) => Reason::OptionField {
+            KeyRule::Tag(vocab) | KeyRule::Tags(vocab) => Reason::Vocabulary(vocab),
+            KeyRule::Env => Reason::Collection(Collection::Env),
+            KeyRule::Handlers => Reason::Collection(Collection::Handlers),
+            KeyRule::CatchAll => Reason::StandsIn(ArmTarget::EveryCommand),
+            KeyRule::At(_) => Reason::OptionField {
                 form: table.form,
                 key: self.label,
             },
@@ -217,7 +217,7 @@ impl Table {
     }
 
     /// The constraint on `label`, or `None` if the table does not name it.
-    pub fn holds(&self, label: &str) -> Option<&Holds> {
+    pub fn holds(&self, label: &str) -> Option<&KeyRule> {
         self.keys
             .iter()
             .find(|k| k.label == label)
@@ -234,22 +234,22 @@ static WITHIN: Table = Table {
     keys: &[
         Key {
             label: "dir",
-            holds: Holds::At(|_| Ty::string()),
+            holds: KeyRule::At(|_| Ty::string()),
             blank: None,
         },
         Key {
             label: "env",
-            holds: Holds::Env,
+            holds: KeyRule::Env,
             blank: None,
         },
         Key {
             label: "handler",
-            holds: Holds::CatchAll,
+            holds: KeyRule::CatchAll,
             blank: None,
         },
         Key {
             label: "handlers",
-            holds: Holds::Handlers,
+            holds: KeyRule::Handlers,
             blank: None,
         },
     ],
@@ -262,57 +262,57 @@ static RC: Table = Table {
     keys: &[
         Key {
             label: "umask",
-            holds: Holds::Tag(&SETTING_STRING),
+            holds: KeyRule::Tag(&SETTING_STRING),
             blank: Some("`inherit"),
         },
         Key {
             label: "limits",
-            holds: Holds::Table(&LIMITS),
+            holds: KeyRule::Table(&LIMITS),
             blank: Some(LIMITS_BLANK),
         },
         Key {
             label: "env",
-            holds: Holds::Env,
+            holds: KeyRule::Env,
             blank: Some("[:]"),
         },
         Key {
             label: "prompt",
-            holds: Holds::Tag(&SETTING_PROMPT),
+            holds: KeyRule::Tag(&SETTING_PROMPT),
             blank: Some("`inherit"),
         },
         Key {
             label: "handlers",
-            holds: Holds::Handlers,
+            holds: KeyRule::Handlers,
             blank: Some("[:]"),
         },
         Key {
             label: "edit-mode",
-            holds: Holds::At(|_| Ty::string()),
+            holds: KeyRule::At(|_| Ty::string()),
             blank: Some("emacs"),
         },
         Key {
             label: "bell",
-            holds: Holds::At(|_| Ty::bool()),
+            holds: KeyRule::At(|_| Ty::bool()),
             blank: Some("false"),
         },
         Key {
             label: "surface",
-            holds: Holds::At(|_| Ty::string()),
+            holds: KeyRule::At(|_| Ty::string()),
             blank: Some("readline"),
         },
         Key {
             label: "recursion-limit",
-            holds: Holds::Tag(&SETTING_INT),
+            holds: KeyRule::Tag(&SETTING_INT),
             blank: Some("`inherit"),
         },
         Key {
             label: "startup",
-            holds: Holds::Tag(&SETTING_BLOCK),
+            holds: KeyRule::Tag(&SETTING_BLOCK),
             blank: Some("`inherit"),
         },
         Key {
             label: "theme",
-            holds: Holds::Table(&THEME),
+            holds: KeyRule::Table(&THEME),
             blank: Some(THEME_BLANK),
         },
     ],
@@ -325,7 +325,7 @@ static PLUGINS: Table = Table {
     form: "plugins file",
     keys: &[Key {
         label: "plugins",
-        holds: Holds::Each(&manifest::MANIFEST, manifest::LISTING),
+        holds: KeyRule::Each(&manifest::MANIFEST, manifest::LISTING),
         blank: Some("[]"),
     }],
     total: true,
@@ -338,7 +338,7 @@ macro_rules! setting_table {
             form: $form,
             keys: &[$(Key {
                 label: $label,
-                holds: Holds::Tag(&$vocab),
+                holds: KeyRule::Tag(&$vocab),
                 blank: Some("`inherit"),
             }),+],
             total: true,
@@ -542,7 +542,7 @@ fn vocab_clash(
 
 #[cfg(test)]
 mod tests {
-    use super::{Form, Holds, Key, Reason, Table, declared};
+    use super::{Form, Key, KeyRule, Reason, Table, declared};
     use crate::test_helper::{core_schemes, plugins_source, rc_source};
     use crate::ty::{Binders, Ty};
     use crate::typecheck::tests::{accepts, check, refuses};
@@ -573,7 +573,7 @@ mod tests {
             }
             seen.push(table);
             pending.extend(table.keys.iter().filter_map(|key| match key.holds {
-                Holds::Table(sub) | Holds::Each(sub, _) => Some(sub),
+                KeyRule::Table(sub) | KeyRule::Each(sub, _) => Some(sub),
                 _ => None,
             }));
         }
@@ -585,9 +585,9 @@ mod tests {
         for table in all_tables() {
             for key in table.keys {
                 match key.holds {
-                    Holds::CatchAll => assert!(!table.total, "{}: {}", table.form, key.label),
-                    Holds::Table(sub) if table.total => assert!(sub.total, "{}", sub.form),
-                    Holds::Each(sub, _) => assert!(sub.total, "{}", sub.form),
+                    KeyRule::CatchAll => assert!(!table.total, "{}: {}", table.form, key.label),
+                    KeyRule::Table(sub) if table.total => assert!(sub.total, "{}", sub.form),
+                    KeyRule::Each(sub, _) => assert!(sub.total, "{}", sub.form),
                     _ => {}
                 }
             }
@@ -604,7 +604,7 @@ mod tests {
         }
         for key in (declared(Form::Rc).keys.iter()).chain(declared(Form::Plugins).keys) {
             assert!(key.blank.is_some(), "{}", key.label);
-            let Holds::Table(table) = &key.holds else {
+            let KeyRule::Table(table) = &key.holds else {
                 continue;
             };
             let nested = |key: &Key| format!("{}: {}", key.label, key.blank.unwrap());
@@ -891,12 +891,12 @@ mod tests {
             keys: &[
                 Key {
                     label: "a",
-                    holds: Holds::At(|_| Ty::bool()),
+                    holds: KeyRule::At(|_| Ty::bool()),
                     blank: None,
                 },
                 Key {
                     label: "b",
-                    holds: Holds::At(|_| Ty::string()),
+                    holds: KeyRule::At(|_| Ty::string()),
                     blank: None,
                 },
             ],

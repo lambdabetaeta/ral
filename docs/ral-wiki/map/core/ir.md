@@ -15,7 +15,7 @@ covers_paths: [core/src/ir.rs, core/src/ir/tests.rs]
 - `Exec { head, argv, redirects, site }` with `CommandWord`/`CommandName` (the structured head) and `Box<[ValListElem]>` (argument slots admitting spreads). `argv_positional` and `argv_arity` recognise spread-free arguments; `site` is the boundary's `SiteCell`, `None` off a boundary.
 - `Node<S>`, `Occ`, `Mentions` — a node shares its shape with the names it mentions, computed on first use; `ThunkNode`, `FieldsNode` and `GroupNode` are the aliases, and `Fields` is a sorted sequence of distinct keys. Serde carries the shape alone, so a decoded node recomputes its occ.
 - `synthetic` and `is_synthetic` mint and recognise compiler-written names (`%…`).
-- `Part` and `Way` — what a term is made of. `Part::each` shows every part directly beneath one, with the way there as the encoding spells it. It is the one traversal: `Mentions` collects names by it, and `marshal/read/ir.rs` admits a decoded term by it ([[map/core/transport|transport]]).
+- `Part` and `TermPath` — a term's components and their paths. `Part::each` visits each immediate component with its path as spelled in the encoding. It is the one traversal: `Mentions` collects names by it, and `marshal/read/ir.rs` admits a decoded term by it ([[map/core/transport|transport]]).
 - Shared surface vocabulary (`Name`, `Pattern`, `BinaryOp`, `Redirects`) lives below `ir` in [[map/core/syntax|syntax]].
 
 Evaluated runtime values and `Env` live in `shell/runtime/` ([[map/core/shell-state|shell-state]], [[decisions/261216_runtime-values-are-evaluated-data|runtime-values-are-evaluated-data]]). The prelude bake serialises this grammar, so changing it invalidates baked blobs ([[map/core/prelude|prelude]]). Formal account: `docs/SPEC.md`.

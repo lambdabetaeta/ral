@@ -34,16 +34,16 @@ type RecGroup = (Arc<GroupNode>, Box<[SchemeId]>, Arc<GroupNode>);
 #[derive(Clone, Copy)]
 pub(super) struct Demand<'r> {
     pub(super) target: CompId,
-    /// What a mismatch is refused under.
+    /// Reason for rejecting a mismatch.
     pub(super) why: &'r Reason,
-    /// Where the last part of a join that met `target` ends.
+    /// End of the last part of a join that met `target`.
     pub(super) by: Option<Span>,
 }
 
 /// A call as it was typed, for a refusal to tell of.
 #[derive(Clone)]
 pub(super) struct Call {
-    /// Where it stands, its redirects left out.
+    /// Call span without redirects.
     pub(super) at: Option<Span>,
     pub(super) callee: Callee,
     /// The type of what takes `args`: the head, or the last block returned.
@@ -64,9 +64,8 @@ impl<'r> Demand<'r> {
 /// `None` synthesises, and `Some` checks.
 pub(super) type Expected<'r> = Option<Demand<'r>>;
 
-/// An equation a key owes: at a span, `declared` against `found`, a clash
-/// worded by the reason.
-pub(super) type Owed = (Option<Span>, TyId, TyId, Reason);
+/// A key's pending equation: span, declared type, found type, and reason.
+pub(super) type PendingEquation = (Option<Span>, TyId, TyId, Reason);
 
 /// Owned because an argv obligation is checked when the unit finishes.
 #[derive(Clone)]
@@ -228,8 +227,7 @@ pub(super) struct Generator {
     said: HashSet<(Option<Span>, String)>,
     gates: Vec<(Option<Span>, TyId, ArgvBoundary)>,
     unit_reads: Vec<(Option<Span>, TyId, UnitCall)>,
-    /// Where `bind_rhs` decided an undescribed computation returns a value,
-    /// with the head it ran.
+    /// Spans where `bind_rhs` inferred a value return, with the head called.
     commitments: HashMap<Span, Option<String>>,
     /// By where each stands.
     pub(super) calls: HashMap<Span, Call>,
@@ -354,7 +352,7 @@ impl Generator {
 
     /// `owed` as one transaction: the first equation to clash is reported
     /// at its own span, and none of them holds.
-    pub(super) fn equate_as(&mut self, owed: &[Owed]) -> bool {
+    pub(super) fn equate_as(&mut self, owed: &[PendingEquation]) -> bool {
         let at = self.u.at;
         let outcome = self.u.transactional(|u| {
             owed.iter().try_for_each(|(span, declared, found, why)| {
@@ -677,7 +675,7 @@ impl Generator {
                 (self.produces(string), CompKind::Abbrev(path.clone()))
             }
             CompKind::Use(module) => {
-                // What a definition asks for is asked where it is used, not here.
+                // Check a definition's requirements at its use sites.
                 let at = self.u.at.take();
                 let mut row = self.u.empty_row();
                 for (name, (scheme, _)) in public_exports(&module.top.phrases).into_iter().rev() {
@@ -1161,8 +1159,7 @@ impl Generator {
     }
 }
 
-/// What `comp` ends in, through the blocks it runs, and as a `function` through
-/// its parameters.
+/// Find the tail of `comp` through blocks and, for a `function`, parameters.
 pub(super) fn tail(mut comp: &Comp, function: bool) -> &Comp {
     loop {
         comp = match &comp.item {

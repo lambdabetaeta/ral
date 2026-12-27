@@ -104,7 +104,7 @@ pub enum Reason {
     #[error("{}", CancelCause::Cancelled.message())]
     Cancelled,
     #[error("{}", .0.message)]
-    Raised(Box<Claim>),
+    Raised(Box<StatedFailure>),
     #[error("{0}")]
     Denied(Box<Denial>),
     #[error("{0}")]
@@ -178,12 +178,12 @@ impl Failure {
 
 /// A failure as a program states it, to `fail` or in a record it raises.
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Typed)]
-pub struct Claim {
+pub struct StatedFailure {
     pub message: String,
     pub status: NonZeroU8,
 }
 
-/// Where a boundary's use of a value stands, relative to the failure's site.
+/// Location of a boundary's use of a value relative to the failure site.
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
 pub enum WitnessSite {
     #[error("line {0}")]
@@ -234,7 +234,7 @@ impl Reason {
 
     /// `fail [status: status, message: message]`.
     pub fn raised(status: NonZeroU8, message: impl Into<String>) -> Self {
-        Self::Raised(Box::new(Claim {
+        Self::Raised(Box::new(StatedFailure {
             message: message.into(),
             status,
         }))
@@ -294,7 +294,7 @@ impl Process {
     }
 }
 
-/// What follows the program's name.
+/// Format the failure after the program name.
 fn ended(program: &str, failure: &Failure) -> String {
     match failure {
         #[cfg(windows)]
@@ -366,7 +366,7 @@ impl ErrorFact {
         self.witness.as_ref()
     }
 
-    /// What a program reads of this failure.
+    /// The failure record visible to the program.
     pub fn record(&self) -> ErrorRecord {
         ErrorRecord {
             frame: self.frame.clone(),

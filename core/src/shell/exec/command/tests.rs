@@ -736,7 +736,7 @@ mod foreground {
                 let permit = TerminalAccess::Leased
                     .reach(Some(&lease), &mooring.home)
                     .expect("permit");
-                let placement = Placement::Tenant(permit.lender().capture());
+                let placement = Placement::Foreground(permit.lender().capture());
                 let io = Connection::new(
                     shell.io.stdin.offered(placement.input()),
                     &shell.io.stdout,

@@ -14,8 +14,8 @@
 
 use super::super::launch::refused as launch_refused;
 use super::super::warrant::{FdPlan, FdSlot};
-use super::Shown;
-use super::shown::{leaf_fd, open_dir_nofollow, open_nofollow};
+use super::MountPlan;
+use super::mount_plan::{leaf_fd, open_dir_nofollow, open_nofollow};
 use crate::authority::policy::{ExecDeny, FsOp, KernelRules, Subject};
 use crate::authority::sandbox::{ExecProjection, FsProjection};
 use crate::data::datum::Datum;
@@ -70,7 +70,7 @@ impl fmt::Display for Abi {
     }
 }
 
-/// What the version probe answered.
+/// Result of the Landlock version probe.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Landlock {
     /// Not built in (`ENOSYS`) or absent from the boot LSM list (`EOPNOTSUPP`).
@@ -236,7 +236,7 @@ fn plan(
 pub(crate) enum View<'a> {
     /// A bwrap envelope: its bind roots and scratch masks.
     Wrapper {
-        shown: &'a Shown,
+        shown: &'a MountPlan,
         /// Rendered writes and their aliases; `None` for unrestricted fs.
         writes: Option<&'a [Object]>,
     },

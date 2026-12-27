@@ -4,7 +4,7 @@
 //! host's, so a handler is checked against what the dispatcher passes it and
 //! reads back.
 
-use super::{Holds, Key, Table, Vocab, returning};
+use super::{Key, KeyRule, Table, Vocab, returning};
 use crate::fact::{Guard, HookPayload, KeyPress, Vocabulary, hook_events};
 use crate::ty::{Binders, CompTy, Ty, Typed, closed_record};
 use crate::typecheck::builtins::handlers_ty;
@@ -19,12 +19,12 @@ pub(super) static MANIFEST: Table = Table {
     keys: &[
         Key {
             label: "name",
-            holds: Holds::At(|_| Ty::string()),
+            holds: KeyRule::At(|_| Ty::string()),
             blank: None,
         },
         Key {
             label: "adds",
-            holds: Holds::Tags(&ADDS),
+            holds: KeyRule::Tags(&ADDS),
             blank: Some("[]"),
         },
     ],
@@ -38,8 +38,7 @@ fn hook<P: HookPayload>(b: &mut Binders) -> Ty {
 
 macro_rules! adds {
     ($($event:ident($payload:ty) -> $result:ty: $label:literal),+ $(,)?) => {
-        /// What a plugin adds: command handlers, keybindings, and the hook
-        /// events, each tagged with its handler.
+        /// Plugin entries: command handlers, keybindings, and hooks tagged by event.
         pub(super) static ADDS: Vocab = Vocab {
             id: Vocabulary::PluginAdds,
             row: |b| vec![

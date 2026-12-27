@@ -123,7 +123,7 @@ fn a_program_that_cannot_start_leaves_the_terminal_to_ral() {
             let home = SessionScope::default().child();
             let snapshot = capture_terminal(pty.slave().try_clone().unwrap(), &home);
             let started = Launch::new("/ral-no-such-program-exists")
-                .spawn(crate::process::Placement::Tenant(snapshot), &home);
+                .spawn(crate::process::Placement::Foreground(snapshot), &home);
             assert!(started.is_err());
             assert_eq!(tcgetpgrp(pty.slave()).unwrap(), rustix::process::getpgrp());
         },

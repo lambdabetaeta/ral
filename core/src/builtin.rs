@@ -7,7 +7,9 @@
 use crate::fact::{InvariantFailure, Reason};
 use crate::shell::runtime::{Error, Mooring, Settled, Shell, Value, View};
 use crate::ty::Site;
-use crate::typecheck::builtins::{BuiltinDiagnostic, Convention, Decl, Manifest, Takes, TypeRule};
+use crate::typecheck::builtins::{
+    ArgvAdmits, BuiltinDiagnostic, Convention, Decl, Manifest, TypeRule,
+};
 use std::borrow::Cow;
 use std::fmt;
 use std::ops::Deref;
@@ -96,7 +98,7 @@ impl BuiltinEntry {
     /// An argv builtin has type `[String] → Command`.
     pub const fn argv(
         name: Cow<'static, str>,
-        takes: Takes,
+        takes: ArgvAdmits,
         doc: &'static str,
         body: BuiltinBody,
     ) -> Self {

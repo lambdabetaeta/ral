@@ -115,7 +115,7 @@ pub enum Error {
     },
     HostFile {
         file: HostFile,
-        act: Act,
+        act: FileOp,
         path: PathBuf,
         cause: String,
     },
@@ -215,7 +215,7 @@ impl HostFile {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Act {
+pub enum FileOp {
     Open,
     Read,
     Unpack,
@@ -228,7 +228,7 @@ pub enum Act {
     Bind,
 }
 
-impl Act {
+impl FileOp {
     const fn participle(self) -> &'static str {
         match self {
             Self::Open => "opened",
@@ -288,7 +288,7 @@ impl Error {
 
     pub fn host_file<E: fmt::Display>(
         file: HostFile,
-        act: Act,
+        act: FileOp,
         path: &Path,
     ) -> impl FnOnce(E) -> Self + use<E> {
         let path = path.to_path_buf();
@@ -303,17 +303,17 @@ impl Error {
     /// This error as a sentence for the person who granted the folder, with
     /// every path in it spelled by `spell`.
     #[must_use]
-    pub fn worded(&self, spell: Spelling) -> Worded<'_> {
-        Worded { error: self, spell }
+    pub fn worded(&self, spell: Spelling) -> ErrorDisplay<'_> {
+        ErrorDisplay { error: self, spell }
     }
 }
 
-pub struct Worded<'a> {
+pub struct ErrorDisplay<'a> {
     error: &'a Error,
     spell: Spelling,
 }
 
-impl fmt::Display for Worded<'_> {
+impl fmt::Display for ErrorDisplay<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let spell = self.spell;
         match self.error {

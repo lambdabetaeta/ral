@@ -10,35 +10,34 @@ pub(super) const LOOP_MESSAGE: &str = "too many levels of symbolic links";
 
 /// A walk's refusal of a link, or of a name still splicing past the budget.
 #[derive(Debug)]
-struct Looped {
+struct LinkLoop {
     trace: Option<Box<Trace>>,
 }
 
-impl fmt::Display for Looped {
+impl fmt::Display for LinkLoop {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(LOOP_MESSAGE)
     }
 }
 
-impl std::error::Error for Looped {}
+impl std::error::Error for LinkLoop {}
 
 pub(super) fn loop_error() -> io::Error {
-    io::Error::other(Looped { trace: None })
+    io::Error::other(LinkLoop { trace: None })
 }
 
 pub(super) fn loop_at(trace: Trace) -> io::Error {
-    io::Error::other(Looped {
+    io::Error::other(LinkLoop {
         trace: Some(Box::new(trace)),
     })
 }
 
 /// The actual link where the splice budget ran out, never its unresolved tail.
 pub(crate) fn loop_trace(e: &io::Error) -> Option<&Trace> {
-    e.get_ref()?.downcast_ref::<Looped>()?.trace.as_deref()
+    e.get_ref()?.downcast_ref::<LinkLoop>()?.trace.as_deref()
 }
 
-/// What a failed walk of `path` leaves to judge before its error is told: the
-/// link it looped at, else the name walked to the entry where it stopped.
+/// The failing link or last entry reached by a failed walk of `path`.
 ///
 /// # Errors
 /// The failure walk's, where it ends no steps: nothing walked, nothing to judge.
@@ -80,7 +79,7 @@ impl DirFailureTrace {
 /// splice budget spent.
 pub(crate) fn is_loop(e: &io::Error) -> bool {
     e.get_ref()
-        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<Looped>)
+        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<LinkLoop>)
 }
 
 /// A walk's refusal where the link at the spelling's last name leads nowhere:
@@ -183,7 +182,7 @@ pub(crate) fn io_failure(error: &io::Error) -> Option<crate::fact::IoCause> {
     let inner = error.get_ref()?;
     let leaf = if let Some(leaf) = inner.downcast_ref::<PathIoLeaf>() {
         leaf.clone()
-    } else if let Some(looped) = inner.downcast_ref::<Looped>() {
+    } else if let Some(looped) = inner.downcast_ref::<LinkLoop>() {
         PathIoLeaf::Loop(
             looped
                 .trace

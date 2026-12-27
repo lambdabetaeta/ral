@@ -36,7 +36,7 @@ impl Placement {
             Self::Inherit(ear) => return (Group::Shares, TerminalGuard::shared(ear)),
             Self::NewSession => Group::Owns,
             Self::Join(membership) => Group::Joins(membership),
-            Self::Tenant(snapshot) => return (Group::Owns, snapshot.lent()),
+            Self::Foreground(snapshot) => return (Group::Owns, snapshot.lent()),
         };
         (group, TerminalGuard::default())
     }

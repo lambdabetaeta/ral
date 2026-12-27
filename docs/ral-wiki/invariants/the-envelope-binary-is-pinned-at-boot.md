@@ -19,7 +19,7 @@ bwrap runs before any confinement, and at spawn the only environment in scope is
 - `pin_bwrap` (`core/src/authority/sandbox/linux.rs`), called from `sandbox::pin` at boot, keeps each as a `reexec::Pinned`; `bwrap_for` chooses one for a launch, `bwraps` are all guarded.
 - `chosen_in` (same file) judges a pin's walk against a folder, for the ranking and the choice alike.
 - `Pinned::command` (`core/src/authority/sandbox/reexec.rs`) execs `/proc/self/fd/<N>`.
-- `Binds::open` (`linux/shown.rs`, `pinned`) lends every bwrap's pin and ral's as `Layer::Over` read-only binds at each name `Binds::names` gives for `Pinned::names`, after the projection's binds and before the masks. An unlinked pin has no name and gets no bind.
+- `Binds::open` (`linux/mount_plan.rs`, `pinned`) lends every bwrap's pin and ral's as `Layer::Over` read-only binds at each name `Binds::names` gives for `Pinned::names`, after the projection's binds and before the masks. An unlinked pin has no name and gets no bind.
 - Tests (`linux/tests/render.rs`): `the_launcher_is_the_pinned_bwrap`, `every_bind_is_a_handle_by_slot_in_layer_order`; `linux/tests/trampoline.rs`: `a_pinned_binary_inside_a_writable_prefix_is_locked`, `a_pin_is_locked_at_every_name_that_shows_it`; `ral/tests/integration/assurance/capabilities.rs`: `a_bwrap_the_grant_can_write_is_not_run`.
 
 ## See also

@@ -1,7 +1,7 @@
 ---
 verified_at_commit: 5eeb5c91c
 verified_at_date: 2026-12-24
-anchors: [Shown::of, Binds::open, bwrap_argv, bwrap_command, Layer, DenyMask, SandboxFeatures, Wrapper::of_process, render_dev, GpuNodes, cgroup_tree, Landlocked]
+anchors: [MountPlan::of, Binds::open, bwrap_argv, bwrap_command, Layer, DenyMask, SandboxFeatures, Wrapper::of_process, render_dev, GpuNodes, cgroup_tree, Landlocked]
 ---
 
 # The Linux bwrap wrapper
@@ -10,7 +10,7 @@ anchors: [Shown::of, Binds::open, bwrap_argv, bwrap_command, Layer, DenyMask, Sa
 
 ## Plan the mounts
 
-**`Shown::of` plans the view from the rendered projection before anything is opened,** so the Landlock ruleset can be built against the same plan.
+**`MountPlan::of` plans the view from the rendered projection before anything is opened,** so the Landlock ruleset can be built against the same plan.
 
 - **The read region.** Every read scope of the fs projection, run places and live support among them, written prefixes included, plus every write prefix: each resolved position at its real name and at the name it was granted by, less what another bind already shows. Binds are ordered read-only before writable and by name, so a parent precedes its children and a writable prefix inside a read-only one wins.
 - **Under an unrestricted fs** the plan is `--dev-bind / /` and a fresh `/proc` over it; there is no deny to read.
@@ -55,7 +55,7 @@ A deny that would hide `/proc`, through which bwrap execs the trampoline, is ref
 
 **The payload is ral's own trampoline, which enters the Landlock ruleset the parent built and only then runs the program;** the order is forced, since a domain handling any fs right forbids the `mount(2)` bwrap opens with.
 
-- **The parent builds one ruleset** against the `Shown` it already planned, opening every admission without following a symlink, and lends its descriptor in the warrant. It handles `Execute` where exec is restricted ([[internals/exec-judgment|exec-judgment]]) and `RESOLVE_UNIX` from ABI 9, admitting what the stack writes ([[invariants/a-unix-socket-is-reached-where-one-may-write|a-unix-socket-is-reached-where-one-may-write]]). From ABI 2 the trampoline adds `REFER` on the sandbox's own root before entering, even when the layer otherwise only scopes ([[decisions/260906_landlock-exec-layer|Landlock exec layer]]).
+- **The parent builds one ruleset** against the `MountPlan` it already planned, opening every admission without following a symlink, and lends its descriptor in the warrant. It handles `Execute` where exec is restricted ([[internals/exec-judgment|exec-judgment]]) and `RESOLVE_UNIX` from ABI 9, admitting what the stack writes ([[invariants/a-unix-socket-is-reached-where-one-may-write|a-unix-socket-is-reached-where-one-may-write]]). From ABI 2 the trampoline adds `REFER` on the sandbox's own root before entering, even when the layer otherwise only scopes ([[decisions/260906_landlock-exec-layer|Landlock exec layer]]).
 - **From ABI 6 the domain also scopes** abstract Unix sockets and signals to the sandbox, so a child can signal no outside process even where no pid namespace could be built.
 - **seccomp** is one typed deny-set compiled to a program per verdict, stacked by bwrap, on x86-64 and aarch64; it kills the mount family and refuses user-namespace creation.
 - **An exec restriction is refused** on a kernel without Landlock; a grant that restricts no exec runs with no ruleset.

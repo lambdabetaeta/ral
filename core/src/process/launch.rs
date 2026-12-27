@@ -35,8 +35,8 @@ pub(crate) struct Launch {
     evidence: Option<setup::Evidence>,
 }
 
-/// What a confined launch execs in the program's place: blamed by `role`
-/// when it cannot start, and believed through its trampoline's report.
+/// A confined launch starts this wrapper first. Its `role` identifies startup
+/// failures, and its trampoline reports placement.
 #[cfg(unix)]
 struct Launcher {
     role: LauncherRole,
@@ -456,7 +456,7 @@ impl Launch {
         self,
         step: &crate::process::group::Step,
         scope: &crate::process::Scope,
-    ) -> Created<impl FnOnce(&mut Unlanded<'_>) -> Result<(), Unstarted>> {
+    ) -> Created<impl FnOnce(&mut UnplacedChild<'_>) -> Result<(), Unstarted>> {
         let Self {
             mut cmd,
             setup,
@@ -482,7 +482,7 @@ impl Launch {
                 return Err(why);
             }
         };
-        let hear = move |unlanded: &mut Unlanded<'_>| {
+        let hear = move |unlanded: &mut UnplacedChild<'_>| {
             let Some(launcher) = launcher else {
                 return Ok(());
             };
@@ -667,7 +667,7 @@ pub(crate) fn handover_refused(leader: LeaderGroup<'_>, error: &std::io::Error) 
 
 /// A child pending placement. On failure, kill its groups before killing
 /// and reaping it. Until reap, the child pins the group it leads.
-struct Unlanded<'a> {
+struct UnplacedChild<'a> {
     child: &'a mut crate::process::ChildHandle,
     /// Whether the child leads a fresh group.
     led: bool,
@@ -675,7 +675,7 @@ struct Unlanded<'a> {
     payload: Option<GroupHandle>,
 }
 
-impl Unlanded<'_> {
+impl UnplacedChild<'_> {
     /// Landed: the child and its groups are their collector's from here.
     /// Only this clone of the payload's handle goes; `land` took another.
     fn landed(self) {
@@ -684,7 +684,7 @@ impl Unlanded<'_> {
     }
 }
 
-impl Drop for Unlanded<'_> {
+impl Drop for UnplacedChild<'_> {
     fn drop(&mut self) {
         if let Some(payload) = &self.payload {
             payload.kill();
@@ -714,7 +714,7 @@ impl Launch {
         // std holds an unfinished line of stdout, which the program must not write past.
         let _ = std::io::Write::flush(&mut std::io::stdout());
         let (mut child, domain, hear) = self.create(step, scope)?;
-        let mut unlanded = Unlanded {
+        let mut unlanded = UnplacedChild {
             child: &mut child,
             led: step.leads(),
             payload: None,

@@ -1,6 +1,6 @@
 //! Reconstruct rows in order; only completed rows can be referenced.
 
-use super::flat::{self, Flat, FlatValue, Foot, Row, RowId};
+use super::flat::{self, Flat, FlatScalar, FlatValue, Row, RowId};
 use crate::data::Bytes;
 use crate::data::json::JsonRef;
 use crate::fact::{DecodeCause, DecodeFailure, Expected, RowDefect, RowKind, ValueShape};
@@ -276,33 +276,33 @@ impl Reader<'_> {
     }
 
     fn value(&self, value: &FlatValue) -> Result<Value, DecodeFailure> {
-        let foot = self
-            .foot(&value.foot)
+        let scalar = self
+            .scalar(&value.scalar)
             .map_err(|error| error.field("foot"))?;
-        Ok(value.tags.iter().rev().fold(foot, |payload, label| {
+        Ok(value.tags.iter().rev().fold(scalar, |payload, label| {
             Value::variant(label.as_str(), Some(payload))
         }))
     }
 
-    fn foot(&self, foot: &Foot) -> Result<Value, DecodeFailure> {
-        match foot {
-            Foot::Unit => Ok(Value::UNIT),
-            Foot::Bool(b) => Ok(Value::bool(*b)),
-            Foot::Int(n) => Ok(Value::int(*n)),
-            Foot::Float(f) => Ok(Value::float(*f)),
-            Foot::String(s) => Ok(Value::string(s.clone())),
-            Foot::Bytes(encoded) => Bytes::from_base64(encoded)
+    fn scalar(&self, scalar: &FlatScalar) -> Result<Value, DecodeFailure> {
+        match scalar {
+            FlatScalar::Unit => Ok(Value::UNIT),
+            FlatScalar::Bool(b) => Ok(Value::bool(*b)),
+            FlatScalar::Int(n) => Ok(Value::int(*n)),
+            FlatScalar::Float(f) => Ok(Value::float(*f)),
+            FlatScalar::String(s) => Ok(Value::string(s.clone())),
+            FlatScalar::Bytes(encoded) => Bytes::from_base64(encoded)
                 .map(Value::bytes)
                 .map_err(|error| error.payload("Bytes")),
-            Foot::List(row) => self
+            FlatScalar::List(row) => self
                 .earlier_value(*row, RowKind::List)
                 .cloned()
                 .map_err(|error| error.payload("List")),
-            Foot::Map(row) => self
+            FlatScalar::Map(row) => self
                 .earlier_value(*row, RowKind::Map)
                 .cloned()
                 .map_err(|error| error.payload("Map")),
-            Foot::Thunk { comp, env } => {
+            FlatScalar::Thunk { comp, env } => {
                 let env = self
                     .environment(*env)
                     .map_err(|error| error.field("env").payload("Thunk"))?;
@@ -310,11 +310,11 @@ impl Reader<'_> {
                     .map(|comp| Value::thunk(comp, &env))
                     .map_err(|error| error.field("comp").payload("Thunk"))
             }
-            Foot::Builtin(name) => self
+            FlatScalar::Builtin(name) => self
                 .builtin(name)
                 .cloned()
                 .map_err(|error| error.payload("Builtin")),
-            Foot::Handle(title) => Ok(Value::withheld(title.as_str())),
+            FlatScalar::Handle(title) => Ok(Value::withheld(title.as_str())),
         }
     }
 

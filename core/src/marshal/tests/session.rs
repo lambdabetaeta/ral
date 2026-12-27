@@ -248,7 +248,7 @@ fn a_malformed_parent_is_refused_at_its_path() {
 
 #[test]
 fn a_handler_arm_is_a_block_under_a_name_of_its_own() {
-    let value = |foot| json!({"tags": [], "foot": foot});
+    let value = |scalar| json!({"tags": [], "foot": scalar});
     let block =
         value(json!({"Thunk": {"comp": synthetic(&json!({"Return": "Unit"})), "env": null}}));
     let int = DecodeCause::Shape {

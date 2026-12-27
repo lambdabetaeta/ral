@@ -1,7 +1,7 @@
 ---
 verified_at_commit: 5eeb5c91c
 verified_at_date: 2026-12-24
-anchors: [pinned_dirs, DenyMask::of, Binds::open, Binds::names, Layer, Shown::of, Excluded::positions, ExclusionEvidence::rehold, Trace::held, build_profile, carve]
+anchors: [pinned_dirs, DenyMask::of, Binds::open, Binds::names, Layer, MountPlan::of, Excluded::positions, ExclusionEvidence::rehold, Trace::held, build_profile, carve]
 ---
 
 # Holding a deny
@@ -25,7 +25,7 @@ The rule is [[invariants/a-denys-ancestors-cannot-move|a-denys-ancestors-cannot-
 - **Linux** binds each pinned directory, writable, onto its own name (`Layer::Spine`). A mountpoint cannot be renamed or removed (`EBUSY`), at every name a bind shows it; its entries stay writable.
   - **Order.** The spine follows the shown binds and precedes `/proc`, `/dev` and every mask: a bind shows the host's tree, which holds none of the sandbox's mounts, so a pin of `p` laid after the mask at `p/secret` would show the secret. A parent is pinned before its children.
   - **An absent pinned name gets no bind** ([[invariants/a-sandbox-never-creates-a-host-name|a-sandbox-never-creates-a-host-name]]); one that now resolves through a link refuses the launch, since bound it would show the link's target on the spine.
-  - **Landlock sees nothing new:** a self-bind adds no inode to a path walk, so `Shown::roots` leaves the pins out.
+  - **Landlock sees nothing new:** a self-bind adds no inode to a path walk, so `MountPlan::roots` leaves the pins out.
 - **Windows** grants each directory on the way to an exclusion only its listing, with no `DELETE`, so no confined program renames or removes it; nothing can be created in it either ([[internals/windows-appcontainer|windows-appcontainer]]).
 - **ral's own `mv`, `rm` and `rmdir`** are bundled tools, confined like any program, so the kernel's pins bind them. The guard leaves ancestor pinning to the kernel ([[decisions/261021_one-path|one-path]]): under a grant ral renames only a staged file over a redirect's target and removes only what it made.
 

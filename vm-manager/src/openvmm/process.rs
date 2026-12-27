@@ -27,7 +27,7 @@ use windows_sys::Win32::System::Threading::{
 
 use super::afunix::{self, Address};
 use super::win::{self, HYPERVISOR};
-use crate::error::{Act, Error, HostFile};
+use crate::error::{Error, FileOp, HostFile};
 use crate::lifecycle::{PULSE, RPC_SOCKET};
 use crate::site::{Silent, site};
 
@@ -68,7 +68,7 @@ pub(super) fn start(exe: &Path, dir: &Path, log: Option<(PathBuf, File)>) -> Res
         None => (None, null(OpenOptions::new().write(true))?),
     };
     let process = launch(&application, &directory, &job, [&stdin, &stdout, &stderr])
-        .map_err(Error::host_file(HostFile::Vmm, Act::Start, &application))?;
+        .map_err(Error::host_file(HostFile::Vmm, FileOp::Start, &application))?;
     Ok(Vmm { job, process, log })
 }
 

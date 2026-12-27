@@ -8,7 +8,8 @@
 use super::collect::Event;
 use crate::process::group::Joined;
 use crate::process::{
-    Ear, Group, GroupHandle, Membership, Scope, Spawned, TerminalGuard, TerminalSnapshot, Unstarted,
+    Group, GroupHandle, KeyWatcher, Membership, Scope, Spawned, TerminalGuard, TerminalSnapshot,
+    Unstarted,
 };
 use crate::shell::runtime::{Break, Error, Settled};
 #[cfg(unix)]
@@ -128,7 +129,7 @@ fn discard(child: &mut crate::process::ChildHandle) {
 impl AnchorProcess {
     /// The report reader and reaper watch start before a stage can join the group.
     #[cfg_attr(windows, allow(clippy::needless_pass_by_value))]
-    fn spawn(tx: Sender<Event>, ear: Option<Ear>) -> Settled<Self> {
+    fn spawn(tx: Sender<Event>, ear: Option<KeyWatcher>) -> Settled<Self> {
         #[cfg(windows)]
         let _ = (tx, ear);
         let (reader, release) = crate::process::cloexec_pipe()
@@ -259,7 +260,7 @@ impl Drop for AnchorProcess {
 /// Hear signals the kernel already delivered to the group. A key strikes the run
 /// from here, since its thread may be waiting for a program to start.
 #[cfg(unix)]
-fn read_anchor_reports(mut report: os_pipe::PipeReader, ear: Option<&Ear>) {
+fn read_anchor_reports(mut report: os_pipe::PipeReader, ear: Option<&KeyWatcher>) {
     use std::io::Read;
     let mut byte = [0u8; 1];
     while report.read_exact(&mut byte).is_ok() {

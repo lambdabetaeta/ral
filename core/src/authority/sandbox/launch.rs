@@ -1,6 +1,5 @@
-//! What a launch runs ([`Image`]), and confining one external or bundled
-//! child under the platform's OS sandbox. `Command::prepare` in
-//! `shell::exec::command` routes here for a host projection or a guest jail.
+//! Launch images ([`Image`]) and OS confinement for external or bundled programs.
+//! `Command::prepare` in `shell::exec::command` routes here for a host projection or a guest jail.
 //!
 //! Env, cwd and resource limits are the caller's, layered on the returned
 //! launch exactly as on the unsandboxed path so the two cannot drift.  Linux
@@ -122,7 +121,10 @@ impl ProgramLaunch {
             let mut loan = placement.loan();
             let io = io.enclose(&mut loan)?;
             let lent = loan.filter(TerminalSnapshot::is_private);
-            (io, lent.map_or(Placement::NewSession, Placement::Tenant))
+            (
+                io,
+                lent.map_or(Placement::NewSession, Placement::Foreground),
+            )
         } else {
             (io, placement)
         };
@@ -307,8 +309,7 @@ impl Confinement {
     }
 }
 
-/// What a launch runs: a host file by the real path the guard judged, under
-/// the spelling the user wrote, or a bundled tool, run as ral itself.
+/// A host file with its checked path and user spelling, or a bundled tool run by ral.
 #[derive(Clone, Debug, PartialEq, Eq, Datum)]
 pub(crate) enum Image {
     File { real: RealPath, arg0: PathBuf },
@@ -496,7 +497,8 @@ pub(super) fn wrapped(
         .fs
         .rendered()
         .map_err(|e| refused(LaunchFailure::Projection(e)))?;
-    let shown = super::linux::Shown::of(&fs).map_err(|e| refused(LaunchFailure::Projection(e)))?;
+    let shown =
+        super::linux::MountPlan::of(&fs).map_err(|e| refused(LaunchFailure::Projection(e)))?;
     let mut fds = FdPlan::default();
     let confinement = landlock::build(
         &projection.exec,
@@ -638,8 +640,7 @@ pub(super) fn trampoline(
     crate::process::Launch::trampolined(cmd, report).with_setup_evidence(evidence)
 }
 
-/// What an unrestricted in-process guard admits, for a test that builds a launch without
-/// a dispatch.
+/// Admit a program without restrictions for tests that bypass dispatch.
 #[cfg(all(test, unix))]
 pub(super) fn admitted(program: crate::authority::policy::Program) -> Admitted {
     crate::authority::policy::GrantStack::root()
@@ -658,7 +659,7 @@ mod tests {
         Program::file("/bin/sh").expect("/bin/sh exists")
     }
 
-    /// What an unrestricted guard admits of `program`, as a launch runs it.
+    /// Build the launch image for `program` without restrictions.
     fn image(program: Program) -> Image {
         Image::of(&admitted(program))
     }

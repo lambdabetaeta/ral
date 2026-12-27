@@ -125,9 +125,9 @@ fn a_builtin_and_bytes_cross_as_themselves() {
 }
 
 #[test]
-fn a_foot_that_names_no_value_is_refused_at_its_path() {
+fn a_scalar_that_names_no_value_is_refused_at_its_path() {
     let unknown = |name: &str| DecodeCause::UnknownBuiltin(name.into());
-    for (foot, path, cause) in [
+    for (scalar, path, cause) in [
         (
             json!({"Builtin": "not-installed"}),
             "`Builtin",
@@ -142,7 +142,7 @@ fn a_foot_that_names_no_value_is_refused_at_its_path() {
         ),
     ] {
         let path = format!("{FOOT}.{path}");
-        assert_eq!(refused(&parent_over(&foot)), refusal(&path, cause));
+        assert_eq!(refused(&parent_over(&scalar)), refusal(&path, cause));
     }
 }
 
@@ -155,8 +155,8 @@ fn a_reference_is_refused_unless_it_names_an_earlier_row_of_its_kind() {
     };
     let ret = synthetic(&json!({"Return": "Unit"}));
     let mut parent = parent();
-    type Foot<'a> = &'a dyn Fn(u32) -> Json;
-    let feet: [(RowKind, &str, Foot<'_>); 3] = [
+    type ScalarFixture<'a> = &'a dyn Fn(u32) -> Json;
+    let scalars: [(RowKind, &str, ScalarFixture<'_>); 3] = [
         (
             RowKind::Env,
             "`Thunk.env",
@@ -165,7 +165,7 @@ fn a_reference_is_refused_unless_it_names_an_earlier_row_of_its_kind() {
         (RowKind::List, "`List", &|row| json!({"List": row})),
         (RowKind::Map, "`Map", &|row| json!({"Map": row})),
     ];
-    for (expected, path, foot) in feet {
+    for (expected, path, scalar) in scalars {
         for row in [0, 1, 2, 3, 4, 5, u32::MAX] {
             let defect = match row {
                 0..=2 if KINDS[row as usize] == expected => continue,
@@ -176,7 +176,7 @@ fn a_reference_is_refused_unless_it_names_an_earlier_row_of_its_kind() {
                 3..=4 => RowDefect::Forward(3usize.into()),
                 _ => RowDefect::Absent(5usize.into()),
             };
-            let value = json!({"tags": [], "foot": foot(row)});
+            let value = json!({"tags": [], "foot": scalar(row)});
             let holder = json!({"Env": [["x", {"value": value, "scheme": null}]]});
             parent["rows"] = json!([{"Env": []}, {"List": []}, {"Map": []}, holder, {"Env": []}]);
             assert_eq!(

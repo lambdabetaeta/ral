@@ -2,7 +2,7 @@
 status: active
 verified_at_commit: 044fc1dd4
 verified_at_date: 2026-12-26
-anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEvidence, Withdrawn, MAX_FOLDERS, Survivors, Mark, FROZEN_BUDGET, REQUEST_PATIENCE, PLUG_PATIENCE, instance_id, SharedFolder, Withdrawal, Proof]
+anchors: [Share, Shares, ShareBackend, Outcome, MountError, UnmountError, StopEvidence, Withdrawn, MAX_FOLDERS, Survivors, Mark, FROZEN_BUDGET, REQUEST_PATIENCE, PLUG_PATIENCE, instance_id, SharedFolder, Withdrawal, Proof]
 ---
 
 # Folders are shared and withdrawn while the machine runs
@@ -76,7 +76,7 @@ anchors: [Share, Shares, Exposure, Outcome, MountError, UnmountError, StopEviden
 
 - `guest-abi/src/mounts.rs` (`Tag`, `FolderName`, `Mark`, `Survivors`, `Request`, `Reply`), `ports.rs` (`MOUNTS`).
 - `ral-guest/src/folders.rs` (staging, the mark, `Vacated`, certified unmount, holder scan), `maintenance.rs` (freeze, thaw, survivors, `FROZEN_BUDGET`), `init/mounts.rs` (the `ral-mounts` thread), `mount.rs` (`/run/ral`, the alias, `/work`).
-- `vm-manager/src/shares.rs` (`Shares`, `Exposure`, `Outcome`, `numbered`, `REQUEST_PATIENCE`, `PLUG_PATIENCE`); `machine.rs` (`MAX_FOLDERS`, `MountError`, `UnmountError`, `StopEvidence`, `Withdrawn`); `spec.rs` (`Share`); `lifecycle.rs` (`SessionDisk::idle`).
+- `vm-manager/src/shares.rs` (`Shares`, `ShareBackend`, `Outcome`, `numbered`, `REQUEST_PATIENCE`, `PLUG_PATIENCE`); `machine.rs` (`MAX_FOLDERS`, `MountError`, `UnmountError`, `StopEvidence`, `Withdrawn`); `spec.rs` (`Share`); `lifecycle.rs` (`SessionDisk::idle`).
 - `vm-manager/src/vz/` (slots, `setShare`, forced stop); `vm-manager/src/openvmm/hypervisor.rs` (`Devices`), `proto.rs` (`add_vpci_virtio_fs`, `remove_vpci`, `instance_id`).
 - `exarch/src/agent/folder_host.rs` (`FolderHost`, `Agent::change_folders`), `bus/mailbox/next.rs` (`poll`), `record.rs` (`FolderChange`, `FolderOutcome`, `Proof`), `vm.rs` (`Folder::{admit, clear_of, meets, mint}`, `SharedFolder`, `Mounts`).
 - `exarch/src/folders.rs` (`Shares`, `judge`), `exarch/src/folders/brief.rs` (`brief`); `desktop/src/page/messages.rs` (`Withdrawal`, `FolderRequestId`).

@@ -144,7 +144,7 @@ fn a_redirected_commands_stderr_is_the_terminal() {
     });
 }
 
-/// What the rc runs shares ral's own hold of the terminal: modes set there last.
+/// The rc shares ral's terminal, so its terminal mode changes persist.
 #[test]
 fn an_rcs_commands_have_the_terminal() {
     let home = tempfile::tempdir().unwrap();
@@ -188,7 +188,7 @@ fn a_key_on_a_lent_terminal_stops_the_line_and_not_the_shell() {
         ),
         // The verdict is the earlier stage's, yet the frame is struck.
         ("sh -c #'exit 3'# | sleep 30", CTRL_C),
-        // Every stage exits 0: only the pipeline's own ear knows of the key.
+        // Every stage exits 0: only the pipeline's key watcher sees the interrupt.
         (
             "sh -c #'trap \"exit 0\" INT; while :; do :; done'# | sh -c #'trap \"exit 0\" INT; while read x; do :; done'#",
             CTRL_C,

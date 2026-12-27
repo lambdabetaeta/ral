@@ -35,10 +35,10 @@ struct Table {
     tunnels: usize,
 }
 
-/// A tunnel's place in the table, left when dropped, also by a panic.
-struct Seat(Gate);
+/// Releases a tunnel's slot on drop, including during a panic.
+struct TunnelSlot(Gate);
 
-impl Drop for Seat {
+impl Drop for TunnelSlot {
     fn drop(&mut self) {
         let mut table = self.0.0.table.lock_ignore_poison();
         table.panicked |= thread::panicking();
@@ -72,12 +72,12 @@ impl Gate {
         }
         table.tunnels += 1;
         drop(table);
-        let seat = Seat(self.clone());
-        // A failed spawn drops the closure, and with it the seat.
+        let seat = TunnelSlot(self.clone());
+        // A failed spawn drops the closure and releases the slot.
         let _ = thread::Builder::new()
             .name("netgate-tunnel".to_owned())
             .spawn(move || {
-                let Seat(gate) = &seat;
+                let TunnelSlot(gate) = &seat;
                 judge::serve(inbound, outbound, &gate.0.config);
             });
     }

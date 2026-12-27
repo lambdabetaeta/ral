@@ -49,5 +49,5 @@ Equally, peeking inside a thunk's syntax to distinguish functions from zero-argu
 - `core/src/shell/runtime/close.rs` and `env.rs`: recursive `Value::close`, `Value::close_argv`, `Env` and `Env::restrict`.
 - `core/src/shell/evaluator/machine.rs` and `assemble.rs`: `Machine`, `Stack::{step, resume, next_arg, enter}`, `eval_list`, `eval_update`, `eval_map`.
 - `core/src/shell/concurrency/handle.rs`: `Handle::Withheld`.
-- `core/src/marshal/{flat,write,read,read/ir}.rs`: `Flat`, `Row::{Env, List, Map}`, `FlatValue`, `Foot`, and `read/ir.rs`'s `NESTING_DEPTH_LIMIT` bound on positive value syntax.
+- `core/src/marshal/{flat,write,read,read/ir}.rs`: `Flat`, `Row::{Env, List, Map}`, `FlatValue`, `FlatScalar`, and `read/ir.rs`'s `NESTING_DEPTH_LIMIT` bound on positive value syntax.
 - `core/src/ir.rs`, `core/src/elaborator/branches.rs`, `core/src/typecheck/generate/control.rs`: pure `Val` / `CompKind` with `Arc<Comp<D>>` arms on `CompKind::If` and `CaseArm`.

@@ -9,7 +9,7 @@ use crate::shell::concurrency::{WorkerParent, WorkerRegistryHandle};
 use crate::shell::runtime::{Audit, Error, ThreadMooring};
 use std::sync::Arc;
 
-struct Holding {
+struct InheritedState {
     root: SessionScope,
     /// Initial node for both the child's anchor and current scope.
     scope: Scope,
@@ -28,8 +28,8 @@ struct ChildIo {
 
 impl Shell {
     /// Children start with fresh control state and no hooks or terminal lease.
-    fn child(&self, holding: Holding) -> Self {
-        let Holding {
+    fn child(&self, holding: InheritedState) -> Self {
+        let InheritedState {
             root,
             scope,
             workers,
@@ -79,7 +79,7 @@ impl Shell {
     pub fn join_session(&self) -> Self {
         let root = self.session.root.clone();
         let worker_parent = WorkerParent::loose(Scope::clone(&root));
-        self.child(Holding {
+        self.child(InheritedState {
             root,
             scope: self.session.anchor.clone(),
             workers: self.session.workers.fresh(),
@@ -164,7 +164,7 @@ impl Shell {
         F: FnOnce(&Mooring, &mut Self) -> R + Send + 'static,
         R: Send + 'static,
     {
-        let child = self.child(Holding {
+        let child = self.child(InheritedState {
             root: self.session.root.clone(),
             scope: Scope::clone(&mooring.home),
             workers: self.session.workers.share(),
@@ -208,7 +208,7 @@ mod tests {
         }
     }
 
-    /// What `read` says of a worker of `parent`.
+    /// Run `read` in a worker of `parent`.
     fn in_worker<T: Send + 'static>(
         parent: &Shell,
         read: impl FnOnce(&mut Shell) -> T + Send + 'static,

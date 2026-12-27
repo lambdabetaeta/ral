@@ -32,7 +32,7 @@ pub(super) enum Layer {
     Over,
 }
 
-/// What the envelope shows at one name, by a handle on the object.
+/// A bind of an object by handle at one name in the envelope.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Bind {
     pub(super) layer: Layer,
@@ -104,14 +104,14 @@ impl Bind {
         self.dest.holds_spelled(name.as_str())
     }
 
-    /// Where this bind shows `name`, if its object holds it.
+    /// Rebase `name` under this bind's destination if the source contains it.
     fn shows(&self, name: &Rendered) -> Option<Rendered> {
         name.rebased(&self.object, &self.dest)
     }
 }
 
 /// The binds, each with the slot its handle was lent at, and the denies
-/// [`Shown`] planned over them.
+/// [`MountPlan`] planned over them.
 pub(crate) struct Binds {
     pub(super) lent: Vec<(FdSlot, Bind)>,
     pub(super) denies: Vec<Deny>,
@@ -122,10 +122,10 @@ impl Binds {
     /// bwrap closes it after mounting.
     pub(super) fn open(
         wrapper: &Wrapper<'_>,
-        shown: Shown,
+        shown: MountPlan,
         fds: &mut FdPlan,
     ) -> Result<Self, LaunchFailure> {
-        let Shown {
+        let MountPlan {
             binds: mut planned,
             tolerated,
             denies,
@@ -211,7 +211,7 @@ impl Binds {
 }
 
 /// Mount plan before source handles are opened.
-pub(crate) struct Shown {
+pub(crate) struct MountPlan {
     pub(super) binds: Vec<Bind>,
     /// The baseline's objects, which a host may keep from this user.
     pub(super) tolerated: BTreeSet<RealPath>,
@@ -222,7 +222,7 @@ pub(crate) struct Shown {
     pub(super) denies: Vec<Deny>,
 }
 
-impl Shown {
+impl MountPlan {
     /// Show read scopes and write prefixes at real and granted names, skipping
     /// covered binds. Bind read-only before writable and parents before children.
     /// Self-binds pin existing directories without adding roots. Read deny shapes
@@ -515,8 +515,7 @@ impl DenyMask {
     }
 }
 
-/// What stands at the rendered `name` now, never followed; `None` where it
-/// cannot be walked.
+/// Walk `name` without following its final link, returning `None` on failure.
 fn standing(name: &Rendered) -> Option<Trace> {
     let name = LexicalPath::absolute_str(name.as_str())?;
     walk_lenient(&name, LeafMode::NoFollow).ok()

@@ -68,7 +68,7 @@ pub(crate) enum Outcome {
 }
 
 /// A backend's half of a sharing change: the host side alone.
-pub(crate) trait Exposure {
+pub(crate) trait ShareBackend {
     /// The backend's own name for an exposed folder's device.
     type Device: Copy;
     fn tag(device: &Self::Device) -> Tag;
@@ -100,7 +100,7 @@ impl From<Ended> for UnmountError {
     }
 }
 
-pub(crate) struct Shares<S, E: Exposure> {
+pub(crate) struct Shares<S, E: ShareBackend> {
     connection: S,
     exposure: E,
     live: BTreeMap<FolderName, E::Device>,
@@ -108,7 +108,7 @@ pub(crate) struct Shares<S, E: Exposure> {
     ended: Option<Ended>,
 }
 
-impl<S: Timed, E: Exposure> Shares<S, E> {
+impl<S: Timed, E: ShareBackend> Shares<S, E> {
     pub(crate) const fn new(connection: S, exposure: E) -> Self {
         Self {
             connection,
@@ -372,7 +372,7 @@ mod tests {
         withdraw: Option<fn() -> Outcome>,
     }
 
-    impl Exposure for Fake {
+    impl ShareBackend for Fake {
         type Device = u32;
 
         fn tag(device: &u32) -> Tag {

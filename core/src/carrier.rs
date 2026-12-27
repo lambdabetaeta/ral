@@ -553,12 +553,12 @@ impl ControlSender {
     }
 
     /// Aim this front-end's interrupts at `id` until the guard drops.
-    fn aim(&self, id: DispatchId) -> Aimed<'_> {
+    fn aim(&self, id: DispatchId) -> InFlightMark<'_> {
         // Sampled under the lock: a later raise is seen by `hear` after it.
         let mut in_flight = self.in_flight.lock_ignore_poison();
         *in_flight = Some((id, interrupt_epoch()));
         drop(in_flight);
-        Aimed(self)
+        InFlightMark(self)
     }
 
     fn in_flight(&self) -> Option<(DispatchId, u64)> {
@@ -578,9 +578,9 @@ impl ControlSender {
 }
 
 /// [`ControlSender::aim`]'s claim, lifted when the dispatch settles.
-struct Aimed<'a>(&'a ControlSender);
+struct InFlightMark<'a>(&'a ControlSender);
 
-impl Drop for Aimed<'_> {
+impl Drop for InFlightMark<'_> {
     fn drop(&mut self) {
         *self.0.in_flight.lock_ignore_poison() = None;
     }

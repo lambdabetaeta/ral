@@ -1,6 +1,6 @@
 //! Assign row IDs after their dependencies in the runtime DAG.
 
-use super::flat::{self, Flat, FlatValue, Foot, Frame, Row, RowId};
+use super::flat::{self, Flat, FlatScalar, FlatValue, Frame, Row, RowId};
 use crate::data::json::RawDatum;
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{Env, Image, ListRef, MapRef, Value, View};
@@ -180,25 +180,25 @@ impl Writer {
     }
 
     fn value(&self, value: &Value) -> FlatValue {
-        let (labels, foot) = value.peel_variants();
+        let (labels, scalar) = value.peel_variants();
         let tags = labels.into_iter().map(ToString::to_string).collect();
-        let foot = match foot.view() {
-            View::Unit => Foot::Unit,
-            View::Bool(b) => Foot::Bool(b),
-            View::Int(n) => Foot::Int(n),
-            View::Float(f) => Foot::Float(f),
-            View::String(s) => Foot::String(s.clone()),
-            View::Bytes(b) => Foot::Bytes(b.to_base64()),
-            View::List(list) => Foot::List(self.ids[&NodeKey::List(list.alloc_addr())]),
-            View::Map(map) => Foot::Map(self.ids[&NodeKey::Map(map.alloc_addr())]),
-            View::Thunk { comp, env } => Foot::Thunk {
+        let scalar = match scalar.view() {
+            View::Unit => FlatScalar::Unit,
+            View::Bool(b) => FlatScalar::Bool(b),
+            View::Int(n) => FlatScalar::Int(n),
+            View::Float(f) => FlatScalar::Float(f),
+            View::String(s) => FlatScalar::String(s.clone()),
+            View::Bytes(b) => FlatScalar::Bytes(b.to_base64()),
+            View::List(list) => FlatScalar::List(self.ids[&NodeKey::List(list.alloc_addr())]),
+            View::Map(map) => FlatScalar::Map(self.ids[&NodeKey::Map(map.alloc_addr())]),
+            View::Thunk { comp, env } => FlatScalar::Thunk {
                 comp: Arc::clone(comp).into(),
                 env: self.env_id(env),
             },
-            View::Builtin(entry) => Foot::Builtin(entry.decl.name.to_string()),
-            View::Handle(handle) => Foot::Handle(handle.title().into()),
+            View::Builtin(entry) => FlatScalar::Builtin(entry.decl.name.to_string()),
+            View::Handle(handle) => FlatScalar::Handle(handle.title().into()),
             View::Variant { .. } => unreachable!("peel_variants stripped the tag spine"),
         };
-        FlatValue { tags, foot }
+        FlatValue { tags, scalar }
     }
 }

@@ -11,7 +11,7 @@ bwrap has no negative path rule: a deny is a mount laid over the denied name, an
 
 ## Where
 
-- `DenyMask::of(None)` is `LeftAbsent`, which renders nothing; `Bind::pin` binds no absent pinned name (`core/src/authority/sandbox/linux/shown.rs`).
+- `DenyMask::of(None)` is `LeftAbsent`, which renders nothing; `Bind::pin` binds no absent pinned name (`core/src/authority/sandbox/linux/mount_plan.rs`).
 - Tests: `an_absent_deny_is_never_mounted_over` (`linux/tests/render.rs`); `building_a_wrapper_never_creates_a_denied_name_on_the_host` (`linux/tests/spawn.rs`).
 
 ## See also

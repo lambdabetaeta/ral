@@ -5,7 +5,7 @@ use super::util::read_failure;
 use crate::data::datum::Datum;
 use crate::error::{Error, Provenance};
 use crate::fact::{
-    Claim, ErrorFact, ErrorRecord, IoOperation, IoSubject, Projection, Reason, StateFailure,
+    ErrorFact, ErrorRecord, IoOperation, IoSubject, Projection, Reason, StateFailure, StatedFailure,
 };
 use crate::io::SourceReader;
 use crate::process::{Scope, TerminalPermit};
@@ -50,7 +50,7 @@ fn raise(args: &[Value]) -> Result<Break, Error> {
 }
 
 fn fail(args: &[Value]) -> Result<Break, Error> {
-    let Claim { message, status } = written(&args[0], "fail")?;
+    let StatedFailure { message, status } = written(&args[0], "fail")?;
     Ok(Error::new(Reason::raised(status, message)).into())
 }
 

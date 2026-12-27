@@ -50,7 +50,7 @@ pub(in crate::process) fn leave() -> Result<(), Errno> {
 }
 
 /// The effective uid of a thread that [`shed`] root.
-pub(in crate::process) struct Shed(Uid);
+pub(in crate::process) struct DroppedRootUid(Uid);
 
 fn become_effective(uid: Uid) -> Result<(), Errno> {
     set_thread_res_uid(None::<Uid>, uid, None::<Uid>)
@@ -58,12 +58,12 @@ fn become_effective(uid: Uid) -> Result<(), Errno> {
 
 /// Take a saved root back, in this thread alone and until the value drops;
 /// `None` where none was shed. Async-signal-safe, as is the drop.
-pub(in crate::process) fn regain() -> Result<Option<Shed>, Errno> {
+pub(in crate::process) fn regain() -> Result<Option<DroppedRootUid>, Errno> {
     let Some(worker) = worker() else {
         return Ok(None);
     };
     become_effective(Uid::ROOT)?;
-    Ok(Some(Shed(worker)))
+    Ok(Some(DroppedRootUid(worker)))
 }
 
 /// `act`, by this thread as root if the engine shed it. `act` starts no thread,
@@ -80,7 +80,7 @@ pub(in crate::process) fn as_root<T, E: From<Errno>>(
 
 /// Shed root again. A thread that cannot would run the script as root, so the
 /// process ends, before anything that could block.
-impl Drop for Shed {
+impl Drop for DroppedRootUid {
     fn drop(&mut self) {
         if become_effective(self.0).is_err() {
             site!(Silent::RootKept, std::process::abort());

@@ -12,7 +12,7 @@ use super::cancel::{CancelCause, Scope};
 use super::outcome::Signal;
 #[cfg(unix)]
 use super::signal::KILL;
-use super::{Ear, Lender, TerminalSnapshot};
+use super::{KeyWatcher, Lender, TerminalSnapshot};
 
 #[cfg(target_os = "linux")]
 pub(crate) mod pidfd;
@@ -201,21 +201,21 @@ impl std::fmt::Debug for GroupHandle {
 #[derive(Debug)]
 pub(crate) enum Placement {
     /// Inherit the parent's pgid — no `setpgid` call. Its keys are ral's too.
-    Inherit(Ear),
+    Inherit(KeyWatcher),
     /// Lead a fresh session and process group with no controlling terminal.
     NewSession,
     /// Join a pipeline's group as a non-leader, under the stage scope its
     /// owner delivers for.
     Join(Membership),
     /// Lead a fresh group in ral's session, lent the terminal.
-    Tenant(TerminalSnapshot),
+    Foreground(TerminalSnapshot),
 }
 
 impl Placement {
     #[cfg(test)]
     pub(crate) fn inherit() -> Self {
         let home = crate::process::SessionScope::default().child();
-        Self::Inherit(Ear::sharing(home))
+        Self::Inherit(KeyWatcher::sharing(home))
     }
 
     /// The loan that this placement makes a confined program, whose session is
@@ -223,7 +223,7 @@ impl Placement {
     #[cfg(unix)]
     pub(crate) fn loan(self) -> Option<TerminalSnapshot> {
         match self {
-            Self::Tenant(snapshot) => Some(snapshot),
+            Self::Foreground(snapshot) => Some(snapshot),
             Self::Join(Membership { lender, group, .. }) => {
                 // A shell may have taken the terminal from the group since.
                 let held = |lender: &Lender| rustix::termios::tcgetpgrp(&lender.terminal.input);
@@ -239,9 +239,9 @@ impl Placement {
         match self {
             Self::Inherit(_) => Step::Inherit,
             #[cfg(unix)]
-            Self::Tenant(snapshot) => Step::Foreground(snapshot.terminal()),
+            Self::Foreground(snapshot) => Step::Foreground(snapshot.terminal()),
             #[cfg(windows)]
-            Self::Tenant(_) => Step::NewLeader,
+            Self::Foreground(_) => Step::NewLeader,
             Self::NewSession => Step::NewSession,
             Self::Join(membership) => Step::Join(membership.group().to_owned()),
         }

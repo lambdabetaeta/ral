@@ -11,7 +11,7 @@ use objc2_virtualization::{
     VZVirtioSocketDeviceConfiguration, VZVirtualMachineConfiguration,
 };
 
-use crate::error::{Act, Error, HostFile};
+use crate::error::{Error, FileOp, HostFile};
 use crate::lifecycle::SessionDisk;
 use crate::machine::MAX_FOLDERS;
 use crate::shares::numbered;
@@ -142,7 +142,7 @@ fn block_device(
         )
         .map_err(|error| Error::HostFile {
             file: HostFile::DiskImage,
-            act: Act::Open,
+            act: FileOp::Open,
             path: image.to_path_buf(),
             cause: ns_error(&error),
         })?;
@@ -275,7 +275,7 @@ mod tests {
                 error,
                 Error::HostFile {
                     file: HostFile::DiskImage,
-                    act: Act::Open,
+                    act: FileOp::Open,
                     ..
                 }
             ),

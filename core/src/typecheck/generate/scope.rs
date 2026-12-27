@@ -1,13 +1,13 @@
 //! Scope forms and options.
 
-use super::{Demand, Expected, Generator, Owed, written};
+use super::{Demand, Expected, Generator, PendingEquation, written};
 use crate::ir::{Comp, CompKind, Fields, FieldsNode, Prim, Val, is_synthetic};
 use crate::source::{Span, Spanned, WithSpan};
 use crate::syntax::Pattern;
 use crate::ty::{Binders, Ty};
 use crate::typecheck::builtins::{Arm, audit_record};
 use crate::typecheck::error::{Reason, TypeErrorKind, Unwritten};
-use crate::typecheck::table::{Form, Holds, Key, Table, declared};
+use crate::typecheck::table::{Form, Key, KeyRule, Table, declared};
 use crate::typecheck::unify::{CompId, GradeId, TyId};
 use std::sync::Arc;
 
@@ -183,8 +183,8 @@ impl Generator {
             return node;
         };
         match key.holds {
-            Holds::CatchAll => self.arm(value, Arm::CatchAll, at),
-            Holds::Handlers if let Val::Map(entries) = value => {
+            KeyRule::CatchAll => self.arm(value, Arm::CatchAll, at),
+            KeyRule::Handlers if let Val::Map(entries) = value => {
                 let nodes = super::in_span_order(entries.shape())
                     .into_iter()
                     .map(|(label, value)| {
@@ -194,13 +194,13 @@ impl Generator {
                     .collect();
                 Val::Map(FieldsNode::new(nodes))
             }
-            Holds::Table(sub)
+            KeyRule::Table(sub)
                 if !sub.total
                     && let Val::Record(fields) = value =>
             {
                 Val::Record(self.check_options(fields, sub, None))
             }
-            Holds::Table(sub) if !sub.total => {
+            KeyRule::Table(sub) if !sub.total => {
                 self.diagnose(TypeErrorKind::TableNotWritten {
                     key: key.label,
                     first: sub.offered().first().copied(),
@@ -208,13 +208,13 @@ impl Generator {
                 });
                 self.val(value, at).1
             }
-            Holds::At(_)
-            | Holds::Tag(_)
-            | Holds::Tags(_)
-            | Holds::Env
-            | Holds::Handlers
-            | Holds::Table(_)
-            | Holds::Each(..) => {
+            KeyRule::At(_)
+            | KeyRule::Tag(_)
+            | KeyRule::Tags(_)
+            | KeyRule::Env
+            | KeyRule::Handlers
+            | KeyRule::Table(_)
+            | KeyRule::Each(..) => {
                 let declared = self.key_ty(instance, key);
                 let mut owed = Vec::new();
                 let node = self.check_val(value, at, declared, &key.why(table), &mut owed);
@@ -224,8 +224,7 @@ impl Generator {
         }
     }
 
-    /// What `key` holds its value to: its field of `instance`, or else its
-    /// own declared type.
+    /// `key`'s type in `instance`, or its declared type without one.
     fn key_ty(&mut self, instance: Option<TyId>, key: &Key) -> TyId {
         match instance {
             Some(instance) => self.field_of(instance, key.label),
@@ -249,7 +248,7 @@ impl Generator {
         at: Option<Span>,
         declared: TyId,
         why: &Reason,
-        owed: &mut Vec<Owed>,
+        owed: &mut Vec<PendingEquation>,
     ) -> Val {
         let elem = self.u.inspect_list(declared);
         match (value, why) {
@@ -391,7 +390,7 @@ mod tests {
             form,
             keys: &[Key {
                 label: "flag",
-                holds: Holds::At(|_| Ty::bool()),
+                holds: KeyRule::At(|_| Ty::bool()),
                 blank: None,
             }],
             total,

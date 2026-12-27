@@ -7,10 +7,10 @@ use crate::process::Signal;
 use crate::process::cancel::{CancelCause, ScopeNode, interrupt_epoch};
 use crate::process::signal::terminal_cancel_cause;
 
-/// Hears the keys of one loan, or of one child in ral's own group. An anchor's
-/// reader shares it with the guard.
+/// Tracks interrupt keys for a terminal loan or a child in ral's group.
+/// The anchor reader shares it with the terminal guard.
 #[derive(Clone, Debug)]
-pub(crate) struct Ear {
+pub(crate) struct KeyWatcher {
     home: ScopeNode,
     /// The strongest cause already delivered to the foreground group, encoded.
     reported: Arc<AtomicU8>,
@@ -18,7 +18,7 @@ pub(crate) struct Ear {
     shared: Option<u64>,
 }
 
-impl Ear {
+impl KeyWatcher {
     pub(super) fn new(home: ScopeNode) -> Self {
         Self {
             home,
@@ -62,7 +62,7 @@ mod tests {
     #[test]
     fn a_terminal_signal_cancels_the_run_and_keeps_the_strongest_cause() {
         let home = crate::process::SessionScope::new().child();
-        let ear = Ear::new(home.clone());
+        let ear = KeyWatcher::new(home.clone());
         assert_eq!(ear.reported_cause(), None);
         ear.hear(Signal::new(libc::SIGTERM));
         assert_eq!(home.cause(), None);
@@ -80,7 +80,7 @@ mod tests {
     #[test]
     fn a_console_death_reports_no_cancellation() {
         let home = crate::process::SessionScope::new().child();
-        let ear = Ear::new(home.clone());
+        let ear = KeyWatcher::new(home.clone());
         ear.hear(Signal::new(
             windows_sys::Win32::Foundation::STATUS_CONTROL_C_EXIT,
         ));

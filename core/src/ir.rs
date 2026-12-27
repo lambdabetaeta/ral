@@ -371,7 +371,7 @@ pub(crate) fn public_exports<S>(
         .collect()
 }
 
-/// What elaboration yields, and the checker alone turns into a [`Toplevel`].
+/// Elaborated phrases before type checking produces a [`Toplevel`].
 pub type Unchecked = Vec<Spanned<Phrase<()>>>;
 
 impl CompKind {
@@ -625,9 +625,8 @@ impl CommandWord {
 
 // ── Parts ───────────────────────────────────────────────────────────────
 
-/// What a term is made of. [`Self::each`] alone says so, for names and for
-/// admission; it names every field of every variant, so that a new one does
-/// not compile until it is placed.
+/// A term component. Name collection and admission share [`Self::each`],
+/// which matches every field so new fields cannot be omitted.
 #[derive(Clone, Copy)]
 pub(crate) enum Part<'a> {
     Comp(&'a Comp),
@@ -645,27 +644,27 @@ pub(crate) enum Part<'a> {
     Scheme(&'a Scheme),
 }
 
-/// The way from a term to a part of it, as its encoding spells the steps.
+/// Path to a term component as spelled in the encoding.
 #[derive(Clone, Copy)]
-pub(crate) enum Way<'w> {
+pub(crate) enum TermPath<'w> {
     Here,
     Field(&'w Self, &'static str),
     Index(&'w Self, usize),
     Payload(&'w Self, &'static str),
 }
 
-impl Way<'_> {
-    fn field(&self, name: &'static str) -> Way<'_> {
-        Way::Field(self, name)
+impl TermPath<'_> {
+    fn field(&self, name: &'static str) -> TermPath<'_> {
+        TermPath::Field(self, name)
     }
 
-    fn index(&self, index: usize) -> Way<'_> {
-        Way::Index(self, index)
+    fn index(&self, index: usize) -> TermPath<'_> {
+        TermPath::Index(self, index)
     }
 
     /// Into the variant that `shape` is.
-    fn within(&self, shape: impl Into<&'static str>) -> Way<'_> {
-        Way::Payload(self, shape.into())
+    fn within(&self, shape: impl Into<&'static str>) -> TermPath<'_> {
+        TermPath::Payload(self, shape.into())
     }
 
     /// `failure`, met at the end of this way.
@@ -704,9 +703,9 @@ impl<'a> Part<'a> {
     /// The first that `see` returns.
     pub(crate) fn each<E>(
         self,
-        see: &mut impl FnMut(&Way<'_>, Self) -> Result<(), E>,
+        see: &mut impl FnMut(&TermPath<'_>, Self) -> Result<(), E>,
     ) -> Result<(), E> {
-        let here = Way::Here;
+        let here = TermPath::Here;
         match self {
             Self::Comp(Spanned { item, span: _ }) => Self::of_kind(item, &here.field("item"), see),
             Self::Val(value) => {
@@ -776,16 +775,16 @@ impl<'a> Part<'a> {
 
     fn spanned<E>(
         Spanned { item, span: _ }: &'a Spanned<Val>,
-        at: &Way<'_>,
-        see: &mut impl FnMut(&Way<'_>, Self) -> Result<(), E>,
+        at: &TermPath<'_>,
+        see: &mut impl FnMut(&TermPath<'_>, Self) -> Result<(), E>,
     ) -> Result<(), E> {
         see(&at.field("item"), Self::Val(item))
     }
 
     fn of_kind<E>(
         kind: &'a CompKind,
-        at: &Way<'_>,
-        see: &mut impl FnMut(&Way<'_>, Self) -> Result<(), E>,
+        at: &TermPath<'_>,
+        see: &mut impl FnMut(&TermPath<'_>, Self) -> Result<(), E>,
     ) -> Result<(), E> {
         let at = at.within(kind);
         match kind {
@@ -893,8 +892,8 @@ impl<'a> Part<'a> {
 
     fn of_prim<E>(
         prim: &'a Prim,
-        at: &Way<'_>,
-        see: &mut impl FnMut(&Way<'_>, Self) -> Result<(), E>,
+        at: &TermPath<'_>,
+        see: &mut impl FnMut(&TermPath<'_>, Self) -> Result<(), E>,
     ) -> Result<(), E> {
         let at = at.within(prim);
         match prim {
@@ -938,8 +937,8 @@ impl<'a> Part<'a> {
 
     fn elems<E>(
         elems: &'a [ValListElem],
-        at: &Way<'_>,
-        see: &mut impl FnMut(&Way<'_>, Self) -> Result<(), E>,
+        at: &TermPath<'_>,
+        see: &mut impl FnMut(&TermPath<'_>, Self) -> Result<(), E>,
     ) -> Result<(), E> {
         (elems.iter().enumerate())
             .try_for_each(|(i, elem)| Self::spanned(elem.slot(), &at.index(i).within(elem), see))
@@ -947,8 +946,8 @@ impl<'a> Part<'a> {
 
     fn redirects<E>(
         redirects: &'a Redirects<Val>,
-        at: &Way<'_>,
-        see: &mut impl FnMut(&Way<'_>, Self) -> Result<(), E>,
+        at: &TermPath<'_>,
+        see: &mut impl FnMut(&TermPath<'_>, Self) -> Result<(), E>,
     ) -> Result<(), E> {
         let Redirects {
             stdin,

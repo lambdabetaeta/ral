@@ -3,7 +3,7 @@
 use std::io;
 use std::sync::Arc;
 
-use super::keys::Ear;
+use super::keys::KeyWatcher;
 use crate::io::terminal::ControllingTerminal;
 use crate::process::cancel::{CancelCause, ScopeNode};
 use crate::process::{LeaderGroup, Signal};
@@ -21,7 +21,7 @@ mod sys;
 #[derive(Debug)]
 pub(crate) struct TerminalSnapshot {
     saved: sys::Saved,
-    ear: Ear,
+    ear: KeyWatcher,
 }
 
 impl TerminalSnapshot {
@@ -37,8 +37,8 @@ impl TerminalSnapshot {
         }
     }
 
-    /// This loan's ear, for the reader of an anchor's reports.
-    pub(crate) fn ear(&self) -> Ear {
+    /// Share the key watcher with the reader of anchor reports.
+    pub(crate) fn ear(&self) -> KeyWatcher {
         self.ear.clone()
     }
 
@@ -68,7 +68,7 @@ impl TerminalSnapshot {
     }
 }
 
-/// What a permit lends, for a confined pipeline to pass on to its last stage.
+/// A terminal loan a confined pipeline can pass to its last stage.
 #[derive(Clone, Debug)]
 pub(crate) struct Lender {
     pub(in crate::process) terminal: Arc<ControllingTerminal>,
@@ -79,18 +79,18 @@ impl Lender {
     pub(crate) fn capture(self) -> TerminalSnapshot {
         TerminalSnapshot {
             saved: sys::Saved::capture(self.terminal),
-            ear: Ear::new(self.home),
+            ear: KeyWatcher::new(self.home),
         }
     }
 }
 
 /// Who hears a child's keys, if anyone, and the loan that is out, if one is.
 #[derive(Default)]
-pub(crate) struct TerminalGuard(Option<Box<(Ear, Option<sys::Saved>)>>);
+pub(crate) struct TerminalGuard(Option<Box<(KeyWatcher, Option<sys::Saved>)>>);
 
 impl TerminalGuard {
     /// No loan: the child is in ral's own group.
-    pub(crate) fn shared(ear: Ear) -> Self {
+    pub(crate) fn shared(ear: KeyWatcher) -> Self {
         Self(Some(Box::new((ear, None))))
     }
 

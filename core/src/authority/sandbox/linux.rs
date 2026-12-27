@@ -15,13 +15,13 @@
 mod gpu;
 mod host;
 pub(crate) mod landlock;
+mod mount_plan;
 pub(crate) mod seccomp;
-mod shown;
 
 use gpu::GpuNodes;
 pub(crate) use host::SandboxFeatures;
-use shown::Layer;
-pub(crate) use shown::{Binds, Shown};
+use mount_plan::Layer;
+pub(crate) use mount_plan::{Binds, MountPlan};
 
 use super::launch::refused;
 use super::reexec::Pinned;
@@ -146,7 +146,7 @@ impl Wrapper<'static> {
 )]
 pub(crate) fn bwrap_command(
     wrapper: &Wrapper<'_>,
-    shown: Shown,
+    shown: MountPlan,
     mut fds: FdPlan,
     mut slots: Slots,
     tool: Option<&str>,

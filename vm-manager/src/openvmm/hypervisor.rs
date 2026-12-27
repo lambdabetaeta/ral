@@ -26,17 +26,17 @@ use super::proto::{self, Exit};
 use super::win::{self, HYPERVISOR};
 use super::{relay, ttrpc};
 use crate::dial::DialError;
-use crate::error::{Act, CONTROL, Error, GuestConsole, HostFile, MachineFiles, PowerEvent};
+use crate::error::{CONTROL, Error, FileOp, GuestConsole, HostFile, MachineFiles, PowerEvent};
 use crate::lifecycle::{
-    BOOT_TIMEOUT, GUEST_DIAL_PATIENCE, Missed, PULSE, RPC_SOCKET, SESSION_BYTES, STOP_GRACE,
-    SessionDisk, VSOCK, aside_spelling, await_control, stop_within, sweep, unix_seconds,
+    BOOT_TIMEOUT, GUEST_DIAL_PATIENCE, PULSE, RPC_SOCKET, SESSION_BYTES, STOP_GRACE, SessionDisk,
+    VSOCK, WaitFailure, aside_spelling, await_control, stop_within, sweep, unix_seconds,
 };
 use crate::machine::{
     Booted, HALT_DIAL_PATIENCE, Hypervisor, Machine, MountError, Socket, StopEvidence, Tunnels,
     UnmountError, Withdrawn, send_halt,
 };
 use crate::media;
-use crate::shares::{Exposure, Outcome, PLUG_PATIENCE, Shares, numbered};
+use crate::shares::{Outcome, PLUG_PATIENCE, ShareBackend, Shares, numbered};
 use crate::site::{Silent, site};
 use crate::spec::{BootArtifact, SIZE, Share, boot_line};
 
@@ -235,10 +235,10 @@ impl Hypervisor for OpenVmm {
             })?;
         // Both listeners exist before the guest can first dial.
         let bind = |at: &Address| {
-            Listener::bind(at).map_err(Error::host_file(HostFile::Socket, Act::Bind, at.path()))
+            Listener::bind(at).map_err(Error::host_file(HostFile::Socket, FileOp::Bind, at.path()))
         };
         let control = bind(&control_at)?;
-        let accepting = Accepting::start(bind(&net_at)?, tunnels)?;
+        let accepting = AcceptThread::start(bind(&net_at)?, tunnels)?;
         rpcs.call(ttrpc::Method::ResumeVm, &[], deadline)
             .map_err(|failure| refused("ResumeVM", failure))?;
         let control = await_control(
@@ -278,18 +278,18 @@ fn aside(what: &str, why: &Error) {
 }
 
 /// Accepts in short slices, so a guest that ends before dialling is reported at once.
-fn accept(vmm: &Vmm, listener: &Listener, patience: Duration) -> Result<Socket, Missed> {
+fn accept(vmm: &Vmm, listener: &Listener, patience: Duration) -> Result<Socket, WaitFailure> {
     let deadline = Instant::now() + patience;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(Missed::Timeout);
+            return Err(WaitFailure::Timeout);
         }
         match listener.accept_within(left.min(PULSE)) {
             Ok(Some(socket)) => return Ok(socket),
             Ok(None) => {}
             Err(cause) => {
-                return Err(Missed::Failed(Error::backend(
+                return Err(WaitFailure::Failed(Error::backend(
                     HYPERVISOR,
                     format!("{CONTROL} could not be accepted during boot: {cause}"),
                 )));
@@ -299,12 +299,12 @@ fn accept(vmm: &Vmm, listener: &Listener, patience: Duration) -> Result<Socket, 
             Ok(None) => {}
             Ok(Some(code)) => {
                 return Err(match proto::exit(code) {
-                    Exit::Guest(event) => Missed::Ended(event),
-                    Exit::Vmm(code) => Missed::Failed(vmm.failed(process::status(code))),
+                    Exit::Guest(event) => WaitFailure::Ended(event),
+                    Exit::Vmm(code) => WaitFailure::Failed(vmm.failed(process::status(code))),
                 });
             }
             Err(cause) => {
-                return Err(Missed::Failed(vmm.failed(format!(
+                return Err(WaitFailure::Failed(vmm.failed(format!(
                     "could not be watched while the guest booted: {cause}"
                 ))));
             }
@@ -320,12 +320,12 @@ fn kept(console: &Console) -> GuestConsole {
 }
 
 /// The thread that hands each stream of the guest's to its `Tunnels`, until dropped.
-struct Accepting {
+struct AcceptThread {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
-impl Accepting {
+impl AcceptThread {
     /// # Errors
     /// Returns the refusal of the thread.
     fn start(listener: Listener, tunnels: Tunnels) -> Result<Self, Error> {
@@ -356,7 +356,7 @@ impl Accepting {
     }
 }
 
-impl Drop for Accepting {
+impl Drop for AcceptThread {
     /// The listener is closed once this returns, so its socket file can go.
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -366,11 +366,11 @@ impl Drop for Accepting {
     }
 }
 
-/// What a running machine holds, dropped in this order: the process, its listener, its disk.
+/// Drop the running machine's process, listener, and disk in that order.
 struct Live {
     vmm: Vmm,
     #[expect(dead_code, reason = "held for its drop")]
-    accepting: Accepting,
+    accepting: AcceptThread,
     #[expect(dead_code, reason = "held for its drop")]
     session: SessionDisk,
 }
@@ -413,7 +413,7 @@ impl Devices {
     }
 }
 
-impl Exposure for Devices {
+impl ShareBackend for Devices {
     /// The device's index, below `proto::DEVICES`.
     type Device = u32;
 
