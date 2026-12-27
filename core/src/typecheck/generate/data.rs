@@ -60,8 +60,7 @@ impl Generator {
     }
 
     fn update(&mut self, base: &Spanned<Val>, entries: &UpdateFields) -> (TyId, Prim) {
-        let (base_ty, base_node) =
-            self.with_span(base.span, |this| this.val(&base.item, base.span));
+        let (base_ty, base_node) = self.field_val(base);
         let (fields, nodes): (Vec<_>, Vec<_>) = entries
             .iter()
             .map(|(key, value)| {
@@ -84,7 +83,7 @@ impl Generator {
         (
             self.u.record(updated_row),
             Prim::Update {
-                base: Spanned::with_span(base.span, base_node),
+                base: base_node,
                 fields: nodes.into(),
             },
         )
@@ -111,30 +110,24 @@ impl Generator {
             .iter()
             .map(|entry| match entry {
                 MapEntryV::Entry(key, value) => {
-                    let (key_ty, key_node) =
-                        self.with_span(key.span, |this| this.val(&key.item, key.span));
+                    let (key_ty, key_node) = self.field_val(key);
                     self.with_span(key.span, |this| {
                         let string = this.u.string();
                         this.equate(string, key_ty, &Reason::MapKey);
                     });
-                    let (value_ty, value_node) =
-                        self.with_span(value.span, |this| this.val(&value.item, value.span));
+                    let (value_ty, value_node) = self.field_val(value);
                     self.with_span(value.span, |this| {
                         this.equate(value_ty, elem, &Reason::MapElem);
                     });
-                    MapEntryV::Entry(
-                        Spanned::with_span(key.span, key_node),
-                        Spanned::with_span(value.span, value_node),
-                    )
+                    MapEntryV::Entry(key_node, value_node)
                 }
                 MapEntryV::Spread(value) => {
-                    let (spread_ty, value_node) =
-                        self.with_span(value.span, |this| this.val(&value.item, value.span));
+                    let (spread_ty, value_node) = self.field_val(value);
                     self.with_span(value.span, |this| {
                         let map_ty = this.u.map(elem);
                         this.equate(spread_ty, map_ty, &Reason::MapSpread);
                     });
-                    MapEntryV::Spread(Spanned::with_span(value.span, value_node))
+                    MapEntryV::Spread(value_node)
                 }
             })
             .collect();

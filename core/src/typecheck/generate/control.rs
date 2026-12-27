@@ -194,9 +194,7 @@ impl Generator {
         rest: Option<&Comp>,
         expected: Expected<'_>,
     ) -> (CompId, CompKind) {
-        let (scrut_ty, scrut_node) = self.with_span(scrutinee.span, |this| {
-            this.val(&scrutinee.item, scrutinee.span)
-        });
+        let (scrut_ty, scrut_node) = self.field_val(scrutinee);
         let row = self.u.fresh_row();
         let variant = self.u.variant(row);
         self.with_span(scrutinee.span, |this| {
@@ -253,7 +251,7 @@ impl Generator {
         (
             target,
             CompKind::Case {
-                scrutinee: Spanned::with_span(scrutinee.span, scrut_node),
+                scrutinee: scrut_node,
                 arms: checked_arms,
                 rest: nodes.next(),
             },
