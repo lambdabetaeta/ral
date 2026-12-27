@@ -140,11 +140,17 @@ impl AuditLog {
         ledger.rotation.lock()?;
         let written = (|| -> io::Result<()> {
             let mut file = ledger.state.append(LEDGER)?;
-            if file.metadata()?.len() + line.len() as u64 > ROTATE_AT_BYTES {
+            let mut len = file.metadata()?.len();
+            if len + line.len() as u64 > ROTATE_AT_BYTES {
                 ledger.state.rename(LEDGER, ROTATED)?;
                 file = ledger.state.append(LEDGER)?;
+                len = 0;
             }
-            file.write_all(line.as_bytes())
+            file.write_all(line.as_bytes()).or_else(|e| {
+                // A cut line would run into the next. Windows cuts no append handle.
+                ledger.state.open_write(LEDGER)?.set_len(len)?;
+                Err(e)
+            })
         })();
         let unlocked = ledger.rotation.unlock();
         drop(ledger);
@@ -309,6 +315,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Under a limit on the size of a file, as on a full disk.
+    #[cfg(unix)]
+    #[test]
+    fn a_record_cut_by_a_full_disk_leaves_no_part_of_a_line() {
+        ral_core::isolated!(a_record_cut_by_a_full_disk_leaves_no_part_of_a_line, || {
+            let state = tmp("audit-cut");
+            let log = AuditLog::for_test(&state);
+            let record = |host| {
+                log.record(Record::Tunnel {
+                    host,
+                    addr: None,
+                    allowed: false,
+                    note: None,
+                    up: None,
+                    down: None,
+                })
+            };
+            record("a.example").expect("the first record fits");
+            let whole = state.read(LEDGER).expect("ledger readable");
+            let limit = |bytes| {
+                let limit = libc::rlimit {
+                    rlim_cur: bytes,
+                    rlim_max: libc::RLIM_INFINITY,
+                };
+                // SAFETY: `limit` outlives the call; the process is this test's own.
+                assert_eq!(
+                    unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) },
+                    0
+                );
+            };
+            // SAFETY: ignoring a signal installs no handler.
+            unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
+            limit(whole.len() as libc::rlim_t + 10);
+            record("b.example").expect_err("the second is cut");
+            limit(libc::RLIM_INFINITY);
+            assert_eq!(state.read(LEDGER).expect("ledger readable"), whole);
+        });
     }
 
     #[test]

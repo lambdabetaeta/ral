@@ -4283,6 +4283,7 @@ dependencies = [
  "guest-abi",
  "http",
  "httparse",
+ "libc",
  "netgate",
  "ral-core",
  "serde_json",

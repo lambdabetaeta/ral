@@ -21,3 +21,6 @@ http = "1"
 [dev-dependencies]
 netgate = { path = ".", features = ["test-util"] }
 serial_test = "4"
+
+[target.'cfg(unix)'.dev-dependencies]
+libc = { workspace = true }
