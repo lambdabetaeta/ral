@@ -1,7 +1,10 @@
 # Tests
 
-Each crate has one integration binary, `<crate>/tests/integration/main.rs`,
-whose top-level modules are the kinds below: `just test <kind>::` selects one.
+`core` and `ral` each have one integration binary,
+`<crate>/tests/integration/main.rs`, whose top-level modules are kinds below
+(`common` apart): `just test <kind>::` selects one. The modules of `exarch`'s
+binary are named by subject, and `netgate`, `synod` and `exarch-gui` each have
+a test file of their own.
 
 | Kind | Question | Home |
 |---|---|---|
@@ -18,7 +21,8 @@ runs of one session is api; argv, env, rc or a tty is cli; kernel enforcement
 is assurance; source text is arch.
 
 ## Corpus
-- `reject/`: `ral --check` refuses. `accept/`, `../examples/`: it accepts.
+- `reject/`: `ral --check` refuses. `accept/`, `../examples/`, `../bench/`,
+  `../scripts/`: it accepts.
 - `run/{lang,builtins,unix}/`: `ral <name>.ral`, run from an empty directory
   with stdin `<name>.in` or null, prints `<name>.out`. `unix/` is Unix-only.
 
@@ -35,6 +39,6 @@ Directives are leading `# key:` lines; an unknown one-word key is an error.
     just test [filter]   all runtime tests, e.g. `just test corpus::`
     just test-unit       unit tests alone
     just bless           rewrite run/**/*.out from current output
-    just lint            formatting, clippy, docs and the arch rules
+    just lint            formatting, clippy and the arch rules
     just ui              the renderer's type check and tests
     just editors         the editor grammars against their fixtures
