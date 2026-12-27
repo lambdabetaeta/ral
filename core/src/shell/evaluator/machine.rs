@@ -27,9 +27,9 @@ use crate::shell::exec::redirect::RedirectState;
 use crate::shell::exec::resolve::Resolution;
 use crate::shell::grant::decode_capability_map;
 use crate::shell::runtime::{
-    Binding, Break, CapturePolicy, DisplacedSite, Env, Error, FrameHandle, FrameName, HandlerArity,
-    HandlerFrame, HandlerLookup, Mooring, Settled, Shell, Signature, TitlePolicy, TrailScope,
-    Value, View, exit_case, report_value,
+    Binding, Break, CapturePolicy, DisplacedSite, Env, Error, FrameName, HandlerFrame,
+    HandlerLookup, Mooring, Settled, Shell, Signature, TitlePolicy, TrailScope, Value, View,
+    exit_case, report_value,
 };
 use crate::source::{Span, Spanned};
 use crate::syntax::{Name, Pattern, Redirects};
@@ -151,7 +151,7 @@ enum Frame {
     },
     Redirect(Box<RedirectState>),
     Unmask {
-        hidden: Vec<(FrameHandle, HandlerFrame)>,
+        hidden: Vec<HandlerFrame>,
     },
     Try {
         /// The statuses that `exits` lists.
@@ -343,17 +343,15 @@ pub(crate) fn close_redirects(
     redirects.try_map(|v| Value::close(v, env, sig).map(|v| v.to_string()))
 }
 
-fn render_handler_args(name: &str, arity: HandlerArity, argv: &[Value]) -> Vec<Value> {
+/// A catch-all, whose `name` this is, is told it first.
+fn render_handler_args(name: Option<&str>, argv: &[Value]) -> Vec<Value> {
     let list = Value::list(
         Value::render_argv(argv)
             .into_iter()
             .map(Value::string)
             .collect(),
     );
-    match arity {
-        HandlerArity::CatchAll => vec![Value::string(name), list],
-        HandlerArity::Unary => vec![list],
-    }
+    name.map(Value::string).into_iter().chain([list]).collect()
 }
 
 /// Room for frames, handed out only after the stack cap check.
@@ -885,22 +883,28 @@ impl<'m> Stack<'m> {
                     _ => ControlFlow::Continue((target(&v)?, argv)),
                 }
             }
-            Resolution::Handler(HandlerLookup::Frame(entry, depth)) => {
+            Resolution::Handler(HandlerLookup::Arm {
+                thunk,
+                catch_all,
+                depth,
+            }) => {
+                let name = exec.head.name().written();
                 // A stand-in takes what the command it stands for takes.
-                match shell.dynamic_env.handlers.base(&entry.name) {
+                match shell.session.runtime.builtins.argv(&name) {
                     Some(base) => check_base_argv(&base.decl, &argv)?,
-                    None => drop(check_argv(&entry.name, &argv)?),
+                    None => drop(check_argv(&name, &argv)?),
                 }
-                let args = render_handler_args(&entry.name, entry.arity, &argv);
+                let args = render_handler_args(catch_all.then_some(&name), &argv);
                 if !redirs.is_empty() {
                     // Room for all that (Arm) pushes, before a file is opened.
                     self.room(2 + args.len(), shell)?;
                 }
                 self.push_redirect(&redirs, span, shell)?;
                 let slot = self.reserve(shell)?;
-                let hidden = shell.dynamic_env.handlers.strip_matched(depth);
+                let frames = &mut shell.dynamic_env.handlers;
+                let hidden = frames.split_off(frames.len() - depth);
                 slot.push(Frame::Unmask { hidden });
-                ControlFlow::Continue((target(&entry.thunk)?, args))
+                ControlFlow::Continue((target(&thunk)?, args))
             }
             Resolution::Handler(HandlerLookup::ArgvBuiltin(entry)) => {
                 check_base_argv(&entry.decl, &argv)?;
@@ -1118,7 +1122,7 @@ impl Frame {
             Self::CallSite(prev) => shell.local.audit.restore_site(*prev),
             Self::Capture { prev, .. } => shell.io.stdout = prev,
             Self::Redirect(state) => state.abandon(shell),
-            Self::Unmask { hidden } => shell.dynamic_env.handlers.restore_matched(hidden),
+            Self::Unmask { hidden } => shell.dynamic_env.handlers.extend(hidden),
             Self::Audit { scope, .. } => drop(shell.local.audit.close(scope)),
             Self::Within(undo) => undo.apply(shell),
             Self::Grant(at) => shell.dynamic_env.grants.remove(at),

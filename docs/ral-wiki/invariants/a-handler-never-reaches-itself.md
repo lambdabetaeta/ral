@@ -9,8 +9,8 @@
 
 ## Where
 
-- `HandlerStack::{lookup, strip_matched, restore_matched}` (`core/src/shell/runtime/handler.rs`); `Frame::Unmask` and `Frame::abandon` (`core/src/shell/evaluator/machine.rs`).
-- Tests: `within-dispatch` (`tests/run/lang/within-dispatch.ral`), `masking_restores_the_suffix_in_handle_order` (`handler.rs`), and `panic_restores_the_matched_handler_suffix` (`machine.rs`).
+- `Shell::lookup_handler` (`core/src/shell/runtime/state/scope.rs`), which counts the frames to hide; `Frame::Unmask` and `Frame::abandon` (`core/src/shell/evaluator/machine.rs`).
+- Tests: `within-dispatch` (`tests/run/lang/within-dispatch.ral`) and `panic_restores_the_matched_handler_suffix` (`machine.rs`).
 
 ## See also
 

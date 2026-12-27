@@ -1,7 +1,7 @@
 //! Builtin command bindings: command names implemented by host Rust code.
 //!
 //! Value builtins enter the signature with their declared types. Argv builtins
-//! enter the handler stack at `[String] → Command`. [`BuiltinTable`] supplies
+//! stand beneath the handler stack at `[String] → Command`. [`BuiltinTable`] supplies
 //! the manifest for checking, `help` and `explain`.
 
 use crate::fact::{InvariantFailure, Reason};
@@ -238,6 +238,13 @@ impl BuiltinTable {
     /// Any row by name, either half, with its body.
     pub fn get(&self, name: &str) -> Option<BuiltinEntry> {
         self.rows().find(|entry| entry.decl.name == name).cloned()
+    }
+
+    /// The argv builtin `name`, such as `echo`, whatever handlers stand over it.
+    pub(crate) fn argv(&self, name: &str) -> Option<&BuiltinEntry> {
+        self.rows().find(|entry| {
+            entry.decl.name == name && matches!(entry.decl.convention, Convention::Argv(_))
+        })
     }
 }
 

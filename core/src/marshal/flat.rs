@@ -6,7 +6,7 @@ use crate::data::json::RawDatum;
 use crate::data::{Finite, Str};
 use crate::ir::Comp;
 use crate::shell::grant::SpawnGrant;
-use crate::shell::runtime::{DynamicEnv, FrameKind, Terms};
+use crate::shell::runtime::{DynamicEnv, HandlerFrame, Terms};
 use crate::source::SourceDb;
 use crate::ty::Scheme;
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ pub(super) struct Flat {
     pub rows: Vec<Row>,
     pub env: Option<RowId>,
     pub context: RawDatum<DynamicEnv<()>>,
-    pub handlers: Vec<Frame>,
+    pub handlers: Vec<HandlerFrame<FlatValue>>,
     pub sources: SourceDb,
     pub terms: Terms,
     pub grant: RawDatum<SpawnGrant>,
@@ -37,13 +37,6 @@ pub(super) enum Row {
 pub(super) struct Binding {
     pub value: FlatValue,
     pub scheme: Option<Unadmitted<Scheme>>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub(super) struct Frame {
-    pub entries: Vec<(String, FlatValue)>,
-    pub catch_all: Option<FlatValue>,
-    pub kind: FrameKind,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

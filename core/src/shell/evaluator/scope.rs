@@ -2,7 +2,7 @@
 
 use crate::environ::EnvVars;
 use crate::fact::{InvalidCause, InvalidFailure, Reason};
-use crate::shell::runtime::{Error, FrameHandle, HandlerEntry, MapRef, Settled, Shell, Value};
+use crate::shell::runtime::{Error, HandlerFrame, MapRef, Settled, Shell, Value};
 
 use crate::path::{CwdPath, Reading};
 
@@ -10,7 +10,7 @@ use crate::path::{CwdPath, Reading};
 pub(crate) struct WithinScope {
     env_overrides: Option<EnvVars>,
     cwd: Option<CwdPath>,
-    handlers: Option<(Vec<HandlerEntry>, Option<Value>)>,
+    handlers: Option<HandlerFrame>,
 }
 
 impl WithinScope {
@@ -22,7 +22,7 @@ impl WithinScope {
         // `handlers` and `handler` are independent: naming either installs a
         // frame, naming neither leaves the stack alone.
         let mut saw_handlers = false;
-        let mut entries = Vec::new();
+        let mut arms = Vec::new();
 
         for (k, v) in opts.iter() {
             match k {
@@ -33,12 +33,9 @@ impl WithinScope {
                     saw_handlers = true;
                 }
                 "handlers" => {
-                    entries = v
-                        .as_map("within")?
-                        .iter()
-                        .map(|(name, thunk)| {
-                            HandlerEntry::ral_per_name(name.to_string(), thunk.clone())
-                        })
+                    let named = v.as_map("within")?;
+                    arms = (named.iter())
+                        .map(|(name, thunk)| (name.to_string(), thunk.clone()))
                         .collect();
                     saw_handlers = true;
                 }
@@ -51,7 +48,7 @@ impl WithinScope {
         Ok(Self {
             env_overrides,
             cwd,
-            handlers: saw_handlers.then_some((entries, catch_all)),
+            handlers: saw_handlers.then_some(HandlerFrame::Within { arms, catch_all }),
         })
     }
 
@@ -70,12 +67,12 @@ impl WithinScope {
             saved
         });
         let saved_cwd = cwd.map(|dir| shell.enter_cwd(dir));
-        let handlers = handlers
-            .map(|(entries, catch_all)| shell.dynamic_env.handlers.push(entries, catch_all));
+        let handled = handlers.is_some();
+        shell.dynamic_env.handlers.extend(handlers);
         WithinUndo {
             saved_env,
             saved_cwd,
-            handlers,
+            handled,
         }
     }
 }
@@ -105,14 +102,17 @@ pub(crate) struct WithinUndo {
     saved_env: Option<EnvVars>,
     /// The whole cell, so a `cd` in the body is undone with the entry.
     saved_cwd: Option<CwdPath>,
-    handlers: Option<FrameHandle>,
+    /// A handler frame was pushed. It is the innermost again: inner scopes and
+    /// arms have unwound, and persistent edits are forbidden during evaluation.
+    handled: bool,
 }
 
 impl WithinUndo {
     /// Undo in the reverse of install order: handlers, then cwd, then env.
     pub(crate) fn apply(self, shell: &mut Shell) {
-        if let Some(handle) = self.handlers {
-            shell.dynamic_env.handlers.remove_by_handle(handle);
+        if self.handled {
+            let frame = shell.dynamic_env.handlers.pop();
+            debug_assert!(matches!(frame, Some(HandlerFrame::Within { .. })));
         }
         if let Some(saved) = self.saved_cwd {
             shell.restore_cwd(saved);

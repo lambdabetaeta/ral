@@ -9,7 +9,7 @@ use crate::marshal::read::NESTING_LIMIT;
 use crate::shell::concurrency::{Handle, idle_handle};
 use crate::shell::evaluator::apply;
 use crate::shell::runtime::{
-    Break, HandlerEntry, Mooring, Shell, Value, View, block_over, captured,
+    Break, HandlerFrame, Mooring, Shell, Value, View, block_over, captured,
 };
 use crate::test_helper::{core_shell, steps};
 use crate::ty::{Binders, CompTy, Ty, closed_variant};
@@ -61,9 +61,11 @@ fn live_handles_cross_withheld_in_every_value_position() {
         },
     );
     let arm = |item| Value::thunk(node(item), &parent.env);
-    let named = HandlerEntry::ral_per_name("captured".into(), arm(command.clone()));
-    let catch_all = arm(lam("name", command));
-    (parent.dynamic_env.handlers).push(vec![named], Some(catch_all));
+    let frame = HandlerFrame::Within {
+        arms: vec![("captured".into(), arm(command.clone()))],
+        catch_all: Some(arm(lam("name", command))),
+    };
+    parent.dynamic_env.handlers.push(frame);
 
     let mut child = child(&parent);
     let get = |name| child.env.get(name).unwrap();
@@ -81,8 +83,8 @@ fn live_handles_cross_withheld_in_every_value_position() {
         list.get(0).unwrap(),
         map.get("worker").unwrap(),
         get("tagged").foot(),
-        in_capture(&frame.entries[0].thunk),
-        in_capture(frame.catch_all.as_ref().unwrap()),
+        in_capture(&frame.arms()[0].1),
+        in_capture(frame.catch_all().unwrap()),
     ]
     .map(Value::clone);
     for handle in &handles {

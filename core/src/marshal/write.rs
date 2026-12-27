@@ -1,9 +1,9 @@
 //! Assign row IDs after their dependencies in the runtime DAG.
 
-use super::flat::{self, Flat, FlatScalar, FlatValue, Frame, Row, RowId};
+use super::flat::{self, Flat, FlatScalar, FlatValue, Row, RowId};
 use crate::data::json::RawDatum;
 use crate::shell::grant::SpawnGrant;
-use crate::shell::runtime::{Env, Image, ListRef, MapRef, Value, View};
+use crate::shell::runtime::{Env, HandlerFrame, Image, ListRef, MapRef, Value, View};
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -18,12 +18,8 @@ pub(super) fn flatten(image: Image, grant: &SpawnGrant) -> Flat {
     let mut writer = Writer::default();
     writer.visit(Node::Env(&env));
     for frame in &dynamic_env.handlers {
-        for value in frame
-            .entries
-            .iter()
-            .map(|entry| &entry.thunk)
-            .chain(frame.catch_all.as_ref())
-        {
+        let arms = frame.arms().iter().map(|(_, thunk)| thunk);
+        for value in arms.chain(frame.catch_all()) {
             if let Some(node) = node_of(value) {
                 writer.visit(node);
             }
@@ -32,14 +28,15 @@ pub(super) fn flatten(image: Image, grant: &SpawnGrant) -> Flat {
     let handlers = dynamic_env
         .handlers
         .iter()
-        .map(|frame| Frame {
-            entries: frame
-                .entries
-                .iter()
-                .map(|entry| (entry.name.to_string(), writer.value(&entry.thunk)))
-                .collect(),
-            catch_all: frame.catch_all.as_ref().map(|value| writer.value(value)),
-            kind: frame.kind,
+        .map(|frame| {
+            let arm = |(name, thunk): &(String, Value)| (name.clone(), writer.value(thunk));
+            match frame {
+                HandlerFrame::Within { arms, catch_all } => HandlerFrame::Within {
+                    arms: arms.iter().map(arm).collect(),
+                    catch_all: catch_all.as_ref().map(|thunk| writer.value(thunk)),
+                },
+                HandlerFrame::Persistent(bound) => HandlerFrame::Persistent(arm(bound)),
+            }
         })
         .collect();
     Flat {

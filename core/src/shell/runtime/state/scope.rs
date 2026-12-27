@@ -2,7 +2,7 @@
 
 use super::Shell;
 use crate::shell::runtime::visible;
-use crate::shell::runtime::{Binding, Env, FrameHandle, HandlerEntry, Value};
+use crate::shell::runtime::{Binding, Env, HandlerFrame, HandlerLookup, Value};
 use crate::syntax::Name;
 use crate::ty::Scheme;
 use std::sync::Arc;
@@ -14,21 +14,10 @@ impl Shell {
     ///
     /// # Panics
     /// If an evaluator machine is running.
-    pub fn install_handler(&mut self, name: String, thunk: Value) -> FrameHandle {
-        self.assert_handler_edits_allowed();
-        self.dynamic_env.handlers.remove_handler(&name);
-        let entry = HandlerEntry::ral_per_name(name, thunk);
-        self.dynamic_env.handlers.push_handler(vec![entry])
-    }
-
-    /// Remove the handler frame [`Self::install_handler`] minted, reporting whether
-    /// it was still there: a frame the user replaced has a new handle.
-    ///
-    /// # Panics
-    /// If an evaluator machine is running.
-    pub fn remove_handler_frame(&mut self, handle: FrameHandle) -> bool {
-        self.assert_handler_edits_allowed();
-        self.dynamic_env.handlers.remove_by_handle(handle).is_some()
+    pub fn install_handler(&mut self, name: String, thunk: Value) {
+        self.remove_handler(&name);
+        let frame = HandlerFrame::Persistent((name, thunk));
+        self.dynamic_env.handlers.push(frame);
     }
 
     /// Bind `name` to `value` with its host-declared closed scheme.
@@ -76,11 +65,11 @@ impl Shell {
         sizes.max().unwrap_or(0)
     }
 
-    /// Every scoped and persistent handler name, for tab completion.
-    /// The handler-stack counterpart of
-    /// [`Self::builtin_names`].
+    /// Every scoped and persistent handler name, innermost first: a shadowed
+    /// one appears once per frame that binds it.
     pub fn handler_names(&self) -> impl Iterator<Item = &str> {
-        self.dynamic_env.handlers.entries().map(|e| e.name.as_ref())
+        let frames = self.dynamic_env.handlers.iter().rev();
+        frames.flat_map(|frame| frame.arms().iter().map(|(name, _)| name.as_str()))
     }
 
     /// The next run's check seed, read off the live session: every scope
@@ -101,7 +90,7 @@ impl Shell {
                     (name.into(), Arc::clone(scheme))
                 })
                 .collect(),
-            handled: self.dynamic_env.handlers.handled_names(),
+            handled: self.handler_names().map(str::to_owned).collect(),
             builtins: self.session.runtime.builtins.manifest().clone(),
         }
     }
@@ -112,7 +101,9 @@ impl Shell {
     /// If an evaluator machine is running.
     pub fn remove_handler(&mut self, name: &str) -> bool {
         self.assert_handler_edits_allowed();
-        self.dynamic_env.handlers.remove_handler(name).is_some()
+        let frames = &mut self.dynamic_env.handlers;
+        let found = frames.iter().rposition(|f| f.is_persistent_for(name));
+        found.map(|at| frames.remove(at)).is_some()
     }
 
     fn assert_handler_edits_allowed(&self) {
@@ -128,13 +119,27 @@ impl Shell {
         self.dynamic_env
             .handlers
             .iter()
-            .any(|f| f.is_handler_for(name))
+            .any(|f| f.is_persistent_for(name))
     }
 
-    pub(crate) fn lookup_handler(
-        &self,
-        name: &str,
-    ) -> Option<crate::shell::runtime::HandlerLookup> {
-        self.dynamic_env.handlers.lookup(name)
+    /// Search innermost first, trying each frame's named arm before its
+    /// catch-all, then the argv builtins. A catch-all skips an argv builtin.
+    pub(crate) fn lookup_handler(&self, name: &str) -> Option<HandlerLookup> {
+        let builtin = self.session.runtime.builtins.argv(name);
+        let frames = self.dynamic_env.handlers.iter().rev();
+        let arm = frames.enumerate().find_map(|(hidden, frame)| {
+            let named = frame.arms().iter().find(|(bound, _)| bound == name);
+            let thunk = match (named, builtin) {
+                (Some((_, thunk)), _) => thunk,
+                (None, None) => frame.catch_all()?,
+                (None, Some(_)) => return None,
+            };
+            Some(HandlerLookup::Arm {
+                thunk: thunk.clone(),
+                catch_all: named.is_none(),
+                depth: hidden + 1,
+            })
+        });
+        arm.or_else(|| builtin.cloned().map(HandlerLookup::ArgvBuiltin))
     }
 }

@@ -452,21 +452,13 @@ fn locate_all(name: &str, shell: &Shell) -> Vec<Where> {
         .then(|| shell.lookup_handler(name))
         .flatten()
         .map(|found| match found {
-            HandlerLookup::Frame(..) => Where::Handler,
+            HandlerLookup::Arm { .. } => Where::Handler,
             HandlerLookup::ArgvBuiltin(..) => Where::ArgvBuiltin,
         });
     let found_argv_builtin = matches!(stacked, Some(Where::ArgvBuiltin));
     sites.extend(stacked);
     // Include argv builtins shadowed by a handler.
-    if !found_argv_builtin
-        && shell
-            .session
-            .runtime
-            .builtins
-            .manifest()
-            .argv_builtins()
-            .any(|e| e.name == name)
-    {
+    if !found_argv_builtin && shell.session.runtime.builtins.argv(name).is_some() {
         sites.push(Where::Builtin);
     }
     match Command::from_name(&CommandName::of(name), &shell.dynamic_env)

@@ -9,8 +9,7 @@ use crate::fact::{DecodeCause, Expected, Found, ValueShape};
 use crate::marshal;
 use crate::shell::grant::SpawnGrant;
 use crate::shell::runtime::{
-    BindingLease, DefaultPolicy, FrameKind, HandlerEntry, HookName, HookSignature, Runtime, Shell,
-    Value,
+    BindingLease, DefaultPolicy, HandlerFrame, HookName, HookSignature, Runtime, Shell, Value,
 };
 use crate::source::SourceOrigin;
 use crate::test_helper::{Tree, fresh_shell, process_cwd, steps, trace};
@@ -67,10 +66,14 @@ fn full() -> Shell {
     });
     shell.arm_worker_retention(5);
     let block = shell.env.get("blk").unwrap().clone();
-    let entry = |name: &str| HandlerEntry::ral_per_name(name.into(), block.clone());
-    let handlers = &mut shell.dynamic_env.handlers;
-    handlers.push(vec![entry("one"), entry("two")], Some(block.clone()));
-    handlers.push_handler(vec![entry("persistent")]);
+    let arm = |name: &str| (name.to_owned(), block.clone());
+    shell.dynamic_env.handlers = vec![
+        HandlerFrame::Within {
+            arms: vec![arm("one"), arm("two")],
+            catch_all: Some(block.clone()),
+        },
+        HandlerFrame::Persistent(arm("persistent")),
+    ];
     shell
         .register_hook(
             HookName::session("prompt"),
@@ -135,13 +138,11 @@ fn a_child_inherits_terms_but_no_host_local_authority() {
     assert!(session.exit_hints.lookup("false", 1).is_some());
     assert_eq!(child.scratch(), Some(SCRATCH));
     assert_eq!(child.dynamic_env.args, ["first", ""]);
-    let kinds: Vec<_> = (child.dynamic_env.handlers.iter())
-        .map(|frame| (frame.kind, frame.entries.len(), frame.catch_all.is_some()))
-        .collect();
-    assert_eq!(
-        kinds,
-        [(FrameKind::Within, 2, true), (FrameKind::Handler, 1, false)]
-    );
+    assert!(matches!(
+        child.dynamic_env.handlers.as_slice(),
+        [HandlerFrame::Within { arms, catch_all: Some(_) }, HandlerFrame::Persistent(_)]
+            if arms.len() == 2
+    ));
 
     assert!(session.bindings.armed());
     assert_eq!(session.bindings.lease(), sent.bindings.lease());
@@ -255,29 +256,28 @@ fn a_handler_arm_is_a_block_under_a_name_of_its_own() {
         expected: Expected::Shape(ValueShape::Block),
         found: Found::Int(7),
     };
-    for (entries, catch_all, path, cause) in [
+    for (arms, catch_all, path, cause) in [
         (
             json!([["a", value(json!({"Int": 7}))]]),
             json!(null),
-            "handlers.0.entries.0.1",
+            "handlers.0.`Within.arms.0.1",
             int.clone(),
         ),
         (
             json!([["a", block]]),
             value(json!({"Int": 7})),
-            "handlers.0.catch_all",
+            "handlers.0.`Within.catch_all",
             int,
         ),
         (
             json!([["a", block], ["a", block]]),
             json!(null),
-            "handlers.0.entries.1.0",
+            "handlers.0.`Within.arms.1.0",
             DecodeCause::DuplicateField("a".into()),
         ),
     ] {
         let mut parent = parent();
-        parent["handlers"] =
-            json!([{"entries": entries, "catch_all": catch_all, "kind": "Within"}]);
+        parent["handlers"] = json!([{"Within": {"arms": arms, "catch_all": catch_all}}]);
         assert_eq!(refused(&parent), refusal(path, cause));
     }
 }

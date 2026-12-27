@@ -15,8 +15,7 @@ mod close;
 mod compare;
 
 mod handler;
-pub use handler::FrameHandle;
-pub(crate) use handler::{FrameKind, HandlerArity, HandlerEntry, HandlerFrame, HandlerLookup};
+pub(crate) use handler::{HandlerFrame, HandlerLookup};
 
 // A boundary's checked type, and what a boundary admits against it.
 mod admit;

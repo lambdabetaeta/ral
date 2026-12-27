@@ -1,236 +1,51 @@
-//! The user handler stack, ordered innermost-last. Scoped frames come off by
-//! handle; host-installed handler frames also come off by name.
+//! User handler frames. A shell's stack of them is ordered innermost last;
+//! argv builtins stand beneath it.
 
 use super::Value;
 use crate::builtin::BuiltinEntry;
-use std::borrow::Cow;
-use std::fmt;
+use serde::{Deserialize, Serialize};
 
-/// Frame identity survives insertions and removals elsewhere in the stack.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FrameHandle(pub(crate) u64);
-
-/// A handler's calling convention, fixed at installation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) enum HandlerArity {
-    /// `within [handler: …]` — the thunk receives `(name, args)`.
-    CatchAll,
-    /// A named handler — the thunk receives `(args)`.
-    Unary,
-}
-
-/// A user handler installed in a [`HandlerFrame`].
-#[derive(Clone)]
-pub struct HandlerEntry {
-    pub(crate) name: Cow<'static, str>,
-    pub(crate) arity: HandlerArity,
-    pub(crate) thunk: Value,
-}
-
-impl HandlerEntry {
-    /// Build a per-name entry, unary by construction. The caller has checked the thunk.
-    pub(crate) fn ral_per_name(name: String, thunk: Value) -> Self {
-        Self {
-            name: Cow::Owned(name),
-            arity: HandlerArity::Unary,
-            thunk,
-        }
-    }
-}
-
-impl fmt::Debug for HandlerEntry {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HandlerEntry")
-            .field("name", &self.name)
-            .field("arity", &self.arity)
-            .field("thunk", &self.thunk)
-            .finish_non_exhaustive()
-    }
-}
-
-/// A frame records how it was installed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) enum FrameKind {
-    /// `within [handlers: …, handler: …]`: popped by handle when the scope ends.
-    Within,
+/// One frame of the handler stack. A named arm is given `args`, a catch-all
+/// `name` and `args`. The marshalled frame holds flat values.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) enum HandlerFrame<V = Value> {
+    /// `within [handlers: …, handler: …]`: popped when the scope ends.
+    Within {
+        arms: Vec<(String, V)>,
+        catch_all: Option<V>,
+    },
     /// Host-installed: retained between units.
-    Handler,
+    Persistent((String, V)),
 }
 
-/// One frame of the handler stack, shared by scoped and persistent handlers.
-#[derive(Debug, Clone)]
-pub(crate) struct HandlerFrame {
-    pub(crate) entries: Vec<HandlerEntry>,
-    /// `within [handler: thunk]`; `None` on persistent handler frames.
-    pub(crate) catch_all: Option<Value>,
-    pub(crate) kind: FrameKind,
-}
+impl<V> HandlerFrame<V> {
+    pub(crate) fn arms(&self) -> &[(String, V)] {
+        match self {
+            Self::Within { arms, .. } => arms,
+            Self::Persistent(arm) => std::slice::from_ref(arm),
+        }
+    }
 
-impl HandlerFrame {
-    /// Whether this is the persistent handler frame for `name`.
-    pub(crate) fn is_handler_for(&self, name: &str) -> bool {
-        self.kind == FrameKind::Handler && self.entries.first().is_some_and(|e| e.name == name)
+    pub(crate) fn catch_all(&self) -> Option<&V> {
+        match self {
+            Self::Within { catch_all, .. } => catch_all.as_ref(),
+            Self::Persistent(_) => None,
+        }
+    }
+
+    /// Whether this is the persistent frame for `name`.
+    pub(crate) fn is_persistent_for(&self, name: &str) -> bool {
+        matches!(self, Self::Persistent((bound, _)) if bound == name)
     }
 }
 
-#[derive(Debug, Clone)]
 pub(crate) enum HandlerLookup {
-    /// The matched arm and the number of frames hidden while it runs.
-    Frame(Box<HandlerEntry>, usize),
+    Arm {
+        thunk: Value,
+        /// The arm is a `handler:`, and is told the name.
+        catch_all: bool,
+        /// How many frames, its own the last, are hidden while it runs.
+        depth: usize,
+    },
     ArgvBuiltin(BuiltinEntry),
-}
-
-/// Frames are stored outermost to innermost. An arm sees only older frames
-/// and those it installs. Only frames are marshalled; argv builtins come from
-/// the receiving runtime.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct HandlerStack {
-    frames: Vec<(FrameHandle, HandlerFrame)>,
-    argv_builtins: Vec<BuiltinEntry>,
-    next_handle: u64,
-}
-
-impl HandlerStack {
-    /// Rebuild inherited frames with fresh handles.
-    pub(crate) fn new(argv_builtins: Vec<BuiltinEntry>, frames: Vec<HandlerFrame>) -> Self {
-        let mut stack = Self {
-            argv_builtins,
-            ..Self::default()
-        };
-        for frame in frames {
-            stack.push_frame(frame);
-        }
-        stack
-    }
-
-    /// Remove every frame.
-    pub(crate) fn clear(&mut self) {
-        self.frames.clear();
-    }
-
-    /// Push a scoped `within` frame.  `Shell::with_handlers` owns the paired
-    /// [`Self::remove_by_handle`].
-    pub fn push(&mut self, entries: Vec<HandlerEntry>, catch_all: Option<Value>) -> FrameHandle {
-        self.push_frame(HandlerFrame {
-            entries,
-            catch_all,
-            kind: FrameKind::Within,
-        })
-    }
-
-    /// Push a host-installed handler frame.
-    pub(crate) fn push_handler(&mut self, entries: Vec<HandlerEntry>) -> FrameHandle {
-        self.push_frame(HandlerFrame {
-            entries,
-            catch_all: None,
-            kind: FrameKind::Handler,
-        })
-    }
-
-    /// Append a whole frame under a fresh handle: identity belongs to this
-    /// stack, so a handler restored from a child image stays removable by the host.
-    pub(crate) fn push_frame(&mut self, frame: HandlerFrame) -> FrameHandle {
-        let handle = FrameHandle(self.next_handle);
-        self.next_handle += 1;
-        self.frames.push((handle, frame));
-        handle
-    }
-
-    /// Remove the frame carrying `handle`, searching innermost-first.
-    pub(crate) fn remove_by_handle(&mut self, handle: FrameHandle) -> Option<HandlerFrame> {
-        let pos = self.frames.iter().rposition(|(h, _)| *h == handle)?;
-        Some(self.frames.remove(pos).1)
-    }
-
-    /// Remove the innermost persistent handler frame for `name`.
-    /// [`FrameKind`] keeps scoped frames out, even with the same shape.
-    pub fn remove_handler(&mut self, name: &str) -> Option<HandlerFrame> {
-        let pos = self
-            .frames
-            .iter()
-            .rposition(|(_, f)| f.is_handler_for(name))?;
-        Some(self.frames.remove(pos).1)
-    }
-
-    /// The base command `name`, such as `echo`.
-    pub(crate) fn base(&self, name: &str) -> Option<&BuiltinEntry> {
-        self.argv_builtins.iter().find(|e| e.decl.name == name)
-    }
-
-    /// Search innermost-first, trying each frame's named arm before its
-    /// catch-all. Catch-alls skip base commands.
-    pub(crate) fn lookup(&self, name: &str) -> Option<HandlerLookup> {
-        let base = self.base(name);
-        for (depth, (_, frame)) in self.frames.iter().rev().enumerate() {
-            if let Some(entry) = frame.entries.iter().find(|e| e.name == name) {
-                return Some(HandlerLookup::Frame(Box::new(entry.clone()), depth + 1));
-            }
-            if base.is_none()
-                && let Some(thunk) = &frame.catch_all
-            {
-                return Some(HandlerLookup::Frame(
-                    Box::new(HandlerEntry {
-                        name: Cow::Owned(name.to_string()),
-                        arity: HandlerArity::CatchAll,
-                        thunk: thunk.clone(),
-                    }),
-                    depth + 1,
-                ));
-            }
-        }
-        base.cloned().map(HandlerLookup::ArgvBuiltin)
-    }
-
-    /// Every per-name entry on the stack, innermost first.  A shadowed name
-    /// appears once per frame that binds it.
-    pub(crate) fn entries(&self) -> impl Iterator<Item = &HandlerEntry> {
-        self.iter().rev().flat_map(|f| f.entries.iter())
-    }
-
-    /// Installed per-name handlers, outermost first, for checker diagnostics.
-    pub(crate) fn handled_names(&self) -> Vec<String> {
-        self.iter()
-            .flat_map(|frame| frame.entries.iter())
-            .map(|entry| entry.name.to_string())
-            .collect()
-    }
-
-    /// The frames, outermost first.
-    pub fn iter(&self) -> impl DoubleEndedIterator<Item = &HandlerFrame> {
-        self.frames.iter().map(|(_, frame)| frame)
-    }
-
-    /// Hide the frame at `depth` and every frame nearer the call; pair with
-    /// [`Self::restore_matched`].
-    pub(crate) fn strip_matched(&mut self, depth: usize) -> Vec<(FrameHandle, HandlerFrame)> {
-        self.frames.split_off(self.frames.len() - depth)
-    }
-
-    /// Put back what [`Self::strip_matched`] hid. The arm's scoped frames have
-    /// already unwound, and persistent edits are forbidden during evaluation.
-    pub(crate) fn restore_matched(&mut self, hidden: Vec<(FrameHandle, HandlerFrame)>) {
-        debug_assert!(
-            self.frames
-                .last()
-                .zip(hidden.first())
-                .is_none_or(|((top, _), (first, _))| top.0 < first.0)
-        );
-        self.frames.extend(hidden);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn masking_restores_the_suffix_in_handle_order() {
-        let mut stack = HandlerStack::default();
-        let handles = [(); 3].map(|()| stack.push(Vec::new(), None));
-        let live = |stack: &HandlerStack| stack.frames.iter().map(|(h, _)| *h).collect::<Vec<_>>();
-        let hidden = stack.strip_matched(2);
-        assert_eq!(live(&stack), handles[..1]);
-        stack.restore_matched(hidden);
-        assert_eq!(live(&stack), handles);
-    }
 }

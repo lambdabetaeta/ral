@@ -12,7 +12,6 @@ use crate::path::CwdPath;
 use crate::process::{Scope, SessionScope, TerminalLease};
 use crate::shell::concurrency::{WorkerParent, WorkerRegistryHandle};
 use crate::shell::grant::{ProfileResolver, SpawnGrant};
-use crate::shell::runtime::handler::{HandlerFrame, HandlerStack};
 use crate::shell::runtime::visible;
 use crate::shell::runtime::{Audit, Convention, Env, Error, ExitHints, Signature, Value};
 use crate::source::SourceDb;
@@ -25,7 +24,6 @@ use std::sync::Arc;
 pub struct Runtime {
     pub(crate) sig: Arc<Signature>,
     pub(crate) builtins: BuiltinTable,
-    argv_builtins: Vec<BuiltinEntry>,
     pub(crate) library_docs: HashMap<String, String>,
     pub(crate) terminal: TerminalState,
     /// Startup stdin: `Terminal` at a tty, `Empty` if closed, otherwise a reader
@@ -58,7 +56,6 @@ impl Runtime {
         Self {
             sig: Arc::default(),
             builtins: BuiltinTable::default(),
-            argv_builtins: Vec::new(),
             library_docs: HashMap::new(),
             terminal,
             stdin: Arc::new(stdin),
@@ -93,9 +90,14 @@ impl Runtime {
 
     pub(crate) fn install_set(&mut self, set: &Set) {
         if self.builtins.install(set.clone()) {
-            let (natives, argv_builtins) = split_builtins(set);
+            let natives = set
+                .iter()
+                .filter(|entry| matches!(entry.decl.convention, Convention::Value(_)))
+                .map(|entry| {
+                    let name = entry.decl.name.clone().into_owned();
+                    (name, Value::builtin(Arc::new(entry.clone())))
+                });
             Arc::make_mut(&mut self.sig).install_natives(natives);
-            self.argv_builtins.extend(argv_builtins);
         }
     }
 
@@ -157,26 +159,6 @@ fn dup_stdin() -> std::io::Result<std::fs::File> {
         .map(std::fs::File::from)
 }
 
-/// Value builtins enter Σ; argv builtins enter the handler stack.
-fn split_builtins(entries: &[BuiltinEntry]) -> (Vec<(String, Value)>, Vec<BuiltinEntry>) {
-    let natives = entries
-        .iter()
-        .filter(|entry| matches!(entry.decl.convention, Convention::Value(_)))
-        .map(|entry| {
-            (
-                entry.decl.name.clone().into_owned(),
-                Value::builtin(Arc::new(entry.clone())),
-            )
-        })
-        .collect();
-    let argv_builtins = entries
-        .iter()
-        .filter(|entry| matches!(entry.decl.convention, Convention::Argv(_)))
-        .cloned()
-        .collect();
-    (natives, argv_builtins)
-}
-
 /// Session policy inherited across marshalling.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Terms {
@@ -220,8 +202,7 @@ impl Terms {
 /// Session state carried in a marshalled parent image.
 pub(crate) struct Image {
     pub(crate) env: Env,
-    /// Inherited handlers exclude argv builtins, which come from the runtime.
-    pub(crate) dynamic_env: DynamicEnv<Vec<HandlerFrame>>,
+    pub(crate) dynamic_env: DynamicEnv,
     pub(crate) sources: SourceDb,
     pub(crate) terms: Terms,
 }
@@ -278,8 +259,7 @@ impl Shell {
         let worker_parent = WorkerParent::loose(Scope::clone(&root));
         Self {
             env,
-            dynamic_env: dynamic_env
-                .map_handlers(|frames| HandlerStack::new(runtime.argv_builtins.clone(), frames)),
+            dynamic_env,
             io: Io::default(),
             scope: anchor.clone(),
             session: SessionState {
@@ -312,13 +292,7 @@ impl Shell {
     pub fn marshal(&self, grant: &SpawnGrant) -> crate::protocol::Marshalled {
         let image = Image {
             env: self.env.clone(),
-            dynamic_env: self.dynamic_env.with_handlers(
-                self.dynamic_env
-                    .handlers
-                    .iter()
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            ),
+            dynamic_env: self.dynamic_env.clone(),
             sources: self.session.sources.clone(),
             terms: Terms::of(self),
         };

@@ -5,9 +5,7 @@ use crate::data::Bytes;
 use crate::data::json::JsonRef;
 use crate::fact::{DecodeCause, DecodeFailure, Expected, RowDefect, RowKind, ValueShape};
 use crate::shell::grant::SpawnGrant;
-use crate::shell::runtime::{
-    Binding, Env, HandlerEntry, HandlerFrame, Image, Runtime, Signature, Value, View,
-};
+use crate::shell::runtime::{Binding, Env, HandlerFrame, Image, Runtime, Signature, Value, View};
 use std::collections::HashSet;
 
 mod ir;
@@ -318,7 +316,7 @@ impl Reader<'_> {
         }
     }
 
-    /// A handler thunk, which `HandlerEntry::ral_per_name` trusts to be a block.
+    /// A handler thunk, which its dispatch trusts to be a block.
     fn arm(&self, value: &FlatValue) -> Result<Value, DecodeFailure> {
         let value = self.value(value)?;
         // An installer takes any thunk its checker admitted, builtins included.
@@ -331,36 +329,35 @@ impl Reader<'_> {
         }
     }
 
-    fn frame(&self, frame: &flat::Frame) -> Result<HandlerFrame, DecodeFailure> {
-        let mut names = HashSet::with_capacity(frame.entries.len());
-        let mut entries = Vec::with_capacity(frame.entries.len());
-        for (index, (name, value)) in frame.entries.iter().enumerate() {
-            if !names.insert(name) {
-                return Err(
-                    DecodeFailure::new(DecodeCause::DuplicateField(name.clone()))
-                        .index(0usize.into())
-                        .index(index.into())
-                        .field("entries"),
-                );
+    fn frame(&self, frame: &HandlerFrame<FlatValue>) -> Result<HandlerFrame, DecodeFailure> {
+        let named = |(name, value): &(String, FlatValue)| {
+            let arm = self
+                .arm(value)
+                .map_err(|error| error.index(1usize.into()))?;
+            Ok((name.clone(), arm))
+        };
+        match frame {
+            HandlerFrame::Within { arms, catch_all } => {
+                let mut names = HashSet::with_capacity(arms.len());
+                let arms = (arms.iter().enumerate())
+                    .map(|(index, arm)| {
+                        if names.insert(&arm.0) {
+                            named(arm)
+                        } else {
+                            let repeated = DecodeCause::DuplicateField(arm.0.clone());
+                            Err(DecodeFailure::new(repeated).index(0usize.into()))
+                        }
+                        .map_err(|error| error.index(index.into()).field("arms").payload("Within"))
+                    })
+                    .collect::<Result<_, _>>()?;
+                let catch_all = (catch_all.as_ref().map(|value| self.arm(value)))
+                    .transpose()
+                    .map_err(|error| error.field("catch_all").payload("Within"))?;
+                Ok(HandlerFrame::Within { arms, catch_all })
             }
-            let arm = self.arm(value).map_err(|error| {
-                error
-                    .index(1usize.into())
-                    .index(index.into())
-                    .field("entries")
-            })?;
-            entries.push(HandlerEntry::ral_per_name(name.clone(), arm));
+            HandlerFrame::Persistent(arm) => named(arm)
+                .map(HandlerFrame::Persistent)
+                .map_err(|error| error.payload("Persistent")),
         }
-        let catch_all = frame
-            .catch_all
-            .as_ref()
-            .map(|value| self.arm(value))
-            .transpose()
-            .map_err(|error| error.field("catch_all"))?;
-        Ok(HandlerFrame {
-            entries,
-            catch_all,
-            kind: frame.kind,
-        })
     }
 }

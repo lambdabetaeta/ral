@@ -79,7 +79,7 @@ impl DynamicEnv {
             env_overrides: EnvVars::default(),
             cwd: crate::test_helper::process_cwd(),
             grants,
-            handlers: super::HandlerStack::default(),
+            handlers: Vec::new(),
             args: Vec::new(),
         }
     }
@@ -105,16 +105,6 @@ impl<H> DynamicEnv<H> {
             grants,
             handlers: f(handlers),
             args,
-        }
-    }
-
-    pub(crate) fn with_handlers<G>(&self, handlers: G) -> DynamicEnv<G> {
-        DynamicEnv {
-            env_overrides: self.env_overrides.clone(),
-            cwd: self.cwd.clone(),
-            grants: self.grants.clone(),
-            handlers,
-            args: self.args.clone(),
         }
     }
 }

@@ -15,9 +15,9 @@ use self::bindings::BindingLedger;
 pub use self::construct::Runtime;
 pub(crate) use self::construct::{Image, Terms};
 use super::Env;
+use super::HandlerFrame;
 use super::audit::{Audit, DisplacedSite};
 use super::flow::{Break, Settled};
-use super::handler::HandlerStack;
 use super::mooring::{Mooring, no_enquiry_handler};
 use super::signature::Signature;
 use crate::authority::policy::GrantStack;
@@ -38,10 +38,9 @@ use std::time::Duration;
 pub const DEFAULT_STACK_LIMIT: usize = 100_000;
 
 /// A thread child copies the dynamic environment; same-thread bodies share it.
-/// `H` is the handler representation, live or inherited; a marshalled one is
-/// `()`, its frames sent apart.
+/// A marshalled one has `()` for its handlers, whose frames are sent apart.
 #[derive(Debug, Clone, Datum)]
-pub(crate) struct DynamicEnv<H = HandlerStack> {
+pub(crate) struct DynamicEnv<H = Vec<HandlerFrame>> {
     /// Process env-var overrides set by `within [env: …]`. `PWD` is `cwd`
     /// below.
     pub(crate) env_overrides: EnvVars,

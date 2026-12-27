@@ -563,7 +563,13 @@ mod lookup {
     #[test]
     fn a_printable_base_command_refuses_a_unit_alone() {
         let shell = core_shell();
-        let echo = &shell.dynamic_env.handlers.base("echo").expect("echo").decl;
+        let echo = &shell
+            .session
+            .runtime
+            .builtins
+            .argv("echo")
+            .expect("echo")
+            .decl;
         check_base_argv(echo, &[Value::list(vec![])]).expect("a list renders");
         let error = check_base_argv(echo, &[Value::string("x"), Value::UNIT]).unwrap_err();
         assert_eq!(error.to_string(), "echo: element 1: cannot print Unit");
