@@ -160,7 +160,11 @@ pub(crate) fn run_source(source: &str, shell: &mut Shell) -> Settled<Value> {
         crate::source::FileId::DUMMY,
         None,
         crate::typecheck::Unit::Script,
-        &mut |at, written, script| crate::shell::load::load_module(at, written, script, &[], shell),
+        &mut |at, written, script| {
+            let mut check = crate::shell::load::Check::under(&shell.scope);
+            crate::shell::load::load_module(at, written, script, &[], &mut check, shell)
+                .map(|(module, _)| module)
+        },
     )
     .expect("compile");
     run_phrases(

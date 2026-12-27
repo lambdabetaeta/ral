@@ -213,7 +213,7 @@ impl Shell {
 
         match req.run.program {
             Program::Source(ref src) | Program::Check(ref src) => {
-                let compiled = compile_run(self, src, &req.run.origin);
+                let compiled = compile_run(self, src, &req.run.origin, &foreground);
                 // A stop in force outranks a check's answer and a refusal.
                 if let Err(stop) = foreground.poll() {
                     return RunReport::Ran {
@@ -424,6 +424,7 @@ pub(super) fn compile_run(
     shell: &mut Shell,
     src: &str,
     origin: &crate::source::SourceOrigin,
+    scope: &Scope,
 ) -> Result<(Arc<crate::ir::Toplevel>, Provenance), Box<StaticDiagnostics>> {
     crate::process::clear();
     let source = SourceText::from_text(origin.clone(), src);
@@ -443,7 +444,8 @@ pub(super) fn compile_run(
 
     #[cfg(debug_assertions)]
     let t_tc = std::time::Instant::now();
-    let outcome = crate::shell::load::compile_source(&source, file, schemes, Unit::Script, shell);
+    let outcome =
+        crate::shell::load::compile_source(&source, file, schemes, Unit::Script, scope, shell);
     #[cfg(debug_assertions)]
     crate::dbg_trace!(
         "shell",

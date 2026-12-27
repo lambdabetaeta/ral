@@ -9,7 +9,7 @@ A module is an ordinary ral file whose public bindings (those not starting with 
 - **`use` is syntax, not a function.** It takes one written path, a constant word or a quoted string with no interpolation, so the file it names is known while the importer is checked ([[design/control-operators|control-operators]]).
 - **The importer's check reads, checks and links the module.** A module that is missing, unreadable, ill-typed, cyclic or too deep refuses the importer before any of its commands run, and no `try` can catch the refusal, even in code that never executes.
 - **A linked module is part of the checked unit.** A `use` inside a function is linked when the function's unit is checked; the module body then runs on every call. Bind the record once when repeated evaluation is unwanted.
-- **There is no cache.** Each check reads and compiles its modules afresh, so a REPL submission sees an edit made since the last one, while a thunk already checked keeps the IR it linked ([[decisions/260606_cacheless-module-loader|cacheless-module-loader]]).
+- **There is no cache between checks.** Each check reads and compiles its modules afresh, a file that several of them import once, so a REPL submission sees an edit made since the last one, while a thunk already checked keeps the IR it linked ([[decisions/260606_cacheless-module-loader|cacheless-module-loader]]).
 
 ## A module is a closed unit
 

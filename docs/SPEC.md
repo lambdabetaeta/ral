@@ -2140,7 +2140,7 @@ Rules: §19.10, §20.9.
 
 ### 14.3 Freshness and cycles
 
-ral has no module cache: each check reads and compiles its modules afresh, so separate interactive submissions see intervening edits, and two `use`s in one script are both linked before it starts. A unit therefore cannot write a module and then load the new file with `use`.
+ral has no module cache: each check reads and compiles its modules afresh, so separate interactive submissions see intervening edits. Within one check a file is read once, however many `use`s name it, and all are linked before the script starts. A unit therefore cannot write a module and then load the new file with `use`.
 
 Each evaluation of `use` runs the already checked module again. A `use` inside a function is linked when the function's unit is checked, not at each call, but the module body runs on every call; bind the returned record once if that is unwanted.
 

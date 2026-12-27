@@ -5,6 +5,7 @@ use crate::elaborator::{ElaborateError, Loader, Refusal, UsePath, elaborate};
 use crate::error::Error;
 use crate::fact::{IoKind, IoLeaf, IoOperation, Reason};
 use crate::ir::{Module, Toplevel};
+use crate::process::Cancellation;
 use crate::source::{FileId, Source, SourceOrigin, Span};
 use crate::syntax::parser::{ParseError, parse_with};
 use crate::typecheck::{SessionSchemes, TypeError, Unit, typecheck};
@@ -50,6 +51,8 @@ pub enum UseRefusal {
         chain: Vec<SourceOrigin>,
         limit: usize,
     },
+    #[error("module loading was stopped: {0}")]
+    Stopped(Cancellation),
     #[error("module loading is unavailable: {reason}")]
     Unavailable { reason: &'static str },
 }
@@ -105,6 +108,7 @@ impl UseRefusal {
                 Vec::new(),
             ),
             Self::Unavailable { .. } => ("U0005", "module loading is unavailable here", Vec::new()),
+            Self::Stopped(_) => ("U0006", "this module was not read", Vec::new()),
         };
         Report {
             code,

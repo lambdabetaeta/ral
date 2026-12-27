@@ -370,6 +370,28 @@ fn cycles_and_depth_limits_are_compile_errors_with_the_load_chain() {
     }
 }
 
+/// Each file binds the next one twice; every one is read once in a check, and
+/// each check reads it again.
+#[test]
+fn a_check_links_a_shared_module_once() {
+    let (_tmp, root) = scratch();
+    for index in 0..21 {
+        let next = format!("use '{}.ral'", index + 1);
+        let source = format!("let _one = {next}\nlet _two = {next}\n");
+        module(&root, &format!("{index}.ral"), &source);
+    }
+    module(&root, "21.ral", "let answer = $[42]\n");
+    let mut shell = fresh_shell();
+    let source = use_module(&root.join("0.ral"));
+    for _ in 0..2 {
+        let before = shell.sources().next_id().0;
+        let check = Program::Check(source.clone());
+        let report = shell.run(Run::captured(check, SourceOrigin::named("<importer>")));
+        assert!(matches!(report, RunReport::Checked { .. }));
+        assert_eq!(shell.sources().next_id().0 - before, 1 + 22);
+    }
+}
+
 /// An imported handler is checked by its closed type, through a re-export as
 /// from its own module: a command handler runs, any other is refused where it
 /// is installed.

@@ -9,6 +9,7 @@ use crate::error::under_context;
 use crate::fact::{InvalidCause, IoOperation, IoSubject, Reason};
 use crate::ir::{Module, Toplevel};
 use crate::path::{LeafMode, Located, Reading, walk_lenient};
+use crate::process::Scope;
 use crate::shell::evaluator::machine::NESTED_MACHINE_LIMIT;
 use crate::shell::evaluator::{Mode, Ran, run_phrases};
 use crate::shell::runtime::{Break, Env, Error, ExitHints, Mooring, Settled, Shell, Value};
@@ -238,15 +239,36 @@ pub(crate) fn run_module(module: &Module, mooring: &Mooring, shell: &mut Shell) 
     Ok(Value::from_map(exports))
 }
 
-/// Resolve, read, check against Σ and link the module `written` names,
-/// below the files in `chain`.
+/// What the modules of one check share.
+pub(crate) struct Check {
+    /// Its stop is heard before each module.
+    scope: Scope,
+    /// Each module linked so far, and the files of its longest chain, its own
+    /// included.
+    linked: Vec<(Arc<Module>, usize)>,
+}
+
+impl Check {
+    pub(crate) fn under(scope: &Scope) -> Self {
+        Self {
+            scope: scope.clone(),
+            linked: Vec::new(),
+        }
+    }
+}
+
+/// Resolve, read, check against Σ and link the module `written` names, below
+/// the files in `chain`; or take it as this check linked it before. Also
+/// returns the files of its longest chain.
 pub(crate) fn load_module(
     at: Span,
     written: UsePath<'_>,
     script: Option<&Path>,
     chain: &[SourceOrigin],
+    check: &mut Check,
     shell: &mut Shell,
-) -> Result<Arc<Module>, UseRefusal> {
+) -> Result<(Arc<Module>, usize), UseRefusal> {
+    check.scope.poll().map_err(UseRefusal::Stopped)?;
     let written = match written {
         UsePath::Text(path) => Cow::Borrowed(path),
         UsePath::Abbrev(abbrev) => Cow::Owned(shell.dynamic_env.expand(abbrev)?),
@@ -278,6 +300,12 @@ pub(crate) fn load_module(
     if chain.contains(&origin) {
         return Err(UseRefusal::Cycle { chain: nested });
     }
+    // One that now makes too long a chain is linked again, for the refusal to name it.
+    if let Some(linked) = (check.linked.iter())
+        .find(|(module, files)| module.origin == origin && chain.len() + files <= MAX_SOURCE_DEPTH)
+    {
+        return Ok(linked.clone());
+    }
     if chain.len() >= MAX_SOURCE_DEPTH {
         return Err(UseRefusal::Depth {
             chain: nested,
@@ -288,16 +316,23 @@ pub(crate) fn load_module(
     drop(located);
     let file = shell.session.sources.register(text.clone());
     let schemes = shell.schemes_over(&Env::new());
+    let mut below = 0;
     let top = compile_and_typecheck(
         text.as_str(),
         schemes,
         file,
         origin.file(),
         Unit::Module,
-        &mut |at, written, script| load_module(at, written, script, &nested, shell),
+        &mut |at, written, script| {
+            let (module, files) = load_module(at, written, script, &nested, check, shell)?;
+            below = below.max(files);
+            Ok(module)
+        },
     )
     .map_err(|error| UseRefusal::Compile(Box::new(error.reject(text))))?;
-    Ok(Arc::new(Module { top, origin }))
+    let linked = (Arc::new(Module { top, origin }), below + 1);
+    check.linked.push(linked.clone());
+    Ok(linked)
 }
 
 fn read_source(located: &Located<Reading>, path: &Path) -> Result<String, Error> {
@@ -318,6 +353,7 @@ pub(crate) fn compile_source(
     file: FileId,
     schemes: SessionSchemes,
     unit: Unit,
+    scope: &Scope,
     shell: &mut Shell,
 ) -> Result<Toplevel, CompileError> {
     let origin = source.origin();
@@ -332,13 +368,16 @@ pub(crate) fn compile_source(
         })
         .into_iter()
         .collect::<Vec<_>>();
+    let mut check = Check::under(scope);
     compile_and_typecheck(
         source.as_str(),
         schemes,
         file,
         origin.file(),
         unit,
-        &mut |at, written, script| load_module(at, written, script, &chain, shell),
+        &mut |at, written, script| {
+            load_module(at, written, script, &chain, &mut check, shell).map(|(module, _)| module)
+        },
     )
 }
 
@@ -353,16 +392,22 @@ fn check_source(
     let text = Source::from_text(origin.clone(), source);
     let file = shell.session.sources.register(text.clone());
     let schemes = shell.schemes_over(env);
+    let scope = shell.scope.clone();
     compile_source(
         &text,
         file,
         schemes,
         options.map_or(Unit::File, Unit::Host),
+        &scope,
         shell,
     )
-    .map_err(|error| LoadError::Compile {
-        context: None,
-        rejection: Box::new(error.reject(text)),
+    .map_err(|error| match scope.poll() {
+        // It outranks a refusal, which may be its own.
+        Err(stop) => LoadError::Run(stop.into()),
+        Ok(()) => LoadError::Compile {
+            context: None,
+            rejection: Box::new(error.reject(text)),
+        },
     })
 }
 
@@ -370,6 +415,7 @@ fn check_source(
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::process::{CancelCause, SessionScope};
 
     #[test]
     fn check_source_returns_compile_rejection_with_context_and_plain_rendering() {
@@ -423,9 +469,11 @@ mod tests {
             UsePath::Text("module.ral"),
             Some(&root.join("importer.ral")),
             &[],
+            &mut Check::under(&SessionScope::default().child()),
             &mut shell,
         )
-        .expect("link module");
+        .expect("link module")
+        .0;
         assert_eq!(shell.local.audit.call_site(), &previous);
         assert_eq!(module.origin.file(), Some(path.as_path()));
         let source = shell
@@ -447,8 +495,9 @@ mod tests {
     /// The refusal to link `path`, and the report an importer draws of it.
     fn unlinked(shell: &mut Shell, path: &Path) -> (Error, crate::diagnostic::Report) {
         let at = import_site(shell);
-        let refusal =
-            load_module(at, UsePath::Text(path.to_str().unwrap()), None, &[], shell).unwrap_err();
+        let mut check = Check::under(&SessionScope::default().child());
+        let written = UsePath::Text(path.to_str().unwrap());
+        let refusal = load_module(at, written, None, &[], &mut check, shell).unwrap_err();
         let UseRefusal::Read { error } = &refusal else {
             panic!("{} is a read refusal: {refusal:?}", path.display())
         };
@@ -547,7 +596,12 @@ mod tests {
                         _ => panic!("a host root's self-import must fail"),
                     }
                 } else {
-                    match crate::shell::run::compile_run(&mut shell, source, &origin) {
+                    match crate::shell::run::compile_run(
+                        &mut shell,
+                        source,
+                        &origin,
+                        &SessionScope::default().child(),
+                    ) {
                         Err(refused) => match *refused {
                             crate::shell::run::StaticDiagnostics::Compile(rejection) => rejection,
                             crate::shell::run::StaticDiagnostics::Host(error) => panic!("{error}"),
@@ -585,8 +639,34 @@ mod tests {
         }));
         check_source("return 1", &origin, &Env::new(), &mut shell, None)
             .expect("root text is already held");
-        crate::shell::run::compile_run(&mut shell, "return 1", &origin)
-            .unwrap_or_else(|_| panic!("root text is already held"));
+        crate::shell::run::compile_run(
+            &mut shell,
+            "return 1",
+            &origin,
+            &SessionScope::default().child(),
+        )
+        .unwrap_or_else(|_| panic!("root text is already held"));
+    }
+
+    #[test]
+    fn a_stop_is_heard_before_a_module_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("module.ral");
+        std::fs::write(&path, "let answer = 7").unwrap();
+        let source = format!("use '{}'", path.to_str().unwrap());
+        let origin = SourceOrigin::named("<importer>");
+        let mut shell = crate::test_helper::core_shell();
+        let home = SessionScope::default().child();
+        shell.scope = Scope::clone(&home);
+        home.cancel(CancelCause::TimedOut);
+        let before = shell.sources().next_id().0;
+        let checked = check_source(&source, &origin, &Env::new(), &mut shell, None);
+        assert!(matches!(checked, Err(LoadError::Run(Break::Escape(_)))));
+        assert_eq!(
+            shell.sources().next_id().0,
+            before + 1,
+            "the importer alone"
+        );
     }
 
     #[test]
@@ -604,6 +684,7 @@ mod tests {
             UsePath::Text(path.to_str().unwrap()),
             None,
             std::slice::from_ref(&origin),
+            &mut Check::under(&SessionScope::default().child()),
             &mut shell,
         )
         .expect_err("cycle");
@@ -617,6 +698,7 @@ mod tests {
             UsePath::Text(path.to_str().unwrap()),
             None,
             &chain,
+            &mut Check::under(&SessionScope::default().child()),
             &mut shell,
         )
         .expect_err("depth limit");
