@@ -1,6 +1,6 @@
 //! `OpenRouter`'s effective spending budget: `GET /api/v1/key`.
 
-use crate::provider::allowance::{Allowance, BudgetKind, BudgetReset, Consumption, Scope, Unit};
+use crate::provider::allowance::{Allowance, BudgetKind, BudgetReset, Consumption, Scope};
 use crate::provider::credential::{Credential, Kind};
 use crate::provider::{Admission, Pool, fetch_json};
 use jiff::Timestamp;
@@ -95,16 +95,15 @@ fn key_to_allowances(body: &KeyResponse) -> Result<Vec<Allowance>, String> {
     };
     Ok(vec![Allowance {
         scope: Scope::Budget { kind, reset },
-        used: Consumption::Counted {
-            used: dollars_to_cents(used),
-            limit: limit.map(dollars_to_cents),
-            unit: Unit::Dollars,
+        used: Consumption::Spent {
+            cents: dollars_to_cents(used),
+            cap: limit.map(dollars_to_cents),
         },
         resets_at,
     }])
 }
 
-/// `Unit::Dollars` counts cents; overspending is retained, never a negative spend.
+/// Overspending is retained, never a negative spend.
 #[allow(
     clippy::cast_sign_loss,
     clippy::cast_possible_truncation,

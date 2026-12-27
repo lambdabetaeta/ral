@@ -101,24 +101,8 @@ impl BudgetReset {
 pub enum Consumption {
     /// A proportion, `0.0..=1.0`. The denominator is undisclosed, not one.
     Fraction(f64),
-    /// Both sides, in the [`Unit`]'s own smallest indivisible amount.
-    Counted {
-        used: u64,
-        limit: Option<u64>,
-        unit: Unit,
-    },
-}
-
-/// Units of a [`Consumption::Counted`] reading.
-///
-/// Money counts in cents, so a purse reporting $12.40 is `1240`: the scale is
-/// a fact about the unit, which keeps the count exact and the figures the
-/// provider's own.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unit {
-    Requests,
-    Tokens,
-    Dollars,
+    /// Money spent and its cap, in cents, so that the figures stay exact.
+    Spent { cents: u64, cap: Option<u64> },
 }
 
 impl Allowance {
@@ -139,23 +123,22 @@ impl Allowance {
     fn fraction(&self) -> Option<f64> {
         match self.used {
             Consumption::Fraction(f) => Some(f),
-            Consumption::Counted {
-                used,
-                limit: Some(limit),
-                ..
+            Consumption::Spent {
+                cents,
+                cap: Some(cap),
             } => {
                 #[allow(
                     clippy::cast_precision_loss,
-                    reason = "a display proportion; a used/limit count this large has no exact f64 need"
+                    reason = "a display proportion; a purse this large has no exact f64 need"
                 )]
-                let ratio = if limit == 0 {
+                let ratio = if cap == 0 {
                     1.0
                 } else {
-                    used as f64 / limit as f64
+                    cents as f64 / cap as f64
                 };
                 Some(ratio)
             }
-            Consumption::Counted { limit: None, .. } => None,
+            Consumption::Spent { cap: None, .. } => None,
         }
     }
 
@@ -183,15 +166,17 @@ impl Allowance {
         self.label_at(Timestamp::now())
     }
 
-    /// The figure as plain text: the counted form, or the percentage.
+    /// The figure as plain text: the money, or the percentage.
     pub fn figure_text(&self) -> String {
         match &self.used {
-            Consumption::Counted { used, limit, unit } => {
-                let figures = inline_text(*used, *limit, *unit);
-                if limit.is_none() && matches!(self.scope, Scope::Budget { .. }) {
-                    format!("{figures} · account balance unknown")
-                } else {
-                    figures
+            &Consumption::Spent { cents, cap } => {
+                let used = dollars(cents);
+                match cap {
+                    Some(cap) => {
+                        let left = dollars(cap.saturating_sub(cents));
+                        format!("{used} used / {} · {left} remaining", dollars(cap))
+                    }
+                    None => format!("{used} used · no published cap · account balance unknown"),
                 }
             }
             Consumption::Fraction(_) => format!("{}% used", self.percent().unwrap_or_default()),
@@ -211,30 +196,6 @@ fn window_words(d: Duration) -> String {
         plural(secs / 60, "minute")
     } else {
         plural(secs, "second")
-    }
-}
-
-/// Preserve disclosed counts, even when a proportion is available.
-fn inline_text(used: u64, limit: Option<u64>, unit: Unit) -> String {
-    let used_text = match unit {
-        Unit::Dollars => format!("{} used", dollars(used)),
-        Unit::Requests => format!("{used} requests"),
-        Unit::Tokens => format!("{used} tokens"),
-    };
-    match limit {
-        None => format!("{used_text} · no published cap"),
-        Some(limit) => {
-            let limit_text = match unit {
-                Unit::Dollars => dollars(limit),
-                Unit::Requests | Unit::Tokens => limit.to_string(),
-            };
-            let remaining = limit.saturating_sub(used);
-            let remaining_text = match unit {
-                Unit::Dollars => dollars(remaining),
-                Unit::Requests | Unit::Tokens => remaining.to_string(),
-            };
-            format!("{used_text} / {limit_text} · {remaining_text} remaining")
-        }
     }
 }
 
@@ -344,18 +305,14 @@ mod tests {
 
     #[test]
     fn a_reading_is_a_fraction_of_its_cap_and_never_rounds_use_to_nothing() {
-        let counted = |used, limit| Consumption::Counted {
-            used,
-            limit,
-            unit: Unit::Requests,
-        };
+        let spent = |cents, cap| Consumption::Spent { cents, cap };
         for (used, fraction, percent) in [
             (Consumption::Fraction(0.42), Some(0.42), Some(42)),
             (Consumption::Fraction(0.004), Some(0.004), Some(1)),
             (Consumption::Fraction(0.0), Some(0.0), Some(0)),
-            (counted(30, Some(100)), Some(0.3), Some(30)),
-            (counted(30, None), None, None),
-            (counted(0, Some(0)), Some(1.0), Some(100)),
+            (spent(30, Some(100)), Some(0.3), Some(30)),
+            (spent(30, None), None, None),
+            (spent(0, Some(0)), Some(1.0), Some(100)),
         ] {
             let allowance = windowed(used, None);
             assert_eq!(allowance.fraction(), fraction);

@@ -507,7 +507,7 @@ fn allowance_field(a: &Allowance, now: Timestamp) -> Field {
             max: Some(100),
             unit: Some("% used".into()),
         }),
-        Consumption::Counted { .. } => FieldVal::Inline(vec![Span::plain(a.figure_text())]),
+        Consumption::Spent { .. } => FieldVal::Inline(vec![Span::plain(a.figure_text())]),
     };
     Field {
         label: a.label_at(now),

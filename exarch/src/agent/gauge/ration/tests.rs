@@ -71,10 +71,9 @@ fn a_purse_is_told_apart_from_what_renews() {
 fn an_allowance_with_no_fraction_is_skipped() {
     let uncapped = Allowance {
         scope: Scope::Window(None),
-        used: Consumption::Counted {
-            used: 5,
-            limit: None,
-            unit: crate::provider::allowance::Unit::Requests,
+        used: Consumption::Spent {
+            cents: 5,
+            cap: None,
         },
         resets_at: None,
     };
