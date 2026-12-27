@@ -39,6 +39,9 @@ pub(crate) enum Match {
 pub(crate) struct Glob {
     /// The head and the names before the first wildcard, as written.
     prefix: String,
+    /// The names up to the first wildcard that does not match its own
+    /// spelling, as written.
+    unmatched: Option<String>,
     steps: Vec<Step>,
     /// Spelled with a trailing separator: every match is a directory.
     dirs_only: bool,
@@ -52,18 +55,25 @@ impl Glob {
     /// a wildcard, which no walked name is.
     pub(crate) fn parse(raw: &str) -> Result<Self, GlobFailure> {
         let head = parse_bytes(raw.as_bytes(), PathRules::HOST).head_len;
-        let (mut prefix, mut steps) = (head, Vec::new());
+        let (mut prefix, mut unmatched, mut steps) = (head, None, Vec::new());
         for (end, name) in names(raw, head) {
             match name {
                 "" => {}
                 _ if steps.is_empty() && !is_wild(name) => prefix = end,
                 "." => {}
                 ".." => return Err(GlobFailure::ParentAfterWildcard),
-                _ => steps.push(compile(name)?),
+                _ => {
+                    let step = compile(name)?;
+                    if matches!(&step, Step::Wild(wildcard) if !wildcard.is_match(name)) {
+                        unmatched.get_or_insert_with(|| raw[..end].to_owned());
+                    }
+                    steps.push(step);
+                }
             }
         }
         Ok(Self {
             prefix: raw[..prefix].to_owned(),
+            unmatched,
             steps,
             dirs_only: names_a_dir(raw.as_ref()),
         })
@@ -72,6 +82,12 @@ impl Glob {
     /// The literal head: a path, the spelling of the walk's root.
     pub(crate) fn prefix(&self) -> &str {
         &self.prefix
+    }
+
+    /// A path that the pattern begins by spelling and does not match: `c[1]`
+    /// of `c[1]/*`.
+    pub(crate) fn unmatched_path(&self) -> Option<&str> {
+        self.unmatched.as_deref()
     }
 
     /// The walk over the candidates beneath `root`, the prefix resolved,
@@ -281,6 +297,23 @@ mod tests {
         ));
         assert!(Glob::parse("../x").is_ok());
         assert!(Glob::parse("a/../*").is_ok());
+    }
+
+    #[test]
+    fn a_path_the_pattern_spells_but_does_not_match_is_found() {
+        for (raw, unmatched) in [
+            ("c[1]/*", Some("c[1]")),
+            ("./a/{x,y}//z", Some("./a/{x,y}")),
+            ("a*/c[1]/[2]", Some("a*/c[1]")),
+            ("x/[id].tsx", Some("x/[id].tsx")),
+            ("**/[id]/x", Some("**/[id]")),
+            ("**/*?/x*", None),
+            ("{c[1]}/*", Some("{c[1]}")),
+            ("src/x", None),
+        ] {
+            let glob = Glob::parse(raw).unwrap();
+            assert_eq!(glob.unmatched_path(), unmatched, "{raw}");
+        }
     }
 
     #[test]

@@ -159,9 +159,13 @@ impl Shell {
     }
 
     /// Skip entries whose walk fails, names are reserved, or access is denied.
-    pub fn locate_if_admitted<O: Op>(&mut self, path: &LexicalPath) -> Option<Located<O>> {
+    pub fn locate_if_admitted<O: Op>(
+        &mut self,
+        path: &LexicalPath,
+        leaf: LeafMode,
+    ) -> Option<Located<O>> {
         check_device_name(path).ok()?;
-        let located = walk(path, LeafMode::Follow).ok()?;
+        let located = walk(path, leaf).ok()?;
         self.dynamic_env
             .grants
             .judge::<O, _>(self.baseline(), located)

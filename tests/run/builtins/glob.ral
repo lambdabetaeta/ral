@@ -83,6 +83,14 @@ within [dir: $gdir] {
     echo x > src/x/f
     echo x > src/x/.y/g
     echo !{glob 'src/**'}
+
+    # A path the pattern spells and does not match is never passed over
+    mkdir 'c[1]' c1
+    echo x > 'c[1]/right'
+    echo x > c1/wrong
+    refusal { glob 'c[1]/*'; return () }
+    echo !{glob '{c[1]}/*'}
+    within [dir: 'c[1]'] { echo !{glob '*'} }
 }
 rm -rf $gdir
 

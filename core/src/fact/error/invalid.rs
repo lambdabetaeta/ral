@@ -187,6 +187,9 @@ pub enum GlobFailure {
     HiddenOnly(String),
     #[error("{} is not a valid pattern: {detail}", code(&quote_word(.component)))]
     Syntax { component: String, detail: String },
+    /// A path that exists, and that the pattern spells but does not match.
+    #[error("the path {} exists, but read as a pattern it does not match itself", code(&quote_word(.0)))]
+    PassesOver(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Datum, Error)]
@@ -894,6 +897,19 @@ impl InvalidFailure {
                 "a `{…}` or `[…]` group matches within one name: write `{a,b}/x`, not `{a/x,b/x}`"
                     .into(),
             ),
+            (
+                "glob",
+                [],
+                InvalidCause::Path(PathFailure::Glob {
+                    cause: GlobFailure::PassesOver(path),
+                    ..
+                }),
+            ) => Some(format!(
+                "to list what is in it, glob and use the matches inside {}, where they are relative \
+                 to it; to name it alone, leave out `glob`; to mean the pattern, put braces round \
+                 its `[…]` or `{{…}}`: `{{[ab]}}`",
+                code(&format!("within [dir: {}] {{ … }}", quote_word(path)))
+            )),
             ("spawn", [], InvalidCause::TitleRequired) => {
                 Some("spawn \"what it does\" { … }".into())
             }

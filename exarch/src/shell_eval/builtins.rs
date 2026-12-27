@@ -20,7 +20,7 @@ use ral_core::fact::{
     Projection, Read, Reason, RegexCause, RegexFailure, Utf8Subject,
 };
 use ral_core::path::tree::{Filter, Walk, WalkEntry};
-use ral_core::path::{LexicalPath, Reading};
+use ral_core::path::{LeafMode, LexicalPath, Reading};
 use ral_core::shell::builtins::builtin_surface;
 use ral_core::shell::runtime::{AdmittedWalk, Break, Mooring, Observed, Settled};
 use ral_core::text::{quote_native, rank};
@@ -493,7 +493,7 @@ fn search_tree(
             continue;
         }
         let Some(file) = shell
-            .locate_if_admitted::<Reading>(&entry.shown)
+            .locate_if_admitted::<Reading>(&entry.shown, LeafMode::Follow)
             .and_then(|located| located.read_regular().ok())
         else {
             continue;

@@ -147,6 +147,7 @@ Six layers, each with a different relationship to staleness:
 - [[invariants/a-drop-costs-what-dies|a-drop-costs-what-dies]] — Dropping a persistent collection releases a shared node or chunk by reference count without walking its contents.
 - [[invariants/a-failed-equation-leaves-the-graph-clean|a-failed-equation-leaves-the-graph-clean]] — A unification that fails rolls back every slot write, so the type graph is exactly as before the equation.
 - [[invariants/a-function-has-fixed-arity|a-function-has-fixed-arity]] — Every name with a first-class `$name` form takes a fixed number of value arguments: no variadic application and no defaulted parameter.
+- [[invariants/a-glob-never-passes-over-a-path-it-spells|a-glob-never-passes-over-a-path-it-spells]] — Where a wildcard does not match its own spelling and the pattern up to it is a path that exists, `glob` fails.
 - [[invariants/a-handler-arm-has-its-positions-type|a-handler-arm-has-its-positions-type]] — A per-name handler arm is checked as `[String] → Command` and a catch-all as `String → [String] → Command`, by position, never by the value's shape.
 - [[invariants/a-handler-never-reaches-itself|a-handler-never-reaches-itself]] — A handler arm cannot reach its own frame or any frame nearer the call site.
 - [[invariants/a-module-is-a-closed-unit|a-module-is-a-closed-unit]] — A `use`d module is linked afresh at every check and checked and run under the prelude alone, never seeing session or importer bindings.

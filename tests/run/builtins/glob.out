@@ -15,4 +15,7 @@ glob: `'{.env,.git}'`: a wildcard never matches a name starting with '.', and `'
 [a]
 [.]
 [src, src/x, src/x/f]
+glob: `'c[1]/*'`: the path `'c[1]'` exists, but read as a pattern it does not match itself
+[c1/wrong]
+[right]
 glob tests done

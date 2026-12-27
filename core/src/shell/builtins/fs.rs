@@ -2,7 +2,7 @@
 
 use crate::error::Error;
 use crate::fact::{DirEntry, FileInfo};
-use crate::fact::{InvalidCause, IoOperation, IoSubject, PathFailure};
+use crate::fact::{GlobFailure, InvalidCause, IoOperation, IoSubject, PathFailure};
 use crate::path::tree::Glob;
 use crate::path::{
     Dir, EntryName, Kind, LeafMode, Located, Reading, Visibility, Writing, file_name, shown,
@@ -144,15 +144,20 @@ fn temp_file_in(shell: &mut Shell, parent: &Dir<Writing>) -> Settled<Value> {
 /// cwd-relative matches, an absolute one absolute matches.
 pub(super) fn builtin_glob(args: &[Value], shell: &mut Shell) -> Settled<Value> {
     let raw = args[0].as_str("glob")?;
-    let glob = Glob::parse(raw).map_err(|cause| {
+    let refused = |cause| {
+        let pattern = raw.into();
         Error::invalid(
             "glob",
-            InvalidCause::Path(PathFailure::Glob {
-                pattern: raw.into(),
-                cause,
-            }),
+            InvalidCause::Path(PathFailure::Glob { pattern, cause }),
         )
-    })?;
+    };
+    let glob = Glob::parse(raw).map_err(refused)?;
+    if let Some(path) = glob.unmatched_path()
+        && (shell.locate_if_admitted::<Reading>(&shell.resolve(path), LeafMode::NoFollow))
+            .is_some_and(|located| located.stat().is_some())
+    {
+        return Err(refused(GlobFailure::PassesOver(path.into())).into());
+    }
     let mut hits = Vec::new();
     if let Some(mut walk) = shell.admitted_walk(glob.prefix(), "glob", |root| glob.walk(root))? {
         while let Some(entry) = walk.next()? {
@@ -410,6 +415,64 @@ mod tests {
             glob(&format!("{through}/*.txt")),
             [format!("{through}/x.txt")]
         );
+    }
+
+    /// A path that the pattern spells and does not match refuses the glob, a
+    /// dangling link too; one that a grant withholds is as absent.
+    #[test]
+    fn a_glob_never_passes_over_a_path_it_spells() {
+        use crate::authority::grant::value::{Grant, Side, listed};
+        use crate::test_helper::absolute;
+        let (_tmp, root, mut shell) = laid(
+            &["c[1]", "c1", "h1", "w?"],
+            &[
+                "c[1]/right",
+                "c1/wrong",
+                "h1/x",
+                "w?/x",
+                "[id].tsx",
+                "i.tsx",
+            ],
+            &[("l[1]", "c1"), ("h[1]", "nowhere")],
+        );
+        let glob = |pattern: &str, shell: &mut Shell| {
+            builtin_glob(&[Value::string(pattern)], shell).map(|found| found.to_string())
+        };
+        let absolute_pattern = format!("{}/c[1]/*", shown(&root));
+        for pattern in [
+            "c[1]/*",
+            "c[1]/",
+            "l[1]/*",
+            "h[1]",
+            "[id].tsx",
+            &absolute_pattern,
+        ] {
+            let Err(crate::shell::runtime::Break::Error(error)) = glob(pattern, &mut shell) else {
+                panic!("{pattern} passed over the path it spells")
+            };
+            assert!(error.to_string().contains("exists"), "{error}");
+        }
+        for (pattern, matches) in [
+            ("{c[1]}/*", "[c1/wrong]"),
+            ("{[id].tsx}", "[i.tsx]"),
+            ("h[12]/*", "[h1/x]"),
+            ("w?/*", "[w?/x]"),
+            (&"[a-z]".repeat(60), "[]"),
+        ] {
+            assert_eq!(glob(pattern, &mut shell).unwrap(), matches, "{pattern}");
+        }
+        let grant = crate::test_helper::layer(Grant {
+            allow: Side {
+                read: listed([absolute(&root)]),
+                ..Side::default()
+            },
+            deny: Side {
+                read: listed([absolute(root.join("c[1]"))]),
+                ..Side::default()
+            },
+        });
+        let withheld = shell.with_layer(grant, |shell| glob("c[1]/*", shell));
+        assert_eq!(withheld.unwrap(), "[c1/wrong]");
     }
 
     /// A head the grant denies is refused, as `list-dir` refuses it, never
