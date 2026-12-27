@@ -30,7 +30,7 @@ pub fn load_capabilities_from_str(
     source: &str,
     origin: &SourceOrigin,
 ) -> Result<Grant, LoadError> {
-    let options = crate::typecheck::table::declared(crate::typecheck::Form::Grant);
+    let options = &crate::typecheck::table::GRANT;
     let prefix = format!("capability file {origin}");
     let value = super::evaluate_closed(mooring, shell, source, origin, Some(options))
         .map_err(|e| e.with_context(&prefix))?;

@@ -62,7 +62,7 @@ mod tests {
     use crate::path::{Excluded, Trace, utf8};
     #[cfg(unix)]
     use crate::test_helper::{located, stack, trace};
-    use crate::typecheck::table::{Form as TableForm, KeyRule, Table, declared};
+    use crate::typecheck::table::{GRANT, KeyRule, Table};
     use std::path::Path;
     #[cfg(unix)]
     use std::path::PathBuf;
@@ -258,7 +258,7 @@ mod tests {
         };
         let written = Value::from(grant.encode());
         assert!(decode(&written).is_ok());
-        let table = declared(TableForm::Grant);
+        let table = &GRANT;
         assert_eq!(keys(&written), offered(table));
         let unknown = |value: &Value, table: &Table| {
             let refused = decode(value).unwrap_err().reason;

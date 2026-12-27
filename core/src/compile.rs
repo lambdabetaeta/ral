@@ -240,7 +240,7 @@ mod tests {
     use crate::source::{SourceDb, SourceOrigin};
     use crate::test_helper::core_schemes;
     use crate::typecheck::TypeErrorKind;
-    use crate::typecheck::table::{Form, declared};
+    use crate::typecheck::table::RC;
 
     fn compile(
         text: &str,
@@ -425,7 +425,7 @@ mod tests {
         for text in ["", " \t\n", "# café", "# comment\n \t"] {
             let source = Source::from_text(SourceOrigin::named("empty-rc"), text);
             let file = SourceDb::default().register(source.clone());
-            let unit = Unit::Host(declared(Form::Rc));
+            let unit = Unit::Host(&RC);
             let compiled =
                 compile_and_typecheck(text, core_schemes(), file, None, unit, &mut no_modules);
             let Err(CompileError::Types(errors)) = compiled else {

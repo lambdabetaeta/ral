@@ -158,9 +158,9 @@ mod tests {
     /// `parse` has an arm for each key the checker admits.
     #[test]
     fn every_declared_within_key_is_handled_by_parse() {
-        use crate::typecheck::table::{Form, declared};
+        use crate::typecheck::table::WITHIN;
         let mut shell = core_shell();
-        for key in declared(Form::Within).keys {
+        for key in WITHIN.keys {
             let opts = Value::map([(key.label.to_string(), Value::UNIT)]);
             let _ = WithinScope::parse(opts.as_map("test").unwrap(), &mut shell);
         }

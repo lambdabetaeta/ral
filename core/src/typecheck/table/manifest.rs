@@ -68,7 +68,7 @@ mod tests {
     use super::{ADDS, MANIFEST};
     use crate::test_helper::plugins_source;
     use crate::typecheck::Unit;
-    use crate::typecheck::table::{Form, declared};
+    use crate::typecheck::table::PLUGINS;
     use crate::typecheck::tests::{accepts, refuses};
 
     /// A file whose one plugin adds `adds`.
@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn an_entry_is_held_to_its_payload_and_result() {
-        let file = Unit::Host(declared(Form::Plugins));
+        let file = Unit::Host(&PLUGINS);
         let payload = ADDS.payload;
         refuses(
             file,
@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn a_manifest_is_checked_key_by_key() {
-        let file = Unit::Host(declared(Form::Plugins));
+        let file = Unit::Host(&PLUGINS);
         let manifest = |fields: &str| plugins_source(&format!("[[{fields}]]"));
         refuses(
             file,

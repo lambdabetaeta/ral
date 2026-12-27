@@ -5,7 +5,7 @@ use crate::fact::{DecodeCause, DecodeFailure};
 use crate::ir::{CompKind, DefineSchemes, Part, Val};
 use crate::source::Spanned;
 use crate::syntax::{NESTING_DEPTH_LIMIT, Name, Pattern};
-use crate::typecheck::table::{Form, declared};
+use crate::typecheck::table::WITHIN;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -62,7 +62,7 @@ fn check(part: Part<'_>) -> Result<(), DecodeFailure> {
             item: CompKind::Within { opts, .. },
             ..
         }) => {
-            let table = declared(Form::Within);
+            let table = &WITHIN;
             let mut keys = opts.shape().keys();
             keys.find(|key| table.holds(key).is_none())
                 .map_or(Ok(()), |key| {

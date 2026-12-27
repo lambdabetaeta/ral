@@ -143,9 +143,9 @@ pub fn core_schemes() -> crate::typecheck::SessionSchemes {
 /// # Panics
 /// If an override names an unknown key or repeats a key, or an rc key has no blank.
 pub fn rc_source(overrides: &[(&str, &str)]) -> String {
-    use crate::typecheck::table::{Form, declared};
+    use crate::typecheck::table::RC;
 
-    let table = declared(Form::Rc);
+    let table = &RC;
     for (i, (label, _)) in overrides.iter().enumerate() {
         assert!(
             table.keys.iter().any(|key| key.label == *label),

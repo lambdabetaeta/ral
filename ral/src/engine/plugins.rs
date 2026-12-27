@@ -11,7 +11,7 @@ use ral_core::path::XdgKind;
 use ral_core::shell::runtime::{
     DefaultPolicy, Guard, Hook, HookEvent, HookName, HookSignature, Mooring, Settled,
 };
-use ral_core::typecheck::Form;
+use ral_core::typecheck::table::PLUGINS;
 use ral_core::{ListRef, MapRef, Shell, Value, View, io::terminal};
 use std::path::Path;
 
@@ -62,7 +62,7 @@ fn install(
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Result<Vec<PluginHook>, Stop> {
-    let (_, file) = evaluated(path, text, Form::Plugins, mooring, shell)?;
+    let (_, file) = evaluated(path, text, &PLUGINS, mooring, shell)?;
     let View::Map(file) = file.view() else {
         unreachable!("{TYPED}")
     };

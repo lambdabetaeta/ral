@@ -7,7 +7,7 @@ use crate::syntax::Pattern;
 use crate::ty::{Binders, Ty};
 use crate::typecheck::builtins::audit_record;
 use crate::typecheck::error::{ArmTarget, Reason, TypeErrorKind, Unwritten};
-use crate::typecheck::table::{Form, Key, KeyRule, Table, declared};
+use crate::typecheck::table::{GRANT, Key, KeyRule, Table, WITHIN};
 use crate::typecheck::unify::{CompId, GradeId, TyId};
 use std::sync::Arc;
 
@@ -283,7 +283,7 @@ impl Generator {
         body: &Spanned<Val>,
         expected: Expected<'_>,
     ) -> (CompId, CompKind) {
-        let opts = self.check_options(opts, declared(Form::Within), None);
+        let opts = self.check_options(opts, &WITHIN, None);
         let (cty, _, body) = self.scope(|this| {
             if let Some(handlers) = opts.shape().get("handlers")
                 && let Val::Map(entries) = &handlers.item
@@ -303,7 +303,7 @@ impl Generator {
         body: &Spanned<Val>,
         expected: Expected<'_>,
     ) -> (CompId, CompKind) {
-        let caps = self.check_options(caps, declared(Form::Grant), None);
+        let caps = self.check_options(caps, &GRANT, None);
         let (cty, _, body) = self.scope_body(body, expected);
         (cty, CompKind::Grant { caps, body })
     }
@@ -387,6 +387,7 @@ mod tests {
     use crate::test_helper::{core_schemes, plugins_source, rc_source};
     use crate::ty::Ty;
     use crate::typecheck::Unit;
+    use crate::typecheck::table::{PLUGINS, RC};
     use crate::typecheck::tests::{accepts, check, refuses};
 
     const fn flag(form: &'static str, total: bool) -> Table {
@@ -404,7 +405,7 @@ mod tests {
     static TOTAL: Table = flag("custom", true);
 
     fn rc_file() -> Unit {
-        Unit::Host(declared(Form::Rc))
+        Unit::Host(&RC)
     }
 
     #[test]
@@ -507,7 +508,7 @@ mod tests {
             assert_eq!(Unwritten::of(&value), found);
             assert_eq!(unwritten(&Spanned::new(at, CompKind::Return(value))), found);
         }
-        let grant = Unit::Host(declared(Form::Grant));
+        let grant = Unit::Host(&GRANT);
         let src = "let c = [run: []]; return [allow: [...$c, run: []]]";
         let at = "[...$c, run: []]";
         refuses(grant, &[(src, "T0079", "`allow` is a table", at)]);
@@ -650,14 +651,14 @@ mod tests {
         let spread = format!("let bads = [{short}]\n{}", rc("[...$bads]"));
         let blank = "adds: []";
         refuses(
-            Unit::Host(declared(Form::Plugins)),
+            Unit::Host(&PLUGINS),
             &[
                 (&rc(&format!("[{good}, {short}]")), "T0081", blank, short),
                 (&spread, "T0021", blank, "[...$bads]"),
             ],
         );
         accepts(
-            Unit::Host(declared(Form::Plugins)),
+            Unit::Host(&PLUGINS),
             &[&format!(
                 "let good = [{good}]\n{}",
                 rc(&format!("[...$good, {good}]"))

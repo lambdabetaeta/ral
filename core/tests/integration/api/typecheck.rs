@@ -12,8 +12,8 @@ use ral_core::ir::{Comp, CompKind, GroupNode, Phrase, Toplevel, Val};
 use ral_core::source::FileId;
 use ral_core::test_helper::rc_source;
 use ral_core::ty::Scheme;
-use ral_core::typecheck::table::declared;
-use ral_core::typecheck::{Form, TypeError, TypeErrorKind, Unit};
+use ral_core::typecheck::table::{GRANT, RC};
+use ral_core::typecheck::{TypeError, TypeErrorKind, Unit};
 use std::sync::Arc;
 
 fn check(src: &str, builtins: &Builtins, unit: Unit) -> Result<Toplevel, Vec<TypeError>> {
@@ -415,7 +415,7 @@ fn module_exports_through_recursive_types_are_decided_by_their_leaves() {
 /// Each hint for missing keys pastes, as printed, into a file that checks.
 #[test]
 fn a_missing_keys_hint_pastes_cleanly() {
-    let rc = Unit::Host(declared(Form::Rc));
+    let rc = Unit::Host(&RC);
     let pasted = |src: &str, blamed_text: &str| {
         let errs = errors_in(rc, src);
         assert_eq!(codes_of(&errs), ["T0081"], "{src}: {errs:?}");
@@ -449,7 +449,7 @@ fn a_missing_keys_hint_pastes_cleanly() {
 fn a_grants_clash_is_worded_in_its_vocabulary() {
     let place =
         "`` `cwdd `` is not a place; a place is one of `` `any ``, `` `absolute ``, `` `cwd ``, ";
-    let profile = Unit::Host(declared(Form::Grant));
+    let profile = Unit::Host(&GRANT);
     for (unit, src, code, message) in [
         (
             Unit::Script,

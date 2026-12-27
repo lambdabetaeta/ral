@@ -7,6 +7,7 @@
 mod grant;
 mod manifest;
 
+pub use grant::GRANT;
 use std::fmt;
 
 #[cfg(test)]
@@ -17,15 +18,6 @@ use super::error::{ArmTarget, Clash, Collection, Reason, TypeErrorKind, UnifyErr
 use super::unify::{CompHead, CompId, TyId, Unifier};
 use crate::fact::{DecodeCause, GrantFailure, Vocabulary};
 use crate::ty::{Binders, CompTy, Grade, Head, Kind, Label, Row, Ty, closed_record};
-
-/// Identifier of a declared table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Form {
-    Within,
-    Grant,
-    Rc,
-    Plugins,
-}
 
 /// Type constraint on a table label.
 pub enum KeyRule {
@@ -229,7 +221,7 @@ impl Table {
 ///
 /// The catch-all stands in for every command, so it is a function of the name
 /// and the argv that is a command.
-static WITHIN: Table = Table {
+pub static WITHIN: Table = Table {
     form: "within",
     keys: &[
         Key {
@@ -257,7 +249,7 @@ static WITHIN: Table = Table {
 };
 
 /// The rc file's table. `RcPlan::decode` applies its values.
-static RC: Table = Table {
+pub static RC: Table = Table {
     form: "rc",
     keys: &[
         Key {
@@ -321,7 +313,7 @@ static RC: Table = Table {
 
 /// `plugins.ral`'s table, a file of its own so that a plugin's fault leaves the
 /// rc standing.
-static PLUGINS: Table = Table {
+pub static PLUGINS: Table = Table {
     form: "plugins file",
     keys: &[Key {
         label: "plugins",
@@ -406,16 +398,6 @@ fn returning(b: &mut Binders, result: Ty) -> CompTy {
 
 fn setting_row(value: Ty) -> Vec<(String, Ty)> {
     vec![("inherit".into(), Ty::unit()), ("set".into(), value)]
-}
-
-/// The table `form` declares.
-pub fn declared(form: Form) -> &'static Table {
-    match form {
-        Form::Within => &WITHIN,
-        Form::Grant => &grant::GRANT,
-        Form::Rc => &RC,
-        Form::Plugins => &PLUGINS,
-    }
 }
 
 /// `declared` against `found`, a clash worded by `why` ([`refine`]).
@@ -542,7 +524,7 @@ fn vocab_clash(
 
 #[cfg(test)]
 mod tests {
-    use super::{Form, Key, KeyRule, Reason, Table, declared};
+    use super::{GRANT, Key, KeyRule, PLUGINS, RC, Reason, Table, WITHIN};
     use crate::test_helper::{core_schemes, plugins_source, rc_source};
     use crate::ty::{Binders, Ty};
     use crate::typecheck::tests::{accepts, check, refuses};
@@ -551,22 +533,17 @@ mod tests {
     const SCRIPT: Unit = Unit::Script;
 
     fn rc_file() -> Unit {
-        Unit::Host(declared(Form::Rc))
+        Unit::Host(&RC)
     }
 
     fn plugins_file() -> Unit {
-        Unit::Host(declared(Form::Plugins))
+        Unit::Host(&PLUGINS)
     }
 
     /// Every table, nested ones included, each once.
     fn all_tables() -> Vec<&'static Table> {
         let mut seen: Vec<&'static Table> = Vec::new();
-        let mut pending = vec![
-            declared(Form::Within),
-            declared(Form::Grant),
-            declared(Form::Rc),
-            declared(Form::Plugins),
-        ];
+        let mut pending = vec![&WITHIN, &GRANT, &RC, &PLUGINS];
         while let Some(table) = pending.pop() {
             if seen.iter().any(|t| std::ptr::eq(*t, table)) {
                 continue;
@@ -602,7 +579,7 @@ mod tests {
                 assert_eq!(key.blank, None, "{} {}", table.form, key.label);
             }
         }
-        for key in (declared(Form::Rc).keys.iter()).chain(declared(Form::Plugins).keys) {
+        for key in (RC.keys.iter()).chain(PLUGINS.keys) {
             assert!(key.blank.is_some(), "{}", key.label);
             let KeyRule::Table(table) = &key.holds else {
                 continue;

@@ -6,7 +6,7 @@ use ral_core::path::shown;
 use ral_core::shell::load::{LoadError, Staged};
 use ral_core::shell::runtime::{Break, Escape, Mooring, Settled};
 use ral_core::source::{SourceFile, SourceOrigin};
-use ral_core::typecheck::Form;
+use ral_core::typecheck::table::{RC, Table};
 use ral_core::{Shell, Value, View, err, io::terminal};
 use std::path::Path;
 
@@ -80,7 +80,7 @@ fn apply_rc(
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Result<RcSettings, Stop> {
-    let (scope, rc) = evaluated(path, text, Form::Rc, mooring, shell)?;
+    let (scope, rc) = evaluated(path, text, &RC, mooring, shell)?;
     let View::Map(pairs) = rc.view() else {
         unreachable!("the rc's type is a record (SPEC §24.2)")
     };
@@ -90,17 +90,16 @@ fn apply_rc(
         .map_err(|e| Stop::Failed(format!("{}: {e}", shown(path))))
 }
 
-/// Run a startup file against the live session and `form`'s type, its `let`s
+/// Run a startup file against the live session and the type of `options`, its `let`s
 /// staged.  The source keeps its native path and uses its shown path in
 /// messages.
 pub(in crate::engine) fn evaluated(
     path: &Path,
     text: &str,
-    form: Form,
+    options: &'static Table,
     mooring: &Mooring,
     shell: &mut Shell,
 ) -> Result<(Staged, Value), Stop> {
-    let options = ral_core::typecheck::table::declared(form);
     let file = SourceFile::new(path).map_err(|e| Stop::Failed(e.to_string()))?;
     let origin = SourceOrigin::File(file);
     ral_core::shell::load::stage_session(mooring, shell, text, &origin, Some(options)).map_err(

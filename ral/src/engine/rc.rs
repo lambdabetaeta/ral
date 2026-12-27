@@ -333,8 +333,8 @@ mod tests {
     use ral_core::shell::runtime::Break;
     use ral_core::source::SourceOrigin;
     use ral_core::test_helper::rc_source;
-    use ral_core::typecheck::table::{THEME, declared};
-    use ral_core::typecheck::{Form, SessionSchemes};
+    use ral_core::typecheck::SessionSchemes;
+    use ral_core::typecheck::table::{RC, THEME};
 
     fn prelude_shell() -> Shell {
         Shell::fresh(
@@ -352,7 +352,7 @@ mod tests {
             shell,
             src,
             &SourceOrigin::named("rc.ral"),
-            Some(declared(Form::Rc)),
+            Some(&RC),
         )
         .expect("test rc checks and evaluates")
     }
@@ -383,7 +383,7 @@ mod tests {
                 field.split_once(": ")
             })
             .collect();
-        let keys = declared(Form::Rc).keys;
+        let keys = RC.keys;
         assert_eq!(written.len(), keys.len());
         for key in keys {
             let field = (key.label, key.blank.expect("every rc key has a blank"));
@@ -534,7 +534,7 @@ mod tests {
             shell,
             src,
             &SourceOrigin::named("rc.ral"),
-            Some(declared(Form::Rc)),
+            Some(&RC),
         )
         .expect_err("the rc must be refused")
     }

@@ -13,7 +13,7 @@ mod unify;
 
 pub use self::builtins::{Decl, Manifest, builtin_type_hint};
 pub use self::error::{ArmTarget, Collection, CycleVia, Reason, TypeError, TypeErrorKind};
-pub use self::table::{Form, Table};
+pub use self::table::Table;
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) use self::unify::Unifier;
 pub use self::unify::WeakSource;

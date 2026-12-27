@@ -8,8 +8,8 @@ An rc applied halfway leaves a session no file describes: a prompt from one key 
 
 ## Where
 
-- `apply_rc` (`ral/src/engine/rc/source.rs`): the rc's type refuses a mistyped key before any phrase runs (`stage_session` against `Form::Rc`); then `RcPlan::decode` judges the settings; only then does `RcPlan::apply` set hooks, publish the staged `let`s and commit the settings and command handlers.
-- `install` (`ral/src/engine/plugins.rs`): the same against `Form::Plugins`, then `Plan::vet` judges every manifest before any hook or handler is committed. The host is told the hooks in the boot answer and refuses none.
+- `apply_rc` (`ral/src/engine/rc/source.rs`): the rc's type refuses a mistyped key before any phrase runs (`stage_session` against `RC`); then `RcPlan::decode` judges the settings; only then does `RcPlan::apply` set hooks, publish the staged `let`s and commit the settings and command handlers.
+- `install` (`ral/src/engine/plugins.rs`): the same against `PLUGINS`, then `Plan::vet` judges every manifest before any hook or handler is committed. The host is told the hooks in the boot answer and refuses none.
 - Pinned by `a_refused_rc_commits_no_let_or_setting` (`ral/src/engine/rc/source.rs`), `a_refused_plugins_file_installs_nothing` (`ral/src/engine/plugins.rs`) and `a_mistyped_manifest_installs_no_plugin_and_keeps_the_rc` (`ral/tests/integration/cli/plugins.rs`).
 
 ## See also

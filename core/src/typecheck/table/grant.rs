@@ -16,7 +16,7 @@ use strum::VariantArray;
 ///
 /// `Grant::decode` checks the structure; `Grant::resolve` checks path and
 /// executable spellings.
-pub(super) static GRANT: Table = Table {
+pub static GRANT: Table = Table {
     form: "grant",
     keys: &[
         key("allow", KeyRule::Table(&ALLOW)),
