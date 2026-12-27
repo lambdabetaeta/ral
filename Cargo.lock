@@ -5484,7 +5484,6 @@ dependencies = [
  "rustix 1.1.6",
  "rustyline",
  "serde_json",
- "strum",
  "tempfile",
  "tikv-jemallocator",
  "unicode-segmentation",
