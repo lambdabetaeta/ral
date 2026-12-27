@@ -13,6 +13,7 @@ no match: 0
 *: 0
 ?env: 0
 [.]env: 0
+[.d, .d/f, .env]
 [a/.cfg]
 [a.txt, b.txt]
 [a]

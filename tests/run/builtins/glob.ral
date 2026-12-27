@@ -63,6 +63,12 @@ within [dir: $gdir] {
     echo x > .env
     for ['.e*', '.*', '{.env,x}', '*', '?env', '[.]env'] { |p| echo "$p: !{length !{glob $p}}" }
 
+    # `glob-all` takes them all, in hidden folders too
+    mkdir .d
+    echo x > .d/f
+    echo !{glob-all '**/*'}
+    rm -r .d
+
     # A literal dot name after a wildcard is matched; a wildcard never enters one
     mkdir -p a/.cfg .cfg/.cfg
     echo !{glob '*/.cfg'}

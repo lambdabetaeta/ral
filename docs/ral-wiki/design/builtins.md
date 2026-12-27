@@ -18,6 +18,8 @@ The prelude defines `each` and `fold` by tail recursion, `map` and `filter` by `
 
 **A temporary path is a structured acquisition.** `temp-dir` and `temp-file` return a fresh path, under the shell's `TMPDIR` as `within [env: …]` scopes it, only if `rm`, bundled or on `PATH`, is admitted by the active grants, because a program should make only what it may remove. The prelude's `with-temp-dir` and `with-temp-file` pair the acquisition with its removal in a `guard` ([[decisions/261111_a-guard-acquires|a-guard-acquires]]).
 
+**`glob` passes over hidden names that the pattern does not write; `glob-all` is the same without that rule.** It is a second name rather than a flag, since a name has one arity and `*` should not change meaning by an argument. It is why there is no recursive listing builtin: `within [dir: $root] { glob-all '**/*' }` is one, with `file-info` for the rest.
+
 ## The manifest
 
 **A builtin is one manifest row; its facets cannot drift apart.** A row binds its names, a doc line, a type rule, a body and an optional diagnostic facet.

@@ -140,18 +140,27 @@ fn temp_file_in(shell: &mut Shell, parent: &Dir<Writing>) -> Settled<Value> {
     )
 }
 
+pub(super) fn builtin_glob(args: &[Value], shell: &mut Shell) -> Settled<Value> {
+    glob("glob", false, &args[0], shell)
+}
+
+/// [`builtin_glob`], whose wildcards match hidden names too.
+pub(super) fn builtin_glob_all(args: &[Value], shell: &mut Shell) -> Settled<Value> {
+    glob("glob-all", true, &args[0], shell)
+}
+
 /// Glob, preserving the pattern's shape: a cwd-relative pattern yields
 /// cwd-relative matches, an absolute one absolute matches.
-pub(super) fn builtin_glob(args: &[Value], shell: &mut Shell) -> Settled<Value> {
-    let raw = args[0].as_str("glob")?;
+fn glob(who: &'static str, hidden_too: bool, arg: &Value, shell: &mut Shell) -> Settled<Value> {
+    let raw = arg.as_str(who)?;
     let refused = |cause| {
         let pattern = raw.into();
         Error::invalid(
-            "glob",
+            who,
             InvalidCause::Path(PathFailure::Glob { pattern, cause }),
         )
     };
-    let glob = Glob::parse(raw).map_err(refused)?;
+    let glob = Glob::parse(raw).map_err(refused)?.hidden_too(hidden_too);
     if let Some(path) = glob.unmatched_path()
         && (shell.locate_if_admitted::<Reading>(&shell.resolve(path), LeafMode::NoFollow))
             .is_some_and(|located| located.stat().is_some())
@@ -159,11 +168,11 @@ pub(super) fn builtin_glob(args: &[Value], shell: &mut Shell) -> Settled<Value> 
         return Err(refused(GlobFailure::PassesOver(path.into())).into());
     }
     let mut hits = Vec::new();
-    if let Some(mut walk) = shell.admitted_walk(glob.prefix(), "glob", |root| glob.walk(root))? {
+    if let Some(mut walk) = shell.admitted_walk(glob.prefix(), who, |root| glob.walk(root))? {
         while let Some(entry) = walk.next()? {
             let entry = entry.map_err(|e| {
                 e.with_hint(
-                    "`glob` returns all matches or fails: make this readable, or change the \
+                    "every match is returned, or none: make this readable, or change the \
                      pattern so that it does not enter it, e.g. by listing the folders to \
                      search: `src/{lib,bin}/**/*.rs`",
                 )

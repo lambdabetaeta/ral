@@ -12,6 +12,7 @@ use crate::ty::{CompShape, GradeShape, Ix, Scheme, ValIx, ValShape};
 /// or end the process.
 const RESOURCE_BACKED: &[&str] = &[
     "glob",
+    "glob-all",
     "list-dir",
     "file-info",
     "temp-dir",

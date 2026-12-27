@@ -877,7 +877,7 @@ impl InvalidFailure {
             &self.detail.cause,
         ) {
             (
-                "glob",
+                "glob" | "glob-all",
                 [],
                 InvalidCause::Path(PathFailure::Glob {
                     cause: GlobFailure::Syntax { component, .. },
@@ -888,7 +888,7 @@ impl InvalidFailure {
                     .into(),
             ),
             (
-                "glob",
+                "glob" | "glob-all",
                 [],
                 InvalidCause::Path(PathFailure::Glob {
                     cause: GlobFailure::PassesOver(path),
