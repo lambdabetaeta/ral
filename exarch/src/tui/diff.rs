@@ -5,7 +5,7 @@ use super::dial::Detail;
 use super::gauge::{grain_run, size_bar};
 use super::palette::{Col, LIME_HOT, RED_HOT, SLATE, card_span};
 use super::text::hang;
-use crate::card::{self, Change, Diff, Hunk, Seg, Tag};
+use crate::card::{self, Change, Diff, Hunk, Row, Tag};
 use ral_core::shell::runtime::WriteOutcome;
 use ratatui::{
     style::{Color, Modifier, Style},
@@ -102,49 +102,34 @@ fn header(path: &str, counts: Option<(u32, u32)>, settled: Option<WriteOutcome>)
     Line::from(spans)
 }
 
-/// A diff block's columns: the line-number gutter, measured once for the whole
-/// block so every row's text starts in the same one, and the block's own width.
-/// What is left for a row's text is [`hang`]'s to work out, from the head it is
-/// handed.
-#[derive(Clone, Copy)]
-struct DiffCols {
-    gutter: Col,
-    width: usize,
-}
-
 /// The first `cap` rows of `hunks`, the hunks elision-separated and numbered
 /// against one gutter sized for them all, so every row's text starts in the
 /// same column.  Rows cut short by `cap` end in the elision a break between
 /// hunks wears; rows the source cut, `cut` changed lines of them, end in one
 /// that counts them.
 fn hunk_rows(hunks: &[&Hunk], width: usize, cap: usize, cut: u32) -> Vec<Line<'static>> {
+    let numbers = hunks.iter().flat_map(|h| h.numbered()).map(|(n, _)| n);
+    // Three columns even for a two-digit file, so a short patch's gutter is
+    // the one a long patch wears.
+    let gutter = Col::wide(3).seeing(&numbers.max().unwrap_or(0).to_string());
     let total: usize = hunks.iter().map(|h| h.rows.len()).sum();
     let mut left = cap.min(total);
-    let peeked = left < total;
-    let widest = hunks.iter().map(|h| hunk_max_lineno(h)).max().unwrap_or(0);
-    let cols = DiffCols {
-        // Three columns even for a two-digit file, so a short patch's gutter is
-        // the one a long patch wears.
-        gutter: Col::wide(3).seeing(&widest.to_string()),
-        width,
-    };
     let mut ls = Vec::new();
     for (i, h) in hunks.iter().enumerate() {
         if left == 0 {
             break;
         }
         if i > 0 {
-            ls.push(elision_row(cols.gutter, ""));
+            ls.push(elision_row(gutter, ""));
         }
-        left -= push_hunk(&mut ls, h, cols, left);
+        let rows = h.numbered().take(left);
+        ls.extend(rows.flat_map(|(number, row)| diff_row(gutter, width, number, row)));
+        left = left.saturating_sub(h.rows.len());
     }
-    if peeked {
-        ls.push(elision_row(cols.gutter, ""));
+    if cap < total {
+        ls.push(elision_row(gutter, ""));
     } else if cut > 0 {
-        ls.push(elision_row(
-            cols.gutter,
-            &format!("{cut} more changed lines"),
-        ));
+        ls.push(elision_row(gutter, &format!("{cut} more changed lines")));
     }
     ls
 }
@@ -159,90 +144,36 @@ fn elision_row(gutter: Col, note: &str) -> Line<'static> {
     ))
 }
 
-/// The largest number [`push_hunk`] will stamp on `h`, which sizes the gutter.
-/// Walks the same two counters, so the two must move together.
-fn hunk_max_lineno(h: &Hunk) -> u32 {
-    let (mut old, mut new) = (h.old, h.new);
-    let mut max = old.max(new);
-    for row in &h.rows {
-        match row.tag {
-            Tag::Context => {
-                max = max.max(new);
-                old += 1;
-                new += 1;
-            }
-            Tag::Del => {
-                max = max.max(old);
-                old += 1;
-            }
-            Tag::Add => {
-                max = max.max(new);
-                new += 1;
-            }
-        }
-    }
-    max
-}
-
-/// Render up to `cap` of `h`'s unified rows, walking an old- and a new-side
-/// counter from `h.old` and `h.new`: a deletion keeps its pre-edit number, an insertion
-/// and a context row take their post-edit one.  Returns how many rows it drew.
-fn push_hunk(ls: &mut Vec<Line<'static>>, h: &Hunk, cols: DiffCols, cap: usize) -> usize {
-    let (mut old, mut new) = (h.old, h.new);
-    for row in h.rows.iter().take(cap) {
-        let segs = &row.segs;
-        match row.tag {
-            Tag::Context => {
-                push_gutter_row(ls, cols, new, ' ', segs, SLATE, None);
-                old += 1;
-                new += 1;
-            }
-            Tag::Del => {
-                push_gutter_row(ls, cols, old, '-', segs, RED_HOT, Some(RED_HOT));
-                old += 1;
-            }
-            Tag::Add => {
-                push_gutter_row(ls, cols, new, '+', segs, LIME_HOT, Some(LIME_HOT));
-                new += 1;
-            }
-        }
-    }
-    h.rows.len().min(cap)
-}
-
-/// Append one diff row, its body wrapped into `cols` with the number and sign
-/// on the first row only.  An empty body still emits a bare marker row, so the
-/// diff stays faithful to its input.  `hot` is the inline-emphasis colour for a
-/// del/add (`None` on context): the segments `similar` flagged as actually
-/// changed go bold in `hot`, the rest dim in `base`.
-fn push_gutter_row(
-    ls: &mut Vec<Line<'static>>,
-    cols: DiffCols,
-    lineno: u32,
-    sign: char,
-    segs: &[Seg],
-    base: Color,
-    hot: Option<Color>,
-) {
-    let DiffCols { gutter, width } = cols;
-    let body: Vec<Span<'static>> = segs
+/// One diff row, its text wrapped with the number and sign on the first line
+/// only.  An empty row still draws its number and sign, so the diff stays
+/// faithful to its input.  Of a changed row, the segments `similar` flagged as
+/// actually changed are bold and the rest dim.
+fn diff_row(gutter: Col, width: usize, number: u32, row: &Row) -> Vec<Line<'static>> {
+    let (sign, ink) = match row.tag {
+        Tag::Context => (' ', SLATE),
+        Tag::Del => ('-', RED_HOT),
+        Tag::Add => ('+', LIME_HOT),
+    };
+    let ink = Style::default().fg(ink);
+    let text = row
+        .segs
         .iter()
         .filter(|s| !s.text.is_empty())
         .map(|s| {
-            let style = match (hot, s.emph) {
-                (Some(h), true) => Style::default().fg(h).add_modifier(Modifier::BOLD),
-                (Some(_), false) => Style::default().fg(base).add_modifier(Modifier::DIM),
-                (None, _) => Style::default().fg(base),
+            let style = match (row.tag, s.emph) {
+                (Tag::Context, _) => ink,
+                (Tag::Del | Tag::Add, true) => ink.add_modifier(Modifier::BOLD),
+                (Tag::Del | Tag::Add, false) => ink.add_modifier(Modifier::DIM),
             };
             Span::styled(s.text.clone(), style)
         })
         .collect();
-    let head = vec![
+    let head = [
         Span::styled(
-            format!("{} ", gutter.right(&lineno.to_string())),
+            format!("{} ", gutter.right(&number.to_string())),
             Style::default().fg(SLATE),
         ),
-        Span::styled(format!("{sign} "), Style::default().fg(base)),
+        Span::styled(format!("{sign} "), ink),
     ];
-    ls.extend(hang(&head, body, width));
+    hang(&head, text, width)
 }

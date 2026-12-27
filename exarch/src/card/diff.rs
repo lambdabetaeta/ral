@@ -22,13 +22,27 @@ fn tally(hunks: &[Hunk]) -> (u32, u32) {
 /// deletions and insertions interleaved as one unified list of [`Row`]s.
 ///
 /// `old` and `new` are the 1-indexed lines of the first row before and after
-/// the edit; the gutter walks a counter from each.
+/// the edit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hunk {
     pub old: u32,
     pub new: u32,
     pub rows: Vec<Row>,
+}
+
+impl Hunk {
+    /// Each row with its line's number: a deleted line's before the edit, any
+    /// other's after it.
+    pub fn numbered(&self) -> impl Iterator<Item = (u32, &Row)> {
+        let (mut old, mut new) = (self.old, self.new);
+        self.rows.iter().map(move |row| {
+            let number = if row.tag == Tag::Del { old } else { new };
+            old += u32::from(row.tag != Tag::Add);
+            new += u32::from(row.tag != Tag::Del);
+            (number, row)
+        })
+    }
 }
 
 /// One run of a row's text, `emph` when it is the part that changed against
