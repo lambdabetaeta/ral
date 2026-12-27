@@ -72,7 +72,8 @@ fn sigint_ends_a_pipeline_whatever_its_stages_are_blocked_in() {
 fn a_stop_publishes_no_redirect_whose_program_exits_with_0() {
     let file = fresh_tmp_path("ral_strike", "txt");
     let path = file.display();
-    let half = "/bin/sh -c 'trap \"exit 0\" TERM; echo half; : > READY; while :; do sleep 0.01; done'";
+    let half =
+        "/bin/sh -c 'trap \"exit 0\" TERM; echo half; : > READY; while :; do sleep 0.01; done'";
     for redirected in [
         format!("{half} > '{path}'"),
         format!("!{{ {half} }} > '{path}'"),
@@ -80,7 +81,11 @@ fn a_stop_publishes_no_redirect_whose_program_exits_with_0() {
         std::fs::write(&file, "old").unwrap();
         let out = strike(libc::SIGTERM, &redirected, || ());
         assert_eq!(out.status, SIGTERM_STATUS, "{redirected}: {out:?}");
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old", "{redirected}");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "old",
+            "{redirected}"
+        );
     }
     std::fs::remove_file(file).unwrap();
 }

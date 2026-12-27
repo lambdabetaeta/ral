@@ -4,6 +4,7 @@
 //! and destination for the drain.
 
 use super::{Sink, Source, WriteFault, pending_bytes};
+use crate::fact::StandardStream;
 use crate::process::{Launch, POLL_SLICE, Scope, StdioSpec};
 use std::convert::Infallible;
 #[cfg(all(unix, not(target_os = "linux")))]
@@ -12,14 +13,6 @@ use std::io::{self, Read};
 use std::ops::ControlFlow;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
-#[cfg(target_os = "linux")]
-use {
-    crate::fact::StandardStream,
-    rustix::event::{EventfdFlags, Timespec},
-    std::os::fd::OwnedFd,
-    std::panic::{AssertUnwindSafe, catch_unwind},
-    std::sync::Arc,
-};
 #[cfg(windows)]
 use {
     crate::sync::LockExt as _,
@@ -27,6 +20,13 @@ use {
         Arc, Mutex, TryLockError,
         atomic::{AtomicBool, Ordering},
     },
+};
+#[cfg(target_os = "linux")]
+use {
+    rustix::event::{EventfdFlags, Timespec},
+    std::os::fd::OwnedFd,
+    std::panic::{AssertUnwindSafe, catch_unwind},
+    std::sync::Arc,
 };
 #[cfg(unix)]
 use {
@@ -131,7 +131,6 @@ struct PendingDrain {
     reader: os_pipe::PipeReader,
     sink: Sink,
     /// The stream this pipe serves; a merged stderr shares stdout's.
-    #[cfg(target_os = "linux")]
     stream: StandardStream,
 }
 
@@ -150,16 +149,11 @@ impl PendingDrains {
         }
     }
 
-    #[cfg_attr(
-        not(target_os = "linux"),
-        expect(unused_variables, reason = "only a guest's domain names the stream")
-    )]
     fn pipe(&mut self, sink: Sink, fd: OutFd) -> io::Result<StdioSpec> {
         let (reader, writer) = crate::process::cloexec_pipe()?;
         self.0.push(PendingDrain {
             reader,
             sink,
-            #[cfg(target_os = "linux")]
             stream: match fd {
                 OutFd::Stdout => StandardStream::Stdout,
                 OutFd::Stderr => StandardStream::Stderr,
@@ -181,9 +175,18 @@ impl PendingDrains {
 
 const CHUNK: usize = 8 * 1024;
 
-/// A drain's failure, where the run's output has lost its reader.
-pub(crate) fn reader_gone(e: &io::Error) -> bool {
-    e.kind() == io::ErrorKind::BrokenPipe
+/// Why a program's output did not all arrive.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Lost {
+    /// The run's output has lost its reader.
+    #[error("the run's output has no reader")]
+    Reader,
+    /// Its pipe could not be read.
+    #[error(transparent)]
+    Source(#[from] io::Error),
+    /// Where the stream goes refused some of it: the first refusal.
+    #[error("{0}: {1}")]
+    Sink(StandardStream, io::Error),
 }
 
 impl PendingDrain {
@@ -231,8 +234,12 @@ impl PendingDrain {
         };
         #[cfg(all(unix, not(target_os = "linux")))]
         let run = move || {
-            let Self { reader, mut sink } = self;
-            deliver_unix(&reader, &listener, &mut sink, &scope, || true)
+            let Self {
+                reader,
+                mut sink,
+                stream,
+            } = self;
+            deliver_unix(&reader, &listener, &mut sink, stream, &scope, || true)
         };
         #[cfg(test)]
         let run = move || {
@@ -266,7 +273,7 @@ impl PendingDrain {
         scope: Scope,
         wake: Arc<OwnedFd>,
         requests: mpsc::Receiver<Disposition>,
-    ) -> io::Result<()> {
+    ) -> Result<(), Lost> {
         let Self {
             reader,
             sink,
@@ -285,7 +292,7 @@ impl PendingDrain {
         let mut disposition = None;
         let delivery = catch_unwind(AssertUnwindSafe(|| {
             let mut sink = sink;
-            deliver_unix(&reader, &*wake, &mut sink, &scope, || {
+            deliver_unix(&reader, &*wake, &mut sink, stream, &scope, || {
                 disposition = receive();
                 matches!(
                     &disposition,
@@ -298,7 +305,7 @@ impl PendingDrain {
         // A failed sink phase may precede disposition. Keep taking data so a
         // live writer can exit, but still listen for the disposition.
         let disposition = disposition.or_else(|| {
-            let over = |end: &io::Result<()>| end.as_ref().err().is_none_or(reader_gone);
+            let over = |end: &Result<(), Lost>| !matches!(end, Err(Lost::Source(_)));
             if delivery.as_ref().is_ok_and(over)
                 || matches!(discard_until_request(&reader, &wake), Ok(false))
             {
@@ -311,7 +318,7 @@ impl PendingDrain {
         match disposition {
             Some((Disposition::HandOff(reply), closed)) => {
                 let held = (!matches!(&closed, Ok(true))).then_some(stream);
-                let probe = closed.map(|_| ());
+                let probe = closed.map(|_| ()).map_err(Lost::from);
                 let delivery = delivery.map(|result| result.and(probe));
                 let _ = reply.send((held, delivery));
                 if held.is_some() {
@@ -324,29 +331,34 @@ impl PendingDrain {
     }
 
     #[cfg(windows)]
-    fn run_windows(self, scope: &Scope, cut: &ReadCut) -> io::Result<()> {
-        let Self { reader, sink } = self;
+    fn run_windows(self, scope: &Scope, cut: &ReadCut) -> Result<(), Lost> {
+        let Self {
+            reader,
+            sink,
+            stream,
+        } = self;
         let mut window = cut.in_read_window.lock_ignore_poison();
         let mut sink = sink;
+        let mut refused = Ok(());
         let mut buf = [0; CHUNK];
         let result = loop {
             if cut.requested.load(Ordering::Acquire) {
-                break deliver_cut(&reader, &mut sink, scope, &mut buf);
+                break deliver_cut(&reader, &mut sink, &mut refused, scope, &mut buf);
             }
             *window = true;
             drop(window);
             let read = read_chunk(&mut &reader, scope, &mut buf);
             window = cut.in_read_window.lock_ignore_poison();
             *window = false;
-            match read.map(|read| deliver(&mut sink, scope, &buf, read)) {
+            match read.map(|read| deliver(&mut sink, &mut refused, scope, &buf, read)) {
                 Ok(ControlFlow::Continue(())) => {}
                 Ok(ControlFlow::Break(end)) => break end,
-                Err(error) => break Err(error),
+                Err(error) => break Err(error.into()),
             }
         };
         drop(sink);
         drop(window);
-        result
+        result.and(refused.map_err(|e| Lost::Sink(stream, e)))
     }
 }
 
@@ -368,45 +380,69 @@ fn read_chunk(reader: &mut impl Read, scope: &Scope, buf: &mut [u8]) -> io::Resu
 /// Pass on what [`read_chunk`] read. `Break` ends the drain, at EOF or once the
 /// destination has no reader: its pipe then closes, so the child hears of that
 /// as if it wrote there itself, and ral does where it was the run's own output.
+/// Any other fault is kept in `refused` and the drain reads on.
 fn deliver(
     sink: &mut Sink,
+    refused: &mut io::Result<()>,
     scope: &Scope,
     buf: &[u8],
     read: Option<usize>,
-) -> ControlFlow<io::Result<()>> {
+) -> ControlFlow<Result<(), Lost>> {
     match read {
         None => ControlFlow::Continue(()),
         Some(0) => ControlFlow::Break(Ok(())),
         Some(n) => match sink.write_under(scope, &buf[..n]) {
             Err(WriteFault::BrokenPipe) if sink.is_stdout() => {
-                ControlFlow::Break(Err(io::ErrorKind::BrokenPipe.into()))
+                ControlFlow::Break(Err(Lost::Reader))
             }
             Err(WriteFault::BrokenPipe) => ControlFlow::Break(Ok(())),
-            _ => ControlFlow::Continue(()),
+            Err(WriteFault::Io(e)) => {
+                if refused.is_ok() {
+                    *refused = Err(e);
+                }
+                ControlFlow::Continue(())
+            }
+            // The scope tells of its own stop.
+            Ok(()) | Err(WriteFault::Stopped(_)) => ControlFlow::Continue(()),
         },
     }
 }
 
 #[cfg(unix)]
 fn deliver_unix(
+    reader: &os_pipe::PipeReader,
+    wake: &impl std::os::fd::AsFd,
+    sink: &mut Sink,
+    stream: StandardStream,
+    scope: &Scope,
+    on_wake: impl FnMut() -> bool,
+) -> Result<(), Lost> {
+    let mut refused = Ok(());
+    pass_on(reader, wake, sink, &mut refused, scope, on_wake)
+        .and(refused.map_err(|e| Lost::Sink(stream, e)))
+}
+
+#[cfg(unix)]
+fn pass_on(
     mut reader: &os_pipe::PipeReader,
     wake: &impl std::os::fd::AsFd,
     sink: &mut Sink,
+    refused: &mut io::Result<()>,
     scope: &Scope,
     mut on_wake: impl FnMut() -> bool,
-) -> io::Result<()> {
+) -> Result<(), Lost> {
     let mut buf = [0; CHUNK];
     let mut wake = Some(wake);
     loop {
         if cut_before_read(reader, &mut wake)? {
             if on_wake() {
-                return deliver_cut(reader, sink, scope, &mut buf);
+                return deliver_cut(reader, sink, refused, scope, &mut buf);
             }
             // Poll again: the wake said nothing about the source.
             continue;
         }
         let read = read_chunk(&mut reader, scope, &mut buf)?;
-        if let ControlFlow::Break(end) = deliver(sink, scope, &buf, read) {
+        if let ControlFlow::Break(end) = deliver(sink, refused, scope, &buf, read) {
             return end;
         }
     }
@@ -459,9 +495,10 @@ fn cut_before_read(
 fn deliver_cut(
     reader: &os_pipe::PipeReader,
     sink: &mut Sink,
+    refused: &mut io::Result<()>,
     scope: &Scope,
     buf: &mut [u8],
-) -> io::Result<()> {
+) -> Result<(), Lost> {
     #[cfg(test)]
     tests::checkpoint(tests::Point::BeforeCount)?;
     let mut prefix = reader.take(pending_bytes(reader)?);
@@ -469,7 +506,7 @@ fn deliver_cut(
     tests::checkpoint(tests::Point::AfterCount)?;
     while prefix.limit() != 0 {
         let read = read_chunk(&mut prefix, scope, buf)?;
-        if let ControlFlow::Break(end) = deliver(sink, scope, buf, read) {
+        if let ControlFlow::Break(end) = deliver(sink, refused, scope, buf, read) {
             return end;
         }
     }
@@ -515,7 +552,7 @@ fn hung_up(reader: &os_pipe::PipeReader) -> io::Result<bool> {
 #[derive(Debug, Default)]
 pub(crate) struct Drains(Vec<DrainThread>);
 
-type Delivery = thread::Result<io::Result<()>>;
+type Delivery = thread::Result<Result<(), Lost>>;
 
 #[cfg(target_os = "linux")]
 #[derive(Debug)]
@@ -534,7 +571,7 @@ struct ReadCut {
 
 #[derive(Debug)]
 struct DrainThread {
-    thread: JoinHandle<io::Result<()>>,
+    thread: JoinHandle<Result<(), Lost>>,
     /// Disconnects when the thread returns or unwinds.
     ended: mpsc::Receiver<Infallible>,
     /// It stands for a terminal, whose holders nobody waits for.
@@ -611,9 +648,8 @@ fn combine_delivery(first: Delivery, next: Delivery) -> Delivery {
 impl Drains {
     /// Wait for end of file; a pipe that stands for a terminal is only emptied.
     /// Once cancelled, kill once and take only what the pipes then hold: a
-    /// process that left the group may never close them. Fails only if the
-    /// run's output has lost its reader.
-    pub(crate) fn join_under(self, scope: &Scope, kill: impl FnOnce()) -> io::Result<()> {
+    /// process that left the group may never close them.
+    pub(crate) fn join_under(self, scope: &Scope, kill: impl FnOnce()) -> Result<(), Lost> {
         for drain in &self.0 {
             if drain.for_terminal {
                 drain.request_finish();
@@ -643,19 +679,14 @@ impl Drains {
                 thread::sleep(POLL_SLICE);
             }
         }
-        let mut delivery = Ok(());
-        for drain in self.0 {
-            if let Ok(Err(e)) = drain.thread.join()
-                && reader_gone(&e)
-            {
-                delivery = Err(e);
-            }
-        }
-        delivery
+        self.0
+            .into_iter()
+            .filter_map(|drain| drain.thread.join().ok())
+            .fold(Ok(()), Result::and)
     }
 
     /// Deliver each pipe's finite prefix, release the sinks and close the readers.
-    pub(crate) fn finish_cut(self) -> io::Result<()> {
+    pub(crate) fn finish_cut(self) -> Result<(), Lost> {
         for drain in &self.0 {
             drain.request_finish();
         }
@@ -677,7 +708,7 @@ impl Drains {
 
     /// Cut sink delivery, leaving held pipes draining without their sinks.
     #[cfg(target_os = "linux")]
-    pub(crate) fn hand_off(self) -> (Vec<StandardStream>, thread::Result<io::Result<()>>) {
+    pub(crate) fn hand_off(self) -> (Vec<StandardStream>, thread::Result<Result<(), Lost>>) {
         let replies: Vec<_> = self
             .0
             .into_iter()

@@ -2,7 +2,7 @@
 
 use super::{Shell, Value};
 use crate::error::{Error, Provenance};
-use crate::fact::{Done, Ending, ExitCode, FailureCode};
+use crate::fact::{Done, Ending, ExitCode, FailureCode, StandardStream};
 use crate::io::Io;
 use crate::process::{CancelCause, Cancellation, Scope, ScopeId};
 use crate::source::{SourceDb, Span};
@@ -218,18 +218,19 @@ impl End {
     /// Finalize a worker's own stdout and stderr before publishing its ending.
     /// Each stream is attempted even if the other panics; an existing panic
     /// wins, then stdout's, then stderr's. A line that finds no reader outranks
-    /// a value and a failure.
-    pub(crate) fn flush_streams(mut self, io: &mut Io, scope: &Scope) -> Self {
-        for sink in [&mut io.stdout, &mut io.stderr] {
-            let flushed = Self::of(|| match sink.flush_pending(scope) {
-                Err(e) if crate::io::child::reader_gone(&e) => {
-                    Err(Break::stopped(CancelCause::ReaderGone, None))
-                }
-                _ => Ok(Value::UNIT),
+    /// a value and a failure; one that is refused, a value.
+    pub(crate) fn flush_streams(mut self, io: &Io, scope: &Scope) -> Self {
+        for (sink, stream) in [
+            (&io.stdout, StandardStream::Stdout),
+            (&io.stderr, StandardStream::Stderr),
+        ] {
+            let flushed = Self::of(|| {
+                Shell::landed(sink.flush_pending(scope), sink, stream).map(|()| Value::UNIT)
             });
             self = match (self, flushed) {
                 (panic @ Self::Panic(_), _) | (_, panic @ Self::Panic(_)) => panic,
-                (Self::Ok(_) | Self::Err(_), lost @ Self::Stopped(_)) => lost,
+                (Self::Ok(_), lost @ Self::Err(_))
+                | (Self::Ok(_) | Self::Err(_), lost @ Self::Stopped(_)) => lost,
                 (end, _) => end,
             };
         }

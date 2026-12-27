@@ -109,7 +109,7 @@ where
                     |child| work(mooring, child),
                 )
             });
-            let end = end.flush_streams(&mut child.io, &child.scope);
+            let end = end.flush_streams(&child.io, &child.scope);
             let end = convert_own_stop(end, &child.session.root).leaving(&child.session.sources);
             let done = end.done(child);
             let receipt =

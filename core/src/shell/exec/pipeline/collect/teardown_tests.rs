@@ -37,7 +37,7 @@ mod failed {
     #[test]
     fn a_failed_cleanup_displaces_success_and_the_programs_error() {
         let program = Error::new(Reason::process("tool", Failure::Exited(1)));
-        let read = Err(io::Error::other("test drain read"));
+        let read = Err(std::io::Error::other("test drain read").into());
         let undelivered = delivered(Err(program.clone().into()), read, "tool");
         let exited = "exited with status 1";
         for (ending, kept) in [

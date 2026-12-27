@@ -3,8 +3,28 @@
 
 #![cfg(unix)]
 
-use crate::common::{Output, ral};
+use crate::common::{Output, Scratch, output, ral, ral_bin};
 use serde_json::{Value, json};
+use std::process::Command;
+
+/// Under a limit on the size of a file, as on a full disk.
+#[test]
+fn an_audited_programs_lost_output_fails_it_and_publishes_nothing() {
+    let dir = Scratch::new("audit_full");
+    let file = dir.join("backup");
+    let script = format!("!{{ ^seq 1 100000 }} > '{}'", file.display());
+    // Alone, `seq` writes the file and fails; audited, ral does.
+    for (flags, status) in [(&["-c"][..], 1), (&["--audit", "-c"], 125)] {
+        std::fs::write(&file, "old").unwrap();
+        let limited = "trap '' XFSZ; ulimit -f 16; exec \"$@\"";
+        let mut limited_ral = Command::new("/bin/sh");
+        limited_ral.args(["-c", limited, "sh"]).arg(ral_bin());
+        let out = output(limited_ral.args(flags).arg(&script), "");
+        assert_eq!(out.status, status, "{flags:?}");
+        assert!(out.stderr.contains("File too large"), "{flags:?}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old", "{flags:?}");
+    }
+}
 
 /// The JSON dump, which the debug traces share stderr with.
 fn dump(out: &Output) -> &str {

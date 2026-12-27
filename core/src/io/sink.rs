@@ -317,11 +317,11 @@ impl Sink {
     }
 
     /// Emit a `Watch`'s unterminated line, once all who write it are done.
-    pub(crate) fn flush_pending(&self, scope: &Scope) -> io::Result<()> {
+    pub(crate) fn flush_pending(&self, scope: &Scope) -> Result<(), WriteFault> {
         if let Self::Watch { line, pending } = self {
             let tail = std::mem::take(&mut *pending.lock_ignore_poison());
             if !tail.is_empty() {
-                return blocking(scope, || line(&tail));
+                blocking(scope, || line(&tail))?;
             }
         }
         Ok(())

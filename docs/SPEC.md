@@ -2006,7 +2006,7 @@ The report has two fields:
 
 `` `ok `` carries the body's value and `` `err `` exactly the record that `try` hands its handler (§7.1); `poll` has two more arms, for the endings `audit` lets pass. Hints and advice are for a person and never enter the data. An error of the body is thus data, and `audit` itself succeeds; an `exit` or a stop passes on with no report, and what was observed stays in the trail outside.
 
-Auditing is observational: captured output is teed into the trail while the same bytes go on to their usual destinations, and `audit` neither moves bytes nor turns a value into pipe traffic. Stages that run as processes are carried back and merged into the surrounding trail, so crossing a process boundary does not make a stage disappear.
+Auditing is observational: captured output is teed into the trail while the same bytes go on to their usual destinations, and `audit` neither moves bytes nor turns a value into pipe traffic. A command whose output its destination does not take, as on a full disk, fails, audited or not. Stages that run as processes are carried back and merged into the surrounding trail, so crossing a process boundary does not make a stage disappear.
 
 A nested `audit` returns its own report and its observations also merge into the enclosing trail.
 

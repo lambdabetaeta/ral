@@ -5,7 +5,7 @@ use super::super::command::{self, Started};
 use super::group::PipelineGroup;
 use super::stage::{ExternalEnd, LiveExternal, StageFrame, StageHandle, StageKind};
 use crate::fact::{AuditIo, DomainFailure, IoOperation, IoSubject, LaunchFailure, Observation};
-use crate::io::child::Drains;
+use crate::io::child::{Drains, Lost};
 use crate::process::domain::{Domain, Session};
 #[cfg(target_os = "linux")]
 use crate::process::jail::Identity;
@@ -16,7 +16,6 @@ use crate::process::{
 use crate::shell::runtime::{
     Break, End, Error, Escape, Mooring, Settled, Shell, Stop, UNREPORTED, Value,
 };
-use std::io;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -138,26 +137,28 @@ fn forgives(
         && matches!(ending, Err(Break::Escape(Escape::Stopped(stop))) if Some(stop.cause) <= sent)
 }
 
-fn delivered(ending: Settled<()>, delivery: io::Result<()>, name: &str) -> Settled<()> {
-    let Err(failure) = delivery else {
-        return ending;
+fn delivered(ending: Settled<()>, delivery: Result<(), Lost>, name: &str) -> Settled<()> {
+    let (operation, subject, failure) = match delivery {
+        Ok(()) => return ending,
+        Err(Lost::Reader) => {
+            let lost = Break::stopped(CancelCause::ReaderGone, None);
+            return Err(match ending {
+                Err(held) => stronger(held, lost),
+                Ok(()) => lost,
+            });
+        }
+        Err(Lost::Source(e)) => (IoOperation::Read, IoSubject::Pipe, e),
+        Err(Lost::Sink(stream, e)) => (IoOperation::Write, IoSubject::Stream(stream), e),
     };
-    if crate::io::child::reader_gone(&failure) {
-        let lost = Break::stopped(CancelCause::ReaderGone, None);
-        return Err(match ending {
-            Err(held) => stronger(held, lost),
-            Ok(()) => lost,
-        });
-    }
-    let error = || Error::io(IoOperation::Read, IoSubject::Pipe, &failure).with_context(name);
+    let error = Error::io(operation, subject, &failure).with_context(name);
     match ending {
         Ok(())
         | Err(Break::Escape(Escape::Stopped(Stop {
             cause: CancelCause::ReaderGone,
             owner: Some(_),
             ..
-        }))) => Err(error().into()),
-        Err(Break::Error(program)) => Err(program.with_context(error()).into()),
+        }))) => Err(error.into()),
+        Err(Break::Error(program)) => Err(program.with_context(error).into()),
         halted @ Err(Break::Escape(_)) => halted,
     }
 }
@@ -203,7 +204,7 @@ fn drained(
         owned,
         teardown,
     }: Window<'_>,
-) -> (Option<CancelCause>, Cleanup, io::Result<()>) {
+) -> (Option<CancelCause>, Cleanup, Result<(), Lost>) {
     let join = |drains: Drains| {
         // A cause on the scope cuts the join by itself.
         if sent == Some(CancelCause::ReaderGone) || (teardown.is_some() && scope.cause().is_none())
@@ -235,8 +236,8 @@ fn disposed(
     domain: Domain,
     in_force: bool,
     drains: Drains,
-    join: impl FnOnce(Drains) -> io::Result<()>,
-) -> (Result<(), DomainFailure>, io::Result<()>) {
+    join: impl FnOnce(Drains) -> Result<(), Lost>,
+) -> (Result<(), DomainFailure>, Result<(), Lost>) {
     let kill = in_force || domain.identity() == Identity::Root;
     let (cleanup, delivery) = if kill {
         match domain.finish(TEARDOWN_GRACE) {
@@ -265,8 +266,8 @@ fn disposed(
     domain: Domain,
     _: bool,
     _: Drains,
-    _: impl FnOnce(Drains) -> io::Result<()>,
-) -> (Result<(), DomainFailure>, io::Result<()>) {
+    _: impl FnOnce(Drains) -> Result<(), Lost>,
+) -> (Result<(), DomainFailure>, Result<(), Lost>) {
     match domain {}
 }
 

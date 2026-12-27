@@ -6,10 +6,11 @@ use crate::fact::{Failure, FailureCode as _, Reason};
 use crate::io::{Sink, Source, child::Connection};
 use crate::process::{Launch, SessionScope};
 use crate::test_helper::NEVER_RETURNS;
+use std::io;
 
 /// `ending` with a failed delivery, in words.
 fn undelivered(ending: Settled<()>) -> String {
-    let read = Err(io::Error::other("test drain read"));
+    let read = Err(io::Error::other("test drain read").into());
     told(delivered(ending, read, "tool").map(|()| Value::UNIT))
 }
 
@@ -30,7 +31,7 @@ fn a_failed_delivery_replaces_success_or_a_named_reader_gone_stop_alone() {
         let case = format!("{ending:?}");
         assert_eq!(undelivered(ending), expected, "{case}");
     }
-    let read = Err(io::Error::other("test drain read"));
+    let read = Err(io::Error::other("test drain read").into());
     let Err(Break::Error(error)) = delivered(Err(program.into()), read, "tool") else {
         panic!("the program's error is kept")
     };

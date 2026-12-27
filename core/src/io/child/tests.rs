@@ -29,12 +29,9 @@ fn start_drain(
     hook: impl FnMut(Point) -> io::Result<()> + Send + 'static,
 ) -> (DrainThread, os_pipe::PipeWriter) {
     let (reader, writer) = crate::process::cloexec_pipe().unwrap();
-    #[cfg(not(target_os = "linux"))]
-    let _ = fd;
     let drain = PendingDrain {
         reader,
         sink,
-        #[cfg(target_os = "linux")]
         stream: match fd {
             OutFd::Stdout => StandardStream::Stdout,
             OutFd::Stderr => StandardStream::Stderr,
@@ -290,7 +287,6 @@ fn a_drain_blocked_on_a_full_edge_still_drains_its_source_after_cancellation() {
     let drains = PendingDrains(vec![PendingDrain {
         reader,
         sink,
-        #[cfg(target_os = "linux")]
         stream: crate::fact::StandardStream::Stdout,
     }])
     .start(&scope)
@@ -311,7 +307,6 @@ fn a_cancelled_join_cuts_a_drain_that_had_not_yet_looked() {
     let drain = PendingDrain {
         reader,
         sink,
-        #[cfg(target_os = "linux")]
         stream: StandardStream::Stdout,
     }
     .start_with(Scope::clone(&scope), setup)

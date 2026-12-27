@@ -268,15 +268,25 @@ impl Shell {
         )
     }
 
-    /// A broken pipe on a stderr sink is ignored. Other broken pipes become
-    /// unnamed `ReaderGone` stops for the host.
+    /// Write all of `bytes` to `sink`, which serves `stream`.
     pub(crate) fn write_sink(
         sink: &mut crate::io::Sink,
         scope: &Scope,
         bytes: &[u8],
         stream: StandardStream,
     ) -> Settled<()> {
-        match sink.write_under(scope, bytes) {
+        let written = sink.write_under(scope, bytes);
+        Self::landed(written, sink, stream)
+    }
+
+    /// A broken pipe on a stderr sink is ignored. Other broken pipes become
+    /// unnamed `ReaderGone` stops for the host.
+    pub(crate) fn landed(
+        written: Result<(), WriteFault>,
+        sink: &crate::io::Sink,
+        stream: StandardStream,
+    ) -> Settled<()> {
+        match written {
             Ok(()) => Ok(()),
             Err(WriteFault::Stopped(stop)) => Err(stop.into()),
             Err(WriteFault::BrokenPipe) if sink.is_stderr() => Ok(()),
