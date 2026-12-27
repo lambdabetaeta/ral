@@ -311,30 +311,6 @@ fn ended(program: &str, failure: &Failure) -> String {
     }
 }
 
-impl serde::Serialize for ErrorFact {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        crate::data::datum::as_datum::serialize(self, s)
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for ErrorFact {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        crate::data::datum::as_datum::deserialize(d)
-    }
-}
-
-impl serde::Serialize for ErrorRecord {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        crate::data::datum::as_datum::serialize(self, s)
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for ErrorRecord {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        crate::data::datum::as_datum::deserialize(d)
-    }
-}
-
 impl ErrorFact {
     pub fn new(reason: Reason, frame: String, site: CallSite) -> Self {
         Self {

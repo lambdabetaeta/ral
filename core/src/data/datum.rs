@@ -183,16 +183,25 @@ impl Datum for () {
     }
 }
 
-impl Datum for u8 {
-    fn encode(self) -> FOValue {
-        FOValue::Int { value: self.into() }
-    }
+macro_rules! narrow_int {
+    ($ty:ty, $target:ident) => {
+        impl Datum for $ty {
+            fn encode(self) -> FOValue {
+                FOValue::Int { value: self.into() }
+            }
 
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let n = i64::decode(v)?;
-        Self::try_from(n).map_err(|_| integer_range(n, DecodeIntegerTarget::Byte))
-    }
+            fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
+                let n = i64::decode(v)?;
+                Self::try_from(n).map_err(|_| integer_range(n, DecodeIntegerTarget::$target))
+            }
+        }
+    };
 }
+
+narrow_int!(u8, Byte);
+narrow_int!(i32, I32);
+narrow_int!(u16, U16);
+narrow_int!(u32, U32);
 
 impl Datum for NonZeroU8 {
     fn encode(self) -> FOValue {
@@ -259,17 +268,6 @@ impl Datum for bool {
 
     fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
         v.as_bool().ok_or_else(|| expected(ValueShape::Bool, v))
-    }
-}
-
-impl Datum for i32 {
-    fn encode(self) -> FOValue {
-        FOValue::Int { value: self.into() }
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let n = i64::decode(v)?;
-        Self::try_from(n).map_err(|_| integer_range(n, DecodeIntegerTarget::I32))
     }
 }
 
@@ -383,28 +381,6 @@ impl Datum for Finite {
             FOValue::Float { value } => Ok(*value),
             _ => Err(expected(ValueShape::Float, v)),
         }
-    }
-}
-
-impl Datum for u16 {
-    fn encode(self) -> FOValue {
-        FOValue::Int { value: self.into() }
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let n = i64::decode(v)?;
-        Self::try_from(n).map_err(|_| integer_range(n, DecodeIntegerTarget::U16))
-    }
-}
-
-impl Datum for u32 {
-    fn encode(self) -> FOValue {
-        FOValue::Int { value: self.into() }
-    }
-
-    fn decode(v: &FOValue) -> Result<Self, DecodeFailure> {
-        let n = i64::decode(v)?;
-        Self::try_from(n).map_err(|_| integer_range(n, DecodeIntegerTarget::U32))
     }
 }
 

@@ -334,8 +334,6 @@ pub enum Expected {
     Record(Vec<String>),
     #[error("one of the tags {}", quoted(.0))]
     Tags(Vec<String>),
-    #[error("one of {}", quoted(.0))]
-    StringLiterals(Vec<String>),
     #[error(
         "{}{}", alternatives(.heads),
         if *.deep { ", with no blocks or handles at any depth" } else { "" }
