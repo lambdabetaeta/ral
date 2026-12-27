@@ -2,7 +2,7 @@
 
 use crate::desktop_app::DesktopApp;
 use crate::window::{accounts, conversation, highlight, links, live, state};
-use exarch::provider::Holdings;
+use exarch::provider::ProviderStores;
 use tauri::Manager;
 
 pub(crate) fn run(desktop: &'static DesktopApp, context: tauri::Context<tauri::Wry>) {
@@ -10,7 +10,7 @@ pub(crate) fn run(desktop: &'static DesktopApp, context: tauri::Context<tauri::W
         // Before any thread: this scrubs the keys from the environment.
         (desktop.product.wallet())
             .and_then(|wallet| wallet.prepare())
-            .map(|store| Holdings::new(store, desktop.product.app)),
+            .map(|store| ProviderStores::new(store, desktop.product.app)),
     );
 
     let mut builder = tauri::Builder::default()

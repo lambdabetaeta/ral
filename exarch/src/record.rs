@@ -46,7 +46,7 @@ pub(crate) use context::{Outline, OutlineRow};
 pub(crate) use context::{completion, fold_transcripts, quiesce_rows, transcript_witness};
 pub(crate) use control::{ControlState, Pins};
 pub use decision::Refusal;
-pub(crate) use decision::{Birth, BirthKind, Decision, Line, Pre, Setting};
+pub(crate) use decision::{BeforeLine, Birth, BirthKind, Decision, Line, ShellLocation};
 #[cfg(test)]
 pub(crate) use event::tests::table as event_table;
 pub use event::{Event, Sign};
@@ -75,7 +75,7 @@ pub use crate::app::RECORD;
 
 use crate::card::{Card, Change};
 use crate::policy::Profile;
-use crate::provider::{ProviderError, Thinker, Tuning, Usage, Via};
+use crate::provider::{ProviderError, ReplyAuthor, Tuning, Usage, Via};
 use genai::chat::ChatMessage;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum;
@@ -499,7 +499,7 @@ pub enum Transcript {
         message: ChatMessage,
         stop_reason: Option<String>,
         /// `None` where no signed thought can be in it.
-        thinker: Option<Thinker>,
+        thinker: Option<ReplyAuthor>,
     },
     /// The call about to enter `run_shell`.
     ToolDispatched {
@@ -703,7 +703,7 @@ pub enum Forensic {
     Nudge {
         cause: String,
         #[serde(skip_serializing_if = "Option::is_none")]
-        spent: Option<Spent>,
+        spent: Option<RepairBudget>,
     },
     ProviderError {
         error: ProviderError,
@@ -752,7 +752,7 @@ impl Stage {
 /// The rows of a line that carry no fact: what a decision may take beside it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Presentation {
+pub enum SideRow {
     Display(Display),
     Forensic(Forensic),
 }
@@ -905,7 +905,7 @@ pub enum LocalTranscript {
         message: ChatMessage,
         stop_reason: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        thinker: Option<Thinker>,
+        thinker: Option<ReplyAuthor>,
     },
     ToolDispatched {
         id: String,
@@ -926,7 +926,7 @@ pub enum LocalTranscript {
 #[serde(rename_all = "snake_case")]
 pub enum Authored {
     Transcript(LocalTranscript),
-    Present(Presentation),
+    Present(SideRow),
 }
 
 /// One row of a local line.
@@ -948,9 +948,9 @@ macro_rules! from {
 }
 
 from!(
-    Display => Presentation: Presentation::Display,
-    Forensic => Presentation: Presentation::Forensic,
-    Presentation => Authored: Authored::Present,
+    Display => SideRow: SideRow::Display,
+    Forensic => SideRow: SideRow::Forensic,
+    SideRow => Authored: Authored::Present,
     LocalTranscript => Authored: Authored::Transcript,
     Authored => LocalRow: LocalRow::Authored,
     LocalControl => LocalRow: LocalRow::Control,
@@ -1033,11 +1033,11 @@ impl From<LocalTranscript> for Transcript {
     }
 }
 
-impl From<Presentation> for Record {
-    fn from(row: Presentation) -> Self {
+impl From<SideRow> for Record {
+    fn from(row: SideRow) -> Self {
         match row {
-            Presentation::Display(display) => Self::Display(display),
-            Presentation::Forensic(forensic) => Self::Forensic(forensic),
+            SideRow::Display(display) => Self::Display(display),
+            SideRow::Forensic(forensic) => Self::Forensic(forensic),
         }
     }
 }
@@ -1092,7 +1092,7 @@ pub enum Transient {
     Fault {
         text: String,
     },
-    /// Presentation output was elided by the bus.
+    /// The bus elided side rows.
     Elided {
         text: String,
     },
@@ -1126,7 +1126,7 @@ pub enum QuiesceReason {
 /// Recorded use of the consecutive-repair budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Spent {
+pub struct RepairBudget {
     pub used: u32,
     pub max: u32,
 }
@@ -1197,28 +1197,28 @@ impl Cursor {
 /// The first 64 bits of a commit's blake3, as 16 lowercase hex digits.
 /// Guards against damage, not an editor who can rewrite the sum too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Sum(u64);
+pub struct Checksum(u64);
 
-impl Sum {
+impl Checksum {
     fn of(bytes: &[u8]) -> Self {
         let &[a, b, c, d, e, f, g, h, ..] = blake3::hash(bytes).as_bytes();
         Self(u64::from_be_bytes([a, b, c, d, e, f, g, h]))
     }
 }
 
-impl fmt::Display for Sum {
+impl fmt::Display for Checksum {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:016x}", self.0)
     }
 }
 
-/// A record's [`Seq`], byte range and [`Sum`]. The sum detects a stale range.
+/// A record's [`Seq`], byte range and [`Checksum`]. The sum detects a stale range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub struct Locus {
     seq: Seq,
     bytes: Range<u64>,
-    sum: Sum,
+    sum: Checksum,
 }
 
 impl Locus {
@@ -1228,7 +1228,7 @@ impl Locus {
         Self {
             seq,
             bytes: 0..0,
-            sum: Sum::of(&[]),
+            sum: Checksum::of(&[]),
         }
     }
 
@@ -1238,7 +1238,7 @@ impl Locus {
     pub fn bytes(&self) -> Range<u64> {
         self.bytes.clone()
     }
-    pub fn sum(&self) -> Sum {
+    pub fn sum(&self) -> Checksum {
         self.sum
     }
 }

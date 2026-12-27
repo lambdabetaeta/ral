@@ -9,8 +9,8 @@ pub(super) mod build;
 use super::forest::{End, ForestDelta, Node};
 use super::{
     AgentId, Cause, Control, ControlState, EnquiryAction, Forest, Lineage, LocalControl, LocalRow,
-    Mail, Memory, NonEmpty, Post, PostId, Presentation, Record, Schedule, ScheduleOrigin, SeedKind,
-    Sender, Seq, Started, Status, Token, Transcript, Verb,
+    Mail, Memory, NonEmpty, Post, PostId, Record, Schedule, ScheduleOrigin, SeedKind, Sender, Seq,
+    SideRow, Started, Status, Token, Transcript, Verb,
 };
 use ral_core::data::FOValue;
 use ral_core::syntax::quoted_any;
@@ -70,7 +70,7 @@ pub(crate) struct Birth {
     pub(crate) started: Started,
     pub(crate) kind: BirthKind,
     pub(crate) system: String,
-    pub(crate) rows: Vec<Presentation>,
+    pub(crate) rows: Vec<SideRow>,
 }
 
 /// A helper is owed its task; a `/new` or `/branch` takes its command.
@@ -126,7 +126,7 @@ impl Birth {
 
 /// This selects where agents work. A launch with the same [`flag`](Self::flag) resumes the run.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Setting {
+pub(crate) enum ShellLocation {
     Here,
     At(String),
     /// In a virtual machine, which ends with the exarchate.
@@ -135,7 +135,7 @@ pub(crate) enum Setting {
     Chat,
 }
 
-impl Setting {
+impl ShellLocation {
     /// Derive the setting from launch options, including those recorded at startup.
     pub(crate) fn of(place: Option<&String>, machine: bool, tools: bool) -> Self {
         match place {
@@ -183,7 +183,7 @@ pub(crate) enum Decision {
         actor: AgentId,
         target: AgentId,
         text: String,
-        rows: Vec<Presentation>,
+        rows: Vec<SideRow>,
     },
     /// A payment, or a root's reply. `report` is the parent owed and what it is told.
     Pay {
@@ -203,7 +203,7 @@ pub(crate) enum Decision {
         actor: AgentId,
         helper: AgentId,
         closed: Vec<AgentId>,
-        rows: Vec<Presentation>,
+        rows: Vec<SideRow>,
     },
     Clear {
         owner: AgentId,
@@ -234,7 +234,7 @@ pub(crate) enum Decision {
         reserved: Option<PostId>,
         note: String,
         received: String,
-        rows: Vec<Presentation>,
+        rows: Vec<SideRow>,
         /// A helper's owed reply, paid `Failed(Restarted)`.
         report: Option<(AgentId, String)>,
     },
@@ -294,11 +294,11 @@ impl Line {
     ///
     /// # Errors
     /// Names the line and what about it the pre-state does not allow.
-    pub(crate) fn apply(&self, pre: &Pre<'_>) -> Result<Stepped, Refusal> {
+    pub(crate) fn apply(&self, pre: &BeforeLine<'_>) -> Result<LineEffect, Refusal> {
         if matches!(self, Self::Decision(Decision::Start { .. })) != (pre.number == 1) {
             return Err(pre.refuse("line 1, and only line 1, founds the run"));
         }
-        let mut stepped = Stepped::default();
+        let mut stepped = LineEffect::default();
         match self {
             Self::Local { agent, rows } => stepped.local(pre, *agent, rows)?,
             Self::Decision(decision) => stepped.decide(pre, decision)?,
@@ -498,7 +498,7 @@ impl Decision {
 
 fn part(
     agent: AgentId,
-    rows: impl IntoIterator<Item = Presentation>,
+    rows: impl IntoIterator<Item = SideRow>,
 ) -> impl Iterator<Item = (AgentId, Record)> {
     rows.into_iter().map(move |row| (agent, row.into()))
 }
@@ -553,7 +553,7 @@ fn report_row(child: AgentId, (parent, text): &(AgentId, String)) -> (AgentId, R
 }
 
 /// The state a line is applied to.
-pub(crate) struct Pre<'a> {
+pub(crate) struct BeforeLine<'a> {
     pub(crate) number: u64,
     pub(crate) stamp: u64,
     pub(crate) forest: &'a Forest,
@@ -562,7 +562,7 @@ pub(crate) struct Pre<'a> {
     pub(crate) asked: &'a BTreeMap<Token, u64>,
 }
 
-impl Pre<'_> {
+impl BeforeLine<'_> {
     fn refuse(&self, why: impl Into<String>) -> Refusal {
         Refusal::at(Seq::new(self.number, 0), why)
     }
@@ -645,7 +645,7 @@ impl Pre<'_> {
 
 fn stepped_node<'a>(
     delta: &'a mut ForestDelta,
-    pre: &Pre<'_>,
+    pre: &BeforeLine<'_>,
     agent: AgentId,
 ) -> Result<&'a mut Node, Refusal> {
     Ok(match delta.entry(agent) {
@@ -659,7 +659,7 @@ fn stepped_node<'a>(
 
 fn stepped_state<'a>(
     touched: &'a mut BTreeMap<AgentId, ControlState>,
-    pre: &Pre<'_>,
+    pre: &BeforeLine<'_>,
     agent: AgentId,
 ) -> Result<&'a mut ControlState, Refusal> {
     Ok(match touched.entry(agent) {
@@ -670,17 +670,17 @@ fn stepped_state<'a>(
 
 /// An accepted line changes the folds of only the agents it touches.
 #[derive(Default)]
-pub(crate) struct Stepped {
+pub(crate) struct LineEffect {
     pub(super) delta: ForestDelta,
     pub(crate) touched: BTreeMap<AgentId, ControlState>,
     pub(super) asked: BTreeMap<Token, u64>,
 }
 
-impl Stepped {
+impl LineEffect {
     /// `agent`'s node and state, copied from `pre` when first touched.
     fn touch(
         &mut self,
-        pre: &Pre<'_>,
+        pre: &BeforeLine<'_>,
         agent: AgentId,
     ) -> Result<(&mut Node, &mut ControlState), Refusal> {
         Ok((
@@ -691,7 +691,7 @@ impl Stepped {
 
     fn post(
         &mut self,
-        pre: &Pre<'_>,
+        pre: &BeforeLine<'_>,
         agent: AgentId,
         sender: Sender,
         text: String,
@@ -706,7 +706,7 @@ impl Stepped {
     /// Post `child`'s report: its parent is told exactly when it is owed a reply.
     fn report(
         &mut self,
-        pre: &Pre<'_>,
+        pre: &BeforeLine<'_>,
         act: &str,
         child: AgentId,
         report: Option<&(AgentId, String)>,
@@ -725,7 +725,12 @@ impl Stepped {
     }
 
     /// Close `agent`, which fails with `why` when it owed a reply.
-    fn seal(&mut self, pre: &Pre<'_>, agent: AgentId, why: Option<Cause>) -> Result<(), Refusal> {
+    fn seal(
+        &mut self,
+        pre: &BeforeLine<'_>,
+        agent: AgentId,
+        why: Option<Cause>,
+    ) -> Result<(), Refusal> {
         let (node, state) = self.touch(pre, agent)?;
         state.mail.close(pre.number, why);
         state.schedules.clear();
@@ -736,7 +741,7 @@ impl Stepped {
     }
 
     /// Close `agents` as ended.
-    fn seal_ended(&mut self, pre: &Pre<'_>, agents: &[AgentId]) -> Result<(), Refusal> {
+    fn seal_ended(&mut self, pre: &BeforeLine<'_>, agents: &[AgentId]) -> Result<(), Refusal> {
         agents.iter().try_for_each(|&agent| {
             let parent = pre.node(agent)?.lineage.parent();
             let owes = pre.state(agent)?.mail().owes(parent);
@@ -747,7 +752,7 @@ impl Stepped {
     /// Add `child` to the forest, under `root`.
     fn newborn(
         &mut self,
-        pre: &Pre<'_>,
+        pre: &BeforeLine<'_>,
         child: AgentId,
         lineage: Lineage,
         started: &Started,
@@ -776,7 +781,7 @@ impl Stepped {
     }
 
     /// A birth: a fresh child of an older, open actor.
-    fn birth(&mut self, pre: &Pre<'_>, birth: &Birth) -> Result<(), Refusal> {
+    fn birth(&mut self, pre: &BeforeLine<'_>, birth: &Birth) -> Result<(), Refusal> {
         let Birth {
             child,
             actor,
@@ -831,7 +836,7 @@ impl Stepped {
     /// they need none.
     fn local(
         &mut self,
-        pre: &Pre<'_>,
+        pre: &BeforeLine<'_>,
         agent: AgentId,
         rows: &NonEmpty<LocalRow>,
     ) -> Result<(), Refusal> {
@@ -868,7 +873,7 @@ impl Stepped {
         })
     }
 
-    fn decide(&mut self, pre: &Pre<'_>, decision: &Decision) -> Result<(), Refusal> {
+    fn decide(&mut self, pre: &BeforeLine<'_>, decision: &Decision) -> Result<(), Refusal> {
         match decision {
             Decision::Start { started, .. } => {
                 let root = AgentId::new(0);

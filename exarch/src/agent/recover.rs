@@ -12,7 +12,7 @@ use crate::provider::{Provider, Toolset};
 use crate::record::context::Context;
 use crate::record::recover::{Due, Outcome, ResumeOptions, ValidatedTree, instant};
 use crate::record::{
-    AgentId, Cause, Decision, Replay, Resumed, ScheduleOrigin, Setting, Unavailable,
+    AgentId, Cause, Decision, Replay, Resumed, ScheduleOrigin, ShellLocation, Unavailable,
 };
 use crate::schedule::{CronSchedule, Trigger};
 use ral_core::process::{RootCause, SessionScope};
@@ -52,7 +52,7 @@ pub(crate) fn reopenable(id: AgentId, replay: &Replay, options: &ResumeOptions) 
         )
     };
     // A place's grants, and a machine's, are for its own engine to judge.
-    if matches!(replay.setting(), Setting::Here | Setting::Chat) {
+    if matches!(replay.setting(), ShellLocation::Here | ShellLocation::Chat) {
         (started.grants.open()).map_err(|why| {
             unusable(format!(
                 "has grants this exarch does not read ({}); was this session recorded by an older exarch?",
@@ -234,9 +234,9 @@ pub(crate) fn preflight(
 }
 
 /// The run setting implied by the engine factory and tools.
-fn setting(factory: &dyn Factory, tools: &Toolset) -> Setting {
+fn setting(factory: &dyn Factory, tools: &Toolset) -> ShellLocation {
     if tools.is_empty() {
-        Setting::Chat
+        ShellLocation::Chat
     } else {
         factory.setting()
     }
@@ -265,12 +265,12 @@ impl PreparedRun {
         let setting = setting(&*launch.factory, &launch.policy.tools);
         Decision::Start {
             started: root.started.clone(),
-            tools: setting != Setting::Chat,
+            tools: setting != ShellLocation::Chat,
             returns: launch.policy.returns,
-            machine: setting == Setting::Machine,
+            machine: setting == ShellLocation::Machine,
             place: match setting {
-                Setting::At(place) => Some(place),
-                Setting::Here | Setting::Machine | Setting::Chat => None,
+                ShellLocation::At(place) => Some(place),
+                ShellLocation::Here | ShellLocation::Machine | ShellLocation::Chat => None,
             },
             system: root.system.clone(),
         }

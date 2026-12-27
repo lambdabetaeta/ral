@@ -4,8 +4,8 @@
 //! summary go to stderr.
 
 use crate::SessionInfo;
+use crate::agent_directory::{AgentDirectory, BusReceiver, Signal, Sink, WORKER_PANIC_PREFIX};
 use crate::card::{self, Mark, Tag, observation_card};
-use crate::port::{BusReceiver, Port, Signal, Sink, WORKER_PANIC_PREFIX};
 use crate::provider::{Selected, StopReason, Usage, notable_stop};
 use crate::record::fault::Remedy;
 use crate::record::{
@@ -18,7 +18,7 @@ use serde_json::value::RawValue;
 use std::io::{self, Write};
 use std::time::Instant;
 
-/// What the root agent's output looks like on stdout in headless mode.
+/// Stdout format for the root agent's reply in headless mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum OutputFormat {
     /// Write the agent's final reply as readable ral text. This is the default.
@@ -33,12 +33,11 @@ pub enum OutputFormat {
 pub struct Headless<'a> {
     out: &'a mut (dyn Write + Send),
     err: &'a mut (dyn Write + Send),
-    /// What `err` has been shown of the answer in hand; `None` where it is no
-    /// terminal, and an answer is printed only whole.
+    /// The answer prefix printed to stderr. Without a terminal, print only whole answers.
     printed: Option<String>,
     /// Whether `err` stands inside a line.
     mid_line: bool,
-    /// Fleet usage is read once from the port, never added by the sink.
+    /// Fleet usage is read once from the agent directory, never added by the sink.
     usage: Usage,
     root_id: AgentId,
     started: Instant,
@@ -101,7 +100,7 @@ impl<'a> Headless<'a> {
     )]
     pub(crate) fn run(
         mut self,
-        port: &Port,
+        port: &AgentDirectory,
         feed: &BusReceiver,
         info: &SessionInfo<'_>,
         selected: Option<&Selected>,
@@ -157,7 +156,7 @@ impl<'a> Headless<'a> {
         r
     }
 
-    fn attend(&mut self, feed: &BusReceiver, port: &Port) -> Result<(), String> {
+    fn attend(&mut self, feed: &BusReceiver, port: &AgentDirectory) -> Result<(), String> {
         let first = feed
             .recv_past_log()
             .map_err(|_| "the event feed closed before the root's birth")?;

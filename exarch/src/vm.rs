@@ -17,7 +17,7 @@ use crate::host::{
 };
 #[cfg(test)]
 use crate::record::AgentId;
-use crate::record::{Proof, RecordedFolder, Setting};
+use crate::record::{Proof, RecordedFolder, ShellLocation};
 use crate::site::{Silent, site};
 use guest_abi::init::{
     Answer, HOST_REAP_TIMEOUT, NotReaped, ReadError, Request, Serial, read_answer, write_request,
@@ -511,8 +511,8 @@ impl Factory for MachineFactory {
             .attach(origin, within)
     }
 
-    fn setting(&self) -> Setting {
-        Setting::Machine
+    fn setting(&self) -> ShellLocation {
+        ShellLocation::Machine
     }
 
     /// Appends the guest's console to the run's `engine.log`, headed by `lost`, for the first

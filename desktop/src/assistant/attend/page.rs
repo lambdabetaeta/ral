@@ -195,7 +195,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                     live.window.accounts(gone);
                 }
             }
-            Request::End => self.end(End::Wished),
+            Request::End => self.end(End::ByUser),
             Request::Leave => self.end(End::Left),
         }
     }
@@ -443,7 +443,7 @@ impl<P: FnMut(ConversationUpdate)> Page<P> {
                     self.events.push(DesktopEvent::Failure { message });
                     self.end(End::Failed);
                 }
-                self.end(End::Unexplained);
+                self.end(End::Unknown);
                 self.leave(true);
             }
             WindowEvent::Lost(_) => {

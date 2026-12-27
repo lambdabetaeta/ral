@@ -94,7 +94,7 @@ pub(crate) struct Gauges {
     disk: Latch,
     /// When the disk ceiling was last walked; `None` before the first walk.
     disk_walked: Option<Instant>,
-    ration: ration::Ration,
+    ration: ration::ModelReminders,
     /// That of the last request its provider counted.
     rate: Rate,
     /// The selection under which the last request was heard; after a resume, the

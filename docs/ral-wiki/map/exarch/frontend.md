@@ -6,7 +6,7 @@ covers_paths: [exarch/src/bus.rs, exarch/src/bus/action.rs, exarch/src/bus/actio
 
 # Map: exarch / frontend
 
-**A frontend reaches agents through the run and never holds one; these files are the bus, the record and the headless frontend.** Headless holds a `Port` and a `BusReceiver`, never an agent or a launch; the TUI and the desktop are windows ([[design/window|window]]) ([[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]). `port.rs` and `lib.rs` are on [[map/exarch|exarch]]; `host.rs` and the mailbox are on [[map/exarch/agent|agent]].
+**A frontend reaches agents through the run and never holds one; these files are the bus, the record and the headless frontend.** Headless holds an `AgentDirectory` and a `BusReceiver`, never an agent or a launch; the TUI and the desktop are windows ([[design/window|window]]) ([[decisions/261029_a-frontend-holds-an-agent-directory|a-frontend-holds-an-agent-directory]]). `agent_directory.rs` and `lib.rs` are on [[map/exarch|exarch]]; `host.rs` and the mailbox are on [[map/exarch/agent|agent]].
 
 ## Bus
 
@@ -14,7 +14,7 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 
 - `bus.rs`: the agent/frontend boundary, inbound posts and outbound signals.
 - `bus/run.rs`: `Run`, one lock over the `Log`, the state and names of live agents ([[map/exarch/agent|agent]]), the cut roots and the certified cursor, with the root scope and the publisher beside it; `Guard::{append, decide, local, live_agent, cut}` and `Run::{certify, attach, record, reach, with_admission, address, named, survey, cut_open, exit_run}`.
-- `bus/action.rs`: judges a window’s `UserAction` by its `ActionId`, through `Port::act`, and reports refusals as `Declined`.
+- `bus/action.rs`: judges a window’s `UserAction` by its `ActionId`, through `AgentDirectory::act`, and reports refusals as `Declined`.
 - `bus/emitter.rs`: `Emitter`, the handle on the `Run` fixed to one agent, `Emitter::{emit, commit, transcribe, attach, certify, with_admission}`.
 - `bus/session.rs`: `AgentLog`, one agent's authoring handle and owner-local transcript fold: `born`, `begin_tool_call`, `complete_tool_call`, `quiesce`; `Uncommitted`.
 - `bus/signal.rs`: `Signal::{Commit, Born, Transient, Log}`; a commit carries one line's attached agent slices, `Log` a `Reach`.
@@ -25,9 +25,9 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 
 ## Record
 
-- `record.rs`: `Record` (`Control`, `Transcript`, `Display`, `Forensic`), the rows one agent writes (`LocalRow`, `Authored`, `Presentation`, `LocalControl`, `LocalTranscript`), `Lineage`, `Life`, `Sender`, `EnquiryAction`, `Transient`, `Recorded` with `Seq` and `Locus`, `Cursor` and `Commit`; of the folders, `Brief`, `RecordedFolder`, `Proof`, `FolderChange`, `Survivors` and `FolderOutcome`. `record/control.rs`: `ControlState`, whose `shared` is what a restoring may share again.
-- `record/decision.rs`: `Line` (a `Decision` or one agent's local rows), `Birth` and `BirthKind`, `Line::{apply, project}`, `Pre` and `Refusal`.
-- `record/decision/build.rs`: the builders on `Pre` and the opening policy, `opening_mail` and `opens`.
+- `record.rs`: `Record` (`Control`, `Transcript`, `Display`, `Forensic`), the rows one agent writes (`LocalRow`, `Authored`, `SideRow`, `LocalControl`, `LocalTranscript`), `Lineage`, `Life`, `Sender`, `EnquiryAction`, `Transient`, `Recorded` with `Seq` and `Locus`, `Cursor` and `Commit`; of the folders, `Brief`, `RecordedFolder`, `Proof`, `FolderChange`, `Survivors` and `FolderOutcome`. `record/control.rs`: `ControlState`, whose `shared` is what a restoring may share again.
+- `record/decision.rs`: `Line` (a `Decision` or one agent's local rows), `Birth` and `BirthKind`, `Line::{apply, project}`, `BeforeLine` and `Refusal`.
+- `record/decision/build.rs`: the builders on `BeforeLine` and the opening policy, `opening_mail` and `opens`.
 - `record/log.rs`: `Log`, `Ledger` (the folds, from stored lines alone), `Replay`, `Draft`, the physical lines, `Snapshot`, `LocusReader` and `Unavailable`; `record/log/raw.rs` seals and opens lines. A line is read and written by its serde; `record/message.rs` is the one hand-written form, a model's message.
 - `record/far.rs`: `FarEngine`, `Here` and `Token`: an engine at a [[design/places|place]] as the log names it, folded by `Replay::engines`.
 - `record/forest.rs`: `Forest`, `Node` and `Forest::subtree`, the run's lineage and ID allocation.
@@ -41,7 +41,7 @@ The flow is [[internals/session-record|session-record]]; the decisions are [[dec
 
 ## Headless
 
-- `headless.rs`: `Headless::run`, which releases a reply only once `Port::certify` passes its line, the staged-post `Seed` tracker, `Sink` projection and `OutputFormat` for ral text or JSON. An answer's prose goes to stderr, as it comes if stderr is a terminal and else when it ends; stdout is the reply alone.
+- `headless.rs`: `Headless::run`, which releases a reply only once `AgentDirectory::certify` passes its line, the staged-post `Seed` tracker, `Sink` projection and `OutputFormat` for ral text or JSON. An answer's prose goes to stderr, as it comes if stderr is a terminal and else when it ends; stdout is the reply alone.
 
 ## See also
 

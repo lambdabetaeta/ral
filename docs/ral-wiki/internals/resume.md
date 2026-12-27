@@ -1,7 +1,7 @@
 ---
 verified_at_commit: 6d83f59bc
 verified_at_date: 2026-12-27
-anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, Bureau::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingOwner::activate, Headless::run, runs::list, runs::claim, runs::select, runs::of_app, window::reopen, Resume::runnable, Resume::sandbox, Sandbox, Setting, Replay::shared, Replay::profile, folders::share_again, recover::head, Bureau::account_for]
+anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, ProviderSource::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingOwner::activate, Headless::run, runs::list, runs::claim, runs::select, runs::of_app, window::reopen, Resume::runnable, Resume::sandbox, Sandbox, ShellLocation, Replay::shared, Replay::profile, folders::share_again, recover::head, ProviderSource::account_for]
 ---
 
 # Resume
@@ -14,8 +14,8 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 
 - The list is every one of the project's that has a record, the last written first. It takes no lock and writes nothing. Each is read to the first words said to it, and no further. One lives if somebody answers at its socket.
 - An app lists those of all its projects (`runs::of_app`), with no setting unfit, since the row says whether to reopen it in a machine; in exarch's state only those that an app began. It reopens one that lives over its socket and restores any other.
-- Left out: headless runs, and runs without words that do not live. One whose first line cannot be read is listed as unfit. The first line also tells the other unfit: one of another `Setting` than the launch.
-- **The `Setting` is where the agents work: here, at a place, in a machine, or, in a chat, nowhere.** The first line tells it, and a resume needs a launch of the same one: `--at`, `--vm`, `--chat` or none of them. `/resume` offers those of its own window's setting, and shows the others with the flag that they need.
+- Left out: headless runs, and runs without words that do not live. One whose first line cannot be read is listed as unfit. The first line also tells the other unfit: one of another `ShellLocation` than the launch.
+- **The `ShellLocation` is where the agents work: here, at a place, in a machine, or, in a chat, nowhere.** The first line tells it, and a resume needs a launch of the same one: `--at`, `--vm`, `--chat` or none of them. `/resume` offers those of its own window's shell location, and shows the others with the flag that they need.
 - A claim locks, scans, admits and, for local shells, checks the scratch binding. It writes nothing, and a refusal releases the lock. Whether each open human root's recorded selection has an account is asked apart, by the check that reopening makes.
 - **One taken up from the menu runs on what its own log says.** The launch's `ModelFlags` (model, account, upstreams, roles, effort, output limit) were for the exarchate that the window did not start, and go with it. `--resume --model` names another in the same breath, and that is kept.
 - Its sandbox and folder are its own too, whatever the window has.

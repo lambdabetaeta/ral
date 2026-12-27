@@ -1,6 +1,6 @@
 //! A window that falls behind receives the latest live state, not its history.
 
-use super::words::{Grown, LiveState, Vitals};
+use super::words::{LiveState, TextUpdate, Vitals};
 use crate::record::{AgentId, AgentState, Cause, Commit, Transient};
 use std::collections::BTreeMap;
 
@@ -15,8 +15,8 @@ struct Live {
     /// Counts the changes.
     rev: u64,
     root: bool,
-    answer: Lane,
-    thought: Lane,
+    answer: StreamingText,
+    thought: StreamingText,
     vitals: Vitals,
 }
 
@@ -29,12 +29,12 @@ impl Live {
 
 /// A stream that is in no line of the log yet, and how often it has been cut.
 #[derive(Default)]
-struct Lane {
+struct StreamingText {
     text: String,
     cuts: u64,
 }
 
-impl Lane {
+impl StreamingText {
     fn clear(&mut self) {
         if !self.text.is_empty() {
             self.text.clear();
@@ -43,10 +43,10 @@ impl Lane {
     }
 
     /// Advance the window's `(cuts, length)` to this text and return the delta.
-    fn grown(&self, sent: &mut (u64, usize)) -> Grown {
+    fn grown(&self, sent: &mut (u64, usize)) -> TextUpdate {
         let keep = if sent.0 == self.cuts { sent.1 } else { 0 };
         *sent = (self.cuts, self.text.len());
-        Grown {
+        TextUpdate {
             keep,
             add: self.text[keep..].into(),
         }
@@ -59,8 +59,8 @@ impl LiveStates {
         let live = self.0.entry(agent).or_insert_with(|| Live {
             rev: 0,
             root: false,
-            answer: Lane::default(),
-            thought: Lane::default(),
+            answer: StreamingText::default(),
+            thought: StreamingText::default(),
             vitals: Vitals {
                 state: AgentState::Ready,
                 since: now,
@@ -153,8 +153,8 @@ impl LiveStates {
             .filter(|(_, live)| live.vitals.gone.is_some())
             .map(|(&agent, live)| LiveState {
                 agent,
-                answer: Grown::default(),
-                thought: Grown::default(),
+                answer: TextUpdate::default(),
+                thought: TextUpdate::default(),
                 vitals: live.vitals.clone(),
             })
             .collect()

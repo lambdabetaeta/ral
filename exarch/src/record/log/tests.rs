@@ -5,8 +5,8 @@ use crate::record::recover::{Outcome, Recovery, ResumeOptions, Unwritten, admit,
 use crate::record::tests::{DEEP, on_a_tiny_stack};
 use crate::record::{
     Birth, BirthKind, Brief, Control, Decision, FolderChange, FolderOutcome, Forensic,
-    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Presentation, RecordedFolder,
-    Row, Schedule, ScheduleOrigin, SeedKind, Selected, Sender, Started, Status, Survivors, Verb,
+    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, RecordedFolder, Row, Schedule,
+    ScheduleOrigin, SeedKind, Selected, Sender, SideRow, Started, Status, Survivors, Verb,
 };
 use genai::chat::ChatMessage;
 use ral_core::protocol::RecordedGrants;
@@ -50,10 +50,10 @@ fn projection_keeps_first_appearance_global_loci_and_the_previous_touch() {
             target: root,
             text: "second".into(),
             rows: vec![
-                Presentation::Forensic(Forensic::SystemNote {
+                SideRow::Forensic(Forensic::SystemNote {
                     text: "first".into(),
                 }),
-                Presentation::Forensic(Forensic::SystemNote {
+                SideRow::Forensic(Forensic::SystemNote {
                     text: "third".into(),
                 }),
             ],
@@ -117,7 +117,7 @@ fn the_seal_covers_original_body_bytes_not_a_reencoding() {
     let bytes = raw::sealed_fixture(body);
     let sealed = unseal(&bytes).unwrap();
     assert_eq!(sealed.body().source(), body);
-    assert_eq!(sealed.sum, Sum::of(body));
+    assert_eq!(sealed.sum, Checksum::of(body));
     let line = PhysicalLine::decode(&sealed, 1, 0..bytes.len() as u64).unwrap();
     let key = only(&line);
     let (normalized, _) = seal(line.at_unix_ms(), line.line());
@@ -205,7 +205,7 @@ fn locus_reading_checks_the_global_slot_agent_kind_and_both_seals() {
                 memory: crate::record::Memory::Amnemon,
             },
             system: "helper".into(),
-            rows: vec![Presentation::Forensic(Forensic::Cancelled)],
+            rows: vec![SideRow::Forensic(Forensic::Cancelled)],
         })),
     );
     let line =
@@ -237,7 +237,7 @@ fn locus_reading_checks_the_global_slot_agent_kind_and_both_seals() {
         Err(RecordReadFailure::MissingLocusRecord { .. })
     ));
     let stale = Locus {
-        sum: Sum::of(b"different"),
+        sum: Checksum::of(b"different"),
         ..child.locus().clone()
     };
     assert!(matches!(
@@ -270,7 +270,7 @@ fn a_locus_cannot_report_a_body_refusal_for_another_seal() {
         })
     ));
     let stale = Locus {
-        sum: Sum::of(b"different"),
+        sum: Checksum::of(b"different"),
         ..locus
     };
     assert!(matches!(
@@ -402,7 +402,7 @@ fn booking(agent: AgentId, label: &str, cron: Option<&str>, origin: ScheduleOrig
     )
 }
 
-fn helper(child: AgentId, actor: AgentId, rows: Vec<Presentation>) -> Decision {
+fn helper(child: AgentId, actor: AgentId, rows: Vec<SideRow>) -> Decision {
     Decision::Birth(Birth {
         child,
         actor,
@@ -777,7 +777,7 @@ fn a_line_the_state_forbids_is_refused_and_nothing_is_written() {
         .close(GRAND, None, Cause::Ended, "closed".into())
         .unwrap();
     drop(append(&mut run, Line::Decision(closed)));
-    let late = Presentation::Forensic(Forensic::Cancelled);
+    let late = SideRow::Forensic(Forensic::Cancelled);
     run.assert_refused(local(GRAND, LocalRow::Authored(late.into())), "or closed");
 }
 
@@ -1176,8 +1176,8 @@ fn an_agent_was_last_active_at_its_latest_input_job_reply_or_dispatch() {
     }
 }
 
-/// Descendants close before their owner and a report comes last. Presentation
-/// rows have a place in the line and none in the folds.
+/// Descendants close before their owner and a report comes last.
+/// Side rows belong to the line but not to the folds.
 #[test]
 fn a_decision_line_has_one_physical_order_and_its_presentation_no_authority() {
     let run = Seeded::new();
@@ -1194,7 +1194,7 @@ fn a_decision_line_has_one_physical_order_and_its_presentation_no_authority() {
     let clear = pre.clear(ROOT, run.clear).unwrap();
     assert_eq!(owners(&clear)[..2], [GRAND, CHILD]);
 
-    type Build<'a> = &'a dyn Fn(Vec<Presentation>) -> Decision;
+    type Build<'a> = &'a dyn Fn(Vec<SideRow>) -> Decision;
     let hatch = |rows| {
         let started = Started {
             name: "requested".into(),
@@ -1238,7 +1238,7 @@ fn a_decision_line_has_one_physical_order_and_its_presentation_no_authority() {
         (&open, &[ROOT; 4]),
     ];
     for (build, order) in cases {
-        let shown = build(vec![Presentation::Forensic(Forensic::Cancelled)]);
+        let shown = build(vec![SideRow::Forensic(Forensic::Cancelled)]);
         assert_eq!(owners(&shown), order, "{shown:?}");
         let stepped = |decision| Line::Decision(decision).apply(&pre).unwrap();
         let (bare, shown) = (stepped(build(Vec::new())), stepped(shown));

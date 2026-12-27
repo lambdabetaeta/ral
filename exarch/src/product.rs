@@ -1,11 +1,11 @@
 //! The settings in which exarch and Synod differ, apart from their interfaces.
 
+use crate::account_store::{AccountStore, Unread};
 use crate::app::{App, EXARCH, Scratch};
 use crate::policy::{Profile, profile_grant};
 use crate::provider::credential::CredentialStore;
 #[cfg(feature = "vm")]
 use crate::vm::Folder;
-use crate::wallet::{Unread, Wallet};
 use crate::{config, net_policy};
 use ral_core::authority::grant::value::Grant;
 use ral_core::authority::policy::GrantStack;
@@ -58,11 +58,12 @@ impl Product {
     ///
     /// # Errors
     /// The host names no configuration directory.
-    pub fn wallet(&self) -> Result<Wallet, String> {
-        Wallet::of(self.app, self.config_file, self.config_label).map_err(|why| why.to_string())
+    pub fn wallet(&self) -> Result<AccountStore, String> {
+        AccountStore::of(self.app, self.config_file, self.config_label)
+            .map_err(|why| why.to_string())
     }
 
-    /// [`Wallet::refresh`] of `store`.
+    /// [`AccountStore::refresh`] of `store`.
     pub(crate) fn reread(&self, store: &Mutex<CredentialStore>) -> Unread {
         (self.wallet()).map_or_else(|why| [why].into(), |wallet| wallet.refresh(store))
     }

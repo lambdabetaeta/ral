@@ -18,13 +18,16 @@ fn step(reading: Reading) -> Step {
     judge(reading, false, Told::default()).0
 }
 
-fn first(brink: bool) -> Step {
-    Step::Nudge(Nudge { brink, first: true })
+fn first(forced: bool) -> Step {
+    Step::Nudge(Nudge {
+        forced,
+        first: true,
+    })
 }
 
 #[test]
 fn the_judgment_at_and_around_each_line() {
-    for (window, mark, brink) in [
+    for (window, mark, forced_at) in [
         (Some(8_000), 6_400, 6_400),
         (Some(16_384), 13_104, 13_104),
         (Some(32_000), 25_600, 25_600),
@@ -34,16 +37,20 @@ fn the_judgment_at_and_around_each_line() {
         (None, 102_400, 111_616),
     ] {
         let at = |used| reading(window, used);
-        assert_eq!((at(0).mark(), at(0).brink()), (mark, brink), "{window:?}");
+        assert_eq!(
+            (at(0).mark(), at(0).forced_at()),
+            (mark, forced_at),
+            "{window:?}"
+        );
         assert_eq!(step(at(mark)), Step::Rest, "{window:?}");
-        assert_eq!(step(at(mark + 1)), first(brink == mark), "{window:?}");
-        assert_eq!(step(at(brink + 1)), first(true), "{window:?}");
+        assert_eq!(step(at(mark + 1)), first(forced_at == mark), "{window:?}");
+        assert_eq!(step(at(forced_at + 1)), first(true), "{window:?}");
 
         let w = at(0).window;
         // A fold is enough under three tenths past the mark, and under half
-        // past the brink.
-        let past_mark = if brink == mark { w / 2 } else { w / 10 * 3 };
-        for (used, enough) in [(mark + 1, past_mark), (brink + 1, w / 2)] {
+        // past `forced_at`.
+        let past_mark = if forced_at == mark { w / 2 } else { w / 10 * 3 };
+        for (used, enough) in [(mark + 1, past_mark), (forced_at + 1, w / 2)] {
             let left = |folded| Reading {
                 folded: Some(folded),
                 ..at(used)
@@ -54,8 +61,8 @@ fn the_judgment_at_and_around_each_line() {
     }
 }
 
-/// The excursion's memory: a reminder every five turns, two nudges at the
-/// brink and then copied lines, all forgotten below the mark.
+/// Remind every five turns, nudge twice past `forced_at`, then copy.
+/// Reset below the mark.
 #[test]
 fn what_was_nudged_is_remembered_until_the_context_falls_below_the_mark() {
     let at = |used, turn| Reading {
@@ -63,9 +70,9 @@ fn what_was_nudged_is_remembered_until_the_context_falls_below_the_mark() {
         ..reading(Some(200_000), used)
     };
     let mut told = Told::default();
-    let line = |brink| {
+    let line = |forced| {
         Step::Nudge(Nudge {
-            brink,
+            forced,
             first: false,
         })
     };

@@ -9,7 +9,7 @@ use crate::bus::{Command, ContextRead, ContextRewrite, RunUpdate};
 use crate::host::Host;
 use crate::provider::roles::Roles;
 use crate::provider::scripted::{Reply, Script};
-use crate::provider::{Account, Bureau, Choice, Pick, Toolset, Tuning};
+use crate::provider::{Account, Choice, Pick, ProviderSource, Toolset, Tuning};
 use crate::record::{
     AgentId, Birth, BirthKind, Commit, Control, Decision, Line, LocalControl, LocalRow, Memory,
     NonEmpty, PostId, RECORD, Record, Recorded, Schedule, ScheduleOrigin, Selected, Started,
@@ -109,7 +109,7 @@ pub(in crate::window) fn config(run: &OwnDir, roles: Roles, bureau: Vec<Script>)
         tools: Toolset::offered(false),
         fuel: 1,
         roles,
-        bureau: Arc::new(Bureau::scripted(bureau)),
+        bureau: Arc::new(ProviderSource::scripted(bureau)),
         ..LaunchConfig::for_test(run)
     }
 }

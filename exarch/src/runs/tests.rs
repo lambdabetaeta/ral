@@ -2,10 +2,10 @@ use super::{RunDeclined, claim, clear_unbegun, list, locked_scan, select, sweep_
 use crate::app::{self, Scratch};
 use crate::host::Stage;
 use crate::provider::credential::CredentialStore;
-use crate::provider::{Bureau, Holdings};
+use crate::provider::{ProviderSource, ProviderStores};
 use crate::record::{
     AgentId, Brief, Decision, Line, LocalControl, LocalPost, LocalSender, NonEmpty, RecordedFolder,
-    SeedKind, Selected, Setting, Started, commit_line, recover,
+    SeedKind, Selected, ShellLocation, Started, commit_line, recover,
 };
 use crate::tests::with_xdg_home;
 use clap::Parser;
@@ -27,14 +27,14 @@ fn append_line(run: &OwnDir, line: &Line) {
 }
 
 fn start(run: &OwnDir) {
-    start_with(run, &Setting::Here, false, "test-model");
+    start_with(run, &ShellLocation::Here, false, "test-model");
 }
 
-fn at(place: &str) -> Setting {
-    Setting::At(place.into())
+fn at(place: &str) -> ShellLocation {
+    ShellLocation::At(place.into())
 }
 
-fn start_with(run: &OwnDir, setting: &Setting, returns: bool, model: &str) {
+fn start_with(run: &OwnDir, setting: &ShellLocation, returns: bool, model: &str) {
     drop(app::RunLock::try_acquire(run).unwrap());
     append_line(
         run,
@@ -45,13 +45,13 @@ fn start_with(run: &OwnDir, setting: &Setting, returns: bool, model: &str) {
                 grants: ral_core::protocol::RecordedGrants::default(),
                 began: None,
             },
-            tools: *setting != Setting::Chat,
+            tools: *setting != ShellLocation::Chat,
             place: match setting {
-                Setting::At(place) => Some(place.clone()),
-                Setting::Here | Setting::Machine | Setting::Chat => None,
+                ShellLocation::At(place) => Some(place.clone()),
+                ShellLocation::Here | ShellLocation::Machine | ShellLocation::Chat => None,
             },
             returns,
-            machine: *setting == Setting::Machine,
+            machine: *setting == ShellLocation::Machine,
             system: "system".into(),
         }),
     );
@@ -95,9 +95,9 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
             start_with(&placed, &at("box"), false, "test-model");
             said(&placed, "at a place");
             let chat = new(2);
-            start_with(&chat, &Setting::Chat, false, "test-model");
+            start_with(&chat, &ShellLocation::Chat, false, "test-model");
             let machine = new(6);
-            start_with(&machine, &Setting::Machine, false, "test-model");
+            start_with(&machine, &ShellLocation::Machine, false, "test-model");
             said(&machine, "in a machine");
             let unpublished = new(3);
             let held = new(4);
@@ -106,7 +106,7 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
                 .unwrap();
 
             let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
-            let select = |target: Option<&Path>, setting: &Setting| {
+            let select = |target: Option<&Path>, setting: &ShellLocation| {
                 select(cwd, target, options(&c, None), setting)
             };
             for (run, message) in [
@@ -123,7 +123,7 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
                     .into_iter()
                     .map(|entry| entry.name)
                     .collect::<Vec<_>>();
-                let reason = select(Some(&run.path().join(app::RECORD)), &Setting::Here)
+                let reason = select(Some(&run.path().join(app::RECORD)), &ShellLocation::Here)
                     .err()
                     .unwrap();
                 assert!(reason.contains(message), "{reason}");
@@ -145,7 +145,7 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
             assert!(reason.contains("resume it without --at"), "{reason}");
 
             let stopped = |message: &str| {
-                let reason = select(None, &Setting::Here)
+                let reason = select(None, &ShellLocation::Here)
                     .err()
                     .expect("no older one is taken");
                 assert!(
@@ -163,9 +163,9 @@ fn resume_selection_skips_only_ineligible_candidates_and_never_repairs() {
             // One that would not be taken anyway stops nothing by its lock.
             let _busy = app::RunLock::try_acquire(&chat).unwrap();
             for (setting, run) in [
-                (Setting::Here, &older),
+                (ShellLocation::Here, &older),
                 (at("box"), &placed),
-                (Setting::Machine, &machine),
+                (ShellLocation::Machine, &machine),
             ] {
                 let chosen = select(None, &setting).unwrap();
                 assert!(chosen.run.same_directory(run));
@@ -235,7 +235,7 @@ fn headless_admission_refusals_leave_the_run_and_scratch_alone() {
             let c = crate::cli::Cli::try_parse_from(["exarch", "--headless", "--resume"]).unwrap();
             let bytes = run.read(app::RECORD).unwrap();
             for target in [None, Some(run.path())] {
-                let reason = select(cwd, target, options(&c, None), &Setting::Here)
+                let reason = select(cwd, target, options(&c, None), &ShellLocation::Here)
                     .err()
                     .unwrap();
                 assert!(
@@ -283,7 +283,7 @@ fn a_headless_continue_with_nothing_interrupted_is_refused_by_the_planner() {
                 cwd,
                 None,
                 options(&c, Some(&Stage::Continue)),
-                &Setting::Here,
+                &ShellLocation::Here,
             )
             .unwrap();
             // Its log says nothing of a sandbox, and none is made up.
@@ -322,12 +322,12 @@ fn a_root_that_cannot_reopen_leaves_the_file_unchanged() {
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
             let run = project.create_dir("2026-08-13-120000-42").unwrap();
-            start_with(&run, &Setting::Here, false, "");
+            start_with(&run, &ShellLocation::Here, false, "");
             run.append(app::RECORD).unwrap().write_all(b"{").unwrap();
             let bytes = run.read(app::RECORD).unwrap();
             let c = crate::cli::Cli::try_parse_from(["exarch", "--resume"]).unwrap();
             for target in [None, Some(run.path())] {
-                let reason = select(cwd, target, options(&c, None), &Setting::Here)
+                let reason = select(cwd, target, options(&c, None), &ShellLocation::Here)
                     .err()
                     .unwrap();
                 assert!(
@@ -430,15 +430,15 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
                 std::env::set_var("XDG_STATE_HOME", state.path());
             }
             let project = app::EXARCH.project(cwd).unwrap();
-            let new = |second, setting: &Setting, returns, words: Option<&str>| {
+            let new = |second, setting: &ShellLocation, returns, words: Option<&str>| {
                 let run = nth(&project, second);
                 start_with(&run, setting, returns, "test-model");
                 words.inspect(|words| said(&run, words));
                 run
             };
-            let plain = new(0, &Setting::Here, false, Some("alpha"));
+            let plain = new(0, &ShellLocation::Here, false, Some("alpha"));
             said(&plain, "later");
-            let apps = new(1, &Setting::Here, false, None);
+            let apps = new(1, &ShellLocation::Here, false, None);
             let folder = RecordedFolder {
                 name: "letters".into(),
                 folder: "/letters".into(),
@@ -451,22 +451,22 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
                 &apps,
                 &Line::Decision(Decision::Stage(NonEmpty::one(staged))),
             );
-            let toolless = new(2, &Setting::Chat, false, Some("without tools"));
+            let toolless = new(2, &ShellLocation::Chat, false, Some("without tools"));
             let placed = new(3, &at("jail"), false, Some("at a place"));
             let damaged = nth(&project, 4);
             damaged
                 .publish(app::RECORD, b"torn", Visibility::Private)
                 .unwrap();
-            let living = new(5, &Setting::Here, false, None);
+            let living = new(5, &ShellLocation::Here, false, None);
             let _socket = crate::window::socket::Socket::bind(app::EXARCH, &name(&living)).unwrap();
-            let machine = new(9, &Setting::Machine, false, None);
+            let machine = new(9, &ShellLocation::Machine, false, None);
             shared(&machine, vec![folder.clone()]);
             let sandbox = crate::policy::Sandbox::for_test("reasonable");
             control(&machine, LocalControl::Sandboxed(sandbox));
             said(&machine, "in a machine");
             // Not listed: a headless one, one without words, one without a log.
-            new(6, &Setting::Here, true, Some("headless"));
-            new(7, &Setting::Here, false, None);
+            new(6, &ShellLocation::Here, true, Some("headless"));
+            new(7, &ShellLocation::Here, false, None);
             nth(&project, 8);
 
             let here = "resume it without --at";
@@ -485,7 +485,7 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
             }
             let _held = app::RunLock::try_existing(&apps).unwrap();
             let projects = [project];
-            let listed = list(app::EXARCH, &projects, false, Some(&Setting::Here)).unwrap();
+            let listed = list(app::EXARCH, &projects, false, Some(&ShellLocation::Here)).unwrap();
             assert_eq!(listed.len(), 7);
             for (entry, (run, words, folders, unfit)) in listed.iter().zip(expected) {
                 assert_eq!(entry.name, name(run));
@@ -509,8 +509,14 @@ fn a_claim_holds_the_lock_and_a_refused_one_lets_it_go() {
         |cwd| {
             let project = app::EXARCH.project(cwd).unwrap();
             let c = crate::cli::Cli::try_parse_from(["exarch"]).unwrap();
-            let claimed =
-                |run: &OwnDir| claim(app::EXARCH, run.clone(), options(&c, None), &Setting::Here);
+            let claimed = |run: &OwnDir| {
+                claim(
+                    app::EXARCH,
+                    run.clone(),
+                    options(&c, None),
+                    &ShellLocation::Here,
+                )
+            };
             let [good, unbound] = [0, 1].map(|second| {
                 let run = nth(&project, second);
                 start(&run);
@@ -525,9 +531,11 @@ fn a_claim_holds_the_lock_and_a_refused_one_lets_it_go() {
             let resume = claimed(&good).unwrap();
             let why = claimed(&good).err().unwrap();
             assert!(why.contains("another exarch holds its lock"), "{why}");
-            assert_eq!(resume.runnable(&Bureau::scripted([])), Ok(()));
-            let holdings = Holdings::offline_for_test(CredentialStore::default());
-            resume.runnable(&Bureau::Live(holdings)).unwrap_err();
+            assert_eq!(resume.runnable(&ProviderSource::scripted([])), Ok(()));
+            let holdings = ProviderStores::offline_for_test(CredentialStore::default());
+            resume
+                .runnable(&ProviderSource::Live(holdings))
+                .unwrap_err();
         },
     );
 }
@@ -540,7 +548,7 @@ fn a_bare_interactive_resume_passes_over_headless_and_apps_runs() {
             let project = app::EXARCH.project(cwd).unwrap();
             let [plain, apps, headless] = [0, 1, 2].map(|second| {
                 let run = nth(&project, second);
-                start_with(&run, &Setting::Here, second == 2, "test-model");
+                start_with(&run, &ShellLocation::Here, second == 2, "test-model");
                 scratch(&run);
                 run
             });
@@ -550,7 +558,7 @@ fn a_bare_interactive_resume_passes_over_headless_and_apps_runs() {
             }
             let chosen = |args: &[&str], stage| {
                 let c = crate::cli::Cli::try_parse_from(args).unwrap();
-                select(cwd, None, options(&c, stage), &Setting::Here)
+                select(cwd, None, options(&c, stage), &ShellLocation::Here)
                     .unwrap()
                     .run
             };

@@ -9,7 +9,7 @@ use crate::syntax::{Name, Pattern, Redirects};
 use crate::ty::{Graph, Head, Scheme, SiteCell, ValIx};
 use crate::typecheck::builtins::{Arm, BuiltinDiagnostic, Convention, Decl, Manifest, Takes};
 use crate::typecheck::error::{
-    Argument, Callee, Reason, Slot, Spent, SpreadHead, TypeError, TypeErrorKind,
+    Argument, Callee, ExtraArgs, Reason, Slot, SpreadHead, TypeError, TypeErrorKind,
 };
 use crate::typecheck::explain::decider;
 use crate::typecheck::unify::{CompHead, CompId, SchemeId, TyId, WeakSource, named};
@@ -70,7 +70,7 @@ fn forced_variable(head: &Comp) -> Option<&str> {
     }
 }
 
-/// Where the call of `name` on `args` stands, within `whole`.
+/// Span of the call to `name` with `args` within `whole`.
 fn call_span(whole: Option<Span>, name: Option<&str>, args: &[&Spanned<Val>]) -> Option<Span> {
     let whole = whole?;
     let end = match (args.last(), name) {
@@ -251,7 +251,7 @@ impl Generator {
             callee: Callee::of(name),
             params: self.u.param_names(cty),
             given: args.len(),
-            spent: Some(Spent {
+            spent: Some(ExtraArgs {
                 by: call.callee.clone(),
                 gives: gives.map(|cty| self.u.show_comps([cty])),
                 list: list && call.cty == cty,
@@ -790,7 +790,7 @@ mod tests {
             &[
                 ("intercalate ', ' a b c", "T0011", LIST, "b c"),
                 ("upper 1 2", "T0011", "`upper` takes 1 argument", "2"),
-                // What never returns, however it is named, returns no block.
+                // A computation that never returns cannot produce a block.
                 (
                     "$fail $[[status: 1, message: 'a']] 'b'",
                     "T0011",

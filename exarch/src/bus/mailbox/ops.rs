@@ -7,7 +7,7 @@ use super::{AgentAddress, AgentMailbox, Command, Extra};
 use crate::card::Card;
 use crate::record::{
     AgentId, Authored, Brief, FarEngine, Forensic, JobId, LocalControl, LocalPost, LocalRow,
-    LocalSender, NonEmpty, PostId, Presentation, Schedule, ScheduleOrigin, Sender, Unavailable,
+    LocalSender, NonEmpty, PostId, Schedule, ScheduleOrigin, Sender, SideRow, Unavailable,
 };
 use ral_core::shell::runtime::{Done, DoneEvent};
 use std::collections::BTreeMap;
@@ -67,7 +67,7 @@ fn brief(mut done: DoneEvent) -> DoneEvent {
 }
 
 /// One control row and what is shown with it, as a line's rows.
-fn line(control: LocalControl, tail: Vec<Presentation>) -> NonEmpty<LocalRow> {
+fn line(control: LocalControl, tail: Vec<SideRow>) -> NonEmpty<LocalRow> {
     rows_of(NonEmpty::one(control), tail.into_iter().map(Authored::from))
 }
 
@@ -76,7 +76,7 @@ impl Guard<'_> {
         &mut self,
         owner: AgentId,
         text: String,
-        tail: Vec<Presentation>,
+        tail: Vec<SideRow>,
         done: Option<DoneEvent>,
         size: Option<usize>,
     ) {
@@ -136,7 +136,7 @@ impl AgentAddress {
         &self,
         generation: u64,
         mut done: Option<DoneEvent>,
-        mut tail: Vec<Presentation>,
+        mut tail: Vec<SideRow>,
     ) {
         let ending = |done: Option<&DoneEvent>| {
             let words = done.map_or(0, |done| weight(&done.clone().to_surface()));
@@ -245,7 +245,7 @@ impl AgentMailbox {
     pub(crate) fn stop_descendant(
         &self,
         target: &AgentAddress,
-        row: impl FnOnce(StopAttempt) -> Presentation,
+        row: impl FnOnce(StopAttempt) -> SideRow,
     ) -> Result<StopAttempt, Unavailable> {
         let mut guard = self.run().lock()?;
         let attempt = match guard.living(target.id())? {
@@ -294,7 +294,7 @@ impl AgentMailbox {
         &self,
         label: &str,
         mut schedule: Schedule,
-        tail: Vec<Presentation>,
+        tail: Vec<SideRow>,
     ) -> Result<u64, ScheduleBookError> {
         let mut guard = self.run().lock()?;
         schedule.fires = match guard.view(&self.who)?.schedules().get(label) {
@@ -319,11 +319,7 @@ impl AgentMailbox {
     }
 
     /// Whether a schedule was under `label`, and is no longer.
-    pub(crate) fn unschedule(
-        &self,
-        label: &str,
-        tail: Vec<Presentation>,
-    ) -> Result<bool, Unavailable> {
+    pub(crate) fn unschedule(&self, label: &str, tail: Vec<SideRow>) -> Result<bool, Unavailable> {
         let mut guard = self.run().lock()?;
         if guard.view(&self.who)?.schedules().get(label).is_none() {
             return Ok(false);
@@ -342,7 +338,7 @@ impl AgentMailbox {
         &self,
         key: &str,
         card: Option<Card>,
-        tail: Vec<Presentation>,
+        tail: Vec<SideRow>,
     ) -> Result<(), Unavailable> {
         let mut guard = self.run().lock()?;
         let _ = guard.live_agent(self.id())?;

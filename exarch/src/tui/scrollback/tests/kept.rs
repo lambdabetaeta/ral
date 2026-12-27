@@ -1,7 +1,7 @@
 //! The rows kept against laying out the whole transcript.
 
 use super::*;
-use crate::tui::scrollback::{Laid, Place};
+use crate::tui::scrollback::{LaidBlock, Place};
 
 /// Every row of the transcript, laid from the first block on.
 fn whole(sb: &Scrollback) -> Vec<(Place, Row)> {
@@ -9,7 +9,7 @@ fn whole(sb: &Scrollback) -> Vec<(Place, Row)> {
     let mut out = Vec::new();
     for block in 0..sb.total() {
         let laid = block.checked_sub(sb.tail.from).map_or_else(
-            || Laid::under(above, sb.draw(block)),
+            || LaidBlock::under(above, sb.draw(block)),
             |i| sb.tail.blocks[i].clone(),
         );
         above = laid.foot.unwrap_or(above);

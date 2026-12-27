@@ -1,6 +1,6 @@
 use super::log::read_lines;
 use super::{AgentId, Cursor, Decision, Display, EnquiryAction, Line, Locus, Record, Transcript};
-use crate::card::{self, Change, Landed};
+use crate::card::{self, Change, DrawnObservation};
 use ral_core::fact::WriteOutcome;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -57,7 +57,7 @@ pub(crate) fn evidence(
                     value,
                     deferred: false,
                 } => {
-                    if let Some(landed) = Landed::decode(value) {
+                    if let Some(landed) = DrawnObservation::decode(value) {
                         answer.effect(|| landed_line(&landed));
                     }
                 }
@@ -201,16 +201,16 @@ pub(crate) fn act_line(
     format!("{what}{subject}{agent}")
 }
 
-fn landed_line(landed: &Landed) -> String {
+fn landed_line(landed: &DrawnObservation) -> String {
     match landed {
-        Landed::Effect(effect) => card::summary_line(&card::observation_card(effect)),
-        Landed::Surfaced(check) => card::one_spaced(&format!(
+        DrawnObservation::Effect(effect) => card::summary_line(&card::observation_card(effect)),
+        DrawnObservation::Surfaced(check) => card::one_spaced(&format!(
             "check {} {} {}",
             check.resource,
             check.decision(),
             card::capability_fields(&check.fields)
         )),
-        Landed::Announced(worker) => card::one_spaced(&format!(
+        DrawnObservation::Announced(worker) => card::one_spaced(&format!(
             "errand #{} started · {}",
             worker.id.0, worker.title
         )),

@@ -3,7 +3,7 @@
 //! and [`crate::provider`].
 //!
 //! A change checks everything before it writes anything, and writes its store: it is in force once
-//! the stores are read again, as [`Wallet::change`] does after it. The vault is touched with the
+//! the stores are read again, as [`AccountStore::change`] does after it. The vault is touched with the
 //! [`CredentialStore`] unlocked: a keychain may stop to ask the user.
 
 use crate::app::App;
@@ -27,20 +27,20 @@ pub type Unread = BTreeSet<String>;
 
 /// A product's account storage: keys in the vault and endpoints in the declarations file.
 #[derive(Clone)]
-pub struct Wallet {
+pub struct AccountStore {
     pub(crate) keychain: Keychain,
     declarations: UserFile,
     /// How the declarations file names itself when it has a complaint.
     label: &'static str,
 }
 
-/// The stores while [`Wallet::change`] has them written.
+/// The stores while [`AccountStore::change`] has them written.
 pub struct Writing<'a> {
-    wallet: &'a Wallet,
+    wallet: &'a AccountStore,
     store: &'a Mutex<CredentialStore>,
 }
 
-impl Wallet {
+impl AccountStore {
     /// One app's vault and declarations file in its config home.
     ///
     /// # Errors
@@ -282,18 +282,18 @@ mod tests {
 
     const OLD: &str = "sk-of-the-old";
 
-    /// A wallet over files of its own, in a process of its own.
-    fn alone(body: impl FnOnce(&Wallet)) {
+    /// An isolated account store in a separate process.
+    fn alone(body: impl FnOnce(&AccountStore)) {
         let dir = tempfile::tempdir().unwrap();
         for base in ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] {
             // SAFETY: the isolated test has one thread.
             unsafe { std::env::set_var(base, dir.path()) };
         }
         let app = App::new("exarch");
-        body(&Wallet::of(app, config::CONFIG_FILE, config::LABEL).unwrap());
+        body(&AccountStore::of(app, config::CONFIG_FILE, config::LABEL).unwrap());
     }
 
-    impl Wallet {
+    impl AccountStore {
         fn add(&self, name: &str, at: &str, key: &str) -> Result<(), String> {
             let endpoint = format!("http://localhost/{at}/");
             let add =

@@ -1,11 +1,11 @@
 use crate::agent::spawn::attend_test;
 use crate::agent::testkit::{self, set_provider};
 use crate::agent::{Agent, TestLaunch};
+use crate::agent_directory::Signal;
 use crate::bus::UserAction;
 use crate::bus::{Command, ContextRead, ContextRewrite, Next, commits_after};
-use crate::port::Signal;
 use crate::provider::scripted::Script;
-use crate::provider::{Account, Bureau, Choice, Login, Pick, Tuning, Via, unrecorded};
+use crate::provider::{Account, Choice, Login, Pick, ProviderSource, Tuning, Via, unrecorded};
 use crate::record::{
     Commit, Control, Cursor, Display, FolderChange, Forensic, PostId, RECORD, Record, Survivors,
     Transcript,
@@ -249,7 +249,7 @@ mod rewrite;
 fn minting(scripts: Vec<Script>, max_tokens: Option<u32>) -> Agent {
     let mut launch = TestLaunch::new("system");
     launch.policy.returns = false;
-    launch.policy.bureau = Arc::new(Bureau::scripted(scripts));
+    launch.policy.bureau = Arc::new(ProviderSource::scripted(scripts));
     launch.policy.max_tokens = max_tokens;
     Agent::for_test_with(launch).unwrap()
 }
@@ -316,7 +316,7 @@ fn switching_from_a_shared_plan_records_the_launch_cap_not_the_old_clients_cap()
         model: "shared-plan".into(),
         via: None,
     };
-    let old = Bureau::scripted([Script::new()])
+    let old = ProviderSource::scripted([Script::new()])
         .build(&plan, &Tuning::default(), Some(731), &unrecorded())
         .unwrap();
     assert_eq!(old.selected().max_tokens, None);

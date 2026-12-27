@@ -1,4 +1,4 @@
-//! What exarch tells the model unasked.
+//! Unsolicited messages to the model.
 //!
 //! Two kinds of nudge: a **repair** (`Empty`, `Stopped`,
 //! `Truncated`, a returning agent's un-replied `Complete`) is event-shaped,
@@ -32,7 +32,9 @@ use crate::agent::outcome::Outcome;
 use crate::bus::AgentLog;
 use crate::provider::ProviderError;
 use crate::record::context::Context;
-use crate::record::{Forensic, LocalTranscript, NonEmpty, Outline, OutlineRow, Spent, Voice};
+use crate::record::{
+    Forensic, LocalTranscript, NonEmpty, Outline, OutlineRow, RepairBudget, Voice,
+};
 use std::fmt::Write as _;
 
 /// Consecutive model-visible repairs, distinct from the provider's transport
@@ -83,10 +85,9 @@ pub(crate) struct Facts {
     pub quiet: bool,
 }
 
-/// Where an agent stands with the one question of a rest: whether to give gists
-/// before its cache is gone.
+/// Whether the idle agent should supply gists before its cache expires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Rest {
+pub(crate) enum IdleQuestion {
     /// Nothing is to be asked.
     Quiet,
     /// It is to be asked; the rest began then, in Unix milliseconds.
@@ -103,9 +104,9 @@ pub(crate) struct Nudges {
     /// toolless `--chat` trunk — every nudge would steer it toward a tool it
     /// does not have, so nothing is ever said.
     pub(crate) steers: bool,
-    /// What has been said of a full context.
+    /// Previous context nudges.
     pub(crate) told: Told,
-    pub(crate) rest: Rest,
+    pub(crate) rest: IdleQuestion,
     /// Consecutive repairs spent.
     used: u32,
     /// The pin digest last told to the model; a differing register re-arms.
@@ -117,7 +118,7 @@ impl Nudges {
         Self {
             steers,
             told: Told::default(),
-            rest: Rest::Quiet,
+            rest: IdleQuestion::Quiet,
             used: 0,
             pinned_told: None,
         }
@@ -130,7 +131,7 @@ impl Nudges {
 
     /// Whether exarch's own question is open.
     pub(crate) fn asking(&self) -> bool {
-        matches!(self.rest, Rest::Asking(_))
+        matches!(self.rest, IdleQuestion::Asking(_))
     }
 
     /// Clear the repair budget: at every exchange-opening item and after every
@@ -208,7 +209,7 @@ impl Nudges {
         }
         log.emitter().emit_or_end(Forensic::Nudge {
             cause,
-            spent: Some(Spent {
+            spent: Some(RepairBudget {
                 used: self.used,
                 max: BUDGET,
             }),
@@ -261,7 +262,7 @@ pub(crate) fn ask_for_gists(
         spent: None,
     });
     let table = outline.map(|outline| LocalTranscript::Steering {
-        text: table(outline, reading.aim()),
+        text: table(outline, reading.target()),
         voice: Voice::Relay,
     });
     NonEmpty {
@@ -287,7 +288,7 @@ pub(crate) fn ask_at_rest(
     };
     let prompt = LocalTranscript::UserPrompt {
         turn: context.next_id(),
-        text: table(outline, reading.aim()),
+        text: table(outline, reading.target()),
         voice: Voice::Relay,
     };
     let rules = notice(format!(
@@ -305,13 +306,12 @@ fn too_full(reading: Reading, bring: &str) -> String {
         "Your context holds {} of {} tokens. {bring} it down to about {}",
         thousands(reading.used),
         thousands(reading.window),
-        thousands(reading.aim())
+        thousands(reading.target())
     )
 }
 
-/// What `exarch` says of a full context: figures and rules, and no word of
-/// anybody else's.
-fn wanted(Nudge { brink, first }: Nudge, reading: Reading) -> String {
+/// Context counts and rules, without quoting other messages.
+fn wanted(Nudge { forced, first }: Nudge, reading: Reading) -> String {
     let mut text = too_full(reading, "With your next command bring");
     if first {
         let _ = write!(
@@ -324,7 +324,7 @@ fn wanted(Nudge { brink, first }: Nudge, reading: Reading) -> String {
              #'…'#], …] ``.",
         );
     }
-    if brink {
+    if forced {
         text.push_str(ONE_IS_ENOUGH);
     }
     text
@@ -332,7 +332,7 @@ fn wanted(Nudge { brink, first }: Nudge, reading: Reading) -> String {
 
 /// The outline as the model reads it. An opening line is quoted, so it cannot
 /// draw a row.
-fn table(outline: &Outline, aim: u64) -> String {
+fn table(outline: &Outline, target: u64) -> String {
     let mut text = "[EXARCH // What is recorded, a row to each prompt and all that followed it, \
                     in parts where that is much. The quoted words are not exarch's.]\n\
                     turns           tokens"
@@ -342,7 +342,7 @@ fn table(outline: &Outline, aim: u64) -> String {
             let _ = write!(
                 text,
                 "\n------ what follows fits into {}: leave it whole, unless its work is over ------",
-                thousands(aim)
+                thousands(target)
             );
         }
         let OutlineRow {

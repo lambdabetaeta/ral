@@ -3,12 +3,11 @@
 use super::Emitter;
 use crate::failure::{ContextFailure, ContextOperation};
 use crate::provider::tools::RAL_TOOL;
-use crate::provider::{Provider, Thinker};
+use crate::provider::{Provider, ReplyAuthor};
 use crate::record::context::{Context, checked_call_ids};
 use crate::record::{
-    AgentId, Authored, Commit, Display, Forensic, LocalTranscript, Locus, NonEmpty, Presentation,
-    QuiesceReason, RECORD, Started, Stretch, ToolResult, Unavailable, completion, evidence,
-    quiesce_rows,
+    AgentId, Authored, Commit, Display, Forensic, LocalTranscript, Locus, NonEmpty, QuiesceReason,
+    RECORD, SideRow, Started, Stretch, ToolResult, Unavailable, completion, evidence, quiesce_rows,
 };
 #[cfg(test)]
 use crate::record::{Voice, fold_transcripts};
@@ -266,7 +265,7 @@ impl AgentLog {
         &mut self,
         message: ChatMessage,
         stop_reason: Option<String>,
-        thinker: Option<Thinker>,
+        thinker: Option<ReplyAuthor>,
     ) -> Result<(), Uncommitted> {
         if !self.context.is_awaiting_assistant() {
             return Err(Uncommitted::Refused(
@@ -333,7 +332,7 @@ impl AgentLog {
     /// Answer the next call without dispatching it to the shell.
     pub(crate) fn answer_call(
         &mut self,
-        shown: Presentation,
+        shown: SideRow,
         result: ToolResult,
     ) -> Result<(), Uncommitted> {
         self.expect_call(&result.id, ContextOperation::AnswerCall, false)?;

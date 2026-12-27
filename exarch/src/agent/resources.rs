@@ -31,7 +31,7 @@ pub(crate) fn resources_card(rows: &[ProbeRow]) -> Card {
 /// the first line past which it acts.
 fn pressure_rows(reading: Reading, sent: u64) -> Vec<ProbeRow> {
     let Reading { window, used, .. } = reading;
-    let (mark, brink) = (reading.mark(), reading.brink());
+    let (mark, forced_at) = (reading.mark(), reading.forced_at());
     vec![
         ProbeRow::new(
             "context.tokens",
@@ -39,7 +39,7 @@ fn pressure_rows(reading: Reading, sent: u64) -> Vec<ProbeRow> {
             Some(mark),
             Policy::Fold,
             Some(format!(
-                "nudged past {mark}, at the brink past {brink}; window {window} tokens"
+                "nudged past {mark}, at the brink past {forced_at}; window {window} tokens"
             )),
         ),
         ProbeRow::new(

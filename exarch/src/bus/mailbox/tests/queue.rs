@@ -151,12 +151,12 @@ fn a_cancelled_exchange_does_not_take_steering() {
 /// Excess unread output is dropped with one notice. Worker completions still arrive.
 #[test]
 fn unread_surfaces_are_bounded_but_never_an_ending() {
-    use crate::record::{Forensic, Presentation, Record};
+    use crate::record::{Forensic, Record, SideRow};
     use ral_core::shell::runtime::{Done, DoneEvent, WorkerId};
 
     let (_dir, journal, mut root) = journaled("unread");
     let address = root.address().clone();
-    let row = |text: String| -> Vec<Presentation> { vec![Forensic::SystemNote { text }.into()] };
+    let row = |text: String| -> Vec<SideRow> { vec![Forensic::SystemNote { text }.into()] };
     let small = || row("small".into());
     let done = DoneEvent {
         id: WorkerId(1),

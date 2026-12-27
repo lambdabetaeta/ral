@@ -57,19 +57,19 @@ pub(crate) fn words_in(incoming: &Receiver<Incoming>) -> Vec<String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum End {
     /// The user ended it.
-    Wished,
+    ByUser,
     /// The user went on to another, and it goes on.
     Left,
     /// A `Failure` has said why.
     Failed,
     /// The assistant stopped, and nothing says why.
-    Unexplained,
+    Unknown,
 }
 
 impl End {
     /// Why a message sent after it comes back, unless the user knows.
     pub(crate) fn why_unsent(self) -> Option<&'static str> {
-        (!matches!(self, Self::Wished | Self::Left)).then_some(FINISHED)
+        (!matches!(self, Self::ByUser | Self::Left)).then_some(FINISHED)
     }
 }
 

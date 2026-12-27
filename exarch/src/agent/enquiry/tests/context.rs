@@ -263,7 +263,7 @@ fn the_answer_to_gist_tells_the_tokens_and_what_is_still_whole() {
         };
         let told = "1 gist taken.\nAt the next fold your context goes from 26K to 16K tokens.";
         assert!(answer.contains(told), "{answer}");
-        let aim = "The aim is 8K; the largest stretch still whole is turns 3–5, 15K.";
-        assert_eq!(answer.contains(aim), missed, "{answer}");
+        let target = "The aim is 8K; the largest stretch still whole is turns 3–5, 15K.";
+        assert_eq!(answer.contains(target), missed, "{answer}");
     }
 }

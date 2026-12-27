@@ -1,11 +1,11 @@
 //! The record-to-screen half of the scrollback: a [`Mirror`] steps the view
 //! fold and glosses each block as it lands with what only the stream around
 //! it can tell — prose's ink, a burst's grain and per-call context floors —
-//! in the block's own [`Face`].  Grouping and ownership are the
+//! in the block's own [`BlockState`].  Grouping and ownership are the
 //! fold's; the live scrollback and the `exarch export` renderer both read the
 //! fold's blocks through their faces.
 
-use super::block::{Chrome, Face, Gloss};
+use super::block::{BlockNote, BlockState, Chrome};
 use super::dial::Detail;
 use super::fidelity::Fidelity;
 use super::palette::AgentSlot;
@@ -13,7 +13,7 @@ use crate::record::{Block, BlockKind, Blocks, Delta, Member, Record, Recorded, R
 use std::collections::HashMap;
 
 pub(super) struct Mirror {
-    pub(super) fold: Blocks<Face>,
+    pub(super) fold: Blocks<BlockState>,
     /// Palette slot stamped onto every rail glyph; root is `0`.
     pub(super) agent: AgentSlot,
     /// The rung a burst's deliberation is born at — `/thinking`'s standing
@@ -23,7 +23,7 @@ pub(super) struct Mirror {
     /// The most recent `ral` script, which an answer's echo signal is read
     /// against — a fact about the stream, accumulated as the calls land.
     last_ral_cmd: Option<String>,
-    /// The first block whose face may have changed since the screen last
+    /// The first block whose display state may have changed since the screen last
     /// took this mark ([`Self::take_stale`]); `usize::MAX` for none.
     stale: usize,
     /// Changed lines summed over every change and diff card that has landed:
@@ -44,13 +44,12 @@ impl Mirror {
         }
     }
 
-    /// Step the fold and gloss what the step changed, returning the blocks a
-    /// clear dropped.  A record moves the tail, or one call's block, so the
-    /// work here is that block's and not the transcript's around it.
+    /// Update the affected block and return any blocks dropped by a clear.
+    /// A record changes only the tail or one call's block.
     pub(super) fn try_step(
         &mut self,
         rec: &Recorded<Record>,
-    ) -> Result<(Delta, Vec<Block<Face>>), Refusal> {
+    ) -> Result<(Delta, Vec<Block<BlockState>>), Refusal> {
         let (delta, gone) = self.fold.try_step(rec)?;
         let tail = self.fold.blocks().len().saturating_sub(1);
         match delta {
@@ -89,7 +88,7 @@ impl Mirror {
 
     /// Set chrome aside at the tail.
     pub(super) fn push_chrome(&mut self, chrome: Chrome) {
-        self.fold.aside(Face::aside(chrome));
+        self.fold.aside(BlockState::aside(chrome));
         self.touch(self.fold.blocks().len().saturating_sub(1));
     }
 
@@ -108,7 +107,7 @@ impl Mirror {
         self.stale = self.stale.min(at);
     }
 
-    /// The first block whose face may have changed since the last call.
+    /// The first block whose display state may have changed since the last call.
     pub(super) fn take_stale(&mut self) -> usize {
         std::mem::replace(&mut self.stale, usize::MAX)
     }
@@ -118,12 +117,12 @@ impl Mirror {
     }
 
     /// A block no record holds yet, to draw at the tail.
-    pub(super) fn fresh(&self, kind: BlockKind) -> (BlockKind, Face) {
+    pub(super) fn fresh(&self, kind: BlockKind) -> (BlockKind, BlockState) {
         let gloss = match &kind {
-            BlockKind::Answer { text } => Gloss::Prose(self.fidelity(text)),
-            _ => Gloss::default(),
+            BlockKind::Answer { text } => BlockNote::Prose(self.fidelity(text)),
+            _ => BlockNote::default(),
         };
-        let face = Face::new(&kind, gloss, self.thinking);
+        let face = BlockState::new(&kind, gloss, self.thinking);
         (kind, face)
     }
 
@@ -133,22 +132,22 @@ impl Mirror {
         }
     }
 
-    /// Gloss the block the fold just opened at `at`.
+    /// Annotate the block the fold just opened at `at`.
     fn opened(&mut self, at: usize) {
         let Some(block) = self.fold.blocks().get(at) else {
             return;
         };
         let gloss = match block.kind() {
-            BlockKind::Answer { text } => Gloss::Prose(self.fidelity(text)),
-            BlockKind::Burst(_) => Gloss::Burst {
+            BlockKind::Answer { text } => BlockNote::Prose(self.fidelity(text)),
+            BlockKind::Burst(_) => BlockNote::Burst {
                 answer_chars: 0,
                 floors: HashMap::new(),
             },
-            _ => Gloss::Bare,
+            _ => BlockNote::Bare,
         };
         let thinking = self.thinking;
         if let Some((kind, face)) = self.fold.slot_mut(at) {
-            *face = Face::new(kind, gloss, thinking);
+            *face = BlockState::new(kind, gloss, thinking);
         }
         self.touch(at);
         self.stamp(at);

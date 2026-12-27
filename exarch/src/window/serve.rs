@@ -10,12 +10,14 @@ use super::words::{
 #[cfg(test)]
 use super::{Dial, Ends};
 use super::{broken, next_line};
+use crate::account_store::Unread;
+use crate::agent_directory::{
+    ActionId, AgentDirectory, BusReceiver, Command, Reach, Signal, UserAction,
+};
 use crate::app::now_unix_ms;
-use crate::port::{ActionId, BusReceiver, Command, Port, Reach, Signal, UserAction};
 use crate::provider::credential::CredentialStore;
-use crate::provider::{Bureau, state};
+use crate::provider::{ProviderSource, state};
 use crate::record::{Commit, Cursor, Record, Token};
-use crate::wallet::Unread;
 use ral_core::own::OwnDir;
 use ral_core::sync::{CondvarExt as _, LockExt as _};
 use std::collections::BTreeMap;
@@ -34,9 +36,9 @@ const PARTING: Duration = Duration::from_secs(5);
 pub(crate) type Reread = Arc<dyn Fn(&Mutex<CredentialStore>) -> Unread + Send + Sync>;
 
 pub(crate) struct Hub {
-    port: Port,
+    port: AgentDirectory,
     reread: Reread,
-    bureau: Arc<Bureau>,
+    bureau: Arc<ProviderSource>,
     run_info: RunInfo,
     /// The path to save a model change, or the reason it cannot be saved.
     project: Result<OwnDir, String>,
@@ -98,8 +100,8 @@ impl<F: FnMut()> Drop for Finally<F> {
 
 impl Hub {
     pub(crate) fn new(
-        port: Port,
-        bureau: Arc<Bureau>,
+        port: AgentDirectory,
+        bureau: Arc<ProviderSource>,
         run_info: RunInfo,
         project: Result<OwnDir, String>,
         reread: Reread,
@@ -547,7 +549,7 @@ mod tests {
     use super::*;
     use crate::agent::testkit;
     use crate::app::EXARCH;
-    use crate::provider::Holdings;
+    use crate::provider::ProviderStores;
     use crate::provider::accounts::find;
     use crate::record::{AgentId, NonEmpty, Record, Transient};
     use crate::window::window_log::tests::WAIT;
@@ -580,7 +582,7 @@ mod tests {
                 // SAFETY: the test has a process of its own.
                 unsafe { std::env::set_var("XDG_STATE_HOME", state.path()) };
                 let host = testkit::host(testkit::trunk(false));
-                let bureau = Arc::new(Bureau::scripted([]));
+                let bureau = Arc::new(ProviderSource::scripted([]));
                 let run_info = RunInfo::for_test(BTreeMap::new());
                 let none = Err("none".into());
                 let hub = Hub::new(host.port(), bureau, run_info, none, unread());
@@ -625,7 +627,7 @@ mod tests {
         let store = CredentialStore::of(&[]);
         let account = find(&store, "openrouter").unwrap();
         account.save(KEY.into());
-        let holdings = Holdings::offline_for_test(store);
+        let holdings = ProviderStores::offline_for_test(store);
         let (release, hung) = mpsc::channel::<()>();
         let hung = Mutex::new(hung);
         let reread: Reread = Arc::new(move |_| {
@@ -633,7 +635,7 @@ mod tests {
             Unread::new()
         });
         let host = testkit::host(testkit::trunk(false));
-        let bureau = Arc::new(Bureau::Live(holdings));
+        let bureau = Arc::new(ProviderSource::Live(holdings));
         let run_info = RunInfo::for_test(BTreeMap::new());
         let none = Err("none".into());
         let hub = Hub::new(host.port(), bureau, run_info, none, reread);
@@ -676,7 +678,7 @@ mod tests {
     #[test]
     fn a_delta_and_its_line_in_one_round_leave_nothing_unfinished() {
         let host = testkit::host(testkit::trunk(false));
-        let bureau = Arc::new(Bureau::scripted([]));
+        let bureau = Arc::new(ProviderSource::scripted([]));
         let run_info = RunInfo::for_test(BTreeMap::new());
         let none = Err("none".into());
         let hub = Hub::new(host.port(), bureau, run_info, none, unread());
@@ -699,7 +701,7 @@ mod tests {
     #[test]
     fn a_refusal_goes_before_the_certification_that_settles_a_later_act() {
         let host = testkit::host(testkit::trunk(false));
-        let bureau = Arc::new(Bureau::scripted([]));
+        let bureau = Arc::new(ProviderSource::scripted([]));
         let project = Err("no project".into());
         let hub = Hub::new(
             host.port(),

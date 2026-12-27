@@ -8,8 +8,8 @@ use crate::host::{Host, Launch, Stage};
 use crate::provider::scripted::{Reply, Script};
 use crate::provider::{Provider, Toolset};
 use crate::record::{
-    Cause, Control, FolderOutcome, Forensic, Post, Presentation, RECORD, Record, ScheduleOrigin,
-    Sender, Status, Survivors, recover,
+    Cause, Control, FolderOutcome, Forensic, Post, RECORD, Record, ScheduleOrigin, Sender, SideRow,
+    Status, Survivors, recover,
 };
 use ral_core::builtin::{BuiltinBody, BuiltinEntry};
 use ral_core::io::terminal::TerminalState;
@@ -288,9 +288,11 @@ pub(super) fn scripted_child() {
                 .log
                 .address(ROOT)
                 .unwrap()
-                .act(UserAction::Command(crate::port::Command::ContextRewrite(
-                    crate::port::ContextRewrite::Clear,
-                )))
+                .act(UserAction::Command(
+                    crate::agent_directory::Command::ContextRewrite(
+                        crate::agent_directory::ContextRewrite::Clear,
+                    ),
+                ))
                 .unwrap();
             drop(bar);
             await_control(&host, |control| matches!(control, Control::Cleared));
@@ -468,7 +470,7 @@ fn tree(run: &OwnDir) -> Host {
         .mailbox
         .deliver_report(Status::Replied(ral_core::data::FOValue::Unit))
         .unwrap();
-    let row = Presentation::Forensic(Forensic::SystemNote {
+    let row = SideRow::Forensic(Forensic::SystemNote {
         text: "test decision".into(),
     });
     root.mailbox

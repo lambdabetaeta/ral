@@ -3,8 +3,8 @@ use crate::bus::surface_notice;
 use crate::card::Diff;
 use crate::failure::{AgentFailure, ExarchFailure, RecordingFailure};
 use crate::record::{
-    Authored, Birth, BirthKind, Cause, Forensic, LocalRow, LocalTranscript, NonEmpty, Presentation,
-    RECORD, Selected, Seq, Started, Status, commit_line, notice, parse_line,
+    Authored, Birth, BirthKind, Cause, Forensic, LocalRow, LocalTranscript, NonEmpty, RECORD,
+    Selected, Seq, SideRow, Started, Status, commit_line, notice, parse_line,
 };
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
@@ -22,7 +22,7 @@ use std::iter::successors;
 use std::time::Duration;
 use strum::VariantArray as _;
 
-fn seen(what: Observed) -> Presentation {
+fn seen(what: Observed) -> SideRow {
     Display::Observation {
         value: Observation {
             site: ral_core::test_helper::site(),
@@ -38,11 +38,11 @@ fn seen(what: Observed) -> Presentation {
     .into()
 }
 
-fn read(path: &str) -> Presentation {
+fn read(path: &str) -> SideRow {
     seen(Observed::Read(Read { path: path.into() }))
 }
 
-fn change(path: &str, outcome: WriteOutcome, diff: Option<Diff>) -> Presentation {
+fn change(path: &str, outcome: WriteOutcome, diff: Option<Diff>) -> SideRow {
     Display::Change {
         change: Change {
             path: path.into(),
@@ -55,7 +55,7 @@ fn change(path: &str, outcome: WriteOutcome, diff: Option<Diff>) -> Presentation
 }
 
 // The one construction of an act's row.
-fn desk(verb: EnquiryAction, subject: Option<&str>, failed: bool) -> Presentation {
+fn desk(verb: EnquiryAction, subject: Option<&str>, failed: bool) -> SideRow {
     let outcome = if failed {
         Err(String::new())
     } else {
@@ -71,8 +71,8 @@ fn desk(verb: EnquiryAction, subject: Option<&str>, failed: bool) -> Presentatio
 
 const ACTOR: AgentId = AgentId::new(0);
 
-/// `agent`'s presentation rows on a line of their own.
-fn local(agent: AgentId, rows: impl IntoIterator<Item = Presentation>) -> Line {
+/// `agent`'s side rows on a line of their own.
+fn local(agent: AgentId, rows: impl IntoIterator<Item = SideRow>) -> Line {
     let rows = rows.into_iter().map(|row| LocalRow::Authored(row.into()));
     Line::Local {
         agent,
@@ -80,7 +80,7 @@ fn local(agent: AgentId, rows: impl IntoIterator<Item = Presentation>) -> Line {
     }
 }
 
-fn rows(records: impl IntoIterator<Item = Presentation>) -> Line {
+fn rows(records: impl IntoIterator<Item = SideRow>) -> Line {
     local(ACTOR, records)
 }
 

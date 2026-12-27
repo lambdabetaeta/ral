@@ -3,9 +3,9 @@ use crate::bus::Publisher;
 use crate::provider::Usage;
 use crate::record::tests::{pending_post, sealed};
 use crate::record::{
-    Authored, Birth, BirthKind, BlockKind, Blocks, Burst, Delta, End, Line, LocalControl,
-    LocalPost, LocalRow, LocalSender, LocalTranscript, Locus, Pre, Presentation, Refusal, Schedule,
-    ScheduleOrigin,
+    Authored, BeforeLine, Birth, BirthKind, BlockKind, Blocks, Burst, Delta, End, Line,
+    LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Locus, Refusal, Schedule,
+    ScheduleOrigin, SideRow,
 };
 use genai::chat::Binary;
 use ral_core::data::datum::UnsignedInt;
@@ -113,7 +113,7 @@ fn replay_refuses_invalid_call_sequences_as_foreign_without_touching_the_file() 
 #[test]
 fn scan_distinguishes_a_final_tear_from_foreign_or_interior_damage() {
     let row = |text: &str| {
-        let row = Presentation::from(Forensic::SystemNote { text: text.into() });
+        let row = SideRow::from(Forensic::SystemNote { text: text.into() });
         commit_line(&Line::Local {
             agent: AgentId::new(0),
             rows: NonEmpty::one(LocalRow::Authored(row.into())),
@@ -483,7 +483,7 @@ struct Live {
 
 const AT: u64 = 1_000;
 
-fn usage_row() -> Presentation {
+fn usage_row() -> SideRow {
     Forensic::UsageDelta {
         usage: Usage {
             input: 3,
@@ -613,7 +613,7 @@ impl Live {
     fn decide_by(
         &mut self,
         agent: AgentId,
-        build: impl FnOnce(&Pre<'_>) -> Result<Decision, Refusal>,
+        build: impl FnOnce(&BeforeLine<'_>) -> Result<Decision, Refusal>,
         context: Option<AgentId>,
     ) {
         let context = match context {
@@ -621,7 +621,7 @@ impl Live {
             None => None,
         };
         let mut inherits_from = None;
-        let build = |pre: &Pre<'_>| {
+        let build = |pre: &BeforeLine<'_>| {
             let decision = build(pre)?;
             if let Decision::Birth(birth) = &decision {
                 inherits_from = birth.inherits_from();

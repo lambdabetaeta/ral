@@ -430,7 +430,7 @@ fn a_headless_reply_is_not_printed_when_its_line_cannot_be_certified() {
         value: "not durable".into(),
     };
     for format in [OutputFormat::Text, OutputFormat::Json] {
-        let (tx, rx) = crate::port::channel();
+        let (tx, rx) = crate::agent_directory::channel();
         for signal in [
             Signal::Born(root_id, None),
             taken_signal(root_id, seed),

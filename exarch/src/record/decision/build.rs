@@ -4,14 +4,14 @@
 //!
 //! [`Line::apply`]: super::Line::apply
 
-use super::{Decision, Pre, Refusal};
+use super::{BeforeLine, Decision, Refusal};
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, Cause, ControlState, Life, Mail, PostId, Presentation, SeedKind, Sender, Status,
+    AgentId, Cause, ControlState, Life, Mail, PostId, SeedKind, Sender, SideRow, Status,
 };
 use ral_core::data::FOValue;
 
-impl Pre<'_> {
+impl BeforeLine<'_> {
     /// A payment by `agent`; `report` is what a parent owed a reply is told.
     ///
     /// # Errors
@@ -51,12 +51,7 @@ impl Pre<'_> {
         })
     }
 
-    pub(crate) fn dismiss(
-        &self,
-        actor: AgentId,
-        helper: AgentId,
-        rows: Vec<Presentation>,
-    ) -> Decision {
+    pub(crate) fn dismiss(&self, actor: AgentId, helper: AgentId, rows: Vec<SideRow>) -> Decision {
         Decision::Dismiss {
             actor,
             helper,
@@ -119,7 +114,7 @@ impl Pre<'_> {
         reserved: Option<PostId>,
         note: String,
         received: String,
-        rows: Vec<Presentation>,
+        rows: Vec<SideRow>,
         report: String,
     ) -> Result<Decision, Refusal> {
         let agent = history.agent();
@@ -187,7 +182,7 @@ fn wakeup_pending(state: &ControlState, booking: u64) -> bool {
     })
 }
 
-/// What a pending post becomes when its agent reopens: interrupted, imported, discarded.
+/// Classify pending posts on reopen: interrupted, imported, or discarded.
 pub(in crate::record) fn opening_mail(
     state: &ControlState,
     reserved: Option<PostId>,

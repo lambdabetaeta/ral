@@ -11,7 +11,7 @@ use crate::agent::command::take_front;
 use crate::agent::engine::Engine;
 use crate::agent::gauge::Warning;
 use crate::agent::gauge::judge::{Step, judge};
-use crate::agent::nudge::{Rest, ask_for_gists};
+use crate::agent::nudge::{IdleQuestion, ask_for_gists};
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::tools;
 use crate::agent::{Agent, EngineLost, EngineState, Loss, Successor};
@@ -66,12 +66,12 @@ impl Agent {
             if exchange.is_cancelled() {
                 return self.halted(String::new());
             }
-            if self.body.nudges.rest == Rest::Asking(0) {
+            if self.body.nudges.rest == IdleQuestion::Asking(0) {
                 return Ok(Outcome::Complete);
             }
             self.fold_on_changed_tools()?;
             // Nobody asked for more than the gists it was opened to ask for.
-            if let Rest::Asking(left) = &mut self.body.nudges.rest {
+            if let IdleQuestion::Asking(left) = &mut self.body.nudges.rest {
                 *left -= 1;
             } else if !retried {
                 self.mind_context()?;
@@ -439,7 +439,7 @@ impl Agent {
                     let outline = nudge.first.then(|| {
                         let rate = self.body.gauges.rate();
                         let context = self.body.log.context();
-                        context.outline(|bytes| rate.tokens(bytes), reading.aim(), true)
+                        context.outline(|bytes| rate.tokens(bytes), reading.target(), true)
                     });
                     let rows = ask_for_gists(nudge, reading, outline.as_ref(), &self.body.log);
                     self.body.log.extend_turn(rows)?;
@@ -465,7 +465,7 @@ impl Agent {
             }
         }
         let context = body.log.context();
-        let keep = (rate.request_bytes(reading.aim())).saturating_sub(context.system().len());
+        let keep = (rate.request_bytes(reading.target())).saturating_sub(context.system().len());
         if let Some(lines) = context.copied(keep, &body.client) {
             body.fold(Some(lines))?;
         }

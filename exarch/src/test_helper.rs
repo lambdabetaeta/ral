@@ -3,7 +3,7 @@
 use crate::agent::{Dialled, Engine, Factory, Reaper, undialled};
 use crate::failure::{EngineFactoryFailure, LocationError, ReapRefusal};
 use crate::record::FarEngine;
-use crate::record::Setting;
+use crate::record::ShellLocation;
 use ral_core::carrier::{Disconnect, SocketTransport};
 use ral_core::process::Scope;
 use ral_core::protocol::Origin;
@@ -20,7 +20,7 @@ use std::time::Duration;
 
 type Hook = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
-/// What answers a [`FakeFactory`]'s dial.
+/// Scripted response to a [`FakeFactory`] dial.
 pub enum Guest {
     /// A re-exec'd `--engine` child, as the guest daemon spawns one.
     Spawns,
@@ -40,7 +40,7 @@ pub enum Guest {
 pub struct FakeFactory {
     /// Who answers each dial, the last from then on.
     guests: Vec<Guest>,
-    setting: Setting,
+    setting: ShellLocation,
     dials: AtomicUsize,
     reaps: Arc<AtomicUsize>,
     before_reap: Hook,
@@ -49,16 +49,16 @@ pub struct FakeFactory {
 impl FakeFactory {
     #[must_use]
     pub fn new(guests: impl IntoIterator<Item = Guest>) -> Arc<Self> {
-        Self::answering(Setting::Machine, guests)
+        Self::answering(ShellLocation::Machine, guests)
     }
 
     /// As `new`, but the run's files are here to be resumed.
     #[must_use]
     pub fn here(guests: impl IntoIterator<Item = Guest>) -> Arc<Self> {
-        Self::answering(Setting::Here, guests)
+        Self::answering(ShellLocation::Here, guests)
     }
 
-    fn answering(setting: Setting, guests: impl IntoIterator<Item = Guest>) -> Arc<Self> {
+    fn answering(setting: ShellLocation, guests: impl IntoIterator<Item = Guest>) -> Arc<Self> {
         Arc::new(Self {
             guests: guests.into_iter().collect(),
             setting,
@@ -125,7 +125,7 @@ impl Factory for FakeFactory {
             .attach(origin, within)
     }
 
-    fn setting(&self) -> Setting {
+    fn setting(&self) -> ShellLocation {
         self.setting.clone()
     }
 }

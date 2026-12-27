@@ -2,8 +2,8 @@
 //! unchanged and begin `{"sum":`; other lines are JSON objects tagged by a
 //! kind other than `sum`.
 
+use crate::agent_directory::{ContextRead, ContextRewrite};
 use crate::card::Card;
-use crate::port::{ContextRead, ContextRewrite};
 use crate::provider::Named;
 use crate::record::{AgentId, AgentState, Cursor, FolderChange, JobId, Resumed, Token};
 use serde::{Deserialize, Serialize};
@@ -161,15 +161,15 @@ pub(super) fn shape_of(line: &[u8]) -> Option<u32> {
 #[serde(deny_unknown_fields)]
 pub(crate) struct LiveState {
     pub(crate) agent: AgentId,
-    pub(crate) answer: Grown,
-    pub(crate) thought: Grown,
+    pub(crate) answer: TextUpdate,
+    pub(crate) thought: TextUpdate,
     pub(crate) vitals: Vitals,
 }
 
 /// The unfinished text: keep so many bytes of it, then add these.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Grown {
+pub(crate) struct TextUpdate {
     pub(crate) keep: usize,
     pub(crate) add: String,
 }

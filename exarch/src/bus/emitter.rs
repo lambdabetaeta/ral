@@ -6,8 +6,8 @@ use crate::failure::RecordingStage;
 use crate::record::Cursor;
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, Authored, Commit, Failure, LocalControl, LocalRow, NonEmpty, Presentation, Record,
-    Recorded, Transient, Unavailable,
+    AgentId, Authored, Commit, Failure, LocalControl, LocalRow, NonEmpty, Record, Recorded,
+    SideRow, Transient, Unavailable,
 };
 #[cfg(test)]
 use ral_core::process::{ScopeNode, SessionScope};
@@ -135,7 +135,7 @@ impl Emitter {
         self.run.lock()?.local(self.agent, rows, context, None)
     }
 
-    /// Append transcript and presentation rows as one line; `context` admits
+    /// Append transcript and side rows as one line; `context` admits
     /// and folds the transcript rows.
     ///
     /// # Errors
@@ -152,19 +152,19 @@ impl Emitter {
     ///
     /// # Errors
     /// As for [`Self::transcribe`].
-    pub fn commit(&self, rows: NonEmpty<Presentation>) -> Result<Commit, Unavailable> {
+    pub fn commit(&self, rows: NonEmpty<SideRow>) -> Result<Commit, Unavailable> {
         self.append(rows.map(|row| LocalRow::Authored(row.into())), None)
     }
 
-    /// Append one presentation or evidence row.
+    /// Append one side row.
     ///
     /// # Errors
     /// As for [`Self::commit`].
-    pub fn emit(&self, row: impl Into<Presentation>) -> Result<Recorded<Record>, Unavailable> {
+    pub fn emit(&self, row: impl Into<SideRow>) -> Result<Recorded<Record>, Unavailable> {
         Ok(self.commit(NonEmpty::one(row.into()))?.into_records().first)
     }
 
-    pub fn emit_or_end(&self, row: impl Into<Presentation>) {
+    pub fn emit_or_end(&self, row: impl Into<SideRow>) {
         drop(self.emit(row));
     }
 

@@ -3,7 +3,7 @@
 use crate::agent::arrival::prepare;
 use crate::agent::command::{Decision, take_front};
 use crate::agent::gauge::judge::{REQUESTS_AT_REST, asks_in};
-use crate::agent::nudge::{Rest, ask_at_rest};
+use crate::agent::nudge::{IdleQuestion, ask_at_rest};
 use crate::agent::outcome::{Fault, Outcome};
 use crate::agent::{Agent, Body, EngineState, Loss, nudge};
 use crate::app::now_unix_ms;
@@ -61,7 +61,7 @@ pub(super) fn take_input(
         .take(FollowUp::Job, tail, Some(body.log.context_mut()))?
         .is_some();
     if taken {
-        body.nudges.rest = Rest::Quiet;
+        body.nudges.rest = IdleQuestion::Quiet;
     }
     Ok(taken)
 }
@@ -181,7 +181,7 @@ impl Agent {
     /// tool and has a cache worth keeping.
     fn asks_at(&self) -> Option<Instant> {
         let Body { nudges, client, .. } = &self.body;
-        let Rest::Due(since) = nudges.rest else {
+        let IdleQuestion::Due(since) = nudges.rest else {
             return None;
         };
         if !nudges.steers || !self.lasting() {
@@ -201,12 +201,12 @@ impl Agent {
             || self.body.client.on_hold()
             || !reading.worth_asking()
         {
-            self.body.nudges.rest = Rest::Quiet;
+            self.body.nudges.rest = IdleQuestion::Quiet;
             return Ok(None);
         }
         let rate = self.body.gauges.rate();
         let context = self.body.log.context();
-        let outline = context.outline(|bytes| rate.tokens(bytes), reading.aim(), false);
+        let outline = context.outline(|bytes| rate.tokens(bytes), reading.target(), false);
         let rows = ask_at_rest(reading, &outline, context);
         let Some(exchange) = self.mailbox.open_own(rows, self.body.log.context_mut())? else {
             return Ok(None);
@@ -215,7 +215,7 @@ impl Agent {
             cause: "context at rest".into(),
             spent: None,
         });
-        self.body.nudges.rest = Rest::Asking(REQUESTS_AT_REST);
+        self.body.nudges.rest = IdleQuestion::Asking(REQUESTS_AT_REST);
         Ok(Some(exchange))
     }
 
@@ -224,8 +224,8 @@ impl Agent {
     fn exchange(&mut self, exchange: &Scope) -> AgentOutcome {
         let ended = self.carry(exchange);
         self.body.nudges.rest = match ended {
-            Ok(_) if !self.body.nudges.asking() => Rest::Due(now_unix_ms()),
-            _ => Rest::Quiet,
+            Ok(_) if !self.body.nudges.asking() => IdleQuestion::Due(now_unix_ms()),
+            _ => IdleQuestion::Quiet,
         };
         agent_outcome(ended)
     }

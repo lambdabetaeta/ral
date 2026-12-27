@@ -9,8 +9,8 @@ use crate::bus::{AgentLog, Name};
 use crate::failure::notice;
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, Birth, BirthKind, Cause, Commit, Decision, Forensic, Line, LocalControl, LocalRow,
-    NonEmpty, PostId, Pre, Presentation, Refusal, Started, Status, Unavailable, message_text,
+    AgentId, BeforeLine, Birth, BirthKind, Cause, Commit, Decision, Forensic, Line, LocalControl,
+    LocalRow, NonEmpty, PostId, Refusal, SideRow, Started, Status, Unavailable, message_text,
 };
 use ral_core::data::FOValue;
 use ral_core::process::{CancelCause, ScopeNode};
@@ -26,7 +26,7 @@ pub(crate) enum DismissError {
     Uncertified(Unavailable),
 }
 
-fn shown(row: Presentation) -> NonEmpty<LocalRow> {
+fn shown(row: SideRow) -> NonEmpty<LocalRow> {
     NonEmpty::one(LocalRow::Authored(row.into()))
 }
 
@@ -98,7 +98,7 @@ impl Guard<'_> {
         &mut self,
         actor: &AgentAddress,
         helper: AgentId,
-        row: impl FnOnce(bool) -> Presentation,
+        row: impl FnOnce(bool) -> SideRow,
     ) -> Result<Option<(u64, Vec<ScopeNode>)>, Unavailable> {
         let id = actor.id();
         let _ = self.live_agent(id)?;
@@ -121,7 +121,7 @@ impl Guard<'_> {
     fn write_epoch(
         &mut self,
         owner: &AgentAddress,
-        build: impl FnOnce(&Pre<'_>) -> Result<Decision, Refusal>,
+        build: impl FnOnce(&BeforeLine<'_>) -> Result<Decision, Refusal>,
         context: &mut Context,
     ) -> Result<(u64, u64, Vec<ScopeNode>), Unavailable> {
         let id = owner.id();
@@ -189,7 +189,7 @@ impl AgentMailbox {
         started: Started,
         kind: BirthKind,
         system: String,
-        rows: Vec<Presentation>,
+        rows: Vec<SideRow>,
     ) -> Result<(Self, Commit), Unavailable> {
         let birth = Birth {
             child: child.id,
@@ -228,7 +228,7 @@ impl AgentMailbox {
         &self,
         target: &AgentAddress,
         text: &str,
-        row: impl FnOnce(Result<(), &Refused>) -> Presentation,
+        row: impl FnOnce(Result<(), &Refused>) -> SideRow,
     ) -> Result<(), Refused> {
         let line = {
             let mut guard = self.run().lock()?;
@@ -295,7 +295,7 @@ impl AgentMailbox {
     pub(crate) fn dismiss(
         &self,
         helper: &AgentAddress,
-        row: impl FnOnce(bool) -> Presentation,
+        row: impl FnOnce(bool) -> SideRow,
     ) -> Result<bool, DismissError> {
         let written = self
             .run()
@@ -337,7 +337,7 @@ impl AgentMailbox {
                 let refusal = Forensic::Error {
                     text: "Cannot clear while answering a parent request. Finish or stop the job, or close the agent.".into(),
                 };
-                let rows = rows_of(NonEmpty::one(taken), [Presentation::from(refusal).into()]);
+                let rows = rows_of(NonEmpty::one(taken), [SideRow::from(refusal).into()]);
                 let _ = guard.local(self.id(), rows, None, None)?;
                 return Ok(None);
             }

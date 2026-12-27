@@ -111,7 +111,8 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
     let [(root, seed)] = staged[..] else {
         panic!("one root must be staged")
     };
-    let crate::port::Signal::Born(id, parent) = host.feed().recv_timeout(WAIT).unwrap() else {
+    let crate::agent_directory::Signal::Born(id, parent) = host.feed().recv_timeout(WAIT).unwrap()
+    else {
         panic!("the first event is the root birth")
     };
     assert_eq!(id, root);
@@ -122,7 +123,8 @@ fn the_host_resumes_a_crashed_run_and_stages_the_interrupted_root() {
         .log
         .emitter(root)
         .assert_synced_through(seed.get());
-    let crate::port::Signal::Born(second, _) = host.feed().recv_timeout(WAIT).unwrap() else {
+    let crate::agent_directory::Signal::Born(second, _) = host.feed().recv_timeout(WAIT).unwrap()
+    else {
         panic!("the second root attaches before any owner attends");
     };
     assert_eq!(second, host.children()[1]);

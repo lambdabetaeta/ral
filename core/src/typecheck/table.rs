@@ -13,7 +13,7 @@ use std::fmt;
 use grant::DIR_TARGET;
 
 use super::builtins::{TypeRule, handlers_ty};
-use super::error::{Clash, Collection, Reason, Standing, TypeErrorKind, UnifyError};
+use super::error::{ArmTarget, Clash, Collection, Reason, TypeErrorKind, UnifyError};
 use super::unify::{CompHead, CompId, TyId, Unifier};
 use crate::fact::{DecodeCause, GrantFailure, Vocabulary};
 use crate::ty::{Binders, CompTy, Grade, Head, Kind, Label, Row, Ty, closed_record};
@@ -27,7 +27,7 @@ pub enum Form {
     Plugins,
 }
 
-/// What a table holds one of its labels to.
+/// Type constraint on a table label.
 pub enum Holds {
     /// Held at the scheme `rule` draws, instantiated at the occurrence as a
     /// builtin's is.
@@ -79,7 +79,7 @@ impl fmt::Debug for Vocab {
 }
 
 impl Vocab {
-    /// What a member is called: "place".
+    /// The noun for a member, such as "place".
     pub fn noun(&self) -> &'static str {
         self.id.noun()
     }
@@ -154,7 +154,7 @@ impl Key {
             Holds::Tag(vocab) | Holds::Tags(vocab) => Reason::Vocabulary(vocab),
             Holds::Env => Reason::Collection(Collection::Env),
             Holds::Handlers => Reason::Collection(Collection::Handlers),
-            Holds::CatchAll => Reason::StandsIn(Standing::EveryCommand),
+            Holds::CatchAll => Reason::StandsIn(ArmTarget::EveryCommand),
             Holds::At(_) => Reason::OptionField {
                 form: table.form,
                 key: self.label,
@@ -216,8 +216,7 @@ impl Table {
         }
     }
 
-    /// What this table says about `label`, or `None` for a label it does not
-    /// name at all.
+    /// The constraint on `label`, or `None` if the table does not name it.
     pub fn holds(&self, label: &str) -> Option<&Holds> {
         self.keys
             .iter()

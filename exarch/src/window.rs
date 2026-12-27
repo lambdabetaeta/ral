@@ -14,9 +14,9 @@ pub(crate) mod socket;
 mod window_log;
 pub(crate) mod words;
 
+pub use crate::agent_directory::{ContextRead, ContextRewrite};
 use crate::app::now_unix_ms;
 use crate::failure::one_line;
-pub use crate::port::{ContextRead, ContextRewrite};
 pub use crate::provider::Named;
 use crate::record::{AgentId, Commit, Cursor, FolderChange, Ledger, Resumed, Token, Verb};
 #[cfg(any(test, feature = "test-util"))]
@@ -644,7 +644,7 @@ pub(crate) fn transcript(
     Ok(())
 }
 
-impl words::Grown {
+impl words::TextUpdate {
     /// Make `text` what the run has.
     fn apply(self, text: &mut String) -> io::Result<()> {
         if !text.is_char_boundary(self.keep) {

@@ -16,14 +16,14 @@ use std::time::Duration;
 
 /// Agents by id, through what their mailboxes publish.
 ///
-/// The run holds nothing of the launch, so a port kept past the end keeps no
+/// The run holds nothing of the launch, so retaining the directory keeps no
 /// engine factory alive.
 #[derive(Clone)]
-pub struct Port {
+pub struct AgentDirectory {
     run: Arc<Run>,
 }
 
-impl Port {
+impl AgentDirectory {
     pub(crate) fn new(run: Arc<Run>) -> Self {
         Self { run }
     }

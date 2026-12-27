@@ -19,15 +19,16 @@ use super::{
     Seq, Transcript, Voice,
     message::{prose, thoughts},
 };
-use crate::card::{Card, Change, Effect, Field, FieldVal, Landed, Mark, Role as Ink, Span};
+use crate::card::{
+    Card, Change, DrawnObservation, Effect, Field, FieldVal, Mark, Role as Ink, Span,
+};
 use crate::provider::Usage;
 use genai::chat::ChatMessage;
 use ral_core::data::FOValue;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 
-/// What a [`Block`] is: the [`Display`] records grouped as a reader takes
-/// them in, and each [`Event`] in its place.
+/// A group of [`Display`] records or an [`Event`] in the view.
 #[derive(Debug)]
 pub enum BlockKind {
     Burst(Burst),
@@ -174,8 +175,7 @@ impl Call {
     }
 }
 
-/// What makes two effects the one fact: a path read again, an argv run
-/// again to the same exit status, a pattern searched again in the same scope.
+/// Effect identity: read path, command with exit status, or search with scope.
 #[derive(Debug, PartialEq, Eq, Hash)]
 enum Fact {
     Read(String),
@@ -193,8 +193,7 @@ impl Fact {
     }
 }
 
-/// What a result told the call it answers: how much it moved, and whether
-/// the run failed.
+/// Result size and failure status for a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Verdict {
@@ -233,8 +232,7 @@ impl<S> Block<S> {
     }
 }
 
-/// What one [`Blocks::step`] did to the memo — the whole of what a printer
-/// needs in order to draw the change rather than the window around it.
+/// The change from one [`Blocks::step`], sufficient for incremental drawing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Delta {
     /// The last so many blocks opened, and the one before them may have
@@ -475,7 +473,7 @@ impl<S: Default> Blocks<S> {
     /// Only a foreground effect can join a call, across intervening blocks
     /// but not a bare call or the owning call's verdict.
     fn observe(&mut self, value: &FOValue, deferred: bool) -> Delta {
-        let Some(Landed::Effect(effect)) = Landed::decode(value) else {
+        let Some(DrawnObservation::Effect(effect)) = DrawnObservation::decode(value) else {
             return Delta::Quiet;
         };
         if deferred {
@@ -676,10 +674,8 @@ impl<S> Blocks<S> {
         self.rewind_at(anchor).map(|(at, _)| at)
     }
 
-    /// Where `/rewind anchor` cuts: at the first turn at or past the anchor —
-    /// a prompt opening one, or a request's breadcrumb, alone or inside a
-    /// burst — as the block it lands in and how many of that block's members
-    /// survive.  Only a burst keeps any.
+    /// Find the block containing the first turn at or past the rewind anchor.
+    /// Only a burst can keep members before the cut.
     fn rewind_at(&self, anchor: u64) -> Option<(usize, usize)> {
         self.blocks.iter().enumerate().find_map(|(at, b)| {
             if let BlockKind::Burst(burst) = &b.kind {

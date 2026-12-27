@@ -48,7 +48,7 @@ pub(crate) enum Machine {
 }
 
 /// A run that lives, and what it says of itself, or why that is not known.
-struct Living {
+struct LiveRun {
     run: String,
     greeting: Result<Greeting, String>,
 }
@@ -78,14 +78,14 @@ impl Machine {
         Ok((Box::new(half.clone()), Box::new(half)))
     }
 
-    fn runs(&self) -> Result<Vec<Living>, String> {
+    fn runs(&self) -> Result<Vec<LiveRun>, String> {
         let runs = match self {
             Self::Here(app) => socket::survey(*app).map_err(|why| why.to_string())?,
             Self::At { name, place } => {
                 listed(place).map_err(|why| format!("the place '{name}': {why}"))?
             }
         };
-        let living = |(run, greeting): (String, Option<String>)| Living {
+        let living = |(run, greeting): (String, Option<String>)| LiveRun {
             run,
             greeting: greeting
                 .ok_or_else(|| "it does not answer".into())
@@ -106,8 +106,8 @@ impl Machine {
         if runs.is_empty() {
             return Err(format!("no exarchate lives {there}"));
         }
-        let list = |runs: &[Living]| {
-            let lines: Vec<String> = runs.iter().map(Living::line).collect();
+        let list = |runs: &[LiveRun]| {
+            let lines: Vec<String> = runs.iter().map(LiveRun::line).collect();
             lines.join("\n")
         };
         if let Some(wanted) = wanted {
@@ -241,7 +241,7 @@ fn listed(place: &Place) -> io::Result<Vec<(String, Option<String>)>> {
     ))
 }
 
-impl Living {
+impl LiveRun {
     /// Whether `wanted` is its folder, that one's name, or the beginning of its own.
     fn answers_to(&self, wanted: &str) -> bool {
         self.run.starts_with(wanted)

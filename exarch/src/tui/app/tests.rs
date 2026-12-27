@@ -2,11 +2,11 @@ use super::*;
 use crate::agent::Agent;
 use crate::agent::fleet::Fleet;
 use crate::agent::testkit::{TestAgent, single_input, take_job, take_task, test_agent};
+use crate::agent_directory::AgentDirectory;
 use crate::bus::Extra;
 use crate::bus::UserAction;
 use crate::bus::{FleetBus, FollowUp, Next, Unit};
 use crate::host::Host;
-use crate::port::Port;
 use crate::provider::Usage;
 use crate::record::{AgentState, Transient};
 use crate::record::{Post, Sender};
@@ -30,13 +30,13 @@ fn prompt(vi: bool) -> PromptState {
 pub(in crate::tui) struct Served(pub(in crate::tui) Box<Dial<'static>>);
 
 pub(in crate::tui) fn serve(
-    port: Port,
+    port: AgentDirectory,
     feed: FleetBus,
     resumed: BTreeMap<AgentId, Resumed>,
 ) -> Served {
     let (ask, asked) = mpsc::channel::<mpsc::Sender<io::Result<Ends>>>();
     std::thread::spawn(move || {
-        let bureau = Arc::new(Bureau::scripted([]));
+        let bureau = Arc::new(ProviderSource::scripted([]));
         let run_info = RunInfo::for_test(resumed);
         let project = Err("no project in this fixture".into());
         let save = project;
@@ -45,7 +45,7 @@ pub(in crate::tui) fn serve(
             bureau,
             run_info,
             save,
-            Arc::new(|_| crate::wallet::Unread::new()),
+            Arc::new(|_| crate::account_store::Unread::new()),
         );
         hub.host(feed.rx(), |dial| {
             for answer in asked {
@@ -112,7 +112,11 @@ fn app_in_fleet() -> (App, Served, TestAgent, Arc<Fleet>) {
     let fleet = Fleet::for_test();
     let feed = fleet.take_feed().unwrap();
     let root = test_agent(&fleet, "main", None).unwrap();
-    let served = serve(Port::new(fleet.log.clone()), feed, BTreeMap::new());
+    let served = serve(
+        AgentDirectory::new(fleet.log.clone()),
+        feed,
+        BTreeMap::new(),
+    );
     let mut app = open(&served);
     until(&mut app, |app| app.window.lives(root.id()));
     app.tabs.set_focus(root.id());
@@ -122,7 +126,11 @@ fn app_in_fleet() -> (App, Served, TestAgent, Arc<Fleet>) {
 /// An app on the run of one directly driven `agent`.
 pub(in crate::tui) fn app_of(agent: &Agent) -> (App, Served) {
     let feed = crate::agent::testkit::observe(agent);
-    let served = serve(Port::new(agent.fleet.log.clone()), feed, BTreeMap::new());
+    let served = serve(
+        AgentDirectory::new(agent.fleet.log.clone()),
+        feed,
+        BTreeMap::new(),
+    );
     (open(&served), served)
 }
 
@@ -167,10 +175,10 @@ fn open_exchange(app: &mut App, agent: &mut TestAgent) -> crate::bus::Lease {
     exchange
 }
 
-/// A scripted bureau and a bare session: the handles a command is serviced against.
+/// A scripted provider source and a bare session for command tests.
 pub(in crate::tui) fn ctx() -> CommandCtx<'static> {
-    static BUREAU: Bureau =
-        Bureau::Scripted(std::sync::Mutex::new(std::collections::VecDeque::new()));
+    static BUREAU: ProviderSource =
+        ProviderSource::Scripted(std::sync::Mutex::new(std::collections::VecDeque::new()));
     static CWD: std::sync::LazyLock<ral_core::path::CwdPath> =
         std::sync::LazyLock::new(|| ral_core::host::cwd().expect("test process has a cwd"));
     CommandCtx {
@@ -238,12 +246,12 @@ fn recording_failure_with_independent_root(poison: bool) {
         .log
         .address(id)
         .unwrap()
-        .act(UserAction::Command(crate::port::Command::ContextRead(
-            ContextRead::Open {
+        .act(UserAction::Command(
+            crate::agent_directory::Command::ContextRead(ContextRead::Open {
                 memory: Memory::Amnemon,
                 name: Some("independent".into()),
-            },
-        )))
+            }),
+        ))
         .unwrap();
     until(&mut app, |app| {
         app.tabs
@@ -375,9 +383,9 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
             let job = app.window.log().job(id).expect("JobOpened addresses Stop");
             focused.say("one").unwrap();
             focused
-                .act(UserAction::Command(crate::port::Command::ContextRead(
-                    ContextRead::Resources,
-                )))
+                .act(UserAction::Command(
+                    crate::agent_directory::Command::ContextRead(ContextRead::Resources),
+                ))
                 .unwrap();
             focused.say("two\n界\n").unwrap();
             until(&mut app, |app| app.window.log().recallable(id).len() == 2);
@@ -414,7 +422,10 @@ fn escape_and_ctrl_c_stop_the_recorded_root_or_helper_job_and_recall_text() {
                 hand.take(FollowUp::Nothing, vec![], None).unwrap(),
                 Some((
                     _,
-                    Unit::Command(_, crate::port::Command::ContextRead(ContextRead::Resources))
+                    Unit::Command(
+                        _,
+                        crate::agent_directory::Command::ContextRead(ContextRead::Resources)
+                    )
                 ))
             ));
             drop(hand);
@@ -1207,7 +1218,7 @@ fn rewind_acts_on_the_tab_it_was_opened_on() {
             _,
             Unit::Command(
                 _,
-                crate::port::Command::ContextRewrite(ContextRewrite::Rewind(1))
+                crate::agent_directory::Command::ContextRewrite(ContextRewrite::Rewind(1))
             )
         ))
     ));

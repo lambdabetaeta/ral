@@ -17,7 +17,7 @@ use crate::failure::{
     CronCause, CronFailure, CronField, CronFieldCause, DecodeRefusal, DurationCause,
     DurationFailure, ScheduleFailure,
 };
-use crate::record::{Presentation, Schedule, ScheduleOrigin, Unavailable, wakeup_text};
+use crate::record::{Schedule, ScheduleOrigin, SideRow, Unavailable, wakeup_text};
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, Zoned};
@@ -466,7 +466,7 @@ impl ScheduleRegistry {
         prompt: String,
         label: String,
         origin: ScheduleOrigin,
-        tail: Vec<Presentation>,
+        tail: Vec<SideRow>,
     ) -> Result<(), ScheduleFailure> {
         let described = trigger.describe();
         let next = trigger
@@ -504,7 +504,7 @@ impl ScheduleRegistry {
         &mut self,
         owner: &AgentMailbox,
         label: &str,
-        tail: Vec<Presentation>,
+        tail: Vec<SideRow>,
     ) -> Result<bool, Unavailable> {
         let removed = owner.unschedule(label, tail)?;
         drop(self.by_label.remove(label));

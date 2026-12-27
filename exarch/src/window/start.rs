@@ -3,8 +3,8 @@
 use super::{Ends, Opening, Window, WindowEvent};
 use crate::app::STDOUT_LOG;
 use crate::boot;
+use crate::child_stderr::{StderrCapture, ended};
 use crate::failure::one_line;
-use crate::kept::{Kept, ended};
 use crate::place::carry;
 use crate::provider::credential::CredentialStore;
 use crate::record::AgentId;
@@ -25,7 +25,7 @@ use std::sync::Mutex;
 struct ChildOutput {
     stdout: ChildStdout,
     /// Until the first byte: only a child that ends before it has said why on stderr.
-    kept: Option<Kept>,
+    kept: Option<StderrCapture>,
 }
 
 impl Read for ChildOutput {
@@ -51,7 +51,7 @@ pub(crate) fn start(flags: &[OsString], store: &CredentialStore) -> io::Result<E
     store.hand_on(&mut command);
     #[cfg(unix)]
     keep_to_ourselves()?;
-    let (mut child, kept) = Kept::spawn(&mut command)?;
+    let (mut child, kept) = StderrCapture::spawn(&mut command)?;
     let stdout = child.stdout.take().expect("stdout was piped");
     let stdin = child.stdin.take().expect("stdin was piped");
     // So that none stays a zombie in a window that lives long.
@@ -242,7 +242,7 @@ mod tests {
         let heard = |script: &str| {
             let mut command = Command::new("sh");
             command.args(["-c", script]).stdout(Stdio::piped());
-            let (mut child, kept) = Kept::spawn(&mut command).unwrap();
+            let (mut child, kept) = StderrCapture::spawn(&mut command).unwrap();
             let stdout = child.stdout.take().unwrap();
             let kept = Some(kept);
             let heard = io::read_to_string(ChildOutput { stdout, kept });

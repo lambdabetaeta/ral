@@ -16,7 +16,7 @@ use super::rewind;
 use super::runs;
 use crate::card::{Card, Field, FieldVal, Mark, Readout, Span};
 use crate::product::EXARCH_PRODUCT;
-use crate::provider::Bureau;
+use crate::provider::ProviderSource;
 use crate::provider::allowance::{Allowance, Consumption, Reading, Scope};
 use crate::record::Memory;
 use crate::starter::NO_MODEL;
@@ -219,7 +219,7 @@ pub(super) enum Accounts {
 
 impl Accounts {
     /// [`Self::show`] once the stores are read anew, here and by the exarchate.
-    fn run(self, app: &mut App, bureau: &Bureau, ctx: &CommandCtx<'_>) {
+    fn run(self, app: &mut App, bureau: &ProviderSource, ctx: &CommandCtx<'_>) {
         let Some(holdings) = bureau.holdings().cloned() else {
             return self.show(app, bureau, ctx);
         };
@@ -239,7 +239,7 @@ impl Accounts {
         });
     }
 
-    fn show(self, app: &mut App, bureau: &Bureau, ctx: &CommandCtx<'_>) {
+    fn show(self, app: &mut App, bureau: &ProviderSource, ctx: &CommandCtx<'_>) {
         match self {
             Self::Model => pick_model(app, bureau, ctx),
             Self::Login => login::login(app),
@@ -419,9 +419,8 @@ pub(super) fn cmd_focus(app: &mut App, arg: &str) {
     }
 }
 
-/// Survey every account's ration on a background thread, so the card lands
-/// whole or not at all — a per-account failure is already a row on it.
-fn cmd_limits(app: &mut App, bureau: &Bureau) {
+/// Fetch allowances in the background and show one card, including per-account errors.
+fn cmd_limits(app: &mut App, bureau: &ProviderSource) {
     let id = app.tabs.focused();
     match bureau.survey_allowances() {
         None => app.push_error(

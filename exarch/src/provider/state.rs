@@ -58,7 +58,7 @@ impl State {
     }
 }
 
-/// Initial model choice before the bureau checks it.
+/// Initial model choice before the provider source checks it.
 pub(crate) enum Opening {
     /// The choice the flags named; its refusal ends the launch.
     Named(Choice),

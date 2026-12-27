@@ -1,6 +1,6 @@
 //! Starts and resumes exarchates for a window, from its command line.
 
-use crate::provider::{self, Bureau, Choice, Holdings, Tuning};
+use crate::provider::{self, Choice, ProviderSource, ProviderStores, Tuning};
 use crate::record::recover;
 use crate::window::{Window, attach, start, words::RunInfo};
 use crate::{Frontend, app, card, cli, runs};
@@ -21,8 +21,8 @@ pub(crate) struct Starter {
     pub(crate) matches: ArgMatches,
     pub(crate) launch: cli::Launch,
     pub(crate) cwd: CwdPath,
-    pub(crate) holdings: Holdings,
-    pub(crate) bureau: Arc<Bureau>,
+    pub(crate) holdings: ProviderStores,
+    pub(crate) bureau: Arc<ProviderSource>,
     /// Initial tuning for the model picker.
     pub(crate) tuning: Tuning,
 }

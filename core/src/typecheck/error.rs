@@ -10,15 +10,14 @@ use std::sync::Arc;
 
 /// Which commands an arm stands in for; its value is their output.
 #[derive(Debug, Clone)]
-pub enum Standing {
+pub enum ArmTarget {
     /// A named command.
     Command(Name),
     /// The catch-all `handler:`, for every command in its extent.
     EveryCommand,
 }
 
-/// What a failed unification tells the generator: the structural error and the
-/// provenance of the clashing nodes themselves.
+/// A unification failure and the provenance of the clashing nodes.
 #[derive(Debug, Clone)]
 pub(crate) struct UnifyError {
     pub(crate) kind: TypeErrorKind,
@@ -63,15 +62,14 @@ pub struct Argument {
     /// The whole types of the parameter and of the argument, which the clash
     /// may lie deep inside.
     pub(super) types: Graph<[ValIx; 2]>,
-    /// What made the parameter what it is was an argument too, in a call that
-    /// the function makes to itself.
+    /// A recursive call argument determined the parameter type.
     pub(super) recursive: bool,
 }
 
-/// What the arguments left over of a call met.
+/// The callee and result after consuming the accepted arguments.
 #[derive(Debug, Clone)]
-pub struct Spent {
-    /// What took the last that was taken.
+pub struct ExtraArgs {
+    /// The callee that consumed the last accepted argument.
     pub(super) by: Callee,
     /// The call of it, or `None` if it never returns.
     pub(super) gives: Option<Graph<[CompIx; 1]>>,
@@ -109,16 +107,15 @@ pub enum Reason {
     ListPattern,
     RecordPattern,
     Argument(Box<Argument>),
-    /// What a block written as an argument does, against what its parameter
-    /// wants of it; `params` are the block's own.
+    /// A block argument against the parameter type; `params` belong to the block.
     Block {
         slot: Slot,
         params: Vec<Option<Name>>,
     },
-    /// What `fail` or `raise` is given, against the record it takes.
+    /// The argument to `fail` or `raise` against the expected record.
     Claim,
     /// An arm against the parameters its slot hands it.
-    HandlerParams(Standing),
+    HandlerParams(ArmTarget),
     /// A map key's value against the map it declares.
     Collection(Collection),
     /// A plugin's `` `key `` entry against its binding.
@@ -146,7 +143,7 @@ pub enum Reason {
     /// An unresolved computation forced to `Return` shape to read its value.
     ReturnShape,
     /// An arm against the command it stands in for: its value is its output.
-    StandsIn(Standing),
+    StandsIn(ArmTarget),
     /// A non-final pipeline stage against `Unit`: a stage feeds the next by
     /// writing.  `stage` and `next` are the two heads, when they are named.
     PipelineStageWrites {
@@ -240,8 +237,7 @@ pub enum Reason {
     ListPositionRead,
     /// A computed key reads a map.
     MapKeyRead,
-    /// What a recursive group's member returns, against what its uses in the
-    /// group make of it.
+    /// A recursive result against its uses within the group.
     LetRecSelf {
         name: Name,
     },
@@ -268,8 +264,7 @@ impl StdinFeed {
     }
 }
 
-/// What a refused spread was aimed at — as much of the head as the refusing
-/// site can name, which is all the rewrite needs.
+/// The part of a refused spread target that the rewrite can name.
 #[derive(Debug, Clone)]
 pub enum SpreadHead {
     /// A builtin, whose signature declares both name and arity.
@@ -435,8 +430,8 @@ pub enum TypeErrorKind {
         callee: Callee,
         params: Vec<Option<Name>>,
         given: usize,
-        /// Where some are left over.
-        spent: Option<Spent>,
+        /// Details when arguments are left over.
+        spent: Option<ExtraArgs>,
     },
     /// A block written where something must run, which takes `params`.
     BlockWaits {
@@ -647,8 +642,8 @@ pub(crate) struct UnitCall {
     pub(crate) callee: String,
 }
 
-/// Where a binding ran a computation nothing had yet described, and so
-/// decided it returns a value; `head` names it, when it is written.
+/// A binding that first constrained a computation to return a value.
+/// `head` names the computation if written.
 #[derive(Debug, Clone)]
 pub(crate) struct Commitment {
     pub(crate) at: Span,
@@ -668,8 +663,7 @@ pub struct TypeError {
     pub(crate) unit: Option<UnitCall>,
     /// The failed constraint met a shape a binding decided by default.
     pub(crate) committed: Option<Commitment>,
-    /// Where the other side of the clash stands, if it is written: an earlier
-    /// part of a join, an operator's left side, or a use of a recursive result.
+    /// The other side's span, if written: a join, left operand, or recursive use.
     pub(crate) other: Option<Span>,
     /// The two whole types that met, where the clash itself may lie deep inside.
     pub(crate) whole: Option<TypeErrorKind>,

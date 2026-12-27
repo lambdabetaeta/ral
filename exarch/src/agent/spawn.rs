@@ -13,7 +13,7 @@ use crate::enquiry::{Selection, Start};
 use crate::failure::{AgentFailure, EngineStep, ExarchFailure};
 use crate::provider::Provider;
 use crate::record::{
-    AgentId, BirthKind, Cause, Display, Forensic, Memory, Presentation, Transient, Unavailable,
+    AgentId, BirthKind, Cause, Display, Forensic, Memory, SideRow, Transient, Unavailable,
 };
 use ral_core::error::Error;
 use ral_core::fact::Reason;
@@ -220,7 +220,7 @@ pub(crate) fn helper(
     body: &mut Body,
     Start { spec, parent }: Start,
     exchange: &Scope,
-    row: Presentation,
+    row: SideRow,
 ) -> Result<AgentAddress, BirthError> {
     let (name, child) = (|| {
         if actor.address().who().fuel == 0 {
@@ -297,11 +297,7 @@ pub(super) fn human_child(
     let failure = Forensic::Error {
         text: format!("could not open a session: {refused}"),
     };
-    drop(hand.take(
-        FollowUp::Nothing,
-        vec![Presentation::from(failure).into()],
-        None,
-    )?);
+    drop(hand.take(FollowUp::Nothing, vec![SideRow::from(failure).into()], None)?);
     Ok(())
 }
 
@@ -311,7 +307,7 @@ fn birth(
     body: &mut Body,
     (name, child): (Name, PreparedAgent),
     kind: BirthKind,
-    rows: Vec<Presentation>,
+    rows: Vec<SideRow>,
 ) -> Result<AgentAddress, BirthError<Unavailable>> {
     let id = child.who.id;
     let helper = child.who.parent().is_some();

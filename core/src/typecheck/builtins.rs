@@ -6,7 +6,7 @@
 //! Scheme factories draw their variables from a local [`Binders`] supply,
 //! independent of any inference session.
 
-use super::error::Standing;
+use super::error::ArmTarget;
 use super::unify::{TyId, Unifier};
 use crate::fact::{Claim, DirEntry, ErrorRecord, FileInfo, Io, Observation, Receipt, WorkerRow};
 use crate::process::CancelCause;
@@ -43,12 +43,12 @@ pub enum Convention {
     Argv(Takes),
 }
 
-/// What an argv row admits, judged before the call's redirects open.
+/// Arguments admitted before opening the call's redirects.
 #[derive(Debug, Clone, Copy)]
 pub enum Takes {
     /// Every value but `()`.
     Printable,
-    /// What a program takes.
+    /// Arguments that can become program words.
     Words,
 }
 
@@ -83,10 +83,10 @@ impl Arm<'_> {
         params
     }
 
-    pub(crate) fn standing(self) -> Standing {
+    pub(crate) fn standing(self) -> ArmTarget {
         match self {
-            Self::Named(name) => Standing::Command(Arc::clone(name)),
-            Self::CatchAll => Standing::EveryCommand,
+            Self::Named(name) => ArmTarget::Command(Arc::clone(name)),
+            Self::CatchAll => ArmTarget::EveryCommand,
         }
     }
 }
@@ -99,8 +99,7 @@ pub(super) fn handlers_ty() -> Ty {
 /// binds them.
 pub(crate) const LANGUAGE_CONSTANTS: [&str; 2] = ["true", "false"];
 
-/// What a row's scheme fixes once: its curry depth and whether it settles
-/// at `Unit`.
+/// Curry depth and whether the scheme settles at `Unit`.
 #[derive(Debug, Clone, Copy)]
 struct Spine {
     arity: usize,

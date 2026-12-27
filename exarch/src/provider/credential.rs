@@ -21,7 +21,7 @@ use crate::provider::identity::{self, Account, AccountId, Auth, Service};
 #[cfg(test)]
 use crate::provider::oauth::OAuthToken;
 use crate::provider::oauth::{self, CredentialHandle};
-use crate::provider::rations::Standing;
+use crate::provider::rations::AccountReading;
 use genai::resolver::AuthData;
 use ral_core::sync::LockExt;
 use serde::Deserialize;
@@ -123,7 +123,7 @@ pub struct Credential {
     /// A sign-in is its account in every process; nothing made from a key may be
     /// written down, so a key is a new signer each time it is held.
     pub(super) signer: String,
-    pub(super) standing: Mutex<Standing>,
+    pub(super) standing: Mutex<AccountReading>,
 }
 
 #[derive(Debug)]

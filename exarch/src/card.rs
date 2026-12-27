@@ -37,7 +37,7 @@ pub use diff::{Diff, Hunk, Row, Seg, Tag};
 pub(crate) use change::settled;
 pub(crate) use decode::{printed_card, value_to_card, value_to_edit, value_to_skill};
 pub(crate) use encode::{encode_card, encode_edit, encode_skill};
-pub(crate) use observation::{Effect, Landed, capability_fields, observation_card};
+pub(crate) use observation::{DrawnObservation, Effect, capability_fields, observation_card};
 /// The listings a run's effects lay out as; `pub(crate)` because only the
 /// mirror groups, and it groups at render time.
 pub(crate) use observation::{Listing, exec_listing, greps_listing, reads_listing};
@@ -233,7 +233,7 @@ impl Card {
 /// an [`Event`](crate::record::Event). `pub` for synod's fold, as
 /// `record::Display` keeps only the encoded value.
 pub fn observation_display_card(value: &FOValue) -> Option<Card> {
-    let Landed::Effect(effect) = Landed::decode(value)? else {
+    let DrawnObservation::Effect(effect) = DrawnObservation::decode(value)? else {
         return None;
     };
     Some(observation_card(&effect))
@@ -364,7 +364,7 @@ mod tests {
         assert_eq!(summary_line(&Card(vec![])), "");
     }
 
-    /// Whether an observation lands is `Landed::of`'s; this is the decoding around it.
+    /// Whether an observation lands is `DrawnObservation::of`'s; this is the decoding around it.
     #[test]
     fn a_display_card_is_drawn_only_for_an_effect() {
         use ral_core::data::datum::Datum as _;

@@ -17,7 +17,7 @@ pub(crate) fn pending_post(state: &ControlState, wanted: impl Fn(&Sender) -> boo
 pub(crate) fn sealed(body: &str) -> String {
     format!(
         "{{\"sum\":\"{}\",\"commit\":{body}}}\n",
-        Sum::of(body.as_bytes())
+        Checksum::of(body.as_bytes())
     )
 }
 

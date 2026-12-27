@@ -8,7 +8,7 @@ use super::request::{Request, complete_options};
 use super::retry::{retry_with_backoff, wait_for_cancel};
 use super::thinking::Order;
 use super::usage::{Usage, usage_from};
-use super::{Admission, Backend, Billing, Provider, ProviderError, Submission, Thinker};
+use super::{Admission, Backend, Billing, Provider, ProviderError, ReplyAuthor, Submission};
 use crate::failure::ServiceFailure;
 use futures_util::StreamExt;
 use genai::chat::{
@@ -31,7 +31,7 @@ pub struct StepOut {
     pub stop_reason: StopReason,
     pub served: Served,
     /// Whose thoughts are in it; `None` where it holds no signed one.
-    pub thinker: Option<Thinker>,
+    pub thinker: Option<ReplyAuthor>,
 }
 
 /// Who answered a call, as far as the backend says: the response's generation
@@ -280,7 +280,7 @@ impl Provider {
                 Ok((end, reason)) => {
                     let mut step = step_out_from_end(model, end, reason, served, billing, lasting);
                     step.usage.searched = frames.searched.load(Ordering::Relaxed);
-                    step.thinker = Some(Thinker {
+                    step.thinker = Some(ReplyAuthor {
                         signer: credential.signer.clone(),
                         model: model.to_owned(),
                         tools: offered.clone(),

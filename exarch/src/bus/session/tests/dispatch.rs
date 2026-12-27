@@ -1,7 +1,7 @@
 use super::*;
 use crate::card::{Card, Change, Effect, Mark};
 use crate::failure::{RecordingFailure, RecordingStage};
-use crate::record::{BlockKind, Blocks, Burst, Cursor, Presentation};
+use crate::record::{BlockKind, Blocks, Burst, Cursor, SideRow};
 use genai::chat::ToolResponse;
 use ral_core::data::datum::Datum as _;
 use ral_core::fact::{Observation, Observed, Read, WriteOutcome};
@@ -263,7 +263,7 @@ fn live_abort_and_restart_partition_the_same_batch_with_only_the_stop_wording_ch
     let syncs = emitter.sync_count();
     drop(witness(&live, "b.txt"));
     let seen = emitter.emit(read("seen.txt", false)).unwrap();
-    let worker: NonEmpty<Presentation> = NonEmpty {
+    let worker: NonEmpty<SideRow> = NonEmpty {
         first: change("worker-a.txt", true).into(),
         rest: vec![
             change("worker-b.txt", true).into(),

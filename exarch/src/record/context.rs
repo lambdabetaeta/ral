@@ -11,8 +11,8 @@
 //! [`Control`](super::Control), [`Display`](super::Display) and [`Forensic`](super::Forensic) pass
 //! through untouched: this fold projects the protocol subsequence alone.
 //!
-//! What a gist covers is sent no longer and can be read back. What a rewind
-//! takes away the tree does not hold; the run log alone keeps it, for people.
+//! A gist replaces covered turns in requests; the original turns can still be read.
+//! Rewound turns remain only in the run log.
 //! Ids stay monotone down the lineage.
 
 mod copied;
@@ -34,7 +34,7 @@ pub use tree::{Author, Stretch};
 
 use super::{AgentId, Locus, Record, Recorded, Refusal, Transcript, Voice};
 use crate::failure::ContextFailure;
-use crate::provider::{Thinker, keep_thoughts};
+use crate::provider::{ReplyAuthor, keep_thoughts};
 use crate::record::recover::instant;
 use genai::chat::{ChatMessage, ContentPart, ToolResponse};
 use ral_core::own::OwnDir;
@@ -44,13 +44,12 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use tree::{Node, Tree};
 
-/// What kind a turn is, fixed as it opens.
+/// Turn kind, fixed when it opens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     /// A prompt by a person.
     Person,
-    /// What another agent, a worker, a wakeup or exarch sent, a resume's
-    /// opening included.
+    /// A message from another agent, a worker, a wakeup, or exarch, including on resume.
     Message,
     /// A reply of the agent's.
     Own,
@@ -104,7 +103,7 @@ struct Turn {
     body: Body,
 }
 
-/// Where one turn's records are.
+/// Storage for one turn's records.
 #[derive(Clone)]
 enum Body {
     Here {
@@ -125,7 +124,7 @@ impl Turn {
         }
     }
 
-    fn thinker(&self) -> Option<&Thinker> {
+    fn thinker(&self) -> Option<&ReplyAuthor> {
         let Transcript::AssistantMessage { thinker, .. } = self.records().first()?.value() else {
             return None;
         };
@@ -137,7 +136,7 @@ fn message_bytes(messages: &[ChatMessage]) -> usize {
     messages.iter().map(crate::picture::message_bytes).sum()
 }
 
-/// What a record adds to its turn's weight.
+/// The record's contribution to the turn's byte count.
 fn weight(protocol: &Transcript) -> usize {
     let mut messages = chat_messages(protocol);
     for message in &mut messages {
@@ -146,8 +145,7 @@ fn weight(protocol: &Transcript) -> usize {
     message_bytes(&messages)
 }
 
-/// What a turn's records say. Nothing may stand between the answers to a
-/// reply's calls, so its pictures follow the last.
+/// Messages for a turn. Pictures follow the last tool result to keep results contiguous.
 fn resident_messages(records: &[Recorded<Transcript>]) -> Vec<ChatMessage> {
     let is_answer = |record: &Recorded<_>| matches!(record.value(), Transcript::ToolResult(_));
     let answered = records
@@ -317,10 +315,10 @@ impl Context {
     }
 }
 
-/// What a prompt is clipped to as it is kept, for copied lines.
+/// Prompt byte limit in copied lines.
 const COPIED_BYTES: usize = 1000;
 
-/// What a turn's opening line is clipped to in a view.
+/// Character limit of the opening line in a view.
 const OPENING_CHARS: usize = 50;
 
 fn opening_line(text: &str) -> String {
@@ -400,7 +398,7 @@ enum Joins {
     Newest,
 }
 
-/// Where the messages of `protocol` go, if it has any.
+/// Placement of any messages produced by `protocol`.
 fn joins(protocol: &Transcript) -> Option<Joins> {
     let opened = |id, kind, opening| Some(Joins::Opened { id, kind, opening });
     match protocol {

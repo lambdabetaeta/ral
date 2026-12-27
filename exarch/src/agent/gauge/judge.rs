@@ -1,5 +1,4 @@
-//! What is to be done about the context before a request: one judgment, from
-//! numbers alone.
+//! Context decisions before a request, based on token counts.
 
 use crate::provider::Selected;
 use genai::chat::ReasoningEffort;
@@ -8,9 +7,8 @@ use std::time::Duration;
 /// The window assumed of a model whose own is unknown, until a refusal teaches
 /// it: the smallest that is common.
 const UNKNOWN_WINDOW: u64 = 128_000;
-/// The least room past the brink, where the window has it: a command's output,
-/// some 12K tokens, and a short answer.
-const BRINK_ROOM: u64 = 16_384;
+/// Leave room for up to 12K tokens of tool output and a short answer.
+const FORCED_ROOM: u64 = 16_384;
 /// How long a cache is taken to live where its service does not say.
 pub(crate) const UNSAID_LIFE: Duration = Duration::from_mins(30);
 /// The most requests of an agent asked at rest: read from the cache, so many
@@ -18,15 +16,15 @@ pub(crate) const UNSAID_LIFE: Duration = Duration::from_mins(30);
 pub(crate) const REQUESTS_AT_REST: u8 = 10;
 /// Turns between reminders, so one is seen and does not nag.
 const REMIND_EVERY: u64 = 5;
-/// Nudges at the brink before lines are copied: one may be missed.
-const BRINK_NUDGES: u8 = 2;
+/// Forced nudges before copying begins; the model may miss one.
+const MAX_FORCED_NUDGES: u8 = 2;
 
 /// The figures a judgment reads, in tokens.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Reading {
     pub window: u64,
     pub used: u64,
-    /// What a fold of the waiting gists would leave; `None` if none waits.
+    /// Tokens left after folding pending gists; `None` if there are none.
     pub folded: Option<u64>,
     /// The newest turn.
     pub turn: u64,
@@ -40,7 +38,7 @@ impl Reading {
     }
 
     /// A fifth of the window, so that the next fold is long off.
-    pub(crate) fn aim(&self) -> u64 {
+    pub(crate) fn target(&self) -> u64 {
         self.window / 5
     }
 
@@ -49,10 +47,10 @@ impl Reading {
         self.window / 5 * 4
     }
 
-    /// A twentieth before the end, and never less than [`BRINK_ROOM`]; but in a
-    /// small window the mark itself.
-    pub(crate) fn brink(&self) -> u64 {
-        let room = (self.window / 20).max(BRINK_ROOM);
+    /// Leave at least a twentieth of the window or [`FORCED_ROOM`],
+    /// but never force compaction before the mark.
+    pub(crate) fn forced_at(&self) -> u64 {
+        let room = (self.window / 20).max(FORCED_ROOM);
         self.window.saturating_sub(room).max(self.mark())
     }
 
@@ -61,7 +59,7 @@ impl Reading {
         self.window / 10 * 3
     }
 
-    /// What the context holds once the waiting gists are shown.
+    /// Tokens after showing any pending gists.
     pub(crate) fn after_fold(&self) -> u64 {
         self.folded.unwrap_or(self.used)
     }
@@ -72,22 +70,22 @@ impl Reading {
         self.after_fold() >= self.enough()
     }
 
-    /// Whether the gists given bring the context down to the aim.
+    /// Whether the gists bring the context down to the target.
     pub(crate) fn suffices(&self) -> bool {
-        self.after_fold() <= self.aim()
+        self.after_fold() <= self.target()
     }
 
-    pub(crate) fn past_brink(&self) -> bool {
-        self.used > self.brink()
+    pub(crate) fn past_forced_threshold(&self) -> bool {
+        self.used > self.forced_at()
     }
 }
 
-/// What has been nudged in this excursion past the mark.
+/// Nudges issued since crossing the mark.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Told {
     /// The turn of the last nudge.
     last: Option<u64>,
-    brink: u8,
+    forced_nudges: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,13 +100,12 @@ pub(crate) enum Step {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Nudge {
-    pub brink: bool,
+    pub forced: bool,
     /// The excursion's first, which says all; a later one is a line.
     pub first: bool,
 }
 
-/// What to do, and what will then have been told. `lost` says that the provider
-/// has to read the whole request anew.
+/// Choose a step and update nudge history. If `lost`, the cache must be rebuilt.
 pub(crate) fn judge(reading: Reading, lost: bool, told: Told) -> (Step, Told) {
     let Reading {
         window,
@@ -123,29 +120,29 @@ pub(crate) fn judge(reading: Reading, lost: bool, told: Told) -> (Step, Told) {
     if used <= reading.mark() {
         return (Step::Rest, Told::default());
     }
-    let brink = reading.past_brink();
-    let enough = if brink { window / 2 } else { reading.enough() };
+    let forced = reading.past_forced_threshold();
+    let enough = if forced { window / 2 } else { reading.enough() };
     if folded.is_some_and(|left| left < enough) {
         return (Step::Fold, told);
     }
     let due = tools
-        && if brink {
-            told.brink < BRINK_NUDGES
+        && if forced {
+            told.forced_nudges < MAX_FORCED_NUDGES
         } else {
             told.last.is_none_or(|last| turn >= last + REMIND_EVERY)
         };
     if due {
         let nudge = Nudge {
-            brink,
+            forced,
             first: told.last.is_none(),
         };
         let told = Told {
             last: Some(turn),
-            brink: told.brink + u8::from(brink),
+            forced_nudges: told.forced_nudges + u8::from(forced),
         };
         (Step::Nudge(nudge), told)
     } else {
-        (if brink { Step::Copy } else { Step::Rest }, told)
+        (if forced { Step::Copy } else { Step::Rest }, told)
     }
 }
 

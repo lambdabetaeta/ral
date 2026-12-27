@@ -8,7 +8,7 @@ use super::{ContextRead, ContextRewrite};
 use crate::provider::Pick;
 use crate::record::{
     AgentId, Authored, Cause, Commit, FolderChange, LocalControl, LocalRow, Memory, NonEmpty,
-    Presentation, Sender, Status, Unavailable, Verb,
+    Sender, SideRow, Status, Unavailable, Verb,
 };
 use ral_core::data::FOValue;
 use ral_core::process::{Scope, ScopeNode};
@@ -319,7 +319,7 @@ impl AgentMailbox {
     /// generation; `None` once the agent has ended.
     pub(crate) fn fence(
         &self,
-        tail: NonEmpty<Presentation>,
+        tail: NonEmpty<SideRow>,
     ) -> Result<Option<(Commit, u64)>, Unavailable> {
         let id = self.id();
         let mut guard = self.run().lock()?;

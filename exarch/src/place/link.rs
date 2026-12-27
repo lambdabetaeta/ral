@@ -4,9 +4,9 @@ use super::words::{Greeting, Mark, Verdict, heard};
 use super::{LIVENESS, Place};
 use crate::agent::{Dialled, Engine, Factory, LaunchEngine, Reaper, undialled};
 use crate::app::Scratch;
+use crate::child_stderr::StderrCapture;
 use crate::failure::{LocationError, PlaceFailure, one_line};
-use crate::kept::Kept;
-use crate::record::{FarEngine, Here, Setting, Token};
+use crate::record::{FarEngine, Here, ShellLocation, Token};
 use crate::site::{Silent, site};
 use ral_core::authority::grant::value::Grant;
 use ral_core::carrier::Disconnect;
@@ -54,7 +54,7 @@ struct Dialler {
     first: Mutex<Option<Dialled>>,
 }
 
-/// What stops a wait, and how long it may still take from its beginning.
+/// Cancellation scope and maximum wait from the start.
 type Stop<'a> = (&'a Scope, Duration);
 
 /// A run's engines at `place`, under `ceiling`; the first is dialled already, unless `stop` ends
@@ -138,8 +138,8 @@ impl Drop for Dialler {
 }
 
 impl Factory for Dialler {
-    fn setting(&self) -> Setting {
-        Setting::At(self.route.name.clone())
+    fn setting(&self) -> ShellLocation {
+        ShellLocation::At(self.route.name.clone())
     }
 
     fn make(&self, origin: Origin, within: Option<&Scope>) -> Result<Engine, Disconnect> {
@@ -282,7 +282,7 @@ fn unstarted(error: &io::Error) -> PlaceFailure {
     PlaceFailure::Unstarted(ral_core::io::failure(error))
 }
 
-/// What comes up to the first newline, or to the end, or until it fills `room`.
+/// Read up to the first newline, EOF, or `room` bytes.
 fn first_line(
     stream: &mut channel::Stream,
     room: usize,
@@ -318,7 +318,7 @@ fn first_line(
 /// One process that reaches a place, which ends with this.
 pub(crate) struct Link {
     child: Child,
-    kept: Kept,
+    kept: StderrCapture,
 }
 
 impl Link {
@@ -333,7 +333,7 @@ impl Link {
             .args(words)
             .stdin(Stdio::from(far.try_clone()?))
             .stdout(Stdio::from(far));
-        let (child, kept) = Kept::spawn(&mut command)?;
+        let (child, kept) = StderrCapture::spawn(&mut command)?;
         Ok((near, Self { child, kept }))
     }
 

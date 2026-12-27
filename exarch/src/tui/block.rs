@@ -1,15 +1,15 @@
 //! The reader's atom.
 //!
 //! A session's scrollback is the view fold's own blocks, each carrying a
-//! [`Face`] in its slot: what this frontend derived for it as it landed, its
+//! [`BlockState`] in its slot: what this frontend derived for it as it landed, its
 //! [`Detail`] dials, and the visual rows it last rendered.  The fold decides
-//! what a block is and how long it lives; a face only draws it.  A burst —
+//! what a block is and how long it lives; the block state only draws it.  A burst —
 //! deliberation and the work it ordered — carries a dial per part, a diff card
 //! one, and an act with a text beneath it one.  Prose is product to read
 //! rather than process to reduce, and chrome is already a line or two, so both
 //! render whole.
 //!
-//! A face holds no rows: it draws them afresh, and the screen keeps those near
+//! The block state holds no rows: it draws them afresh, and the screen keeps those near
 //! the reader.
 
 use super::banner;
@@ -29,8 +29,7 @@ use ratatui::text::{Line, Span};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-/// What a view draws of its own, rendered fresh at the width its block is
-/// shown at.
+/// Unrecorded content rendered at the block's current width.
 #[derive(Clone)]
 pub(super) enum Chrome {
     /// The human's turn, tinted [`super::palette::PROMPT_INK`] and ruled
@@ -41,14 +40,13 @@ pub(super) enum Chrome {
     Legend,
     /// A card of the window's own, framed at the block's width.
     Framed(Card),
-    /// What the window itself says.
+    /// A window event.
     Event(Event),
 }
 
-/// What this frontend wrote beside a fold block as it landed: what the record
-/// cannot carry, because it is read off the stream around the block.
+/// Display data derived from the stream, not stored in the record.
 #[derive(Default)]
-pub(super) enum Gloss {
+pub(super) enum BlockNote {
     #[default]
     Bare,
     Prose(Fidelity),
@@ -63,7 +61,7 @@ pub(super) enum Gloss {
     Chrome(Chrome),
 }
 
-/// What a block draws as: its kind read through its gloss.
+/// A block kind combined with its display note.
 enum Shape<'a> {
     Prose {
         src: &'a str,
@@ -97,12 +95,12 @@ enum Shape<'a> {
 }
 
 impl<'a> Shape<'a> {
-    fn of(kind: &'a BlockKind, gloss: &'a Gloss) -> Self {
+    fn of(kind: &'a BlockKind, gloss: &'a BlockNote) -> Self {
         use BlockKind as K;
         match kind {
             K::Burst(burst) => {
                 let (answer_chars, floors) = match gloss {
-                    Gloss::Burst {
+                    BlockNote::Burst {
                         answer_chars,
                         floors,
                     } => (*answer_chars, Some(floors)),
@@ -117,7 +115,7 @@ impl<'a> Shape<'a> {
             K::Answer { text } => Self::Prose {
                 src: text,
                 fidelity: match gloss {
-                    Gloss::Prose(fidelity) => *fidelity,
+                    BlockNote::Prose(fidelity) => *fidelity,
                     _ => Fidelity::default(),
                 },
             },
@@ -145,24 +143,24 @@ impl<'a> Shape<'a> {
             },
             K::Turn { .. } => Self::Nothing,
             K::Aside => match gloss {
-                Gloss::Chrome(Chrome::Prompt(text)) => Self::Prompt(text),
-                Gloss::Chrome(Chrome::Event(event)) => Self::Event(event),
-                Gloss::Chrome(Chrome::Opening(card)) => Self::Opening(card),
-                Gloss::Chrome(Chrome::Legend) => Self::Legend,
-                Gloss::Chrome(Chrome::Framed(card)) => Self::Framed(card),
+                BlockNote::Chrome(Chrome::Prompt(text)) => Self::Prompt(text),
+                BlockNote::Chrome(Chrome::Event(event)) => Self::Event(event),
+                BlockNote::Chrome(Chrome::Opening(card)) => Self::Opening(card),
+                BlockNote::Chrome(Chrome::Legend) => Self::Legend,
+                BlockNote::Chrome(Chrome::Framed(card)) => Self::Framed(card),
                 _ => Self::Nothing,
             },
         }
     }
 
     /// How this block sits against the one above it.
-    fn stance(&self) -> Stance {
+    fn stance(&self) -> BlockSpacing {
         match self {
-            Self::Event(_) => Stance::Event,
-            Self::Tool(_) => Stance::Script,
-            Self::Burst { burst, .. } if burst.calls().next().is_some() => Stance::Script,
-            Self::Card { card, .. } if card.is_line() => Stance::Line,
-            _ => Stance::Apart,
+            Self::Event(_) => BlockSpacing::Event,
+            Self::Tool(_) => BlockSpacing::Script,
+            Self::Burst { burst, .. } if burst.calls().next().is_some() => BlockSpacing::Script,
+            Self::Card { card, .. } if card.is_line() => BlockSpacing::Line,
+            _ => BlockSpacing::Apart,
         }
     }
 
@@ -278,7 +276,7 @@ fn thinking_lines(burst: &Burst, open: &str) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// Nothing unfinished: see [`Face::draw`].
+/// Nothing unfinished: see [`BlockState::draw`].
 const UNSAID: (&str, u32) = ("", 0);
 
 /// Rows for what the human has typed and is still waiting on — prompts and the
@@ -296,7 +294,7 @@ pub(super) fn queued_prompt_rows(messages: &[String], width: u16, max_rows: usiz
 
     let mut out = Vec::new();
     for message in messages {
-        let prompt = Face::aside(Chrome::Prompt(message.clone()));
+        let prompt = BlockState::aside(Chrome::Prompt(message.clone()));
         let (railed, _) =
             prompt.railed(&BlockKind::Aside, width, AgentSlot::default(), None, UNSAID);
         let rows = trim_blanks(railed, Row::is_blank);
@@ -347,7 +345,7 @@ pub(super) fn lay_rows(
 
 /// How a block sits against the one above it.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum Stance {
+pub(super) enum BlockSpacing {
     #[default]
     Apart,
     Script,
@@ -356,7 +354,7 @@ pub(super) enum Stance {
     Line,
 }
 
-/// What stands at the foot of the rows laid so far.
+/// The boundary after the preceding rows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Above {
     Blank,
@@ -369,8 +367,8 @@ impl Above {
     /// The transcript's collapse rule, read by the screen, the live tail and
     /// the export alike: a block's opening blanks collapse against a blank row,
     /// and an event's or a one-line card's against work too.
-    pub(super) fn collapse(self, stance: Stance, rows: &[Row]) -> &[Row] {
-        let joins = matches!(stance, Stance::Event | Stance::Line);
+    pub(super) fn collapse(self, stance: BlockSpacing, rows: &[Row]) -> &[Row] {
+        let joins = matches!(stance, BlockSpacing::Event | BlockSpacing::Line);
         if self == Self::Blank || joins && self == Self::Work {
             &rows[rows.iter().take_while(|r| r.is_blank()).count()..]
         } else {
@@ -378,13 +376,13 @@ impl Above {
         }
     }
 
-    /// What a block of `stance` leaves below it, regardless of collapsed
-    /// leading rows; `None` if it has no rows.
-    pub(super) fn foot(stance: Stance, rows: &[Row]) -> Option<Self> {
+    /// The boundary after a block, or `None` if it has no rows.
+    /// Collapsing leading rows does not affect it.
+    pub(super) fn foot(stance: BlockSpacing, rows: &[Row]) -> Option<Self> {
         rows.last().map(|last| match stance {
             _ if last.is_blank() => Self::Blank,
-            Stance::Script | Stance::Event => Self::Work,
-            Stance::Apart | Stance::Line => Self::Other,
+            BlockSpacing::Script | BlockSpacing::Event => Self::Work,
+            BlockSpacing::Apart | BlockSpacing::Line => Self::Other,
         })
     }
 }
@@ -395,21 +393,21 @@ pub(super) struct Drawn {
     /// Visual rows the `∴` part holds; the rest are the `▸` part's.  `0` for
     /// every block that has only the one part.
     pub(super) thinking: usize,
-    pub(super) stance: Stance,
+    pub(super) stance: BlockSpacing,
 }
 
 /// How one fold block faces the reader — the slot this frontend keeps in it.
 #[derive(Default)]
-pub(super) struct Face {
-    gloss: Gloss,
+pub(super) struct BlockState {
+    gloss: BlockNote,
     /// A dial per [`Part`], by `part as usize`; `None` where the kind has none.
     dials: [Option<Dial>; 2],
 }
 
-impl Face {
-    /// The face a block of `kind` lands with, its deliberation born at
+impl BlockState {
+    /// The initial state of a block of `kind`, its deliberation born at
     /// `thinking`.
-    pub(super) fn new(kind: &BlockKind, gloss: Gloss, thinking: Detail) -> Self {
+    pub(super) fn new(kind: &BlockKind, gloss: BlockNote, thinking: Detail) -> Self {
         let run = |at, floor| Some(Dial { at, floor });
         let dials = match kind {
             BlockKind::Burst(_) => [
@@ -430,7 +428,7 @@ impl Face {
 
     pub(super) fn aside(chrome: Chrome) -> Self {
         Self {
-            gloss: Gloss::Chrome(chrome),
+            gloss: BlockNote::Chrome(chrome),
             ..Self::default()
         }
     }
@@ -438,7 +436,7 @@ impl Face {
     /// Weigh a burst's deliberation against the prose it became, reporting
     /// whether that moved it.
     pub(super) fn set_answer_chars(&mut self, chars: u32) -> bool {
-        let Gloss::Burst { answer_chars, .. } = &mut self.gloss else {
+        let BlockNote::Burst { answer_chars, .. } = &mut self.gloss else {
             return false;
         };
         let moved = *answer_chars != chars;
@@ -448,7 +446,7 @@ impl Face {
 
     /// Stamp `call` with the context floor it was made under, once.
     pub(super) fn stamp(&mut self, call: BlockId, floor: u8) {
-        if let Gloss::Burst { floors, .. } = &mut self.gloss {
+        if let BlockNote::Burst { floors, .. } = &mut self.gloss {
             let _ = floors.entry(call).or_insert(floor);
         }
     }
@@ -576,8 +574,8 @@ impl Face {
                 // The two parts meet under the collapse rule, so the run's
                 // leading blank never doubles the deliberation's.
                 let run = Row::rail(body, Some(glyph));
-                let above = Above::foot(Stance::Apart, &rows).unwrap_or(Above::Other);
-                rows.extend_from_slice(above.collapse(Stance::Apart, &run));
+                let above = Above::foot(BlockSpacing::Apart, &rows).unwrap_or(Above::Other);
+                rows.extend_from_slice(above.collapse(BlockSpacing::Apart, &run));
             }
             return (rows, split);
         }

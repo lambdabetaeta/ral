@@ -12,7 +12,7 @@ use crate::page::messages::{
     FolderRequestId, JobId, ModelMenu, PickedFolder, ProductBootstrap, ProductCapabilities,
     Profile, SignInServiceInfo,
 };
-use exarch::provider::{Holdings, Tuning, oauth};
+use exarch::provider::{ProviderStores, Tuning, oauth};
 use exarch::runs;
 use exarch::window::{self, Named, Opening};
 use ral_core::sync::LockExt;
@@ -55,7 +55,7 @@ impl Emitter {
         }
         if registered(&held, &self.attempt).is_ok() {
             *held = None;
-            let explained = !matches!(end, End::Unexplained);
+            let explained = !matches!(end, End::Unknown);
             publish(
                 &self.app,
                 &self.attempt,
@@ -207,7 +207,9 @@ fn converse(
     app: AppHandle,
     runtime: RuntimeMode,
     attempt: String,
-    begin: impl FnOnce(&Holdings, Box<dyn Fn() + Send>) -> Result<Opening, String> + Send + 'static,
+    begin: impl FnOnce(&ProviderStores, Box<dyn Fn() + Send>) -> Result<Opening, String>
+    + Send
+    + 'static,
 ) -> Result<(), String> {
     let holdings = app.state::<Accounts>().resolved()?.clone();
     let desktop = *app.state::<&'static DesktopApp>();

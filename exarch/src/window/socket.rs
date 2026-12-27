@@ -2,8 +2,8 @@
 
 use super::words::{ToRun, send};
 use crate::app::{App, WINDOWS, parse_run_name};
+use crate::child_stderr::ended;
 use crate::failure::one_line;
-use crate::kept::ended;
 use crate::place::Link;
 use crate::record::Token;
 #[cfg(unix)]

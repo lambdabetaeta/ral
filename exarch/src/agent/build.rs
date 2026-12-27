@@ -56,7 +56,7 @@ pub struct LaunchConfig {
     pub disk_warn_bytes: Option<u64>,
     pub fuel: u32,
     pub search: bool,
-    pub bureau: Arc<crate::provider::Bureau>,
+    pub bureau: Arc<crate::provider::ProviderSource>,
     pub roles: crate::provider::roles::Roles,
 }
 
@@ -78,7 +78,7 @@ impl LaunchConfig {
             disk_warn_bytes: None,
             fuel: 0,
             search: false,
-            bureau: Arc::new(crate::provider::Bureau::scripted([])),
+            bureau: Arc::new(crate::provider::ProviderSource::scripted([])),
             roles: crate::provider::roles::Roles::default(),
         }
     }

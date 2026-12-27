@@ -1,13 +1,13 @@
 //! The envelope borrows commit syntax; sealing never reconstructs input bytes.
 
-use super::{DecodeFailure, Line, Range, Sum, Unsealed};
+use super::{Checksum, DecodeFailure, Line, Range, Unsealed};
 use ral_core::data::json::{
     JsonDocument, JsonFormat, JsonRef, decode_structural, serialize_structural,
 };
 use ral_core::fact::{DecodeCause, JsonShape};
 use serde::{Deserialize, Serialize};
 
-/// What a line seals.
+/// The timestamp and payload covered by a line's checksum.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Body<L> {
@@ -18,7 +18,7 @@ pub(super) struct Body<L> {
 #[derive(Debug)]
 pub(super) struct SealedLine<'a> {
     document: JsonDocument<'a>,
-    pub(super) sum: Sum,
+    pub(super) sum: Checksum,
     commit: Range<usize>,
 }
 
@@ -38,7 +38,7 @@ impl SealedLine<'_> {
 pub(super) fn unseal(line: &[u8]) -> Result<SealedLine<'_>, Unsealed> {
     let document = JsonDocument::parse(line).map_err(Unsealed::Syntax)?;
     let (sealed, commit) = envelope(document.root()).map_err(Unsealed::Shape)?;
-    let actual = Sum::of(commit.source());
+    let actual = Checksum::of(commit.source());
     if sealed != actual.to_string() {
         return Err(Unsealed::Sum { sealed, actual });
     }
@@ -91,7 +91,7 @@ fn envelope<'d, 'a>(value: JsonRef<'d, 'a>) -> Result<(String, JsonRef<'d, 'a>),
 
 /// A sealed line, as tests write one.
 #[cfg(test)]
-pub(super) fn seal(at_unix_ms: u64, line: &Line) -> (Sum, Vec<u8>) {
+pub(super) fn seal(at_unix_ms: u64, line: &Line) -> (Checksum, Vec<u8>) {
     enclose(&encode(at_unix_ms, line))
 }
 
@@ -101,8 +101,8 @@ pub(super) fn encode(at_unix_ms: u64, line: &Line) -> Vec<u8> {
 }
 
 /// The line holding an already-encoded body.
-pub(super) fn enclose(commit: &[u8]) -> (Sum, Vec<u8>) {
-    let sum = Sum::of(commit);
+pub(super) fn enclose(commit: &[u8]) -> (Checksum, Vec<u8>) {
+    let sum = Checksum::of(commit);
     let mut line = format!(r#"{{"sum":"{sum}","commit":"#).into_bytes();
     line.extend_from_slice(commit);
     line.push(b'}');

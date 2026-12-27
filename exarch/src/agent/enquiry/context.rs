@@ -1,7 +1,7 @@
 //! The context family of the enquiries.
 
 use crate::agent::gauge::judge::{Reading, thousands};
-use crate::agent::nudge::Rest;
+use crate::agent::nudge::IdleQuestion;
 use crate::enquiry::{Grep, GrepScope};
 use crate::failure::{ContextFailure, ExarchFailure};
 use crate::record::{LocalTranscript, NonEmpty, Span, Stretch};
@@ -69,8 +69,8 @@ impl Dispatch<'_> {
             .iter()
             .fold(gists.first.span, |all, gist| all.hull(gist.span));
         let turns = all.to_string();
-        // Past the brink one gist over everything is enough.
-        let fill = self.reading()?.past_brink();
+        // Past the forced threshold, one gist can cover everything.
+        let fill = self.reading()?.past_forced_threshold();
         let filled = self.body.log.context().gistable(&gists, fill);
         let filled = filled.map_err(|cause| {
             let error = refused("exarch-context `gist", cause);
@@ -95,7 +95,7 @@ impl Dispatch<'_> {
         let reading = self.reading()?;
         // exarch's own question ends with a list that suffices.
         if self.body.nudges.asking() && reading.suffices() {
-            self.body.nudges.rest = Rest::Asking(0);
+            self.body.nudges.rest = IdleQuestion::Asking(0);
         }
         sync_answer(&self.body.log)?;
         let mut answer = self.reckoning(&taken, reading);
@@ -117,7 +117,7 @@ impl Dispatch<'_> {
             thousands(reading.after_fold())
         );
         if !reading.suffices() {
-            let _ = write!(answer, "\nThe aim is {}", thousands(reading.aim()));
+            let _ = write!(answer, "\nThe aim is {}", thousands(reading.target()));
             if let Some((span, bytes)) = self.body.log.context().largest_whole() {
                 let tokens = thousands(self.body.gauges.rate().tokens(bytes));
                 let _ = write!(

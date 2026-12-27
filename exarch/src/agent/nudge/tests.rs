@@ -194,10 +194,10 @@ fn an_opening_line_stands_in_the_table_and_can_forge_no_row() {
     };
     let outline = log
         .context()
-        .outline(|bytes| bytes as u64 / 4, reading.aim(), true);
+        .outline(|bytes| bytes as u64 / 4, reading.target(), true);
     for first in [true, false] {
-        for brink in [true, false] {
-            let nudge = Nudge { brink, first };
+        for forced in [true, false] {
+            let nudge = Nudge { forced, first };
             let rows = ask_for_gists(nudge, reading, Some(&outline), &log);
             let (all, system) = said(&rows);
             for theirs in ["quote", "second", "499", "zzz"] {

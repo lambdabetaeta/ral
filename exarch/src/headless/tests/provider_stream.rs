@@ -451,7 +451,7 @@ fn an_s1_failure_prevents_the_initial_or_retried_http_request() {
     for retry in [false, true] {
         let mut root = testkit::trunk(true);
         let recorder = root.emitter().clone();
-        let fail_s1 = |recorder: &crate::port::Emitter| {
+        let fail_s1 = |recorder: &crate::agent_directory::Emitter| {
             recorder.before_sync(|| Err(io::Error::other("S1 fixture failure")));
         };
         let server = if retry {

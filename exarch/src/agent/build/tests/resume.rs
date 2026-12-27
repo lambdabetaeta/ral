@@ -1,7 +1,7 @@
 use super::*;
 use crate::agent::recover::{Assembled, preflight, reopenable};
 use crate::provider::credential::CredentialStore;
-use crate::provider::{Bureau, Holdings};
+use crate::provider::{ProviderSource, ProviderStores};
 use crate::record::recover::{Admitted, Outcome, ResumeOptions, ValidatedTree, admit, plan, scan};
 use crate::record::{Schedule, ScheduleOrigin, Selected, Status, Transcript};
 use genai::chat::ChatRole;
@@ -44,7 +44,7 @@ pub(super) fn started(dir: &OwnDir, tag: &str) -> Agent {
 /// A launch with a script for each helper reopened on a model not the launch's.
 fn resume_config(dir: &OwnDir) -> LaunchConfig {
     LaunchConfig {
-        bureau: Arc::new(Bureau::scripted(
+        bureau: Arc::new(ProviderSource::scripted(
             std::iter::repeat_with(Script::new).take(4),
         )),
         ..launch_config(dir, 3)
@@ -133,7 +133,7 @@ fn a_lost_helpers_descendants_are_closed_and_never_booted() {
     let malformed = RecordedGrants::decode(&ral_core::data::FOValue::Unit).unwrap();
     tree.replay.head_mut(ids[0]).started.grants = malformed;
     let cfg = LaunchConfig {
-        bureau: Arc::new(Bureau::Live(Holdings::offline_for_test(
+        bureau: Arc::new(ProviderSource::Live(ProviderStores::offline_for_test(
             CredentialStore::default(),
         ))),
         ..launch_config(&dir, 3)
@@ -220,7 +220,9 @@ fn a_reopened_helper_keeps_its_recorded_model_without_a_listing() {
     let mut store = CredentialStore::default();
     store.declare(account.clone());
     account.save("sk-test".into());
-    let bureau = Arc::new(Bureau::Live(Holdings::offline_for_test(store)));
+    let bureau = Arc::new(ProviderSource::Live(ProviderStores::offline_for_test(
+        store,
+    )));
     let (tree, admitted, _) = planned(&dir);
     let cfg = LaunchConfig {
         bureau,

@@ -2,7 +2,7 @@
 //! sign-ins behind them, changed from inside a running session.
 //!
 //! [`ProvidersOverlay`] is display and input only; [`input`] drives it and
-//! applies each [`Action`] through the [`Wallet`], live in the store as well
+//! applies each [`Action`] through the [`AccountStore`], live in the store as well
 //! as on disk — the same split `login.rs` makes.
 
 use super::app::{App, CommandCtx, Input, Overlay};
@@ -10,11 +10,11 @@ use super::login::LoginOverlay;
 use super::overlay::{self, Anchor};
 use super::palette::{CYAN, Col, LIME, ORANGE, PURPLE, RED, SLATE};
 use super::text;
-use crate::provider::Bureau;
+use crate::account_store::{AccountStore, Writing};
+use crate::provider::ProviderSource;
 use crate::provider::accounts::{Entry, Source, entries};
 use crate::provider::identity;
 use crate::provider::oauth;
-use crate::wallet::{Wallet, Writing};
 use ral_core::sync::LockExt;
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
@@ -131,7 +131,7 @@ enum Mode {
     Confirm { ask: String, then: Action },
 }
 
-/// A change to the wallet's holdings.
+/// A change to stored accounts.
 pub(super) enum Change {
     SetKey {
         entry: Entry,
@@ -231,11 +231,11 @@ pub(super) struct ProvidersOverlay {
     status: Option<Result<String, String>>,
     /// A change is being made, and only a cancel is heard.
     changing: bool,
-    wallet: Wallet,
+    wallet: AccountStore,
 }
 
 impl ProvidersOverlay {
-    fn new(entries: Vec<Entry>, wallet: Wallet) -> Self {
+    fn new(entries: Vec<Entry>, wallet: AccountStore) -> Self {
         Self {
             entries,
             vault: wallet.keychain.vault().to_string(),
@@ -550,7 +550,7 @@ impl ProvidersOverlay {
     }
 }
 
-pub(super) fn providers(app: &mut App, bureau: &Bureau) {
+pub(super) fn providers(app: &mut App, bureau: &ProviderSource) {
     let Some(holdings) = bureau.holdings() else {
         let focused = app.tabs.focused();
         app.push_error(
@@ -577,7 +577,7 @@ pub(super) fn input(
     app: &mut App,
     ctx: &CommandCtx<'_>,
 ) -> bool {
-    let Some(holdings) = ctx.bureau.ok().and_then(Bureau::holdings) else {
+    let Some(holdings) = ctx.bureau.ok().and_then(ProviderSource::holdings) else {
         return false;
     };
     if o.changing && !matches!(input, Input::Cancel) {
@@ -679,7 +679,7 @@ fn note_if_running(app: &mut App, id: &str, text: &str) {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
-    use crate::provider::Holdings;
+    use crate::provider::ProviderStores;
     use crate::provider::credential::CredentialStore;
     use crate::tui::app::tests::{app_for_host, ctx};
     use ratatui::crossterm::event::{KeyEvent, KeyModifiers};
@@ -694,7 +694,8 @@ mod tests {
             }
             let mut host = crate::agent::testkit::host(crate::agent::testkit::trunk(false));
             let (mut app, _served) = app_for_host(&mut host);
-            let bureau = Bureau::Live(Holdings::offline_for_test(CredentialStore::default()));
+            let bureau =
+                ProviderSource::Live(ProviderStores::offline_for_test(CredentialStore::default()));
             let ctx = CommandCtx {
                 bureau: Ok(&bureau),
                 ..ctx()

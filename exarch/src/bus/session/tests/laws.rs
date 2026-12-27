@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::picture::{Picture, tests::SEEN};
-use crate::provider::Thinker;
+use crate::provider::ReplyAuthor;
 use genai::chat::MessageContent;
 
 struct Run {
@@ -23,13 +23,13 @@ enum Sent {
     Changes,
 }
 
-fn thought_reply(text: &str) -> (ChatMessage, Option<Thinker>) {
+fn thought_reply(text: &str) -> (ChatMessage, Option<ReplyAuthor>) {
     let parts = vec![
         ContentPart::ThoughtSignature("signed".into()),
         ContentPart::ReasoningContent("thought".into()),
         ContentPart::Text(text.into()),
     ];
-    let thinker = Thinker {
+    let thinker = ReplyAuthor {
         signer: "key".into(),
         model: "claude-opus-5-6".into(),
         sendable: None,

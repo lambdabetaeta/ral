@@ -1,17 +1,17 @@
 ---
 generated_at_commit: 6d83f59bcc5a75f5bc4d57bf22a3eed13698f85b
 generated_at_date: 2026-12-27
-covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.rs]
+covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/account_store.rs]
 ---
 
 # Map: exarch / provider
 
-**`provider.rs` is the LLM facade over genai; this page maps identity, credentials, bureau, catalogs, streaming, retry and usage modules.** History belongs to the transcript; the provider only sends a request and parses the reply. The design is [[design/providers|providers]], the failure half is [[internals/provider-fault-recovery|provider-fault-recovery]].
+**`provider.rs` is the LLM facade over genai; this page maps identity, credentials, provider sources, catalogs, streaming, retry and usage modules.** History belongs to the transcript; the provider only sends a request and parses the reply. The design is [[design/providers|providers]], the failure half is [[internals/provider-fault-recovery|provider-fault-recovery]].
 
 ## Facade
 
 - `provider.rs`: `Provider`, `Backend`, `Selected`, `Admission` and `Submission` (the model's own request, or an errand; `unrecorded` admits a request made for no agent), shared by the attempt loop, credential refresh, catalog and meters; `fetch_json`, the request of the catalog and meters, admitted immediately before its send, and `json_body`, the status check and decode it shares with sign-in (pricing and the OAuth flows send their own requests); `named`; `credentials_dir`, the folder that holds an app's keys and sign-ins, `move_credentials`, which a program's start calls for what an earlier version kept outside it, and `credential_places`, what a sandbox hides.
-- `bureau.rs`: `Named` is what of a `Pick` crosses to a run, and `Bureau::pick` finds it; `Bureau::build` mints providers from a `Choice` and `Bureau::reopen` rebuilds a recorded `Selected`, offline; `Holdings` bundles the engine, the credential store and the model catalog that an application shares.
+- `source.rs`: `Named` is what of a `Pick` crosses to a run, and `ProviderSource::pick` finds it; `ProviderSource::build` mints providers from a `Choice` and `ProviderSource::reopen` rebuilds a recorded `Selected`, offline; `ProviderStores` bundles the engine, the credential store and the model catalog that an application shares.
 - `scripted.rs`: `Script`, canned replies for `Backend::Scripted`.
 
 ## Identity and credentials
@@ -20,7 +20,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 - `credential.rs`: `Credential` (a key, a sign-in or none; `prepare`, `auth_data`) and `Access`, the environment's, the saved one and a declared service's fall-back to none, which every clone of an `Account` shares; `Account::{credential, is_available, tails}`; `CredentialStore`, the known accounts (`resolve_and_scrub`, `of`, `hand_on`), which only a reading changes: `begin` numbers it, `renew` takes on the declarations and sign-ins and `keep` one key, each only of the latest, and `suspend` drops an account until a reading finds it; `Secret` and `redacted`; the `seal` and `erase` scrub.
 - `keychain.rs`: `Keychain::for_app`, the platform credential manager behind one `keyring` entry per `(app, account id)`, which holds a key and its address, with an owner-only `credentials/keys.json` fallback; `Vault` says where secrets land.
 - `accounts.rs`: the rows an accounts screen draws (`Entry`, `Source`), `declare_endpoint`, `checked_key`, `find`.
-- `../wallet.rs`: `Wallet` (`of`, `prepare`, `swept`, `read`), `refresh`, the one reading of the stores, and `change`, the one route by which a product changes its keys and declarations: only it gives a `Writing` (`set_key`, `forget_key`, `add_endpoint`, `undeclare`), and it reads the stores after it. `keep_open` reads and writes `exarchate-idle` in the same declarations file, which an app offers as a choice.
+- `../account_store.rs`: `AccountStore` (`of`, `prepare`, `swept`, `read`), `refresh`, the one reading of the stores, and `change`, the one route by which a product changes its keys and declarations: only it gives a `Writing` (`set_key`, `forget_key`, `add_endpoint`, `undeclare`), and it reads the stores after it. `keep_open` reads and writes `exarchate-idle` in the same declarations file, which an app offers as a choice.
 - `oauth/`: `mod.rs` (`OAuthToken`, `Grant`, `SignIn`, `Method`, `login_flow`, `Revocation`, the flat store schema, `RefreshError`); `chatgpt.rs`, `codex.rs`, `grok.rs` (issuer-specific flows); `session.rs` (`CredentialHandle`, `StoreLease`, the process-lived refresh executor, `DEADLINE`, `EXCHANGE_BUDGET`); `loopback.rs` (the browser-callback listener, `CALLBACK_PATH`).
 
 ## Catalogs and selection
@@ -28,14 +28,14 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 - `models.rs`: `Account::listing` and `ModelCatalog::{listing, fetch, endpoints}` (`Account::listing` is what was last told, at any age; `listing` answers it if fresh and the `ListingNeed` accepts it, else fetches; the disk cache), `LiveSource`, `Listed`, `ProviderEndpoint` (an endpoint without a tag is no upstream, and is not listed), `list_login`, `plan_models`; `models/native.rs`: one `Native` row each for Anthropic, Gemini and the OpenAI shape every other service answers, with `Native::of` the only adapter pick.
 - `listing.rs`: `FetchState`, `Fetches` and `Listing`, the picker-side background fetching shared by the TUI and the desktop window.
 - `state.rs`: `State` (account, model, via; tuning never persisted), `Opening` (`Named`, `Restored`, `Choose`), `named`.
-- `roles.rs`: `Roles`, models bound to names by `--role` for spawned agents, minted once at launch through `Bureau::build`.
+- `roles.rs`: `Roles`, models bound to names by `--role` for spawned agents, minted once at launch through `ProviderSource::build`.
 - `via.rs`: `Via`, the ordered upstream tags sent as `provider.order` with fallbacks off. `TryFrom<Vec<String>>` is its one constructor, so the flag, the saved state, a record and the picker all meet its checks.
 - `request.rs`: `Request<'a>` borrows its inputs, including the system prompt; `Tuning`, `EFFORT_LADDER` and per-request `ChatOptions`; `tools.rs`: `ToolSpec`, `Toolset`, `RAL`, `THINKING`, `CALL_TIMEOUT_SECS` (60 s default) and `DESCRIPTION_MAX` (60 characters); dispatch is on [[map/exarch/tools|tools]].
 
 ## Allowances and cost
 
-- `allowance.rs`: `Allowance`, `Scope`, `Consumption`, `read` (a meter under a credential), `Survey`; `allowance/meters/`: `codex.rs` and `openrouter.rs`, one module per `Meter` variant.
-- `rations.rs`: `Standing`, what a service has said to one credential, its listing included, and `Credential::{check, meter, settle, reading, climb, land, answer}` over it.
+- `allowance.rs`: `Allowance`, `Scope`, `Consumption`, `read` (a meter under a credential), `AllowanceFetches`; `allowance/meters/`: `codex.rs` and `openrouter.rs`, one module per `Meter` variant.
+- `rations.rs`: `AccountReading`, what a service has said to one credential, its listing included, and `Credential::{check, meter, settle, reading, climb, land, answer}` over it.
 - `pricing.rs`: the OpenRouter catalog, kept in the app's state directory (which no confined agent may write) and asked for again only when a day old, the kept one serving however old where it cannot be; a process reads it once, asking in the background until it has one (a start waits for the first ask alone, at most 10 s), `price`, `ModelPricing::dollars`, `ModelCaps` (whose `sees` reads the input modalities), and the native DeepSeek rate table.
 - `usage.rs`: `Usage` (with `unreported`, `unpriced`, `searched`, `measured_input`, `exact_dollars`), `UsageParts` and `humanize_tokens`, the one token formatter.
 
@@ -43,7 +43,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 
 - `transport.rs`: `Pool`, the process-wide tokio runtime, the one HTTP client, genai over it; `await_pricing`. The prompt-cache key names the agent and its exarchate, and comes with each request (`Agent::cache_key`).
 - `stream.rs`: `Provider::complete`, the admitted streaming attempt loop; `Delta`, `StepOut`, `Served` and `step_out_from_end`.
-- `thinking.rs`: `Provider::screen`, what of a past message the model asked takes: a line for each picture it cannot see, and the thoughts it takes back, by their `Thinker`; `keep_thoughts` and `Order`, which of a Claude's own reply can ever be sent back.
+- `thinking.rs`: `Provider::screen`, what of a past message the model asked takes: a line for each picture it cannot see, and the thoughts it takes back, by their `ReplyAuthor`; `keep_thoughts` and `Order`, which of a Claude's own reply can ever be sent back.
 - `genai_request.rs`: `manufacture` and `Sealed`, the one builder of an owned `genai::ChatRequest`, which sends exarch's system messages in place as bracketed user ones; `tool_defs`.
 - `retry.rs`: `retry_with_backoff`, `PATIENCE`, `Refusal::deferred`.
 - `error.rs`: `ProviderError`, `Refusal`, `Limit`, `Fault`, `from_genai`; `error/wording.rs`: the one wording of a library error into `crate::failure::ServiceFailure` (`chat_failure`, `worded`, `worded_struck`); `failure/response.rs` reads response bodies, OpenRouter's relay envelope included, and `failure/credential.rs` holds `CredentialFailure` ([[map/exarch|exarch]]); `reset.rs`: `at`, `unwaitable`, `limit`, `BODY_KEYS`.

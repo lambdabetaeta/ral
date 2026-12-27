@@ -3,7 +3,7 @@
 
 use super::WindowEvent;
 use super::words::{NumberedAction, SentAction, ToRun, send};
-use crate::port::ContextRewrite;
+use crate::agent_directory::ContextRewrite;
 use crate::record::{
     AgentId, Commit, Control, Ledger, NonEmpty, PostId, Record, Sender, Token, grouped, joined,
 };
@@ -23,11 +23,11 @@ pub(super) struct ActionSender {
     borne: Vec<(u64, u64)>,
     /// The posts this window sent.
     posted: BTreeSet<(AgentId, PostId)>,
-    held: Vec<Held>,
+    held: Vec<ReturnedPrompts>,
 }
 
 /// Words to give back once their `line` is certified; `lost` if nobody asked for them.
-struct Held {
+struct ReturnedPrompts {
     line: u64,
     agent: AgentId,
     texts: Vec<String>,
@@ -193,7 +193,7 @@ impl ActionSender {
             .map(|run| joined(run.into_iter()))
             .collect();
         if !texts.is_empty() {
-            self.held.push(Held {
+            self.held.push(ReturnedPrompts {
                 line,
                 agent,
                 texts,

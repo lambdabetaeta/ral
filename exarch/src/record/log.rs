@@ -1,12 +1,12 @@
 //! Physical lines, and the run log as a value.
 
 use super::context::Context;
-use super::decision::{Decision, Pre, Stepped};
+use super::decision::{BeforeLine, Decision, LineEffect};
 use super::recover::{Recovered, Unwritten, failed};
 use super::{
-    AgentId, Cause, Commit, Control, ControlState, Cursor, FarEngine, Forest, Line, Locus, Node,
-    NonEmpty, Post, PostId, RECORD, Record, Recorded, RecordedFolder, Refusal, Sandbox, Seq,
-    Setting, Started, Sum, Token, Transcript, fold_transcripts, transcript_witness,
+    AgentId, Cause, Checksum, Commit, Control, ControlState, Cursor, FarEngine, Forest, Line,
+    Locus, Node, NonEmpty, Post, PostId, RECORD, Record, Recorded, RecordedFolder, Refusal,
+    Sandbox, Seq, ShellLocation, Started, Token, Transcript, fold_transcripts, transcript_witness,
 };
 use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage};
 use crate::policy::Profile;
@@ -33,7 +33,7 @@ use raw::{enclose, encode, unseal};
 enum Unsealed {
     Syntax(JsonSyntaxFailure),
     Shape(DecodeFailure),
-    Sum { sealed: String, actual: Sum },
+    Sum { sealed: String, actual: Checksum },
     Records(DecodeFailure),
 }
 
@@ -62,7 +62,7 @@ impl From<Unsealed> for RecordLineFailure {
 pub(in crate::record) struct PhysicalLine {
     number: u64,
     bytes: Range<u64>,
-    sum: Sum,
+    sum: Checksum,
     at_unix_ms: u64,
     line: Line,
 }
@@ -247,7 +247,7 @@ pub(crate) fn commit_line(line: &Line) -> Vec<u8> {
 }
 
 #[cfg(test)]
-pub(crate) fn parse_line(bytes: &[u8]) -> Option<(Sum, Line)> {
+pub(crate) fn parse_line(bytes: &[u8]) -> Option<(Checksum, Line)> {
     let line = PhysicalLine::parse(1, 0..bytes.len() as u64, bytes).ok()?;
     Some((line.sum, line.line))
 }
@@ -416,8 +416,8 @@ impl Ledger {
     }
 
     /// The state the next line is applied to.
-    fn pre(&self, at: u64) -> Pre<'_> {
-        Pre {
+    fn pre(&self, at: u64) -> BeforeLine<'_> {
+        BeforeLine {
             number: self.written.commit.saturating_add(1),
             stamp: at,
             forest: &self.forest,
@@ -460,7 +460,7 @@ impl Ledger {
     }
 
     /// Step the folds over an applied line that ends at `written`.
-    fn step(&mut self, written: Cursor, stepped: Stepped) {
+    fn step(&mut self, written: Cursor, stepped: LineEffect) {
         self.written = written;
         self.forest.install(stepped.delta);
         self.agents.extend(stepped.touched);
@@ -481,7 +481,7 @@ pub(crate) struct Replay {
     /// The transcripts of the open agents.
     contexts: BTreeMap<AgentId, Context>,
     heads: BTreeMap<AgentId, Head>,
-    setting: Setting,
+    setting: ShellLocation,
     sandbox: Option<Sandbox>,
     /// The agent that was last told of the folders, all of them.
     briefed: Option<AgentId>,
@@ -496,7 +496,7 @@ impl Replay {
             ledger: Ledger::new(),
             contexts: BTreeMap::new(),
             heads: BTreeMap::new(),
-            setting: Setting::Here,
+            setting: ShellLocation::Here,
             sandbox: None,
             briefed: None,
             engines: Vec::new(),
@@ -532,7 +532,7 @@ impl Replay {
             ..
         }) = act
         {
-            self.setting = Setting::of(place.as_ref(), *machine, *tools);
+            self.setting = ShellLocation::of(place.as_ref(), *machine, *tools);
         }
         for commit in &commits {
             for row in commit.records() {
@@ -583,7 +583,7 @@ impl Replay {
         &self.run_dir
     }
 
-    pub(crate) fn setting(&self) -> &Setting {
+    pub(crate) fn setting(&self) -> &ShellLocation {
         &self.setting
     }
 
@@ -681,7 +681,7 @@ impl Draft {
     }
 
     /// The state the next line is applied to.
-    pub(super) fn pre(&self) -> Pre<'_> {
+    pub(super) fn pre(&self) -> BeforeLine<'_> {
         self.replay.ledger.pre(self.at)
     }
 
@@ -776,7 +776,7 @@ impl Log {
     }
 
     /// The state the next line is applied to.
-    pub(crate) fn pre(&self, at: u64) -> Pre<'_> {
+    pub(crate) fn pre(&self, at: u64) -> BeforeLine<'_> {
         self.ledger.pre(at)
     }
 

@@ -1,10 +1,6 @@
-//! What a service has said to one credential, shared by every agent and
-//! frontend in the process: its listing
-//! ([`ModelCatalog`](super::models::ModelCatalog)), the last reading of its
-//! meter, and the instants refusals said it is held until — every model for a
-//! spent allowance, one for a rate. Those last two are fed on the one road every
-//! request travels, `Provider::complete`; read by the ration gauge and by
-//! `/limits`.
+//! Agents and frontends share each credential's listing, meter reading, and holds.
+//! [`super::Provider::complete`] updates readings and holds. An exhausted allowance
+//! holds all models; a rate limit holds one.
 
 use super::allowance::{Allowance, Scope};
 use super::credential::Credential;
@@ -19,8 +15,8 @@ use std::time::{Duration, Instant};
 const INTERVAL: Duration = Duration::from_mins(2);
 
 #[derive(Debug, Default)]
-pub(super) struct Standing {
-    /// What the service last listed.
+pub(super) struct AccountReading {
+    /// Latest model listing.
     pub(super) listing: Option<CacheEntry>,
     /// The last reading, whole; empty until one lands.
     reading: Vec<Allowance>,
@@ -35,7 +31,7 @@ pub(super) struct Standing {
     told: HashMap<Scope, Latch>,
 }
 
-impl Standing {
+impl AccountReading {
     /// The refusal a request for `model` meets unsent: the later hold on it,
     /// when that lies past what the retry loop waits in place. A nearer one is
     /// let through, for the provider's own refusal to be waited out there.
@@ -115,7 +111,7 @@ impl Credential {
     /// climbed on latches every agent asking with this credential shares.
     pub(super) fn climb(&self, ladder: &[u32]) -> Vec<Allowance> {
         self.standing(|said| {
-            let Standing { reading, told, .. } = said;
+            let AccountReading { reading, told, .. } = said;
             reading
                 .iter()
                 .filter(|a| {
@@ -143,7 +139,7 @@ impl Credential {
     }
 
     /// `f` on what has been said, locked for exactly that call.
-    pub(super) fn standing<R>(&self, f: impl FnOnce(&mut Standing) -> R) -> R {
+    pub(super) fn standing<R>(&self, f: impl FnOnce(&mut AccountReading) -> R) -> R {
         f(&mut self.standing.lock_ignore_poison())
     }
 }

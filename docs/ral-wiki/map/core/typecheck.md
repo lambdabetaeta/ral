@@ -22,7 +22,7 @@ covers_paths: [core/src/typecheck.rs, core/src/typecheck/]
   - `MAX_UNIFY_DEPTH` is defined in `ty/site.rs`; the unifier enforces it as `TypeTooDeep`.
 - `builtins.rs` — `Decl`, `Manifest`, `Convention::{Value, Argv}`: builtin declarations and their closed schemes; `Manifest::argv_builtins` enumerates argv declarations; `builtin_type_hint` shows their types.
 - `table.rs`, `table/` — `Table`, `Key`, `Holds`, `Vocab`, `declared(Form)` with `Form::{Within, Grant, Rc, Plugins}`: the declared shape of an option record. A total table is a closed record type, a partial one is only written ([[design/records-and-maps|records-and-maps]]). `table/grant.rs` holds `GRANT`, `EXEC`, `FS`; `table/manifest.rs` holds the plugin `MANIFEST` and `ADDS`, the vocabulary of what a plugin adds, generated from `hook_events!` (reading `fact::hook` rather than `shell` or `protocol`, [[invariants/core-is-layered|core-is-layered]]).
-- `error.rs` — `TypeError`, `TypeErrorKind`, `Reason`, `Standing`, `Collection`; kinds that show types hold a multi-root `Graph`, never a `Ty` tree.
+- `error.rs` — `TypeError`, `TypeErrorKind`, `Reason`, `ArmTarget`, `Collection`; kinds that show types hold a multi-root `Graph`, never a `Ty` tree.
 - `explain.rs` — pure rendering of errors and hints from those graphs through `ty::show`: `TypeError::blame` gives the headline, the caret's label and the second label that a `Reason` makes of a clash, `decider` the place that made a parameter what it is.
 
 A builtin that decodes declares a data result at its boundary ([[invariants/a-boundary-returns-data|a-boundary-returns-data]]); a stored scheme leaves a unit closed ([[invariants/schemes-leave-closed|schemes-leave-closed]]).

@@ -7,7 +7,7 @@ use crate::bus::{AgentLog, AgentMailbox};
 use crate::enquiry::{Agents, Context, Pins, Request, Schedules};
 use crate::failure::{AgentFailure, ExarchFailure};
 use crate::record::{
-    AgentId, Authored, Display, EnquiryAction, NonEmpty, Presentation, Unavailable, act_line,
+    AgentId, Authored, Display, EnquiryAction, NonEmpty, SideRow, Unavailable, act_line,
 };
 use crate::shell_eval::surface::SurfaceApplier;
 use ral_core::carrier::Host;
@@ -66,11 +66,7 @@ impl<'a> Dispatch<'a> {
         ))
     }
 
-    fn row(
-        act: EnquiryAction,
-        subject: Option<&str>,
-        outcome: Result<String, String>,
-    ) -> Presentation {
+    fn row(act: EnquiryAction, subject: Option<&str>, outcome: Result<String, String>) -> SideRow {
         Display::HarnessCall {
             verb: act,
             subject: subject.map(str::to_string),

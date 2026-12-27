@@ -11,8 +11,9 @@ use super::log::{PhysicalLine, read_lines, write_through};
 use super::{
     AgentId, Brief, Cause, Commit, Cursor, Decision, Draft, Failure, Forensic, Life, Line,
     LocalControl, LocalPost, LocalRow, LocalSender, LocalTranscript, Log, NonEmpty, Post, PostId,
-    Presentation, QuiesceReason, RECORD, RecordedFolder, Replay, Sandbox, ScheduleOrigin, SeedKind,
-    Selected, Sender, Setting, Snapshot, Status, Unavailable, notice, quiesce_rows, wakeup_text,
+    QuiesceReason, RECORD, RecordedFolder, Replay, Sandbox, ScheduleOrigin, SeedKind, Selected,
+    Sender, ShellLocation, SideRow, Snapshot, Status, Unavailable, notice, quiesce_rows,
+    wakeup_text,
 };
 use crate::failure::RecordingStage;
 use crate::policy::Profile;
@@ -69,7 +70,7 @@ pub(crate) fn scan(mut file: File, run_dir: &OwnDir) -> io::Result<ValidatedTree
 
 /// Launch details read from the beginning of the log.
 pub(crate) struct Head {
-    pub(crate) setting: Setting,
+    pub(crate) setting: ShellLocation,
     pub(crate) returns: bool,
     /// Folders from the last brief before the first message; `None` for runs not started by an app.
     pub(crate) folders: Option<Vec<RecordedFolder>>,
@@ -115,7 +116,7 @@ pub(crate) fn head(run_dir: &OwnDir) -> io::Result<Head> {
         )));
     };
     let mut head = Head {
-        setting: Setting::of(place.as_ref(), *machine, *tools),
+        setting: ShellLocation::of(place.as_ref(), *machine, *tools),
         returns: *returns,
         folders: None,
         profile: None,
@@ -440,7 +441,7 @@ pub(crate) fn plan(
         if let Some(text) = options.shells.warning()
             && parent_of(&draft.replay, id).is_none()
         {
-            let told = LocalRow::Authored(Presentation::from(Forensic::SystemNote { text }).into());
+            let told = LocalRow::Authored(SideRow::from(Forensic::SystemNote { text }).into());
             let rows = NonEmpty::one(told);
             let _ = push(&mut draft, Line::Local { agent: id, rows })?;
         }
@@ -771,7 +772,7 @@ fn opening(
     }
     let rows = (!withdrawn.is_empty())
         .then(|| {
-            Presentation::from(Forensic::SystemNote {
+            SideRow::from(Forensic::SystemNote {
                 text: format!("restart withdrew {}", withdrawn.join("; ")),
             })
         })

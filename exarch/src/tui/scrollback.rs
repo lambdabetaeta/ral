@@ -1,7 +1,7 @@
 //! Per-session collapsible scrollback.
 //!
 //! A [`Scrollback`] holds a [`Mirror`] of the view fold — the fold's own
-//! blocks, each drawn by the [`Face`] in its slot — and draws it: the visual
+//! blocks, each drawn by the [`BlockState`] in its slot — and draws it: the visual
 //! rows of the screen, the viewport, and the live tail.  The whole alt-screen frame
 //! is redrawn each tick, so scrollback is ours, not the host terminal's, and
 //! every tab keeps its own scroll position.
@@ -11,7 +11,7 @@
 //! what is the view's own, and the unfinished answer, which no record holds yet,
 //! is given to [`Scrollback::render_window`].
 
-use super::block::{Above, Chrome, Drawn, Face};
+use super::block::{Above, BlockState, Chrome, Drawn};
 use super::dial::{Detail, Part};
 use super::mirror::Mirror;
 use super::palette::{AgentSlot, READ_W};
@@ -40,13 +40,13 @@ pub(super) struct Place {
 /// A block as it stands on screen: its rows after collapse, how many of them
 /// its `∴` part holds, and what it leaves below it, `None` with no rows.
 #[derive(Clone)]
-struct Laid {
+struct LaidBlock {
     rows: Vec<Row>,
     thinking: usize,
     foot: Option<Above>,
 }
 
-impl Laid {
+impl LaidBlock {
     fn under(above: Above, drawn: Drawn) -> Self {
         let Drawn {
             mut rows,
@@ -82,7 +82,7 @@ pub(super) struct Scrollback {
     opening: Option<Card>,
     /// For some recorded blocks, exactly what laying out the whole transcript at
     /// `width` would give them: a cache, whose loss changes nothing on screen.
-    kept: BTreeMap<usize, Laid>,
+    kept: BTreeMap<usize, LaidBlock>,
     cap: usize,
     width: u16,
     /// The top row on screen, per-scrollback so each tab keeps its place.
@@ -103,7 +103,7 @@ pub(super) struct Viewport {
 
 pub(super) struct RenderWindow {
     pub(super) lines: Vec<Row>,
-    /// Where each of `lines` stands.
+    /// The position of each row in `lines`.
     pub(super) places: Vec<Place>,
     /// Progress through the blocks in `0..=100`, or `None` when it all fits.
     /// The rule line shows it in place of a right-margin scrollbar.
@@ -115,7 +115,7 @@ pub(super) struct RenderWindow {
 #[derive(Default)]
 struct Tail {
     from: usize,
-    blocks: Vec<Laid>,
+    blocks: Vec<LaidBlock>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -330,7 +330,7 @@ impl Scrollback {
         }
     }
 
-    /// Where the window stands, to put it back after a preview moved it.
+    /// Save the viewport so it can be restored after a preview.
     pub(super) fn viewport(&self) -> Viewport {
         Viewport {
             top: self.top,
@@ -419,8 +419,7 @@ impl Scrollback {
             .draw(b.kind(), self.width, self.mirror.agent, ("", 0))
     }
 
-    /// What stands above block `block`: the foot of the nearest block over it
-    /// that has rows.
+    /// The boundary after the nearest preceding nonempty block.
     fn above(&self, block: usize) -> Above {
         let foot = |b| {
             let drawn = || {
@@ -433,7 +432,7 @@ impl Scrollback {
     }
 
     /// Block `block` where it need not be drawn: the tail's, or one kept.
-    fn held(&self, block: usize) -> Option<&Laid> {
+    fn held(&self, block: usize) -> Option<&LaidBlock> {
         match block.checked_sub(self.tail.from) {
             Some(i) => self.tail.blocks.get(i),
             None => self.kept.get(&block),
@@ -441,7 +440,7 @@ impl Scrollback {
     }
 
     /// Recorded block `block`, laid out afresh.
-    fn lay(&self, block: usize) -> Laid {
+    fn lay(&self, block: usize) -> LaidBlock {
         let drawn = self.draw(block);
         // Without rows it needs no look above, which in a long stretch of such
         // blocks would be a look through all of them for each.
@@ -450,18 +449,18 @@ impl Scrollback {
         } else {
             self.above(block)
         };
-        Laid::under(above, drawn)
+        LaidBlock::under(above, drawn)
     }
 
     /// Block `block` as on screen; `None` past the last.
-    fn laid(&self, block: usize) -> Option<Cow<'_, Laid>> {
+    fn laid(&self, block: usize) -> Option<Cow<'_, LaidBlock>> {
         self.held(block)
             .map(Cow::Borrowed)
             .or_else(|| (block < self.tail.from).then(|| Cow::Owned(self.lay(block))))
     }
 
     /// [`Self::laid`], kept from now on.
-    fn keep(&mut self, block: usize) -> Option<&Laid> {
+    fn keep(&mut self, block: usize) -> Option<&LaidBlock> {
         if block < self.tail.from && !self.kept.contains_key(&block) {
             let laid = self.lay(block);
             if self.kept.len() >= self.cap {
@@ -576,9 +575,9 @@ impl Scrollback {
         let said = u32::try_from(said.chars().count()).unwrap_or(u32::MAX);
         let mut above = self.above(from);
         let blocks = (resident.into_iter().chain(fresh))
-            .map(|(kind, face): (&BlockKind, &Face)| {
+            .map(|(kind, face): (&BlockKind, &BlockState)| {
                 let drawn = face.draw(kind, self.width, self.mirror.agent, (thought, said));
-                let laid = Laid::under(above, drawn);
+                let laid = LaidBlock::under(above, drawn);
                 above = laid.foot.unwrap_or(above);
                 laid
             })

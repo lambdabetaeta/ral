@@ -12,11 +12,14 @@
         reason = "[test] libtest captures print macros"
     )
 )]
+pub mod account_store;
 pub(crate) mod agent;
+pub(crate) mod agent_directory;
 pub mod app;
 pub(crate) mod boot;
 pub(crate) mod bus;
 pub mod card;
+mod child_stderr;
 pub(crate) mod cli;
 pub mod clock;
 pub(crate) mod config;
@@ -31,14 +34,12 @@ pub(crate) mod headless;
 pub(crate) mod host;
 #[cfg(any(test, feature = "test-util"))]
 pub mod host;
-mod kept;
 pub(crate) mod latch;
 pub(crate) mod library;
 pub mod net_policy;
 pub(crate) mod picture;
 pub(crate) mod place;
 pub mod policy;
-pub(crate) mod port;
 pub mod product;
 pub mod prompt;
 pub mod provider;
@@ -60,7 +61,6 @@ pub(crate) mod tui;
 pub(crate) mod vm;
 #[cfg(all(feature = "vm", any(test, feature = "test-util")))]
 pub mod vm;
-pub mod wallet;
 pub mod window;
 
 use bus::Idle;
@@ -70,7 +70,7 @@ use product::Product;
 use provider::credential::CredentialStore;
 use provider::models::ListingNeed;
 use provider::state::{Opening, State, opening};
-use provider::{Bureau, Choice, Holdings, Named, Pick, Provider, Tuning};
+use provider::{Choice, Named, Pick, Provider, ProviderSource, ProviderStores, Tuning};
 use ral_core::io::terminal::TerminalState;
 use ral_core::own::OwnDir;
 use ral_core::path::{CwdPath, spelled};
@@ -78,7 +78,7 @@ use ral_core::process::{AmbientForward, Scope, SessionScope};
 use ral_core::protocol::RecordedGrants;
 use ral_core::sync::LockExt as _;
 use ral_core::syntax::quoted_any;
-use record::{AgentId, PostId, Resumed, Setting, recover};
+use record::{AgentId, PostId, Resumed, ShellLocation, recover};
 use runs::Resume;
 use starter::{NextScreen, Starter};
 use std::{
@@ -281,7 +281,7 @@ fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<()
     let mut words = cli::load_seed(None, launch.file.take())?;
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
     let resume = launch.resume.take();
-    let holdings = Holdings::new(product::EXARCH_PRODUCT.wallet()?.prepare()?, app::EXARCH);
+    let holdings = ProviderStores::new(product::EXARCH_PRODUCT.wallet()?.prepare()?, app::EXARCH);
     let opened = prepare_provider(
         app::EXARCH,
         &launch.on,
@@ -353,7 +353,7 @@ fn launch(
         return Err("headless mode needs a nonblank --prompt or --file, or --resume --continue on an interrupted root".into());
     }
     let setting = c.setting();
-    if setting == Setting::Machine {
+    if setting == ShellLocation::Machine {
         // First, so a host that cannot run a machine refuses before anything is set up.
         #[cfg(feature = "vm")]
         product.machine()?;
@@ -363,7 +363,7 @@ fn launch(
         );
     }
     #[cfg(feature = "vm")]
-    if product.only_in_machine && setting != Setting::Machine && product.machine().is_ok() {
+    if product.only_in_machine && setting != ShellLocation::Machine && product.machine().is_ok() {
         return Err(format!(
             "{name} works only in its own machine, and that machine can run on this computer now, \
              so nothing was started. Quit and reopen {name} to work in the machine.",
@@ -371,7 +371,7 @@ fn launch(
         ));
     }
     #[cfg(not(unix))]
-    if let Setting::At(name) = &setting {
+    if let ShellLocation::At(name) = &setting {
         return config::place(name).map(drop);
     }
     let cwd = ral_core::host::cwd().ok_or("launch cwd: unavailable")?;
@@ -379,7 +379,7 @@ fn launch(
     let resume = (c.resume.take())
         .map(|target| {
             let mut options = resume_options(mode, stage.as_ref());
-            if setting == Setting::Chat {
+            if setting == ShellLocation::Chat {
                 options.shells = recover::Shells::None;
             }
             runs::select(cwd.as_path(), target.as_deref(), options, &setting)
@@ -407,7 +407,7 @@ fn launch(
     c.agent_idle = c.agent_idle.or(agent_idle);
     c.exarchate_idle = c.exarchate_idle.or(exarchate_idle);
     let (_mode, terminal, _warn) = TerminalState::probe_from_env();
-    if setting != Setting::Machine {
+    if setting != ShellLocation::Machine {
         boot::face_process_signals(&terminal);
     }
     let process = Process::take(product, mode, swept)?;
@@ -419,15 +419,15 @@ fn launch(
     let sandbox = sandbox(&c, cwd, had)?;
     #[cfg(feature = "vm")]
     if let Some(workspace) = product.workspace
-        && setting == Setting::Here
+        && setting == ShellLocation::Here
     {
         return run_given(&c, mode, &sandbox, &process, terminal, resume, workspace);
     }
     match setting {
         #[cfg(unix)]
-        Setting::At(name) => run_at(&c, mode, &sandbox, &process, stage, resume, &name),
+        ShellLocation::At(name) => run_at(&c, mode, &sandbox, &process, stage, resume, &name),
         #[cfg(feature = "vm")]
-        Setting::Machine => run_vm(&c, mode, &sandbox, &process, terminal, stage, resume),
+        ShellLocation::Machine => run_vm(&c, mode, &sandbox, &process, terminal, stage, resume),
         _ => run_local(&c, mode, &sandbox, &process, terminal, stage, resume),
     }
 }
@@ -468,7 +468,7 @@ fn sandbox(
 /// Process state acquired once per launch.
 struct Process {
     product: &'static Product,
-    holdings: Holdings,
+    holdings: ProviderStores,
     /// The cancellation scope that receives signals until the run takes over.
     stop: (SessionScope, AmbientForward),
     /// Taken when serving begins. Closing the window's end cancels `stop`.
@@ -505,7 +505,7 @@ impl Process {
             .ok_or("stopped while the accounts were read")?;
         Ok(Self {
             product,
-            holdings: Holdings::new(store, product.app),
+            holdings: ProviderStores::new(store, product.app),
             stop,
             starter: Cell::new(starter),
         })
@@ -680,7 +680,7 @@ fn attach(at: Option<String>, wanted: Option<&str>, vi: bool) -> Result<(), Stri
         Machine::Here(_) => (product::EXARCH_PRODUCT
             .wallet()
             .and_then(|wallet| wallet.swept()))
-        .map(|store| Bureau::Live(Holdings::new(store, app::EXARCH))),
+        .map(|store| ProviderSource::Live(ProviderStores::new(store, app::EXARCH))),
         Machine::At { .. } => Err(ELSEWHERE.into()),
     };
     let run = machine.chosen(wanted)?;
@@ -705,7 +705,7 @@ fn watch(
     machine: &window::attach::Machine,
     starter: Option<&Starter>,
     window: window::Window,
-    bureau: Result<&Bureau, &str>,
+    bureau: Result<&ProviderSource, &str>,
     vi: bool,
     screen: impl FnOnce() -> Result<tui::TerminalGuard, String>,
     begin: impl FnOnce(&mut window::Window, AgentId) -> Vec<String>,
@@ -834,7 +834,7 @@ fn run_of(
 
 /// The accounts of a launch, and what it is to run on.
 struct LaunchAccounts {
-    bureau: Arc<Bureau>,
+    bureau: Arc<ProviderSource>,
     /// Or why the launch names none, where that is news.
     choice: Result<Choice, Option<String>>,
     tuning: Tuning,
@@ -1063,13 +1063,13 @@ impl PendingLaunch<'_> {
     }
 }
 
-/// The accounts and the model that the launch opens on, and the roles minted on its bureau. A run
-/// that is `resumed` keeps its own model unless `on` names one.
+/// Prepare the launch accounts, model, and roles. A resumed run keeps its model
+/// unless `on` names one.
 fn prepare_provider(
     app: app::App,
     on: &cli::ModelFlags,
     folder: &Path,
-    holdings: &Holdings,
+    holdings: &ProviderStores,
     resumed: bool,
 ) -> Result<LaunchAccounts, String> {
     let own = resumed && on.model.is_none();
@@ -1107,7 +1107,7 @@ fn prepare_provider(
         &available,
         listing,
     )?;
-    let bureau = Arc::new(Bureau::Live(holdings.clone()));
+    let bureau = Arc::new(ProviderSource::Live(holdings.clone()));
     let roles = provider::roles::Roles::mint(roles, &bureau, &tuning, on.max_tokens)?;
     let choice = match opening {
         Opening::Named(choice) => {
@@ -1180,7 +1180,7 @@ fn hub(
     host: &Host,
     info: &SessionInfo<'_>,
     run: &OwnDir,
-    bureau: &Arc<Bureau>,
+    bureau: &Arc<ProviderSource>,
     alone: Option<String>,
 ) -> Arc<window::serve::Hub> {
     let run_info = run_info(info, run, host.resumed().clone(), alone);
@@ -1385,11 +1385,11 @@ mod tests {
     use crate::agent::LaunchEngine;
     use crate::app::{self, Scratch};
     use crate::bus::Idle;
-    use crate::provider::Holdings;
+    use crate::provider::ProviderStores;
     use crate::provider::credential::CredentialStore;
     use crate::provider::roles::Roles;
     use crate::provider::scripted::Script;
-    use crate::provider::{Bureau, Provider, Tuning};
+    use crate::provider::{Provider, ProviderSource, Tuning};
     use clap::Parser;
     use ral_core::own::OwnDir;
     use std::path::Path;
@@ -1435,7 +1435,7 @@ mod tests {
     fn the_fleet_starts_with_the_parsed_agent_idle() {
         let process = Process {
             product: &crate::product::EXARCH_PRODUCT,
-            holdings: Holdings::offline_for_test(CredentialStore::default()),
+            holdings: ProviderStores::offline_for_test(CredentialStore::default()),
             stop: crate::signals::stop(),
             starter: std::cell::Cell::default(),
         };
@@ -1452,7 +1452,7 @@ mod tests {
                 run: &scratch.test_sibling("run").unwrap(),
                 info: session_info(&c.launch, &sandbox, sandbox.cwd.as_path(), ""),
                 opened: LaunchAccounts {
-                    bureau: Arc::new(Bureau::scripted([])),
+                    bureau: Arc::new(ProviderSource::scripted([])),
                     choice: Err(None),
                     tuning: Tuning::default(),
                     roles: Roles::default(),

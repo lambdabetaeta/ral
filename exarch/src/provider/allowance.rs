@@ -1,5 +1,4 @@
-//! What a provider discloses about how much of an account's entitlement is
-//! left: a server-defined usage window or a scoped spending budget.
+//! Provider-reported usage windows and scoped spending budgets.
 //!
 //! Plain data — no provider trace, no network, no rendering beyond the one
 //! row each allowance draws.
@@ -110,7 +109,7 @@ pub enum Consumption {
     },
 }
 
-/// What a [`Consumption::Counted`] counts.
+/// Units of a [`Consumption::Counted`] reading.
 ///
 /// Money counts in cents, so a purse reporting $12.40 is `1240`: the scale is
 /// a fact about the unit, which keeps the count exact and the figures the
@@ -253,8 +252,7 @@ pub enum Reading {
     Failed(String),
 }
 
-/// What `meter` reads under `credential`. `Ok(vec![])` is a genuine answer: a
-/// service that meters nothing.
+/// Read `meter` under `credential`. `Ok(vec![])` means the service meters nothing.
 ///
 /// # Errors
 /// A sentence saying what went wrong; the caller says for whom.
@@ -278,7 +276,7 @@ pub(crate) fn read(
 /// in exactly the situation where they typed `/limits` because they suspected
 /// one. Each reading is landed on its credential as well, where it goes on
 /// being useful.
-pub struct Survey {
+pub struct AllowanceFetches {
     fetches: Fetches<AccountId, Vec<Allowance>>,
     /// Computed at [`Self::open`], on the caller's thread, from the full
     /// account set — [`label`] needs the set, and the set must not
@@ -286,7 +284,7 @@ pub struct Survey {
     labels: Vec<(AccountId, String)>,
 }
 
-impl Survey {
+impl AllowanceFetches {
     /// Start `read` on each of `accounts`, each on its own thread.
     pub fn open(
         accounts: &[Account],
@@ -404,7 +402,7 @@ mod tests {
         let spent = Refusal::for_test(Limit::Allowance, Some(Duration::from_hours(1)));
         loaded.settle("m", &ProviderError::Refused(spent));
         assert!(loaded.check("loaded", "m").is_err());
-        let readings = Survey::open(&accounts, by_name).settle();
+        let readings = AllowanceFetches::open(&accounts, by_name).settle();
         let expected = vec![windowed(Consumption::Fraction(0.5), None)];
         assert_eq!(loaded.reading(), expected);
         assert!(loaded.check("loaded", "m").is_ok());

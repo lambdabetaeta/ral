@@ -7,13 +7,13 @@ pub(crate) use crate::agent::{Dialled, Engine, Factory, Reaper, undialled};
 #[cfg(feature = "vm")]
 pub use crate::agent::{EngineLost, FolderHost, LocationError, ReapRefusal, Rebind, RebindOutcome};
 pub use crate::agent::{LaunchConfig, LaunchEngine};
+use crate::agent_directory::AgentDirectory;
 #[cfg(any(test, feature = "test-util"))]
 use crate::bus::AgentAddress;
 use crate::bus::{BusReceiver, FleetBus, Run};
-use crate::port::Port;
-#[cfg(any(test, feature = "test-util"))]
-use crate::provider::Bureau;
 use crate::provider::Provider;
+#[cfg(any(test, feature = "test-util"))]
+use crate::provider::ProviderSource;
 pub use crate::record::Stage;
 use crate::record::{
     AgentId, Brief, Decision, Draft, Line, LocalControl, NonEmpty, PostId, Resumed, SeedKind,
@@ -96,7 +96,7 @@ impl Host {
     }
 
     #[cfg(any(test, feature = "test-util"))]
-    pub(crate) fn bureau(&self) -> &Arc<Bureau> {
+    pub(crate) fn bureau(&self) -> &Arc<ProviderSource> {
         &self.fleet.launch.policy.bureau
     }
 
@@ -104,8 +104,8 @@ impl Host {
         self.bus.rx()
     }
 
-    pub(crate) fn port(&self) -> Port {
-        Port::new(Arc::clone(&self.fleet.log))
+    pub(crate) fn port(&self) -> AgentDirectory {
+        AgentDirectory::new(Arc::clone(&self.fleet.log))
     }
 
     #[cfg(any(test, feature = "test-util"))]

@@ -1,13 +1,13 @@
 use super::*;
 use crate::agent::Agent;
 use crate::agent::testkit::take_job;
+use crate::agent_directory::AgentDirectory;
 use crate::bus::{RunUpdate, commits};
-use crate::port::Port;
 use crate::record::{Cause, Control, Record, Voice};
 
-fn fixture() -> (Agent, Port) {
+fn fixture() -> (Agent, AgentDirectory) {
     let agent = Agent::for_test("system").unwrap();
-    let port = Port::new(agent.fleet.log.clone());
+    let port = AgentDirectory::new(agent.fleet.log.clone());
     (agent, port)
 }
 
@@ -26,7 +26,13 @@ fn last_rows(agent: &Agent) -> Vec<Record> {
 }
 
 /// A repeated action writes no line.
-fn once(agent: &Agent, port: &Port, window: &str, number: u64, action: impl Fn() -> UserAction) {
+fn once(
+    agent: &Agent,
+    port: &AgentDirectory,
+    window: &str,
+    number: u64,
+    action: impl Fn() -> UserAction,
+) {
     let line = port
         .act(action_id(window, number), agent.id(), action())
         .unwrap();

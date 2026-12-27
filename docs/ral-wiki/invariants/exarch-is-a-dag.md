@@ -7,9 +7,9 @@
 - `failure` is a leaf module: it holds exarch's own `HostCause` failures and `record.jsonl` persistence error families, importing no other `crate::*` module ([[invariants/core-names-no-host|core-names-no-host]]).
 - `provider` below `record`: a provider handles requests and knows nothing of the durable log. `record` below `bus`: the log is a plain value that holds no lock or handle, and `bus` writes it and publishes.
 - `bus` below `agent` and `schedule`: the bus owns the run lock and the mailbox, so `schedule` and `shell_eval` reach an agent without depending on it.
-- `agent` below `port`, `host`, `tui` and `headless`; `port` below `host`, `headless`, `window` and `vm`: the host launches and joins roots, and the port addresses them without retaining their launch.
-- `window` above `port`, `record` and `provider`, below `tui`: what a window knows is a fold of the log's lines, which asks the live run nothing.
-- Frontends reach agents only through the run: `tui`, through `window`, names none of `agent`, `bus`, `host` or `port`; `headless`, through `port`, names none of `agent`, `bus` or `host`; and `vm`, `product` and `folders` name neither `agent` nor `bus` ([[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]]). Only `lib`, `product` and `folders` depend on `vm`, and lie above it: a product says which folders may be shared, and what an exarchate shares is over its machine.
+- `agent` below `agent_directory`, `host`, `tui` and `headless`; `agent_directory` below `host`, `headless`, `window` and `vm`: the host launches and joins roots, and the agent directory addresses them without retaining their launch.
+- `window` above `agent_directory`, `record` and `provider`, below `tui`: what a window knows is a fold of the log's lines, which asks the live run nothing.
+- Frontends reach agents only through the run: `tui`, through `window`, names none of `agent`, `bus`, `host` or `agent_directory`; `headless`, through `agent_directory`, names none of `agent`, `bus` or `host`; and `vm`, `product` and `folders` name neither `agent` nor `bus` ([[decisions/261029_a-frontend-holds-an-agent-directory|a-frontend-holds-an-agent-directory]]). Only `lib`, `product` and `folders` depend on `vm`, and lie above it: a product says which folders may be shared, and what an exarchate shares is over its machine.
 
 ## Where
 

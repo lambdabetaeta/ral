@@ -2,7 +2,7 @@
 
 use crate::provider::models::{Listed, ListingNeed};
 use crate::provider::state::named;
-use crate::provider::{Account, Bureau, Choice, Provider, Tuning, Via};
+use crate::provider::{Account, Choice, Provider, ProviderSource, Tuning, Via};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -99,10 +99,10 @@ impl Roles {
     /// `max_tokens`.
     ///
     /// # Errors
-    /// As [`Bureau::build`], naming the role.
+    /// As [`ProviderSource::build`], naming the role.
     pub(crate) fn mint(
         choices: Vec<(String, Choice)>,
-        bureau: &Bureau,
+        bureau: &ProviderSource,
         tuning: &Tuning,
         max_tokens: Option<u32>,
     ) -> Result<Self, String> {

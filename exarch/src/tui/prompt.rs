@@ -27,7 +27,7 @@ fn normalize_newlines(text: &str) -> String {
 /// release: the selection anchor, or none while a search, which leaves the
 /// draft untouched, makes the press inert.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Grip(Option<Anchor>);
+pub(super) struct PromptDrag(Option<Anchor>);
 
 /// The prompt line: editor and history.
 pub(super) struct PromptState {
@@ -292,21 +292,21 @@ impl PromptState {
 
     /// Claim a left press inside the box, placing the cursor unless a search
     /// owns the draft.
-    pub(super) fn press(&mut self, event: MouseEvent) -> Option<Grip> {
+    pub(super) fn press(&mut self, event: MouseEvent) -> Option<PromptDrag> {
         if !self.contains_position(event.column, event.row) {
             return None;
         }
         if self.is_searching() {
-            return Some(Grip(None));
+            return Some(PromptDrag(None));
         }
         let anchor = self.editor.press(event);
         self.refresh_menu();
-        Some(Grip(anchor))
+        Some(PromptDrag(anchor))
     }
 
     /// Extend a claimed press's selection to `event`, a drag or the release.
-    pub(super) fn drag(&mut self, grip: Grip, event: MouseEvent) {
-        if let Grip(Some(anchor)) = grip
+    pub(super) fn drag(&mut self, grip: PromptDrag, event: MouseEvent) {
+        if let PromptDrag(Some(anchor)) = grip
             && self.editor.drag(anchor, event)
         {
             self.refresh_menu();

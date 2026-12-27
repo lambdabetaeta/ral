@@ -15,7 +15,7 @@
 //! Gemini ran itself, which are signed and which no one else can read.
 
 use super::identity::is_claude;
-use super::{ModelProtocol, Provider, Thinker};
+use super::{ModelProtocol, Provider, ReplyAuthor};
 use genai::adapter::AdapterKind;
 use genai::chat::{ChatMessage, ChatRole, ContentPart, CustomPart};
 use serde::Deserialize;
@@ -26,7 +26,12 @@ impl Provider {
     /// a line for each picture it cannot see, and the thoughts it takes back; and
     /// stand a stub in for an assistant's message with nothing substantive.
     /// `moved` says that what came before the message has changed.
-    pub(crate) fn screen(&self, message: &mut ChatMessage, thinker: Option<&Thinker>, moved: bool) {
+    pub(crate) fn screen(
+        &self,
+        message: &mut ChatMessage,
+        thinker: Option<&ReplyAuthor>,
+        moved: bool,
+    ) {
         // Whoever reads them: the others are signed over less than was sent.
         if let Some(kept) = thinker.and_then(|thinker| thinker.sendable) {
             keep_thoughts(message, kept);
@@ -67,7 +72,7 @@ impl Provider {
         }
     }
 
-    fn is(&self, thinker: &Thinker) -> bool {
+    fn is(&self, thinker: &ReplyAuthor) -> bool {
         let held = self.account.credential();
         thinker.model == self.model() && held.is_some_and(|held| held.signer == thinker.signer)
     }
@@ -165,8 +170,7 @@ pub(super) struct Order {
     interleaved: bool,
 }
 
-/// What of a frame opens or completes a block: Anthropic's own, or the gateway
-/// chunk that carries a Claude's thoughts as `reasoning_details`.
+/// Block boundaries in Anthropic frames or gateway `reasoning_details` chunks.
 #[derive(Deserialize)]
 struct Frame {
     content_block: Option<Kind>,
@@ -305,7 +309,7 @@ mod tests {
         let engine = Pool::direct_for_test();
         let claude = "claude-opus-5-6";
         let provider = engine.keyed_for_test(&Account::built_in("anthropic"), "key", claude);
-        let by = Thinker {
+        let by = ReplyAuthor {
             signer: "key".into(),
             model: claude.into(),
             tools: String::new(),

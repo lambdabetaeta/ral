@@ -8,7 +8,7 @@ use crate::agent::{
 };
 use crate::bus::panic_msg;
 use crate::failure::{EngineStep, LocationError};
-use crate::record::{Cause, Forensic, NonEmpty, Presentation, Setting, Survivors, Unavailable};
+use crate::record::{Cause, Forensic, NonEmpty, ShellLocation, SideRow, Survivors, Unavailable};
 use ral_core::authority::policy::GrantStack;
 use ral_core::carrier::Disconnect;
 use ral_core::path::{CwdPath, EnginePath};
@@ -79,7 +79,7 @@ impl Agent {
             "agent '{}' ended without certified engine teardown: {why}",
             self.address().name()
         );
-        if let setting @ Setting::At(_) = self.fleet.launch.factory.setting() {
+        if let setting @ ShellLocation::At(_) = self.fleet.launch.factory.setting() {
             let _ = write!(
                 failure,
                 ". `exarch{} --resume` goes on in a fresh shell, once the place answers",
@@ -96,7 +96,7 @@ impl Agent {
     }
 
     /// Fence and sync (S7) before dismissing helpers or retiring the engine.
-    fn fence_engine(&self, row: Presentation) -> Result<Option<u64>, Unavailable> {
+    fn fence_engine(&self, row: SideRow) -> Result<Option<u64>, Unavailable> {
         let Some((commit, generation)) = self.mailbox.fence(NonEmpty::one(row))? else {
             return Ok(None);
         };

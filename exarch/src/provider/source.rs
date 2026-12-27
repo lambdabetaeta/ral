@@ -1,11 +1,7 @@
 //! One owner for provider construction.
 //!
-//! A live [`Provider`] runs over an application's [`Holdings`]. The bureau is
-//! the only place one is minted.
-//!
-//! Two arms, mirroring [`Provider`]'s own backends: live holdings go to the
-//! network, so a test holds [`Bureau::Scripted`], which mints each provider
-//! from its next script.
+//! [`ProviderSource`] builds live providers from an application's [`ProviderStores`].
+//! A scripted source builds them from scripts without the network.
 
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -15,7 +11,7 @@ use super::scripted::Script;
 
 use ral_core::sync::LockExt;
 
-use super::allowance::{self, Survey};
+use super::allowance::{self, AllowanceFetches};
 use super::credential::CredentialStore;
 use super::identity::{self, Auth, built_in_services, scripted_service};
 use super::models::{Listed, ListingNeed, LiveSource, ModelCatalog, ProviderEndpoint};
@@ -28,8 +24,8 @@ use crate::app::App;
 
 /// The engine, credentials and model catalog an application shares.
 ///
-/// Exarch builds one bureau over its own; synod keeps them as
-/// application-wide state and builds a bureau per conversation.
+/// Exarch builds one provider source. Synod shares the stores across its
+/// conversations and builds a provider source for each.
 ///
 /// Lock discipline: the store is locked briefly, never across a network call, a
 /// vault call, a picker frame, or a machine boot. Under its lock only an
@@ -39,14 +35,14 @@ use crate::app::App;
 /// store while waiting on an agent thread, which takes it whenever it builds a
 /// provider.
 #[derive(Clone)]
-pub struct Holdings {
+pub struct ProviderStores {
     pub engine: Arc<Pool>,
     pub store: Arc<Mutex<CredentialStore>>,
     pub catalog: Arc<ModelCatalog<LiveSource>>,
 }
 
-impl Holdings {
-    /// Holdings over `store`, with a catalog cached under `app`'s directories.
+impl ProviderStores {
+    /// `ProviderStores` over `store`, with a catalog cached under `app`'s directories.
     pub fn new(store: CredentialStore, app: App) -> Self {
         let engine = Pool::new(app);
         let source = LiveSource(Arc::clone(&engine));
@@ -58,7 +54,7 @@ impl Holdings {
         }
     }
 
-    /// Holdings over `store` that keep nothing on disk and fetch no prices.
+    /// `ProviderStores` over `store` that keep nothing on disk and fetch no prices.
     #[cfg(test)]
     pub(crate) fn offline_for_test(store: CredentialStore) -> Self {
         pricing::never_ask();
@@ -127,9 +123,9 @@ impl Named {
 }
 
 /// Provider sources for a session.
-pub enum Bureau {
-    /// A live session, over the application's shared holdings.
-    Live(Holdings),
+pub enum ProviderSource {
+    /// Live providers backed by the application's stores.
+    Live(ProviderStores),
     /// A scripted session: each mint takes the next script, and none is left
     /// unless given.
     Scripted(Mutex<VecDeque<Script>>),
@@ -261,8 +257,8 @@ fn selection(
     }
 }
 
-impl Bureau {
-    /// A scripted bureau minting `scripts`, in order.
+impl ProviderSource {
+    /// Serve `scripts` in order.
     pub fn scripted(scripts: impl IntoIterator<Item = Script>) -> Self {
         Self::Scripted(Mutex::new(scripts.into_iter().collect()))
     }
@@ -308,7 +304,7 @@ impl Bureau {
     /// its model, and serve it via its upstreams.
     ///
     /// # Errors
-    /// If a scripted bureau has no script left, if the account has no
+    /// If a scripted source has no script left, if the account has no
     /// resolved credential, if its listing cannot be had or does not name the
     /// model, or if the via is refused: on a service that does not route, or
     /// naming an upstream the model's endpoints do not list.
@@ -368,7 +364,7 @@ impl Bureau {
     /// is read and no request made, so it works offline.
     ///
     /// # Errors
-    /// If a scripted bureau has no script left, or if the recorded account is
+    /// If a scripted source has no script left, or if the recorded account is
     /// unknown, is on another service, or has no resolved credential.
     pub(crate) fn reopen(&self, saved: &Selected) -> Result<Arc<Provider>, String> {
         let account = self.account_for(saved)?;
@@ -394,27 +390,27 @@ impl Bureau {
         }
     }
 
-    /// The shared credentials and catalog; `None` when the bureau is scripted
-    /// and keeps no accounts.
-    pub fn holdings(&self) -> Option<&Holdings> {
+    /// The shared credentials and catalog; `None` for a scripted source.
+    pub fn holdings(&self) -> Option<&ProviderStores> {
         match self {
             Self::Live(holdings) => Some(holdings),
             Self::Scripted(_) => None,
         }
     }
 
-    /// Open a survey over every available account. `None` when the bureau
-    /// is scripted and has no store — the command then says so rather than
-    /// drawing an empty card.
-    pub fn survey_allowances(&self) -> Option<Survey> {
+    /// Start fetching allowances for available accounts. `None` for a scripted source.
+    pub fn survey_allowances(&self) -> Option<AllowanceFetches> {
         let Self::Live(holdings) = self else {
             return None;
         };
         let accounts = holdings.store.lock_ignore_poison().available();
         let engine = Arc::clone(&holdings.engine);
-        Some(Survey::open(&accounts, move |account, credential| {
-            allowance::read(&engine, account.service.meter, credential, &unrecorded())
-        }))
+        Some(AllowanceFetches::open(
+            &accounts,
+            move |account, credential| {
+                allowance::read(&engine, account.service.meter, credential, &unrecorded())
+            },
+        ))
     }
 }
 
@@ -449,7 +445,7 @@ mod tests {
         store.declare(account.clone());
         account.save("sk-test".into());
         let saved = recorded(&account);
-        let bureau = Bureau::Live(Holdings::offline_for_test(store));
+        let bureau = ProviderSource::Live(ProviderStores::offline_for_test(store));
         let provider = bureau.reopen(&saved).unwrap();
         assert_eq!(provider.selected(), &saved);
         assert_eq!(provider.account(), &account);
@@ -461,7 +457,7 @@ mod tests {
     #[test]
     fn a_scripted_bureau_reopens_on_its_next_script() {
         let saved = recorded(&Account::of_service(scripted_service()));
-        let bureau = Bureau::scripted([Script::new()]);
+        let bureau = ProviderSource::scripted([Script::new()]);
         assert_eq!(bureau.reopen(&saved).unwrap().selected(), &saved);
         let spent = bureau.reopen(&saved).err().unwrap();
         assert!(spent.contains("no script left"), "{spent}");
@@ -493,7 +489,7 @@ mod tests {
                 &["'openrouter'", "'anthropic'", "restore", "resume"],
             ),
         ] {
-            let why = Bureau::Live(Holdings::offline_for_test(store))
+            let why = ProviderSource::Live(ProviderStores::offline_for_test(store))
                 .reopen(&saved)
                 .err()
                 .unwrap();

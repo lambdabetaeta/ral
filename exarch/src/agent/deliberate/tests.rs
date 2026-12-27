@@ -762,11 +762,11 @@ fn reply_boundary_preserves_input_and_helpers_but_invalidates_wakeups() {
 /// A model posted during a tool call serves the next request, not this one.
 #[test]
 fn a_model_posted_during_a_tool_serves_the_next_request() {
-    use crate::provider::{Account, Bureau, Choice, Pick, Tuning};
+    use crate::provider::{Account, Choice, Pick, ProviderSource, Tuning};
     let mut session = hooked_trunk();
     let minted = calling(&[&["new: exarch-agents `reply 'new attempt'"]]);
     let fleet = Arc::get_mut(&mut session.fleet).expect("the unlaunched root owns its fleet");
-    fleet.launch.policy.bureau = Arc::new(Bureau::scripted([minted]));
+    fleet.launch.policy.bureau = Arc::new(ProviderSource::scripted([minted]));
     run_script(&mut session, calling(&[&["held: test-hook"]]));
     session.seed("begin on the old provider".into());
     let exchange = session.take_exchange().expect("the seed is taken");

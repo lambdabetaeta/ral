@@ -2,8 +2,8 @@
 
 use crate::failure::one_line;
 use crate::policy::Profile;
-use crate::provider::{Bureau, state::STATE_FILE};
-use crate::record::{self, RecordedFolder, Sandbox, Setting, recover};
+use crate::provider::{ProviderSource, state::STATE_FILE};
+use crate::record::{self, RecordedFolder, Sandbox, ShellLocation, recover};
 use crate::window::socket;
 use crate::{agent, app, policy};
 use ral_core::own::{Entry as Stored, OwnDir};
@@ -60,7 +60,7 @@ pub(crate) fn list(
     app: app::App,
     projects: &[OwnDir],
     headless: bool,
-    launched: Option<&Setting>,
+    launched: Option<&ShellLocation>,
 ) -> Result<Vec<Entry>, String> {
     let entry = |project: &OwnDir, name: String| {
         let run = project.dir(&name).ok()?;
@@ -71,7 +71,7 @@ pub(crate) fn list(
             Ok(head) if head.returns && !headless || head.unsaid() && !lives => return None,
             Ok(head) => {
                 let declined = launched.and_then(|launched| declined(&head.setting, launched));
-                (machine, profile) = (head.setting == Setting::Machine, head.profile);
+                (machine, profile) = (head.setting == ShellLocation::Machine, head.profile);
                 (
                     head.words,
                     head.folders,
@@ -149,11 +149,11 @@ pub(crate) fn claim(
     app: app::App,
     run: OwnDir,
     options: recover::ResumeOptions,
-    launched: &Setting,
+    launched: &ShellLocation,
 ) -> Result<Resume, String> {
     let (lock, mut tree) = resumable(&run, launched)?.map_err(|why| why.to_string())?;
     let admitted = admit_resume(&mut tree, &options).map_err(|e| e.to_string())?;
-    let scratch = matches!(launched, Setting::Here | Setting::Chat)
+    let scratch = matches!(launched, ShellLocation::Here | ShellLocation::Chat)
         .then(|| app::Scratch::check_resume(app, &run))
         .transpose()
         .map_err(|e| format!("its scratch directory cannot be used: {e}"))?;
@@ -202,7 +202,7 @@ impl Resume {
     }
 
     /// Whether each open human root's recorded selection has an account with a credential.
-    pub(crate) fn runnable(&self, bureau: &Bureau) -> Result<(), String> {
+    pub(crate) fn runnable(&self, bureau: &ProviderSource) -> Result<(), String> {
         let replay = &self.tree.replay;
         (replay.forest().iter())
             .filter(|(_, node)| node.is_open() && node.lineage.parent().is_none())
@@ -220,7 +220,7 @@ pub(crate) fn chosen(
     cwd: &Path,
     target: Option<&Path>,
     headless: bool,
-    launched: &Setting,
+    launched: &ShellLocation,
 ) -> Result<(app::App, OwnDir), String> {
     if let Some(target) = target {
         let managed = app::ManagedRun::named(target)?;
@@ -259,7 +259,7 @@ pub(crate) fn select(
     cwd: &Path,
     target: Option<&Path>,
     options: recover::ResumeOptions,
-    launched: &Setting,
+    launched: &ShellLocation,
 ) -> Result<Resume, String> {
     let (app, run) = chosen(cwd, target, options.headless, launched)?;
     let shown = run.to_string();
@@ -284,7 +284,7 @@ pub(crate) enum RunDeclined {
     Unbegun,
     Held,
     /// The launch is for another setting than this, its own.
-    Elsewhere(Setting),
+    Elsewhere(ShellLocation),
     NoOpenRoot,
 }
 
@@ -293,13 +293,13 @@ impl std::fmt::Display for RunDeclined {
         f.write_str(match self {
             Self::Elsewhere(setting) => {
                 let (worked, with) = match setting {
-                    Setting::Here => (
+                    ShellLocation::Here => (
                         "its shells were on this machine",
                         "out --at, --vm or --chat",
                     ),
-                    Setting::At(_) => ("its shells were at a place", &*setting.flag()),
-                    Setting::Machine => ("its shells were in a virtual machine", " --vm"),
-                    Setting::Chat => ("it is a chat, without shells", " --chat"),
+                    ShellLocation::At(_) => ("its shells were at a place", &*setting.flag()),
+                    ShellLocation::Machine => ("its shells were in a virtual machine", " --vm"),
+                    ShellLocation::Chat => ("it is a chat, without shells", " --chat"),
                 };
                 return write!(f, "{worked}: resume it with{with}");
             }
@@ -314,7 +314,7 @@ impl std::fmt::Display for RunDeclined {
 }
 
 /// Why one that worked in the setting `was` is not to be resumed by a launch of `launched`.
-fn declined(was: &Setting, launched: &Setting) -> Option<RunDeclined> {
+fn declined(was: &ShellLocation, launched: &ShellLocation) -> Option<RunDeclined> {
     (was != launched).then(|| RunDeclined::Elsewhere(was.clone()))
 }
 
@@ -330,7 +330,7 @@ fn gone(folder: &Path) -> bool {
 
 pub(crate) type ScanSelection = Result<(app::RunLock, recover::ValidatedTree), RunDeclined>;
 
-fn resumable(run: &OwnDir, launched: &Setting) -> Result<ScanSelection, String> {
+fn resumable(run: &OwnDir, launched: &ShellLocation) -> Result<ScanSelection, String> {
     // Before the lock, which one that is not wanted may hold for long.
     if let Ok(head) = recover::head(run)
         && let Some(why) = declined(&head.setting, launched)

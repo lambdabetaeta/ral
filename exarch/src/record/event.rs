@@ -5,12 +5,12 @@
 use super::fault::{self, Remedy};
 use super::mail::{read_message, read_wakeup};
 use super::{Display, EnquiryAction, Forensic, Record, Status, Transcript, Voice};
-use crate::card::{self, Landed, Mark, Role, Span, elapsed_phrase};
+use crate::card::{self, DrawnObservation, Mark, Role, Span, elapsed_phrase};
 use crate::provider::{PATIENCE, StopReason, notable_stop};
 use ral_core::fact::Done;
 use std::time::Duration;
 
-/// Whom an event comes from, or that it failed.
+/// An event's source or failure status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sign {
     Out,
@@ -94,13 +94,13 @@ impl Event {
         self
     }
 
-    /// What is never recorded and failed: a mistyped command, trouble in a window.
+    /// An unrecorded error, such as a mistyped command or window failure.
     #[must_use]
     pub fn error(text: &str) -> Self {
         Self::new(Sign::Fault, "error", None, text)
     }
 
-    /// What is never recorded and exarch says.
+    /// An unrecorded notice from exarch.
     #[must_use]
     pub fn note(text: &str) -> Self {
         Self::new(Sign::Note, "note", None, text)
@@ -194,7 +194,7 @@ impl Event {
             } => Self::act(*verb, subject.as_deref(), outcome),
             Display::Skill { name } => Self::new(Sign::Out, "skill", Some(name), "loaded"),
             Display::Observation { value, .. } => {
-                return Landed::decode(value).and_then(Self::observed);
+                return DrawnObservation::decode(value).and_then(Self::observed);
             }
             Display::SubagentDone {
                 name,
@@ -237,10 +237,10 @@ impl Event {
     }
 
     /// An effect is no event: the call that made it shows it.
-    fn observed(landed: Landed) -> Option<Self> {
+    fn observed(landed: DrawnObservation) -> Option<Self> {
         match landed {
-            Landed::Effect(_) => None,
-            Landed::Surfaced(check) => {
+            DrawnObservation::Effect(_) => None,
+            DrawnObservation::Surfaced(check) => {
                 let mut words = check.decision().to_string();
                 if !check.fields.is_empty() {
                     words = format!("{words}: {}", card::capability_fields(&check.fields));
@@ -248,7 +248,7 @@ impl Event {
                 let resource = check.resource.to_string();
                 Some(Self::new(Sign::Fault, "check", Some(&resource), &words))
             }
-            Landed::Announced(worker) => {
+            DrawnObservation::Announced(worker) => {
                 let name = format!("#{} {}", worker.id.0, worker.title);
                 Some(Self::new(Sign::Out, "errand", Some(&name), "started"))
             }

@@ -1,9 +1,10 @@
-//! What a surfaced value becomes in the record, whether a run drains it
-//! live or a worker delivers a deferred batch.
+//! Record rows for surfaced values, streamed live or delivered by a worker.
 
 use crate::bus::Emitter;
-use crate::card::{Change, Landed, printed_card, value_to_card, value_to_edit, value_to_skill};
-use crate::record::{Display, Forensic, Presentation};
+use crate::card::{
+    Change, DrawnObservation, printed_card, value_to_card, value_to_edit, value_to_skill,
+};
+use crate::record::{Display, Forensic, SideRow};
 use ral_core::carrier::Host;
 use ral_core::data::FOValue;
 use ral_core::data::datum::Datum as _;
@@ -15,7 +16,7 @@ use std::collections::HashSet;
 /// The decoded facts the `surface` channel carries, before rendering.
 pub enum Surface {
     Observation(Box<Observation>),
-    /// What a write or an edit did to a file.
+    /// The effect of a write or edit.
     Change(Change),
     Card(crate::card::Card),
     /// The name of a skill that was loaded.
@@ -27,7 +28,7 @@ pub enum Surface {
 pub enum Decoded {
     /// A surface class, ready to apply.
     Surface(Surface),
-    /// An observation `Landed::of` keeps off the rail.
+    /// An observation `DrawnObservation::of` keeps off the rail.
     Landed,
 }
 
@@ -44,13 +45,13 @@ pub enum Decoded {
 pub fn decode_surface(ev: &FOValue) -> Decoded {
     if let Some(event) = Observation::from_surface(ev) {
         // Core reports every observation it makes and judges none of them;
-        // `Landed::of` is where this host says which it wants, and a write is
+        // `DrawnObservation::of` is where this host says which it wants, and a write is
         // wanted as the change it made.  One core dispatch is one
         // observation, so a rejected one is dropped outright rather than
         // offered to the decoders below, so never shown as its printing.
         if let Some(change) = Change::of(&event.what) {
             Decoded::Surface(Surface::Change(change))
-        } else if Landed::of(&event.what).is_some() {
+        } else if DrawnObservation::of(&event.what).is_some() {
             Decoded::Surface(Surface::Observation(Box::new(event)))
         } else {
             Decoded::Landed
@@ -71,7 +72,7 @@ pub fn decode_surface(ev: &FOValue) -> Decoded {
 }
 
 impl Decoded {
-    fn into_row(self, deferred: bool) -> Option<Presentation> {
+    fn into_row(self, deferred: bool) -> Option<SideRow> {
         Some(match self {
             Self::Landed => return None,
             Self::Surface(Surface::Observation(event)) => Display::Observation {
@@ -156,7 +157,7 @@ impl Host for SurfaceApplier {
 }
 
 /// Keep a worker's rows in order, leaving its last completion for take-up.
-pub(crate) fn deferred(values: &[FOValue]) -> (Vec<Presentation>, Option<DoneEvent>) {
+pub(crate) fn deferred(values: &[FOValue]) -> (Vec<SideRow>, Option<DoneEvent>) {
     let mut tail = Vec::new();
     let mut done = None;
     for value in values {

@@ -3,7 +3,7 @@ status: active
 amended_by: [decisions/261221_one-log-per-run]
 verified_at_commit: 41f7f1303
 verified_at_date: 2026-12-22
-anchors: [Commit, Seq, Locus, Sum, Cursor, Line::project, Run::certify, LocusReader::record, commits_after, Recovery::commit]
+anchors: [Commit, Seq, Locus, Checksum, Cursor, Line::project, Run::certify, LocusReader::record, commits_after, Recovery::commit]
 ---
 
 # A line is a commit
@@ -30,5 +30,5 @@ A single transition may have several consequences. If readers can see only part 
 
 ## Where
 
-- `exarch/src/record.rs`: `Seq`, `Sum`, `Locus`, `Commit`, `Cursor`; `exarch/src/record/decision.rs`: `Line::project`; `exarch/src/record/log.rs`: `LocusReader::record`; `exarch/src/record/log/raw.rs`: `enclose`, `unseal`.
+- `exarch/src/record.rs`: `Seq`, `Checksum`, `Locus`, `Commit`, `Cursor`; `exarch/src/record/decision.rs`: `Line::project`; `exarch/src/record/log.rs`: `LocusReader::record`; `exarch/src/record/log/raw.rs`: `enclose`, `unseal`.
 - `exarch/src/bus/run.rs`: `Run::certify`; `exarch/src/bus/emitter.rs`: the `commits_after` test helper; `exarch/src/record/recover.rs`: `scan`, `Recovery::commit`; `exarch/src/bus/signal.rs`: `Signal::Commit`.

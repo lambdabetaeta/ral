@@ -12,7 +12,7 @@ pub mod table;
 mod unify;
 
 pub use self::builtins::{Decl, Manifest, builtin_type_hint};
-pub use self::error::{Collection, CycleVia, Reason, Standing, TypeError, TypeErrorKind};
+pub use self::error::{ArmTarget, Collection, CycleVia, Reason, TypeError, TypeErrorKind};
 pub use self::table::{Form, Table};
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) use self::unify::Unifier;
@@ -60,7 +60,7 @@ impl SessionSchemes {
     }
 }
 
-/// What this unit is checked to produce.
+/// Expected result of the unit.
 #[derive(Clone, Copy)]
 pub enum Unit {
     /// A program or command line, whose later statements may still decide what

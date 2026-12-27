@@ -6,7 +6,6 @@
 
 pub mod accounts;
 pub mod allowance;
-pub mod bureau;
 pub mod credential;
 mod error;
 #[cfg(test)]
@@ -25,6 +24,7 @@ pub(crate) mod reset;
 mod retry;
 pub mod roles;
 pub mod scripted;
+pub mod source;
 pub mod state;
 mod stream;
 mod thinking;
@@ -34,8 +34,6 @@ mod transport;
 mod usage;
 pub mod via;
 
-pub use bureau::Named;
-pub use bureau::{Bureau, Choice, Holdings, Pick};
 pub use error::{Limit, ProviderError, Refusal};
 pub use identity::{
     Account, AccountId, Auth, Billing, HostedSearch, Login, Meter, ModelProtocol, Prices, Service,
@@ -45,6 +43,8 @@ pub use identity::{built_in, built_in_services, scripted_service};
 pub(crate) use request::Request;
 pub use request::{EFFORT_LADDER, Tuning, default_effort_label, effort_by_label, effort_label};
 pub use retry::PATIENCE;
+pub use source::Named;
+pub use source::{Choice, Pick, ProviderSource, ProviderStores};
 pub use stream::{Delta, Served, StepOut};
 #[cfg(test)]
 pub(crate) use thinking::EMPTY_ASSISTANT_STUB;
@@ -72,7 +72,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// What is about to be sent: the model's own request, or an errand beside it.
+/// A model request or an auxiliary request.
 #[derive(Clone, Copy)]
 pub enum Submission {
     Model,
@@ -138,7 +138,7 @@ pub fn notable_stop(reason: &StopReason) -> bool {
 
 /// The folder of an app's keys and sign-ins, in its state directory.
 const CREDENTIALS: &str = "credentials";
-/// What is in it, each file with its lock.
+/// Credential files and their locks.
 const KEPT: [(&str, &str); 2] = [
     (keychain::FALLBACK_FILE, keychain::LOCK_FILE),
     (oauth::TOKEN_FILE, oauth::LOCK_FILE),
@@ -250,7 +250,7 @@ impl Selected {
 /// tools it was offered.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Thinker {
+pub struct ReplyAuthor {
     /// The credential it was written under.
     pub signer: String,
     pub model: String,
@@ -328,7 +328,7 @@ impl Provider {
 
     /// Whether this model would refuse a thought of `thinker` for a request
     /// whose tools have the digest `tools`.
-    pub(crate) fn binds_other_tools(&self, thinker: &Thinker, tools: &str) -> bool {
+    pub(crate) fn binds_other_tools(&self, thinker: &ReplyAuthor, tools: &str) -> bool {
         self.binds_thinking() && identity::is_claude(&thinker.model) && thinker.tools != tools
     }
 
@@ -374,9 +374,8 @@ impl Provider {
         &self.account
     }
 
-    /// What marks a request's beginning to be cached, where the service takes a
-    /// mark: Anthropic's own protocol, and a router for a Claude. A `lasting`
-    /// Claude asks for an hour
+    /// Cache the request prefix on Anthropic or a router serving Claude.
+    /// `lasting` requests a one-hour cache
     /// (<https://platform.claude.com/docs/en/build-with-claude/prompt-caching>,
     /// <https://openrouter.ai/docs/features/prompt-caching>).
     fn cache_mark(&self, lasting: bool) -> Option<CacheControl> {

@@ -2,15 +2,15 @@
 //! kind, held against what is written today.
 
 use super::{
-    Greeting, Grown, LiveState, NumberedAction, RunInfo, SHAPE, SentAction, Session, ToRun,
+    Greeting, LiveState, NumberedAction, RunInfo, SHAPE, SentAction, Session, TextUpdate, ToRun,
     ToWindow, Vitals, send,
 };
+use crate::agent_directory::{ContextRead, ContextRewrite};
 use crate::card::{Card, Mark};
-use crate::port::{ContextRead, ContextRewrite};
 use crate::provider::{Named, Tuning, Via};
 use crate::record::{
     AgentId, AgentState, Authored, Cursor, Decision, Display, FolderChange, Forensic, JobId, Line,
-    LocalControl, LocalRow, LocalTranscript, Memory, Presentation, Resumed, Survivors, Token,
+    LocalControl, LocalRow, LocalTranscript, Memory, Resumed, SideRow, Survivors, Token,
     commit_line, sample_lines,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,10 +60,8 @@ fn line_kind(line: &Line) -> Kind {
         Line::Local { rows, .. } => match &rows.first {
             LocalRow::Control(it) => ("control", control(it)),
             LocalRow::Authored(Authored::Transcript(it)) => ("transcript", transcript(it)),
-            LocalRow::Authored(Authored::Present(Presentation::Display(it))) => {
-                ("display", display(it))
-            }
-            LocalRow::Authored(Authored::Present(Presentation::Forensic(it))) => {
+            LocalRow::Authored(Authored::Present(SideRow::Display(it))) => ("display", display(it)),
+            LocalRow::Authored(Authored::Present(SideRow::Forensic(it))) => {
                 ("forensic", forensic(it))
             }
         },
@@ -178,11 +176,11 @@ fn to_window() -> Vec<ToWindow> {
         }),
         ToWindow::LiveState(LiveState {
             agent: AgentId::new(0),
-            answer: Grown {
+            answer: TextUpdate {
                 keep: 1,
                 add: "a".into(),
             },
-            thought: Grown {
+            thought: TextUpdate {
                 keep: 0,
                 add: String::new(),
             },

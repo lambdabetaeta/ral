@@ -20,7 +20,7 @@ fn budget(reset: Option<BudgetReset>) -> Allowance {
 }
 
 /// `(pct, windowed, resumes)` of each reminder.
-fn told_of(ration: &mut Ration, a: &[Allowance], resumes: bool) -> Vec<(u32, bool, bool)> {
+fn told_of(ration: &mut ModelReminders, a: &[Allowance], resumes: bool) -> Vec<(u32, bool, bool)> {
     let warnings = ration.climb(&Account::built_in("openrouter"), a, resumes);
     let told = warnings.into_iter().map(|warning| match warning {
         Warning::Model(Reminder::Ration {
@@ -36,7 +36,7 @@ fn told_of(ration: &mut Ration, a: &[Allowance], resumes: bool) -> Vec<(u32, boo
 
 #[test]
 fn each_window_reminds_the_model_once_as_it_crosses_a_rung() {
-    let mut ration = Ration::default();
+    let mut ration = ModelReminders::default();
     for (five_hours, week, told) in [
         (0.80, 0.80, vec![]),
         (0.91, 0.91, vec![(91, true, true); 2]),
@@ -46,7 +46,7 @@ fn each_window_reminds_the_model_once_as_it_crosses_a_rung() {
         let windows = [window(5, five_hours), window(168, week)];
         assert_eq!(told_of(&mut ration, &windows, true), told);
     }
-    let paused = told_of(&mut Ration::default(), &[window(5, 0.91)], false);
+    let paused = told_of(&mut ModelReminders::default(), &[window(5, 0.91)], false);
     assert_eq!(paused, [(91, true, false)]);
 }
 
@@ -54,8 +54,8 @@ fn each_window_reminds_the_model_once_as_it_crosses_a_rung() {
 /// apart from the windows.
 #[test]
 fn a_purse_is_told_apart_from_what_renews() {
-    let mut ration = Ration::default();
-    let purse = told_of(&mut Ration::default(), &[budget(None)], true);
+    let mut ration = ModelReminders::default();
+    let purse = told_of(&mut ModelReminders::default(), &[budget(None)], true);
     assert_eq!(purse, [(96, false, true)]);
     let monthly = [budget(Some(BudgetReset::Monthly)), window(5, 0.96)];
     let told = told_of(&mut ration, &monthly, true);
@@ -75,6 +75,6 @@ fn an_allowance_with_no_fraction_is_skipped() {
         resets_at: None,
     };
     let given = std::slice::from_ref(&uncapped);
-    assert_eq!(told_of(&mut Ration::default(), given, true), []);
+    assert_eq!(told_of(&mut ModelReminders::default(), given, true), []);
     assert!(told(&Account::built_in("openrouter"), given).is_empty());
 }

@@ -12,7 +12,7 @@ use super::providers;
 use super::text;
 use crate::provider::identity::{self, Login};
 use crate::provider::oauth::{self, LoginPhase, Method, OAuthToken, SignIn};
-use crate::provider::{self, Bureau};
+use crate::provider::{self, ProviderSource};
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
@@ -516,7 +516,7 @@ pub(super) fn input(
         Input::Key(code) => {
             match l.key(*code) {
                 LoginAction::Start(sign_in) => {
-                    let Some(holdings) = ctx.bureau.ok().and_then(Bureau::holdings) else {
+                    let Some(holdings) = ctx.bureau.ok().and_then(ProviderSource::holdings) else {
                         l.set_failed("a scripted session keeps no credentials".into());
                         return true;
                     };

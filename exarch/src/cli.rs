@@ -7,7 +7,7 @@ use crate::headless::OutputFormat;
 use crate::place;
 use crate::prompt::EditScheme;
 use crate::provider::identity::Login;
-use crate::record::Setting;
+use crate::record::ShellLocation;
 use crate::site::{Silent, site};
 use clap::parser::ValueSource;
 use clap::{ArgGroup, ArgMatches, Args, CommandFactory, Parser, Subcommand};
@@ -333,8 +333,8 @@ pub struct Launch {
 }
 
 impl Launch {
-    pub(crate) fn setting(&self) -> Setting {
-        Setting::of(self.at.as_ref(), self.vm, !self.chat)
+    pub(crate) fn setting(&self) -> ShellLocation {
+        ShellLocation::of(self.at.as_ref(), self.vm, !self.chat)
     }
 }
 

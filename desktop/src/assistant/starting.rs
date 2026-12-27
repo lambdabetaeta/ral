@@ -2,7 +2,7 @@
 
 use crate::desktop_app::{RuntimeMode, StartOptions};
 use crate::page::messages::{Choice, ChosenFolder};
-use exarch::provider::Holdings;
+use exarch::provider::ProviderStores;
 use exarch::provider::models::resolve_account;
 use exarch::window::{self, Opening};
 use ral_core::sync::LockExt as _;
@@ -12,7 +12,7 @@ use std::ffi::OsString;
 pub(crate) fn begin(
     options: StartOptions,
     folders: &[ChosenFolder],
-    holdings: &Holdings,
+    holdings: &ProviderStores,
     choice: Choice,
     notify: impl Fn() + Send + 'static,
 ) -> Result<Opening, String> {

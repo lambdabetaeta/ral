@@ -1,6 +1,6 @@
 //! Render one agent's transcript from a bounded run prefix.
 
-use super::block::{Above, Drawn, Face};
+use super::block::{Above, BlockState, Drawn};
 use super::dial::Detail;
 use super::mirror::Mirror;
 use super::palette::AgentSlot;
@@ -18,7 +18,7 @@ struct Plain {
 }
 
 impl Plain {
-    fn block(&mut self, block: &Block<Face>, agent: AgentSlot) -> io::Result<()> {
+    fn block(&mut self, block: &Block<BlockState>, agent: AgentSlot) -> io::Result<()> {
         let Drawn { rows, stance, .. } = block.slot().log_rows(block.kind(), agent);
         for row in self.above.collapse(stance, &rows) {
             for span in &row.clone().into_line().spans {

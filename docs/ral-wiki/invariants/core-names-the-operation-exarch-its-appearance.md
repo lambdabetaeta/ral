@@ -11,7 +11,7 @@
 ## Where
 
 - `Observation` and `Observed` in `core/src/fact/observation.rs` hold paths, modes, argv, statuses, outcomes and byte images, and no `Role`, mark or style.
-- `Landed::of` and `observation_card` in `exarch/src/card/observation.rs` are the one place a host decides which observations are drawn and composes their card; `decode_surface` (`exarch/src/shell_eval/surface.rs`) calls them.
+- `DrawnObservation::of` and `observation_card` in `exarch/src/card/observation.rs` are the one place a host decides which observations are drawn and composes their card; `decode_surface` (`exarch/src/shell_eval/surface.rs`) calls them.
 - Not mechanically enforced: a review rule. No test forbids a presentation field in core's observation.
 
 ## See also

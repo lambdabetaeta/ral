@@ -329,14 +329,14 @@ fn local_rows() -> Vec<LocalRow> {
         &mut all,
         displays()
             .into_iter()
-            .map(Presentation::Display)
+            .map(SideRow::Display)
             .map(Authored::Present),
     );
     add(
         &mut all,
         forensics()
             .into_iter()
-            .map(Presentation::Forensic)
+            .map(SideRow::Forensic)
             .map(Authored::Present),
     );
     all
@@ -661,7 +661,7 @@ fn forensics() -> Vec<Forensic> {
         Forensic::Error { text: "e".into() },
         Forensic::Nudge {
             cause: "nudge".into(),
-            spent: Some(Spent { used: 1, max: 2 }),
+            spent: Some(RepairBudget { used: 1, max: 2 }),
         },
         Forensic::SystemNote { text: "n".into() },
         Forensic::Reap {
@@ -690,7 +690,7 @@ fn decisions() -> Vec<Decision> {
         grants: RecordedGrants::seal(ral_core::authority::policy::GrantStack::root()),
         began: None,
     };
-    let row = || vec![Presentation::Forensic(Forensic::Cancelled)];
+    let row = || vec![SideRow::Forensic(Forensic::Cancelled)];
     let report = || Some((id(0), "report".to_owned()));
     let birth = |kind| {
         Decision::Birth(Birth {

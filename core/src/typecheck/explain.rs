@@ -1,8 +1,8 @@
 //! Render structured type errors and their constraint provenance.
 
 use super::error::{
-    Argument, Callee, Collection, Commitment, CycleVia, Join, Reason, Slot, Spent, SpreadHead,
-    Standing, TypeError, TypeErrorKind, UnitCall, Unwritten,
+    Argument, ArmTarget, Callee, Collection, Commitment, CycleVia, ExtraArgs, Join, Reason, Slot,
+    SpreadHead, TypeError, TypeErrorKind, UnitCall, Unwritten,
 };
 use super::table::{Key, Table, Vocab};
 use super::unify::WeakSource;
@@ -307,7 +307,7 @@ fn head(ty: &Graph<[ValIx; 1]>) -> &ValShape {
     &ty[root].shape
 }
 
-/// What a value of this head is, for a sentence.
+/// A phrase describing a value with this head.
 fn describe(head: &ValShape) -> &'static str {
     match head {
         ValShape::Unit => "nothing (`()`)",
@@ -326,7 +326,7 @@ fn describe(head: &ValShape) -> &'static str {
     }
 }
 
-/// What a kind asks of a value.
+/// A phrase describing the kind constraint.
 fn needs(kind: Kind) -> &'static str {
     match kind {
         Kind::Number => "a number",
@@ -588,7 +588,7 @@ fn grade_hint(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
     }
 }
 
-/// What a producer's value is, for a sentence: a command's is its output.
+/// A phrase describing the result; a command produces output.
 fn describe_producer(nodes: &Nodes, producer: CompIx) -> &'static str {
     match nodes[producer].shape {
         CompShape::Return(GradeShape::Output, _) => "its output, being a command",
@@ -598,18 +598,18 @@ fn describe_producer(nodes: &Nodes, producer: CompIx) -> &'static str {
 }
 
 /// The hint for a value-producing arm in a command slot.
-fn stands_in_hint(standing: &Standing, kind: &TypeErrorKind) -> String {
+fn stands_in_hint(standing: &ArmTarget, kind: &TypeErrorKind) -> String {
     let TypeErrorKind::CompTyMismatch { types } = kind else {
         return "an arm produces what the head it stands in for produces".to_string();
     };
     let [_, actual] = types.root();
     let returned = describe_producer(types, actual);
     match standing {
-        Standing::Command(head) => format!(
+        ArmTarget::Command(head) => format!(
             "an arm for `{head}` stands in for a command, so its value is its output; \
              this one returns {returned}: write it, `echo …`"
         ),
-        Standing::EveryCommand => format!(
+        ArmTarget::EveryCommand => format!(
             "the catch-all `handler:` stands in for every command in this block, so its \
              value is its output; this one returns {returned}: write it, `echo …`, or \
              handle specific names with `handlers: [:, deploy: {{ |args| … }}]`"
@@ -629,7 +629,7 @@ impl Collection {
         }
     }
 
-    /// What the map relates: "command name to handler".
+    /// A phrase naming the map's relation.
     fn relation(self) -> &'static str {
         match self {
             Self::Handlers => "command name to handler",
@@ -1152,13 +1152,13 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
             spent,
             ..
         } => match (spent, reason) {
-            (Some(Spent { list: true, .. }), _) => Some(format!(
+            (Some(ExtraArgs { list: true, .. }), _) => Some(format!(
                 "the last of {callee}'s {} is a list: write the arguments from the {} on as one \
                  list, `[a, b]`",
                 plural(params.len(), "argument"),
                 ordinal(params.len())
             )),
-            (Some(Spent { by, gives, .. }), _) => Some(format!(
+            (Some(ExtraArgs { by, gives, .. }), _) => Some(format!(
                 "an argument left over goes to the block a function returns, and {by} {}",
                 (gives.as_ref()).map_or_else(
                     || "never returns".into(),
@@ -1411,8 +1411,8 @@ fn guidance(kind: &TypeErrorKind, reason: Option<&Reason>) -> Option<String> {
         Reason::PipelineStageShape => Some(STAGE_INPUT.into()),
         Reason::ReturnShape | Reason::DiscardedValueShape | Reason::ElselessBody => reason?.runs(),
         Reason::HandlerParams(standing) => Some(match standing {
-            Standing::Command(_) => HANDLER_PARAM_HINT.into(),
-            Standing::EveryCommand => {
+            ArmTarget::Command(_) => HANDLER_PARAM_HINT.into(),
+            ArmTarget::EveryCommand => {
                 "the catch-all stands in for every command, so its two parameters are the \
                  name and the argv: write `{ |name args| … }`"
                     .to_string()
@@ -1734,7 +1734,7 @@ pub(crate) fn hyphen_boundary_hint(prefix: &str) -> String {
     format!("`${prefix}` is defined, and `-` continues a name: write `$({prefix})` to end it there")
 }
 
-/// What an unbound `$name` most likely meant, most specific first.
+/// Suggest the most specific likely meaning of an unbound `$name`.
 fn unbound_variable_hint(name: &str, suggestions: &[String], parenthesised: bool) -> String {
     if name == "STATUS" {
         return "there is no status register: a failure raises an error record: catch it with \
@@ -1873,8 +1873,7 @@ fn is_tagged(nodes: &Nodes, mut ty: ValIx) -> bool {
     false
 }
 
-/// What a vocabulary says of a value that is no tag of its row, or whose
-/// payload is the wrong type.
+/// Explain an unknown vocabulary tag or a payload type mismatch.
 fn vocab_mismatch(vocab: &Vocab, types: &Graph<[ValIx; 2]>) -> Option<String> {
     let advice = match types.root().map(|v| is_tagged(types, v)) {
         [true, true] if !untagged_mismatch(types) => return None,
@@ -1901,8 +1900,7 @@ fn coded(known: &[String]) -> String {
     known.iter().map(|k| code(k)).collect::<Vec<_>>().join(", ")
 }
 
-/// What a report says where the kind of the error alone would say less: a
-/// headline, a caret label, and the place that made the other side what it is.
+/// A diagnostic with a headline, caret label, and the other side's origin.
 struct Blame {
     headline: String,
     label: String,
@@ -1910,8 +1908,7 @@ struct Blame {
 }
 
 impl TypeError {
-    /// What was given in place of a declared table, a list of them, or a
-    /// vocabulary's tag, the types left unprinted.
+    /// Explain a misplaced table, table list, or vocabulary tag without printing types.
     fn misplaced(&self) -> Option<Blame> {
         let TypeErrorKind::TyMismatch { types } = &self.kind else {
             return None;
@@ -1943,7 +1940,7 @@ impl TypeError {
         })
     }
 
-    /// What is said of two types that clash under a reason of its own.
+    /// Explain the type clash using its specific reason.
     fn clash(&self) -> Option<Blame> {
         let reason = self.reason.as_ref().filter(|_| self.kind.is_type_clash())?;
         let whole = self.whole.as_ref().unwrap_or(&self.kind);
@@ -2029,7 +2026,7 @@ impl TypeError {
             .unwrap_or_else(|| self.told())
     }
 
-    /// What the kind says, but for what its reason alone knows.
+    /// Explain the error kind, refined by its reason.
     fn told(&self) -> Blame {
         let mut told = Blame {
             headline: self.kind.render_message(),
@@ -2172,7 +2169,7 @@ impl Side {
     }
 }
 
-/// What was wanted and what was found, and the places that made them so.
+/// The expected and actual sides and their source spans.
 fn sides(kind: &TypeErrorKind) -> Option<([Side; 2], [Option<Span>; 2])> {
     let is = if let Some((value, command_found)) = command_against_value(kind) {
         let value = Side::Value(describe(value).into());
@@ -2193,7 +2190,7 @@ fn sides(kind: &TypeErrorKind) -> Option<([Side; 2], [Option<Span>; 2])> {
     Some((is, made))
 }
 
-/// What the producer `comp` does.
+/// Describe how `comp` produces its result.
 fn producing(nodes: &Nodes, comp: CompIx) -> String {
     match nodes[comp].shape {
         CompShape::Return(GradeShape::Output, _) => Side::Command.gives(),
@@ -2202,7 +2199,7 @@ fn producing(nodes: &Nodes, comp: CompIx) -> String {
     }
 }
 
-/// Where the arrow `comp`, or what the producer `comp` returns, was decided.
+/// The source span that fixed the arrow or return type of `comp`.
 fn decided_at(nodes: &Nodes, comp: CompIx) -> Option<Span> {
     match nodes[comp].shape {
         CompShape::Return(_, ty) => nodes[ty].witness,
@@ -2257,9 +2254,9 @@ struct ParamsClash {
     /// parameters returns.
     params: Vec<Option<Name>>,
     own: usize,
-    /// Where the type wanted goes on alone, or ends.
+    /// The expected type after the shared prefix.
     at: CompIx,
-    /// What the block ends in.
+    /// The block's result type.
     end: CompIx,
 }
 
@@ -2426,7 +2423,7 @@ impl Argument {
     }
 }
 
-/// What an operator does with its operands, `None` being unary `-`.
+/// Describe the operation. `None` represents unary `-`.
 const fn operates(op: Option<BinaryOp>) -> &'static str {
     match op {
         None => "negates numbers",
@@ -2455,7 +2452,7 @@ fn sent_hint(argument: &Argument) -> Option<String> {
 }
 
 impl Reason {
-    /// What must run, not wait for arguments, under this reason.
+    /// Explain why a computation must run without further arguments.
     pub(super) fn runs(&self) -> Option<String> {
         Some(match self {
             Self::DiscardedValueShape => "a statement must run".into(),
@@ -2935,7 +2932,7 @@ mod tests {
     #[test]
     fn a_handlers_hint_names_its_slot_and_what_it_returned() {
         let handlers = Ty::map(Ty::thunk(CompTy::arrows([Ty::argv()], CompTy::command())));
-        let deploy = || Standing::Command("deploy".into());
+        let deploy = || ArmTarget::Command("deploy".into());
         let params = mismatch(&Ty::argv(), &Ty::int());
         let value = producer_mismatch(Ty::unit(), Ty::int(), (Grade::Output, Grade::Value));
         let record = Ty::record(Row::empty()).extend("deploy", Ty::int());
@@ -2948,7 +2945,7 @@ mod tests {
             ),
             (
                 &params,
-                Reason::HandlerParams(Standing::EveryCommand),
+                Reason::HandlerParams(ArmTarget::EveryCommand),
                 "its two parameters are the name and the argv: write `{ |name args| … }`",
             ),
             (
@@ -2959,7 +2956,7 @@ mod tests {
             ),
             (
                 &value,
-                Reason::StandsIn(Standing::EveryCommand),
+                Reason::StandsIn(ArmTarget::EveryCommand),
                 "write it, `echo …`, or handle specific names with \
                  `handlers: [:, deploy: { |args| … }]`",
             ),

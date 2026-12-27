@@ -19,7 +19,7 @@ use super::{Card, Mark, Role, Span};
 /// An observation the rail draws, by where it lands; evaluation, a write (drawn
 /// as its change), an allowed check and a enquiries-fed act have none.
 #[derive(Debug)]
-pub(crate) enum Landed {
+pub(crate) enum DrawnObservation {
     /// Folds onto the call above it, which buckets the fact itself.
     Effect(Effect),
     /// An event of its own: a denial reads best whole, not dissolved into a tally.
@@ -35,7 +35,7 @@ pub(crate) enum Effect {
     Grep(Grep),
 }
 
-impl Landed {
+impl DrawnObservation {
     /// [`Self::of`] an observation as `record::Display` keeps it.
     pub(crate) fn decode(value: &FOValue) -> Option<Self> {
         Self::of(&Observation::decode(value).ok()?.what)

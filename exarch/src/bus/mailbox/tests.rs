@@ -86,11 +86,11 @@ fn identity(id: AgentId, name: &str, home: ScopeNode, reports_to: ReportsTo) -> 
     })
 }
 
-fn row(text: &str) -> Presentation {
+fn row(text: &str) -> SideRow {
     Forensic::SystemNote { text: text.into() }.into()
 }
 
-fn rows(text: &str) -> NonEmpty<Presentation> {
+fn rows(text: &str) -> NonEmpty<SideRow> {
     NonEmpty::one(row(text))
 }
 

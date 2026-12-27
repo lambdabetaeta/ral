@@ -12,8 +12,8 @@
 
 ## Where
 
-- `CredentialStore::resolve_and_scrub` calls `ral_core::process::seal` (the `prctl`, `core/src/process/seal.rs`) and then `erase` for every variable it found, in `exarch/src/provider/credential.rs`. `Wallet::swept` in `exarch/src/wallet.rs` calls it, once in each process that starts another program: a launch, a window, and `exarch login`, which starts a browser. They state that it must run while the process is single-threaded.
-- Pinned in `exarch/tests/integration/credentials.rs` by `every_key_is_captured_trimmed_and_scrubbed` and, on Linux, `resolution_seals_proc_environ`, and in `wallet.rs` by `what_cannot_be_read_leaves_its_accounts_as_they_were` and `the_variable_of_a_service_declared_after_the_launch_is_hidden_from_shells`.
+- `CredentialStore::resolve_and_scrub` calls `ral_core::process::seal` (the `prctl`, `core/src/process/seal.rs`) and then `erase` for every variable it found, in `exarch/src/provider/credential.rs`. `AccountStore::swept` in `exarch/src/account_store.rs` calls it, once in each process that starts another program: a launch, a window, and `exarch login`, which starts a browser. They state that it must run while the process is single-threaded.
+- Pinned in `exarch/tests/integration/credentials.rs` by `every_key_is_captured_trimmed_and_scrubbed` and, on Linux, `resolution_seals_proc_environ`, and in `account_store.rs` by `what_cannot_be_read_leaves_its_accounts_as_they_were` and `the_variable_of_a_service_declared_after_the_launch_is_hidden_from_shells`.
 
 ## See also
 

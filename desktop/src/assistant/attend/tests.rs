@@ -10,7 +10,7 @@ use exarch::policy::{Profile, for_workspace};
 use exarch::product::{EXARCH_PRODUCT, Product, Workspace};
 use exarch::provider::scripted::{Reply, Script};
 use exarch::provider::state::State;
-use exarch::provider::{Bureau, Pick, Provider, ToolCall, Toolset, Via};
+use exarch::provider::{Pick, Provider, ProviderSource, ToolCall, Toolset, Via};
 use exarch::vm::{Mounts, SharedFolder};
 use exarch::window::scripted;
 use ral_core::authority::policy::Baseline;
@@ -94,7 +94,7 @@ impl Play {
         );
         let config = LaunchConfig {
             tools: Toolset::offered(false),
-            bureau: Arc::new(Bureau::scripted(self.spare)),
+            bureau: Arc::new(ProviderSource::scripted(self.spare)),
             folder_host: Some(Mutex::new(Box::new(shares))),
             ..LaunchConfig::for_test(run)
         };
@@ -365,7 +365,7 @@ fn a_job_at_work_when_the_window_comes_is_told_and_can_be_stopped() {
         out.kinds(&["opening", "job_began", "job_done"]),
         ["opening", "job_began", "job_done"]
     );
-    assert_eq!(out.end, End::Wished);
+    assert_eq!(out.end, End::ByUser);
 }
 
 fn upstream() -> Via {
@@ -417,7 +417,7 @@ fn a_change_and_a_message_sent_during_a_job_wait_for_it_in_that_order() {
     let told = out.log.lines().nth(briefed);
     assert!(told.is_some_and(|line| line.contains("\"read_only\":true")));
     assert_eq!(out.told(), [true, true]);
-    assert_eq!(out.end, End::Wished);
+    assert_eq!(out.end, End::ByUser);
 }
 
 #[test]
@@ -811,7 +811,7 @@ fn an_end_during_the_start_gives_the_words_back_and_ends_the_run() {
         .run("attend-early-end", |_, _| {});
     assert_eq!(out.backs(), [json!(["a"]), json!(["b"])]);
     assert_eq!(out.of("opening"), Vec::<&Value>::new());
-    assert_eq!(out.end, End::Wished);
+    assert_eq!(out.end, End::ByUser);
 }
 
 #[test]

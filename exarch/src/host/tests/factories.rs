@@ -176,7 +176,7 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
     use crate::folders::{Place, Shares, share_again};
     use crate::host::FolderHost;
     use crate::product::EXARCH_PRODUCT;
-    use crate::record::{Memory, RecordedFolder, Setting};
+    use crate::record::{Memory, RecordedFolder, ShellLocation};
     use crate::vm::{Folder, Mounts, SharedFolder, opening_folders};
     use std::sync::Mutex;
 
@@ -240,7 +240,7 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
     let second = host.fleet().log.address(host.children()[1]).unwrap();
     let _ = testkit::withdraw(&second, Survivors::Stop).unwrap();
     super::await_signal(&host, |signal| {
-        let refused = matches!(signal, crate::port::Signal::Commit(commits)
+        let refused = matches!(signal, crate::agent_directory::Signal::Commit(commits)
             if format!("{commits:?}").contains("Ask its first agent"));
         refused.then_some(())
     });
@@ -264,7 +264,7 @@ fn a_machine_is_resumed_as_a_new_one_with_the_folders_that_were_not_asked_back()
             .unwrap();
         let scan = || recover::scan(run.open_update(RECORD).unwrap(), &run).unwrap();
         let mut tree = scan();
-        assert_eq!(*tree.replay.setting(), Setting::Machine);
+        assert_eq!(*tree.replay.setting(), ShellLocation::Machine);
         let had = tree.replay.shared();
         assert_eq!(names(&had), kept, "{tag}");
         if gone {

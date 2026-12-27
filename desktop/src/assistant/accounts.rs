@@ -2,11 +2,11 @@
 
 use crate::desktop_app::DesktopApp;
 use crate::page::messages::{Account, AccountList};
+use exarch::account_store::Unread;
 use exarch::provider::accounts;
 use exarch::provider::credential::CredentialStore;
 use exarch::provider::identity;
 use exarch::provider::keychain::Keychain;
-use exarch::wallet::Unread;
 use ral_core::sync::LockExt;
 use std::sync::Mutex;
 

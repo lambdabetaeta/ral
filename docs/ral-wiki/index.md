@@ -431,7 +431,7 @@ Chronological within a topic.
 - [[decisions/260814_one-log|one-log]] — A run appends all records to one log; context, control state, operational trace and views project that log.
 - [[decisions/261006_a-file-change-is-one-fact|a-file-change-is-one-fact]] — What a write or edit did to a file is one fact, a `Change` of path, outcome and diff; a run of changes draws as one patch.
 - [[decisions/261008_sign-in-with-chatgpt-token-sharing|sign-in-with-chatgpt-token-sharing]] — `openai-chatgpt` speaks OpenAI's published token-sharing route for open-source apps, and `openai-codex` and `xai-grok` are separate, explicit sign-ins outside that policy and protocol.
-- [[decisions/261029_a-frontend-holds-a-port|a-frontend-holds-a-port]] — A frontend reaches agents only through the run, never holding one; a host owns their launch, feed and joined end.
+- [[decisions/261029_a-frontend-holds-an-agent-directory|a-frontend-holds-an-agent-directory]] — A frontend reaches agents only through the run, never holding one; a host owns their launch, feed and joined end.
 - [[decisions/261029_a-line-is-a-commit|a-line-is-a-commit]] — One line is one sealed commit; agent projections preserve every record's identity.
 - [[decisions/261029_an-agent-is-a-thread|an-agent-is-a-thread]] — An agent owns its conversation and shell on one joined thread; everything else is its state or a message to it.
 - [[decisions/261218_a-location-makes-and-reaps|a-location-makes-and-reaps]] — An agent's engine lives at a location that makes and reaps engines; a lost engine is replaced in place under the current ceiling and recorded narrowings once certified stopped.
@@ -477,12 +477,12 @@ Thin per-subsystem pointers into the code; every page is stamped with the commit
 
 - [[map/exarch|exarch]] — `Product` holds the app settings, and `folders` manages shared folders. The entry point selects the frontend and model, composes policy and opens a run through `Host`.
 - [[map/exarch/agent|exarch/agent]] — Every exarch agent attends on its own joined thread; these files hold the owner, address, mailbox, children, engine, fleet and host.
-- [[map/exarch/frontend|exarch/frontend]] — A frontend addresses agents through a port and observes the host's feed; these files are the bus, the record and the headless frontend.
+- [[map/exarch/frontend|exarch/frontend]] — A frontend addresses agents through the agent directory and observes the host's feed; these files are the bus, the record and the headless frontend.
 - [[map/exarch/tools|exarch/tools]] — `agent/tools.rs` dispatches the `ral` tool; the shell's enquiry handler answers harness builtins, including helper launches.
 - [[map/exarch/shell-eval|exarch/shell-eval]] — `run_shell` turns one tool call into one engine run; `report.rs` renders its report for the model and `surface.rs` decodes what the run surfaces.
 - [[map/exarch/builtins|exarch/builtins]] — exarch's builtins are Rust atoms and harness verbs answered by the enquiry handler; the page names where each family lives.
 - [[map/exarch/policy|exarch/policy]] — exarch's sandbox is ral's grant: `policy.rs` composes ceiling, restricts, deny and self layers into a `GrantStack`, and `policy/profile.rs` declares the built-in profiles.
-- [[map/exarch/provider|exarch/provider]] — `provider.rs` is the LLM facade over genai; this page maps identity, credentials, bureau, catalogs, streaming, retry and usage modules.
+- [[map/exarch/provider|exarch/provider]] — `provider.rs` is the LLM facade over genai; this page maps identity, credentials, provider sources, catalogs, streaming, retry and usage modules.
 - [[map/exarch/tui|exarch/tui]] — The TUI draws the run feed on one UI thread using one `Scrollback` per agent.
 - [[map/exarch/cards|exarch/cards]] — A card is a closed set of marks decoded once and drawn by one interpreter; the page names the decoder, encoder, renderer and block files.
 

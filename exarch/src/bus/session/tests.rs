@@ -8,8 +8,8 @@ use crate::record::inflight::UNRUN_TOOL_CALL;
 use crate::record::{
     Birth, BirthKind, BlockId, Cause, Control, Decision, Display, Forensic, Hit, Life, Lineage,
     LocalControl, LocalPost, LocalSender, Memory, NodeKind, Post, PostId, QuiesceReason, Record,
-    Recorded, ScheduleOrigin, SeedKind, Selected, Sender, Span, Speaker, Spent, Status, ToolResult,
-    Transcript, TranscriptPart, TranscriptTurn, Verb, Verdict, Voice, commit_line,
+    Recorded, RepairBudget, ScheduleOrigin, SeedKind, Selected, Sender, Span, Speaker, Status,
+    ToolResult, Transcript, TranscriptPart, TranscriptTurn, Verb, Verdict, Voice, commit_line,
     recover::{Outcome, ResumeOptions, ValidatedTree, admit, plan, scan},
 };
 use genai::chat::{ContentPart, ToolCall};
@@ -487,7 +487,7 @@ fn resume_matches_live_after_every_edit() {
         ("rows that are no turn's", |log| {
             log.emitter().emit_or_end(Forensic::Nudge {
                 cause: "retry".into(),
-                spent: Some(Spent { used: 1, max: 2 }),
+                spent: Some(RepairBudget { used: 1, max: 2 }),
             });
         }),
         ("copied lines", |log| {

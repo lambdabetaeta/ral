@@ -13,8 +13,8 @@ use crate::failure::{ExarchFailure, RecordingFailure, RecordingStage};
 use crate::provider::{Selected, Usage};
 use crate::record::context::Context;
 use crate::record::{
-    AgentId, AppendError, Appended, Cause, Commit, ControlState, Cursor, Decision, End, Failure,
-    JobId, Line, LocalRow, Log, NonEmpty, PostId, Pre, RECORD, Refusal, Transient, Unavailable,
+    AgentId, AppendError, Appended, BeforeLine, Cause, Commit, ControlState, Cursor, Decision, End,
+    Failure, JobId, Line, LocalRow, Log, NonEmpty, PostId, RECORD, Refusal, Transient, Unavailable,
 };
 #[cfg(test)]
 use crate::record::{Draft, Pins, recover::Unwritten};
@@ -378,7 +378,7 @@ impl Guard<'_> {
     }
 
     /// As [`Self::append`], for a decision whose fields come from the state
-    /// before it, read through the builders of [`Pre`]. `agent` is the one
+    /// before it, read through the builders of [`BeforeLine`]. `agent` is the one
     /// deciding, `at` the line's time.
     pub(super) fn decide(
         &mut self,
@@ -386,7 +386,7 @@ impl Guard<'_> {
         context: Option<&mut Context>,
         arrival: Option<(AgentId, Extra)>,
         at: u64,
-        build: impl FnOnce(&Pre<'_>) -> Result<Decision, Refusal>,
+        build: impl FnOnce(&BeforeLine<'_>) -> Result<Decision, Refusal>,
     ) -> Result<Appended, Unavailable> {
         self.run.health()?;
         self.admit(&[agent])?;
@@ -954,7 +954,7 @@ impl Run {
         agent: AgentId,
         context: Option<&mut Context>,
         at: u64,
-        build: impl FnOnce(&Pre<'_>) -> Result<Decision, Refusal>,
+        build: impl FnOnce(&BeforeLine<'_>) -> Result<Decision, Refusal>,
     ) -> Result<Appended, Unavailable> {
         self.lock()?.decide(agent, context, None, at, build)
     }

@@ -11,7 +11,9 @@ use crate::app::{EXARCH, RunLock, Scratch, now_unix_ms};
 use crate::host::Host;
 use crate::provider::roles::Roles;
 use crate::provider::scripted::{Reply, Script};
-use crate::provider::{Account, Bureau, Choice, Named, Pick, Tuning, Via, scripted_service, state};
+use crate::provider::{
+    Account, Choice, Named, Pick, ProviderSource, Tuning, Via, scripted_service, state,
+};
 use crate::record::recover::{self, Shells};
 use crate::record::{
     AgentId, Cause, Commit, Control, Display, FolderChange, Forensic, Memory, RECORD, Record,
@@ -94,14 +96,14 @@ fn scratch(run: &OwnDir) -> Arc<Scratch> {
 }
 
 fn hub(host: &Host, project: Result<OwnDir, String>) -> Arc<Hub> {
-    let bureau = Arc::new(Bureau::scripted([]));
+    let bureau = Arc::new(ProviderSource::scripted([]));
     let resumed = host.resumed().clone();
     Hub::new(
         host.port(),
         bureau,
         RunInfo::for_test(resumed),
         project,
-        Arc::new(|_| crate::wallet::Unread::new()),
+        Arc::new(|_| crate::account_store::Unread::new()),
     )
 }
 
@@ -410,8 +412,8 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
     let mut agent = testkit::trunk(false);
     let id = agent.id();
     let feed = testkit::observe(&agent);
-    let port = crate::port::Port::new(agent.fleet.log.clone());
-    let bureau = Arc::new(Bureau::scripted([]));
+    let port = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
+    let bureau = Arc::new(ProviderSource::scripted([]));
     let project = Err("no project".into());
     let run_info = RunInfo::for_test(BTreeMap::new());
     let hub = Hub::new(
@@ -419,7 +421,7 @@ fn a_second_recall_is_sent_though_the_first_is_not_yet_certified() {
         bureau,
         run_info,
         project,
-        Arc::new(|_| crate::wallet::Unread::new()),
+        Arc::new(|_| crate::account_store::Unread::new()),
     );
     hub.host(feed.rx(), |dial| {
         let mut window = Window::open(dial).unwrap();
@@ -553,8 +555,8 @@ fn over_agent(body: impl FnOnce(&mut Agent, &Dial<'_>, Window, AgentId)) {
     let mut agent = testkit::trunk(false);
     let id = agent.id();
     let feed = testkit::observe(&agent);
-    let port = crate::port::Port::new(agent.fleet.log.clone());
-    let bureau = Arc::new(Bureau::scripted([]));
+    let port = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
+    let bureau = Arc::new(ProviderSource::scripted([]));
     let run_info = RunInfo::for_test(BTreeMap::new());
     let save = Err("no project".into());
     let hub = Hub::new(
@@ -562,7 +564,7 @@ fn over_agent(body: impl FnOnce(&mut Agent, &Dial<'_>, Window, AgentId)) {
         bureau,
         run_info,
         save,
-        Arc::new(|_| crate::wallet::Unread::new()),
+        Arc::new(|_| crate::account_store::Unread::new()),
     );
     hub.host(feed.rx(), |dial| {
         let mut window = Window::open(dial).unwrap();
@@ -753,8 +755,8 @@ fn what_waits_and_a_rewind_are_told_from_the_moment_they_are_sent() {
     let agent = testkit::trunk(false);
     let id = agent.id();
     let feed = testkit::observe(&agent);
-    let port = crate::port::Port::new(agent.fleet.log.clone());
-    let bureau = Arc::new(Bureau::scripted([]));
+    let port = crate::agent_directory::AgentDirectory::new(agent.fleet.log.clone());
+    let bureau = Arc::new(ProviderSource::scripted([]));
     let run_info = RunInfo::for_test(BTreeMap::new());
     let save = Err("no project".into());
     let hub = Hub::new(
@@ -762,7 +764,7 @@ fn what_waits_and_a_rewind_are_told_from_the_moment_they_are_sent() {
         bureau,
         run_info,
         save,
-        Arc::new(|_| crate::wallet::Unread::new()),
+        Arc::new(|_| crate::account_store::Unread::new()),
     );
     hub.host(feed.rx(), |dial| {
         let mut window = Window::open(dial).unwrap();

@@ -1,17 +1,17 @@
 use crate::assistant::attend::{Incoming, Request};
-use exarch::provider::Holdings;
+use exarch::provider::ProviderStores;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, mpsc};
 
 /// Credential scrub runs once before threads; every command shares its outcome.
-pub(crate) struct Accounts(Result<Holdings, String>);
+pub(crate) struct Accounts(Result<ProviderStores, String>);
 
 impl Accounts {
-    pub(crate) fn new(resolved: Result<Holdings, String>) -> Self {
+    pub(crate) fn new(resolved: Result<ProviderStores, String>) -> Self {
         Self(resolved)
     }
 
-    pub(crate) fn resolved(&self) -> Result<&Holdings, String> {
+    pub(crate) fn resolved(&self) -> Result<&ProviderStores, String> {
         self.0.as_ref().map_err(Clone::clone)
     }
 }

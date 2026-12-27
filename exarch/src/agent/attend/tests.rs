@@ -436,7 +436,7 @@ fn full(script: impl FnOnce(AgentAddress) -> Script) -> Agent {
     close_exchange(&mut agent, &"x".repeat(100_000), "read");
     agent.emitter().certify().unwrap();
     assert!(agent.asks_at().is_none(), "whoever opens a run is there");
-    agent.body.nudges.rest = Rest::Due(now_unix_ms());
+    agent.body.nudges.rest = IdleQuestion::Due(now_unix_ms());
     agent.mailbox.rest_with(Some(Instant::now()), false);
     agent
 }
@@ -575,7 +575,7 @@ fn a_stubborn_agent_at_rest_is_left_after_ten_requests() {
         let first = Reply::tool_calls(vec![ral_call("c", "echo hi")]).meanwhile(command);
         echoes(Script::new().then(first), 10)
     });
-    // Past the brink, where any other exchange would be told, and copied for.
+    // Past the forced threshold, where other exchanges would nudge and copy.
     let window = agent.mailbox.narrow_window("claude-opus-5-6", 32_000);
     window.unwrap();
     agent.emitter().certify().unwrap();
@@ -658,7 +658,7 @@ fn a_refusal_met_unattended_books_no_resume_and_copies_nothing() {
 
     assert_eq!(
         agent.body.nudges.rest,
-        Rest::Quiet,
+        IdleQuestion::Quiet,
         "and nothing is asked again"
     );
     agent.record_failure(&limit()).unwrap();
@@ -671,7 +671,7 @@ fn nobody_is_asked_without_a_cache_a_tool_or_a_need() {
     for mut agent in [trunk(true), chat_trunk(), parent.fresh_child().unwrap()] {
         set_provider(&mut agent, claude(Script::new()));
         close_exchange(&mut agent, "one", "two");
-        agent.body.nudges.rest = Rest::Due(now_unix_ms());
+        agent.body.nudges.rest = IdleQuestion::Due(now_unix_ms());
         assert!(agent.asks_at().is_none());
     }
     let mut unsaid = full(|_| Script::new());
@@ -683,12 +683,16 @@ fn nobody_is_asked_without_a_cache_a_tool_or_a_need() {
     close_exchange(&mut small, "one", "two");
     small.emitter().certify().unwrap();
     assert!(small.ask_at_rest().unwrap().is_none(), "little to shorten");
-    assert_eq!(small.body.nudges.rest, Rest::Quiet, "one look to a rest");
+    assert_eq!(
+        small.body.nudges.rest,
+        IdleQuestion::Quiet,
+        "one look to a rest"
+    );
 
     let mut slept = full(|_| Script::new());
     heard(&mut slept, 61);
     assert!(slept.ask_at_rest().unwrap().is_none(), "the cache is gone");
-    assert_eq!(slept.body.nudges.rest, Rest::Quiet);
+    assert_eq!(slept.body.nudges.rest, IdleQuestion::Quiet);
 
     let mut edited = full(|_| Script::new());
     assert!(edited.asks_at().is_some());
@@ -757,7 +761,7 @@ fn a_prompt_that_folded_and_was_stopped_unheard_is_followed_by_no_question() {
         !agent.body.log.context().any_waiting(),
         "folded for the prompt"
     );
-    assert!(matches!(agent.body.nudges.rest, Rest::Due(_)));
+    assert!(matches!(agent.body.nudges.rest, IdleQuestion::Due(_)));
     assert!(agent.asks_at().is_none());
 }
 
@@ -771,7 +775,7 @@ fn a_failure_is_followed_by_no_question() {
     };
     let mut refused = full(|_| Script::new().then(failed()));
     let _ = human_exchange(&mut refused, "go");
-    assert_eq!(refused.body.nudges.rest, Rest::Quiet);
+    assert_eq!(refused.body.nudges.rest, IdleQuestion::Quiet);
 
     let script = |_| Script::new().then(Reply::text("working")).then(failed());
     let mut carried = full(script);
@@ -779,7 +783,7 @@ fn a_failure_is_followed_by_no_question() {
     let _ = carried.ral(&SessionScope::default().child(), pin, 5);
     let _ = human_exchange(&mut carried, "go");
     assert_eq!(requests(&carried), 2, "the pin carries it on");
-    assert_eq!(carried.body.nudges.rest, Rest::Quiet);
+    assert_eq!(carried.body.nudges.rest, IdleQuestion::Quiet);
 }
 
 /// The stopped prompt is a row of the table, and not in hand; the question that
@@ -820,7 +824,7 @@ fn the_question_after_a_stop_says_so() {
         assert!(!table.contains("in hand"), "{table}");
         let outcome = agent.exchange(&question);
         assert!(matches!(outcome, AgentOutcome::Cancelled));
-        assert_eq!(agent.body.nudges.rest, Rest::Quiet, "one to a rest");
+        assert_eq!(agent.body.nudges.rest, IdleQuestion::Quiet, "one to a rest");
     }
 }
 
@@ -833,7 +837,7 @@ fn a_resting_agent_asks_once_and_then_answers_whoever_comes() {
         .then(Reply::text("hello"));
     let mut agent = full(|_| script);
     heard(&mut agent, 25);
-    agent.body.nudges.rest = Rest::Due(now_unix_ms() - 25 * 60_000);
+    agent.body.nudges.rest = IdleQuestion::Due(now_unix_ms() - 25 * 60_000);
     let (emitter, address) = (agent.emitter().clone(), agent.address().clone());
     let asked = || {
         let commits = crate::bus::commits(&emitter);

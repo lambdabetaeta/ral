@@ -1,7 +1,7 @@
 //! These tests cover run liveness and shutdown races. A zero idle limit has already passed.
 
 use super::*;
-use crate::port::Declined;
+use crate::agent_directory::Declined;
 use crate::record::{Schedule, ScheduleOrigin};
 use std::time::Instant;
 

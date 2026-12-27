@@ -9,14 +9,14 @@ use std::time::Duration;
 /// How many bytes of its stderr are kept.
 const ROOM: usize = 4096;
 
-/// What the child has said on stderr. Dropping it ends nothing.
-pub(crate) struct Kept {
+/// Captured child stderr. Dropping it does not stop the child.
+pub(crate) struct StderrCapture {
     said: Arc<Mutex<Vec<u8>>>,
     /// Closed once nobody can say more.
     done: Mutex<mpsc::Receiver<()>>,
 }
 
-impl Kept {
+impl StderrCapture {
     /// Start `command` without a terminal, so that nothing in it can ask a question over a window.
     pub(crate) fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
         command.stderr(Stdio::piped());

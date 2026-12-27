@@ -53,7 +53,7 @@ impl fmt::Display for Declined {
 }
 
 impl Run {
-    /// See [`crate::port::Port::act`].
+    /// See [`crate::agent_directory::AgentDirectory::act`].
     pub(crate) fn judge(
         &self,
         id: ActionId,

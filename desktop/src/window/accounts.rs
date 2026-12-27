@@ -5,9 +5,9 @@ use crate::assistant::accounts;
 use crate::assistant::attend::Request;
 use crate::desktop_app::DesktopApp;
 use crate::page::messages::{AccountList, SignInStep};
+use exarch::account_store::{Unread, Writing};
 use exarch::provider::identity::Login;
-use exarch::provider::{self, Holdings, oauth};
-use exarch::wallet::{Unread, Writing};
+use exarch::provider::{self, ProviderStores, oauth};
 use ral_core::sync::LockExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -204,8 +204,8 @@ fn release(state: &SignIn, cancel: &Arc<AtomicBool>) {
     }
 }
 
-pub(crate) fn refresh_menu_now(app: &AppHandle, holdings: &Holdings) {
-    let Holdings {
+pub(crate) fn refresh_menu_now(app: &AppHandle, holdings: &ProviderStores) {
+    let ProviderStores {
         engine,
         store,
         catalog,
@@ -216,7 +216,7 @@ pub(crate) fn refresh_menu_now(app: &AppHandle, holdings: &Holdings) {
     let _ = app.emit(crate::page::ipc::MODELS_REFRESHED, menu);
 }
 
-pub(crate) fn refresh_menu_async(app: &AppHandle, holdings: Holdings) {
+pub(crate) fn refresh_menu_async(app: &AppHandle, holdings: ProviderStores) {
     let app = app.clone();
     std::thread::spawn(move || refresh_menu_now(&app, &holdings));
 }

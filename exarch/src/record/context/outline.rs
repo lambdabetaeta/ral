@@ -1,5 +1,4 @@
-//! Where the recorded context divides: a row to each prompt with all that
-//! followed it, few enough to be read however long the run.
+//! A bounded outline of recorded context, grouping each prompt with its replies.
 
 use super::tree::{Node, WIDEST};
 use super::{Context, Kind, Span, opening_line};
@@ -13,7 +12,7 @@ const WORTH: u64 = 1000;
 
 pub(crate) struct Outline {
     pub(crate) rows: Vec<OutlineRow>,
-    /// The first row of the newest part that fits into the aim.
+    /// The first row of the newest part that fits into the target.
     pub(crate) whole_from: Option<usize>,
     pub(crate) in_hand: Option<u64>,
 }
@@ -72,12 +71,12 @@ fn runs(items: &[Item], share: u64) -> Vec<usize> {
 
 impl Context {
     /// The outline of what is recorded, waiting gists included. `tokens` weighs
-    /// bytes, and `aim` is what the context should come down to; `working` says
+    /// bytes, and `target` is the desired context size; `working` says
     /// that the newest turn is in hand.
     pub(crate) fn outline(
         &self,
         tokens: impl Fn(usize) -> u64,
-        aim: u64,
+        target: u64,
         working: bool,
     ) -> Outline {
         let mut items: Vec<_> = self
@@ -127,7 +126,7 @@ impl Context {
                 leaves.push((at, rows[rows.len() - 1].tokens));
             }
         }
-        let room = aim.saturating_sub(tokens(self.system.len()));
+        let room = target.saturating_sub(tokens(self.system.len()));
         let mut kept = in_hand.as_ref().map_or(0, |item| item.tokens);
         let whole_from = leaves
             .iter()

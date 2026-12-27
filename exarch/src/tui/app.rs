@@ -9,7 +9,7 @@ use super::gesture::{Effect, GestureState, Toast};
 use super::login::{self, LoginOverlay};
 use super::matrix::{self, Matrix, Nav};
 use super::model_picker::{self, PickerSession};
-use super::prompt::{Grip, PromptState};
+use super::prompt::{PromptDrag, PromptState};
 use super::providers::{self, ProvidersOverlay};
 use super::resources::{ScrollbackFigures, frontend_rows};
 use super::rewind::{self, RewindOverlay};
@@ -17,11 +17,11 @@ use super::runs::{self, RunsOverlay};
 use super::scrollback::{RenderWindow, Scrollback, Update};
 use super::status::StateSpan;
 use super::tabs::{TabRow, Tabs};
+use crate::account_store::Unread;
 use crate::app::EXARCH;
-use crate::provider::{Bureau, Pick, Usage};
+use crate::provider::{Pick, ProviderSource, Usage};
 use crate::record::{AgentId, Commit, Event, Resumed};
 use crate::starter::Starter;
-use crate::wallet::Unread;
 use crate::window::{ContextRead, ContextRewrite, Dial, Window, WindowEvent};
 use clipboard::Clipboard;
 use ral_core::environ::EnvVars;
@@ -41,7 +41,7 @@ const SCROLL_STEP: isize = 3;
 /// path — `route_submit` into `pick_model` / `login` — threads one context.
 pub(crate) struct CommandCtx<'a> {
     /// This computer's accounts, or why the window has none.
-    pub(crate) bureau: Result<&'a Bureau, &'a str>,
+    pub(crate) bureau: Result<&'a ProviderSource, &'a str>,
     /// The window was opened in this working directory.
     pub(crate) cwd: &'a CwdPath,
     /// A second stream to the run, for `/export`.
@@ -173,7 +173,7 @@ pub(super) enum Overlay {
 /// Who a left press hands the gesture to, until release.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MouseOwner {
-    Prompt(Grip),
+    Prompt(PromptDrag),
     Transcript,
     Terminal,
 }

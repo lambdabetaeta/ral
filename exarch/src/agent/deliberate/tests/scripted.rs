@@ -145,7 +145,7 @@ fn empty_reply_commits_a_stub_not_empty_content() {
 }
 
 /// `test-model` has no known window, so 128K is assumed. An agent without tools
-/// is not nudged: past the brink, lines are copied over the oldest turns, before
+/// is not nudged: past the forced threshold, lines are copied over the oldest turns, before
 /// the request and without one of their own, and the log stays whole. A gist
 /// over them takes their place at the next fold.
 #[test]
@@ -223,8 +223,7 @@ fn nudged(record: &Record) -> bool {
     matches!(record, Record::Forensic(Forensic::Nudge { cause, .. }) if cause == "context pressure")
 }
 
-/// What the record says of the context, in order: each nudge's notice as `full`
-/// or `line`, each request, each list of gists and each fold.
+/// Recorded context events in order: full or short nudges, requests, gists, and folds.
 fn told(records: &[Record]) -> Vec<&'static str> {
     records
         .iter()
@@ -273,7 +272,7 @@ fn an_ignored_nudge_is_repeated_after_five_turns_and_not_before() {
 }
 
 #[test]
-fn past_the_brink_two_nudges_and_then_copied_lines() {
+fn past_the_forced_threshold_two_nudges_and_then_copied_lines() {
     let mut session = Agent::for_test("system").unwrap();
     let feed = observe(&session);
     for _ in 0..3 {
@@ -307,10 +306,10 @@ fn a_changed_selection_folds_what_waits_and_copies_nothing() {
     assert_eq!(lists(&records(&session)), [Author::Agent]);
 }
 
-/// One gist over a hundred turns is taken past the brink, with copied gists
+/// One gist over a hundred turns is taken past the forced threshold, with copied gists
 /// under it that open level by level.
 #[test]
-fn one_gist_over_everything_is_enough_at_the_brink() {
+fn one_gist_over_everything_is_enough_past_the_forced_threshold() {
     let mut session = Agent::for_test("system").unwrap();
     let feed = observe(&session);
     for _ in 0..50 {
@@ -405,7 +404,7 @@ fn an_overflow_that_no_copy_relieves_changes_nothing() {
     assert_eq!(shown(&session)[0], "short");
 }
 
-/// The retry goes out as it was weighed, though what is left is past the brink
+/// The retry goes out as it was weighed, though what is left is past the forced threshold
 /// of the window just learnt.
 #[test]
 fn a_retry_is_smaller_and_says_nothing_new() {
@@ -421,7 +420,7 @@ fn a_retry_is_smaller_and_says_nothing_new() {
     let Drive { outcome, facts, .. } = drive(&mut session, &feed, &prompt, script);
     assert!(matches!(outcome, Ok(Outcome::Complete)), "{outcome:?}");
     assert_eq!(told(&facts), ["ask", "copied", "fold", "ask"]);
-    assert!(session.body.reading(Some(40_000)).past_brink());
+    assert!(session.body.reading(Some(40_000)).past_forced_threshold());
 }
 
 /// A fold leaves a Claude's old thoughts behind, which is enough by itself;
@@ -439,7 +438,7 @@ fn an_overflow_by_old_thoughts_is_relieved() {
         set_provider(&mut session, scripted(model, script));
         let policy = &session.fleet.launch.policy;
         let tools = (session.body.client).tools_digest(policy.tools, policy.search);
-        let thinker = crate::provider::Thinker {
+        let thinker = crate::provider::ReplyAuthor {
             signer: "key".into(),
             model: model.into(),
             tools,

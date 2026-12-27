@@ -1,6 +1,5 @@
-//! Where an agent's engines are made and reaped. The agent layer knows no more of the place:
-//! engines in this process are [`Home`]'s, a guest's are `crate::vm`'s, and a place's are
-//! `crate::place`'s.
+//! The agent layer makes and reaps engines through a factory: [`Home`] for
+//! this process, `crate::vm` for a guest, and `crate::place` for a remote place.
 
 use std::sync::Arc;
 
@@ -8,7 +7,7 @@ use crate::agent::EngineLost;
 use crate::agent::engine::Engine;
 use crate::app::Scratch;
 use crate::failure::{EngineCause, EngineFailure, EngineStep, ExarchFailure, LocationError};
-use crate::record::{FarEngine, Setting};
+use crate::record::{FarEngine, ShellLocation};
 use crate::shell_eval::builtins::ENGINE_TAG;
 use ral_core::Runtime;
 use ral_core::carrier::{Disconnect, IdentityTransport, SocketTransport, Unanswered};
@@ -28,8 +27,8 @@ pub(crate) trait Factory: Send + Sync {
     /// Why no engine came up.
     fn make(&self, origin: Origin, within: Option<&Scope>) -> Result<Engine, Disconnect>;
 
-    /// Where a resume needs its engines again.
-    fn setting(&self) -> Setting;
+    /// The shell location required to resume.
+    fn setting(&self) -> ShellLocation;
 
     /// Hears an agent's engine loss, whether replaced or terminal.
     fn lost(&self, _lost: &EngineLost) {}
@@ -43,7 +42,7 @@ pub(crate) trait Reaper: Send + Sync {
     /// Returns why retirement of the engine and its session could not be certified.
     fn reap(&self, within: Option<&Scope>) -> Result<(), LocationError>;
 
-    /// What a resume needs to end the engine, where one outlives its agent's process.
+    /// Information needed to end an engine that can outlive its agent process.
     fn far(&self) -> Option<FarEngine> {
         None
     }
@@ -52,7 +51,7 @@ pub(crate) trait Reaper: Send + Sync {
 /// A fresh, unattached engine connection paired with the [`Reaper`] that retires its session.
 pub(crate) struct Dialled {
     pub stream: channel::Stream,
-    /// What its connection is held to.
+    /// The scope of connection liveness.
     pub liveness: Liveness,
     pub reaper: Box<dyn Reaper>,
 }
@@ -135,7 +134,7 @@ impl Factory for Home {
             .map_err(|refused| Disconnect::Refused(refused.into()))
     }
 
-    fn setting(&self) -> Setting {
-        Setting::Here
+    fn setting(&self) -> ShellLocation {
+        ShellLocation::Here
     }
 }

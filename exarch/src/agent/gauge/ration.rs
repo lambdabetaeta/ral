@@ -16,11 +16,11 @@ const MODEL_HEARS: &[u32] = &[90, 95];
 /// The model's reminders: every agent keeps its own latches, since each model
 /// needs its own.
 #[derive(Default)]
-pub(crate) struct Ration {
+pub(crate) struct ModelReminders {
     latches: HashMap<(AccountId, Scope), Latch>,
 }
 
-impl Ration {
+impl ModelReminders {
     /// The model's reminders for windows newly reaching [`MODEL_HEARS`];
     /// `resumes` is whether this agent is resumed at a reset.
     pub(crate) fn climb(
