@@ -5,8 +5,8 @@ use ral_core::process::CancelCause;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PolicyFailure {
     OwnBinaryUnpinned,
-    /// Why there is no folder of the runs' sockets to exclude.
-    WindowsUnmade(String),
+    /// Why there is no folder of the runs' sockets, or of the credentials, to exclude.
+    HiddenUnmade(String),
     /// What exarch hides from its agents, reached through a link that they may move.
     HiddenThroughLink {
         link: String,
@@ -32,9 +32,9 @@ impl PolicyFailure {
     pub(super) fn describe(&self) -> String {
         match self {
             Self::OwnBinaryUnpinned => "could not pin exarch's own binary at startup (is it missing or unreadable?), so cannot exclude it from exec".into(),
-            Self::WindowsUnmade(why) => format!(
-                "could not exclude the folder that runs listen in, through which a command could \
-                 speak as you to an agent: {why}"
+            Self::HiddenUnmade(why) => format!(
+                "could not keep from the agents the folders of your keys and of the sockets that \
+                 runs listen on: {why}"
             ),
             Self::HiddenThroughLink { link, target } => format!(
                 "exarch hides '{target}' from the agent, but reaches it through '{link}', which the \

@@ -4078,6 +4078,8 @@ When a confined command that ral waits for ends, what it left running is killed.
 
 With the network withheld the child has its own network namespace. With the GPU withheld the device nodes (DRM render nodes, never the `card` nodes; NVIDIA's; AMD's `kfd`; WSL's `dxg`) and the sysfs a driver finds the render nodes by are hidden, over an unrestricted filesystem by masking them. A grant that reads `/sys` is shown that sysfs, and still no node.
 
+A denied file is held as it stands at the launch. One put in its place by rename, which is how many programs save, is neither masked nor read-only to a command that already runs, on Linux alone; the next launch holds it, and ral's own check does throughout. A denied folder holds whatever is put into it, so deny the folder of a file that is replaced.
+
 A denial naming a path that does not exist gets no mask or read-only bind, since making a mount point would touch the host. Even under a read-only grant the host can create the name during a launch, and that launch reads it; the next masks it. Under a writable grant the child can create the name, use it, and leave it on disk. Each launch whose rendering finds the name absent keeps that gap for its lifetime, its processes included, so overlapping launches can share it. The risk includes leaked secrets that the host creates and planted files. ral's own check refuses what is denied throughout, before and after the name appears; a `deny: [write: …]` leaves reading. A symbolic link created there is not the denied object; what it reaches is judged on its own.
 
 ### 29.3 Executables

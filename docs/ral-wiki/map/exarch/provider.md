@@ -10,7 +10,7 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 
 ## Facade
 
-- `provider.rs`: `Provider`, `Backend`, `Selected`, `Admission` and `Submission` (the model's own request, or an errand; `unrecorded` admits a request made for no agent), shared by the attempt loop, credential refresh, catalog and meters; `fetch_json`, the request of the catalog and meters, admitted immediately before its send, and `json_body`, the status check and decode it shares with sign-in (pricing and the OAuth flows send their own requests); `named` and `credential_files`.
+- `provider.rs`: `Provider`, `Backend`, `Selected`, `Admission` and `Submission` (the model's own request, or an errand; `unrecorded` admits a request made for no agent), shared by the attempt loop, credential refresh, catalog and meters; `fetch_json`, the request of the catalog and meters, admitted immediately before its send, and `json_body`, the status check and decode it shares with sign-in (pricing and the OAuth flows send their own requests); `named`; `credentials_dir`, the folder that holds an app's keys and sign-ins, `move_credentials`, which a program's start calls for what an earlier version kept outside it, and `credential_places`, what a sandbox hides.
 - `bureau.rs`: `Named` is what of a `Pick` crosses to a run, and `Bureau::pick` finds it; `Bureau::build` mints providers from a `Choice` and `Bureau::reopen` rebuilds a recorded `Selected`, offline; `Holdings` bundles the engine, the credential store and the model catalog that an application shares.
 - `scripted.rs`: `Script`, canned replies for `Backend::Scripted`.
 
@@ -18,10 +18,10 @@ covers_paths: [exarch/src/provider.rs, exarch/src/provider/, exarch/src/wallet.r
 
 - `identity.rs`: `Service`, `Account`, `AccountId`, `ServiceName`, `Login`, `Auth`, `Billing`, `Prices`, `Meter`, `ModelProtocol`, `HostedSearch`; `built_in_services` (ten key-bearing services and the three `Login::ALL` sign-ins); `label` and `label_in_service`; `key_var`; `adapter_for_protocol`.
 - `credential.rs`: `Credential` (a key, a sign-in or none; `prepare`, `auth_data`) and `Access`, the environment's, the saved one and a declared service's fall-back to none, which every clone of an `Account` shares; `Account::{credential, is_available, tails}`; `CredentialStore`, the known accounts (`resolve_and_scrub`, `of`, `hand_on`), which only a reading changes: `begin` numbers it, `renew` takes on the declarations and sign-ins and `keep` one key, each only of the latest, and `suspend` drops an account until a reading finds it; `Secret` and `redacted`; the `seal` and `erase` scrub.
-- `keychain.rs`: `Keychain::for_app`, the platform credential manager behind one `keyring` entry per `(app, account id)`, which holds a key and its address, with an owner-only `keys.json` fallback; `Vault` says where secrets land.
+- `keychain.rs`: `Keychain::for_app`, the platform credential manager behind one `keyring` entry per `(app, account id)`, which holds a key and its address, with an owner-only `credentials/keys.json` fallback; `Vault` says where secrets land.
 - `accounts.rs`: the rows an accounts screen draws (`Entry`, `Source`), `declare_endpoint`, `checked_key`, `find`.
 - `../wallet.rs`: `Wallet` (`of`, `prepare`, `swept`, `read`), `refresh`, the one reading of the stores, and `change`, the one route by which a product changes its keys and declarations: only it gives a `Writing` (`set_key`, `forget_key`, `add_endpoint`, `undeclare`), and it reads the stores after it.
-- `oauth/`: `mod.rs` (`OAuthToken`, `Grant`, `SignIn`, `Method`, `login_flow`, `token_path`, `Revocation`, the flat store schema, `RefreshError`); `chatgpt.rs`, `codex.rs`, `grok.rs` (issuer-specific flows); `session.rs` (`CredentialHandle`, `StoreLease`, the process-lived refresh executor, `DEADLINE`, `EXCHANGE_BUDGET`); `loopback.rs` (the browser-callback listener, `CALLBACK_PATH`).
+- `oauth/`: `mod.rs` (`OAuthToken`, `Grant`, `SignIn`, `Method`, `login_flow`, `Revocation`, the flat store schema, `RefreshError`); `chatgpt.rs`, `codex.rs`, `grok.rs` (issuer-specific flows); `session.rs` (`CredentialHandle`, `StoreLease`, the process-lived refresh executor, `DEADLINE`, `EXCHANGE_BUDGET`); `loopback.rs` (the browser-callback listener, `CALLBACK_PATH`).
 
 ## Catalogs and selection
 

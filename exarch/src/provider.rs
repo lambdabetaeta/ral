@@ -56,12 +56,16 @@ pub use via::Via;
 
 pub use genai::chat::{ReasoningEffort, StopReason, ToolCall};
 
+use crate::app::{APPS, App, WINDOWS};
 use crate::failure::{RecordingFailure, response};
+use crate::file_lock::FileLock;
 use allowance::Allowance;
 use credential::{CredentialStore, Secret, redacted};
 use genai::adapter::AdapterKind;
 use genai::chat::CacheControl;
 use ral_core::data::json;
+use ral_core::own::{OwnDir, OwnError};
+use ral_core::path::XdgKind;
 use ral_core::sync::LockExt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -132,10 +136,18 @@ pub fn notable_stop(reason: &StopReason) -> bool {
     )
 }
 
+/// The folder of an app's keys and sign-ins, in its state directory.
+const CREDENTIALS: &str = "credentials";
+/// What is in it, each file with its lock.
+const KEPT: [(&str, &str); 2] = [
+    (keychain::FALLBACK_FILE, keychain::LOCK_FILE),
+    (oauth::TOKEN_FILE, oauth::LOCK_FILE),
+];
+
 /// Every path on this computer that lets its reader act as the user, as
-/// spellings: each product's keychain fallback ([`keychain`]), the
-/// sign-in tokens ([`oauth`]) and each product's folder of sockets, all in a
-/// state directory; none where the host names no state base.
+/// spellings, all in a state directory: each product's folder of keys and
+/// sign-ins, its folder of sockets, and the files that an earlier version keeps
+/// outside the first; none where the host names no state base.
 ///
 /// [`crate::policy::for_invocation`] denies these to every session whose grant
 /// attenuates the filesystem at all.  They need saying because the profiles
@@ -143,12 +155,55 @@ pub fn notable_stop(reason: &StopReason) -> bool {
 /// and these sit in exactly that reach — the key that pays for the turn is not
 /// a thing the agent may read back.  Environment-borne keys need no entry:
 /// [`credential`] sweeps them out of the process before any session runs.
-pub(crate) fn credential_files() -> Vec<std::path::PathBuf> {
-    let files = (crate::app::APPS.iter())
-        .filter_map(|app| keychain::Keychain::for_app(*app).fallback_path())
-        .chain(oauth::token_path());
-    let sockets = (crate::app::APPS.iter()).filter_map(|app| app.windows_dir());
-    files.chain(sockets).collect()
+pub(crate) fn credential_places() -> Vec<std::path::PathBuf> {
+    let states = (APPS.iter()).filter_map(|app| app.xdg_dir(XdgKind::State));
+    let names = [CREDENTIALS, WINDOWS, KEPT[0].0, KEPT[1].0];
+    states
+        .flat_map(|state| names.map(|name| state.join(name)))
+        .collect()
+}
+
+/// Hold the folder of `app`'s keys and sign-ins, creating it if absent. They are replaced by rename,
+/// and on Linux a mask over a file goes with the file.
+///
+/// # Errors
+/// The walk's or the make's; a folder that others may enter.
+pub(crate) fn credentials_dir(app: App) -> Result<OwnDir, OwnError> {
+    let state = app.own(XdgKind::State)?;
+    let kept = state.secret_dir(CREDENTIALS)?;
+    state.sync()?;
+    Ok(kept)
+}
+
+/// Move what an earlier version keeps outside [`credentials_dir`] into it, or say why not. For the
+/// start of a program alone: a test would move its runner's.
+pub(crate) fn move_credentials() {
+    for app in APPS {
+        if let Err(why) = move_credentials_of(*app) {
+            ral_core::errln!("warning: {why}");
+        }
+    }
+}
+
+fn move_credentials_of(app: App) -> std::io::Result<()> {
+    let Ok(Some(state)) = OwnDir::xdg_existing(app.name(), XdgKind::State) else {
+        return Ok(());
+    };
+    for (file, lock) in (KEPT.into_iter()).filter(|(file, _)| state.stat(file).is_some()) {
+        let kept = credentials_dir(app)?;
+        let busy = format!("another exarch uses {file}: close it, and start this one again");
+        let hold = |dir: &OwnDir| -> std::io::Result<FileLock> {
+            let taken = FileLock::within(Duration::from_secs(5), dir.open_write(lock)?);
+            taken.map_err(|_| std::io::Error::other(busy.as_str()))
+        };
+        // An earlier version writes under the one, this one under the other.
+        let (_outside, _inside) = (hold(&state)?, hold(&kept)?);
+        if state.stat(file).is_some() && kept.try_stat(file)?.is_none() {
+            state.move_into(file, &kept)?;
+            kept.sync()?;
+        }
+    }
+    Ok(())
 }
 
 /// A model as chosen, recorded: what requests go out under.

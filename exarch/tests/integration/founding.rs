@@ -87,7 +87,11 @@ impl Home {
             paths.filter(|path| path.is_dir()).collect()
         };
         (dirs(&self.at(state).join("exarch")).iter())
-            .filter(|project| !project.ends_with("windows"))
+            .filter(|project| {
+                !["windows", "credentials"]
+                    .iter()
+                    .any(|own| project.ends_with(own))
+            })
             .flat_map(|project| dirs(project))
             .collect()
     }
@@ -351,9 +355,11 @@ fn an_exarchate_that_waits_for_the_vault_ends_with_its_founder() {
     use std::os::unix::fs::OpenOptionsExt;
     let home = Home::new();
     let _model = model(&home);
-    let state = home.at(".local/state/exarch");
-    std::fs::create_dir_all(&state).unwrap();
-    let keys = state.join("keys.json");
+    let kept = home.at(".local/state/exarch/credentials");
+    let mut make = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    make.recursive(true).create(&kept).unwrap();
+    let keys = kept.join("keys.json");
     let made = Command::new("mkfifo").arg(&keys).status();
     assert!(made.unwrap().success());
     // No password manager, so the keys are looked for in that file.
@@ -703,6 +709,7 @@ fn an_unreadable_sign_in_store_is_told_once_by_a_founder() {
     let home = Home::new();
     let state = home.at(".local/state/exarch");
     std::fs::create_dir_all(&state).unwrap();
+    // Moved into its folder at the start.
     std::fs::write(state.join("oauth.json"), "garbage").unwrap();
     let done = home.exarch(&["--detach"]).output().unwrap();
     let told = String::from_utf8_lossy(&done.stderr);

@@ -59,7 +59,11 @@ impl Home {
             paths.filter(|path| path.is_dir()).collect()
         };
         (dirs(&self.at(".local/state").join(app)).iter())
-            .filter(|project| !project.ends_with("windows"))
+            .filter(|project| {
+                !["windows", "credentials"]
+                    .iter()
+                    .any(|own| project.ends_with(own))
+            })
             .flat_map(|project| dirs(project))
             .collect()
     }

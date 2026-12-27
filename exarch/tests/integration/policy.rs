@@ -89,10 +89,11 @@ impl Session {
         judged(self.shell.locate::<Writing>(&path))
     }
 
-    /// How many layers exclude `path`.
+    /// How many layers exclude `path`, or a folder that holds it.
     fn vetoes(&self, path: &Path) -> usize {
         let layers = self.stack.layers();
-        let names = |at: &Item<WrittenPath>| matches!(at, Item::One(at) if shown(&at.payload) == shown(path));
+        let names =
+            |at: &Item<WrittenPath>| matches!(at, Item::One(at) if path.starts_with(&at.payload));
         let denies = layers.filter_map(|layer| layer.written().deny.read);
         denies.filter(|deny| deny.iter().any(names)).count()
     }
@@ -255,8 +256,10 @@ fn only_a_restriction_of_fs_puts_its_own_file_out_of_reach() {
 fn no_attenuated_profile_can_read_a_credential_file() {
     let dir = dir("credential-deny");
     let secrets = [
-        state_file(EXARCH, "keys.json"),
-        state_file(SYNOD, "keys.json"),
+        state_file(EXARCH, "credentials/keys.json"),
+        state_file(SYNOD, "credentials/keys.json"),
+        state_file(EXARCH, "credentials/oauth.json"),
+        // Where an earlier version keeps it.
         state_file(EXARCH, "oauth.json"),
     ];
     for profile in Profile::VARIANTS {
@@ -282,7 +285,7 @@ fn no_attenuated_profile_can_read_a_credential_file() {
 fn dangerous_stays_ambient_until_something_restricts_it() {
     let dir = dir("extend-dangerous");
     let own = own_binary();
-    let secret = state_file(EXARCH, "oauth.json");
+    let secret = state_file(EXARCH, "credentials/oauth.json");
     let [ls, rustc] = ["ls", "rustc"].map(on_path);
     assert!(!dangerous(&dir, None, &[]).stack.is_restrictive());
 

@@ -364,6 +364,12 @@ async fn only_a_token_that_is_stale_or_not_the_stored_one_waits_for_the_lease() 
 
 struct Child(std::process::Child);
 
+/// The store of a [`Child`] that keeps its state under `home`.
+fn credentials_in(home: &OwnDir) -> OwnDir {
+    let state = home.make_dir("exarch").unwrap();
+    state.secret_dir(crate::provider::CREDENTIALS).unwrap()
+}
+
 impl Child {
     /// Runs the test `name` alone in a process keeping its state under `home`.
     fn spawn(name: &str, home: &OwnDir, (key, value): (&str, &str)) -> Self {
@@ -410,7 +416,7 @@ fn process_lock() {
 #[tokio::test]
 async fn a_held_lease_times_out_and_its_holders_death_releases_it() {
     let root = OwnDir::for_test("oauth-lock-holder").unwrap();
-    let store = root.make_dir("exarch").unwrap();
+    let store = credentials_in(&root);
     let handle = commit(&store, token()).await;
     let child = Child::spawn("process_lock", &root, ("RAL_OAUTH_TEST_LOCK", "1"));
     let deadline = Instant::now() + SOON;
@@ -444,7 +450,7 @@ fn process_refresh() {
 #[tokio::test]
 async fn two_processes_share_one_rotation_and_preserve_sibling_accounts_and_host() {
     let root = OwnDir::for_test("oauth-processes").unwrap();
-    let store = root.make_dir("exarch").unwrap();
+    let store = credentials_in(&root);
     let sibling = OAuthToken {
         issued: "sibling".into(),
         ..login()

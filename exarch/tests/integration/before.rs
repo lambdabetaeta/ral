@@ -89,6 +89,7 @@ impl Here {
             "models.json",
             "stderr.log",
             "windows",
+            "credentials",
             "oauth.lock",
             ".scratch.lock",
             "prompt-history.json",

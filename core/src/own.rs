@@ -760,6 +760,16 @@ impl OwnDir {
             })
     }
 
+    /// Move `name` into the directory `to`, over what is there. Does not sync.
+    ///
+    /// # Errors
+    /// `NotFound` for a missing source; the rename's.
+    pub fn move_into(&self, name: &str, to: &Self) -> Result<(), OwnError> {
+        let [from, to] = [self, to].map(|dir| dir.position().as_path().join(name));
+        site!(Silent::Write, std::fs::rename(&from, to))
+            .map_err(|error| io_at(OwnAct::Rename, &from, error))
+    }
+
     /// Remove `name`, whatever it is: a directory with everything beneath it,
     /// a link as the link.  Nothing is followed; nothing there is no error.
     ///

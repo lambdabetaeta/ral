@@ -24,17 +24,17 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ral_core::data::json as typed_json;
 use ral_core::own::{OwnDir, OwnError};
-use ral_core::path::{Visibility, XdgKind};
+use ral_core::path::Visibility;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-const TOKEN_FILE: &str = "oauth.json";
+pub(super) const TOKEN_FILE: &str = "oauth.json";
+pub(super) const LOCK_FILE: &str = "oauth.lock";
 /// Expiry is actual expiry; every route uses this one refresh margin.
 const REFRESH_WINDOW_SECS: u64 = 5 * 60;
 
@@ -746,7 +746,7 @@ fn clear_all_at(state: &OwnDir) -> Result<Vec<OAuthToken>, String> {
 }
 
 fn state() -> Result<OwnDir, OwnError> {
-    crate::app::EXARCH.own(XdgKind::State)
+    super::credentials_dir(crate::app::EXARCH)
 }
 
 #[derive(Deserialize)]
@@ -1047,12 +1047,6 @@ pub(super) async fn wait(duration: Duration, cancel: &Arc<AtomicBool>) -> Result
         tokio::time::sleep(remaining.min(Duration::from_millis(100))).await;
         cancelled(cancel)?;
     }
-}
-
-pub(crate) fn token_path() -> Option<PathBuf> {
-    crate::app::EXARCH
-        .xdg_dir(XdgKind::State)
-        .map(|dir| dir.join(TOKEN_FILE))
 }
 
 #[cfg(test)]

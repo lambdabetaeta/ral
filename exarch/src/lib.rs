@@ -167,6 +167,7 @@ pub fn main(house: &'static House) {
     {
         ral_core::invocation::exit_if_served(Some(run(house)));
     }
+    provider::move_credentials();
 }
 
 /// How a founder says it, before every other flag.
@@ -178,6 +179,7 @@ pub fn run(house: &'static House) -> u8 {
     let c = cli::Cli::from_arg_matches(&matches).unwrap_or_else(|why| why.exit());
     // A served one's founder names the program when it prints the failure.
     let served = c.serve;
+    provider::move_credentials();
     let done = dispatch(house, &matches, c);
     if let Err(why) = &done {
         // A host failure already opens with the name.

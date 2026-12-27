@@ -12,7 +12,7 @@
 //! not a lie to paper over: [`Keychain::vault`] answers where secrets on
 //! *this* computer actually land, so the window can say so rather than
 //! implying a protection that is not there.  The fallback is an owner-only
-//! file in the app's state directory, replaced whole as a
+//! file in the app's folder of credentials, replaced whole as a
 //! [`Visibility::Secret`] [`OwnDir::store`]: it is made again owner-only
 //! whatever was there, and a crash leaves the old file or the new.
 //!
@@ -33,8 +33,8 @@ use std::fs::TryLockError;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const FALLBACK_FILE: &str = "keys.json";
-const LOCK_FILE: &str = "accounts.lock";
+pub(super) const FALLBACK_FILE: &str = "keys.json";
+pub(super) const LOCK_FILE: &str = "accounts.lock";
 
 /// Where this computer's secrets actually land.  The window shows this
 /// verbatim, so both arms read as the end of the sentence "stored in …".
@@ -176,13 +176,10 @@ impl Keychain {
 
     /// Where this app's keys land with no credential manager to hold them,
     /// as a spelling: `None` where the host names no state base.
-    /// `pub(crate)` so [`super::credential_files`] can deny it: the file is a
-    /// plain owner-only JSON map, and an owner-only file is no protection from
-    /// an agent running as the user who owns it.
     pub(crate) fn fallback_path(self) -> Option<PathBuf> {
         self.app
             .xdg_dir(XdgKind::State)
-            .map(|dir| dir.join(FALLBACK_FILE))
+            .map(|dir| dir.join(super::CREDENTIALS).join(FALLBACK_FILE))
     }
 
     /// The fallback file's keys, an empty map where there is no file.
@@ -204,7 +201,8 @@ impl Keychain {
     /// Keep every other process from this app's account files, each of which is
     /// read, changed and written back whole.
     pub(crate) fn lock(self) -> Result<FileLock, String> {
-        let state = self.state()?;
+        // Where an earlier version takes it, which changes the same declarations.
+        let state = self.app.own(XdgKind::State)?;
         // A window waits meanwhile, and a change takes no time.
         let limit = Duration::from_secs(1);
         FileLock::within(limit, state.open_write(LOCK_FILE)?).map_err(|error| match error {
@@ -216,9 +214,9 @@ impl Keychain {
         })
     }
 
-    /// Where the fallback file lives: this app's state directory.
+    /// Where the fallback file lives.
     fn state(self) -> Result<OwnDir, OwnError> {
-        self.app.own(XdgKind::State)
+        super::credentials_dir(self.app)
     }
 }
 

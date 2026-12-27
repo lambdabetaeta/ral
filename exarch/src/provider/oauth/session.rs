@@ -491,7 +491,7 @@ async fn lease(store: &OwnDir, deadline: Instant) -> Result<StoreLease, Credenti
         let gate = GATE.lock().await;
         loop {
             // Never replace or unlink this rendezvous file.
-            let file = store.open_write("oauth.lock").map_err(|error| {
+            let file = store.open_write(super::LOCK_FILE).map_err(|error| {
                 store_cause(CredentialStoreOperation::OpenLease, (&error).into())
             })?;
             match FileLock::attempt(file) {

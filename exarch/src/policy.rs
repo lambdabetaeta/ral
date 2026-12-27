@@ -12,6 +12,7 @@ mod load;
 mod profile;
 
 use crate::failure::{ExarchFailure, PolicyFailure};
+use crate::provider::credentials_dir;
 pub use load::{Read, Sandbox};
 use profile::resolve;
 pub(crate) use profile::spawn_profiles;
@@ -45,7 +46,7 @@ pub fn for_invocation(
     compose(
         &resolver,
         sandbox,
-        &crate::provider::credential_files(),
+        &crate::provider::credential_places(),
         own,
     )
 }
@@ -151,7 +152,7 @@ pub fn secure_host_stack(
     files: &[PathBuf],
     resolver: &GrantResolver,
 ) -> Result<GrantStack, Error> {
-    let credentials = crate::provider::credential_files();
+    let credentials = crate::provider::credential_places();
     let own = ral_core::authority::sandbox::pinned_arg0()
         .map(Path::to_path_buf)
         .or_else(|| std::env::current_exe().ok());
@@ -183,8 +184,9 @@ fn secure_host_stack_with(
             .iter()
             .filter(|app| app.windows_dir().is_some())
         {
-            app.windows().map_err(|why| {
-                let unmade = PolicyFailure::WindowsUnmade(why.to_string());
+            let made = app.windows().and_then(|_| Ok(credentials_dir(*app)?));
+            made.map_err(|why| {
+                let unmade = PolicyFailure::HiddenUnmade(why.to_string());
                 Error::new(Reason::host(&ExarchFailure::Policy(unmade)))
             })?;
         }
