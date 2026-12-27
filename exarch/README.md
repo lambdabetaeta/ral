@@ -313,11 +313,13 @@ like the argument of `grant [...]`:
 
 ```
 [
-  exec: [allow: [`name git, `name cargo]],
-  fs:   [read:  [`cwd ., `tempdir .],
-         write: [`cwd ., `tempdir .]],
-  net:  `offline,
-  shell: [`chdir],
+  allow: [
+    read:  [`cwd ., `tempdir .],
+    write: [`cwd ., `tempdir .],
+    run:   [`name git, `name cargo],
+    shell: [`chdir],
+  ],
+  deny: [net: [`any]],
 ]
 ```
 
@@ -331,7 +333,7 @@ which enforces the same file, network and, on macOS and Linux,
 executable restrictions on whatever that program does after spawn.
 On Windows each granted path carries an ACE for a capability SID
 derived from that path, which the child's token holds only when the
-grant admits it, and ``net: `offline`` withholds the network capability
+grant admits it, and ``deny: [net: [`any]]`` withholds the network capability
 SIDs so a denied command cannot open a socket at all.
 
 Treat Exarch as a development tool, not a hardened jail.

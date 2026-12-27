@@ -302,11 +302,11 @@ The grants that matter here (SPEC §12.6):
 
 | Grant | Needed for |
 |---|---|
-| `` editor: [`read, `write] `` | being given the line: keys, `buffer-change`, `complete` |
-| `` editor: [`read] `` | `_ed-history`, `_ed-state` |
-| `` editor: [`write] `` | `_ed-clipboard`, `_ed-state` |
-| `` editor: [`tui] `` | `_ed-tui` |
-| `` shell: [`chdir] `` | `cd` |
+| `` allow: [editor: [`read, `write]] `` | being given the line: keys, `buffer-change`, `complete` |
+| `` allow: [editor: [`read]] `` | `_ed-history`, `_ed-state` |
+| `` allow: [editor: [`write]] `` | `_ed-clipboard`, `_ed-state` |
+| `` allow: [editor: [`tui]] `` | `_ed-tui` |
+| `` allow: [shell: [`chdir]] `` | `cd` |
 
 A session that lacks `read` or `write` is told so once, at startup, and no
 plugin's key, `buffer-change` or `complete` hook is installed.
@@ -317,7 +317,7 @@ confined, and a plugin is one list, so a function can wrap them all. This one
 takes away every external command:
 
 ```ral
-let _offline = { |f x| grant [exec: [allow: []]] { $f $x } }
+let _offline = { |f x| grant [allow: [run: []]] { $f $x } }
 let _confined = { |p| [...$p, adds: !{map { |a| case $a [
     `handlers: { |m| `handlers !{fold { |acc e| [...$acc, $e: { |args| _offline $m[$e] $args }] } [:] !{keys $m}} },
     `key: { |k| `key [...$k, handler: { |x| _offline $k[handler] $x }] },

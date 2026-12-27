@@ -31,7 +31,7 @@ with-temp-dir { |dir|                     # removed when the body ends
     tar -xf "$dir/archive" -C $dir
 }
 
-grant [exec: [allow: [`name git]], fs: [read: [`absolute /src]], net: `offline] {
+grant [allow: [run: [`name git], read: [`absolute /src]], deny: [net: [`any]]] {
     git log              # permitted
     curl $url            # denied
 }
@@ -47,7 +47,7 @@ complete scripts against the bash they replace.
   `$` reads.
 - **Handlers reinterpret commands** — `within [handlers: …]` for mocks,
   redirection, instrumentation.
-- **Capabilities only shrink.** `grant` intersects; it never amplifies.
+- **Capabilities only shrink.** `grant` allows and denies; nested, it never amplifies.
 - **Authority is dynamic, data is lexical.** No mutation, only shadowing.
 - **Most control flow is a library.** `for`, `retry`, and `with-temp-dir` are
   functions over blocks; named dynamic scopes such as `try` and `guard` need

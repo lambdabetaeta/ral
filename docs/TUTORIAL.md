@@ -826,51 +826,60 @@ command runs there, not where the handler was installed.
 `grant` removes authority for one block:
 
     grant [
-        exec: [allow: [`name git, `name rg]],
-        fs: [
-            read: [`cwd .],
+        allow: [
+            read:  [`cwd .],
             write: [`tempdir .],
+            run:   [`name git, `name rg],
         ],
-        net: `offline,
-        gpu: `withheld,
+        deny: [
+            net: [`any],
+            gpu: [`any],
+        ],
     ] {
         git status --short       # allowed
-        curl $url                # denied: curl was not granted
+        curl https://example.com    # denied: curl was not granted
     }
 
-Each mentioned dimension becomes deny-by-default:
+A grant has two sides, `allow:` and `deny:`, over the same subjects: the files
+(`read` and `write`), the programs (`run`), `net`, `gpu`, `editor` and `shell`.
+`allow` is complete about each subject that it names and silent about the
+others, which stay as they were; `deny` only takes away.
 
-- `exec:` lists `allow` and `deny` targets: `` `name git ``, `` `bundled ``
-  for every tool built into ral, a place such as
-  `` `absolute /opt/tools/lint ``, or `` `dir `system `` (or `` `dir `path ``, or
-  a package manager such as `` `dir `rustup `` or `` `dir `homebrew ``) for a
-  directory. An allowed target runs with any arguments; ral does not filter arguments;
-- `fs:` lists the places that are readable, writable, and denied;
-- `net:` is `` `offline `` or omitted; a grant cannot ask for the network;
-- `gpu:` is `` `withheld `` or omitted; a grant cannot ask for the GPU;
+- `run:` lists targets: `` `name git ``, `` `bundled `` for every tool built
+  into ral, a place such as `` `absolute /opt/tools/lint ``, or
+  `` `dir `system `` (or `` `dir `path ``, or a package manager such as
+  `` `dir `rustup `` or `` `dir `homebrew ``) for a directory. An allowed target
+  runs with any arguments; ral does not filter arguments;
+- `read:` and `write:` list places, and are one subject: to write is also to
+  read, so `allow: [read: …]` alone writes nothing. `deny: [read: …]` also stops
+  writing and running there; `deny: [write: …]` stops writing alone;
+- `net:` and `gpu:` list only `` `any ``: a grant withholds the network with
+  `` deny: [net: [`any]] ``, and the GPU likewise;
 - `editor:` and `shell:` list verbs, for example `` shell: [`chdir] ``.
   `` `detach `` is a `shell` verb: it permits work that outlives the session,
-  so a `shell` list without it refuses that work.
+  so an `allow: [shell: …]` without it refuses that work.
 
-An omitted dimension keeps the caller's authority. A nested `grant` can only
-reduce authority, never restore it.
+`` `any `` in a list of `allow` is every file, program or verb. So a grant can
+also name only what it takes away, and `` grant [deny: [run: [`name rm]]] `` runs
+every program but `rm`. A nested `grant` can only reduce authority, never
+restore it.
 
 Three rules decide what a grant means:
 
-- An exclusion (`deny`) beats every allowance, however specific: an exact file
-  or a deeper directory inside an excluded directory does not run. A refusal
-  says which exclusion applies; no allowance overrides it. An exclusion is a
-  guardrail, not a wall: it names programs by path and name, so a copy of one,
-  or a script fed to an allowed interpreter, is a different request.
+- A `deny` beats every allowance, however specific: an exact file or a deeper
+  directory inside a denied directory does not run. A refusal says which denial
+  applies; no allowance overrides it. A denial is a guardrail, not a wall: it
+  names programs by path and name, so a copy of one, or a script fed to an
+  allowed interpreter, is a different request.
 - Whatever a grant lets run by path, directory or name, or lets be written, may
-  be read. A nested `fs` grant therefore does not hide a tool an enclosing
-  grant runs; exclude it to hide it.
+  be read. A nested grant on files therefore does not hide a tool an enclosing
+  grant runs; deny reading it to hide it.
 - An allowance by path names what it named when it was granted: a symlink put
-  in its place later redirects nothing. An exclusion follows its name, and a
-  bare program name is looked up when the grant is entered, so a later change of
+  in its place later redirects nothing. A denial follows its name, and a bare
+  program name is looked up when the grant is entered, so a later change of
   `PATH` neither adds nor moves an allowance.
 
-Every dimension grants or refuses authority; none decides what is written
+Every subject grants or refuses authority; none decides what is written
 down. Whenever an audit trail is open, a *denial* is recorded as a `` `check ``
 entry and an allowed check never is, so no inner `grant` can hide a refusal
 from the trail you opened around it.

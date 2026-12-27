@@ -216,12 +216,13 @@ An optional `--extend` file extends the selected base once; every later layer
 restricts. The file's allowances and exclusions join the base's before any
 `--restrict`:
 
-- an allowance never removes permission, on any axis;
-- an exclusion always wins, over every allowance and regardless of how
+- an allowance never removes permission, on any subject;
+- a `deny` always wins, over every allowance and regardless of how
   specific the allowance is: an exact file or a deeper directory inside an
   excluded directory does not run, and neither does a carrier or the dynamic
   linker;
-- an area the base leaves unrestricted stays so, less the file's exclusions:
+- a subject that the base's `allow` does not name stays unrestricted, less
+  what either denies:
   `--base dangerous --extend git.exarch.ral` stays unrestricted, apart from
   exarch's own binary, and an extension with an exclusion yields "every
   request, less the exclusions";
@@ -230,9 +231,10 @@ restricts. The file's allowances and exclusions join the base's before any
   reached through a link there stops the launch, which prints the line that says
   where it leads. Put that in the extension, or in the restriction that the
   message names. A `` `name `` passes over such files;
-- verb lists join by union: an extension can add a `shell` or `editor` verb
-  the base lacks, a base cannot withhold a verb (`detach` included) against
-  an extension, and a base that omits a verb list keeps every verb.
+- verb lists join by union too: an extension can add a `shell` or `editor`
+  verb to a base's `allow` that lacks it, but not restore one that the base
+  denies (`` deny: [shell: [`detach]] ``), and a base whose `allow` does not
+  name `shell` or `editor` keeps every verb that it does not deny.
 
 Any number of `--restrict` files then narrow the result. They are peers under
 one ceiling, `base ◁ extension`: each means what it would mean alone on that
@@ -243,10 +245,10 @@ does not matter and repeating one changes nothing:
 stack = [ base ◁ extension, { restriction₁, restriction₂, … }, exarch's own layers ]
 ```
 
-A restriction that supplies `fs` can read the programs that the ceiling and its
-own `exec` let run, never those that only another restriction names. Over
+A restriction that speaks of files can read the programs that the ceiling and
+its own `run` let run, never those that only another restriction names. Over
 `--base dangerous`, whose ceiling names no program, a file that restricts only
-`exec` and another that restricts only `fs` therefore refuse every program that
+programs and another that restricts only files therefore refuse every program that
 the second does not read: put the two in one file. A grant nested later
 narrows each restriction alike: running makes a program readable to it only
 where the ceiling or every restriction names the program.
@@ -254,10 +256,11 @@ where the ceiling or every restriction names the program.
 A refusal that cites an exclusion says that an allowance cannot override it
 and points at the policy that imposes it; `--extend` cannot lift it.
 
-A launch on Windows is refused when the filesystem region holds every path:
-`dangerous` with an exclusion from `--extend`, or with a restriction file that
-only excludes and has no allowances (an fs-restricting restriction file also
-brings exarch's exclusions of itself and of its credential files). Windows' sandbox reaches only folders stamped for it, and ral will
+A launch on Windows is refused when the filesystem region holds every path, as
+under any grant that only denies files, for reading or for writing:
+`dangerous` with such a denial from `--extend`, or with a restriction file that
+only denies (a restriction of files also brings exarch's denials of its own file
+and of its credential files). Windows' sandbox reaches only folders stamped for it, and ral will
 not stamp every drive; grant the folders the program needs instead. The
 in-process guard still judges, and in-process work is unaffected.
 
@@ -272,7 +275,7 @@ Git directory — is followed only as far as a Git directory that names the
 working tree back, since that file sits in the tree the agent may write. A
 pointer nothing claims refuses the session and names both paths.
 
-A restriction file is itself added to the filesystem deny set, so the agent
+Wherever the files are restricted, a restriction file is itself denied, so the agent
 cannot rewrite the file that defines its boundary. exarch's and synod's own
 credential files sit on the same footing: denied wherever the effective grant
 restricts the filesystem at all, so an agent can never read the key that pays
@@ -399,12 +402,13 @@ git dependencies at all.
 - **Running and writing read.** Whatever a grant lets run by path, directory or
   name, or lets be written, may be read. A grant reads what it, and the grants
   enclosing it, let run; a nested grant never makes something readable by
-  naming it in `exec`. So a restriction that supplies filesystem alone does not
-  hide the tools an enclosing grant runs: a restrict file reading only
-  `` `cwd . `` leaves `cargo` in `~/.cargo/bin` runnable. To hide one, exclude
-  it in `fs`; an `fs` exclusion of a run place refuses running it.
-- **Programs that run through "every program"** (an omitted `exec`) must be
-  readable under `fs`: an unreadable program outside the reads is refused.
+  naming it in `run`. So a restriction that names files alone does not hide the
+  tools an enclosing grant runs: a restrict file that allows reading only
+  `` `cwd . `` leaves `cargo` in `~/.cargo/bin` runnable. To hide one, deny
+  reading it; a `deny: [read: …]` over a run place refuses running it.
+- **Programs that run through "every program"** (`run` not named, or
+  `` `any ``) must still be readable: an unreadable program outside the reads is
+  refused.
 - **Allowances keep what they named.** A path allowance, to read, write or run,
   names the real path it resolved to when the profile loaded. A symlink put in
   its place later redirects nothing, and a launch whose allowed folder, or an
@@ -415,15 +419,15 @@ git dependencies at all.
   follows `PATH` afresh at each run. A grant whose real path is not valid
   Unicode is refused when loaded.
 - **Interpreters under filesystem-only restrictions.** A trusted interpreter
-  outside the reads starts its scripts under a restriction that supplies
-  `fs` alone, as it already did under a restricted `exec`.
+  outside the reads starts its scripts under a restriction that speaks of files
+  alone, as it already did under a restricted `run`.
 - **ral itself is an ordinary file.** `ral -c`, `#!` ral scripts and
   `sh -c 'ral …'` run exactly where a grant admits ral, in the guard and the
-  kernel; under an `exec` allow-list that omits it they are refused. Where a
+  kernel; under an `allow: [run: …]` that omits it they are refused. Where a
   grant admits ral's folder (`reasonable` admits `~/.cargo/bin/`), a nested ral
   runs bound by the kernel alone: bundled-tool rules and verbs do not bind it.
-  An `fs` exclusion of ral's binary refuses every bundled tool, which runs
-  ral's image; an `exec` exclusion leaves bundled tools alone.
+  A `deny: [read: …]` of ral's binary refuses every bundled tool, which runs
+  ral's image; a `deny: [run: …]` of it leaves bundled tools alone.
 - **Every program, less the exclusions.** On Linux, a program created during a
   launch on the path to an excluded path does not run until the next launch,
   and under a restricted filesystem the sandbox's private `/tmp` runs nothing:
@@ -433,8 +437,8 @@ git dependencies at all.
   such as a filesystem that writes the root and excludes nothing, activates no
   launch hardening. exarch pushes its credential layer, and the exclusion of
   each `--extend` and `--restrict` file, only where some filesystem restricts: `--base
-  dangerous --extend` with a positive-only `fs` gets none, and with an `fs`
-  exclusion it does. Under an unrestricted `fs` both kinds of file are therefore
+  dangerous --extend` with a file that only allows gets none, and with one that
+  denies files it does. Under unrestricted files both kinds of file are therefore
   editable by the agent.
 
 ## What exclusions cannot do
