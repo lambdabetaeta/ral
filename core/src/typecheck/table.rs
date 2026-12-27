@@ -64,8 +64,7 @@ impl fmt::Debug for Vocab {
             .field("names", &self.names())
             .field("untagged", &self.untagged)
             .field("payload", &self.payload)
-            .field("within", &self.within)
-            // Callback identity is not vocabulary content.
+            // `within` may lead back here; callback identity is no content.
             .finish_non_exhaustive()
     }
 }

@@ -71,6 +71,11 @@ mod tests {
     use crate::typecheck::table::PLUGINS;
     use crate::typecheck::tests::{accepts, refuses};
 
+    #[test]
+    fn a_vocabulary_whose_payload_leads_back_to_it_is_shown() {
+        assert!(format!("{ADDS:?}").contains("handlers"));
+    }
+
     /// A file whose one plugin adds `adds`.
     fn listing(adds: &str) -> String {
         plugins_source(&format!("[[name: 'p', adds: {adds}]]"))
