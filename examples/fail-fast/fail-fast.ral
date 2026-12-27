@@ -4,5 +4,5 @@
 # runs on after the script has gone, and may still deploy.  Here `par` raises
 # the first failure and stops every other job, processes and all.
 
-par { |check| sh $check; return () } !{args} $[0]
+par { |check| sh -- $check; return () } !{args} $[0]
 echo 'all checks passed'

@@ -8,7 +8,7 @@
 let [folder, keep] = args
 
 let backups = filter { |e|
-    return $[$e[type] == `file && not !{re-match #'^\.'# $e[name]}]
+    return $[$e[type] == `file && not !{re-match '^\.' $e[name]}]
 } !{list-dir $folder}
 let newest-first = reverse !{sort-list-by { |e| return $e[mtime] } $backups}
 

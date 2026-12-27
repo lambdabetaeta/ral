@@ -9,9 +9,9 @@ let [root] = args
 
 let scan = { |dir|
     let entries = list-dir $dir
-    let below = map { |e| scan "$dir/$e[name]" } !{filter { |e| $[$e[type] == `dir] } $entries}
-    let files = filter { |e| $[$e[type] == `file] } $entries
-    let occupied = filter { |k| $[not $k[empty]] } $below
+    let below = map { |e| scan "$dir/$e[name]" } !{filter { |e| return $[$e[type] == `dir] } $entries}
+    let files = filter { |e| return $[$e[type] == `file] } $entries
+    let occupied = filter { |k| return $[not $k[empty]] } $below
     let empty = $[!{is-empty $files} && !{is-empty $occupied}]
     let found = flat-map { |k| return $k[found] } $below
     if $empty {

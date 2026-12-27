@@ -5,7 +5,7 @@ set -euo pipefail
 trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
 
 for check in "$@"; do
-    sh "$check" &
+    sh -- "$check" &
 done
 
 for _ in "$@"; do

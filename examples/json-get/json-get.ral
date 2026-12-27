@@ -1,0 +1,9 @@
+#!/usr/bin/env ral
+# Footgun: `jq ".$2"` makes a program of the path: `0`, the first element of a
+# list, becomes `.0`, a number, so it prints 0.0 and exits 0, and a missing key
+# prints `null`.  Here the path is data: the keys and indexes of a split
+# string, and one that leads nowhere fails.
+
+let [path, dotted] = args
+let leaf = from-json-at !{re-split '\.' $dotted} < $path
+to-line !{to-json $leaf}

@@ -1,10 +1,10 @@
 #!/usr/bin/env ral
 # Footgun: `if ping …; then up; else down` reads every failure as "down": with
 # no `ping` installed, bash reports the whole network dead and exits 0.  Its
-# lines also come out in completion order.  Here `exits` takes only ping's "no
-# reply" (1 on Linux, 2 on macOS), so a missing `ping` fails the sweep, and
-# `par` returns one record per host in input order.  `-W1` is one second on
-# Linux.
+# lines also come out in completion order.  Here `exits` takes only ping's own
+# answers (no reply is 1 on Linux, 2 on macOS), so a missing `ping` fails the
+# sweep, and `par` returns one record per host in input order.  `-W1`
+# is one second on Linux.
 
 let results = par { |h|
     let up = exits [1, 2] { ping -c1 -W1 -- $h > /dev/null 2>&1; return true } { |_| return false }

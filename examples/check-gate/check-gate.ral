@@ -11,7 +11,9 @@ let checks = [
     [name: 'whitespace',   run: { git diff --check ; return () }],
 ]
 
-let settled = map { |[name: name, run: run]| return [name: $name, report: !{audit { !$run }}] } $checks
+let settled = map { |[name: name, run: run]|
+    return [name: $name, report: !{audit { !$run } > /dev/null 2>&1}]
+} $checks
 
 let failed = filter { |c| return $[not !{succeeded $c[report]}] } $settled
 

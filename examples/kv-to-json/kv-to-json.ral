@@ -9,11 +9,11 @@
 let [path] = args
 
 let quoted = #'^"((?s:.*))"$|^'((?s:.*))'$'#
-let trim = { |s| re-replace-all #'^\s+|\s+$'# '' $s }
+let trim = { |s| re-replace-all '^\s+|\s+$' '' $s }
 let settings = fold { |acc line|
-    let key = !{trim !{re-find-match #'^[^=]*'# $line}}
-    let value = !{trim !{re-replace #'^[^=]*='# '' $line}}
-    return !{union $acc [$key: !{re-replace-all $quoted '${1}${2}' $value}]}
-} [:] !{filter { |l| re-match #'^\s*[^#=\s][^=]*='# $l } !{from-lines < $path}}
+    let key = trim !{re-find-match '^[^=]*' $line}
+    let value = trim !{re-replace '^[^=]*=' '' $line}
+    return [...$acc, $key: !{re-replace-all $quoted '${1}${2}' $value}]
+} [:] !{filter { |l| re-match '^\s*[^#=\s][^=]*=' $l } !{from-lines < $path}}
 
 to-line !{to-json $settings}

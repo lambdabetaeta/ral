@@ -7,13 +7,13 @@
 
 let [target, port, secs] = args
 
-let probe = { |interval|
+let probe = {
     if !{passes { nc -z -w 1 -- $target $port 2> /dev/null }} { return `up }
-    else { sleep $interval ; probe $interval }
+    else { sleep 1 ; probe }
 }
 
-let waiter = spawn { probe $[1] }
-let alarm = spawn { sleep !{int $secs} ; return `late }
+let waiter = spawn $probe
+let alarm = spawn { sleep $secs ; return `late }
 
 case !{race [$waiter, $alarm]} [
     `up:   { |_| echo "$target:$port is up" },

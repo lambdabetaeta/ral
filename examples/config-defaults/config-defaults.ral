@@ -7,12 +7,12 @@
 
 let [path] = args
 
-let default-config = from-json << #'{"host": "localhost", "port": 8080, "tls": {"enabled": false, "ca": ""}}'#
+let default-config = from-json << '{"host": "localhost", "port": 8080, "tls": false}'
 let config = from-json < $path
 
 let unknown = keys !{difference $config $default-config}
 if !{is-empty $unknown} {
-    to-json !{union $default-config $config}
+    to-line !{to-json !{union $default-config $config}}
 } else {
     fail [status: 1, message: "unknown config keys: !{intercalate ', ' $unknown}"]
 }

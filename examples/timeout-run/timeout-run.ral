@@ -8,9 +8,9 @@
 let [secs, target] = args
 
 let job = watch "tests" { within [dir: $target] { ./run-tests } ; return `finished }
-let alarm = spawn { sleep !{int $secs} ; return `expired }
+let alarm = spawn { sleep $secs ; return `expired }
 
-let outcome = try { return !{race [$job, $alarm]} } { |e| return `failed $e }
+let outcome = try { race [$job, $alarm] } { |e| return `failed $e }
 
 case $outcome [
     `finished: { |_| echo "tests passed" },

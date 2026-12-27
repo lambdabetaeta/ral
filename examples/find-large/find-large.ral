@@ -16,10 +16,6 @@ let walk = { |dir|
     } !{list-dir $dir}
 }
 
-let stats = walk $root
+let by-size = sort-list-by { |f| return $f[size] } !{walk $root}
 
-let biggest = take $[10] !{reverse !{sort-list-by { |s| return $s[size] } $stats}}
-
-for $biggest { |s|
-    echo "$s[size]\t$s[path]"
-}
+for !{take $[10] !{reverse $by-size}} { |f| echo "$f[size]\t$f[path]" }

@@ -8,10 +8,10 @@
 let [source-dir, archive] = args
 
 with-temp-dir { |stage|
-    cp -R $source-dir "$stage/tree"
+    cp -R -- $source-dir "$stage/tree"
     with-temp-dir { |pack|
         tar -C $stage -czf "$pack/tree.tar.gz" tree
-        mv "$pack/tree.tar.gz" $archive
+        mv -- "$pack/tree.tar.gz" $archive
     }
 }
 

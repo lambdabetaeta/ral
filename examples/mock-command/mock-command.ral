@@ -2,8 +2,7 @@
 # Footgun: to test a deploy offline in bash you shadow `curl` with a shell
 # function or a PATH shim — global, and forgotten between tests, so a real curl
 # later slips through.  `within [handlers: [:, curl: …]]` scopes the mock to one
-# block and restores it at the brace; self-masking keeps a forwarding handler
-# from recursing.
+# block: past its brace, `curl` is curl again.
 
 let deploy = { |host|
     let resp = curl -s -X POST "https://$host/api/deploy" | from-json
@@ -13,9 +12,7 @@ let deploy = { |host|
 
 within [
     handlers: [:,
-        curl: { |args|
-            echo #'{"status": "ok", "rev": "abc123"}'#
-        }
+        curl: { |_| echo '{"status": "ok", "rev": "abc123"}' }
     ]
 ] {
     deploy 'prod.example.com'

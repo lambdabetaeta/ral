@@ -11,10 +11,10 @@ with-temp-dir { |tmp|
     gather {
         let jobs = map { |job|
             let out = "$tmp/$job[index]"
-            return !{spawn $job[item] {
+            spawn $job[item] {
                 curl -fsSL --max-time 20 -o $out -- "$job[item]/$path"
                 return $out
-            }}
+            }
         } !{enumerate $mirrors}
         let first-good = { |left|
             if $[$left == 0] { fail [status: 1, message: "no mirror served $path"] }

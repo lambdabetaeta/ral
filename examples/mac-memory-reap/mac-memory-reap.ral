@@ -11,49 +11,47 @@ if !{is-empty !{args}} {
 }
 
 let census = {
-    return !{map { |l|
+    map { |l|
         let [pid, rss] = take $[2] !{words $l}
         return [
             pid:  !{int $pid},
             rss:  !{int $rss},
-            comm: !{re-replace '^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+' '' $l},
+            comm: !{re-replace '^\s*[0-9]+\s+[0-9]+\s+' '' $l},
         ]
-    } !{lines !{ps -Aco pid=,rss=,comm=}}}
+    } !{ps -Aco pid=,rss=,comm= | from-lines}
 }
 
 let free-pct = {
     let field = re-find-match 'free percentage: [0-9]+' !{memory_pressure}
-    return !{int !{re-find-match '[0-9]+' $field}}
+    int !{re-find-match '[0-9]+' $field}
 }
 
 let matching = { |snapshot app|
     let needle = lower $app
-    return !{filter { |p| $[!{lower $p[comm]} == $needle] } $snapshot}
+    filter { |p| return $[!{lower $p[comm]} == $needle] } $snapshot
 }
 
-let before = !$free-pct
-echo "free before: $before%"
+echo "free before: !{free-pct}%"
 
 let snapshot = !$census
 
-let counted = !{map { |app|
+let counted = map { |app|
     let procs = matching $snapshot $app
-    return [app: $app, procs: $procs, kb: !{sum !{map { |p| $p[rss] } $procs}}]
-} !{args}}
+    return [app: $app, procs: $procs, kb: !{sum !{map { |p| return $p[rss] } $procs}}]
+} !{args}
 
 for $counted { |c| echo "$c[app]: !{length $c[procs]} procs, $[$c[kb] / 1024] MB" }
 
-let doomed = !{nub !{flat-map { |c| $c[procs] } $counted}}
-echo "reaped $[!{sum !{map { |p| $p[rss] } $doomed}} / 1024] MB total"
+let doomed = nub !{flat-map { |c| return $c[procs] } $counted}
+echo "reaped $[!{sum !{map { |p| return $p[rss] } $doomed}} / 1024] MB total"
 
-for $doomed { |p| attempt { kill -TERM !{str $p[pid]} } }
+for $doomed { |p| attempt { kill -TERM $p[pid] } }
 sleep 1
 
-let survivors = !{map { |p| $p[pid] } !$census}
+let survivors = map { |p| return $p[pid] } !$census
 for $counted { |c|
-    let want = !{map { |p| $p[pid] } $c[procs]}
+    let want = map { |p| return $p[pid] } $c[procs]
     echo "$c[app]: !{length !{filter { |pid| contains $want $pid } $survivors}} still alive"
 }
 
-let after = !$free-pct
-echo "free after: $after%"
+echo "free after: !{free-pct}%"

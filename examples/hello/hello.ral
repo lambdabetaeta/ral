@@ -7,7 +7,7 @@
 let names = if !{is-empty !{args}} {
     return [world]
 } else {
-    return !{args}
+    args
 }
 
 for $names { |n| echo "hello, $n" }

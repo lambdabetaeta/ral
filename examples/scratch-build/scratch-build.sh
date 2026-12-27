@@ -13,10 +13,10 @@ pack_into() {
     pack=$(mktemp -d)
     trap 'rm -rf "$pack"' EXIT
     tar -C "$stage" -czf "$pack/tree.tar.gz" tree
-    mv "$pack/tree.tar.gz" "$out"
+    mv -- "$pack/tree.tar.gz" "$out"
 }
 
-cp -R "$src" "$stage/tree"
+cp -R -- "$src" "$stage/tree"
 pack_into
 
 echo "wrote $out"

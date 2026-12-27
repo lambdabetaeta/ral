@@ -5,7 +5,7 @@ set -euo pipefail
 dir="$1"
 keep="$2"
 
-cd "$dir"
+cd -- "$dir"
 ls -t | tail -n +$((keep + 1)) | while IFS= read -r f; do
     echo "removing $f"
     rm -- "$f"

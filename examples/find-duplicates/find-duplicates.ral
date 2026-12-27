@@ -17,17 +17,13 @@ let walk = { |dir|
     } !{list-dir $dir}
 }
 
-let files = walk $root
-
 let hashed = par { |p|
     return [hash: !{sha256sum < $p | from-words}[0], path: $p]
-} $files !{nproc}
+} !{walk $root} !{nproc}
 
-let buckets = group-by { |r| return $r[hash] } $hashed
-let dupes = filter { |h| $[!{length $buckets[$h]} > 1] } !{keys $buckets}
+let sets = values !{group-by { |r| return $r[hash] } $hashed}
 
-for $dupes { |h|
-    let set = $buckets[$h]
-    echo "$h  (!{length $set} copies)"
+for !{filter { |set| return $[!{length $set} > 1] } $sets} { |set|
+    echo "$set[0][hash]  (!{length $set} copies)"
     for $set { |r| echo "  $r[path]" }
 }

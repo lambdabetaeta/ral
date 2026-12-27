@@ -9,6 +9,6 @@ let [project] = args
 within [dir: $project] {
     mkdir -p out
     grant [allow: [read: [`cwd .], write: [`cwd out]], deny: [net: [`any]]] {
-        sh build.sh
+        ^env -i "PATH=!{env}[PATH]" "HOME=!{home}" sh build.sh
     }
 }

@@ -7,7 +7,7 @@
 # value.
 
 let [root, dst] = args
-mkdir -p $dst
+mkdir -p -- $dst
 
 # `glob` skips hidden files; `find -type f` does not.
 let walk = { |dir|

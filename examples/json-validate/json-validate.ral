@@ -1,5 +1,5 @@
 #!/usr/bin/env ral
-# Footgun: `jq -S .` treats its input as a *stream*, so a file that is
+# Footgun: `jq -cS .` treats its input as a *stream*, so a file that is
 # accidentally two concatenated objects ({...}{...} from a botched write
 # or double-append) prints as two documents, and an empty file prints
 # nothing: both pass CI unnoticed.  from-json demands exactly one JSON
@@ -7,4 +7,4 @@
 
 let [path] = args
 let doc = from-json < $path
-to-json $doc
+to-line !{to-json $doc}

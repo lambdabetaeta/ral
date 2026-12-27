@@ -11,15 +11,18 @@ let [a, b] = args
 let walk = { |dir rel|
     flat-map { |e|
         if $[$e[type] == `dir] { walk "$dir/$e[name]" "$rel$e[name]/" }
-        elsif $[$e[type] == `file] { return ["$rel$e[name]"] }
-        else { return [] }
+        else { return ["$rel$e[name]"] }
     } !{list-dir $dir}
 }
 
+# A symlink is compared by its target.
+let content = { |p|
+    if !{is-link $p} { return "-> !{option-or '' !{file-info $p}[target]}" }
+    else { return !{sha256sum < $p | from-words}[0] }
+}
+
 let scan = { |root|
-    fold { |m p|
-        return [...$m, $p: !{sha256sum < "$root/$p" | from-words}[0]]
-    } [:] !{walk $root ''}
+    fold { |m p| return [...$m, $p: !{content "$root/$p"}] } [:] !{walk $root ''}
 }
 
 let old = scan $a

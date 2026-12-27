@@ -13,9 +13,9 @@ let right = group-by { |r| return $r[$key] } !{from-csv < $rpath}
 let pair = { |l r|
     let clashes = filter { |c| return $[$c != $key] } !{keys !{intersection $l $r}}
     if $[not !{is-empty $clashes}] {
-        fail [status: 1, message: "$lpath and $rpath share a column besides $key: !{intercalate ', ' $clashes}; rename it in one file"]
+        fail [status: 1, message: "$lpath and $rpath both have a column !{intercalate ', ' $clashes}"]
     }
-    return !{union $l $r}
+    union $l $r
 }
 
 let joined = flat-map { |l|

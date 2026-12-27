@@ -6,9 +6,9 @@
 # and `--`, every time; ral's `>` keeps the mode and resolves the link by construction.
 
 for !{args} { |path|
-    let removed = int !{tr -cd #'\r'# < $path | wc -c}
+    let removed = int !{tr -cd '\r' < $path | wc -c}
     if $[$removed > 0] {
-        tr -d #'\r'# < $path > $path
+        tr -d '\r' < $path > $path
         echo "$path: $removed CRs removed"
     }
 }

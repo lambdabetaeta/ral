@@ -3,7 +3,7 @@
 set -euo pipefail
 
 path="$1"
-defaults='{"host":"localhost","port":8080,"tls":{"enabled":false,"ca":""}}'
+defaults='{"host":"localhost","port":8080,"tls":false}'
 
 unknown="$(jq -rce --argjson d "$defaults" '(keys - ($d | keys)) | join(", ")' -- "$path")"
 if [ -n "$unknown" ]; then

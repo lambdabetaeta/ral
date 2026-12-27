@@ -13,18 +13,18 @@ let row-keys = nub !{map { |r| return $r[$rowkey] } $rows}
 let col-keys = nub !{map { |r| return $r[$colkey] } $rows}
 let by-row = group-by { |r| return $r[$rowkey] } $rows
 
-let header = !{intercalate "\t" [$rowkey, ...$col-keys]}
+let header = intercalate "\t" [$rowkey, ...$col-keys]
 
 let body = map { |rk|
     let by-col = group-by { |r| return $r[$colkey] } $by-row[$rk]
     let cells = map { |c|
         if !{has $by-col $c} {
-            return !{str !{fold { |acc r| return $[$acc + !{float $r[$valcol]}] } $[0.0] $by-col[$c]}}
+            str !{fold { |acc r| return $[$acc + !{float $r[$valcol]}] } $[0.0] $by-col[$c]}
         } else {
             return ''
         }
     } $col-keys
-    return !{intercalate "\t" [$rk, ...$cells]}
+    intercalate "\t" [$rk, ...$cells]
 } $row-keys
 
 echo !{intercalate "\n" [$header, ...$body]}
