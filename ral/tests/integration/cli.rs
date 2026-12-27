@@ -6,6 +6,7 @@ mod diagnostics;
 mod examples;
 mod invocation;
 mod login;
+mod non_text;
 pub(crate) mod pipeline;
 mod pipeline_windows;
 mod plugins;

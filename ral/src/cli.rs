@@ -358,8 +358,9 @@ impl Cli {
 /// True when `argv[0]` starts with `-`, the POSIX convention indicating that the
 /// shell was invoked as a login shell.
 fn is_login_shell_argv0() -> bool {
-    std::env::args()
+    std::env::args_os()
         .next()
+        .and_then(|argv0| argv0.into_string().ok())
         .is_some_and(|argv0| ral_core::path::basename(&argv0).starts_with('-'))
 }
 
