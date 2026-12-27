@@ -180,22 +180,16 @@ pub(crate) fn parse_with(
 ) -> Result<Vec<Stmt<'_>>, ParseError> {
     let tokens = lexer::lex_with(source, file)?;
     Parser::run_complete(
+        0,
+        false,
         source,
         &tokens,
-        Span::point(file, 0),
         trailing_input,
         Parser::parse_program,
     )
 }
 
 // ── Parser ───────────────────────────────────────────────────────────────
-
-/// Loop-body verdict for [`Parser::parse_bracket_items`]: keep going after
-/// this item, or treat it as the last one.
-enum SepFlow {
-    Cont,
-    Stop,
-}
 
 /// The bracket [`Parser::parse_bracket_items`] is reading, which names its
 /// items and shows them separated.
@@ -272,12 +266,9 @@ impl Form {
 
 struct Parser<'s, 't> {
     source: &'s str,
+    /// Never empty: the program's ends in `Eof`, a `$[…]` or a splice has a token.
     tokens: &'t [Lexeme<'s>],
     pos: usize,
-    /// Where the stream came from: the `$[…]` token or the string splice for
-    /// a sub-stream, the file's start at the top level.  A sub-stream carries
-    /// no `Eof`, so an empty one has no token to point at.
-    at: Span,
     /// Shared descent depth for values, expressions, and patterns, tracked
     /// by [`Parser::nested`].
     depth: usize,
@@ -289,21 +280,10 @@ impl<'s, 't> Parser<'s, 't> {
     /// Require `body` to consume the complete stream. `leftover` diagnoses
     /// the first unconsumed token.
     fn run_complete<T>(
-        source: &'s str,
-        tokens: &'t [Lexeme<'s>],
-        at: Span,
-        leftover: fn(&Token<'s>) -> String,
-        body: impl FnOnce(&mut Self) -> Result<T, ParseError>,
-    ) -> Result<T, ParseError> {
-        Self::run_complete_at(0, false, source, tokens, at, leftover, body)
-    }
-
-    fn run_complete_at<T>(
         depth: usize,
         numbers: bool,
         source: &'s str,
         tokens: &'t [Lexeme<'s>],
-        at: Span,
         leftover: fn(&Token<'s>) -> String,
         body: impl FnOnce(&mut Self) -> Result<T, ParseError>,
     ) -> Result<T, ParseError> {
@@ -311,7 +291,6 @@ impl<'s, 't> Parser<'s, 't> {
             source,
             tokens,
             pos: 0,
-            at,
             depth,
             numbers,
         };
@@ -348,14 +327,10 @@ impl<'s, 't> Parser<'s, 't> {
             .map_or(&Token::Eof, |l| &l.token)
     }
 
-    /// Span of the current token, of the last one past the end, or — for an
-    /// empty sub-stream, which has no tokens at all — of the `$[…]` this
-    /// stream came out of.
+    /// Span of the current token, or of the last one past the end.
     fn span(&self) -> Span {
-        self.tokens
-            .get(self.pos)
-            .or_else(|| self.tokens.last())
-            .map_or(self.at, |l| l.span)
+        let token = self.tokens.get(self.pos).or_else(|| self.tokens.last());
+        token.expect("a stream holds a token").span
     }
 
     fn advance(&mut self) {
@@ -448,7 +423,7 @@ impl<'s, 't> Parser<'s, 't> {
     fn parse_bracket_items(
         &mut self,
         what: Bracketed,
-        mut item: impl FnMut(&mut Self) -> Result<SepFlow, ParseError>,
+        mut item: impl FnMut(&mut Self) -> Result<(), ParseError>,
     ) -> Result<(), ParseError> {
         loop {
             if self.eat(&Token::RBracket) {
@@ -459,23 +434,15 @@ impl<'s, 't> Parser<'s, 't> {
                     .error(format!("this `,` follows no {}", what.item()))
                     .with_hint("remove the extra `,`"));
             }
-            match item(self)? {
-                SepFlow::Cont => {
-                    if !self.eat_comma(what)? && self.peek() != &Token::RBracket {
-                        return Err(self
-                            .error(format!("expected `,` or `]` after the {}", what.item()))
-                            .with_hint(format!(
-                                "separate each {} from the next with `,`, as in {}",
-                                what.item(),
-                                what.example()
-                            )));
-                    }
-                }
-                SepFlow::Stop => {
-                    self.eat(&Token::Comma);
-                    self.expect(&Token::RBracket)?;
-                    return Ok(());
-                }
+            item(self)?;
+            if !self.eat_comma(what)? && self.peek() != &Token::RBracket {
+                return Err(self
+                    .error(format!("expected `,` or `]` after the {}", what.item()))
+                    .with_hint(format!(
+                        "separate each {} from the next with `,`, as in {}",
+                        what.item(),
+                        what.example()
+                    )));
             }
         }
     }
@@ -823,7 +790,7 @@ impl<'s, 't> Parser<'s, 't> {
         let mut items = Vec::new();
         self.parse_bracket_items(Bracketed::Options, |p| {
             items.push(p.parse_collection_item()?);
-            Ok(SepFlow::Cont)
+            Ok(())
         })?;
         self.end_unit(open.join(self.prev_byte_span()))?;
 
@@ -925,7 +892,7 @@ impl<'s, 't> Parser<'s, 't> {
                     ));
                 }
                 rest = Some(p.parse_rest_arm()?);
-                return Ok(SepFlow::Cont);
+                return Ok(());
             }
             let arm = p.parse_case_arm()?;
             if arms.iter().any(|a| a.tag.item == arm.tag.item) {
@@ -940,7 +907,7 @@ impl<'s, 't> Parser<'s, 't> {
                 ));
             }
             arms.push(arm);
-            Ok(SepFlow::Cont)
+            Ok(())
         })?;
         self.end_unit(open.join(self.prev_byte_span()))?;
         Ok(Ast::Case {
@@ -1294,8 +1261,6 @@ impl<'s, 't> Parser<'s, 't> {
         let mut rest = None;
 
         self.parse_bracket_items(Bracketed::ListPattern, |p| {
-            // `...name` is terminal: `SepFlow::Stop` is what forbids elements
-            // after it.
             if p.eat(&Token::Spread) {
                 p.attached(SPREAD_ATTACHES)?;
                 let Some(name) = p.peek().as_plain_word() else {
@@ -1319,7 +1284,7 @@ impl<'s, 't> Parser<'s, 't> {
                         .with_hint("move it to the end: `[x, ...rest]`"));
                 }
                 rest = Some(name.into());
-                return Ok(SepFlow::Stop);
+                return Ok(());
             }
             elems.push(p.parse_pattern()?);
             if p.peek() == &Token::Pipe {
@@ -1327,7 +1292,7 @@ impl<'s, 't> Parser<'s, 't> {
                     .error("`|` does not split a list pattern")
                     .with_hint("bind the rest with `...`, as in `[head, ...rest]`"));
             }
-            Ok(SepFlow::Cont)
+            Ok(())
         })?;
 
         Ok(Pattern::List { elems, rest })
@@ -1355,7 +1320,7 @@ impl<'s, 't> Parser<'s, 't> {
                 key: key.into_owned(),
                 pattern,
             });
-            Ok(SepFlow::Cont)
+            Ok(())
         })?;
 
         Ok(Pattern::Record(entries))
@@ -1826,9 +1791,8 @@ impl<'s, 't> Parser<'s, 't> {
                 Ok(Ast::Literal(Cow::Borrowed(s)))
             }
             Token::DoubleQuoted(parts) => {
-                let at = self.span();
                 self.advance();
-                self.parse_interpolation_parts(parts, at)
+                self.parse_interpolation_parts(parts)
             }
             Token::Variable { name, .. } => {
                 self.advance();
@@ -1978,7 +1942,7 @@ impl<'s, 't> Parser<'s, 't> {
         let mut items = Vec::new();
         self.parse_bracket_items(Bracketed::Collection, |p| {
             items.push(p.parse_collection_item()?);
-            Ok(SepFlow::Cont)
+            Ok(())
         })?;
         items
             .into_iter()
@@ -2098,7 +2062,6 @@ impl<'s, 't> Parser<'s, 't> {
     fn parse_interpolation_parts(
         &self,
         parts: &'t [Spanned<StringPart<'s>>],
-        at: Span,
     ) -> Result<Ast<'s>, ParseError> {
         if let Some(s) = constant_string(parts) {
             return Ok(Ast::Literal(s.clone()));
@@ -2108,12 +2071,11 @@ impl<'s, 't> Parser<'s, 't> {
         for part in parts {
             let segment = match &part.item {
                 StringPart::Literal(s) => Ast::Literal(s.clone()),
-                StringPart::Splice(tokens) => Self::run_complete_at(
+                StringPart::Splice(tokens) => Self::run_complete(
                     self.depth,
                     false,
                     self.source,
                     tokens,
-                    part.span.unwrap_or(at),
                     trailing_input,
                     Self::parse_atom,
                 )?,
@@ -2135,12 +2097,11 @@ impl<'s, 't> Parser<'s, 't> {
                 "`$[…]` holds an expression: `$[1 + 2]`, `$[$n > 0]`",
             ));
         }
-        Self::run_complete_at(
+        Self::run_complete(
             self.depth,
             true,
             self.source,
             tokens,
-            at,
             |found| format!("expected an operator before {found}: `$[…]` holds one expression"),
             |p| Ok(*p.parse_expr_prec(0)?.item),
         )
