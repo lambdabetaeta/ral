@@ -29,7 +29,7 @@ pub use crate::data::Bytes;
 
 mod error;
 pub use crate::error::{Error, FrameName, Place, Provenance, Unwound};
-pub use error::{exit_case, outcome_value};
+pub use error::exit_case;
 
 mod exit_hints;
 pub use exit_hints::ExitHints;
@@ -46,7 +46,8 @@ pub(crate) use coerce::decode_utf8_strict;
 
 pub mod audit;
 pub(crate) use audit::DisplacedSite;
-pub use audit::{Audit, TrailScope, epoch_us, report_envelope, report_value};
+pub(crate) use audit::report_value;
+pub use audit::{Audit, TrailScope, epoch_us};
 
 pub use crate::fact::{
     BufferChange, Candidate, Check, Chpwd, CommandAt, CommandOrigin, Completion, Decision, Done,

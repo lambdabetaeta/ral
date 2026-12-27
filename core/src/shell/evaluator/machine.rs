@@ -964,7 +964,8 @@ impl<'m> Stack<'m> {
 
             Frame::Audit { scope } => {
                 let trail = shell.local.audit.close(scope);
-                Ok(ControlFlow::Break(report_value(Ok(v), trail)))
+                let outcome = exit_case(&Ok(v), Value::clone, shell);
+                Ok(ControlFlow::Break(report_value(outcome, trail)))
             }
 
             Frame::Gather {
@@ -1058,10 +1059,10 @@ impl<'m> Stack<'m> {
             } => self.guard_release(&release, resource, Err(s), span, shell),
 
             Frame::Audit { scope, .. } => match s {
-                Break::Error(e) => {
+                failed @ Break::Error(_) => {
                     let trail = shell.local.audit.close(scope);
-                    let record = e.fact(shell);
-                    Ok(ControlFlow::Break(report_value(Err(record), trail)))
+                    let outcome = exit_case(&Err(failed), Value::clone, shell);
+                    Ok(ControlFlow::Break(report_value(outcome, trail)))
                 }
                 escape @ Break::Escape(_) => {
                     drop(shell.local.audit.close(scope));

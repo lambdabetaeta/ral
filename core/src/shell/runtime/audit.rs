@@ -6,8 +6,8 @@
 mod fan_out;
 mod observation;
 
-use super::{Provenance, Value, outcome_value};
-use crate::fact::{ErrorFact, Observation};
+use super::{Provenance, Value};
+use crate::fact::Observation;
 pub use crate::protocol::CapturePolicy;
 use crate::source::CallSite;
 
@@ -173,16 +173,11 @@ pub fn epoch_us() -> i64 {
 
 /// The report `audit { … }` returns, and `--audit`'s root.
 ///
-/// The ok/err half of the body's ending, over the flat trail of observations
-/// its dynamic extent produced.  `Err` carries the record `try` hands its handler.
+/// `outcome` is the body's [`exit_case`](super::exit_case), ok or err, over the
+/// flat trail of observations its dynamic extent produced.
 ///
 /// The typechecker declares this shape in `typecheck::builtins::audit_record`.
-pub fn report_value(outcome: Result<Value, ErrorFact>, trail: Vec<Observation>) -> Value {
-    report_envelope(outcome_value(outcome), trail)
-}
-
-/// [`report_value`] over an outcome already a `` `ok``/`` `err `` value.
-pub fn report_envelope(outcome: Value, trail: Vec<Observation>) -> Value {
+pub(crate) fn report_value(outcome: Value, trail: Vec<Observation>) -> Value {
     Value::map(vec![
         ("outcome".into(), outcome),
         (

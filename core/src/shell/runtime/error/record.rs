@@ -4,14 +4,6 @@ use crate::error::Error;
 use crate::fact::{ErrorFact, tag};
 use crate::shell::runtime::{Break, Escape, Settled, Shell, Value};
 
-/// `` `ok v | `err record ``: the result `audit` exposes.
-pub fn outcome_value(outcome: Result<Value, ErrorFact>) -> Value {
-    match outcome {
-        Ok(v) => Value::variant(tag::OK, Some(v)),
-        Err(fact) => Value::variant(tag::ERR, Some(Value::from_datum(fact.record()))),
-    }
-}
-
 /// How `ending` went, as data of `exit_case_ty`, `ok` making its `` `ok ``.
 pub fn exit_case(
     ending: &Settled<Value>,
