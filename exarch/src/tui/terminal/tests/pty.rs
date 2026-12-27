@@ -1,6 +1,7 @@
-//! A terminal that closes, or sends half an escape sequence, holds no wait for its events.
+//! A terminal that closes, or sends half an escape sequence, holds no wait for its events; and
+//! one is restored by a panic of the thread that holds it alone.
 
-use super::super::{never_wait_in_a_read, next_event};
+use super::super::{TerminalGuard, never_wait_in_a_read, next_event};
 use crossterm::event::{Event, KeyCode};
 use rustix::{fs, pty, stdio, termios};
 use std::fs::File;
@@ -52,5 +53,30 @@ fn no_wait_for_events_outlasts_its_time_or_the_terminal() {
         drop(master);
         assert_eq!(next().unwrap_err().kind(), ErrorKind::BrokenPipe);
         stdio::dup2_stdout(&kept).unwrap();
+    });
+}
+
+#[test]
+fn only_a_panic_of_its_holder_restores_the_terminal() {
+    ral_core::isolated!(only_a_panic_of_its_holder_restores_the_terminal, || {
+        let kept = rustix::io::dup(stdio::stdout()).unwrap();
+        let _master = terminal();
+        let modes = || termios::tcgetattr(stdio::stdout()).unwrap();
+        let mut cooked = modes();
+        cooked.local_modes |= termios::LocalModes::ICANON;
+        termios::tcsetattr(stdio::stdout(), termios::OptionalActions::Now, &cooked).unwrap();
+        let raw = || !modes().local_modes.contains(termios::LocalModes::ICANON);
+        let dir = ral_core::own::OwnDir::for_test("terminal-panic").unwrap();
+        let held = std::panic::catch_unwind(|| {
+            let _guard = TerminalGuard::enter(&dir).unwrap();
+            let other = std::thread::spawn(|| panic!("another thread")).join();
+            assert!(other.is_err() && raw());
+            panic!("the holder");
+        });
+        let restored = !raw();
+        stdio::dup2_stdout(&kept).unwrap();
+        let said = held.unwrap_err();
+        assert_eq!(said.downcast_ref(), Some(&"the holder"));
+        assert!(restored);
     });
 }

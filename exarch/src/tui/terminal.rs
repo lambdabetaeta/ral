@@ -326,7 +326,7 @@ mod tests {
     use ral_core::own::OwnDir;
 
     #[cfg(unix)]
-    mod closed;
+    mod pty;
 
     fn draft(name: &str, text: &str) -> (ral_core::own::TestDir, DraftFile) {
         let dir = OwnDir::for_test(name).unwrap();
