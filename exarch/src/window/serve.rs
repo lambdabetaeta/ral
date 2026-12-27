@@ -580,7 +580,8 @@ mod tests {
                     let mut window = thread::scope(|scope| {
                         let _following = scope.spawn(|| hub.follow(host.feed()));
                         let _end = Finally(|| hub.end_run());
-                        let mut window = attach::living(RUN)?.expect("it lives");
+                        let living = attach::living(EXARCH, RUN, attach::window_on)?;
+                        let mut window = living.expect("it lives");
                         assert!(matches!(window.within(WAIT), Some(News::Born(_))));
                         Ok::<_, String>(window)
                     })?;

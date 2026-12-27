@@ -247,7 +247,8 @@ fn dispatch(house: &'static House, matches: &ArgMatches, mut c: cli::Cli) -> Res
             cli::Command::Attach { run, at, vi } => attach(at, run.as_deref(), vi),
             cli::Command::List { at } => window::attach::list(at),
             cli::Command::Dissolve { name } => {
-                window::attach::dissolve(&name).map(|said| ral_core::outln!("{said}"))
+                let run = window::attach::Machine::Here.chosen(Some(&name))?;
+                window::dissolve(app::EXARCH, &run).map(|said| ral_core::outln!("{said}"))
             }
             cli::Command::Window { run } => window::attach::window(run.as_deref()),
         };

@@ -3,6 +3,7 @@
 
 pub(crate) mod attach;
 pub(crate) mod found;
+pub use attach::{dissolve, reopen};
 pub use found::begin;
 mod present;
 #[cfg(any(test, feature = "test-util"))]

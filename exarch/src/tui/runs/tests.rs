@@ -5,6 +5,9 @@ use std::time::{Duration, SystemTime};
 fn entry(name: &str, words: Option<&str>, age: u64) -> Entry {
     Entry {
         name: name.into(),
+        run: name.into(),
+        machine: false,
+        profile: None,
         words: words.map(str::to_owned),
         used: SystemTime::now() - Duration::from_secs(age),
         folders: None,

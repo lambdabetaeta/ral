@@ -8,6 +8,7 @@
 
 use crate::app::App;
 use crate::bus::Idle;
+use crate::config::Declared;
 use crate::provider::accounts::{checked_key, declare_endpoint, find};
 use crate::provider::credential::CredentialStore;
 use crate::provider::identity::{Auth, Service, key_services};
@@ -19,6 +20,7 @@ use ral_core::path::XdgKind;
 use ral_core::sync::LockExt;
 use std::collections::BTreeSet;
 use std::sync::Mutex;
+use std::time::Duration;
 
 /// Why any of the stores did not say what it holds.
 pub type Unread = BTreeSet<String>;
@@ -91,6 +93,39 @@ impl Wallet {
     pub(crate) fn idles(&self) -> Result<(Option<Idle>, Option<Idle>), String> {
         let declared = config::load_declared(&self.declarations, self.label)?;
         Ok((declared.agent_idle, declared.exarchate_idle))
+    }
+
+    /// The `exarchate-idle` in force, as it is written: `unset` where the file has none.
+    ///
+    /// # Errors
+    /// The file cannot be read.
+    pub fn keeps_open(&self, unset: Duration) -> Result<String, String> {
+        let (_, set) = self.idles()?;
+        Ok(set.unwrap_or(Idle::After(unset)).to_string())
+    }
+
+    /// Write `idle` as `exarchate-idle`, for the exarchates that begin from now on.
+    ///
+    /// # Errors
+    /// `idle` is no time, or the file cannot be rewritten.
+    pub fn keep_open(&self, idle: &str) -> Result<(), String> {
+        let idle: Idle = idle.parse()?;
+        self.redeclare(|declared| {
+            declared.exarchate_idle = Some(idle);
+            Ok(())
+        })
+    }
+
+    /// Change the declarations as the file has them now: another process may have written it since
+    /// this one read it.
+    fn redeclare(
+        &self,
+        change: impl FnOnce(&mut Declared) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _lock = self.keychain.lock()?;
+        let mut declared = config::load_declared(&self.declarations, self.label)?;
+        change(&mut declared)?;
+        config::save_declared(&self.declarations, declared, self.label)
     }
 
     fn declared(&self) -> Result<Vec<Service>, String> {
@@ -203,7 +238,8 @@ impl Writing<'_> {
             .map(|k| checked_key(name, k))
             .transpose()?;
 
-        self.redeclare(|declared| {
+        self.wallet.redeclare(|declared| {
+            let declared = &mut declared.services;
             if declared.iter().any(|known| known.name.as_str() == name) {
                 return Err(format!("There is already a service called {name}."));
             }
@@ -224,7 +260,8 @@ impl Writing<'_> {
     /// Returns a plain sentence if `name` is not declared, as no built-in service is, or if the
     /// file refused the write.
     pub fn undeclare(&self, name: &str) -> Result<(), String> {
-        self.redeclare(|declared| {
+        self.wallet.redeclare(|declared| {
+            let declared = &mut declared.services;
             let before = declared.len();
             declared.retain(|known| known.name.as_str() != name);
             if declared.len() < before {
@@ -237,19 +274,6 @@ impl Writing<'_> {
         })?;
         self.store.lock_ignore_poison().suspend(name);
         Ok(())
-    }
-
-    /// Change the declarations as the file has them now: another process may
-    /// have written it since this one read it.
-    fn redeclare(
-        &self,
-        change: impl FnOnce(&mut Vec<Service>) -> Result<(), String>,
-    ) -> Result<(), String> {
-        let wallet = self.wallet;
-        let _lock = wallet.keychain.lock()?;
-        let mut declared = config::load_declared(&wallet.declarations, wallet.label)?;
-        change(&mut declared.services)?;
-        config::save_declared(&wallet.declarations, declared, wallet.label)
     }
 }
 
@@ -483,6 +507,24 @@ mod tests {
                 assert!(seen(), "it is no key yet");
                 wallet.add("local", "old", "").unwrap();
                 assert!(!seen());
+            })
+        );
+    }
+
+    #[test]
+    fn how_long_exarchates_stay_open_is_written_beside_the_services() {
+        ral_core::isolated!(
+            how_long_exarchates_stay_open_is_written_beside_the_services,
+            || alone(|wallet| {
+                let unset = crate::house::HOUSE.exarchate_idle;
+                wallet.add("local", "old", "").unwrap();
+                assert_eq!(wallet.keeps_open(unset).unwrap(), "7d");
+                assert!(wallet.keep_open("soon").is_err());
+                wallet.keep_open("5m").unwrap();
+                assert_eq!(wallet.keeps_open(unset).unwrap(), "5m");
+                // As a launch reads it.
+                assert_eq!(wallet.idles().unwrap().1, "5m".parse().ok());
+                assert_eq!(wallet.declared().unwrap().len(), 1);
             })
         );
     }

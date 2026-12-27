@@ -8,7 +8,7 @@ use super::overlay::Anchor;
 use super::palette::{CYAN, SLATE};
 use super::text::{span_run_width, truncate_spans};
 use crate::runs::Entry;
-use crate::window::{attach, found::named};
+use crate::window::{self, found::named};
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
@@ -127,7 +127,8 @@ pub(super) fn dissolve(app: &mut App, name: String) {
     say(app, "telling it to end…");
     let jobs = app.jobs.clone();
     std::thread::spawn(move || {
-        let said = attach::dissolve(&name).map_or_else(|why| why, |said| format!("{name}: {said}"));
+        let said = window::dissolve(crate::app::EXARCH, &name)
+            .map_or_else(|why| why, |said| format!("{name}: {said}"));
         let _ = jobs.send(Box::new(move |app, ctx| {
             if matches!(app.overlay, Some(Overlay::Runs(_))) {
                 resume(app, ctx);

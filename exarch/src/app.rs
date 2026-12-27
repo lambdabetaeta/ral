@@ -133,6 +133,21 @@ impl App {
         }
     }
 
+    /// Its projects' folders in its state directory.
+    ///
+    /// # Errors
+    /// The walk's or the listing's.
+    pub(crate) fn projects(self) -> Result<Vec<OwnDir>, OwnError> {
+        let Some(state) = OwnDir::xdg_existing(self.0, XdgKind::State)? else {
+            return Ok(Vec::new());
+        };
+        // One may go as it is listed.
+        Ok((state.list()?.into_iter())
+            .filter(|entry| entry.stat.kind == Kind::Dir && entry.name != WINDOWS)
+            .filter_map(|entry| state.dir(&entry.name).ok())
+            .collect())
+    }
+
     /// Where the sockets are that windows reach this application's runs by.
     pub(crate) fn windows_dir(self) -> Option<PathBuf> {
         self.xdg_dir(XdgKind::State)

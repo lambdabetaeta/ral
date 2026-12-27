@@ -1,16 +1,20 @@
 //! Windows on runs that live in processes of their own: on this machine over their sockets, at a
 //! place over a link that ends in `exarch window` there.
 
+use super::found::named;
 use super::socket::Half;
 use super::words::Greeting;
-use super::{Ends, News, Window, greeted, socket};
-use crate::app::{EXARCH, parse_run_name};
+use super::{Ends, News, Opening, Window, begin, greeted, socket};
+use crate::app::{App, EXARCH, ManagedRun, parse_run_name};
 use crate::failure::one_line;
 use crate::place::{Link, Place, carry};
+use crate::provider::credential::CredentialStore;
+use crate::record::{Setting, recover};
 use crate::{clock, config};
+use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader};
 use std::net::Shutdown;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -57,6 +61,15 @@ fn linked(place: &Place, words: &[&str]) -> io::Result<Half> {
     Ok(Half::new(near, Some(link)))
 }
 
+fn ends(half: Half) -> Ends {
+    (Box::new(half.clone()), Box::new(half))
+}
+
+/// A stream to `run` of `app`, which lives on this machine.
+fn near(app: App, run: &str) -> io::Result<Ends> {
+    Ok(ends(Half::new(socket::reach(app, run)?, None)))
+}
+
 impl Machine {
     pub(crate) fn named(at: Option<String>) -> Result<Self, String> {
         let Some(name) = at else {
@@ -69,11 +82,10 @@ impl Machine {
     }
 
     pub(crate) fn dial(&self, run: &str) -> io::Result<Ends> {
-        let half = match self {
-            Self::Here => Half::new(socket::reach(EXARCH, run)?, None),
-            Self::At { place, .. } => linked(place, &["window", run])?,
-        };
-        Ok((Box::new(half.clone()), Box::new(half)))
+        match self {
+            Self::Here => near(EXARCH, run),
+            Self::At { place, .. } => linked(place, &["window", run]).map(ends),
+        }
     }
 
     fn runs(&self) -> Result<Vec<Living>, String> {
@@ -150,16 +162,20 @@ impl Machine {
     }
 }
 
-/// A window on `run`, if it is to be reached here.
-pub(crate) fn living(run: &str) -> Result<Option<Window>, String> {
-    let Ok(stream) = socket::reach(EXARCH, run) else {
+/// What `open` makes of a stream to `run` of `app`, if it is to be reached here.
+pub(crate) fn living<T>(
+    app: App,
+    run: &str,
+    open: impl FnOnce(Ends) -> io::Result<T>,
+) -> Result<Option<T>, String> {
+    let Ok(stream) = socket::reach(app, run) else {
         return Ok(None);
     };
     // Its greeting has a limit in time, and a window's has none.
     (socket::greeting(stream))
-        .and_then(|_| Window::open(&|| Machine::Here.dial(run)))
+        .and_then(|_| open(near(app, run)?))
         .map(Some)
-        .or_else(|why| match socket::reach(EXARCH, run) {
+        .or_else(|why| match socket::reach(app, run) {
             // It was just ending.
             Err(gone) if gone.kind() == io::ErrorKind::NotFound => Ok(None),
             // It dissolved as this window came.
@@ -168,11 +184,42 @@ pub(crate) fn living(run: &str) -> Result<Option<Window>, String> {
         })
 }
 
-/// End the exarchate of this machine that `wanted` means as `/quit` in a window of it does; what
-/// there is to say once it is over, or why it is not known to be.
-pub(crate) fn dissolve(wanted: &str) -> Result<String, String> {
-    let name = Machine::Here.chosen(Some(wanted))?;
-    let mut window = living(&name)?.ok_or_else(|| socket::silent(&name).to_string())?;
+/// A window on what [`living`] reaches, once it has greeted.
+pub(crate) fn window_on(ends: Ends) -> io::Result<Window> {
+    Window::on(ends, || {})
+}
+
+/// A stream to the exarchate of the folder `run`, as its greeting names it: to the one that lives,
+/// or else to it restored.
+///
+/// # Errors
+/// `run` is no exarchate's folder, or this program cannot be started again.
+pub fn reopen(
+    run: &str,
+    store: &Mutex<CredentialStore>,
+    notify: impl Fn() + Clone + Send + 'static,
+) -> Result<Opening, String> {
+    let managed = ManagedRun::named(run.as_ref())?;
+    let open = |ends| Opening::on(ends, notify.clone());
+    if let Some(opening) = living(managed.app, &crate::run_name(&managed.run), open)? {
+        return Ok(opening);
+    }
+    let mut flags = vec![OsString::from(format!("--resume={run}"))];
+    if recover::head(&managed.run).is_ok_and(|head| head.setting == Setting::Machine) {
+        flags.push("--vm".into());
+    }
+    begin(&flags, store, notify).map_err(|why| format!("could not reopen it: {why}"))
+}
+
+/// End the exarchate of `app` whose folder, or its name, is `run`, which lives here, as `/quit` in
+/// a window of it does; what there is to say once it is over, or why it is not known to be.
+///
+/// # Errors
+/// It does not live, or has not said that it ended.
+pub fn dissolve(app: App, run: &str) -> Result<String, String> {
+    let name = named(run);
+    let mut window =
+        living(app, &name, window_on)?.ok_or_else(|| socket::silent(&name).to_string())?;
     window.quit();
     let deadline = Instant::now() + ENDING;
     let mut said = String::new();

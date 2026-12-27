@@ -1,6 +1,7 @@
 //! The exarchates that a project's folder holds, for whoever lists them or takes one up.
 
 use crate::failure::one_line;
+use crate::policy::Profile;
 use crate::provider::{Bureau, state::STATE_FILE};
 use crate::record::{self, Sandbox, Setting, SharedFolder, recover};
 use crate::window::socket;
@@ -18,6 +19,12 @@ use std::time::SystemTime;
 pub struct Entry {
     /// The name of its folder.
     pub name: String,
+    /// Its folder, spelled as `Window::run` spells it.
+    pub run: String,
+    /// Its shells are in a virtual machine.
+    pub machine: bool,
+    /// The profile that an app shared under.
+    pub profile: Option<Profile>,
     /// The first message, if there has been one.
     pub words: Option<String>,
     /// When its log was last written.
@@ -44,23 +51,27 @@ pub(crate) struct Resume {
 /// Every one of `project`'s that the human may take up, the last used first; with `headless` those
 /// too that had no window.
 ///
-/// `launched` is the setting of the launch. It takes no lock and writes nothing there.
+/// `launched` is the setting of the launch, and `None` finds no setting unfit. It takes no lock and
+/// writes nothing there.
 ///
 /// # Errors
 /// The project cannot be listed.
 pub(crate) fn list(
+    app: app::App,
     project: &OwnDir,
     headless: bool,
-    launched: &Setting,
+    launched: Option<&Setting>,
 ) -> Result<Vec<Entry>, String> {
     let entry = |name: String| {
         let run = project.dir(&name).ok()?;
         let used = (run.stat(record::RECORD)?.mtime).unwrap_or(SystemTime::UNIX_EPOCH);
-        let lives = lives(&name);
+        let lives = socket::reach(app, &name).is_ok();
+        let (mut machine, mut profile) = (false, None);
         let (words, folders, unfit) = match recover::head(&run) {
             Ok(head) if head.returns && !headless || head.unsaid() && !lives => return None,
             Ok(head) => {
-                let declined = declined(&head.setting, launched);
+                let declined = launched.and_then(|launched| declined(&head.setting, launched));
+                (machine, profile) = (head.setting == Setting::Machine, head.profile);
                 (
                     head.words,
                     head.folders,
@@ -68,12 +79,15 @@ pub(crate) fn list(
                 )
             }
             Err(_) => {
-                let why = "recorded by an older exarch, or damaged";
+                let why = "made by an older version, or damaged";
                 (None, None, Some(why.into()))
             }
         };
         Some(Entry {
             name,
+            run: shown(run.path()),
+            machine,
+            profile,
             words,
             used,
             folders,
@@ -88,8 +102,50 @@ pub(crate) fn list(
     Ok(entries)
 }
 
-fn lives(run: &str) -> bool {
-    socket::reach(app::EXARCH, run).is_ok()
+/// Every one of `app`'s, of all its projects, the last used first; not one that lives and has yet
+/// to be told anything. In exarch's state, which the terminal shares, only those that an app began.
+///
+/// # Errors
+/// A project cannot be listed.
+pub fn of_app(app: app::App) -> Result<Vec<Entry>, String> {
+    let mut entries = Vec::new();
+    for project in app.projects()? {
+        entries.extend(list(app, &project, false, None)?);
+    }
+    entries.retain(|entry| {
+        let told = !entry.lives || entry.words.is_some() || entry.unfit.is_some();
+        told && (app != app::EXARCH || entry.folders.is_some())
+    });
+    entries.sort_by_key(|entry| Reverse(entry.used));
+    Ok(entries)
+}
+
+/// Remove for good the exarchate of the folder `run`.
+///
+/// # Errors
+/// It lives, `run` is no exarchate's folder, or something cannot be removed.
+pub fn remove(run: &str) -> Result<(), String> {
+    let app::ManagedRun {
+        app,
+        project,
+        run: folder,
+        ..
+    } = app::ManagedRun::named(run.as_ref())?;
+    let name = crate::run_name(&folder);
+    let failed = |why: io::Error| format!("It could not be removed: {why}");
+    let lock = app::RunLock::soon(&folder).map_err(|why| match why.kind() {
+        io::ErrorKind::WouldBlock => "It is open: close it first, then remove it.".into(),
+        _ => failed(why),
+    })?;
+    // The log first: without it the folder is no exarchate.
+    folder
+        .remove(record::RECORD)
+        .map_err(|why| failed(why.into()))?;
+    // Windows removes no file or folder that is held.
+    drop((lock, folder));
+    project.remove(&name).map_err(|why| failed(why.into()))?;
+    socket::forget(app, &name);
+    Ok(())
 }
 
 /// Lock, scan and admit `run` for a launch of the setting `launched`. Nothing is written, and a
@@ -178,7 +234,7 @@ pub(crate) fn chosen(
     let project = app::EXARCH
         .existing_project(cwd)?
         .ok_or("--resume found no state directory for this project")?;
-    for entry in list(&project, headless, launched)? {
+    for entry in list(app::EXARCH, &project, headless, Some(launched))? {
         if !headless && entry.folders.is_some() {
             continue;
         }

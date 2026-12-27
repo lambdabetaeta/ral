@@ -471,7 +471,7 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
 
             let here = "resume it without --at";
             let expected = [
-                (&damaged, "", None, "older exarch, or damaged"),
+                (&damaged, "", None, "older version, or damaged"),
                 (&placed, "at a place", None, "--at 'jail'"),
                 (&toolless, "without tools", None, "resume it with --chat"),
                 (&apps, "beta", Some(vec![folder]), ""),
@@ -484,7 +484,7 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
                 run.append(app::RECORD).unwrap().set_modified(at).unwrap();
             }
             let _held = app::RunLock::try_existing(&apps).unwrap();
-            let listed = list(&project, false, &Setting::Here).unwrap();
+            let listed = list(app::EXARCH, &project, false, Some(&Setting::Here)).unwrap();
             assert_eq!(listed.len(), 7);
             for (entry, (run, words, folders, unfit)) in listed.iter().zip(expected) {
                 assert_eq!(entry.name, name(run));
@@ -494,7 +494,7 @@ fn the_list_is_by_last_use_and_says_what_cannot_be_resumed() {
                 let why = entry.unfit.as_deref().unwrap_or_default();
                 assert!(why.contains(unfit) && why.is_empty() == unfit.is_empty());
             }
-            let at_place = list(&project, false, &at("jail")).unwrap();
+            let at_place = list(app::EXARCH, &project, false, Some(&at("jail"))).unwrap();
             assert_eq!(at_place[1].unfit, None);
             assert!(at_place[4].unfit.as_ref().unwrap().contains(here));
         },
@@ -557,6 +557,53 @@ fn a_bare_interactive_resume_passes_over_headless_and_apps_runs() {
             let stage = Stage::Prompt("go".into());
             let args = ["exarch", "--headless", "--resume"];
             assert!(chosen(&args, Some(&stage)).same_directory(&headless));
+        },
+    );
+}
+
+#[test]
+fn an_apps_list_is_of_every_project_and_removing_one_leaves_nothing() {
+    with_xdg_home(
+        "runs::tests::an_apps_list_is_of_every_project_and_removing_one_leaves_nothing",
+        |cwd| {
+            let folder = SharedFolder {
+                name: "letters".into(),
+                folder: "/letters".into(),
+                read_only: true,
+                withdrawn: None,
+            };
+            let begun = |at: &Path, second, words: Option<&str>| {
+                let run = nth(&app::EXARCH.project(at).unwrap(), second);
+                drop(app::RunLock::try_acquire(&run).unwrap());
+                found(&run);
+                shared(&run, vec![folder.clone()]);
+                words.inspect(|words| said(&run, words));
+                run
+            };
+            let other = cwd.join("other");
+            let ended = begun(cwd, 0, Some("alpha"));
+            let elsewhere = begun(&other, 1, Some("beta"));
+            // Not listed: one without words that lives, and a terminal's.
+            let wordless = begun(cwd, 2, None);
+            let _socket = crate::window::socket::Socket::bind(app::EXARCH, &name(&wordless));
+            let terminals = nth(&app::EXARCH.project(&other).unwrap(), 3);
+            found(&terminals);
+            said(&terminals, "gamma");
+
+            let listed = super::of_app(app::EXARCH).unwrap();
+            let mut runs: Vec<_> = listed.iter().map(|entry| entry.run.clone()).collect();
+            runs.sort();
+            assert_eq!(
+                runs,
+                [&ended, &elsewhere].map(|run| ral_core::path::shown(run.path()))
+            );
+
+            let held = app::RunLock::try_existing(&ended).unwrap();
+            let run = ral_core::path::shown(ended.path());
+            assert!(super::remove(&run).unwrap_err().contains("is open"));
+            drop(held);
+            super::remove(&run).unwrap();
+            assert!(!ended.path().exists());
         },
     );
 }
