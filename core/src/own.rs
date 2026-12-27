@@ -614,10 +614,7 @@ impl OwnDir {
             })
     }
 
-    /// Replace `name` with `value` as JSON, whole: encoded first, then
-    /// staged beside it, synced, renamed over it, the directory synced, so a
-    /// reader sees the old file or the new.  `Public` keeps a present file's
-    /// mode; `Secret` is owner-only whatever was there.
+    /// [`Self::replace`] `name` with `value` as JSON, encoded first.
     ///
     /// # Errors
     /// [`OwnError::Linked`] for a link; the write's.
@@ -630,14 +627,30 @@ impl OwnDir {
         value: &T,
         visibility: Visibility,
     ) -> Result<(), OwnError> {
-        let name = self.entry(OwnAct::Write, name)?;
         let bytes = json::serialize_structural(value, JsonFormat::Pretty);
+        self.replace(name, &bytes, visibility)
+    }
+
+    /// Replace `name` with `bytes`, whole: staged beside it, synced, renamed
+    /// over it, the directory synced, so a reader sees the old file or the new.
+    /// `Public` keeps a present file's mode; `Secret` is owner-only whatever was
+    /// there.
+    ///
+    /// # Errors
+    /// [`OwnError::Linked`] for a link; the write's.
+    pub fn replace(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        visibility: Visibility,
+    ) -> Result<(), OwnError> {
+        let name = self.entry(OwnAct::Write, name)?;
         let failed = |error| self.failed(OwnAct::Write, &name, error);
         let mut staged = self
             .unlinked(OwnAct::Write, &name)?
             .stage(visibility)
             .map_err(failed)?;
-        staged.file().write_all(&bytes).map_err(failed)?;
+        staged.file().write_all(bytes).map_err(failed)?;
         staged.publish().map_err(failed)
     }
 

@@ -4,7 +4,6 @@
 
 use std::time::{Duration, Instant};
 
-use clipboard::Copied;
 use ratatui::crossterm::event::MouseEvent;
 use ratatui::layout::{Position, Rect};
 
@@ -61,7 +60,7 @@ pub(super) enum Effect {
     /// Cycle one part of one block a rung on.
     CycleBlock(Hit),
     /// Hand this text to the host clipboard; report back via
-    /// [`GestureState::note_copy`].  `finished` where none of it is of an
+    /// [`GestureState::note`].  `finished` where none of it is of an
     /// answer still streaming.
     Copy { text: String, finished: bool },
 }
@@ -93,8 +92,9 @@ pub(super) enum Toast {
     Copied(usize),
     /// `/copy`, counted in lines of the reply.
     Reply(usize),
-    /// A copy past what OSC 52 carries: only its last bytes went.
-    Tail(usize),
+    /// A copy past what OSC 52 carries: only its last bytes went, and all of it
+    /// is in the file, where that could be written.
+    Tail(usize, Option<String>),
     CopyFailed,
 }
 
@@ -229,16 +229,8 @@ impl GestureState {
         }
     }
 
-    /// Record a copy's outcome, `whole` when all of it landed.
-    pub(super) fn note_copy(&mut self, sent: Option<Copied>, whole: Toast) {
-        self.note(match sent {
-            None => Toast::CopyFailed,
-            Some(Copied::Tail(n)) => Toast::Tail(n),
-            Some(Copied::Whole) => whole,
-        });
-    }
-
-    fn note(&mut self, toast: Toast) {
+    /// Show a copy's outcome.
+    pub(super) fn note(&mut self, toast: Toast) {
         self.toast = Some((toast, Instant::now()));
     }
 

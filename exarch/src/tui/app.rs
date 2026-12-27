@@ -17,13 +17,16 @@ use super::runs::{self, RunsOverlay};
 use super::scrollback::{RenderWindow, Scrollback, Update};
 use super::status::StateSpan;
 use super::tabs::{TabRow, Tabs};
+use crate::app::EXARCH;
 use crate::founder::Founder;
 use crate::provider::{Bureau, Pick, Usage};
 use crate::record::{AgentId, Commit, Event, Resumed};
 use crate::wallet::Unread;
 use crate::window::{Dial, News, Read, Rewrite, Window};
 use clipboard::Clipboard;
-use ral_core::path::CwdPath;
+use ral_core::environ::EnvVars;
+use ral_core::own::OwnError;
+use ral_core::path::{CwdPath, Visibility, XdgKind};
 
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -112,6 +115,17 @@ fn copy_key(k: &KeyEvent) -> bool {
         KeyCode::Insert => k.modifiers == KeyModifiers::CONTROL,
         _ => false,
     }
+}
+
+/// Save the whole of a copy too long for the terminal, over the last one, where
+/// no confined agent can write; its path, as it can be pasted.
+fn save_long_copy(text: &str) -> Result<String, OwnError> {
+    const FILE: &str = "copy.txt";
+    let state = EXARCH.own(XdgKind::State)?;
+    state.replace(FILE, text.as_bytes(), Visibility::Secret)?;
+    let file = ral_core::path::shown(state.path().join(FILE));
+    let home = EnvVars::new().home();
+    Ok(ral_core::path::abbreviate_home(&file, home.as_deref()))
 }
 
 #[cfg(test)]
@@ -518,14 +532,14 @@ impl App {
         let Some(held) = self.held_copy.take_if(|held| window.certified(held.line)) else {
             return;
         };
-        let sent = match self.copy_text(&held.text) {
-            Ok(sent) => Some(sent),
+        let toast = match self.copy_text(&held.text, held.toast) {
+            Ok(toast) => toast,
             Err(error) => {
                 self.push_error(held.agent, &format!("could not copy: {error}"));
-                None
+                Toast::CopyFailed
             }
         };
-        self.gesture.note_copy(sent, held.toast);
+        self.gesture.note(toast);
     }
 
     /// What this window itself holds, as a card: the `/resources` rows that the
@@ -857,7 +871,24 @@ impl App {
         }
     }
 
-    pub(super) fn copy_text(&mut self, text: &str) -> std::io::Result<clipboard::Copied> {
+    /// Put `text` on the clipboard: `whole` if all of it went, else what did,
+    /// with the whole of it saved.
+    fn copy_text(&mut self, text: &str, whole: Toast) -> std::io::Result<Toast> {
+        Ok(match self.send_copy(text)? {
+            clipboard::Copied::Whole => whole,
+            clipboard::Copied::Tail(bytes) => {
+                let file = save_long_copy(text)
+                    .map_err(|why| {
+                        let id = self.tabs.focused();
+                        self.push_error(id, &format!("could not save the whole copy: {why}"));
+                    })
+                    .ok();
+                Toast::Tail(bytes, file)
+            }
+        })
+    }
+
+    fn send_copy(&mut self, text: &str) -> std::io::Result<clipboard::Copied> {
         #[cfg(test)]
         if let Some(sink) = &mut self.copy_sink {
             return sink(text);
@@ -875,21 +906,20 @@ impl App {
             return false;
         };
         self.held_copy = None;
-        let sent = match self.copy_text(&text) {
-            Ok(sent) => {
+        let toast = match self.copy_text(&text, Toast::Copied(text.chars().count())) {
+            Ok(toast) => {
                 self.prompt_state.clear_selection();
-                Some(sent)
+                toast
             }
             Err(error) => {
                 self.push_error(
                     self.tabs.focused(),
                     &format!("could not copy prompt selection; retry copying: {error}"),
                 );
-                None
+                Toast::CopyFailed
             }
         };
-        self.gesture
-            .note_copy(sent, Toast::Copied(text.chars().count()));
+        self.gesture.note(toast);
         true
     }
 

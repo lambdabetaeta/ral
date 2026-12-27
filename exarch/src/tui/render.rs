@@ -278,10 +278,16 @@ pub(super) fn draw(app: &mut App, term: &mut Term) -> io::Result<()> {
         );
         f.render_widget(Paragraph::new(footer), s.footer);
         if let Some(toast) = gesture.toast() {
+            // Short, so the path is not cut off an 80-column footer.
             let msg = match toast {
                 Toast::Copied(n) => format!("[{n} characters copied]"),
                 Toast::Reply(n) => format!("[copied the latest reply: {n} lines]"),
-                Toast::Tail(n) => format!("[too long for the terminal: copied its last {n} bytes]"),
+                Toast::Tail(n, Some(file)) => {
+                    format!("[too long: last {n} bytes copied, all in {file}]")
+                }
+                Toast::Tail(n, None) => {
+                    format!("[too long: last {n} bytes copied, the whole not saved]")
+                }
                 Toast::CopyFailed => "[copy failed]".to_owned(),
             };
             let w = u16::try_from(msg.len())
