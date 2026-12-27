@@ -383,3 +383,17 @@ fn take_seed(mailbox: &mut AgentMailbox, fleet: &Fleet) {
         )
     ));
 }
+
+#[test]
+fn schedules_are_listed_oldest_first() {
+    with_enquiries(|enquiries, _agent| {
+        enquiries.ask(add_req("2h", "z", "wake")).unwrap();
+        enquiries.ask(add_req("2h", "a", "wake")).unwrap();
+        let rows = enquiries
+            .ask(Request::Schedules(Schedules::List))
+            .expect("`list answers the rows");
+        let rows: Vec<crate::schedule::ScheduleInfo> = Vec::decode(&rows).expect("schedule rows");
+        let labels: Vec<_> = rows.iter().map(|row| row.label.as_str()).collect();
+        assert_eq!(labels, ["z", "a"]);
+    });
+}

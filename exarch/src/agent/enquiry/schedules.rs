@@ -101,9 +101,10 @@ impl Dispatch<'_> {
 
 fn live_table(schedules: &Schedules) -> FOValue {
     let now = Timestamp::now();
-    schedules
-        .iter()
-        .map(|(label, schedule)| ScheduleInfo::of(label, schedule, now))
+    let mut rows: Vec<_> = schedules.bookings().collect();
+    rows.sort_by_key(|&(_, booked, _)| booked);
+    rows.into_iter()
+        .map(|(label, _, schedule)| ScheduleInfo::of(label, schedule, now))
         .collect::<Vec<_>>()
         .encode()
 }
