@@ -23,9 +23,9 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 pub(super) use super::unix::{
-    DirInfo, Lister, copy_mode, create, create_sibling, discard, list, may_write, mkdir, names,
-    open_discard, opened_to_owner, remove, remove_empty_dir, rename, rename_staged, sync_dir,
-    validate_scoped_directory, validate_scoped_parent,
+    DirInfo, Lister, copy_permissions, create, create_sibling, discard, list, may_write, mkdir,
+    names, open_discard, opened_to_owner, remove, remove_empty_dir, rename, rename_staged,
+    sync_dir, validate_scoped_directory, validate_scoped_parent,
 };
 
 /// The identity a by-name `stat` reports, for a caller comparing it with

@@ -512,9 +512,9 @@ static EDITS: Mutex<()> = Mutex::new(());
 
 impl Shell {
     /// Replace the text `seen` in `path` by `new`, as `>` would: follow symlinks,
-    /// preserve mode, and sync before rename. Just before the rename the file must
-    /// still hold `seen`. The `write` goes to the audit trail alone, the host that
-    /// asked showing its own.
+    /// preserve owner and mode (and the group where permitted), and sync before
+    /// rename. Just before the rename the file must still hold `seen`. The `write`
+    /// goes to the audit trail alone, the host that asked showing its own.
     ///
     /// # Errors
     /// The file has changed; or the open, the write, or the publish fails.

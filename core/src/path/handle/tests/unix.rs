@@ -7,6 +7,7 @@ use super::super::resolve::{
     LeafMode, Links, MAX_HOPS, Mode, OnMissing, Vetted, finish, walk, walk_dir, walk_dir_made,
     walk_lenient, walk_with,
 };
+use super::super::unix::mode_for_another_group;
 use super::super::{Access, Dir, Leaf, Located, Streaming, Visibility, Writing, host};
 use super::{remove_tree, writable, writing};
 use crate::data::datum::Datum;
@@ -1032,6 +1033,56 @@ fn a_staged_write_is_owner_only_unless_it_is_public() {
         assert_eq!(made, mode, "{visibility:?}");
         staged.publish().unwrap();
         assert_eq!(dir.mode("f"), mode, "{visibility:?}");
+    }
+}
+
+/// The file stays in its group, though its writer makes files in another.
+#[test]
+fn a_public_staged_write_keeps_the_group() {
+    use rustix::process::{getegid, getgroups};
+    let own = getegid();
+    let Some(other) = getgroups().unwrap().into_iter().find(|gid| *gid != own) else {
+        eprintln!("skip: this user is in one group alone");
+        return;
+    };
+    let dir = laid(&["f=old"]);
+    std::os::unix::fs::chown(dir.join("f"), None, Some(other.as_raw())).unwrap();
+    dir.set_mode("f", 0o2660);
+    let staged = dir.located("f").stage(Visibility::Public).unwrap();
+    staged.publish().unwrap();
+    let kept = std::fs::metadata(dir.join("f")).unwrap();
+    assert_eq!((kept.gid(), kept.mode() & 0o7777), (other.as_raw(), 0o2660));
+}
+
+/// The root directory stands for a file of another user.
+#[test]
+fn a_file_that_cannot_keep_its_owner_is_refused_by_name() {
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skip: root may give any owner");
+        return;
+    }
+    let file = std::fs::File::create(laid(&[]).join("f")).unwrap();
+    let theirs = std::fs::File::open("/").unwrap();
+    let refused = host::copy_permissions(&theirs, &file).unwrap_err();
+    let subject = crate::fact::IoSubject::Path("\"f\"".into());
+    let error = crate::Error::io(crate::fact::IoOperation::Stage, subject, &refused);
+    let said = error.to_string();
+    assert!(said.contains("the same owner (uid 0)"), "{said}");
+    assert!(error.reason.advice()[0].contains("`>~`"), "{error:?}");
+}
+
+/// Whatever the old mode, no one has more by it in the new group.
+#[test]
+fn a_mode_for_another_group_gives_no_one_more() {
+    use rustix::fs::{Mode, RawMode};
+    for old in 0..=0o7777 as RawMode {
+        let new = mode_for_another_group(Mode::from_raw_mode(old)).as_raw_mode();
+        let (group, others) = ((old >> 3) & 7, old & 7);
+        // Either class may hold members of either old one.
+        for class in [(new >> 3) & 7, new & 7] {
+            assert_eq!(class, group & others, "{old:o}");
+        }
+        assert_eq!(new & 0o7700, old & 0o700, "{old:o}");
     }
 }
 

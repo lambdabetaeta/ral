@@ -1057,8 +1057,8 @@ impl UserFile {
     }
 
     /// Replace it with `text` whole, through any link: staged beside the file
-    /// the link reaches, renamed over it, its mode kept.  The directory is
-    /// made where absent.
+    /// the link reaches, renamed over it, its owner and mode kept, and its group
+    /// where permitted.  The directory is made where absent.
     ///
     /// # Errors
     /// Where the file the link reaches cannot be replaced, an error naming it

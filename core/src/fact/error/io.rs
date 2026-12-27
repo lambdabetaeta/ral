@@ -236,6 +236,8 @@ pub enum OwnJsonCause {
 pub enum PathIoLeaf {
     #[error("its directory is not writable")]
     DirectoryNotWritable,
+    #[error("you may not give the file that would replace it the same owner (uid {0})")]
+    OwnerNotKept(u32),
     #[error("the file is not held open")]
     NotHeld,
     #[error("not a regular file")]
@@ -336,11 +338,19 @@ fn action(operation: IoOperation, subject: &IoSubject) -> String {
 }
 
 impl IoFailure {
-    /// A `~` or `xdg:` met as a name, and not found, was likely quoted.
+    /// A `~` or `xdg:` met as a name, and not found, was likely quoted. A file
+    /// that cannot be replaced can still be written in place.
     pub(super) fn advice(&self) -> Vec<String> {
         let IoSubject::Path(path) = &self.subject else {
             return Vec::new();
         };
+        if let IoLeaf::Path(PathIoLeaf::OwnerNotKept(_)) = self.cause.leaf.as_ref() {
+            return vec![
+                "`>` and the edit tools replace a file by a new one; `>~` writes into the old one, \
+                 which keeps its owner"
+                    .into(),
+            ];
+        }
         let abbreviated = path
             .trim_matches(['"', '\'', '#'])
             .split(['/', '\\'])

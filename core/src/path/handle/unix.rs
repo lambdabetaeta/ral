@@ -4,7 +4,7 @@ use super::write::Rename;
 use super::{Access, EntryName, Kind, ObjectId, ObjectStat, Stat, Visibility, host};
 use crate::path::site::{Audited, Silent};
 use crate::site::site;
-use rustix::fs::{Access as Amode, AtFlags, Mode, OFlags, RawMode, RenameFlags};
+use rustix::fs::{Access as Amode, AtFlags, Gid, Mode, OFlags, RawMode, RenameFlags, Uid};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
@@ -318,10 +318,50 @@ pub(super) fn may_write(dir: &File, name: &OsStr) -> io::Result<()> {
     )?)
 }
 
-/// `file` given the permission bits `stat` carries.
-pub(super) fn copy_mode(file: &File, stat: &Stat) -> io::Result<()> {
-    let bits = RawMode::try_from(stat.mode & 0o7777).unwrap_or_default();
-    Ok(rustix::fs::fchmod(file, Mode::from_bits_truncate(bits))?)
+/// `file` given the owner and permission bits of `old`, and its group where that
+/// is permitted.
+///
+/// # Errors
+/// `PermissionDenied` where this user may not give it the owner.
+pub(super) fn copy_permissions(old: &File, file: &File) -> io::Result<()> {
+    let (old, new) = (rustix::fs::fstat(old)?, rustix::fs::fstat(file)?);
+    // The group first, while the file is surely ours; both before the mode,
+    // since a change of either clears the set-id bits.
+    let group_kept =
+        old.st_gid == new.st_gid || chown(file, None, Some(Gid::from_raw(old.st_gid)))?;
+    if old.st_uid != new.st_uid && !chown(file, Some(Uid::from_raw(old.st_uid)), None)? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            crate::fact::PathIoLeaf::OwnerNotKept(old.st_uid),
+        ));
+    }
+    let mode = Mode::from_raw_mode(old.st_mode);
+    let mode = if group_kept {
+        mode
+    } else {
+        mode_for_another_group(mode)
+    };
+    Ok(rustix::fs::fchmod(file, mode)?)
+}
+
+/// `fchown`; `false` where this user may not.
+fn chown(file: &File, uid: Option<Uid>, gid: Option<Gid>) -> io::Result<bool> {
+    use rustix::io::Errno;
+    match rustix::fs::fchown(file, uid, gid) {
+        Ok(()) => Ok(true),
+        // `INVAL`: a user namespace has no name for the id. The last three: a
+        // file server's answers.
+        Err(Errno::PERM | Errno::INVAL | Errno::ACCESS | Errno::NOTSUP | Errno::NOSYS) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// `mode` for a file in a group it was not written for: the group and the others
+/// each get only what both had, and no set-id bit stays.
+pub(super) fn mode_for_another_group(mode: Mode) -> Mode {
+    let mode = mode.as_raw_mode();
+    let both = (mode >> 3) & mode & 0o007;
+    Mode::from_raw_mode((mode & 0o700) | (both << 3) | both)
 }
 
 /// `f`, while the owner of the directory `dir`, which `stat` describes, may list and change it.

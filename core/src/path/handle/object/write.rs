@@ -200,9 +200,9 @@ impl Located<Writing> {
     /// Stage an atomic write beside the leaf: a fresh exclusive sibling in
     /// `dir`, read and write, made with `visibility`.  A present leaf is
     /// staged over only where the user may write it: the rename asks the
-    /// directory alone.  Only `Public` takes the leaf's mode, copied from its
-    /// stat taken at the walk. The staged write retains its target for
-    /// publication.
+    /// directory alone.  Only `Public` gives a present leaf's sibling its owner,
+    /// mode and, where permitted, group; until then the sibling is its
+    /// writer's alone. The staged write retains its target for publication.
     ///
     /// # Errors
     /// [`data`](Self::data)'s; `InvalidInput` for a special file, held or
@@ -211,7 +211,7 @@ impl Located<Writing> {
     /// leaf's refusal, the host's own; `PermissionDenied` carrying the
     /// directory's refusal where the sibling's create is refused; the
     /// create's otherwise, but for `AlreadyExists`, which is retried under
-    /// another name; the mode's.
+    /// another name; `PermissionDenied` where the owner cannot be kept.
     pub(crate) fn stage(self, visibility: Visibility) -> io::Result<StagedWrite> {
         match self.data()? {
             Data::Held(_, stat) if stat.kind == Kind::File => self.may_write()?,
@@ -223,14 +223,15 @@ impl Located<Writing> {
             }
             Data::Absent => {}
         }
-        let staged = self.stage_sibling(visibility)?;
         #[cfg(unix)]
-        if visibility == Visibility::Public
-            && let Some(stat) = staged.target.stat()
-        {
-            host::copy_mode(staged.pending(), stat)?;
+        if visibility == Visibility::Public && self.handle().is_some() {
+            let staged = self.stage_sibling(Visibility::Private)?;
+            if let Some(old) = staged.target.handle() {
+                host::copy_permissions(old, staged.pending())?;
+            }
+            return Ok(staged);
         }
-        Ok(staged)
+        self.stage_sibling(visibility)
     }
 
     /// Stage for an exclusive publication; refuse a target already observed present.
