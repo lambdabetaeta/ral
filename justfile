@@ -43,7 +43,7 @@ lint:
     cargo test -p ral-lint
 
 # Generate Rust documentation and check its links.
-doc:
+rustdoc:
     cargo doc --workspace --no-deps --document-private-items --features {{features}}
 
 # Clippy for the platforms an x86-64 host does not build: x86-64 musl and Windows (needs clang, lld, cargo-xwin).
@@ -88,8 +88,8 @@ site:
 wiki *args:
     bash scripts/wiki/build.sh {{args}}
 
-# Everything GitHub CI runs that this host can.
-ci: lint doc test docs ui
+# CI's recipes on this host, bar the notices check.
+ci: lint rustdoc test docs ui
 
 # Run recipes in the Linux container, e.g. `just box lint test`.
 [unix]
