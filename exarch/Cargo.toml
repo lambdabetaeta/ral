@@ -17,8 +17,7 @@ name = "exarch"
 path = "src/main.rs"
 
 [features]
-default = ["coreutils", "vm"]
-coreutils = ["ral-core/coreutils"]
+default = ["vm"]
 diffutils = ["ral-core/diffutils"]
 ripgrep = ["ral-core/ripgrep"]
 test-util = ["ral-core/test-util"]

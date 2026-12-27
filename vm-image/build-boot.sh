@@ -138,7 +138,7 @@ export CARGO_HOME=/build/cargo
 
 echo ">> [container] cargo build --release --target $RUST_TARGET"
 ( cd /ral && cargo build --release --locked --target "$RUST_TARGET" -p ral-guest )
-( cd /ral && cargo build --release --locked --target "$RUST_TARGET" -p exarch --no-default-features --features coreutils )
+( cd /ral && cargo build --release --locked --target "$RUST_TARGET" -p exarch --no-default-features )
 
 BIN="/build/target/$RUST_TARGET/release"
 file "$BIN/ral-guest" "$BIN/exarch"
@@ -154,7 +154,7 @@ rm -rf /build/notices && mkdir /build/notices
 for pkg in ral-guest exarch; do
   ARGS=(--fail --locked --config packaging/about/about.toml --manifest-path "$pkg/Cargo.toml" --target "$RUST_TARGET" --name notices --output-file "/build/notices/THIRDPARTY-${pkg^^}")
   if [ "$pkg" = "exarch" ]; then
-    ARGS+=(--no-default-features --features coreutils)
+    ARGS+=(--no-default-features)
   fi
   ( cd /ral && cargo about generate "${ARGS[@]}" packaging/about )
 done
