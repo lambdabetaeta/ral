@@ -2,58 +2,35 @@
 
 use std::sync::Mutex;
 
-use super::{CancelCause, RootCause, ScopeNode, SessionScope};
+use super::{RootCause, SessionScope};
 use crate::sync::LockExt as _;
 
-/// Failure publication cancels any previously bound scope under the same lock.
+/// Failure publication cancels any previously bound session under the same lock.
 pub struct FirstFailure<T>(Mutex<Latched<T>>);
 
 struct Latched<T> {
     cause: Option<T>,
-    life: Option<BoundLife>,
-}
-
-enum BoundLife {
-    Node(ScopeNode),
-    Root(SessionScope),
-}
-
-impl BoundLife {
-    fn cancel(self) {
-        match self {
-            Self::Node(life) => life.cancel(CancelCause::Cancelled),
-            Self::Root(root) => root.cancel(RootCause::Cancelled),
-        }
-    }
+    root: Option<SessionScope>,
 }
 
 impl<T> Default for FirstFailure<T> {
     fn default() -> Self {
         Self(Mutex::new(Latched {
             cause: None,
-            life: None,
+            root: None,
         }))
     }
 }
 
 impl<T> FirstFailure<T> {
-    /// End `life` when this latches, at once if it has.
-    pub fn bind(&self, life: ScopeNode) {
-        self.bind_life(BoundLife::Node(life));
-    }
-
     /// End the session at its root when this latches, at once if it has.
     pub fn bind_root(&self, root: &SessionScope) {
-        self.bind_life(BoundLife::Root(root.clone()));
-    }
-
-    fn bind_life(&self, life: BoundLife) {
         let mut latched = self.0.lock_ignore_poison();
-        debug_assert!(latched.life.is_none(), "one failure, one life");
+        debug_assert!(latched.root.is_none(), "one failure, one session");
         if latched.cause.is_some() {
-            life.cancel();
+            root.cancel(RootCause::Cancelled);
         } else {
-            latched.life = Some(life);
+            latched.root = Some(root.clone());
         }
     }
 }
@@ -64,11 +41,11 @@ impl<T: Clone> FirstFailure<T> {
         self.0.lock_ignore_poison().cause.clone()
     }
 
-    /// Cancel the bound scope and return the first recorded failure.
+    /// Cancel the bound session and return the first recorded failure.
     pub fn latch(&self, cause: T) -> T {
         let mut latched = self.0.lock_ignore_poison();
-        if let Some(life) = latched.life.take() {
-            life.cancel();
+        if let Some(root) = latched.root.take() {
+            root.cancel(RootCause::Cancelled);
         }
         latched.cause.get_or_insert(cause).clone()
     }
@@ -78,6 +55,7 @@ impl<T: Clone> FirstFailure<T> {
 #[allow(clippy::disallowed_methods, reason = "test code")]
 mod tests {
     use super::*;
+    use crate::process::CancelCause;
 
     #[test]
     fn the_first_cause_stands() {
@@ -90,24 +68,17 @@ mod tests {
 
     /// Bound before the latch or after it.
     #[test]
-    fn latching_ends_the_bound_life() {
+    fn latching_ends_the_bound_session() {
         for bound_first in [true, false] {
-            let (node, root) = (SessionScope::default().child(), SessionScope::default());
-            let (of_node, of_root) = (FirstFailure::default(), FirstFailure::default());
-            let bind = || {
-                of_node.bind(node.clone());
-                of_root.bind_root(&root);
-            };
+            let (root, failure) = (SessionScope::default(), FirstFailure::default());
             if bound_first {
-                bind();
-                assert!(!node.is_cancelled() && !root.is_cancelled());
+                failure.bind_root(&root);
+                assert!(!root.is_cancelled());
             }
-            of_node.latch(());
-            of_root.latch(());
+            failure.latch(());
             if !bound_first {
-                bind();
+                failure.bind_root(&root);
             }
-            assert_eq!(node.cause(), Some(CancelCause::Cancelled));
             assert_eq!(root.child().cause(), Some(CancelCause::Cancelled));
         }
     }
