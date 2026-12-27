@@ -22,7 +22,7 @@ fn editor_handoff(keys: &str, program: &str, interrupted: bool, wins: &str) {
     executable(&editor, &format!("#!/bin/sh\n{program}\n"));
     let mut command = ral_command();
     command
-        .args(["-i", "--norc", "--surface", "readline"])
+        .args(["-i", "--norc", "--editor", "readline"])
         .current_dir(dir.path())
         .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", dir.path())

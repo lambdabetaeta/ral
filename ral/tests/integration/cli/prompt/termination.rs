@@ -1,5 +1,5 @@
 //! Terminating the interactive prompt: history is saved and the terminal
-//! handed back on SIGTERM and Ctrl-C, whatever the input surface.
+//! handed back on SIGTERM and Ctrl-C, whatever the input editor.
 
 use super::WAIT;
 use crate::common::pty::PtySession;
@@ -12,9 +12,9 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 use tempfile::TempDir;
 
-fn command(dir: &TempDir, surface: &str) -> Command {
+fn command(dir: &TempDir, editor: &str) -> Command {
     let mut cmd = ral_command();
-    cmd.args(["-i", "--norc", "--surface", surface])
+    cmd.args(["-i", "--norc", "--editor", editor])
         .env("TERM", "xterm-256color")
         .env("RAL_INTERACTIVE_MODE", "full")
         .env("HOME", dir.path())
@@ -23,14 +23,14 @@ fn command(dir: &TempDir, surface: &str) -> Command {
     cmd
 }
 
-/// A REPL on `surface` at its first prompt.
-fn session(dir: &TempDir, surface: &str) -> PtySession {
-    let mut session = PtySession::spawn_command(command(dir, surface));
+/// A REPL on `editor` at its first prompt.
+fn session(dir: &TempDir, editor: &str) -> PtySession {
+    let mut session = PtySession::spawn_command(command(dir, editor));
     prompt(&mut session, 1);
     // The line editor takes the terminal out of its line mode.
     assert_eq!(
         session.termios().local_modes.contains(LocalModes::ICANON),
-        surface == "minimal"
+        editor == "minimal"
     );
     session
 }
@@ -48,8 +48,8 @@ fn prompt(session: &mut PtySession, count: usize) {
     assert!(back, "no prompt {count}: {}", session.text());
 }
 
-fn type_line(session: &mut PtySession, surface: &str, line: &str) {
-    if surface == "readline" {
+fn type_line(session: &mut PtySession, editor: &str, line: &str) {
+    if editor == "readline" {
         super::paste(session, line);
         session.send("\r");
     } else {
@@ -63,20 +63,20 @@ fn exit_code(session: &mut PtySession) -> Option<i32> {
 
 #[test]
 fn idle_termination_saves_history() {
-    for (surface, signal, code) in [
+    for (editor, signal, code) in [
         ("minimal", libc::SIGTERM, 143),
         ("minimal", libc::SIGQUIT, 131),
         ("readline", libc::SIGHUP, 143),
         ("readline", libc::SIGQUIT, 131),
     ] {
         let dir = TempDir::new().unwrap();
-        let mut session = session(&dir, surface);
-        type_line(&mut session, surface, "echo remembered");
+        let mut session = session(&dir, editor);
+        type_line(&mut session, editor, "echo remembered");
         prompt(&mut session, 2);
         session.signal(signal);
-        assert_eq!(exit_code(&mut session), Some(code), "{surface}, {signal}");
+        assert_eq!(exit_code(&mut session), Some(code), "{editor}, {signal}");
         let history = std::fs::read_to_string(dir.path().join("ral/history")).unwrap();
-        assert!(history.contains("echo remembered"), "{surface}: {history}");
+        assert!(history.contains("echo remembered"), "{editor}: {history}");
     }
 }
 
@@ -104,9 +104,9 @@ fn a_killed_session_keeps_its_history() {
 
 #[test]
 fn termination_survives_an_inherited_sigint_mask() {
-    for surface in ["minimal", "readline"] {
+    for editor in ["minimal", "readline"] {
         let dir = TempDir::new().unwrap();
-        let mut cmd = command(&dir, surface);
+        let mut cmd = command(&dir, editor);
         unsafe {
             cmd.pre_exec(|| {
                 let mut set = std::mem::zeroed();
@@ -121,7 +121,7 @@ fn termination_survives_an_inherited_sigint_mask() {
         let mut session = PtySession::spawn_command(cmd);
         prompt(&mut session, 1);
         session.signal(libc::SIGTERM);
-        assert_eq!(exit_code(&mut session), Some(143), "{surface}");
+        assert_eq!(exit_code(&mut session), Some(143), "{editor}");
     }
 }
 
@@ -208,10 +208,10 @@ fn minimal_eof_executes_a_final_unterminated_line_once() {
     assert_eq!(out.stdout.matches("final-line").count(), 1, "{out:?}");
 }
 
-/// Spawn `surface` on `stdin`, whose other end `input` writes a line to, and
+/// Spawn `editor` on `stdin`, whose other end `input` writes a line to, and
 /// wait until that line has run: ral then reads for the next.
-fn reading(dir: &TempDir, surface: &str, stdin: Stdio, mut input: impl Write) -> Child {
-    let mut child = command(dir, surface)
+fn reading(dir: &TempDir, editor: &str, stdin: Stdio, mut input: impl Write) -> Child {
+    let mut child = command(dir, editor)
         .stdin(stdin)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -222,7 +222,7 @@ fn reading(dir: &TempDir, surface: &str, stdin: Stdio, mut input: impl Write) ->
     if eventually(WAIT, || marker.exists().then_some(())).is_none() {
         child.kill().unwrap();
         child.wait().unwrap();
-        panic!("{surface}: the first line never ran");
+        panic!("{editor}: the first line never ran");
     }
     child
 }
@@ -266,7 +266,7 @@ fn piped_input_can_be_terminated_without_eof() {
 
 #[test]
 fn termination_restores_modes_and_hands_the_terminal_back() {
-    for surface in ["minimal", "readline"] {
+    for editor in ["minimal", "readline"] {
         let dir = TempDir::new().unwrap();
         let mut parent = Command::new("/bin/sh");
         parent
@@ -286,7 +286,7 @@ fn termination_restores_modes_and_hands_the_terminal_back() {
                 "parent",
             ])
             .arg(crate::common::ral_bin())
-            .args(["-i", "--norc", "--surface", surface])
+            .args(["-i", "--norc", "--editor", editor])
             .env("PATH", "/usr/bin:/bin")
             .env("TERM", "xterm-256color")
             .env("RAL_INTERACTIVE_MODE", "full")

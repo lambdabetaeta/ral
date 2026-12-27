@@ -24,7 +24,7 @@ use crate::platform::{local_attach, probe_terminal};
 use crate::protocol::boot::{BATCH, BatchConfig, Boot, REPL, settle};
 use crate::site::{Silent, site};
 
-/// Batch's session surface: a watched worker's lines on stdout.
+/// Batch's session sink: a watched worker's lines on stdout.
 struct Stdout;
 
 impl DeferredSink for Stdout {

@@ -13,7 +13,7 @@ use std::sync::Arc;
 use super::super::frontend::{Frontend, MinimalFrontend, RustylineFrontend};
 use super::super::history::History;
 use super::super::host::ReplHost;
-use crate::protocol::rc::{RcSettings, Surface};
+use crate::protocol::rc::{Editor, RcSettings};
 
 /// Install signal handlers and job-control signal masks for interactive use,
 /// and claim the terminal for the session to hold until it ends.  The
@@ -259,13 +259,13 @@ pub(super) fn open_history() -> History {
 }
 
 /// Build the line-editing frontend from the resolved [`RcSettings`] —
-/// whose `surface` the caller has already overridden with the `--surface`
+/// whose `editor` the caller has already overridden with the `--editor`
 /// flag, if given.
 ///
 /// The capability gate comes first: unless stdin and stdout are terminals, and
 /// the mode is not [`InteractiveMode::Minimal`] — a dumb terminal or
 /// `RAL_INTERACTIVE_MODE=minimal` — only the canonical-stdin reader will do,
-/// whatever surface was asked for.  Otherwise the surface preference decides.
+/// whatever editor was asked for.  Otherwise the editor preference decides.
 pub(super) fn create_frontend(
     interactive_mode: InteractiveMode,
     settings: &RcSettings,
@@ -277,7 +277,7 @@ pub(super) fn create_frontend(
     if std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal()
         && !matches!(interactive_mode, InteractiveMode::Minimal)
-        && matches!(settings.surface, Surface::Readline)
+        && matches!(settings.editor, Editor::Readline)
     {
         let bell = if settings.bell {
             BellStyle::Audible

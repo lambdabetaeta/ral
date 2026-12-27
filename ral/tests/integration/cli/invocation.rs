@@ -1,4 +1,4 @@
-//! The argv surface itself: how a script's positional arguments reach `args`
+//! Argv itself: how a script's positional arguments reach `args`
 //! and `$SCRIPT`, how a script piped on stdin runs, and what becomes of bytes
 //! that are not text.  The unit tests in `ral/src/cli.rs` stop at the parsed
 //! `Mode`.

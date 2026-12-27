@@ -21,7 +21,7 @@ use ral_core::shell::runtime::{DefaultPolicy, Hook, HookName, HookSignature, Key
 use ral_core::text::code;
 use ral_core::{HookRegistrationFailure, MapRef, Shell, Value, View, io::terminal};
 
-use crate::protocol::rc::{OutputTheme, RcSettings, Surface};
+use crate::protocol::rc::{Editor, OutputTheme, RcSettings};
 use crate::protocol::{PROMPT_HOOK, STARTUP_HOOK};
 
 // ── Default RC skeleton ──────────────────────────────────────────────────
@@ -37,7 +37,7 @@ return [
     handlers: [:], # Command handlers, e.g. [:, ll: { |args| ls -lh ...$args }].
     edit-mode: emacs, # emacs or vi.
     bell: false, # Ring on readline errors.
-    surface: readline, # readline or minimal; the command-line flag wins.
+    editor: readline, # readline or minimal; the command-line flag wins.
     recursion-limit: `inherit, # Set a positive machine-frame limit.
     startup: `inherit, # Set a block to run once before the first prompt.
     theme: [value-prefix: `inherit, value-color: `inherit], # Set text and a colour name or none.
@@ -124,10 +124,10 @@ impl RcPlan {
                     }
                 }
                 ("bell", View::Bool(b)) => plan.settings.bell = b,
-                ("surface", View::String(s)) => {
-                    plan.settings.surface = <Surface as clap::ValueEnum>::from_str(s, true)
-                        .map_err(|_| {
-                            refuse(format!("'surface' must be minimal or readline; got '{s}'"))
+                ("editor", View::String(s)) => {
+                    plan.settings.editor =
+                        <Editor as clap::ValueEnum>::from_str(s, true).map_err(|_| {
+                            refuse(format!("'editor' must be minimal or readline; got '{s}'"))
                         })?;
                 }
                 ("recursion-limit", View::Int(n)) => {
@@ -420,13 +420,13 @@ mod tests {
                 ("recursion-limit", "`set $[256]"),
                 ("prompt", "`set { return 'custom> ' }"),
                 ("startup", "`set { return () }"),
-                ("surface", "'Readline'"),
+                ("editor", "'Readline'"),
                 ("env", "[:, GREETING: 'hello']"),
             ]),
         );
         assert_eq!(shell.stack_limit(), 256);
         assert!(settings.startup && settings.prompt);
-        assert_eq!(settings.surface, Surface::Readline);
+        assert_eq!(settings.editor, Editor::Readline);
         for hook in ["prompt", "startup"] {
             assert!(shell.has_hook(&HookName::session(hook)), "{hook}");
         }

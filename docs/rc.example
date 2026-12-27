@@ -7,7 +7,7 @@
 # Unknown or missing keys and statically wrong types refuse the file before it runs.
 # `inherit keeps ral's or the system's existing setting; `set VALUE overrides it.
 # A bare word is text; a number is written $[5].
-# An empty env or handlers is [:]; edit-mode, bell, and surface take plain values.
+# An empty env or handlers is [:]; edit-mode, bell, and editor take plain values.
 # Plugins are listed in $XDG_CONFIG_HOME/ral/plugins.ral, wherever this file is
 # (docs/plugins.example.ral).
 #
@@ -29,8 +29,8 @@ return [
     # Audible bell on a line-editor error (default false).
     bell: false,
 
-    # Interactive surface: readline (default) or minimal.
-    surface: readline,
+    # Line editor: readline (default) or minimal.
+    editor: readline,
 
     # `inherit keeps --recursion-limit, else ral's built-in limit (100000).
     recursion-limit: `set $[50000],

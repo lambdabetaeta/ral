@@ -3501,7 +3501,7 @@ The arguments are what `args` returns (§14.1). One that is not UTF-8 is refused
 | `-l`, `--login` | a login session (§23.1) |
 | `-i`, `-s` | as above |
 | `--norc`, `--noprofile` | skip every startup file (§23.1) |
-| `--surface minimal\|readline` | the line editor (§23.3) |
+| `--editor minimal\|readline` | the line editor (§23.3) |
 | `--recursion-limit N` | the number of frames that may nest; `N` is positive; the default is 100000 |
 | `--capabilities FILE[,FILE…]` | restrict the session by capability profiles (§21.5); may be repeated |
 | `--check` | check the program and do not run it; with `-i`, against the interactive shell (§21.3) |
@@ -3671,7 +3671,7 @@ Then every interactive session:
 3. applies the command line's `--recursion-limit`, then `--capabilities` profiles (§21.5);
 4. runs the rc's `startup` block, if it sets one.
 
-Startup files are trusted setup, so they run before the profiles, which then cap the rest of the session, the `startup` block included. The command line's `--surface` and `--recursion-limit` win over the rc's settings. `--norc`, also `--noprofile`, skips the login environment, the rc and `plugins.ral`.
+Startup files are trusted setup, so they run before the profiles, which then cap the rest of the session, the `startup` block included. The command line's `--editor` and `--recursion-limit` win over the rc's settings. `--norc`, also `--noprofile`, skips the login environment, the rc and `plugins.ral`.
 
 A read, parse, type or runtime failure in a startup file, a refused setting or a refused manifest is reported and does not stop the shell from starting: a refused rc sets nothing, and the shell starts with defaults. `exit` in a startup file ends the session with its status; in the `startup` block it does not, being a fault of a hook.
 
@@ -3683,12 +3683,12 @@ The session also binds `TERMINAL`, a record of `Bool`s that say what the termina
 
 ### 23.3 The two line editors
 
-| Surface | What it does |
+| Editor | What it does |
 |---|---|
 | `minimal` | the terminal's own line input, with a `> ` continuation prompt; no raw mode, completion, editor keys, suggestions or highlighting |
 | `readline` | the default: history, completion, vi or emacs editing, plugin keys, suggestions and highlighting |
 
-`--surface` chooses, then the rc's `surface:`, then `readline`. The terminal is stronger than the choice: a standard input or output that is not a terminal, `RAL_INTERACTIVE_MODE=minimal`, or `TERM=dumb` (unless the mode is `full`) forces `minimal`. A dumb terminal is sent no title unless the mode is `full`. A terminal title `ral: <directory>` is set before each prompt where the terminal takes one.
+`--editor` chooses, then the rc's `editor:`, then `readline`. The terminal is stronger than the choice: a standard input or output that is not a terminal, `RAL_INTERACTIVE_MODE=minimal`, or `TERM=dumb` (unless the mode is `full`) forces `minimal`. A dumb terminal is sent no title unless the mode is `full`. A terminal title `ral: <directory>` is set before each prompt where the terminal takes one.
 
 ### 23.4 Completion
 
@@ -3725,7 +3725,7 @@ return [
     handlers: [:, ll: { |args| ls -lh ...$args }],
     edit-mode: vi,
     bell: false,
-    surface: readline,
+    editor: readline,
     recursion-limit: `set $[1024],
     startup: `set { echo 'ready' },
     theme: [value-prefix: `set '⇒ ', value-color: `set cyan],
@@ -3745,7 +3745,7 @@ The rc's type is the closed record of the eleven keys below, and there are no hi
 | `handlers` | `Map {[String] → Command}` | `[:]` | command handlers (§10.4); `let`s above the `return` hold their lexical values |
 | `edit-mode` | `String` | `emacs` | `emacs` or `vi` |
 | `bell` | `Bool` | `false` | the line editor's bell |
-| `surface` | `String` | `readline` | `minimal` or `readline` |
+| `editor` | `String` | `readline` | `minimal` or `readline` |
 | `recursion-limit` | setting of `Int` | `` `inherit `` | `` `inherit `` keeps `--recursion-limit`, else 100000; a set limit is positive and counts the frames that nest: function calls, `within`, `try` and the like |
 | `startup` | setting of a block `{Returns[ν] A}` | `` `inherit `` | a block run once after the configuration is applied (§23.1) |
 | `theme` | table of settings of `String` | each `` `inherit `` | `value-prefix` (default `"=> "`) and `value-color` (`black`, `red`, `green`, `yellow` (default), `blue`, `magenta`, `cyan`, `white` or `none`) |

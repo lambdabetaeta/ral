@@ -173,7 +173,7 @@ mod tests {
             for name in ["_ral-boot", "_external-editor"] {
                 assert!(
                     shell.lookup_builtin(name).is_none(),
-                    "{} has `{name}` in its surface",
+                    "{} has `{name}` among its builtins",
                     definition.tag
                 );
             }

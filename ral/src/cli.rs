@@ -80,9 +80,9 @@ pub(crate) struct InteractiveOpts {
     /// only in the interactive case: a script positional, if present, is run
     /// instead. Takes precedence over `-i` (`force_interactive`).
     pub force_stdin: bool,
-    /// `--surface` selects the interactive frontend. `None` leaves the choice
-    /// to the rc `surface:` key, falling back to the default surface.
-    pub surface: Option<crate::protocol::rc::Surface>,
+    /// `--editor` selects the interactive frontend. `None` leaves the choice
+    /// to the rc `editor:` key, falling back to the default editor.
+    pub editor: Option<crate::protocol::rc::Editor>,
     pub run: RunOpts,
 }
 
@@ -97,7 +97,7 @@ impl InteractiveOpts {
     }
 }
 
-/// Parsed argv surface: `-c` consumes source and arguments; a script positional
+/// Parsed argv: `-c` consumes source and arguments; a script positional
 /// starts a trailing argument sequence. Clap owns both boundaries.
 #[derive(clap::Parser, Debug)]
 #[command(
@@ -242,11 +242,11 @@ struct Cli {
 
     /// Choose the interface for an interactive session.
     ///
-    /// This option overrides `surface` in the rc file. The choices are
+    /// This option overrides `editor` in the rc file. The choices are
     /// `readline` (the default) and `minimal`. A terminal resolved to minimal
     /// mode still uses the minimal interface.
-    #[arg(long, value_enum, value_name = "SURFACE")]
-    surface: Option<crate::protocol::rc::Surface>,
+    #[arg(long, value_enum, value_name = "EDITOR")]
+    editor: Option<crate::protocol::rc::Editor>,
 
     /// Give ral a script followed by its arguments.
     ///
@@ -349,7 +349,7 @@ impl Cli {
             no_rc: self.norc,
             force_interactive: self.force_interactive,
             force_stdin: self.force_stdin,
-            surface: self.surface,
+            editor: self.editor,
             run,
         }))
     }
@@ -435,9 +435,9 @@ mod tests {
         assert!(batch.audit);
         assert_eq!(batch.run.recursion_limit, Some(2048));
         assert_eq!(batch.run.capabilities, [std::path::PathBuf::from("p.ral")]);
-        let Ok(Mode::Interactive(o)) = Cli::mode(&["--surface", "readline"]) else {
+        let Ok(Mode::Interactive(o)) = Cli::mode(&["--editor", "readline"]) else {
             panic!("expected a session")
         };
-        assert_eq!(o.surface, Some(crate::protocol::rc::Surface::Readline));
+        assert_eq!(o.editor, Some(crate::protocol::rc::Editor::Readline));
     }
 }

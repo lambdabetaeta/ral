@@ -36,7 +36,7 @@ pub struct PtySession {
 }
 
 impl PtySession {
-    /// A minimal-surface REPL without an rc.
+    /// A minimal-editor REPL without an rc.
     pub fn spawn() -> Self {
         let mut cmd = ral_command();
         cmd.args(["-i", "--norc"])

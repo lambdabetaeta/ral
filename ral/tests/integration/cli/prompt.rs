@@ -46,7 +46,7 @@ fn session_args(
         .args(["-c", "stty cols \"$1\" rows 40; shift; exec \"$@\"", "pty"])
         .arg(cols.to_string())
         .arg(crate::common::ral_bin())
-        .args(["-i", "--surface", "readline"])
+        .args(["-i", "--editor", "readline"])
         .args(args)
         .current_dir(dir.path())
         .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))

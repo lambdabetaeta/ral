@@ -296,7 +296,7 @@ static RC: Table = Table {
             blank: Some("false"),
         },
         Key {
-            label: "surface",
+            label: "editor",
             holds: KeyRule::At(|_| Ty::string()),
             blank: Some("readline"),
         },
@@ -755,7 +755,7 @@ mod tests {
         // Decoded data is no map of handlers, whatever a later field makes it.
         let src = format!(
             "let d = echo '\"x\"' | from-json; {}",
-            rc_source(&[("handlers", "$d"), ("surface", "$d")])
+            rc_source(&[("handlers", "$d"), ("editor", "$d")])
         );
         refuses(rc_file(), &[(&src, "T0074", "", "$d")]);
         let error = &check(rc_file(), core_schemes(), &src).unwrap_err()[0];

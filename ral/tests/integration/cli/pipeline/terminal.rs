@@ -151,7 +151,7 @@ fn an_rcs_commands_have_the_terminal() {
     std::fs::create_dir_all(home.path().join("ral")).unwrap();
     let rc = "stty -ixon\nsh -c #'IFS= read -r x </dev/tty; echo \"got:$x\"'#\n\
         return [umask: `inherit, limits: [open-files: `inherit, core-bytes: `inherit, stack-bytes: `inherit], \
-        env: [:], prompt: `inherit, handlers: [:], edit-mode: emacs, bell: false, surface: readline, \
+        env: [:], prompt: `inherit, handlers: [:], edit-mode: emacs, bell: false, editor: readline, \
         recursion-limit: `inherit, startup: `inherit, theme: [value-prefix: `inherit, value-color: `inherit]]";
     std::fs::write(home.path().join("ral/rc"), rc).unwrap();
     let mut ral = ral_command();

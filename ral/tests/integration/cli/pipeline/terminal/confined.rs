@@ -448,14 +448,14 @@ const WAITS: &str = "echo up$((6*7)); until [ -e go ]; do sleep 0.02; done";
 
 /// A prompt in `dir` again after `line`, which awaited `go` while each of `keys` was
 /// typed and taken.
-fn typed_over(dir: &Path, surface: &str, line: &str, keys: &[&[u8]]) -> PtySession {
+fn typed_over(dir: &Path, editor: &str, line: &str, keys: &[&[u8]]) -> PtySession {
     let mut ral = ral_command();
     ral.args(["-i", "--norc"])
         .current_dir(dir)
         .env("HOME", dir)
         .env("XDG_STATE_HOME", dir)
         .env("TERM", "xterm")
-        .env("RAL_INTERACTIVE_MODE", surface);
+        .env("RAL_INTERACTIVE_MODE", editor);
     let mut session = PtySession::spawn_command(ral);
     let prompted = session.wait_until(WAIT, |t| t.contains('❯'));
     assert!(prompted, "{}", session.text());
@@ -481,7 +481,7 @@ fn a_line_typed_over_the_end_is_never_cut() {
     let _proof = ral_core::require_confinement!();
     // The terminal gives a character in halves, too.
     let begun: [&[u8]; 2] = [b"echo '\xc3", b"\xa9' $[12"];
-    for (surface, modes, whole) in [
+    for (editor, modes, whole) in [
         ("full", "", true),
         ("full", "stty -echo;", false),
         ("minimal", "", false),
@@ -489,16 +489,12 @@ fn a_line_typed_over_the_end_is_never_cut() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let line = format!("sh -c #'{modes} {WAITS}'#");
-        let mut session = typed_over(dir.path(), surface, &line, &begun);
+        let mut session = typed_over(dir.path(), editor, &line, &begun);
         session.send_line("34*2]");
         let settled = session.wait_until(WAIT, |t| printed(t, "é 2468") || t.contains("not run"));
         let text = session.finish();
-        assert!(settled, "{surface}, {modes}: {text}");
-        assert_eq!(
-            printed(&text, "é 2468"),
-            whole,
-            "{surface}, {modes}: {text}"
-        );
+        assert!(settled, "{editor}, {modes}: {text}");
+        assert_eq!(printed(&text, "é 2468"), whole, "{editor}, {modes}: {text}");
     }
 }
 
@@ -551,9 +547,9 @@ fn a_line_that_no_command_read_refuses_the_next_once() {
         (format!("{waits}; sh -c #'exit 0'#"), "mkdir lost\r", true),
         (format!("^true | {waits}"), "mkdir lost\r", true),
     ] {
-        for surface in ["full", "minimal"] {
+        for editor in ["full", "minimal"] {
             let dir = tempfile::tempdir().unwrap();
-            let mut session = typed_over(dir.path(), surface, &line, &[typed.as_bytes()]);
+            let mut session = typed_over(dir.path(), editor, &line, &[typed.as_bytes()]);
             let told = "typed; type it again";
             let first = if refused { told } else { "2468" };
             for (run, says) in [("echo $[1234*2]", first), ("echo $[1234*3]", "3702")] {
@@ -564,7 +560,7 @@ fn a_line_that_no_command_read_refuses_the_next_once() {
                 assert!(said, "{line}, {typed:?}: no {says}: {}", session.text());
             }
             let text = strip(&session.finish());
-            let case = format!("{surface}, {line}, {typed:?}: {text}");
+            let case = format!("{editor}, {line}, {typed:?}: {text}");
             assert_eq!(text.matches(told).count(), usize::from(refused), "{case}");
             assert_eq!(printed(&text, "2468"), !refused, "{case}");
             assert!(!dir.path().join("lost").exists(), "{case}");
@@ -579,10 +575,10 @@ fn a_line_that_no_command_read_refuses_the_next_once() {
 fn a_refusal_is_neither_forgotten_nor_late() {
     let _proof = ral_core::require_confinement!();
     let line = format!("sh -c #'{WAITS}'#");
-    for surface in ["full", "minimal"] {
+    for editor in ["full", "minimal"] {
         for (keys, next) in [("\x03", "echo $[1234*2]"), ("", "echo \"open")] {
             let dir = tempfile::tempdir().unwrap();
-            let mut session = typed_over(dir.path(), surface, &line, &[b"mkdir lost\r"]);
+            let mut session = typed_over(dir.path(), editor, &line, &[b"mkdir lost\r"]);
             let prompts = session.text().matches('❯').count();
             session.send(keys);
             let again = |t: &str| keys.is_empty() || t.matches('❯').count() > prompts;
@@ -590,7 +586,7 @@ fn a_refusal_is_neither_forgotten_nor_late() {
             session.send_line(next);
             let told = session.wait_until(WAIT, |t| t.contains("typed; type it again"));
             let text = session.finish();
-            assert!(told && !printed(&text, "2468"), "{surface}, {next}: {text}");
+            assert!(told && !printed(&text, "2468"), "{editor}, {next}: {text}");
         }
     }
 }
@@ -627,7 +623,7 @@ fn a_queued_line_is_not_refused_for_what_was_typed() {
         &plugins_source(&format!("[[name: p, adds: [{adds}]]]")),
     );
     let mut ral = ral_command();
-    ral.args(["-i", "--surface", "readline"])
+    ral.args(["-i", "--editor", "readline"])
         .current_dir(dir.path())
         .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", dir.path())

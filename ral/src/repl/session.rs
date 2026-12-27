@@ -102,8 +102,8 @@ impl Session {
         let report = host.dispatch(&*transport, hook_run(boot.program(), None));
         let mut settings = settle(report).map_err(ExitCode::from)?;
         host.install(std::mem::take(&mut settings.plugins));
-        if let Some(surface) = opts.surface {
-            settings.surface = surface;
+        if let Some(editor) = opts.editor {
+            settings.editor = editor;
         }
         if settings.startup {
             let startup = ral_core::HookName::session(STARTUP_HOOK);

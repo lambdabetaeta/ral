@@ -16,24 +16,24 @@ use ral_core::ty::{Ty, Typed};
 pub(crate) struct RcSettings {
     pub(crate) edit_mode: Keymap,
     pub(crate) bell: bool,
-    pub(crate) surface: Surface,
+    pub(crate) editor: Editor,
     pub(crate) theme: OutputTheme,
     pub(crate) prompt: bool,
     pub(crate) startup: bool,
     pub(crate) plugins: Vec<PluginHook>,
 }
 
-/// Which interactive surface the REPL presents, chosen by the `--surface`
-/// flag or the rc `surface:` key (flag wins).
+/// Which interactive editor the REPL presents, chosen by the `--editor`
+/// flag or the rc `editor:` key (flag wins).
 ///
 /// Distinct from [`InteractiveMode`](ral_core::io::terminal::InteractiveMode): that
 /// records what the terminal *can* do (ANSI, round-trips) and is the escape
 /// hatch for hostile setups; this records which frontend the user *wants*.
 /// The capability gate overrides this — a terminal resolved to
 /// [`Minimal`](ral_core::io::terminal::InteractiveMode::Minimal) gets the canonical
-/// editor whatever surface was asked for.
+/// reader whatever editor was asked for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
-pub(crate) enum Surface {
+pub(crate) enum Editor {
     /// Use a basic line editor with no raw terminal mode or plugin features.
     Minimal,
     /// Use the full line editor with completion, history, plugin keybindings,
@@ -42,13 +42,13 @@ pub(crate) enum Surface {
     Readline,
 }
 
-impl Typed for Surface {
+impl Typed for Editor {
     fn ty() -> Ty {
         Ty::string()
     }
 }
 
-impl Datum for Surface {
+impl Datum for Editor {
     fn encode(self) -> FOValue {
         clap::ValueEnum::to_possible_value(&self)
             .map_or_default(|v| v.get_name().to_string())

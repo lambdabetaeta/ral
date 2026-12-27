@@ -9,7 +9,7 @@ fn login(profile: &str, flags: &[&str], input: &str) -> Output {
     std::fs::write(home.path().join(".profile"), profile).unwrap();
     output(
         ral_command()
-            .args(["-l", "-i", "--surface", "minimal"])
+            .args(["-l", "-i", "--editor", "minimal"])
             .args(flags)
             .env("HOME", home.path())
             .env("XDG_CONFIG_HOME", home.path().join("config"))

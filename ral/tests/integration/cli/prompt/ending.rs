@@ -61,7 +61,7 @@ fn a_dumb_terminal_is_read_by_the_line_mode_without_a_word_or_an_escape() {
     let dir = TempDir::new().unwrap();
     let mut command = ral_command();
     command
-        .args(["-i", "--norc", "--surface", "readline"])
+        .args(["-i", "--norc", "--editor", "readline"])
         .env("HOME", dir.path())
         .env("XDG_CONFIG_HOME", dir.path())
         .env("XDG_STATE_HOME", dir.path())

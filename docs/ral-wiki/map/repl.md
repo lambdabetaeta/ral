@@ -17,7 +17,7 @@ covers_paths: [ral/src/site.rs, ral/src/protocol.rs, ral/src/protocol/failure.rs
 ## Shape
 
 - Batch and the REPL each boot an `IdentityTransport` from their own definition and dispatch the `boot` session hook as their first run. The hook's value is a native in no one's Σ, so no program can name it. Every evaluation after it is a dispatch and every read of engine state a typed probe ([[map/repl/startup|startup]]).
-- The REPL presents one `Surface`, `Minimal` (canonical stdin) or `Readline` (the default editor), chosen by `--surface`, else the rc `surface:` key; `RAL_INTERACTIVE_MODE=minimal` forces `Minimal` ([[map/repl/frontend|frontend]]).
+- The REPL presents one `Editor`, `Minimal` (canonical stdin) or `Readline` (the default editor), chosen by `--editor`, else the rc `editor:` key; `RAL_INTERACTIVE_MODE=minimal` forces `Minimal` ([[map/repl/frontend|frontend]]).
 - The line under edit is host-side and is passed to a plugin's handler, whose result says what to draw or do. `ReplHost` holds the plugins' hooks and state cells (`Plugins`, [[map/repl/loop|loop]]). The `_ed-*` builtins are engine-side and ask the host through enquiries where they need it ([[map/repl/plugins|plugins]]); core holds no editor state ([[design/builtins|builtins]]).
 - `command_at.rs` — `command_at`, the simple command around the cursor as the lexer reads it, for `_ed-parse` in the engine and `complete` hooks in the REPL.
 - `site.rs` declares the crate's typed exemption sites for banned calls ([[invariants/a-banned-call-is-exempt-only-at-a-typed-site|typed sites]]).
