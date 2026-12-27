@@ -180,6 +180,20 @@ fn a_looping_root_link_is_an_entry_and_nothing_is_reached_through_it() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_root_link_through_a_file_is_an_entry_and_a_link() {
+    let (_tmp, root) = tmp();
+    std::fs::write(root.join("file"), "").unwrap();
+    let at = root.join("s");
+    link(&root.join("file").join("sub"), &at);
+    let entries = run(Walk::all(&lexical(&at)), open());
+    assert!(matches!(
+        &entries[..],
+        [WalkEntry { found: Found::Seen(stat), .. }] if stat.kind == Kind::Symlink
+    ));
+}
+
 #[test]
 fn a_directory_the_region_refuses_is_not_entered() {
     let (_tmp, root) = tmp();

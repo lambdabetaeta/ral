@@ -428,11 +428,11 @@ impl<F: Filter> Entries<F> {
     /// a loop, or a directory the walk could not enter, with `why`.
     fn shallow_root(&self, root: &LexicalPath, why: io::Error) -> Found {
         let followed = walk(root, LeafMode::Follow);
-        // A followed walk that reaches nothing — an absent leaf, `NotFound` on
+        // A followed walk that reaches nothing — an absent leaf, no directory on
         // the way, or a loop — is retried without following: the link is the entry.
         let reached = match &followed {
             Ok(located) => located.trace().kind().is_some(),
-            Err(e) => e.kind() != io::ErrorKind::NotFound && !crate::path::is_loop(e),
+            Err(e) => !names_no_directory(e) && !crate::path::is_loop(e),
         };
         let located = if reached {
             followed
