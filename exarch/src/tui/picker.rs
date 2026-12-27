@@ -16,7 +16,7 @@ use super::text;
 use crate::provider::identity::{self, Account, AccountId};
 use crate::provider::models::{ProviderEndpoint, names};
 use crate::provider::pricing::{ModelCaps, Param};
-use crate::provider::{Choice, EFFORT_LADDER, Pick, Tuning, Via};
+use crate::provider::{Choice, EFFORT_LADDER, Pick, Tuning, Via, effort_label};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -191,11 +191,7 @@ impl Picker {
             .collect();
         let effort_idx = EFFORT_LADDER
             .iter()
-            .position(|(_, effort)| match (effort, &initial.effort) {
-                (None, None) => true,
-                (Some(a), Some(b)) => a.variant_name() == b.variant_name(),
-                _ => false,
-            })
+            .position(|(label, _)| effort_label(&initial.effort) == Some(*label))
             .unwrap_or(0);
         let mut picker = Self {
             query: String::new(),
