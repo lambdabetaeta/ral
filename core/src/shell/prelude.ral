@@ -126,10 +126,12 @@ let drop-while = { |pred items|
         } else { return $items }
     }
 }
-## Take the first n elements.
+# `take` and `drop` refuse a negative count, as `slice` does.
+let _count = { |name n| if $[$n < 0] { _refuse "$name: the count must be at least 0, got $n" } else { return $n } }
+## Take the first n elements, or all if there are fewer; n must be at least 0.
 let take = { |n items|
     let _go = { |k xs acc|
-        if $[$k <= 0 || !{is-empty $xs}] {
+        if $[$k == 0 || !{is-empty $xs}] {
             let reversed = !{reverse $acc}
             return $reversed
         } else {
@@ -137,14 +139,17 @@ let take = { |n items|
             _go $[$k - 1] $rest [$head, ...$acc]
         }
     }
-    _go $n $items []
+    _go !{_count 'take' $n} $items []
 }
-## Drop the first n elements.
+## Drop the first n elements, or all if there are fewer; n must be at least 0.
 let drop = { |n items|
-    if $[$n <= 0 || !{is-empty $items}] { return $items } else {
-        let [_, ...rest] = $items
-        drop $[$n - 1] $rest
+    let _go = { |k xs|
+        if $[$k == 0 || !{is-empty $xs}] { return $xs } else {
+            let [_, ...rest] = $xs
+            _go $[$k - 1] $rest
+        }
     }
+    _go !{_count 'drop' $n} $items
 }
 ## `s` repeated `n` times; empty when `n <= 0`.
 let repeat = { |n s| intercalate '' !{map { |_| return $s } !{range $[0] $n}} }

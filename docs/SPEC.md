@@ -2197,6 +2197,7 @@ The prelude's list combinators:
 
 - `each f xs` runs `f` on each element in order, passes its output through, drops its value and returns `()`; `for xs f` reverses the arguments;
 - `map f xs` collects what `f` returns; `filter f xs` keeps the elements for which it returns `true`;
+- `take n xs` is the first `n` elements and `drop n xs` the rest; an `n` past the end means the whole list, and a negative `n` fails;
 - `fold f init xs` reduces left to right, `f` taking the accumulator and an element; on `[]` it returns `init`. `reduce` needs a non-empty list;
 - `sort-list` reads the elements with `nth` in `sort-indices` order; `sort-list-by f xs` sorts by the numbers `f` returns, keeping input order among equal keys;
 - `sort-text` sorts strings in the order of a map's keys, keeping repeats; `sort-text-by f xs` sorts by the strings `f` returns, in that order, keeping input order among equal keys.
