@@ -55,20 +55,8 @@ impl Pattern {
 
     /// The first repeated name, if any. Bindings within a pattern are simultaneous.
     pub(crate) fn duplicate_name(&self) -> Option<&Name> {
-        fn visit<'a>(pat: &'a Pattern, seen: &mut HashSet<&'a str>) -> Option<&'a Name> {
-            match pat {
-                Pattern::Wildcard => None,
-                Pattern::Name(name) => (!seen.insert(name)).then_some(name),
-                Pattern::List { elems, rest } => elems
-                    .iter()
-                    .find_map(|elem| visit(elem, seen))
-                    .or_else(|| rest.as_ref().filter(|name| !seen.insert(name))),
-                Pattern::Record(entries) => {
-                    entries.iter().find_map(|entry| visit(&entry.pattern, seen))
-                }
-            }
-        }
-        visit(self, &mut HashSet::new())
+        let mut seen = HashSet::new();
+        self.names().into_iter().find(|name| !seen.insert(*name))
     }
 }
 
