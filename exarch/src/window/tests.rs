@@ -537,7 +537,7 @@ fn a_window_of_another_shape_is_greeted_and_then_left() {
     let hub = hub(&host, Err("no project".into()));
     let hello = |hello: &str| {
         let mut said = Vec::new();
-        let served = hub.serve(format!("{hello}\n").as_bytes(), &mut said);
+        let served = hub.serve(format!("{hello}\n").as_bytes(), &mut said, true);
         served.map(|()| said)
     };
     let said = hello(r#"{"hello":{"shape":0,"a_word_of_then":1}}"#).unwrap();

@@ -890,6 +890,24 @@ fn dissolve_stops_one_at_work() {
     assert!(starter.ended());
 }
 
+/// The end waits for a command that ignores the signal.
+#[cfg(unix)]
+#[test]
+fn dissolve_of_one_that_is_ending_already_waits_for_that() {
+    let home = Home::new();
+    let model = Model::new(|_, _| "sh -c 'trap \"\" TERM; echo ready; sleep 60'".into());
+    declare(home.path(), &["none".into()], "/", &model);
+    let mut starter = Stream::serve(&home);
+    let run = starter.greeted();
+    starter.post("marmalade");
+    starter.until("sleep 60");
+    std::thread::sleep(Duration::from_secs(1));
+    starter.send(r#"{"quit":{}}"#);
+    std::thread::sleep(Duration::from_millis(50));
+    dissolve(&home, &name(&run)).unwrap();
+    assert!(starter.ended());
+}
+
 /// One that is stopped takes a connection and says nothing.
 #[cfg(unix)]
 #[test]

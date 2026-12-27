@@ -344,6 +344,11 @@ fn windowed(matches: ArgMatches, mut launch: cli::Launch, vi: bool) -> Result<()
                 next_window = launcher.start_new(Ok(pick.choice.clone()))?;
                 (picked, unsent) = (Some(pick), vec![text]);
             }
+            tui::Left::Ended if words.is_some() => {
+                return Err(
+                    "the exarchate ended before what --file says could be said to it".into(),
+                );
+            }
             tui::Left::Ended | tui::Left::Quit | tui::Left::Detached => return Ok(()),
         }
     }
@@ -1044,7 +1049,7 @@ impl PendingLaunch<'_> {
                                 hub.end_run();
                             }
                         });
-                        drop(handle.hub.serve(input, output));
+                        drop(handle.hub.serve(input, output, true));
                     });
                     if starter.is_err() {
                         hub.end_run();

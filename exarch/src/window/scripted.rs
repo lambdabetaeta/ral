@@ -66,7 +66,7 @@ pub fn scripted(
         );
         thread::scope(|scope| {
             let _window = scope.spawn(|| {
-                drop(hub.serve(from_window, to_window));
+                drop(hub.serve(from_window, to_window, true));
                 hub.end_run();
             });
             hub.follow(host.feed());

@@ -84,7 +84,7 @@ fn listen(handle: &Weak<HubHandle>, listener: &UnixListener) {
         };
         let served = accepted.and_then(|(stream, _)| {
             let half = Half::new(stream, None);
-            thread::Builder::new().spawn(move || drop(handle.hub.serve(half.clone(), half)))
+            thread::Builder::new().spawn(move || drop(handle.hub.serve(half.clone(), half, false)))
         });
         if served.is_err() {
             // Too many files or threads: there may be room again.
@@ -147,8 +147,9 @@ impl Hub {
                 let (from_window, to_run) = io::pipe()?;
                 let (from_run, to_window) = io::pipe()?;
                 // A window learns of a failure here by the end of its stream.
-                let _window = thread::Builder::new()
-                    .spawn_scoped(scope, move || drop(self.serve(from_window, to_window)))?;
+                let _window = thread::Builder::new().spawn_scoped(scope, move || {
+                    drop(self.serve(from_window, to_window, true))
+                })?;
                 Ok((Box::new(from_run), Box::new(to_run)))
             })
         })
@@ -295,7 +296,8 @@ impl Hub {
     }
 
     /// Serve one window over `input` and `output`, until the run is over or
-    /// the window has gone.
+    /// the window has gone. One that comes to a run that is ending finds it
+    /// gone, unless it is the `starter`'s.
     ///
     /// # Errors
     /// The window sent what is not a word or not the word for now, or the log or
@@ -304,6 +306,7 @@ impl Hub {
         self: &Arc<Self>,
         input: impl Read + Send,
         output: impl Write + Send,
+        starter: bool,
     ) -> io::Result<()> {
         let mut input = BufReader::new(input);
         let mut output = BufWriter::new(output);
@@ -317,8 +320,9 @@ impl Hub {
             _ if shape_of(&hello).is_some_and(|shape| shape != SHAPE) => None,
             _ => return Err(broken("a window must say hello before anything else")),
         };
-        // Counted before it is greeted. One that comes as the run ends finds it gone.
-        let Ok(_visit) = window.as_ref().map(|_| self.directory.visit()).transpose() else {
+        // Counted before it is greeted.
+        let visit = window.as_ref().map(|_| self.directory.visit(starter));
+        let Ok(_visit) = visit.transpose() else {
             return Ok(());
         };
         let troubles = match &*self.state() {
@@ -624,6 +628,8 @@ mod tests {
                         }
                     }
                     assert_eq!(early, ["said before any window came"]);
+                    let another = attach::living(EXARCH, RUN)?;
+                    assert!(another.is_none(), "it is ending, and is to be waited for");
                     hub.ended(&["it was not seen to stop".into()]);
                     hearing = Some(thread::spawn(move || {
                         let mut last = std::iter::from_fn(|| window.within(WAIT)).filter(|event| {
@@ -668,7 +674,7 @@ mod tests {
             let (from_window, mut to_run) = io::pipe().unwrap();
             let (from_run, to_window) = io::pipe().unwrap();
             let served = Arc::clone(&hub);
-            let serving = thread::spawn(move || served.serve(from_window, to_window));
+            let serving = thread::spawn(move || served.serve(from_window, to_window, true));
             let words = [
                 ToRun::Hello {
                     shape: SHAPE,

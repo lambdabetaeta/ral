@@ -55,8 +55,6 @@ pub(super) struct State {
     pub(super) names: BTreeMap<Arc<str>, Holder>,
     /// How many windows there are.
     windows: usize,
-    /// It has dissolved for idleness.
-    dissolved: bool,
     /// When any of this last changed.
     stirred: Instant,
     /// Roots cut in memory; the first cause stands.
@@ -199,6 +197,12 @@ impl Guard<'_> {
         } else {
             Ok(())
         }
+    }
+
+    /// End the run, and wake its owners.
+    fn end(mut self) {
+        self.run.root.cancel(RootCause::Cancelled);
+        self.changed = true;
     }
 
     pub(super) fn allocate(&mut self) -> Result<AgentId, Unavailable> {
@@ -499,7 +503,6 @@ impl Run {
                 live_agents: BTreeMap::new(),
                 names: BTreeMap::new(),
                 windows: 0,
-                dissolved: false,
                 stirred: Instant::now(),
                 cuts: BTreeMap::new(),
                 certified,
@@ -721,11 +724,12 @@ impl Run {
         self.wake();
     }
 
-    /// Count a window until what is returned drops; refused once the run has dissolved.
-    pub(crate) fn visit(self: &Arc<Self>) -> Result<Visit, Unavailable> {
+    /// Count a window until what is returned drops. Once the run has ended none is let in but its
+    /// `starter`, who is to hear why.
+    pub(crate) fn visit(self: &Arc<Self>, starter: bool) -> Result<Visit, Unavailable> {
         let mut guard = self.lock()?;
-        if guard.dissolved {
-            return Err(Unavailable::Ended);
+        if !starter {
+            guard.going()?;
         }
         guard.windows += 1;
         drop(guard);
@@ -762,9 +766,7 @@ impl Run {
             }
             return Some(idle);
         }
-        guard.dissolved = true;
-        self.root.cancel(RootCause::Cancelled);
-        drop(guard);
+        guard.end();
         None
     }
 

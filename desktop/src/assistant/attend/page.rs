@@ -34,9 +34,10 @@ const UNREAD: &str = "The assistant ended before it had read this message.";
 const UNSURE: &str = "The conversation broke off, so whether the assistant has read this message \
                       cannot be confirmed. Review what happened before you send it again.";
 
-const KILLED: &str = "The assistant was stopped while it started, perhaps for want of memory, or \
-                      because this program was updated meanwhile. Close other programs, or open \
-                      this one anew, and then send your message again.";
+const KILLED: &str = "The assistant was just ending, or was stopped while it started, perhaps for \
+                      want of memory, or because this program was updated meanwhile. Open the \
+                      conversation again; if that does not help, close other programs, or open \
+                      this one anew. Then send your message again.";
 
 /// Of an exarchate that is gone, or whose shells are.
 fn stopped(live: &Live) -> String {

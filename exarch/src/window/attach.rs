@@ -166,7 +166,7 @@ pub(crate) fn living(app: App, run: &str) -> Result<Option<Window>, String> {
         .or_else(|why| match socket::reach(app, run) {
             // It was just ending.
             Err(gone) if gone.kind() == io::ErrorKind::NotFound => Ok(None),
-            // It dissolved as this window came.
+            // It ends, and lets no more windows in.
             _ if why.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
             _ => Err(format!("{run} lives, but no window opens on it: {why}")),
         })
@@ -200,10 +200,25 @@ pub fn reopen(
 /// # Errors
 /// It does not live, or has not said that it ended.
 pub fn dissolve(app: App, run: &str) -> Result<(String, String), String> {
+    const UNSAID: &str = "it was told to end and has not said that it has: if it is listed still, \
+                          try again";
     let name = named(run);
-    let mut window = living(app, &name)?.ok_or_else(|| socket::silent(&name).to_string())?;
-    window.quit();
     let deadline = Instant::now() + ENDING;
+    let Some(mut window) = living(app, &name)? else {
+        let gone = |why: &io::Error| why.kind() == io::ErrorKind::NotFound;
+        let lives = || !socket::reach(app, &name).is_err_and(|why| gone(&why));
+        if !lives() {
+            return Err(socket::silent(&name).to_string());
+        }
+        while lives() {
+            if Instant::now() > deadline {
+                return Err(UNSAID.into());
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        return Ok((String::new(), "The exarchate is dissolved.".into()));
+    };
+    window.quit();
     let mut wrong = String::new();
     loop {
         let left = deadline.checked_duration_since(Instant::now());
@@ -213,9 +228,7 @@ pub fn dissolve(app: App, run: &str) -> Result<(String, String), String> {
                 return Ok((wrong, crate::dissolved(window.run(), window.log())));
             }
             None | Some(WindowEvent::Lost(_)) => {
-                let unsaid = "it was told to end and has not said that it has: if it is listed \
-                              still, try again";
-                return Err(wrong + unsaid);
+                return Err(wrong + UNSAID);
             }
             Some(_) => {}
         }
