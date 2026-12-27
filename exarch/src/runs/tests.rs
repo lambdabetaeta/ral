@@ -393,6 +393,7 @@ fn shared(run: &OwnDir, folders: Vec<SharedFolder>) {
             brief: "brief".into(),
             folders,
             outcome: None,
+            profile: None,
         }),
     );
 }

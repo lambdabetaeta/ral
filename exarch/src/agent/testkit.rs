@@ -483,6 +483,7 @@ impl Ground for TestGround {
             withdrawn: self.withdrawn,
         };
         Brief {
+            profile: None,
             brief: "one folder is shared".into(),
             folders: vec![folder],
             outcome,

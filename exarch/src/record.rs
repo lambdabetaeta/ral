@@ -74,6 +74,7 @@ pub use view::{Verdict, context_rows_card};
 pub use crate::app::RECORD;
 
 use crate::card::{Card, Change};
+use crate::policy::Profile;
 use crate::provider::{ProviderError, Thinker, Tuning, Usage, Via};
 use genai::chat::ChatMessage;
 use ral_core::data::FOValue;
@@ -827,6 +828,10 @@ pub struct Brief {
     /// Of the change that this line takes; `None` where the exarchate begins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<FolderOutcome>,
+    /// The profile that an app shares its folders under; `None` of one that no app began, and in
+    /// older logs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Profile>,
 }
 
 /// The control rows one agent writes alone; see [`Control`].

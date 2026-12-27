@@ -9,6 +9,7 @@ use super::{
     Started, Sum, Token, Transcript, fold_transcripts, transcript_witness,
 };
 use crate::failure::{RecordLineFailure, RecordReadFailure, RecordingFailure, RecordingStage};
+use crate::policy::Profile;
 use ral_core::data::json::decode_structural;
 use ral_core::fact::{DecodeFailure, JsonSyntaxFailure};
 use ral_core::own::OwnDir;
@@ -591,6 +592,11 @@ impl Replay {
     pub(crate) fn shared(&self) -> Vec<SharedFolder> {
         let briefed = (self.briefed).map(|agent| self.control(agent).shared().cloned());
         briefed.into_iter().flatten().collect()
+    }
+
+    /// The profile that an app's was last told of its folders under.
+    pub(crate) fn profile(&self) -> Option<Profile> {
+        self.briefed.and_then(|agent| self.control(agent).profile())
     }
 
     /// What the exarchate's sandbox was last made of; `None` where nobody recorded it.

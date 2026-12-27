@@ -1,7 +1,7 @@
 ---
-verified_at_commit: 7dc6ce83c
-verified_at_date: 2026-12-26
-anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, Bureau::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingOwner::activate, Headless::run, runs::list, runs::claim, runs::select, Resume::runnable, Resume::sandbox, Sandbox, Setting, Replay::shared, ground::share_again, recover::head, Bureau::account_for]
+verified_at_commit: 4f8b4bc9a
+verified_at_date: 2026-12-27
+anchors: [RunLock, ValidatedTree, recover::scan, recover::admit, reopenable, preflight, Bureau::reopen, recover::plan, Recovery::commit, Replay::accept, Draft, PendingOwner::activate, Headless::run, runs::list, runs::claim, runs::select, Resume::runnable, Resume::sandbox, Sandbox, Setting, Replay::shared, Replay::profile, ground::share_again, recover::head, Bureau::account_for]
 ---
 
 # Resume
@@ -26,6 +26,7 @@ The order is scan, admit, preflight, plan, stop check, commit, assemble, activat
 - The log says what the sandbox was made of (`Sandboxed`, the newest standing): the folder, the name of the profile, and each `--extend` and `--restrict` file *by value*, as it was read. An agent may have changed the file since; the file is not read again. No agent whose files are confined writes the log ([[invariants/the-agent-cannot-reach-what-shapes-its-authority|the-agent-cannot-reach-what-shapes-its-authority]]).
 - It is made again as at a launch, against the system as it is now: the name means what this exarch means by it, a place in a grant is resolved anew, and the exclusions are of today's credentials and binary. A link that an agent could have made since is judged as at a launch, by the same call ([[design/capability-freeze|capability-freeze]]). Each agent's recorded narrowings hold beneath it. A name that this exarch lacks is refused, with those it has.
 - Whoever types `--base` says the whole sandbox, with `--extend` and `--restrict`, which are refused without it; and that is recorded, so that the next resume gives it back.
+- **An app's log says no `Sandboxed`; each brief of its folders names the profile instead** (`Brief::profile`, `Replay::profile`). Where the house takes a `--base` (exarch-gui) and none is typed, the recorded one is the launch's; a log without one (an older exarch's) is refused, never read as `reasonable`. Synod sets its own and needs none.
 - It works in the recorded folder, wherever `--resume` is typed. If that is gone, if a link has taken its place (which would lead the grants' `cwd` elsewhere; not seen on Windows, where a folder may have been typed through one), or if the log says no sandbox (an older exarch wrote it, or an app), it is refused with the command to type, its names quoted (`quoted_any`) so that ral and the other shells read them alike: with `--base` it works in the folder where that is typed. At a place it works where `config.ral` has the place begin, as before.
 
 ## The folders of a machine

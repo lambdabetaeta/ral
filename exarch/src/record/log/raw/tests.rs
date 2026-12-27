@@ -8,6 +8,7 @@ use crate::failure::{
     CredentialCause, CredentialFailure, CredentialService, CredentialStoreOperation,
     RecordingFailure, RefreshFailure, RefreshOutcome, RefreshTokenField, ServiceFailure,
 };
+use crate::policy::Profile;
 use crate::provider::{Limit, ProviderError, Refusal, Tuning, Usage, Via};
 use crate::record::tests::{DEEP, on_a_tiny_stack};
 use crate::record::*;
@@ -133,6 +134,7 @@ fn an_empty_field_is_not_written() {
             brief: "b".into(),
             folders: Vec::new(),
             outcome: None,
+            profile: None,
         })
         .into(),
     );
@@ -141,6 +143,7 @@ fn an_empty_field_is_not_written() {
             brief: "b".into(),
             folders: vec![shared_folder(None)],
             outcome: None,
+            profile: None,
         })
         .into(),
     );
@@ -164,8 +167,8 @@ fn an_empty_field_is_not_written() {
         system,
     });
     let empty: [(Line, &[&str]); 3] = [
-        (briefed, &["folders", "outcome"]),
-        (lasting, &["withdrawn", "outcome"]),
+        (briefed, &["folders", "outcome", "profile"]),
+        (lasting, &["withdrawn", "outcome", "profile"]),
         (found, &["returns", "machine"]),
     ];
     for (line, fields) in empty {
@@ -377,6 +380,8 @@ fn briefs() -> [Brief; 8] {
     ]
     .map(|(folders, outcome)| Brief {
         brief: "b".into(),
+        // One sample with a profile, for the stored shape.
+        profile: (folders.len() > 1).then_some(Profile::ReadOnly),
         folders,
         outcome,
     })

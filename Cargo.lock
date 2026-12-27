@@ -1942,6 +1942,7 @@ dependencies = [
 name = "exarch-gui"
 version = "0.12.0"
 dependencies = [
+ "blake3",
  "desktop",
  "exarch",
  "ral-core",

@@ -28,6 +28,7 @@ fn brief(session: &Agent, text: &str) {
         brief: text.into(),
         folders: Vec::new(),
         outcome: None,
+        profile: None,
     };
     session.mailbox.briefed(post.unwrap(), brief).unwrap();
 }

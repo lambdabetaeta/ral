@@ -378,6 +378,22 @@ fn launch(
             runs::select(cwd.as_path(), target.as_deref(), options, &setting)
         })
         .transpose()?;
+    // An app's is restored under the profile that it had, and never under a guessed one.
+    if house.workspace.is_some()
+        && house.takes_base
+        && c.base.is_none()
+        && let Some(resume) = &resume
+    {
+        let profile = resume.tree.replay.profile().ok_or_else(|| {
+            format!(
+                "{} cannot be reopened: it was begun by an older version, which did not record the \
+                 permissions it worked under, so none are guessed. Begin a new one, or name them \
+                 with --base.",
+                resume.run
+            )
+        })?;
+        c.base = Some(profile.to_string());
+    }
     let wallet = house.wallet()?;
     let swept = wallet.swept()?;
     // What the command line leaves open.

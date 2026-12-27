@@ -35,6 +35,7 @@ desktop = { path = "../desktop" }
 exarch = { path = "../exarch" }
 
 [dev-dependencies]
+blake3 = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 ral-core = { path = "../core", features = ["test-util"] }

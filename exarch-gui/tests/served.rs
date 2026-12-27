@@ -118,6 +118,50 @@ fn an_apps_exarchate_keeps_to_its_folders_also_when_resumed() {
     assert!(told.contains(&shut.display().to_string()), "{told}");
 }
 
+/// `log` as an older exarch left it, which recorded no profile.
+fn without_profile(log: &str) -> String {
+    let older = |line: &str| {
+        let (_, commit) = line.split_once(r#","commit":"#).unwrap();
+        let commit = commit.strip_suffix('}').unwrap();
+        let commit = commit.replace(r#","profile":"read-only""#, "");
+        let sum = &blake3::hash(commit.as_bytes()).to_hex()[..16];
+        format!("{{\"sum\":\"{sum}\",\"commit\":{commit}}}\n")
+    };
+    log.lines().map(older).collect()
+}
+
+#[test]
+fn an_apps_exarchate_is_restored_under_the_profile_that_it_had() {
+    let home = Home::new();
+    let (_model, tell) = scripted(&home);
+    let open = home.dir("open");
+    let flags = ["--serve", "--provider=fake", "--model=scripted"];
+    let app = |more: &str| {
+        let mut command = home.command(APP, &flags);
+        command.arg(more);
+        command
+    };
+    let mut founding = app("--base=read-only");
+    founding.arg(folder(&open, "/"));
+    let mut founder = Stream::open(founding);
+    let run = founder.greeted();
+    founder.run(&tell, &write(&open), "turnip");
+    founder.end();
+
+    let resume = format!("--resume={}", run.display());
+    let mut founder = Stream::open(app(&resume));
+    founder.greeted();
+    founder.run(&tell, &write(&open), "quince");
+    founder.end();
+    assert!(!open.join("x").exists(), "{}", founder.heard);
+    let briefs = log(&run).matches(r#""profile":"read-only""#).count();
+    assert_eq!(briefs, 2, "{}", log(&run));
+
+    std::fs::write(run.join("record.jsonl"), without_profile(&log(&run))).unwrap();
+    let told = refused(app(&resume));
+    assert!(told.contains("did not record the permissions"), "{told}");
+}
+
 #[test]
 fn a_folder_that_is_a_file_or_holds_another_or_a_restriction_is_refused_and_leaves_nothing() {
     let home = Home::new();

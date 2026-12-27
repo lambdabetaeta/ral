@@ -182,6 +182,7 @@ impl Ground for Shares {
             brief: brief::brief(sharings, self.changes, restarts),
             folders: self.tenures.iter().map(Tenure::recorded).collect(),
             outcome,
+            profile: self.house.workspace.is_some().then_some(self.profile),
         }
     }
 

@@ -16,6 +16,7 @@ use super::{
     wakeup_text,
 };
 use crate::failure::RecordingStage;
+use crate::policy::Profile;
 use crate::provider::Usage;
 use ral_core::own::OwnDir;
 use std::collections::BTreeMap;
@@ -73,6 +74,8 @@ pub(crate) struct Head {
     pub(crate) returns: bool,
     /// What an app shared, by the latest brief before the words; `None` of one that no app began.
     pub(crate) folders: Option<Vec<SharedFolder>>,
+    /// The profile of the same brief.
+    pub(crate) profile: Option<Profile>,
     /// The first words said to an agent.
     pub(crate) words: Option<String>,
     /// A line could not be read, so the words may be beyond it.
@@ -116,6 +119,7 @@ pub(crate) fn head(run_dir: &OwnDir) -> io::Result<Head> {
         setting: Setting::of(place.as_ref(), *machine, *tools),
         returns: *returns,
         folders: None,
+        profile: None,
         words: None,
         cut: false,
     };
@@ -138,6 +142,7 @@ pub(crate) fn head(run_dir: &OwnDir) -> io::Result<Head> {
                             let mut folders = brief.folders.clone();
                             folders.retain(|folder| folder.withdrawn.is_none());
                             head.folders = Some(folders);
+                            head.profile = brief.profile;
                         }
                         // No app's says so, and the terminal's say so after the folders.
                         LocalRow::Control(LocalControl::Sandboxed(_)) => head.folders = None,

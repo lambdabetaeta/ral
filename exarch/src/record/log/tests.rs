@@ -975,6 +975,7 @@ fn what_an_asking_and_its_answer_leave_shared() {
             brief: "b".into(),
             folders: vec![folder],
             outcome,
+            profile: None,
         })
     };
     let ask = LocalControl::Posted(LocalPost {
